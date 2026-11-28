@@ -847,8 +847,8 @@ time; review checks these, as the
   while the number stays; the shell builds one font set and keeps it.
 - The accessibility pass builds the node of every control in every round
   in which a surface has a layout and compares the nodes of each surface
-  with its latest update, also when nothing changed; the runtime keeps the
-  tree of each surface's latest update for this.
+  with its tree as of the latest update, also when nothing changed; the
+  runtime keeps the tree of each surface's latest update for this.
 - A push that keeps failing keeps the frames of every round waiting in the
   pending regions of their surfaces: the shell presents nothing until a
   push succeeds, and each round with an update returns the error again.

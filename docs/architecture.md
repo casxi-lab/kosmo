@@ -1524,11 +1524,11 @@ Scripts hold input only:
 - After the accessibility pass and before presentation, `run` pushes one
   AccessKit `TreeUpdate` through `AccessibilitySink` for each surface that
   changed. The first update holds the whole tree, and focus changes come with
-  the updates. The framework pushes only updates: it keeps the nodes of each
-  surface's latest update only to work out the next one, and queries read the
-  whole tree that the platform side keeps. After a push that fails, the next
-  update of the surface holds the whole tree again, and the frames of the
-  round wait to be presented.
+  the updates. The framework pushes only updates: it keeps every node of each
+  surface's tree as of its latest update, only to work out the next update, and
+  queries read the whole tree that the platform side keeps. After a push that
+  fails, the next update of the surface holds the whole tree again, and the
+  frames of the round wait to be presented.
 - The focus of a tree is the control that the view marks as focused, or the
   root without one. Whether the surface holds focus is not part of the tree.
 - The number of nodes per surface is bounded; an update beyond it returns

@@ -274,8 +274,8 @@ nor on AccessKit directly, and `kosmo-sdk` does not re-export it.
   control that the view marks also while the surface does not hold focus.
 - The accessibility pass builds the node of every control in every round
   in which a surface has a layout, and compares the nodes of each surface
-  with the latest update, also when nothing changed; the runtime keeps a
-  copy of the latest tree of each surface for this.
+  with its tree as of the latest update, also when nothing changed; the
+  runtime keeps a copy of the latest tree of each surface for this.
 - A surface that a round does not lay out keeps the tree of its latest
   update, on the platform and in the runtime, until a round lays it out
   again.
