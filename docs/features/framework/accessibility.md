@@ -234,14 +234,15 @@ Execute.
 The focus of the surface does not change the tree's focus: AccessKit's
 focus is the node that has the keyboard focus while the window holds it,
 and whether the window holds it is not part of the tree but a state that
-a platform adapter reports beside it. So when the surface loses focus and
-gains it again, with a new focus generation, the tree keeps its focus and
-no update is pushed. The tree does not depend on what the region's root
-learns of focus either: the region's root learns only the focus changes
-that arrive while it exists, as [focus](runtime.md#focus) states, so on the
-headless backend, which focuses its main surface before the first view
-tree, the region's root is not told that its surface holds focus, and the
-first tree still focuses the control that the view marks.
+a platform adapter reports beside it. So the surface losing focus and
+gaining it again, with a new focus generation, changes neither the tree's
+focus nor its nodes and by itself pushes no update. The tree does not
+depend on what the region's root learns of focus either: the region's root
+learns only the focus changes that arrive while it exists, as
+[focus](runtime.md#focus) states, so on the headless backend, which
+focuses its main surface before the first view tree, the region's root is
+not told that its surface holds focus, and the first tree still focuses
+the control that the view marks.
 
 ## Queries
 
@@ -268,8 +269,7 @@ nor on AccessKit directly, and `kosmo-sdk` does not re-export it.
 - The tree is connected to no assistive technology of the system: no
   AccessKit platform adapter is a dependency, the platform interface and
   the backends implement none of AccessKit's handler traits, and there are
-  no action requests, so assistive technology could read the tree but not
-  operate the controls.
+  no action requests, so nothing operates a control through the tree.
 - The tree cannot tell whether its surface holds focus: its focus is the
   control that the view marks also while the surface does not hold focus.
 - The accessibility pass builds the node of every control in every round
