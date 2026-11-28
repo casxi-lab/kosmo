@@ -11,8 +11,11 @@ lays out the control tree of each surface in each round, laying out again
 only what changed, as [layout](layout.md) describes with the rows, columns,
 scroll containers and design tokens, finds the control at a point of a
 layout result, builds the display list of a damage region from a layout
-result with its drawing pass, and drives rounds through the platform
-interface with its shell, which presents frames.
+result with its drawing pass, builds the AccessKit accessibility tree of
+each surface with its accessibility pass, as
+[accessibility](accessibility.md) describes, and drives rounds through the
+platform interface with its shell, which pushes the tree updates and
+presents frames.
 
 The round function covers the event, update, view, layout, drawing and
 accessibility passes; the drawing pass draws from the layout that the
@@ -37,9 +40,10 @@ neither the job layer nor kalyx. The design rules that it follows are in the
 [event loop and clock](../../architecture.md#event-loop-and-clock),
 [dispatch and hit testing](../../architecture.md#dispatch-and-hit-testing),
 [layout pass](../../architecture.md#layout-pass),
-[focus](../../architecture.md#focus) and
+[focus](../../architecture.md#focus),
 [commands and key bindings](../../architecture.md#commands-and-key-bindings)
-sections of the architecture.
+and [accessibility](../../architecture.md#accessibility) sections of the
+architecture.
 
 ## Using it
 
@@ -164,7 +168,10 @@ cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-backend-headle
   None of them reaches the model, the execution port or the platform.
   `Control::layout` gives the control's layout node from its value and
   presentation state, and `Control::scrolled` tells a scroll container the
-  offset that the layout pass gave it.
+  offset that the layout pass gave it. `Control::accessibility` changes the
+  control's accessibility node, which the accessibility pass fills with a
+  default from the layout node, as [the entry and the default
+  mapping](accessibility.md#the-entry-and-the-default-mapping) describe.
 - Messages of the framework are `Message::Own` for the application's own
   messages, `Accepted` and `Rejected` for receipts, `Report` for job reports
   and `Timer` for the application's due timers.
@@ -257,16 +264,23 @@ waiting for the deadline. Its `accessibility` and `frames` are the tree
 updates and the display lists with their damage regions of each surface,
 which the [shell](#the-shell) hands to the platform; `accessibility` holds
 what the accessibility pass of `Round::finish_with` built, and `frames`
-what its drawing pass drew. `Round::finish` runs neither the layout pass
-nor the drawing pass, and the layouts that the runtime keeps stay as they
-were, also when its view pass rebuilt the tree.
+what its drawing pass drew. Each tree update brings the tree of the
+surface's latest update to the new one, so every update has to reach the
+platform, in order: a driver that hands the updates to the platform itself
+calls `Runtime::push_failed` for the surface of an update that the
+platform did not take, and for the surface of each update after it, so
+that the next update of each holds the whole tree. `Round::finish` runs
+neither the layout pass nor the drawing and accessibility passes: it gives
+no frame and no tree update, and the layouts and trees that the runtime
+keeps stay as they were, also when its view pass rebuilt the tree.
 
 `Round::finish_with(app, input)` runs the view pass of `Round::finish` and
-then the layout and drawing passes, before the deadline. Its `LayoutInput`
-holds the font set that lays text out, `fonts`, the number `fonts_id` that
-names that font set, the table of design tokens, `tokens`, the surfaces to
-lay out, `sizes`, each with its size, and `pending`, the regions that the
-drawing pass draws besides the update region of each surface;
+then the layout, drawing and accessibility passes, before the deadline.
+Its `LayoutInput` holds the font set that lays text out, `fonts`, the
+number `fonts_id` that names that font set, the table of design tokens,
+`tokens`, the surfaces to lay out, `sizes`, each with its size, and
+`pending`, the regions that the drawing pass draws besides the update
+region of each surface;
 `LayoutInput::new(fonts, fonts_id, tokens)` builds it without surfaces, and
 `surface(surface, size)` adds one. The layout pass lays out the one control
 tree for each surface of `sizes`, in the order of
@@ -364,6 +378,23 @@ each a leaf below 62 columns, are 3,529 controls and 64 levels with
 16,354 commands and leaves that draw 167 each give 16,410. Beyond the
 limit the round gives the surface no frame and records
 `too-many-commands`; no group is left out to stay within it.
+
+Last, in a round in which at least one surface has a layout, the
+accessibility pass calls `Control::accessibility` once for each control
+and builds the tree of each surface that has a layout, in the order of the
+surfaces: a node for each control, whose identifier is its `WidgetId` as
+`to_bits` writes it, with the control tree's root as the root, the
+children of each control in their order, bounding boxes and scroll values
+from the surface's layout, and the control that the view marks as focused,
+or the root, as the focus. It compares the nodes and the focus with the
+surface's tree as of its latest update, and `Output::accessibility` holds
+an update for each surface where they differ: every node and the tree
+information for the first update of a surface, the first after
+`Runtime::push_failed` and one whose root changed, and otherwise the nodes
+that differ, with the focus. Nodes are compared, not controls, so a change
+through interior mutability is pushed too, although it gives no frame. A
+surface without a layout gets no update and keeps its tree.
+[Accessibility](accessibility.md) states these rules in full.
 
 ## Effects and the execution port
 
@@ -587,12 +618,18 @@ fonts again. Then each round:
    the next round;
 6. runs `Round::finish_with` with a `LayoutInput` of its own font set, the
    table `TOKENS`, the size of each surface whose `Configure` it took, so
-   that each such surface is laid out under its latest size and drawn, and
-   the pending region of each such surface whose buffer is not presented;
-   the round builds no font set of its own, and a surface without a
-   `Configure` is neither laid out nor drawn;
+   that each such surface is laid out under its latest size, drawn and
+   given its accessibility tree, and the pending region of each such
+   surface whose buffer is not presented; the round builds no font set of
+   its own, and a surface without a `Configure` is neither laid out nor
+   drawn and gets no tree update;
 7. pushes the tree updates of the output's `accessibility` through
-   `AccessibilitySink`, in their order;
+   `AccessibilitySink`, in their order, also for a surface whose buffer is
+   presented. When a push fails, the shell calls `Runtime::push_failed` for
+   that update's surface and for the surface of each update after it, so
+   that their next updates hold the whole tree, presents no frame of the
+   round, makes every frame join the pending region of its surface, as a
+   frame that fails to present does, and returns the error;
 8. presents each of the output's `frames` with `Shell::present`, in their
    order, except a frame for a surface whose buffer is presented and not
    released: its damage region joins the surface's pending region, a
@@ -808,6 +845,17 @@ time; review checks these, as the
   nothing out. The runtime tells font sets apart only by the `fonts_id`
   that its driver gives, and takes unchanged text from the layout before
   while the number stays; the shell builds one font set and keeps it.
+- The accessibility pass builds the node of every control in every round
+  in which a surface has a layout and compares the nodes of each surface
+  with its tree as of the latest update, also when nothing changed; the
+  runtime keeps the tree of each surface's latest update for this.
+- A push that keeps failing keeps the frames of every round waiting in the
+  pending regions of their surfaces: the shell presents nothing until a
+  push succeeds, and each round with an update returns the error again.
+- A surface that a round does not lay out, because its `LayoutInput` does
+  not list the surface or its layout fails, gets no tree update and keeps
+  the tree of its latest update, in the runtime and on the platform, until
+  a round lays it out again.
 - With a backend that never blocks, such as the headless backend, a wait
   without events returns at once, so `run` keeps running rounds until the
   platform disconnects or fails; drivers of such a backend use
@@ -1188,3 +1236,20 @@ wall clock.
     `a_key_that_no_control_handles_gives_no_frame`,
     `only_a_handler_that_takes_its_state_mutably_draws_the_surface_again`,
     `every_kind_of_handler_that_takes_its_state_draws_the_surface_again`.
+26. When the platform refuses a tree update, the round presents no frame:
+    every frame waits in the pending region of its surface, and the next
+    round pushes the whole tree with the tree information and presents
+    the frame; of three surfaces, a refused update of the second leaves
+    the first its tree, and the second and the third get the whole tree;
+    a surface whose buffer is presented still gets its update, and when
+    that update is refused, its frame waits all the same. A round of
+    `Round::finish` gives no tree update and leaves the trees as they
+    were, so the next round with a layout pass pushes only what changed
+    since the latest update. Tests: `shell::tests::`
+    `a_push_that_fails_keeps_the_frames_and_the_next_push_is_whole`,
+    `a_push_that_fails_resets_its_surface_and_those_after_it_and_keeps_every_frame`,
+    `a_push_while_the_buffer_is_presented_is_made_and_a_failed_one_keeps_the_frame`;
+    `access::tests::a_round_without_a_layout_pass_gives_no_update_and_keeps_the_pushed_tree`.
+    The other requirements of the accessibility pass, with its tests on
+    the headless backend, are those of
+    [accessibility](accessibility.md#requirements).
