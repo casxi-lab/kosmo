@@ -1533,15 +1533,15 @@ Scripts hold input only:
   root without one. Whether the surface holds focus is not part of the tree.
 - The number of nodes per surface is bounded; an update beyond it returns
   `Exhausted` and leaves the tree unchanged.
-- Every control has a role. By default a text leaf is a label named by its
-  text, a scroll container a scroll view, and a row, a column or another leaf
-  a generic container without a name; a control may set its own role, name,
-  value and state. In the first release,
-  each kind of control whose mapping the tests of the accessibility pass check
-  has a role and a name, while containers may stay unnamed; the check that
-  every control of an application has a role and a name comes with the first
-  application, the one-line calculator. The tree is built but connected to no
-  assistive technology of the system, and there are no action requests.
+- Every control has a role. By default a text leaf is a label named by its text,
+  a scroll container a scroll view, and a row, a column or another leaf a
+  generic container without a name; a control may set its own role, name, value
+  and state. In the first release, each kind of control whose mapping the tests
+  of the accessibility pass check has a role and a name, while containers may
+  stay unnamed; the check that every control of an application has a role and a
+  name comes with the first application, the one-line calculator `kosmo-calc`,
+  which is planned. The tree is built but connected to no assistive technology
+  of the system, and there are no action requests.
 - Test queries are in `kosmo-testkit`. A test reads the tree that the backend
   kept through `a11y_tree(surface)` and queries it by role and name; no match
   and more than one match are distinct failures. Tests thus query the tree that
