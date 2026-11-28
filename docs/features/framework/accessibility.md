@@ -293,9 +293,10 @@ nor on AccessKit directly, and `kosmo-sdk` does not re-export it.
 
 ## Requirements
 
-The tests are in `framework/ui`, the unit tests in the `tests` modules
-under `src/` (named here with their module, such as `access::tests::…`),
-and in `framework/backend-headless/tests/accessibility.rs`, whose tests run
+The tests are in `framework/ui` and `framework/testkit`, the unit tests in
+the `tests` modules under `src/` (named here with their module, such as
+`access::tests::…`), and in
+`framework/backend-headless/tests/accessibility.rs`, whose tests run
 the shell on the headless backend and need its test hooks. No test sleeps
 or reads the wall clock.
 
@@ -356,14 +357,17 @@ or reads the wall clock.
 6. A query finds the one node of a role and a name; a node that the tree
    lacks is not found, two nodes of one role and name are not unique, and
    the two failures differ in value and message; another role or the name
-   in another letter case is not found; and before the first push there
-   is no tree to query. Tests: `tests/accessibility.rs`:
+   in another letter case is not found; before the first push there is
+   no tree to query; and a node without a label is not found by an empty
+   name, while `count` is the number of every match. Tests:
+   `tests/accessibility.rs`:
    `a_query_finds_the_one_node_of_a_role_and_name`,
    `a_query_for_a_node_that_the_tree_lacks_is_not_found`,
    `a_query_that_matches_two_nodes_is_not_unique_and_differs_from_not_found`,
    `a_query_needs_both_the_role_and_the_name_letter_for_letter`,
-   `before_the_first_push_there_is_no_tree_to_query`; and the example of
-   `find`, which `cargo test` runs.
+   `before_the_first_push_there_is_no_tree_to_query`;
+   `query::tests::a_node_without_a_label_has_no_name_and_the_count_is_every_match`
+   in `kosmo-testkit`; and the example of `find`, which `cargo test` runs.
 7. The tree's focus follows the view's focus mark: the first push focuses
    the input, and after the application handles Execute and marks the
    result line, a later update holds the result line's node as its focus,

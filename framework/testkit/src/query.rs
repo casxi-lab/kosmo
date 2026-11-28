@@ -114,3 +114,51 @@ pub fn find(tree: &AccessibilityTree, role: Role, name: &str) -> Result<NodeId, 
         }),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use kosmo_platform::accesskit::{Node, TreeId, TreeInfo, TreeUpdate};
+
+    use super::*;
+
+    #[test]
+    fn a_node_without_a_label_has_no_name_and_the_count_is_every_match() {
+        let item = |label: Option<&str>| {
+            let mut node = Node::new(Role::ListItem);
+            if let Some(label) = label {
+                node.set_label(label);
+            }
+            node
+        };
+        let mut list = Node::new(Role::List);
+        list.set_children(vec![NodeId(2), NodeId(3), NodeId(4), NodeId(5)]);
+        let tree = AccessibilityTree::new(TreeUpdate {
+            nodes: vec![
+                (NodeId(1), list),
+                (NodeId(2), item(None)),
+                (NodeId(3), item(Some("1+2 = 3"))),
+                (NodeId(4), item(Some("1+2 = 3"))),
+                (NodeId(5), item(Some("1+2 = 3"))),
+            ],
+            tree: Some(TreeInfo::new(NodeId(1))),
+            tree_id: TreeId::ROOT,
+            focus: NodeId(1),
+        })
+        .unwrap();
+        assert_eq!(
+            find(&tree, Role::ListItem, ""),
+            Err(QueryError::NotFound {
+                role: Role::ListItem,
+                name: String::new(),
+            })
+        );
+        assert_eq!(
+            find(&tree, Role::ListItem, "1+2 = 3"),
+            Err(QueryError::NotUnique {
+                role: Role::ListItem,
+                name: "1+2 = 3".to_string(),
+                count: 3,
+            })
+        );
+    }
+}
