@@ -2,7 +2,9 @@
 //! backend, read back through the test hooks and queried by role and name:
 //! a round pushes the tree and presents its frame; a query finds the one
 //! node of a role and a name and tells a missing node from several; there
-//! is no tree to query before the first push.
+//! is no tree to query before the first push; and the tree's focus is the
+//! control that the view marks as focused, which follows the mark when it
+//! moves and stays when the surface loses and regains focus.
 
 // These tests need the test hooks: the check builds this package once
 // more with them, and a build without them compiles this file empty.
@@ -10,18 +12,21 @@
 
 use std::collections::BTreeMap;
 
-use kosmo_backend_headless::HeadlessBackend;
+use kosmo_backend_headless::{HEADLESS_EPOCH, HeadlessBackend};
 use kosmo_platform::accesskit::{self, NodeId, Role};
 use kosmo_platform::{
-    AccessibilityTree, PixelSize, PlatformCaps, PlatformTestHooks, ResourceId, SurfaceId,
-    SurfacePort, SurfaceRequest, SurfaceRole, WaitEnd,
+    AccessibilityTree, PixelSize, PlatformCaps, PlatformEvent, PlatformTestHooks, ResourceId,
+    Stamp, SurfaceId, SurfacePort, SurfaceRequest, SurfaceRole, WaitEnd,
 };
 use kosmo_testkit::query::{QueryError, find};
 use kosmo_text::{MONO_FILE, SANS_FILE};
-use kosmo_types::{PixelFormat, Point};
+use kosmo_types::{
+    FocusGen, HidUsage, KeyAction, KeyEvent, KeyMeaning, ModSet, MonoTime, NamedKey, PixelFormat,
+    Point,
+};
 use kosmo_ui::{
-    App, Column, Command, Control, DrawContext, EVALUATE_SELECTION, Font, FontSize, JobPort, Key,
-    Kind, Message, Node, Out, RoundEnd, Shell, Text, View, WidgetId,
+    App, Column, Command, Context, Control, DrawContext, EVALUATE_SELECTION, Font, FontSize,
+    JobPort, Key, Kind, Message, Node, Out, RoundEnd, Shell, Text, View, WidgetId,
 };
 
 /// The two fonts as resources, named by their files in the asset manifest
@@ -38,19 +43,27 @@ const HEIGHT: u32 = 60;
 /// The two lines of the history list.
 const ITEMS: [&str; 2] = ["1+2 = 3", "2*3 = 6"];
 
+/// The focus stamp of the headless backend's first focus in.
+const FIRST: Stamp = Stamp::new(HEADLESS_EPOCH, FocusGen::new(1));
+
 /// The most rounds that [`run_until_idle`] runs.
 const MAX_ROUNDS: usize = 16;
 
 /// A calculator's window: a one-line input, a result line and a list of
 /// two earlier lines. The view marks the input as focused until the
 /// application handles Execute, which moves the mark to the result line.
+/// The region's root, the window, tells the application each focus change
+/// of the surface that it learns.
 struct Calculator {
     items: [&'static str; 2],
     on_result: bool,
+    /// The focus changes that the region's root learned, in order.
+    told: Vec<bool>,
 }
 
 enum Msg {
     Evaluate,
+    Focus(bool),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -80,6 +93,10 @@ impl Control<Calculator> for Part {
             Part::List => "list",
             Part::Item(_) => "item",
         })
+    }
+
+    fn focus(&self, holds: bool, cx: &mut Context<'_, Calculator, ()>) {
+        cx.message(Msg::Focus(holds));
     }
 
     fn layout(&self, _: &()) -> Node<'_> {
@@ -130,8 +147,10 @@ impl App for Calculator {
     type Port = NoJobs;
 
     fn update(&mut self, message: Message<Self>, _: &mut Out<Self>) {
-        if let Message::Own(Msg::Evaluate) = message {
-            self.on_result = true;
+        match message {
+            Message::Own(Msg::Evaluate) => self.on_result = true,
+            Message::Own(Msg::Focus(holds)) => self.told.push(holds),
+            _ => {}
         }
     }
 
@@ -183,6 +202,7 @@ fn calculator(items: [&'static str; 2]) -> Shell<Calculator> {
     let app = Calculator {
         items,
         on_result: false,
+        told: Vec::new(),
     };
     Shell::new(app, NoJobs)
 }
@@ -265,6 +285,23 @@ fn control(shell: &Shell<Calculator>, path: &[usize]) -> WidgetId {
 /// The identifier of the accessibility node of the control `id`.
 fn node_of(id: WidgetId) -> NodeId {
     NodeId(id.to_bits())
+}
+
+/// A press of Execute on `surface` with `stamp`, which the minimal key map
+/// binds to `EVALUATE_SELECTION`.
+fn execute(surface: SurfaceId, stamp: Stamp) -> PlatformEvent {
+    PlatformEvent::Key {
+        surface,
+        stamp,
+        event: KeyEvent {
+            usage: HidUsage::new(0x07, 0x28),
+            meaning: KeyMeaning::Named(NamedKey::EXECUTE),
+            mods: ModSet::EMPTY,
+            action: KeyAction::Press,
+            time: MonoTime::ZERO,
+            synthetic: false,
+        },
+    }
 }
 
 #[test]
@@ -390,4 +427,112 @@ fn before_the_first_push_there_is_no_tree_to_query() {
         .run_round(&mut backend, shell.next_deadline())
         .unwrap();
     assert!(pushed(&backend, main).is_ok());
+}
+
+#[test]
+fn the_focus_of_the_tree_follows_the_focus_mark_of_the_view() {
+    let (mut backend, main) = backend();
+    let mut shell = calculator(ITEMS);
+    let before = run_until_idle(&mut shell, &mut backend);
+    let input = node_of(control(&shell, &[0]));
+    let result = node_of(control(&shell, &[1]));
+    // The first push focuses the input, which the view marks as focused.
+    assert_eq!(before[0].output.accessibility[0].1.focus, input);
+    let tree = pushed(&backend, main).unwrap();
+    assert_eq!(tree.focus(), input);
+    assert_eq!(find(tree, Role::TextInput, "Input"), Ok(input));
+
+    // Execute: the application handles `EVALUATE_SELECTION` and moves the
+    // focus mark to the result line. One later push carries the result's
+    // node as the focus, and no node, since no node changed.
+    backend.inject(execute(main, FIRST)).unwrap();
+    let after = run_until_idle(&mut shell, &mut backend);
+    let updates: Vec<_> = after
+        .iter()
+        .flat_map(|end| end.output.accessibility.iter())
+        .collect();
+    let [(pushed_to, update)] = updates.as_slice() else {
+        panic!("one update: {updates:?}");
+    };
+    assert_eq!((*pushed_to, update.focus), (main, result));
+    assert!(update.nodes.is_empty());
+    let tree = pushed(&backend, main).unwrap();
+    assert_eq!(tree.focus(), result);
+    assert_ne!(tree.focus(), input);
+    assert_eq!(find(tree, Role::Status, "Result"), Ok(tree.focus()));
+}
+
+#[test]
+fn focus_leaving_and_entering_the_surface_pushes_nothing_and_keeps_the_focus() {
+    let (mut backend, main, mut shell) = settled(ITEMS);
+    backend.inject(execute(main, FIRST)).unwrap();
+    run_until_idle(&mut shell, &mut backend);
+    let result = node_of(control(&shell, &[1]));
+    let tree = pushed(&backend, main).unwrap().clone();
+    assert_eq!(tree.focus(), result);
+
+    // The surface loses focus, and then gains it with a new focus
+    // generation; the view does not change. The region's root learns each
+    // change and the application rebuilds the view, but the nodes and the
+    // focus stay, so no round pushes an update.
+    let second = Stamp::new(HEADLESS_EPOCH, FocusGen::new(2));
+    let changes = [
+        (
+            PlatformEvent::FocusOut {
+                surface: main,
+                stamp: FIRST,
+            },
+            (FIRST, false),
+        ),
+        (
+            PlatformEvent::FocusIn {
+                surface: main,
+                stamp: second,
+            },
+            (second, true),
+        ),
+    ];
+    for (event, holding) in changes {
+        backend.inject(event).unwrap();
+        let ends = run_until_idle(&mut shell, &mut backend);
+        assert_eq!(shell.runtime().focus(main), Some(holding));
+        for end in &ends {
+            assert!(end.output.accessibility.is_empty());
+        }
+        assert_eq!(pushed(&backend, main).unwrap(), &tree);
+    }
+    assert_eq!(shell.app().told, [false, true]);
+    assert_eq!(pushed(&backend, main).unwrap().focus(), result);
+}
+
+#[test]
+fn the_first_tree_on_a_focused_surface_focuses_the_views_focused_control() {
+    let (mut backend, main) = backend();
+    let mut shell = calculator(ITEMS);
+    // The backend's FocusIn comes before the first view tree: the surface
+    // holds focus when the first tree is built, and the region's root,
+    // which does not exist yet, is not told.
+    let first = shell
+        .run_round(&mut backend, shell.next_deadline())
+        .unwrap();
+    assert_eq!(shell.runtime().focus(main), Some((FIRST, true)));
+    assert!(
+        first
+            .output
+            .record
+            .text()
+            .contains("focus-in surface 1 epoch 1 generation 1 no-region\n")
+    );
+    // The first push focuses the control that the view marks as focused,
+    // not the root.
+    let input = node_of(control(&shell, &[0]));
+    assert_eq!(first.output.accessibility[0].1.focus, input);
+    let tree = pushed(&backend, main).unwrap();
+    assert_eq!(tree.focus(), input);
+    assert_ne!(tree.focus(), tree.root());
+
+    // The region's root is still not told that its surface holds focus.
+    run_until_idle(&mut shell, &mut backend);
+    assert!(shell.app().told.is_empty());
+    assert_eq!(pushed(&backend, main).unwrap().focus(), input);
 }
