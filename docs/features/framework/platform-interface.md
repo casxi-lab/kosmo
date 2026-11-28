@@ -8,7 +8,8 @@ threads or a display, with a clock and input that only its driver gives it;
 the display server backend `kosmo-backend-display` is planned.
 `kosmo-testkit`, in layer F0, holds the conformance suite of the interface,
 which the headless backend passes, the script runner, which drives the
-framework on the headless backend from event scripts, and the call probes of
+framework on the headless backend from event scripts, the query that finds a
+node of an accessibility tree by role and name, and the call probes of
 tests of call relations. `kosmo-platform` depends only on `kosmo-types` and
 on AccessKit 0.25.2, which it re-exports as `kosmo_platform::accesskit` so
 that every crate uses the same version. `kosmo-platform` and the headless
@@ -384,7 +385,10 @@ without `test-hooks`, and those of `hooks.rs` need the hooks. The tests of
    `a_tree_holds_at_most_the_bound_of_nodes`.
 
 The shell's tests on the headless backend, in `tests/shell.rs`, are among
-the [requirements](runtime.md#requirements) of the framework runtime.
+the [requirements](runtime.md#requirements) of the framework runtime, and
+those of the accessibility tree that rounds push, in
+`tests/accessibility.rs`, among the
+[requirements](accessibility.md#requirements) of the accessibility tree.
 
 ## Event scripts
 
@@ -773,8 +777,9 @@ and `a_missing_entry_is_listed`.
   pressure events, and no frame events or presentation feedback other than
   `Released`.
 - The accessibility trees that a backend keeps are connected to no
-  assistive technology, there are no action requests, and queries of a
-  tree by role and name in `kosmo-testkit` are planned.
+  assistive technology, and there are no action requests; tests query a
+  tree by role and name with the query of `kosmo-testkit`, as
+  [accessibility](accessibility.md#queries) describes.
 - Resources are named with `&'static str` names fixed at compile time, and
   the headless backend holds their bytes from its construction.
 - `inject_fault` holds one fault per port at a time, and a fault takes
@@ -810,13 +815,14 @@ cargo test --locked --workspace --features kosmo-testkit/call-probes,kosmo-ui/ca
 The first runs the tests of every crate of `framework/` without features
 from the command line, among them the tests of `kosmo-platform` with its
 test hooks, which `kosmo-testkit` turns on, the tests of scripts, digests
-and probes of `kosmo-testkit`, and `tests/headless.rs` of the headless
-backend without its test hooks. The second builds the headless backend
-with its test hooks and runs, without call probes, the suite in
-`tests/conformance.rs`, the runner's tests in `tests/runner.rs` and
-`tests/frozen.rs`, and the tests of `tests/hooks.rs`, `tests/shell.rs` and
-`tests/headless.rs`. The third, the probe pass, runs every test of
-`framework/` once more with every call probe on, the test of call
+and probes of `kosmo-testkit` and the example of its query, and
+`tests/headless.rs` of the headless backend without its test hooks. The
+second builds the headless backend with its test hooks and runs, without
+call probes, the suite in `tests/conformance.rs`, the runner's tests in
+`tests/runner.rs` and `tests/frozen.rs`, and the tests of `tests/hooks.rs`,
+`tests/shell.rs`, `tests/accessibility.rs` and `tests/headless.rs`. The
+third, the probe pass, runs every test of `framework/` once more with every
+call probe on, the test of call
 relations in `tests/call_relations.rs` among them. The `clippy` step lints
 the same three builds with `--all-targets`, and `framework/` once more
 without `kosmo-testkit` and without test targets, as ordinary builds

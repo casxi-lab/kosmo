@@ -1516,24 +1516,37 @@ Scripts hold input only:
 - Controls produce AccessKit nodes in the accessibility pass, and `kosmo-ui`
   builds one tree per surface, without a schema of its own. Node identifiers are
   derived deterministically from control identities, one to one, and are never
-  reused. Bounding boxes are converted exactly from the [numeric
-  representation](#numeric-representation) to floating point.
+  reused. Bounding boxes, scroll offsets and scroll ranges are converted
+  exactly from the [numeric representation](#numeric-representation) to
+  floating point.
 - `kosmo-platform` is the only crate that depends on AccessKit directly, and it
   re-exports AccessKit; other crates use the same version through the re-export.
 - After the accessibility pass and before presentation, `run` pushes one
   AccessKit `TreeUpdate` through `AccessibilitySink` for each surface that
   changed. The first update holds the whole tree, and focus changes come with
-  the updates. The framework pushes only updates; only the platform side keeps
-  the whole tree.
+  the updates. The framework pushes only updates: it keeps the nodes of each
+  surface's latest update only to work out the next one, and queries read the
+  whole tree that the platform side keeps. After a push that fails, the next
+  update of the surface holds the whole tree again, and the frames of the
+  round wait to be presented.
+- The focus of a tree is the control that the view marks as focused, or the
+  root without one. Whether the surface holds focus is not part of the tree.
 - The number of nodes per surface is bounded; an update beyond it returns
   `Exhausted` and leaves the tree unchanged.
-- In the first release every control has a role and a name. The tree is built
-  but connected to no assistive technology of the system, and there are no
-  action requests.
+- Every control has a role. By default a text leaf is a label named by its
+  text, a scroll container a scroll view, and a row, a column or another leaf
+  a generic container without a name; a control may set its own role, name,
+  value and state. In the first release,
+  each kind of control whose mapping the tests of the accessibility pass check
+  has a role and a name, while containers may stay unnamed; the check that
+  every control of an application has a role and a name comes with the first
+  application, the one-line calculator. The tree is built but connected to no
+  assistive technology of the system, and there are no action requests.
 - Test queries are in `kosmo-testkit`. A test reads the tree that the backend
   kept through `a11y_tree(surface)` and queries it by role and name; no match
   and more than one match are distinct failures. Tests thus query the tree that
-  the platform received.
+  the platform received. [Accessibility](features/framework/accessibility.md)
+  describes the tree, its updates and the queries as they work.
 
 ## Rendering, text and determinism
 
