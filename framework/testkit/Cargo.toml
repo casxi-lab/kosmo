@@ -1,6 +1,6 @@
 [package]
 name = "kosmo-testkit"
-description = "Test support of the framework: the conformance suite of the platform interface, the script runner, pixel digests and call probes"
+description = "Test support of the framework: the conformance suite of the platform interface, the script runner, pixel digests, queries of accessibility trees and call probes"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
