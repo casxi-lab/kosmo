@@ -814,8 +814,8 @@ cargo test --locked --workspace --features kosmo-testkit/call-probes,kosmo-ui/ca
 
 The first runs the tests of every crate of `framework/` without features
 from the command line, among them the tests of `kosmo-platform` with its
-test hooks, which `kosmo-testkit` turns on, the tests of scripts, digests
-and probes of `kosmo-testkit` and the example of its query, and
+test hooks, which `kosmo-testkit` turns on, the tests of scripts, digests,
+probes and queries of `kosmo-testkit` and the example of its query, and
 `tests/headless.rs` of the headless backend without its test hooks. The
 second builds the headless backend with its test hooks and runs, without
 call probes, the suite in `tests/conformance.rs`, the runner's tests in

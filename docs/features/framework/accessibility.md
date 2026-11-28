@@ -361,8 +361,9 @@ or reads the wall clock.
    lacks is not found, two nodes of one role and name are not unique, and
    the two failures differ in value and message; another role or the name
    in another letter case is not found; before the first push there is
-   no tree to query; and a node without a label is not found by an empty
-   name, while `count` is the number of every match. Tests:
+   no tree to query; and a node without a label is found neither by an
+   empty name nor by its value, a label with a space before the name does
+   not match, and `count` is the number of every match. Tests:
    `tests/accessibility.rs`:
    `a_query_finds_the_one_node_of_a_role_and_name`,
    `a_query_for_a_node_that_the_tree_lacks_is_not_found`,
@@ -406,12 +407,14 @@ review rejects a change that rewrites them so.
 
 From the repository root, the first command runs the tests of the
 accessibility pass in `kosmo-ui`, the second those of the shell, the third
-the tests on the headless backend and the last the example of the query:
+the tests on the headless backend, the fourth the unit test of the query
+and the last its example:
 
 ```sh
 cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-ui access::
 cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-ui shell::tests
 cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-backend-headless --features test-hooks --test accessibility
+cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-testkit --lib query
 cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-testkit --doc query
 ```
 

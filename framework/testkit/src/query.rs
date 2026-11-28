@@ -130,15 +130,20 @@ mod tests {
             }
             node
         };
+        // Neither a node without a label whose value is the name nor a
+        // node whose label has a space before the name has the name.
+        let mut unlabelled = item(None);
+        unlabelled.set_value("1+2 = 3");
         let mut list = Node::new(Role::List);
-        list.set_children(vec![NodeId(2), NodeId(3), NodeId(4), NodeId(5)]);
+        list.set_children(vec![NodeId(2), NodeId(3), NodeId(4), NodeId(5), NodeId(6)]);
         let tree = AccessibilityTree::new(TreeUpdate {
             nodes: vec![
                 (NodeId(1), list),
-                (NodeId(2), item(None)),
+                (NodeId(2), unlabelled),
                 (NodeId(3), item(Some("1+2 = 3"))),
                 (NodeId(4), item(Some("1+2 = 3"))),
                 (NodeId(5), item(Some("1+2 = 3"))),
+                (NodeId(6), item(Some(" 1+2 = 3"))),
             ],
             tree: Some(TreeInfo::new(NodeId(1))),
             tree_id: TreeId::ROOT,
