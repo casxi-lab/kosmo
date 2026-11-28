@@ -5,11 +5,11 @@ tree: in each round in which a surface has a layout, its accessibility
 pass gives every control an AccessKit node and works out, for each
 surface, the update from the tree that the platform last took to the new
 one. The shell pushes the updates through the platform interface, the
-backend keeps the whole tree of each surface, and tests find the nodes of
-that tree by role and name with the query of `kosmo-testkit`, so they
-query what the platform received rather than positions on the screen. The
-tree is connected to no assistive technology of the system, and there are
-no action requests.
+headless backend keeps the whole tree of each surface, and tests find the
+nodes of that tree by role and name with the query of `kosmo-testkit`, so
+they query what the platform received rather than positions on the screen.
+The tree is connected to no assistive technology of the system, and there
+are no action requests.
 
 AccessKit 0.25.2 is the node model: `kosmo-platform` depends on it, without
 any of its features, and re-exports it as `kosmo_platform::accesskit`, and
@@ -103,17 +103,17 @@ assert_eq!(
 
 The tree of a surface has one node for each control of the control tree,
 and the root of the control tree is its root; the framework adds no
-window node, so the bound of nodes of a tree, `MAX_A11Y_NODES`, 4,096,
-equals the bound of controls, `MAX_WIDGETS`. A node is an AccessKit
-`Node`, without a schema of its own. The identifier of a control's node is
-its `WidgetId` as one `u64`, `NodeId(id.to_bits())`: nodes and controls
-correspond one to one, a control keeps its node's identifier while it
-keeps its identity, and the identifier of a removed control never comes
-back, since removing a control increases its slot's generation and a slot
-at its last generation is retired, as [the control
-tree](runtime.md#the-control-tree) describes. The tree identifier of every
-update is `TreeId::ROOT`, and the tree information that an update holds
-names only the root, no toolkit.
+window node, since the bound of nodes of a tree, `MAX_A11Y_NODES`, 4,096,
+equals the bound of controls, `MAX_WIDGETS`, and one node more than the
+controls could pass it. A node is an AccessKit `Node`, without a schema of
+its own. The identifier of a control's node is its `WidgetId` as one
+`u64`, `NodeId(id.to_bits())`: nodes and controls correspond one to one, a
+control keeps its node's identifier while it keeps its identity, and the
+identifier of a removed control never comes back, since removing a control
+increases its slot's generation and a slot at its last generation is
+retired, as [the control tree](runtime.md#the-control-tree) describes. The
+tree identifier of every update is `TreeId::ROOT`, and the tree
+information that an update holds names only the root, no toolkit.
 
 The runtime has one control tree for all surfaces, so the trees of two
 surfaces have the same nodes, which differ only in what the layout of each
@@ -288,8 +288,9 @@ nor on AccessKit directly, and `kosmo-sdk` does not re-export it.
   one-line calculator `kosmo-calc`, which is planned.
 - Relation attributes are pushed as the entry wrote them, and nothing
   checks that they name nodes of the tree.
-- `kosmo-testkit` is not an export crate, so only crates of `framework/`
-  can query trees; the tests of `desktop/` cannot yet.
+- `kosmo-testkit` is not an export crate, and `desktop/` depends on
+  `framework/` only through its export crates, so the tests of `desktop/`
+  cannot query trees.
 
 ## Requirements
 
@@ -321,7 +322,9 @@ or reads the wall clock.
    `a_scroll_container_gives_its_offset_and_range_and_moves_its_content`,
    `a_result_line_has_its_value_and_becomes_busy`,
    `a_list_names_its_items_in_order_and_takes_a_new_one`,
-   `a_button_is_named_and_becomes_disabled_without_actions`.
+   `a_button_is_named_and_becomes_disabled_without_actions`. The first
+   test checks that the first update is whole, and requirement 3 checks
+   every first update.
 2. A round without a layout pass gives no update, and the next round with
    one pushes only what changed meanwhile. Test:
    `access::tests::a_round_without_a_layout_pass_gives_no_update_and_keeps_the_pushed_tree`.
@@ -395,7 +398,9 @@ allowlist of `framework/` admits AccessKit and its one dependency, uuid,
 only as dependencies that `kosmo-platform` brings in. So a direct
 dependency of another crate on AccessKit, a feature of it or a package of
 an AccessKit platform adapter fails the check, as [the fetch and deps
-steps](../../../CONTRIBUTING.md#the-fetch-and-deps-steps) describe.
+steps](../../../CONTRIBUTING.md#the-fetch-and-deps-steps) describe; the
+deps step prints the allow entries that would admit such a change, and
+review rejects a change that rewrites them so.
 
 ## Running the tests
 
