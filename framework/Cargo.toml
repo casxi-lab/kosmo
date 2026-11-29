@@ -28,6 +28,7 @@ rust-version = "1.99"
 [workspace.dependencies]
 accesskit = { version = "=0.25.2", default-features = false }
 kalyx = "=0.1.0"
+kosmo-backend-headless = { path = "backend-headless", version = "=0.1.0-dev.1" }
 kosmo-controls = { path = "controls", version = "=0.1.0-dev.1" }
 kosmo-jobs = { path = "jobs", version = "=0.1.0-dev.1" }
 kosmo-math-controls = { path = "math-controls", version = "=0.1.0-dev.1" }

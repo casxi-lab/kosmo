@@ -5,9 +5,11 @@
 //! outputs to the line and keeps it with its outcome. The module also
 //! builds lines directly, runs rounds that lay a surface out and draw it
 //! with the table of design tokens and the font set of the two bundled
-//! fonts, and gives key events.
+//! fonts, and gives key events; the module `script` runs the event scripts.
 
 #![allow(dead_code, reason = "each test file uses part of the support")]
+
+pub mod script;
 
 use kosmo_controls::State;
 use kosmo_math_controls::{Edit, Formula};

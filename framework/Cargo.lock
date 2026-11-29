@@ -413,10 +413,12 @@ dependencies = [
 name = "kosmo-math-controls"
 version = "0.1.0-dev.1"
 dependencies = [
+ "kosmo-backend-headless",
  "kosmo-controls",
  "kosmo-math-model",
  "kosmo-platform",
  "kosmo-render",
+ "kosmo-testkit",
  "kosmo-text",
  "kosmo-types",
  "kosmo-ui",
