@@ -360,9 +360,12 @@ impl<A: App> Control<A> for Formula<A::Message> {
             })
         };
         if glyphs.len() != self.cells.len() {
-            // Every cell is one character of Fira Mono, which shapes into
-            // one glyph; text that shaped otherwise is drawn as it was laid
-            // out, without marks or cursor.
+            // Not reached: every cell is one character of Fira Mono, which
+            // shapes each character of a line and U+25A1 into one glyph.
+            // Text that shaped otherwise is drawn without marks or cursor,
+            // its glyphs paired with the cells in order, so glyphs beyond
+            // the cells or paired with the end of the line are left out,
+            // and the placeholder of a hole is drawn as its glyph.
             let all = [Mark::Char, Mark::Box, Mark::Bar, Mark::Bracket];
             if let Some(run) = run(&all, ink) {
                 cx.draw(run);

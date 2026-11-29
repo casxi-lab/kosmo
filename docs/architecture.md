@@ -1752,9 +1752,10 @@ pub trait Rasterizer {
   characters of the interface strings that
   `framework/text/tests/data/interface-strings.txt` lists for it, which a test
   of `kosmo-text` checks against that font. Fira Sans has no `□` (U+25A1),
-  so the formula editing control draws a hole as a rectangle and no interface
-  string contains `□`. Fira Mono has no `∆` (U+2206) and no `⋅` (U+22C5), and
-  monospaced interface strings do not use them.
+  so no interface string contains `□`; the formula editing control lays its
+  line out in Fira Mono and draws its holes as shapes, never as the glyph of
+  U+25A1. Fira Mono has no `∆` (U+2206) and no `⋅` (U+22C5), and monospaced
+  interface strings do not use them.
 
 Fonts are loaded through the platform interface:
 

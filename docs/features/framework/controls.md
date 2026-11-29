@@ -143,8 +143,9 @@ of the glyphs that the layout pass gives:
 
 - The cell of a hole or of the end of the line holds a placeholder
   character, U+25A1 or the `)` of a missing right bracket, for its place
-  in the layout; the control draws its own mark there and never the glyph
-  of U+25A1, which Fira Sans does not have.
+  in the line, which the control lays out in Fira Mono; the control draws
+  its own mark there, a shape for a missing operand, the empty line or a
+  missing operator, and never the glyph of U+25A1.
 - The cursor is a filled rectangle in `ColorToken::Accent`, as wide as
   `Space::Xs` and as high as the line, centred on the left edge of the
   first cell at its place, so in front of the holes there, and kept inside
@@ -186,8 +187,9 @@ line of text:
 - The text after the colon is bounded by `MAX_VIEW_BYTES`, 4,096 bytes: a
   longer text keeps its longest beginning that ends on a UTF-8 character
   boundary within 4,096 bytes, followed by ` ... (L bytes)` with its length
-  `L`, as `DisplayItem::render_within` renders it. The display model holds
-  up to `MAX_DISPLAY_BYTES`, 65,536 bytes, of text, which
+  `L`, as `DisplayItem::render_within` renders it; the bound applies to the
+  result's own text before escaping, and `L` is its length. The display
+  model holds up to `MAX_DISPLAY_BYTES`, 65,536 bytes, of text, which
   `DisplayItem::render` shows, as the [line-mode
   terminal](../desktop/line-mode-terminal.md#output) does; the view shows
   fewer so that every glyph of a result fits one display list.
@@ -235,9 +237,10 @@ describes the files and the commands that write and verify them.
 
 ## Limits
 
-- The result view shows at most 4,096 bytes of a result's text; the rest
-  of a longer result cannot be shown, selected, expanded or copied in the
-  view, and there is no typeset form of a result.
+- The result view shows at most 4,096 bytes of a result's text, a bound
+  that applies to the result's own text before escaping; the rest of a
+  longer result cannot be shown, selected, expanded or copied in the view,
+  and there is no typeset form of a result.
 - The formula editing control handles only the four commands of its keys:
   there is no key to move to the start or the end of the line, to select
   or to delete forwards, the selection of a line is not drawn and the

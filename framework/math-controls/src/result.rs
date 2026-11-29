@@ -12,7 +12,8 @@ use kosmo_ui::{App, ColorToken, Control, DrawContext, Font, FontSize, Kind, Node
 /// that the result view shows. A longer text keeps its longest beginning
 /// that ends on a UTF-8 character boundary within that many bytes,
 /// followed by ` ... (L bytes)` with its length `L`, as
-/// `DisplayItem::render_within` renders it.
+/// `DisplayItem::render_within` renders it. The bound applies to the
+/// result's own text before escaping, and `L` is its length.
 ///
 /// The bound is smaller than the display model's `MAX_DISPLAY_BYTES`, so
 /// that every glyph of a result fits one display list: a rendering of
