@@ -188,7 +188,8 @@ line breaking, glyph cache, pixel goldens and the coverage of the interface
 strings, of the platform interface
 with its test hooks, of formula conversion with the kalyx runner, of the
 Scratchpad, of the framework core, with its layout tree and pixel
-goldens, of the basic controls, of the headless backend with its test hooks, the conformance
+goldens, of the basic controls, with their layout tree and pixel goldens,
+of the headless backend with its test hooks, the conformance
 suite, the shell and the script runner, of the event scripts, the pixel
 digests and the call probes of the test support, of the facade and of the
 shared types, and the last runs the repository checks. No version has

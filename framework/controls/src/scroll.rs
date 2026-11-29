@@ -18,9 +18,10 @@ use crate::State;
 /// children along its own axis, so a view under a column, for `Axis::Y`,
 /// or under a row, for `Axis::X`, is as long as its content and keeps the
 /// offset zero: it scrolls where its parent limits its length, as at the
-/// root of a surface or, for `Axis::Y`, under a row. Further children take
-/// no room. After the layout pass of a round, the view keeps the offset in
-/// its presentation state, where [`State::offset`] reads it, so the state
+/// root of a surface or under a stack of the other axis: a row for
+/// `Axis::Y`, a column for `Axis::X`. Further children take no room. After
+/// the layout pass of a round, the view keeps the offset in its
+/// presentation state, where [`State::offset`] reads it, so the state
 /// holds the offset that the container shows, also for a request beyond
 /// the range. A request whose absolute value exceeds `MAX_LAYOUT_INPUT`
 /// makes the layout of the whole surface fail with
