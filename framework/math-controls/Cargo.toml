@@ -1,0 +1,15 @@
+[package]
+name = "kosmo-math-controls"
+description = "Math controls of the framework: the one-line formula editing control and the result view"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+kosmo-math-model.workspace = true
+kosmo-ui.workspace = true
+
+[lints]
+workspace = true

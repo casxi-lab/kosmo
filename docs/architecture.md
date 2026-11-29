@@ -18,7 +18,9 @@ history and reuse, the display lists, the renderer interface, the rasterizer on
 vello_cpu and the wrapper of transcendental functions in `kosmo-render`, the
 two bundled fonts with their asset manifest, the font set, shaping and line
 breaking and the glyph cache in `kosmo-text`, the SDK facade `kosmo-sdk`,
-which re-exports these crates but `kosmo-render` and `kosmo-text`, part of
+which re-exports these crates but `kosmo-render` and `kosmo-text`, the basic
+controls (labels, lists with their items, scroll views and stacks of rows and
+columns) in `kosmo-controls`, part of
 the shared types in `kosmo-types`: fixed-point geometry, logical time, the focus
 generation and epoch, the keyboard event records, pixel formats, buffer
 descriptions with the conversion of pixels between them, and damage regions, and
@@ -839,6 +841,15 @@ only in these directions:
 - Only the kalyx adapter `kosmo-math-kalyx` depends on kalyx directly: no
   other crate, and not `xtask`, declares the package `kalyx`. Other crates
   reach kalyx only through the adapter.
+- The basic controls `kosmo-controls` depend directly on no crate whose name
+  starts with `kosmo-math-`, in any dependency table; reaching the version
+  module of `kosmo-math-model` through `kosmo-ui`, which depends on it, is
+  allowed. The math controls `kosmo-math-controls` depend on neither
+  `kosmo-jobs`, nor `kosmo-math-kalyx`, nor kalyx, directly or through other
+  crates: none of them is a dependency of theirs of any kind, nor a normal
+  or build dependency, optional ones included, of a crate that they reach in
+  this way. The dev-dependencies of their dependencies do not count, since
+  Cargo does not build them.
 
 The layout table, `layout.toml`, states these rules for each workspace: its
 layers, the workspaces it uses, and its target platforms, for which
@@ -864,10 +875,11 @@ Crates and workspaces appear with their first code. So far `display/` exists,
 with the shared types `kosmo-types`, `framework/`, with the libraries
 `kosmo-math-model`, `kosmo-jobs`, `kosmo-render`, `kosmo-platform`,
 `kosmo-testkit`, `kosmo-text`, `kosmo-math-kalyx`, `kosmo-ui`,
-`kosmo-backend-headless` and `kosmo-scratchpad` and the facade `kosmo-sdk`,
-and `desktop/`, with the program `kosmo`. A change that adds a crate
-registers it in the table, and the first crate of a workspace adds
-the workspace root. The layout step of `cargo xtask check` enforces this layout
+`kosmo-backend-headless`, `kosmo-controls`, `kosmo-math-controls`, which
+holds no control yet, and `kosmo-scratchpad` and the facade `kosmo-sdk`, and
+`desktop/`, with the program `kosmo`. A change that
+adds a crate registers it in the table, and the first crate of a workspace
+adds the workspace root. The layout step of `cargo xtask check` enforces this layout
 on the tracked files, and the deps step on what Cargo resolves; Contributing
 describes the checks of [the layout step](../CONTRIBUTING.md#the-layout-step)
 and of [the fetch and deps steps](../CONTRIBUTING.md#the-fetch-and-deps-steps)

@@ -392,10 +392,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "kosmo-controls"
+version = "0.1.0-dev.1"
+dependencies = [
+ "kosmo-platform",
+ "kosmo-render",
+ "kosmo-text",
+ "kosmo-types",
+ "kosmo-ui",
+]
+
+[[package]]
 name = "kosmo-jobs"
 version = "0.1.0-dev.1"
 dependencies = [
  "kosmo-math-model",
+]
+
+[[package]]
+name = "kosmo-math-controls"
+version = "0.1.0-dev.1"
+dependencies = [
+ "kosmo-math-model",
+ "kosmo-ui",
 ]
 
 [[package]]

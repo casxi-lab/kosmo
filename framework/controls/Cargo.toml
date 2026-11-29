@@ -1,0 +1,20 @@
+[package]
+name = "kosmo-controls"
+description = "Basic controls of the framework: labels, lists with their items, scroll views and stacks of rows and columns"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+kosmo-platform.workspace = true
+kosmo-types.workspace = true
+kosmo-ui.workspace = true
+
+[dev-dependencies]
+kosmo-render.workspace = true
+kosmo-text.workspace = true
+
+[lints]
+workspace = true

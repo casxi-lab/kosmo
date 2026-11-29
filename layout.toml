@@ -21,12 +21,16 @@
 # layout step requires them as they are written here: changing them
 # changes those rules. The layout step also lets no crate other than the
 # kalyx adapter kosmo-math-kalyx, and not the tool workspace xtask, declare
-# the package kalyx. The name of a crate's directory, the last part of its
-# path, is the crate name without the prefix `kosmo-`, or the whole name
-# when it does not start with the prefix, as `ui` for kosmo-ui and `kosmo`
-# for the program: crate names keep the prefix for publishing, and
-# directories need not. Every path is relative to the repository root and
-# written without `.`, `..` or a trailing `/`.
+# the package kalyx; keeps the basic controls kosmo-controls from declaring
+# a crate whose name starts with kosmo-math-; and keeps kosmo-jobs,
+# kosmo-math-kalyx and the package kalyx out of what the math controls
+# kosmo-math-controls depend on, directly or through the normal and build
+# dependencies of other crates. The name of a crate's directory, the last
+# part of its path, is the crate name without the prefix `kosmo-`, or the
+# whole name when it does not start with the prefix, as `ui` for kosmo-ui
+# and `kosmo` for the program: crate names keep the prefix for publishing,
+# and directories need not. Every path is relative to the repository root
+# and written without `.`, `..` or a trailing `/`.
 #
 # `targets` are the target platforms, at least one and each once, for which
 # the fetch and deps steps resolve the dependencies of the workspace.
@@ -265,6 +269,22 @@ export = false
 pure-core = false
 publish = false
 same-layer = ["kosmo-ui"]
+
+[crates.kosmo-controls]
+path = "framework/controls"
+layer = "F2"
+export = false
+pure-core = false
+publish = false
+deterministic = true
+
+[crates.kosmo-math-controls]
+path = "framework/math-controls"
+layer = "F2"
+export = false
+pure-core = false
+publish = false
+deterministic = true
 
 [crates.kosmo-scratchpad]
 path = "framework/scratchpad"

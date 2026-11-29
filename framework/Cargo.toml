@@ -5,7 +5,9 @@
 resolver = "3"
 members = [
     "backend-headless",
+    "controls",
     "jobs",
+    "math-controls",
     "math-kalyx",
     "math-model",
     "platform",
@@ -26,7 +28,9 @@ rust-version = "1.99"
 [workspace.dependencies]
 accesskit = { version = "=0.25.2", default-features = false }
 kalyx = "=0.1.0"
+kosmo-controls = { path = "controls", version = "=0.1.0-dev.1" }
 kosmo-jobs = { path = "jobs", version = "=0.1.0-dev.1" }
+kosmo-math-controls = { path = "math-controls", version = "=0.1.0-dev.1" }
 kosmo-math-kalyx = { path = "math-kalyx", version = "=0.1.0-dev.1" }
 kosmo-math-model = { path = "math-model", version = "=0.1.0-dev.1" }
 kosmo-platform = { path = "platform", version = "=0.1.0-dev.1" }
