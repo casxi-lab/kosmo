@@ -784,6 +784,39 @@ fn the_math_controls_reach_through_optional_and_build_dependencies_but_not_dev_o
 }
 
 #[test]
+fn rejects_kalyx_declared_by_the_math_controls_under_both_rules() {
+    let found = controls_with(|files| {
+        append(
+            files,
+            "framework/math-controls/Cargo.toml",
+            "kalyx.workspace = true\n",
+        );
+    });
+    assert_eq!(
+        found,
+        [
+            "framework/math-controls/Cargo.toml: [dependencies] kalyx: declares the package kalyx, which only the kalyx adapter kosmo-math-kalyx may declare".to_string(),
+            reaches("[dependencies] kalyx", "kosmo-math-controls -> kalyx"),
+        ]
+    );
+}
+
+#[test]
+fn rejects_a_math_crate_in_the_build_dependencies_of_the_basic_controls() {
+    let found = controls_with(|files| {
+        append(
+            files,
+            "framework/controls/Cargo.toml",
+            "\n[build-dependencies]\nkosmo-math-model.workspace = true\n",
+        );
+    });
+    assert_eq!(
+        found,
+        [names_a_math_crate("[build-dependencies] kosmo-math-model")]
+    );
+}
+
+#[test]
 fn a_core_library_may_not_use_standard_io() {
     let found = problems_with(|files| append(files, RENDER_LIB, "use std::io::Write;\n"));
     assert_eq!(
