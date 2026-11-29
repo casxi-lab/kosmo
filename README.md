@@ -140,10 +140,10 @@ AccessKit nodes, whose updates the shell pushes through the platform
 interface, `kosmo-controls`, the basic
 [controls](docs/features/framework/controls.md) (labels, lists with their
 items, scroll views and stacks of rows and columns) from which applications
-build their views, `kosmo-math-controls`, the math controls: the formula
+build their views, `kosmo-math-controls`, the math controls (the formula
 editing control, which shows a line of formula input with its holes and
 cursor and turns key presses into edits of the line, and the result view,
-which shows the current or stale result of a result slot, the headless
+which shows the current or stale result of a result slot), the headless
 backend `kosmo-backend-headless`, which implements
 the platform interface without threads or a display, with a clock and input
 that only its driver gives it, `kosmo-testkit`, test support with the

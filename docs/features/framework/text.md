@@ -245,10 +245,12 @@ A change that adds a string to the interface, or a character to a string,
 also adds the string to the group of the font that shows it in this file,
 in the same change. There is no fallback, so a character that the font
 lacks would be drawn as the font's `.notdef` glyph. Fira Sans has no `□`
-(U+25A1), so the formula editing control draws a hole as a rectangle. Fira
-Mono has no `∆` (U+2206) and no `⋅` (U+22C5), so monospaced strings do not
-use them. A string that needs a character that its font lacks is worded
-without that character. Adding or replacing a font is a design change.
+(U+25A1), so no interface string contains `□`; the formula editing control
+lays its line out in Fira Mono and draws its own mark for each hole, never
+the glyph of U+25A1. Fira Mono has no `∆` (U+2206) and no `⋅` (U+22C5), so
+monospaced strings do not use them. A string that needs a character that
+its font lacks is worded without that character. Adding or replacing a font
+is a design change.
 
 ## Pixel goldens
 

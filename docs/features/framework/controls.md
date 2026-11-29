@@ -246,10 +246,11 @@ describes the files and the commands that write and verify them.
   or to delete forwards, the selection of a line is not drawn and the
   cursor does not blink. An invalid line has no holes to draw.
 - The control always lays its line out in Fira Mono, whose cells have one
-  advance, and draws the holes as shapes rather than glyphs; the sizes of
-  the shapes are fixed in pixels and in parts of the font size, and the
-  width of the cursor is that of `Space::Xs` in `TOKENS`, not in the table
-  of a round.
+  advance, and draws a missing operand, the empty line and a missing
+  operator as shapes and a missing right bracket as a grey `)`, never the
+  glyph of U+25A1; the sizes of the shapes are fixed in pixels and in parts
+  of the font size, and the width of the cursor is that of `Space::Xs` in
+  `TOKENS`, not in the table of a round.
 - No key scrolls a scroll view: the minimal key map has no command to
   scroll, and the scroll view binds no key, so only its request moves it.
 - A vertical scroll view in a column, or a horizontal one in a row, does
@@ -406,10 +407,16 @@ clock.
 12. The drawings of the result view over the current value `1/2`, over the
     current division by zero at the items 3..6 and over the value `1/2`
     stale after a change of the settings version match their goldens byte
-    for byte. Tests: `kosmo-math-controls` `tests/golden.rs`:
+    for byte, and drawing each scene of both controls twice through one font
+    set gives its golden; the golden directory holds the golden of each
+    scene and no other file, and a golden that differs fails with the first
+    difference. Tests: `kosmo-math-controls` `tests/golden.rs`:
     `a_current_value_matches_its_golden`,
     `a_current_error_matches_its_golden`,
-    `a_stale_result_matches_its_golden`.
+    `a_stale_result_matches_its_golden`,
+    `every_scene_drawn_twice_through_one_font_set_gives_its_golden`,
+    `every_scene_has_its_golden_and_the_directory_no_other_file`,
+    `a_golden_that_differs_from_its_scene_fails_with_the_first_difference`.
 13. A value whose text is 82,958 bytes long, beginning with the display
     text of `(x+1)^600` expanded, shows its first 4,096 bytes followed by
     ` ... (82958 bytes)`; the round draws one frame without an error of
@@ -422,6 +429,7 @@ clock.
     `kosmo-math-model` `display::tests::`
     `a_rendering_within_a_bound_shows_text_up_to_it_whole`,
     `a_rendering_within_a_bound_cuts_longer_text_and_states_its_length`,
+    `a_rendering_within_a_bound_cuts_text_one_byte_longer_than_it`,
     `a_rendering_within_a_bound_cuts_on_a_character_boundary`,
     `the_rendering_is_the_rendering_within_the_bound_of_the_model`.
 14. The name of a parameter with U+0085 and U+202E shows as `\u{85}` and
