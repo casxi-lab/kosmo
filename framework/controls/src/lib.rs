@@ -90,7 +90,7 @@
 //!     }
 //! }
 //!
-//! // A title above a scroll view over the list of past results.
+//! // A scroll view over a title and the list of past results.
 //! struct History {
 //!     entries: Vec<String>,
 //! }
@@ -100,21 +100,22 @@
 //!     type Port = NoJobs;
 //!     fn update(&mut self, _: Message<Self>, _: &mut Out<Self>) {}
 //!     fn view(&self) -> View<Part> {
-//!         let mut list = View::new(Key::new(0), Part::List(List::new("History").spacing(Space::S)));
+//!         let mut list = View::new(Key::new(1), Part::List(List::new("History").spacing(Space::S)));
 //!         for (key, entry) in (0..).zip(&self.entries) {
 //!             list.push(View::new(Key::new(key), Part::Item(ListItem::new(entry.as_str()))));
 //!         }
-//!         let scroll = ScrollView::new(Axis::Y, "History").request(Fx::from_units(1920));
-//!         View::new(Key::new(0), Part::Stack(Stack::column().spacing(Space::M)))
+//!         let column = View::new(Key::new(0), Part::Stack(Stack::column().spacing(Space::M)))
 //!             .child(View::new(Key::new(0), Part::Label(Label::new("Results"))))
-//!             .child(View::new(Key::new(1), Part::Scroll(scroll)).child(list))
+//!             .child(list);
+//!         let scroll = ScrollView::new(Axis::Y, "History").request(Fx::from_units(1920));
+//!         View::new(Key::new(0), Part::Scroll(scroll)).child(column)
 //!     }
 //! }
 //!
 //! let mut app = History { entries: vec!["1+2 = 3".to_string(), "2*3 = 6".to_string()] };
 //! let mut runtime = Runtime::new();
 //! runtime.round(&mut app, Input::new(MonoTime::ZERO)).finish(&app);
-//! // The stack, the label, the scroll view, the list and its two items.
+//! // The scroll view, the stack, the label, the list and its two items.
 //! assert_eq!(runtime.tree().len(), 6);
 //! ```
 //!
