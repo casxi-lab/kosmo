@@ -191,7 +191,7 @@ strings, of the platform interface
 with its test hooks, of formula conversion with the kalyx runner, of the
 Scratchpad, of the framework core, with its layout tree and pixel
 goldens, of the basic controls, with their layout tree and pixel goldens,
-of the formula editing control, with its event scripts,
+of the formula editing control, with its event scripts and pixel goldens,
 of the headless backend with its test hooks, the conformance
 suite, the shell and the script runner, of the event scripts, the pixel
 digests and the call probes of the test support, of the facade and of the

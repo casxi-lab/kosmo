@@ -285,10 +285,10 @@ the text form of their display lists, and the 9 cases of line breaking of
 goldens.
 
 These commands, from the repository root, write the goldens of every
-crate with goldens, `kosmo-render`, `kosmo-text`, `kosmo-ui` and
-`kosmo-controls`, and their manifests again, and draw them again into
-`framework/target/golden/<package>/` and compare each digest with
-`MANIFEST`, changing no tracked file:
+crate with goldens, `kosmo-render`, `kosmo-text`, `kosmo-ui`,
+`kosmo-controls` and `kosmo-math-controls`, and their manifests again, and
+draw them again into `framework/target/golden/<package>/` and compare each
+digest with `MANIFEST`, changing no tracked file:
 
 ```sh
 cargo xtask golden

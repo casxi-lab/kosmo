@@ -5,10 +5,12 @@
 //! outputs to the line and keeps it with its outcome. The module also
 //! builds lines directly, runs rounds that lay a surface out and draw it
 //! with the table of design tokens and the font set of the two bundled
-//! fonts, and gives key events; the module `script` runs the event scripts.
+//! fonts, and gives key events. The module `script` runs the event
+//! scripts, and the module `golden` holds the pixel goldens.
 
 #![allow(dead_code, reason = "each test file uses part of the support")]
 
+pub mod golden;
 pub mod script;
 
 use kosmo_controls::State;
@@ -238,20 +240,36 @@ pub fn press(meaning: KeyMeaning) -> Event {
     key(meaning, 0, KeyAction::Press)
 }
 
-/// A runtime after its rounds, with the application.
+/// A runtime after its rounds, with the application and the size of the
+/// surface in pixels.
 pub struct Ran {
     pub runtime: Runtime<Calc>,
     pub app: Calc,
+    pub width: u32,
+    pub height: u32,
 }
 
 impl Ran {
     /// The first round of a new runtime over `app`, with the surface's
-    /// focus, which lays the surface out with `fonts` and draws it, and
-    /// the round's output.
+    /// focus, which lays the surface of [`WIDTH`] × [`HEIGHT`] pixels out
+    /// with `fonts` and draws it, and the round's output.
     pub fn first(app: Calc, fonts: &mut FontSet) -> Checked<(Ran, Output)> {
+        Ran::first_on(app, WIDTH, HEIGHT, fonts)
+    }
+
+    /// The first round as [`Ran::first`] runs it, on a surface of `width`
+    /// × `height` pixels.
+    pub fn first_on(
+        app: Calc,
+        width: u32,
+        height: u32,
+        fonts: &mut FontSet,
+    ) -> Checked<(Ran, Output)> {
         let mut ran = Ran {
             runtime: Runtime::new(),
             app,
+            width,
+            height,
         };
         let output = ran.round(vec![focus_in()], fonts)?;
         Ok((ran, output))
@@ -260,7 +278,7 @@ impl Ran {
     /// One more round with `events` that lays the surface out and draws
     /// it.
     pub fn round(&mut self, events: Vec<Event>, fonts: &mut FontSet) -> Checked<Output> {
-        let size = PixelSize::new(WIDTH, HEIGHT).ok_or("no surface size")?;
+        let size = PixelSize::new(self.width, self.height).ok_or("no surface size")?;
         let layout = LayoutInput::new(fonts, 0, TOKENS).surface(SURFACE, size);
         let mut input = Input::new(MonoTime::ZERO);
         input.events = events;
