@@ -1,11 +1,12 @@
 //! What the formula editing control draws: every character of the
 //! character set as one glyph of Fira Mono, one advance apart on a line;
-//! the marks of holes and the cursor in their colour tokens; and the same
-//! line drawn twice as the same display list.
+//! the marks of holes and the cursor in their colour tokens; a hole and the
+//! cursor on the second line of a line broken in two drawn on that line;
+//! and the same line drawn twice as the same display list.
 
 mod support;
 
-use kosmo_render::{Command, DisplayList};
+use kosmo_render::{Command, DisplayList, PathElement};
 use kosmo_types::Fx;
 use kosmo_ui::{ColorToken, Output, TOKENS};
 use support::{Calc, Checked, Ran, font_set, typed};
@@ -130,6 +131,74 @@ fn holes_draw_their_marks_and_the_cursor_its_rectangle() -> Checked {
             ("stroke", Some(ColorToken::TextSecondary)),
             ("fill", Some(ColorToken::Accent))
         ]
+    );
+    Ok(())
+}
+
+#[test]
+fn a_hole_and_the_cursor_on_the_second_line_are_drawn_on_that_line() -> Checked {
+    // The line is longer than the surface, so the text is broken after
+    // the space in front of `5`: the missing operand at the end, and the
+    // cursor in front of it, are on the second line.
+    let mut fonts = font_set()?;
+    let (_, output) = Ran::first(Calc::over(typed("1 + 2 + 3 + 4 + 5 +")?), &mut fonts)?;
+    let commands = drawn(frame(&output)?);
+    let mut baselines: Vec<Fx> = commands
+        .iter()
+        .filter_map(|command| match command {
+            Command::Glyphs { glyphs, .. } => Some(glyphs.iter().map(|glyph| glyph.origin.y)),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    baselines.dedup();
+    let &[first, second] = baselines.as_slice() else {
+        return Err(format!("not two lines: {baselines:?}"));
+    };
+    assert!(first < second, "{baselines:?}");
+    // The outline of the missing operand lies between the two baselines,
+    // down to the second.
+    let outlines: Vec<Vec<Fx>> = commands
+        .iter()
+        .filter_map(|command| match command {
+            Command::StrokePath { path, .. } => Some(
+                path.elements()
+                    .iter()
+                    .filter_map(|element| match element {
+                        PathElement::MoveTo(point) | PathElement::LineTo(point) => Some(point.y),
+                        _ => None,
+                    })
+                    .collect(),
+            ),
+            _ => None,
+        })
+        .collect();
+    let [outline] = outlines.as_slice() else {
+        return Err(format!("not one outline: {outlines:?}"));
+    };
+    assert!(
+        outline.iter().all(|y| first < *y && *y <= second),
+        "{outline:?} not between {first:?} and {second:?}"
+    );
+    // The cursor starts below the first baseline and reaches across the
+    // second.
+    let accent = TOKENS.color(ColorToken::Accent);
+    let cursors: Vec<(Fx, Fx)> = commands
+        .iter()
+        .filter_map(|command| match command {
+            Command::FillRect { rect, color } if *color == accent => {
+                let top = rect.origin().y;
+                Some((top, top.checked_add(rect.size().height())?))
+            }
+            _ => None,
+        })
+        .collect();
+    let &[(top, bottom)] = cursors.as_slice() else {
+        return Err(format!("not one cursor: {cursors:?}"));
+    };
+    assert!(
+        first < top && top <= second && second < bottom,
+        "the cursor from {top:?} to {bottom:?} is not on the line of {second:?}"
     );
     Ok(())
 }

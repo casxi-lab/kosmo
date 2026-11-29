@@ -1,7 +1,8 @@
 //! The result view in a round: the text that it shows of each kind of
 //! result and its colour token, the bound of a long result, the escape of
 //! control characters, an empty slot, a stale error beside the formula
-//! editing control, and its accessibility node.
+//! editing control, and its accessibility node, named by the name that the
+//! view gives it.
 
 mod support;
 
@@ -16,7 +17,7 @@ use support::results::{
     after_one_insertion, control_characters, division_by_zero, iteration_limit, long_value,
     long_value_shown, one_half,
 };
-use support::{Calc, Checked, Ran, Shows, font_set, typed};
+use support::{Calc, Checked, Names, Ran, Shows, font_set, typed};
 
 /// The width of the surface of the rounds, in pixels: wide enough for each
 /// result but the long one on one line.
@@ -297,5 +298,19 @@ fn the_view_is_a_status_named_by_its_name_with_the_text_as_its_value() -> Checke
             Some("value (source 1, settings 0): 1/2".to_string())
         )
     );
+    Ok(())
+}
+
+#[test]
+fn the_node_takes_the_name_that_the_view_gives_the_result_view() -> Checked {
+    let mut app = Calc::with_result(one_half()?, after_one_insertion(0, 0)?, Shows::Result)?;
+    app.names = Names {
+        result: "Answer",
+        ..Names::default()
+    };
+    let mut fonts = font_set()?;
+    let (ran, output) = first_of(app, &mut fonts)?;
+    let (role, name, _) = node(&ran, &output)?;
+    assert_eq!((role, name.as_deref()), (Role::Status, Some("Answer")));
     Ok(())
 }

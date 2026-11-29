@@ -2,8 +2,9 @@
 //! map gives `Left`, `Right`, `Delete` and a character become edits of the
 //! line in the model; submitting and cancelling go on to the application;
 //! repeats move again and releases do nothing; a character outside the
-//! character set is an edit that the line rejects; and a key without a
-//! binding gives no frame.
+//! character set is an edit that the line rejects; a key without a
+//! binding gives no frame; and a command that only bubbles up to the
+//! control from a focused child below it is no edit.
 
 mod support;
 
@@ -11,7 +12,7 @@ use kosmo_math_controls::Edit;
 use kosmo_math_model::Rejected;
 use kosmo_types::{KeyAction, KeyMeaning, NamedKey};
 use kosmo_ui::{CANCEL_JOB, EVALUATE_SELECTION, ViewPass};
-use support::{Calc, Checked, Ran, font_set, key, keys, press, text_of, typed};
+use support::{Calc, Checked, Ran, Shows, font_set, key, keys, press, text_of, typed};
 
 #[test]
 fn the_four_keys_of_the_minimal_key_map_become_edits_of_the_line() -> Checked {
@@ -138,5 +139,29 @@ fn a_character_with_ctrl_has_no_binding_and_gives_no_frame() -> Checked {
     assert_eq!(output.view, ViewPass::Skipped);
     assert!(output.frames.is_empty());
     assert!(output.paint_errors.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_command_that_bubbles_up_from_a_focused_child_is_no_edit() -> Checked {
+    let mut fonts = font_set()?;
+    let app = Calc {
+        shows: Shows::FocusedChild,
+        ..Calc::over(typed("12")?)
+    };
+    let (mut ran, _) = Ran::first(app, &mut fonts)?;
+    let formula = ran.formula()?;
+    let tree = ran.runtime.tree();
+    let child = tree.focused().ok_or("no focused control")?;
+    assert_eq!(tree.parent(child), Some(formula));
+    let before = ran.app.line.clone();
+    // The child handles no command, so `Left` reaches the formula editing
+    // control in the bubble phase, which it leaves to the application.
+    let output = ran.round(vec![press(KeyMeaning::Named(NamedKey::LEFT))], &mut fonts)?;
+    assert!(ran.app.edits.is_empty());
+    assert_eq!(ran.app.line, before);
+    let lines = keys(&output);
+    assert_eq!(lines.len(), 1);
+    assert!(lines[0].ends_with(" unhandled kosmo.MoveLeft"), "{lines:?}");
     Ok(())
 }

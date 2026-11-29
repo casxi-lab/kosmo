@@ -4,12 +4,13 @@
 //! the application's control enum delegates every entry. `update` applies
 //! each edit that the control outputs to the line and keeps it with its
 //! outcome. The view can show the result view of the slot instead, or
-//! both in a column. The module also builds lines directly, runs rounds
-//! that lay a surface out and draw it with the table of design tokens and
-//! the font set of the two bundled fonts, and gives key events. The module
-//! `script` runs the event scripts, the module `results` builds the results
-//! that the result view shows, and the module `golden` holds the pixel
-//! goldens.
+//! both in a column, or the formula editing control with a focused child
+//! below it, and it names both controls by the names that the model holds.
+//! The module also builds lines directly, runs rounds that lay a surface
+//! out and draw it with the table of design tokens and the font set of the
+//! two bundled fonts, and gives key events. The module `script` runs the
+//! event scripts, the module `results` builds the results that the result
+//! view shows, and the module `golden` holds the pixel goldens.
 
 #![allow(dead_code, reason = "each test file uses part of the support")]
 
@@ -151,12 +152,34 @@ pub enum Shows {
     /// A column of the focused formula editing control and the result view
     /// below it.
     Both,
+    /// The formula editing control with a child below it, an empty column,
+    /// which is the focused control.
+    FocusedChild,
+}
+
+/// The names that the view gives its controls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Names {
+    /// The name of the formula editing control, `Input` by default.
+    pub formula: &'static str,
+    /// The name of the result view, `Result` by default.
+    pub result: &'static str,
+}
+
+impl Default for Names {
+    fn default() -> Names {
+        Names {
+            formula: "Input",
+            result: "Result",
+        }
+    }
 }
 
 /// The application: the line, the edits that `update` applied to it with
 /// their outcomes, the commands that reached the application, the result
 /// slot of the line's region with the region's current versions and its
-/// latest accepted submission, and what the view shows.
+/// latest accepted submission, what the view shows and the names of its
+/// controls.
 #[derive(Debug, Default)]
 pub struct Calc {
     pub line: EditBuffer,
@@ -166,6 +189,7 @@ pub struct Calc {
     pub current: Versions,
     pub latest: Option<u64>,
     pub shows: Shows,
+    pub names: Names,
 }
 
 impl Calc {
@@ -224,13 +248,15 @@ impl App for Calc {
     }
 
     fn view(&self) -> View<Part> {
-        let formula = || {
-            let formula = Formula::new("Input", &self.line, Msg::Edit);
-            View::new(Key::new(0), Part::Formula(formula)).focused()
+        let unfocused = || {
+            let formula = Formula::new(self.names.formula, &self.line, Msg::Edit);
+            View::new(Key::new(0), Part::Formula(formula))
         };
+        let formula = || unfocused().focused();
         let result = || {
             let shown = self.results.shown(self.current, self.latest.as_ref());
-            View::new(Key::new(1), Part::Result(ResultView::new("Result", shown)))
+            let view = ResultView::new(self.names.result, shown);
+            View::new(Key::new(1), Part::Result(view))
         };
         match self.shows {
             Shows::Formula => formula().region(),
@@ -238,6 +264,9 @@ impl App for Calc {
             Shows::Both => View::new(Key::new(0), Part::Stack(Stack::column()))
                 .child(formula())
                 .child(result())
+                .region(),
+            Shows::FocusedChild => unfocused()
+                .child(View::new(Key::new(1), Part::Stack(Stack::column())).focused())
                 .region(),
         }
     }
@@ -374,6 +403,7 @@ impl Ran {
                 .copied()
                 .ok_or_else(|| "the root has no child".to_string()),
             Shows::Formula | Shows::Result => Ok(root),
+            Shows::FocusedChild => Err("the view shows no result view".to_string()),
         }
     }
 }

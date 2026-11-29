@@ -1,17 +1,23 @@
 //! The accessibility node of the formula editing control in a round's
-//! accessibility pass: a text input named by its name, whose value is the
-//! text of the line with U+25A1 for each hole.
+//! accessibility pass: a text input named by the name that the view gives
+//! it, whose value is the text of the line with U+25A1 for each hole.
 
 mod support;
 
 use kosmo_platform::accesskit::{NodeId, Role};
-use support::{Calc, Checked, Ran, font_set, typed};
+use support::{Calc, Checked, Names, Ran, font_set, typed};
 
 /// The role, the name and the value of the control's node in the first
 /// round over the line `text`.
 fn node_over(text: &str) -> Checked<(Role, Option<String>, Option<String>)> {
+    node_of(Calc::over(typed(text)?))
+}
+
+/// The role, the name and the value of the control's node in the first
+/// round of `app`.
+fn node_of(app: Calc) -> Checked<(Role, Option<String>, Option<String>)> {
     let mut fonts = font_set()?;
-    let (ran, output) = Ran::first(Calc::over(typed(text)?), &mut fonts)?;
+    let (ran, output) = Ran::first(app, &mut fonts)?;
     let [(_, update)] = output.accessibility.as_slice() else {
         return Err(format!("not one update: {:?}", output.accessibility));
     };
@@ -38,6 +44,20 @@ fn the_control_is_a_text_input_named_by_its_name() -> Checked {
             Some("1+2".to_string())
         )
     );
+    Ok(())
+}
+
+#[test]
+fn the_node_takes_the_name_that_the_view_gives_the_control() -> Checked {
+    let app = Calc {
+        names: Names {
+            formula: "Expression",
+            ..Names::default()
+        },
+        ..Calc::over(typed("1+2")?)
+    };
+    let (_, name, _) = node_of(app)?;
+    assert_eq!(name.as_deref(), Some("Expression"));
     Ok(())
 }
 
