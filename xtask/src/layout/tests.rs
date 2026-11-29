@@ -817,6 +817,56 @@ fn rejects_a_math_crate_in_the_build_dependencies_of_the_basic_controls() {
 }
 
 #[test]
+fn rejects_a_math_crate_in_the_dependencies_of_the_basic_controls() {
+    let found = controls_with(|files| {
+        append(
+            files,
+            "framework/controls/Cargo.toml",
+            "kosmo-math-model.workspace = true\n",
+        );
+    });
+    assert_eq!(
+        found,
+        [names_a_math_crate("[dependencies] kosmo-math-model")]
+    );
+}
+
+#[test]
+fn reports_the_whole_shortest_path_from_each_entry_of_the_math_controls() {
+    let found = controls_with(|files| {
+        edit(
+            files,
+            TABLE,
+            "path = \"framework/math-controls\"\n",
+            "path = \"framework/math-controls\"\nsame-layer = [\"kosmo-controls\"]\n",
+        );
+        append(
+            files,
+            "framework/math-controls/Cargo.toml",
+            "kosmo-controls.workspace = true\n",
+        );
+        append(
+            files,
+            "framework/ui/Cargo.toml",
+            "kosmo-jobs.workspace = true\n",
+        );
+    });
+    assert_eq!(
+        found,
+        [
+            reaches(
+                "[dependencies] kosmo-controls",
+                "kosmo-math-controls -> kosmo-controls -> kosmo-ui -> kosmo-jobs"
+            ),
+            reaches(
+                "[dependencies] kosmo-ui",
+                "kosmo-math-controls -> kosmo-ui -> kosmo-jobs"
+            ),
+        ]
+    );
+}
+
+#[test]
 fn a_core_library_may_not_use_standard_io() {
     let found = problems_with(|files| append(files, RENDER_LIB, "use std::io::Write;\n"));
     assert_eq!(
