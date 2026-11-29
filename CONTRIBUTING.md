@@ -491,10 +491,11 @@ The first crate of a workspace also adds the workspace's root manifest,
 
 ### The goldens step and `cargo xtask golden`
 
-A crate with goldens, so far `kosmo-render`, `kosmo-text`, `kosmo-ui` and
-`kosmo-controls`, as `SETS` in `xtask/src/golden.rs` lists them, keeps them
-in its directory `tests/golden/`: one file for each golden, `<name>.px` for
-a pixel golden, which holds a drawn buffer as the [digests
+A crate with goldens, so far `kosmo-render`, `kosmo-text`, `kosmo-ui`,
+`kosmo-controls` and `kosmo-math-controls`, as `SETS` in
+`xtask/src/golden.rs` lists them, keeps them in its directory
+`tests/golden/`: one file for each golden, `<name>.px` for a pixel golden,
+which holds a drawn buffer as the [digests
 rule](docs/architecture.md#determinism-rules) encodes it, or `<name>.tree`
 for a layout tree golden, which holds a layout tree as text, and
 `MANIFEST`, with one line `<digest>  <name>` for each golden of either
@@ -516,13 +517,20 @@ cache over the background colour of the tokens. Those of `kosmo-controls`
 hold the layout tree, named `layout-<kind>`, and the drawing, named
 `<kind>`, of a scene of each of its controls, `<kind>` being the control's
 kind, which a round lays out and draws in the same way on a surface of 120
-by 80 pixels, or of 100 by 50 for the scroll view. A layout tree is UTF-8
-text as `LayoutTree::text` writes it: the line `layout-tree 1`, the format
-and its version, and then one line for each box in preorder, with its
-index, its parent's index, the kind and key of its control, the smallest
-and largest size of its constraint, its position, its size, its baseline,
-its scroll offset, the axes along which it overflows and whether it
-draws, every number an integer, a count, a key or a value in 1/64 pixel.
+by 80 pixels, or of 100 by 50 for the scroll view. Those of
+`kosmo-math-controls` hold the drawings, named `formula-<case>`, of scenes
+of the formula editing control over a line with each kind of hole or with
+the cursor between two items, which a round lays out and draws in the same
+way on a surface of 160 by 24 pixels, and the drawings, named
+`result-<case>`, of scenes of the result view over a current value, a
+current error and a stale value, on a surface of 440 by 24 pixels. A layout
+tree is UTF-8 text as `LayoutTree::text` writes it: the line
+`layout-tree 1`, the format and its version, and then one line for each box
+in preorder, with its index, its parent's index, the kind and key of its
+control, the smallest and largest size of its constraint, its position, its
+size, its baseline, its scroll offset, the axes along which it overflows and
+whether it draws, every number an integer, a count, a key or a value in 1/64
+pixel.
 Names are lowercase letters, digits and `-`, and one name has one file. A
 test refers to a golden by calling `matches_golden` with the name as a
 string literal; the call draws the golden's scene and encodes it in

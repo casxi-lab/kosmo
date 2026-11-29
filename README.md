@@ -96,7 +96,8 @@ expressions and a few commands from standard input and writes exact results,
 such as `2*x` for the derivative of `x^2`, to standard output. Of the features
 above, the parts that it builds on work, as libraries: the editing structure
 of one-line formula input, its conversion into the text that kalyx reads, the
-job layer that runs that text with kalyx, and the Scratchpad's history of
+job layer that runs that text with kalyx, the display model that renders its
+exact results as one line of text, and the Scratchpad's history of
 submissions with the reuse of their inputs and results. The repository holds
 documentation, the kosmo logo, a commit hook, the repository checks, the
 layout table `layout.toml` and three product workspaces. The `display/`
@@ -136,10 +137,13 @@ containers and a drawing pass that each round runs, whose controls take
 their spacings, font sizes and colours from a table of design tokens, and
 with an [accessibility tree](docs/features/framework/accessibility.md) of
 AccessKit nodes, whose updates the shell pushes through the platform
-interface, `kosmo-controls`, the basic controls (labels, lists with their
+interface, `kosmo-controls`, the basic
+[controls](docs/features/framework/controls.md) (labels, lists with their
 items, scroll views and stacks of rows and columns) from which applications
-build their views, `kosmo-math-controls`, which holds no control yet and
-will hold the formula editing control and the result view, the headless
+build their views, `kosmo-math-controls`, the math controls (the formula
+editing control, which shows a line of formula input with its holes and
+cursor and turns key presses into edits of the line, and the result view,
+which shows the current or stale result of a result slot), the headless
 backend `kosmo-backend-headless`, which implements
 the platform interface without threads or a display, with a clock and input
 that only its driver gives it, `kosmo-testkit`, test support with the
@@ -171,6 +175,7 @@ cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-math-kalyx
 cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-scratchpad
 cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-ui
 cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-controls
+cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-math-controls
 cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-backend-headless --features test-hooks
 cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-testkit
 cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-sdk
@@ -181,7 +186,7 @@ cargo xtask check
 The first runs two derivatives and lists the history in the terminal; without
 the pipe, `cargo run --quiet --locked --manifest-path desktop/Cargo.toml -p kosmo`
 reads the lines that you type. The second prints `kosmo` and its version. The
-next fourteen run the tests of the terminal, of the editing structure, of
+next fifteen run the tests of the terminal, of the editing structure, of
 the job layer, of rendering, with its pixel goldens and the wrapper of
 transcendental functions, of the text crate, with its font set, shaping,
 line breaking, glyph cache, pixel goldens and the coverage of the interface
@@ -189,6 +194,8 @@ strings, of the platform interface
 with its test hooks, of formula conversion with the kalyx runner, of the
 Scratchpad, of the framework core, with its layout tree and pixel
 goldens, of the basic controls, with their layout tree and pixel goldens,
+of the math controls, with the event scripts and pixel goldens of the
+formula editing control and the pixel goldens of the result view,
 of the headless backend with its test hooks, the conformance
 suite, the shell and the script runner, of the event scripts, the pixel
 digests and the call probes of the test support, of the facade and of the

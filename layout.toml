@@ -284,6 +284,7 @@ layer = "F2"
 export = false
 pure-core = false
 publish = false
+same-layer = ["kosmo-controls"]
 deterministic = true
 
 [crates.kosmo-scratchpad]

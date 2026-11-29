@@ -305,6 +305,32 @@ impl DisplayItem {
     /// followed by ` ... (L bytes)` with its length `L`. The rendering
     /// depends only on the item and `freshness`.
     pub fn render(&self, freshness: Freshness) -> String {
+        self.render_within(freshness, MAX_DISPLAY_BYTES)
+    }
+
+    /// The item rendered as [`DisplayItem::render`] renders it, with the
+    /// text after the colon bounded by `bound` bytes in place of
+    /// [`MAX_DISPLAY_BYTES`]: a longer text keeps its longest beginning
+    /// that ends on a UTF-8 character boundary within `bound` bytes,
+    /// followed by ` ... (L bytes)` with its length `L`. A view that shows
+    /// fewer bytes than the display model holds renders with its own
+    /// bound.
+    ///
+    /// ```
+    /// use kosmo_math_model::display::{Content, DisplayItem, Freshness};
+    /// use kosmo_math_model::version::Versions;
+    ///
+    /// let item = DisplayItem {
+    ///     versions: Versions::default(),
+    ///     content: Content::Value("1234567/89".to_string()),
+    /// };
+    /// assert_eq!(
+    ///     item.render_within(Freshness::Current, 4),
+    ///     "value (source 0, settings 0): 1234 ... (10 bytes)"
+    /// );
+    /// assert_eq!(item.render_within(Freshness::Current, 10), item.render(Freshness::Current));
+    /// ```
+    pub fn render_within(&self, freshness: Freshness, bound: usize) -> String {
         let head = match self.content {
             Content::Value(_) => "value",
             Content::State(_) => "state",
@@ -316,7 +342,7 @@ impl DisplayItem {
             Freshness::Stale => ", stale",
         };
         let text = self.content.text();
-        let (shown, cut) = bounded(&text);
+        let (shown, cut) = bounded(&text, bound);
         format!(
             "{head} (source {}, settings {}{stale}): {shown}{cut}",
             self.versions.source.get(),
@@ -378,13 +404,13 @@ fn place_of(place: Place) -> String {
     }
 }
 
-/// `text` within [`MAX_DISPLAY_BYTES`], and what follows it: nothing when
-/// it fits, or else its length.
-fn bounded(text: &str) -> (&str, String) {
-    if text.len() <= MAX_DISPLAY_BYTES {
+/// `text` within `bound` bytes, and what follows it: nothing when it fits,
+/// or else its length.
+fn bounded(text: &str, bound: usize) -> (&str, String) {
+    if text.len() <= bound {
         return (text, String::new());
     }
-    let end = text.floor_char_boundary(MAX_DISPLAY_BYTES);
+    let end = text.floor_char_boundary(bound);
     let shown = text.get(..end).unwrap_or_default();
     (shown, format!(" ... ({} bytes)", text.len()))
 }

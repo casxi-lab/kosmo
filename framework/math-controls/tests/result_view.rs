@@ -1,0 +1,316 @@
+//! The result view in a round: the text that it shows of each kind of
+//! result and its colour token, the bound of a long result, the escape of
+//! control characters, an empty slot, a stale error beside the formula
+//! editing control, and its accessibility node, named by the name that the
+//! view gives it.
+
+mod support;
+
+use kosmo_math_controls::{MAX_VIEW_BYTES, ResultView};
+use kosmo_math_model::display::{Content, DisplayItem, Unreadable};
+use kosmo_math_model::version::Versions;
+use kosmo_platform::accesskit::{NodeId, Role};
+use kosmo_render::Command;
+use kosmo_text::FontSet;
+use kosmo_ui::{ColorToken, Output, Shown, TOKENS};
+use support::results::{
+    after_one_insertion, control_characters, division_by_zero, iteration_limit, long_value,
+    long_value_shown, one_half,
+};
+use support::{Calc, Checked, Names, Ran, Shows, font_set, typed};
+
+/// The width of the surface of the rounds, in pixels: wide enough for each
+/// result but the long one on one line.
+const WIDTH: u32 = 1_000;
+
+/// The height of the surface of the rounds, in pixels: high enough for the
+/// formula editing control and the result view in a column.
+const HEIGHT: u32 = 48;
+
+/// The first round of `app` on a surface of [`WIDTH`] × [`HEIGHT`]
+/// pixels.
+fn first_of(app: Calc, fonts: &mut FontSet) -> Checked<(Ran, Output)> {
+    Ran::first_on(app, WIDTH, HEIGHT, fonts)
+}
+
+/// The first round of a view that shows `shows` over a slot that holds
+/// `item`, after the region's versions became `current`.
+fn first(
+    item: DisplayItem,
+    current: Versions,
+    shows: Shows,
+    fonts: &mut FontSet,
+) -> Checked<(Ran, Output)> {
+    first_of(Calc::with_result(item, current, shows)?, fonts)
+}
+
+/// The commands of the one frame of `output`.
+fn commands(output: &Output) -> Checked<&[Command]> {
+    if !output.paint_errors.is_empty() {
+        return Err(format!(
+            "the drawing pass failed: {:?}",
+            output.paint_errors
+        ));
+    }
+    match output.frames.as_slice() {
+        [(_, list, _)] => Ok(list.commands()),
+        _ => Err(format!("not one frame: {:?}", output.record.lines())),
+    }
+}
+
+/// The glyph runs of `commands`, each as its colour token and its number
+/// of glyphs.
+fn runs(commands: &[Command]) -> Vec<(Option<ColorToken>, usize)> {
+    let token = |color| {
+        [
+            ColorToken::Text,
+            ColorToken::TextSecondary,
+            ColorToken::Accent,
+            ColorToken::Error,
+            ColorToken::Background,
+        ]
+        .into_iter()
+        .find(|token| TOKENS.color(*token) == color)
+    };
+    commands
+        .iter()
+        .filter_map(|command| match command {
+            Command::Glyphs { color, glyphs, .. } => Some((token(*color), glyphs.len())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The role, the name and the value of the result view's node in the
+/// round of `output`.
+fn node(ran: &Ran, output: &Output) -> Checked<(Role, Option<String>, Option<String>)> {
+    let [(_, update)] = output.accessibility.as_slice() else {
+        return Err(format!("not one update: {:?}", output.accessibility));
+    };
+    let id = NodeId(ran.result()?.to_bits());
+    let (_, node) = update
+        .nodes
+        .iter()
+        .find(|(node, _)| *node == id)
+        .ok_or_else(|| format!("no node {id:?} in the update"))?;
+    Ok((
+        node.role(),
+        node.label().map(str::to_string),
+        node.value().map(str::to_string),
+    ))
+}
+
+#[test]
+fn each_result_shows_its_rendering_in_the_colour_token_of_its_kind() -> Checked {
+    let one = after_one_insertion(0, 0)?;
+    let cases = [
+        (
+            one_half()?,
+            one,
+            "value (source 1, settings 0): 1/2",
+            ColorToken::Text,
+        ),
+        (
+            division_by_zero()?,
+            Versions::default(),
+            "error (source 0, settings 0): DivisionByZero at items 3..6",
+            ColorToken::Error,
+        ),
+        (
+            one_half()?,
+            after_one_insertion(0, 1)?,
+            "value (source 1, settings 0, stale): 1/2",
+            ColorToken::TextSecondary,
+        ),
+        (
+            iteration_limit()?,
+            after_one_insertion(2, 3)?,
+            "state (source 1, settings 3): IterationLimit",
+            ColorToken::Text,
+        ),
+        (
+            DisplayItem {
+                versions: Versions::default(),
+                content: Content::Unreadable(Unreadable::UnknownKind),
+            },
+            Versions::default(),
+            "internal error (source 0, settings 0): the output line is not a value, state or error line",
+            ColorToken::Error,
+        ),
+        (
+            division_by_zero()?,
+            one,
+            "error (source 0, settings 0, stale): DivisionByZero at items 3..6",
+            ColorToken::TextSecondary,
+        ),
+    ];
+    let mut fonts = font_set()?;
+    for (item, current, text, token) in cases {
+        let (ran, output) = first(item, current, Shows::Result, &mut fonts)?;
+        let Some(support::Part::Result(view)) = ran.runtime.tree().control(ran.result()?) else {
+            return Err("the root is not the result view".to_string());
+        };
+        assert_eq!(view.text(), Some(text));
+        assert_eq!(view.color(), Some(token), "{text}");
+        // One glyph for each character, spaces included.
+        let glyphs = text.chars().count();
+        assert_eq!(runs(commands(&output)?), [(Some(token), glyphs)], "{text}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_long_result_is_cut_at_the_bound_of_the_view_and_states_its_length() -> Checked {
+    assert_eq!(MAX_VIEW_BYTES, 4_096);
+    let expected = long_value_shown()?;
+    assert_eq!(
+        expected.len(),
+        "value (source 0, settings 0): ".len() + 4_096 + " ... (82958 bytes)".len()
+    );
+    let mut fonts = font_set()?;
+    let (ran, output) = first(
+        long_value()?,
+        Versions::default(),
+        Shows::Result,
+        &mut fonts,
+    )?;
+    // The round draws one frame without an error of the drawing pass, in
+    // one run of at most 4,146 glyphs, the bound of the view and 50 more.
+    let runs = runs(commands(&output)?);
+    let [(Some(ColorToken::Text), glyphs)] = runs.as_slice() else {
+        return Err(format!("not one run of text: {runs:?}"));
+    };
+    assert!(*glyphs <= 4_146, "{glyphs} glyphs");
+    assert_eq!(
+        node(&ran, &output)?,
+        (Role::Status, Some("Result".to_string()), Some(expected))
+    );
+    Ok(())
+}
+
+#[test]
+fn control_characters_are_escaped_and_the_leaf_holds_none() -> Checked {
+    let mut fonts = font_set()?;
+    let (ran, output) = first(
+        control_characters(),
+        Versions::default(),
+        Shows::Result,
+        &mut fonts,
+    )?;
+    let expected = "error (source 0, settings 0): ResourceLimit (parameter n\\u{85}\\u{202e}k, \
+                    allowed 1, required 2) on the whole line";
+    let Some(support::Part::Result(view)) = ran.runtime.tree().control(ran.result()?) else {
+        return Err("the root is not the result view".to_string());
+    };
+    assert_eq!(view.text(), Some(expected));
+    assert!(expected.chars().all(|c| (' '..='~').contains(&c)));
+    let (_, _, value) = node(&ran, &output)?;
+    assert_eq!(value.as_deref(), Some(expected));
+    let glyphs = expected.chars().count();
+    assert_eq!(
+        runs(commands(&output)?),
+        [(Some(ColorToken::Error), glyphs)]
+    );
+    Ok(())
+}
+
+#[test]
+fn an_empty_slot_draws_nothing_and_its_node_has_no_value() -> Checked {
+    let app = Calc {
+        shows: Shows::Result,
+        ..Calc::default()
+    };
+    let mut fonts = font_set()?;
+    let (ran, output) = first_of(app, &mut fonts)?;
+    assert_eq!(commands(&output)?, []);
+    assert_eq!(
+        node(&ran, &output)?,
+        (Role::Status, Some("Result".to_string()), None)
+    );
+    let view = ResultView::new("Result", Shown::Empty);
+    assert_eq!((view.text(), view.color()), (None, None));
+    Ok(())
+}
+
+#[test]
+fn a_stale_error_is_shown_only_in_the_result_view() -> Checked {
+    // The line `0*(1/0)` changed since the error of its items 3..6 was
+    // computed at the source version 0.
+    let line = typed("0*(1/0)")?;
+    let current = Versions {
+        source: line.version(),
+        ..Versions::default()
+    };
+    let mut stale = Calc::with_result(division_by_zero()?, current, Shows::Both)?;
+    stale.line = line.clone();
+    let mut fonts = font_set()?;
+    let (ran, output) = first_of(stale, &mut fonts)?;
+    let shown = commands(&output)?;
+    let (_, without) = first_of(
+        Calc {
+            shows: Shows::Both,
+            ..Calc::over(line)
+        },
+        &mut fonts,
+    )?;
+    let alone = commands(&without)?;
+    // The formula editing control draws what it draws without a result,
+    // inside the clip of the column, and the result view adds its own clip
+    // with one run in the secondary colour before the column's clip ends.
+    let (end, before) = alone.split_last().ok_or("nothing drawn")?;
+    let result = shown
+        .strip_prefix(before)
+        .and_then(|rest| rest.strip_suffix(std::slice::from_ref(end)))
+        .ok_or_else(|| format!("the formula editing control drew otherwise: {shown:?}"))?;
+    assert!(
+        matches!(
+            result,
+            [
+                Command::PushClip { .. },
+                Command::Glyphs { .. },
+                Command::PopClip
+            ]
+        ),
+        "{result:?}"
+    );
+    let expected = "error (source 0, settings 0, stale): DivisionByZero at items 3..6";
+    let glyphs = expected.chars().count();
+    assert_eq!(runs(result), [(Some(ColorToken::TextSecondary), glyphs)]);
+    let (_, _, value) = node(&ran, &output)?;
+    assert_eq!(value.as_deref(), Some(expected));
+    Ok(())
+}
+
+#[test]
+fn the_view_is_a_status_named_by_its_name_with_the_text_as_its_value() -> Checked {
+    let mut fonts = font_set()?;
+    let (ran, output) = first(
+        one_half()?,
+        after_one_insertion(0, 0)?,
+        Shows::Result,
+        &mut fonts,
+    )?;
+    assert_eq!(
+        node(&ran, &output)?,
+        (
+            Role::Status,
+            Some("Result".to_string()),
+            Some("value (source 1, settings 0): 1/2".to_string())
+        )
+    );
+    Ok(())
+}
+
+#[test]
+fn the_node_takes_the_name_that_the_view_gives_the_result_view() -> Checked {
+    let mut app = Calc::with_result(one_half()?, after_one_insertion(0, 0)?, Shows::Result)?;
+    app.names = Names {
+        result: "Answer",
+        ..Names::default()
+    };
+    let mut fonts = font_set()?;
+    let (ran, output) = first_of(app, &mut fonts)?;
+    let (role, name, _) = node(&ran, &output)?;
+    assert_eq!((role, name.as_deref()), (Role::Status, Some("Answer")));
+    Ok(())
+}

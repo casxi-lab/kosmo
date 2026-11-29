@@ -1,0 +1,487 @@
+# Controls
+
+Two libraries of the `framework/` workspace hold the controls from which
+applications build their views. `kosmo-controls` holds the basic controls:
+labels, lists with their items, scroll views and stacks of rows and
+columns. `kosmo-math-controls` holds the math controls: the one-line
+formula editing control, which shows a line of [one-line formula
+input](../math/one-line-editing.md) with its holes and cursor and turns key
+presses into edits of the line, and the result view, which shows the
+current or stale result of a result slot. Both build on the control
+interface of the framework core `kosmo-ui`, whose rounds lay the controls
+out, draw them and give them their accessibility nodes, as the [framework
+runtime](runtime.md), [layout](layout.md) and
+[accessibility](accessibility.md) describe. The design rules are in the
+[application model and passes](../../architecture.md#application-model-and-passes),
+[results that are not
+current](../../architecture.md#results-that-are-not-current) and [holes and
+completeness](../../architecture.md#holes-and-completeness) sections of the
+architecture.
+
+The math controls depend on the editing structure, the versions and the
+display model of `kosmo-math-model`, but on neither the job layer
+`kosmo-jobs` nor kalyx, not even through other crates, and the basic
+controls declare no `kosmo-math-` crate; the layout step of `cargo xtask
+check` checks both, as [the layout step](../../../CONTRIBUTING.md#the-layout-step)
+describes. The SDK facade `kosmo-sdk` does not re-export either crate yet.
+
+## Using it
+
+Each control is a value that the application's `view` builds, with a
+constructor and builder methods, and each implements `kosmo_ui::Control`
+for every application. An application has one control type, so it puts the
+controls into a control enum of its own and delegates every entry of
+`Control` to them; the presentation state of that enum is
+`kosmo_controls::State`, which every control of both crates shares, since
+the drawing entry hands a control a `DrawContext` of its enum's state. The
+documentation of each crate has an example of such an application, which
+`cargo test` runs: in `kosmo-controls` a scroll view over a list of past
+results, and in `kosmo-math-controls` a row of a label and the formula
+editing control, whose edits the application applies to its line.
+
+A control keeps no application state. The formula editing control is
+built from the line that the model holds and sends its edits as messages;
+the result view is built from the display value of the region's result
+slot; a scroll view asks for the offset that its value gives.
+
+## Basic controls
+
+| Control | Value | Kind | Layout node | Accessibility node |
+| --- | --- | --- | --- | --- |
+| `Label` | `Label::new(text)`, in Fira Sans at `FontSize::Body` in `ColorToken::Text`; `font`, `size` and `color` change them | `label` | A text leaf | `Role::Label`, named by its text |
+| `List` | `List::new(name)`, without spacing; `spacing` gives a spacing token | `list` | A column of its children, usually list items | `Role::List`, named by its name |
+| `ListItem` | `ListItem::new(text)` | `list-item` | A text leaf in Fira Sans at `FontSize::Body` | `Role::ListItem`, named by its text |
+| `ScrollView` | `ScrollView::new(axis, name)`, asking for the offset 0; `request` asks for another | `scroll` | A scroll container over its first child | `Role::ScrollView`, named by its name |
+| `Stack` | `Stack::row()` or `Stack::column()`, without spacing or padding; `spacing` and `padding` give spacing tokens | `stack` | A row or a column of its children | `Role::GenericContainer`, without a name |
+
+- The basic controls use only the layout, accessibility and drawing
+  entries, and the scroll view also `Control::scrolled`. They handle no
+  command, bind no key and request no timer.
+- A label and a list item draw their laid-out text in its colour token. A
+  list, a scroll view and a stack draw nothing themselves; their children
+  draw themselves.
+- The roles of the label, the scroll view and the stack, and the names of
+  the label and the list item, are the defaults that the accessibility
+  pass gives their layout nodes. A control's accessibility entry changes
+  only its own node, so the role of a list's items comes from the items: a
+  `ListItem` is a `Role::ListItem` below the list's `Role::List`.
+- A stack places its children from the left or from the top, each at its
+  own size and at the start across the stack, with its spacing between them
+  and its padding on all four sides, or edge to edge without them.
+
+### Scroll views
+
+A scroll view is a viewport along one axis onto its first child, the
+content; further children take no room. The content is laid out with a
+length from 0 to `MAX_LAYOUT_INPUT` along the axis and up to the view's
+largest size across it, and the view takes the content's size within its
+own constraint.
+
+- The offset that the view asks for comes from its value, `request`, not
+  from its presentation state: the application keeps the offset it wants
+  in its model and gives it to the view that `view` builds.
+- The layout pass brings the request into the range from 0 to the
+  content's length less the view's, or 0 when the content is not longer.
+  After the layout pass of a round, `Control::scrolled` writes only that
+  offset back into the presentation state, where `State::offset` reads it,
+  so the state holds the offset that the container shows, also for a
+  request beyond the range; the request itself is not changed.
+- A row or a column does not limit its children along its own axis, so a
+  vertical scroll view under a column, or a horizontal one under a row, is
+  as long as its content and keeps the offset 0. A scroll view scrolls only
+  where its parent limits its length: at the root of a surface, or under a
+  stack of the other axis, a row for a vertical view and a column for a
+  horizontal one.
+- A request whose absolute value exceeds `MAX_LAYOUT_INPUT` makes the
+  layout of the whole surface fail with `LayoutError::InputOutOfRange`.
+
+## The formula editing control
+
+`Formula::new(name, line, message)` builds the control over `line`, the
+`EditBuffer` that the application's model holds, and `message` turns each
+`Edit` into a message of the application. The control takes the items, the
+holes and the cursor of the line when it is built and keeps no copy of the
+`EditBuffer`, so an edit reaches the line only as a message: `update`
+calls `Edit::apply`, which calls the one method of `EditBuffer` that the
+edit names, and the next view builds the control over the edited line.
+
+| Key | Command of the minimal key map | Edit | Method of `EditBuffer` |
+| --- | --- | --- | --- |
+| `Left` | `MOVE_LEFT` | `Edit::MoveLeft` | `move_left` |
+| `Right` | `MOVE_RIGHT` | `Edit::MoveRight` | `move_right` |
+| `Delete` | `DELETE_BACKWARD` | `Edit::DeleteBackward` | `delete_backward` |
+| A character `c` | `INSERT_TEXT` with `c` | `Edit::InsertChar(c)` | `insert_char` |
+
+- The control has no binding table of its own: the commands come from the
+  framework's minimal key map, and `Edit::of` gives the edit of each. When
+  the control is the focused control, it handles these four commands in
+  the target phase and no other, so `EVALUATE_SELECTION` and `CANCEL_JOB`,
+  from `Execute` and `Cancel`, go on to the application.
+- The four commands repeat, so a held key edits again on each repeat; a
+  release does nothing. A character outside the character set of the line
+  still becomes an edit, which the line rejects without a change.
+- The control keeps nothing in its presentation state, and an edit changes
+  the model, so the round that applies it builds the view again and draws
+  a frame. A key without a binding, such as `x` with Ctrl, gives no
+  command, and that round draws no frame.
+
+The control lays its line out as one text leaf in Fira Mono at
+`FontSize::Body`, in which every character has the same advance. The text
+has one cell for each item, one for each hole, in front of the item before
+which the hole lies, and one for the end of the line; each cell is one
+character of Fira Mono and one glyph, and the control draws at the origins
+of the glyphs that the layout pass gives:
+
+| Cell | Drawing |
+| --- | --- |
+| A character | Its glyph in `ColorToken::Text` |
+| A missing operand, the empty line | The outline of a rectangle, one pixel wide, in `ColorToken::TextSecondary`: one pixel in from each side of the cell, from 9/16 of the font size above the baseline down to it |
+| A missing operator | A vertical line one pixel wide at the centre of the cell, as high as that rectangle, in `ColorToken::TextSecondary` |
+| A missing right bracket | The glyph of `)` in `ColorToken::TextSecondary` |
+| The end of the line | Nothing |
+| An item without a character | As a missing operand |
+
+- The cell of a hole or of the end of the line holds a placeholder
+  character, U+25A1 or the `)` of a missing right bracket, for its place
+  in the line, which the control lays out in Fira Mono; the control draws
+  its own mark there, a shape for a missing operand, the empty line or a
+  missing operator, and never the glyph of U+25A1.
+- The cursor is a filled rectangle in `ColorToken::Accent`, as wide as
+  `Space::Xs` and as high as the line, centred on the left edge of the
+  first cell at its place, so in front of the holes there, and kept inside
+  the control's box at its left. It does not blink.
+- Items without a character are templates, which the first release
+  cannot build: the control draws such an item as a missing operand.
+- The control's accessibility node is a `Role::TextInput` named by its
+  name, whose value is the text of the line with U+25A1 (`□`) for each
+  hole, the missing operator and the missing right bracket included, and
+  U+FFFD for an item without a character. So `(` has the value `(□□`,
+  although the control draws a grey `)` for its missing right bracket.
+
+## The result view
+
+`ResultView::new(name, shown)` builds the view from `shown`, the display
+value that the region's `ResultSlot::shown` gives: `Shown::Empty`,
+`Shown::Current` or `Shown::Stale` with a `DisplayItem` of the display model
+of `kosmo-math-model`. The view takes nothing else: the slot has judged the
+result against the region's versions, and the view reads neither the
+versions nor the line being edited.
+
+The view shows the item's rendering as the display model writes it, one
+line of text:
+
+```text
+<head> (source S, settings T[, stale]): <text>
+```
+
+- The head is `value`, `state` or `error`, or `internal error` for an
+  output line of kalyx that could not be read. `S` and `T` are the source
+  and settings versions of the request; the context version is not
+  written. `, stale` marks a stale result.
+- The text of a value is its display text as kalyx writes it, and the text
+  of a state its name. The text of an error is the name of its kind, with
+  the limit, the value allowed and the amount for a `ResourceLimit`, and
+  then its place: ` at items a..b`, ` at position i` or
+  ` on the whole line`; kalyx's message is not shown. The text of an
+  output line that could not be read says why, in English.
+- The text after the colon is bounded by `MAX_VIEW_BYTES`, 4,096 bytes: a
+  longer text keeps its longest beginning that ends on a UTF-8 character
+  boundary within 4,096 bytes, followed by ` ... (L bytes)` with its length
+  `L`, as `DisplayItem::render_within` renders it; the bound applies to the
+  result's own text before escaping, and `L` is its length. The display
+  model holds up to `MAX_DISPLAY_BYTES`, 65,536 bytes, of text, which
+  `DisplayItem::render` shows, as the [line-mode
+  terminal](../desktop/line-mode-terminal.md#output) does; the view shows
+  fewer so that every glyph of a result fits one display list.
+- Every character outside 0x20 to 0x7E is written as `\u{h}`, its code
+  point in lowercase hexadecimal digits, as the line-mode terminal writes
+  its lines, so a name with a control character, such as U+0085, or a
+  bidirectional control character, such as U+202E, shows the escape and
+  never reaches the text leaf; so does any other character outside ASCII.
+  The display model and the reading of output lines do not change.
+
+| Display value | Drawing | Accessibility value |
+| --- | --- | --- |
+| A current value or state | The text in Fira Sans at `FontSize::Body` in `ColorToken::Text` | The text |
+| A current error, or an output line that could not be read | The text in `ColorToken::Error` | The text |
+| Any stale result | The text in `ColorToken::TextSecondary` | The text |
+| An empty slot | Nothing: an empty leaf, which takes no room | None |
+
+- The value `1/2` of the source version 1 shows as
+  `value (source 1, settings 0): 1/2`, and once the region's settings
+  version has become 1 as `value (source 1, settings 0, stale): 1/2`. The
+  division by zero of `0*(1/0)` shows as
+  `error (source 0, settings 0): DivisionByZero at items 3..6`.
+- The place of an error appears only in the text. Neither the result view
+  nor the formula editing control marks it on the line being edited, and
+  a stale result never marks it there.
+- The view's accessibility node is a `Role::Status` named by its name,
+  whose value is the text that it shows; for an empty slot it has no value.
+- The view keeps nothing in its presentation state and handles no
+  command.
+
+## Goldens
+
+The goldens of `kosmo-controls` hold the layout tree, `layout-<kind>`, and
+the drawing, `<kind>`, of a scene of each basic control, on a surface of
+120 × 80 pixels, or of 100 × 50 for the scroll view over a list of six
+items that asks for 30 pixels. Those of `kosmo-math-controls` hold the
+drawings of the formula editing control over a line with each kind of
+hole or with the cursor between two items, `formula-<case>`, on a surface
+of 160 × 24 pixels, and of the result view over a current value, a current
+error and a stale value, `result-<case>`, on a surface of 440 × 24 pixels.
+A round lays each scene out and draws it with the table of design tokens
+and the two bundled fonts, and vello_cpu draws the frame over the
+background colour. [The goldens step](../../../CONTRIBUTING.md#the-goldens-step-and-cargo-xtask-golden)
+describes the files and the commands that write and verify them.
+
+## Limits
+
+- The result view shows at most 4,096 bytes of a result's text, a bound
+  that applies to the result's own text before escaping; the rest of a
+  longer result cannot be shown, selected, expanded or copied in the view,
+  and there is no typeset form of a result.
+- The formula editing control handles only the four commands of its keys:
+  there is no key to move to the start or the end of the line, to select
+  or to delete forwards, the selection of a line is not drawn and the
+  cursor does not blink. An invalid line has no holes to draw.
+- The control always lays its line out in Fira Mono, whose cells have one
+  advance, and draws a missing operand, the empty line and a missing
+  operator as shapes and a missing right bracket as a grey `)`, never the
+  glyph of U+25A1; the sizes of the shapes are fixed in pixels and in parts
+  of the font size, and the width of the cursor is that of `Space::Xs` in
+  `TOKENS`, not in the table of a round.
+- No key scrolls a scroll view: the minimal key map has no command to
+  scroll, and the scroll view binds no key, so only its request moves it.
+- A vertical scroll view in a column, or a horizontal one in a row, does
+  not scroll, since the layout has no flexible or fixed-length container
+  that would limit its length there. A list that is to scroll below a line
+  of input scrolls only together with that line, under a scroll view at
+  the root of the surface.
+- Every control of an application shares `kosmo_controls::State`, so a
+  control with presentation state of its own adds it to that type.
+- There are no buttons, text fields, menus or dialogs, and a list item
+  holds only text.
+- The accessibility nodes have no actions, as
+  [accessibility](accessibility.md#limits) states for every control.
+- `kosmo-sdk` does not re-export the two crates, so the `desktop/`
+  workspace cannot use them yet.
+
+## Requirements
+
+The tests are in the `tests/` directories of `framework/controls` and
+`framework/math-controls`, and the unit tests in the `tests` modules under
+`src/` of their crate (named here with their module, such as
+`result::tests::…`). The tests of event scripts run the script runner of
+`kosmo-testkit` on the headless backend with its test hooks, which the
+math controls take as dev-dependencies. No test sleeps or reads the wall
+clock.
+
+1. The layout tree and the drawing of the scene of each basic control
+   match their goldens byte for byte: the label `1+2 = 3`; the list
+   `History` of two items with the spacing `Space::S`; the list `History`
+   of one item; the vertical scroll view `History` of 100 × 50 pixels over
+   a list of six items, asking for 30 pixels; and a row of two labels with
+   the spacing `Space::S`. Laying out and drawing each scene twice through
+   one font set gives its goldens, and a golden that differs fails with
+   the first difference. Tests: `kosmo-controls` `tests/golden.rs`:
+   `the_layout_tree_of_a_label_matches_its_golden`,
+   `the_drawing_of_a_label_matches_its_golden`,
+   `the_layout_tree_of_a_list_matches_its_golden`,
+   `the_drawing_of_a_list_matches_its_golden`,
+   `the_layout_tree_of_a_list_item_matches_its_golden`,
+   `the_drawing_of_a_list_item_matches_its_golden`,
+   `the_layout_tree_of_a_scroll_view_matches_its_golden`,
+   `the_drawing_of_a_scroll_view_matches_its_golden`,
+   `the_layout_tree_of_a_stack_matches_its_golden`,
+   `the_drawing_of_a_stack_matches_its_golden`,
+   `every_scene_laid_out_and_drawn_twice_through_one_font_set_gives_its_goldens`,
+   `a_golden_that_differs_from_its_scene_fails_with_the_first_difference`.
+2. Each basic control has its role and name in the first round's
+   accessibility pass: a label is a `Role::Label` named by its text, a
+   list a `Role::List` named by its name, a list item a `Role::ListItem`
+   named by its text below a list, a scroll view a `Role::ScrollView`
+   named by its name, and a stack a `Role::GenericContainer` without a
+   name. Tests: `kosmo-controls` `tests/accessibility.rs`:
+   `a_label_is_a_label_named_by_its_text`,
+   `a_list_is_a_list_named_by_its_name`,
+   `a_list_item_is_a_list_item_named_by_its_text_under_a_list`,
+   `a_scroll_view_is_a_scroll_view_named_by_its_name`,
+   `a_stack_is_a_generic_container_without_a_name`.
+3. A scroll view keeps the offset of a request in range, and a request of
+   500 pixels scrolls to the end of its range, which `scrolled` writes
+   back; a round with only a key that no control handles draws no frame.
+   Tests: `kosmo-controls` `tests/round.rs`:
+   `a_scroll_view_keeps_the_offset_of_a_request_in_range`,
+   `a_request_beyond_the_content_scrolls_to_the_end_of_its_range`,
+   `a_key_that_no_control_handles_gives_no_frame`.
+4. The spacing and padding of a stack place its children, and so does
+   their absence; the font, font size and colour of a label lay its text
+   out and draw it. Tests: `kosmo-controls` `tests/values.rs`:
+   `a_stack_places_its_children_with_its_spacing_and_padding`,
+   `a_label_lays_out_and_draws_in_its_font_size_and_colour`,
+   `a_stack_or_a_list_without_spacing_or_padding_places_its_children_edge_to_edge`.
+5. Each of the keys `Left`, `Right`, `Delete` and `7`, pressed in an event
+   script that the script runner replays on the headless backend, is
+   handled by the formula editing control as its command, the application
+   applies the one edit that the command gives, and its line then equals
+   the line built directly with the method of `EditBuffer` that the edit
+   names, field by field. Tests: `kosmo-math-controls` `tests/key_map.rs`:
+   `left_moves_the_cursor_from_the_end_of_12_to_1`,
+   `right_moves_the_cursor_from_the_start_of_12_to_1`,
+   `delete_at_the_end_of_12_leaves_1`,
+   `a_character_at_the_end_of_1_plus_inserts_one_character`.
+6. Each of eleven incomplete inputs of one-line editing, built from an
+   empty line by the keys of an event script, equals the line built
+   directly with the methods of `EditBuffer`, field by field, with the
+   same holes and completeness, and two runs of the script write the same
+   record: `1/□`, `□+□`, `x^□`, `(□`, `(1+2`, the empty line, `2x`,
+   `2(x+1)`, `-□`, `1+-□` and `((1)`. Tests: `kosmo-math-controls`
+   `tests/incomplete_inputs.rs`:
+   `one_over_a_hole`,
+   `a_hole_plus_a_hole`,
+   `x_to_the_power_of_a_hole`,
+   `a_left_bracket_before_a_hole`,
+   `an_unclosed_bracket_after_deleting_the_right_one`,
+   `an_empty_line_after_deleting_its_only_item`,
+   `a_number_before_a_name_misses_an_operator`,
+   `a_number_before_a_bracket_misses_an_operator`,
+   `a_unary_minus_before_a_hole`,
+   `one_plus_a_unary_minus_before_a_hole`,
+   `a_left_bracket_typed_before_a_closed_pair`.
+7. The drawings of the formula editing control over `1/` with the cursor
+   in front of its missing operand, over `+` with two missing operands,
+   over `(` with a missing operand and a missing right bracket at one
+   place, over `2x` with a missing operator, over the empty line, and over
+   `1+2` with the cursor between two items match their goldens byte for
+   byte, and drawing each scene twice through one font set gives its
+   golden; the line of each scene with a hole, built directly, is the line
+   in which the event script of its incomplete input ends. Tests:
+   `kosmo-math-controls` `tests/golden.rs`:
+   `a_missing_operand_with_the_cursor_in_front_of_it_matches_its_golden`,
+   `two_missing_operands_match_their_golden`,
+   `a_missing_operand_and_a_missing_right_bracket_at_one_place_match_their_golden`,
+   `a_missing_operator_matches_its_golden`,
+   `the_empty_line_matches_its_golden`,
+   `the_cursor_between_two_items_matches_its_golden`,
+   `every_scene_drawn_twice_through_one_font_set_gives_its_golden`,
+   `each_scene_with_holes_is_the_line_that_its_event_script_builds`.
+8. The four keys pressed in one round become four edits of the line, and
+   the round draws a frame; `Execute` and `Cancel` reach the application;
+   a repeat moves again and a release does nothing; a character outside
+   the character set is an edit that the line rejects; `x` with Ctrl has
+   no binding and gives no frame; and `Left`, pressed while a child below
+   the control is the focused control, reaches the control only in the
+   bubble phase and gives no edit. Tests: `kosmo-math-controls`
+   `tests/commands.rs`:
+   `the_four_keys_of_the_minimal_key_map_become_edits_of_the_line`,
+   `submitting_and_cancelling_go_on_to_the_application`,
+   `a_repeat_moves_again_and_a_release_does_nothing`,
+   `a_character_outside_the_character_set_is_an_edit_that_the_line_rejects`,
+   `a_character_with_ctrl_has_no_binding_and_gives_no_frame`,
+   `a_command_that_bubbles_up_from_a_focused_child_is_no_edit`.
+9. Every character of the character set of a line is one glyph of Fira
+   Mono, the glyphs of a line on one line are one advance apart, the marks
+   of holes and the cursor are drawn in their colour tokens, a missing
+   operand and the cursor on the second line of a line broken in two are
+   drawn on that line, and one line drawn twice gives the same display
+   list. Tests: `kosmo-math-controls` `tests/drawing.rs`:
+   `every_character_of_the_character_set_is_one_glyph`,
+   `the_glyphs_of_a_line_on_one_line_are_one_advance_apart`,
+   `holes_draw_their_marks_and_the_cursor_its_rectangle`,
+   `a_hole_and_the_cursor_on_the_second_line_are_drawn_on_that_line`,
+   `one_line_drawn_twice_gives_the_same_display_list`.
+10. The formula editing control is a `Role::TextInput` named by the name
+    that the view gives it, such as `Input` or `Expression`, whose value
+    writes each hole as U+25A1. Tests: `kosmo-math-controls`
+    `tests/accessibility.rs`:
+    `the_control_is_a_text_input_named_by_its_name`,
+    `the_node_takes_the_name_that_the_view_gives_the_control`,
+    `each_hole_is_written_as_a_white_square_in_the_value`.
+11. The result view shows the rendering of a current value and a current
+    state in `ColorToken::Text`, of a current error and an output line that
+    could not be read in `ColorToken::Error`, and of a stale value and a
+    stale error in `ColorToken::TextSecondary`, as one run of one glyph for
+    each character. Test: `kosmo-math-controls` `tests/result_view.rs`:
+    `each_result_shows_its_rendering_in_the_colour_token_of_its_kind`.
+12. The drawings of the result view over the current value `1/2`, over the
+    current division by zero at the items 3..6 and over the value `1/2`
+    stale after a change of the settings version match their goldens byte
+    for byte, and drawing each scene of both controls twice through one font
+    set gives its golden; the golden directory holds the golden of each
+    scene and no other file, and a golden that differs fails with the first
+    difference. Tests: `kosmo-math-controls` `tests/golden.rs`:
+    `a_current_value_matches_its_golden`,
+    `a_current_error_matches_its_golden`,
+    `a_stale_result_matches_its_golden`,
+    `every_scene_drawn_twice_through_one_font_set_gives_its_golden`,
+    `every_scene_has_its_golden_and_the_directory_no_other_file`,
+    `a_golden_that_differs_from_its_scene_fails_with_the_first_difference`.
+13. A value whose text is 82,958 bytes long, beginning with the display
+    text of `(x+1)^600` expanded, shows its first 4,096 bytes followed by
+    ` ... (82958 bytes)`; the round draws one frame without an error of
+    the drawing pass, in at most 4,146 glyphs, and the accessibility value
+    is the text shown. A rendering within a bound cuts on a character
+    boundary and states the length, and the rendering of the display model
+    is the rendering within its own bound. Tests: `kosmo-math-controls`
+    `tests/result_view.rs`:
+    `a_long_result_is_cut_at_the_bound_of_the_view_and_states_its_length`;
+    `kosmo-math-model` `display::tests::`
+    `a_rendering_within_a_bound_shows_text_up_to_it_whole`,
+    `a_rendering_within_a_bound_cuts_longer_text_and_states_its_length`,
+    `a_rendering_within_a_bound_cuts_text_one_byte_longer_than_it`,
+    `a_rendering_within_a_bound_cuts_on_a_character_boundary`,
+    `the_rendering_is_the_rendering_within_the_bound_of_the_model`.
+14. The name of a parameter with U+0085 and U+202E shows as `\u{85}` and
+    `\u{202e}`, and the text that the view lays out holds no character
+    outside 0x20 to 0x7E. Tests: `kosmo-math-controls`
+    `tests/result_view.rs`:
+    `control_characters_are_escaped_and_the_leaf_holds_none`;
+    `result::tests::characters_outside_printable_ascii_are_escaped`.
+15. An empty slot draws nothing, and the view's node is a `Role::Status`
+    without a value. Test: `kosmo-math-controls` `tests/result_view.rs`:
+    `an_empty_slot_draws_nothing_and_its_node_has_no_value`.
+16. Beside a stale error of the items 3..6 of `0*(1/0)`, the formula
+    editing control draws what it draws without a result, and only the
+    result view shows the error, in `ColorToken::TextSecondary`. Test:
+    `kosmo-math-controls` `tests/result_view.rs`:
+    `a_stale_error_is_shown_only_in_the_result_view`.
+17. The result view is a `Role::Status` named by the name that the view
+    gives it, such as `Result` or `Answer`, whose value is the text that it
+    shows. Tests: `kosmo-math-controls` `tests/result_view.rs`:
+    `the_view_is_a_status_named_by_its_name_with_the_text_as_its_value`,
+    `the_node_takes_the_name_that_the_view_gives_the_result_view`.
+18. The basic controls declare no `kosmo-math-` crate, and may reach the
+    math model through the framework core; the math controls reach neither
+    the job layer, nor the kalyx adapter, nor kalyx, through their own
+    entries or through the normal and build dependencies of the crates
+    that they reach, dev-dependencies of those not followed. Tests:
+    `xtask/src/layout/tests.rs`:
+    `the_basic_controls_may_reach_the_math_model_through_the_framework_core`,
+    `rejects_the_job_layer_in_the_dependencies_of_the_math_controls`,
+    `rejects_the_kalyx_adapter_in_the_dependencies_of_the_math_controls`,
+    `rejects_the_job_layer_reached_by_the_math_controls_through_the_basic_controls`,
+    `rejects_a_math_crate_in_the_dependencies_of_the_basic_controls`,
+    `rejects_a_math_crate_declared_by_the_basic_controls_for_tests_or_a_target`,
+    `rejects_a_math_crate_in_the_build_dependencies_of_the_basic_controls`,
+    `the_math_controls_reach_through_optional_and_build_dependencies_but_not_dev_ones`.
+
+The examples of the documentation of both crates, and of `ResultView`,
+`Formula`, `Edit` and `DisplayItem::render_within`, are tests too, which
+`cargo test` runs.
+
+## Running the tests
+
+From the repository root, the first two commands run every test of the
+basic controls and of the math controls, the third the tests of the
+display model, and the last lays out and draws the goldens of every crate
+with goldens again and compares their digests with `MANIFEST`:
+
+```sh
+cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-controls
+cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-math-controls
+cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-math-model display
+cargo xtask golden --verify
+```
+
+`cargo xtask check` runs all of them, and the tests of the layout step.

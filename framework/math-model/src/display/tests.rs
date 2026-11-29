@@ -314,3 +314,79 @@ fn an_error_text_is_bounded_too() {
         )
     );
 }
+
+#[test]
+fn a_rendering_within_a_bound_shows_text_up_to_it_whole() {
+    let text = "7".repeat(4_096);
+    let rendered = item(Content::Value(text.clone())).render_within(Freshness::Current, 4_096);
+    assert_eq!(rendered, format!("value (source 1, settings 3): {text}"));
+}
+
+#[test]
+fn a_rendering_within_a_bound_cuts_longer_text_and_states_its_length() {
+    let text = "7".repeat(MAX_DISPLAY_BYTES + 1);
+    for freshness in [Freshness::Current, Freshness::Stale] {
+        let stale = match freshness {
+            Freshness::Current => "",
+            Freshness::Stale => ", stale",
+        };
+        let rendered = item(Content::Value(text.clone())).render_within(freshness, 4_096);
+        assert_eq!(
+            rendered,
+            format!(
+                "value (source 1, settings 3{stale}): {} ... (65537 bytes)",
+                "7".repeat(4_096)
+            )
+        );
+    }
+}
+
+#[test]
+fn a_rendering_within_a_bound_cuts_on_a_character_boundary() {
+    // As at the bound of the model: a two-byte character across the bound
+    // is left out whole, and so is a four-byte character that ends one
+    // byte after it.
+    for (tail, kept) in [("é", 1), ("\u{1f600}", 3)] {
+        let before = 4_096 - kept;
+        let text = format!("{}{tail}{}", "a".repeat(before), "z".repeat(10));
+        let len = text.len();
+        let rendered = item(Content::State(text)).render_within(Freshness::Current, 4_096);
+        assert_eq!(
+            rendered,
+            format!(
+                "state (source 1, settings 3): {} ... ({len} bytes)",
+                "a".repeat(before)
+            )
+        );
+    }
+}
+
+#[test]
+fn a_rendering_within_a_bound_cuts_text_one_byte_longer_than_it() {
+    let text = "7".repeat(4_097);
+    let rendered = item(Content::Value(text)).render_within(Freshness::Current, 4_096);
+    assert_eq!(
+        rendered,
+        format!(
+            "value (source 1, settings 3): {} ... (4097 bytes)",
+            "7".repeat(4_096)
+        )
+    );
+}
+
+#[test]
+fn the_rendering_is_the_rendering_within_the_bound_of_the_model() {
+    for text in [
+        "1/2".to_string(),
+        "7".repeat(MAX_DISPLAY_BYTES),
+        "7".repeat(MAX_DISPLAY_BYTES + 1),
+    ] {
+        let item = item(Content::Value(text));
+        for freshness in [Freshness::Current, Freshness::Stale] {
+            assert_eq!(
+                item.render(freshness),
+                item.render_within(freshness, MAX_DISPLAY_BYTES)
+            );
+        }
+    }
+}
