@@ -51,7 +51,7 @@ pub struct Goldens {
 }
 
 /// The crates with goldens. A golden directory elsewhere fails the step.
-pub const SETS: [Goldens; 3] = [
+pub const SETS: [Goldens; 4] = [
     Goldens {
         workspace: "framework",
         package: "kosmo-render",
@@ -66,6 +66,11 @@ pub const SETS: [Goldens; 3] = [
         workspace: "framework",
         package: "kosmo-ui",
         dir: "framework/ui",
+    },
+    Goldens {
+        workspace: "framework",
+        package: "kosmo-controls",
+        dir: "framework/controls",
     },
 ];
 

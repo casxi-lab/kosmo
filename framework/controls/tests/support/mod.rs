@@ -2,7 +2,8 @@
 //! the five controls of the crate, to which every entry is delegated, a
 //! scene of each control, one round that lays a scene out and draws it with
 //! the table of design tokens and the font set of the two bundled fonts,
-//! and the drawing of its frame by vello_cpu.
+//! and the drawing of its frame by vello_cpu. The module `golden` holds
+//! the goldens of the scenes.
 //!
 //! The scenes, each the view of a surface of [`WIDTH`] × [`HEIGHT`]
 //! pixels unless it names another size:
@@ -19,6 +20,8 @@
 //!   "= 3".
 
 #![allow(dead_code, reason = "each test file uses part of the support")]
+
+pub mod golden;
 
 use kosmo_controls::{Label, List, ListItem, ScrollView, Stack, State};
 use kosmo_platform::{PixelSize, accesskit};

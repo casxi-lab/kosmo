@@ -479,9 +479,10 @@ The first crate of a workspace also adds the workspace's root manifest,
 
 ### The goldens step and `cargo xtask golden`
 
-A crate with goldens, so far `kosmo-render`, `kosmo-text` and `kosmo-ui`,
-as `SETS` in `xtask/src/golden.rs` lists them, keeps them in its directory
-`tests/golden/`: one file for each golden, `<name>.px` for a pixel golden,
+A crate with goldens, so far `kosmo-render`, `kosmo-text`, `kosmo-ui` and
+`kosmo-controls`, as `SETS` in `xtask/src/golden.rs` lists them, keeps them
+in its directory `tests/golden/`: one file for each golden, `<name>.px` for
+a pixel golden,
 which holds a drawn buffer as the [digests
 rule](docs/architecture.md#determinism-rules) encodes it, or `<name>.tree`
 for a layout tree golden, which holds a layout tree as text, and
@@ -500,7 +501,11 @@ constraint of its root with the table of design tokens and the font set of
 the two bundled fonts, and the layout tree and the drawing of a scene that
 uses every design token, which a round lays out and draws on a surface of
 240 by 160 pixels and vello_cpu draws from the coverage masks of the glyph
-cache over the background colour of the tokens. A layout tree is UTF-8
+cache over the background colour of the tokens. Those of `kosmo-controls`
+hold the layout tree, named `layout-<kind>`, and the drawing, named
+`<kind>`, of a scene of each of its controls, `<kind>` being the control's
+kind, which a round lays out and draws in the same way on a surface of 120
+by 80 pixels, or of 100 by 50 for the scroll view. A layout tree is UTF-8
 text as `LayoutTree::text` writes it: the line `layout-tree 1`, the format
 and its version, and then one line for each box in preorder, with its
 index, its parent's index, the kind and key of its control, the smallest

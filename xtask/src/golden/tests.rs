@@ -492,8 +492,8 @@ fn the_git_attributes_keep_the_files_of_every_kind_of_golden_as_they_are() {
 #[test]
 fn a_crate_with_goldens_without_its_test_file_is_reported() {
     // The fixtures hold the goldens of kosmo-render alone, so with every
-    // crate of `SETS` the test files of kosmo-text and kosmo-ui are
-    // missing.
+    // crate of `SETS` the test files of kosmo-text, kosmo-ui and
+    // kosmo-controls are missing.
     let mut problems = Problems::default();
     assert_eq!(check(&valid(), &SETS, &mut problems), 2);
     let missing = |tests: &str| {
@@ -509,6 +509,7 @@ fn a_crate_with_goldens_without_its_test_file_is_reported() {
     assert_eq!(
         problems.lines(),
         [
+            missing("framework/controls/tests/golden.rs"),
             missing("framework/text/tests/golden.rs"),
             missing("framework/ui/tests/golden.rs"),
         ]
@@ -577,6 +578,7 @@ fn the_command_runs_the_ignored_writers_of_each_crate() {
             ("kosmo-render", "framework/render"),
             ("kosmo-text", "framework/text"),
             ("kosmo-ui", "framework/ui"),
+            ("kosmo-controls", "framework/controls"),
         ]
     );
     for set in SETS {
