@@ -138,9 +138,10 @@ with an [accessibility tree](docs/features/framework/accessibility.md) of
 AccessKit nodes, whose updates the shell pushes through the platform
 interface, `kosmo-controls`, the basic controls (labels, lists with their
 items, scroll views and stacks of rows and columns) from which applications
-build their views, `kosmo-math-controls`, the math controls, so far the
-formula editing control, which shows a line of formula input with its holes
-and cursor and turns key presses into edits of the line, the headless
+build their views, `kosmo-math-controls`, the math controls: the formula
+editing control, which shows a line of formula input with its holes and
+cursor and turns key presses into edits of the line, and the result view,
+which shows the current or stale result of a result slot, the headless
 backend `kosmo-backend-headless`, which implements
 the platform interface without threads or a display, with a clock and input
 that only its driver gives it, `kosmo-testkit`, test support with the
@@ -191,7 +192,8 @@ strings, of the platform interface
 with its test hooks, of formula conversion with the kalyx runner, of the
 Scratchpad, of the framework core, with its layout tree and pixel
 goldens, of the basic controls, with their layout tree and pixel goldens,
-of the formula editing control, with its event scripts and pixel goldens,
+of the math controls, with the event scripts and pixel goldens of the
+formula editing control,
 of the headless backend with its test hooks, the conformance
 suite, the shell and the script runner, of the event scripts, the pixel
 digests and the call probes of the test support, of the facade and of the

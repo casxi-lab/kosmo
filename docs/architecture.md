@@ -20,8 +20,8 @@ two bundled fonts with their asset manifest, the font set, shaping and line
 breaking and the glyph cache in `kosmo-text`, the SDK facade `kosmo-sdk`,
 which re-exports these crates but `kosmo-render` and `kosmo-text`, the basic
 controls (labels, lists with their items, scroll views and stacks of rows and
-columns) in `kosmo-controls`, the one-line formula editing control in
-`kosmo-math-controls`, part of
+columns) in `kosmo-controls`, the one-line formula editing control and the
+result view in `kosmo-math-controls`, part of
 the shared types in `kosmo-types`: fixed-point geometry, logical time, the focus
 generation and epoch, the keyboard event records, pixel formats, buffer
 descriptions with the conversion of pixels between them, and damage regions, and
@@ -879,15 +879,14 @@ with the shared types `kosmo-types`, `framework/`, with the libraries
 `kosmo-math-model`, `kosmo-jobs`, `kosmo-render`, `kosmo-platform`,
 `kosmo-testkit`, `kosmo-text`, `kosmo-math-kalyx`, `kosmo-ui`,
 `kosmo-backend-headless`, `kosmo-controls`, `kosmo-math-controls`, which
-holds the formula editing control, and `kosmo-scratchpad` and the facade
-`kosmo-sdk`, and
-`desktop/`, with the program `kosmo`. A change that
-adds a crate registers it in the table, and the first crate of a workspace
-adds the workspace root. The layout step of `cargo xtask check` enforces this layout
-on the tracked files, and the deps step on what Cargo resolves; Contributing
-describes the checks of [the layout step](../CONTRIBUTING.md#the-layout-step)
-and of [the fetch and deps steps](../CONTRIBUTING.md#the-fetch-and-deps-steps)
-and their limits.
+holds the formula editing control and the result view, and
+`kosmo-scratchpad` and the facade `kosmo-sdk`, and `desktop/`, with the
+program `kosmo`. A change that adds a crate registers it in the table, and
+the first crate of a workspace adds the workspace root. The layout step of
+`cargo xtask check` enforces this layout on the tracked files, and the deps
+step on what Cargo resolves; Contributing describes the checks of [the
+layout step](../CONTRIBUTING.md#the-layout-step) and of [the fetch and deps
+steps](../CONTRIBUTING.md#the-fetch-and-deps-steps) and their limits.
 
 ## Platform boundary
 

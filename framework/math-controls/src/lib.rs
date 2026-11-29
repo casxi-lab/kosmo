@@ -1,19 +1,24 @@
-//! The math controls of kosmo's framework, on the editing structure and
-//! the versions of `kosmo-math-model` and the control interface of
-//! `kosmo-ui`: the one-line formula editing control [`Formula`], with the
-//! messages [`Edit`] of its editing operations. The result view is
-//! planned here.
+//! The math controls of kosmo's framework, on the editing structure, the
+//! versions and the display model of `kosmo-math-model` and the control
+//! interface of `kosmo-ui`: the one-line formula editing control
+//! [`Formula`], with the messages [`Edit`] of its editing operations, and
+//! the result view [`ResultView`].
 //!
 //! The formula editing control shows the line that the application's
 //! model holds, an `EditBuffer`, with its holes and its cursor, and turns
 //! the commands that the minimal key map gives the keys `Left`, `Right`,
 //! `Delete` and a character into messages of editing operations, keeping
 //! no copy of the line: the application applies each [`Edit`] to its line
-//! in `update`, and the next view gives the control the edited line. Like
-//! the basic controls of `kosmo-controls`, it implements
-//! `kosmo_ui::Control` for every application with the presentation state
-//! `kosmo_controls::State`, so an application puts it and the basic
-//! controls into one control enum, as the example below does.
+//! in `update`, and the next view gives the control the edited line. The
+//! result view shows the display value that a region's result slot gives:
+//! nothing for an empty slot, or the rendering of the current or the stale
+//! result, bounded by [`MAX_VIEW_BYTES`] and escaped, in the colour token
+//! of its kind; it takes only that value, so it reads neither the line nor
+//! the region's versions. Like the basic controls of `kosmo-controls`,
+//! both implement `kosmo_ui::Control` for every application with the
+//! presentation state `kosmo_controls::State`, so an application puts them
+//! and the basic controls into one control enum, as the example below
+//! does with the formula editing control.
 //!
 //! ```
 //! use kosmo_controls::{Label, Stack, State};
@@ -125,7 +130,7 @@
 //! assert_eq!(app.line.items(), [Item::Char('1')]);
 //! ```
 //!
-//! Rounds lay the control out and draw it like any other. The crate
+//! Rounds lay the controls out and draw them like any other. The crate
 //! depends on neither the job layer `kosmo-jobs` nor kalyx, not even
 //! through other crates, which the layout step of `cargo xtask check`
 //! checks.
@@ -133,5 +138,7 @@
 #![forbid(unsafe_code)]
 
 mod formula;
+mod result;
 
 pub use formula::{Edit, Formula};
+pub use result::{MAX_VIEW_BYTES, ResultView};

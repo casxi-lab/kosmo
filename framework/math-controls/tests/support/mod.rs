@@ -1,28 +1,34 @@
 //! The application of the integration tests: a model that holds one line,
-//! an `EditBuffer`, and a view whose focused control is the formula
-//! editing control over it, to which the application's control enum
-//! delegates every entry. `update` applies each edit that the control
-//! outputs to the line and keeps it with its outcome. The module also
-//! builds lines directly, runs rounds that lay a surface out and draw it
-//! with the table of design tokens and the font set of the two bundled
-//! fonts, and gives key events. The module `script` runs the event
-//! scripts, and the module `golden` holds the pixel goldens.
+//! an `EditBuffer`, and the result slot of its region, and a view whose
+//! focused control is the formula editing control over the line, to which
+//! the application's control enum delegates every entry. `update` applies
+//! each edit that the control outputs to the line and keeps it with its
+//! outcome. The view can show the result view of the slot instead, or
+//! both in a column. The module also builds lines directly, runs rounds
+//! that lay a surface out and draw it with the table of design tokens and
+//! the font set of the two bundled fonts, and gives key events. The module
+//! `script` runs the event scripts, the module `results` builds the results
+//! that the result view shows, and the module `golden` holds the pixel
+//! goldens.
 
 #![allow(dead_code, reason = "each test file uses part of the support")]
 
 pub mod golden;
+pub mod results;
 pub mod script;
 
-use kosmo_controls::State;
-use kosmo_math_controls::{Edit, Formula};
+use kosmo_controls::{Stack, State};
+use kosmo_math_controls::{Edit, Formula, ResultView};
+use kosmo_math_model::display::DisplayItem;
+use kosmo_math_model::version::{Judgement, Versions};
 use kosmo_math_model::{EditBuffer, Item, Rejected};
 use kosmo_platform::{PixelSize, accesskit};
 use kosmo_text::FontSet;
 use kosmo_types::{Epoch, FocusGen, HidUsage, KeyAction, KeyEvent, KeyMeaning, ModSet, MonoTime};
 use kosmo_ui::{
     App, CANCEL_JOB, Command, CommandId, Context, Control, DrawContext, EVALUATE_SELECTION, Event,
-    Handling, Input, JobPort, Key, Kind, LayoutInput, Message, Node, Out, Output, Phase, Runtime,
-    Stamp, SurfaceId, TOKENS, View, WidgetId,
+    Handling, Input, JobPort, Key, Kind, LayoutInput, Message, Node, Out, Output, Phase,
+    ResultSlot, Runtime, Stamp, SurfaceId, TOKENS, Tagged, View, WidgetId,
 };
 
 /// The result of a helper; the error says what went wrong.
@@ -63,10 +69,13 @@ pub enum Msg {
     Command(CommandId),
 }
 
-/// A control of the application: the formula editing control.
+/// A control of the application: the formula editing control, the result
+/// view, or the column that holds both.
 #[derive(Clone, Debug)]
 pub enum Part {
     Formula(Formula<Msg>),
+    Result(ResultView),
+    Stack(Stack),
 }
 
 /// Evaluates `$call` with the control that `$part` holds bound to
@@ -75,6 +84,8 @@ macro_rules! each {
     ($part:expr, $control:ident => $call:expr) => {
         match $part {
             Part::Formula($control) => $call,
+            Part::Result($control) => $call,
+            Part::Stack($control) => $call,
         }
     };
 }
@@ -129,13 +140,32 @@ impl JobPort for NoJobs {
     }
 }
 
+/// What the view of the application shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Shows {
+    /// The formula editing control alone, focused.
+    #[default]
+    Formula,
+    /// The result view alone.
+    Result,
+    /// A column of the focused formula editing control and the result view
+    /// below it.
+    Both,
+}
+
 /// The application: the line, the edits that `update` applied to it with
-/// their outcomes, and the commands that reached the application.
+/// their outcomes, the commands that reached the application, the result
+/// slot of the line's region with the region's current versions and its
+/// latest accepted submission, and what the view shows.
 #[derive(Debug, Default)]
 pub struct Calc {
     pub line: EditBuffer,
     pub edits: Vec<(Edit, Result<(), Rejected>)>,
     pub commands: Vec<CommandId>,
+    pub results: ResultSlot<DisplayItem, u64>,
+    pub current: Versions,
+    pub latest: Option<u64>,
+    pub shows: Shows,
 }
 
 impl Calc {
@@ -145,6 +175,30 @@ impl Calc {
             line,
             ..Calc::default()
         }
+    }
+
+    /// The application whose view shows `shows`, over an empty line and a
+    /// slot that holds `item`: the result of submission 1, the latest,
+    /// delivered while the region's versions were the item's, after which
+    /// the region's versions became `current`.
+    pub fn with_result(item: DisplayItem, current: Versions, shows: Shows) -> Checked<Calc> {
+        let mut app = Calc {
+            shows,
+            latest: Some(1),
+            ..Calc::default()
+        };
+        let versions = item.versions;
+        let result = Tagged {
+            value: item,
+            versions,
+            submission: 1,
+        };
+        let delivered = app.results.deliver(result, versions, app.latest.as_ref());
+        if delivered.judgement != Judgement::Current {
+            return Err(format!("not delivered as current: {delivered:?}"));
+        }
+        app.current = current;
+        Ok(app)
     }
 
     /// The edits that `update` applied, without their outcomes.
@@ -170,10 +224,22 @@ impl App for Calc {
     }
 
     fn view(&self) -> View<Part> {
-        let formula = Formula::new("Input", &self.line, Msg::Edit);
-        View::new(Key::new(0), Part::Formula(formula))
-            .focused()
-            .region()
+        let formula = || {
+            let formula = Formula::new("Input", &self.line, Msg::Edit);
+            View::new(Key::new(0), Part::Formula(formula)).focused()
+        };
+        let result = || {
+            let shown = self.results.shown(self.current, self.latest.as_ref());
+            View::new(Key::new(1), Part::Result(ResultView::new("Result", shown)))
+        };
+        match self.shows {
+            Shows::Formula => formula().region(),
+            Shows::Result => result().region(),
+            Shows::Both => View::new(Key::new(0), Part::Stack(Stack::column()))
+                .child(formula())
+                .child(result())
+                .region(),
+        }
     }
 
     fn command(&self, command: &Command) -> Option<Msg> {
@@ -294,6 +360,21 @@ impl Ran {
             .tree()
             .root()
             .ok_or_else(|| "the tree has no root".to_string())
+    }
+
+    /// The result view: the root of the tree, or the last child of the
+    /// root when the view shows both controls.
+    pub fn result(&self) -> Checked<WidgetId> {
+        let tree = self.runtime.tree();
+        let root = tree.root().ok_or("the tree has no root")?;
+        match self.app.shows {
+            Shows::Both => tree
+                .children(root)
+                .last()
+                .copied()
+                .ok_or_else(|| "the root has no child".to_string()),
+            Shows::Formula | Shows::Result => Ok(root),
+        }
     }
 }
 
