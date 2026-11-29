@@ -494,8 +494,7 @@ The first crate of a workspace also adds the workspace's root manifest,
 A crate with goldens, so far `kosmo-render`, `kosmo-text`, `kosmo-ui` and
 `kosmo-controls`, as `SETS` in `xtask/src/golden.rs` lists them, keeps them
 in its directory `tests/golden/`: one file for each golden, `<name>.px` for
-a pixel golden,
-which holds a drawn buffer as the [digests
+a pixel golden, which holds a drawn buffer as the [digests
 rule](docs/architecture.md#determinism-rules) encodes it, or `<name>.tree`
 for a layout tree golden, which holds a layout tree as text, and
 `MANIFEST`, with one line `<digest>  <name>` for each golden of either
