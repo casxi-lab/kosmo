@@ -6,7 +6,9 @@
 //! roots, the members, the form of the manifests, the feature tables of
 //! members, which name no external dependency, the direction of every
 //! declared internal dependency, the declarations of kalyx, which only the
-//! kalyx adapter makes, the repository boundary, the Cargo
+//! kalyx adapter makes, the dependencies of the control crates, which
+//! declare no math crate for the basic controls and reach neither the job
+//! layer nor kalyx for the math controls, the repository boundary, the Cargo
 //! configuration, pure-core crates, build scripts and procedural macros,
 //! versions and publishing, provisional and export crates, the platform
 //! boundary of library crates, the lint attributes of deterministic crates,
@@ -26,7 +28,7 @@ mod platform;
 mod probes;
 mod source;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque, btree_map};
 use std::path::Path;
 
 use proc_macro2::TokenStream;
@@ -45,6 +47,17 @@ pub const PROGRAM: &str = "kosmo";
 const KALYX: &str = "kalyx";
 /// The kalyx adapter, the only crate that declares a dependency on kalyx.
 const KALYX_ADAPTER: &str = "kosmo-math-kalyx";
+/// The basic controls, which depend directly on no crate whose name starts
+/// with [`MATH_PREFIX`].
+const CONTROLS: &str = "kosmo-controls";
+/// The prefix of the names of the math crates.
+const MATH_PREFIX: &str = "kosmo-math-";
+/// The math controls, which reach none of [`UNREACHED`], directly or
+/// through other crates.
+const MATH_CONTROLS: &str = "kosmo-math-controls";
+/// What the math controls reach neither directly nor through other
+/// crates: the job layer, the kalyx adapter and the package kalyx.
+const UNREACHED: [&str; 3] = ["kosmo-jobs", KALYX_ADAPTER, KALYX];
 /// The prefix of crate names that the directories of crates leave out.
 const CRATE_PREFIX: &str = "kosmo-";
 /// The only Cargo configuration file.
@@ -968,12 +981,25 @@ struct Root<'a> {
     declared: BTreeMap<&'a str, Declared<'a>>,
 }
 
-/// A declared dependency of one crate on another.
+/// A declared dependency of one crate on another crate of the table, or on
+/// the package kalyx.
 struct Edge<'a> {
     from: &'a str,
     to: &'a str,
     manifest: String,
     kind: String,
+    /// Whether it is a dev-dependency, in `[dev-dependencies]` or a
+    /// `[target.*]` form of it.
+    dev: bool,
+}
+
+/// The declared dependencies of the crates that were read.
+#[derive(Default)]
+struct Dependencies<'a> {
+    /// The dependencies on crates of the table.
+    edges: Vec<Edge<'a>>,
+    /// The entries that name the package kalyx, as edges to it.
+    kalyx: Vec<Edge<'a>>,
 }
 
 /// The parsed manifests, by path; `None` for one that is not valid TOML.
@@ -1037,7 +1063,7 @@ fn check_crates(tree: &Tree, index: &Index, covered: &[&str], problems: &mut Pro
             })
         })
         .collect();
-    let mut edges = Vec::new();
+    let mut dependencies = Dependencies::default();
     let mut read = BTreeSet::new();
     for place in index.places() {
         let manifest = format!("{}/Cargo.toml", place.krate.path);
@@ -1047,9 +1073,18 @@ fn check_crates(tree: &Tree, index: &Index, covered: &[&str], problems: &mut Pro
             continue;
         };
         read.insert(place.name);
-        check_crate(tree, place, table, root, version, &mut edges, problems);
+        check_crate(
+            tree,
+            place,
+            table,
+            root,
+            version,
+            &mut dependencies,
+            problems,
+        );
     }
-    check_edges(index, &edges, &read, problems);
+    check_edges(index, &dependencies.edges, &read, problems);
+    check_math_controls(&dependencies, problems);
     for (name, tool) in &index.layout.tools {
         check_tool(tree, index, name, tool, &manifests, problems);
     }
@@ -1296,13 +1331,24 @@ pub const KREPI: &str =
 const ONLY_THE_ADAPTER: &str =
     "declares the package kalyx, which only the kalyx adapter kosmo-math-kalyx may declare";
 
-/// Whether a dependency entry names the package kalyx, as Cargo reads its
-/// package. An entry inherited with `workspace = true` names the package of
-/// its declaration in `declared`, the `[workspace.dependencies]` of its
-/// root: the `package` that the declaration renames, or else the key, and
-/// never a `package` of the entry itself, which Cargo ignores. Any other
-/// entry names the `package` that it renames, or else its key.
-fn names_kalyx(dependency: &str, entry: &Value, declared: Option<&Table>) -> bool {
+/// Why the basic controls may not declare a math crate.
+const NO_MATH_CRATE: &str = "the basic controls kosmo-controls may not depend directly on a crate whose name starts with kosmo-math-; they reach the versions of kosmo-math-model through kosmo-ui";
+
+/// Why the math controls may not reach the job layer, the kalyx adapter or
+/// kalyx.
+const NOT_REACHED: &str = "the math controls kosmo-math-controls may not depend on kosmo-jobs, kosmo-math-kalyx or the package kalyx, directly or through other crates";
+
+/// The package that a dependency entry names, as Cargo reads it. An entry
+/// inherited with `workspace = true` names the package of its declaration
+/// in `declared`, the `[workspace.dependencies]` of its root: the
+/// `package` that the declaration renames, or else the key, and never a
+/// `package` of the entry itself, which Cargo ignores. Any other entry
+/// names the `package` that it renames, or else its key.
+fn named_package<'a>(
+    dependency: &'a str,
+    entry: &'a Value,
+    declared: Option<&'a Table>,
+) -> &'a str {
     fn renamed(entry: &Value) -> Option<&str> {
         entry.get("package").and_then(Value::as_str)
     }
@@ -1314,7 +1360,13 @@ fn names_kalyx(dependency: &str, entry: &Value, declared: Option<&Table>) -> boo
     } else {
         renamed(entry)
     };
-    package.unwrap_or(dependency) == KALYX
+    package.unwrap_or(dependency)
+}
+
+/// Whether a dependency entry names the package kalyx, as Cargo reads its
+/// package.
+fn names_kalyx(dependency: &str, entry: &Value, declared: Option<&Table>) -> bool {
+    named_package(dependency, entry, declared) == KALYX
 }
 
 /// The checks of a dependency entry that apply wherever it is written.
@@ -1600,15 +1652,15 @@ fn dependency_tables(table: &Table) -> Vec<(String, &Table)> {
 }
 
 /// The checks of one crate whose manifest and root are usable: its
-/// dependencies, which add edges and name kalyx only in the kalyx adapter,
-/// and what its marks require.
+/// dependencies, which add edges, name kalyx only in the kalyx adapter and
+/// name no math crate in the basic controls, and what its marks require.
 fn check_crate<'a>(
     tree: &Tree,
     place: Place<'a>,
     table: &Table,
     root: &Root<'a>,
     version: Option<&str>,
-    edges: &mut Vec<Edge<'a>>,
+    dependencies: &mut Dependencies<'a>,
     problems: &mut Problems,
 ) {
     let (name, krate) = (place.name, place.krate);
@@ -1625,12 +1677,27 @@ fn check_crate<'a>(
     let mut externals = Vec::new();
     let declared = root.workspace.get("dependencies").and_then(Value::as_table);
     for (kind, entries) in dependency_tables(table) {
+        let dev = kind.ends_with("dev-dependencies]");
         for (dependency, entry) in entries {
             check_entry(manifest, &kind, dependency, entry, problems);
-            if name != KALYX_ADAPTER && names_kalyx(dependency, entry, declared) {
-                problems.insert(format!(
-                    "{manifest}: {kind} {dependency}: {ONLY_THE_ADAPTER}"
-                ));
+            if names_kalyx(dependency, entry, declared) {
+                if name != KALYX_ADAPTER {
+                    problems.insert(format!(
+                        "{manifest}: {kind} {dependency}: {ONLY_THE_ADAPTER}"
+                    ));
+                }
+                dependencies.kalyx.push(Edge {
+                    from: name,
+                    to: KALYX,
+                    manifest: manifest.to_string(),
+                    kind: kind.clone(),
+                    dev,
+                });
+            }
+            if name == CONTROLS
+                && named_package(dependency, entry, declared).starts_with(MATH_PREFIX)
+            {
+                problems.insert(format!("{manifest}: {kind} {dependency}: {NO_MATH_CRATE}"));
             }
             if entry.get("workspace").and_then(Value::as_bool) != Some(true) {
                 problems.insert(format!(
@@ -1669,11 +1736,12 @@ fn check_crate<'a>(
                         root.manifest
                     ));
                 }
-                Some(Declared::Internal(target)) => edges.push(Edge {
+                Some(Declared::Internal(target)) => dependencies.edges.push(Edge {
                     from: name,
                     to: target,
                     manifest: manifest.to_string(),
                     kind: kind.clone(),
+                    dev,
                 }),
                 Some(Declared::External) => externals.push((kind.clone(), dependency.as_str())),
                 Some(Declared::Unusable) => {}
@@ -2252,6 +2320,61 @@ fn check_edges(index: &Index, edges: &[Edge], read: &BTreeSet<&str>, problems: &
             cycle.join(" -> ")
         ));
     }
+}
+
+/// The math controls reach none of [`UNREACHED`]: not through a dependency
+/// of their own of any kind, nor through the normal and build dependencies,
+/// optional ones included, of the crates that those reach in turn. Cargo
+/// does not build the dev-dependencies of a dependency, so they are not
+/// followed. Each dependency of the math controls through which one is
+/// reached is reported with the shortest path to it.
+fn check_math_controls(dependencies: &Dependencies, problems: &mut Problems) {
+    let all = || dependencies.edges.iter().chain(&dependencies.kalyx);
+    let mut graph: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for edge in all().filter(|edge| !edge.dev) {
+        graph.entry(edge.from).or_default().insert(edge.to);
+    }
+    for edge in all().filter(|edge| edge.from == MATH_CONTROLS) {
+        if let Some(path) = path_to_unreached(edge.to, &graph) {
+            problems.insert(format!(
+                "{}: {} {}: {NOT_REACHED}: {MATH_CONTROLS} -> {}",
+                edge.manifest,
+                edge.kind,
+                edge.to,
+                path.join(" -> ")
+            ));
+        }
+    }
+}
+
+/// The shortest path along `graph` from `start` to a crate or package of
+/// [`UNREACHED`], both included, the first in the order of names among
+/// paths of one length; `None` when `graph` reaches none from `start`.
+fn path_to_unreached<'a>(
+    start: &'a str,
+    graph: &BTreeMap<&'a str, BTreeSet<&'a str>>,
+) -> Option<Vec<&'a str>> {
+    let mut before: BTreeMap<&str, Option<&str>> = BTreeMap::from([(start, None)]);
+    let mut queue = VecDeque::from([start]);
+    while let Some(node) = queue.pop_front() {
+        if UNREACHED.contains(&node) {
+            let mut path = vec![node];
+            let mut at = node;
+            while let Some(&Some(previous)) = before.get(at) {
+                path.push(previous);
+                at = previous;
+            }
+            path.reverse();
+            return Some(path);
+        }
+        for &next in graph.get(node).into_iter().flatten() {
+            if let btree_map::Entry::Vacant(unseen) = before.entry(next) {
+                unseen.insert(Some(node));
+                queue.push_back(next);
+            }
+        }
+    }
+    None
 }
 
 /// The cycles that a depth-first search of `graph` meets, each starting and

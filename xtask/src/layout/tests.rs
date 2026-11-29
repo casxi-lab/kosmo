@@ -325,7 +325,12 @@ fn layout_of(crates: &[Spec], declared: &[(&str, &[(&str, &str)])]) -> Files {
 
 /// The valid layout with crates in every product workspace.
 fn valid() -> Files {
-    let mut files = layout_of(&CRATES, &DECLARED);
+    valid_of(&CRATES)
+}
+
+/// The valid layout with `crates`.
+fn valid_of(crates: &[Spec]) -> Files {
+    let mut files = layout_of(crates, &DECLARED);
     declare(&mut files, "framework", "kalyx = \"=0.1.0\"");
     // A pure-core crate may use the standard library in its tests.
     edit(
@@ -555,6 +560,226 @@ fn rejects_kalyx_in_the_dev_dependencies_of_the_math_model() {
         [
             "framework/math-model/Cargo.toml: [dev-dependencies] kalyx: declares the package kalyx, which only the kalyx adapter kosmo-math-kalyx may declare"
         ]
+    );
+}
+
+/// The two control crates, as in this repository: the basic controls on
+/// the framework core, and the math controls on the math model and the
+/// framework core, both on the deterministic path.
+const CONTROL_CRATES: [Spec; 2] = [
+    (
+        "kosmo-controls",
+        "framework",
+        "F2",
+        "deterministic = true\n",
+        &["kosmo-ui"],
+    ),
+    (
+        "kosmo-math-controls",
+        "framework",
+        "F2",
+        "deterministic = true\n",
+        &["kosmo-math-model", "kosmo-ui"],
+    ),
+];
+
+/// The valid layout with the two control crates. As in this repository,
+/// the framework core depends on the math model, and the root of
+/// `framework/` also declares the job layer, the kalyx adapter and the
+/// control crates.
+fn valid_with_controls() -> Files {
+    let crates: Vec<Spec> = CRATES.iter().chain(&CONTROL_CRATES).copied().collect();
+    let mut files = valid_of(&crates);
+    for (name, dir) in [
+        ("kosmo-jobs", "jobs"),
+        ("kosmo-math-kalyx", "math-kalyx"),
+        ("kosmo-controls", "controls"),
+        ("kosmo-math-controls", "math-controls"),
+    ] {
+        declare(
+            &mut files,
+            "framework",
+            &format!("{name} = {{ path = \"{dir}\", version = \"=0.1.0-dev.1\" }}"),
+        );
+    }
+    append(
+        &mut files,
+        "framework/ui/Cargo.toml",
+        "kosmo-math-model.workspace = true\n",
+    );
+    files
+}
+
+/// The problems of the valid layout with the control crates after
+/// `change`.
+fn controls_with(change: impl FnOnce(&mut Files)) -> Vec<String> {
+    let mut files = valid_with_controls();
+    change(&mut files);
+    check(&tree(&files), &ALL)
+}
+
+/// The problem of an entry of the math controls through which they reach
+/// the job layer, the kalyx adapter or kalyx along `path`.
+fn reaches(entry: &str, path: &str) -> String {
+    format!(
+        "framework/math-controls/Cargo.toml: {entry}: the math controls kosmo-math-controls may not depend on kosmo-jobs, kosmo-math-kalyx or the package kalyx, directly or through other crates: {path}"
+    )
+}
+
+/// The problem of an entry of the basic controls that names a math crate.
+fn names_a_math_crate(entry: &str) -> String {
+    format!(
+        "framework/controls/Cargo.toml: {entry}: the basic controls kosmo-controls may not depend directly on a crate whose name starts with kosmo-math-; they reach the versions of kosmo-math-model through kosmo-ui"
+    )
+}
+
+#[test]
+fn the_basic_controls_may_reach_the_math_model_through_the_framework_core() {
+    // kosmo-controls -> kosmo-ui -> kosmo-math-model, and the math
+    // controls on both.
+    let files = valid_with_controls();
+    assert!(files["framework/controls/Cargo.toml"].contains("kosmo-ui.workspace = true"));
+    assert!(files["framework/ui/Cargo.toml"].contains("kosmo-math-model.workspace = true"));
+    assert_eq!(check(&tree(&files), &ALL), Vec::<String>::new());
+}
+
+#[test]
+fn rejects_the_job_layer_in_the_dependencies_of_the_math_controls() {
+    let found = controls_with(|files| {
+        append(
+            files,
+            "framework/math-controls/Cargo.toml",
+            "kosmo-jobs.workspace = true\n",
+        );
+    });
+    assert_eq!(
+        found,
+        [reaches(
+            "[dependencies] kosmo-jobs",
+            "kosmo-math-controls -> kosmo-jobs"
+        )]
+    );
+}
+
+#[test]
+fn rejects_the_kalyx_adapter_in_the_dependencies_of_the_math_controls() {
+    let found = controls_with(|files| {
+        append(
+            files,
+            "framework/math-controls/Cargo.toml",
+            "kosmo-math-kalyx.workspace = true\n",
+        );
+    });
+    assert_eq!(
+        found,
+        [reaches(
+            "[dependencies] kosmo-math-kalyx",
+            "kosmo-math-controls -> kosmo-math-kalyx"
+        )]
+    );
+}
+
+#[test]
+fn rejects_a_math_crate_declared_by_the_basic_controls_for_tests_or_a_target() {
+    let found = controls_with(|files| {
+        append(
+            files,
+            "framework/controls/Cargo.toml",
+            "\n[dev-dependencies]\nkosmo-math-model.workspace = true\n",
+        );
+    });
+    assert_eq!(
+        found,
+        [names_a_math_crate("[dev-dependencies] kosmo-math-model")]
+    );
+    let found = controls_with(|files| {
+        append(
+            files,
+            "framework/controls/Cargo.toml",
+            "\n[target.'cfg(unix)'.dependencies]\nkosmo-math-kalyx = { workspace = true, optional = true }\n",
+        );
+    });
+    assert_eq!(
+        found,
+        [names_a_math_crate(
+            "[target.'cfg(unix)'.dependencies] kosmo-math-kalyx"
+        )]
+    );
+}
+
+#[test]
+fn rejects_the_job_layer_reached_by_the_math_controls_through_the_basic_controls() {
+    let found = controls_with(|files| {
+        edit(
+            files,
+            TABLE,
+            "path = \"framework/math-controls\"\n",
+            "path = \"framework/math-controls\"\nsame-layer = [\"kosmo-controls\"]\n",
+        );
+        append(
+            files,
+            "framework/math-controls/Cargo.toml",
+            "kosmo-controls.workspace = true\n",
+        );
+        append(
+            files,
+            "framework/controls/Cargo.toml",
+            "kosmo-jobs.workspace = true\n",
+        );
+    });
+    assert_eq!(
+        found,
+        [reaches(
+            "[dependencies] kosmo-controls",
+            "kosmo-math-controls -> kosmo-controls -> kosmo-jobs"
+        )]
+    );
+}
+
+#[test]
+fn the_math_controls_reach_through_optional_and_build_dependencies_but_not_dev_ones() {
+    // An optional dependency of the framework core counts, and so does a
+    // build dependency.
+    for table in ["", "\n[build-dependencies]\n"] {
+        let found = controls_with(|files| {
+            append(
+                files,
+                "framework/ui/Cargo.toml",
+                &format!("{table}kosmo-jobs = {{ workspace = true, optional = true }}\n"),
+            );
+        });
+        assert_eq!(
+            found,
+            [reaches(
+                "[dependencies] kosmo-ui",
+                "kosmo-math-controls -> kosmo-ui -> kosmo-jobs"
+            )],
+            "{table:?}"
+        );
+    }
+    // Cargo does not build the dev-dependencies of a dependency, but the
+    // math controls' own dev-dependencies count.
+    let found = controls_with(|files| {
+        append(
+            files,
+            "framework/ui/Cargo.toml",
+            "\n[dev-dependencies]\nkosmo-jobs.workspace = true\n",
+        );
+    });
+    assert_eq!(found, Vec::<String>::new());
+    let found = controls_with(|files| {
+        append(
+            files,
+            "framework/math-controls/Cargo.toml",
+            "\n[dev-dependencies]\nkosmo-jobs.workspace = true\n",
+        );
+    });
+    assert_eq!(
+        found,
+        [reaches(
+            "[dev-dependencies] kosmo-jobs",
+            "kosmo-math-controls -> kosmo-jobs"
+        )]
     );
 }
 

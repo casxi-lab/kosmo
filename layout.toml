@@ -21,7 +21,11 @@
 # layout step requires them as they are written here: changing them
 # changes those rules. The layout step also lets no crate other than the
 # kalyx adapter kosmo-math-kalyx, and not the tool workspace xtask, declare
-# the package kalyx. The name of a crate's directory, the last part of its
+# the package kalyx; lets the basic controls kosmo-controls declare no crate
+# whose name starts with kosmo-math-; and keeps kosmo-jobs, kosmo-math-kalyx
+# and the package kalyx out of what the math controls kosmo-math-controls
+# depend on, directly or through the normal and build dependencies of other
+# crates. The name of a crate's directory, the last part of its
 # path, is the crate name without the prefix `kosmo-`, or the whole name
 # when it does not start with the prefix, as `ui` for kosmo-ui and `kosmo`
 # for the program: crate names keep the prefix for publishing, and

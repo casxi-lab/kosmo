@@ -226,6 +226,18 @@ attribute of a library root, do not. It checks:
   `package` that it renames, or else its key. So a renamed `kalyx` fails here
   as well as being a rename. A crate that depends on `kosmo-math-kalyx`
   reaches kalyx through it, which this rule does not check;
+- the control crates: the basic controls `kosmo-controls` declare no
+  package whose name starts with `kosmo-math-`, found by its name as the
+  kalyx rule finds kalyx, in any dependency table, `[target.*]` forms, dev
+  and optional dependencies included; and the math controls
+  `kosmo-math-controls` reach neither `kosmo-jobs`, nor `kosmo-math-kalyx`,
+  nor the package `kalyx`: not through an entry of their own in any
+  dependency table, nor through the entries of `[dependencies]` and
+  `[build-dependencies]` and their `[target.*]` forms, optional ones
+  included, of the crates of the table that those reach in turn. The
+  dev-dependencies of a dependency are not followed, since Cargo does not
+  build them. Each entry of the math controls through which one of the
+  three is reached is reported with the shortest path to it;
 - the repository boundary: no package or dependency is named `krepi` or starts
   with `krepi-` or `krepi_`; no `path` and no symbolic link leaves the
   repository (symbolic links also without a table); there is no submodule
