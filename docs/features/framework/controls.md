@@ -283,7 +283,19 @@ clock.
    a list of six items, asking for 30 pixels; and a row of two labels with
    the spacing `Space::S`. Laying out and drawing each scene twice through
    one font set gives its goldens, and a golden that differs fails with
-   the first difference. Tests: `kosmo-controls` `tests/golden.rs`.
+   the first difference. Tests: `kosmo-controls` `tests/golden.rs`:
+   `the_layout_tree_of_a_label_matches_its_golden`,
+   `the_drawing_of_a_label_matches_its_golden`,
+   `the_layout_tree_of_a_list_matches_its_golden`,
+   `the_drawing_of_a_list_matches_its_golden`,
+   `the_layout_tree_of_a_list_item_matches_its_golden`,
+   `the_drawing_of_a_list_item_matches_its_golden`,
+   `the_layout_tree_of_a_scroll_view_matches_its_golden`,
+   `the_drawing_of_a_scroll_view_matches_its_golden`,
+   `the_layout_tree_of_a_stack_matches_its_golden`,
+   `the_drawing_of_a_stack_matches_its_golden`,
+   `every_scene_laid_out_and_drawn_twice_through_one_font_set_gives_its_goldens`,
+   `a_golden_that_differs_from_its_scene_fails_with_the_first_difference`.
 2. Each basic control has its role and name in the first round's
    accessibility pass: a label is a `Role::Label` named by its text, a
    list a `Role::List` named by its name, a list item a `Role::ListItem`
@@ -324,27 +336,67 @@ clock.
    same holes and completeness, and two runs of the script write the same
    record: `1/□`, `□+□`, `x^□`, `(□`, `(1+2`, the empty line, `2x`,
    `2(x+1)`, `-□`, `1+-□` and `((1)`. Tests: `kosmo-math-controls`
-   `tests/incomplete_inputs.rs`.
+   `tests/incomplete_inputs.rs`:
+   `one_over_a_hole`,
+   `a_hole_plus_a_hole`,
+   `x_to_the_power_of_a_hole`,
+   `a_left_bracket_before_a_hole`,
+   `an_unclosed_bracket_after_deleting_the_right_one`,
+   `an_empty_line_after_deleting_its_only_item`,
+   `a_number_before_a_name_misses_an_operator`,
+   `a_number_before_a_bracket_misses_an_operator`,
+   `a_unary_minus_before_a_hole`,
+   `one_plus_a_unary_minus_before_a_hole`,
+   `a_left_bracket_typed_before_a_closed_pair`.
 7. The drawings of the formula editing control over `1/` with the cursor
    in front of its missing operand, over `+` with two missing operands,
    over `(` with a missing operand and a missing right bracket at one
    place, over `2x` with a missing operator, over the empty line, and over
    `1+2` with the cursor between two items match their goldens byte for
    byte, and drawing each scene twice through one font set gives its
-   golden. Tests: `kosmo-math-controls` `tests/golden.rs`.
+   golden; the line of each scene with a hole, built directly, is the line
+   in which the event script of its incomplete input ends. Tests:
+   `kosmo-math-controls` `tests/golden.rs`:
+   `a_missing_operand_with_the_cursor_in_front_of_it_matches_its_golden`,
+   `two_missing_operands_match_their_golden`,
+   `a_missing_operand_and_a_missing_right_bracket_at_one_place_match_their_golden`,
+   `a_missing_operator_matches_its_golden`,
+   `the_empty_line_matches_its_golden`,
+   `the_cursor_between_two_items_matches_its_golden`,
+   `every_scene_drawn_twice_through_one_font_set_gives_its_golden`,
+   `each_scene_with_holes_is_the_line_that_its_event_script_builds`.
 8. The four keys pressed in one round become four edits of the line, and
    the round draws a frame; `Execute` and `Cancel` reach the application;
    a repeat moves again and a release does nothing; a character outside
-   the character set is an edit that the line rejects; and `x` with Ctrl
-   has no binding and gives no frame. Tests: `kosmo-math-controls` `tests/commands.rs`.
+   the character set is an edit that the line rejects; `x` with Ctrl has
+   no binding and gives no frame; and `Left`, pressed while a child below
+   the control is the focused control, reaches the control only in the
+   bubble phase and gives no edit. Tests: `kosmo-math-controls`
+   `tests/commands.rs`:
+   `the_four_keys_of_the_minimal_key_map_become_edits_of_the_line`,
+   `submitting_and_cancelling_go_on_to_the_application`,
+   `a_repeat_moves_again_and_a_release_does_nothing`,
+   `a_character_outside_the_character_set_is_an_edit_that_the_line_rejects`,
+   `a_character_with_ctrl_has_no_binding_and_gives_no_frame`,
+   `a_command_that_bubbles_up_from_a_focused_child_is_no_edit`.
 9. Every character of the character set of a line is one glyph of Fira
    Mono, the glyphs of a line on one line are one advance apart, the marks
-   of holes and the cursor are drawn in their colour tokens, and one line
-   drawn twice gives the same display list. Tests: `kosmo-math-controls`
-   `tests/drawing.rs`.
-10. The formula editing control is a `Role::TextInput` named by its name,
-    whose value writes each hole as U+25A1. Tests: `kosmo-math-controls`
-    `tests/accessibility.rs`.
+   of holes and the cursor are drawn in their colour tokens, a missing
+   operand and the cursor on the second line of a line broken in two are
+   drawn on that line, and one line drawn twice gives the same display
+   list. Tests: `kosmo-math-controls` `tests/drawing.rs`:
+   `every_character_of_the_character_set_is_one_glyph`,
+   `the_glyphs_of_a_line_on_one_line_are_one_advance_apart`,
+   `holes_draw_their_marks_and_the_cursor_its_rectangle`,
+   `a_hole_and_the_cursor_on_the_second_line_are_drawn_on_that_line`,
+   `one_line_drawn_twice_gives_the_same_display_list`.
+10. The formula editing control is a `Role::TextInput` named by the name
+    that the view gives it, such as `Input` or `Expression`, whose value
+    writes each hole as U+25A1. Tests: `kosmo-math-controls`
+    `tests/accessibility.rs`:
+    `the_control_is_a_text_input_named_by_its_name`,
+    `the_node_takes_the_name_that_the_view_gives_the_control`,
+    `each_hole_is_written_as_a_white_square_in_the_value`.
 11. The result view shows the rendering of a current value and a current
     state in `ColorToken::Text`, of a current error and an output line that
     could not be read in `ColorToken::Error`, and of a stale value and a
@@ -386,10 +438,11 @@ clock.
     result view shows the error, in `ColorToken::TextSecondary`. Test:
     `kosmo-math-controls` `tests/result_view.rs`:
     `a_stale_error_is_shown_only_in_the_result_view`.
-17. The result view is a `Role::Status` named by its name, whose value is
-    the text that it shows. Test: `kosmo-math-controls`
-    `tests/result_view.rs`:
-    `the_view_is_a_status_named_by_its_name_with_the_text_as_its_value`.
+17. The result view is a `Role::Status` named by the name that the view
+    gives it, such as `Result` or `Answer`, whose value is the text that it
+    shows. Tests: `kosmo-math-controls` `tests/result_view.rs`:
+    `the_view_is_a_status_named_by_its_name_with_the_text_as_its_value`,
+    `the_node_takes_the_name_that_the_view_gives_the_result_view`.
 18. The basic controls declare no `kosmo-math-` crate, and may reach the
     math model through the framework core; the math controls reach neither
     the job layer, nor the kalyx adapter, nor kalyx, through their own
@@ -400,7 +453,10 @@ clock.
     `rejects_the_job_layer_in_the_dependencies_of_the_math_controls`,
     `rejects_the_kalyx_adapter_in_the_dependencies_of_the_math_controls`,
     `rejects_the_job_layer_reached_by_the_math_controls_through_the_basic_controls`,
-    `rejects_a_math_crate_in_the_dependencies_of_the_basic_controls`.
+    `rejects_a_math_crate_in_the_dependencies_of_the_basic_controls`,
+    `rejects_a_math_crate_declared_by_the_basic_controls_for_tests_or_a_target`,
+    `rejects_a_math_crate_in_the_build_dependencies_of_the_basic_controls`,
+    `the_math_controls_reach_through_optional_and_build_dependencies_but_not_dev_ones`.
 
 The examples of the documentation of both crates, and of `ResultView`,
 `Formula`, `Edit` and `DisplayItem::render_within`, are tests too, which
