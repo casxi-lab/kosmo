@@ -1,0 +1,397 @@
+//! The scenes of the integration tests: an application whose controls are
+//! the five controls of the crate, to which every entry is delegated, a
+//! scene of each control, one round that lays a scene out and draws it with
+//! the table of design tokens and the font set of the two bundled fonts,
+//! and the drawing of its frame by vello_cpu.
+//!
+//! The scenes, each the view of a surface of [`WIDTH`] × [`HEIGHT`]
+//! pixels unless it names another size:
+//!
+//! - `label`: the label "1+2 = 3", in Fira Sans at `FontSize::Body` in
+//!   `ColorToken::Text`;
+//! - `list`: the list "History" with the spacing `Space::S` of the items
+//!   "1+2 = 3" and "2*3 = 6";
+//! - `list-item`: the list "History" with the one item "1+2 = 3";
+//! - `scroll`: on a surface of 100 × 50 pixels, the vertical scroll view
+//!   "History", asking for 30 pixels, over the list "History" with the
+//!   spacing `Space::S` of six items;
+//! - `stack`: a row with the spacing `Space::S` of the labels "1+2" and
+//!   "= 3".
+
+#![allow(dead_code, reason = "each test file uses part of the support")]
+
+use kosmo_controls::{Label, List, ListItem, ScrollView, Stack, State};
+use kosmo_platform::{PixelSize, accesskit};
+use kosmo_render::{Command, ImageStore, ListBuilder, Rasterizer, RenderTarget, VelloRasterizer};
+use kosmo_text::FontSet;
+use kosmo_types::{BufferDesc, Fx, MonoTime, PixelFormat, Point, Rect, Size};
+use kosmo_ui::{
+    App, Axis, ColorToken, Control, DrawContext, Event, Input, JobPort, Key, Kind, LayoutInput,
+    LayoutTree, Message, Node, Out, Output, Runtime, Space, SurfaceId, TOKENS, View, WidgetId,
+};
+
+/// The result of a helper; the error says what went wrong.
+pub type Checked<T = ()> = Result<T, String>;
+
+/// `error` as the error of a helper.
+pub fn failed(error: impl std::fmt::Debug) -> String {
+    format!("{error:?}")
+}
+
+/// The bytes of Fira Sans from the asset directory of `kosmo-text`.
+pub const SANS_BYTES: &[u8] =
+    include_bytes!("../../../text/assets/fonts/firasans/FiraSans-Regular.ttf");
+
+/// The bytes of Fira Mono from the asset directory of `kosmo-text`.
+pub const MONO_BYTES: &[u8] =
+    include_bytes!("../../../text/assets/fonts/firamono/FiraMono-Regular.ttf");
+
+/// A font set of the two bundled fonts.
+pub fn font_set() -> Checked<FontSet> {
+    FontSet::new(SANS_BYTES, MONO_BYTES).map_err(failed)
+}
+
+/// The width of the surface of a scene, in pixels.
+pub const WIDTH: u32 = 120;
+
+/// The height of the surface of a scene, in pixels.
+pub const HEIGHT: u32 = 80;
+
+/// The surface of the scenes.
+pub const SURFACE: SurfaceId = SurfaceId::new(1);
+
+/// `pixels` in 1/64 pixel.
+pub const fn px(pixels: i32) -> Fx {
+    Fx::from_units(pixels * 64)
+}
+
+/// A control of the scenes: one of the five controls of the crate.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Piece {
+    Label(Label),
+    List(List),
+    Item(ListItem),
+    Scroll(ScrollView),
+    Stack(Stack),
+}
+
+/// Evaluates `$call` with the control that `$piece` holds bound to
+/// `$control`.
+macro_rules! each {
+    ($piece:expr, $control:ident => $call:expr) => {
+        match $piece {
+            Piece::Label($control) => $call,
+            Piece::List($control) => $call,
+            Piece::Item($control) => $call,
+            Piece::Scroll($control) => $call,
+            Piece::Stack($control) => $call,
+        }
+    };
+}
+
+impl Control<Scene> for Piece {
+    type State = State;
+
+    fn kind(&self) -> Kind {
+        each!(self, control => Control::<Scene>::kind(control))
+    }
+
+    fn layout(&self, state: &State) -> Node<'_> {
+        each!(self, control => Control::<Scene>::layout(control, state))
+    }
+
+    fn scrolled(&self, offset: Fx, state: &mut State) {
+        each!(self, control => Control::<Scene>::scrolled(control, offset, state))
+    }
+
+    fn accessibility(&self, state: &State, node: &mut accesskit::Node) {
+        each!(self, control => Control::<Scene>::accessibility(control, state, node))
+    }
+
+    fn draw(&self, cx: &mut DrawContext<'_, State>) {
+        each!(self, control => Control::<Scene>::draw(control, cx))
+    }
+}
+
+/// A port that takes no request: the application submits no job.
+pub struct NoJobs;
+
+impl JobPort for NoJobs {
+    type Request = ();
+    type Submission = ();
+    type Rejection = ();
+    type CancelAnswer = ();
+    type Report = ();
+
+    fn submit(&mut self, _: ()) -> Result<(), ()> {
+        Err(())
+    }
+
+    fn cancel(&mut self, _: &()) {}
+
+    fn take_reports(&mut self, _: &mut Vec<()>) -> usize {
+        0
+    }
+}
+
+/// The application whose view is a scene. It handles no message and no
+/// command.
+pub struct Scene {
+    pub view: View<Piece>,
+}
+
+impl App for Scene {
+    type Message = ();
+    type Control = Piece;
+    type Port = NoJobs;
+
+    fn update(&mut self, _: Message<Self>, _: &mut Out<Self>) {}
+
+    fn view(&self) -> View<Piece> {
+        self.view.clone()
+    }
+}
+
+/// A view node with `key` of `piece`.
+pub fn node(key: u64, piece: Piece) -> View<Piece> {
+    View::new(Key::new(key), piece)
+}
+
+/// The list "History" with the spacing `S` of the items `texts`.
+pub fn history(texts: &[&str]) -> View<Piece> {
+    let mut list = node(0, Piece::List(List::new("History").spacing(Space::S)));
+    for (key, text) in (0..).zip(texts) {
+        list.push(node(key, Piece::Item(ListItem::new(*text))));
+    }
+    list
+}
+
+/// The six items of the list of the scroll view.
+pub const SIX: [&str; 6] = [
+    "1+2 = 3", "2*3 = 6", "4-1 = 3", "8/2 = 4", "2^3 = 8", "9-4 = 5",
+];
+
+/// The vertical scroll view "History" asking for `request`, over the
+/// list of the six items.
+pub fn scrolled_history(request: Fx) -> View<Piece> {
+    let scroll = ScrollView::new(Axis::Y, "History").request(request);
+    node(0, Piece::Scroll(scroll)).child(history(&SIX))
+}
+
+/// A scene: the name of the kind of its control, the size of its surface
+/// and its view.
+pub struct Case {
+    pub kind: &'static str,
+    pub width: u32,
+    pub height: u32,
+    pub view: fn() -> View<Piece>,
+}
+
+/// The scene of each control, in the order of the kinds.
+pub const SCENES: [Case; 5] = [
+    Case {
+        kind: "label",
+        width: WIDTH,
+        height: HEIGHT,
+        view: label_scene,
+    },
+    Case {
+        kind: "list",
+        width: WIDTH,
+        height: HEIGHT,
+        view: list_scene,
+    },
+    Case {
+        kind: "list-item",
+        width: WIDTH,
+        height: HEIGHT,
+        view: list_item_scene,
+    },
+    Case {
+        kind: "scroll",
+        width: 100,
+        height: 50,
+        view: scroll_scene,
+    },
+    Case {
+        kind: "stack",
+        width: WIDTH,
+        height: HEIGHT,
+        view: stack_scene,
+    },
+];
+
+/// The view of the scene `label`.
+fn label_scene() -> View<Piece> {
+    node(0, Piece::Label(Label::new("1+2 = 3")))
+}
+
+/// The view of the scene `list`.
+fn list_scene() -> View<Piece> {
+    history(&["1+2 = 3", "2*3 = 6"])
+}
+
+/// The view of the scene `list-item`.
+fn list_item_scene() -> View<Piece> {
+    history(&["1+2 = 3"])
+}
+
+/// The view of the scene `scroll`.
+fn scroll_scene() -> View<Piece> {
+    scrolled_history(px(30))
+}
+
+/// The view of the scene `stack`.
+fn stack_scene() -> View<Piece> {
+    node(0, Piece::Stack(Stack::row().spacing(Space::S)))
+        .child(node(0, Piece::Label(Label::new("1+2"))))
+        .child(node(1, Piece::Label(Label::new("= 3"))))
+}
+
+/// The scene of the kind `kind`.
+pub fn scene(kind: &str) -> Checked<&'static Case> {
+    SCENES
+        .iter()
+        .find(|case| case.kind == kind)
+        .ok_or_else(|| format!("no scene is of the kind {kind}"))
+}
+
+/// A runtime after its rounds, with the application.
+pub struct Ran {
+    pub runtime: Runtime<Scene>,
+    pub app: Scene,
+}
+
+impl Ran {
+    /// The first round of a new runtime over `view`, with `events`, that
+    /// lays a surface of `width` × `height` pixels out with `fonts` and
+    /// `TOKENS` and draws it, and the round's output.
+    pub fn first(
+        view: View<Piece>,
+        width: u32,
+        height: u32,
+        events: Vec<Event>,
+        fonts: &mut FontSet,
+    ) -> Checked<(Ran, Output)> {
+        let mut ran = Ran {
+            runtime: Runtime::new(),
+            app: Scene { view },
+        };
+        let output = ran.round(width, height, events, fonts)?;
+        Ok((ran, output))
+    }
+
+    /// One more round with `events` that lays the surface out at `width`
+    /// × `height` pixels and draws it.
+    pub fn round(
+        &mut self,
+        width: u32,
+        height: u32,
+        events: Vec<Event>,
+        fonts: &mut FontSet,
+    ) -> Checked<Output> {
+        let size = PixelSize::new(width, height).ok_or("no surface size")?;
+        let layout = LayoutInput::new(fonts, 0, TOKENS).surface(SURFACE, size);
+        let mut input = Input::new(MonoTime::ZERO);
+        input.events = events;
+        Ok(self
+            .runtime
+            .round(&mut self.app, input)
+            .finish_with(&self.app, layout))
+    }
+
+    /// The layout tree of the surface from the latest layout pass.
+    pub fn laid(&self) -> Checked<&LayoutTree> {
+        self.runtime
+            .layout(SURFACE)
+            .ok_or_else(|| "the surface has no layout".to_string())
+    }
+
+    /// The control at `path` of child indices from the root.
+    pub fn control(&self, path: &[usize]) -> Checked<WidgetId> {
+        let tree = self.runtime.tree();
+        let root = tree.root().ok_or("the tree has no root")?;
+        path.iter().try_fold(root, |id, &index| {
+            tree.children(id)
+                .get(index)
+                .copied()
+                .ok_or_else(|| format!("no child {index} in the path {path:?}"))
+        })
+    }
+}
+
+/// The scene `case`, laid out and drawn by the first round of a new
+/// runtime with `fonts`: the layout tree of the round's layout pass and
+/// the encoding of its canvas.
+pub fn lay_out_and_draw(case: &Case, fonts: &mut FontSet) -> Checked<(LayoutTree, Vec<u8>)> {
+    let (ran, output) = Ran::first((case.view)(), case.width, case.height, Vec::new(), fonts)?;
+    let laid = ran.laid()?.clone();
+    let drawn = draw(&output, case.width, case.height, fonts)?;
+    Ok((laid, drawn))
+}
+
+/// The bytes of the encoded description of a buffer.
+pub const HEADER: usize = 16;
+
+/// The format code of `Rgba8Premul` in the encoding.
+const RGBA8_PREMUL: u32 = 1;
+
+/// The one frame of `output`, drawn by vello_cpu from the coverage masks of
+/// the glyph cache of `fonts` over a rectangle of the canvas of `width` ×
+/// `height` pixels in `ColorToken::Background`, into a tightly packed
+/// `Rgba8Premul` canvas, encoded as the pixel goldens of `kosmo-render`
+/// are: the description of the buffer in 16 bytes, its width, height,
+/// stride and format code 1 as little-endian `u32`s, followed by the bytes
+/// of the buffer.
+pub fn draw(output: &Output, width: u32, height: u32, fonts: &mut FontSet) -> Checked<Vec<u8>> {
+    let [(_, frame, _)] = output.frames.as_slice() else {
+        return Err(format!(
+            "the scene was not drawn as one frame: {:?}",
+            output.record.lines()
+        ));
+    };
+    let canvas = Rect::new(
+        Point::default(),
+        Size::new(in_units(width)?, in_units(height)?).ok_or("no canvas size")?,
+    );
+    let mut list = ListBuilder::new();
+    list.push(Command::FillRect {
+        rect: canvas,
+        color: TOKENS.color(ColorToken::Background),
+    })
+    .map_err(failed)?;
+    for command in frame.commands() {
+        list.push(command.clone()).map_err(failed)?;
+    }
+    let list = list.finish().map_err(failed)?;
+    let mut rasterizer = VelloRasterizer::new();
+    fonts.prepare(&list, &mut rasterizer).map_err(failed)?;
+    let desc =
+        BufferDesc::new(width, height, width * 4, PixelFormat::Rgba8Premul).map_err(failed)?;
+    let mut target = RenderTarget::new(desc).ok_or("no canvas")?;
+    let whole = target.whole();
+    rasterizer
+        .render(
+            &list,
+            &whole,
+            fonts.glyphs(),
+            &ImageStore::EMPTY,
+            &mut target,
+        )
+        .map_err(failed)?;
+    let desc = target.desc();
+    let mut bytes = Vec::with_capacity(HEADER + target.bytes().len());
+    for field in [desc.width(), desc.height(), desc.stride(), RGBA8_PREMUL] {
+        bytes.extend_from_slice(&field.to_le_bytes());
+    }
+    bytes.extend_from_slice(target.bytes());
+    Ok(bytes)
+}
+
+/// `pixels` as an `Fx`.
+fn in_units(pixels: u32) -> Checked<Fx> {
+    i32::try_from(pixels)
+        .ok()
+        .and_then(Fx::from_pixels)
+        .ok_or_else(|| format!("{pixels} pixels do not fit"))
+}

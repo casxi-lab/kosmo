@@ -136,7 +136,9 @@ containers and a drawing pass that each round runs, whose controls take
 their spacings, font sizes and colours from a table of design tokens, and
 with an [accessibility tree](docs/features/framework/accessibility.md) of
 AccessKit nodes, whose updates the shell pushes through the platform
-interface, the headless backend `kosmo-backend-headless`, which implements
+interface, `kosmo-controls`, the basic controls from which applications
+build their views: labels, lists with their items, scroll views and stacks
+of rows and columns, the headless backend `kosmo-backend-headless`, which implements
 the platform interface without threads or a display, with a clock and input
 that only its driver gives it, `kosmo-testkit`, test support with the
 conformance suite of the platform interface, which the headless backend
@@ -166,6 +168,7 @@ cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-platform --fea
 cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-math-kalyx
 cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-scratchpad
 cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-ui
+cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-controls
 cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-backend-headless --features test-hooks
 cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-testkit
 cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-sdk
@@ -176,14 +179,14 @@ cargo xtask check
 The first runs two derivatives and lists the history in the terminal; without
 the pipe, `cargo run --quiet --locked --manifest-path desktop/Cargo.toml -p kosmo`
 reads the lines that you type. The second prints `kosmo` and its version. The
-next thirteen run the tests of the terminal, of the editing structure, of
+next fourteen run the tests of the terminal, of the editing structure, of
 the job layer, of rendering, with its pixel goldens and the wrapper of
 transcendental functions, of the text crate, with its font set, shaping,
 line breaking, glyph cache, pixel goldens and the coverage of the interface
 strings, of the platform interface
 with its test hooks, of formula conversion with the kalyx runner, of the
 Scratchpad, of the framework core, with its layout tree and pixel
-goldens, of the headless backend with its test hooks, the conformance
+goldens, of the basic controls, of the headless backend with its test hooks, the conformance
 suite, the shell and the script runner, of the event scripts, the pixel
 digests and the call probes of the test support, of the facade and of the
 shared types, and the last runs the repository checks. No version has

@@ -266,6 +266,14 @@ pure-core = false
 publish = false
 same-layer = ["kosmo-ui"]
 
+[crates.kosmo-controls]
+path = "framework/controls"
+layer = "F2"
+export = false
+pure-core = false
+publish = false
+deterministic = true
+
 [crates.kosmo-scratchpad]
 path = "framework/scratchpad"
 layer = "F3"
