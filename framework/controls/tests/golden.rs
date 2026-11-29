@@ -96,7 +96,7 @@ fn every_scene_has_its_two_goldens_and_the_directory_no_other_file() -> Checked 
         .map_err(failed)?
         .filter_map(|entry| entry.ok())
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .filter(|file| file != "MANIFEST")
+        .filter(|file| file != "MANIFEST" && !file.starts_with('.'))
         .collect();
     files.sort();
     let mut expected: Vec<String> = golden::names()

@@ -12,7 +12,8 @@
 //!   `ColorToken::Text`;
 //! - `list`: the list "History" with the spacing `Space::S` of the items
 //!   "1+2 = 3" and "2*3 = 6";
-//! - `list-item`: the list "History" with the one item "1+2 = 3";
+//! - `list-item`: the list "History" with the one item "1+2 = 3", which
+//!   draws the pixels of the scene `label`, since the list draws nothing;
 //! - `scroll`: on a surface of 100 × 50 pixels, the vertical scroll view
 //!   "History", asking for 30 pixels, over the list "History" with the
 //!   spacing `Space::S` of six items;
