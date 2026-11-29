@@ -160,10 +160,11 @@ fn each_result_shows_its_rendering_in_the_colour_token_of_its_kind() -> Checked 
 
 #[test]
 fn a_long_result_is_cut_at_the_bound_of_the_view_and_states_its_length() -> Checked {
+    assert_eq!(MAX_VIEW_BYTES, 4_096);
     let expected = long_value_shown()?;
     assert_eq!(
         expected.len(),
-        "value (source 0, settings 0): ".len() + MAX_VIEW_BYTES + " ... (82958 bytes)".len()
+        "value (source 0, settings 0): ".len() + 4_096 + " ... (82958 bytes)".len()
     );
     let mut fonts = font_set()?;
     let (ran, output) = first(
@@ -178,7 +179,7 @@ fn a_long_result_is_cut_at_the_bound_of_the_view_and_states_its_length() -> Chec
     let [(Some(ColorToken::Text), glyphs)] = runs.as_slice() else {
         return Err(format!("not one run of text: {runs:?}"));
     };
-    assert!(*glyphs <= MAX_VIEW_BYTES + 50, "{glyphs} glyphs");
+    assert!(*glyphs <= 4_146, "{glyphs} glyphs");
     assert_eq!(
         node(&ran, &output)?,
         (Role::Status, Some("Result".to_string()), Some(expected))

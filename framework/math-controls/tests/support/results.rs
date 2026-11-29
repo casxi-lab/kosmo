@@ -6,7 +6,6 @@
 //! built directly: their fields are those that reading the output line of
 //! each case gives.
 
-use kosmo_math_controls::MAX_VIEW_BYTES;
 use kosmo_math_model::display::{
     Content, DisplayItem, ErrorKind, LimitAmount, LimitExceeded, LimitId,
 };
@@ -110,11 +109,11 @@ pub fn long_value() -> Checked<DisplayItem> {
 }
 
 /// The text that the result view shows of the long value: the head, its
-/// first [`MAX_VIEW_BYTES`] bytes and ` ... (82958 bytes)`.
+/// first 4,096 bytes, the bound of the view, and ` ... (82958 bytes)`.
 pub fn long_value_shown() -> Checked<String> {
     let beginning = long_beginning()?;
     let shown = beginning
-        .get(..MAX_VIEW_BYTES)
+        .get(..4_096)
         .ok_or("the display text is shorter than the bound of the view")?;
     Ok(format!(
         "value (source 0, settings 0): {shown} ... ({LONG_BYTES} bytes)"
