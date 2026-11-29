@@ -19,8 +19,8 @@ vello_cpu and the wrapper of transcendental functions in `kosmo-render`, the
 two bundled fonts with their asset manifest, the font set, shaping and line
 breaking and the glyph cache in `kosmo-text`, the SDK facade `kosmo-sdk`,
 which re-exports these crates but `kosmo-render` and `kosmo-text`, the basic
-controls in `kosmo-controls`: labels, lists with their items, scroll views
-and stacks of rows and columns, part of
+controls (labels, lists with their items, scroll views and stacks of rows and
+columns) in `kosmo-controls`, part of
 the shared types in `kosmo-types`: fixed-point geometry, logical time, the focus
 generation and epoch, the keyboard event records, pixel formats, buffer
 descriptions with the conversion of pixels between them, and damage regions, and

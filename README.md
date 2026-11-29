@@ -136,9 +136,9 @@ containers and a drawing pass that each round runs, whose controls take
 their spacings, font sizes and colours from a table of design tokens, and
 with an [accessibility tree](docs/features/framework/accessibility.md) of
 AccessKit nodes, whose updates the shell pushes through the platform
-interface, `kosmo-controls`, the basic controls from which applications
-build their views: labels, lists with their items, scroll views and stacks
-of rows and columns, `kosmo-math-controls`, which holds no control yet and
+interface, `kosmo-controls`, the basic controls (labels, lists with their
+items, scroll views and stacks of rows and columns) from which applications
+build their views, `kosmo-math-controls`, which holds no control yet and
 will hold the formula editing control and the result view, the headless
 backend `kosmo-backend-headless`, which implements
 the platform interface without threads or a display, with a clock and input
