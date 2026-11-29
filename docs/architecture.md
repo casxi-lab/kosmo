@@ -842,14 +842,14 @@ only in these directions:
   other crate, and not `xtask`, declares the package `kalyx`. Other crates
   reach kalyx only through the adapter.
 - The basic controls `kosmo-controls` depend directly on no crate whose name
-  starts with `kosmo-math-`, in no dependency table; they reach the version
-  module of `kosmo-math-model` only through `kosmo-ui`. The math controls
-  `kosmo-math-controls` depend on neither `kosmo-jobs`, nor
-  `kosmo-math-kalyx`, nor kalyx, directly or through other crates: none of
-  them is a dependency of theirs of any kind, nor a normal or build
-  dependency, optional ones included, of a crate that they reach in this
-  way. The dev-dependencies of their dependencies do not count, since Cargo
-  does not build them.
+  starts with `kosmo-math-`, in any dependency table; reaching the version
+  module of `kosmo-math-model` through `kosmo-ui`, which depends on it, is
+  allowed. The math controls `kosmo-math-controls` depend on neither
+  `kosmo-jobs`, nor `kosmo-math-kalyx`, nor kalyx, directly or through other
+  crates: none of them is a dependency of theirs of any kind, nor a normal
+  or build dependency, optional ones included, of a crate that they reach in
+  this way. The dev-dependencies of their dependencies do not count, since
+  Cargo does not build them.
 
 The layout table, `layout.toml`, states these rules for each workspace: its
 layers, the workspaces it uses, and its target platforms, for which
