@@ -1,14 +1,16 @@
 //! The drawing of the scene of each golden matches its golden byte for
 //! byte, and drawing a scene again gives the same bytes: the holes and the
 //! cursor of the formula editing control, and the value, the error and the
-//! stale result of the result view. The ignored tests write the goldens;
-//! `cargo xtask golden` runs them.
+//! stale result of the result view. The line of each scene with holes is
+//! the line that the event script of its incomplete input builds. The
+//! ignored tests write the goldens; `cargo xtask golden` runs them.
 
 mod support;
 
 use std::fs;
 
 use support::golden::{self, SCENES, matches_golden};
+use support::script::run_twice;
 use support::{Checked, failed, font_set};
 
 #[test]
@@ -79,6 +81,24 @@ fn every_scene_drawn_twice_through_one_font_set_gives_its_golden() -> Checked {
             let drawn = golden::drawn(case, &mut fonts)?;
             golden::compare(case.name, case.width, &file, &drawn)?;
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn each_scene_with_holes_is_the_line_that_its_event_script_builds() -> Checked {
+    // The scenes build their lines directly; each equals, field by field,
+    // the line in which two runs of the script of its incomplete input end.
+    for (name, script) in [
+        ("formula-operand-hole", "one-over-a-hole"),
+        ("formula-two-holes", "a-hole-plus-a-hole"),
+        ("formula-bracket-hole", "a-left-bracket-before-a-hole"),
+        ("formula-operator-hole", "a-number-before-a-name"),
+        ("formula-empty-line", "an-empty-line"),
+    ] {
+        let scene = (golden::scene(name)?.app)()?;
+        let driver = run_twice(script)?;
+        assert_eq!(scene.line, driver.shell.app().line, "{name}");
     }
     Ok(())
 }

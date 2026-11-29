@@ -9,9 +9,10 @@
 //! goldens.
 //!
 //! The scenes of the formula editing control, each the application over a
-//! line built directly as the incomplete input of its event script ends,
-//! on a surface of [`WIDTH`](super::WIDTH) × [`HEIGHT`](super::HEIGHT)
-//! pixels:
+//! line built directly, on a surface of [`WIDTH`](super::WIDTH) ×
+//! [`HEIGHT`](super::HEIGHT) pixels: the five scenes with holes over the
+//! line in which the event script of their incomplete input ends, and
+//! `formula-cursor` over `1+2` after the cursor moved left twice:
 //!
 //! - `formula-operand-hole`: `1/` with the cursor in front of its missing
 //!   operand, at 2;
