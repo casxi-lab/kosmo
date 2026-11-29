@@ -12,8 +12,10 @@ adapter crate `kosmo-math-kalyx` turns a line into the text that kalyx reads,
 as [formula conversion](formula-conversion.md) describes; the display model
 of exact results is in this library, and that crate fills it from kalyx's
 output lines. The math controls crate `kosmo-math-controls` shows the line
-in its formula editing control and the results in its result view, and
-two-dimensional templates such as fractions are planned for this library. The design rules that it follows are in the
+in its formula editing control and the results in its result view, as
+[controls](../framework/controls.md) describes, and two-dimensional
+templates such as fractions are planned for this library. The design rules
+that it follows are in the
 [editing structure](../../architecture.md#editing-structure) and
 [versions](../../architecture.md#versions) sections of the architecture.
 

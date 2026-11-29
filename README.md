@@ -96,7 +96,8 @@ expressions and a few commands from standard input and writes exact results,
 such as `2*x` for the derivative of `x^2`, to standard output. Of the features
 above, the parts that it builds on work, as libraries: the editing structure
 of one-line formula input, its conversion into the text that kalyx reads, the
-job layer that runs that text with kalyx, and the Scratchpad's history of
+job layer that runs that text with kalyx, the display model that renders its
+exact results as one line of text, and the Scratchpad's history of
 submissions with the reuse of their inputs and results. The repository holds
 documentation, the kosmo logo, a commit hook, the repository checks, the
 layout table `layout.toml` and three product workspaces. The `display/`
@@ -136,7 +137,8 @@ containers and a drawing pass that each round runs, whose controls take
 their spacings, font sizes and colours from a table of design tokens, and
 with an [accessibility tree](docs/features/framework/accessibility.md) of
 AccessKit nodes, whose updates the shell pushes through the platform
-interface, `kosmo-controls`, the basic controls (labels, lists with their
+interface, `kosmo-controls`, the basic
+[controls](docs/features/framework/controls.md) (labels, lists with their
 items, scroll views and stacks of rows and columns) from which applications
 build their views, `kosmo-math-controls`, the math controls: the formula
 editing control, which shows a line of formula input with its holes and

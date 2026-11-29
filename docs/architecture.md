@@ -971,7 +971,11 @@ states the rules of drawing.
   a blinking caret. Application state, the editing structure and results are in
   the model. The formula editing control turns the commands of key presses into
   messages of editing operations and keeps no copy of the editing structure,
-  whose instance is the Scratchpad's current line.
+  whose instance is the Scratchpad's current line. The result view shows only
+  the display value that the result slot gives and reads no editing
+  structure. A basic scroll view takes the offset it asks for from its value,
+  and its presentation state keeps only the offset that the layout pass
+  brought into range.
 
 A round runs eight passes in a fixed order:
 
@@ -4241,7 +4245,7 @@ A component is a unit with its own role, contract and level.
 | Workspace base, layout and supply-chain checks | `xtask/` | Tool | A0 | `planned` |
 | Line-mode terminal frontend | `kosmo` | Frontend | A0 | [Line-mode terminal](features/desktop/line-mode-terminal.md); tests in `desktop/kosmo/src/` and `desktop/kosmo/tests/` |
 | One-line editing structure | `kosmo-math-model` | Data-structure core | A1 | [One-line editing](features/math/one-line-editing.md); tests in `framework/math-model/src/` and `framework/math-model/tests/` |
-| Exact display | `kosmo-math-model`, `kosmo-math-kalyx` | Presentation | A0 | `planned` |
+| Exact display | `kosmo-math-model`, `kosmo-math-kalyx` | Presentation | A0 | [The result view](features/framework/controls.md#the-result-view) for the rendering of a result; tests in `framework/math-model/src/display/` and, for the display items read from kalyx's output lines, `framework/math-kalyx/src/output/` and `tests/displayed_values.rs`, `tests/displayed_states.rs`, `tests/displayed_errors.rs`, `tests/stale_results.rs` and `tests/bounded_display.rs` in `framework/math-kalyx/` |
 | Formula conversion (linear text, range mapping, read-back) | `kosmo-math-kalyx` | Cross-project format | A1 | [Formula conversion](features/math/formula-conversion.md); tests in `framework/math-kalyx/src/` and `framework/math-kalyx/tests/` |
 | Job layer and protocol stub (kalyx and controllable backends) | `kosmo-jobs`, `kosmo-math-kalyx` | Cross-project protocol core | A1 | [Job layer](features/framework/job-layer.md); tests in `framework/jobs/src/`, `framework/jobs/tests/`, `framework/math-kalyx/src/runner/` and `framework/math-kalyx/tests/` |
 | Scratchpad | `kosmo-scratchpad` | Composition | A0 | [Scratchpad](features/framework/scratchpad.md); tests in `framework/scratchpad/src/` and `framework/scratchpad/tests/` |
@@ -4255,8 +4259,8 @@ A component is a unit with its own role, contract and level.
 | Platform interface (nine traits, with AccessKit re-exported) and conformance suite | `kosmo-platform`, with the suite in `kosmo-testkit` | Platform contract | A1 | [Platform interface](features/framework/platform-interface.md); the suite in `framework/testkit/src/conformance.rs`, its positive and negative cases on the headless backend in `framework/backend-headless/tests/conformance.rs`, and tests in `framework/platform/src/` |
 | Headless backend (no threads, a virtual clock that only the driver advances) | `kosmo-backend-headless` | Backend | A0, passing the platform conformance suite | [The headless backend](features/framework/platform-interface.md#the-headless-backend); the example of the crate documentation in `framework/backend-headless/src/lib.rs` and tests in `framework/backend-headless/tests/` |
 | Test support (script runner with checkpoint records, clock control, call probes, pixel digests) | `kosmo-testkit` | Tool | A0 | [Platform interface](features/framework/platform-interface.md) for the script runner, pixel digests and call probes, and [call probes](../CONTRIBUTING.md#call-probes) for their rules; tests in `framework/testkit/src/`, `framework/testkit/tests/` and, for the runner and call relations, `framework/backend-headless/tests/` |
-| Basic controls | `kosmo-controls` | Controls | A0 | `planned` |
-| Math controls (one-line formula editing, result view) | `kosmo-math-controls` | Controls | A0 | `planned` |
+| Basic controls | `kosmo-controls` | Controls | A0 | [Controls](features/framework/controls.md#basic-controls); tests in `framework/controls/tests/` |
+| Math controls (one-line formula editing, result view) | `kosmo-math-controls` | Controls | A0 | [The formula editing control](features/framework/controls.md#the-formula-editing-control) and [the result view](features/framework/controls.md#the-result-view); tests in `framework/math-controls/src/` and `framework/math-controls/tests/` |
 | One-line calculator | `kosmo-calc` | Application | A0 | `planned` |
 | Display protocol v0 (provisional) codec and conformance-suite skeleton | `kosmo-proto`, `kosmo-proto-conformance` | Parsing of untrusted input | A1, with fuzz tests | `planned` |
 | View tree and stacking order | `kosmo-scene` | Trusted-core pure core | A1 | `planned` |
