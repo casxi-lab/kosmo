@@ -175,7 +175,7 @@ fn a_long_result_is_cut_at_the_bound_of_the_view_and_states_its_length() -> Chec
         &mut fonts,
     )?;
     // The round draws one frame without an error of the drawing pass, in
-    // one run of fewer glyphs than the text has characters.
+    // one run of at most 4,146 glyphs, the bound of the view and 50 more.
     let runs = runs(commands(&output)?);
     let [(Some(ColorToken::Text), glyphs)] = runs.as_slice() else {
         return Err(format!("not one run of text: {runs:?}"));

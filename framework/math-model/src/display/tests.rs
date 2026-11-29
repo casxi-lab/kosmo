@@ -362,6 +362,19 @@ fn a_rendering_within_a_bound_cuts_on_a_character_boundary() {
 }
 
 #[test]
+fn a_rendering_within_a_bound_cuts_text_one_byte_longer_than_it() {
+    let text = "7".repeat(4_097);
+    let rendered = item(Content::Value(text)).render_within(Freshness::Current, 4_096);
+    assert_eq!(
+        rendered,
+        format!(
+            "value (source 1, settings 3): {} ... (4097 bytes)",
+            "7".repeat(4_096)
+        )
+    );
+}
+
+#[test]
 fn the_rendering_is_the_rendering_within_the_bound_of_the_model() {
     for text in [
         "1/2".to_string(),
