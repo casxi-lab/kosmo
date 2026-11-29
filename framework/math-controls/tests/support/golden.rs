@@ -24,16 +24,28 @@
 //! - `formula-empty-line`: the empty line with the cursor at 0;
 //! - `formula-cursor`: `1+2` without a hole and the cursor at 1, after
 //!   `1+2` was typed and the cursor moved left twice.
+//!
+//! The scenes of the result view, each the application whose view is the
+//! result view alone over a slot that holds a result, on a surface of
+//! [`RESULT_WIDTH`] × [`HEIGHT`](super::HEIGHT) pixels:
+//!
+//! - `result-value`: the current value `1/2` of the versions (1, 0, 0);
+//! - `result-error`: the current division by zero at the items 3..6 of the
+//!   versions (0, 0, 0);
+//! - `result-stale`: the value `1/2` of the versions (1, 0, 0), stale since
+//!   the settings version of the region became 1.
 
 use std::fs;
 
+use kosmo_math_model::version::Versions;
 use kosmo_math_model::{EditBuffer, Rejected};
 use kosmo_render::{Command, ImageStore, ListBuilder, Rasterizer, RenderTarget, VelloRasterizer};
 use kosmo_text::FontSet;
 use kosmo_types::{BufferDesc, Fx, PixelFormat, Point, Rect, Size};
 use kosmo_ui::{ColorToken, Output, TOKENS};
 
-use super::{Calc, Checked, HEIGHT, Ran, WIDTH, failed, font_set};
+use super::results::{after_one_insertion, division_by_zero, one_half};
+use super::{Calc, Checked, HEIGHT, Ran, Shows, WIDTH, failed, font_set};
 
 /// The directory of the goldens.
 pub const GOLDENS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden");
@@ -45,6 +57,10 @@ pub const REDRAWN: &str = concat!(
     "/../target/golden/kosmo-math-controls"
 );
 
+/// The width of the surface of the scenes of the result view, in pixels:
+/// each of their results fits on one line.
+pub const RESULT_WIDTH: u32 = 440;
+
 /// A scene: the name of its golden, the size of its surface and its
 /// application.
 pub struct Case {
@@ -55,7 +71,7 @@ pub struct Case {
 }
 
 /// The scene of each golden, in the order of the names.
-pub const SCENES: [Case; 6] = [
+pub const SCENES: [Case; 9] = [
     Case {
         name: "formula-bracket-hole",
         width: WIDTH,
@@ -91,6 +107,24 @@ pub const SCENES: [Case; 6] = [
         width: WIDTH,
         height: HEIGHT,
         app: two_holes,
+    },
+    Case {
+        name: "result-error",
+        width: RESULT_WIDTH,
+        height: HEIGHT,
+        app: result_error,
+    },
+    Case {
+        name: "result-stale",
+        width: RESULT_WIDTH,
+        height: HEIGHT,
+        app: result_stale,
+    },
+    Case {
+        name: "result-value",
+        width: RESULT_WIDTH,
+        height: HEIGHT,
+        app: result_value,
     },
 ];
 
@@ -140,6 +174,21 @@ fn cursor() -> Checked<Calc> {
     line.move_left();
     line.move_left();
     Ok(Calc::over(line))
+}
+
+/// The application of the scene `result-value`.
+fn result_value() -> Checked<Calc> {
+    Calc::with_result(one_half()?, after_one_insertion(0, 0)?, Shows::Result)
+}
+
+/// The application of the scene `result-error`.
+fn result_error() -> Checked<Calc> {
+    Calc::with_result(division_by_zero()?, Versions::default(), Shows::Result)
+}
+
+/// The application of the scene `result-stale`.
+fn result_stale() -> Checked<Calc> {
+    Calc::with_result(one_half()?, after_one_insertion(0, 1)?, Shows::Result)
 }
 
 /// The scene of the golden `name`.

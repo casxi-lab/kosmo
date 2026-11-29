@@ -521,13 +521,16 @@ by 80 pixels, or of 100 by 50 for the scroll view. Those of
 `kosmo-math-controls` hold the drawings, named `formula-<case>`, of scenes
 of the formula editing control over a line with each kind of hole or with
 the cursor between two items, which a round lays out and draws in the same
-way on a surface of 160 by 24 pixels. A layout tree is UTF-8 text as
-`LayoutTree::text` writes it: the line `layout-tree 1`, the format and its
-version, and then one line for each box in preorder, with its index, its
-parent's index, the kind and key of its control, the smallest and largest
-size of its constraint, its position, its size, its baseline, its scroll
-offset, the axes along which it overflows and whether it draws, every
-number an integer, a count, a key or a value in 1/64 pixel.
+way on a surface of 160 by 24 pixels, and the drawings, named
+`result-<case>`, of scenes of the result view over a current value, a
+current error and a stale value, on a surface of 440 by 24 pixels. A layout
+tree is UTF-8 text as `LayoutTree::text` writes it: the line
+`layout-tree 1`, the format and its version, and then one line for each box
+in preorder, with its index, its parent's index, the kind and key of its
+control, the smallest and largest size of its constraint, its position, its
+size, its baseline, its scroll offset, the axes along which it overflows and
+whether it draws, every number an integer, a count, a key or a value in 1/64
+pixel.
 Names are lowercase letters, digits and `-`, and one name has one file. A
 test refers to a golden by calling `matches_golden` with the name as a
 string literal; the call draws the golden's scene and encodes it in

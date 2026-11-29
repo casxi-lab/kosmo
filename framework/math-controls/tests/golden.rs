@@ -1,7 +1,8 @@
 //! The drawing of the scene of each golden matches its golden byte for
 //! byte, and drawing a scene again gives the same bytes: the holes and the
-//! cursor of the formula editing control. The ignored tests write the
-//! goldens; `cargo xtask golden` runs them.
+//! cursor of the formula editing control, and the value, the error and the
+//! stale result of the result view. The ignored tests write the goldens;
+//! `cargo xtask golden` runs them.
 
 mod support;
 
@@ -38,6 +39,21 @@ fn the_empty_line_matches_its_golden() -> Checked {
 #[test]
 fn the_cursor_between_two_items_matches_its_golden() -> Checked {
     matches_golden("formula-cursor")
+}
+
+#[test]
+fn a_current_value_matches_its_golden() -> Checked {
+    matches_golden("result-value")
+}
+
+#[test]
+fn a_current_error_matches_its_golden() -> Checked {
+    matches_golden("result-error")
+}
+
+#[test]
+fn a_stale_result_matches_its_golden() -> Checked {
+    matches_golden("result-stale")
 }
 
 #[test]
