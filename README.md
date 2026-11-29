@@ -138,7 +138,9 @@ with an [accessibility tree](docs/features/framework/accessibility.md) of
 AccessKit nodes, whose updates the shell pushes through the platform
 interface, `kosmo-controls`, the basic controls from which applications
 build their views: labels, lists with their items, scroll views and stacks
-of rows and columns, the headless backend `kosmo-backend-headless`, which implements
+of rows and columns, `kosmo-math-controls`, which holds no control yet and
+will hold the formula editing control and the result view, the headless
+backend `kosmo-backend-headless`, which implements
 the platform interface without threads or a display, with a clock and input
 that only its driver gives it, `kosmo-testkit`, test support with the
 conformance suite of the platform interface, which the headless backend

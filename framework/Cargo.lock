@@ -410,6 +410,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "kosmo-math-controls"
+version = "0.1.0-dev.1"
+dependencies = [
+ "kosmo-math-model",
+ "kosmo-ui",
+]
+
+[[package]]
 name = "kosmo-math-kalyx"
 version = "0.1.0-dev.1"
 dependencies = [

@@ -274,6 +274,14 @@ pure-core = false
 publish = false
 deterministic = true
 
+[crates.kosmo-math-controls]
+path = "framework/math-controls"
+layer = "F2"
+export = false
+pure-core = false
+publish = false
+deterministic = true
+
 [crates.kosmo-scratchpad]
 path = "framework/scratchpad"
 layer = "F3"

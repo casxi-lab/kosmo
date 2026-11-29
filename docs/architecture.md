@@ -866,8 +866,9 @@ Crates and workspaces appear with their first code. So far `display/` exists,
 with the shared types `kosmo-types`, `framework/`, with the libraries
 `kosmo-math-model`, `kosmo-jobs`, `kosmo-render`, `kosmo-platform`,
 `kosmo-testkit`, `kosmo-text`, `kosmo-math-kalyx`, `kosmo-ui`,
-`kosmo-backend-headless`, `kosmo-controls` and `kosmo-scratchpad` and the
-facade `kosmo-sdk`, and `desktop/`, with the program `kosmo`. A change that
+`kosmo-backend-headless`, `kosmo-controls`, `kosmo-math-controls`, which
+holds no control yet, and `kosmo-scratchpad` and the facade `kosmo-sdk`, and
+`desktop/`, with the program `kosmo`. A change that
 adds a crate registers it in the table, and the first crate of a workspace
 adds the workspace root. The layout step of `cargo xtask check` enforces this layout
 on the tracked files, and the deps step on what Cargo resolves; Contributing
