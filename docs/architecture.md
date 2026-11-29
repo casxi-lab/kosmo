@@ -20,7 +20,8 @@ two bundled fonts with their asset manifest, the font set, shaping and line
 breaking and the glyph cache in `kosmo-text`, the SDK facade `kosmo-sdk`,
 which re-exports these crates but `kosmo-render` and `kosmo-text`, the basic
 controls (labels, lists with their items, scroll views and stacks of rows and
-columns) in `kosmo-controls`, part of
+columns) in `kosmo-controls`, the one-line formula editing control in
+`kosmo-math-controls`, part of
 the shared types in `kosmo-types`: fixed-point geometry, logical time, the focus
 generation and epoch, the keyboard event records, pixel formats, buffer
 descriptions with the conversion of pixels between them, and damage regions, and
@@ -177,9 +178,11 @@ A template holds only the slots it draws.
   is marked `#[non_exhaustive]` when it is added. In the first release the
   enum is empty. Other crates cannot write an empty match on an external
   `#[non_exhaustive]` empty enum, so conversion and the controls have a
-  fallback arm that reports "no linear form", unreachable in the first
-  release. Two-dimensional editing adds only variants, commands and parse
-  rules.
+  fallback arm, unreachable in the first release: conversion writes an item
+  without a character as U+FFFD, which kalyx rejects, and the formula
+  editing control draws it as a hole and writes U+FFFD for it in the value
+  of its accessibility node. Two-dimensional editing adds only variants,
+  commands and parse rules.
 - Linear form: template boundaries keep their grouping with added brackets;
   a superscript's base comes from parsing and is bracketed as a whole; a slot
   with unpaired brackets has no linear text; a template with no writing in the
@@ -876,7 +879,8 @@ with the shared types `kosmo-types`, `framework/`, with the libraries
 `kosmo-math-model`, `kosmo-jobs`, `kosmo-render`, `kosmo-platform`,
 `kosmo-testkit`, `kosmo-text`, `kosmo-math-kalyx`, `kosmo-ui`,
 `kosmo-backend-headless`, `kosmo-controls`, `kosmo-math-controls`, which
-holds no control yet, and `kosmo-scratchpad` and the facade `kosmo-sdk`, and
+holds the formula editing control, and `kosmo-scratchpad` and the facade
+`kosmo-sdk`, and
 `desktop/`, with the program `kosmo`. A change that
 adds a crate registers it in the table, and the first crate of a workspace
 adds the workspace root. The layout step of `cargo xtask check` enforces this layout

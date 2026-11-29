@@ -8,8 +8,15 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+kosmo-controls.workspace = true
 kosmo-math-model.workspace = true
+kosmo-platform.workspace = true
+kosmo-render.workspace = true
+kosmo-types.workspace = true
 kosmo-ui.workspace = true
+
+[dev-dependencies]
+kosmo-text.workspace = true
 
 [lints]
 workspace = true

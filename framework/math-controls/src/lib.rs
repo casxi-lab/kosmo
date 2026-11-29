@@ -1,14 +1,137 @@
 //! The math controls of kosmo's framework, on the editing structure and
 //! the versions of `kosmo-math-model` and the control interface of
-//! `kosmo-ui`. The crate holds no control yet: the one-line formula
-//! editing control and the result view are planned here.
+//! `kosmo-ui`: the one-line formula editing control [`Formula`], with the
+//! messages [`Edit`] of its editing operations. The result view is
+//! planned here.
 //!
-//! The formula editing control will show the editing structure that the
-//! application's model holds and turn the commands of key presses into
-//! messages of editing operations, keeping no copy of the structure. The
-//! result view will show the display value of a result slot. The crate
+//! The formula editing control shows the line that the application's
+//! model holds, an `EditBuffer`, with its holes and its cursor, and turns
+//! the commands that the minimal key map gives the keys `Left`, `Right`,
+//! `Delete` and a character into messages of editing operations, keeping
+//! no copy of the line: the application applies each [`Edit`] to its line
+//! in `update`, and the next view gives the control the edited line. Like
+//! the basic controls of `kosmo-controls`, it implements
+//! `kosmo_ui::Control` for every application with the presentation state
+//! `kosmo_controls::State`, so an application puts it and the basic
+//! controls into one control enum, as the example below does.
+//!
+//! ```
+//! use kosmo_controls::{Label, Stack, State};
+//! use kosmo_math_controls::{Edit, Formula};
+//! use kosmo_math_model::{EditBuffer, Item};
+//! use kosmo_platform::accesskit;
+//! use kosmo_types::{
+//!     Epoch, FocusGen, HidUsage, KeyAction, KeyEvent, KeyMeaning, ModSet, MonoTime,
+//! };
+//! use kosmo_ui::{
+//!     App, Command, Context, Control, DrawContext, Event, Handling, Input, JobPort, Key, Kind,
+//!     Message, Node, Out, Phase, Runtime, Stamp, SurfaceId, View,
+//! };
+//!
+//! // A port that takes no request.
+//! struct NoJobs;
+//! impl JobPort for NoJobs {
+//!     type Request = ();
+//!     type Submission = ();
+//!     type Rejection = ();
+//!     type CancelAnswer = ();
+//!     type Report = ();
+//!     fn submit(&mut self, _: ()) -> Result<(), ()> { Err(()) }
+//!     fn cancel(&mut self, _: &()) {}
+//!     fn take_reports(&mut self, _: &mut Vec<()>) -> usize { 0 }
+//! }
+//!
+//! // The application's controls, which delegate every entry.
+//! #[derive(Clone)]
+//! enum Part {
+//!     Stack(Stack),
+//!     Label(Label),
+//!     Formula(Formula<Edit>),
+//! }
+//!
+//! macro_rules! each {
+//!     ($part:expr, $control:ident => $call:expr) => {
+//!         match $part {
+//!             Part::Stack($control) => $call,
+//!             Part::Label($control) => $call,
+//!             Part::Formula($control) => $call,
+//!         }
+//!     };
+//! }
+//!
+//! impl Control<Calc> for Part {
+//!     type State = State;
+//!     fn kind(&self) -> Kind {
+//!         each!(self, c => Control::<Calc>::kind(c))
+//!     }
+//!     fn handle(&self, phase: Phase, command: &Command, cx: &mut Context<'_, Calc, State>) -> Handling {
+//!         each!(self, c => Control::<Calc>::handle(c, phase, command, cx))
+//!     }
+//!     fn layout(&self, state: &State) -> Node<'_> {
+//!         each!(self, c => Control::<Calc>::layout(c, state))
+//!     }
+//!     fn accessibility(&self, state: &State, node: &mut accesskit::Node) {
+//!         each!(self, c => Control::<Calc>::accessibility(c, state, node))
+//!     }
+//!     fn draw(&self, cx: &mut DrawContext<'_, State>) {
+//!         each!(self, c => Control::<Calc>::draw(c, cx))
+//!     }
+//! }
+//!
+//! // The model holds the line; the control shows it and sends its edits.
+//! struct Calc {
+//!     line: EditBuffer,
+//! }
+//! impl App for Calc {
+//!     type Message = Edit;
+//!     type Control = Part;
+//!     type Port = NoJobs;
+//!     fn update(&mut self, message: Message<Self>, _: &mut Out<Self>) {
+//!         if let Message::Own(edit) = message {
+//!             // A rejected edit changes nothing.
+//!             let _ = edit.apply(&mut self.line);
+//!         }
+//!     }
+//!     fn view(&self) -> View<Part> {
+//!         let formula = Formula::new("Input", &self.line, |edit| edit);
+//!         View::new(Key::new(0), Part::Stack(Stack::row()))
+//!             .child(View::new(Key::new(0), Part::Label(Label::new("x ="))))
+//!             .child(View::new(Key::new(1), Part::Formula(formula)).focused())
+//!             .region()
+//!     }
+//! }
+//!
+//! let mut app = Calc { line: EditBuffer::new() };
+//! let mut runtime = Runtime::new();
+//! runtime.round(&mut app, Input::new(MonoTime::ZERO)).finish(&app);
+//!
+//! // The surface gains focus, and the key `1` is pressed.
+//! let surface = SurfaceId::new(1);
+//! let stamp = Stamp::new(Epoch::new(1), FocusGen::new(1));
+//! let one = KeyEvent {
+//!     usage: HidUsage::new(0x07, 0x1e),
+//!     meaning: KeyMeaning::Char('1'),
+//!     mods: ModSet::EMPTY,
+//!     action: KeyAction::Press,
+//!     time: MonoTime::ZERO,
+//!     synthetic: false,
+//! };
+//! let mut input = Input::new(MonoTime::ZERO);
+//! input.events = vec![
+//!     Event::FocusIn { surface, stamp },
+//!     Event::Key { surface, stamp, event: one },
+//! ];
+//! runtime.round(&mut app, input).finish(&app);
+//! assert_eq!(app.line.items(), [Item::Char('1')]);
+//! ```
+//!
+//! Rounds lay the control out and draw it like any other. The crate
 //! depends on neither the job layer `kosmo-jobs` nor kalyx, not even
 //! through other crates, which the layout step of `cargo xtask check`
 //! checks.
 
 #![forbid(unsafe_code)]
+
+mod formula;
+
+pub use formula::{Edit, Formula};
