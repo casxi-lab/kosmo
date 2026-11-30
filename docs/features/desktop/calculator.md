@@ -7,8 +7,7 @@ You type a line, switch between evaluating it and differentiating it with
 respect to `x`, submit it as a job and cancel the job while it runs; the
 result view takes only a result that is current for the line when it
 arrives, and the history list shows the newest submissions with their
-outcomes. The calculator holds
-the line, its versions and the history in a
+outcomes. The calculator holds the line, its versions and the history in a
 [Scratchpad](../framework/scratchpad.md) and runs its jobs on the
 [job layer](../framework/job-layer.md).
 
@@ -161,8 +160,8 @@ view](../framework/controls.md#the-result-view) describes.
 ## The history list
 
 The list shows the newest `MAX_SHOWN_ENTRIES`, 8, entries of the
-Scratchpad's history, which keeps the last 32 submissions, newest first.
-An entry reads
+Scratchpad's history, newest first; the history keeps the entries of the
+last 32 accepted submissions. An entry reads
 
 ```text
 job <n>: <operation> <input> => <outcome>

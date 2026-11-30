@@ -1372,11 +1372,13 @@ build turns them on. kosmo uses no coverage tools, neither
   no probes either, turns on the `call-probes` of the crates with probes
   and its optional dependency on `kosmo-testkit`, which it then
   re-exports, so that the tests of `desktop/`, which reach the framework
-  only through the facade, can check call relations; its feature
-  `test-hooks` turns on the test hooks of the headless backend for them.
-  The one of the calculator `kosmo-calc`, a crate without probes, turns on
-  the `call-probes` of the facade, and its `test-hooks` the facade's
-  `test-hooks`, for its test of call relations.
+  only through the facade, can run event scripts, query accessibility
+  trees and check call relations; its feature `test-hooks` turns on the
+  test hooks of the headless backend for them. The one of the calculator
+  `kosmo-calc`, a crate without probes, turns on the `call-probes` of the
+  facade, and its `test-hooks` the facade's `test-hooks`, for its
+  integration tests, which run event scripts and query the accessibility
+  tree, its test of call relations among them.
 - The probe and the record: a probe is the statement
   `kosmo_testkit::probe!("<crate>::<entry>")`, written `crate::probe!` in
   `kosmo-testkit`, under `#[cfg(feature = "call-probes")]` at the start of

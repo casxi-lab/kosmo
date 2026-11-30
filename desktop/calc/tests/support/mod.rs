@@ -8,8 +8,9 @@
 //! with the report of its request and the gates at which it waits, and a
 //! release plan, each step of which releases a gate of a job once the event
 //! handling record holds a number of key events. Neither plan looks at
-//! virtual time, so a script holds only its input. The driver notes how
-//! many key events had been handled when it released each step.
+//! virtual time, so a script holds only its input. When it releases a
+//! step, the driver notes how many key events had been handled and the
+//! gate at which the job waited.
 //!
 //! Around each round that delivers job reports to the calculator, the
 //! driver keeps the current line of the Scratchpad from before and after
