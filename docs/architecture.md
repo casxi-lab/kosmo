@@ -18,7 +18,9 @@ history and reuse, the display lists, the renderer interface, the rasterizer on
 vello_cpu and the wrapper of transcendental functions in `kosmo-render`, the
 two bundled fonts with their asset manifest, the font set, shaping and line
 breaking and the glyph cache in `kosmo-text`, the SDK facade `kosmo-sdk`,
-which re-exports these crates but `kosmo-render` and `kosmo-text`, the basic
+which re-exports the libraries named here, the platform interface
+`kosmo-platform` and the headless backend `kosmo-backend-headless`, and the
+test support `kosmo-testkit` only with its feature `call-probes`, the basic
 controls (labels, lists with their items, scroll views and stacks of rows and
 columns) in `kosmo-controls`, the one-line formula editing control and the
 result view in `kosmo-math-controls`, part of
@@ -4252,7 +4254,7 @@ A component is a unit with its own role, contract and level.
 | Formula conversion (linear text, range mapping, read-back) | `kosmo-math-kalyx` | Cross-project format | A1 | [Formula conversion](features/math/formula-conversion.md); tests in `framework/math-kalyx/src/` and `framework/math-kalyx/tests/` |
 | Job layer and protocol stub (kalyx and controllable backends) | `kosmo-jobs`, `kosmo-math-kalyx` | Cross-project protocol core | A1 | [Job layer](features/framework/job-layer.md); tests in `framework/jobs/src/`, `framework/jobs/tests/`, `framework/math-kalyx/src/runner/` and `framework/math-kalyx/tests/` |
 | Scratchpad | `kosmo-scratchpad` | Composition | A0 | [Scratchpad](features/framework/scratchpad.md); tests in `framework/scratchpad/src/` and `framework/scratchpad/tests/` |
-| SDK facade (re-exports only) | `kosmo-sdk` | Facade | A0 | [The SDK facade](features/desktop/line-mode-terminal.md#the-sdk-facade); the example of the crate documentation in `framework/sdk/src/lib.rs`, the layout and deps steps of `cargo xtask check`, and review for holding only re-exports |
+| SDK facade (re-exports only, with the features `call-probes` and `test-hooks` for tests) | `kosmo-sdk` | Facade | A0 | [The SDK facade](features/desktop/line-mode-terminal.md#the-sdk-facade); the example of the crate documentation in `framework/sdk/src/lib.rs`, the layout and deps steps of `cargo xtask check`, the probe pass of the framework, which builds it with its call probes, and review for holding only re-exports |
 | Shared types (geometry and the 26.6 fixed-point type, logical time, focus generation and epoch, event records, pixel formats, buffer descriptions and their conversion, damage regions) | `kosmo-types` | Shared types | A0 | [Rendering](features/framework/rendering.md#pixel-formats-buffers-and-damage-regions) for pixel formats, buffer descriptions, conversion and damage regions, and [Framework runtime](features/framework/runtime.md) for the other types; tests in `display/types/src/` and `display/types/tests/` |
 | Framework runtime (control tree and passes, event loop and clock, effects and the execution port, result slot, timers, dispatch, focus checks and key bindings) | `kosmo-ui` | Framework core | A0 | [Framework runtime](features/framework/runtime.md); tests in `framework/ui/src/`, `framework/ui/tests/` and, for the shell on the headless backend, `framework/backend-headless/tests/shell.rs` |
 | Layout (rows, columns and scrolling; hit testing; design tokens) | `kosmo-ui` | Framework core | A0 | [Layout](features/framework/layout.md); tests in `framework/ui/src/layout/`, `framework/ui/src/tokens.rs`, `framework/ui/src/hit/`, `framework/ui/src/paint/`, `framework/ui/src/round/tests/layout.rs`, `framework/ui/tests/golden.rs` and `framework/ui/tests/scroll.rs` |

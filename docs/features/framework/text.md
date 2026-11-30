@@ -17,8 +17,8 @@ it, as [the shell](runtime.md#the-shell) describes; the layout pass of
 each round lays text out with that font set. `kosmo-text` depends on
 `kosmo-types`, `kosmo-render`, parley 0.13.0 and skrifa 0.49.0, and with the
 feature `call-probes` only, on `kosmo-testkit` for its call probe, and it is
-a core library on the deterministic path. The
-SDK facade `kosmo-sdk` does not re-export it. The design rules that it
+a core library on the deterministic path. The SDK facade `kosmo-sdk`
+re-exports it as `kosmo_sdk::kosmo_text`. The design rules that it
 follows are in the [glyphs](../../architecture.md#glyphs),
 [text stack](../../architecture.md#text-stack),
 [fonts](../../architecture.md#fonts),

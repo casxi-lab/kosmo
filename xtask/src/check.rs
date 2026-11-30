@@ -38,7 +38,7 @@ pub const FEATURE_PASSES: [(&str, &str, &str); 1] =
 /// call relations among them.
 pub const PROBE_PASSES: [(&str, &str); 1] = [(
     "framework",
-    "kosmo-testkit/call-probes,kosmo-render/call-probes,kosmo-text/call-probes,kosmo-ui/call-probes,kosmo-backend-headless/test-hooks,kosmo-backend-headless/call-probes",
+    "kosmo-testkit/call-probes,kosmo-render/call-probes,kosmo-text/call-probes,kosmo-ui/call-probes,kosmo-backend-headless/test-hooks,kosmo-backend-headless/call-probes,kosmo-sdk/call-probes",
 )];
 
 /// The workspaces that the clippy step lints once more without one of
@@ -562,13 +562,14 @@ mod tests {
     }
 
     /// The features that `PROBE_PASSES` turns on for the framework.
-    const PROBE_FEATURES: [&str; 6] = [
+    const PROBE_FEATURES: [&str; 7] = [
         "kosmo-testkit/call-probes",
         "kosmo-render/call-probes",
         "kosmo-text/call-probes",
         "kosmo-ui/call-probes",
         "kosmo-backend-headless/test-hooks",
         "kosmo-backend-headless/call-probes",
+        "kosmo-sdk/call-probes",
     ];
 
     #[test]

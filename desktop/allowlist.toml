@@ -2,14 +2,37 @@
 # package of desktop/Cargo.lock that `cargo metadata --filter-platform`
 # resolves for one of the targets of desktop in layout.toml, and none for a
 # package that only other platforms use, followed by the license exceptions
-# of the workspace. Its packages are kalyx and the packages that kalyx
-# depends on, which the kalyx adapter kosmo-math-kalyx of the framework
-# brings in through the facade kosmo-sdk. The deps step of
+# of the workspace. Its packages are those that the framework crates which
+# the facade kosmo-sdk re-exports bring in: kalyx and the packages that
+# kalyx depends on, through the kalyx adapter kosmo-math-kalyx, and the
+# raster library, the text stack and AccessKit with the packages that they
+# depend on, through kosmo-render, kosmo-text and kosmo-platform. They are
+# packages of the framework workspace too, and each entry, like the license
+# exception of guillotiere, is the same as the one for the same package
+# and version in framework/allowlist.toml. The deps step of
 # `cargo xtask check` compares the entries with what Cargo resolves and,
 # when they differ, prints the entries to add, replace or remove; it also
 # checks the license and the build script of each package against the
 # rules and the exceptions. CONTRIBUTING.md describes the fields and the
 # rules.
+
+[[package]]
+name = "accesskit"
+version = "0.25.2"
+source = "crates.io"
+license = "MIT OR Apache-2.0"
+build-script = false
+features = []
+crates = ["kosmo-platform"]
+
+[[package]]
+name = "arrayvec"
+version = "0.7.8"
+source = "crates.io"
+license = "MIT OR Apache-2.0"
+build-script = false
+features = []
+crates = ["kosmo-render"]
 
 [[package]]
 name = "autocfg"
@@ -18,7 +41,253 @@ source = "crates.io"
 license = "Apache-2.0 OR MIT"
 build-script = false
 features = []
-crates = ["kosmo-math-kalyx"]
+crates = ["kosmo-math-kalyx", "kosmo-render"]
+
+[[package]]
+name = "bitflags"
+version = "2.13.2"
+source = "crates.io"
+license = "MIT OR Apache-2.0"
+build-script = false
+features = []
+crates = ["kosmo-text"]
+
+[[package]]
+name = "bytemuck"
+version = "1.25.2"
+source = "crates.io"
+license = "Zlib OR Apache-2.0 OR MIT"
+build-script = false
+features = ["bytemuck_derive", "derive", "extern_crate_alloc", "min_const_generics"]
+crates = ["kosmo-render", "kosmo-text"]
+
+[[package]]
+name = "bytemuck_derive"
+version = "1.12.1"
+source = "crates.io"
+license = "Zlib OR Apache-2.0 OR MIT"
+build-script = false
+proc-macro = true
+features = []
+crates = ["kosmo-render", "kosmo-text"]
+
+[[package]]
+name = "color"
+version = "0.3.3"
+source = "crates.io"
+license = "Apache-2.0 OR MIT"
+build-script = false
+features = ["bytemuck", "libm"]
+crates = ["kosmo-render"]
+
+[[package]]
+name = "core_maths"
+version = "0.1.1"
+source = "crates.io"
+license = "MIT"
+build-script = false
+features = []
+crates = ["kosmo-render", "kosmo-text"]
+
+[[package]]
+name = "displaydoc"
+version = "0.2.7"
+source = "crates.io"
+license = "MIT OR Apache-2.0"
+build-script = false
+proc-macro = true
+features = []
+crates = ["kosmo-text"]
+
+[[package]]
+name = "euclid"
+version = "0.22.14"
+source = "crates.io"
+license = "MIT OR Apache-2.0"
+build-script = false
+features = ["libm"]
+crates = ["kosmo-render"]
+
+[[package]]
+name = "fearless_simd"
+version = "1.2.0"
+source = "crates.io"
+license = "Apache-2.0 OR MIT"
+build-script = false
+features = ["libm"]
+crates = ["kosmo-render"]
+
+[[package]]
+name = "fearless_simd_macros"
+version = "0.1.0"
+source = "crates.io"
+license = "Apache-2.0 OR MIT"
+build-script = false
+proc-macro = true
+features = []
+crates = ["kosmo-render"]
+
+[[package]]
+name = "foldhash"
+version = "0.2.0"
+source = "crates.io"
+license = "Zlib"
+build-script = false
+features = []
+crates = ["kosmo-render", "kosmo-text"]
+
+[[package]]
+name = "font-types"
+version = "0.12.7"
+source = "crates.io"
+license = "MIT OR Apache-2.0"
+build-script = false
+features = ["bytemuck"]
+crates = ["kosmo-render", "kosmo-text"]
+
+[[package]]
+name = "fontique"
+version = "0.13.0"
+source = "crates.io"
+license = "Apache-2.0 OR MIT"
+build-script = false
+features = ["libm"]
+crates = ["kosmo-text"]
+
+[[package]]
+name = "glifo"
+version = "0.5.0"
+source = "crates.io"
+license = "Apache-2.0 OR MIT"
+build-script = false
+features = ["libm"]
+crates = ["kosmo-render"]
+
+[[package]]
+name = "guillotiere"
+version = "0.7.0"
+source = "crates.io"
+license = "MIT/Apache-2.0"
+build-script = false
+features = []
+crates = ["kosmo-render"]
+
+[[package]]
+name = "harfrust"
+version = "0.15.0"
+source = "crates.io"
+license = "MIT"
+build-script = false
+features = ["libm"]
+crates = ["kosmo-text"]
+
+[[package]]
+name = "hashbrown"
+version = "0.17.1"
+source = "crates.io"
+license = "MIT OR Apache-2.0"
+build-script = false
+features = ["default-hasher", "raw-entry"]
+crates = ["kosmo-render", "kosmo-text"]
+
+[[package]]
+name = "icu_collections"
+version = "2.3.0"
+source = "crates.io"
+license = "Unicode-3.0"
+build-script = false
+features = []
+crates = ["kosmo-text"]
+
+[[package]]
+name = "icu_locale_core"
+version = "2.4.0"
+source = "crates.io"
+license = "Unicode-3.0"
+build-script = false
+features = ["alloc", "zerovec"]
+crates = ["kosmo-text"]
+
+[[package]]
+name = "icu_locale_fallback"
+version = "2.3.0"
+source = "crates.io"
+license = "Unicode-3.0"
+build-script = false
+features = ["compiled_data"]
+crates = ["kosmo-text"]
+
+[[package]]
+name = "icu_locale_fallback_data"
+version = "2.3.0"
+source = "crates.io"
+license = "Unicode-3.0"
+build-script = true
+features = []
+crates = ["kosmo-text"]
+
+[[package]]
+name = "icu_normalizer"
+version = "2.3.0"
+source = "crates.io"
+license = "Unicode-3.0"
+build-script = false
+features = ["compiled_data"]
+crates = ["kosmo-text"]
+
+[[package]]
+name = "icu_normalizer_data"
+version = "2.3.0"
+source = "crates.io"
+license = "Unicode-3.0"
+build-script = true
+features = []
+crates = ["kosmo-text"]
+
+[[package]]
+name = "icu_properties"
+version = "2.3.0"
+source = "crates.io"
+license = "Unicode-3.0"
+build-script = false
+features = ["compiled_data"]
+crates = ["kosmo-text"]
+
+[[package]]
+name = "icu_properties_data"
+version = "2.3.0"
+source = "crates.io"
+license = "Unicode-3.0"
+build-script = true
+features = []
+crates = ["kosmo-text"]
+
+[[package]]
+name = "icu_provider"
+version = "2.4.0"
+source = "crates.io"
+license = "Unicode-3.0"
+build-script = false
+features = ["alloc", "baked"]
+crates = ["kosmo-text"]
+
+[[package]]
+name = "icu_segmenter"
+version = "2.3.0"
+source = "crates.io"
+license = "Unicode-3.0"
+build-script = false
+features = ["compiled_data"]
+crates = ["kosmo-text"]
+
+[[package]]
+name = "icu_segmenter_data"
+version = "2.3.0"
+source = "crates.io"
+license = "Unicode-3.0"
+build-script = true
+features = []
+crates = ["kosmo-text"]
 
 [[package]]
 name = "kalyx"
@@ -28,6 +297,51 @@ license = "MIT"
 build-script = false
 features = []
 crates = ["kosmo-math-kalyx"]
+
+[[package]]
+name = "kurbo"
+version = "0.13.1"
+source = "crates.io"
+license = "Apache-2.0 OR MIT"
+build-script = false
+features = ["libm"]
+crates = ["kosmo-render"]
+
+[[package]]
+name = "libm"
+version = "0.2.16"
+source = "crates.io"
+license = "MIT"
+build-script = true
+features = ["arch", "default"]
+crates = ["kosmo-math-kalyx", "kosmo-render", "kosmo-text"]
+
+[[package]]
+name = "linebender_resource_handle"
+version = "0.1.1"
+source = "crates.io"
+license = "Apache-2.0 OR MIT"
+build-script = false
+features = []
+crates = ["kosmo-render", "kosmo-text"]
+
+[[package]]
+name = "litemap"
+version = "0.8.3"
+source = "crates.io"
+license = "Unicode-3.0"
+build-script = false
+features = ["alloc"]
+crates = ["kosmo-text"]
+
+[[package]]
+name = "log"
+version = "0.4.35"
+source = "crates.io"
+license = "MIT OR Apache-2.0"
+build-script = false
+features = []
+crates = ["kosmo-render"]
 
 [[package]]
 name = "num-bigint"
@@ -62,5 +376,359 @@ version = "0.2.19"
 source = "crates.io"
 license = "MIT OR Apache-2.0"
 build-script = true
-features = ["default", "i128", "std"]
-crates = ["kosmo-math-kalyx"]
+features = ["default", "i128", "libm", "std"]
+crates = ["kosmo-math-kalyx", "kosmo-render"]
+
+[[package]]
+name = "once_cell"
+version = "1.21.4"
+source = "crates.io"
+license = "MIT OR Apache-2.0"
+build-script = false
+features = ["alloc", "race"]
+crates = ["kosmo-render", "kosmo-text"]
+
+[[package]]
+name = "parlance"
+version = "0.1.1"
+source = "crates.io"
+license = "Apache-2.0 OR MIT"
+build-script = false
+features = []
+crates = ["kosmo-text"]
+
+[[package]]
+name = "parley"
+version = "0.13.0"
+source = "crates.io"
+license = "Apache-2.0 OR MIT"
+build-script = false
+features = ["libm"]
+crates = ["kosmo-text"]
+
+[[package]]
+name = "parley_data"
+version = "0.13.0"
+source = "crates.io"
+license = "Apache-2.0 OR MIT"
+build-script = false
+features = []
+crates = ["kosmo-text"]
+
+[[package]]
+name = "parley_emoji"
+version = "0.13.0"
+source = "crates.io"
+license = "MIT"
+build-script = false
+features = []
+crates = ["kosmo-text"]
+
+[[package]]
+name = "parley_engine"
+version = "0.13.0"
+source = "crates.io"
+license = "Apache-2.0 OR MIT"
+build-script = false
+features = ["libm"]
+crates = ["kosmo-text"]
+
+[[package]]
+name = "peniko"
+version = "0.6.1"
+source = "crates.io"
+license = "Apache-2.0 OR MIT"
+build-script = false
+features = ["bytemuck", "libm"]
+crates = ["kosmo-render"]
+
+[[package]]
+name = "polycool"
+version = "0.4.0"
+source = "crates.io"
+license = "MIT OR Apache-2.0"
+build-script = false
+features = ["libm"]
+crates = ["kosmo-render"]
+
+[[package]]
+name = "potential_utf"
+version = "0.1.6"
+source = "crates.io"
+license = "Unicode-3.0"
+build-script = false
+features = ["alloc", "writeable", "zerovec"]
+crates = ["kosmo-text"]
+
+[[package]]
+name = "proc-macro2"
+version = "1.0.107"
+source = "crates.io"
+license = "MIT OR Apache-2.0"
+build-script = true
+features = ["default", "proc-macro"]
+crates = ["kosmo-render", "kosmo-text"]
+
+[[package]]
+name = "quote"
+version = "1.0.47"
+source = "crates.io"
+license = "MIT OR Apache-2.0"
+build-script = true
+features = ["default", "proc-macro"]
+crates = ["kosmo-render", "kosmo-text"]
+
+[[package]]
+name = "read-fonts"
+version = "0.46.0"
+source = "crates.io"
+license = "MIT OR Apache-2.0"
+build-script = false
+features = ["libm"]
+crates = ["kosmo-render", "kosmo-text"]
+
+[[package]]
+name = "serde"
+version = "1.0.229"
+source = "crates.io"
+license = "MIT OR Apache-2.0"
+build-script = true
+features = ["alloc", "derive", "serde_derive"]
+crates = ["kosmo-text"]
+
+[[package]]
+name = "serde_core"
+version = "1.0.229"
+source = "crates.io"
+license = "MIT OR Apache-2.0"
+build-script = true
+features = ["alloc", "result"]
+crates = ["kosmo-text"]
+
+[[package]]
+name = "serde_derive"
+version = "1.0.229"
+source = "crates.io"
+license = "MIT OR Apache-2.0"
+build-script = false
+proc-macro = true
+features = ["default"]
+crates = ["kosmo-text"]
+
+[[package]]
+name = "skrifa"
+version = "0.49.0"
+source = "crates.io"
+license = "MIT OR Apache-2.0"
+build-script = false
+features = ["autohint_shaping", "libm"]
+crates = ["kosmo-render", "kosmo-text"]
+
+[[package]]
+name = "smallvec"
+version = "1.16.5"
+source = "crates.io"
+license = "MIT OR Apache-2.0"
+build-script = false
+features = ["const_generics", "const_new", "union"]
+crates = ["kosmo-render", "kosmo-text"]
+
+[[package]]
+name = "spin"
+version = "0.12.3"
+source = "crates.io"
+license = "MIT"
+build-script = false
+features = ["once"]
+crates = ["kosmo-text"]
+
+[[package]]
+name = "stable_deref_trait"
+version = "1.2.1"
+source = "crates.io"
+license = "MIT OR Apache-2.0"
+build-script = false
+features = ["alloc"]
+crates = ["kosmo-render", "kosmo-text"]
+
+[[package]]
+name = "syn"
+version = "3.0.10"
+source = "crates.io"
+license = "MIT OR Apache-2.0"
+build-script = false
+features = ["clone-impls", "default", "derive", "extra-traits", "fold", "full", "parsing", "printing", "proc-macro", "visit"]
+crates = ["kosmo-render", "kosmo-text"]
+
+[[package]]
+name = "synstructure"
+version = "0.14.0"
+source = "crates.io"
+license = "MIT"
+build-script = false
+features = ["default", "proc-macro"]
+crates = ["kosmo-render", "kosmo-text"]
+
+[[package]]
+name = "thiserror"
+version = "2.0.21"
+source = "crates.io"
+license = "MIT OR Apache-2.0"
+build-script = true
+features = []
+crates = ["kosmo-render"]
+
+[[package]]
+name = "thiserror-impl"
+version = "2.0.21"
+source = "crates.io"
+license = "MIT OR Apache-2.0"
+build-script = false
+proc-macro = true
+features = []
+crates = ["kosmo-render"]
+
+[[package]]
+name = "tinystr"
+version = "0.8.5"
+source = "crates.io"
+license = "Unicode-3.0"
+build-script = false
+features = ["alloc", "zerovec"]
+crates = ["kosmo-text"]
+
+[[package]]
+name = "unicode-ident"
+version = "1.0.27"
+source = "crates.io"
+license = "(MIT OR Apache-2.0) AND Unicode-3.0"
+build-script = false
+features = []
+crates = ["kosmo-render", "kosmo-text"]
+
+[[package]]
+name = "utf8_iter"
+version = "1.1.0"
+source = "crates.io"
+license = "Apache-2.0 OR MIT"
+build-script = false
+features = []
+crates = ["kosmo-text"]
+
+[[package]]
+name = "utf_types"
+version = "1.0.0"
+source = "crates.io"
+license = "Apache-2.0 OR MIT"
+build-script = false
+features = []
+crates = ["kosmo-text"]
+
+[[package]]
+name = "uuid"
+version = "1.29.2"
+source = "crates.io"
+license = "Apache-2.0 OR MIT"
+build-script = false
+features = []
+crates = ["kosmo-platform"]
+
+[[package]]
+name = "vello_common"
+version = "0.4.0"
+source = "crates.io"
+license = "Apache-2.0 OR MIT"
+build-script = false
+features = ["libm"]
+crates = ["kosmo-render"]
+
+[[package]]
+name = "vello_cpu"
+version = "0.4.0"
+source = "crates.io"
+license = "Apache-2.0 OR MIT"
+build-script = false
+features = ["libm", "u8_pipeline"]
+crates = ["kosmo-render"]
+
+[[package]]
+name = "writeable"
+version = "0.6.4"
+source = "crates.io"
+license = "Unicode-3.0"
+build-script = false
+features = ["alloc"]
+crates = ["kosmo-text"]
+
+[[package]]
+name = "yoke"
+version = "0.8.4"
+source = "crates.io"
+license = "Unicode-3.0"
+build-script = false
+features = ["alloc", "default", "derive", "zerofrom"]
+crates = ["kosmo-render", "kosmo-text"]
+
+[[package]]
+name = "yoke-derive"
+version = "0.8.4"
+source = "crates.io"
+license = "Unicode-3.0"
+build-script = false
+proc-macro = true
+features = []
+crates = ["kosmo-render", "kosmo-text"]
+
+[[package]]
+name = "zerofrom"
+version = "0.1.8"
+source = "crates.io"
+license = "Unicode-3.0"
+build-script = false
+features = ["alloc", "derive"]
+crates = ["kosmo-render", "kosmo-text"]
+
+[[package]]
+name = "zerofrom-derive"
+version = "0.1.8"
+source = "crates.io"
+license = "Unicode-3.0"
+build-script = false
+proc-macro = true
+features = []
+crates = ["kosmo-render", "kosmo-text"]
+
+[[package]]
+name = "zerotrie"
+version = "0.2.5"
+source = "crates.io"
+license = "Unicode-3.0"
+build-script = false
+features = ["alloc", "yoke", "zerofrom"]
+crates = ["kosmo-text"]
+
+[[package]]
+name = "zerovec"
+version = "0.11.9"
+source = "crates.io"
+license = "Unicode-3.0"
+build-script = false
+features = ["alloc", "derive", "yoke"]
+crates = ["kosmo-text"]
+
+[[package]]
+name = "zerovec-derive"
+version = "0.11.7"
+source = "crates.io"
+license = "Unicode-3.0"
+build-script = false
+proc-macro = true
+features = []
+crates = ["kosmo-text"]
+
+[[license-exception]]
+name = "guillotiere"
+version = "0.7.0"
+license = "MIT/Apache-2.0"
+reading = "MIT OR Apache-2.0"
+reason = "The legacy form of crates.io for a choice of licenses, in which `/` reads as OR."

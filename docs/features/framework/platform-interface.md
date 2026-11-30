@@ -742,7 +742,9 @@ and with that of `kosmo-text`, the preparation of glyph masks records
 `kosmo-text::prepare`. Only the command line
 turns these features on, as `--features kosmo-ui/call-probes`, directly or
 through the feature `call-probes` of another crate, such as that of the
-headless backend; no dependency declaration turns them on, dev-dependencies
+headless backend or of the facade `kosmo-sdk`, which also re-exports
+`kosmo-testkit` for the tests of `desktop/`; no dependency declaration turns
+them on, dev-dependencies
 included, so ordinary builds and tests compile no probe code. A probe is the
 statement
 `kosmo_testkit::probe!("<crate>::<entry>")` under
@@ -821,7 +823,7 @@ root, offline, with `CARGO_NET_OFFLINE=true` after its fetch step:
 ```sh
 cargo test --workspace --locked --manifest-path framework/Cargo.toml
 cargo test --locked --package kosmo-backend-headless --features test-hooks --manifest-path framework/Cargo.toml
-cargo test --locked --workspace --features kosmo-testkit/call-probes,kosmo-render/call-probes,kosmo-text/call-probes,kosmo-ui/call-probes,kosmo-backend-headless/test-hooks,kosmo-backend-headless/call-probes --manifest-path framework/Cargo.toml
+cargo test --locked --workspace --features kosmo-testkit/call-probes,kosmo-render/call-probes,kosmo-text/call-probes,kosmo-ui/call-probes,kosmo-backend-headless/test-hooks,kosmo-backend-headless/call-probes,kosmo-sdk/call-probes --manifest-path framework/Cargo.toml
 ```
 
 The first runs the tests of every crate of `framework/` without features

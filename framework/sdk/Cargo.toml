@@ -7,11 +7,41 @@ license.workspace = true
 rust-version.workspace = true
 publish = false
 
+[features]
+# The call probes of the framework and its test support, for tests of call
+# relations in crates outside the framework workspace, which reach the
+# framework only through the facade: the optional dependency on
+# kosmo-testkit, which the facade then re-exports, and the call probes of
+# the crates that have them. Off by default; only the command line turns
+# it on, as `--features kosmo-sdk/call-probes`, directly or through the
+# feature `call-probes` of a crate that depends on the facade.
+call-probes = [
+    "dep:kosmo-testkit",
+    "kosmo-testkit/call-probes",
+    "kosmo-ui/call-probes",
+    "kosmo-render/call-probes",
+    "kosmo-text/call-probes",
+]
+# The test hooks of the headless backend, for tests outside the framework
+# workspace. Off by default; only the command line turns it on, directly
+# or through the feature `test-hooks` of a crate that depends on the
+# facade.
+test-hooks = ["kosmo-backend-headless/test-hooks"]
+
 [dependencies]
+kosmo-backend-headless.workspace = true
+kosmo-controls.workspace = true
 kosmo-jobs.workspace = true
+kosmo-math-controls.workspace = true
 kosmo-math-kalyx.workspace = true
 kosmo-math-model.workspace = true
+kosmo-platform.workspace = true
+kosmo-render.workspace = true
 kosmo-scratchpad.workspace = true
+kosmo-testkit = { workspace = true, optional = true }
+kosmo-text.workspace = true
+kosmo-types.workspace = true
+kosmo-ui.workspace = true
 
 [lints]
 workspace = true

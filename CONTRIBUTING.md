@@ -58,8 +58,9 @@ order and stops at the first one that fails:
    more with its call probes on, so far `framework` with
    `kosmo-testkit/call-probes`, `kosmo-render/call-probes`,
    `kosmo-text/call-probes`, `kosmo-ui/call-probes`,
-   `kosmo-backend-headless/test-hooks` and
-   `kosmo-backend-headless/call-probes`: this probe pass lints the probe
+   `kosmo-backend-headless/test-hooks`,
+   `kosmo-backend-headless/call-probes` and `kosmo-sdk/call-probes`: this
+   probe pass lints the probe
    code and runs every test of the workspace with the probes compiled in,
    among them the test of call relations of the headless backend,
    `tests/call_relations.rs`, as [call probes](#call-probes) describes;
@@ -1352,12 +1353,17 @@ build turns them on. kosmo uses no coverage tools, neither
   `--features kosmo-ui/call-probes`: no dependency declaration of any
   manifest turns on the `call-probes` of a crate, dev-dependencies
   included, because Cargo's resolver also merges the features of
-  dev-dependencies into ordinary test builds. Two crates have a feature
+  dev-dependencies into ordinary test builds. Three crates have a feature
   `call-probes` of another kind. The one of `kosmo-testkit` turns on
   nothing and compiles the probes of the crate's own entries. The one of
   `kosmo-backend-headless`, a crate without probes, turns on the
   `call-probes` of its dev-dependencies `kosmo-testkit` and `kosmo-ui` for
-  its test of call relations.
+  its test of call relations. The one of the facade `kosmo-sdk`, which has
+  no probes either, turns on the `call-probes` of the crates with probes
+  and its optional dependency on `kosmo-testkit`, which it then
+  re-exports, so that the tests of `desktop/`, which reach the framework
+  only through the facade, can check call relations; its feature
+  `test-hooks` turns on the test hooks of the headless backend for them.
 - The probe and the record: a probe is the statement
   `kosmo_testkit::probe!("<crate>::<entry>")`, written `crate::probe!` in
   `kosmo-testkit`, under `#[cfg(feature = "call-probes")]` at the start of

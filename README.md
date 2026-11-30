@@ -154,9 +154,10 @@ which drives the framework on the headless backend and writes view model
 records, display lists and pixel digests at each checkpoint, with the digests
 of presented buffers, with queries that find the nodes of an accessibility
 tree by role and name and with call probes for tests of call relations, and
-the facade `kosmo-sdk`, which re-exports
-`kosmo-math-model`, `kosmo-jobs`, `kosmo-math-kalyx` and `kosmo-scratchpad`
-and through which the `desktop/` workspace uses them. The
+the facade `kosmo-sdk`, which re-exports these libraries, but for
+`kosmo-testkit`, which it re-exports only with its feature `call-probes`
+for tests, together with the shared types `kosmo-types`, and through which
+the `desktop/` workspace uses them. The
 `desktop/` workspace has the `kosmo` program. CI runs the repository checks on every pull request to
 `main` and every push to `main`, and a weekly job audits the lock files
 against the RustSec advisory database. These commands run from the

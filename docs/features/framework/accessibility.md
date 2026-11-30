@@ -262,7 +262,8 @@ The query takes the tree that a backend kept, which
 `PlatformTestHooks::a11y_tree(surface)` returns: `None` before the
 surface's first update, so a test fails there instead of querying. The
 query reads only the tree; `kosmo-testkit` depends neither on `kosmo-ui`
-nor on AccessKit directly, and `kosmo-sdk` does not re-export it.
+nor on AccessKit directly, and `kosmo-sdk` re-exports it only with its
+feature `call-probes`, which only the command line turns on.
 
 ## Limits
 
@@ -290,7 +291,9 @@ nor on AccessKit directly, and `kosmo-sdk` does not re-export it.
   checks that they name nodes of the tree.
 - `kosmo-testkit` is not an export crate, and `desktop/` depends on
   `framework/` only through its export crates, so the tests of `desktop/`
-  cannot query trees.
+  reach the query only through the re-export of `kosmo-sdk`, which its
+  feature `call-probes` turns on: they query trees only in builds whose
+  command line turns that feature on.
 
 ## Requirements
 
