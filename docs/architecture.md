@@ -1779,7 +1779,9 @@ Fonts are loaded through the platform interface:
   assembly, takes the bytes from the asset directory, with `include_bytes!`
   inside its workspace or by reading the files in a boundary crate; the expected
   digests are those of the asset manifest. The tests that run the shell on the
-  headless backend embed the two files with `include_bytes!`.
+  headless backend embed the two files with `include_bytes!`, and a builder
+  outside `framework/` takes the bytes that `kosmo-text` embeds and exports as
+  `SANS_BYTES` and `MONO_BYTES`.
 - A resource missing from the table, or injected as missing through
   `inject_fault`, gives `NotFound` and changes nothing. If `run` meets one at
   start-up, it calls `shutdown` and returns a distinct exit status. The

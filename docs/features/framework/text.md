@@ -94,7 +94,12 @@ change.
 
 `SANS_FILE` and `MONO_FILE` are the files of the two fonts in the manifest,
 `"firasans/FiraSans-Regular.ttf"` and `"firamono/FiraMono-Regular.ttf"`,
-which name them as resources of the platform interface.
+which name them as resources of the platform interface. `SANS_BYTES` and
+`MONO_BYTES` are the bytes of the two files, which the crate embeds with
+`include_bytes!` when it is compiled, for a program or test driver outside
+`framework/` that builds the resource table of a backend: such a crate
+cannot embed the files itself, since the literal path of `include_bytes!`
+stays inside its own workspace.
 
 ## The font set
 
@@ -363,13 +368,15 @@ runtime](runtime.md#requirements) lists them.
 
 1. The font set has only the two bundled families, refuses bytes that are
    not one TrueType font, a font without a `name` table and the same family
-   twice, and its file names are those of the asset manifest. Tests:
+   twice, its file names are those of the asset manifest, and the bytes
+   that the crate embeds are the two fonts. Tests:
    `fonts::tests::`
    `the_font_set_has_only_the_two_bundled_families`,
    `bytes_that_are_not_one_true_type_font_name_their_font`,
    `a_font_without_a_name_table_is_not_registered`,
    `the_same_family_twice_is_rejected`,
-   `the_file_names_are_those_of_the_asset_manifest`.
+   `the_file_names_are_those_of_the_asset_manifest`; the example of
+   `SANS_BYTES`.
 2. Each of the 13 strings shapes into its pinned glyphs: ASCII, digits and
    operators, kerning and ligatures, the operators of the calculator,
    mathematical values and symbols, Greek letters, combining characters in

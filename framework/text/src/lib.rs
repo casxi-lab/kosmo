@@ -23,7 +23,10 @@
 //! collection, fontique, with system fonts off; it checks with skrifa that
 //! each is one TrueType font. [`SANS`] and [`MONO`] are the fonts of the
 //! set, and [`SANS_FILE`] and [`MONO_FILE`] their files in the asset
-//! manifest, which name them as resources of the platform interface:
+//! manifest, which name them as resources of the platform interface.
+//! [`SANS_BYTES`] and [`MONO_BYTES`] hold the bytes of the two files,
+//! embedded when the crate is compiled, for programs and test drivers
+//! outside this workspace that build the resource table of a backend:
 //!
 //! ```
 //! use kosmo_text::{FontSet, MONO, MONO_FILE, SANS, SANS_FILE};
@@ -113,5 +116,5 @@ mod fonts;
 mod layout;
 
 pub use cache::{GlyphCache, GlyphError, MAX_GLYPH_BYTES, MAX_GLYPH_ENTRIES, Prepared};
-pub use fonts::{FontSet, FontSetError, MONO, MONO_FILE, SANS, SANS_FILE};
+pub use fonts::{FontSet, FontSetError, MONO, MONO_BYTES, MONO_FILE, SANS, SANS_BYTES, SANS_FILE};
 pub use layout::{Line, MAX_SIZE, MAX_WIDTH, MIN_SIZE, Paragraph, TextError, TextStyle};
