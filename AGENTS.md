@@ -74,7 +74,9 @@
   `layout.toml` and the workspace's allowlist in the same commit, and the
   allowlist and `Cargo.lock` of every other workspace that reaches the
   crate through an export crate, as `desktop/` reaches the crates that the
-  facade `kosmo-sdk` re-exports; the deps step of `cargo xtask check`
+  facade `kosmo-sdk` re-exports; the lock file of `desktop/` is made from
+  that of `framework/`, as the section on dependencies in
+  `CONTRIBUTING.md` describes, and the deps step of `cargo xtask check`
   prints the entries to add, replace or remove.
 - Before committing, run `cargo xtask check`, `git diff --check` and
   `git diff --cached --check` and review the staged diff. CI runs

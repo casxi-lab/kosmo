@@ -83,9 +83,10 @@ fn the_valid_model_with_only_the_desktop_passes() {
 
 /// The distinct edges between crates of the repository that `desktop/`
 /// resolves, counted once per kind. They change when a crate of `desktop/`
-/// or a crate that the facade re-exports adds or drops an internal
-/// dependency, which neither the layout table nor an allowlist records, so
-/// the number stays written out here.
+/// adds or drops an internal dependency, or the facade or a crate that it
+/// re-exports an internal dependency other than a dev-dependency, which
+/// neither the layout table nor an allowlist records, so the number stays
+/// written out here.
 const DESKTOP_INTERNAL_EDGES: &str = "47";
 
 /// The crates of the layout table in the layers of `workspace`, as the
