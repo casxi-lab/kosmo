@@ -1561,9 +1561,9 @@ Scripts hold input only:
   generic container without a name; a control may set its own role, name, value
   and state. In the first release, each kind of control whose mapping the tests
   of the accessibility pass check has a role and a name, while containers may
-  stay unnamed; the check that every control of an application has a role and a
-  name comes with the tests of the first application, the one-line calculator
-  `kosmo-calc`, and is planned. The tree is built but connected to no
+  stay unnamed; the tests of an application check that every control of its
+  window has a role and a name, as those of the one-line calculator
+  `kosmo-calc` do. The tree is built but connected to no
   assistive technology of the system, and there are no action requests.
 - Test queries are in `kosmo-testkit`. A test reads the tree that the backend
   kept through `a11y_tree(surface)` and queries it by role and name; no match

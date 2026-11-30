@@ -27,6 +27,14 @@
 //! `tests/data/late.record`: at each checkpoint the view model record, the
 //! display list of the main surface and the digest of its pixels. No test
 //! writes the expected records.
+//!
+//! Two more tests run each script once and query the accessibility tree
+//! that the headless backend kept for the main surface. They find each
+//! control of the calculator only by its role and name, with the query of
+//! `kosmo-testkit`, in the tree at the end of the run, the tree at the last
+//! checkpoint, and in the late order also around the rounds that deliver
+//! the two results; and they check that every node of every tree that the
+//! run left, those at the checkpoints among them, has a role and a name.
 
 // The script runner needs the test hooks, and the facade re-exports
 // `kosmo-testkit` only with the call probes; only the command line turns
@@ -38,11 +46,15 @@ mod support;
 
 use std::path::Path;
 
+use kosmo_calc::{HISTORY_NAME, INPUT_NAME, RESULT_NAME, WINDOW_NAME};
 use kosmo_sdk::kosmo_backend_headless::HeadlessBackend;
 use kosmo_sdk::kosmo_jobs::controllable::{Gate, Plan, Release};
 use kosmo_sdk::kosmo_jobs::{JobId, Report, StopReason};
+use kosmo_sdk::kosmo_platform::accesskit::{Node, NodeId, Role};
+use kosmo_sdk::kosmo_platform::{AccessibilityTree, PlatformTestHooks};
+use kosmo_sdk::kosmo_testkit::query::find;
 use kosmo_sdk::kosmo_testkit::script::{Record, Script};
-use support::{CalcDriver, NEW_LINE, OLD_LINE, Step, backend, reporting};
+use support::{CalcDriver, MAIN, NEW_LINE, OLD_LINE, Step, backend, reporting};
 
 /// The expected record of `tests/scripts/cancel.script`.
 const CANCEL_RECORD: &[u8] = include_bytes!("data/cancel.record");
@@ -107,6 +119,23 @@ const LATE_VIEWS: [&[&str]; 3] = [
         "entry 2 job 1: diff x x^2 => value (source 3, settings 0): 2*x",
     ],
 ];
+
+/// The value of the input line at the end of both scripts, and in
+/// `late.script` around the rounds that deliver the two results.
+const INPUT: &str = "x^3";
+
+/// The value of the result view at the end of both scripts: the result of
+/// job 2.
+const RESULT: &str = "value (source 5, settings 0): 3*x^2";
+
+/// The text of the entry of job 1 at the end of `cancel.script`, which
+/// names its list item.
+const CANCELLED_ENTRY: &str =
+    "job 1: diff x x^2 => internal error (source 3, settings 0): the job was cancelled";
+
+/// The text of the entry of job 1 at the end of `late.script`, which names
+/// its list item: the input `x^2` and its result at the source version 3.
+const LATE_ENTRY: &str = "job 1: diff x x^2 => value (source 3, settings 0): 2*x";
 
 /// A run of the script `name` of `tests/scripts/` with a new calculator,
 /// shell, headless backend and job layer, whose jobs follow `plans` by
@@ -220,6 +249,48 @@ fn ends(driver: &CalcDriver) -> Vec<(JobId, usize, Option<StopReason>)> {
         .collect()
 }
 
+/// The one node of `tree` with the role `role` and the name `name`, as the
+/// query of `kosmo-testkit` finds it, with its identifier.
+fn found<'t>(
+    tree: &'t AccessibilityTree,
+    role: Role,
+    name: &str,
+) -> Result<(NodeId, &'t Node), String> {
+    let id = find(tree, role, name).map_err(|error| error.to_string())?;
+    let node = tree
+        .node(id)
+        .ok_or_else(|| format!("the tree has no node {id:?}"))?;
+    Ok((id, node))
+}
+
+/// The number of entries that the history list of the calculator shows, as
+/// its view model record states it.
+fn shown_entries(driver: &CalcDriver) -> usize {
+    driver
+        .app()
+        .record()
+        .iter()
+        .filter(|line| line.starts_with("entry "))
+        .count()
+}
+
+/// The nodes of `trees` that lack a role or a name, each with the index of
+/// its tree: a node whose role is `Role::Unknown`, or whose name, its
+/// label, is missing or empty. One walk visits every node of every tree.
+fn unnamed(trees: &[AccessibilityTree]) -> Vec<(usize, NodeId)> {
+    trees
+        .iter()
+        .enumerate()
+        .flat_map(|(at, tree)| {
+            tree.nodes()
+                .filter(|(_, node)| {
+                    node.role() == Role::Unknown || node.label().is_none_or(str::is_empty)
+                })
+                .map(move |(id, _)| (at, id))
+        })
+        .collect()
+}
+
 #[test]
 fn a_job_cancelled_at_its_gate_ends_cancelled_and_never_shows_a_result() {
     for _ in 0..2 {
@@ -270,4 +341,83 @@ fn a_late_result_goes_only_to_its_entry_and_no_result_changes_the_line() {
             assert_eq!(delivery.before.cursor().index, 2);
         }
     }
+}
+
+#[test]
+fn after_a_cancelled_job_each_control_is_found_by_its_role_and_name() {
+    let (_, driver, backend) = cancel_run().unwrap();
+    let tree = backend.a11y_tree(MAIN).unwrap().unwrap();
+
+    // The window is the root of the tree.
+    let (window, _) = found(tree, Role::Window, WINDOW_NAME).unwrap();
+    assert_eq!(window, tree.root());
+    // The input line holds the line and has the focus.
+    let (input, line) = found(tree, Role::TextInput, INPUT_NAME).unwrap();
+    assert_eq!(line.value(), Some(INPUT));
+    assert_eq!(tree.focus(), input);
+    // The result view shows the result of job 2.
+    let (_, result) = found(tree, Role::Status, RESULT_NAME).unwrap();
+    assert_eq!(result.value(), Some(RESULT));
+    // The history list has an item for each entry that it shows.
+    let (_, history) = found(tree, Role::List, HISTORY_NAME).unwrap();
+    assert_eq!(shown_entries(&driver), 2);
+    assert_eq!(history.children().len(), shown_entries(&driver));
+    // The entry of job 1 is one of them, named by its text.
+    let (entry, _) = found(tree, Role::ListItem, CANCELLED_ENTRY).unwrap();
+    assert!(history.children().contains(&entry));
+
+    // Every node of every tree of the run, the trees at both checkpoints
+    // among them, has a role and a name.
+    assert_eq!(driver.trees().last(), Some(tree));
+    let lacking = unnamed(driver.trees());
+    assert!(
+        lacking.is_empty(),
+        "nodes without a role or a name: {lacking:?}"
+    );
+}
+
+#[test]
+fn after_a_late_result_each_control_is_found_by_its_role_and_name() {
+    let (_, driver, backend) = late_run().unwrap();
+    let tree = backend.a11y_tree(MAIN).unwrap().unwrap();
+
+    // The window is the root of the tree.
+    let (window, _) = found(tree, Role::Window, WINDOW_NAME).unwrap();
+    assert_eq!(window, tree.root());
+    // The input line holds the line and has the focus, and it held the
+    // same line before and after each of the two rounds that delivered a
+    // result.
+    let (input, line) = found(tree, Role::TextInput, INPUT_NAME).unwrap();
+    assert_eq!(line.value(), Some(INPUT));
+    assert_eq!(tree.focus(), input);
+    let deliveries = driver.deliveries();
+    assert_eq!(deliveries.len(), 2);
+    for delivery in deliveries {
+        for around in [&delivery.tree_before, &delivery.tree_after] {
+            let around = around.as_ref().unwrap();
+            let (_, line) = found(around, Role::TextInput, INPUT_NAME).unwrap();
+            assert_eq!(line.value(), Some(INPUT));
+        }
+    }
+    // The result view shows the result of job 2, although that of job 1
+    // arrived later.
+    let (_, result) = found(tree, Role::Status, RESULT_NAME).unwrap();
+    assert_eq!(result.value(), Some(RESULT));
+    // The history list has an item for each entry that it shows.
+    let (_, history) = found(tree, Role::List, HISTORY_NAME).unwrap();
+    assert_eq!(shown_entries(&driver), 2);
+    assert_eq!(history.children().len(), shown_entries(&driver));
+    // Exactly one item is named by the text of the entry of job 1, with its
+    // input `x^2` and its source version 3, and it is one of them.
+    let (entry, _) = found(tree, Role::ListItem, LATE_ENTRY).unwrap();
+    assert!(history.children().contains(&entry));
+
+    // Every node of every tree of the run, the trees at the three
+    // checkpoints among them, has a role and a name.
+    assert_eq!(driver.trees().last(), Some(tree));
+    let lacking = unnamed(driver.trees());
+    assert!(
+        lacking.is_empty(),
+        "nodes without a role or a name: {lacking:?}"
+    );
 }

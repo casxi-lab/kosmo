@@ -14,7 +14,11 @@
 //! Around each round that delivers job reports to the calculator, the
 //! driver keeps the current line of the Scratchpad from before and after
 //! the round and compares the two, so that a test can check that a result
-//! never changes the line or its cursor.
+//! never changes the line or its cursor. It keeps the accessibility tree
+//! of the main surface from before and after such a round too, and each
+//! tree that a round leaves on the backend, so that a test can query them
+//! by role and name and check every node of every tree. The driver only
+//! keeps the trees: it queries none.
 //!
 //! The driver keeps the display list of the latest frame of the main
 //! surface. A frame that the shell could not present, because the buffer
@@ -36,7 +40,7 @@ use kosmo_sdk::kosmo_jobs::{
     EchoedVersions, ErrorClass, JobClock, JobId, JobLayer, OutcomeKind, Rejected, RequestReport,
 };
 use kosmo_sdk::kosmo_math_model::EditBuffer;
-use kosmo_sdk::kosmo_platform::{Stamp, SurfaceId, WaitEnd};
+use kosmo_sdk::kosmo_platform::{AccessibilityTree, PlatformTestHooks, Stamp, SurfaceId, WaitEnd};
 use kosmo_sdk::kosmo_render::DisplayList;
 use kosmo_sdk::kosmo_testkit::script::Driver;
 use kosmo_sdk::kosmo_types::MonoTime;
@@ -95,13 +99,17 @@ pub struct Step {
 }
 
 /// A round that delivered job reports to the calculator: the jobs whose
-/// history entries took their outcomes in it, and the current line of the
-/// Scratchpad before and after it.
+/// history entries took their outcomes in it, the current line of the
+/// Scratchpad before and after it, and the accessibility tree that the
+/// backend kept for the main surface before and after it, `None` before the
+/// first update of the tree.
 #[derive(Clone, Debug)]
 pub struct Delivery {
     pub jobs: Vec<JobId>,
     pub before: EditBuffer,
     pub after: EditBuffer,
+    pub tree_before: Option<AccessibilityTree>,
+    pub tree_after: Option<AccessibilityTree>,
 }
 
 impl Delivery {
@@ -110,6 +118,20 @@ impl Delivery {
     pub fn kept_the_line(&self) -> bool {
         self.after == self.before
     }
+}
+
+/// The accessibility tree that `platform` kept for the main surface, `None`
+/// before its first update.
+///
+/// # Errors
+///
+/// The error of the test hook, which has no tree for a surface that does
+/// not exist.
+fn main_tree(platform: &HeadlessBackend) -> Result<Option<AccessibilityTree>, String> {
+    platform
+        .a11y_tree(MAIN)
+        .map(Option::<&AccessibilityTree>::cloned)
+        .map_err(|error| error.to_string())
 }
 
 /// The clock of the job layer. The job layer reads it only for a time
@@ -142,6 +164,10 @@ pub struct CalcDriver {
     latest: Option<DisplayList>,
     /// The rounds that delivered job reports, in order.
     deliveries: Vec<Delivery>,
+    /// Each accessibility tree of the main surface that a round left on
+    /// the backend, in order, without the tree of a round that left it as
+    /// it was.
+    trees: Vec<AccessibilityTree>,
 }
 
 impl CalcDriver {
@@ -164,6 +190,7 @@ impl CalcDriver {
             applied: 0,
             latest: None,
             deliveries: Vec::new(),
+            trees: Vec::new(),
         })
     }
 
@@ -189,6 +216,15 @@ impl CalcDriver {
         &self.deliveries
     }
 
+    /// Each accessibility tree of the main surface that a round left on
+    /// the backend, in order, without repeating the tree of the round
+    /// before. The backend changes the tree only when a round pushes an
+    /// update, so the tree at each checkpoint is among them, the last one
+    /// being the tree at the end of the run.
+    pub fn trees(&self) -> &[AccessibilityTree] {
+        &self.trees
+    }
+
     /// The jobs whose history entries hold their outcomes.
     fn ended(&self) -> BTreeSet<JobId> {
         self.app()
@@ -208,12 +244,14 @@ impl Driver<HeadlessBackend> for CalcDriver {
         // The round takes every report that the backend has made so far.
         self.applied = self.layer().backend().sent().len();
         let before = self.app().scratchpad().line().clone();
+        let tree_before = main_tree(platform)?;
         let ended = self.ended();
         let deadline = self.shell.next_deadline();
         let end = self
             .shell
             .run_round(platform, deadline)
             .map_err(|error| error.to_string())?;
+        let tree = main_tree(platform)?;
         let lines = end.output.record.lines();
         self.keys += lines.iter().filter(|line| line.starts_with("key ")).count();
         if lines.iter().any(|line| line.starts_with("report ")) {
@@ -223,7 +261,14 @@ impl Driver<HeadlessBackend> for CalcDriver {
                 jobs,
                 before,
                 after,
+                tree_before,
+                tree_after: tree.clone(),
             });
+        }
+        if let Some(tree) = tree
+            && self.trees.last() != Some(&tree)
+        {
+            self.trees.push(tree);
         }
         for (surface, list, _) in &end.output.frames {
             if *surface == MAIN {
