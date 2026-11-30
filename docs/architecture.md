@@ -4243,15 +4243,17 @@ A component is a unit with its own role, contract and level.
   privileged shell extension) appear in several.
 - Evidence is `planned` until the component is delivered; the delivering
   change replaces it with a link to the feature document and the location of
-  the tests. Whether a component exists is read from this column, not from
-  the existence of its crate.
+  the tests. A tool without a feature document, such as `xtask/`, links
+  instead to the sections of `CONTRIBUTING.md` that describe it. Whether a
+  component exists is read from this column, not from the existence of its
+  crate.
 - Release tag notes copy each component's level from this table; a component
   not yet delivered at that tag is listed as not complete, without a level.
 - Crate names are provisional.
 
 | Component | Crates | Role | Level | Evidence |
 | --- | --- | --- | --- | --- |
-| Workspace base, layout and supply-chain checks | `xtask/` | Tool | A0 | `planned` |
+| Workspace base, layout and supply-chain checks | `xtask/` | Tool | A0 | [Building and checking](../CONTRIBUTING.md#building-and-checking) for the steps of `cargo xtask check`, and [Dependencies](../CONTRIBUTING.md#dependencies) for the rules on dependencies and the weekly security advisory job; tests in `xtask/src/` |
 | Line-mode terminal frontend | `kosmo` | Frontend | A0 | [Line-mode terminal](features/desktop/line-mode-terminal.md); tests in `desktop/kosmo/src/` and `desktop/kosmo/tests/` |
 | One-line editing structure | `kosmo-math-model` | Data-structure core | A1 | [One-line editing](features/math/one-line-editing.md); tests in `framework/math-model/src/` and `framework/math-model/tests/` |
 | Exact display | `kosmo-math-model`, `kosmo-math-kalyx` | Presentation | A0 | [The result view](features/framework/controls.md#the-result-view) for the rendering of a result; tests in `framework/math-model/src/display/` and, for the display items read from kalyx's output lines, `framework/math-kalyx/src/output/` and `tests/displayed_values.rs`, `tests/displayed_states.rs`, `tests/displayed_errors.rs`, `tests/stale_results.rs` and `tests/bounded_display.rs` in `framework/math-kalyx/` |
