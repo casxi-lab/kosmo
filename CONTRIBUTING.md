@@ -1134,7 +1134,15 @@ the same commit; the deps step prints the entries to add, replace or remove.
 When another workspace reaches the crate through an export crate, as
 `desktop/` reaches the crates that the facade `kosmo-sdk` re-exports, the
 same commit also updates the allowlist and the `Cargo.lock` of that
-workspace.
+workspace. The lock file of `desktop/`, whose crates.io packages are
+packages of `framework/` too, is made from that of `framework/`: copy
+`framework/Cargo.lock` to `desktop/Cargo.lock` and run
+`cargo metadata --offline --format-version 1 --manifest-path desktop/Cargo.toml`
+once without `--locked`, so that Cargo removes the packages that
+`desktop/` does not resolve and adds its own crates, and chooses no new
+version; starting from the old lock file of `desktop/` lets Cargo choose,
+for each package that it adds, the newest version in its cache, which
+can differ from the one of `framework/`.
 
 Security advisories are checked by hand before each version is tagged,
 pre-release versions such as `0.1.0-dev.1` included: a maintainer checks the
