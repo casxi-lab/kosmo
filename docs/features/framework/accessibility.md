@@ -288,7 +288,7 @@ feature `call-probes`, which only the command line turns on.
   application has a role and a name: the application's tests do. Those of
   the one-line calculator `kosmo-calc`, in
   `desktop/calc/tests/resubmitted_line.rs`, check every node of every tree
-  that runs of its two scripts leave.
+  that the runs of its scripts `cancel.script` and `late.script` leave.
 - Relation attributes are pushed as the entry wrote them, and nothing
   checks that they name nodes of the tree.
 - `kosmo-testkit` is not an export crate, and `desktop/` depends on

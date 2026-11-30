@@ -8,9 +8,11 @@ rust-version.workspace = true
 publish = false
 
 [features]
-# The call probes of the framework and its test support, for the test of
-# call relations in `tests/call_relations.rs`: the feature `call-probes` of
-# the facade, which turns on the probes of the framework crates that have
+# The call probes of the framework and its test support, for the
+# integration tests in `tests/`, which run event scripts and query the
+# accessibility tree, the test of call relations in
+# `tests/call_relations.rs` among them: the feature `call-probes` of the
+# facade, which turns on the probes of the framework crates that have
 # them and re-exports `kosmo-testkit`. Off by default; only the command
 # line turns it on, as `--features kosmo-calc/call-probes`.
 call-probes = ["kosmo-sdk/call-probes"]

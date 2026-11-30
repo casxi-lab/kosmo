@@ -5,8 +5,9 @@ calculator of kosmo, the first application of its framework. It shows one
 window with a line of formula input, a result view and a history list.
 You type a line, switch between evaluating it and differentiating it with
 respect to `x`, submit it as a job and cancel the job while it runs; the
-result view shows only a result that is current for the line, and the
-history list shows each submission with its outcome. The calculator holds
+result view takes only a result that is current for the line when it
+arrives, and the history list shows the newest submissions with their
+outcomes. The calculator holds
 the line, its versions and the history in a
 [Scratchpad](../framework/scratchpad.md) and runs its jobs on the
 [job layer](../framework/job-layer.md).
