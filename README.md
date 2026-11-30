@@ -158,7 +158,8 @@ the facade `kosmo-sdk`, which re-exports these libraries, but for
 `kosmo-testkit`, which it re-exports only with its feature `call-probes`
 for tests, together with the shared types `kosmo-types`, and through which
 the `desktop/` workspace uses them. The
-`desktop/` workspace has the `kosmo` program. CI runs the repository checks on every pull request to
+`desktop/` workspace has the one-line calculator `kosmo-calc`, an
+application of the framework, and the `kosmo` program. CI runs the repository checks on every pull request to
 `main` and every push to `main`, and a weekly job audits the lock files
 against the RustSec advisory database. These commands run from the
 repository root:

@@ -25,8 +25,8 @@ the libraries `kosmo-math-model`, `kosmo-jobs`, `kosmo-render`,
 `kosmo-platform`, `kosmo-testkit`, `kosmo-text`, `kosmo-math-kalyx`,
 `kosmo-ui`, `kosmo-backend-headless`, `kosmo-controls`,
 `kosmo-math-controls` and `kosmo-scratchpad` and the facade `kosmo-sdk`, and
-`desktop/`, with the program `kosmo`, and the repository tasks in `xtask/`,
-run as `cargo xtask`.
+`desktop/`, with the one-line calculator `kosmo-calc` and the program
+`kosmo`, and the repository tasks in `xtask/`, run as `cargo xtask`.
 `cargo run --locked --manifest-path desktop/Cargo.toml -p kosmo` runs the
 program's line-mode terminal, and `cargo xtask check` runs these steps in
 order and stops at the first one that fails:

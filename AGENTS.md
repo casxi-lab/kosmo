@@ -58,8 +58,9 @@
   `kosmo-jobs`, `kosmo-render`, `kosmo-platform`, `kosmo-testkit`,
   `kosmo-text`, `kosmo-math-kalyx`, `kosmo-ui`, `kosmo-backend-headless`,
   `kosmo-controls`, `kosmo-math-controls` and `kosmo-scratchpad` and the
-  facade `kosmo-sdk`, `desktop/`, with the program `kosmo`, and `xtask/`
-  exist; a workspace root is added with the workspace's first crate.
+  facade `kosmo-sdk`, `desktop/`, with the one-line calculator
+  `kosmo-calc` and the program `kosmo`, and `xtask/` exist; a workspace
+  root is added with the workspace's first crate.
   There is no `Cargo.toml` at the repository root.
   `layout.toml` lists every crate, and a change that adds a crate registers it
   there in the same commit.

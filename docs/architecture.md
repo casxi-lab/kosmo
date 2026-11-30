@@ -8,7 +8,8 @@ also names the two frontends of the first release and lists every component
 with its verification level.
 
 The rules are fixed before the code that follows them. So far the product code
-is the `kosmo` program with its line-mode terminal, the one-line editing
+is the `kosmo` program with its line-mode terminal, the one-line calculator
+`kosmo-calc`, an application of the framework, the one-line editing
 structure in `kosmo-math-model`, formula conversion in `kosmo-math-kalyx`, the
 job layer in `kosmo-jobs` with its host stub and its controllable backend,
 the kalyx runner in `kosmo-math-kalyx`, the versions and the display model
@@ -883,8 +884,9 @@ with the shared types `kosmo-types`, `framework/`, with the libraries
 `kosmo-backend-headless`, `kosmo-controls`, `kosmo-math-controls`, which
 holds the formula editing control and the result view, and
 `kosmo-scratchpad` and the facade `kosmo-sdk`, and `desktop/`, with the
-program `kosmo`. A change that adds a crate registers it in the table, and
-the first crate of a workspace adds the workspace root. The layout step of
+one-line calculator `kosmo-calc` and the program `kosmo`. A change that adds
+a crate registers it in the table, and the first crate of a workspace adds
+the workspace root. The layout step of
 `cargo xtask check` enforces this layout on the tracked files, and the deps
 step on what Cargo resolves; Contributing describes the checks of [the
 layout step](../CONTRIBUTING.md#the-layout-step) and of [the fetch and deps
@@ -1133,7 +1135,7 @@ against the new version instead of being shown as current and at once as stale.
   which sets the [polling deadline](#job-reports).
 - `kosmo-ui` depends on neither `kosmo-jobs` nor kalyx, so the control crates
   built on it, `kosmo-math-controls` included, do not depend on them even
-  indirectly. In the first release the application's assembly, expected in
+  indirectly. In the first release the application's assembly, in
   `kosmo-calc` and never in `kosmo-ui` or a control crate, implements the
   execution port on the job layer with `submit`, `cancel` and `poll`; it never
   calls `wait`. The execution port is not part of the platform interface.
@@ -1560,9 +1562,9 @@ Scripts hold input only:
   and state. In the first release, each kind of control whose mapping the tests
   of the accessibility pass check has a role and a name, while containers may
   stay unnamed; the check that every control of an application has a role and a
-  name comes with the first application, the one-line calculator `kosmo-calc`,
-  which is planned. The tree is built but connected to no assistive technology
-  of the system, and there are no action requests.
+  name comes with the tests of the first application, the one-line calculator
+  `kosmo-calc`, and is planned. The tree is built but connected to no
+  assistive technology of the system, and there are no action requests.
 - Test queries are in `kosmo-testkit`. A test reads the tree that the backend
   kept through `a11y_tree(surface)` and queries it by role and name; no match
   and more than one match are distinct failures. Tests thus query the tree that

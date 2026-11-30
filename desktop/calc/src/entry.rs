@@ -1,0 +1,161 @@
+//! The entries of the history list: which entries it shows and the text of
+//! each.
+
+use std::fmt::Write as _;
+
+use kosmo_sdk::kosmo_jobs::{JobId, Operation, StopReason, TerminalState};
+use kosmo_sdk::kosmo_math_model::display::{Content, DisplayItem, ErrorKind, Freshness};
+use kosmo_sdk::kosmo_math_model::{Item, Place};
+use kosmo_sdk::kosmo_scratchpad::Entry;
+
+/// The most entries that the history list shows: the newest of the
+/// Scratchpad's history, which holds up to 32.
+///
+/// With [`MAX_ENTRY_BYTES`] it bounds what the list draws, so that the
+/// list, the result view at its bound and a full input line fit the items
+/// of one display list together.
+pub const MAX_SHOWN_ENTRIES: usize = 8;
+
+/// The most bytes of the text of an entry before it is escaped. A longer
+/// text keeps its longest beginning that ends on a UTF-8 character
+/// boundary within that many bytes, followed by ` ... (L bytes)` with its
+/// length `L`, as the result view bounds the text of its result.
+///
+/// The bound is 896 bytes so that the largest frame fits one display
+/// list: [`MAX_SHOWN_ENTRIES`] entries at this bound, made of characters
+/// that the escape writes with the most glyphs for a byte, the result view
+/// at its bound and a full input line with its holes draw about 62,700 of
+/// the 65,536 items of a display list, as the unit test
+/// `the_largest_frame_fits_one_display_list` checks.
+pub const MAX_ENTRY_BYTES: usize = 896;
+
+/// The entries that the history list shows, newest first, each with the
+/// identity of its job and its text.
+pub(crate) fn shown_entries(history: &[Entry]) -> Vec<(JobId, String)> {
+    history
+        .iter()
+        .rev()
+        .take(MAX_SHOWN_ENTRIES)
+        .map(|entry| (entry.id(), text(entry)))
+        .collect()
+}
+
+/// The text of `entry` in the history list:
+/// `job <n>: <operation> <input> => <outcome>`, cut to
+/// [`MAX_ENTRY_BYTES`] and escaped.
+fn text(entry: &Entry) -> String {
+    let input: String = entry
+        .input()
+        .items()
+        .iter()
+        .map(|item| match item {
+            Item::Char(c) => *c,
+            _ => char::REPLACEMENT_CHARACTER,
+        })
+        .collect();
+    let operation = match entry.operation() {
+        Operation::Eval => "eval".to_string(),
+        operation => format!("{} {}", operation.name(), entry.variable()),
+    };
+    let full = format!("{}: {operation} {input} => {}", entry.id(), outcome(entry));
+    escape(&cut(&full, MAX_ENTRY_BYTES))
+}
+
+/// The outcome of `entry`, as the result of its own versions: the
+/// rendering of its result, or its terminal state with its versions for a
+/// job that ended without one, or `pending` before its job has ended.
+fn outcome(entry: &Entry) -> String {
+    let Some(outcome) = entry.outcome() else {
+        return "pending".to_string();
+    };
+    if let Some(item) = shown_item(entry) {
+        return item.render(Freshness::Current);
+    }
+    let state = if outcome.internal_error() {
+        "internal error"
+    } else {
+        match outcome.state() {
+            TerminalState::Cancelled => "cancelled",
+            TerminalState::Failed => "failed",
+            TerminalState::ResourceExhausted => "stopped",
+            _ => "ended without a result",
+        }
+    };
+    let versions = entry.versions();
+    format!(
+        "{state} (source {}, settings {})",
+        versions.source.get(),
+        versions.settings.get()
+    )
+}
+
+/// The result of the outcome of `entry` as a display item: the item read
+/// from its output line, or the error `DeadlineExceeded` on the whole line
+/// for a job whose deadline passed before its request ran; `None` while
+/// the job has not ended and for a job that ended without a result.
+pub(crate) fn shown_item(entry: &Entry) -> Option<DisplayItem> {
+    let outcome = entry.outcome()?;
+    if let Some(item) = outcome.item() {
+        return Some(item.clone());
+    }
+    (outcome.stop() == Some(StopReason::Deadline)).then(|| DisplayItem {
+        versions: entry.versions(),
+        content: Content::Error {
+            kind: ErrorKind::DeadlineExceeded,
+            place: Place::Line,
+        },
+    })
+}
+
+/// `text` within `bound` bytes: as it is when it fits, or else its longest
+/// beginning that ends on a character boundary within `bound` bytes and
+/// ` ... (L bytes)` with its length `L`.
+fn cut(text: &str, bound: usize) -> String {
+    if text.len() <= bound {
+        return text.to_string();
+    }
+    let end = text.floor_char_boundary(bound);
+    let shown = text.get(..end).unwrap_or_default();
+    format!("{shown} ... ({} bytes)", text.len())
+}
+
+/// `text` with every character outside 0x20 to 0x7E written as `\u{h}`,
+/// its code point in lowercase hexadecimal digits, as the result view
+/// writes its text.
+fn escape(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for c in text.chars() {
+        if (' '..='~').contains(&c) {
+            escaped.push(c);
+        } else {
+            // Writing into a `String` does not fail.
+            let _ = write!(escaped, "\\u{{{:x}}}", u32::from(c));
+        }
+    }
+    escaped
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_text_keeps_its_beginning_on_a_character_boundary() {
+        assert_eq!(cut("1234", 4), "1234");
+        assert_eq!(cut("12345", 4), "1234 ... (5 bytes)");
+        // U+00E9 takes two bytes, so the cut falls before it.
+        assert_eq!(cut("123\u{e9}", 4), "123 ... (5 bytes)");
+    }
+
+    #[test]
+    fn characters_outside_printable_ascii_are_escaped() {
+        assert_eq!(
+            escape("job 1: eval 1+2 => value"),
+            "job 1: eval 1+2 => value"
+        );
+        assert_eq!(
+            escape("a\u{1f}b\u{7f}c\u{e9}\u{7ff}\u{1f600}"),
+            "a\\u{1f}b\\u{7f}c\\u{e9}\\u{7ff}\\u{1f600}"
+        );
+    }
+}

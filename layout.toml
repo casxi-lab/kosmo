@@ -304,6 +304,13 @@ pure-core = false
 publish = false
 same-layer = ["kosmo-scratchpad"]
 
+[crates.kosmo-calc]
+path = "desktop/calc"
+layer = "S1"
+export = false
+pure-core = false
+publish = false
+
 [crates.kosmo]
 path = "desktop/kosmo"
 layer = "S2"

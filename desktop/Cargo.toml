@@ -3,7 +3,7 @@
 # through its export crates.
 [workspace]
 resolver = "3"
-members = ["kosmo"]
+members = ["calc", "kosmo"]
 
 [workspace.package]
 version = "0.1.0-dev.1"
@@ -12,6 +12,7 @@ license = "MIT"
 rust-version = "1.99"
 
 [workspace.dependencies]
+kosmo-calc = { path = "calc", version = "=0.1.0-dev.1" }
 kosmo-sdk = { path = "../framework/sdk", version = "=0.1.0-dev.1" }
 
 [workspace.lints.rust]

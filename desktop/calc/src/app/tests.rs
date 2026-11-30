@@ -1,0 +1,250 @@
+use kosmo_sdk::kosmo_jobs::controllable::{ControllableBackend, Gate, Plan, Release};
+use kosmo_sdk::kosmo_jobs::{
+    EchoedVersions, ErrorClass, JobClock, JobLayer, OutcomeKind, RequestReport,
+};
+use kosmo_sdk::kosmo_platform::PixelSize;
+use kosmo_sdk::kosmo_render::{MAX_COMMANDS, MAX_ITEMS};
+use kosmo_sdk::kosmo_text::{FontSet, MONO_BYTES, SANS_BYTES};
+use kosmo_sdk::kosmo_types::{MAX_BUFFER_BYTES, MAX_BUFFER_SIDE, MonoTime};
+use kosmo_sdk::kosmo_ui::{Input, JobPort, LayoutInput, Runtime, SurfaceId, TOKENS};
+
+use super::*;
+use crate::{MAX_ENTRY_BYTES, MAX_SHOWN_ENTRIES};
+
+/// The clock of the job layer, which the calculator's submissions, without
+/// a time limit, never make it read.
+struct Still;
+
+impl JobClock for Still {
+    fn now(&mut self) -> u64 {
+        0
+    }
+
+    fn fork(&self) -> Box<dyn JobClock> {
+        Box::new(Still)
+    }
+}
+
+type Calc = Calculator<ControllableBackend>;
+
+fn calculator() -> (Calc, Jobs<ControllableBackend>) {
+    let jobs = Jobs::new(JobLayer::new(ControllableBackend::new(), Box::new(Still))).unwrap();
+    (Calculator::new(jobs.session()), jobs)
+}
+
+/// Types `text` into an empty line, submits it with the calculator's
+/// operation and accepts it; its job reports the output line of kind
+/// `head` with the echoed versions of the submission and the fields
+/// `rest`, then waits at `gate` if there is one, until it is released.
+fn submit(
+    app: &mut Calc,
+    jobs: &mut Jobs<ControllableBackend>,
+    text: &str,
+    (kind, class, head, rest): (OutcomeKind, ErrorClass, &str, &str),
+    gate: Option<Gate>,
+) -> JobId {
+    app.pad.clear().unwrap();
+    app.pad.insert_text(text).unwrap();
+    let submission = app.submission().unwrap();
+    let versions = submission.versions();
+    let (source, context, settings) = (
+        versions.source.get(),
+        versions.context.get(),
+        versions.settings.get(),
+    );
+    let line = format!("{head}\t{source}\t{context}\t{settings}\t{rest}\n");
+    let echoed = EchoedVersions::new(source, context, settings);
+    let mut plan = Plan::new().request(RequestReport::new(
+        kind,
+        class,
+        Some(line.into_bytes()),
+        echoed,
+    ));
+    if let Some(gate) = gate {
+        plan = plan.gate(gate, Release::Manual);
+    }
+    let order = jobs.layer().backend().received();
+    jobs.layer_mut().controllable().plan(order, plan);
+    let id = jobs.submit(submission).unwrap();
+    app.receipt(Ok(id));
+    id
+}
+
+/// A value line with the text `value`.
+fn value(text: &str) -> (OutcomeKind, ErrorClass, &'static str, &str) {
+    (OutcomeKind::Value, ErrorClass::NoError, "value", text)
+}
+
+/// Takes the reports of `jobs` and delivers them to `app`.
+fn deliver(app: &mut Calc, jobs: &mut Jobs<ControllableBackend>) {
+    let mut reports = Vec::new();
+    jobs.take_reports(&mut reports);
+    for terminal in &reports {
+        app.deliver(terminal);
+    }
+}
+
+#[test]
+fn a_new_calculator_records_an_empty_line_without_a_result() {
+    let (app, _jobs) = calculator();
+    assert_eq!(
+        app.record(),
+        [
+            "operation eval",
+            "input \u{25a1} cursor 0",
+            "result -",
+            "history 0"
+        ]
+    );
+    assert_eq!(Operation::Eval.switched(), Operation::DiffX);
+    assert_eq!(Operation::DiffX.switched().name(), "eval");
+}
+
+#[test]
+fn a_late_result_of_an_older_line_goes_only_to_its_entry() {
+    let (mut app, mut jobs) = calculator();
+    app.operation = Operation::DiffX;
+    let first = submit(
+        &mut app,
+        &mut jobs,
+        "x^2",
+        value("2*x"),
+        Some(Gate::Finished),
+    );
+    let second = submit(&mut app, &mut jobs, "x^3", value("3*x^2"), None);
+    deliver(&mut app, &mut jobs);
+    let line = app.pad.line().clone();
+    let newer = [
+        "operation diff x",
+        "input x^3 cursor 3",
+        "result value (source 3, settings 0): 3*x^2",
+        "history 2",
+        "entry 1 job 2: diff x x^3 => value (source 3, settings 0): 3*x^2",
+    ];
+    assert_eq!(app.record()[..5], newer);
+    assert_eq!(
+        app.record()[5],
+        "entry 2 job 1: diff x x^2 => pending",
+        "{first} is not delivered"
+    );
+    // The first job ends late: its result goes into its entry, and the
+    // result view, the line and the cursor stay as they were.
+    jobs.layer_mut().controllable().release(0, Gate::Finished);
+    deliver(&mut app, &mut jobs);
+    assert_eq!(app.record()[..5], newer);
+    assert_eq!(
+        app.record()[5],
+        "entry 2 job 1: diff x x^2 => value (source 1, settings 0): 2*x"
+    );
+    assert_eq!(app.pad.line(), &line);
+    assert_eq!(app.running(), None, "{second} has ended");
+}
+
+#[test]
+fn the_list_shows_the_newest_entries_newest_first() {
+    let (mut app, mut jobs) = calculator();
+    let total = MAX_SHOWN_ENTRIES + 2;
+    for n in 1..=total {
+        submit(
+            &mut app,
+            &mut jobs,
+            &n.to_string(),
+            value(&n.to_string()),
+            None,
+        );
+        deliver(&mut app, &mut jobs);
+    }
+    let record = app.record();
+    assert_eq!(record[3], format!("history {MAX_SHOWN_ENTRIES}"));
+    let entries: Vec<&str> = record[4..].iter().map(String::as_str).collect();
+    assert_eq!(entries.len(), MAX_SHOWN_ENTRIES);
+    assert!(
+        entries[0].starts_with(&format!("entry 1 job {total}: eval {total} => ")),
+        "{entries:?}"
+    );
+    assert!(
+        entries[MAX_SHOWN_ENTRIES - 1].starts_with("entry 8 job 3: eval 3 => "),
+        "{entries:?}"
+    );
+}
+
+#[test]
+fn a_cancelled_job_shows_no_result() {
+    let (mut app, mut jobs) = calculator();
+    let id = submit(&mut app, &mut jobs, "1", value("1"), Some(Gate::Between(0)));
+    deliver(&mut app, &mut jobs);
+    assert_eq!(app.running(), Some(id));
+    jobs.cancel(&id);
+    jobs.layer_mut().controllable().release(0, Gate::Between(0));
+    deliver(&mut app, &mut jobs);
+    assert_eq!(app.running(), None);
+    assert_eq!(
+        app.record()[2..],
+        [
+            "result -",
+            "history 1",
+            "entry 1 job 1: eval 1 => cancelled (source 1, settings 0)"
+        ]
+    );
+}
+
+/// The largest model's frame fits one display list: the history list
+/// shows its most entries, each cut at its bound, the result view its
+/// result at its bound, and the input line holds its most items with a
+/// hole before each and one at its end. Every result is a resource limit
+/// whose parameter name is made of U+07FF, two bytes that are escaped as
+/// seven characters, the most glyphs for a byte that an output line of
+/// kalyx can give, since it holds no ASCII control character. The surface
+/// is the widest within the buffer limits and high enough that every
+/// control is visible and drawn; a control draws all of its text, also
+/// beyond the right edge of the surface, where the frame clips it.
+#[test]
+fn the_largest_frame_fits_one_display_list() {
+    let (mut app, mut jobs) = calculator();
+    let name: String = std::iter::repeat_n('\u{7ff}', 2_100).collect();
+    let rest = format!("ResourceLimit\t-\tParameter({name})\t-\t10\tUsed(11)\t-");
+    let limit = (
+        OutcomeKind::ResourceLimit,
+        ErrorClass::Outcome,
+        "error",
+        rest.as_str(),
+    );
+    for _ in 0..MAX_SHOWN_ENTRIES {
+        submit(&mut app, &mut jobs, "x", limit, None);
+        deliver(&mut app, &mut jobs);
+    }
+    app.pad.clear().unwrap();
+    let full = "+".repeat(kosmo_sdk::kosmo_math_model::MAX_ITEMS);
+    app.pad.insert_text(&full).unwrap();
+    let record = app.record();
+    // Each entry is cut and escaped: most of its 896 bytes are U+07FF.
+    for line in &record[4..] {
+        assert!(line.len() > 3 * MAX_ENTRY_BYTES, "{}", line.len());
+    }
+    assert_eq!(record.len(), 4 + MAX_SHOWN_ENTRIES);
+    assert!(record[2].len() > 14_000, "{}", record[2].len());
+
+    let mut fonts = FontSet::new(SANS_BYTES, MONO_BYTES).unwrap();
+    // The widest buffer, of four bytes per pixel, as high as the buffer
+    // limits allow: 8,192 by 2,048.
+    let height = MAX_BUFFER_BYTES / 4 / MAX_BUFFER_SIDE;
+    let size = PixelSize::new(MAX_BUFFER_SIDE, height).unwrap();
+    let surface = SurfaceId::new(1);
+    let mut runtime = Runtime::new();
+    let output = runtime
+        .round(&mut app, Input::new(MonoTime::ZERO))
+        .finish_with(
+            &app,
+            LayoutInput::new(&mut fonts, 0, TOKENS).surface(surface, size),
+        );
+    assert!(output.paint_errors.is_empty(), "{:?}", output.paint_errors);
+    let [(_, list, _)] = &output.frames[..] else {
+        panic!("one frame: {:?}", output.frames.len());
+    };
+    let (items, commands) = (list.items(), list.commands().len());
+    assert!(items <= MAX_ITEMS, "{items} items");
+    assert!(commands <= MAX_COMMANDS, "{commands} commands");
+    // Every control was drawn: the glyphs of the texts and the marks of the
+    // holes.
+    assert!(items > 60_000, "{items} items");
+}

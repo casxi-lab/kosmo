@@ -341,6 +341,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "kosmo-calc"
+version = "0.1.0-dev.1"
+dependencies = [
+ "kosmo-sdk",
+]
+
+[[package]]
 name = "kosmo-controls"
 version = "0.1.0-dev.1"
 dependencies = [

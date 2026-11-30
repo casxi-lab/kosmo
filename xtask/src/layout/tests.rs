@@ -3,8 +3,8 @@
 //! Most tests change one thing in a valid layout that has crates in all
 //! three product workspaces and expect exactly the problems that the change
 //! causes. A few change a second valid layout instead, where only `desktop/`
-//! has a crate, the program `kosmo`, as in this repository so far. This
-//! repository's own tree is checked as it is.
+//! has a crate, the program `kosmo`. This repository's own tree is checked
+//! as it is.
 
 use std::collections::BTreeMap;
 
