@@ -30,16 +30,21 @@ pub const FEATURE_PASSES: [(&str, &str, &str); 1] =
 /// The workspaces that the clippy and test steps cover once more with call
 /// probes on, as `(workspace, features)`, the features separated by
 /// commas: the `call-probes` of every member that has the feature, and the
-/// test hooks that its tests of call relations need, so far those of the
-/// headless backend for `tests/call_relations.rs`. Only the command line
-/// turns these features on, so the workspace's command and the other passes
-/// build no probe code; this pass, run last, lints the probe code and runs
-/// every test of the workspace with the probes compiled in, the tests of
-/// call relations among them.
-pub const PROBE_PASSES: [(&str, &str); 1] = [(
-    "framework",
-    "kosmo-testkit/call-probes,kosmo-render/call-probes,kosmo-text/call-probes,kosmo-ui/call-probes,kosmo-backend-headless/test-hooks,kosmo-backend-headless/call-probes,kosmo-sdk/call-probes",
-)];
+/// test hooks that its tests of call relations need: in `framework` those
+/// of the headless backend for its `tests/call_relations.rs`, and in
+/// `desktop` those of `kosmo-calc`, which turn on the headless backend's
+/// through the facade, for its `tests/call_relations.rs`. Only the command
+/// line turns these features on, so the workspace's command and the other
+/// passes build no probe code; this pass, run last, lints the probe code
+/// and runs every test of the workspace with the probes compiled in, the
+/// tests of call relations among them.
+pub const PROBE_PASSES: [(&str, &str); 2] = [
+    (
+        "framework",
+        "kosmo-testkit/call-probes,kosmo-render/call-probes,kosmo-text/call-probes,kosmo-ui/call-probes,kosmo-backend-headless/test-hooks,kosmo-backend-headless/call-probes,kosmo-sdk/call-probes",
+    ),
+    ("desktop", "kosmo-calc/call-probes,kosmo-calc/test-hooks"),
+];
 
 /// The workspaces that the clippy step lints once more without one of
 /// their members, as `(workspace, member)`: `kosmo-testkit` turns on the
@@ -552,9 +557,10 @@ mod tests {
                     expected.push("framework/Cargo.toml");
                 }
                 // The test-hooks pass of the headless backend and the probe
-                // pass.
+                // passes of the framework and the desktop.
                 if step.name == "clippy" || step.name == "test" {
                     expected.extend(["framework/Cargo.toml"; 2]);
+                    expected.push("desktop/Cargo.toml");
                 }
                 assert_eq!(targets, expected, "{}", step.name);
             }
@@ -562,7 +568,7 @@ mod tests {
     }
 
     /// The features that `PROBE_PASSES` turns on for the framework.
-    const PROBE_FEATURES: [&str; 7] = [
+    const FRAMEWORK_PROBE_FEATURES: [&str; 7] = [
         "kosmo-testkit/call-probes",
         "kosmo-render/call-probes",
         "kosmo-text/call-probes",
@@ -571,6 +577,9 @@ mod tests {
         "kosmo-backend-headless/call-probes",
         "kosmo-sdk/call-probes",
     ];
+
+    /// The features that `PROBE_PASSES` turns on for the desktop.
+    const DESKTOP_PROBE_FEATURES: [&str; 2] = ["kosmo-calc/call-probes", "kosmo-calc/test-hooks"];
 
     #[test]
     fn clippy_and_test_build_the_test_hooks_and_the_call_probes_in_passes_of_their_own() {
@@ -581,7 +590,7 @@ mod tests {
             let Action::Commands(commands) = step.action else {
                 panic!("the {} step runs Cargo", step.name);
             };
-            let (others, passes) = commands.split_at(commands.len() - 2);
+            let (others, passes) = commands.split_at(commands.len() - 3);
             // The workspace commands and the pass without the testkit turn
             // on no feature.
             for cmd in others {
@@ -591,8 +600,8 @@ mod tests {
                     cmd.shown()
                 );
             }
-            let [hooks, probes] = passes else {
-                panic!("the {} step ends with two passes", step.name);
+            let [hooks, framework, desktop] = passes else {
+                panic!("the {} step ends with three passes", step.name);
             };
             // The test hooks of the headless backend, without call probes.
             let window = [
@@ -614,19 +623,33 @@ mod tests {
             );
             assert_eq!(hooks.timing, "kosmo-backend-headless_test-hooks_ms");
             // The whole framework with every call probe and the test hooks
-            // of the test of call relations.
-            let features = PROBE_FEATURES.join(",");
-            let window = ["--workspace", "--features", features.as_str()];
-            assert!(
-                probes.args.windows(3).any(|args| args == window),
-                "{}",
-                probes.shown()
-            );
-            assert!(!probes.args.iter().any(|arg| arg == "--package"));
-            assert_eq!(probes.env, offline());
-            assert_eq!(probes.timing, "framework_call-probes_ms");
-            let targets = probes.args.iter().any(|arg| arg == "--all-targets");
-            assert_eq!(targets, step.name == "clippy", "{}", probes.shown());
+            // of the test of call relations, and the whole desktop with the
+            // call probes and the test hooks of the calculator.
+            let framework_features = FRAMEWORK_PROBE_FEATURES.join(",");
+            let desktop_features = DESKTOP_PROBE_FEATURES.join(",");
+            for (probes, workspace, features) in [
+                (framework, "framework", framework_features.as_str()),
+                (desktop, "desktop", desktop_features.as_str()),
+            ] {
+                let window = ["--workspace", "--features", features];
+                assert!(
+                    probes.args.windows(3).any(|args| args == window),
+                    "{}",
+                    probes.shown()
+                );
+                let manifest = format!("{workspace}/Cargo.toml");
+                let window = ["--manifest-path", manifest.as_str()];
+                assert!(
+                    probes.args.windows(2).any(|args| args == window),
+                    "{}",
+                    probes.shown()
+                );
+                assert!(!probes.args.iter().any(|arg| arg == "--package"));
+                assert_eq!(probes.env, offline());
+                assert_eq!(probes.timing, format!("{workspace}_call-probes_ms"));
+                let targets = probes.args.iter().any(|arg| arg == "--all-targets");
+                assert_eq!(targets, step.name == "clippy", "{}", probes.shown());
+            }
         }
     }
 

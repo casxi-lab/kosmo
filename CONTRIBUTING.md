@@ -59,11 +59,13 @@ order and stops at the first one that fails:
    `kosmo-testkit/call-probes`, `kosmo-render/call-probes`,
    `kosmo-text/call-probes`, `kosmo-ui/call-probes`,
    `kosmo-backend-headless/test-hooks`,
-   `kosmo-backend-headless/call-probes` and `kosmo-sdk/call-probes`: this
-   probe pass lints the probe
-   code and runs every test of the workspace with the probes compiled in,
-   among them the test of call relations of the headless backend,
-   `tests/call_relations.rs`, as [call probes](#call-probes) describes;
+   `kosmo-backend-headless/call-probes` and `kosmo-sdk/call-probes`, and
+   `desktop` with `kosmo-calc/call-probes` and `kosmo-calc/test-hooks`:
+   this probe pass lints the probe code and runs every test of the
+   workspace with the probes compiled in, among them the tests of call
+   relations of the headless backend and of the calculator, each
+   `tests/call_relations.rs` of its crate, as [call probes](#call-probes)
+   describes;
 5. `docs`: relative links and anchors in the Markdown files;
 6. `commits`: the header of every commit message in `<base>..HEAD` keeps to
    the rules of the commit message hook. The base is the commit that the
@@ -1353,7 +1355,7 @@ build turns them on. kosmo uses no coverage tools, neither
   `--features kosmo-ui/call-probes`: no dependency declaration of any
   manifest turns on the `call-probes` of a crate, dev-dependencies
   included, because Cargo's resolver also merges the features of
-  dev-dependencies into ordinary test builds. Three crates have a feature
+  dev-dependencies into ordinary test builds. Four crates have a feature
   `call-probes` of another kind. The one of `kosmo-testkit` turns on
   nothing and compiles the probes of the crate's own entries. The one of
   `kosmo-backend-headless`, a crate without probes, turns on the
@@ -1364,6 +1366,9 @@ build turns them on. kosmo uses no coverage tools, neither
   re-exports, so that the tests of `desktop/`, which reach the framework
   only through the facade, can check call relations; its feature
   `test-hooks` turns on the test hooks of the headless backend for them.
+  The one of the calculator `kosmo-calc`, a crate without probes, turns on
+  the `call-probes` of the facade, and its `test-hooks` the facade's
+  `test-hooks`, for its test of call relations.
 - The probe and the record: a probe is the statement
   `kosmo_testkit::probe!("<crate>::<entry>")`, written `crate::probe!` in
   `kosmo-testkit`, under `#[cfg(feature = "call-probes")]` at the start of
@@ -1376,9 +1381,10 @@ build turns them on. kosmo uses no coverage tools, neither
 - One test per binary: the record holds the calls of every test of a test
   binary, so a test of call relations is the only test in its file under
   `tests/`, and the file compiles empty without the features that it
-  needs, as `tests/call_relations.rs` of `kosmo-backend-headless` does
-  with `#![cfg(all(feature = "test-hooks", feature = "call-probes"))]`;
-  review checks this, the check does not.
+  needs, as `tests/call_relations.rs` of `kosmo-backend-headless` and of
+  `kosmo-calc` do with
+  `#![cfg(all(feature = "test-hooks", feature = "call-probes"))]`; review
+  checks this, the check does not.
 - Where probes go, by layer of the [source
   layout](docs/architecture.md#source-layout):
   - in `framework/`, a crate of layer F0 other than `kosmo-testkit`
@@ -1429,20 +1435,23 @@ build turns them on. kosmo uses no coverage tools, neither
   `kosmo-testkit`.
 - The probe pass: `cargo xtask check` covers each workspace with crates
   with probes or with tests of call relations once more with every probe
-  on, so far `framework/`, as step 4 of [building and
+  on, so far `framework/` and `desktop/`, as step 4 of [building and
   checking](#building-and-checking) describes. `clippy` lints and `test`
   runs the whole workspace with `--features` naming the `call-probes` of
-  every member that has the feature and the `test-hooks` of
-  `kosmo-backend-headless`, which its test of call relations needs, as
-  `PROBE_PASSES` in `xtask/src/check.rs` lists; a test of `xtask` checks
-  that the list names exactly the workspaces that have members with the
-  feature `call-probes` and, in each, the `call-probes` of exactly the
-  members that have one. The other commands of the step build no probe
-  code. The pass builds again the crates whose features it changes,
+  every member that has the feature and the `test-hooks` that its tests of
+  call relations need, those of `kosmo-backend-headless` in `framework/`
+  and those of `kosmo-calc` in `desktop/`, as `PROBE_PASSES` in
+  `xtask/src/check.rs` lists; a test of `xtask` checks that the list names
+  exactly the workspaces that have members with the feature `call-probes`
+  and, in each, the `call-probes` of exactly the members that have one.
+  The other commands of the step build no probe code. The pass builds
+  again the crates whose features it changes, in `framework/`
   `kosmo-testkit`, `kosmo-render`, `kosmo-text`, `kosmo-ui` and the crates
-  that depend on them, and runs
-  every test of the workspace again, so its time adds to the check; the
-  receipt records it as `framework_call-probes_ms` in both steps.
+  that depend on them, and in `desktop/` these crates and the headless
+  backend with its test hooks, the facade and the crates of `desktop/`,
+  and runs every test of the workspace again, so its time adds to the
+  check; the receipt records it as `<workspace>_call-probes_ms` in both
+  steps.
 
 The hosted check took these times, in milliseconds, as the receipts of its
 runs record them: the ten steps together, the test command of `framework/`

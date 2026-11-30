@@ -77,6 +77,16 @@
 //! bounds and escapes its result, so that the controls of the largest
 //! model fit one display list. The column does not scroll: what does not
 //! fit the surface is cut off at its bottom edge.
+//!
+//! The crate has two features, off by default, which only the command line
+//! turns on: `call-probes` turns on the feature of the same name of the
+//! facade, with the call probes of the framework and its test support, and
+//! `test-hooks` that of the facade, with the test hooks of the headless
+//! backend. The crate's test of call relations needs both:
+//!
+//! ```sh
+//! cargo test --locked --manifest-path desktop/Cargo.toml -p kosmo-calc --features call-probes,test-hooks --test call_relations
+//! ```
 
 #![forbid(unsafe_code)]
 

@@ -804,15 +804,16 @@ and `a_missing_entry_is_listed`.
   libraries, as the [platform boundary](../../architecture.md#platform-boundary)
   states, and review covers the rest.
 - Eight public entries have call probes, those that [call
-  probes](../../../CONTRIBUTING.md#call-probes) lists, and only
-  `framework/` has crates with probes and tests of call relations; the
-  applications of `desktop/` and the crates of `display/` have none yet.
+  probes](../../../CONTRIBUTING.md#call-probes) lists. Only `framework/`
+  has crates with probes; the headless backend in `framework/` and the
+  calculator `kosmo-calc` in `desktop/` have tests of call relations, and
+  the crates of `display/` have neither yet.
   Other public entries get probes with the tests of call relations that
   cover them. A test of call relations checks that its entries were
   reached, not how often or in which order, and the record holds the calls
   of its whole test binary.
-- The probe pass runs every test of `framework/` once more, with the
-  probes compiled in, so its time adds to the check.
+- The probe passes run every test of `framework/` and of `desktop/` once
+  more, with the probes compiled in, so their time adds to the check.
 
 ## Running the tests
 

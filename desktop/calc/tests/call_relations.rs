@@ -1,0 +1,71 @@
+//! The call relations of the calculator: a run of the checked-in script
+//! `tests/scripts/calls.script` on the headless backend, and a query of the
+//! accessibility tree that it leaves, reach the eight public entries of the
+//! framework that have call probes, and no other entry with a probe.
+//!
+//! The script switches the operation to differentiating with respect to
+//! `x` with `Ctrl+D`, types `x^2` and submits it with Execute. The plan of
+//! its job reports the derivative `2*x` and closes no gate, so the job ends
+//! at once and its result goes to the result slot. The record of call
+//! probes holds the calls of the whole process, so this test owns its test
+//! binary: it is the only test in this file.
+
+// The test needs the call probes and the test hooks, which only the
+// command line turns on, as `--features call-probes,test-hooks`; without
+// them this file compiles empty.
+#![cfg(all(feature = "test-hooks", feature = "call-probes"))]
+
+mod support;
+
+use std::path::Path;
+
+use kosmo_calc::WINDOW_NAME;
+use kosmo_sdk::kosmo_platform::PlatformTestHooks;
+use kosmo_sdk::kosmo_platform::accesskit::Role;
+use kosmo_sdk::kosmo_testkit::probes;
+use kosmo_sdk::kosmo_testkit::query::find;
+use kosmo_sdk::kosmo_testkit::script::Script;
+use support::{CalcDriver, MAIN, OLD_LINE, backend, reporting};
+
+/// The public entries that the run and the query reach, in the order of
+/// their names: the end of a display list and the rasterizer in
+/// `kosmo-render`, the query by role and name and the script runner in
+/// `kosmo-testkit`, the preparation of glyph masks in `kosmo-text`, and the
+/// delivery into a result slot, the second step of a round with its layout
+/// pass and the single-round entry in `kosmo-ui`.
+const ENTRIES: [&str; 8] = [
+    "kosmo-render::finish",
+    "kosmo-render::render",
+    "kosmo-testkit::find",
+    "kosmo-testkit::run",
+    "kosmo-text::prepare",
+    "kosmo-ui::deliver",
+    "kosmo-ui::finish_with",
+    "kosmo-ui::run_round",
+];
+
+/// What the calculator shows at the checkpoint: the derivative of the line
+/// in the result view and in the entry of its job.
+const VIEW: [&str; 5] = [
+    "operation diff x",
+    "input x^2 cursor 3",
+    "result value (source 3, settings 0): 2*x",
+    "history 1",
+    "entry 1 job 1: diff x x^2 => value (source 3, settings 0): 2*x",
+];
+
+#[test]
+fn a_calculation_and_a_query_reach_the_eight_entries_with_probes() {
+    let before = probes::check(&ENTRIES).unwrap_err();
+    assert_eq!(before.entries, ENTRIES);
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/scripts/calls.script");
+    let script = Script::read(&path).unwrap();
+    let mut backend = backend().unwrap();
+    let mut driver = CalcDriver::new(vec![reporting(OLD_LINE).unwrap()], Vec::new()).unwrap();
+    script.run(&mut backend, &mut driver).unwrap();
+    assert_eq!(driver.app().record(), VIEW);
+    let tree = backend.a11y_tree(MAIN).unwrap().unwrap();
+    find(tree, Role::Window, WINDOW_NAME).unwrap();
+    assert_eq!(probes::check(&ENTRIES), Ok(()));
+    assert_eq!(probes::recorded(), ENTRIES);
+}

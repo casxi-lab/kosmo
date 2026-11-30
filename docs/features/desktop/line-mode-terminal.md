@@ -267,12 +267,15 @@ keep them out of ordinary builds; the program `kosmo` has neither.
 
 Because the facade re-exports these crates, the packages that they bring
 in are packages of `desktop/` too: kalyx and the packages that kalyx
-depends on, through `kosmo-math-kalyx`, and the raster library, the text
-stack and AccessKit with the packages that they depend on, through
-`kosmo-render`, `kosmo-text` and `kosmo-platform`. The allowlist of
-`desktop/` lists them with the same entries as the allowlist of
-`framework/`, and the program `kosmo` compiles them all, although the
-terminal needs only kalyx and the packages that kalyx depends on. The
+depends on, through `kosmo-math-kalyx`, the raster library, the text stack
+and AccessKit with the packages that they depend on, through
+`kosmo-render`, `kosmo-text` and `kosmo-platform`, and, for the tests of
+the calculator `kosmo-calc`, whose feature `call-probes` turns on that of
+the facade, sha2 with the packages that it depends on, through
+`kosmo-testkit`. The allowlist of `desktop/` lists them with the same
+entries as the allowlist of `framework/`, and the program `kosmo` compiles
+them all but those of `kosmo-testkit`, although the terminal needs only
+kalyx and the packages that kalyx depends on. The
 facade is unstable, so its modules can change in any version, and it is
 not published.
 
