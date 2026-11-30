@@ -323,6 +323,11 @@ impl Default for VelloRasterizer {
 }
 
 impl Rasterizer for VelloRasterizer {
+    /// Draws `list` as [`Rasterizer::render`] states.
+    ///
+    /// With the feature `call-probes`, which only the command line turns
+    /// on, each call records the call probe `kosmo-render::render` of
+    /// `kosmo-testkit`; without it no probe code is compiled.
     fn render(
         &mut self,
         list: &DisplayList,
@@ -331,6 +336,8 @@ impl Rasterizer for VelloRasterizer {
         _images: &ImageStore,
         target: &mut RenderTarget,
     ) -> Result<WorkCount, RenderError> {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-render::render");
         if !target.accepts(damage) {
             return Err(RenderError::DamageMismatch);
         }

@@ -126,11 +126,17 @@ impl FontSet {
     /// the next frame of the glyph cache, which [`GlyphCache`] describes.
     /// Afterwards [`FontSet::glyphs`] gives every mask of the list until the
     /// next preparation.
+    ///
+    /// With the feature `call-probes`, which only the command line turns
+    /// on, each call records the call probe `kosmo-text::prepare` of
+    /// `kosmo-testkit`; without it no probe code is compiled.
     pub fn prepare(
         &mut self,
         list: &DisplayList,
         rasterizer: &mut dyn Rasterizer,
     ) -> Result<Prepared, GlyphError> {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-text::prepare");
         self.glyphs.prepare(list, rasterizer)
     }
 

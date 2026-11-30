@@ -731,9 +731,15 @@ and the tests of digests in the module `pixels::tests` of
 ## Call probes
 
 With the feature `call-probes` of `kosmo-testkit`, each run of the script
-runner records the call probe `kosmo-testkit::run`, and with the feature
-`call-probes` of `kosmo-ui`, each call of the single-round entry
-`Shell::run_round` records `kosmo-ui::run_round`. Only the command line
+runner records the call probe `kosmo-testkit::run` and each query
+`kosmo-testkit::find`; with the feature `call-probes` of `kosmo-ui`, each
+call of the single-round entry `Shell::run_round` records
+`kosmo-ui::run_round`, of the second step of a round with its layout pass
+`kosmo-ui::finish_with` and of the delivery into a result slot
+`kosmo-ui::deliver`; with that of `kosmo-render`, the end of a display list
+records `kosmo-render::finish` and the rasterizer `kosmo-render::render`;
+and with that of `kosmo-text`, the preparation of glyph masks records
+`kosmo-text::prepare`. Only the command line
 turns these features on, as `--features kosmo-ui/call-probes`, directly or
 through the feature `call-probes` of another crate, such as that of the
 headless backend; no dependency declaration turns them on, dev-dependencies
@@ -745,7 +751,9 @@ name to an ordered record of the whole process, and
 `kosmo_testkit::probes::check`, given the entries of a test, returns those
 that no probe recorded as `Missing`. A crate of layer F0 reaches
 `kosmo-testkit` through an optional dependency in its own layer and a crate
-of layers F1 to F3 through one on layer F0; `kosmo-platform` and the facade
+of layers F1 to F3 through one on layer F0, so `kosmo-render` and
+`kosmo-text` list `kosmo-testkit` in their `same-layer` of `layout.toml`;
+`kosmo-platform` and the facade
 have no probes, and the entries of pure-core crates count through probes in
 the crates that call them. [Call probes](../../../CONTRIBUTING.md#call-probes)
 states these rules in full, with the checks of the layout step that keep
@@ -754,7 +762,10 @@ with its time in CI.
 
 The test of call relations owns its test binary, `tests/call_relations.rs`
 of the headless backend: it runs the frozen script and checks that the
-record holds exactly `kosmo-testkit::run` and `kosmo-ui::run_round`. It
+record holds `kosmo-testkit::run` and `kosmo-ui::run_round`. The run also
+reaches other entries with probes, which the record holds when their
+probes are on, so the test does not require these two to be the only
+ones. It
 compiles empty without the features `test-hooks` and `call-probes` of the
 headless backend, whose `call-probes` turns on those of `kosmo-testkit` and
 `kosmo-ui` for its tests, and `cargo xtask check` runs it in its probe
@@ -790,11 +801,12 @@ and `a_missing_entry_is_listed`.
   `src/` of `kosmo-platform` and the headless backend, which are core
   libraries, as the [platform boundary](../../architecture.md#platform-boundary)
   states, and review covers the rest.
-- Only the runner's entry and the single-round entry have call probes, and
-  only `framework/` has crates with probes and tests of call relations;
-  the applications of `desktop/` and the crates of `display/` have none
-  yet. Other public entries get probes with the tests of call relations
-  that cover them. A test of call relations checks that its entries were
+- Eight public entries have call probes, those that [call
+  probes](../../../CONTRIBUTING.md#call-probes) lists, and only
+  `framework/` has crates with probes and tests of call relations; the
+  applications of `desktop/` and the crates of `display/` have none yet.
+  Other public entries get probes with the tests of call relations that
+  cover them. A test of call relations checks that its entries were
   reached, not how often or in which order, and the record holds the calls
   of its whole test binary.
 - The probe pass runs every test of `framework/` once more, with the
@@ -809,7 +821,7 @@ root, offline, with `CARGO_NET_OFFLINE=true` after its fetch step:
 ```sh
 cargo test --workspace --locked --manifest-path framework/Cargo.toml
 cargo test --locked --package kosmo-backend-headless --features test-hooks --manifest-path framework/Cargo.toml
-cargo test --locked --workspace --features kosmo-testkit/call-probes,kosmo-ui/call-probes,kosmo-backend-headless/test-hooks,kosmo-backend-headless/call-probes --manifest-path framework/Cargo.toml
+cargo test --locked --workspace --features kosmo-testkit/call-probes,kosmo-render/call-probes,kosmo-text/call-probes,kosmo-ui/call-probes,kosmo-backend-headless/test-hooks,kosmo-backend-headless/call-probes --manifest-path framework/Cargo.toml
 ```
 
 The first runs the tests of every crate of `framework/` without features

@@ -7,7 +7,14 @@ license.workspace = true
 rust-version.workspace = true
 publish = false
 
+[features]
+# The call probes of the end of a display list and of the rasterizer, for
+# tests of call relations. Off by default; only the command line turns it
+# on, as `--features kosmo-render/call-probes`.
+call-probes = ["dep:kosmo-testkit"]
+
 [dependencies]
+kosmo-testkit = { workspace = true, optional = true }
 kosmo-types.workspace = true
 libm.workspace = true
 vello_cpu.workspace = true

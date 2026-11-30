@@ -93,6 +93,10 @@ impl<T: Clone, S: Clone + PartialEq> ResultSlot<T, S> {
     /// and its `latest` accepted submission. A current result is written
     /// into the slot, replacing the one it held; any other result leaves the
     /// slot as it was. The result comes back either way.
+    ///
+    /// With the feature `call-probes`, which only the command line turns
+    /// on, each call records the call probe `kosmo-ui::deliver` of
+    /// `kosmo-testkit`; without it no probe code is compiled.
     #[must_use = "a delivered result goes into the record of its submission or the discard count"]
     pub fn deliver(
         &mut self,
@@ -100,6 +104,8 @@ impl<T: Clone, S: Clone + PartialEq> ResultSlot<T, S> {
         current: Versions,
         latest: Option<&S>,
     ) -> Delivered<T, S> {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-ui::deliver");
         let judgement = judge(result.versions, &result.submission, current, latest);
         if judgement == Judgement::Current {
             self.held = Some(result.clone());

@@ -449,6 +449,7 @@ dependencies = [
 name = "kosmo-render"
 version = "0.1.0-dev.1"
 dependencies = [
+ "kosmo-testkit",
  "kosmo-types",
  "libm",
  "vello_cpu",
@@ -487,6 +488,7 @@ name = "kosmo-text"
 version = "0.1.0-dev.1"
 dependencies = [
  "kosmo-render",
+ "kosmo-testkit",
  "kosmo-types",
  "parley",
  "skrifa",

@@ -60,7 +60,14 @@
 //! The crate is `no_std` with `alloc` and without unsafe code. Its
 //! dependencies are built without `std`: vello_cpu with its `libm` and
 //! `u8_pipeline` features, so that the transcendental functions inside the
-//! raster library come from the same `libm` as those of [`det_math`].
+//! raster library come from the same `libm` as those of [`det_math`]. The
+//! one exception is the test support `kosmo-testkit`, which uses `std` and
+//! which only the feature `call-probes` brings in: with that feature, off
+//! by default and turned on only from the command line,
+//! [`ListBuilder::finish`] and the rasterizer of [`VelloRasterizer`]
+//! record the call probes `kosmo-render::finish` and `kosmo-render::render`
+//! for tests of call relations. Ordinary builds and tests compile no probe
+//! code and do not depend on `kosmo-testkit`.
 
 #![no_std]
 #![forbid(unsafe_code)]

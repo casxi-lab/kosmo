@@ -427,7 +427,13 @@ impl ListBuilder {
 
     /// The display list, or [`ListError::UnclosedClip`] when a group is
     /// still open.
+    ///
+    /// With the feature `call-probes`, which only the command line turns
+    /// on, each call records the call probe `kosmo-render::finish` of
+    /// `kosmo-testkit`; without it no probe code is compiled.
     pub fn finish(self) -> Result<DisplayList, ListError> {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-render::finish");
         if self.depth != 0 {
             return Err(ListError::UnclosedClip);
         }

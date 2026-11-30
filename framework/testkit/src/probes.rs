@@ -32,9 +32,9 @@
 //! `kosmo-backend-headless`, as `PROBE_PASSES` in `xtask/src/check.rs`
 //! lists, and so lint the probe code and run the tests of call relations.
 //!
-//! This crate's own probe, at the entry of the script runner, is behind its
-//! feature `call-probes`, which turns on nothing, and is written as
-//! `crate::probe!`. A crate without probes whose tests check call relations
+//! This crate's own probes, at the entry of the script runner and of the
+//! query, are behind its feature `call-probes`, which turns on nothing, and
+//! are written as `crate::probe!`. A crate without probes whose tests check call relations
 //! may have a feature `call-probes` that turns on the `call-probes` of its
 //! dev-dependencies, as `kosmo-backend-headless` does for
 //! `tests/call_relations.rs`. Only features named `call-probes` may turn on

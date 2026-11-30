@@ -18,8 +18,10 @@ interface, as [the shell](runtime.md#the-shell) describes.
 [`kosmo-text`](text.md) shapes text into glyph runs and fills their coverage
 masks in its glyph cache through `fill_coverage`, and the shell hands the
 cache to the rasterizer; images are planned, and the image store is empty.
-`kosmo-render` depends on `kosmo-types`, vello_cpu and libm, and it is a core
-library on the deterministic path. The design rules that it follows are in the
+`kosmo-render` depends on `kosmo-types`, vello_cpu and libm, and with the
+feature `call-probes` only, on `kosmo-testkit` for its call probes, and it is
+a core library on the deterministic path. The design rules that it follows
+are in the
 [renderer interface](../../architecture.md#renderer-interface),
 [raster library](../../architecture.md#raster-library),
 [pixel formats and buffers](../../architecture.md#pixel-formats-and-buffers),

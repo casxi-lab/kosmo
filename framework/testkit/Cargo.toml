@@ -8,8 +8,8 @@ rust-version.workspace = true
 publish = false
 
 [features]
-# The call probe of the script runner's entry, for tests of call relations.
-# Off by default; only the command line turns it on, as
+# The call probes of the script runner's entry and of the query, for tests
+# of call relations. Off by default; only the command line turns it on, as
 # `--features kosmo-testkit/call-probes`.
 call-probes = []
 

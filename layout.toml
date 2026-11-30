@@ -171,6 +171,7 @@ layer = "F0"
 export = false
 pure-core = false
 publish = false
+same-layer = ["kosmo-testkit"]
 deterministic = true
 
 [[crates.kosmo-render.external]]
@@ -223,7 +224,7 @@ layer = "F0"
 export = false
 pure-core = false
 publish = false
-same-layer = ["kosmo-render"]
+same-layer = ["kosmo-render", "kosmo-testkit"]
 deterministic = true
 
 [[crates.kosmo-text.external]]

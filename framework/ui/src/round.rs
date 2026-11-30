@@ -318,7 +318,13 @@ impl<A: App> Round<'_, A> {
     /// without a layout gets no update and keeps its latest tree. The
     /// nodes are compared, not the controls, so a change through interior
     /// mutability is pushed too.
+    ///
+    /// With the feature `call-probes`, which only the command line turns
+    /// on, each call records the call probe `kosmo-ui::finish_with` of
+    /// `kosmo-testkit`; without it no probe code is compiled.
     pub fn finish_with(self, app: &A, input: LayoutInput<'_>) -> Output {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-ui::finish_with");
         self.end(app, Some(input))
     }
 

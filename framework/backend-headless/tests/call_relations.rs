@@ -4,7 +4,11 @@
 //!
 //! The record of call probes holds the calls of the whole process, so this
 //! test owns its test binary: it is the only test in this file, and the
-//! calls of other tests do not mix in.
+//! calls of other tests do not mix in. The run also reaches other entries
+//! with probes, such as the end of a display list in `kosmo-render`, which
+//! the record holds when the command line turns their probes on, as the
+//! probe pass of `cargo xtask check` does; so the test checks that these
+//! two entries were reached, not that they are the only ones.
 
 // The test needs the call probes and the test hooks, which only the
 // command line turns on, as `--features test-hooks,call-probes`; without
@@ -31,5 +35,4 @@ fn a_script_run_reaches_the_runner_and_the_single_round_entry() {
     let script = Script::read(&frozen).unwrap();
     script.run(&mut backend(), &mut driver(15)).unwrap();
     assert_eq!(probes::check(&ENTRIES), Ok(()));
-    assert_eq!(probes::recorded(), ENTRIES);
 }

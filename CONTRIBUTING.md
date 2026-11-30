@@ -56,7 +56,8 @@ order and stops at the first one that fails:
    builds the test hooks and runs those tests, without call probes. Last,
    `clippy` and `test` cover each workspace that `PROBE_PASSES` lists once
    more with its call probes on, so far `framework` with
-   `kosmo-testkit/call-probes`, `kosmo-ui/call-probes`,
+   `kosmo-testkit/call-probes`, `kosmo-render/call-probes`,
+   `kosmo-text/call-probes`, `kosmo-ui/call-probes`,
    `kosmo-backend-headless/test-hooks` and
    `kosmo-backend-headless/call-probes`: this probe pass lints the probe
    code and runs every test of the workspace with the probes compiled in,
@@ -1342,13 +1343,14 @@ build turns them on. kosmo uses no coverage tools, neither
 - The feature: a crate with probes has the feature `call-probes`, off by
   default, which turns on an optional dependency on `kosmo-testkit` and
   nothing else, as `call-probes = ["dep:kosmo-testkit"]` does in
-  `kosmo-ui`. Only the command line turns it on, as
+  `kosmo-render`, `kosmo-text` and `kosmo-ui`. Only the command line turns
+  it on, as
   `--features kosmo-ui/call-probes`: no dependency declaration of any
   manifest turns on the `call-probes` of a crate, dev-dependencies
   included, because Cargo's resolver also merges the features of
   dev-dependencies into ordinary test builds. Two crates have a feature
   `call-probes` of another kind. The one of `kosmo-testkit` turns on
-  nothing and compiles the probe of the crate's own entry. The one of
+  nothing and compiles the probes of the crate's own entries. The one of
   `kosmo-backend-headless`, a crate without probes, turns on the
   `call-probes` of its dev-dependencies `kosmo-testkit` and `kosmo-ui` for
   its test of call relations.
@@ -1371,9 +1373,9 @@ build turns them on. kosmo uses no coverage tools, neither
   layout](docs/architecture.md#source-layout):
   - in `framework/`, a crate of layer F0 other than `kosmo-testkit`
     depends on `kosmo-testkit` through an optional dependency in its own
-    layer, which its `same-layer` in `layout.toml` lists, and a crate of
-    layers F1 to F3 through an optional dependency on layer F0, as
-    `kosmo-ui` does;
+    layer, which its `same-layer` in `layout.toml` lists, as
+    `kosmo-render` and `kosmo-text` do, and a crate of layers F1 to F3
+    through an optional dependency on layer F0, as `kosmo-ui` does;
   - `kosmo-platform` and the facade `kosmo-sdk` have no probes:
     `kosmo-testkit` depends on `kosmo-platform`, so a dependency the other
     way would close a cycle, and the facade only re-exports;
@@ -1389,8 +1391,18 @@ build turns them on. kosmo uses no coverage tools, neither
 
   The directions of the layout step reject a dependency of a pure-core
   crate on `kosmo-testkit` and of `display/` on `framework/`. So far the
-  probes are `kosmo-testkit::run`, at the entry of the script runner, and
-  `kosmo-ui::run_round`, at the single-round entry of the shell.
+  probes are these, each named after its crate and entry:
+
+  | Probe | Entry |
+  | --- | --- |
+  | `kosmo-ui::run_round` | `Shell::run_round`, the single-round entry of the shell, which runs the passes of a round |
+  | `kosmo-ui::deliver` | `ResultSlot::deliver`, the delivery of a result into a result slot |
+  | `kosmo-ui::finish_with` | `Round::finish_with`, the second step of a round with its layout pass |
+  | `kosmo-render::finish` | `ListBuilder::finish`, which ends a display list |
+  | `kosmo-render::render` | `Rasterizer::render` of `VelloRasterizer`, which rasterizes a display list |
+  | `kosmo-text::prepare` | `FontSet::prepare`, which fills the glyph cache for a display list |
+  | `kosmo-testkit::find` | `query::find`, the query of an accessibility tree by role and name |
+  | `kosmo-testkit::run` | `Script::run`, the entry of the script runner |
 - No probe code in ordinary builds: without the feature, the compiler
   removes a probe before it resolves the macro's path, and the crate does
   not depend on `kosmo-testkit`, so ordinary builds and ordinary tests
@@ -1417,7 +1429,8 @@ build turns them on. kosmo uses no coverage tools, neither
   feature `call-probes` and, in each, the `call-probes` of exactly the
   members that have one. The other commands of the step build no probe
   code. The pass builds again the crates whose features it changes,
-  `kosmo-testkit`, `kosmo-ui` and the crates that depend on them, and runs
+  `kosmo-testkit`, `kosmo-render`, `kosmo-text`, `kosmo-ui` and the crates
+  that depend on them, and runs
   every test of the workspace again, so its time adds to the check; the
   receipt records it as `framework_call-probes_ms` in both steps.
 
