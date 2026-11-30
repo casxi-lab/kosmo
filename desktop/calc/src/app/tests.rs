@@ -1,6 +1,6 @@
 use kosmo_sdk::kosmo_jobs::controllable::{ControllableBackend, Gate, Plan, Release};
 use kosmo_sdk::kosmo_jobs::{
-    EchoedVersions, ErrorClass, JobClock, JobLayer, OutcomeKind, RequestReport,
+    EchoedVersions, ErrorClass, JobClock, JobLayer, OutcomeKind, RequestReport, StopReason,
 };
 use kosmo_sdk::kosmo_platform::PixelSize;
 use kosmo_sdk::kosmo_render::{MAX_COMMANDS, MAX_ITEMS};
@@ -227,6 +227,31 @@ fn a_cancelled_job_shows_no_result() {
             "result -",
             "history 1",
             "entry 1 job 1: eval 1 => internal error (source 1, settings 0): the job was cancelled"
+        ]
+    );
+}
+
+#[test]
+fn jobs_that_end_without_a_result_read_as_in_the_terminal() {
+    let (mut app, mut jobs) = calculator();
+    let stops = [StopReason::BackendInternalError, StopReason::ForcedStop];
+    for (order, stop) in stops.into_iter().enumerate() {
+        jobs.layer_mut()
+            .controllable()
+            .plan(order, Plan::new().stop(stop));
+        app.pad.clear().unwrap();
+        app.pad.insert_text("1").unwrap();
+        let submission = app.submission().unwrap();
+        let id = jobs.submit(submission).unwrap();
+        app.receipt(Ok(id));
+        deliver(&mut app, &mut jobs);
+    }
+    assert_eq!(
+        app.record()[3..],
+        [
+            "history 2",
+            "entry 1 job 2: eval 1 => internal error (source 3, settings 0): the job was stopped by force",
+            "entry 2 job 1: eval 1 => internal error (source 1, settings 0): the job failed with an internal error",
         ]
     );
 }
