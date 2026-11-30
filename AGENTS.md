@@ -70,8 +70,11 @@
   repository and no krepi crates. Only `kosmo-math-kalyx` declares kalyx;
   other crates reach it through that crate. A change that adds, removes or
   updates an external dependency updates the crate's allow entries in
-  `layout.toml` and the workspace's allowlist in the same commit; the deps
-  step of `cargo xtask check` prints the entries to add, replace or remove.
+  `layout.toml` and the workspace's allowlist in the same commit, and the
+  allowlist and `Cargo.lock` of every other workspace that reaches the
+  crate through an export crate, as `desktop/` reaches the crates that the
+  facade `kosmo-sdk` re-exports; the deps step of `cargo xtask check`
+  prints the entries to add, replace or remove.
 - Before committing, run `cargo xtask check`, `git diff --check` and
   `git diff --cached --check` and review the staged diff. CI runs
   `cargo xtask check` on every pull request to `main` and every push to

@@ -1128,6 +1128,10 @@ change that adds, removes or updates an external dependency updates the allow
 entries of the crate in `layout.toml` and the allowlist of the workspace,
 with the license and build-script exceptions that the new packages need, in
 the same commit; the deps step prints the entries to add, replace or remove.
+When another workspace reaches the crate through an export crate, as
+`desktop/` reaches the crates that the facade `kosmo-sdk` re-exports, the
+same commit also updates the allowlist and the `Cargo.lock` of that
+workspace.
 
 Security advisories are checked by hand before each version is tagged,
 pre-release versions such as `0.1.0-dev.1` included: a maintainer checks the

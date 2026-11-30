@@ -81,6 +81,31 @@ fn the_valid_model_with_only_the_desktop_passes() {
     );
 }
 
+/// The distinct edges between crates of the repository that `desktop/`
+/// resolves, counted once per kind. They change when a crate of `desktop/`
+/// or a crate that the facade re-exports adds or drops an internal
+/// dependency, which neither the layout table nor an allowlist records, so
+/// the number stays written out here.
+const DESKTOP_INTERNAL_EDGES: &str = "11";
+
+/// The crates of the layout table in the layers of `workspace`, as the
+/// tables of their entries.
+fn crates_of(layout: &toml::Table, workspace: &str) -> Vec<toml::Table> {
+    let layers: Vec<&str> = layout["workspaces"][workspace]["layers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|layer| layer["id"].as_str().unwrap())
+        .collect();
+    layout["crates"]
+        .as_table()
+        .unwrap()
+        .values()
+        .map(|krate| krate.as_table().unwrap().clone())
+        .filter(|krate| layers.contains(&krate["layer"].as_str().unwrap()))
+        .collect()
+}
+
 #[test]
 fn this_repository_passes() {
     let root = crate::repo::root();
@@ -89,11 +114,32 @@ fn this_repository_passes() {
     let result = run_to(&root, &mut facts, &mut printed);
     assert_eq!(result, Ok(()), "{facts:?}");
     let printed = String::from_utf8(printed).unwrap();
+    let listed = |allowlist: &str| {
+        fs::read_to_string(root.join(allowlist))
+            .unwrap()
+            .matches("[[package]]")
+            .count()
+            .to_string()
+    };
+    // The members and export crates of `desktop/` as the layout table lists
+    // them, and its crates.io packages as its allowlist lists them.
+    let layout: toml::Table = fs::read_to_string(root.join("layout.toml"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    let desktop = crates_of(&layout, "desktop");
+    let members = desktop.len().to_string();
+    let exports = desktop
+        .iter()
+        .filter(|krate| krate["export"].as_bool() == Some(true))
+        .count()
+        .to_string();
+    let packages = listed("desktop/allowlist.toml");
+    let line = format!(
+        "deps: desktop: {members} members, {exports} export crates, {packages} crates.io packages, {DESKTOP_INTERNAL_EDGES} internal edges\n"
+    );
     assert!(
-        printed.contains("deps: xtask: 1 members, 0 export crates, ")
-            && printed.contains(
-                "deps: desktop: 1 members, 0 export crates, 6 crates.io packages, 11 internal edges\n"
-            ),
+        printed.contains("deps: xtask: 1 members, 0 export crates, ") && printed.contains(&line),
         "{printed}"
     );
     let fact = |key: &str| {
@@ -102,24 +148,20 @@ fn this_repository_passes() {
             .find(|(found, _)| found == key)
             .map(|(_, value)| value.as_str())
     };
-    let listed = fs::read_to_string(root.join("xtask/allowlist.toml"))
-        .unwrap()
-        .matches("[[package]]")
-        .count()
-        .to_string();
+    let tools = listed("xtask/allowlist.toml");
     assert_eq!(fact("xtask_members"), Some("1"));
     assert_eq!(fact("xtask_exports"), Some("0"));
-    assert_eq!(fact("xtask_crates_io"), Some(listed.as_str()));
+    assert_eq!(fact("xtask_crates_io"), Some(tools.as_str()));
     assert_eq!(fact("xtask_internal_edges"), Some("0"));
     for (key, value) in [
         ("display_members", "1"),
         ("display_exports", "1"),
         ("display_crates_io", "0"),
         ("display_internal_edges", "0"),
-        ("desktop_members", "1"),
-        ("desktop_exports", "0"),
-        ("desktop_crates_io", "6"),
-        ("desktop_internal_edges", "11"),
+        ("desktop_members", members.as_str()),
+        ("desktop_exports", exports.as_str()),
+        ("desktop_crates_io", packages.as_str()),
+        ("desktop_internal_edges", DESKTOP_INTERNAL_EDGES),
     ] {
         assert_eq!(fact(key), Some(value), "{key}");
     }
