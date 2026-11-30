@@ -240,8 +240,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ## The SDK facade
 
 The library `kosmo-sdk` in the `framework/` workspace is the SDK facade of
-kosmo. It only re-exports framework libraries, each as a module under its
-own name, so `kosmo_sdk::kosmo_scratchpad::Scratchpad` is the Scratchpad:
+kosmo. It only re-exports framework libraries and the shared types of
+`display/`, each as a module under its own name, so
+`kosmo_sdk::kosmo_scratchpad::Scratchpad` is the Scratchpad:
 the shared types `kosmo_types`, `kosmo_math_model`, the job layer
 `kosmo_jobs`, the rendering library `kosmo_render`, the text library
 `kosmo_text`, the platform interface `kosmo_platform`, `kosmo_math_kalyx`,
@@ -274,8 +275,11 @@ the calculator `kosmo-calc`, whose feature `call-probes` turns on that of
 the facade, sha2 with the packages that it depends on, through
 `kosmo-testkit`. The allowlist of `desktop/` lists them with the same
 entries as the allowlist of `framework/`, and the program `kosmo` compiles
-them all but those of `kosmo-testkit`, although the terminal needs only
-kalyx and the packages that kalyx depends on. The
+them all but those of `kosmo-testkit` and those that only a weak
+dependency feature names, glifo and the serde packages, as
+[limits of the fetch and deps steps](../../../CONTRIBUTING.md#limits-of-the-fetch-and-deps-steps)
+describes, although the terminal needs only kalyx and the packages that
+kalyx depends on. The
 facade is unstable, so its modules can change in any version, and it is
 not published.
 

@@ -25,7 +25,8 @@
 //! stub and the kalyx runner, and tests with the controllable backend.
 //!
 //! The crate is a core library: it reads no file, starts no thread and
-//! reads no clock, and it uses no standard stream, argument or exit code.
+//! reads no clock of the host; the only time it reads is the platform's.
+//! It uses no standard stream, argument or exit code.
 //! [`headless_backend`], [`main_surface`] and [`run_to_idle`] assemble and
 //! run it on the headless backend, with the two fonts of `kosmo-text` as
 //! the backend's resources:

@@ -1,6 +1,6 @@
-//! The SDK facade of kosmo: the framework libraries that the `kosmo`
-//! program and applications build on, re-exported as modules under their
-//! own names.
+//! The SDK facade of kosmo: the framework libraries and the shared types of
+//! `display/` that the `kosmo` program and applications build on,
+//! re-exported as modules under their own names.
 //!
 //! The facade is unstable and is not published: its modules can change in
 //! any version, and it is not on crates.io. It only re-exports, so each

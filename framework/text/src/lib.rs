@@ -23,10 +23,7 @@
 //! collection, fontique, with system fonts off; it checks with skrifa that
 //! each is one TrueType font. [`SANS`] and [`MONO`] are the fonts of the
 //! set, and [`SANS_FILE`] and [`MONO_FILE`] their files in the asset
-//! manifest, which name them as resources of the platform interface.
-//! [`SANS_BYTES`] and [`MONO_BYTES`] hold the bytes of the two files,
-//! embedded when the crate is compiled, for programs and test drivers
-//! outside this workspace that build the resource table of a backend:
+//! manifest, which name them as resources of the platform interface:
 //!
 //! ```
 //! use kosmo_text::{FontSet, MONO, MONO_FILE, SANS, SANS_FILE};
@@ -39,6 +36,10 @@
 //! assert_eq!(set.family_name(SANS), Some("Fira Sans"));
 //! assert_eq!(set.family_name(MONO), Some("Fira Mono"));
 //! ```
+//!
+//! [`SANS_BYTES`] and [`MONO_BYTES`] hold the bytes of the two files,
+//! embedded when the crate is compiled, for programs and test drivers
+//! outside this workspace that build the resource table of a backend.
 //!
 //! [`FontSet::layout`] lays out a paragraph with parley, in the
 //! [`TextStyle`] of one of the two fonts at a size in 1/64 pixel: shaped by

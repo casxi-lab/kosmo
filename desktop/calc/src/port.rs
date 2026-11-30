@@ -13,10 +13,10 @@ use kosmo_sdk::kosmo_ui::JobPort;
 ///
 /// It implements `JobPort` with `JobLayer::submit`, `JobLayer::cancel` and
 /// `JobLayer::poll`, and takes the terminal states that a poll finds with
-/// `JobLayer::take`; it never calls `JobLayer::wait`, so no method waits
-/// for a job. Its requests are the submissions that the Scratchpad
-/// prepares, its submission identities the identities of jobs and its
-/// reports their terminal states.
+/// `JobLayer::take`; it never calls `JobLayer::wait`, so no method of the
+/// execution port waits for a job. Its requests are the submissions that
+/// the Scratchpad prepares, its submission identities the identities of
+/// jobs and its reports their terminal states.
 ///
 /// ```
 /// use kosmo_calc::Jobs;

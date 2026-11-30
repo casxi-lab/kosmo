@@ -92,6 +92,14 @@ impl Error for NotIdle {}
 /// taken. Only a driver advances the clock of the headless backend, and
 /// this function does not, so a deadline in the future is never due here.
 ///
+/// It is only for a calculator with no job running on a thread, as when
+/// `kosmo calc` runs it: that subcommand submits no job. The rounds do not
+/// wait for a job, and the wait of the headless backend never blocks, so
+/// while a job of the host stub runs on its worker thread, each round ends
+/// at once with the calculator not idle, and the rounds go on until the
+/// job ends or [`MAX_ROUNDS`] have run, depending on how fast the thread
+/// is.
+///
 /// # Errors
 ///
 /// [`NotIdle::Failed`] with the error of a round, and
