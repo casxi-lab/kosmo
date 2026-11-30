@@ -20,7 +20,7 @@ use kosmo_sdk::kosmo_ui::JobPort;
 ///
 /// ```
 /// use kosmo_calc::Jobs;
-/// use kosmo_sdk::kosmo_jobs::controllable::{ControllableBackend, Plan};
+/// use kosmo_sdk::kosmo_jobs::controllable::{ControllableBackend, Gate, Plan, Release};
 /// use kosmo_sdk::kosmo_jobs::{JobClock, JobLayer, Operation, Request, Submission};
 /// use kosmo_sdk::kosmo_math_model::version::Versions;
 /// use kosmo_sdk::kosmo_ui::JobPort;
@@ -32,13 +32,19 @@ use kosmo_sdk::kosmo_ui::JobPort;
 /// }
 ///
 /// let mut backend = ControllableBackend::new();
-/// backend.plan(0, Plan::new());
+/// // The job waits before it reports `Finished`, until it is released.
+/// backend.plan(0, Plan::new().gate(Gate::Finished, Release::Manual));
 /// let mut jobs = Jobs::new(JobLayer::new(backend, Box::new(Still)))?;
 /// let request = Request::new(Operation::Eval, "", "1+2");
 /// let id = jobs.submit(Submission::new(jobs.session(), Versions::default(), request))?;
 ///
-/// // The job ended at once, so the first take of reports gives it.
+/// // A take of reports gives none and counts the job, which has not ended.
 /// let mut reports = Vec::new();
+/// assert_eq!(jobs.take_reports(&mut reports), 1);
+/// assert!(reports.is_empty());
+///
+/// // Released, the job ends, and the next take of reports gives it.
+/// jobs.layer_mut().controllable().release(0, Gate::Finished);
 /// assert_eq!(jobs.take_reports(&mut reports), 0);
 /// assert_eq!(reports.len(), 1);
 /// assert_eq!(reports[0].id(), id);

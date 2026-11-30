@@ -83,3 +83,35 @@ fn failed(errors: &mut dyn Write, reason: &str) -> u8 {
     let _ = writeln!(errors, "kosmo: {reason}");
     1
 }
+
+#[cfg(test)]
+mod tests {
+    use kosmo_sdk::kosmo_ui::SurfaceId;
+
+    use super::*;
+
+    /// The calculator in its shell, on the job layer of the terminal.
+    fn shell() -> CalcShell {
+        let layer = job_layer(Box::new(HostClock::new())).expect("the worker thread starts");
+        let jobs = Jobs::new(layer).expect("the job layer opens a session");
+        Shell::new(Calculator::new(jobs.session()), jobs)
+    }
+
+    #[test]
+    fn the_calculator_runs_rounds_until_its_surface_has_the_focus() {
+        // The headless backend numbers its surfaces from 1, so the main
+        // surface is 1. The backend queues its configuration and the focus
+        // when it creates the surface, and only a round takes them.
+        let main = SurfaceId::new(1);
+        let mut idle = shell();
+        assert_eq!(idle.runtime().focus(main), None, "a shell that never ran");
+        idle.port_mut().shutdown();
+
+        let mut ran = shell();
+        let result = run(&mut ran);
+        ran.port_mut().shutdown();
+        assert_eq!(result, Ok(()));
+        let focus = ran.runtime().focus(main);
+        assert!(focus.is_some_and(|(_, holds)| holds), "{focus:?}");
+    }
+}

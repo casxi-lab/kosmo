@@ -159,5 +159,8 @@ mod tests {
             escape("a\u{1f}b\u{7f}c\u{e9}\u{7ff}\u{1f600}"),
             "a\\u{1f}b\\u{7f}c\\u{e9}\\u{7ff}\\u{1f600}"
         );
+        // The space and `~` are the ends of the printable range, and stay.
+        assert_eq!(escape(" "), " ");
+        assert_eq!(escape("~"), "~");
     }
 }

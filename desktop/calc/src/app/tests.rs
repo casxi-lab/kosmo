@@ -5,8 +5,11 @@ use kosmo_sdk::kosmo_jobs::{
 use kosmo_sdk::kosmo_platform::PixelSize;
 use kosmo_sdk::kosmo_render::{MAX_COMMANDS, MAX_ITEMS};
 use kosmo_sdk::kosmo_text::{FontSet, MONO_BYTES, SANS_BYTES};
-use kosmo_sdk::kosmo_types::{MAX_BUFFER_BYTES, MAX_BUFFER_SIDE, MonoTime};
-use kosmo_sdk::kosmo_ui::{Input, JobPort, LayoutInput, Runtime, SurfaceId, TOKENS};
+use kosmo_sdk::kosmo_types::{
+    Epoch, FocusGen, HidUsage, KeyAction, KeyEvent, KeyMeaning, MAX_BUFFER_BYTES, MAX_BUFFER_SIDE,
+    ModSet, MonoTime,
+};
+use kosmo_sdk::kosmo_ui::{Event, Input, JobPort, LayoutInput, Runtime, Stamp, SurfaceId, TOKENS};
 
 use super::*;
 use crate::{MAX_ENTRY_BYTES, MAX_SHOWN_ENTRIES};
@@ -98,6 +101,46 @@ fn a_new_calculator_records_an_empty_line_without_a_result() {
     );
     assert_eq!(Operation::Eval.switched(), Operation::DiffX);
     assert_eq!(Operation::DiffX.switched().name(), "eval");
+}
+
+#[test]
+fn ctrl_d_switches_the_operation_and_back() {
+    let (mut app, _jobs) = calculator();
+    let surface = SurfaceId::new(1);
+    let stamp = Stamp::new(Epoch::new(1), FocusGen::new(1));
+    let ctrl_d = Event::Key {
+        surface,
+        stamp,
+        event: KeyEvent {
+            usage: HidUsage::new(0x07, 0x07),
+            meaning: KeyMeaning::Char('d'),
+            mods: ModSet::from_bits(0x01),
+            action: KeyAction::Press,
+            time: MonoTime::ZERO,
+            synthetic: false,
+        },
+    };
+    let mut runtime = Runtime::new();
+    let mut input = Input::new(MonoTime::ZERO);
+    input.events.push(Event::FocusIn { surface, stamp });
+    let _ = runtime.round(&mut app, input).finish(&app);
+    // Each press goes through the binding table to `update` as
+    // `Action::SwitchOperation`.
+    for operation in ["operation diff x", "operation eval"] {
+        let mut input = Input::new(MonoTime::ZERO);
+        input.events.push(ctrl_d);
+        let output = runtime.round(&mut app, input).finish(&app);
+        assert!(
+            output
+                .record
+                .lines()
+                .iter()
+                .any(|line| line.ends_with(" handled calc.SwitchOperation by app")),
+            "{:?}",
+            output.record
+        );
+        assert_eq!(app.record()[0], operation);
+    }
 }
 
 #[test]
