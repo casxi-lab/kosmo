@@ -53,8 +53,9 @@ use kosmo_sdk::kosmo_jobs::{JobId, Report, StopReason};
 use kosmo_sdk::kosmo_platform::accesskit::{Node, NodeId, Role};
 use kosmo_sdk::kosmo_platform::{AccessibilityTree, PlatformTestHooks};
 use kosmo_sdk::kosmo_testkit::query::find;
-use kosmo_sdk::kosmo_testkit::script::{Record, Script};
-use support::{CalcDriver, MAIN, NEW_LINE, OLD_LINE, Step, backend, reporting};
+use kosmo_sdk::kosmo_testkit::script::{Line, Record, Script};
+use kosmo_sdk::kosmo_types::{KeyAction, KeyEvent, KeyMeaning, NamedKey};
+use support::{CalcDriver, MAIN, NEW_LINE, OLD_LINE, Released, Step, backend, reporting};
 
 /// The expected record of `tests/scripts/cancel.script`.
 const CANCEL_RECORD: &[u8] = include_bytes!("data/cancel.record");
@@ -156,6 +157,23 @@ fn run(
         .run(&mut backend, &mut driver)
         .map_err(|error| error.to_string())?;
     Ok((record, driver, backend))
+}
+
+/// The key event of the `n`th key line of the script `name` of
+/// `tests/scripts/`, counting from 1.
+fn key_event(name: &str, n: usize) -> Option<KeyEvent> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/scripts")
+        .join(name);
+    let script = Script::read(&path).ok()?;
+    script
+        .lines()
+        .iter()
+        .filter_map(|(_, line)| match line {
+            Line::Key { event, .. } => Some(*event),
+            _ => None,
+        })
+        .nth(n.checked_sub(1)?)
 }
 
 /// A run of `cancel.script`: job 1 waits before its request until the press
@@ -302,7 +320,18 @@ fn a_job_cancelled_at_its_gate_ends_cancelled_and_never_shows_a_result() {
         // handled, and Cancel cancelled it, so the backend saw the
         // cancellation before the request: job 1 ran no request and
         // stopped for the cancellation, and job 2 ran its request.
-        assert_eq!(driver.releases(), [Some(CANCEL_PRESSED)]);
+        let cancel = key_event("cancel.script", CANCEL_PRESSED).unwrap();
+        assert_eq!(
+            (cancel.action, cancel.meaning),
+            (KeyAction::Press, KeyMeaning::Named(NamedKey::CANCEL))
+        );
+        assert_eq!(
+            driver.releases(),
+            [Some(Released {
+                keys: CANCEL_PRESSED,
+                waiting: Some(Gate::Between(0)),
+            })]
+        );
         assert!(driver.layer().backend().was_cancelled(0));
         let (one, two) = (job(&driver, 0).unwrap(), job(&driver, 1).unwrap());
         assert_eq!(
@@ -321,7 +350,18 @@ fn a_late_result_goes_only_to_its_entry_and_no_result_changes_the_line() {
 
         // Job 1 ran its request at once and waited before its end until
         // the press of Shift had been handled, after job 2 had ended.
-        assert_eq!(driver.releases(), [Some(SHIFT_PRESSED)]);
+        let shift = key_event("late.script", SHIFT_PRESSED).unwrap();
+        assert_eq!(
+            (shift.action, shift.meaning),
+            (KeyAction::Press, KeyMeaning::Named(NamedKey::MOD_SHIFT))
+        );
+        assert_eq!(
+            driver.releases(),
+            [Some(Released {
+                keys: SHIFT_PRESSED,
+                waiting: Some(Gate::Finished),
+            })]
+        );
         let (one, two) = (job(&driver, 0).unwrap(), job(&driver, 1).unwrap());
         assert_eq!(ends(&driver), [(two, 1, None), (one, 1, None)]);
 
@@ -415,6 +455,13 @@ fn after_a_late_result_each_control_is_found_by_its_role_and_name() {
     // Every node of every tree of the run, the trees at the three
     // checkpoints among them, has a role and a name.
     assert_eq!(driver.trees().last(), Some(tree));
+    // The trees include that of the first checkpoint, before job 2 was
+    // submitted: the input line holds `x^2` and the entry of job 1 is
+    // pending.
+    assert!(driver.trees().iter().any(|kept| {
+        found(kept, Role::TextInput, INPUT_NAME).is_ok_and(|(_, line)| line.value() == Some("x^2"))
+            && found(kept, Role::ListItem, "job 1: diff x x^2 => pending").is_ok()
+    }));
     let lacking = unnamed(driver.trees());
     assert!(
         lacking.is_empty(),

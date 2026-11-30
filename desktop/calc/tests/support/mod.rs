@@ -13,12 +13,12 @@
 //!
 //! Around each round that delivers job reports to the calculator, the
 //! driver keeps the current line of the Scratchpad from before and after
-//! the round and compares the two, so that a test can check that a result
-//! never changes the line or its cursor. It keeps the accessibility tree
-//! of the main surface from before and after such a round too, and each
-//! tree that a round leaves on the backend, so that a test can query them
-//! by role and name and check every node of every tree. The driver only
-//! keeps the trees: it queries none.
+//! the round, which `Delivery::kept_the_line` compares, so that a test can
+//! check that a result never changes the line or its cursor. It keeps the
+//! accessibility tree of the main surface from before and after such a
+//! round too, and each tree that a round leaves on the backend, so that a
+//! test can query them by role and name and check every node of every
+//! tree. The driver only keeps the trees: it queries none.
 //!
 //! The driver keeps the display list of the latest frame of the main
 //! surface. A frame that the shell could not present, because the buffer
@@ -98,6 +98,15 @@ pub struct Step {
     pub keys: usize,
 }
 
+/// When the driver released a step of a release plan: the number of key
+/// events that the event handling record held, and the gate at which the
+/// job waited then, `None` if it waited at none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Released {
+    pub keys: usize,
+    pub waiting: Option<Gate>,
+}
+
 /// A round that delivered job reports to the calculator: the jobs whose
 /// history entries took their outcomes in it, the current line of the
 /// Scratchpad before and after it, and the accessibility tree that the
@@ -152,9 +161,9 @@ impl JobClock for NoTimeLimits {
 pub struct CalcDriver {
     shell: Shell<Calc>,
     /// Each step of the release plan with the number of key events that
-    /// the event handling record held when the driver released it, `None`
-    /// before it did.
-    release: Vec<(Step, Option<usize>)>,
+    /// the event handling record held when the driver released it and the
+    /// gate at which the job waited then, `None` before it did.
+    release: Vec<(Step, Option<Released>)>,
     /// The key events of the event handling record so far.
     keys: usize,
     /// The reports of the backend that the job layer had when the latest
@@ -206,8 +215,9 @@ impl CalcDriver {
 
     /// For each step of the release plan, in its order, the number of key
     /// events that the event handling record held when the driver released
-    /// it, or `None` if it did not.
-    pub fn releases(&self) -> Vec<Option<usize>> {
+    /// it and the gate at which the job waited then, or `None` if it did
+    /// not.
+    pub fn releases(&self) -> Vec<Option<Released>> {
         self.release.iter().map(|(_, at)| *at).collect()
     }
 
@@ -279,8 +289,9 @@ impl Driver<HeadlessBackend> for CalcDriver {
         let backend = self.shell.port_mut().layer_mut().controllable();
         for (step, at) in &mut self.release {
             if at.is_none() && keys >= step.keys && backend.received() > step.job {
+                let waiting = backend.waiting_at(step.job);
                 backend.release(step.job, step.gate);
-                *at = Some(keys);
+                *at = Some(Released { keys, waiting });
             }
         }
         Ok(end.wait)
