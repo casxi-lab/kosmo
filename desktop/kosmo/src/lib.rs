@@ -18,10 +18,10 @@
 //!
 //! The program depends on the framework only through the facade
 //! `kosmo-sdk`, and on the calculator `kosmo-calc`, which does too. It uses
-//! only the standard library: it starts no thread of
-//! its own, uses no interface of the operating system beyond the standard
-//! streams, the arguments, the exit code and the monotonic clock, and
-//! neither reads nor changes terminal attributes.
+//! only the standard library: it starts no thread of its own, uses no
+//! interface of the operating system beyond the standard streams, the
+//! arguments, the exit code and the monotonic clock, and neither reads nor
+//! changes terminal attributes.
 //!
 //! ```
 //! use kosmo::{Ended, job_layer, run};

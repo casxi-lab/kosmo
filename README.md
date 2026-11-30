@@ -170,6 +170,7 @@ printf ':diff x x^2\n:diff x x^3\n:history\n' | cargo run --quiet --locked --man
 cargo run --locked --manifest-path desktop/Cargo.toml -p kosmo -- --version
 cargo run --quiet --locked --manifest-path desktop/Cargo.toml -p kosmo -- calc
 cargo test --locked --manifest-path desktop/Cargo.toml -p kosmo
+cargo test --locked --manifest-path desktop/Cargo.toml -p kosmo-calc
 cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-math-model
 cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-jobs
 cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-render
@@ -191,8 +192,8 @@ The first runs two derivatives and lists the history in the terminal; without
 the pipe, `cargo run --quiet --locked --manifest-path desktop/Cargo.toml -p kosmo`
 reads the lines that you type. The second prints `kosmo` and its version. The
 third runs the one-line calculator on the headless backend until it is idle
-and writes its view model record. The next fifteen run the tests of the
-terminal, of the editing structure, of
+and writes its view model record. The next sixteen run the tests of the
+terminal, of the one-line calculator, of the editing structure, of
 the job layer, of rendering, with its pixel goldens and the wrapper of
 transcendental functions, of the text crate, with its font set, shaping,
 line breaking, glyph cache, pixel goldens and the coverage of the interface

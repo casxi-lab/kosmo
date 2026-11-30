@@ -11,7 +11,10 @@ use crate::app::{Action, Calculator};
 
 /// A control of the calculator's view: one of the basic controls of
 /// `kosmo-controls` or the math controls of `kosmo-math-controls`, to which
-/// it delegates every entry. All of them share the presentation state
+/// it delegates its kind, the handling of commands, its layout, its
+/// accessibility node and its drawing. None of them has a binding table,
+/// a focus or timer handler or a scroll offset, so the enum keeps the
+/// defaults of those entries. All of them share the presentation state
 /// `kosmo_controls::State`, which is the state of this enum too.
 #[derive(Clone, Debug)]
 pub enum Part {

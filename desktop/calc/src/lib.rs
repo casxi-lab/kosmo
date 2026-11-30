@@ -72,8 +72,11 @@
 //!
 //! The history list shows the newest [`MAX_SHOWN_ENTRIES`] entries of the
 //! Scratchpad, newest first. An entry reads
-//! `job <n>: <operation> <input> => <outcome>`, its outcome as the result
-//! of its own versions, or `pending` before its job has ended. Its text is
+//! `job <n>: <operation> <input> => <outcome>`, its outcome written as the
+//! history of the line-mode terminal of `kosmo` writes it, current for its
+//! own versions: the rendering of its result, or for a job that ended
+//! without one an internal error with its versions and the reason; or
+//! `pending` before its job has ended. Its text is
 //! cut to [`MAX_ENTRY_BYTES`] bytes and then escaped, as the result view
 //! bounds and escapes its result, so that the controls of the largest
 //! model fit one display list. The column does not scroll: what does not

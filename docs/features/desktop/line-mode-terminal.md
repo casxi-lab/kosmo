@@ -252,7 +252,9 @@ controls `kosmo_math_controls` and `kosmo_scratchpad`. The signatures of
 the framework core name types of the rendering and text libraries, the
 platform interface and the shared types, so the facade re-exports those
 crates as well, and no framework crate changes its interface for it. The
-terminal uses only the Scratchpad, the job layer and formula conversion.
+terminal uses only `kosmo_math_model`, `kosmo_jobs`, `kosmo_math_kalyx` and
+`kosmo_scratchpad`: the editing structure and the display model, the job
+layer, formula conversion with the kalyx runner, and the Scratchpad.
 
 The facade has no functions, types or constants and no direct external
 dependency of its own. It has two features, off by default, which only the
@@ -353,6 +355,7 @@ that always reads 0, so no test sleeps or reads the wall clock.
    Tests: `tests/version.rs`: `prints_the_name_and_version`;
    `tests/calculator.rs`:
    `the_calculator_writes_its_view_model_record_and_exits_with_zero`;
+   `calculator::tests::the_calculator_runs_rounds_until_its_surface_has_the_focus`;
    `tests/arguments.rs`: `other_arguments_get_the_usage_and_exit_with_two`;
    `tests::no_arguments_run_the_terminal_and_only_the_single_version_flag_prints_the_version`,
    `tests::the_version_goes_to_the_output_and_the_usage_to_the_errors`.
