@@ -1,0 +1,21 @@
+kosmo-script 1 surface 480x200 xrgb8888
+at 1000000 press 7:7 char:d mods=0001
+at 1500000 release 7:7 char:d mods=0001
+at 2000000 press 7:1b char:x mods=0000
+at 2500000 release 7:1b char:x mods=0000
+at 3000000 press 7:23 char:^ mods=0002
+at 3500000 release 7:23 char:^ mods=0002
+at 4000000 press 7:1f char:2 mods=0000
+at 4500000 release 7:1f char:2 mods=0000
+at 5000000 press 7:28 named:execute mods=0000
+at 5500000 release 7:28 named:execute mods=0000
+at 6000000 press 7:2a named:delete mods=0000
+at 6500000 release 7:2a named:delete mods=0000
+at 7000000 press 7:20 char:3 mods=0000
+at 7500000 release 7:20 char:3 mods=0000
+at 8000000 press 7:29 named:cancel mods=0000
+at 8500000 release 7:29 named:cancel mods=0000
+checkpoint
+at 9000000 press 7:28 named:execute mods=0000
+at 9500000 release 7:28 named:execute mods=0000
+checkpoint

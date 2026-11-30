@@ -8,8 +8,9 @@ rust-version.workspace = true
 publish = false
 
 [features]
-# The call probes of the framework and its test support, for tests of call
-# relations in crates outside the framework workspace, which reach the
+# The call probes of the framework and its test support, for tests in
+# crates outside the framework workspace that run event scripts, query
+# accessibility trees or check call relations, which reach the
 # framework only through the facade: the optional dependency on
 # kosmo-testkit, which the facade then re-exports, and the call probes of
 # the crates that have them. Off by default; only the command line turns

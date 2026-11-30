@@ -53,7 +53,8 @@
 //! - `call-probes` turns on the call probes of `kosmo-testkit`,
 //!   `kosmo-ui`, `kosmo-render` and `kosmo-text` and the optional
 //!   dependency on `kosmo-testkit`, which the facade then re-exports, for
-//!   tests of call relations;
+//!   tests that run event scripts, query accessibility trees or check call
+//!   relations;
 //! - `test-hooks` turns on the test hooks of the headless backend.
 //!
 //! An SDK interface of its own, with its contracts, is planned; until then

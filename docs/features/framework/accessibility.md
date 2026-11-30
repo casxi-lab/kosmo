@@ -284,9 +284,11 @@ feature `call-probes`, which only the command line turns on.
   pending regions of their surfaces, and nothing is presented until a push
   succeeds.
 - Rows, columns and other containers have no name unless their control
-  gives one, and nothing checks that every control of an application has
-  a role and a name; such a check comes with the tests of the first
-  application, the one-line calculator `kosmo-calc`, and is planned.
+  gives one, and the framework does not check that every control of an
+  application has a role and a name: the application's tests do. Those of
+  the one-line calculator `kosmo-calc`, in
+  `desktop/calc/tests/resubmitted_line.rs`, check every node of every tree
+  that the runs of its scripts `cancel.script` and `late.script` leave.
 - Relation attributes are pushed as the entry wrote them, and nothing
   checks that they name nodes of the tree.
 - `kosmo-testkit` is not an export crate, and `desktop/` depends on

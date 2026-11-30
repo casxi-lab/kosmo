@@ -643,8 +643,12 @@ Surfaces come in the order of their identities, every record of the runner
 is kept in ordered containers, and nothing in a section depends on the wall
 clock or on the order of a hash: the only times are those of the virtual
 clock. So two runs of one script, each with a new backend, application and
-driver, write byte-identical sections. The repository keeps no expected
-records; the tests compare two runs and check parts of the records.
+driver, write byte-identical sections. The tests of the runner keep no
+expected records: they compare two runs and check parts of the records. The
+tests of the one-line calculator in `desktop/calc/tests/` run its scripts
+`cancel.script` and `late.script` twice each and compare both records with
+the expected records that they keep in `tests/data/`, byte for byte; no test
+writes them.
 
 A run stops at the first problem, as a `ScriptError` with the number of the
 line that ran, 1 for the header:
