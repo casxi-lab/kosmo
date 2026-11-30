@@ -141,6 +141,15 @@ fn ctrl_d_switches_the_operation_and_back() {
         );
         assert_eq!(app.record()[0], operation);
     }
+    // On a line with text too, switching changes neither the line,
+    // its cursor nor its versions.
+    app.pad.insert_text("x").unwrap();
+    let line = app.pad.line().clone();
+    let mut input = Input::new(MonoTime::ZERO);
+    input.events.push(ctrl_d);
+    let _ = runtime.round(&mut app, input).finish(&app);
+    assert_eq!(app.record()[0], "operation diff x");
+    assert_eq!(app.pad.line(), &line);
 }
 
 #[test]

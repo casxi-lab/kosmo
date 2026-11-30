@@ -46,7 +46,7 @@ mod support;
 
 use std::path::Path;
 
-use kosmo_calc::{HISTORY_NAME, INPUT_NAME, RESULT_NAME, WINDOW_NAME};
+use kosmo_calc::{HISTORY_NAME, INPUT_NAME, RESULT_NAME, WINDOW_NAME, main_surface};
 use kosmo_sdk::kosmo_backend_headless::HeadlessBackend;
 use kosmo_sdk::kosmo_jobs::controllable::{Gate, Plan, Release};
 use kosmo_sdk::kosmo_jobs::{JobId, Report, StopReason};
@@ -151,6 +151,13 @@ fn run(
         .join("tests/scripts")
         .join(name);
     let script = Script::read(&path).map_err(|error| error.to_string())?;
+    // The script is for the calculator's main surface, which `kosmo calc`
+    // creates: its size and pixel format.
+    let surface = main_surface().ok_or("the main surface has no valid size")?;
+    let header = script.header();
+    if (header.size, header.format) != (surface.size, surface.format) {
+        return Err(format!("{name} is not for the main surface {surface:?}"));
+    }
     let mut backend = backend()?;
     let mut driver = CalcDriver::new(plans, release).map_err(|error| error.to_string())?;
     let record = script

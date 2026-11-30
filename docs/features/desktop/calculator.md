@@ -333,7 +333,8 @@ are in `desktop/kosmo`. No test sleeps or reads the wall clock.
    `the_calculator_writes_its_view_model_record_and_exits_with_zero` and
    `calculator::tests::the_calculator_runs_rounds_until_its_surface_has_the_focus`.
 2. `Ctrl+D` reaches the calculator through its binding table and switches
-   the operation to differentiating with respect to `x` and back. Test:
+   the operation to differentiating with respect to `x` and back, without
+   changing the line, its cursor or its versions. Test:
    `app::tests::ctrl_d_switches_the_operation_and_back`.
 3. The execution port submits on the job layer and takes the terminal
    states that a poll finds without waiting, counting the jobs that have
