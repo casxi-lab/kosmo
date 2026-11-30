@@ -43,9 +43,9 @@ job 2: :diff x x^3 => value (source 7, settings 0): 3*x^2
 ```
 
 `kosmo --version` prints `kosmo` and its version. `kosmo calc` runs the
-one-line calculator `kosmo-calc` on the headless backend of the framework
-until it is idle and writes its view model record, the lines that say what
-it shows; it reads no input, so it shows an empty line:
+[one-line calculator](calculator.md) `kosmo-calc` on the headless backend
+of the framework until it is idle and writes its view model record, the
+lines that say what it shows; it reads no input, so it shows an empty line:
 
 ```sh
 cargo run --quiet --locked --manifest-path desktop/Cargo.toml -p kosmo -- calc

@@ -4270,7 +4270,7 @@ A component is a unit with its own role, contract and level.
 | Test support (script runner with checkpoint records, clock control, call probes, pixel digests) | `kosmo-testkit` | Tool | A0 | [Platform interface](features/framework/platform-interface.md) for the script runner, pixel digests and call probes, and [call probes](../CONTRIBUTING.md#call-probes) for their rules; tests in `framework/testkit/src/`, `framework/testkit/tests/` and, for the runner and call relations, `framework/backend-headless/tests/` |
 | Basic controls | `kosmo-controls` | Controls | A0 | [Controls](features/framework/controls.md#basic-controls); tests in `framework/controls/tests/` |
 | Math controls (one-line formula editing, result view) | `kosmo-math-controls` | Controls | A0 | [The formula editing control](features/framework/controls.md#the-formula-editing-control) and [the result view](features/framework/controls.md#the-result-view); tests in `framework/math-controls/src/` and `framework/math-controls/tests/` |
-| One-line calculator | `kosmo-calc` | Application | A0 | `planned` |
+| One-line calculator | `kosmo-calc` | Application | A0 | [One-line calculator](features/desktop/calculator.md); tests in `desktop/calc/src/`, `desktop/calc/tests/` and, for `kosmo calc`, `desktop/kosmo/src/calculator.rs` and `desktop/kosmo/tests/calculator.rs` |
 | Display protocol v0 (provisional) codec and conformance-suite skeleton | `kosmo-proto`, `kosmo-proto-conformance` | Parsing of untrusted input | A1, with fuzz tests | `planned` |
 | View tree and stacking order | `kosmo-scene` | Trusted-core pure core | A1 | `planned` |
 | Focus routing and focus generation (with the server part of the stop key's short press) | `kosmo-focus` | Trusted-core pure core | A1 | `planned` |

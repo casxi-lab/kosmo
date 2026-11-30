@@ -89,7 +89,9 @@ relies on from the other parts of casξ.
 
 ## Status
 
-kosmo has no application on its framework yet. On a host computer, the
+kosmo has one application on its framework so far, the [one-line
+calculator](docs/features/desktop/calculator.md), which runs only on the
+framework's headless backend, without a window. On a host computer, the
 `kosmo` program computes one line at a time in a terminal: the
 [line-mode terminal](docs/features/desktop/line-mode-terminal.md) reads
 expressions and a few commands from standard input and writes exact results,
@@ -170,7 +172,7 @@ printf ':diff x x^2\n:diff x x^3\n:history\n' | cargo run --quiet --locked --man
 cargo run --locked --manifest-path desktop/Cargo.toml -p kosmo -- --version
 cargo run --quiet --locked --manifest-path desktop/Cargo.toml -p kosmo -- calc
 cargo test --locked --manifest-path desktop/Cargo.toml -p kosmo
-cargo test --locked --manifest-path desktop/Cargo.toml -p kosmo-calc
+cargo test --locked --manifest-path desktop/Cargo.toml -p kosmo-calc --features call-probes,test-hooks
 cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-math-model
 cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-jobs
 cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-render
@@ -193,7 +195,10 @@ the pipe, `cargo run --quiet --locked --manifest-path desktop/Cargo.toml -p kosm
 reads the lines that you type. The second prints `kosmo` and its version. The
 third runs the one-line calculator on the headless backend until it is idle
 and writes its view model record. The next sixteen run the tests of the
-terminal, of the one-line calculator, of the editing structure, of
+terminal, of the one-line calculator, with its event scripts, their
+expected records and the queries of its accessibility tree, which need
+the call probes and test hooks that its two features turn on, of the
+editing structure, of
 the job layer, of rendering, with its pixel goldens and the wrapper of
 transcendental functions, of the text crate, with its font set, shaping,
 line breaking, glyph cache, pixel goldens and the coverage of the interface

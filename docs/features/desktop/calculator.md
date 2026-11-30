@@ -1,0 +1,389 @@
+# One-line calculator
+
+The library `kosmo-calc` in the `desktop/` workspace is the one-line
+calculator of kosmo, the first application of its framework. It shows one
+window with a line of formula input, a result view and a history list.
+You type a line, switch between evaluating it and differentiating it with
+respect to `x`, submit it as a job and cancel the job while it runs; the
+result view shows only a result that is current for the line, and the
+history list shows each submission with its outcome. The calculator holds
+the line, its versions and the history in a
+[Scratchpad](../framework/scratchpad.md) and runs its jobs on the
+[job layer](../framework/job-layer.md).
+
+The calculator is built like any application: it reaches the framework only
+through the SDK facade `kosmo-sdk`, which [the SDK
+facade](line-mode-terminal.md#the-sdk-facade) describes, with the
+[framework runtime](../framework/runtime.md), the [basic
+controls](../framework/controls.md#basic-controls) and the [formula editing
+control](../framework/controls.md#the-formula-editing-control) and [result
+view](../framework/controls.md#the-result-view). So far it runs only on the
+headless backend of the framework, without a window: the program `kosmo`
+runs it, and tests drive it with event scripts. The design rules that it
+follows are in [effects and the result
+slot](../../architecture.md#effects-and-the-result-slot),
+[focus](../../architecture.md#focus),
+[accessibility](../../architecture.md#accessibility) and [frontends of the
+first release](../../architecture.md#frontends-of-the-first-release) in the
+architecture.
+
+## Running it
+
+From the repository root,
+
+```sh
+cargo run --quiet --locked --manifest-path desktop/Cargo.toml -p kosmo -- calc
+```
+
+runs the calculator on the headless backend, through the single-round entry
+of the shell, until it is idle, and writes its view model record:
+
+```text
+operation eval
+input □ cursor 0
+result -
+history 0
+```
+
+The subcommand reads no input, so the calculator shows an empty line and
+submits no job. Its jobs would run on the job layer of the
+[line-mode terminal](line-mode-terminal.md), the host stub with the kalyx
+runner, which it shuts down before it writes the record; its exit codes
+are those of [the terminal's table](line-mode-terminal.md#exit-codes).
+
+The tests of the calculator run from the repository root with:
+
+```sh
+cargo test --locked --manifest-path desktop/Cargo.toml -p kosmo-calc --features call-probes,test-hooks
+cargo test --locked --manifest-path desktop/Cargo.toml -p kosmo
+```
+
+The first runs the unit tests and the examples of `kosmo-calc` and its
+integration tests in `desktop/calc/tests/`, which run event scripts on the
+headless backend: the features `call-probes` and `test-hooks`, off by
+default, turn on the call probes and the test hooks of the framework
+through the facade, which re-exports the test support `kosmo-testkit` with
+its script runner and its query only with `call-probes`. Without the two
+features the integration test files compile empty, and
+`cargo test --locked --manifest-path desktop/Cargo.toml -p kosmo-calc` runs
+only the unit tests and the examples. The second runs the tests of the
+program `kosmo`, among them those of `kosmo calc`. `cargo xtask check` runs
+all of them: the tests of `desktop/` without features, and then its probe
+pass,
+
+```sh
+cargo test --locked --workspace --features kosmo-calc/call-probes,kosmo-calc/test-hooks --manifest-path desktop/Cargo.toml
+```
+
+which [call probes](../../../CONTRIBUTING.md#call-probes) describes.
+
+## The window and its controls
+
+The view is a column at the root of the calculator's region, which does
+not scroll, with three controls from top to bottom. Each control has an
+accessibility node with a role and a name, the names given by constants of
+`kosmo-calc`:
+
+| Control | Role | Name | Value |
+| --- | --- | --- | --- |
+| The column, the window | `Role::Window` | `Calculator`, `WINDOW_NAME` | None |
+| The input line, a formula editing control | `Role::TextInput` | `Input`, `INPUT_NAME` | The line, with `□` for each hole |
+| The result view | `Role::Status` | `Result`, `RESULT_NAME` | The result that it shows; none when it is empty |
+| The history list | `Role::List` | `History`, `HISTORY_NAME` | None |
+| An entry of the history list, a list item | `Role::ListItem` | Its text | None |
+
+A column has no name of its own, so the calculator's control gives the
+column the role `Role::Window` and its name. The input line is the focused
+control and the focus of the accessibility tree, and nothing moves the
+focus. Tests find each control only by its role and name with
+`kosmo_testkit::query::find`, as
+[queries](../framework/accessibility.md#queries) describes, and never by
+its place in the tree or its identifier.
+
+The main surface is 480 by 200 pixels, in the format `Xrgb8888`
+(`SURFACE_WIDTH`, `SURFACE_HEIGHT` and `SURFACE_FORMAT`), and the backend
+gets the two fonts of `kosmo-text` as its resources from the constants
+`SANS_BYTES` and `MONO_BYTES`, which embed the files of its asset
+directory.
+
+## Keys
+
+The calculator's binding table adds one key to the [minimal key
+map](../framework/runtime.md#commands-and-key-bindings):
+
+| Key | Command | What it does |
+| --- | --- | --- |
+| A character | `INSERT_TEXT` | Inserts the character at the cursor, as the formula editing control turns it into an edit |
+| Left, Right | `MOVE_LEFT`, `MOVE_RIGHT` | Moves the cursor |
+| Delete | `DELETE_BACKWARD` | Deletes before the cursor |
+| `Ctrl+D` | `calc.SwitchOperation`, `SWITCH_OPERATION` | Switches the operation between evaluating the line and differentiating it with respect to `x` |
+| Execute | `EVALUATE_SELECTION` | Submits the line with the operation |
+| Cancel | `CANCEL_JOB` | Cancels the latest submission while its job runs |
+
+Execute and Cancel are the named keys `NamedKey::EXECUTE` and
+`NamedKey::CANCEL`; the scripts of the tests give them as the keys with the
+HID usages 7:28 and 7:29, Enter and Escape on a PC keyboard, and `Ctrl+D`
+as the character `d` with the left Ctrl key.
+
+- An edit goes to the Scratchpad's method of the same operation, and an
+  edit that the line rejects changes nothing. Inserting and deleting
+  increase the source version of the line by 1 each; moving the cursor
+  does not.
+- Execute prepares the line with the operation, the default limits of
+  kalyx 0.1.0 and no time limit, and submits it through the calculator's
+  execution port, `Jobs`, which submits, cancels and polls jobs on the job
+  layer and never waits for one. A line that is empty, incomplete or
+  invalid is not submitted; the input line shows its holes. Each accepted
+  submission adds an entry to the history; Execute does not wait for a
+  running job, so several jobs can run at once.
+- Cancel cancels the latest accepted submission while its job has not
+  ended, and does nothing otherwise. The job ends cancelled and shows no
+  result.
+- The operation is the calculator's own state: switching it changes neither
+  the line nor its source version.
+
+## Results
+
+A job's terminal state goes to the Scratchpad, which writes its outcome
+into the entry of its job, and its result goes to the result slot, which
+judges it against the line's versions and latest submission. Only a
+current result enters the slot and replaces the one that the result view
+shows, so a result that arrives after the line has changed since its
+submission, or after a later submission, goes only into its own entry. A
+job without a result, such as a cancelled one, goes only into its entry.
+Neither a result nor its delivery changes the line, its cursor or its
+versions. The result view shows a result as the display model renders it,
+with its source and settings versions, and marks the result that it shows
+`, stale` once the line or the settings change after it, as [the result
+view](../framework/controls.md#the-result-view) describes.
+
+## The history list
+
+The list shows the newest `MAX_SHOWN_ENTRIES`, 8, entries of the
+Scratchpad's history, which keeps the last 32 submissions, newest first.
+An entry reads
+
+```text
+job <n>: <operation> <input> => <outcome>
+```
+
+with `<operation>` `eval` or `diff x`, `<input>` the submitted line and
+`<outcome>` written as the history of the line-mode terminal writes it, for
+the entry's own versions: the rendering of its result, such as
+`value (source 3, settings 0): 2*x`; for a job that ended without one,
+`internal error (source S, settings T): ` and the reason, such as
+`the job was cancelled`; or `pending` while its job runs. An entry never
+shows `, stale`: its result belongs to its own submission.
+
+The text of an entry is bounded and escaped as the result view bounds and
+escapes its result:
+
+- A text longer than `MAX_ENTRY_BYTES`, 896 bytes, keeps its longest
+  beginning that ends on a UTF-8 character boundary within 896 bytes,
+  followed by ` ... (L bytes)` with its length `L`.
+- Then every character outside 0x20 to 0x7E is written as `\u{h}`, its code
+  point in lowercase hexadecimal digits, so a name with a control character
+  or a character that changes the direction of text never reaches the list
+  item.
+
+The two bounds keep the largest frame within one display list, which holds
+at most 65,536 items: eight entries at their bound, made of the characters
+whose escapes give the most glyphs for a byte, the result view at its
+bound of 4,096 bytes and a full input line with its holes draw about
+62,700 items. Without the bounds, enough long entries would pass the limits
+of a display list, and the drawing pass would refuse the frame.
+
+## The column does not scroll
+
+A row or a column does not limit its children along its own axis, so a
+scroll view inside the column would be as tall as its content and never
+scroll, as [scroll views](../framework/controls.md#scroll-views) states. A
+history list that scrolls on its own below a fixed input line cannot be
+laid out until the framework has containers of flexible or fixed height,
+which are planned. The calculator keeps the input line in view instead:
+its column is the root of the surface and does not scroll, and the history
+list does not scroll either.
+
+What does not fit the surface is cut off at its bottom edge. The layout
+marks the column's overflow, the drawing pass draws only the boxes that are
+visible on the surface, and nothing scrolls to the rest. On the
+480 by 200 pixel surface, fewer than eight entries of one line fit entirely
+below the input line, so the oldest entries that the list shows can lie
+below the edge; their list items are still in the accessibility tree.
+
+## The view model record
+
+`Calculator::record` gives the lines that say what the calculator shows,
+from its own state alone, without the platform, the backend or a time:
+
+- `operation eval` or `operation diff x`, what Execute submits;
+- `input <value> cursor <index>`: the value of the input line, with `□`,
+  U+25A1, for each hole, and the index of the cursor;
+- `result -` for an empty result view, or `result <text>` with the text
+  that it shows;
+- `history <count>` with the number of entries that the list shows, and
+  then for each of them, newest first, `entry <k> <text>` with its place in
+  the list, from 1, and its text.
+
+No line holds a line feed, a tab or another control character. The record
+is the `view` part of the records that the [script
+runner](../framework/platform-interface.md#the-script-runner-and-its-records)
+writes at each checkpoint, and `kosmo calc` writes it as its output.
+
+## The scripts and their expected records
+
+Two event scripts in `desktop/calc/tests/scripts/` replay the derivative of
+`x^2`, changed to `x^3` and submitted again, which the [first integration
+target](../../scope.md#first-integration-target) describes. Both switch to
+differentiating with `Ctrl+D`, type `x^2` and submit it as job 1, then
+delete the `2`, type `3` and submit `x^3` as job 2. Their jobs run on the
+controllable backend of the job layer, whose plan reports, for each job by
+its submission order, the output line of kalyx 0.1.0 that the tests of the
+[resubmitted input](../framework/resubmitted-input.md) record: `2*x` at
+source version 3 for job 1 and `3*x^2` at source version 5 for job 2. The
+test's release plan opens the gate of job 1 once a number of key events has
+been handled, so the scripts hold only key presses and releases, times and
+checkpoints:
+
+- `cancel.script`: job 1 waits at a gate before its request while the line
+  is changed, and Cancel cancels it there, before job 2 is submitted. It
+  ends cancelled without running its request, and the result view never
+  shows a result of it.
+- `late.script`: job 1 runs its request at once, but its end is held until
+  a press of Shift after job 2 has ended. Job 2 is submitted with the cursor
+  one place left of the end of the line. Its result is current and shown;
+  that of job 1 arrives late and goes only into its own entry.
+
+The view model records of `late.script` at its three checkpoints are:
+
+```text
+operation diff x
+input x^2 cursor 3
+result -
+history 1
+entry 1 job 1: diff x x^2 => pending
+```
+
+```text
+operation diff x
+input x^3 cursor 2
+result value (source 5, settings 0): 3*x^2
+history 2
+entry 1 job 2: diff x x^3 => value (source 5, settings 0): 3*x^2
+entry 2 job 1: diff x x^2 => pending
+```
+
+```text
+operation diff x
+input x^3 cursor 2
+result value (source 5, settings 0): 3*x^2
+history 2
+entry 1 job 2: diff x x^3 => value (source 5, settings 0): 3*x^2
+entry 2 job 1: diff x x^2 => value (source 3, settings 0): 2*x
+```
+
+The expected records `desktop/calc/tests/data/cancel.record` and
+`late.record` hold, at each checkpoint, the view model record, the display
+list of the main surface and the digest of its pixels, in the runner's
+format. They are not pixel goldens: the goldens step does not list them,
+the tests never write them and have no switch that regenerates them, and a
+change of an expected record is a change of its file under review. Their
+pixel digests are computed as those of the pixel goldens, from frames that
+follow the same [determinism
+rules](../../../CONTRIBUTING.md#golden-images-and-determinism), so the
+records do not depend on the host that runs the check.
+
+## Limits
+
+- The calculator runs only on a host and only on the headless backend of
+  the framework: it has no window. Running it as a client of the display
+  server, and through it in a host window, is planned.
+- `kosmo calc` reads no input: it shows the calculator with an empty line,
+  so a calculation runs only in the tests' scripts.
+- It has two operations, evaluating the line and differentiating it with
+  respect to `x`, and shows results only as one line of linear text.
+- The history list does not scroll on its own and the column does not
+  scroll, as [the column does not scroll](#the-column-does-not-scroll)
+  states; there is no key that scrolls.
+- There is no recall of earlier lines, no reuse of an entry's input or
+  result in the line and no undo, although the Scratchpad can reuse them;
+  the history is in memory only and is lost when the calculator ends.
+- The place of an error appears only in the text of the result view and of
+  the entry; the input line does not mark it.
+- The tests reach the script runner, the query and the test hooks only in
+  builds whose command line turns on `call-probes` and `test-hooks`, as
+  [running it](#running-it) states.
+
+## Requirements
+
+The tests are in `desktop/calc`: the unit tests in the `tests` modules under
+`src/` (named here with their module, such as `app::tests::…`), the
+examples of the crate documentation, and the integration tests in `tests/`
+(named with their file), which run event scripts on the headless backend
+with the controllable backend of the job layer. The tests of `kosmo calc`
+are in `desktop/kosmo`. No test sleeps or reads the wall clock.
+
+1. A new calculator shows an empty line with the operation `eval`, no
+   result and no history, and `kosmo calc` writes that view model record
+   after running it on the headless backend until its surface has the
+   focus and it is idle, with exit code 0. Tests:
+   `app::tests::a_new_calculator_records_an_empty_line_without_a_result`;
+   the example of the crate documentation; in `desktop/kosmo`,
+   `tests/calculator.rs`:
+   `the_calculator_writes_its_view_model_record_and_exits_with_zero` and
+   `calculator::tests::the_calculator_runs_rounds_until_its_surface_has_the_focus`.
+2. `Ctrl+D` reaches the calculator through its binding table and switches
+   the operation to differentiating with respect to `x` and back. Test:
+   `app::tests::ctrl_d_switches_the_operation_and_back`.
+3. The execution port submits on the job layer and takes the terminal
+   states that a poll finds without waiting, counting the jobs that have
+   not ended. Test: the example of `Jobs`.
+4. Cancel cancels the running job of the latest submission: the job, held
+   at a gate before its request, ends cancelled without running it, its
+   entry reads `the job was cancelled`, and the result view never shows a
+   result of it. Tests: `app::tests::a_cancelled_job_shows_no_result`;
+   `tests/resubmitted_line.rs`:
+   `a_job_cancelled_at_its_gate_ends_cancelled_and_never_shows_a_result`.
+5. A result that arrives after a later submission has ended goes only into
+   its own entry, and the result view keeps the later result; the current
+   line, its items, its cursor one place left of its end and its versions,
+   is the same after each of the two rounds that deliver a result as before
+   it. Tests:
+   `app::tests::a_late_result_of_an_older_line_goes_only_to_its_entry`;
+   `tests/resubmitted_line.rs`:
+   `a_late_result_goes_only_to_its_entry_and_no_result_changes_the_line`.
+6. Two runs of each of the two scripts, each with a new calculator, shell,
+   headless backend and job layer, write records equal to the expected
+   record byte for byte, and the view model records at the checkpoints are
+   those that the tests write out. Tests: `tests/resubmitted_line.rs`:
+   `a_job_cancelled_at_its_gate_ends_cancelled_and_never_shows_a_result`,
+   `a_late_result_goes_only_to_its_entry_and_no_result_changes_the_line`.
+7. The history list shows the newest eight entries, newest first; a job
+   that ended without a result reads as in the terminal; and the text of an
+   entry is cut on a character boundary and escaped. Tests:
+   `app::tests::the_list_shows_the_newest_entries_newest_first`,
+   `app::tests::jobs_that_end_without_a_result_read_as_in_the_terminal`,
+   `entry::tests::a_long_text_keeps_its_beginning_on_a_character_boundary`,
+   `entry::tests::characters_outside_printable_ascii_are_escaped`.
+8. The frame of the largest model, eight entries and the result at their
+   bounds and a full input line, fits one display list. Test:
+   `app::tests::the_largest_frame_fits_one_display_list`.
+9. At the end of each script, the query by role and name finds the window
+   at the root of the accessibility tree, the input line with the line and
+   the focus, the result view with the result of job 2, the history list
+   with an item for each entry that it shows, and the entry of job 1 among
+   them by its text; in `late.script` the input line has the same value
+   before and after each round that delivers a result; and every node of
+   every tree that a run leaves, those at the checkpoints among them, has a
+   role and a name. Tests: `tests/resubmitted_line.rs`:
+   `after_a_cancelled_job_each_control_is_found_by_its_role_and_name`,
+   `after_a_late_result_each_control_is_found_by_its_role_and_name`.
+10. A run of `tests/scripts/calls.script`, which differentiates `x^2`, and a
+    query of the tree that it leaves reach the eight public entries of the
+    framework that have call probes, and no other. Test:
+    `tests/call_relations.rs`:
+    `a_calculation_and_a_query_reach_the_eight_entries_with_probes`.
+11. `kosmo-calc` depends on the framework only through `kosmo-sdk`, and its
+    source, that of a core library, names no standard stream, argument,
+    exit code, clock, thread or file of the host: the layout and deps steps
+    of `cargo xtask check`.
