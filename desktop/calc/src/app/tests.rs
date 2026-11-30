@@ -183,7 +183,7 @@ fn a_cancelled_job_shows_no_result() {
         [
             "result -",
             "history 1",
-            "entry 1 job 1: eval 1 => cancelled (source 1, settings 0)"
+            "entry 1 job 1: eval 1 => internal error (source 1, settings 0): the job was cancelled"
         ]
     );
 }

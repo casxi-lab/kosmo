@@ -61,9 +61,11 @@ fn text(entry: &Entry) -> String {
     escape(&cut(&full, MAX_ENTRY_BYTES))
 }
 
-/// The outcome of `entry`, as the result of its own versions: the
-/// rendering of its result, or its terminal state with its versions for a
-/// job that ended without one, or `pending` before its job has ended.
+/// The outcome of `entry`, as the result of its own versions, written as
+/// the history of the line-mode terminal of `kosmo` writes it: the
+/// rendering of its result; for a job that ended without one,
+/// `internal error (source S, settings T): ` with its versions and the
+/// reason, by its terminal state; or `pending` before its job has ended.
 fn outcome(entry: &Entry) -> String {
     let Some(outcome) = entry.outcome() else {
         return "pending".to_string();
@@ -71,19 +73,19 @@ fn outcome(entry: &Entry) -> String {
     if let Some(item) = shown_item(entry) {
         return item.render(Freshness::Current);
     }
-    let state = if outcome.internal_error() {
-        "internal error"
+    let reason = if outcome.internal_error() {
+        "the job failed with an internal error"
     } else {
         match outcome.state() {
-            TerminalState::Cancelled => "cancelled",
-            TerminalState::Failed => "failed",
-            TerminalState::ResourceExhausted => "stopped",
-            _ => "ended without a result",
+            TerminalState::Cancelled => "the job was cancelled",
+            TerminalState::Failed => "the result does not fit the limits of the job",
+            TerminalState::ResourceExhausted => "the job was stopped by force",
+            _ => "the job ended without a result",
         }
     };
     let versions = entry.versions();
     format!(
-        "{state} (source {}, settings {})",
+        "internal error (source {}, settings {}): {reason}",
         versions.source.get(),
         versions.settings.get()
     )
