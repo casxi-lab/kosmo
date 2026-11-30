@@ -86,7 +86,7 @@ fn the_valid_model_with_only_the_desktop_passes() {
 /// or a crate that the facade re-exports adds or drops an internal
 /// dependency, which neither the layout table nor an allowlist records, so
 /// the number stays written out here.
-const DESKTOP_INTERNAL_EDGES: &str = "40";
+const DESKTOP_INTERNAL_EDGES: &str = "41";
 
 /// The crates of the layout table in the layers of `workspace`, as the
 /// tables of their entries.

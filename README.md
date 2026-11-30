@@ -159,7 +159,8 @@ the facade `kosmo-sdk`, which re-exports these libraries, but for
 for tests, together with the shared types `kosmo-types`, and through which
 the `desktop/` workspace uses them. The
 `desktop/` workspace has the one-line calculator `kosmo-calc`, an
-application of the framework, and the `kosmo` program. CI runs the repository checks on every pull request to
+application of the framework, and the `kosmo` program, which runs it with
+`kosmo calc`. CI runs the repository checks on every pull request to
 `main` and every push to `main`, and a weekly job audits the lock files
 against the RustSec advisory database. These commands run from the
 repository root:
@@ -167,6 +168,7 @@ repository root:
 ```sh
 printf ':diff x x^2\n:diff x x^3\n:history\n' | cargo run --quiet --locked --manifest-path desktop/Cargo.toml -p kosmo
 cargo run --locked --manifest-path desktop/Cargo.toml -p kosmo -- --version
+cargo run --quiet --locked --manifest-path desktop/Cargo.toml -p kosmo -- calc
 cargo test --locked --manifest-path desktop/Cargo.toml -p kosmo
 cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-math-model
 cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-jobs

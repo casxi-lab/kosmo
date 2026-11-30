@@ -42,9 +42,26 @@ job 1: :diff x x^2 => value (source 3, settings 0): 2*x
 job 2: :diff x x^3 => value (source 7, settings 0): 3*x^2
 ```
 
-`kosmo --version` prints `kosmo` and its version, and any other arguments
-print `Usage: kosmo [--version]` to standard error. Run the program's tests
-from the repository root with:
+`kosmo --version` prints `kosmo` and its version. `kosmo calc` runs the
+one-line calculator `kosmo-calc` on the headless backend of the framework
+until it is idle and writes its view model record, the lines that say what
+it shows; it reads no input, so it shows an empty line:
+
+```sh
+cargo run --quiet --locked --manifest-path desktop/Cargo.toml -p kosmo -- calc
+```
+
+writes
+
+```text
+operation eval
+input □ cursor 0
+result -
+history 0
+```
+
+Any other arguments print `Usage: kosmo [--version | calc]` to standard
+error. Run the program's tests from the repository root with:
 
 ```sh
 cargo test --locked --manifest-path desktop/Cargo.toml -p kosmo
@@ -164,9 +181,9 @@ an expression, words such as `diff` and `expand` are ordinary names.
 
 | Exit code | When |
 | --- | --- |
-| 0 | The input ended or `:quit` was read, or `--version` printed the version |
-| 1 | Reading the input or writing the output failed, or the job layer could not start its worker thread or open a session |
-| 2 | Arguments other than none or the single `--version` |
+| 0 | The input ended or `:quit` was read, `--version` printed the version, or `calc` wrote the calculator's record |
+| 1 | Reading the input or writing the output failed, the job layer could not start its worker thread or open a session, or the calculator could not run on the headless backend |
+| 2 | Arguments other than none, the single `--version` or the single `calc` |
 
 The job layer is shut down before the program exits, so its worker thread
 has ended. The error of a line never changes the exit code.
@@ -322,10 +339,14 @@ that always reads 0, so no test sleeps or reads the wall clock.
    `a_failed_read_stops_the_terminal_with_exit_code_one`;
    `tests::the_program_runs_the_terminal_without_arguments`.
 2. Without arguments the program runs the terminal, `kosmo --version` prints
-   the program name and version, and any other arguments print the usage to
-   standard error with exit code 2. Tests: `tests/version.rs`:
-   `prints_the_name_and_version`; `tests/arguments.rs`:
-   `other_arguments_get_the_usage_and_exit_with_two`;
+   the program name and version, `kosmo calc` writes the view model record
+   of the one-line calculator, run on the headless backend until it is
+   idle, with exit code 0, and any other arguments, `calc` with a further
+   argument among them, print the usage to standard error with exit code 2.
+   Tests: `tests/version.rs`: `prints_the_name_and_version`;
+   `tests/calculator.rs`:
+   `the_calculator_writes_its_view_model_record_and_exits_with_zero`;
+   `tests/arguments.rs`: `other_arguments_get_the_usage_and_exit_with_two`;
    `tests::no_arguments_run_the_terminal_and_only_the_single_version_flag_prints_the_version`,
    `tests::the_version_goes_to_the_output_and_the_usage_to_the_errors`.
 3. Each form of the syntax does what its row of the table says: an
