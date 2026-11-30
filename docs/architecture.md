@@ -8,7 +8,8 @@ also names the two frontends of the first release and lists every component
 with its verification level.
 
 The rules are fixed before the code that follows them. So far the product code
-is the `kosmo` program with its line-mode terminal, the one-line editing
+is the `kosmo` program with its line-mode terminal, the one-line calculator
+`kosmo-calc`, an application of the framework, the one-line editing
 structure in `kosmo-math-model`, formula conversion in `kosmo-math-kalyx`, the
 job layer in `kosmo-jobs` with its host stub and its controllable backend,
 the kalyx runner in `kosmo-math-kalyx`, the versions and the display model
@@ -18,7 +19,9 @@ history and reuse, the display lists, the renderer interface, the rasterizer on
 vello_cpu and the wrapper of transcendental functions in `kosmo-render`, the
 two bundled fonts with their asset manifest, the font set, shaping and line
 breaking and the glyph cache in `kosmo-text`, the SDK facade `kosmo-sdk`,
-which re-exports these crates but `kosmo-render` and `kosmo-text`, the basic
+which re-exports the framework libraries named here, the platform interface
+`kosmo-platform` and the headless backend `kosmo-backend-headless`, and the
+test support `kosmo-testkit` only with its feature `call-probes`, the basic
 controls (labels, lists with their items, scroll views and stacks of rows and
 columns) in `kosmo-controls`, the one-line formula editing control and the
 result view in `kosmo-math-controls`, part of
@@ -881,8 +884,9 @@ with the shared types `kosmo-types`, `framework/`, with the libraries
 `kosmo-backend-headless`, `kosmo-controls`, `kosmo-math-controls`, which
 holds the formula editing control and the result view, and
 `kosmo-scratchpad` and the facade `kosmo-sdk`, and `desktop/`, with the
-program `kosmo`. A change that adds a crate registers it in the table, and
-the first crate of a workspace adds the workspace root. The layout step of
+one-line calculator `kosmo-calc` and the program `kosmo`. A change that adds
+a crate registers it in the table, and the first crate of a workspace adds
+the workspace root. The layout step of
 `cargo xtask check` enforces this layout on the tracked files, and the deps
 step on what Cargo resolves; Contributing describes the checks of [the
 layout step](../CONTRIBUTING.md#the-layout-step) and of [the fetch and deps
@@ -1131,7 +1135,7 @@ against the new version instead of being shown as current and at once as stale.
   which sets the [polling deadline](#job-reports).
 - `kosmo-ui` depends on neither `kosmo-jobs` nor kalyx, so the control crates
   built on it, `kosmo-math-controls` included, do not depend on them even
-  indirectly. In the first release the application's assembly, expected in
+  indirectly. In the first release the application's assembly, in
   `kosmo-calc` and never in `kosmo-ui` or a control crate, implements the
   execution port on the job layer with `submit`, `cancel` and `poll`; it never
   calls `wait`. The execution port is not part of the platform interface.
@@ -1558,9 +1562,9 @@ Scripts hold input only:
   and state. In the first release, each kind of control whose mapping the tests
   of the accessibility pass check has a role and a name, while containers may
   stay unnamed; the check that every control of an application has a role and a
-  name comes with the first application, the one-line calculator `kosmo-calc`,
-  which is planned. The tree is built but connected to no assistive technology
-  of the system, and there are no action requests.
+  name comes with the tests of the first application, the one-line calculator
+  `kosmo-calc`, and is planned. The tree is built but connected to no
+  assistive technology of the system, and there are no action requests.
 - Test queries are in `kosmo-testkit`. A test reads the tree that the backend
   kept through `a11y_tree(surface)` and queries it by role and name; no match
   and more than one match are distinct failures. Tests thus query the tree that
@@ -1767,7 +1771,9 @@ Fonts are loaded through the platform interface:
   Fira Sans and then Fira Mono, and hand them to the font set constructor of
   `kosmo-text`, `FontSet::new`, which registers only them with fontique, with
   system fonts off. `kosmo-text` accepts only bytes, does not depend on
-  `kosmo-platform`, holds no platform handle and stays a core library. Bytes
+  `kosmo-platform` other than indirectly (with the feature `call-probes`
+  only, through `kosmo-testkit`), holds no platform handle and stays a
+  core library. Bytes
   that `FontSet::new` refuses, not one TrueType font or both of one family,
   stop the shell with a distinct error before the first round; the shell does
   not check which fonts they are.
@@ -1779,7 +1785,9 @@ Fonts are loaded through the platform interface:
   assembly, takes the bytes from the asset directory, with `include_bytes!`
   inside its workspace or by reading the files in a boundary crate; the expected
   digests are those of the asset manifest. The tests that run the shell on the
-  headless backend embed the two files with `include_bytes!`.
+  headless backend embed the two files with `include_bytes!`, and a builder
+  outside `framework/` takes the bytes that `kosmo-text` embeds and exports as
+  `SANS_BYTES` and `MONO_BYTES`.
 - A resource missing from the table, or injected as missing through
   `inject_fault`, gives `NotFound` and changes nothing. If `run` meets one at
   start-up, it calls `shutdown` and returns a distinct exit status. The
@@ -4250,7 +4258,7 @@ A component is a unit with its own role, contract and level.
 | Formula conversion (linear text, range mapping, read-back) | `kosmo-math-kalyx` | Cross-project format | A1 | [Formula conversion](features/math/formula-conversion.md); tests in `framework/math-kalyx/src/` and `framework/math-kalyx/tests/` |
 | Job layer and protocol stub (kalyx and controllable backends) | `kosmo-jobs`, `kosmo-math-kalyx` | Cross-project protocol core | A1 | [Job layer](features/framework/job-layer.md); tests in `framework/jobs/src/`, `framework/jobs/tests/`, `framework/math-kalyx/src/runner/` and `framework/math-kalyx/tests/` |
 | Scratchpad | `kosmo-scratchpad` | Composition | A0 | [Scratchpad](features/framework/scratchpad.md); tests in `framework/scratchpad/src/` and `framework/scratchpad/tests/` |
-| SDK facade (re-exports only) | `kosmo-sdk` | Facade | A0 | [The SDK facade](features/desktop/line-mode-terminal.md#the-sdk-facade); the example of the crate documentation in `framework/sdk/src/lib.rs`, the layout and deps steps of `cargo xtask check`, and review for holding only re-exports |
+| SDK facade (re-exports only, with the features `call-probes` and `test-hooks` for tests) | `kosmo-sdk` | Facade | A0 | [The SDK facade](features/desktop/line-mode-terminal.md#the-sdk-facade); the example of the crate documentation in `framework/sdk/src/lib.rs`, the layout and deps steps of `cargo xtask check`, the probe pass of the framework, which builds it with its call probes, and the probe pass of `desktop/`, whose test of call relations uses both features, and review for holding only re-exports |
 | Shared types (geometry and the 26.6 fixed-point type, logical time, focus generation and epoch, event records, pixel formats, buffer descriptions and their conversion, damage regions) | `kosmo-types` | Shared types | A0 | [Rendering](features/framework/rendering.md#pixel-formats-buffers-and-damage-regions) for pixel formats, buffer descriptions, conversion and damage regions, and [Framework runtime](features/framework/runtime.md) for the other types; tests in `display/types/src/` and `display/types/tests/` |
 | Framework runtime (control tree and passes, event loop and clock, effects and the execution port, result slot, timers, dispatch, focus checks and key bindings) | `kosmo-ui` | Framework core | A0 | [Framework runtime](features/framework/runtime.md); tests in `framework/ui/src/`, `framework/ui/tests/` and, for the shell on the headless backend, `framework/backend-headless/tests/shell.rs` |
 | Layout (rows, columns and scrolling; hit testing; design tokens) | `kosmo-ui` | Framework core | A0 | [Layout](features/framework/layout.md); tests in `framework/ui/src/layout/`, `framework/ui/src/tokens.rs`, `framework/ui/src/hit/`, `framework/ui/src/paint/`, `framework/ui/src/round/tests/layout.rs`, `framework/ui/tests/golden.rs` and `framework/ui/tests/scroll.rs` |

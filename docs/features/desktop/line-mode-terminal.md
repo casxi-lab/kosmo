@@ -42,9 +42,26 @@ job 1: :diff x x^2 => value (source 3, settings 0): 2*x
 job 2: :diff x x^3 => value (source 7, settings 0): 3*x^2
 ```
 
-`kosmo --version` prints `kosmo` and its version, and any other arguments
-print `Usage: kosmo [--version]` to standard error. Run the program's tests
-from the repository root with:
+`kosmo --version` prints `kosmo` and its version. `kosmo calc` runs the
+one-line calculator `kosmo-calc` on the headless backend of the framework
+until it is idle and writes its view model record, the lines that say what
+it shows; it reads no input, so it shows an empty line:
+
+```sh
+cargo run --quiet --locked --manifest-path desktop/Cargo.toml -p kosmo -- calc
+```
+
+writes
+
+```text
+operation eval
+input □ cursor 0
+result -
+history 0
+```
+
+Any other arguments print `Usage: kosmo [--version | calc]` to standard
+error. Run the program's tests from the repository root with:
 
 ```sh
 cargo test --locked --manifest-path desktop/Cargo.toml -p kosmo
@@ -164,9 +181,9 @@ an expression, words such as `diff` and `expand` are ordinary names.
 
 | Exit code | When |
 | --- | --- |
-| 0 | The input ended or `:quit` was read, or `--version` printed the version |
-| 1 | Reading the input or writing the output failed, or the job layer could not start its worker thread or open a session |
-| 2 | Arguments other than none or the single `--version` |
+| 0 | The input ended or `:quit` was read, `--version` printed the version, or `calc` wrote the calculator's record |
+| 1 | Reading the input or writing the output failed, the job layer could not start its worker thread or open a session, or the calculator could not run on the headless backend |
+| 2 | Arguments other than none, the single `--version` or the single `calc` |
 
 The job layer is shut down before the program exits, so its worker thread
 has ended. The error of a line never changes the exit code.
@@ -223,17 +240,50 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ## The SDK facade
 
 The library `kosmo-sdk` in the `framework/` workspace is the SDK facade of
-kosmo. It only re-exports four framework libraries, each as a module under
-its own name: `kosmo_math_model`, `kosmo_jobs`, `kosmo_math_kalyx` and
-`kosmo_scratchpad`, so `kosmo_sdk::kosmo_scratchpad::Scratchpad` is the
-Scratchpad. The framework core `kosmo-ui`, the rendering library
-`kosmo-render`, the text library `kosmo-text` and the other framework crates
-are not re-exported; the facade re-exports `kosmo-ui` with the first
-application that uses it. The facade has no code, no features and no direct
-external dependency of its own; kalyx and the packages that kalyx depends on
-come through `kosmo-math-kalyx`, which is why the allowlist of `desktop/`
-lists them. It is unstable, so its modules can change in any version, and
-it is not published.
+kosmo. It only re-exports framework libraries and the shared types of
+`display/`, each as a module under its own name, so
+`kosmo_sdk::kosmo_scratchpad::Scratchpad` is the Scratchpad:
+the shared types `kosmo_types`, `kosmo_math_model`, the job layer
+`kosmo_jobs`, the rendering library `kosmo_render`, the text library
+`kosmo_text`, the platform interface `kosmo_platform`, `kosmo_math_kalyx`,
+the framework core `kosmo_ui`, the headless backend
+`kosmo_backend_headless`, the basic controls `kosmo_controls`, the math
+controls `kosmo_math_controls` and `kosmo_scratchpad`. The signatures of
+the framework core name types of the rendering and text libraries, the
+platform interface and the shared types, so the facade re-exports those
+crates as well, and no framework crate changes its interface for it. The
+terminal uses only `kosmo_math_model`, `kosmo_jobs`, `kosmo_math_kalyx` and
+`kosmo_scratchpad`: the editing structure and the display model, the job
+layer, formula conversion with the kalyx runner, and the Scratchpad.
+
+The facade has no functions, types or constants and no direct external
+dependency of its own. It has two features, off by default, which only the
+command line turns on, directly or through the feature of the same name of
+a crate that depends on the facade: `call-probes` turns on the call probes
+of the framework crates that have them and an optional dependency on the
+test support `kosmo-testkit`, which the facade then re-exports as
+`kosmo_sdk::kosmo_testkit`, and `test-hooks` turns on the test hooks of the
+headless backend. They are there for the tests of crates outside
+`framework/`, which reach the framework only through the facade, and
+[call probes](../../../CONTRIBUTING.md#call-probes) states the rules that
+keep them out of ordinary builds; the program `kosmo` has neither.
+
+Because the facade re-exports these crates, the packages that they bring
+in are packages of `desktop/` too: kalyx and the packages that kalyx
+depends on, through `kosmo-math-kalyx`, the raster library, the text stack
+and AccessKit with the packages that they depend on, through
+`kosmo-render`, `kosmo-text` and `kosmo-platform`, and, for the tests of
+the calculator `kosmo-calc`, whose feature `call-probes` turns on that of
+the facade, sha2 with the packages that it depends on, through
+`kosmo-testkit`. The allowlist of `desktop/` lists them with the same
+entries as the allowlist of `framework/`, and the program `kosmo` compiles
+them all but those of `kosmo-testkit` and those that only a weak
+dependency feature names, glifo and the serde packages, as
+[limits of the fetch and deps steps](../../../CONTRIBUTING.md#limits-of-the-fetch-and-deps-steps)
+describes, although the terminal needs only kalyx and the packages that
+kalyx depends on. The
+facade is unstable, so its modules can change in any version, and it is
+not published.
 
 It is the framework's only export crate so far, so the crates of
 `desktop/` reach the framework only through it. The layout table marks it
@@ -271,8 +321,11 @@ cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-sdk
   thread of its own and neither reads nor changes terminal attributes is
   checked by review until the layout step checks the platform boundary. The
   deps step checks that it has no direct external dependency.
-- That `kosmo-sdk` holds only re-exports and has no features is checked by
-  review; the layout step checks only that it is an export crate.
+- That `kosmo-sdk` holds only re-exports, and that its two features turn on
+  only call probes, test hooks and its dependency on `kosmo-testkit`, is
+  checked by review; the layout step checks that it is an export crate and
+  that no dependency declaration and no other feature turns on call probes
+  or test hooks.
 
 ## Requirements
 
@@ -295,10 +348,15 @@ that always reads 0, so no test sleeps or reads the wall clock.
    `a_failed_read_stops_the_terminal_with_exit_code_one`;
    `tests::the_program_runs_the_terminal_without_arguments`.
 2. Without arguments the program runs the terminal, `kosmo --version` prints
-   the program name and version, and any other arguments print the usage to
-   standard error with exit code 2. Tests: `tests/version.rs`:
-   `prints_the_name_and_version`; `tests/arguments.rs`:
-   `other_arguments_get_the_usage_and_exit_with_two`;
+   the program name and version, `kosmo calc` writes the view model record
+   of the one-line calculator, run on the headless backend until it is
+   idle, with exit code 0, and any other arguments, `calc` with a further
+   argument among them, print the usage to standard error with exit code 2.
+   Tests: `tests/version.rs`: `prints_the_name_and_version`;
+   `tests/calculator.rs`:
+   `the_calculator_writes_its_view_model_record_and_exits_with_zero`;
+   `calculator::tests::the_calculator_runs_rounds_until_its_surface_has_the_focus`;
+   `tests/arguments.rs`: `other_arguments_get_the_usage_and_exit_with_two`;
    `tests::no_arguments_run_the_terminal_and_only_the_single_version_flag_prints_the_version`,
    `tests::the_version_goes_to_the_output_and_the_usage_to_the_errors`.
 3. Each form of the syntax does what its row of the table says: an

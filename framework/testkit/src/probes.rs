@@ -29,16 +29,21 @@
 //! crate other than a dev-dependency or the optional one above. The clippy
 //! and test steps of the check cover the `framework/` workspace once more
 //! with the call probes of every crate that has them and the test hooks of
-//! `kosmo-backend-headless`, as `PROBE_PASSES` in `xtask/src/check.rs`
-//! lists, and so lint the probe code and run the tests of call relations.
+//! `kosmo-backend-headless`, and the `desktop/` workspace once more with
+//! the features `call-probes` and `test-hooks` of `kosmo-calc`, as
+//! `PROBE_PASSES` in `xtask/src/check.rs` lists, and so lint the probe
+//! code and run the tests of call relations.
 //!
-//! This crate's own probe, at the entry of the script runner, is behind its
-//! feature `call-probes`, which turns on nothing, and is written as
-//! `crate::probe!`. A crate without probes whose tests check call relations
-//! may have a feature `call-probes` that turns on the `call-probes` of its
-//! dev-dependencies, as `kosmo-backend-headless` does for
-//! `tests/call_relations.rs`. Only features named `call-probes` may turn on
-//! call probes, so all of them come from the command line.
+//! This crate's own probes, at the entry of the script runner and of the
+//! query, are behind its feature `call-probes`, which turns on nothing,
+//! and are written as `crate::probe!`. A crate without probes whose tests
+//! check call relations may have a feature `call-probes` that turns on the
+//! `call-probes` of its dev-dependencies, as `kosmo-backend-headless` does
+//! for `tests/call_relations.rs`, or of its ordinary dependencies, as the
+//! facade `kosmo-sdk` does for the crates that it re-exports and
+//! `kosmo-calc` does for the facade; the section on call probes in
+//! `CONTRIBUTING.md` lists them. Only features named `call-probes` may
+//! turn on call probes, so all of them come from the command line.
 //!
 //! The record holds each entry once, in the order of their names, for the
 //! whole process, so the calls of every test in a test binary mix in it. A

@@ -3,8 +3,11 @@
 //! Without arguments, `kosmo` is the line-mode terminal: it reads whole
 //! lines from standard input, computes each one through the Scratchpad and
 //! the job layer of the framework, and writes what it gives to standard
-//! output. `kosmo --version` prints the program name and version; any other
-//! arguments print the usage to standard error and exit with 2.
+//! output. `kosmo --version` prints the program name and version. `kosmo
+//! calc` runs the one-line calculator `kosmo-calc` on the headless backend
+//! of the framework until it is idle and writes its view model record to
+//! standard output. Any other arguments print the usage to standard error
+//! and exit with 2.
 //!
 //! The terminal is the library function [`run`], which reads a `BufRead`
 //! and writes a `Write`, with a Scratchpad and a job layer that its caller
@@ -14,10 +17,11 @@
 //! layer of [`job_layer`] and a Scratchpad, and gives the exit code.
 //!
 //! The program depends on the framework only through the facade
-//! `kosmo-sdk`. It uses only the standard library: it starts no thread of
-//! its own, uses no interface of the operating system beyond the standard
-//! streams, the arguments, the exit code and the monotonic clock, and
-//! neither reads nor changes terminal attributes.
+//! `kosmo-sdk`, and on the calculator `kosmo-calc`, which does too. It uses
+//! only the standard library: it starts no thread of its own, uses no
+//! interface of the operating system beyond the standard streams, the
+//! arguments, the exit code and the monotonic clock, and neither reads nor
+//! changes terminal attributes.
 //!
 //! ```
 //! use kosmo::{Ended, job_layer, run};
@@ -49,6 +53,7 @@
 
 #![forbid(unsafe_code)]
 
+mod calculator;
 mod clock;
 mod command;
 mod enter;
@@ -67,7 +72,7 @@ pub use terminal::{Ended, Layer, job_layer, run};
 
 /// The usage that the program writes to standard error for arguments that
 /// it does not take.
-pub const USAGE: &str = "Usage: kosmo [--version]";
+pub const USAGE: &str = "Usage: kosmo [--version | calc]";
 
 /// What the program does for its arguments.
 #[derive(Debug, PartialEq, Eq)]
@@ -76,6 +81,8 @@ enum Reply {
     Terminal,
     /// Print the program name and version.
     Version,
+    /// Run the one-line calculator and print its view model record.
+    Calculator,
     /// Print the usage and exit with 2.
     Usage,
 }
@@ -87,6 +94,7 @@ fn reply(args: &[OsString]) -> Reply {
     match args {
         [] => Reply::Terminal,
         [only] if *only == "--version" => Reply::Version,
+        [only] if *only == "calc" => Reply::Calculator,
         _ => Reply::Usage,
     }
 }
@@ -99,10 +107,14 @@ fn reply(args: &[OsString]) -> Reply {
 /// only by the default limits of its request. The exit code is then 0 when
 /// the input ended or `:quit` was read and 1 when reading or writing
 /// failed. With the single argument `--version` it writes the program name
-/// and version to `output`, with the exit code 0, or 1 when that fails. Any
-/// other arguments write [`USAGE`] to `errors`, with the exit code 2.
-/// `errors` gets nothing else but the reason why the terminal could not
-/// start, with the exit code 1.
+/// and version to `output`, with the exit code 0, or 1 when that fails.
+/// With the single argument `calc` it runs the one-line calculator
+/// `kosmo-calc` on the headless backend until it is idle and writes its view
+/// model record to `output`, one line feed after each line, with the exit
+/// code 0, or 1 when the calculator could not run or writing failed; it
+/// reads no input. Any other arguments write [`USAGE`] to `errors`, with the
+/// exit code 2. `errors` gets nothing else but the reason why the terminal
+/// or the calculator could not start or run, with the exit code 1.
 pub fn program(
     args: &[OsString],
     input: &mut dyn BufRead,
@@ -111,6 +123,7 @@ pub fn program(
 ) -> u8 {
     match reply(args) {
         Reply::Terminal => terminal(input, output, errors),
+        Reply::Calculator => calculator::calculator(output, errors),
         Reply::Version => {
             let line = format!("{} {}\n", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
             match output
@@ -162,6 +175,8 @@ mod tests {
     fn no_arguments_run_the_terminal_and_only_the_single_version_flag_prints_the_version() {
         assert_eq!(reply(&args(&[])), Reply::Terminal);
         assert_eq!(reply(&args(&["--version"])), Reply::Version);
+        assert_eq!(reply(&args(&["calc"])), Reply::Calculator);
+        assert_eq!(reply(&args(&["calc", "x"])), Reply::Usage);
         assert_eq!(reply(&args(&["--version", "--version"])), Reply::Usage);
         assert_eq!(reply(&args(&["-V"])), Reply::Usage);
         assert_eq!(reply(&args(&[""])), Reply::Usage);
@@ -187,7 +202,7 @@ mod tests {
         let code = program(&args(&["-V"]), &mut &b""[..], &mut output, &mut errors);
         assert_eq!(code, 2);
         assert!(output.is_empty());
-        assert_eq!(errors, b"Usage: kosmo [--version]\n");
+        assert_eq!(errors, b"Usage: kosmo [--version | calc]\n");
     }
 
     #[test]

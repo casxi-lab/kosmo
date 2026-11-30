@@ -1,0 +1,139 @@
+//! The one-line calculator of kosmo: an application of the framework that
+//! the `desktop/` workspace builds through the SDK facade `kosmo-sdk`, as
+//! any application does.
+//!
+//! The calculator shows one window, a column that does not scroll, with
+//! three controls from top to bottom:
+//!
+//! | Control | Accessibility node |
+//! | --- | --- |
+//! | The column, the region's root | `Role::Window`, named [`WINDOW_NAME`] |
+//! | The input line, the formula editing control and the focused control | `Role::TextInput`, named [`INPUT_NAME`], with the line as its value |
+//! | The result view | `Role::Status`, named [`RESULT_NAME`], with the shown result as its value |
+//! | The history list | `Role::List`, named [`HISTORY_NAME`], with one `Role::ListItem` for each shown entry, named by its text |
+//!
+//! The model is a [`Calculator`]: the Scratchpad of `kosmo-scratchpad`,
+//! which holds the line, its versions and the history, the result slot of
+//! `kosmo-ui` beside it, and the operation that Execute submits. The keys
+//! of the minimal key map edit the line, Execute submits it and Cancel
+//! cancels the latest submission while its job runs; the application's
+//! binding table adds `Ctrl+D`, which switches the operation between
+//! evaluating the line and differentiating it with respect to `x`. The
+//! execution port [`Jobs`] submits, cancels and polls the jobs on a job
+//! layer of `kosmo-jobs`, over any backend of the job layer, and never
+//! waits for one: the program `kosmo` runs the calculator with the host
+//! stub and the kalyx runner, and tests with the controllable backend.
+//!
+//! The crate is a core library: it reads no file, starts no thread and
+//! reads no clock of the host; the only time it reads is the platform's.
+//! It uses no standard stream, argument or exit code.
+//! [`headless_backend`], [`main_surface`] and [`run_to_idle`] assemble and
+//! run it on the headless backend, with the two fonts of `kosmo-text` as
+//! the backend's resources:
+//!
+//! ```
+//! use kosmo_calc::{Calculator, Jobs, headless_backend, main_surface, run_to_idle};
+//! use kosmo_sdk::kosmo_jobs::controllable::ControllableBackend;
+//! use kosmo_sdk::kosmo_jobs::{JobClock, JobLayer};
+//! use kosmo_sdk::kosmo_platform::SurfacePort;
+//! use kosmo_sdk::kosmo_ui::Shell;
+//!
+//! struct Still;
+//! impl JobClock for Still {
+//!     fn now(&mut self) -> u64 { 0 }
+//!     fn fork(&self) -> Box<dyn JobClock> { Box::new(Still) }
+//! }
+//!
+//! let jobs = Jobs::new(JobLayer::new(ControllableBackend::new(), Box::new(Still)))?;
+//! let mut shell = Shell::new(Calculator::new(jobs.session()), jobs);
+//! let mut backend = headless_backend().ok_or("no backend")?;
+//! backend.create_surface(main_surface().ok_or("no surface")?)?;
+//! run_to_idle(&mut shell, &mut backend)?;
+//! assert_eq!(
+//!     shell.app().record(),
+//!     ["operation eval", "input \u{25a1} cursor 0", "result -", "history 0"]
+//! );
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
+//!
+//! [`Calculator::record`] gives the view model record, the lines that say
+//! what the calculator shows, from its own state alone:
+//!
+//! - `operation eval` or `operation diff x`, what Execute submits;
+//! - `input <value> cursor <index>`, the value of the formula editing
+//!   control, with U+25A1 for each hole, and the index of the cursor;
+//! - `result -` for an empty result view, or `result <text>` with the text
+//!   that it shows;
+//! - `history <count>` with the number of entries that the history list
+//!   shows, and then for each of them, from the newest, `entry <k> <text>`
+//!   with its place in the list from 1 and its text.
+//!
+//! No line holds a line feed, a tab or another control character.
+//!
+//! The history list shows the newest [`MAX_SHOWN_ENTRIES`] entries of the
+//! Scratchpad, newest first. An entry reads
+//! `job <n>: <operation> <input> => <outcome>`, its outcome written as the
+//! history of the line-mode terminal of `kosmo` writes it, current for its
+//! own versions: the rendering of its result, or for a job that ended
+//! without one an internal error with its versions and the reason; or
+//! `pending` before its job has ended. Its text is
+//! cut to [`MAX_ENTRY_BYTES`] bytes and then escaped, as the result view
+//! bounds and escapes its result, so that the controls of the largest
+//! model fit one display list. The column does not scroll: what does not
+//! fit the surface is cut off at its bottom edge.
+//!
+//! The crate has two features, off by default, which only the command line
+//! turns on: `call-probes` turns on the feature of the same name of the
+//! facade, with the call probes of the framework and its test support, and
+//! `test-hooks` that of the facade, with the test hooks of the headless
+//! backend. The crate's test of call relations needs both:
+//!
+//! ```sh
+//! cargo test --locked --manifest-path desktop/Cargo.toml -p kosmo-calc --features call-probes,test-hooks --test call_relations
+//! ```
+
+#![forbid(unsafe_code)]
+
+mod app;
+mod entry;
+mod part;
+mod port;
+mod run;
+
+pub use app::{Action, Calculator, Operation};
+pub use entry::{MAX_ENTRY_BYTES, MAX_SHOWN_ENTRIES};
+pub use part::Part;
+pub use port::Jobs;
+pub use run::{
+    MAX_ROUNDS, NotIdle, SURFACE_FORMAT, SURFACE_HEIGHT, SURFACE_WIDTH, headless_backend,
+    main_surface, resources, run_to_idle,
+};
+
+use kosmo_sdk::kosmo_ui::{Binding, CommandId, Mods, Trigger};
+
+/// The name of the calculator's window, the column at the root of its
+/// view.
+pub const WINDOW_NAME: &str = "Calculator";
+
+/// The name of the input line.
+pub const INPUT_NAME: &str = "Input";
+
+/// The name of the result view.
+pub const RESULT_NAME: &str = "Result";
+
+/// The name of the history list.
+pub const HISTORY_NAME: &str = "History";
+
+/// The calculator's own command, which switches the operation that Execute
+/// submits between evaluating the line and differentiating it with respect
+/// to `x`.
+pub const SWITCH_OPERATION: CommandId = CommandId::new("calc", "SwitchOperation", false);
+
+/// The calculator's binding table: `Ctrl+D` gives [`SWITCH_OPERATION`].
+/// The framework looks it up after the tables of the focused control and
+/// its ancestors, which have none, and before the minimal key map.
+pub const BINDINGS: &[Binding] = &[Binding {
+    trigger: Trigger::Char('d'),
+    mods: Mods::CTRL,
+    command: SWITCH_OPERATION,
+}];

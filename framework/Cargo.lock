@@ -449,6 +449,7 @@ dependencies = [
 name = "kosmo-render"
 version = "0.1.0-dev.1"
 dependencies = [
+ "kosmo-testkit",
  "kosmo-types",
  "libm",
  "vello_cpu",
@@ -467,10 +468,19 @@ dependencies = [
 name = "kosmo-sdk"
 version = "0.1.0-dev.1"
 dependencies = [
+ "kosmo-backend-headless",
+ "kosmo-controls",
  "kosmo-jobs",
+ "kosmo-math-controls",
  "kosmo-math-kalyx",
  "kosmo-math-model",
+ "kosmo-platform",
+ "kosmo-render",
  "kosmo-scratchpad",
+ "kosmo-testkit",
+ "kosmo-text",
+ "kosmo-types",
+ "kosmo-ui",
 ]
 
 [[package]]
@@ -487,6 +497,7 @@ name = "kosmo-text"
 version = "0.1.0-dev.1"
 dependencies = [
  "kosmo-render",
+ "kosmo-testkit",
  "kosmo-types",
  "parley",
  "skrifa",

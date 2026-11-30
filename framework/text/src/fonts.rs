@@ -27,6 +27,26 @@ pub const SANS_FILE: &str = "firasans/FiraSans-Regular.ttf";
 /// interface.
 pub const MONO_FILE: &str = "firamono/FiraMono-Regular.ttf";
 
+/// The bytes of Fira Sans, the file [`SANS_FILE`] of the asset directory,
+/// embedded when the crate is compiled. A program or test driver outside
+/// this workspace, which cannot embed the file itself, builds the resource
+/// table of a backend with them; the framework takes the fonts through the
+/// platform interface.
+///
+/// ```
+/// use kosmo_text::{FontSet, MONO, MONO_BYTES, SANS, SANS_BYTES};
+///
+/// let mut set = FontSet::new(SANS_BYTES, MONO_BYTES).unwrap();
+/// assert_eq!(set.family_name(SANS), Some("Fira Sans"));
+/// assert_eq!(set.family_name(MONO), Some("Fira Mono"));
+/// ```
+pub const SANS_BYTES: &[u8] = include_bytes!("../assets/fonts/firasans/FiraSans-Regular.ttf");
+
+/// The bytes of Fira Mono, the file [`MONO_FILE`] of the asset directory,
+/// embedded when the crate is compiled, as [`SANS_BYTES`] are for Fira
+/// Sans.
+pub const MONO_BYTES: &[u8] = include_bytes!("../assets/fonts/firamono/FiraMono-Regular.ttf");
+
 /// Why [`FontSet::new`] cannot build a font set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FontSetError {
@@ -106,11 +126,17 @@ impl FontSet {
     /// the next frame of the glyph cache, which [`GlyphCache`] describes.
     /// Afterwards [`FontSet::glyphs`] gives every mask of the list until the
     /// next preparation.
+    ///
+    /// With the feature `call-probes`, which only the command line turns
+    /// on, each call records the call probe `kosmo-text::prepare` of
+    /// `kosmo-testkit`; without it no probe code is compiled.
     pub fn prepare(
         &mut self,
         list: &DisplayList,
         rasterizer: &mut dyn Rasterizer,
     ) -> Result<Prepared, GlyphError> {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-text::prepare");
         self.glyphs.prepare(list, rasterizer)
     }
 

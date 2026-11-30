@@ -57,6 +57,9 @@ impl std::error::Error for QueryError {}
 /// letter case included; a node without a label has no name, and no query
 /// finds it. The nodes are visited in the order of their identifiers.
 ///
+/// With the feature `call-probes`, which only the command line turns on,
+/// each call records the call probe `kosmo-testkit::find`.
+///
 /// # Errors
 ///
 /// [`QueryError::NotFound`] when no node has both the role and the name,
@@ -97,6 +100,8 @@ impl std::error::Error for QueryError {}
 /// );
 /// ```
 pub fn find(tree: &AccessibilityTree, role: Role, name: &str) -> Result<NodeId, QueryError> {
+    #[cfg(feature = "call-probes")]
+    crate::probe!("kosmo-testkit::find");
     let mut matches = tree
         .nodes()
         .filter(|(_, node)| node.role() == role && node.label() == Some(name))

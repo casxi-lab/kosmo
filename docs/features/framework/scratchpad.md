@@ -14,8 +14,8 @@ and the reading of output lines in `kosmo-math-kalyx`, and on the
 whoever holds the job layer submits each job, takes its terminal state and
 hands it to the Scratchpad. The
 [line-mode terminal](../desktop/line-mode-terminal.md) of the `kosmo`
-program uses it, and the calculator application `kosmo-calc` is planned on
-top of it. The design rules that it follows are in
+program uses it, and so does the one-line calculator `kosmo-calc`, which
+connects it to a result slot. The design rules that it follows are in
 [versions](../../architecture.md#versions),
 [results that are not current](../../architecture.md#results-that-are-not-current)
 and [effects and the result slot](../../architecture.md#effects-and-the-result-slot)
@@ -256,8 +256,8 @@ history and of reuse, and finds them unchanged.
   the Scratchpad and discovery capability of [Scope](../../scope.md), and
   are planned.
 - The terminal of the `kosmo` program lists the history but has no command
-  that reuses an entry, and the calculator application `kosmo-calc`, which
-  will connect the Scratchpad to a result slot, is planned.
+  that reuses an entry, and the one-line calculator `kosmo-calc` shows the
+  history but has no key that reuses an entry.
 - It holds one-line input only; two-dimensional templates come with
   two-dimensional editing.
 - The variable of a submission holds at most 4,096 bytes.

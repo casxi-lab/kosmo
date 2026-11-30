@@ -1,0 +1,4 @@
+operation eval
+input □ cursor 0
+result -
+history 0

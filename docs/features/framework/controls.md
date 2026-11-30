@@ -23,7 +23,8 @@ display model of `kosmo-math-model`, but on neither the job layer
 `kosmo-jobs` nor kalyx, not even through other crates, and the basic
 controls declare no `kosmo-math-` crate; the layout step of `cargo xtask
 check` checks both, as [the layout step](../../../CONTRIBUTING.md#the-layout-step)
-describes. The SDK facade `kosmo-sdk` does not re-export either crate yet.
+describes. The SDK facade `kosmo-sdk` re-exports both, as
+`kosmo_sdk::kosmo_controls` and `kosmo_sdk::kosmo_math_controls`.
 
 ## Using it
 
@@ -264,8 +265,6 @@ describes the files and the commands that write and verify them.
   holds only text.
 - The accessibility nodes have no actions, as
   [accessibility](accessibility.md#limits) states for every control.
-- `kosmo-sdk` does not re-export the two crates, so the `desktop/`
-  workspace cannot use them yet.
 
 ## Requirements
 

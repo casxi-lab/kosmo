@@ -154,10 +154,13 @@ which drives the framework on the headless backend and writes view model
 records, display lists and pixel digests at each checkpoint, with the digests
 of presented buffers, with queries that find the nodes of an accessibility
 tree by role and name and with call probes for tests of call relations, and
-the facade `kosmo-sdk`, which re-exports
-`kosmo-math-model`, `kosmo-jobs`, `kosmo-math-kalyx` and `kosmo-scratchpad`
-and through which the `desktop/` workspace uses them. The
-`desktop/` workspace has the `kosmo` program. CI runs the repository checks on every pull request to
+the facade `kosmo-sdk`, which re-exports these libraries, but for
+`kosmo-testkit`, which it re-exports only with its feature `call-probes`
+for tests, together with the shared types `kosmo-types`, and through which
+the `desktop/` workspace uses them. The
+`desktop/` workspace has the one-line calculator `kosmo-calc`, an
+application of the framework, and the `kosmo` program, which runs it with
+`kosmo calc`. CI runs the repository checks on every pull request to
 `main` and every push to `main`, and a weekly job audits the lock files
 against the RustSec advisory database. These commands run from the
 repository root:
@@ -165,7 +168,9 @@ repository root:
 ```sh
 printf ':diff x x^2\n:diff x x^3\n:history\n' | cargo run --quiet --locked --manifest-path desktop/Cargo.toml -p kosmo
 cargo run --locked --manifest-path desktop/Cargo.toml -p kosmo -- --version
+cargo run --quiet --locked --manifest-path desktop/Cargo.toml -p kosmo -- calc
 cargo test --locked --manifest-path desktop/Cargo.toml -p kosmo
+cargo test --locked --manifest-path desktop/Cargo.toml -p kosmo-calc
 cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-math-model
 cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-jobs
 cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-render
@@ -186,7 +191,9 @@ cargo xtask check
 The first runs two derivatives and lists the history in the terminal; without
 the pipe, `cargo run --quiet --locked --manifest-path desktop/Cargo.toml -p kosmo`
 reads the lines that you type. The second prints `kosmo` and its version. The
-next fifteen run the tests of the terminal, of the editing structure, of
+third runs the one-line calculator on the headless backend until it is idle
+and writes its view model record. The next sixteen run the tests of the
+terminal, of the one-line calculator, of the editing structure, of
 the job layer, of rendering, with its pixel goldens and the wrapper of
 transcendental functions, of the text crate, with its font set, shaping,
 line breaking, glyph cache, pixel goldens and the coverage of the interface

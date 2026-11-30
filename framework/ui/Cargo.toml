@@ -8,8 +8,9 @@ rust-version.workspace = true
 publish = false
 
 [features]
-# The call probe of the single-round entry, for tests of call relations.
-# Off by default; only the command line turns it on, as
+# The call probes of the single-round entry, of the second step of a round
+# with its layout pass and of the delivery into a result slot, for tests of
+# call relations. Off by default; only the command line turns it on, as
 # `--features kosmo-ui/call-probes`.
 call-probes = ["dep:kosmo-testkit"]
 

@@ -8,6 +8,7 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+kosmo-calc.workspace = true
 kosmo-sdk.workspace = true
 
 [lints]

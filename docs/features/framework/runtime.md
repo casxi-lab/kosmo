@@ -32,7 +32,7 @@ regions, on the versions of
 `kosmo-math-model`, on `kosmo-platform` for the platform interface, on
 `kosmo-text` for the font set that lays text out, and on
 `kosmo-render` for display lists and rasterization, and with the feature
-`call-probes` only, on `kosmo-testkit` for its call probe; it depends on
+`call-probes` only, on `kosmo-testkit` for its call probes; it depends on
 neither the job layer nor kalyx. The design rules that it follows are in the
 [application model and passes](../../architecture.md#application-model-and-passes),
 [control tree](../../architecture.md#control-tree),
@@ -685,7 +685,9 @@ in the same places.
 With the feature `call-probes`, which is off by default and only the
 command line turns on, as `--features kosmo-ui/call-probes`, each call of
 `run_round` records the call probe `kosmo-ui::run_round` of
-`kosmo-testkit`, which tests of call relations check. The feature turns on
+`kosmo-testkit`, each call of `Round::finish_with` the probe
+`kosmo-ui::finish_with` and each call of `ResultSlot::deliver` the probe
+`kosmo-ui::deliver`, which tests of call relations check. The feature turns on
 an optional dependency on `kosmo-testkit` and nothing else, so ordinary
 builds and tests of `kosmo-ui` compile no probe code and do not depend on
 `kosmo-testkit`.

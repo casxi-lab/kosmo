@@ -129,9 +129,12 @@
 //! previous frame and presents its damage.
 //! [`run`] runs rounds until the platform disconnects and returns an
 //! [`ExitStatus`]. With the feature `call-probes`, off by default and
-//! turned on only from the command line, the single-round entry records
-//! the call probe `kosmo-ui::run_round` of `kosmo-testkit` for tests of
-//! call relations; ordinary builds and tests compile no probe code.
+//! turned on only from the command line, the single-round entry, the
+//! second step of a round with its layout pass, [`Round::finish_with`],
+//! and the delivery into a result slot, [`ResultSlot::deliver`], record
+//! the call probes `kosmo-ui::run_round`, `kosmo-ui::finish_with` and
+//! `kosmo-ui::deliver` of `kosmo-testkit` for tests of call relations;
+//! ordinary builds and tests compile no probe code.
 //!
 //! The control tree holds at most [`MAX_WIDGETS`] controls and is at most
 //! [`MAX_DEPTH`] deep; a view beyond either leaves the tree as it was and

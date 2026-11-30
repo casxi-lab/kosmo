@@ -37,6 +37,10 @@
 //! assert_eq!(set.family_name(MONO), Some("Fira Mono"));
 //! ```
 //!
+//! [`SANS_BYTES`] and [`MONO_BYTES`] hold the bytes of the two files,
+//! embedded when the crate is compiled, for programs and test drivers
+//! outside this workspace that build the resource table of a backend.
+//!
 //! [`FontSet::layout`] lays out a paragraph with parley, in the
 //! [`TextStyle`] of one of the two fonts at a size in 1/64 pixel: shaped by
 //! harfrust and broken into lines by the Unicode line breaking algorithm,
@@ -101,7 +105,12 @@
 //! on parley 0.13.0 and skrifa 0.49.0 without their default features and
 //! without `std`, with `libm`: parley's system font back end `system` is
 //! not built, and the transcendental functions inside both come from the
-//! same `libm` as those of `kosmo-render`.
+//! same `libm` as those of `kosmo-render`. Only the feature `call-probes`,
+//! off by default and turned on only from the command line, adds a
+//! dependency that uses `std`, the test support `kosmo-testkit`: with it,
+//! [`FontSet::prepare`] records the call probe `kosmo-text::prepare` for
+//! tests of call relations. Ordinary builds and tests compile no probe code
+//! and do not depend on `kosmo-testkit`.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -113,5 +122,5 @@ mod fonts;
 mod layout;
 
 pub use cache::{GlyphCache, GlyphError, MAX_GLYPH_BYTES, MAX_GLYPH_ENTRIES, Prepared};
-pub use fonts::{FontSet, FontSetError, MONO, MONO_FILE, SANS, SANS_FILE};
+pub use fonts::{FontSet, FontSetError, MONO, MONO_BYTES, MONO_FILE, SANS, SANS_BYTES, SANS_FILE};
 pub use layout::{Line, MAX_SIZE, MAX_WIDTH, MIN_SIZE, Paragraph, TextError, TextStyle};

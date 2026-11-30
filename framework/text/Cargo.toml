@@ -9,8 +9,15 @@ license = "MIT AND OFL-1.1"
 rust-version.workspace = true
 publish = false
 
+[features]
+# The call probe of the preparation of glyph masks, for tests of call
+# relations. Off by default; only the command line turns it on, as
+# `--features kosmo-text/call-probes`.
+call-probes = ["dep:kosmo-testkit"]
+
 [dependencies]
 kosmo-render.workspace = true
+kosmo-testkit = { workspace = true, optional = true }
 kosmo-types.workspace = true
 parley.workspace = true
 skrifa.workspace = true

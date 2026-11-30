@@ -15,9 +15,10 @@ before its first round, builds its font set from their bytes, and prepares
 the glyph runs of each frame in the glyph cache before the rasterizer draws
 it, as [the shell](runtime.md#the-shell) describes; the layout pass of
 each round lays text out with that font set. `kosmo-text` depends on
-`kosmo-types`, `kosmo-render`, parley 0.13.0 and skrifa 0.49.0, and it is a
-core library on the deterministic path. The
-SDK facade `kosmo-sdk` does not re-export it. The design rules that it
+`kosmo-types`, `kosmo-render`, parley 0.13.0 and skrifa 0.49.0, and with the
+feature `call-probes` only, on `kosmo-testkit` for its call probe, and it is
+a core library on the deterministic path. The SDK facade `kosmo-sdk`
+re-exports it as `kosmo_sdk::kosmo_text`. The design rules that it
 follows are in the [glyphs](../../architecture.md#glyphs),
 [text stack](../../architecture.md#text-stack),
 [fonts](../../architecture.md#fonts),
@@ -94,7 +95,12 @@ change.
 
 `SANS_FILE` and `MONO_FILE` are the files of the two fonts in the manifest,
 `"firasans/FiraSans-Regular.ttf"` and `"firamono/FiraMono-Regular.ttf"`,
-which name them as resources of the platform interface.
+which name them as resources of the platform interface. `SANS_BYTES` and
+`MONO_BYTES` are the bytes of the two files, which the crate embeds with
+`include_bytes!` when it is compiled, for a program or test driver outside
+`framework/` that builds the resource table of a backend: such a crate
+cannot embed the files itself, since the literal path of `include_bytes!`
+stays inside its own workspace.
 
 ## The font set
 
@@ -363,13 +369,15 @@ runtime](runtime.md#requirements) lists them.
 
 1. The font set has only the two bundled families, refuses bytes that are
    not one TrueType font, a font without a `name` table and the same family
-   twice, and its file names are those of the asset manifest. Tests:
+   twice, its file names are those of the asset manifest, and the bytes
+   that the crate embeds are the two fonts. Tests:
    `fonts::tests::`
    `the_font_set_has_only_the_two_bundled_families`,
    `bytes_that_are_not_one_true_type_font_name_their_font`,
    `a_font_without_a_name_table_is_not_registered`,
    `the_same_family_twice_is_rejected`,
-   `the_file_names_are_those_of_the_asset_manifest`.
+   `the_file_names_are_those_of_the_asset_manifest`; the example of
+   `SANS_BYTES`.
 2. Each of the 13 strings shapes into its pinned glyphs: ASCII, digits and
    operators, kerning and ligatures, the operators of the calculator,
    mathematical values and symbols, Greek letters, combining characters in

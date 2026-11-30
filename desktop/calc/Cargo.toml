@@ -1,0 +1,26 @@
+[package]
+name = "kosmo-calc"
+description = "The one-line calculator of kosmo, built on the framework through the SDK facade"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[features]
+# The call probes of the framework and its test support, for the test of
+# call relations in `tests/call_relations.rs`: the feature `call-probes` of
+# the facade, which turns on the probes of the framework crates that have
+# them and re-exports `kosmo-testkit`. Off by default; only the command
+# line turns it on, as `--features kosmo-calc/call-probes`.
+call-probes = ["kosmo-sdk/call-probes"]
+# The test hooks of the headless backend, through the feature `test-hooks`
+# of the facade, for the tests that run scripts. Off by default; only the
+# command line turns it on, as `--features kosmo-calc/test-hooks`.
+test-hooks = ["kosmo-sdk/test-hooks"]
+
+[dependencies]
+kosmo-sdk.workspace = true
+
+[lints]
+workspace = true

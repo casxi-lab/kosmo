@@ -1,6 +1,8 @@
 //! The `kosmo` program: without arguments, the line-mode terminal;
 //! `kosmo --version` prints the program name and version and exits with 0;
-//! any other arguments print the usage to standard error and exit with 2.
+//! `kosmo calc` runs the one-line calculator on the headless backend until
+//! it is idle, prints its view model record and exits with 0; any other
+//! arguments print the usage to standard error and exit with 2.
 //!
 //! `main` binds only the standard streams, the arguments and the exit code;
 //! the library's `kosmo::program` does the rest.
