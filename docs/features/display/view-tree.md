@@ -95,10 +95,11 @@ rejected with `LayerNotAllowed`.
 Views, sessions and outputs have keys of this crate's own types,
 `ViewKey`, `SessionKey` and `OutputKey`, each a newtype of `u64`:
 
-- The outer layer allocates view and session keys and maps the protocol's
-  object identifiers to them. Within one tree, which lives as long as one
-  epoch of the display server, a key names one object and is never used
-  for another.
+- The outer layer allocates view and session keys. It maps the protocol's
+  object identifiers of views to view keys, and gives each session, which
+  comes with a client's connection, a session key of its own. Within one
+  tree, which lives as long as one epoch of the display server, a key names
+  one object and is never used for another.
 - View keys only grow, by the rule of protocol identifiers: a registration
   is accepted only with a key greater than every view key registered
   before in the tree. So the key of a destroyed view never comes back, a
@@ -250,7 +251,7 @@ When an input breaks several rules, the reason is the one of the first
 check, in the orders that the sections above list. The reasons are coarse:
 a placement into the trusted layer gives the same reason as one into any
 other layer that the view may not use, and every faulty stacking order
-gives `NotAPermutation`.
+for an existing output gives `NotAPermutation`.
 
 ## Building a tree and its bounds
 
@@ -409,9 +410,10 @@ three are queries, and check that the tree is unchanged after them.
    policy's stacking-order decisions give, and each decision must be
    exactly a permutation of the views placed in that layer of that output;
    any other order is rejected and changes nothing. A view placed for the
-   first time, or moved to another output or layer, goes on top of its
-   layer; a view placed again in the same layer of the same output keeps
-   its place in the stacking order and only takes the new rectangle.
+   first time, or moved to another output, goes on top of its layer there;
+   a view's kind fixes its layer, so a view never moves to another layer. A
+   view placed again in the same layer of the same output keeps its place
+   in the stacking order and only takes the new rectangle.
    Positive: `tests/stacking_order.rs`:
    `a_permutation_of_a_layer_reorders_the_scene`; negative:
    `tests/stacking_order.rs`:

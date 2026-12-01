@@ -189,9 +189,10 @@ pub struct Placed {
 ///   one of the view's kind ([`Rejection::LayerNotAllowed`]); the
 ///   rectangle is not empty ([`Rejection::EmptyRect`]) and lies entirely
 ///   inside the output ([`Rejection::OutsideOutput`]). A view placed for
-///   the first time, or moved to another output or layer, goes on top of
-///   its layer. A view placed again in the same layer of the same output
-///   keeps its place in the stacking order and only takes the new
+///   the first time, or moved to another output, goes on top of its layer
+///   there; a view's kind fixes its layer, so a view never moves to
+///   another layer. A view placed again in the same layer of the same
+///   output keeps its place in the stacking order and only takes the new
 ///   rectangle.
 /// - [`Input::StackingOrder`]: the output exists
 ///   ([`Rejection::UnknownOutput`]); the order is a permutation of the
@@ -518,6 +519,8 @@ impl ViewTree {
         if !to.rect.lies_inside(size) {
             return Err(Rejection::OutsideOutput);
         }
+        // The kind of a view fixes its layer, so only the output can differ;
+        // the layers are compared only to guard against that changing.
         let stays = view
             .placement
             .is_some_and(|from| from.output == to.output && from.layer == to.layer);
