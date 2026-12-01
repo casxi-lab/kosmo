@@ -4248,9 +4248,13 @@ A component is a unit with its own role, contract and level.
   the tests. A tool without a feature document, such as `xtask/`, links
   instead to the sections of `CONTRIBUTING.md` that describe it, with the
   location of its tests. Whether a component exists is read from this column,
-  not from the existence of its crate.
+  not from the existence of its crate. When a delivered component still
+  lacks part of the evidence that its level asks for, the column names that
+  part as `planned` after the location of the tests.
 - Release tag notes copy each component's level from this table; a component
-  not yet delivered at that tag is listed as not complete, without a level.
+  not yet delivered at that tag is listed as not complete, without a level,
+  and a delivered component with a part of its evidence still `planned` is
+  listed as not complete at its level until that part is delivered.
 - Crate names are provisional.
 
 | Component | Crates | Role | Level | Evidence |
