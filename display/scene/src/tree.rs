@@ -168,11 +168,11 @@ pub struct Placed {
 ///
 /// The tree holds at most [`Limits::views`] views, and the stacking orders
 /// together hold each placed view once, so no collection grows beyond the
-/// limits it was built with; the work of a step is bounded by them too,
-/// whatever the length of a stacking order in the input. Besides the
-/// outputs and limits it was built with, its views, their placements and
-/// the orders, the tree keeps only the greatest view key registered so far:
-/// no counters, no clock and no history.
+/// outputs and the limits it was built with; the work of a step is bounded
+/// by them too, whatever the length of a stacking order in the input.
+/// Besides the outputs and limits it was built with, its views, their
+/// placements and the orders, the tree keeps only the greatest view key
+/// registered so far: no counters, no clock and no history.
 ///
 /// The checks of each input, in the order in which they give the reason of
 /// a rejection:
@@ -206,8 +206,9 @@ pub struct Placed {
 ///   the tree, placed or not; a session without views changes nothing,
 ///   since the tree does not register sessions and the outer layer passes
 ///   every session close on. The tree does not remember closed sessions
-///   either: the outer layer never uses the key of a closed session again
-///   within an epoch, so no view is registered for it afterwards.
+///   either, so it accepts a view registered for the key of a session that
+///   has closed: it trusts the outer layer, which never uses the key of a
+///   closed session again within an epoch.
 ///
 /// ```
 /// use kosmo_scene::{

@@ -37,8 +37,8 @@
 //! dependencies or interior mutability. It reads no clock, takes no random
 //! numbers, uses no floating point and only ordered collections, so the
 //! same inputs always give the same outcomes and the same scene. Its
-//! collections are bounded by the [`Limits`] that the tree is built with,
-//! and no input makes it panic.
+//! collections and the work of each step are bounded by the outputs and
+//! the [`Limits`] that the tree is built with, and no input makes it panic.
 
 #![no_std]
 #![forbid(unsafe_code)]

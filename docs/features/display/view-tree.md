@@ -221,6 +221,7 @@ The queries take `&self` and change nothing:
 - `view`, `view_count`, `session_view_count`, `stacking_order`,
   `output_size` and `limits` read the views, their counts, the order of a
   layer, the size of an output and the limits the tree was built with.
+  `stacking_order` and `output_size` give `None` for an unknown output.
 
 Hit tests and occlusion read only the rectangles and the order of the
 views, never pixels or opacity.
