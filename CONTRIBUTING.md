@@ -20,8 +20,9 @@ The last two report whitespace errors in unstaged and staged changes.
 
 The Rust toolchain is pinned in `rust-toolchain.toml`, and rustup installs it
 on first use. Each workspace has its own `Cargo.lock`: so far the product
-workspaces `display/`, with the shared types `kosmo-types`, `framework/`, with
-the libraries `kosmo-math-model`, `kosmo-jobs`, `kosmo-render`,
+workspaces `display/`, with the shared types `kosmo-types` and the view tree
+`kosmo-scene`, `framework/`, with the libraries `kosmo-math-model`,
+`kosmo-jobs`, `kosmo-render`,
 `kosmo-platform`, `kosmo-testkit`, `kosmo-text`, `kosmo-math-kalyx`,
 `kosmo-ui`, `kosmo-backend-headless`, `kosmo-controls`,
 `kosmo-math-controls` and `kosmo-scratchpad` and the facade `kosmo-sdk`, and

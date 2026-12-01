@@ -20,7 +20,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0-dev.1"
+version = "0.1.0"
 edition = "2024"
 license = "MIT"
 rust-version = "1.99"
@@ -28,19 +28,19 @@ rust-version = "1.99"
 [workspace.dependencies]
 accesskit = { version = "=0.25.2", default-features = false }
 kalyx = "=0.1.0"
-kosmo-backend-headless = { path = "backend-headless", version = "=0.1.0-dev.1" }
-kosmo-controls = { path = "controls", version = "=0.1.0-dev.1" }
-kosmo-jobs = { path = "jobs", version = "=0.1.0-dev.1" }
-kosmo-math-controls = { path = "math-controls", version = "=0.1.0-dev.1" }
-kosmo-math-kalyx = { path = "math-kalyx", version = "=0.1.0-dev.1" }
-kosmo-math-model = { path = "math-model", version = "=0.1.0-dev.1" }
-kosmo-platform = { path = "platform", version = "=0.1.0-dev.1" }
-kosmo-render = { path = "render", version = "=0.1.0-dev.1" }
-kosmo-scratchpad = { path = "scratchpad", version = "=0.1.0-dev.1" }
-kosmo-testkit = { path = "testkit", version = "=0.1.0-dev.1" }
-kosmo-text = { path = "text", version = "=0.1.0-dev.1" }
-kosmo-types = { path = "../display/types", version = "=0.1.0-dev.1" }
-kosmo-ui = { path = "ui", version = "=0.1.0-dev.1" }
+kosmo-backend-headless = { path = "backend-headless", version = "=0.1.0" }
+kosmo-controls = { path = "controls", version = "=0.1.0" }
+kosmo-jobs = { path = "jobs", version = "=0.1.0" }
+kosmo-math-controls = { path = "math-controls", version = "=0.1.0" }
+kosmo-math-kalyx = { path = "math-kalyx", version = "=0.1.0" }
+kosmo-math-model = { path = "math-model", version = "=0.1.0" }
+kosmo-platform = { path = "platform", version = "=0.1.0" }
+kosmo-render = { path = "render", version = "=0.1.0" }
+kosmo-scratchpad = { path = "scratchpad", version = "=0.1.0" }
+kosmo-testkit = { path = "testkit", version = "=0.1.0" }
+kosmo-text = { path = "text", version = "=0.1.0" }
+kosmo-types = { path = "../display/types", version = "=0.1.0" }
+kosmo-ui = { path = "ui", version = "=0.1.0" }
 libm = { version = "=0.2.16", default-features = false }
 parley = { version = "=0.13.0", default-features = false, features = ["libm"] }
 sha2 = { version = "=0.11.1", default-features = false }

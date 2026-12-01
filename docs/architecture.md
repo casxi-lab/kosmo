@@ -24,7 +24,8 @@ which re-exports the framework libraries named here, the platform interface
 test support `kosmo-testkit` only with its feature `call-probes`, the basic
 controls (labels, lists with their items, scroll views and stacks of rows and
 columns) in `kosmo-controls`, the one-line formula editing control and the
-result view in `kosmo-math-controls`, part of
+result view in `kosmo-math-controls`, the view tree of the display server in
+`kosmo-scene`, part of
 the shared types in `kosmo-types`: fixed-point geometry, logical time, the focus
 generation and epoch, the keyboard event records, pixel formats, buffer
 descriptions with the conversion of pixels between them, and damage regions, and
@@ -878,7 +879,8 @@ allowlist that the workspace's `lock-allowlist` names; the deps step of
 licenses and build scripts of the packages.
 
 Crates and workspaces appear with their first code. So far `display/` exists,
-with the shared types `kosmo-types`, `framework/`, with the libraries
+with the shared types `kosmo-types` and the view tree `kosmo-scene`,
+`framework/`, with the libraries
 `kosmo-math-model`, `kosmo-jobs`, `kosmo-render`, `kosmo-platform`,
 `kosmo-testkit`, `kosmo-text`, `kosmo-math-kalyx`, `kosmo-ui`,
 `kosmo-backend-headless`, `kosmo-controls`, `kosmo-math-controls`, which
@@ -4246,9 +4248,13 @@ A component is a unit with its own role, contract and level.
   the tests. A tool without a feature document, such as `xtask/`, links
   instead to the sections of `CONTRIBUTING.md` that describe it, with the
   location of its tests. Whether a component exists is read from this column,
-  not from the existence of its crate.
+  not from the existence of its crate. When a delivered component still
+  lacks part of the evidence that its level asks for, the column names that
+  part as `planned` after the location of the tests.
 - Release tag notes copy each component's level from this table; a component
-  not yet delivered at that tag is listed as not complete, without a level.
+  not yet delivered at that tag is listed as not complete, without a level,
+  and a delivered component with a part of its evidence still `planned` is
+  listed as not complete at its level until that part is delivered.
 - Crate names are provisional.
 
 | Component | Crates | Role | Level | Evidence |
@@ -4274,7 +4280,7 @@ A component is a unit with its own role, contract and level.
 | Math controls (one-line formula editing, result view) | `kosmo-math-controls` | Controls | A0 | [The formula editing control](features/framework/controls.md#the-formula-editing-control) and [the result view](features/framework/controls.md#the-result-view); tests in `framework/math-controls/src/` and `framework/math-controls/tests/` |
 | One-line calculator | `kosmo-calc` | Application | A0 | [One-line calculator](features/desktop/calculator.md); tests in `desktop/calc/src/`, `desktop/calc/tests/` and, for `kosmo calc`, `desktop/kosmo/src/calculator.rs` and `desktop/kosmo/tests/calculator.rs` |
 | Display protocol v0 (provisional) codec and conformance-suite skeleton | `kosmo-proto`, `kosmo-proto-conformance` | Parsing of untrusted input | A1, with fuzz tests | `planned` |
-| View tree and stacking order | `kosmo-scene` | Trusted-core pure core | A1 | `planned` |
+| View tree and stacking order | `kosmo-scene` | Trusted-core pure core | A1 | [View tree](features/display/view-tree.md); tests in `display/scene/src/` and `display/scene/tests/`; bounded exhaustive enumeration `planned` |
 | Focus routing and focus generation (with the server part of the stop key's short press) | `kosmo-focus` | Trusted-core pure core | A1 | `planned` |
 | Surface and buffer lifecycle | `kosmo-surface` | Trusted-core pure core | A1 | `planned` |
 | Software compositing | `kosmo-compositor` | Presentation | A0 | `planned` |

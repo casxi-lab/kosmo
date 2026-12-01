@@ -149,6 +149,13 @@ pure-core = true
 publish = false
 deterministic = true
 
+[crates.kosmo-scene]
+path = "display/scene"
+layer = "D1"
+export = false
+pure-core = true
+publish = false
+
 [crates.kosmo-math-model]
 path = "framework/math-model"
 layer = "F0"

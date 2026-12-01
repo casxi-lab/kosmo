@@ -2,7 +2,7 @@
 
 This page describes the complete target scope of kosmo: what it will provide,
 which other parts of casξ it builds on, and the status of each capability.
-Parts of ten capabilities work so far: the one-line editing structure of
+Parts of eleven capabilities work so far: the one-line editing structure of
 math input, its conversion into the text that kalyx reads and the formula
 editing control; exact results, shown as one line of text by the result
 view; labels, lists, scroll views and stacks of the basic controls; the job
@@ -15,9 +15,11 @@ commands and minimal key map; the Scratchpad's history and reuse of
 subexpressions; the line-mode terminal of the `kosmo` program, which
 computes one line at a time through the Scratchpad on a host computer; the
 SDK crate, which so far re-exports the framework's libraries, its headless
-backend and, for tests, its test support; and the one-line calculator, the
-first application of the framework, on its headless backend. Every other
-capability has the status `planned`.
+backend and, for tests, its test support; the one-line calculator, the
+first application of the framework, on its headless backend; and the view
+tree of the display server, a pure core that enforces the placement
+constraints on the window policy's decisions, as a library without the
+server. Every other capability has the status `planned`.
 
 | Status | Meaning |
 | --- | --- |
@@ -91,7 +93,7 @@ columns.
 | --- | --- | --- | --- |
 | Display protocol | kosmo's own protocol between applications and the display server, built on krepi's capabilities and IPC. A session is a capability whose identity comes from the kernel, and privileged roles are granted one at a time. The protocol covers surfaces and buffers; views and embedding slots that place one client's surface inside another's; input events with focus generations; the clipboard; restricted canvases; outputs and presentation feedback; screenshot authorization; the trusted indicator area; reconnection after a restart of the display server; version negotiation and errors. A privileged extension is granted only to the shell's session. A table maps every protocol object to its nearest Wayland counterpart. The first protocol version is provisional | krepi capabilities, IPC and shared buffers | `planned` |
 | Compositing and screen output | Compositing with damage regions, frame scheduling and presentation feedback; output management for resolution, orientation, pixel format and refresh, with the policy for mode, rotation, brightness and turning the screen off, and panel power; the pointer cursor; memory quotas per client and fairness under load; recovery after a crash of the display server, with clients reconnecting; headless and nested backends for hosts. The display server holds krepi's display device service: krepi's display driver allocates the scan-out buffers and carries out mode setting and scan-out, and the backlight mechanism and automatic sleep belong to krepi. The product screens have not been chosen | krepi display device service, shared buffers | `planned` |
-| Trusted screen areas, focus and clipboard | The parts of the display server that no application can fool, each written as a small pure state machine: the view tree and stacking order; focus routing and focus generations; the lifecycle of surfaces and buffers; a trusted indicator area and the stop and switch entries, which the display server draws itself and no application can draw over; clipboard mediation and screenshot authorization. A written threat model of the GUI states what they protect against | krepi capabilities | `planned` |
+| Trusted screen areas, focus and clipboard | The parts of the display server that no application can fool, each written as a small pure state machine: the view tree and stacking order; focus routing and focus generations; the lifecycle of surfaces and buffers; a trusted indicator area and the stop and switch entries, which the display server draws itself and no application can draw over; clipboard mediation and screenshot authorization. A written threat model of the GUI states what they protect against. The view tree works as a library, without the display server: the outputs with their five layers, views registered within the quota of their sessions, placements and stacking orders that the window policy decides, of which it rejects those that break the placement constraints, and the read-only scene, hit tests and occlusion: [view tree](features/display/view-tree.md) | krepi capabilities | `partial` |
 | Keyboard and key maps | kosmo's display server, the only user of krepi's input device service, turns key presses and releases into key events: key maps with several layers, modifier keys and combinations, key repeat and long press, timed by an injected clock. Every key event carries both the physical key and its meaning and goes to the view in focus. Global keys and the stop key: a short press goes through the display server and cancels the jobs in focus; a long press of the reserved stop key is recognized by krepi's input driver and reaches krepi's supervisor even when the display server does not respond. Debouncing belongs to krepi's driver or the keyboard controller. The product keyboards have not been chosen | krepi input device service | `planned` |
 
 ### Framework and SDK
