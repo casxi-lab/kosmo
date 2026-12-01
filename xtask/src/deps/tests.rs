@@ -155,7 +155,7 @@ fn this_repository_passes() {
     assert_eq!(fact("xtask_crates_io"), Some(tools.as_str()));
     assert_eq!(fact("xtask_internal_edges"), Some("0"));
     for (key, value) in [
-        ("display_members", "1"),
+        ("display_members", "2"),
         ("display_exports", "1"),
         ("display_crates_io", "0"),
         ("display_internal_edges", "0"),

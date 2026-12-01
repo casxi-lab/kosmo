@@ -3,7 +3,7 @@
 # conformance tests. It depends on no other product workspace.
 [workspace]
 resolver = "3"
-members = ["types"]
+members = ["types", "scene"]
 
 [workspace.package]
 version = "0.1.0"
