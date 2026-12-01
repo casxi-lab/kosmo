@@ -548,7 +548,10 @@ impl ViewTree {
         if !is_permutation(&order, current) {
             return Err(Rejection::NotAPermutation);
         }
-        *current = order;
+        // Copy into the tree's own vector, which already has room for the
+        // order, rather than keeping the caller's allocation.
+        current.clear();
+        current.extend_from_slice(&order);
         Ok(())
     }
 
