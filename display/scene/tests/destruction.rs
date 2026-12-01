@@ -1,6 +1,6 @@
-//! Destroying a view and closing a session: the views leave the scene,
-//! occlusion and hit tests without a trace, and later decisions about
-//! them are rejected.
+//! Destroying a view and closing a session: the views leave their stacking
+//! orders, the scene, occlusion and hit tests without a trace, and later
+//! decisions about them are rejected.
 
 mod support;
 
@@ -32,13 +32,43 @@ fn a_destroyed_view_and_the_views_of_a_closed_session_leave_the_scene_and_hit_te
     assert_eq!(keys_in_scene(&tree, OUTPUT), [1, 2]);
     assert_eq!(tree.hit_test(OUTPUT, point), Some(view(2)));
     assert_eq!(tree.view(view(3)), None);
+    // The destroyed view has left the stacking order too, before any
+    // session closes: an order that names it is rejected, and one of the
+    // views that remain is accepted.
+    assert_eq!(keys_in_order(&tree, OUTPUT, Layer::Application), [1, 2]);
+    let before = tree.clone();
+    for views in [&[1, 2, 3][..], &[3, 1], &[2, 3]] {
+        assert_eq!(
+            tree.step(order(Layer::Application, views)),
+            Outcome::Rejected(Rejection::NotAPermutation),
+            "{views:?}"
+        );
+        assert_eq!(tree, before);
+    }
+    assert_eq!(
+        tree.step(order(Layer::Application, &[2, 1])),
+        Outcome::Accepted
+    );
+    assert_eq!(keys_in_scene(&tree, OUTPUT), [2, 1]);
+    assert_eq!(tree.hit_test(OUTPUT, point), Some(view(1)));
 
     // Session 2 now has only view 2 left.
     assert_eq!(tree.step(close(2)), Outcome::Accepted);
     assert_eq!(keys_in_scene(&tree, OUTPUT), [1]);
+    assert_eq!(keys_in_order(&tree, OUTPUT, Layer::Application), [1]);
     assert_eq!(tree.hit_test(OUTPUT, point), Some(view(1)));
     assert_eq!(tree.view(view(2)), None);
     assert_eq!(tree.session_view_count(session(2)), 0);
+    let before = tree.clone();
+    assert_eq!(
+        tree.step(order(Layer::Application, &[2, 1])),
+        Outcome::Rejected(Rejection::NotAPermutation)
+    );
+    assert_eq!(tree, before);
+    assert_eq!(
+        tree.step(order(Layer::Application, &[1])),
+        Outcome::Accepted
+    );
     Ok(())
 }
 

@@ -12,14 +12,21 @@ use support::{
 #[test]
 fn the_scene_lists_placed_views_bottom_to_top_with_their_rects() -> Checked {
     let mut tree = one_output()?;
+    let bar = Rect::new(0, 0, 800, 40);
     let lower = Rect::new(0, 0, 400, 300);
     let upper = Rect::new(200, 100, 600, 380);
+    // The order of the scene is neither the order of the keys nor the
+    // order of the placements: the shell view, with the lowest key, is
+    // placed first and is on top, and the application view with the
+    // greater key is placed before the other one and is below it.
     accept_all(
         &mut tree,
         [
-            app(1, 1),
+            shell(1, 1),
             app(2, 2),
-            place(1, Layer::Application, lower),
+            app(3, 3),
+            place(1, Layer::Shell, bar),
+            place(3, Layer::Application, lower),
             place(2, Layer::Application, upper),
         ],
     )?;
@@ -27,7 +34,7 @@ fn the_scene_lists_placed_views_bottom_to_top_with_their_rects() -> Checked {
         scene(&tree, OUTPUT),
         [
             Placed {
-                view: view(1),
+                view: view(3),
                 layer: Layer::Application,
                 rect: lower,
             },
@@ -35,6 +42,11 @@ fn the_scene_lists_placed_views_bottom_to_top_with_their_rects() -> Checked {
                 view: view(2),
                 layer: Layer::Application,
                 rect: upper,
+            },
+            Placed {
+                view: view(1),
+                layer: Layer::Shell,
+                rect: bar,
             },
         ]
     );
@@ -222,7 +234,7 @@ fn a_shell_view_is_hit_and_occludes_above_application_views() -> Checked {
 }
 
 #[test]
-fn views_on_another_output_neither_occlude_nor_are_hit() -> Checked {
+fn views_occlude_and_are_hit_only_on_their_own_output() -> Checked {
     let mut tree = two_outputs()?;
     let rect = Rect::new(0, 0, 100, 100);
     accept_all(
@@ -230,6 +242,7 @@ fn views_on_another_output_neither_occlude_nor_are_hit() -> Checked {
         [
             app(1, 1),
             app(2, 1),
+            app(3, 1),
             place(1, Layer::Application, rect),
             place_on(2, SECOND, Layer::Application, rect),
         ],
@@ -241,6 +254,16 @@ fn views_on_another_output_neither_occlude_nor_are_hit() -> Checked {
     assert_eq!(tree.hit_test(SECOND, point), Some(view(2)));
     assert_eq!(keys_in_scene(&tree, OUTPUT), [1]);
     assert_eq!(keys_in_scene(&tree, SECOND), [2]);
+    // A higher view on the second output occludes the view below it there,
+    // and still not the view on the first output.
+    let small = Rect::new(40, 40, 20, 20);
+    accept_all(&mut tree, [place_on(3, SECOND, Layer::Application, small)])?;
+    assert_eq!(tree.is_occluded(view(2), point), Some(true));
+    assert_eq!(tree.is_occluded(view(2), Point::new(10, 10)), Some(false));
+    assert_eq!(tree.is_occluded(view(3), point), Some(false));
+    assert_eq!(tree.is_occluded(view(1), point), Some(false));
+    assert_eq!(tree.hit_test(SECOND, point), Some(view(3)));
+    assert_eq!(tree.hit_test(OUTPUT, point), Some(view(1)));
     Ok(())
 }
 

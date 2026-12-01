@@ -57,12 +57,14 @@ fn registering_the_key_of_a_destroyed_view_again_is_rejected() -> Checked {
 #[test]
 fn a_registration_that_fills_the_session_quota_is_accepted() -> Checked {
     let mut tree = one_output()?;
-    // The quota is 4 views for each session.
-    accept_all(&mut tree, [app(1, 1), app(2, 1), shell(3, 1)])?;
-    assert_eq!(tree.step(app(4, 1)), Outcome::Accepted);
+    // The quota is 4 views for each session. The view of session 2 does
+    // not count toward the quota of session 1.
+    accept_all(&mut tree, [app(1, 2), app(2, 1), app(3, 1), shell(4, 1)])?;
+    assert_eq!(tree.step(app(5, 1)), Outcome::Accepted);
     assert_eq!(tree.session_view_count(session(1)), 4);
+    assert_eq!(tree.session_view_count(session(2)), 1);
     assert_eq!(
-        tree.view(view(4)).map(|view| view.session),
+        tree.view(view(5)).map(|view| view.session),
         Some(session(1))
     );
     Ok(())
@@ -146,10 +148,12 @@ fn quotas_count_the_views_of_each_session_apart() -> Checked {
             app(8, 2),
         ],
     )?;
+    let before = tree.clone();
     assert_eq!(
         tree.step(app(9, 1)),
         Outcome::Rejected(Rejection::SessionQuotaFull)
     );
+    assert_eq!(tree, before);
     assert_eq!(tree.step(app(9, 3)), Outcome::Accepted);
     assert_eq!(tree.session_view_count(session(1)), 4);
     assert_eq!(tree.session_view_count(session(3)), 1);
@@ -187,14 +191,18 @@ fn destroying_a_view_frees_quota_and_closing_a_session_frees_the_tree() -> Check
     };
     let mut tree = tree(&[SIZE], limits)?;
     accept_all(&mut tree, [app(1, 1), app(2, 1), app(3, 1), app(4, 1)])?;
+    let before = tree.clone();
     assert_eq!(
         tree.step(app(5, 1)),
         Outcome::Rejected(Rejection::SessionQuotaFull)
     );
+    assert_eq!(tree, before);
     // The rejected registration did not use key 5.
     accept_all(&mut tree, [destroy(2), app(5, 1)])?;
     assert_eq!(tree.session_view_count(session(1)), 4);
+    let before = tree.clone();
     assert_eq!(tree.step(app(6, 2)), Outcome::Rejected(Rejection::TreeFull));
+    assert_eq!(tree, before);
     accept_all(&mut tree, [close(1), app(6, 2)])?;
     assert_eq!(tree.session_view_count(session(1)), 0);
     assert_eq!(tree.view_count(), 1);
@@ -209,7 +217,9 @@ fn a_rejected_registration_does_not_use_its_key() -> Checked {
     };
     let mut tree = tree(&[Size::new(10, 10)], limits)?;
     accept_all(&mut tree, [app(1, 1), app(2, 2)])?;
+    let before = tree.clone();
     assert_eq!(tree.step(app(9, 3)), Outcome::Rejected(Rejection::TreeFull));
+    assert_eq!(tree, before);
     accept_all(&mut tree, [destroy(1), app(9, 3)])?;
     assert_eq!(
         tree.view(view(9)).map(|view| view.session),

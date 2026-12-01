@@ -65,8 +65,40 @@ fn a_stacking_order_that_mixes_in_a_view_of_another_layer_is_rejected() -> Check
         Outcome::Rejected(Rejection::NotAPermutation)
     );
     assert_eq!(tree, before);
+    // An order of the right length that names the view of the other layer
+    // instead of the layer's own view.
+    for (layer, views) in [(Layer::Application, [2]), (Layer::Shell, [1])] {
+        assert_eq!(
+            tree.step(order(layer, &views)),
+            Outcome::Rejected(Rejection::NotAPermutation),
+            "{layer:?}"
+        );
+        assert_eq!(tree, before);
+    }
     assert_eq!(keys_in_scene(&tree, OUTPUT), [1, 2]);
     Ok(())
+}
+
+#[test]
+fn the_layers_go_from_the_background_at_the_bottom_to_the_trusted_layer_at_the_top() {
+    assert_eq!(
+        Layer::ALL,
+        [
+            Layer::Background,
+            Layer::Application,
+            Layer::Shell,
+            Layer::Overlay,
+            Layer::Trusted,
+        ]
+    );
+    // `Ord` follows the same order, so each layer is below the next one and
+    // the trusted layer is above every other.
+    for (lower, higher) in Layer::ALL.iter().zip(Layer::ALL.iter().skip(1)) {
+        assert!(lower < higher, "{lower:?} and {higher:?}");
+    }
+    for layer in Layer::ALL {
+        assert!(layer <= Layer::Trusted, "{layer:?}");
+    }
 }
 
 #[test]

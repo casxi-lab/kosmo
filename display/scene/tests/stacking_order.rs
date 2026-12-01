@@ -199,7 +199,7 @@ fn a_view_placed_after_a_reorder_goes_on_top_of_its_layer() -> Checked {
 }
 
 #[test]
-fn a_long_order_is_rejected_for_its_length() -> Checked {
+fn a_long_order_is_rejected_and_changes_nothing() -> Checked {
     let mut tree = three_and_a_shell()?;
     let before = tree.clone();
     let long = Input::StackingOrder {

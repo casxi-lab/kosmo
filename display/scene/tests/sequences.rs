@@ -235,9 +235,10 @@ fn probes(scene: &[kosmo_scene::Placed], size: Size) -> Vec<Point> {
 /// The rules of the tree that the queries can read: every placed view is
 /// in the scene of its output once, in the layer of its kind, with a
 /// rectangle that is not empty and lies inside the output; the layers of a
-/// scene only grow from the bottom; the background, overlay and trusted
-/// layers are empty; the limits hold; and hit tests and occlusion agree
-/// with the scene.
+/// scene only grow from the bottom; the stacking order of each layer of an
+/// output holds exactly the views of that layer in the scene, in the same
+/// order; the background, overlay and trusted layers are empty; the limits
+/// hold; and hit tests and occlusion agree with the scene.
 fn check_rules(tree: &ViewTree) -> Checked {
     if tree.view_count() > LIMITS.views {
         return Err(format!("{} views", tree.view_count()));
@@ -255,6 +256,19 @@ fn check_rules(tree: &ViewTree) -> Checked {
         for layer in [Layer::Background, Layer::Overlay, Layer::Trusted] {
             if tree.stacking_order(output, layer) != Some(&[][..]) {
                 return Err(format!("{layer:?} of {output:?} holds a view"));
+            }
+        }
+        for layer in Layer::ALL {
+            let in_scene: Vec<ViewKey> = scene
+                .iter()
+                .filter(|placed| placed.layer == layer)
+                .map(|placed| placed.view)
+                .collect();
+            let order = tree.stacking_order(output, layer);
+            if order != Some(&in_scene[..]) {
+                return Err(format!(
+                    "the order of {layer:?} of {output:?} is {order:?}, its scene {in_scene:?}"
+                ));
             }
         }
         if !scene.is_sorted_by_key(|placed| placed.layer) {

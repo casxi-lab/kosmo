@@ -320,7 +320,9 @@ three are queries, and check that the tree is unchanged after them.
    `a_shell_view_placed_first_stays_above_an_application_view_placed_later`;
    negative: `tests/layers.rs`:
    `a_stacking_order_that_mixes_in_a_view_of_another_layer_is_rejected`.
-   Further tests: `tests/stacking_order.rs`:
+   Further tests: `tests/layers.rs`:
+   `the_layers_go_from_the_background_at_the_bottom_to_the_trusted_layer_at_the_top`;
+   `tests/stacking_order.rs`:
    `every_permutation_of_three_views_is_accepted_and_kept`;
    `tests/scene_queries.rs`:
    `a_shell_view_is_hit_and_occludes_above_application_views`.
@@ -376,6 +378,7 @@ three are queries, and check that the tree is unchanged after them.
    negative: `tests/layers.rs`:
    `a_shell_view_in_the_trusted_layer_is_rejected`. Further tests:
    `tests/layers.rs`:
+   `the_layers_go_from_the_background_at_the_bottom_to_the_trusted_layer_at_the_top`,
    `no_kind_of_view_goes_into_the_background_overlay_or_trusted_layer_placed_or_not`,
    `an_empty_stacking_order_of_a_layer_without_views_is_accepted_and_changes_nothing`;
    `tests/sequences.rs`:
@@ -411,14 +414,15 @@ three are queries, and check that the tree is unchanged after them.
    `a_stacking_order_for_an_unknown_output_is_rejected`,
    `the_current_order_is_accepted_and_changes_nothing`,
    `a_view_placed_after_a_reorder_goes_on_top_of_its_layer`,
-   `a_long_order_is_rejected_for_its_length`; `tests/placement.rs`:
+   `a_long_order_is_rejected_and_changes_nothing`; `tests/placement.rs`:
    `placing_again_in_the_same_layer_keeps_the_place_in_the_stacking_order`,
    `moving_a_view_to_another_output_puts_it_on_top_there`.
 9. Once a view is destroyed, or its session closes, the view, and for a
    closed session every view of the session, is no longer in the scene, in
-   occlusion or in hit tests, and the tree keeps no reference to it; a
-   later decision about it is rejected and changes nothing. Positive:
-   `tests/destruction.rs`:
+   occlusion or in hit tests, and the tree keeps no reference to it: it
+   has left its stacking order, so the views that remain are ordered
+   without it; a later decision about it is rejected and changes nothing.
+   Positive: `tests/destruction.rs`:
    `a_destroyed_view_and_the_views_of_a_closed_session_leave_the_scene_and_hit_tests`;
    negative: `tests/destruction.rs`: `placing_a_destroyed_view_is_rejected`.
    Further tests: `tests/destruction.rs`:
@@ -438,7 +442,7 @@ three are queries, and check that the tree is unchanged after them.
     `a_registered_view_that_is_not_placed_is_not_in_the_scene`. Further
     tests: `tests/scene_queries.rs`: `the_same_tree_gives_the_same_scene`,
     `an_unknown_output_has_an_empty_scene_and_no_hits`,
-    `views_on_another_output_neither_occlude_nor_are_hit`.
+    `views_occlude_and_are_hit_only_on_their_own_output`.
 11. A view is occluded at a point exactly when a view placed higher on the
     same output has a rectangle that holds the point; occlusion reads only
     rectangles and the order, never pixels or opacity. Positive:
@@ -447,7 +451,7 @@ three are queries, and check that the tree is unchanged after them.
     `a_point_covered_only_by_lower_views_or_by_none_is_not_occluded`.
     Further tests: `tests/scene_queries.rs`:
     `a_shell_view_is_hit_and_occludes_above_application_views`,
-    `views_on_another_output_neither_occlude_nor_are_hit`;
+    `views_occlude_and_are_hit_only_on_their_own_output`;
     `tests/destruction.rs`:
     `a_destroyed_view_no_longer_occludes_the_views_below_it`;
     `tests/sequences.rs`:
@@ -476,10 +480,12 @@ sequences reach all nine reasons;
 `the_rules_of_the_tree_hold_after_every_step_of_a_generated_sequence`
 checks after every step that each placed view is in the scene of its
 output once, in the layer of its kind, with a rectangle that is not empty
-and lies inside the output, that the background, overlay and trusted
-layers are empty, that the limits hold, and that hit tests and occlusion
-agree with the scene at the corners of each rectangle and of the output
-and at the pixels just outside them; and
+and lies inside the output, that the stacking order of each layer of each
+output holds exactly the views of that layer in the scene, in the same
+order, that the background, overlay and trusted layers are empty, that
+the limits hold, and that hit tests and occlusion agree with the scene at
+the corners of each rectangle and of the output and at the pixels just
+outside them; and
 `the_same_inputs_give_the_same_outcomes_and_the_same_scene` runs each
 sequence twice. The sequences are samples from a generator, not an
 exhaustive enumeration of the states of the tree.
