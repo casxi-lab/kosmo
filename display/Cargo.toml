@@ -6,7 +6,7 @@ resolver = "3"
 members = ["types"]
 
 [workspace.package]
-version = "0.1.0-dev.1"
+version = "0.1.0"
 edition = "2024"
 license = "MIT"
 rust-version = "1.99"
