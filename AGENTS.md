@@ -54,7 +54,8 @@
   `framework/` and `desktop/`, each with its own `Cargo.lock`, and the
   repository tasks are the separate `xtask/` workspace, as the source layout in
   `docs/architecture.md` describes. So far `display/`, with the shared types
-  `kosmo-types`, `framework/`, with the libraries `kosmo-math-model`,
+  `kosmo-types` and the view tree `kosmo-scene`, `framework/`, with the
+  libraries `kosmo-math-model`,
   `kosmo-jobs`, `kosmo-render`, `kosmo-platform`, `kosmo-testkit`,
   `kosmo-text`, `kosmo-math-kalyx`, `kosmo-ui`, `kosmo-backend-headless`,
   `kosmo-controls`, `kosmo-math-controls` and `kosmo-scratchpad` and the
