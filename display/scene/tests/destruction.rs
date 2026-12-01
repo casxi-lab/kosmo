@@ -153,10 +153,10 @@ fn destroying_a_view_keeps_the_order_of_the_views_that_remain() -> Checked {
 #[test]
 fn closing_a_session_keeps_the_order_of_the_views_that_remain() -> Checked {
     let mut tree = three_reordered()?;
-    // Session 3 has the view in the middle.
-    accept_all(&mut tree, [close(3)])?;
-    assert_eq!(keys_in_order(&tree, OUTPUT, Layer::Application), [2, 1]);
-    assert_eq!(keys_in_scene(&tree, OUTPUT), [2, 1]);
+    // Session 2 has the view at the bottom.
+    accept_all(&mut tree, [close(2)])?;
+    assert_eq!(keys_in_order(&tree, OUTPUT, Layer::Application), [3, 1]);
+    assert_eq!(keys_in_scene(&tree, OUTPUT), [3, 1]);
     Ok(())
 }
 

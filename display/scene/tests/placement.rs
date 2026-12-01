@@ -215,6 +215,33 @@ fn placing_again_in_the_same_layer_keeps_the_place_in_the_stacking_order() -> Ch
 }
 
 #[test]
+fn placing_again_in_the_same_layer_keeps_a_place_in_the_middle_or_at_the_top() -> Checked {
+    // Ordered 2, 3, 1 from the bottom: view 3 is in the middle and view 1
+    // on top.
+    let mut tree = three_reordered()?;
+    let moved = Rect::new(5, 5, 50, 50);
+    for key in [3, 1] {
+        assert_eq!(
+            tree.step(place(key, Layer::Application, moved)),
+            Outcome::Accepted
+        );
+        assert_eq!(
+            keys_in_order(&tree, OUTPUT, Layer::Application),
+            [2, 3, 1],
+            "view {key}"
+        );
+        assert_eq!(
+            tree.view(view(key))
+                .and_then(|view| view.placement)
+                .map(|placement| placement.rect),
+            Some(moved)
+        );
+    }
+    assert_eq!(keys_in_scene(&tree, OUTPUT), [2, 3, 1]);
+    Ok(())
+}
+
+#[test]
 fn moving_a_view_to_another_output_puts_it_on_top_there() -> Checked {
     let mut tree = two_outputs()?;
     let small = Rect::new(0, 0, 100, 100);

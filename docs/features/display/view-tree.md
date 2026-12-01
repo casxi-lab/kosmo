@@ -427,6 +427,7 @@ three are queries, and check that the tree is unchanged after them.
    `a_view_placed_after_a_reorder_goes_on_top_of_its_layer`,
    `a_long_order_is_rejected_and_changes_nothing`; `tests/placement.rs`:
    `placing_again_in_the_same_layer_keeps_the_place_in_the_stacking_order`,
+   `placing_again_in_the_same_layer_keeps_a_place_in_the_middle_or_at_the_top`,
    `moving_a_view_to_another_output_puts_it_on_top_there`,
    `moving_a_view_to_another_output_keeps_the_order_of_the_views_that_remain`.
 9. Once a view is destroyed, or its session closes, the view, and for a
