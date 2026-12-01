@@ -8,8 +8,9 @@
 //! outer layer of the server registers views as clients create them,
 //! turns each decision of the policy into an [`Input`], passes it to
 //! [`ViewTree::step`] and counts the rejections that come back. The
-//! compositor reads the tree only through queries of `&self`: the scene of
-//! an output, hit tests and occlusion.
+//! compositor and the other modules of the server read the tree only
+//! through queries of `&self`: the scene of an output, hit tests and
+//! occlusion.
 //!
 //! - Layers: every output has the five [`Layer`]s, from the bottom
 //!   background, application, shell, overlay and trusted. A view of a

@@ -133,9 +133,10 @@ is free again. `view_count` and `session_view_count` give the counts.
 
 ## Placement
 
-`Input::Place { view, output, layer, rect }` is a placement decision of the
-window policy: `view` goes into `layer` of `output` and covers the pixels
-of `rect` there.
+`Input::Place { view, output, layer, rect }` carries a placement decision
+of the window policy, which names a view, a layer and a rectangle; the
+outer layer passes the decision on with the output that it is for. `view`
+goes into `layer` of `output` and covers the pixels of `rect` there.
 
 Geometry is in whole pixels of an output, with the origin at its top-left
 pixel, `x` growing to the right and `y` growing down. A `Rect` holds the
@@ -230,7 +231,8 @@ views, never pixels or opacity.
 anything changes, so a rejected input leaves the tree exactly as it was.
 `ViewTree` is `Clone` and `Eq`, so a test compares the tree after a
 rejected step with a copy taken before it. The tree keeps no count of
-rejections: the outer layer counts those it gets back.
+rejections: the outer layer of the trusted core counts those it gets back,
+so the decisions that the view tree rejects are counted there.
 
 | Reason | Input | When |
 | --- | --- | --- |
@@ -267,12 +269,12 @@ The tree holds at most `views` views, and its stacking orders hold each
 placed view once, so no collection grows beyond the limits and the outputs
 that the tree was built with, and the work of a step is bounded by them.
 Building a tree reserves no room, so the largest limits, `usize::MAX`, are
-accepted. Besides its views, their placements and the orders, the tree
-keeps only the greatest view key registered so far: no counters, no clock
-and no history. The same inputs always give the same outcomes and the same
-scene, and no input makes the tree panic: its arithmetic cannot overflow,
-and it neither unwraps a value that comes from an input nor indexes out of
-bounds.
+accepted. Besides the outputs and limits it was built with, its views,
+their placements and the orders, the tree keeps only the greatest view key
+registered so far: no counters, no clock and no history. The same inputs
+always give the same outcomes and the same scene, and no input makes the
+tree panic: its arithmetic cannot overflow, and it neither unwraps a value
+that comes from an input nor indexes out of bounds.
 
 ## Limits
 
@@ -299,6 +301,10 @@ bounds.
 - No display server uses the tree yet: the outer layer that registers
   views and passes decisions on, the window policy module `kosmo-wm` and
   the compositor are planned.
+- Level A1 in the [components](../../architecture.md#components) table asks
+  pure state machines for a bounded exhaustive enumeration of their states
+  instead of fuzz tests. The view tree does not have one yet; the generated
+  sequences of its tests are samples and do not stand in for it.
 
 ## Requirements
 
@@ -403,7 +409,9 @@ three are queries, and check that the tree is unchanged after them.
    exactly a permutation of the views placed in that layer of that output;
    any other order is rejected and changes nothing. A view placed for the
    first time, or moved to another output or layer, goes on top of its
-   layer. Positive: `tests/stacking_order.rs`:
+   layer; a view placed again in the same layer of the same output keeps
+   its place in the stacking order and only takes the new rectangle.
+   Positive: `tests/stacking_order.rs`:
    `a_permutation_of_a_layer_reorders_the_scene`; negative:
    `tests/stacking_order.rs`:
    `a_stacking_order_that_leaves_out_a_placed_view_is_rejected`. Further
