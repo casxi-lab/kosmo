@@ -7,7 +7,7 @@ mod support;
 use kosmo_scene::{Layer, Limits, Outcome, OutputKey, Placement, Rect, Rejection, Size};
 use support::{
     Checked, FULL, OUTPUT, SECOND, accept_all, app, destroy, keys_in_order, keys_in_scene,
-    one_output, place, place_on, scene, shell, tree, two_outputs, view,
+    one_output, place, place_on, scene, shell, three_reordered, tree, two_outputs, view,
 };
 
 #[test]
@@ -245,6 +245,17 @@ fn moving_a_view_to_another_output_puts_it_on_top_there() -> Checked {
     )?;
     assert_eq!(keys_in_scene(&tree, OUTPUT), [2, 3, 1]);
     assert_eq!(keys_in_scene(&tree, SECOND), []);
+    Ok(())
+}
+
+#[test]
+fn moving_a_view_to_another_output_keeps_the_order_of_the_views_that_remain() -> Checked {
+    let mut tree = three_reordered()?;
+    let rect = Rect::new(0, 0, 100, 100);
+    accept_all(&mut tree, [place_on(2, SECOND, Layer::Application, rect)])?;
+    assert_eq!(keys_in_order(&tree, OUTPUT, Layer::Application), [3, 1]);
+    assert_eq!(keys_in_scene(&tree, OUTPUT), [3, 1]);
+    assert_eq!(keys_in_scene(&tree, SECOND), [2]);
     Ok(())
 }
 

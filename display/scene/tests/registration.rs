@@ -229,6 +229,22 @@ fn a_rejected_registration_does_not_use_its_key() -> Checked {
 }
 
 #[test]
+fn a_view_registered_for_the_key_of_a_closed_session_is_accepted() -> Checked {
+    let mut tree = one_output()?;
+    accept_all(&mut tree, [app(1, 1), app(2, 1), close(1)])?;
+    assert_eq!(tree.session_view_count(session(1)), 0);
+    // The tree does not remember closed sessions: keeping their keys apart
+    // is up to the outer layer.
+    assert_eq!(tree.step(app(3, 1)), Outcome::Accepted);
+    assert_eq!(tree.session_view_count(session(1)), 1);
+    assert_eq!(
+        tree.view(view(3)).map(|view| view.session),
+        Some(session(1))
+    );
+    Ok(())
+}
+
+#[test]
 fn the_key_is_checked_before_the_quota_and_the_quota_before_the_limit() -> Checked {
     let limits = Limits {
         views: 2,

@@ -193,8 +193,8 @@ every output and in every layer, placed or not. It is always accepted, and
 for a session without views it changes nothing.
 
 A view that leaves the tree leaves its stacking order, the scene, hit
-tests and occlusion, and the tree keeps no reference to it; the views of
-other sessions keep their order. Later inputs about it are rejected: a
+tests and occlusion, and the tree keeps no reference to it; the views
+that remain keep their order. Later inputs about it are rejected: a
 placement or a destruction with `UnknownView`, a stacking order that names
 it with `NotAPermutation`. `view` returns `None` for it, and `is_occluded`
 too.
@@ -345,7 +345,8 @@ three are queries, and check that the tree is unchanged after them.
    tests: `tests/registration.rs`: `a_live_key_registered_again_is_rejected`,
    `a_key_below_the_greatest_registered_key_is_rejected_even_if_never_used`,
    `after_the_largest_key_no_view_can_be_registered`,
-   `a_rejected_registration_does_not_use_its_key`.
+   `a_rejected_registration_does_not_use_its_key`,
+   `a_view_registered_for_the_key_of_a_closed_session_is_accepted`.
 3. A session has at most as many views as the quota that the tree was
    built with: a registration that fills the quota is accepted, and one
    more is rejected and changes nothing. Positive: `tests/registration.rs`:
@@ -424,7 +425,8 @@ three are queries, and check that the tree is unchanged after them.
    `a_view_placed_after_a_reorder_goes_on_top_of_its_layer`,
    `a_long_order_is_rejected_and_changes_nothing`; `tests/placement.rs`:
    `placing_again_in_the_same_layer_keeps_the_place_in_the_stacking_order`,
-   `moving_a_view_to_another_output_puts_it_on_top_there`.
+   `moving_a_view_to_another_output_puts_it_on_top_there`,
+   `moving_a_view_to_another_output_keeps_the_order_of_the_views_that_remain`.
 9. Once a view is destroyed, or its session closes, the view, and for a
    closed session every view of the session, is no longer in the scene, in
    occlusion or in hit tests, and the tree keeps no reference to it: it
@@ -435,6 +437,8 @@ three are queries, and check that the tree is unchanged after them.
    negative: `tests/destruction.rs`: `placing_a_destroyed_view_is_rejected`.
    Further tests: `tests/destruction.rs`:
    `every_decision_about_a_destroyed_view_or_a_view_of_a_closed_session_is_rejected`,
+   `destroying_a_view_keeps_the_order_of_the_views_that_remain`,
+   `closing_a_session_keeps_the_order_of_the_views_that_remain`,
    `a_destroyed_view_no_longer_occludes_the_views_below_it`,
    `closing_a_session_removes_its_views_on_every_layer_and_output_and_keeps_the_others`,
    `destroying_an_unknown_view_is_rejected`,

@@ -8,7 +8,7 @@ use kosmo_scene::{Layer, Limits, Outcome, Point, Rect, Rejection};
 use support::{
     Checked, FULL, OUTPUT, SECOND, SECOND_SIZE, SIZE, accept_all, app, close, destroy,
     keys_in_order, keys_in_scene, one_output, order, order_on, place, place_on, session, shell,
-    tree, view,
+    three_reordered, tree, view,
 };
 
 #[test]
@@ -52,7 +52,13 @@ fn a_destroyed_view_and_the_views_of_a_closed_session_leave_the_scene_and_hit_te
     assert_eq!(keys_in_scene(&tree, OUTPUT), [2, 1]);
     assert_eq!(tree.hit_test(OUTPUT, point), Some(view(1)));
 
-    // Session 2 now has only view 2 left.
+    // Session 2 now has only view 2 left. It goes back on top, so that its
+    // close shows in the hit test.
+    assert_eq!(
+        tree.step(order(Layer::Application, &[1, 2])),
+        Outcome::Accepted
+    );
+    assert_eq!(tree.hit_test(OUTPUT, point), Some(view(2)));
     assert_eq!(tree.step(close(2)), Outcome::Accepted);
     assert_eq!(keys_in_scene(&tree, OUTPUT), [1]);
     assert_eq!(keys_in_order(&tree, OUTPUT, Layer::Application), [1]);
@@ -132,6 +138,25 @@ fn every_decision_about_a_destroyed_view_or_a_view_of_a_closed_session_is_reject
         tree.step(order(Layer::Application, &[3])),
         Outcome::Accepted
     );
+    Ok(())
+}
+
+#[test]
+fn destroying_a_view_keeps_the_order_of_the_views_that_remain() -> Checked {
+    let mut tree = three_reordered()?;
+    accept_all(&mut tree, [destroy(2)])?;
+    assert_eq!(keys_in_order(&tree, OUTPUT, Layer::Application), [3, 1]);
+    assert_eq!(keys_in_scene(&tree, OUTPUT), [3, 1]);
+    Ok(())
+}
+
+#[test]
+fn closing_a_session_keeps_the_order_of_the_views_that_remain() -> Checked {
+    let mut tree = three_reordered()?;
+    // Session 3 has the view in the middle.
+    accept_all(&mut tree, [close(3)])?;
+    assert_eq!(keys_in_order(&tree, OUTPUT, Layer::Application), [2, 1]);
+    assert_eq!(keys_in_scene(&tree, OUTPUT), [2, 1]);
     Ok(())
 }
 

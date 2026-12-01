@@ -114,6 +114,28 @@ pub fn close(session: u64) -> Input {
     }
 }
 
+/// A tree with both outputs and the application views 1, 2 and 3, of the
+/// sessions 1, 2 and 3, placed in this order on the first output at the
+/// same rectangle and then ordered 2, 3, 1 from the bottom: neither the
+/// order of the keys nor the order of the placements.
+pub fn three_reordered() -> Checked<ViewTree> {
+    let mut tree = two_outputs()?;
+    let rect = Rect::new(0, 0, 100, 100);
+    accept_all(
+        &mut tree,
+        [
+            app(1, 1),
+            app(2, 2),
+            app(3, 3),
+            place(1, Layer::Application, rect),
+            place(2, Layer::Application, rect),
+            place(3, Layer::Application, rect),
+            order(Layer::Application, &[2, 3, 1]),
+        ],
+    )?;
+    Ok(tree)
+}
+
 /// Steps `tree` through `inputs`, which must all be accepted; the first
 /// one that is not is an error.
 pub fn accept_all(tree: &mut ViewTree, inputs: impl IntoIterator<Item = Input>) -> Checked {
