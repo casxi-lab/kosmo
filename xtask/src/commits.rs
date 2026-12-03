@@ -276,6 +276,42 @@ mod tests {
         assert!(problem("fixup!docs: no space").is_some());
     }
 
+    /// Runs `.githooks/commit-msg` with `sh` in the C locale on `message` in
+    /// this crate's ignored build directory, and says whether it passes.
+    fn hook_passes(name: &str, message: &str) -> bool {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("commits-test-hook-{name}-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("COMMIT_EDITMSG");
+        fs::write(&file, message).unwrap();
+        let hook = Path::new(env!("CARGO_MANIFEST_DIR")).join("../.githooks/commit-msg");
+        let status = Command::new("sh")
+            .arg(&hook)
+            .arg(&file)
+            .env("LC_ALL", "C")
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
+        let _ = fs::remove_dir_all(&dir);
+        status.success()
+    }
+
+    #[test]
+    fn the_hook_counts_the_characters_of_a_header_as_the_step_does() {
+        // Characters of one to four bytes in UTF-8, at the limit and one
+        // over it: the hook counts characters in any locale, as the step does.
+        for (name, character) in [("one", "a"), ("two", "ξ"), ("three", "中"), ("four", "𝑥")] {
+            for count in [66, 67] {
+                let message = format!("docs: {}\n", character.repeat(count));
+                let passes = count == 66;
+                assert_eq!(problem(&message).is_none(), passes, "{name} {count}");
+                let hook = hook_passes(&format!("{name}-{count}"), &message);
+                assert_eq!(hook, passes, "{name} {count}");
+            }
+        }
+    }
+
     #[test]
     fn skips_comment_and_blank_lines_before_the_header() {
         let message = "# Please enter the commit message\n\n \t\r\ndocs: describe it\n# trailing";
