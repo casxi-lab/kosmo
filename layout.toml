@@ -156,6 +156,13 @@ export = false
 pure-core = true
 publish = false
 
+[crates.kosmo-focus]
+path = "display/focus"
+layer = "D1"
+export = false
+pure-core = true
+publish = false
+
 [crates.kosmo-math-model]
 path = "framework/math-model"
 layer = "F0"
