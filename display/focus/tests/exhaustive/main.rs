@@ -17,6 +17,21 @@
 //! state of its own and is written from the rules, not from the core's
 //! code. A violation fails with the path of actions that reaches it.
 //!
+//! The vectors: `tests/vectors/exhaustive.tsv` holds one row for each
+//! transition, in the order in which the exploration walks them, with the
+//! tokens of its action, of its outcome and of the observable state that it
+//! reaches, so that the run can be replayed without this code, as
+//! [`vectors`] describes. The ignored test `write_vectors` writes the file;
+//! run from the repository root:
+//!
+//! ```sh
+//! cargo test --locked --manifest-path display/Cargo.toml -p kosmo-focus --test exhaustive -- --ignored write_vectors
+//! ```
+//!
+//! Every other run of the test computes the vectors again in memory and
+//! compares them with the file byte for byte, and fails when the file is
+//! missing.
+//!
 //! The test uses no threads and no clock, and the number of cases comes
 //! from the named constants of the scope.
 
@@ -24,6 +39,8 @@ mod model;
 mod record;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+use std::fs;
 
 use kosmo_focus::{
     Focus, Input, Limits, Outcome, Output, ReservedKey, ReservedKind, SessionKey, StopDecision,
@@ -84,7 +101,7 @@ const LIMITS: Limits = Limits {
 
 /// A root of the exploration.
 pub struct Root {
-    /// The root's name: `A` or `B`.
+    /// The root's name in the vectors: `A` or `B`.
     pub name: &'static str,
     /// The epoch of the core.
     pub epoch: u64,
@@ -840,6 +857,83 @@ fn explore_all() -> Checked<Vec<Exploration>> {
     ROOTS.iter().map(explore).collect()
 }
 
+/// The directory of the vectors.
+const VECTOR_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/vectors");
+/// The file of the vectors.
+const VECTORS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/vectors/exhaustive.tsv");
+/// The header line of the vectors.
+const HEADER: &str = "id\troot\tfrom\tinput\toutputs\tto\tobserved";
+
+/// The vectors of `explorations`: UTF-8 text with LF line ends and no
+/// comments, the header line and then one line for each transition, those
+/// of each root in the order in which the exploration walks them and the
+/// roots in their order. A line has seven columns separated by tabs:
+///
+/// - `id`: the line's number among the transitions, from 1;
+/// - `root`: the root's name, `A` or `B`;
+/// - `from`: the number of the state that the transition starts from,
+///   within its root, the root being 0;
+/// - `input`: the token of the action, as [`action_token`] writes it;
+/// - `outputs`: the tokens of the outcome, as `Seen::tokens` writes them;
+/// - `to`: the number of the state that the transition reaches;
+/// - `observed`: the observable state that it reaches, read through the
+///   core's queries, as `Observed::tokens` writes it.
+///
+/// States are numbered within each root in the order in which they are
+/// first reached, so the first line of a root whose `to` is a state is the
+/// line that reaches it first, and following `from` back through such lines
+/// gives the path of actions that reaches the state from the root.
+fn vectors(explorations: &[Exploration]) -> Checked<String> {
+    let actions = actions();
+    let mut text = format!("{HEADER}\n");
+    let mut id = 0;
+    for exploration in explorations {
+        for transition in &exploration.transitions {
+            id += 1;
+            writeln!(
+                text,
+                "{id}\t{}\t{}\t{}\t{}\t{}\t{}",
+                exploration.root.name,
+                transition.from,
+                action_token(actions[transition.action]),
+                transition.seen.tokens(),
+                transition.to,
+                transition.observed.tokens()
+            )
+            .map_err(|error| error.to_string())?;
+        }
+    }
+    Ok(text)
+}
+
+/// Compares the file `file` with the vectors `computed` byte for byte. A
+/// difference fails with the first line that differs, its number from 1
+/// and the line in both.
+fn compare(file: &[u8], computed: &str) -> Checked {
+    if file == computed.as_bytes() {
+        return Ok(());
+    }
+    let file = String::from_utf8_lossy(file);
+    let mut old = file.split_inclusive('\n');
+    let mut new = computed.split_inclusive('\n');
+    for number in 1.. {
+        match (new.next(), old.next()) {
+            (Some(a), Some(b)) if a == b => {}
+            (a, b) => {
+                let shown = |line: Option<&str>| {
+                    line.map_or("the end".to_string(), |line| format!("{line:?}"))
+                };
+                return Err(format!(
+                    "{VECTORS}: line {number} is {} computed and {} in the file",
+                    shown(a),
+                    shown(b)
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn the_actions_are_the_thirty_of_the_scope_in_their_fixed_order() {
     let tokens: Vec<String> = actions().into_iter().map(action_token).collect();
@@ -974,4 +1068,53 @@ fn the_exploration_is_the_same_twice() -> Checked {
         assert_eq!(first.transitions, second.transitions);
     }
     Ok(())
+}
+
+#[test]
+fn the_first_line_that_reaches_a_state_is_the_end_of_its_path() -> Checked {
+    for exploration in explore_all()? {
+        let mut reached = BTreeSet::from([0]);
+        for transition in &exploration.transitions {
+            if reached.insert(transition.to) {
+                assert_eq!(transition.to, reached.len() - 1);
+                assert_eq!(
+                    exploration.reached_by[transition.to],
+                    Some((transition.from, transition.action))
+                );
+            }
+        }
+        assert_eq!(reached.len(), exploration.states.len());
+    }
+    Ok(())
+}
+
+#[test]
+fn the_vectors_are_those_of_the_exploration_byte_for_byte() -> Checked {
+    let computed = vectors(&explore_all()?)?;
+    let file = fs::read(VECTORS).map_err(|error| {
+        format!("{VECTORS}: {error}; the ignored test write_vectors writes the file")
+    })?;
+    compare(&file, &computed)?;
+    // The file has the header and one line for each transition of each
+    // root.
+    let text = String::from_utf8(file).map_err(|error| error.to_string())?;
+    let mut lines = text.lines();
+    assert_eq!(lines.next(), Some(HEADER));
+    let roots: Vec<&str> = lines
+        .map(|line| line.split('\t').nth(1).unwrap_or_default())
+        .collect();
+    assert_eq!(roots.len(), ALL_TRANSITIONS);
+    for (root, transitions) in ROOTS.iter().zip(TRANSITIONS) {
+        let lines = roots.iter().filter(|name| **name == root.name).count();
+        assert_eq!(lines, transitions, "root {}", root.name);
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "writes the vectors; run it after a change of the focus core's behaviour or of the scope"]
+fn write_vectors() -> Checked {
+    let text = vectors(&explore_all()?)?;
+    fs::create_dir_all(VECTOR_DIR).map_err(|error| format!("{VECTOR_DIR}: {error}"))?;
+    fs::write(VECTORS, text).map_err(|error| format!("{VECTORS}: {error}"))
 }
