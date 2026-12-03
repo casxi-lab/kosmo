@@ -25,7 +25,8 @@ test support `kosmo-testkit` only with its feature `call-probes`, the basic
 controls (labels, lists with their items, scroll views and stacks of rows and
 columns) in `kosmo-controls`, the one-line formula editing control and the
 result view in `kosmo-math-controls`, the view tree of the display server in
-`kosmo-scene`, part of
+`kosmo-scene`, its focus routing, with the reserved key table and the
+server's part of the stop key's short press, in `kosmo-focus`, part of
 the shared types in `kosmo-types`: fixed-point geometry, logical time, the focus
 generation and epoch, the keyboard event records, pixel formats, buffer
 descriptions with the conversion of pixels between them, and damage regions, and
@@ -879,8 +880,8 @@ allowlist that the workspace's `lock-allowlist` names; the deps step of
 licenses and build scripts of the packages.
 
 Crates and workspaces appear with their first code. So far `display/` exists,
-with the shared types `kosmo-types` and the view tree `kosmo-scene`,
-`framework/`, with the libraries
+with the shared types `kosmo-types`, the view tree `kosmo-scene` and the
+focus routing `kosmo-focus`, `framework/`, with the libraries
 `kosmo-math-model`, `kosmo-jobs`, `kosmo-render`, `kosmo-platform`,
 `kosmo-testkit`, `kosmo-text`, `kosmo-math-kalyx`, `kosmo-ui`,
 `kosmo-backend-headless`, `kosmo-controls`, `kosmo-math-controls`, which
@@ -4281,7 +4282,7 @@ A component is a unit with its own role, contract and level.
 | One-line calculator | `kosmo-calc` | Application | A0 | [One-line calculator](features/desktop/calculator.md); tests in `desktop/calc/src/`, `desktop/calc/tests/` and, for `kosmo calc`, `desktop/kosmo/src/calculator.rs` and `desktop/kosmo/tests/calculator.rs` |
 | Display protocol v0 (provisional) codec and conformance-suite skeleton | `kosmo-proto`, `kosmo-proto-conformance` | Parsing of untrusted input | A1, with fuzz tests | `planned` |
 | View tree and stacking order | `kosmo-scene` | Trusted-core pure core | A1 | [View tree](features/display/view-tree.md); tests in `display/scene/src/` and `display/scene/tests/`; bounded exhaustive enumeration `planned` |
-| Focus routing and focus generation (with the server part of the stop key's short press) | `kosmo-focus` | Trusted-core pure core | A1 | `planned` |
+| Focus routing and focus generation (with the server part of the stop key's short press) | `kosmo-focus` | Trusted-core pure core | A1 | [Focus routing](features/display/focus.md); the examples of the crate documentation in `display/focus/src/`, tests in `display/focus/tests/`, and the bounded exhaustive enumeration in `display/focus/tests/exhaustive/` with its frozen vectors in `display/focus/tests/vectors/` |
 | Surface and buffer lifecycle | `kosmo-surface` | Trusted-core pure core | A1 | `planned` |
 | Software compositing | `kosmo-compositor` | Presentation | A0 | `planned` |
 | Session and device ports | `kosmo-server` | Port | A1, with fuzz tests of inbound messages | `planned` |
