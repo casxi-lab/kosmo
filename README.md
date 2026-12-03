@@ -106,11 +106,18 @@ layout table `layout.toml` and three product workspaces. The `display/`
 workspace has `kosmo-types`, the shared types of the framework and the display
 server: fixed-point geometry, logical time, focus generations and epochs,
 keyboard event records, pixel formats, buffer descriptions with the conversion
-of pixels between them, and damage regions. It also has `kosmo-scene`, the
-[view tree](docs/features/display/view-tree.md) of the display server, a pure
-core that keeps the views of each output in five layers, rejects the window
-policy's decisions that break the placement constraints and answers hit tests
-from the rectangles and the order of the views; no display server uses it yet.
+of pixels between them, and damage regions. It also has two pure cores of
+the display server: `kosmo-scene`, the
+[view tree](docs/features/display/view-tree.md), which keeps the views of each
+output in five layers, rejects the window policy's decisions that break the
+placement constraints and answers hit tests from the rectangles and the order
+of the views, and `kosmo-focus`, the
+[focus routing](docs/features/display/focus.md), which keeps the holder of
+focus and the focus generation, delivers key events only to the holder,
+releases the keys it has pressed when focus leaves it, and looks up device
+records in the reserved key table, where a press of the stop key gives a
+decision to stop the jobs of the foreground session; no display server uses
+them yet.
 The `framework/` workspace has the
 libraries `kosmo-math-model`, which holds
 [one-line formula input](docs/features/math/one-line-editing.md) while you edit
@@ -192,6 +199,7 @@ cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-backend-headle
 cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-testkit
 cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-sdk
 cargo test --locked --manifest-path display/Cargo.toml -p kosmo-scene
+cargo test --locked --manifest-path display/Cargo.toml -p kosmo-focus
 cargo test --locked --manifest-path display/Cargo.toml -p kosmo-types
 cargo xtask check
 ```
@@ -200,7 +208,7 @@ The first runs two derivatives and lists the history in the terminal; without
 the pipe, `cargo run --quiet --locked --manifest-path desktop/Cargo.toml -p kosmo`
 reads the lines that you type. The second prints `kosmo` and its version. The
 third runs the one-line calculator on the headless backend until it is idle
-and writes its view model record. The next seventeen run the tests of the
+and writes its view model record. The next eighteen run the tests of the
 terminal, of the one-line calculator, with its event scripts, their
 expected records and the queries of its accessibility tree, which need
 the call probes and test hooks that its two features turn on, of the
@@ -217,8 +225,10 @@ formula editing control and the pixel goldens of the result view,
 of the headless backend with its test hooks, the conformance
 suite, the shell and the script runner, of the event scripts, the pixel
 digests and the call probes of the test support, of the facade, of the
-view tree, with its generated input sequences, and of the
-shared types, and the last runs the repository checks. No version has
+view tree, with its generated input sequences, of the focus routing, with
+its generated input sequences and its bounded exhaustive test, which
+compares its frozen vectors byte for byte, and of the shared types, and the
+last runs the repository checks. No version has
 been released yet: a release is a tagged commit, and the version that
 `main` shows is not a release until it is tagged.
 
