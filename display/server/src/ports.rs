@@ -804,3 +804,21 @@ pub trait StopPort {
     /// Non-blockingly appends pending [`StopReport`]s to `out` and returns the count appended.
     fn take_reports(&mut self, out: &mut Vec<StopReport>) -> usize;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn display_mode_frame_period_rounds_to_nearest_ns() {
+        let mode = |refresh_mhz| DisplayMode {
+            width: 800,
+            height: 480,
+            refresh_mhz,
+        };
+        assert_eq!(mode(60_000).frame_period_ns(), Some(16_666_667));
+        assert_eq!(mode(59_940).frame_period_ns(), Some(16_683_350));
+        assert_eq!(mode(120_000).frame_period_ns(), Some(8_333_333));
+        assert_eq!(mode(0).frame_period_ns(), None);
+    }
+}
