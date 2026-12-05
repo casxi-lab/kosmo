@@ -153,7 +153,7 @@ const UNUSED_OFFER: InterfaceOffer = InterfaceOffer {
 };
 
 /// Fixed-capacity inline list of offered interfaces in `Session.Welcome` (`<= MAX_INTERFACES`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug)]
 pub struct InterfaceList {
     items: [InterfaceOffer; MAX_INTERFACES],
     len: usize,
@@ -209,6 +209,20 @@ impl InterfaceList {
 impl Default for InterfaceList {
     fn default() -> InterfaceList {
         InterfaceList::new()
+    }
+}
+
+impl PartialEq for InterfaceList {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+impl Eq for InterfaceList {}
+
+impl core::hash::Hash for InterfaceList {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        self.as_slice().hash(state);
     }
 }
 
@@ -306,7 +320,7 @@ impl From<DamageRect> for RawDamageRect {
 const UNUSED_RECT: RawDamageRect = RawDamageRect::new(0, 0, 0, 0);
 
 /// Fixed-capacity inline damage rectangle array in `Surface.Commit` (`<= MAX_DAMAGE`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug)]
 pub struct DamageRectList {
     rects: [RawDamageRect; MAX_DAMAGE],
     len: usize,
@@ -363,6 +377,20 @@ impl DamageRectList {
 impl Default for DamageRectList {
     fn default() -> DamageRectList {
         DamageRectList::new()
+    }
+}
+
+impl PartialEq for DamageRectList {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+impl Eq for DamageRectList {}
+
+impl core::hash::Hash for DamageRectList {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        self.as_slice().hash(state);
     }
 }
 

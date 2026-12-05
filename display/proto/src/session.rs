@@ -26,7 +26,11 @@ pub struct ObjectEntry {
 
 const UNUSED_SLOT: Option<ObjectEntry> = None;
 
-/// Fixed-capacity stack-allocated object table mapping live object IDs to `(InterfaceId, version)`.
+/// Fixed-capacity stack-allocated object table (`MAX_SESSION_OBJECTS = 32`) mapping live object
+/// IDs to `(InterfaceId, version)`.
+///
+/// `last_client_id` advances only when a new client object is successfully allocated into the
+/// table; a rejected call that does not insert an object does not consume or advance `last_client_id`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ObjectTable {
     entries: [Option<ObjectEntry>; MAX_SESSION_OBJECTS],
@@ -198,6 +202,10 @@ impl SessionRole {
 }
 
 /// Resource limits for a session.
+///
+/// Note that [`SessionNegotiator`] stores live surfaces and buffers in fixed `[Option<...>; 32]`
+/// backing arrays (and [`ObjectTable`] holds up to `MAX_SESSION_OBJECTS = 32` live objects), so
+/// exceeding 32 live surfaces or buffers under custom quotas returns [`CallError::OutOfMemory`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SessionQuotas {
     pub max_surfaces: u32,
@@ -466,9 +474,8 @@ impl SessionNegotiator {
         if self.phase == SessionPhase::Closed {
             return self.violation(ViolationReason::StateViolation, opcode, target.get());
         }
-
-        if let Err(err) = request.validate_memory_objects(attached_memory_objects) {
-            return self.reply_err(err, 0, false);
+        if let Err(reason) = self.table.get_kind(target, request.interface()) {
+            return self.violation(reason, opcode, target.get());
         }
 
         match self.phase {
@@ -490,6 +497,9 @@ impl SessionNegotiator {
                         u32::from(PROTOCOL_MAJOR),
                         true,
                     );
+                }
+                if let Err(err) = request.validate_memory_objects(attached_memory_objects) {
+                    return self.reply_err(err, 0, false);
                 }
                 let Some(negotiated) =
                     negotiate_client_version(session_version, self.config.max_session_version)
@@ -514,7 +524,16 @@ impl SessionNegotiator {
                 })
             }
             SessionPhase::Established => {
-                if !request.is_call() {
+                if matches!(request, Request::Hello { .. }) {
+                    return self.violation(ViolationReason::StateViolation, opcode, target.get());
+                }
+                if request.is_call() {
+                    if let Err(err) = request.validate_memory_objects(attached_memory_objects) {
+                        return self.reply_err(err, 0, false);
+                    }
+                } else if attached_memory_objects != 0 {
+                    return self.violation(ViolationReason::StateViolation, opcode, target.get());
+                } else {
                     self.queued_count = self.queued_count.saturating_add(1);
                 }
                 match request {
@@ -632,6 +651,9 @@ impl SessionNegotiator {
         if let Err(reason) = self.check_call_common(queued_before, new_id, version) {
             return self.violation(reason, opcode, target.get());
         }
+        if raw_interface == 0 {
+            return self.violation(ViolationReason::OutOfRange, opcode, target.get());
+        }
         if InterfaceId::is_shell_extension(raw_interface) {
             if self.config.supports_shell_extension && !self.role.shell {
                 return self.reply_err(
@@ -645,12 +667,12 @@ impl SessionNegotiator {
         let Ok(iface) = InterfaceId::from_raw(raw_interface) else {
             return self.reply_err(CallError::Unsupported, u32::from(raw_interface), false);
         };
-        if iface != InterfaceId::Seat {
-            return self.reply_err(CallError::InvalidArgument, 0, false);
-        }
         let max = self.config.max_version(iface);
         if max == 0 || version > max {
             return self.reply_err(CallError::Unsupported, u32::from(raw_interface), false);
+        }
+        if iface != InterfaceId::Seat {
+            return self.reply_err(CallError::InvalidArgument, 0, false);
         }
         if self.seat.is_some() {
             return self.violation(ViolationReason::StateViolation, opcode, target.get());
@@ -1910,5 +1932,879 @@ mod tests {
         )
         .unwrap();
         assert!(decode_request(&buf[..len], neg.object_table()).is_ok());
+    }
+
+    #[test]
+    fn phase_and_memory_object_ordering_rules() {
+        // Non-Hello request in Connected phase with attached memory object => StateViolation(71)
+        let mut neg = SessionNegotiator::new(test_config(), SessionRole::APPLICATION);
+        let out_bind = neg.handle_request(
+            ObjectId::SESSION,
+            Request::Bind {
+                queued_before: 0,
+                interface: InterfaceId::Seat.number(),
+                version: 1,
+                new_id: ObjectId::new(2).unwrap(),
+            },
+            1,
+            4096,
+        );
+        assert_eq!(
+            out_bind,
+            DispatchOutcome::Violation(Event::Violation {
+                reason: ViolationReason::StateViolation,
+                opcode: crate::messages::session_req::BIND,
+                object: ObjectId::SESSION.get(),
+            })
+        );
+        assert_eq!(neg.phase(), SessionPhase::Closed);
+
+        // Hello with major != PROTOCOL_MAJOR and attached memory object => VersionMismatch(1) & close
+        let mut neg_ver = SessionNegotiator::new(test_config(), SessionRole::APPLICATION);
+        let out_ver = neg_ver.handle_request(
+            ObjectId::SESSION,
+            Request::Hello {
+                queued_before: 0,
+                major: 1,
+                session_version: 1,
+            },
+            1,
+            4096,
+        );
+        assert_eq!(
+            out_ver,
+            DispatchOutcome::Reply {
+                event: Event::Reply {
+                    status: ReplyStatus::Error(CallError::VersionMismatch),
+                    detail: u32::from(PROTOCOL_MAJOR),
+                },
+                close_connection: true,
+            }
+        );
+        assert_eq!(neg_ver.phase(), SessionPhase::Closed);
+
+        // Hello with major == PROTOCOL_MAJOR and attached memory object => InvalidArgument(5), stays Connected
+        let mut neg_mem = SessionNegotiator::new(test_config(), SessionRole::APPLICATION);
+        let out_hello_mem = neg_mem.handle_request(
+            ObjectId::SESSION,
+            Request::Hello {
+                queued_before: 0,
+                major: PROTOCOL_MAJOR,
+                session_version: 1,
+            },
+            1,
+            4096,
+        );
+        assert_eq!(
+            out_hello_mem,
+            DispatchOutcome::Reply {
+                event: Event::Reply {
+                    status: ReplyStatus::Error(CallError::InvalidArgument),
+                    detail: 0,
+                },
+                close_connection: false,
+            }
+        );
+        assert_eq!(neg_mem.phase(), SessionPhase::Connected);
+        let out_hello_ok = neg_mem.handle_request(
+            ObjectId::SESSION,
+            Request::Hello {
+                queued_before: 0,
+                major: PROTOCOL_MAJOR,
+                session_version: 1,
+            },
+            0,
+            0,
+        );
+        assert!(matches!(out_hello_ok, DispatchOutcome::Welcome(_)));
+        assert_eq!(neg_mem.phase(), SessionPhase::Established);
+
+        // Hello with queued_before != 0 => StateViolation(71)
+        let mut neg_qb = SessionNegotiator::new(test_config(), SessionRole::APPLICATION);
+        let out_qb = neg_qb.handle_request(
+            ObjectId::SESSION,
+            Request::Hello {
+                queued_before: 1,
+                major: PROTOCOL_MAJOR,
+                session_version: 1,
+            },
+            0,
+            0,
+        );
+        assert_eq!(
+            out_qb,
+            DispatchOutcome::Violation(Event::Violation {
+                reason: ViolationReason::StateViolation,
+                opcode: crate::messages::session_req::HELLO,
+                object: ObjectId::SESSION.get(),
+            })
+        );
+        assert_eq!(neg_qb.phase(), SessionPhase::Closed);
+
+        // Queued requests with attached_memory_objects != 0 => StateViolation(71), never Class A Reply
+        let mut neg_q = established_app_session();
+        let out_pong =
+            neg_q.handle_request(ObjectId::SESSION, Request::Pong { serial: 1 }, 1, 4096);
+        assert_eq!(
+            out_pong,
+            DispatchOutcome::Violation(Event::Violation {
+                reason: ViolationReason::StateViolation,
+                opcode: crate::messages::session_req::PONG,
+                object: ObjectId::SESSION.get(),
+            })
+        );
+        assert_eq!(neg_q.phase(), SessionPhase::Closed);
+
+        let mut neg_destroy = established_app_session();
+        let surf = ObjectId::new(2).unwrap();
+        let _ = neg_destroy.handle_request(
+            ObjectId::SESSION,
+            Request::CreateSurface {
+                queued_before: 0,
+                new_id: surf,
+                version: 1,
+            },
+            0,
+            0,
+        );
+        let out_destroy = neg_destroy.handle_request(surf, Request::SurfaceDestroy, 1, 64);
+        assert_eq!(
+            out_destroy,
+            DispatchOutcome::Violation(Event::Violation {
+                reason: ViolationReason::StateViolation,
+                opcode: crate::messages::surface_req::DESTROY,
+                object: surf.get(),
+            })
+        );
+        assert_eq!(neg_destroy.phase(), SessionPhase::Closed);
+    }
+
+    #[test]
+    fn direct_handle_request_validates_target_object_kind_and_existence() {
+        let mut neg = established_app_session();
+        let surf = ObjectId::new(2).unwrap();
+        let view = ObjectId::new(3).unwrap();
+        let _ = neg.handle_request(
+            ObjectId::SESSION,
+            Request::CreateSurface {
+                queued_before: 0,
+                new_id: surf,
+                version: 1,
+            },
+            0,
+            0,
+        );
+        let _ = neg.handle_request(
+            ObjectId::SESSION,
+            Request::CreateAppView {
+                queued_before: 0,
+                new_id: view,
+                version: 1,
+                surface: surf,
+            },
+            0,
+            0,
+        );
+
+        // Wrong kind: calling AppViewDestroy directly on Session object ID => WrongKind(69),
+        // without removing Session or decrementing views_count.
+        let out = neg.handle_request(ObjectId::SESSION, Request::AppViewDestroy, 0, 0);
+        assert_eq!(
+            out,
+            DispatchOutcome::Violation(Event::Violation {
+                reason: ViolationReason::WrongKind,
+                opcode: crate::messages::app_view_req::DESTROY,
+                object: ObjectId::SESSION.get(),
+            })
+        );
+        assert_eq!(
+            neg.object_table().get(ObjectId::SESSION),
+            Some((InterfaceId::Session, 3))
+        );
+        assert_eq!(neg.phase(), SessionPhase::Closed);
+
+        // Unknown target object => UnknownObject(68)
+        let mut neg2 = established_app_session();
+        let missing = ObjectId::new(42).unwrap();
+        let out2 = neg2.handle_request(missing, Request::SeatDestroy, 0, 0);
+        assert_eq!(
+            out2,
+            DispatchOutcome::Violation(Event::Violation {
+                reason: ViolationReason::UnknownObject,
+                opcode: crate::messages::seat_req::DESTROY,
+                object: missing.get(),
+            })
+        );
+    }
+
+    #[test]
+    fn seat_destroy_cascades_keyboard_and_surface_destroy_cascades_view() {
+        let mut cfg = test_config();
+        cfg.quotas.max_views = 1;
+        let mut neg = SessionNegotiator::new(cfg, SessionRole::APPLICATION);
+        let _ = neg.handle_request(
+            ObjectId::SESSION,
+            Request::Hello {
+                queued_before: 0,
+                major: 0,
+                session_version: 1,
+            },
+            0,
+            0,
+        );
+        let seat = ObjectId::new(2).unwrap();
+        let kb = ObjectId::new(3).unwrap();
+        let _ = neg.handle_request(
+            ObjectId::SESSION,
+            Request::Bind {
+                queued_before: 0,
+                interface: InterfaceId::Seat.number(),
+                version: 1,
+                new_id: seat,
+            },
+            0,
+            0,
+        );
+        let _ = neg.handle_request(
+            seat,
+            Request::SeatGetKeyboard {
+                queued_before: 0,
+                new_id: kb,
+                version: 1,
+            },
+            0,
+            0,
+        );
+        assert_eq!(neg.object_table().get(kb), Some((InterfaceId::Keyboard, 1)));
+
+        // Seat.Destroy removes Seat and cascades to Keyboard
+        assert_eq!(
+            neg.handle_request(seat, Request::SeatDestroy, 0, 0),
+            DispatchOutcome::Accepted
+        );
+        assert_eq!(neg.object_table().get(seat), None);
+        assert_eq!(neg.object_table().get(kb), None);
+
+        // Subsequent frame targeting destroyed Keyboard yields UnknownObject(68)
+        let mut neg_kb_check = neg;
+        let mut kb_destroy_frame = [0u8; MAX_FRAME];
+        let kb_len = encode_request(kb, &Request::KeyboardDestroy, &mut kb_destroy_frame).unwrap();
+        assert_eq!(
+            neg_kb_check.handle_raw_request(&kb_destroy_frame[..kb_len], 0, 0),
+            DispatchOutcome::Violation(Event::Violation {
+                reason: ViolationReason::UnknownObject,
+                opcode: crate::messages::keyboard_req::DESTROY,
+                object: kb.get(),
+            })
+        );
+
+        // Surface.Destroy cascades to AppView and decrements views_count
+        let s1 = ObjectId::new(4).unwrap();
+        let v1 = ObjectId::new(5).unwrap();
+        let s2 = ObjectId::new(6).unwrap();
+        let v2 = ObjectId::new(7).unwrap();
+        let _ = neg.handle_request(
+            ObjectId::SESSION,
+            Request::CreateSurface {
+                queued_before: 1,
+                new_id: s1,
+                version: 1,
+            },
+            0,
+            0,
+        );
+        let _ = neg.handle_request(
+            ObjectId::SESSION,
+            Request::CreateAppView {
+                queued_before: 1,
+                new_id: v1,
+                version: 1,
+                surface: s1,
+            },
+            0,
+            0,
+        );
+        assert_eq!(
+            neg.handle_request(s1, Request::SurfaceDestroy, 0, 0),
+            DispatchOutcome::Accepted
+        );
+        assert_eq!(neg.object_table().get(s1), None);
+        assert_eq!(neg.object_table().get(v1), None);
+
+        // Creating another view succeeds because views_count was decremented back to 0
+        let _ = neg.handle_request(
+            ObjectId::SESSION,
+            Request::CreateSurface {
+                queued_before: 2,
+                new_id: s2,
+                version: 1,
+            },
+            0,
+            0,
+        );
+        assert!(matches!(
+            neg.handle_request(
+                ObjectId::SESSION,
+                Request::CreateAppView {
+                    queued_before: 2,
+                    new_id: v2,
+                    version: 1,
+                    surface: s2,
+                },
+                0,
+                0,
+            ),
+            DispatchOutcome::Reply {
+                event: Event::Reply {
+                    status: ReplyStatus::Ok,
+                    ..
+                },
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn buffer_destroy_and_surface_commit_lifecycle_state_violations() {
+        let mut neg = established_app_session();
+        let surf = ObjectId::new(2).unwrap();
+        let buf = ObjectId::new(3).unwrap();
+        let view = ObjectId::new(4).unwrap();
+
+        let _ = neg.handle_request(
+            ObjectId::SESSION,
+            Request::CreateSurface {
+                queued_before: 0,
+                new_id: surf,
+                version: 1,
+            },
+            0,
+            0,
+        );
+        let _ = neg.handle_request(
+            ObjectId::SESSION,
+            Request::CreateBuffer {
+                queued_before: 0,
+                new_id: buf,
+                version: 1,
+                width: 4,
+                height: 4,
+                stride: 16,
+                format: PixelFormat::Rgba8Premul,
+            },
+            1,
+            64,
+        );
+
+        // Commit on NoRole surface => StateViolation(71)
+        let mut neg_no_role = neg;
+        assert_eq!(
+            neg_no_role.handle_request(
+                surf,
+                Request::SurfaceCommit {
+                    seq: 1,
+                    buffer: buf,
+                    damage: DamageRectList::new(),
+                },
+                0,
+                0,
+            ),
+            DispatchOutcome::Violation(Event::Violation {
+                reason: ViolationReason::StateViolation,
+                opcode: crate::messages::surface_req::COMMIT,
+                object: surf.get(),
+            })
+        );
+
+        let _ = neg.handle_request(
+            ObjectId::SESSION,
+            Request::CreateAppView {
+                queued_before: 0,
+                new_id: view,
+                version: 1,
+                surface: surf,
+            },
+            0,
+            0,
+        );
+        assert_eq!(
+            neg.handle_request(
+                surf,
+                Request::SurfaceCommit {
+                    seq: 5,
+                    buffer: buf,
+                    damage: DamageRectList::new(),
+                },
+                0,
+                0,
+            ),
+            DispatchOutcome::Accepted
+        );
+
+        // Buffer.Destroy while committed == true => StateViolation(71)
+        let mut neg_busy_buf = neg;
+        assert_eq!(
+            neg_busy_buf.handle_request(buf, Request::BufferDestroy, 0, 0),
+            DispatchOutcome::Violation(Event::Violation {
+                reason: ViolationReason::StateViolation,
+                opcode: crate::messages::buffer_req::DESTROY,
+                object: buf.get(),
+            })
+        );
+
+        // Release buffer, then test non-increasing commit seq => StateViolation(71)
+        assert!(neg.release_buffer(buf));
+        let mut neg_bad_seq = neg;
+        assert_eq!(
+            neg_bad_seq.handle_request(
+                surf,
+                Request::SurfaceCommit {
+                    seq: 5,
+                    buffer: buf,
+                    damage: DamageRectList::new(),
+                },
+                0,
+                0,
+            ),
+            DispatchOutcome::Violation(Event::Violation {
+                reason: ViolationReason::StateViolation,
+                opcode: crate::messages::surface_req::COMMIT,
+                object: surf.get(),
+            })
+        );
+
+        // Destroy buffer after release_buffer => Accepted
+        let mut neg_destroy_ok = neg;
+        assert_eq!(
+            neg_destroy_ok.handle_request(buf, Request::BufferDestroy, 0, 0),
+            DispatchOutcome::Accepted
+        );
+        assert_eq!(neg_destroy_ok.object_table().get(buf), None);
+
+        // AppView.Destroy puts surface into RoleLost; subsequent Commit => StateViolation(71)
+        assert_eq!(
+            neg.handle_request(view, Request::AppViewDestroy, 0, 0),
+            DispatchOutcome::Accepted
+        );
+        assert_eq!(
+            neg.handle_request(
+                surf,
+                Request::SurfaceCommit {
+                    seq: 6,
+                    buffer: buf,
+                    damage: DamageRectList::new(),
+                },
+                0,
+                0,
+            ),
+            DispatchOutcome::Violation(Event::Violation {
+                reason: ViolationReason::StateViolation,
+                opcode: crate::messages::surface_req::COMMIT,
+                object: surf.get(),
+            })
+        );
+    }
+
+    #[test]
+    fn quota_exceeded_reports_views_buffers_and_buffer_bytes_kinds() {
+        // Views quota (2)
+        let mut cfg_v = test_config();
+        cfg_v.quotas.max_views = 1;
+        let mut neg_v = SessionNegotiator::new(cfg_v, SessionRole::APPLICATION);
+        let _ = neg_v.handle_request(
+            ObjectId::SESSION,
+            Request::Hello {
+                queued_before: 0,
+                major: 0,
+                session_version: 1,
+            },
+            0,
+            0,
+        );
+        let s1 = ObjectId::new(2).unwrap();
+        let s2 = ObjectId::new(4).unwrap();
+        let _ = neg_v.handle_request(
+            ObjectId::SESSION,
+            Request::CreateSurface {
+                queued_before: 0,
+                new_id: s1,
+                version: 1,
+            },
+            0,
+            0,
+        );
+        let _ = neg_v.handle_request(
+            ObjectId::SESSION,
+            Request::CreateAppView {
+                queued_before: 0,
+                new_id: ObjectId::new(3).unwrap(),
+                version: 1,
+                surface: s1,
+            },
+            0,
+            0,
+        );
+        let _ = neg_v.handle_request(
+            ObjectId::SESSION,
+            Request::CreateSurface {
+                queued_before: 0,
+                new_id: s2,
+                version: 1,
+            },
+            0,
+            0,
+        );
+        assert_eq!(
+            neg_v.handle_request(
+                ObjectId::SESSION,
+                Request::CreateAppView {
+                    queued_before: 0,
+                    new_id: ObjectId::new(5).unwrap(),
+                    version: 1,
+                    surface: s2,
+                },
+                0,
+                0,
+            ),
+            DispatchOutcome::Reply {
+                event: Event::Reply {
+                    status: ReplyStatus::Error(CallError::QuotaExceeded),
+                    detail: QuotaKind::Views.code(),
+                },
+                close_connection: false,
+            }
+        );
+
+        // Buffers quota (3)
+        let mut cfg_b = test_config();
+        cfg_b.quotas.max_buffers = 1;
+        let mut neg_b = SessionNegotiator::new(cfg_b, SessionRole::APPLICATION);
+        let _ = neg_b.handle_request(
+            ObjectId::SESSION,
+            Request::Hello {
+                queued_before: 0,
+                major: 0,
+                session_version: 1,
+            },
+            0,
+            0,
+        );
+        let _ = neg_b.handle_request(
+            ObjectId::SESSION,
+            Request::CreateBuffer {
+                queued_before: 0,
+                new_id: ObjectId::new(2).unwrap(),
+                version: 1,
+                width: 4,
+                height: 4,
+                stride: 16,
+                format: PixelFormat::Rgba8Premul,
+            },
+            1,
+            64,
+        );
+        assert_eq!(
+            neg_b.handle_request(
+                ObjectId::SESSION,
+                Request::CreateBuffer {
+                    queued_before: 0,
+                    new_id: ObjectId::new(3).unwrap(),
+                    version: 1,
+                    width: 4,
+                    height: 4,
+                    stride: 16,
+                    format: PixelFormat::Rgba8Premul,
+                },
+                1,
+                64,
+            ),
+            DispatchOutcome::Reply {
+                event: Event::Reply {
+                    status: ReplyStatus::Error(CallError::QuotaExceeded),
+                    detail: QuotaKind::Buffers.code(),
+                },
+                close_connection: false,
+            }
+        );
+
+        // BufferBytes quota (4)
+        let mut cfg_bytes = test_config();
+        cfg_bytes.quotas.max_buffer_bytes = 64;
+        let mut neg_bytes = SessionNegotiator::new(cfg_bytes, SessionRole::APPLICATION);
+        let _ = neg_bytes.handle_request(
+            ObjectId::SESSION,
+            Request::Hello {
+                queued_before: 0,
+                major: 0,
+                session_version: 1,
+            },
+            0,
+            0,
+        );
+        assert_eq!(
+            neg_bytes.handle_request(
+                ObjectId::SESSION,
+                Request::CreateBuffer {
+                    queued_before: 0,
+                    new_id: ObjectId::new(2).unwrap(),
+                    version: 1,
+                    width: 8,
+                    height: 8,
+                    stride: 32,
+                    format: PixelFormat::Rgba8Premul,
+                },
+                1,
+                256,
+            ),
+            DispatchOutcome::Reply {
+                event: Event::Reply {
+                    status: ReplyStatus::Error(CallError::QuotaExceeded),
+                    detail: QuotaKind::BufferBytes.code(),
+                },
+                close_connection: false,
+            }
+        );
+    }
+
+    #[test]
+    fn bind_and_create_call_version_bounds_and_interface_checks() {
+        // Bind(Buffer, version=99) => Unsupported(2) even though Buffer is non-bindable
+        let mut neg = established_app_session();
+        assert_eq!(
+            neg.handle_request(
+                ObjectId::SESSION,
+                Request::Bind {
+                    queued_before: 0,
+                    interface: InterfaceId::Buffer.number(),
+                    version: 99,
+                    new_id: ObjectId::new(2).unwrap(),
+                },
+                0,
+                0,
+            ),
+            DispatchOutcome::Reply {
+                event: Event::Reply {
+                    status: ReplyStatus::Error(CallError::Unsupported),
+                    detail: u32::from(InterfaceId::Buffer.number()),
+                },
+                close_connection: false,
+            }
+        );
+
+        // Unoffered Buffer (max == 0) => Unsupported(2) rather than InvalidArgument(5)
+        let mut cfg_unoffered = test_config();
+        cfg_unoffered.max_versions[1] = 0;
+        let mut neg_unoffered = SessionNegotiator::new(cfg_unoffered, SessionRole::APPLICATION);
+        let _ = neg_unoffered.handle_request(
+            ObjectId::SESSION,
+            Request::Hello {
+                queued_before: 0,
+                major: 0,
+                session_version: 1,
+            },
+            0,
+            0,
+        );
+        assert_eq!(
+            neg_unoffered.handle_request(
+                ObjectId::SESSION,
+                Request::Bind {
+                    queued_before: 0,
+                    interface: InterfaceId::Buffer.number(),
+                    version: 1,
+                    new_id: ObjectId::new(2).unwrap(),
+                },
+                0,
+                0,
+            ),
+            DispatchOutcome::Reply {
+                event: Event::Reply {
+                    status: ReplyStatus::Error(CallError::Unsupported),
+                    detail: u32::from(InterfaceId::Buffer.number()),
+                },
+                close_connection: false,
+            }
+        );
+
+        // Bind(0, ...) direct call => OutOfRange(66)
+        let mut neg_zero_iface = established_app_session();
+        assert_eq!(
+            neg_zero_iface.handle_request(
+                ObjectId::SESSION,
+                Request::Bind {
+                    queued_before: 0,
+                    interface: 0,
+                    version: 1,
+                    new_id: ObjectId::new(2).unwrap(),
+                },
+                0,
+                0,
+            ),
+            DispatchOutcome::Violation(Event::Violation {
+                reason: ViolationReason::OutOfRange,
+                opcode: crate::messages::session_req::BIND,
+                object: ObjectId::SESSION.get(),
+            })
+        );
+
+        // CreateBuffer / CreateSurface / CreateAppView / SeatGetKeyboard:
+        // version > max => Unsupported(2), version == 0 => OutOfRange(66)
+        let surf = ObjectId::new(2).unwrap();
+        let _ = neg.handle_request(
+            ObjectId::SESSION,
+            Request::CreateSurface {
+                queued_before: 0,
+                new_id: surf,
+                version: 1,
+            },
+            0,
+            0,
+        );
+        let seat = ObjectId::new(3).unwrap();
+        let _ = neg.handle_request(
+            ObjectId::SESSION,
+            Request::Bind {
+                queued_before: 0,
+                interface: InterfaceId::Seat.number(),
+                version: 1,
+                new_id: seat,
+            },
+            0,
+            0,
+        );
+
+        assert_eq!(
+            neg.handle_request(
+                ObjectId::SESSION,
+                Request::CreateBuffer {
+                    queued_before: 0,
+                    new_id: ObjectId::new(4).unwrap(),
+                    version: 99,
+                    width: 4,
+                    height: 4,
+                    stride: 16,
+                    format: PixelFormat::Rgba8Premul,
+                },
+                1,
+                64,
+            ),
+            DispatchOutcome::Reply {
+                event: Event::Reply {
+                    status: ReplyStatus::Error(CallError::Unsupported),
+                    detail: u32::from(InterfaceId::Buffer.number()),
+                },
+                close_connection: false,
+            }
+        );
+        assert_eq!(
+            neg.handle_request(
+                ObjectId::SESSION,
+                Request::CreateSurface {
+                    queued_before: 0,
+                    new_id: ObjectId::new(4).unwrap(),
+                    version: 99,
+                },
+                0,
+                0,
+            ),
+            DispatchOutcome::Reply {
+                event: Event::Reply {
+                    status: ReplyStatus::Error(CallError::Unsupported),
+                    detail: u32::from(InterfaceId::Surface.number()),
+                },
+                close_connection: false,
+            }
+        );
+        assert_eq!(
+            neg.handle_request(
+                ObjectId::SESSION,
+                Request::CreateAppView {
+                    queued_before: 0,
+                    new_id: ObjectId::new(4).unwrap(),
+                    version: 99,
+                    surface: surf,
+                },
+                0,
+                0,
+            ),
+            DispatchOutcome::Reply {
+                event: Event::Reply {
+                    status: ReplyStatus::Error(CallError::Unsupported),
+                    detail: u32::from(InterfaceId::AppView.number()),
+                },
+                close_connection: false,
+            }
+        );
+        assert_eq!(
+            neg.handle_request(
+                seat,
+                Request::SeatGetKeyboard {
+                    queued_before: 0,
+                    new_id: ObjectId::new(4).unwrap(),
+                    version: 99,
+                },
+                0,
+                0,
+            ),
+            DispatchOutcome::Reply {
+                event: Event::Reply {
+                    status: ReplyStatus::Error(CallError::Unsupported),
+                    detail: u32::from(InterfaceId::Keyboard.number()),
+                },
+                close_connection: false,
+            }
+        );
+
+        for (target, req) in [
+            (
+                ObjectId::SESSION,
+                Request::CreateBuffer {
+                    queued_before: 0,
+                    new_id: ObjectId::new(4).unwrap(),
+                    version: 0,
+                    width: 4,
+                    height: 4,
+                    stride: 16,
+                    format: PixelFormat::Rgba8Premul,
+                },
+            ),
+            (
+                ObjectId::SESSION,
+                Request::CreateSurface {
+                    queued_before: 0,
+                    new_id: ObjectId::new(4).unwrap(),
+                    version: 0,
+                },
+            ),
+            (
+                ObjectId::SESSION,
+                Request::CreateAppView {
+                    queued_before: 0,
+                    new_id: ObjectId::new(4).unwrap(),
+                    version: 0,
+                    surface: surf,
+                },
+            ),
+            (
+                seat,
+                Request::SeatGetKeyboard {
+                    queued_before: 0,
+                    new_id: ObjectId::new(4).unwrap(),
+                    version: 0,
+                },
+            ),
+        ] {
+            let mut neg_v0 = neg;
+            let attached = usize::from(matches!(req, Request::CreateBuffer { .. }));
+            let bytes = attached * 64;
+            assert_eq!(
+                neg_v0.handle_request(target, req, attached, bytes),
+                DispatchOutcome::Violation(Event::Violation {
+                    reason: ViolationReason::OutOfRange,
+                    opcode: req.opcode(),
+                    object: target.get(),
+                })
+            );
+        }
     }
 }

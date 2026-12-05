@@ -1091,6 +1091,28 @@ mod tests {
             decode_event(&make_key_bytes(1, 0, 0x4000), &table),
             Err(ViolationReason::OutOfRange)
         );
+
+        // encode_event rejects synthetic=true with Press, Repeat, and LongPress
+        let mut encode_buf = [0u8; MAX_FRAME];
+        for bad_action in [KeyAction::Press, KeyAction::Repeat, KeyAction::LongPress] {
+            let bad_evt = Event::KeyboardKey {
+                surface: surf,
+                epoch: Epoch::new(1),
+                focus_gen: FocusGen::new(1),
+                event: KeyEvent {
+                    usage: HidUsage::new(0x07, 0x04),
+                    meaning: KeyMeaning::Named(NamedKey::LEFT),
+                    mods: ModSet::EMPTY,
+                    action: bad_action,
+                    time: MonoTime::from_nanos(50),
+                    synthetic: true,
+                },
+            };
+            assert_eq!(
+                encode_event(kb, &bad_evt, &mut encode_buf),
+                Err(EncodeError::InvalidField(ViolationReason::OutOfRange))
+            );
+        }
     }
 
     #[test]
@@ -1149,6 +1171,60 @@ mod tests {
         .unwrap();
         assert_eq!(
             decode_request(&trailing, &table),
+            Err(ViolationReason::TooLong)
+        );
+
+        // Surface.Commit with damage count = 17 (> MAX_DAMAGE), full-length frame (296 bytes)
+        let mut commit_over = [0u8; 296];
+        FrameHeader {
+            object: 3,
+            opcode: surface_req::COMMIT,
+            length: 296,
+        }
+        .write(&mut commit_over)
+        .unwrap();
+        commit_over[8..16].copy_from_slice(&1u64.to_le_bytes()); // seq
+        commit_over[16..20].copy_from_slice(&2u32.to_le_bytes()); // buffer
+        commit_over[20..24].copy_from_slice(&17u32.to_le_bytes()); // count > MAX_DAMAGE
+        assert_eq!(
+            decode_request(&commit_over, &table),
+            Err(ViolationReason::TooLong)
+        );
+
+        // Surface.Commit with damage count = 17 and count-only body (24 bytes): TooLong before Truncated
+        let mut commit_count_only = [0u8; 24];
+        FrameHeader {
+            object: 3,
+            opcode: surface_req::COMMIT,
+            length: 24,
+        }
+        .write(&mut commit_count_only)
+        .unwrap();
+        commit_count_only[8..16].copy_from_slice(&1u64.to_le_bytes());
+        commit_count_only[16..20].copy_from_slice(&2u32.to_le_bytes());
+        commit_count_only[20..24].copy_from_slice(&17u32.to_le_bytes());
+        assert_eq!(
+            decode_request(&commit_count_only, &table),
+            Err(ViolationReason::TooLong)
+        );
+
+        // Session.Welcome with interfaces count = 33 (> MAX_INTERFACES), full-length (300 bytes)
+        let mut welcome_over = [0u8; 300];
+        FrameHeader {
+            object: 1,
+            opcode: session_evt::WELCOME,
+            length: 300,
+        }
+        .write(&mut welcome_over)
+        .unwrap();
+        welcome_over[8..16].copy_from_slice(&1u64.to_le_bytes()); // epoch
+        welcome_over[16..20].copy_from_slice(&FormatSet::ALL.bits().to_le_bytes());
+        welcome_over[20..24].copy_from_slice(&800u32.to_le_bytes());
+        welcome_over[24..28].copy_from_slice(&480u32.to_le_bytes());
+        welcome_over[28..32].copy_from_slice(&1u32.to_le_bytes()); // session_version
+        welcome_over[32..36].copy_from_slice(&33u32.to_le_bytes()); // count > MAX_INTERFACES
+        assert_eq!(
+            decode_event(&welcome_over, &table),
             Err(ViolationReason::TooLong)
         );
 

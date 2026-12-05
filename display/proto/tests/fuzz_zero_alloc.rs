@@ -260,6 +260,9 @@ fn sample_frames() -> [([u8; MAX_FRAME], usize, bool); 23] {
 
 const fn assert_copy<T: Copy>() {}
 
+// Static `Copy` + `#![no_std]` zero-`alloc` decode path verification is used instead of a
+// `#[global_allocator]` counter because the workspace enforces `unsafe_code = "forbid"`,
+// which disallows `unsafe impl GlobalAlloc`.
 #[test]
 fn decoded_types_and_state_are_stack_only_copy_with_zero_alloc_contract() {
     assert_eq!(DECODE_MAX_HEAP_ALLOC, 0);
@@ -281,6 +284,12 @@ fn deterministic_fuzz_10000_random_bytes_never_panics() {
     for case in 0..FUZZ_RANDOM_BYTES {
         let len = rng.next_usize(buf.len() + 1);
         rng.fill_bytes(&mut buf[..len]);
+        // Seed a subset of cases with live header object IDs (1..=6) so decode_request
+        // and decode_event also exercise body decoding end-to-end.
+        if case % 4 == 0 && len >= 4 {
+            let live_id = ((case / 4) % 6 + 1) as u32;
+            buf[0..4].copy_from_slice(&live_id.to_le_bytes());
+        }
         let input = &buf[..len];
 
         let _ = decode_request(input, &table);

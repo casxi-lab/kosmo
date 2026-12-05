@@ -472,9 +472,6 @@ pub(crate) fn build_key_event(
     if mods & MOD_RESERVED_MASK != 0 {
         return Err(ViolationReason::OutOfRange);
     }
-    if synthetic && action != KeyAction::Release {
-        return Err(ViolationReason::OutOfRange);
-    }
     let event = KeyEvent {
         usage: HidUsage::new(usage_page, usage_id),
         meaning,
