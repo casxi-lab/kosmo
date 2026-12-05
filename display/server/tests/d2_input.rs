@@ -528,24 +528,32 @@ fn layer_test_keymap() -> Keymap {
             usage: key_a,
             layers,
             pc_shift: false,
-            meaning: KeyMeaning::Char(ch),
+            meaning: Some(KeyMeaning::Char(ch)),
             timing: TimingKind::Repeat,
         });
+        entries.push(KeyEntry {
+            usage: key_a,
+            layers,
+            pc_shift: true,
+            meaning: None,
+            timing: TimingKind::None,
+        });
+        for pc_shift in [false, true] {
+            let (meaning, timing) =
+                if !pc_shift && (layers == LayerMask::EMPTY || layers == LayerMask::FN) {
+                    (Some(KeyMeaning::Char('L')), TimingKind::LongPress)
+                } else {
+                    (None, TimingKind::None)
+                };
+            entries.push(KeyEntry {
+                usage: key_lp,
+                layers,
+                pc_shift,
+                meaning,
+                timing,
+            });
+        }
     }
-    entries.push(KeyEntry {
-        usage: key_lp,
-        layers: LayerMask::EMPTY,
-        pc_shift: false,
-        meaning: KeyMeaning::Char('L'),
-        timing: TimingKind::LongPress,
-    });
-    entries.push(KeyEntry {
-        usage: key_lp,
-        layers: LayerMask::FN,
-        pc_shift: false,
-        meaning: KeyMeaning::Char('L'),
-        timing: TimingKind::LongPress,
-    });
 
     Keymap::new(layer_keys, entries, true).unwrap()
 }
@@ -623,14 +631,11 @@ fn i02_host_us_named_keys_all_pc_modifiers_and_unmapped_ignored() {
     let mut inputs = [dev];
     let mut out = Vec::new();
 
-    // Named keys
+    // Named keys (Left/Right/Delete repeat; Execute/Cancel have TimingKind::None)
     for (id, expected) in [
         (0x50, NamedKey::LEFT),
         (0x4F, NamedKey::RIGHT),
         (0x2A, NamedKey::DELETE),
-        (0x28, NamedKey::EXECUTE),
-        (0x58, NamedKey::EXECUTE),
-        (0x29, NamedKey::CANCEL),
     ] {
         inputs[0].records.extend([
             rec_key(10, usage(id), KeyState::Press),
@@ -644,6 +649,40 @@ fn i02_host_us_named_keys_all_pc_modifiers_and_unmapped_ignored() {
         assert_eq!(evs.len(), 2);
         assert_eq!(evs[0].meaning, KeyMeaning::Named(expected));
         assert_eq!(evs[1].meaning, KeyMeaning::Named(expected));
+    }
+
+    for (id, expected) in [
+        (0x28, NamedKey::EXECUTE),
+        (0x58, NamedKey::EXECUTE),
+        (0x29, NamedKey::CANCEL),
+    ] {
+        inputs[0]
+            .records
+            .extend([rec_key(30, usage(id), KeyState::Press), rec_end(30)]);
+        out.clear();
+        pipe.poll_devices(&mut inputs, MonoTime::from_nanos(30), &mut out);
+        let evs = key_events(&out);
+        assert_eq!(evs.len(), 1);
+        assert_eq!(evs[0].meaning, KeyMeaning::Named(expected));
+        assert_eq!(evs[0].action, KeyAction::Press);
+
+        // Hold past DEFAULT_REPEAT_DELAY_NS and long-press threshold: 0 Repeat events
+        out.clear();
+        pipe.tick_timers(
+            MonoTime::from_nanos(30 + DEFAULT_REPEAT_DELAY_NS + DEFAULT_REPEAT_INTERVAL_NS * 4),
+            &mut out,
+        );
+        assert!(out.is_empty());
+
+        inputs[0]
+            .records
+            .extend([rec_key(90, usage(id), KeyState::Release), rec_end(90)]);
+        out.clear();
+        pipe.poll_devices(&mut inputs, MonoTime::from_nanos(90), &mut out);
+        let evs = key_events(&out);
+        assert_eq!(evs.len(), 1);
+        assert_eq!(evs[0].meaning, KeyMeaning::Named(expected));
+        assert_eq!(evs[0].action, KeyAction::Release);
     }
 
     // All 8 PC modifiers 0xE0..=0xE7: check low 8 bits and zero repeat/long-press
@@ -783,7 +822,7 @@ fn i03_shift_and_alpha_latch_lock_three_state_machine() {
         LayerMode::Off as u16
     );
 
-    // 3. Alpha Off -> Latched -> Locked -> Off (bits 10..=11)
+    // 3. Alpha Off -> Latched; normal key consumes Latched Alpha with bits 10..=11 == 0
     inputs[0].records.extend([
         rec_key(70, alpha, KeyState::Press),
         rec_end(70),
@@ -796,18 +835,77 @@ fn i03_shift_and_alpha_latch_lock_three_state_machine() {
         LayerMode::Latched as u16
     );
 
+    out.clear();
     inputs[0].records.extend([
-        rec_key(80, alpha, KeyState::Press),
+        rec_key(76, key_a, KeyState::Press),
+        rec_end(76),
+        rec_key(77, key_a, KeyState::Release),
+        rec_end(77),
+    ]);
+    pipe.poll_devices(&mut inputs, MonoTime::from_nanos(78), &mut out);
+    let evs = key_events(&out);
+    assert_eq!(evs.len(), 2);
+    assert_eq!(evs[0].meaning, KeyMeaning::Char('A'));
+    assert_eq!((evs[0].mods.bits() >> 10) & 0b11, 0);
+    assert_eq!((pipe.current_mods().bits() >> 10) & 0b11, 0);
+
+    // Explicitly unmapped usage (`0x99`) while Shift is Latched emits 0 events and consumes latch
+    out.clear();
+    inputs[0].records.extend([
+        rec_key(79, shift, KeyState::Press),
+        rec_end(79),
+        rec_key(80, shift, KeyState::Release),
         rec_end(80),
-        rec_key(81, alpha, KeyState::Release),
+        rec_key(81, usage(0x99), KeyState::Press),
         rec_end(81),
-        rec_key(90, key_a, KeyState::Press),
+        rec_key(82, usage(0x99), KeyState::Release),
+        rec_end(82),
+    ]);
+    pipe.poll_devices(&mut inputs, MonoTime::from_nanos(83), &mut out);
+    assert!(key_events(&out).is_empty());
+    assert_eq!((pipe.current_mods().bits() >> 8) & 0b11, 0);
+
+    // Explicit `meaning: None` entry (`key_lp` under Alpha) while Alpha is Latched emits 0 events and consumes latch
+    out.clear();
+    inputs[0].records.extend([
+        rec_key(84, alpha, KeyState::Press),
+        rec_end(84),
+        rec_key(85, alpha, KeyState::Release),
+        rec_end(85),
+        rec_key(86, usage(0x05), KeyState::Press),
+        rec_end(86),
+        rec_key(87, usage(0x05), KeyState::Release),
+        rec_end(87),
+    ]);
+    pipe.poll_devices(&mut inputs, MonoTime::from_nanos(88), &mut out);
+    assert!(key_events(&out).is_empty());
+    assert_eq!((pipe.current_mods().bits() >> 10) & 0b11, 0);
+
+    // 4. Alpha Off -> Latched -> Locked -> Off (bits 10..=11)
+    inputs[0].records.extend([
+        rec_key(90, alpha, KeyState::Press),
         rec_end(90),
-        rec_key(91, key_a, KeyState::Release),
+        rec_key(91, alpha, KeyState::Release),
         rec_end(91),
     ]);
+    pipe.poll_devices(&mut inputs, MonoTime::from_nanos(92), &mut out);
+    assert_eq!(
+        (pipe.current_mods().bits() >> 10) & 0b11,
+        LayerMode::Latched as u16
+    );
+
+    inputs[0].records.extend([
+        rec_key(93, alpha, KeyState::Press),
+        rec_end(93),
+        rec_key(94, alpha, KeyState::Release),
+        rec_end(94),
+        rec_key(95, key_a, KeyState::Press),
+        rec_end(95),
+        rec_key(96, key_a, KeyState::Release),
+        rec_end(96),
+    ]);
     out.clear();
-    pipe.poll_devices(&mut inputs, MonoTime::from_nanos(95), &mut out);
+    pipe.poll_devices(&mut inputs, MonoTime::from_nanos(97), &mut out);
     let evs = key_events(&out);
     assert_eq!(evs[0].meaning, KeyMeaning::Char('A'));
     assert_eq!((evs[0].mods.bits() >> 10) & 0b11, LayerMode::Locked as u16);
@@ -1437,15 +1535,99 @@ fn i11_stop_key_priority0_preempts_without_packet_end_and_deduplicates() {
 
 #[test]
 fn i12_static_keymap_invariants_and_settings_validation() {
+    let reserved = [ReservedKey {
+        usage: DEFAULT_STOP_KEY,
+        kind: ReservedKind::Stop,
+    }];
+
     let host_us = host_us_keymap();
-    assert!(
-        host_us
-            .validate_against_reserved(&[ReservedKey {
-                usage: DEFAULT_STOP_KEY,
-                kind: ReservedKind::Stop,
-            }])
-            .is_ok()
+    assert_eq!(
+        Keymap::new(
+            host_us.layer_keys().to_vec(),
+            host_us.entries().to_vec(),
+            host_us.include_pc_modifiers(),
+        ),
+        Ok(host_us.clone())
     );
+    assert!(host_us.validate_against_reserved(&reserved).is_ok());
+
+    let layer_km = layer_test_keymap();
+    assert_eq!(
+        Keymap::new(
+            layer_km.layer_keys().to_vec(),
+            layer_km.entries().to_vec(),
+            layer_km.include_pc_modifiers(),
+        ),
+        Ok(layer_km.clone())
+    );
+    assert!(layer_km.validate_against_reserved(&reserved).is_ok());
+
+    // Negative validation cases: IncompleteLayerCoverage, ConflictingTimingKind, TimingOnEmptyEntry
+    let key_a = usage(0x04);
+    let shift_key = usage(0xF0);
+    assert_eq!(
+        Keymap::new(
+            vec![],
+            vec![KeyEntry {
+                usage: key_a,
+                layers: LayerMask::EMPTY,
+                pc_shift: false,
+                meaning: Some(KeyMeaning::Char('a')),
+                timing: TimingKind::Repeat,
+            }],
+            true,
+        ),
+        Err(KeymapError::IncompleteLayerCoverage {
+            usage: key_a,
+            layers: LayerMask::EMPTY,
+            pc_shift: true,
+        })
+    );
+    assert_eq!(
+        Keymap::new(
+            vec![LayerKeyDef {
+                usage: shift_key,
+                layer: LayerKey::Shift,
+            }],
+            vec![
+                KeyEntry {
+                    usage: key_a,
+                    layers: LayerMask::EMPTY,
+                    pc_shift: false,
+                    meaning: Some(KeyMeaning::Char('a')),
+                    timing: TimingKind::Repeat,
+                },
+                KeyEntry {
+                    usage: key_a,
+                    layers: LayerMask::SHIFT,
+                    pc_shift: false,
+                    meaning: Some(KeyMeaning::Char('A')),
+                    timing: TimingKind::LongPress,
+                },
+            ],
+            false,
+        ),
+        Err(KeymapError::ConflictingTimingKind(key_a))
+    );
+    assert_eq!(
+        Keymap::new(
+            vec![],
+            vec![KeyEntry {
+                usage: key_a,
+                layers: LayerMask::EMPTY,
+                pc_shift: false,
+                meaning: None,
+                timing: TimingKind::LongPress,
+            }],
+            false,
+        ),
+        Err(KeymapError::TimingOnEmptyEntry {
+            usage: key_a,
+            layers: LayerMask::EMPTY,
+            pc_shift: false,
+        })
+    );
+
     assert_eq!(
         InputSettings {
             repeat: Some(kosmo_server::RepeatParams {
@@ -1532,15 +1714,22 @@ fn fc01_focus_change_cancels_repeat_and_long_press_and_drops_release_on_new_hold
     loop_srv.run_until_idle(&mut host, 16);
     while host.transport.pop_event(conn_a).is_some() {}
 
-    // Press repeatable key_a on View A at t=1000
+    // Press repeatable key_a AND long-press key_lp on View A at t=1000
     let key_a = usage(0x04);
+    let key_lp = usage(0x05);
     host.now = MonoTime::from_nanos(1_000);
-    host.inputs[0]
-        .records
-        .extend([rec_key(1_000, key_a, KeyState::Press), rec_end(1_000)]);
+    host.inputs[0].records.extend([
+        rec_key(1_000, key_a, KeyState::Press),
+        rec_key(1_000, key_lp, KeyState::Press),
+        rec_end(1_000),
+    ]);
     loop_srv.step_round(&mut host);
 
     let ev_a_press = decode_evt(
+        &host.transport.pop_event(conn_a).unwrap(),
+        InterfaceId::Keyboard,
+    );
+    let ev_lp_press = decode_evt(
         &host.transport.pop_event(conn_a).unwrap(),
         InterfaceId::Keyboard,
     );
@@ -1548,14 +1737,26 @@ fn fc01_focus_change_cancels_repeat_and_long_press_and_drops_release_on_new_hold
         ev_a_press,
         Event::KeyboardKey {
             event: KeyEvent {
+                usage: u,
                 action: KeyAction::Press,
                 ..
             },
             ..
-        }
+        } if u == key_a
+    ));
+    assert!(matches!(
+        ev_lp_press,
+        Event::KeyboardKey {
+            event: KeyEvent {
+                usage: u,
+                action: KeyAction::Press,
+                ..
+            },
+            ..
+        } if u == key_lp
     ));
 
-    // Connect client B (View B), moving focus to B while key_a is still down
+    // Connect client B (View B), moving focus to B while key_a and key_lp are still down (before t0 + threshold)
     let conn_b = host.transport.connect(PeerId(2));
     for frame in [
         encode_req(
@@ -1605,7 +1806,7 @@ fn fc01_focus_change_cancels_repeat_and_long_press_and_drops_release_on_new_hold
     }
     loop_srv.run_until_idle(&mut host, 16);
 
-    // View A receives SyntheticRelease(key_a) then KeyboardLeave!
+    // View A receives SyntheticRelease(key_a), SyntheticRelease(key_lp), then KeyboardLeave!
     let mut a_evts = Vec::new();
     while let Some(bytes) = host.transport.pop_event(conn_a) {
         a_evts.push(decode_evt(&bytes, InterfaceId::Keyboard));
@@ -1615,6 +1816,16 @@ fn fc01_focus_change_cancels_repeat_and_long_press_and_drops_release_on_new_hold
         [
             Event::KeyboardKey {
                 event: KeyEvent {
+                    usage: u1,
+                    action: KeyAction::Release,
+                    synthetic: true,
+                    ..
+                },
+                ..
+            },
+            Event::KeyboardKey {
+                event: KeyEvent {
+                    usage: u2,
                     action: KeyAction::Release,
                     synthetic: true,
                     ..
@@ -1622,7 +1833,7 @@ fn fc01_focus_change_cancels_repeat_and_long_press_and_drops_release_on_new_hold
                 ..
             },
             Event::KeyboardLeave { .. }
-        ]
+        ] if *u1 == key_a && *u2 == key_lp
     ));
 
     // View B receives KeyboardEnter (plus its initial AppViewConfigure)
@@ -1635,18 +1846,28 @@ fn fc01_focus_change_cancels_repeat_and_long_press_and_drops_release_on_new_hold
             .is_ok_and(|(_, m)| matches!(m, Message::Event(Event::KeyboardEnter { .. })))
     }));
 
-    // Advance clock past repeat & long-press thresholds: NO repeat/long-press should fire!
-    host.now = MonoTime::from_nanos(2_000_000_000);
+    // Advance clock past repeat & long-press thresholds: 0 Repeat and 0 LongPress delivered to old or new holder!
+    host.now = MonoTime::from_nanos(1_000 + DEFAULT_LONG_PRESS_THRESHOLD_NS + 100_000_000);
     loop_srv.step_round(&mut host);
     assert!(host.transport.pop_event(conn_a).is_none());
     assert!(host.transport.pop_event(conn_b).is_none());
 
-    // Physical release of key_a is NOT delivered to View B!
+    // Physical releases of key_a and key_lp are NOT delivered to View B (or View A)!
     host.inputs[0].records.extend([
-        rec_key(2_000_000_000, key_a, KeyState::Release),
-        rec_end(2_000_000_000),
+        rec_key(
+            1_000 + DEFAULT_LONG_PRESS_THRESHOLD_NS + 100_000_000,
+            key_a,
+            KeyState::Release,
+        ),
+        rec_key(
+            1_000 + DEFAULT_LONG_PRESS_THRESHOLD_NS + 100_000_000,
+            key_lp,
+            KeyState::Release,
+        ),
+        rec_end(1_000 + DEFAULT_LONG_PRESS_THRESHOLD_NS + 100_000_000),
     ]);
     loop_srv.step_round(&mut host);
+    assert!(host.transport.pop_event(conn_a).is_none());
     assert!(host.transport.pop_event(conn_b).is_none());
 }
 

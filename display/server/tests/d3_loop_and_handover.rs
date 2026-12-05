@@ -8,7 +8,8 @@ use kosmo_compositor::SLICE_PX;
 use kosmo_focus::{ReservedKey, ReservedKind};
 use kosmo_proto::{
     DamageRectList, Direction, Event, InterfaceId, MAX_FRAME, Message, ObjectId, PROTOCOL_MAJOR,
-    RawDamageRect, Request, SessionRole, ViolationReason, decode_with_interface, encode_message,
+    RawDamageRect, ReplyStatus, Request, SessionRole, ViolationReason, decode_with_interface,
+    encode_message,
 };
 use kosmo_scene::Layer;
 use kosmo_server::{
@@ -73,6 +74,7 @@ struct MockDisplay {
     commit_calls: usize,
     power_calls: usize,
     fail_next_commit_not_holder: bool,
+    fail_alloc_scanout: bool,
     next_scanout_id: u64,
     next_commit_id: u64,
 }
@@ -103,6 +105,7 @@ impl MockDisplay {
             commit_calls: 0,
             power_calls: 0,
             fail_next_commit_not_holder: false,
+            fail_alloc_scanout: false,
             next_scanout_id: 1,
             next_commit_id: 1,
         }
@@ -137,7 +140,7 @@ impl DisplayDevice for MockDisplay {
         output: OutputId,
         format: PixelFormat,
     ) -> Result<Scanout, DeviceError> {
-        if !self.held {
+        if !self.held || self.fail_alloc_scanout {
             return Err(DeviceError::NotHolder);
         }
         let out = *self
@@ -187,7 +190,7 @@ impl DisplayDevice for MockDisplay {
         src_stride: u32,
     ) -> Result<(), DeviceError> {
         self.write_calls += 1;
-        if !self.held {
+        if !self.held || self.fail_alloc_scanout {
             return Err(DeviceError::NotHolder);
         }
         let entry = self
@@ -303,6 +306,12 @@ struct MemObj {
     bytes: Vec<u8>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum TransportIoOp {
+    Post(ConnId, Vec<u8>),
+    Reply(ConnId, Vec<u8>),
+}
+
 #[derive(Default)]
 struct ConnQueue {
     calls: VecDeque<(Vec<u8>, Option<MemObj>)>,
@@ -310,6 +319,7 @@ struct ConnQueue {
     replies: VecDeque<Vec<u8>>,
     events: VecDeque<Vec<u8>>,
     events_taken: u64,
+    wire_events_taken: u64,
     closed: bool,
 }
 
@@ -322,6 +332,9 @@ struct MockTransport {
     next_conn: u64,
     next_mem: u64,
     dropped_mems: usize,
+    wire_header_cursor_mode: bool,
+    dispatch_order: Vec<ConnId>,
+    io_ops: Vec<TransportIoOp>,
 }
 
 impl MockTransport {
@@ -389,6 +402,10 @@ impl SessionTransport for MockTransport {
     fn take_call(&mut self, conn: ConnId, out: &mut [u8]) -> Option<Call<Self::Memory>> {
         let c = self.conns.get_mut(&conn)?;
         let (frame, mem) = c.calls.pop_front()?;
+        if self.wire_header_cursor_mode {
+            c.wire_events_taken = c.events_taken;
+        }
+        self.dispatch_order.push(conn);
         out[..frame.len()].copy_from_slice(&frame);
         Some(Call {
             len: frame.len(),
@@ -399,6 +416,10 @@ impl SessionTransport for MockTransport {
     fn take_queued(&mut self, conn: ConnId, out: &mut [u8]) -> Option<usize> {
         let c = self.conns.get_mut(&conn)?;
         let frame = c.queued.pop_front()?;
+        if self.wire_header_cursor_mode {
+            c.wire_events_taken = c.events_taken;
+        }
+        self.dispatch_order.push(conn);
         out[..frame.len()].copy_from_slice(&frame);
         Some(frame.len())
     }
@@ -409,6 +430,7 @@ impl SessionTransport for MockTransport {
             .get_mut(&conn)
             .ok_or(TransportError::UnknownConn)?;
         c.replies.push_back(frame.to_vec());
+        self.io_ops.push(TransportIoOp::Reply(conn, frame.to_vec()));
         Ok(())
     }
 
@@ -421,11 +443,18 @@ impl SessionTransport for MockTransport {
             return Err(TransportError::Closed);
         }
         c.events.push_back(frame.to_vec());
+        self.io_ops.push(TransportIoOp::Post(conn, frame.to_vec()));
         Ok(())
     }
 
     fn events_taken(&self, conn: ConnId) -> u64 {
-        self.conns.get(&conn).map_or(0, |c| c.events_taken)
+        self.conns.get(&conn).map_or(0, |c| {
+            if self.wire_header_cursor_mode {
+                c.wire_events_taken
+            } else {
+                c.events_taken
+            }
+        })
     }
 
     fn close(&mut self, conn: ConnId) {
@@ -474,10 +503,14 @@ impl SessionTransport for MockTransport {
 struct MockStopPort {
     requests: Vec<StopRequest>,
     next_id: u64,
+    return_full: bool,
 }
 
 impl StopPort for MockStopPort {
     fn request(&mut self, req: StopRequest) -> Result<StopId, StopError> {
+        if self.return_full {
+            return Err(StopError::Full);
+        }
         self.next_id += 1;
         self.requests.push(req);
         Ok(StopId(self.next_id))
@@ -835,11 +868,9 @@ fn sliced_copy_sliced_compose_and_copy_fault_buffer_fault_72() {
         PixelFormatSet::from_format(PixelFormat::Xrgb8888),
     );
     let cfg = ServerLoopConfig::default();
-    let pt = PolicyTable::new(cfg.base_config.quotas).with_peer(
-        PeerId(1),
-        SessionRole::APPLICATION,
-        None,
-    );
+    let pt = PolicyTable::new(cfg.base_config.quotas)
+        .with_peer(PeerId(1), SessionRole::APPLICATION, None)
+        .with_peer(PeerId(2), SessionRole::APPLICATION, None);
     let mut loop_srv = ServerLoop::new(
         cfg,
         pt,
@@ -1005,11 +1036,9 @@ fn subset_degraded_sb07_to_sb11_behavior() {
         PixelFormatSet::from_format(PixelFormat::Rgba8Premul),
     );
     let cfg = ServerLoopConfig::default();
-    let pt = PolicyTable::new(cfg.base_config.quotas).with_peer(
-        PeerId(1),
-        SessionRole::APPLICATION,
-        None,
-    );
+    let pt = PolicyTable::new(cfg.base_config.quotas)
+        .with_peer(PeerId(1), SessionRole::APPLICATION, None)
+        .with_peer(PeerId(2), SessionRole::APPLICATION, None);
     let mut loop_srv = ServerLoop::new(
         cfg,
         pt,
@@ -1157,11 +1186,9 @@ fn ho01_holder_lost_and_epoch_changed_handover_preserves_server_epoch_and_focus_
         PixelFormatSet::from_format(PixelFormat::Rgba8Premul),
     );
     let cfg = ServerLoopConfig::default();
-    let pt = PolicyTable::new(cfg.base_config.quotas).with_peer(
-        PeerId(1),
-        SessionRole::APPLICATION,
-        None,
-    );
+    let pt = PolicyTable::new(cfg.base_config.quotas)
+        .with_peer(PeerId(1), SessionRole::APPLICATION, None)
+        .with_peer(PeerId(2), SessionRole::APPLICATION, None);
     let mut loop_srv = ServerLoop::new(
         cfg,
         pt,
@@ -1275,4 +1302,694 @@ fn ho01_holder_lost_and_epoch_changed_handover_preserves_server_epoch_and_focus_
     );
     assert_eq!(loop_srv.core().focus_generation(), focus_gen_before);
     assert_eq!(loop_srv.core().focus().epoch(), server_epoch_before);
+}
+
+#[test]
+fn queued_requests_drain_before_synchronous_call_with_queued_before() {
+    let caps = DisplayCapabilities {
+        vblank: true,
+        released: true,
+        max_scanouts: 2,
+        panel_power: false,
+    };
+    let mut host = MockHost::new(
+        64,
+        48,
+        caps,
+        PixelFormatSet::from_format(PixelFormat::Rgba8Premul),
+    );
+    let cfg = ServerLoopConfig::default();
+    let pt = PolicyTable::new(cfg.base_config.quotas)
+        .with_peer(PeerId(1), SessionRole::APPLICATION, None)
+        .with_peer(PeerId(2), SessionRole::APPLICATION, None);
+    let mut loop_srv = ServerLoop::new(
+        cfg,
+        pt,
+        FullscreenPolicy {
+            width: 64,
+            height: 48,
+        },
+        &mut host,
+    )
+    .unwrap();
+
+    let (conn, _) = setup_session_with_view(
+        &mut host,
+        &mut loop_srv,
+        PeerId(1),
+        64,
+        48,
+        PixelFormat::Rgba8Premul,
+        vec![0; 64 * 48 * 4],
+    );
+
+    let mut dmg = DamageRectList::new();
+    dmg.push(RawDamageRect {
+        x: 0,
+        y: 0,
+        width: 16,
+        height: 16,
+    })
+    .unwrap();
+
+    // Push 2 queued requests AND 1 synchronous Call carrying `queued_before = 2` in the same round.
+    host.transport.push_queued(
+        conn,
+        encode_req(
+            oid(4),
+            Request::SurfaceCommit {
+                seq: 1,
+                buffer: oid(6),
+                damage: dmg,
+            },
+        ),
+    );
+    host.transport
+        .push_queued(conn, encode_req(oid(3), Request::KeyboardDestroy));
+    host.transport.push_call(
+        conn,
+        encode_req(
+            ObjectId::SESSION,
+            Request::CreateSurface {
+                queued_before: 2,
+                new_id: oid(10),
+                version: 1,
+            },
+        ),
+        None,
+    );
+
+    let r = loop_srv.step_round(&mut host);
+    assert_eq!(r.priority2_frames, 3);
+    assert_eq!(loop_srv.live_connection_count(), 1);
+    let reply = decode_evt(
+        &host.transport.pop_reply(conn).unwrap(),
+        InterfaceId::Session,
+    );
+    assert_eq!(
+        reply,
+        Event::Reply {
+            status: ReplyStatus::Ok,
+            detail: 0,
+        }
+    );
+}
+
+#[test]
+fn wire_header_events_taken_syncs_before_surface_commit_and_buffer_destroy() {
+    let caps = DisplayCapabilities {
+        vblank: true,
+        released: true,
+        max_scanouts: 2,
+        panel_power: false,
+    };
+    let mut host = MockHost::new(
+        64,
+        48,
+        caps,
+        PixelFormatSet::from_format(PixelFormat::Rgba8Premul),
+    );
+    host.transport.wire_header_cursor_mode = true;
+    let cfg = ServerLoopConfig::default();
+    let pt = PolicyTable::new(cfg.base_config.quotas)
+        .with_peer(PeerId(1), SessionRole::APPLICATION, None)
+        .with_peer(PeerId(2), SessionRole::APPLICATION, None);
+    let mut loop_srv = ServerLoop::new(
+        cfg,
+        pt,
+        FullscreenPolicy {
+            width: 64,
+            height: 48,
+        },
+        &mut host,
+    )
+    .unwrap();
+
+    let (conn, _) = setup_session_with_view(
+        &mut host,
+        &mut loop_srv,
+        PeerId(1),
+        64,
+        48,
+        PixelFormat::Rgba8Premul,
+        vec![0; 64 * 48 * 4],
+    );
+
+    let mut dmg = DamageRectList::new();
+    dmg.push(RawDamageRect {
+        x: 0,
+        y: 0,
+        width: 16,
+        height: 16,
+    })
+    .unwrap();
+
+    // Commit #1 -> BufferReleased
+    host.transport.push_queued(
+        conn,
+        encode_req(
+            oid(4),
+            Request::SurfaceCommit {
+                seq: 1,
+                buffer: oid(6),
+                damage: dmg,
+            },
+        ),
+    );
+    loop_srv.run_until_idle(&mut host, 16);
+    let rel1 = decode_evt(
+        &host.transport.pop_event(conn).unwrap(),
+        InterfaceId::Buffer,
+    );
+    assert_eq!(rel1, Event::BufferReleased { commit_seq: 1 });
+
+    // `events_taken(conn)` on the transport has NOT advanced yet (wire-header semantics)!
+    // Immediately send SurfaceCommit #2 on the same buffer.
+    host.transport.push_queued(
+        conn,
+        encode_req(
+            oid(4),
+            Request::SurfaceCommit {
+                seq: 2,
+                buffer: oid(6),
+                damage: dmg,
+            },
+        ),
+    );
+    loop_srv.run_until_idle(&mut host, 16);
+    assert_eq!(loop_srv.live_connection_count(), 1);
+    let rel2 = decode_evt(
+        &host.transport.pop_event(conn).unwrap(),
+        InterfaceId::Buffer,
+    );
+    assert_eq!(rel2, Event::BufferReleased { commit_seq: 2 });
+
+    // Immediately send BufferDestroy right after consuming BufferReleased #2.
+    host.transport
+        .push_queued(conn, encode_req(oid(6), Request::BufferDestroy));
+    loop_srv.run_until_idle(&mut host, 16);
+    assert_eq!(loop_srv.live_connection_count(), 1);
+    let sess_id = loop_srv.core().open_session_ids()[0];
+    assert_eq!(
+        loop_srv
+            .core()
+            .session(sess_id)
+            .unwrap()
+            .pending_release_obligations(),
+        0
+    );
+    assert_eq!(loop_srv.core().used_buffer_count(sess_id), 0);
+    assert_eq!(loop_srv.buffer_memory_count(), 0);
+}
+
+#[test]
+fn mid_copy_app_view_destroy_and_surface_destroy_release_buffer_and_refund_quota() {
+    let w = 256_u32;
+    let h = 128_u32;
+    assert_eq!(w * h, SLICE_PX * 2);
+    let caps = DisplayCapabilities {
+        vblank: true,
+        released: true,
+        max_scanouts: 2,
+        panel_power: false,
+    };
+    let mut host = MockHost::new(
+        w,
+        h,
+        caps,
+        PixelFormatSet::from_format(PixelFormat::Rgba8Premul),
+    );
+    let cfg = ServerLoopConfig::default();
+    let pt = PolicyTable::new(cfg.base_config.quotas)
+        .with_peer(PeerId(1), SessionRole::APPLICATION, None)
+        .with_peer(PeerId(2), SessionRole::APPLICATION, None);
+    let mut loop_srv = ServerLoop::new(
+        cfg,
+        pt,
+        FullscreenPolicy {
+            width: w,
+            height: h,
+        },
+        &mut host,
+    )
+    .unwrap();
+
+    let (conn, _) = setup_session_with_view(
+        &mut host,
+        &mut loop_srv,
+        PeerId(1),
+        w,
+        h,
+        PixelFormat::Rgba8Premul,
+        vec![0xFF; (w * h * 4) as usize],
+    );
+    // Complete initial scene commit so Priority 3 is clean.
+    host.displays[0].complete_commit(OutputId(0), 50);
+    loop_srv.run_until_idle(&mut host, 8);
+
+    let mut dmg = DamageRectList::new();
+    dmg.push(RawDamageRect {
+        x: 0,
+        y: 0,
+        width: w,
+        height: h,
+    })
+    .unwrap();
+
+    // 1. Commit multi-slice buffer, run 1 copy slice, then destroy AppView mid-copy.
+    host.transport.push_queued(
+        conn,
+        encode_req(
+            oid(4),
+            Request::SurfaceCommit {
+                seq: 1,
+                buffer: oid(6),
+                damage: dmg,
+            },
+        ),
+    );
+    let r1 = loop_srv.step_round(&mut host);
+    assert_eq!(r1.priority3_copy_slices, 1);
+
+    host.transport
+        .push_queued(conn, encode_req(oid(5), Request::AppViewDestroy));
+    loop_srv.run_until_idle(&mut host, 16);
+
+    let mut got_rel1 = false;
+    while let Some(bytes) = host.transport.pop_event(conn) {
+        if decode_with_interface(&bytes, InterfaceId::Buffer, 1, Direction::Event).is_ok_and(
+            |(_, m)| matches!(m, Message::Event(Event::BufferReleased { commit_seq: 1 })),
+        ) {
+            got_rel1 = true;
+        }
+    }
+    assert!(got_rel1, "expected BufferReleased(1) after AppViewDestroy");
+
+    // Destroy buffer and surface, verify 0 obligations & 0 quota leak.
+    host.transport
+        .push_queued(conn, encode_req(oid(6), Request::BufferDestroy));
+    host.transport
+        .push_queued(conn, encode_req(oid(4), Request::SurfaceDestroy));
+    loop_srv.run_until_idle(&mut host, 16);
+
+    let sess_id = loop_srv.core().open_session_ids()[0];
+    assert_eq!(
+        loop_srv
+            .core()
+            .session(sess_id)
+            .unwrap()
+            .pending_release_obligations(),
+        0
+    );
+    assert_eq!(loop_srv.core().used_view_count(sess_id), 0);
+    assert_eq!(loop_srv.core().used_buffer_count(sess_id), 0);
+    assert_eq!(loop_srv.core().used_buffer_bytes(sess_id), 0);
+    assert_eq!(loop_srv.buffer_memory_count(), 0);
+
+    // 2. Also test SurfaceDestroy mid-copy on a second session.
+    host.displays[0].complete_commit(OutputId(0), 100);
+    loop_srv.run_until_idle(&mut host, 8);
+
+    let (conn2, _) = setup_session_with_view(
+        &mut host,
+        &mut loop_srv,
+        PeerId(2),
+        w,
+        h,
+        PixelFormat::Rgba8Premul,
+        vec![0xAA; (w * h * 4) as usize],
+    );
+    host.displays[0].complete_commit(OutputId(0), 150);
+    loop_srv.run_until_idle(&mut host, 8);
+
+    host.transport.push_queued(
+        conn2,
+        encode_req(
+            oid(4),
+            Request::SurfaceCommit {
+                seq: 1,
+                buffer: oid(6),
+                damage: dmg,
+            },
+        ),
+    );
+    let r2 = loop_srv.step_round(&mut host);
+    assert_eq!(r2.priority3_copy_slices, 1);
+
+    host.transport
+        .push_queued(conn2, encode_req(oid(4), Request::SurfaceDestroy));
+    loop_srv.run_until_idle(&mut host, 16);
+
+    let mut got_rel2 = false;
+    while let Some(bytes) = host.transport.pop_event(conn2) {
+        if decode_with_interface(&bytes, InterfaceId::Buffer, 1, Direction::Event).is_ok_and(
+            |(_, m)| matches!(m, Message::Event(Event::BufferReleased { commit_seq: 1 })),
+        ) {
+            got_rel2 = true;
+        }
+    }
+    assert!(got_rel2, "expected BufferReleased(1) after SurfaceDestroy");
+
+    host.transport
+        .push_queued(conn2, encode_req(oid(6), Request::BufferDestroy));
+    loop_srv.run_until_idle(&mut host, 16);
+
+    let sess_id2 = loop_srv.core().open_session_ids()[1];
+    assert_eq!(
+        loop_srv
+            .core()
+            .session(sess_id2)
+            .unwrap()
+            .pending_release_obligations(),
+        0
+    );
+    assert_eq!(loop_srv.core().used_view_count(sess_id2), 0);
+    assert_eq!(loop_srv.core().used_buffer_count(sess_id2), 0);
+    assert_eq!(loop_srv.core().used_buffer_bytes(sess_id2), 0);
+    assert_eq!(loop_srv.buffer_memory_count(), 0);
+}
+
+#[test]
+fn priority2_round_robin_rotates_across_three_connections() {
+    let caps = DisplayCapabilities {
+        vblank: true,
+        released: true,
+        max_scanouts: 2,
+        panel_power: false,
+    };
+    let mut host = MockHost::new(
+        64,
+        48,
+        caps,
+        PixelFormatSet::from_format(PixelFormat::Rgba8Premul),
+    );
+    let cfg = ServerLoopConfig::default();
+    let pt = PolicyTable::new(cfg.base_config.quotas)
+        .with_peer(PeerId(1), SessionRole::APPLICATION, None)
+        .with_peer(PeerId(2), SessionRole::APPLICATION, None)
+        .with_peer(PeerId(3), SessionRole::APPLICATION, None);
+    let mut loop_srv = ServerLoop::new(
+        cfg,
+        pt,
+        FullscreenPolicy {
+            width: 64,
+            height: 48,
+        },
+        &mut host,
+    )
+    .unwrap();
+
+    let (conn_a, _) = setup_session_with_view(
+        &mut host,
+        &mut loop_srv,
+        PeerId(1),
+        64,
+        48,
+        PixelFormat::Rgba8Premul,
+        vec![0; 64 * 48 * 4],
+    );
+    let (conn_b, _) = setup_session_with_view(
+        &mut host,
+        &mut loop_srv,
+        PeerId(2),
+        64,
+        48,
+        PixelFormat::Rgba8Premul,
+        vec![0; 64 * 48 * 4],
+    );
+    let (conn_c, _) = setup_session_with_view(
+        &mut host,
+        &mut loop_srv,
+        PeerId(3),
+        64,
+        48,
+        PixelFormat::Rgba8Premul,
+        vec![0; 64 * 48 * 4],
+    );
+
+    // Run 4 rounds with 1 request per connection; verify [A, B, C] -> [B, C, A] -> [C, A, B] -> [A, B, C].
+    let expected_orders = [
+        [conn_a, conn_b, conn_c],
+        [conn_b, conn_c, conn_a],
+        [conn_c, conn_a, conn_b],
+        [conn_a, conn_b, conn_c],
+    ];
+    for (round_idx, expected) in expected_orders.iter().enumerate() {
+        host.transport.dispatch_order.clear();
+        for conn in [conn_a, conn_b, conn_c] {
+            host.transport.push_call(
+                conn,
+                encode_req(
+                    ObjectId::SESSION,
+                    Request::CreateSurface {
+                        queued_before: 0,
+                        new_id: oid(20 + round_idx as u32),
+                        version: 1,
+                    },
+                ),
+                None,
+            );
+        }
+        let r = loop_srv.step_round(&mut host);
+        assert_eq!(r.priority2_frames, 3);
+        assert_eq!(host.transport.dispatch_order.as_slice(), expected);
+    }
+}
+
+#[test]
+fn initial_events_posted_before_reply_order() {
+    let caps = DisplayCapabilities {
+        vblank: true,
+        released: true,
+        max_scanouts: 2,
+        panel_power: false,
+    };
+    let mut host = MockHost::new(
+        64,
+        48,
+        caps,
+        PixelFormatSet::from_format(PixelFormat::Rgba8Premul),
+    );
+    let cfg = ServerLoopConfig::default();
+    let pt = PolicyTable::new(cfg.base_config.quotas)
+        .with_peer(PeerId(1), SessionRole::APPLICATION, None)
+        .with_peer(PeerId(2), SessionRole::APPLICATION, None);
+    let mut loop_srv = ServerLoop::new(
+        cfg,
+        pt,
+        FullscreenPolicy {
+            width: 64,
+            height: 48,
+        },
+        &mut host,
+    )
+    .unwrap();
+
+    let conn = host.transport.connect(PeerId(1));
+    for frame in [
+        encode_req(
+            ObjectId::SESSION,
+            Request::Hello {
+                queued_before: 0,
+                major: PROTOCOL_MAJOR,
+                session_version: 1,
+            },
+        ),
+        encode_req(
+            ObjectId::SESSION,
+            Request::Bind {
+                queued_before: 0,
+                interface: InterfaceId::Seat.number(),
+                new_id: oid(2),
+                version: 1,
+            },
+        ),
+        encode_req(
+            oid(2),
+            Request::SeatGetKeyboard {
+                queued_before: 0,
+                new_id: oid(3),
+                version: 1,
+            },
+        ),
+        encode_req(
+            ObjectId::SESSION,
+            Request::CreateSurface {
+                queued_before: 0,
+                new_id: oid(4),
+                version: 1,
+            },
+        ),
+    ] {
+        host.transport.push_call(conn, frame, None);
+    }
+    loop_srv.run_until_idle(&mut host, 16);
+    host.transport.io_ops.clear();
+
+    host.transport.push_call(
+        conn,
+        encode_req(
+            ObjectId::SESSION,
+            Request::CreateAppView {
+                queued_before: 0,
+                new_id: oid(5),
+                version: 1,
+                surface: oid(4),
+            },
+        ),
+        None,
+    );
+    loop_srv.step_round(&mut host);
+
+    let post_configure_idx = host
+        .transport
+        .io_ops
+        .iter()
+        .position(|op| {
+            matches!(
+                op,
+                TransportIoOp::Post(c, bytes)
+                    if *c == conn
+                        && matches!(
+                            decode_evt(bytes, InterfaceId::AppView),
+                            Event::AppViewConfigure { .. }
+                        )
+            )
+        })
+        .expect("AppViewConfigure should be posted");
+    let reply_idx = host
+        .transport
+        .io_ops
+        .iter()
+        .position(|op| {
+            matches!(
+                op,
+                TransportIoOp::Reply(c, bytes)
+                    if *c == conn
+                        && matches!(
+                            decode_evt(bytes, InterfaceId::Session),
+                            Event::Reply {
+                                status: ReplyStatus::Ok,
+                                ..
+                            }
+                        )
+            )
+        })
+        .expect("CreateAppView Reply should be sent");
+    assert!(
+        post_configure_idx < reply_idx,
+        "expected AppViewConfigure post ({post_configure_idx}) before CreateAppView reply ({reply_idx})"
+    );
+}
+
+#[test]
+fn sb07_next_deadline_never_stale_and_stop_port_full_and_epoch_alloc_failure() {
+    // 256 x 192 = 3 * SLICE_PX compose slices on !vblank output
+    let w = 256_u32;
+    let h = 192_u32;
+    assert_eq!(w * h, SLICE_PX * 3);
+    let mut host = MockHost::new(
+        w,
+        h,
+        DisplayCapabilities::SUBSET_PROFILE,
+        PixelFormatSet::from_format(PixelFormat::Rgba8Premul),
+    );
+    let cfg = ServerLoopConfig::default();
+    let pt = PolicyTable::new(cfg.base_config.quotas)
+        .with_peer(PeerId(1), SessionRole::APPLICATION, None)
+        .with_peer(PeerId(2), SessionRole::APPLICATION, None);
+    let mut loop_srv = ServerLoop::new(
+        cfg,
+        pt,
+        FullscreenPolicy {
+            width: w,
+            height: h,
+        },
+        &mut host,
+    )
+    .unwrap();
+
+    // No pending damage yet -> None
+    assert_eq!(loop_srv.next_deadline(host.now), None);
+
+    // Connect and create view (queues scene dirty damage on output 0)
+    let conn = host.transport.connect(PeerId(1));
+    for frame in [
+        encode_req(
+            ObjectId::SESSION,
+            Request::Hello {
+                queued_before: 0,
+                major: PROTOCOL_MAJOR,
+                session_version: 1,
+            },
+        ),
+        encode_req(
+            ObjectId::SESSION,
+            Request::CreateSurface {
+                queued_before: 0,
+                new_id: oid(2),
+                version: 1,
+            },
+        ),
+        encode_req(
+            ObjectId::SESSION,
+            Request::CreateAppView {
+                queued_before: 0,
+                new_id: oid(3),
+                version: 1,
+                surface: oid(2),
+            },
+        ),
+    ] {
+        host.transport.push_call(conn, frame, None);
+    }
+
+    // Slice 1/3 latches at now = 1_000_000
+    host.now = MonoTime::from_nanos(1_000_000);
+    let r1 = loop_srv.step_round(&mut host);
+    assert_eq!(r1.priority3_compose_slices, 1);
+    let first_due = loop_srv.next_deadline(host.now).unwrap();
+    assert_eq!(first_due, MonoTime::from_nanos(1_000_000 + 16_666_667));
+    assert!(first_due > host.now);
+
+    // Advance host.now past first_due before slice 2/3 -> next_deadline must NEVER return <= now!
+    host.now = MonoTime::from_nanos(25_000_000);
+    assert_eq!(loop_srv.next_deadline(host.now), None);
+    let r2 = loop_srv.step_round(&mut host);
+    assert_eq!(r2.priority3_compose_slices, 1);
+    let advanced_due = loop_srv.next_deadline(host.now).unwrap();
+    assert!(advanced_due > host.now);
+
+    // Slice 3/3 commits -> in_flight_commit is Some -> next_deadline returns None
+    let r3 = loop_srv.step_round(&mut host);
+    assert_eq!(r3.priority3_compose_slices, 1);
+    assert!(host.displays[0].in_flight.contains_key(&OutputId(0)));
+    assert_eq!(loop_srv.next_deadline(host.now), None);
+
+    // Complete commit -> still None when idle
+    host.displays[0].complete_commit(OutputId(0), 30_000_000);
+    loop_srv.step_round(&mut host);
+    assert_eq!(loop_srv.next_deadline(host.now), None);
+
+    // Observation #1: StopPort::Full increments stop_port_full_count()
+    host.stop_port.return_full = true;
+    host.inputs[0].records.push_back(InputRecord {
+        time: MonoTime::from_nanos(40_000_000),
+        body: RecordBody::Key {
+            usage: DEFAULT_STOP_KEY,
+            state: KeyState::Press,
+        },
+    });
+    loop_srv.step_round(&mut host);
+    assert_eq!(loop_srv.stop_port_full_count(), 1);
+
+    // Minor #4: EpochChanged where alloc_scanout fails keeps display unheld
+    let new_epoch = DeviceEpoch::new(2).unwrap();
+    host.displays[0].epoch = new_epoch;
+    host.displays[0].fail_alloc_scanout = true;
+    host.displays[0]
+        .events
+        .push_back(DisplayEvent::epoch_changed(new_epoch));
+    loop_srv.step_round(&mut host);
+    assert!(!loop_srv.is_display_held(0));
 }

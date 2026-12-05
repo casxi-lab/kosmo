@@ -16,7 +16,8 @@ use crate::policy::WindowPolicy;
 use crate::ports::{
     CommitId, ConnId, CopySource, DeviceEpoch, DeviceError, DisplayCapabilities, DisplayDevice,
     DisplayEvent, InputDevice, MAX_COMMIT_RECTS, OutputId, PanelPower, PixelFormatSet, Scanout,
-    ScanoutId, ScanoutRect, ServerHost, SessionTransport, StopPort, StopReport, TransportError,
+    ScanoutId, ScanoutRect, ServerHost, SessionTransport, StopError, StopPort, StopReport,
+    TransportError,
 };
 use crate::session::{
     PolicyTable, ReservedRecordOutcome, ServerCore, ServerInitError, ServerSessionId,
@@ -200,6 +201,7 @@ pub struct ServerLoop<P: WindowPolicy, M> {
     session_to_conn: BTreeMap<ServerSessionId, ConnId>,
     buffer_memories: BTreeMap<kosmo_surface::BufferKey, M>,
     stop_reports: Vec<StopReport>,
+    stop_port_full_count: u64,
     rr_cursor: Option<ConnId>,
     copy_rr_cursor: usize,
     output_rr_cursor: usize,
@@ -333,6 +335,7 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
             session_to_conn: BTreeMap::new(),
             buffer_memories: BTreeMap::new(),
             stop_reports: Vec::new(),
+            stop_port_full_count: 0,
             rr_cursor: None,
             copy_rr_cursor: 0,
             output_rr_cursor: 0,
@@ -358,6 +361,11 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
     /// Accumulated stop-port reports drained from [`StopPort::take_reports`].
     pub fn stop_reports(&self) -> &[StopReport] {
         &self.stop_reports
+    }
+
+    /// Number of times [`StopPort::request`] returned [`StopError::Full`].
+    pub const fn stop_port_full_count(&self) -> u64 {
+        self.stop_port_full_count
     }
 
     /// Number of configured outputs across all displays.
@@ -418,9 +426,21 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
     }
 
     /// Earliest scheduled deadline across input timers and active `!vblank` frame budgets.
-    pub fn next_deadline(&self, _now: MonoTime) -> Option<MonoTime> {
+    pub fn next_deadline(&self, now: MonoTime) -> Option<MonoTime> {
         let input_due = self.input.next_timer_deadline();
-        let frame_due = self.outputs.iter().filter_map(|o| o.next_frame_due).min();
+        let frame_due = self
+            .outputs
+            .iter()
+            .filter(|o| {
+                !self
+                    .displays
+                    .get(o.display_idx)
+                    .is_some_and(|d| d.capabilities.vblank)
+                    && o.in_flight_commit.is_none()
+                    && (o.frame_state.has_pending_damage() || o.frame_state.has_in_flight())
+            })
+            .filter_map(|o| o.next_frame_due.filter(|&due| due > now))
+            .min();
         match (input_due, frame_due) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (Some(a), None) => Some(a),
@@ -487,8 +507,9 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
                     report.priority0_events = report.priority0_events.saturating_add(1);
                     if let ReservedRecordOutcome::Stop(req) =
                         self.core.handle_reserved_record(record, now)
+                        && let Err(StopError::Full) = parts.stop_port.request(req)
                     {
-                        let _ = parts.stop_port.request(req);
+                        self.stop_port_full_count = self.stop_port_full_count.saturating_add(1);
                     }
                     let next_gen = self.core.focus_generation();
                     if next_gen != cur_focus_gen {
@@ -550,8 +571,8 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
 
             for &ev in &events {
                 match ev {
-                    DisplayEvent::Completed { commit, .. } => {
-                        self.handle_display_completed(d_idx, commit);
+                    DisplayEvent::Completed { commit, time } => {
+                        self.handle_display_completed(d_idx, commit, time);
                     }
                     DisplayEvent::Vblank { .. } => {}
                     DisplayEvent::Released { scanout } => {
@@ -568,10 +589,11 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
         }
     }
 
-    fn handle_display_completed(&mut self, d_idx: usize, commit: CommitId) {
+    fn handle_display_completed(&mut self, d_idx: usize, commit: CommitId, time: MonoTime) {
         let Some(disp) = self.displays.get(d_idx) else {
             return;
         };
+        let vblank_supported = disp.capabilities.vblank;
         let released_supported = disp.capabilities.released;
         let out_indices = disp.outputs.clone();
 
@@ -587,7 +609,11 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
             }
             out.in_flight_commit = None;
             out.frame_state.complete_device_commit();
-            out.next_frame_due = None;
+            out.next_frame_due = if !vblank_supported && out.frame_state.has_pending_damage() {
+                Some(time.saturating_add_nanos(out.frame_state.period_ns()))
+            } else {
+                None
+            };
 
             let single_buffer = out.scanouts.len() <= 1;
             let prev_scanning = out.last_committed_scanout;
@@ -654,32 +680,44 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
         epoch: DeviceEpoch,
     ) {
         let info = dev.info();
-        if info.validate().is_err() || info.epoch != epoch {
-            if let Some(disp) = self.displays.get_mut(d_idx) {
-                disp.held = false;
-            }
-            return;
-        }
-        let Some(disp) = self.displays.get_mut(d_idx) else {
+        let Some(out_indices) = self.displays.get(d_idx).map(|d| d.outputs.clone()) else {
             return;
         };
-        disp.epoch = info.epoch;
-        disp.capabilities = info.capabilities;
-        disp.held = true;
-        let out_indices = disp.outputs.clone();
+        if info.validate().is_err() || info.epoch != epoch || info.outputs.len() < out_indices.len()
+        {
+            self.reset_display_unheld(d_idx, &out_indices);
+            return;
+        }
+        if let Some(disp) = self.displays.get_mut(d_idx) {
+            disp.held = false;
+        }
 
-        for (pos, out_idx) in out_indices.into_iter().enumerate() {
+        struct StagedOutput {
+            out_idx: usize,
+            output_id: OutputId,
+            scanout_format: PixelFormat,
+            scanouts: Vec<ScanoutSlot>,
+            framebuffer: Option<FrameBuffer>,
+            frame_state: OutputFrameState,
+        }
+
+        let mut staged = Vec::with_capacity(out_indices.len());
+        for (pos, &out_idx) in out_indices.iter().enumerate() {
             let Some(out_info) = info.outputs.get(pos) else {
-                continue;
+                self.reset_display_unheld(d_idx, &out_indices);
+                return;
             };
-            let Some(out) = self.outputs.get_mut(out_idx) else {
-                continue;
+            let Some(out) = self.outputs.get(out_idx) else {
+                self.reset_display_unheld(d_idx, &out_indices);
+                return;
             };
             let Some(fmt) = pick_scanout_format(out_info.formats) else {
-                continue;
+                self.reset_display_unheld(d_idx, &out_indices);
+                return;
             };
             let Some(period_ns) = out_info.mode.frame_period_ns() else {
-                continue;
+                self.reset_display_unheld(d_idx, &out_indices);
+                return;
             };
             let Ok(scanouts) = alloc_initial_scanouts(
                 dev,
@@ -688,30 +726,79 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
                 fmt,
                 info.capabilities.max_scanouts,
             ) else {
-                continue;
+                self.reset_display_unheld(d_idx, &out_indices);
+                return;
             };
-            if out.framebuffer.desc().width() != out_info.mode.width
+            let framebuffer = if out.framebuffer.desc().width() != out_info.mode.width
                 || out.framebuffer.desc().height() != out_info.mode.height
             {
                 let Ok(fb) =
                     FrameBuffer::new_opaque_black(out_info.mode.width, out_info.mode.height)
                 else {
-                    continue;
+                    self.reset_display_unheld(d_idx, &out_indices);
+                    return;
                 };
-                out.framebuffer = fb;
+                Some(fb)
+            } else {
+                None
+            };
+            let desc = framebuffer
+                .as_ref()
+                .map_or_else(|| out.framebuffer.desc(), FrameBuffer::desc);
+            let Ok(mut frame_state) = OutputFrameState::new(desc, period_ns) else {
+                self.reset_display_unheld(d_idx, &out_indices);
+                return;
+            };
+            if let Some(whole) = DamageRect::new(0, 0, desc.width(), desc.height()) {
+                let mut dmg = Damage::new(desc);
+                dmg.add(whole.x(), whole.y(), whole.width(), whole.height());
+                let _ = frame_state.queue_damage(&dmg);
             }
-            if let Ok(mut fs) = OutputFrameState::new(out.framebuffer.desc(), period_ns) {
-                let whole = out.framebuffer.whole();
-                let _ = fs.queue_damage(&whole);
-                out.frame_state = fs;
+            staged.push(StagedOutput {
+                out_idx,
+                output_id: out_info.id,
+                scanout_format: fmt,
+                scanouts,
+                framebuffer,
+                frame_state,
+            });
+        }
+
+        for item in staged {
+            if let Some(out) = self.outputs.get_mut(item.out_idx) {
+                if let Some(fb) = item.framebuffer {
+                    out.framebuffer = fb;
+                }
+                out.output_id = item.output_id;
+                out.scanout_format = item.scanout_format;
+                out.scanouts = item.scanouts;
+                out.frame_state = item.frame_state;
+                out.in_flight_commit = None;
+                out.last_committed_scanout = None;
+                out.next_scanout_cursor = 0;
+                out.next_frame_due = None;
             }
-            out.output_id = out_info.id;
-            out.scanout_format = fmt;
-            out.scanouts = scanouts;
-            out.in_flight_commit = None;
-            out.last_committed_scanout = None;
-            out.next_scanout_cursor = 0;
-            out.next_frame_due = None;
+        }
+        if let Some(disp) = self.displays.get_mut(d_idx) {
+            disp.epoch = info.epoch;
+            disp.capabilities = info.capabilities;
+            disp.held = true;
+        }
+    }
+
+    fn reset_display_unheld(&mut self, d_idx: usize, out_indices: &[usize]) {
+        if let Some(disp) = self.displays.get_mut(d_idx) {
+            disp.held = false;
+        }
+        for &out_idx in out_indices {
+            if let Some(out) = self.outputs.get_mut(out_idx) {
+                out.scanouts.clear();
+                out.in_flight_commit = None;
+                out.last_committed_scanout = None;
+                out.next_scanout_cursor = 0;
+                out.frame_state.complete_device_commit();
+                out.next_frame_due = None;
+            }
         }
     }
 
@@ -761,13 +848,13 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
         self.flush_all_outbound(host);
 
         let ordered_conns = self.round_robin_conn_order();
+        self.rr_cursor = ordered_conns.first().copied();
         let mut scratch = [0_u8; MAX_FRAME];
 
         for conn in ordered_conns {
             let Some(&sess_id) = self.connections.get(&conn) else {
                 continue;
             };
-            self.rr_cursor = Some(conn);
             if self.core.session_is_closed(sess_id) {
                 continue;
             }
@@ -776,16 +863,17 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
                 if self.core.session_is_closed(sess_id) {
                     break;
                 }
-                let (len, mem) = {
+                let (len, mem, taken) = {
                     let transport = host.transport_mut();
-                    if let Some(call) = transport.take_call(conn, &mut scratch) {
-                        (call.len, call.memory)
-                    } else if let Some(len) = transport.take_queued(conn, &mut scratch) {
-                        (len, None)
+                    if let Some(len) = transport.take_queued(conn, &mut scratch) {
+                        (len, None, transport.events_taken(conn))
+                    } else if let Some(call) = transport.take_call(conn, &mut scratch) {
+                        (call.len, call.memory, transport.events_taken(conn))
                     } else {
                         break;
                     }
                 };
+                self.core.sync_transport_cursor(sess_id, taken);
 
                 report.priority2_frames = report.priority2_frames.saturating_add(1);
                 report.did_work = true;
@@ -810,11 +898,10 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
                     _ => {}
                 }
 
-                if let Some(reply_bytes) = step.reply {
+                let dead = self.flush_session_outbound(sess_id, conn, host.transport_mut());
+                if !dead && let Some(reply_bytes) = step.reply {
                     let _ = host.transport_mut().reply(conn, &reply_bytes);
                 }
-
-                let dead = self.flush_session_outbound(sess_id, conn, host.transport_mut());
                 self.drop_pending_memories(host.transport_mut());
 
                 if dead {
@@ -899,6 +986,9 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
         report.did_work = true;
 
         if self.core.session_is_closed(job.session) {
+            let _ = self
+                .core
+                .finish_latched_copy(job.session, job.buf_key, false);
             return;
         }
         let Some(target_desc) = self
@@ -907,10 +997,11 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
             .get(ViewId::new(job.view_key))
             .map(FrameBuffer::desc)
         else {
+            self.finish_copy_and_flush(job.session, job.buf_key, false, host);
             return;
         };
         let Some(mem) = self.buffer_memories.get(&job.buf_key) else {
-            self.fail_latched_copy(job.session, job.buf_key, host);
+            self.finish_copy_and_flush(job.session, job.buf_key, true, host);
             return;
         };
 
@@ -978,6 +1069,7 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
                 .private_copies_mut()
                 .get_mut(ViewId::new(job.view_key))
             else {
+                self.finish_copy_and_flush(job.session, job.buf_key, false, host);
                 return;
             };
             let target_bytes = target_buf.bytes_mut();
@@ -1072,7 +1164,7 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
         }
 
         if copy_fault {
-            self.fail_latched_copy(job.session, job.buf_key, host);
+            self.finish_copy_and_flush(job.session, job.buf_key, true, host);
             return;
         }
 
@@ -1108,23 +1200,30 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
         }
     }
 
-    fn fail_latched_copy<H>(
+    fn finish_copy_and_flush<H>(
         &mut self,
         session: ServerSessionId,
         buf_key: kosmo_surface::BufferKey,
+        fault: bool,
         host: &mut H,
     ) where
         H: ServerHost<Transport: SessionTransport<Memory = M>>,
     {
         let prev_gen = self.core.focus_generation();
-        let _ = self.core.finish_latched_copy(session, buf_key, true);
+        let _ = self.core.finish_latched_copy(session, buf_key, fault);
+        if fault && !self.core.session_is_closed(session) {
+            self.core.close_session(session);
+        }
         if let Some(&conn) = self.session_to_conn.get(&session) {
             let dead = self.flush_session_outbound(session, conn, host.transport_mut());
             if dead {
+                if !self.core.session_is_closed(session) {
+                    self.core.close_session(session);
+                }
                 host.transport_mut().close(conn);
                 self.connections.remove(&conn);
                 self.session_to_conn.remove(&session);
-            } else {
+            } else if self.core.session_is_closed(session) {
                 self.try_close_transport_conn(session, conn, host.transport_mut());
             }
         }
@@ -1205,6 +1304,14 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
         report.did_work = true;
 
         let SliceOutcome::Committed { damage, .. } = outcome else {
+            if !vblank_supported {
+                out.next_frame_due = advance_frame_due(
+                    out.next_frame_due
+                        .or_else(|| out.frame_state.in_flight_deadline()),
+                    now,
+                    out.frame_state.period_ns(),
+                );
+            }
             return;
         };
 
@@ -1285,6 +1392,7 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
                 }
                 out.in_flight_commit = Some((commit_id, slot_idx));
                 out.next_scanout_cursor = (slot_idx + 1) % out.scanouts.len().max(1);
+                out.next_frame_due = None;
             }
             Err(DeviceError::NotHolder | DeviceError::StaleHandle) => {
                 out.frame_state.complete_device_commit();
@@ -1381,6 +1489,20 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
             }
         }
     }
+}
+
+fn advance_frame_due(due: Option<MonoTime>, now: MonoTime, period_ns: u64) -> Option<MonoTime> {
+    let due = due?;
+    if due > now || period_ns == 0 {
+        return Some(due);
+    }
+    let delta = u128::from(now.as_nanos() - due.as_nanos());
+    let period = u128::from(period_ns);
+    let steps = delta / period + 1;
+    let next_ns = u128::from(due.as_nanos()).saturating_add(steps.saturating_mul(period));
+    Some(MonoTime::from_nanos(
+        u64::try_from(next_ns).unwrap_or(u64::MAX),
+    ))
 }
 
 fn pick_scanout_format(formats: PixelFormatSet) -> Option<PixelFormat> {

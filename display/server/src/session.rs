@@ -601,9 +601,11 @@ impl<P: WindowPolicy> ServerCore<P> {
 
         let mut decisions = Vec::new();
         for (idx, size) in output_sizes.iter().enumerate() {
+            let output_id = u32::try_from(idx)
+                .map_err(|_| ServerInitError::Scene(kosmo_scene::ConfigError::NoOutput))?;
             core.policy.handle(
                 PolicyEvent::OutputConfigured {
-                    output: PolicyOutputId(idx as u32),
+                    output: PolicyOutputId(output_id),
                     width: size.width,
                     height: size.height,
                 },

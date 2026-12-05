@@ -159,7 +159,7 @@ pub enum TimingKind {
     LongPress,
 }
 
-/// One lookup entry mapping `(usage, layers, pc_shift)` to a [`KeyMeaning`] and [`TimingKind`].
+/// One lookup entry mapping `(usage, layers, pc_shift)` to an optional [`KeyMeaning`] and [`TimingKind`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct KeyEntry {
     /// Physical HID usage.
@@ -168,8 +168,9 @@ pub struct KeyEntry {
     pub layers: LayerMask,
     /// Whether PC Shift (`0x07:0xE1` or `0x07:0xE5`) must be pressed.
     pub pc_shift: bool,
-    /// Resolved key meaning emitted on `Press` and kept for `Repeat`/`LongPress`/`Release`.
-    pub meaning: KeyMeaning,
+    /// Resolved key meaning emitted on `Press` and kept for `Repeat`/`LongPress`/`Release`,
+    /// or `None` when explicitly unmapped for this `(layers, pc_shift)` combination.
+    pub meaning: Option<KeyMeaning>,
     /// Mutually exclusive timing mode.
     pub timing: TimingKind,
 }
@@ -212,6 +213,26 @@ pub enum KeymapError {
     InvalidLongPressParams,
     /// A PC modifier usage (`0x07:0xE0..=0xE7`) was mapped as a normal entry while `include_pc_modifiers` is `true`.
     PcModifierMappedAsNormal(HidUsage),
+    /// A mapped normal usage omits one or more reachable `(layers, pc_shift)` combinations.
+    IncompleteLayerCoverage {
+        /// Normal HID usage with incomplete coverage.
+        usage: HidUsage,
+        /// Missing reachable layer mask.
+        layers: LayerMask,
+        /// Missing reachable PC-shift level.
+        pc_shift: bool,
+    },
+    /// A normal usage mixes `TimingKind::Repeat` and `TimingKind::LongPress` across its entries.
+    ConflictingTimingKind(HidUsage),
+    /// An explicitly unmapped entry (`meaning: None`) specifies a non-`None` timing mode.
+    TimingOnEmptyEntry {
+        /// Entry HID usage.
+        usage: HidUsage,
+        /// Entry layer mask.
+        layers: LayerMask,
+        /// Entry PC-shift level.
+        pc_shift: bool,
+    },
 }
 
 /// Returns `(modifier_bit, NamedKey)` for PC HID modifier usages `0x07:0xE0..=0xE7`.
@@ -281,6 +302,9 @@ impl Keymap {
         }
 
         let mut entry_map = BTreeMap::new();
+        let mut usages = BTreeSet::new();
+        let mut usage_timings: BTreeMap<HidUsage, (bool, bool)> = BTreeMap::new();
+
         for (idx, entry) in entries.iter().enumerate() {
             if include_pc_modifiers && pc_modifier_info(entry.usage).is_some() {
                 return Err(KeymapError::PcModifierMappedAsNormal(entry.usage));
@@ -294,6 +318,13 @@ impl Keymap {
                     layers: entry.layers,
                 });
             }
+            if entry.meaning.is_none() && entry.timing != TimingKind::None {
+                return Err(KeymapError::TimingOnEmptyEntry {
+                    usage: entry.usage,
+                    layers: entry.layers,
+                    pc_shift: entry.pc_shift,
+                });
+            }
             if entry_map
                 .insert((entry.usage, entry.layers.bits(), entry.pc_shift), idx)
                 .is_some()
@@ -303,6 +334,41 @@ impl Keymap {
                     layers: entry.layers,
                     pc_shift: entry.pc_shift,
                 });
+            }
+            usages.insert(entry.usage);
+            let flags = usage_timings.entry(entry.usage).or_insert((false, false));
+            match entry.timing {
+                TimingKind::Repeat => flags.0 = true,
+                TimingKind::LongPress => flags.1 = true,
+                TimingKind::None => {}
+            }
+            if flags.0 && flags.1 {
+                return Err(KeymapError::ConflictingTimingKind(entry.usage));
+            }
+        }
+
+        let pc_shifts: &[bool] = if include_pc_modifiers {
+            &[false, true]
+        } else {
+            &[false]
+        };
+        let mut reachable_masks = Vec::new();
+        for bits in 0..=7_u8 {
+            if (bits & !available_layers.bits()) == 0 {
+                reachable_masks.push(LayerMask(bits));
+            }
+        }
+        for usage in usages {
+            for &layers in &reachable_masks {
+                for &pc_shift in pc_shifts {
+                    if !entry_map.contains_key(&(usage, layers.bits(), pc_shift)) {
+                        return Err(KeymapError::IncompleteLayerCoverage {
+                            usage,
+                            layers,
+                            pc_shift,
+                        });
+                    }
+                }
             }
         }
 
@@ -379,7 +445,7 @@ fn push_pair(
         usage,
         layers: LayerMask::EMPTY,
         pc_shift: false,
-        meaning: unshifted,
+        meaning: Some(unshifted),
         timing,
     });
     entry_map.insert((usage, 0, false), idx0);
@@ -389,7 +455,7 @@ fn push_pair(
         usage,
         layers: LayerMask::EMPTY,
         pc_shift: true,
-        meaning: shifted,
+        meaning: Some(shifted),
         timing,
     });
     entry_map.insert((usage, 0, true), idx1);
@@ -566,14 +632,14 @@ mod tests {
                         usage: usage_a,
                         layers: LayerMask::EMPTY,
                         pc_shift: false,
-                        meaning: KeyMeaning::Char('a'),
+                        meaning: Some(KeyMeaning::Char('a')),
                         timing: TimingKind::Repeat,
                     },
                     KeyEntry {
                         usage: usage_a,
                         layers: LayerMask::EMPTY,
                         pc_shift: false,
-                        meaning: KeyMeaning::Char('b'),
+                        meaning: Some(KeyMeaning::Char('b')),
                         timing: TimingKind::Repeat,
                     },
                 ],
@@ -597,7 +663,7 @@ mod tests {
                     usage: usage_shift,
                     layers: LayerMask::EMPTY,
                     pc_shift: false,
-                    meaning: KeyMeaning::Char('s'),
+                    meaning: Some(KeyMeaning::Char('s')),
                     timing: TimingKind::None,
                 }],
                 true,
@@ -613,7 +679,7 @@ mod tests {
                     usage: usage_a,
                     layers: LayerMask::ALPHA,
                     pc_shift: false,
-                    meaning: KeyMeaning::Char('A'),
+                    meaning: Some(KeyMeaning::Char('A')),
                     timing: TimingKind::Repeat,
                 }],
                 true,
@@ -632,12 +698,131 @@ mod tests {
                     usage: usage_lctrl,
                     layers: LayerMask::EMPTY,
                     pc_shift: false,
-                    meaning: KeyMeaning::Named(NamedKey::MOD_CTRL),
+                    meaning: Some(KeyMeaning::Named(NamedKey::MOD_CTRL)),
                     timing: TimingKind::None,
                 }],
                 true,
             ),
             Err(KeymapError::PcModifierMappedAsNormal(usage_lctrl))
+        );
+
+        // Timing on empty entry
+        assert_eq!(
+            Keymap::new(
+                vec![],
+                vec![KeyEntry {
+                    usage: usage_a,
+                    layers: LayerMask::EMPTY,
+                    pc_shift: false,
+                    meaning: None,
+                    timing: TimingKind::Repeat,
+                }],
+                true,
+            ),
+            Err(KeymapError::TimingOnEmptyEntry {
+                usage: usage_a,
+                layers: LayerMask::EMPTY,
+                pc_shift: false,
+            })
+        );
+
+        // Conflicting timing kind across layers/pc_shift
+        assert_eq!(
+            Keymap::new(
+                vec![],
+                vec![
+                    KeyEntry {
+                        usage: usage_a,
+                        layers: LayerMask::EMPTY,
+                        pc_shift: false,
+                        meaning: Some(KeyMeaning::Char('a')),
+                        timing: TimingKind::Repeat,
+                    },
+                    KeyEntry {
+                        usage: usage_a,
+                        layers: LayerMask::EMPTY,
+                        pc_shift: true,
+                        meaning: Some(KeyMeaning::Char('A')),
+                        timing: TimingKind::LongPress,
+                    },
+                ],
+                true,
+            ),
+            Err(KeymapError::ConflictingTimingKind(usage_a))
+        );
+
+        // Incomplete layer coverage (missing pc_shift: true and Shift layer)
+        assert_eq!(
+            Keymap::new(
+                vec![LayerKeyDef {
+                    usage: usage_shift,
+                    layer: LayerKey::Shift,
+                }],
+                vec![
+                    KeyEntry {
+                        usage: usage_a,
+                        layers: LayerMask::EMPTY,
+                        pc_shift: false,
+                        meaning: Some(KeyMeaning::Char('a')),
+                        timing: TimingKind::Repeat,
+                    },
+                    KeyEntry {
+                        usage: usage_a,
+                        layers: LayerMask::EMPTY,
+                        pc_shift: true,
+                        meaning: Some(KeyMeaning::Char('A')),
+                        timing: TimingKind::Repeat,
+                    },
+                ],
+                true,
+            ),
+            Err(KeymapError::IncompleteLayerCoverage {
+                usage: usage_a,
+                layers: LayerMask::SHIFT,
+                pc_shift: false,
+            })
+        );
+
+        // Explicitly unmapped (`meaning: None, timing: None`) completes coverage validly
+        assert!(
+            Keymap::new(
+                vec![LayerKeyDef {
+                    usage: usage_shift,
+                    layer: LayerKey::Shift,
+                }],
+                vec![
+                    KeyEntry {
+                        usage: usage_a,
+                        layers: LayerMask::EMPTY,
+                        pc_shift: false,
+                        meaning: Some(KeyMeaning::Char('a')),
+                        timing: TimingKind::Repeat,
+                    },
+                    KeyEntry {
+                        usage: usage_a,
+                        layers: LayerMask::EMPTY,
+                        pc_shift: true,
+                        meaning: None,
+                        timing: TimingKind::None,
+                    },
+                    KeyEntry {
+                        usage: usage_a,
+                        layers: LayerMask::SHIFT,
+                        pc_shift: false,
+                        meaning: Some(KeyMeaning::Char('A')),
+                        timing: TimingKind::Repeat,
+                    },
+                    KeyEntry {
+                        usage: usage_a,
+                        layers: LayerMask::SHIFT,
+                        pc_shift: true,
+                        meaning: None,
+                        timing: TimingKind::None,
+                    },
+                ],
+                true,
+            )
+            .is_ok()
         );
 
         // Reserved key conflict

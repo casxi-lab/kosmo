@@ -632,16 +632,13 @@ impl InputPipeline {
         // Any normal key press cancels previous key's repeat immediately (I06).
         self.active_repeat = None;
 
-        if let Some(entry) = entry {
-            self.latched_normal.insert(
-                usage,
-                LatchedKey {
-                    meaning: entry.meaning,
-                },
-            );
+        if let Some(entry) = entry
+            && let Some(meaning) = entry.meaning
+        {
+            self.latched_normal.insert(usage, LatchedKey { meaning });
             out.push(PipelineAction::KeyEvent(KeyEvent {
                 usage,
-                meaning: entry.meaning,
+                meaning,
                 mods: self.current_mods(),
                 action: KeyAction::Press,
                 time,
@@ -653,7 +650,7 @@ impl InputPipeline {
                     if let Some(rp) = self.settings.repeat {
                         self.active_repeat = Some(RepeatTimer {
                             usage,
-                            meaning: entry.meaning,
+                            meaning,
                             next_time: time.saturating_add_nanos(rp.delay_ns),
                             interval_ns: rp.interval_ns,
                         });
@@ -664,7 +661,7 @@ impl InputPipeline {
                         usage,
                         LongPressTimer {
                             usage,
-                            meaning: entry.meaning,
+                            meaning,
                             fire_time: time
                                 .saturating_add_nanos(self.settings.long_press.threshold_ns),
                             fired: false,
