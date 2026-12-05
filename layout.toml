@@ -158,6 +158,13 @@ publish = false
 provisional = "until display protocol v0 is frozen at v0.4.0-dev.1"
 same-layer = ["kosmo-types"]
 
+[crates.kosmo-proto-conformance]
+path = "display/proto-conformance"
+layer = "D4"
+export = false
+pure-core = false
+publish = false
+
 [crates.kosmo-scene]
 path = "display/scene"
 layer = "D1"
