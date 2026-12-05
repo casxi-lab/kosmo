@@ -11,7 +11,7 @@ use super::{
     create_surface, decode_iface_event, decode_session_event, default_config, drain_events, encode,
     establish_server, expect_reply_err, id,
 };
-use crate::harness::{ClientConformance, ServerConformance};
+use crate::harness::{ClientConformance, ClientOutcome, ServerConformance};
 
 /// Requirement 12 (Server): CreateAppView authorization, view/private-copy quotas, Configure before Reply.
 pub fn check_server_r12<S: ServerConformance>() -> Result<(), String> {
@@ -145,12 +145,52 @@ pub fn check_client_r12<S: ServerConformance, C: ClientConformance>() -> Result<
     let r2 = client
         .build_create_app_view(view, surf)
         .ok_or("build_create_app_view")?;
-    client_drive_call(&mut srv, &mut client, r2, 0, 0)?;
+    let step = srv.send_request(&r2, 0, 0);
+    check_true(!step.closed, "CreateAppView server stayed open")?;
+    let reply = step
+        .reply
+        .ok_or_else(|| "missing Reply for CreateAppView".to_string())?;
+
+    // Initial Configure must arrive and be accepted BEFORE CreateAppView Reply is processed.
+    check_eq(
+        client.last_configure(view),
+        None,
+        "no Configure before call",
+    )?;
+    let mut configure_count = 0usize;
+    while let Some(ev) = srv.pop_event() {
+        let outcome = client.receive_event(&ev);
+        check_eq(
+            outcome,
+            ClientOutcome::Accepted,
+            "client accepts initial Configure event before Reply",
+        )?;
+        if matches!(
+            client.last_accepted_event(),
+            Some(Event::AppViewConfigure { width, height })
+                if width == cfg.output_width && height == cfg.output_height
+        ) {
+            configure_count += 1;
+        }
+    }
+    check_eq(
+        configure_count,
+        1,
+        "initial AppView.Configure delivered before CreateAppView Reply",
+    )?;
     check_eq(
         client.last_configure(view),
         Some((cfg.output_width, cfg.output_height)),
-        "client recorded initial Configure",
+        "client recorded initial Configure before Reply",
     )?;
+
+    let reply_outcome = client.receive_reply(&reply);
+    check_eq(
+        reply_outcome,
+        ClientOutcome::Accepted,
+        "client accepts CreateAppView Reply after Configure",
+    )?;
+    check_true(client.is_open(), "client open after CreateAppView")?;
     Ok(())
 }
 

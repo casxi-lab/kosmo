@@ -197,13 +197,16 @@ pub fn check_client_r17<S: ServerConformance, C: ClientConformance>() -> Result<
 
     let s1 = id(2)?;
     let v1 = id(3)?;
-    let seat = id(4)?;
-    let kb = id(5)?;
-    let r = client.build_create_surface(s1).ok_or("create_surface")?;
+    let s2 = id(4)?;
+    let seat = id(5)?;
+    let kb = id(6)?;
+    let r = client.build_create_surface(s1).ok_or("create_surface s1")?;
     client_drive_call(&mut srv, &mut client, r, 0, 0)?;
     let r = client
         .build_create_app_view(v1, s1)
         .ok_or("create_app_view")?;
+    client_drive_call(&mut srv, &mut client, r, 0, 0)?;
+    let r = client.build_create_surface(s2).ok_or("create_surface s2")?;
     client_drive_call(&mut srv, &mut client, r, 0, 0)?;
 
     // Focus is already on v1 before Keyboard is created -> immediate Enter on GetKeyboard.
@@ -241,8 +244,36 @@ pub fn check_client_r17<S: ServerConformance, C: ClientConformance>() -> Result<
         before,
         "dropped stale epoch event does not increment accepted count",
     )?;
+    check_true(client.is_open(), "client stays open after stale epoch drop")?;
 
-    // Destroy Keyboard -> no subsequent keyboard events accepted/emitted.
+    // (a) Destroy target Surface s1 -> inbound Keyboard event targeting destroyed Surface is dropped.
+    let d_s1 = client.build_destroy(s1).ok_or("destroy s1")?;
+    client_drive_call(&mut srv, &mut client, d_s1, 0, 0)?;
+    let destroyed_target_key = encode(
+        kb,
+        Message::Event(Event::KeyboardKey {
+            surface: s1,
+            epoch: cfg.epoch,
+            focus_gen: FocusGen::new(1),
+            event: sample_key(0x04, 'a', KeyAction::Press, 250),
+        }),
+    )?;
+    check_eq(
+        client.receive_event(&destroyed_target_key),
+        ClientOutcome::Dropped,
+        "client drops Keyboard event targeting destroyed Surface",
+    )?;
+    check_eq(
+        client.accepted_keyboard_events(),
+        before,
+        "dropped destroyed-target event does not increment accepted count",
+    )?;
+    check_true(
+        client.is_open(),
+        "client stays open after dropping destroyed-target event",
+    )?;
+
+    // (b) Destroy Keyboard -> server emits nothing, and inbound event from destroyed Keyboard is dropped.
     let d_kb = client.build_destroy(kb).ok_or("destroy kb")?;
     client_drive_call(&mut srv, &mut client, d_kb, 0, 0)?;
     srv.send_key(sample_key(0x05, 'b', KeyAction::Press, 300));
@@ -250,6 +281,29 @@ pub fn check_client_r17<S: ServerConformance, C: ClientConformance>() -> Result<
         srv.queued_events(),
         0,
         "server emits nothing after Keyboard.Destroy",
+    )?;
+    let destroyed_source_key = encode(
+        kb,
+        Message::Event(Event::KeyboardKey {
+            surface: s2,
+            epoch: cfg.epoch,
+            focus_gen: FocusGen::new(1),
+            event: sample_key(0x05, 'b', KeyAction::Press, 301),
+        }),
+    )?;
+    check_eq(
+        client.receive_event(&destroyed_source_key),
+        ClientOutcome::Dropped,
+        "client drops Keyboard event from destroyed Keyboard",
+    )?;
+    check_eq(
+        client.accepted_keyboard_events(),
+        before,
+        "dropped destroyed-source event does not increment accepted count",
+    )?;
+    check_true(
+        client.is_open(),
+        "client stays open after dropping destroyed-source event",
     )?;
     Ok(())
 }

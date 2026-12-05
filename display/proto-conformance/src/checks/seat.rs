@@ -1,15 +1,15 @@
 //! Seat conformance checks (requirements 14..=15).
 
 use kosmo_proto::{
-    InterfaceId, Message, ObjectId, PROTOCOL_MAJOR, Request, SessionRole, ViolationReason,
+    Event, InterfaceId, Message, ObjectId, PROTOCOL_MAJOR, Request, SessionRole, ViolationReason,
 };
-use kosmo_types::{HidUsage, KeyAction, KeyEvent, KeyMeaning, ModSet, MonoTime};
+use kosmo_types::{FocusGen, HidUsage, KeyAction, KeyEvent, KeyMeaning, ModSet, MonoTime};
 
 use super::{
-    bind_seat, check_eq, check_true, client_drive_call, client_establish, default_config, encode,
-    establish_server, expect_violation, get_keyboard, id,
+    bind_seat, check_eq, check_true, client_drive_call, client_establish, decode_iface_event,
+    default_config, encode, establish_server, expect_violation, get_keyboard, id,
 };
-use crate::harness::{ClientConformance, ServerConformance};
+use crate::harness::{ClientConformance, ClientOutcome, ServerConformance};
 
 /// Requirement 14 (Server): At most one Seat per session and one Keyboard per Seat.
 pub fn check_server_r14<S: ServerConformance>() -> Result<(), String> {
@@ -55,6 +55,47 @@ pub fn check_server_r14<S: ServerConformance>() -> Result<(), String> {
     Ok(())
 }
 
+fn verify_duplicate_rejection<S: ServerConformance, C: ClientConformance>(
+    srv: &mut S,
+    client: &mut C,
+    frame: Option<Vec<u8>>,
+    expected_opcode: u16,
+    expected_object: u32,
+    label: &str,
+) -> Result<(), String> {
+    if let Some(dup_req) = frame {
+        let step = srv.send_request(&dup_req, 0, 0);
+        check_true(step.closed, &format!("server closes on {label}"))?;
+        let ev = srv
+            .pop_event()
+            .ok_or_else(|| format!("missing Violation on {label}"))?;
+        check_eq(
+            decode_iface_event(&ev, InterfaceId::Session)?,
+            (
+                ObjectId::SESSION,
+                Event::Violation {
+                    reason: ViolationReason::StateViolation,
+                    opcode: expected_opcode,
+                    object: expected_object,
+                },
+            ),
+            &format!("{label} violation reason"),
+        )?;
+        check_eq(
+            client.receive_event(&ev),
+            ClientOutcome::Closed,
+            &format!("client closes on {label} Violation"),
+        )?;
+        check_true(!client.is_open(), &format!("client closed after {label}"))?;
+    } else {
+        check_true(
+            client.is_open(),
+            &format!("client stays open when refusing {label} locally"),
+        )?;
+    }
+    Ok(())
+}
+
 /// Requirement 14 (Client): Unique Seat and Keyboard binding lifecycle.
 pub fn check_client_r14<S: ServerConformance, C: ClientConformance>() -> Result<(), String> {
     let cfg = default_config();
@@ -64,6 +105,8 @@ pub fn check_client_r14<S: ServerConformance, C: ClientConformance>() -> Result<
 
     let seat = id(2)?;
     let kb = id(3)?;
+    let surf = id(4)?;
+    let view = id(5)?;
     let r = client
         .build_bind(InterfaceId::Seat.number(), seat)
         .ok_or("build_bind Seat")?;
@@ -72,7 +115,116 @@ pub fn check_client_r14<S: ServerConformance, C: ClientConformance>() -> Result<
         .build_get_keyboard(seat, kb)
         .ok_or("build_get_keyboard")?;
     client_drive_call(&mut srv, &mut client, r, 0, 0)?;
+    let r = client.build_create_surface(surf).ok_or("create_surface")?;
+    client_drive_call(&mut srv, &mut client, r, 0, 0)?;
+    let r = client
+        .build_create_app_view(view, surf)
+        .ok_or("create_app_view")?;
+    client_drive_call(&mut srv, &mut client, r, 0, 0)?;
     check_true(client.is_open(), "client bound Seat and Keyboard")?;
+
+    // Bound Keyboard actively receives focus and key events.
+    srv.set_focus(Some(view));
+    let press_a = KeyEvent {
+        usage: HidUsage::new(0x07, 0x04),
+        meaning: KeyMeaning::Char('a'),
+        mods: ModSet::EMPTY,
+        action: KeyAction::Press,
+        time: MonoTime::from_nanos(100),
+        synthetic: false,
+    };
+    srv.send_key(press_a);
+    while let Some(ev) = srv.pop_event() {
+        check_eq(
+            client.receive_event(&ev),
+            ClientOutcome::Accepted,
+            "client accepts post-bind Keyboard events",
+        )?;
+    }
+    check_eq(
+        client.focused_surface(),
+        Some(surf),
+        "bound Keyboard updates focused_surface",
+    )?;
+    check_eq(
+        client.pressed_keys(),
+        &[HidUsage::new(0x07, 0x04)],
+        "bound Keyboard tracks pressed key",
+    )?;
+
+    // Seat.Destroy cascades to Keyboard on the client and allows re-binding a new Seat/Keyboard.
+    let before = client.accepted_keyboard_events();
+    let d_seat = client.build_destroy(seat).ok_or("build_destroy Seat")?;
+    client_drive_call(&mut srv, &mut client, d_seat, 0, 0)?;
+    let late_kb_event = encode(
+        kb,
+        Message::Event(Event::KeyboardKey {
+            surface: surf,
+            epoch: cfg.epoch,
+            focus_gen: FocusGen::new(1),
+            event: press_a,
+        }),
+    )?;
+    check_eq(
+        client.receive_event(&late_kb_event),
+        ClientOutcome::Dropped,
+        "client drops late event for Keyboard cascaded by Seat.Destroy",
+    )?;
+    check_eq(
+        client.accepted_keyboard_events(),
+        before,
+        "dropped cascaded Keyboard event does not increment accepted count",
+    )?;
+    check_true(
+        client.is_open(),
+        "client stays open after Seat.Destroy cascade",
+    )?;
+
+    let seat2 = id(6)?;
+    let kb2 = id(7)?;
+    let r = client
+        .build_bind(InterfaceId::Seat.number(), seat2)
+        .ok_or("re-bind Seat after Seat.Destroy")?;
+    client_drive_call(&mut srv, &mut client, r, 0, 0)?;
+    let r = client
+        .build_get_keyboard(seat2, kb2)
+        .ok_or("re-create Keyboard after Seat.Destroy")?;
+    client_drive_call(&mut srv, &mut client, r, 0, 0)?;
+    check_eq(
+        client.focused_surface(),
+        Some(surf),
+        "re-bound Keyboard receives immediate Enter for focused view",
+    )?;
+
+    // Second Seat.GetKeyboard while kb2 is live.
+    let dup_kb = client.build_get_keyboard(seat2, id(8)?);
+    verify_duplicate_rejection(
+        &mut srv,
+        &mut client,
+        dup_kb,
+        kosmo_proto::seat_req::GET_KEYBOARD,
+        seat2.get(),
+        "second Seat.GetKeyboard",
+    )?;
+
+    // Second Bind(Seat) while a Seat is live.
+    let mut srv2 = S::new_session(cfg, SessionRole::APPLICATION);
+    let mut client2 = C::new_client(2, [2; 6]);
+    client_establish(&mut srv2, &mut client2, PROTOCOL_MAJOR, 2)?;
+    let first_seat = id(2)?;
+    let r = client2
+        .build_bind(InterfaceId::Seat.number(), first_seat)
+        .ok_or("bind first Seat")?;
+    client_drive_call(&mut srv2, &mut client2, r, 0, 0)?;
+    let dup_seat = client2.build_bind(InterfaceId::Seat.number(), id(3)?);
+    verify_duplicate_rejection(
+        &mut srv2,
+        &mut client2,
+        dup_seat,
+        kosmo_proto::session_req::BIND,
+        ObjectId::SESSION.get(),
+        "second Bind(Seat)",
+    )?;
     Ok(())
 }
 

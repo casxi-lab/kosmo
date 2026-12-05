@@ -299,11 +299,22 @@ pub(crate) fn client_drive_call<S: ServerConformance, C: ClientConformance>(
     attached_bytes: usize,
 ) -> Result<(), String> {
     let step = server.send_request(&frame, attached_objects, attached_bytes);
+    check_true(!step.closed, "client_drive_call server closed unexpectedly")?;
     while let Some(ev) = server.pop_event() {
-        let _ = client.receive_event(&ev);
+        let outcome = client.receive_event(&ev);
+        check_eq(
+            outcome,
+            ClientOutcome::Accepted,
+            "client_drive_call event outcome",
+        )?;
     }
     if let Some(reply) = step.reply {
-        let _ = client.receive_reply(&reply);
+        let outcome = client.receive_reply(&reply);
+        check_eq(
+            outcome,
+            ClientOutcome::Accepted,
+            "client_drive_call reply outcome",
+        )?;
     }
     Ok(())
 }

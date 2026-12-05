@@ -1,8 +1,8 @@
 //! Session conformance checks (requirements 1..=5).
 
 use kosmo_proto::{
-    CallError, Event, InterfaceId, Message, ObjectId, PROTOCOL_MAJOR, Request, SessionRole,
-    ViolationReason, session_req,
+    CallError, Event, InterfaceId, Message, ObjectId, PROTOCOL_MAJOR, ReplyStatus, Request,
+    SessionRole, ViolationReason, session_req,
 };
 use kosmo_types::{Epoch, PixelFormat};
 
@@ -261,14 +261,44 @@ pub fn check_client_r02<S: ServerConformance, C: ClientConformance>() -> Result<
     client_drive_call(&mut srv, &mut client, bind_seat_req, 0, 0)?;
     check_true(client.is_open(), "client open after Seat Bind")?;
 
-    // Unbindable Buffer returns InvalidArgument but keeps client session open.
+    // Unbindable Buffer returns InvalidArgument, rolls back ID 3, and keeps client session open.
+    let bad_buf_id = id(3)?;
     let bind_buf_req = client
-        .build_bind(InterfaceId::Buffer.number(), id(3)?)
+        .build_bind(InterfaceId::Buffer.number(), bad_buf_id)
         .ok_or_else(|| "client failed to build Buffer Bind".to_string())?;
-    client_drive_call(&mut srv, &mut client, bind_buf_req, 0, 0)?;
+    let step = srv.send_request(&bind_buf_req, 0, 0);
+    check_true(!step.closed, "server remains open on InvalidArgument")?;
+    let reply = step
+        .reply
+        .ok_or_else(|| "missing Reply for Bind(Buffer)".to_string())?;
+    match decode_session_event(&reply)? {
+        Event::Reply {
+            status: ReplyStatus::Error(CallError::InvalidArgument),
+            ..
+        } => {}
+        other => {
+            return Err(format!(
+                "expected Reply::Error(InvalidArgument), got {other:?}"
+            ));
+        }
+    }
+    let outcome = client.receive_reply(&reply);
+    check_eq(
+        outcome,
+        ClientOutcome::Accepted,
+        "client accepts Class A InvalidArgument reply",
+    )?;
     check_true(
         client.is_open(),
         "client remains open on Class A InvalidArgument",
+    )?;
+    check_true(
+        client.build_destroy(bad_buf_id).is_none(),
+        "failed Bind object ID 3 rolled back from client state",
+    )?;
+    check_true(
+        !client.is_buffer_writable(bad_buf_id),
+        "failed Bind object ID 3 not tracked as writable buffer",
     )?;
 
     // Receiving Violation closes client.

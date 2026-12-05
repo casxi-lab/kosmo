@@ -3,10 +3,10 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use kosmo_proto::{
-    C_E, DamageRectList, DispatchOutcome, Event, InterfaceId, InterfaceList, MAX_DAMAGE, Message,
-    ObjectId, ObjectTable, ReplyStatus, Request, ServerConfig, SessionNegotiator, SessionPhase,
-    SessionRole, ViolationReason, decode_event, decode_request, encode_event, encode_message_vec,
-    negotiate_client_version,
+    C_E, DamageRectList, DecodedEvent, Direction, DispatchOutcome, Event, FrameHeader, InterfaceId,
+    InterfaceList, MAX_DAMAGE, Message, ObjectId, ObjectTable, ReplyStatus, Request, ServerConfig,
+    SessionNegotiator, SessionPhase, SessionRole, ViolationReason, decode_event, decode_request,
+    decode_with_interface, encode_event, encode_message_vec, negotiate_client_version,
 };
 use kosmo_types::{BufferDesc, Epoch, FocusGen, HidUsage, KeyAction, KeyEvent};
 
@@ -873,10 +873,12 @@ pub struct LoopbackClient {
     session_version: Option<u32>,
     offered_interfaces: InterfaceList,
     table: ObjectTable,
+    destroyed_objects: BTreeMap<ObjectId, (InterfaceId, u32)>,
     queued_sent: u64,
     pending_create: Option<ObjectId>,
     writable_buffers: BTreeMap<ObjectId, bool>,
     view_configs: BTreeMap<ObjectId, (u32, u32)>,
+    view_surfaces: BTreeMap<ObjectId, ObjectId>,
     live_surfaces: BTreeSet<ObjectId>,
     live_keyboards: BTreeSet<ObjectId>,
     focused_surface: Option<ObjectId>,
@@ -913,6 +915,43 @@ impl LoopbackClient {
         self.pending_create = Some(new_id);
         true
     }
+
+    fn mark_destroyed(&mut self, object: ObjectId) {
+        if let Some((iface, ver)) = self.table.get(object) {
+            self.table.remove(object);
+            self.destroyed_objects.insert(object, (iface, ver));
+        }
+    }
+
+    fn decode_event_for_client(
+        &self,
+        frame: &[u8],
+    ) -> Result<(DecodedEvent, bool), ViolationReason> {
+        match decode_event(frame, &self.table) {
+            Ok(decoded) => Ok((decoded, false)),
+            Err(ViolationReason::UnknownObject) => {
+                let header = FrameHeader::parse(frame)?;
+                let obj_id =
+                    ObjectId::new(header.object).map_err(|_| ViolationReason::UnknownObject)?;
+                let Some(&(iface, ver)) = self.destroyed_objects.get(&obj_id) else {
+                    return Err(ViolationReason::UnknownObject);
+                };
+                let (object, msg) = decode_with_interface(frame, iface, ver, Direction::Event)?;
+                match msg {
+                    Message::Event(event) => Ok((
+                        DecodedEvent {
+                            object,
+                            version: ver,
+                            event,
+                        },
+                        true,
+                    )),
+                    Message::Request(_) => Err(ViolationReason::UnknownOperation),
+                }
+            }
+            Err(err) => Err(err),
+        }
+    }
 }
 
 impl ClientConformance for LoopbackClient {
@@ -925,10 +964,12 @@ impl ClientConformance for LoopbackClient {
             session_version: None,
             offered_interfaces: InterfaceList::new(),
             table: ObjectTable::new_connected(),
+            destroyed_objects: BTreeMap::new(),
             queued_sent: 0,
             pending_create: None,
             writable_buffers: BTreeMap::new(),
             view_configs: BTreeMap::new(),
+            view_surfaces: BTreeMap::new(),
             live_surfaces: BTreeSet::new(),
             live_keyboards: BTreeSet::new(),
             focused_surface: None,
@@ -1007,6 +1048,7 @@ impl ClientConformance for LoopbackClient {
         if !self.record_pending_object(new_id, InterfaceId::AppView, ver) {
             return None;
         }
+        self.view_surfaces.insert(new_id, surface);
         Some(Self::encode_req(
             ObjectId::SESSION,
             Request::CreateAppView {
@@ -1069,23 +1111,51 @@ impl ClientConformance for LoopbackClient {
             }
             InterfaceId::Surface => {
                 self.live_surfaces.remove(&object);
+                if self.focused_surface == Some(object) {
+                    self.focused_surface = None;
+                    self.pressed_keys.clear();
+                }
+                let cascaded_views: Vec<ObjectId> = self
+                    .view_surfaces
+                    .iter()
+                    .filter_map(|(&view_id, &surf_id)| (surf_id == object).then_some(view_id))
+                    .collect();
+                for view_id in cascaded_views {
+                    self.view_surfaces.remove(&view_id);
+                    self.view_configs.remove(&view_id);
+                    self.mark_destroyed(view_id);
+                }
                 Request::SurfaceDestroy
             }
             InterfaceId::AppView => {
                 self.view_configs.remove(&object);
+                if let Some(surf_id) = self.view_surfaces.remove(&object)
+                    && self.focused_surface == Some(surf_id)
+                {
+                    self.focused_surface = None;
+                    self.pressed_keys.clear();
+                }
                 Request::AppViewDestroy
             }
             InterfaceId::Seat => {
+                let cascaded_kbs: Vec<ObjectId> = self.live_keyboards.iter().copied().collect();
                 self.live_keyboards.clear();
+                for kb_id in cascaded_kbs {
+                    self.mark_destroyed(kb_id);
+                }
+                self.focused_surface = None;
+                self.pressed_keys.clear();
                 Request::SeatDestroy
             }
             InterfaceId::Keyboard => {
                 self.live_keyboards.remove(&object);
+                self.focused_surface = None;
+                self.pressed_keys.clear();
                 Request::KeyboardDestroy
             }
             InterfaceId::Session => return None,
         };
-        self.table.remove(object);
+        self.mark_destroyed(object);
         self.queued_sent = self.queued_sent.saturating_add(1);
         Some(Self::encode_req(object, req))
     }
@@ -1119,6 +1189,8 @@ impl ClientConformance for LoopbackClient {
                             self.writable_buffers.remove(&id);
                             self.live_surfaces.remove(&id);
                             self.live_keyboards.remove(&id);
+                            self.view_surfaces.remove(&id);
+                            self.view_configs.remove(&id);
                         }
                         if err == kosmo_proto::CallError::VersionMismatch {
                             self.open = false;
@@ -1134,10 +1206,13 @@ impl ClientConformance for LoopbackClient {
     }
 
     fn receive_event(&mut self, frame: &[u8]) -> ClientOutcome {
-        let Ok(decoded) = decode_event(frame, &self.table) else {
+        let Ok((decoded, is_destroyed_source)) = self.decode_event_for_client(frame) else {
             self.open = false;
             return ClientOutcome::Closed;
         };
+        if is_destroyed_source {
+            return ClientOutcome::Dropped;
+        }
         match decoded.event {
             Event::Violation { .. } => {
                 self.open = false;
@@ -1260,5 +1335,89 @@ impl ClientConformance for LoopbackClient {
 
     fn last_accepted_event(&self) -> Option<Event> {
         self.last_accepted_event
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kosmo_proto::{PROTOCOL_MAJOR, ServerConfig};
+    use kosmo_types::{BufferDesc, Epoch, PixelFormat};
+
+    use super::*;
+
+    #[test]
+    fn loopback_client_drops_inflight_events_for_destroyed_buffer_and_view() -> Result<(), String> {
+        let cfg = ServerConfig::v0_default(Epoch::new(1));
+        let mut srv = LoopbackServer::new_session(cfg, SessionRole::APPLICATION);
+        let mut client = LoopbackClient::new_client(1, [1; 6]);
+
+        let hello = client.build_hello(PROTOCOL_MAJOR, 1);
+        let step = srv.send_request(&hello, 0, 0);
+        let welcome = step.reply.ok_or("missing welcome")?;
+        assert_eq!(client.receive_reply(&welcome), ClientOutcome::Accepted);
+
+        let surf = ObjectId::new(2).map_err(|e| format!("{e:?}"))?;
+        let view = ObjectId::new(3).map_err(|e| format!("{e:?}"))?;
+        let buf = ObjectId::new(4).map_err(|e| format!("{e:?}"))?;
+
+        for (req, att, bytes) in [
+            (client.build_create_surface(surf).ok_or("surface")?, 0, 0),
+            (
+                client.build_create_app_view(view, surf).ok_or("view")?,
+                0,
+                0,
+            ),
+            (
+                client
+                    .build_create_buffer(
+                        buf,
+                        BufferDesc::new(4, 4, 16, PixelFormat::Rgba8Premul)
+                            .map_err(|e| format!("{e:?}"))?,
+                    )
+                    .ok_or("buffer")?,
+                1,
+                64,
+            ),
+        ] {
+            let s = srv.send_request(&req, att, bytes);
+            while let Some(ev) = srv.pop_event() {
+                assert_eq!(client.receive_event(&ev), ClientOutcome::Accepted);
+            }
+            if let Some(reply) = s.reply {
+                assert_eq!(client.receive_reply(&reply), ClientOutcome::Accepted);
+            }
+        }
+
+        let _ = client.build_destroy(buf).ok_or("destroy buf")?;
+        let _ = client.build_destroy(view).ok_or("destroy view")?;
+
+        let late_rel = encode_message_vec(
+            buf,
+            &Message::Event(Event::BufferReleased { commit_seq: 1 }),
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(client.receive_event(&late_rel), ClientOutcome::Dropped);
+        assert!(client.is_open());
+
+        let late_cfg = encode_message_vec(
+            view,
+            &Message::Event(Event::AppViewConfigure {
+                width: 320,
+                height: 240,
+            }),
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(client.receive_event(&late_cfg), ClientOutcome::Dropped);
+        assert!(client.is_open());
+
+        let unknown_id = ObjectId::new(99).map_err(|e| format!("{e:?}"))?;
+        let unknown_evt = encode_message_vec(
+            unknown_id,
+            &Message::Event(Event::BufferReleased { commit_seq: 1 }),
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(client.receive_event(&unknown_evt), ClientOutcome::Closed);
+        assert!(!client.is_open());
+        Ok(())
     }
 }
