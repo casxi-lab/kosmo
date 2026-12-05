@@ -93,8 +93,10 @@ pub trait ServerHost {
 
 /// Non-zero epoch of a display or input device service instance.
 ///
-/// Value `0` is invalid and rejected by [`DeviceEpoch::new`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// Value `0` is invalid and rejected by [`DeviceEpoch::new`]. Per ADR-0051
+/// Decision 34.1, epochs have equality-only semantics (`!=` indicates a
+/// device service restart or handover) and carry no ordering guarantee.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct DeviceEpoch(u64);
 
 impl DeviceEpoch {
@@ -354,7 +356,11 @@ impl DisplayInfo {
             if !output.transforms.contains(Transform::Identity) {
                 return Err(DeviceError::InvalidArgument);
             }
-            if self.outputs[..i].iter().any(|other| other.id == output.id) {
+            if self
+                .outputs
+                .get(..i)
+                .is_some_and(|prev| prev.iter().any(|other| other.id == output.id))
+            {
                 return Err(DeviceError::InvalidArgument);
             }
         }
@@ -421,6 +427,7 @@ impl ScanoutRect {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum DisplayEvent {
     /// An atomic commit became active on scanout at `time`.
+    #[non_exhaustive]
     Completed {
         /// Identifier returned by [`DisplayDevice::commit`].
         commit: CommitId,
@@ -428,6 +435,7 @@ pub enum DisplayEvent {
         time: MonoTime,
     },
     /// Hardware or timer-synthesized vblank for `output`.
+    #[non_exhaustive]
     Vblank {
         /// Output whose vblank fired.
         output: OutputId,
@@ -435,17 +443,47 @@ pub enum DisplayEvent {
         time: MonoTime,
     },
     /// A scanout buffer is no longer being read by scanout hardware.
+    #[non_exhaustive]
     Released {
         /// Released scanout handle.
         scanout: ScanoutId,
     },
     /// Another holder (such as a recovery client) took over scanout ownership.
+    #[non_exhaustive]
     HolderLost,
     /// Device service restarted or returned scanout ownership under a new epoch.
+    #[non_exhaustive]
     EpochChanged {
         /// New device epoch (`>= 1`).
         epoch: DeviceEpoch,
     },
+}
+
+impl DisplayEvent {
+    /// Constructs [`DisplayEvent::Completed`].
+    pub const fn completed(commit: CommitId, time: MonoTime) -> Self {
+        Self::Completed { commit, time }
+    }
+
+    /// Constructs [`DisplayEvent::Vblank`].
+    pub const fn vblank(output: OutputId, time: MonoTime) -> Self {
+        Self::Vblank { output, time }
+    }
+
+    /// Constructs [`DisplayEvent::Released`].
+    pub const fn released(scanout: ScanoutId) -> Self {
+        Self::Released { scanout }
+    }
+
+    /// Constructs [`DisplayEvent::HolderLost`].
+    pub const fn holder_lost() -> Self {
+        Self::HolderLost
+    }
+
+    /// Constructs [`DisplayEvent::EpochChanged`].
+    pub const fn epoch_changed(epoch: DeviceEpoch) -> Self {
+        Self::EpochChanged { epoch }
+    }
 }
 
 /// Error returned by display and input device port operations.
@@ -544,12 +582,26 @@ pub struct InputDeviceInfo {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum InputEvent {
     /// Input device service restarted under a new epoch; stale records were dropped.
+    #[non_exhaustive]
     EpochChanged {
         /// New device epoch (`>= 1`).
         epoch: DeviceEpoch,
     },
     /// Input device disappeared.
+    #[non_exhaustive]
     Removed,
+}
+
+impl InputEvent {
+    /// Constructs [`InputEvent::EpochChanged`].
+    pub const fn epoch_changed(epoch: DeviceEpoch) -> Self {
+        Self::EpochChanged { epoch }
+    }
+
+    /// Constructs [`InputEvent::Removed`].
+    pub const fn removed() -> Self {
+        Self::Removed
+    }
 }
 
 /// Input device port representing a single input device service (ADR-0051 Decision 35).

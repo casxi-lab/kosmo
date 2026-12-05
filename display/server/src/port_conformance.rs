@@ -7,10 +7,10 @@ use kosmo_proto::MAX_FRAME;
 use kosmo_types::{HidUsage, InputRecord, KeyState, MonoTime, PixelFormat, RecordBody};
 
 use crate::ports::{
-    CommitId, ConnId, CopySource, DeviceEpoch, DeviceError, DisplayDevice, DisplayEvent,
+    CommitId, ConnId, CopyFault, CopySource, DeviceEpoch, DeviceError, DisplayDevice, DisplayEvent,
     InputDevice, InputEvent, MAX_COMMIT_RECTS, MAX_PRESSED, OutputId, PanelPower, PeerId,
     ScanoutRect, ServerHost, ServerWaitEnd, SessionTransport, StopError, StopId, StopPort,
-    StopProgress, StopReport, StopRequest, StopScope, Transform, TransportError,
+    StopProgress, StopRejected, StopReport, StopRequest, StopScope, Transform, TransportError,
 };
 
 /// Total number of numbered D3 port conformance checks (`DP01`–`DP10`).
@@ -324,9 +324,12 @@ fn dp01_neg<D: PortConformanceDriver>(driver: &mut D) -> Result<(), String> {
 }
 
 fn dp02_pos<D: PortConformanceDriver>(driver: &mut D) -> Result<(), String> {
-    let displays = driver.host().displays();
-    check(!displays.is_empty(), "host must expose at least 1 display")?;
-    let info = displays[0].info();
+    let disp = driver
+        .host()
+        .displays()
+        .first()
+        .ok_or_else(|| "host must expose at least 1 display".to_string())?;
+    let info = disp.info();
     info.validate()
         .map_err(|e| format!("DisplayInfo::validate failed: {e:?}"))?;
     check(info.epoch.get() >= 1, "DeviceEpoch must be >= 1")?;
@@ -423,6 +426,10 @@ fn dp03_pos<D: PortConformanceDriver>(driver: &mut D) -> Result<(), String> {
         check(
             scanout.stride >= min_stride,
             "scanout stride must be >= width * bpp",
+        )?;
+        check(
+            !handles.contains(&scanout.id),
+            "allocated ScanoutId values must be distinct",
         )?;
         handles.push(scanout.id);
     }
@@ -545,7 +552,7 @@ fn dp04_neg<D: PortConformanceDriver>(driver: &mut D) -> Result<(), String> {
     let _ = disp.take_events(&mut evts);
     check(
         evts.iter()
-            .any(|e| matches!(e, DisplayEvent::EpochChanged { epoch } if *epoch == new_epoch)),
+            .any(|e| matches!(e, DisplayEvent::EpochChanged { epoch, .. } if *epoch == new_epoch)),
         "expected DisplayEvent::EpochChanged",
     )?;
     check(
@@ -603,6 +610,30 @@ fn dp05_pos<D: PortConformanceDriver>(driver: &mut D) -> Result<(), String> {
         evts.iter()
             .any(|e| matches!(e, DisplayEvent::Completed { commit, .. } if *commit == commit_id)),
         "expected DisplayEvent::Completed for commit",
+    )?;
+
+    // Exercise the inclusive MAX_COMMIT_RECTS boundary.
+    let max_rects = [rect; MAX_COMMIT_RECTS];
+    let commit_id2 = driver
+        .host()
+        .displays_mut()
+        .first_mut()
+        .ok_or_else(|| "missing display".to_string())?
+        .commit(out_id, scanout.id, &max_rects)
+        .map_err(|e| format!("commit with MAX_COMMIT_RECTS failed: {e:?}"))?;
+
+    driver.complete_display_commit(out_id, commit_id2);
+    evts.clear();
+    let _ = driver
+        .host()
+        .displays_mut()
+        .first_mut()
+        .ok_or_else(|| "missing display".to_string())?
+        .take_events(&mut evts);
+    check(
+        evts.iter()
+            .any(|e| matches!(e, DisplayEvent::Completed { commit, .. } if *commit == commit_id2)),
+        "expected DisplayEvent::Completed for MAX_COMMIT_RECTS commit",
     )?;
     Ok(())
 }
@@ -746,8 +777,9 @@ fn dp07_pos<D: PortConformanceDriver>(driver: &mut D) -> Result<(), String> {
         let mut evts = Vec::new();
         let _ = disp.take_events(&mut evts);
         check(
-            evts.iter()
-                .any(|e| matches!(e, DisplayEvent::EpochChanged { epoch } if *epoch == new_epoch)),
+            evts.iter().any(
+                |e| matches!(e, DisplayEvent::EpochChanged { epoch, .. } if *epoch == new_epoch),
+            ),
             "expected EpochChanged after handover recovery",
         )?;
         let info = disp.info();
@@ -851,9 +883,12 @@ fn dp07_neg<D: PortConformanceDriver>(driver: &mut D) -> Result<(), String> {
 
 fn dp08_pos<D: PortConformanceDriver>(driver: &mut D) -> Result<(), String> {
     {
-        let inputs = driver.host().inputs();
-        check(!inputs.is_empty(), "host must expose at least 1 input")?;
-        let info = inputs[0].info();
+        let input = driver
+            .host()
+            .inputs()
+            .first()
+            .ok_or_else(|| "host must expose at least 1 input".to_string())?;
+        let info = input.info();
         check(info.epoch.get() >= 1, "input epoch must be >= 1")?;
         let _ = (info.kind, info.layout, &info.reserved_keys);
     }
@@ -912,8 +947,9 @@ fn dp08_neg<D: PortConformanceDriver>(driver: &mut D) -> Result<(), String> {
         let mut evts = Vec::new();
         let _ = input.take_events(&mut evts);
         check(
-            evts.iter()
-                .any(|e| matches!(e, InputEvent::EpochChanged { epoch } if *epoch == new_epoch)),
+            evts.iter().any(
+                |e| matches!(e, InputEvent::EpochChanged { epoch, .. } if *epoch == new_epoch),
+            ),
             "expected InputEvent::EpochChanged",
         )?;
         let mut recs = Vec::new();
@@ -980,14 +1016,20 @@ fn dp09_pos<D: PortConformanceDriver>(driver: &mut D) -> Result<(), String> {
         .transport_mut()
         .take_queued(conn, &mut frame_buf)
         .ok_or_else(|| "expected queued frame".to_string())?;
-    check(&frame_buf[..qlen] == b"queued_ok", "queued frame mismatch")?;
+    let queued_slice = frame_buf
+        .get(..qlen)
+        .ok_or_else(|| "take_queued length exceeded MAX_FRAME".to_string())?;
+    check(queued_slice == b"queued_ok", "queued frame mismatch")?;
 
     let call = driver
         .host()
         .transport_mut()
         .take_call(conn, &mut frame_buf)
         .ok_or_else(|| "expected call frame".to_string())?;
-    check(&frame_buf[..call.len] == b"call_ok", "call frame mismatch")?;
+    let call_slice = frame_buf
+        .get(..call.len)
+        .ok_or_else(|| "take_call length exceeded MAX_FRAME".to_string())?;
+    check(call_slice == b"call_ok", "call frame mismatch")?;
     let mem = call
         .memory
         .ok_or_else(|| "expected attached memory".to_string())?;
@@ -1057,6 +1099,10 @@ fn dp09_pos<D: PortConformanceDriver>(driver: &mut D) -> Result<(), String> {
         .ok_or_else(|| "expected second Accepted".to_string())?
         .conn;
     driver.host().transport_mut().close(c2);
+    check(
+        driver.host().transport_mut().post(c2, b"x") == Err(TransportError::Closed),
+        "post after close(c2) must return TransportError::Closed",
+    )?;
     Ok(())
 }
 
@@ -1080,52 +1126,44 @@ fn dp09_neg<D: PortConformanceDriver>(driver: &mut D) -> Result<(), String> {
         .memory
         .ok_or_else(|| "expected attached memory".to_string())?;
 
-    // Out-of-bounds CopySource must return Err(CopyFault).
+    // Out-of-bounds CopySource must return Err(CopyFault::OutOfBounds).
     let mut dst = [0u8; 16];
     check(
-        driver
-            .host()
-            .transport()
-            .copy_rows(
-                &mem,
-                CopySource {
-                    offset: 0,
-                    stride: 8,
-                    bytes_per_pixel: 4,
-                    x: 10,
-                    y: 0,
-                    width: 1,
-                    height: 1,
-                },
-                &mut dst,
-                4,
-            )
-            .is_err(),
-        "copy_rows out-of-bounds must return CopyFault",
+        driver.host().transport().copy_rows(
+            &mem,
+            CopySource {
+                offset: 0,
+                stride: 8,
+                bytes_per_pixel: 4,
+                x: 10,
+                y: 0,
+                width: 1,
+                height: 1,
+            },
+            &mut dst,
+            4,
+        ) == Err(CopyFault::OutOfBounds),
+        "copy_rows out-of-bounds must return CopyFault::OutOfBounds",
     )?;
 
-    // Faulted memory must return Err(CopyFault).
+    // Faulted memory must return Err(CopyFault::MappingFault).
     driver.fault_memory(&mem);
     check(
-        driver
-            .host()
-            .transport()
-            .copy_rows(
-                &mem,
-                CopySource {
-                    offset: 0,
-                    stride: 8,
-                    bytes_per_pixel: 4,
-                    x: 0,
-                    y: 0,
-                    width: 1,
-                    height: 1,
-                },
-                &mut dst,
-                4,
-            )
-            .is_err(),
-        "copy_rows on faulted memory must return CopyFault",
+        driver.host().transport().copy_rows(
+            &mem,
+            CopySource {
+                offset: 0,
+                stride: 8,
+                bytes_per_pixel: 4,
+                x: 0,
+                y: 0,
+                width: 1,
+                height: 1,
+            },
+            &mut dst,
+            4,
+        ) == Err(CopyFault::MappingFault),
+        "copy_rows on faulted memory must return CopyFault::MappingFault",
     )?;
     driver.host().transport_mut().drop_memory(mem);
 
@@ -1159,11 +1197,15 @@ fn dp09_neg<D: PortConformanceDriver>(driver: &mut D) -> Result<(), String> {
             .transport_mut()
             .take_queued(conn, &mut frame_buf)
         {
-            check(len <= MAX_FRAME, "transport must never yield > MAX_FRAME")?;
-            if &frame_buf[..len] == b"valid_q" {
-                delivered = Some(len);
-                break;
-            }
+            let slice = frame_buf
+                .get(..len)
+                .ok_or_else(|| "transport must never yield > MAX_FRAME".to_string())?;
+            check(
+                slice == b"valid_q",
+                "unexpected or corrupted queued frame after oversized frame",
+            )?;
+            delivered = Some(len);
+            break;
         }
     }
     check(
@@ -1197,6 +1239,29 @@ fn dp10_pos<D: PortConformanceDriver>(driver: &mut D) -> Result<(), String> {
                     progress: StopProgress::Accepted,
                 }],
         "take_reports must return Accepted StopReport non-blockingly",
+    )?;
+
+    let id2 = driver
+        .host()
+        .stop_port_mut()
+        .request(StopRequest {
+            peer: PeerId(12),
+            scope: StopScope::FocusedJobs,
+        })
+        .map_err(|e| format!("second StopPort::request within capacity failed: {e:?}"))?;
+
+    let rejected = StopProgress::Rejected(StopRejected::UnknownPeer);
+    driver.complete_stop(id2, rejected);
+    reports.clear();
+    let count2 = driver.host().stop_port_mut().take_reports(&mut reports);
+    check(
+        count2 == 1
+            && reports
+                == [StopReport {
+                    id: id2,
+                    progress: rejected,
+                }],
+        "take_reports must return Rejected StopReport non-blockingly",
     )?;
     Ok(())
 }

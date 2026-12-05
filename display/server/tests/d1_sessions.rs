@@ -4,12 +4,12 @@
 use kosmo_proto::{
     CallError, DamageRectList, Direction, Event, InterfaceId, MAX_FRAME, Message, ObjectId,
     PROTOCOL_MAJOR, ReplyStatus, Request, ServerConfig, SessionQuotas, SessionRole,
-    decode_with_interface, encode_message,
+    ViolationReason, decode_with_interface, encode_message,
 };
 use kosmo_scene::Layer;
 use kosmo_server::{
-    NoopPolicy, PeerId, PolicyDecision, PolicyEvent, PolicyTable, PolicyViewId, ServerCore,
-    ServerSessionId, WindowPolicy,
+    NoopPolicy, PeerId, PolicyDecision, PolicyEvent, PolicyOutputId, PolicySessionId, PolicyTable,
+    PolicyViewId, ServerCore, ServerSessionId, WindowPolicy,
 };
 use kosmo_types::{
     Epoch, HidUsage, KeyAction, KeyEvent, KeyMeaning, ModSet, MonoTime, PixelFormat,
@@ -162,7 +162,16 @@ fn g02_shell_identity_offers_extensions_and_denies_create_app_view() {
     let mut core = ServerCore::new(cfg, 4, &[], pt, NoopPolicy).unwrap();
 
     let sess = core.open_session(shell_peer).unwrap();
-    let _ = establish(&mut core, sess);
+    let welcome = establish(&mut core, sess);
+    match welcome {
+        Event::Welcome { interfaces, .. } => {
+            assert_eq!(interfaces.len(), 6);
+            for iface in InterfaceId::ALL {
+                assert!(interfaces.version_of(iface).is_some());
+            }
+        }
+        other => panic!("expected Welcome, got {other:?}"),
+    }
     assert!(core.session(sess).unwrap().offers_shell_extensions());
 
     expect_reply_ok(
@@ -877,5 +886,431 @@ fn cl01_closing_session_zeros_all_objects_buffers_obligations_and_falls_back_foc
     assert_eq!(
         core.focus().holder_session(),
         Some(core.session(sf).unwrap().focus_key())
+    );
+}
+
+#[test]
+fn surface_commit_seq_zero_emits_state_violation_without_desync() {
+    let mut cfg = ServerConfig::v0_default(Epoch::new(1));
+    cfg.output_width = 32;
+    cfg.output_height = 32;
+    let peer = PeerId(11);
+    let pt = PolicyTable::new(cfg.quotas).with_peer(peer, SessionRole::APPLICATION, None);
+    let mut core = ServerCore::new(cfg, 2, &[], pt, NoopPolicy).unwrap();
+
+    let sess = core.open_session(peer).unwrap();
+    let _ = establish(&mut core, sess);
+    expect_reply_ok(
+        &mut core,
+        sess,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(2),
+            version: 1,
+        },
+        0,
+        0,
+    );
+    expect_reply_ok(
+        &mut core,
+        sess,
+        Request::CreateAppView {
+            queued_before: 0,
+            new_id: oid(3),
+            version: 1,
+            surface: oid(2),
+        },
+        0,
+        0,
+    );
+    expect_reply_ok(
+        &mut core,
+        sess,
+        Request::CreateBuffer {
+            queued_before: 0,
+            new_id: oid(4),
+            version: 1,
+            width: 16,
+            height: 16,
+            stride: 64,
+            format: PixelFormat::Rgba8Premul,
+        },
+        1,
+        1024,
+    );
+
+    // Drain initial AppViewConfigure before sending the invalid commit.
+    while core.pop_event(sess).is_some() {}
+
+    let commit_zero = encode_req(
+        oid(2),
+        Request::SurfaceCommit {
+            seq: 0,
+            buffer: oid(4),
+            damage: DamageRectList::new(),
+        },
+    );
+    let step = core.send_request(sess, &commit_zero, 0, 0);
+    assert!(step.closed);
+    assert!(step.reply.is_none());
+    assert!(core.session(sess).unwrap().is_closed());
+    assert_eq!(core.session(sess).unwrap().pending_release_obligations(), 0);
+    assert!(core.session_usage(sess).is_none());
+
+    let frame = core.pop_event(sess).expect("Violation event");
+    let evt = decode_session_evt(&frame);
+    match evt {
+        Event::Violation { reason, .. } => {
+            assert_eq!(reason, ViolationReason::StateViolation);
+            assert_eq!(reason.code(), 71);
+        }
+        other => panic!("expected Violation, got {other:?}"),
+    }
+}
+
+#[test]
+fn app_view_destroy_on_focused_view_emits_synthetic_release_and_keyboard_leave() {
+    let mut cfg = ServerConfig::v0_default(Epoch::new(1));
+    cfg.output_width = 32;
+    cfg.output_height = 32;
+    let peer = PeerId(12);
+    let pt = PolicyTable::new(cfg.quotas).with_peer(peer, SessionRole::APPLICATION, None);
+    let mut core = ServerCore::new(cfg, 2, &[], pt, NoopPolicy).unwrap();
+
+    let sess = core.open_session(peer).unwrap();
+    let _ = establish(&mut core, sess);
+    expect_reply_ok(
+        &mut core,
+        sess,
+        Request::Bind {
+            queued_before: 0,
+            interface: InterfaceId::Seat.number(),
+            version: 1,
+            new_id: oid(2),
+        },
+        0,
+        0,
+    );
+    let get_kb = encode_req(
+        oid(2),
+        Request::SeatGetKeyboard {
+            queued_before: 0,
+            new_id: oid(3),
+            version: 1,
+        },
+    );
+    assert!(!core.send_request(sess, &get_kb, 0, 0).closed);
+
+    expect_reply_ok(
+        &mut core,
+        sess,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(4),
+            version: 1,
+        },
+        0,
+        0,
+    );
+    expect_reply_ok(
+        &mut core,
+        sess,
+        Request::CreateAppView {
+            queued_before: 0,
+            new_id: oid(5),
+            version: 1,
+            surface: oid(4),
+        },
+        0,
+        0,
+    );
+
+    core.set_focus(Some((sess, oid(5))));
+    let usage = HidUsage::new(0x07, 0x04);
+    core.send_key(KeyEvent {
+        usage,
+        meaning: KeyMeaning::Char('a'),
+        mods: ModSet::EMPTY,
+        action: KeyAction::Press,
+        time: MonoTime::from_nanos(10),
+        synthetic: false,
+    });
+
+    // Drain prior events (AppViewConfigure, KeyboardEnter, KeyboardKey Press).
+    while core.pop_event(sess).is_some() {}
+
+    // Destroy the focused AppView while Surface and Keyboard stay alive.
+    let destroy_view = encode_req(oid(5), Request::AppViewDestroy);
+    assert!(!core.send_request(sess, &destroy_view, 0, 0).closed);
+
+    let mut events = Vec::new();
+    while let Some(frame) = core.pop_event(sess) {
+        let (_, msg) =
+            decode_with_interface(&frame, InterfaceId::Keyboard, 1, Direction::Event).unwrap();
+        if let Message::Event(ev) = msg {
+            events.push(ev);
+        }
+    }
+    assert_eq!(events.len(), 2);
+    assert!(matches!(
+        events[0],
+        Event::KeyboardKey {
+            surface,
+            event: KeyEvent {
+                usage: u,
+                action: KeyAction::Release,
+                synthetic: true,
+                ..
+            },
+            ..
+        } if surface == oid(4) && u == usage
+    ));
+    assert!(matches!(
+        events[1],
+        Event::KeyboardLeave { surface, .. } if surface == oid(4)
+    ));
+}
+
+#[test]
+fn reading_only_buffer_counts_in_pending_release_obligations_until_close() {
+    let mut cfg = ServerConfig::v0_default(Epoch::new(1));
+    cfg.output_width = 32;
+    cfg.output_height = 32;
+    let peer = PeerId(13);
+    let pt = PolicyTable::new(cfg.quotas).with_peer(peer, SessionRole::APPLICATION, None);
+    let mut core = ServerCore::new(cfg, 2, &[], pt, NoopPolicy).unwrap();
+
+    let sess = core.open_session(peer).unwrap();
+    let _ = establish(&mut core, sess);
+    expect_reply_ok(
+        &mut core,
+        sess,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(2),
+            version: 1,
+        },
+        0,
+        0,
+    );
+    expect_reply_ok(
+        &mut core,
+        sess,
+        Request::CreateAppView {
+            queued_before: 0,
+            new_id: oid(3),
+            version: 1,
+            surface: oid(2),
+        },
+        0,
+        0,
+    );
+    expect_reply_ok(
+        &mut core,
+        sess,
+        Request::CreateBuffer {
+            queued_before: 0,
+            new_id: oid(4),
+            version: 1,
+            width: 16,
+            height: 16,
+            stride: 64,
+            format: PixelFormat::Rgba8Premul,
+        },
+        1,
+        1024,
+    );
+    expect_reply_ok(
+        &mut core,
+        sess,
+        Request::CreateBuffer {
+            queued_before: 0,
+            new_id: oid(5),
+            version: 1,
+            width: 16,
+            height: 16,
+            stride: 64,
+            format: PixelFormat::Rgba8Premul,
+        },
+        1,
+        1024,
+    );
+
+    let commit1 = encode_req(
+        oid(2),
+        Request::SurfaceCommit {
+            seq: 1,
+            buffer: oid(4),
+            damage: DamageRectList::new(),
+        },
+    );
+    assert!(!core.send_request(sess, &commit1, 0, 0).closed);
+    assert_eq!(core.session(sess).unwrap().pending_release_obligations(), 1);
+
+    // Latch into Reading state (no pending commit and no queued Buffer.Released yet).
+    assert!(core.latch_only(sess, oid(2)));
+    assert!(
+        core.session(sess)
+            .unwrap()
+            .pending_surface_damage(oid(2))
+            .is_none()
+    );
+    assert_eq!(core.session(sess).unwrap().pending_release_obligations(), 1);
+
+    // Commit a second buffer while first is still Reading; a second latch_only fails (CopyInFlight)
+    // and must preserve pending damage on surface 2.
+    let commit2 = encode_req(
+        oid(2),
+        Request::SurfaceCommit {
+            seq: 2,
+            buffer: oid(5),
+            damage: DamageRectList::new(),
+        },
+    );
+    assert!(!core.send_request(sess, &commit2, 0, 0).closed);
+    assert!(!core.latch_only(sess, oid(2)));
+    assert!(
+        core.session(sess)
+            .unwrap()
+            .pending_surface_damage(oid(2))
+            .is_some()
+    );
+    assert_eq!(core.session(sess).unwrap().pending_release_obligations(), 2);
+
+    core.close_session(sess);
+    assert_eq!(core.session(sess).unwrap().pending_release_obligations(), 0);
+}
+
+#[derive(Default)]
+struct ExplicitPolicy {
+    views: Vec<(PolicySessionId, PolicyViewId)>,
+    scripted_place_trusted: bool,
+}
+
+impl WindowPolicy for ExplicitPolicy {
+    fn handle(&mut self, event: PolicyEvent, out: &mut Vec<PolicyDecision>) {
+        if let PolicyEvent::ViewCreated { session, view, .. } = event {
+            self.views.push((session, view));
+            if self.scripted_place_trusted {
+                out.push(PolicyDecision::Place {
+                    view,
+                    output: PolicyOutputId(0),
+                    layer: Layer::Trusted,
+                    rect: kosmo_scene::Rect::new(0, 0, 32, 32),
+                });
+            } else {
+                out.push(PolicyDecision::Place {
+                    view,
+                    output: PolicyOutputId(0),
+                    layer: Layer::Application,
+                    rect: kosmo_scene::Rect::new(0, 0, 32, 32),
+                });
+                out.push(PolicyDecision::SetForeground {
+                    session: Some(session),
+                });
+                out.push(PolicyDecision::Raise { view });
+            }
+        }
+    }
+}
+
+#[test]
+fn window_policy_set_foreground_raise_and_invalid_place_rejection() {
+    let mut cfg = ServerConfig::v0_default(Epoch::new(1));
+    cfg.output_width = 0;
+    let pt_zero = PolicyTable::new(cfg.quotas);
+    assert!(ServerCore::new(cfg, 2, &[], pt_zero, NoopPolicy).is_err());
+
+    cfg.output_width = 32;
+    cfg.output_height = 32;
+    let peer = PeerId(14);
+
+    // 1. Valid Place + SetForeground + Raise.
+    let pt1 = PolicyTable::new(cfg.quotas).with_peer(peer, SessionRole::APPLICATION, None);
+    let mut core = ServerCore::new(cfg, 2, &[], pt1, ExplicitPolicy::default()).unwrap();
+    let sess = core.open_session(peer).unwrap();
+    let _ = establish(&mut core, sess);
+    for (surf, view) in [(2_u32, 3_u32), (4, 5)] {
+        expect_reply_ok(
+            &mut core,
+            sess,
+            Request::CreateSurface {
+                queued_before: 0,
+                new_id: oid(surf),
+                version: 1,
+            },
+            0,
+            0,
+        );
+        expect_reply_ok(
+            &mut core,
+            sess,
+            Request::CreateAppView {
+                queued_before: 0,
+                new_id: oid(view),
+                version: 1,
+                surface: oid(surf),
+            },
+            0,
+            0,
+        );
+    }
+    assert_eq!(core.policy_rejections(), 0);
+    assert_eq!(
+        core.focus().foreground(),
+        Some(core.session(sess).unwrap().focus_key())
+    );
+    let order = core
+        .scene()
+        .stacking_order(kosmo_scene::OutputKey::new(0), Layer::Application)
+        .unwrap();
+    assert_eq!(order.len(), 2);
+    assert_eq!(order[1].get(), core.policy().views[1].1.0);
+
+    // 2. Invalid PolicyDecision::Place (Layer::Trusted for an application view) is rejected.
+    let pt2 = PolicyTable::new(cfg.quotas).with_peer(peer, SessionRole::APPLICATION, None);
+    let bad_policy = ExplicitPolicy {
+        views: Vec::new(),
+        scripted_place_trusted: true,
+    };
+    let mut core_bad = ServerCore::new(cfg, 2, &[], pt2, bad_policy).unwrap();
+    let sess_bad = core_bad.open_session(peer).unwrap();
+    let _ = establish(&mut core_bad, sess_bad);
+    let scene_before = core_bad.scene().clone();
+    expect_reply_ok(
+        &mut core_bad,
+        sess_bad,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(2),
+            version: 1,
+        },
+        0,
+        0,
+    );
+    expect_reply_ok(
+        &mut core_bad,
+        sess_bad,
+        Request::CreateAppView {
+            queued_before: 0,
+            new_id: oid(3),
+            version: 1,
+            surface: oid(2),
+        },
+        0,
+        0,
+    );
+    assert_eq!(core_bad.policy_rejections(), 1);
+    // Registered view exists in ViewTree, but its placement remains None (ViewTree stacking unchanged).
+    let view_key = kosmo_scene::ViewKey::new(core_bad.policy().views[0].1.0);
+    assert_eq!(core_bad.scene().view(view_key).unwrap().placement, None);
+    assert_eq!(
+        core_bad
+            .scene()
+            .scene(kosmo_scene::OutputKey::new(0))
+            .collect::<Vec<_>>(),
+        scene_before
+            .scene(kosmo_scene::OutputKey::new(0))
+            .collect::<Vec<_>>()
     );
 }

@@ -8,7 +8,7 @@ use kosmo_focus::{Focus, ReservedKey};
 use kosmo_proto::{
     C_E, CallError, DamageRectList, DispatchOutcome, Event, MAX_FRAME, ObjectId, ObjectTable,
     QuotaKind, RawDamageRect, ReplyStatus, Request, ServerConfig, SessionNegotiator, SessionPhase,
-    SessionQuotas, SessionRole, ViolationReason, decode_request, encode_event, surface_req,
+    SessionQuotas, SessionRole, ViolationReason, decode_request, encode_event,
 };
 use kosmo_scene::{Size, ViewKind, ViewTree};
 use kosmo_surface::Surfaces;
@@ -213,6 +213,7 @@ pub struct SessionState {
     surfaces: BTreeMap<ObjectId, kosmo_surface::SurfaceKey>,
     surface_views: BTreeMap<ObjectId, ObjectId>,
     surface_pending_damage: BTreeMap<ObjectId, DamageRectList>,
+    reading_buffers: BTreeSet<kosmo_surface::BufferKey>,
     buffers: BTreeMap<ObjectId, kosmo_surface::BufferKey>,
     views: BTreeMap<ObjectId, ViewRecord>,
     seat: Option<ObjectId>,
@@ -248,6 +249,7 @@ impl SessionState {
             surfaces: BTreeMap::new(),
             surface_views: BTreeMap::new(),
             surface_pending_damage: BTreeMap::new(),
+            reading_buffers: BTreeSet::new(),
             buffers: BTreeMap::new(),
             views: BTreeMap::new(),
             seat: None,
@@ -326,13 +328,15 @@ impl SessionState {
         self.queued_count
     }
 
-    /// Pending buffer-release obligations (`0` once closed).
+    /// Pending buffer-release obligations (`0` once closed):
+    /// pending `Committed` surfaces + latched `Reading` buffers + unread `Buffer.Released` events.
     pub fn pending_release_obligations(&self) -> usize {
         if self.closed {
             0
         } else {
             self.surface_pending_damage
                 .len()
+                .saturating_add(self.reading_buffers.len())
                 .saturating_add(self.pending_releases)
         }
     }
@@ -381,6 +385,9 @@ impl SessionState {
             if let Some(view) = affected_view {
                 self.overflow_lost_configures.insert(view);
             }
+            // `KeyboardOverflow` is a `Keyboard` event and only meaningful once a `Keyboard` is
+            // bound; if overflow triggers before `Seat.GetKeyboard`, fall back to `ObjectId::SESSION`
+            // (matching `LoopbackServer` behavior for pre-keyboard `C_E` overflow).
             let overflow_obj = self.keyboard.unwrap_or(ObjectId::SESSION);
             self.events.push_back(QueuedEvent {
                 object: overflow_obj,
@@ -462,6 +469,11 @@ impl<P: WindowPolicy> ServerCore<P> {
         policy_table: PolicyTable,
         policy: P,
     ) -> Result<Self, ServerInitError> {
+        if base_config.output_width == 0 || base_config.output_height == 0 {
+            return Err(ServerInitError::Scene(
+                kosmo_scene::ConfigError::EmptyOutput(kosmo_scene::OutputKey::new(0)),
+            ));
+        }
         let ceiling = policy_table.max_quotas();
         let default_sq = to_surface_quotas(policy_table.default_quotas());
         let surfaces = Surfaces::new(kosmo_surface::Limits {
@@ -474,8 +486,8 @@ impl<P: WindowPolicy> ServerCore<P> {
         let total_views = max_sessions.saturating_mul(ceiling.views);
         let scene = ViewTree::new(
             &[Size::new(
-                base_config.output_width.max(1),
-                base_config.output_height.max(1),
+                base_config.output_width,
+                base_config.output_height,
             )],
             kosmo_scene::Limits {
                 views: total_views,
@@ -552,6 +564,8 @@ impl<P: WindowPolicy> ServerCore<P> {
             self.policy_table.release_session(session_id);
             return Err(ServerError::CoreRejected);
         }
+        // Advance immediately once Surfaces accepted `session_id` (`last_session` updated).
+        self.next_session_key = self.next_session_key.saturating_add(1);
 
         if !matches!(
             self.focus.step(kosmo_focus::Input::RegisterSession {
@@ -565,8 +579,6 @@ impl<P: WindowPolicy> ServerCore<P> {
             self.policy_table.release_session(session_id);
             return Err(ServerError::CoreRejected);
         }
-
-        self.next_session_key = self.next_session_key.saturating_add(1);
 
         let mut sess_cfg = self.base_config;
         sess_cfg.quotas = quotas;
@@ -800,43 +812,34 @@ impl<P: WindowPolicy> ServerCore<P> {
 
         // Execute core-level checks & transitions before committing negotiator state.
         match request {
-            Request::CreateBuffer {
-                new_id,
-                width,
-                height,
-                stride,
-                format,
-                ..
-            } => self.handle_create_buffer(
+            Request::CreateBuffer { .. } => self.handle_create_buffer(
                 session,
                 target,
                 request,
                 attached_memory_objects,
                 attached_memory_bytes,
-                new_id,
-                width,
-                height,
-                stride,
-                format,
             ),
-            Request::CreateSurface { new_id, .. } => self.handle_create_surface(
+            Request::CreateSurface { .. } => self.handle_create_surface(
                 session,
                 target,
                 request,
                 attached_memory_objects,
                 attached_memory_bytes,
-                new_id,
             ),
-            Request::CreateAppView {
-                new_id, surface, ..
-            } => self.handle_create_app_view(
+            Request::CreateAppView { .. } => self.handle_create_app_view(
                 session,
                 target,
                 request,
                 attached_memory_objects,
                 attached_memory_bytes,
-                new_id,
-                surface,
+            ),
+            // `Surfaces::commit` requires `seq > last_seq` (initially `0`, so first `seq >= 1`).
+            // Reject `seq == 0` as `StateViolation` before mutating `SessionNegotiator`.
+            Request::SurfaceCommit { seq: 0, .. } => self.emit_violation(
+                session,
+                ViolationReason::StateViolation,
+                request.opcode(),
+                target.get(),
             ),
             _ => self.commit_standard_request(
                 session,
@@ -897,10 +900,6 @@ impl<P: WindowPolicy> ServerCore<P> {
         }
     }
 
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "mirrors decoded CreateBuffer call plus transport attachment metadata"
-    )]
     fn handle_create_buffer(
         &mut self,
         session: ServerSessionId,
@@ -908,14 +907,20 @@ impl<P: WindowPolicy> ServerCore<P> {
         request: Request,
         attached_memory_objects: usize,
         attached_memory_bytes: usize,
-        new_id: ObjectId,
-        width: u32,
-        height: u32,
-        stride: u32,
-        format: kosmo_types::PixelFormat,
     ) -> ConformanceStep {
+        let Request::CreateBuffer {
+            new_id,
+            width,
+            height,
+            stride,
+            format,
+            ..
+        } = request
+        else {
+            return self.reply_error(CallError::InvalidArgument, 0);
+        };
         let Ok(desc) = BufferDesc::new(width, height, stride, format) else {
-            return self.reply_error(session, CallError::InvalidArgument, 0);
+            return self.reply_error(CallError::InvalidArgument, 0);
         };
         let buf_key_raw = self.next_buffer_key;
         let buf_key = kosmo_surface::BufferKey::new(buf_key_raw);
@@ -930,10 +935,10 @@ impl<P: WindowPolicy> ServerCore<P> {
                 self.next_buffer_key = self.next_buffer_key.saturating_add(1);
             }
             kosmo_surface::Outcome::Rejected(kosmo_surface::Rejection::QuotaExceeded(kind)) => {
-                return self.reply_error(session, CallError::QuotaExceeded, kind.code());
+                return self.reply_error(CallError::QuotaExceeded, kind.code());
             }
             kosmo_surface::Outcome::Rejected(_) => {
-                return self.reply_error(session, CallError::OutOfMemory, 0);
+                return self.reply_error(CallError::OutOfMemory, 0);
             }
         }
 
@@ -987,8 +992,10 @@ impl<P: WindowPolicy> ServerCore<P> {
         request: Request,
         attached_memory_objects: usize,
         attached_memory_bytes: usize,
-        new_id: ObjectId,
     ) -> ConformanceStep {
+        let Request::CreateSurface { new_id, .. } = request else {
+            return self.reply_error(CallError::InvalidArgument, 0);
+        };
         let surf_key_raw = self.next_surface_key;
         let surf_key = kosmo_surface::SurfaceKey::new(surf_key_raw);
         let surf_sess = kosmo_surface::SessionKey::new(session.0);
@@ -1001,10 +1008,10 @@ impl<P: WindowPolicy> ServerCore<P> {
                 self.next_surface_key = self.next_surface_key.saturating_add(1);
             }
             kosmo_surface::Outcome::Rejected(kosmo_surface::Rejection::QuotaExceeded(kind)) => {
-                return self.reply_error(session, CallError::QuotaExceeded, kind.code());
+                return self.reply_error(CallError::QuotaExceeded, kind.code());
             }
             kosmo_surface::Outcome::Rejected(_) => {
-                return self.reply_error(session, CallError::OutOfMemory, 0);
+                return self.reply_error(CallError::OutOfMemory, 0);
             }
         }
 
@@ -1051,10 +1058,6 @@ impl<P: WindowPolicy> ServerCore<P> {
         }
     }
 
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "mirrors decoded CreateAppView call plus transport attachment metadata"
-    )]
     fn handle_create_app_view(
         &mut self,
         session: ServerSessionId,
@@ -1062,9 +1065,15 @@ impl<P: WindowPolicy> ServerCore<P> {
         request: Request,
         attached_memory_objects: usize,
         attached_memory_bytes: usize,
-        new_id: ObjectId,
-        surface_obj: ObjectId,
     ) -> ConformanceStep {
+        let Request::CreateAppView {
+            new_id,
+            surface: surface_obj,
+            ..
+        } = request
+        else {
+            return self.reply_error(CallError::InvalidArgument, 0);
+        };
         let (surf_key, quotas, role) = {
             let Some(sess) = self.sessions.get(&session) else {
                 return ConformanceStep {
@@ -1086,30 +1095,21 @@ impl<P: WindowPolicy> ServerCore<P> {
         // UD-111: Enforce per-session view quota against ViewTree BEFORE Register.
         let scene_sess = kosmo_scene::SessionKey::new(session.0);
         if self.scene.session_view_count(scene_sess) >= quotas.max_views as usize {
-            return self.reply_error(session, CallError::QuotaExceeded, QuotaKind::Views.code());
+            return self.reply_error(CallError::QuotaExceeded, QuotaKind::Views.code());
         }
 
-        let view_key_raw = self.next_view_key;
+        // Pre-validate Surfaces preconditions read-only so failures never require
+        // `DetachAppView` (which would transition the surface to `RoleLost`).
         let surf_sess = kosmo_surface::SessionKey::new(session.0);
-        let surf_view = kosmo_surface::ViewKey::new(view_key_raw);
         let width = self.base_config.output_width;
         let height = self.base_config.output_height;
-
-        match self.surfaces.step(kosmo_surface::Input::AttachAppView {
-            session: surf_sess,
-            surface: surf_key,
-            view: surf_view,
-            width,
-            height,
-        }) {
-            kosmo_surface::Outcome::Accepted(_) => {}
-            kosmo_surface::Outcome::Rejected(kosmo_surface::Rejection::QuotaExceeded(kind)) => {
-                return self.reply_error(session, CallError::QuotaExceeded, kind.code());
-            }
-            kosmo_surface::Outcome::Rejected(
-                kosmo_surface::Rejection::SurfaceAlreadyHasRole
-                | kosmo_surface::Rejection::SurfaceRoleLost,
-            ) => {
+        let Some(surf_info) = self.surfaces.surface(surf_key) else {
+            return self.reply_error(CallError::OutOfMemory, 0);
+        };
+        match surf_info.role {
+            kosmo_surface::SurfaceRoleKind::NoRole => {}
+            kosmo_surface::SurfaceRoleKind::AppView { .. }
+            | kosmo_surface::SurfaceRoleKind::RoleLost => {
                 return self.emit_violation(
                     session,
                     ViolationReason::StateViolation,
@@ -1117,21 +1117,40 @@ impl<P: WindowPolicy> ServerCore<P> {
                     target.get(),
                 );
             }
-            kosmo_surface::Outcome::Rejected(_) => {
-                return self.reply_error(session, CallError::OutOfMemory, 0);
-            }
+        }
+        let Some(view_stride) = width.checked_mul(4) else {
+            return self.reply_error(CallError::OutOfMemory, 0);
+        };
+        let Ok(view_desc) = BufferDesc::new(
+            width,
+            height,
+            view_stride,
+            kosmo_types::PixelFormat::Rgba8Premul,
+        ) else {
+            return self.reply_error(CallError::OutOfMemory, 0);
+        };
+        let private_copy_bytes = u64::from(view_desc.byte_len());
+        let Some(surf_usage) = self.surfaces.session_usage(surf_sess) else {
+            return self.reply_error(CallError::OutOfMemory, 0);
+        };
+        if surf_usage.views >= surf_usage.quotas.views {
+            return self.reply_error(CallError::QuotaExceeded, QuotaKind::Views.code());
+        }
+        if surf_usage
+            .buffer_bytes
+            .checked_add(private_copy_bytes)
+            .is_none_or(|bytes| bytes > surf_usage.quotas.buffer_bytes)
+        {
+            return self.reply_error(CallError::QuotaExceeded, QuotaKind::BufferBytes.code());
         }
 
+        let view_key_raw = self.next_view_key;
         if self
             .copies
             .allocate(ViewId::new(view_key_raw), width, height)
             .is_err()
         {
-            let _ = self.surfaces.step(kosmo_surface::Input::DetachAppView {
-                session: surf_sess,
-                surface: surf_key,
-            });
-            return self.reply_error(session, CallError::OutOfMemory, 0);
+            return self.reply_error(CallError::OutOfMemory, 0);
         }
 
         let scene_view = kosmo_scene::ViewKey::new(view_key_raw);
@@ -1142,12 +1161,10 @@ impl<P: WindowPolicy> ServerCore<P> {
         }) != kosmo_scene::Outcome::Accepted
         {
             self.copies.remove(ViewId::new(view_key_raw));
-            let _ = self.surfaces.step(kosmo_surface::Input::DetachAppView {
-                session: surf_sess,
-                surface: surf_key,
-            });
-            return self.reply_error(session, CallError::QuotaExceeded, QuotaKind::Views.code());
+            return self.reply_error(CallError::QuotaExceeded, QuotaKind::Views.code());
         }
+        // Advance immediately once ViewTree accepted `view_key_raw` (`last_view` updated).
+        self.next_view_key = self.next_view_key.saturating_add(1);
 
         let focus_sess = kosmo_focus::SessionKey::new(session.0);
         let focus_view = kosmo_focus::ViewKey::new(view_key_raw);
@@ -1162,14 +1179,57 @@ impl<P: WindowPolicy> ServerCore<P> {
                 .scene
                 .step(kosmo_scene::Input::Destroy { view: scene_view });
             self.copies.remove(ViewId::new(view_key_raw));
-            let _ = self.surfaces.step(kosmo_surface::Input::DetachAppView {
-                session: surf_sess,
-                surface: surf_key,
-            });
-            return self.reply_error(session, CallError::OutOfMemory, 0);
+            return self.reply_error(CallError::OutOfMemory, 0);
         }
 
-        self.next_view_key = self.next_view_key.saturating_add(1);
+        let surf_view = kosmo_surface::ViewKey::new(view_key_raw);
+        match self.surfaces.step(kosmo_surface::Input::AttachAppView {
+            session: surf_sess,
+            surface: surf_key,
+            view: surf_view,
+            width,
+            height,
+        }) {
+            kosmo_surface::Outcome::Accepted(_) => {}
+            kosmo_surface::Outcome::Rejected(kosmo_surface::Rejection::QuotaExceeded(kind)) => {
+                let _ = self
+                    .focus
+                    .step(kosmo_focus::Input::DestroyView { view: focus_view });
+                let _ = self
+                    .scene
+                    .step(kosmo_scene::Input::Destroy { view: scene_view });
+                self.copies.remove(ViewId::new(view_key_raw));
+                return self.reply_error(CallError::QuotaExceeded, kind.code());
+            }
+            kosmo_surface::Outcome::Rejected(
+                kosmo_surface::Rejection::SurfaceAlreadyHasRole
+                | kosmo_surface::Rejection::SurfaceRoleLost,
+            ) => {
+                let _ = self
+                    .focus
+                    .step(kosmo_focus::Input::DestroyView { view: focus_view });
+                let _ = self
+                    .scene
+                    .step(kosmo_scene::Input::Destroy { view: scene_view });
+                self.copies.remove(ViewId::new(view_key_raw));
+                return self.emit_violation(
+                    session,
+                    ViolationReason::StateViolation,
+                    request.opcode(),
+                    target.get(),
+                );
+            }
+            kosmo_surface::Outcome::Rejected(_) => {
+                let _ = self
+                    .focus
+                    .step(kosmo_focus::Input::DestroyView { view: focus_view });
+                let _ = self
+                    .scene
+                    .step(kosmo_scene::Input::Destroy { view: scene_view });
+                self.copies.remove(ViewId::new(view_key_raw));
+                return self.reply_error(CallError::OutOfMemory, 0);
+            }
+        }
 
         let Some(sess) = self.sessions.get_mut(&session) else {
             return ConformanceStep {
@@ -1304,10 +1364,10 @@ impl<P: WindowPolicy> ServerCore<P> {
                 }
             }
             DispatchOutcome::Accepted => {
-                self.apply_accepted_queued(session, target, request);
+                let closed = self.apply_accepted_queued(session, target, request);
                 ConformanceStep {
                     reply: None,
-                    closed: false,
+                    closed,
                 }
             }
             DispatchOutcome::Violation(event) => {
@@ -1363,7 +1423,7 @@ impl<P: WindowPolicy> ServerCore<P> {
         session: ServerSessionId,
         target: ObjectId,
         request: Request,
-    ) {
+    ) -> bool {
         match request {
             Request::BufferDestroy => {
                 let buf_key = self
@@ -1385,17 +1445,24 @@ impl<P: WindowPolicy> ServerCore<P> {
             } => {
                 let (surf_key, buf_key) = {
                     let Some(sess) = self.sessions.get(&session) else {
-                        return;
+                        return true;
                     };
                     let (Some(&sk), Some(&bk)) =
                         (sess.surfaces.get(&target), sess.buffers.get(&buffer))
                     else {
-                        return;
+                        return false;
                     };
                     (sk, bk)
                 };
                 let Some(buf_info) = self.surfaces.buffer(buf_key) else {
-                    return;
+                    return self
+                        .emit_violation(
+                            session,
+                            ViolationReason::StateViolation,
+                            request.opcode(),
+                            target.get(),
+                        )
+                        .closed;
                 };
                 let clipped = damage.to_damage(buf_info.desc);
                 let out = self.surfaces.step(kosmo_surface::Input::Commit {
@@ -1405,22 +1472,34 @@ impl<P: WindowPolicy> ServerCore<P> {
                     buffer: buf_key,
                     damage: clipped,
                 });
-                if let Some(sess) = self.sessions.get_mut(&session) {
-                    let prev = sess.surface_pending_damage.remove(&target);
-                    let merged = match prev {
-                        Some(old) => merge_damage_list(buf_info.desc, &old, &damage),
-                        None => damage_to_list(&clipped),
-                    };
-                    sess.surface_pending_damage.insert(target, merged);
-                }
-                if let kosmo_surface::Outcome::Accepted(outputs) = out {
-                    self.dispatch_surface_outputs(outputs);
+                match out {
+                    kosmo_surface::Outcome::Accepted(outputs) => {
+                        if let Some(sess) = self.sessions.get_mut(&session) {
+                            let prev = sess.surface_pending_damage.remove(&target);
+                            let merged = match prev {
+                                Some(old) => merge_damage_list(buf_info.desc, &old, &damage),
+                                None => damage_to_list(&clipped),
+                            };
+                            sess.surface_pending_damage.insert(target, merged);
+                        }
+                        self.dispatch_surface_outputs(outputs);
+                    }
+                    kosmo_surface::Outcome::Rejected(_) => {
+                        return self
+                            .emit_violation(
+                                session,
+                                ViolationReason::StateViolation,
+                                request.opcode(),
+                                target.get(),
+                            )
+                            .closed;
+                    }
                 }
             }
             Request::SurfaceDestroy => {
                 let (surf_key, view_obj, view_record) = {
                     let Some(sess) = self.sessions.get_mut(&session) else {
-                        return;
+                        return true;
                     };
                     let sk = sess.surfaces.remove(&target);
                     sess.surface_pending_damage.remove(&target);
@@ -1445,7 +1524,7 @@ impl<P: WindowPolicy> ServerCore<P> {
             Request::AppViewDestroy => {
                 let view_record = {
                     let Some(sess) = self.sessions.get_mut(&session) else {
-                        return;
+                        return true;
                     };
                     let vr = sess.views.remove(&target);
                     if let Some(rec) = vr {
@@ -1478,10 +1557,10 @@ impl<P: WindowPolicy> ServerCore<P> {
             }
             _ => {}
         }
+        false
     }
 
     fn teardown_view(&mut self, session: ServerSessionId, view_key: u64) {
-        self.view_to_session.remove(&view_key);
         self.copies.remove(ViewId::new(view_key));
         let _ = self.scene.step(kosmo_scene::Input::Destroy {
             view: kosmo_scene::ViewKey::new(view_key),
@@ -1494,6 +1573,7 @@ impl<P: WindowPolicy> ServerCore<P> {
         {
             self.dispatch_focus_outputs(&outputs);
         }
+        self.view_to_session.remove(&view_key);
         let mut decisions = Vec::new();
         self.policy.handle(
             PolicyEvent::ViewDestroyed {
@@ -1556,91 +1636,67 @@ impl<P: WindowPolicy> ServerCore<P> {
         }
     }
 
+    fn enqueue_focus_keyboard_event(
+        &mut self,
+        view: kosmo_focus::ViewKey,
+        make_event: impl FnOnce(ObjectId) -> Event,
+    ) {
+        if let Some(&(sess_id, _, surf_obj)) = self.view_to_session.get(&view.get())
+            && let Some(sess) = self.sessions.get_mut(&sess_id)
+            && !sess.closed
+            && sess.surfaces.contains_key(&surf_obj)
+            && let Some(kb) = sess.keyboard
+        {
+            let event = make_event(surf_obj);
+            let _ = sess.enqueue_ordinary(kb, event, None);
+        }
+    }
+
     fn dispatch_focus_outputs(&mut self, outputs: &[kosmo_focus::Output]) {
         for out in outputs {
             match *out {
                 kosmo_focus::Output::SyntheticRelease { view, stamp, usage } => {
                     let details = self.pressed_key_details.remove(&usage);
-                    if let Some(&(sess_id, _, surf_obj)) = self.view_to_session.get(&view.get())
-                        && let Some(sess) = self.sessions.get_mut(&sess_id)
-                        && !sess.closed
-                        && let Some(kb) = sess.keyboard
-                    {
-                        let mut event = details.unwrap_or(KeyEvent {
-                            usage,
-                            meaning: KeyMeaning::Char('\0'),
-                            mods: ModSet::EMPTY,
-                            action: KeyAction::Release,
-                            time: MonoTime::ZERO,
-                            synthetic: true,
-                        });
-                        event.usage = usage;
-                        event.action = KeyAction::Release;
-                        event.synthetic = true;
-                        let _ = sess.enqueue_ordinary(
-                            kb,
-                            Event::KeyboardKey {
-                                surface: surf_obj,
-                                epoch: stamp.epoch,
-                                focus_gen: stamp.generation,
-                                event,
-                            },
-                            None,
-                        );
-                    }
+                    let mut event = details.unwrap_or(KeyEvent {
+                        usage,
+                        meaning: KeyMeaning::Char('\0'),
+                        mods: ModSet::EMPTY,
+                        action: KeyAction::Release,
+                        time: MonoTime::ZERO,
+                        synthetic: true,
+                    });
+                    event.usage = usage;
+                    event.action = KeyAction::Release;
+                    event.synthetic = true;
+                    self.enqueue_focus_keyboard_event(view, |surface| Event::KeyboardKey {
+                        surface,
+                        epoch: stamp.epoch,
+                        focus_gen: stamp.generation,
+                        event,
+                    });
                 }
                 kosmo_focus::Output::Leave { view, stamp } => {
                     self.pressed_key_details.clear();
-                    if let Some(&(sess_id, _, surf_obj)) = self.view_to_session.get(&view.get())
-                        && let Some(sess) = self.sessions.get_mut(&sess_id)
-                        && !sess.closed
-                        && let Some(kb) = sess.keyboard
-                    {
-                        let _ = sess.enqueue_ordinary(
-                            kb,
-                            Event::KeyboardLeave {
-                                surface: surf_obj,
-                                epoch: stamp.epoch,
-                                focus_gen: stamp.generation,
-                            },
-                            None,
-                        );
-                    }
+                    self.enqueue_focus_keyboard_event(view, |surface| Event::KeyboardLeave {
+                        surface,
+                        epoch: stamp.epoch,
+                        focus_gen: stamp.generation,
+                    });
                 }
                 kosmo_focus::Output::Enter { view, stamp } => {
-                    if let Some(&(sess_id, _, surf_obj)) = self.view_to_session.get(&view.get())
-                        && let Some(sess) = self.sessions.get_mut(&sess_id)
-                        && !sess.closed
-                        && let Some(kb) = sess.keyboard
-                    {
-                        let _ = sess.enqueue_ordinary(
-                            kb,
-                            Event::KeyboardEnter {
-                                surface: surf_obj,
-                                epoch: stamp.epoch,
-                                focus_gen: stamp.generation,
-                            },
-                            None,
-                        );
-                    }
+                    self.enqueue_focus_keyboard_event(view, |surface| Event::KeyboardEnter {
+                        surface,
+                        epoch: stamp.epoch,
+                        focus_gen: stamp.generation,
+                    });
                 }
                 kosmo_focus::Output::Key { view, stamp, event } => {
-                    if let Some(&(sess_id, _, surf_obj)) = self.view_to_session.get(&view.get())
-                        && let Some(sess) = self.sessions.get_mut(&sess_id)
-                        && !sess.closed
-                        && let Some(kb) = sess.keyboard
-                    {
-                        let _ = sess.enqueue_ordinary(
-                            kb,
-                            Event::KeyboardKey {
-                                surface: surf_obj,
-                                epoch: stamp.epoch,
-                                focus_gen: stamp.generation,
-                                event,
-                            },
-                            None,
-                        );
-                    }
+                    self.enqueue_focus_keyboard_event(view, |surface| Event::KeyboardKey {
+                        surface,
+                        epoch: stamp.epoch,
+                        focus_gen: stamp.generation,
+                        event,
+                    });
                 }
                 kosmo_focus::Output::Stop(_)
                 | kosmo_focus::Output::NoForeground
@@ -1730,13 +1786,7 @@ impl<P: WindowPolicy> ServerCore<P> {
         }
     }
 
-    fn reply_error(
-        &self,
-        session: ServerSessionId,
-        err: CallError,
-        detail: u32,
-    ) -> ConformanceStep {
-        let _ = session;
+    fn reply_error(&self, err: CallError, detail: u32) -> ConformanceStep {
         let reply = Event::Reply {
             status: ReplyStatus::Error(err),
             detail,
@@ -1774,7 +1824,7 @@ impl<P: WindowPolicy> ServerCore<P> {
 
     /// Pops the next outbound event frame for `session`, advancing the read cursor.
     pub fn pop_event(&mut self, session: ServerSessionId) -> Option<Vec<u8>> {
-        let (queued, lost_to_resend, should_resend_enter) = {
+        let (queued, should_resend_enter) = {
             let sess = self.sessions.get_mut(&session)?;
             let queued = sess.events.pop_front()?;
             if let Some(buf_id) = queued.release_buffer {
@@ -1797,13 +1847,12 @@ impl<P: WindowPolicy> ServerCore<P> {
                         );
                     }
                 }
-                (queued, lost, true)
+                (queued, true)
             } else {
-                (queued, Vec::new(), false)
+                (queued, false)
             }
         };
 
-        let _ = lost_to_resend;
         if should_resend_enter
             && let Some(holder) = self.focus.holder()
             && let Some(&(holder_sess, _, surf_obj)) = self.view_to_session.get(&holder.get())
@@ -1836,101 +1885,84 @@ impl<P: WindowPolicy> ServerCore<P> {
             return false;
         }
         let serial = sess.next_ping_serial;
-        sess.next_ping_serial = sess.next_ping_serial.saturating_add(1);
-        sess.pending_pings.push_back(serial);
-        sess.enqueue_ordinary(ObjectId::SESSION, Event::Ping { serial }, None)
+        if sess.enqueue_ordinary(ObjectId::SESSION, Event::Ping { serial }, None) {
+            sess.next_ping_serial = sess.next_ping_serial.saturating_add(1);
+            sess.pending_pings.push_back(serial);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn latch_surface(
+        &mut self,
+        session: ServerSessionId,
+        surface: ObjectId,
+    ) -> Option<kosmo_surface::BufferKey> {
+        let surf_key = self
+            .sessions
+            .get(&session)
+            .and_then(|s| s.surfaces.get(&surface).copied())?;
+        let latch_out = self
+            .surfaces
+            .step(kosmo_surface::Input::Latch { surface: surf_key });
+        let kosmo_surface::Outcome::Accepted(outputs) = latch_out else {
+            return None;
+        };
+        let mut buf_key = None;
+        for out in outputs {
+            if let kosmo_surface::Output::CopyTask { buffer, .. } = out {
+                buf_key = Some(buffer);
+            }
+        }
+        if let Some(sess) = self.sessions.get_mut(&session) {
+            sess.surface_pending_damage.remove(&surface);
+            if let Some(bk) = buf_key {
+                sess.reading_buffers.insert(bk);
+            }
+        }
+        buf_key
+    }
+
+    fn latch_and_finish(
+        &mut self,
+        session: ServerSessionId,
+        surface: ObjectId,
+        fault: bool,
+    ) -> bool {
+        let Some(bk) = self.latch_surface(session, surface) else {
+            return false;
+        };
+        let input = if fault {
+            kosmo_surface::Input::FailCopy { buffer: bk }
+        } else {
+            kosmo_surface::Input::CompleteCopy { buffer: bk }
+        };
+        let step_out = self.surfaces.step(input);
+        if let kosmo_surface::Outcome::Accepted(done) = step_out {
+            if let Some(sess) = self.sessions.get_mut(&session) {
+                sess.reading_buffers.remove(&bk);
+            }
+            self.dispatch_surface_outputs(done);
+            true
+        } else {
+            false
+        }
     }
 
     /// Latches `surface` in `Surfaces` without completing the copy (`Reading` state).
     pub fn latch_only(&mut self, session: ServerSessionId, surface: ObjectId) -> bool {
-        let Some(sess) = self.sessions.get_mut(&session) else {
-            return false;
-        };
-        let Some(&surf_key) = sess.surfaces.get(&surface) else {
-            return false;
-        };
-        sess.surface_pending_damage.remove(&surface);
-        matches!(
-            self.surfaces
-                .step(kosmo_surface::Input::Latch { surface: surf_key }),
-            kosmo_surface::Outcome::Accepted(_)
-        )
+        self.latch_surface(session, surface).is_some()
     }
 
     /// Latches `surface` and completes the copy, enqueuing `Buffer.Released`.
     pub fn latch_and_complete(&mut self, session: ServerSessionId, surface: ObjectId) -> bool {
-        let Some(surf_key) = self
-            .sessions
-            .get(&session)
-            .and_then(|s| s.surfaces.get(&surface).copied())
-        else {
-            return false;
-        };
-        let latch_out = self
-            .surfaces
-            .step(kosmo_surface::Input::Latch { surface: surf_key });
-        let kosmo_surface::Outcome::Accepted(outputs) = latch_out else {
-            return false;
-        };
-        if let Some(sess) = self.sessions.get_mut(&session) {
-            sess.surface_pending_damage.remove(&surface);
-        }
-        let mut buf_key = None;
-        for out in outputs {
-            if let kosmo_surface::Output::CopyTask { buffer, .. } = out {
-                buf_key = Some(buffer);
-            }
-        }
-        let Some(bk) = buf_key else {
-            return false;
-        };
-        let complete_out = self
-            .surfaces
-            .step(kosmo_surface::Input::CompleteCopy { buffer: bk });
-        if let kosmo_surface::Outcome::Accepted(done) = complete_out {
-            self.dispatch_surface_outputs(done);
-            true
-        } else {
-            false
-        }
+        self.latch_and_finish(session, surface, false)
     }
 
     /// Latches `surface` and fails the copy (`BufferFault(72)`), closing the session.
     pub fn latch_with_fault(&mut self, session: ServerSessionId, surface: ObjectId) -> bool {
-        let Some(surf_key) = self
-            .sessions
-            .get(&session)
-            .and_then(|s| s.surfaces.get(&surface).copied())
-        else {
-            return false;
-        };
-        let latch_out = self
-            .surfaces
-            .step(kosmo_surface::Input::Latch { surface: surf_key });
-        let kosmo_surface::Outcome::Accepted(outputs) = latch_out else {
-            return false;
-        };
-        if let Some(sess) = self.sessions.get_mut(&session) {
-            sess.surface_pending_damage.remove(&surface);
-        }
-        let mut buf_key = None;
-        for out in outputs {
-            if let kosmo_surface::Output::CopyTask { buffer, .. } = out {
-                buf_key = Some(buffer);
-            }
-        }
-        let Some(bk) = buf_key else {
-            return false;
-        };
-        let fail_out = self
-            .surfaces
-            .step(kosmo_surface::Input::FailCopy { buffer: bk });
-        if let kosmo_surface::Outcome::Accepted(done) = fail_out {
-            self.dispatch_surface_outputs(done);
-            true
-        } else {
-            false
-        }
+        self.latch_and_finish(session, surface, true)
     }
 
     /// Moves focus to `view` (`None` clears focus), dispatching synthetic releases, `Leave`, and `Enter`.
@@ -2008,6 +2040,12 @@ impl<P: WindowPolicy> ServerCore<P> {
             let Some(sess) = self.sessions.get_mut(&session) else {
                 return;
             };
+            if sess.closed {
+                if clear_outbound_events {
+                    sess.events.clear();
+                }
+                return;
+            }
             sess.closed = true;
             let vk: Vec<u64> = sess.views.values().map(|v| v.view_key).collect();
             let sk: Vec<u64> = sess.surfaces.values().map(|s| s.get()).collect();
@@ -2015,6 +2053,7 @@ impl<P: WindowPolicy> ServerCore<P> {
             sess.surfaces.clear();
             sess.surface_views.clear();
             sess.surface_pending_damage.clear();
+            sess.reading_buffers.clear();
             sess.buffers.clear();
             sess.views.clear();
             sess.seat = None;
@@ -2060,15 +2099,15 @@ impl<P: WindowPolicy> ServerCore<P> {
             None
         };
         if self.focus.is_open(focus_sess)
-            && let kosmo_focus::Outcome::Accepted(outputs) =
+            && matches!(
                 self.focus.step(kosmo_focus::Input::CloseSession {
                     session: focus_sess,
-                })
+                }),
+                kosmo_focus::Outcome::Accepted(_)
+            )
+            && lost_holder.is_some()
         {
-            let _ = outputs;
-            if lost_holder.is_some() {
-                self.pressed_key_details.clear();
-            }
+            self.pressed_key_details.clear();
         }
 
         let mut decisions = Vec::new();
@@ -2146,7 +2185,10 @@ pub struct ConformanceServer {
 
 impl ConformanceServer {
     /// Creates a fresh single-session server with `config` and `role`.
-    pub fn new_session(config: ServerConfig, role: SessionRole) -> Self {
+    pub fn try_new_session(
+        config: ServerConfig,
+        role: SessionRole,
+    ) -> Result<Self, ServerInitError> {
         let safe_quotas = SessionQuotas {
             max_surfaces: config.quotas.max_surfaces.max(1),
             max_views: config.quotas.max_views.max(1),
@@ -2170,19 +2212,14 @@ impl ConformanceServer {
                 let fallback_cfg = ServerConfig::v0_default(Epoch::new(1));
                 let mut pt = PolicyTable::new(fallback_cfg.quotas);
                 pt.insert(peer, role, Some(fallback_cfg.quotas));
-                #[allow(
-                    clippy::expect_used,
-                    reason = "ServerConfig::v0_default with max_sessions=1 is statically valid"
-                )]
-                ServerCore::new(fallback_cfg, 1, &[], pt, NoopPolicy)
-                    .expect("v0_default ServerCore config is valid")
+                ServerCore::new(fallback_cfg, 1, &[], pt, NoopPolicy)?
             }
         };
         let session_id = match core.open_session(peer) {
             Ok(id) => id,
             Err(_) => ServerSessionId(1),
         };
-        Self { core, session_id }
+        Ok(Self { core, session_id })
     }
 
     /// Feeds one client wire frame to the session.
@@ -2335,9 +2372,4 @@ fn merge_damage_list(
         rect.apply_to(&mut merged);
     }
     damage_to_list(&merged)
-}
-
-/// Wire opcode helper exposed for tests inspecting `BufferFault` violations.
-pub const fn buffer_fault_opcode() -> u16 {
-    surface_req::COMMIT
 }

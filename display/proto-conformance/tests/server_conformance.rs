@@ -14,8 +14,15 @@ use kosmo_types::KeyEvent;
 struct ConformanceServerAdapter(ConformanceServer);
 
 impl ServerConformance for ConformanceServerAdapter {
+    #[allow(
+        clippy::expect_used,
+        reason = "test adapter initializing ConformanceServer for conformance suite"
+    )]
     fn new_session(config: ServerConfig, role: SessionRole) -> Self {
-        Self(ConformanceServer::new_session(config, role))
+        Self(
+            ConformanceServer::try_new_session(config, role)
+                .expect("ConformanceServer session initialization"),
+        )
     }
 
     fn send_request(

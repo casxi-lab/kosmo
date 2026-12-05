@@ -308,6 +308,7 @@ struct MockTransport {
     ended: VecDeque<ConnId>,
     conns: BTreeMap<ConnId, MockConn>,
     faulted_mem_ids: BTreeSet<u64>,
+    truncate_oversized_frames: bool,
     next_conn_id: u64,
     next_mem_id: u64,
 }
@@ -319,9 +320,26 @@ impl MockTransport {
             ended: VecDeque::new(),
             conns: BTreeMap::new(),
             faulted_mem_ids: BTreeSet::new(),
+            truncate_oversized_frames: false,
             next_conn_id: 1,
             next_mem_id: 1,
         }
+    }
+
+    fn enqueue_client_queued(&mut self, conn: ConnId, frame: Vec<u8>) {
+        let Some(c) = self.conns.get_mut(&conn) else {
+            return;
+        };
+        if frame.len() > MAX_FRAME {
+            if self.truncate_oversized_frames {
+                c.queued.push_back(frame[..MAX_FRAME].to_vec());
+            } else {
+                // Keep in queue so MockTransport::take_queued enforces the MAX_FRAME guard.
+                c.queued.push_back(frame);
+            }
+            return;
+        }
+        c.queued.push_back(frame);
     }
 }
 
@@ -577,6 +595,7 @@ struct MockDriver {
     host: MockHost,
     always_idle_fault: bool,
     keep_stale_input_records: bool,
+    truncate_oversized_frames: bool,
 }
 
 impl MockDriver {
@@ -585,6 +604,7 @@ impl MockDriver {
             host: MockHost::new(),
             always_idle_fault: false,
             keep_stale_input_records: false,
+            truncate_oversized_frames: false,
         }
     }
 }
@@ -596,6 +616,7 @@ impl PortConformanceDriver for MockDriver {
         self.host = MockHost::new();
         self.host.always_return_idle_even_when_ready = self.always_idle_fault;
         self.host.inputs[0].discard_records_on_epoch_change = !self.keep_stale_input_records;
+        self.host.transport.truncate_oversized_frames = self.truncate_oversized_frames;
     }
 
     fn host(&mut self) -> &mut Self::Host {
@@ -615,8 +636,7 @@ impl PortConformanceDriver for MockDriver {
         let d = &mut self.host.displays[0];
         if d.in_flight.get(&output) == Some(&commit) {
             d.in_flight.remove(&output);
-            d.events
-                .push_back(DisplayEvent::Completed { commit, time: now });
+            d.events.push_back(DisplayEvent::completed(commit, now));
         }
     }
 
@@ -624,7 +644,7 @@ impl PortConformanceDriver for MockDriver {
         let d = &mut self.host.displays[0];
         d.holder = false;
         d.in_flight.clear();
-        d.events.push_back(DisplayEvent::HolderLost);
+        d.events.push_back(DisplayEvent::holder_lost());
     }
 
     #[allow(
@@ -637,8 +657,7 @@ impl PortConformanceDriver for MockDriver {
         d.epoch = next;
         d.holder = true;
         d.in_flight.clear();
-        d.events
-            .push_back(DisplayEvent::EpochChanged { epoch: next });
+        d.events.push_back(DisplayEvent::epoch_changed(next));
         next
     }
 
@@ -662,8 +681,7 @@ impl PortConformanceDriver for MockDriver {
         if inp.discard_records_on_epoch_change {
             inp.records.clear();
         }
-        inp.events
-            .push_back(InputEvent::EpochChanged { epoch: next });
+        inp.events.push_back(InputEvent::epoch_changed(next));
         next
     }
 
@@ -672,7 +690,7 @@ impl PortConformanceDriver for MockDriver {
         if inp.discard_records_on_epoch_change {
             inp.records.clear();
         }
-        inp.events.push_back(InputEvent::Removed);
+        inp.events.push_back(InputEvent::removed());
     }
 
     fn set_input_pressed_count(&mut self, count: usize) {
@@ -692,9 +710,9 @@ impl PortConformanceDriver for MockDriver {
     }
 
     fn send_client_queued(&mut self, conn: ConnId, frame: &[u8]) {
-        if let Some(c) = self.host.transport.conns.get_mut(&conn) {
-            c.queued.push_back(frame.to_vec());
-        }
+        self.host
+            .transport
+            .enqueue_client_queued(conn, frame.to_vec());
     }
 
     fn send_client_call(&mut self, conn: ConnId, frame: &[u8], memory: Option<&[u8]>) {
@@ -713,12 +731,9 @@ impl PortConformanceDriver for MockDriver {
     }
 
     fn send_client_oversized_frame(&mut self, conn: ConnId, len: usize) {
-        // Transport rejects > MAX_FRAME at frame boundary before entering queued frames.
-        if len <= MAX_FRAME
-            && let Some(c) = self.host.transport.conns.get_mut(&conn)
-        {
-            c.queued.push_back(vec![0; len]);
-        }
+        self.host
+            .transport
+            .enqueue_client_queued(conn, vec![0; len]);
     }
 
     fn recv_client_reply(&mut self, conn: ConnId) -> Option<Vec<u8>> {
@@ -799,4 +814,16 @@ fn broken_wait_mock_fails_dp01_and_stale_records_mock_fails_dp08() {
         .unwrap();
     assert!(dp08.positive.is_ok());
     assert!(dp08.negative.is_err());
+
+    let mut truncating_transport = MockDriver::new();
+    truncating_transport.truncate_oversized_frames = true;
+    let r9 = run_port_conformance(&mut truncating_transport);
+    assert!(!r9.all_passed());
+    let dp09 = r9
+        .checks
+        .iter()
+        .find(|c| c.id == PortCheckId::Dp09)
+        .unwrap();
+    assert!(dp09.positive.is_ok());
+    assert!(dp09.negative.is_err());
 }
