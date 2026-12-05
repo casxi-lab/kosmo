@@ -3,7 +3,15 @@
 # conformance tests. It depends on no other product workspace.
 [workspace]
 resolver = "3"
-members = ["types", "proto", "scene", "focus", "surface", "compositor"]
+members = [
+    "types",
+    "proto",
+    "proto-conformance",
+    "scene",
+    "focus",
+    "surface",
+    "compositor",
+]
 
 [workspace.package]
 version = "0.1.0"
@@ -14,6 +22,7 @@ rust-version = "1.99"
 [workspace.dependencies]
 kosmo-types = { path = "types", version = "=0.1.0" }
 kosmo-proto = { path = "proto", version = "=0.1.0" }
+kosmo-proto-conformance = { path = "proto-conformance", version = "=0.1.0" }
 kosmo-scene = { path = "scene", version = "=0.1.0" }
 kosmo-focus = { path = "focus", version = "=0.1.0" }
 kosmo-surface = { path = "surface", version = "=0.1.0" }

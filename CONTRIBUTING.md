@@ -1254,9 +1254,11 @@ against their conformance suites, rendering against golden images, and
 interaction with the shell. Test errors, cancellation and resource limits
 beside the successful paths.
 
-Fuzz tests and bounded exhaustive tests take their number of cases from named
-constants, so that a count can be lowered in one place when the check comes
-close to its time budget.
+Fuzz tests and bounded exhaustive tests (including the fixed-seed protocol
+fuzz tests in `display/proto/tests/fuzz_zero_alloc.rs` and the protocol
+conformance suite in `kosmo-proto-conformance`) take their number of cases
+from named constants, so that a count can be lowered in one place when the
+check comes close to its time budget.
 
 A host run does not replace tests on the device: system-call isolation,
 device drivers, memory limits and power loss are tested on krepi. Integration
