@@ -194,6 +194,13 @@ pure-core = false
 publish = false
 deterministic = true
 
+[crates.kosmo-server]
+path = "display/server"
+layer = "D3"
+export = false
+pure-core = false
+publish = false
+
 [crates.kosmo-math-model]
 path = "framework/math-model"
 layer = "F0"

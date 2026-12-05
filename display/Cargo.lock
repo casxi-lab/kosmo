@@ -31,12 +31,25 @@ name = "kosmo-proto-conformance"
 version = "0.1.0"
 dependencies = [
  "kosmo-proto",
+ "kosmo-server",
  "kosmo-types",
 ]
 
 [[package]]
 name = "kosmo-scene"
 version = "0.1.0"
+
+[[package]]
+name = "kosmo-server"
+version = "0.1.0"
+dependencies = [
+ "kosmo-compositor",
+ "kosmo-focus",
+ "kosmo-proto",
+ "kosmo-scene",
+ "kosmo-surface",
+ "kosmo-types",
+]
 
 [[package]]
 name = "kosmo-surface"

@@ -11,6 +11,7 @@ members = [
     "focus",
     "surface",
     "compositor",
+    "server",
 ]
 
 [workspace.package]
@@ -27,6 +28,7 @@ kosmo-scene = { path = "scene", version = "=0.1.0" }
 kosmo-focus = { path = "focus", version = "=0.1.0" }
 kosmo-surface = { path = "surface", version = "=0.1.0" }
 kosmo-compositor = { path = "compositor", version = "=0.1.0" }
+kosmo-server = { path = "server", version = "=0.1.0" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

@@ -11,5 +11,8 @@ publish = false
 kosmo-proto.workspace = true
 kosmo-types.workspace = true
 
+[dev-dependencies]
+kosmo-server.workspace = true
+
 [lints]
 workspace = true
