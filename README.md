@@ -119,8 +119,12 @@ records in the reserved key table, where a press of the stop key gives a
 decision to stop the jobs of the foreground session, and `kosmo-surface`, the
 [surface and buffer lifecycle](docs/features/display/surface.md), which tracks
 sessions, surfaces and their application views, buffer states, damage merging,
-copy-on-latch sealing and per-session resource quotas; no display server uses
-them yet.
+copy-on-latch sealing and per-session resource quotas; and `kosmo-compositor`,
+[software compositing](docs/features/display/compositor.md), which seals client
+commits into private `Rgba8Premul` backing copies, composites placed views within
+damage regions using pure integer arithmetic, converts damaged regions to
+scan-out formats and tracks per-output frame budgets and dropped frames; no
+display server loop uses them yet.
 The `framework/` workspace has the
 libraries `kosmo-math-model`, which holds
 [one-line formula input](docs/features/math/one-line-editing.md) while you edit
@@ -204,6 +208,7 @@ cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-sdk
 cargo test --locked --manifest-path display/Cargo.toml -p kosmo-scene
 cargo test --locked --manifest-path display/Cargo.toml -p kosmo-focus
 cargo test --locked --manifest-path display/Cargo.toml -p kosmo-surface
+cargo test --locked --manifest-path display/Cargo.toml -p kosmo-compositor
 cargo test --locked --manifest-path display/Cargo.toml -p kosmo-types
 cargo xtask check
 ```
@@ -212,7 +217,7 @@ The first runs two derivatives and lists the history in the terminal; without
 the pipe, `cargo run --quiet --locked --manifest-path desktop/Cargo.toml -p kosmo`
 reads the lines that you type. The second prints `kosmo` and its version. The
 third runs the one-line calculator on the headless backend until it is idle
-and writes its view model record. The next nineteen run the tests of the
+and writes its view model record. The next twenty run the tests of the
 terminal, of the one-line calculator, with its event scripts, their
 expected records and the queries of its accessibility tree, which need
 the call probes and test hooks that its two features turn on, of the
@@ -233,7 +238,9 @@ view tree, with its generated input sequences, of the focus routing, with
 its generated input sequences and its bounded exhaustive test, which
 compares its frozen vectors byte for byte, of the surface and buffer
 lifecycle, with its transition, sealing and quota tests and its bounded
-exhaustive test, which compares its frozen vectors byte for byte, and of the
+exhaustive test, which compares its frozen vectors byte for byte, of software
+compositing, with its ten pixel goldens, 1,000-seed damage-versus-full check,
+copy-on-latch sealing and frame-budget tests, and of the
 shared types, and the
 last runs the repository checks. No version has
 been released yet: a release is a tagged commit, and the version that

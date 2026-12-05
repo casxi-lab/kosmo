@@ -498,7 +498,7 @@ The first crate of a workspace also adds the workspace's root manifest,
 ### The goldens step and `cargo xtask golden`
 
 A crate with goldens, so far `kosmo-render`, `kosmo-text`, `kosmo-ui`,
-`kosmo-controls` and `kosmo-math-controls`, as `SETS` in
+`kosmo-controls`, `kosmo-math-controls` and `kosmo-compositor`, as `SETS` in
 `xtask/src/golden.rs` lists them, keeps them in its directory
 `tests/golden/`: one file for each golden, `<name>.px` for a pixel golden,
 which holds a drawn buffer as the [digests
@@ -529,7 +529,10 @@ of the formula editing control over a line with each kind of hole or with
 the cursor between two items, which a round lays out and draws in the same
 way on a surface of 160 by 24 pixels, and the drawings, named
 `result-<case>`, of scenes of the result view over a current value, a
-current error and a stale value, on a surface of 440 by 24 pixels. A layout
+current error and a stale value, on a surface of 440 by 24 pixels. Those of
+`kosmo-compositor` hold the pixel goldens of six software compositing scenes,
+named `compose-<case>`, and four scan-out format conversions, named
+`format-<format>`, on a surface of 64 by 48 pixels. A layout
 tree is UTF-8 text as `LayoutTree::text` writes it: the line
 `layout-tree 1`, the format and its version, and then one line for each box
 in preorder, with its index, its parent's index, the kind and key of its

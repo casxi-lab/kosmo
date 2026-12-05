@@ -3,6 +3,16 @@
 version = 4
 
 [[package]]
+name = "kosmo-compositor"
+version = "0.1.0"
+dependencies = [
+ "kosmo-focus",
+ "kosmo-scene",
+ "kosmo-surface",
+ "kosmo-types",
+]
+
+[[package]]
 name = "kosmo-focus"
 version = "0.1.0"
 dependencies = [
