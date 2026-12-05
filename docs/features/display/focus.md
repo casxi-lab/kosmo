@@ -13,9 +13,10 @@ of the stop key at once as one short press, which gives a decision to stop
 the jobs of the foreground session.
 
 It decides neither which view holds focus nor which session is in the
-foreground: the window policy decides both, and the focus core carries out
-each decision that keeps to the rules of generations and releases and
-rejects the others, leaving its state unchanged. It does not resolve key
+foreground: the window policy decides both (and a request that keeps to
+the rules below can also move focus), and the focus core carries out
+each decision or request that keeps to the rules of generations and
+releases and rejects the others, leaving its state unchanged. It does not resolve key
 meanings, keep modifiers and layers or time repeats and long presses: the
 key map engine of the server does, and delivers its key events to the core.
 It sends no stop request and counts nothing: its stop decision is a plain
@@ -156,7 +157,8 @@ epoch. A core built at `u64::MAX` never gives focus.
 
 ## Changes of focus
 
-Focus changes for four reasons, which reach the core as three inputs:
+Focus changes for four reasons, which reach the core as three kinds of
+input:
 
 1. User input: the server reports a global key to the window policy, which
    decides, so the change reaches the core as a decision of the policy.
@@ -167,8 +169,11 @@ Focus changes for four reasons, which reach the core as three inputs:
    change.
 3. The disappearance of the holder: `DestroyView` of the holder's view, or
    `CloseSession` of its session, makes the holder none, with the releases
-   and `Leave` of a change. The outer layer then reports the disappearance
-   to the window policy, which may name a new holder by a decision.
+   and `Leave` of a change. The step's releases and `Leave` are the core's
+   part; the outer layer then reports the disappearance to the window
+   policy, among the messages that the
+   [window policy module](../../architecture.md#window-policy-module)
+   lists, and the policy may name a new holder by a decision.
    Destroying another view or closing another session leaves focus as it
    is.
 4. A request that carries a recent input generation, `FocusRequest`. Its
@@ -182,8 +187,8 @@ Focus changes for four reasons, which reach the core as three inputs:
       (`GenerationExhausted`).
 
    The target may be a view of the same session or of another. Protocol v0
-   has no such request for applications; a request of the shell extension
-   will reach the core as this input, under the same rules of generations
+   has no such request for applications; if the shell extension defines one,
+   it reaches the core as this input, under the same rules of generations
    and releases.
 
 No other input changes the holder.
@@ -201,7 +206,8 @@ none.
 The core keeps only the usages of pressed keys, so a synthetic release
 carries only its usage: the outer layer completes it as a key event, a
 release marked `synthetic`, with the meaning and modifiers that the key map
-engine keeps. The disappearance of the holder gives the releases and
+engine keeps and the time at which the outer layer handles the change. The
+disappearance of the holder gives the releases and
 `Leave` too; a client drops the events of a view that it has destroyed, as
 the [messages](../../architecture.md#messages) of protocol v0 state.
 
@@ -240,9 +246,9 @@ The foreground session is the target of the stop key's short press. It is
 an item of its own: only `ForegroundDecision` sets it, to an open session or
 to none, and a decision for a session that is not open is rejected with
 `UnknownSession`. It needs no view, it becomes none when its session
-closes, and changes of focus leave it as it is. `foreground` returns it. It
-differs from the session of the holder only while focus is on a view of
-another session, such as the shell's switcher.
+closes, and changes of focus leave it as it is. `foreground` returns it.
+With the first window policy, it differs from the session of the holder
+only while focus is on one of the shell's views, such as the switcher.
 
 ## The reserved key table
 
@@ -301,8 +307,11 @@ This is the server's part of the [stop key](../../architecture.md#stop-key):
 
 Sessions and views have keys of this crate's own types, `SessionKey` and
 `ViewKey`, each a newtype of `u64`, which the outer layer allocates. The
-outer layer gives the focus core the same facts about views and sessions
-that it gives the view tree. Within one core, which lives as long as one
+outer layer gives the focus core the facts about views and session closes
+that it gives the view tree, and also registers each session when it is
+set up; unlike the view tree, the focus core rejects a view of a session
+that is not open and the close of such a session. Within one core, which
+lives as long as one
 epoch of the display server, a key names one object and is never used for
 another, and keys only grow: a registration is accepted only with a key
 greater than every key of its kind registered before, so a destroyed view
@@ -372,8 +381,8 @@ view, or the first problem of its arguments, as a `ConfigError`, in this
 order:
 
 - `ZeroEpoch`: the epoch is 0, which is no epoch;
-- `DuplicateReservedKey` with the first usage that the table lists more than
-  once;
+- `DuplicateReservedKey` with the usage of the first entry in the table
+  that repeats an earlier one;
 - `ZeroLimit`: a limit is 0, which would refuse every session, every view or
   every press.
 
@@ -427,8 +436,9 @@ use:
 2. its decision on the foreground session for `s0`, for `s1` and for none:
    `foreground:s0`, `foreground:s1`, `foreground:none`;
 3. the request of each session for each view, carrying the current
-   generation or an old one, which is 1 when the current generation is 0
-   and otherwise the current one less 1: `request:s0:v0:current`,
+   generation or another one (the one before it, or 1 when the current
+   generation is 0, which no request reaches since no view holds focus at
+   generation 0): `request:s0:v0:current`,
    `request:s0:v0:old`, `request:s0:v1:current`, `request:s0:v1:old`, and
    the same four for `s1`;
 4. the destruction of each view: `destroy:v0`, `destroy:v1`;
@@ -536,7 +546,8 @@ transition, with seven columns separated by tabs:
 
 The rows of root A come first, then those of root B; within a root they go
 by `from` and, for one `from`, in the fixed order of the actions. The
-grammar of the file, in ABNF:
+grammar of the file, in ABNF (RFC 5234; `TAB = %x09`, and quoted strings
+are case-sensitive as with RFC 7405's `%s`):
 
 ```text
 file       = header LF *(row LF)
@@ -547,6 +558,7 @@ root       = "A" / "B"
 from       = number
 to         = number
 number     = "0" / %x31-39 *DIGIT            ; decimal, at most u64::MAX
+TAB        = %x09
 
 input      = "focus:" (view / "none")
            / "foreground:" (session / "none")
@@ -597,7 +609,8 @@ The names mean:
   `stop` and `sys` are the keys of the scope above.
 - The input tokens are the actions above. A request carries the
   generation of the state it starts from, which the `observed` column of
-  the row that reaches that state gives, or the old one derived from it.
+  the row that reaches that state gives, or for the root the generation of
+  `ROOTS`, or the old one derived from it.
 - The output tokens name the `Output` variants. A `key:` output is the
   delivered key event of the input, unchanged; its token gives only its
   usage and its action. A stamp is the epoch and the generation in
@@ -652,10 +665,10 @@ line.
 - The core serves one seat, as the first release has: one holder, one
   generation and one set of pressed keys.
 - A synthetic release carries only its usage; the outer layer completes it
-  as a key event.
+  as a key event with its meaning, modifiers, time and `synthetic` flag.
 - Protocol v0 has no focus request for applications, and the shell
-  extension, which will define one, is planned; the rules of requests here
-  hold until it does, and if it needs other rules, the core and its vectors
+  extension, which is planned, may define one; the rules of requests here
+  hold until then, and if it needs other rules, the core and its vectors
   change with it.
 - Once the generation is `u64::MAX`, focus never changes until the server
   starts again with a new epoch; the first release has no reconnection, and
@@ -665,8 +678,8 @@ line.
 - The exhaustive test covers two sessions with one view each, two ordinary
   keys and six steps. Registrations, the limits, delivered key events of
   reserved usages, records that miss the table and the times of records
-  are not among its actions; the tests named in the requirements below
-  check them.
+  are not among its actions; the tests named in the requirements below and
+  those of `tests/registration.rs` check them.
 
 ## Requirements
 
@@ -717,9 +730,10 @@ both roots.
    old generation, in every reached state, and compares its outcome with
    the reference model.
 3. Each change of holder, to none included, adds exactly 1 to the focus
-   generation, and an input that keeps the holder, a decision for the view
-   that holds focus included, leaves the generation and the core as they
-   are. A new core has no holder and the generation that it was built
+   generation, and an input that keeps the holder leaves the generation as
+   it is; a decision for the view that holds focus, or for none while no
+   view holds it, changes nothing in the core. A new core has no holder
+   and the generation that it was built
    with. Tests: `tests/focus_changes.rs`:
    `each_change_of_holder_adds_exactly_one_to_the_generation`,
    `a_decision_that_keeps_the_holder_changes_nothing`;
@@ -811,10 +825,11 @@ both roots.
    `a_usage_listed_twice_in_the_reserved_key_table_is_refused`. The
    exhaustive test checks it with the rule
    `reserved_keys_never_reach_a_view`.
-9. The press record of a stop key is one short press, judged at once: it
-   gives exactly one stop decision, for the foreground session, with the
-   scope of its jobs in focus, and no other output, also when a view of
-   another session holds focus. Tests: `tests/stop_key.rs`:
+9. With a foreground session, the press record of a stop key is one short
+   press, judged at once: it gives exactly one stop decision, for the
+   foreground session, with the scope of its jobs in focus, and no other
+   output, also when a view of another session holds focus. Tests:
+   `tests/stop_key.rs`:
    `a_stop_key_press_gives_the_recorder_one_stop_decision_for_the_foreground_session`,
    `a_stop_key_press_stops_the_foreground_session_even_when_another_session_holds_focus`,
    `the_stop_decision_follows_the_foreground_session_as_the_policy_changes_it`;

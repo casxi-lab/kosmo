@@ -226,7 +226,8 @@ pub enum Rejection {
     /// A request asks to move focus to the view that holds it already.
     TargetIsHolder,
     /// The change would make the generation `u64::MAX`, which only the
-    /// disappearance of the holder may use.
+    /// disappearance of the holder may use, or the generation is `u64::MAX`
+    /// already.
     GenerationExhausted,
     /// The holder already has as many keys pressed as the limit allows.
     PressedKeysFull,

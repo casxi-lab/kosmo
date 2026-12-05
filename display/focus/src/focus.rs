@@ -208,7 +208,7 @@ impl Focus {
     /// session and no view, with the reserved key table `reserved` and the
     /// limits `limits`; or the first problem of the arguments in the order
     /// of [`ConfigError`]'s variants, and for a usage listed more than once
-    /// the first such usage in the table.
+    /// the usage of the first entry that repeats an earlier one.
     ///
     /// ```
     /// use kosmo_focus::{ConfigError, Focus, Limits, ReservedKey, ReservedKind};

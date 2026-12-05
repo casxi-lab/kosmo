@@ -5,8 +5,9 @@
 //!
 //! Tokens use only the names of inputs, outputs and the scope, never
 //! Rust's `Debug` form of a type. Each token is a word of lowercase
-//! letters, digits and `-`, or several such words joined with `:`; the
-//! grammar is in the documentation of the functions that write them.
+//! letters, digits and `-`, or several such words joined with `:`, `/`,
+//! `+` or `;`; the grammar is in the documentation of the functions that
+//! write them.
 
 use kosmo_focus::{
     DropReason, Focus, Outcome, Output, Rejection, SessionKey, Stamp, StopScope, ViewKey,
