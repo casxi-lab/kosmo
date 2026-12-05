@@ -1,0 +1,19 @@
+[package]
+name = "kosmo-server"
+description = "Display server assembly: sessions, roles, device ports, and server-side port conformance"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+kosmo-compositor.workspace = true
+kosmo-focus.workspace = true
+kosmo-proto.workspace = true
+kosmo-scene.workspace = true
+kosmo-surface.workspace = true
+kosmo-types.workspace = true
+
+[lints]
+workspace = true
