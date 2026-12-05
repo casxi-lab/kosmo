@@ -1256,6 +1256,28 @@ mod tests {
             })
         );
         assert_eq!(neg.phase(), SessionPhase::Closed);
+
+        let mut neg_reserved = established_app_session();
+        let out_reserved = neg_reserved.handle_request(
+            ObjectId::SESSION,
+            Request::Bind {
+                queued_before: 0,
+                interface: 7,
+                version: 0,
+                new_id: seat_id,
+            },
+            0,
+            0,
+        );
+        assert_eq!(
+            out_reserved,
+            DispatchOutcome::Violation(Event::Violation {
+                reason: ViolationReason::OutOfRange,
+                opcode: crate::messages::session_req::BIND,
+                object: ObjectId::SESSION.get(),
+            })
+        );
+        assert_eq!(neg_reserved.phase(), SessionPhase::Closed);
     }
 
     #[test]

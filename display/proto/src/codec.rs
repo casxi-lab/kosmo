@@ -1160,6 +1160,10 @@ mod tests {
             decode_request(&over_max, &table),
             Err(ViolationReason::TooLong)
         );
+        assert_eq!(
+            decode_request(&over_max[..HEADER_LEN], &table),
+            Err(ViolationReason::TooLong)
+        );
 
         let mut trailing = [0u8; 16];
         FrameHeader {
