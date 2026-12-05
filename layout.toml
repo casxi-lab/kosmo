@@ -201,6 +201,21 @@ export = false
 pure-core = false
 publish = false
 
+[crates.kosmo-server-headless]
+path = "display/server-headless"
+layer = "D3"
+export = false
+pure-core = false
+publish = false
+same-layer = ["kosmo-server"]
+
+[[crates.kosmo-server-headless.external]]
+name = "sha2"
+version = "=0.11.1"
+default-features = false
+features = []
+resolved-features = []
+
 [crates.kosmo-math-model]
 path = "framework/math-model"
 layer = "F0"

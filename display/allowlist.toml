@@ -2,9 +2,89 @@
 # package of display/Cargo.lock that `cargo metadata --filter-platform`
 # resolves for one of the targets of display in layout.toml, and none for a
 # package that only other platforms use, followed by the license exceptions
-# of the workspace. The workspace has no crates.io package, so the
-# allowlist has no entry. The deps step of `cargo xtask check` compares the
+# of the workspace. The deps step of `cargo xtask check` compares the
 # entries with what Cargo resolves and, when they differ, prints the entries
 # to add, replace or remove; it also checks the license and the build script
 # of each package against the rules and the exceptions. CONTRIBUTING.md
 # describes the fields and the rules.
+
+[[package]]
+name = "block-buffer"
+version = "0.12.1"
+source = "crates.io"
+license = "MIT OR Apache-2.0"
+build-script = false
+features = []
+crates = ["kosmo-server-headless"]
+
+[[package]]
+name = "cfg-if"
+version = "1.0.5"
+source = "crates.io"
+license = "MIT OR Apache-2.0"
+build-script = false
+features = []
+crates = ["kosmo-server-headless"]
+
+[[package]]
+name = "cpufeatures"
+version = "0.3.1"
+source = "crates.io"
+license = "MIT OR Apache-2.0"
+build-script = false
+features = []
+crates = ["kosmo-server-headless"]
+
+[[package]]
+name = "crypto-common"
+version = "0.2.2"
+source = "crates.io"
+license = "MIT OR Apache-2.0"
+build-script = false
+features = []
+crates = ["kosmo-server-headless"]
+
+[[package]]
+name = "digest"
+version = "0.11.3"
+source = "crates.io"
+license = "MIT OR Apache-2.0"
+build-script = false
+features = ["block-api", "default"]
+crates = ["kosmo-server-headless"]
+
+[[package]]
+name = "hybrid-array"
+version = "0.4.15"
+source = "crates.io"
+license = "MIT OR Apache-2.0"
+build-script = false
+features = []
+crates = ["kosmo-server-headless"]
+
+[[package]]
+name = "libc"
+version = "0.2.191"
+source = "crates.io"
+license = "MIT OR Apache-2.0"
+build-script = true
+features = []
+crates = ["kosmo-server-headless"]
+
+[[package]]
+name = "sha2"
+version = "0.11.1"
+source = "crates.io"
+license = "MIT OR Apache-2.0"
+build-script = false
+features = []
+crates = ["kosmo-server-headless"]
+
+[[package]]
+name = "typenum"
+version = "1.20.1"
+source = "crates.io"
+license = "MIT OR Apache-2.0"
+build-script = false
+features = ["const-generics"]
+crates = ["kosmo-server-headless"]

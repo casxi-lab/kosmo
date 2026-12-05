@@ -1,0 +1,290 @@
+# Display server
+
+The libraries `kosmo-server` and `kosmo-server-headless` in the `display/`
+workspace assemble kosmo's display server above the three trusted-core pure
+cores (`kosmo-scene`, `kosmo-focus`, `kosmo-surface`) and software compositor
+(`kosmo-compositor`). `kosmo-server` provides the authenticated session policy
+table, per-session resource quotas, temporary window policy trait, device and
+transport port traits, input pipeline, key-map engine, 4-priority
+single-threaded event loop, and server-side port conformance suite.
+`kosmo-server-headless` provides deterministic in-process implementations of
+every server port, the stand-in `FullscreenPolicy`, canonical `PixelDigest`
+computation via pinned `sha2` (`=0.11.1`), and `ServerRunner` for virtual-clock
+verification.
+
+kosmo defines the server-side device, session transport, and stop-request port
+traits in `kosmo-server`, while krepi's integration entry point implements those
+ports for the device drivers and supervisor control endpoint; kosmo has zero
+dependencies on krepi crates.
+
+Both `kosmo-server` and `kosmo-server-headless` use `std`, `#![forbid(unsafe_code)]`,
+no floating point, no `HashMap` or `HashSet`, and read no wall clock or
+filesystem. `kosmo-server` has no external crates.io dependencies;
+`kosmo-server-headless` uses `sha2` (`=0.11.1`, `default-features = false`) for
+pixel digests. The design rules that they follow are in the
+[execution model](../../architecture.md#execution-model),
+[port structure](../../architecture.md#port-structure),
+[display device port](../../architecture.md#display-device-port),
+[minimal frame-buffer subset](../../architecture.md#minimal-frame-buffer-subset),
+[holder handover](../../architecture.md#holder-handover),
+[input device port](../../architecture.md#input-device-port),
+[stop-request port](../../architecture.md#stop-request-port),
+[client transport port](../../architecture.md#client-transport-port),
+[key maps](../../architecture.md#key-maps),
+[stop key](../../architecture.md#stop-key), and
+[server-side script runner](../../architecture.md#server-side-script-runner)
+sections of the architecture.
+
+## Provisional status
+
+Port structure, the single-threaded execution model, the key-map engine, and
+the server's side of the stop-key path follow fixed architectural boundaries, as
+do the fixed device-model shapes (one display device service per display engine
+with `1..=MAX_OUTPUTS` outputs, one input device service per device, hardware
+transform enumeration with software rotation fallback, one plane per output, and
+device-provided or timer-synthesized vblank events).
+
+The following port and handover details remain **`v0 (provisional)`**:
+
+- Display and input port operation signatures, event variants, error variants,
+  and descriptor fields outside the fixed engine/plane/transform/vblank rules.
+- The minimal frame-buffer subset profile capability flags and degraded-mode
+  details.
+- Two-holder scan-out handover behavior between the display server and krepi's
+  minimal recovery client.
+- Omission of mode lists, runtime mode switching, panel brightness, and
+  backlight control in the v0 ports.
+- `SessionTransport` frame-boundary and cursor rules tied to protocol v0.
+
+These provisional details are reviewed when device driver or hardware
+integration measurements arrive and when protocol v0 is frozen.
+
+## Using it
+
+[`kosmo-server`](../../../display/server/src/lib.rs) exposes `ServerCore`,
+`ServerLoop`, `ServerLoopConfig`, `PolicyTable`, `WindowPolicy`, `InputPipeline`,
+`Keymap`, `host_us_keymap`, the port traits (`ServerHost`, `DisplayDevice`,
+`InputDevice`, `SessionTransport`, `StopPort`), and `run_port_conformance`.
+[`kosmo-server-headless`](../../../display/server-headless/src/lib.rs) exposes
+`HeadlessServerHost`, `HeadlessDisplayDevice`, `HeadlessInputDevice`,
+`HeadlessSessionTransport`, `HeadlessStopPort`, `HeadlessConformanceDriver`,
+`FullscreenPolicy`, `PixelDigest`, and `ServerRunner`.
+
+Run the tests from the repository root with:
+
+```sh
+cargo test --locked --manifest-path display/Cargo.toml -p kosmo-server
+cargo test --locked --manifest-path display/Cargo.toml -p kosmo-server-headless
+```
+
+## Device, transport, and stop ports
+
+All port operations on `DisplayDevice`, `InputDevice`, `SessionTransport`, and
+`StopPort` are non-blocking. `ServerHost::wait` is the single waiting point for
+the event loop and inspects every port source without blocking on headless runs.
+Port signatures use only port-local value types and `kosmo-types` primitives
+(`InputRecord`, `HidUsage`, `MonoTime`, `PixelFormat`), never protocol wire
+types or OS handles.
+
+### Port conformance requirements
+
+The server-side port conformance suite in
+[`port_conformance.rs`](../../../display/server/src/port_conformance.rs) runs
+10 checks (20 positive and negative cases) via `run_port_conformance`:
+
+1. **Monotonic clock and non-blocking `ServerHost::wait`:** `now()` is
+   monotonic non-decreasing; `wait(Some(deadline))` returns `Deadline` when idle
+   and `Ready` when work is pending (even past an expired deadline);
+   `wait(None)` on a headless host returns `Idle` when no work is pending.
+2. **Display output enumeration (`DisplayDevice::info`):** exposes a valid
+   `DeviceEpoch` (`>= 1`), `1..=MAX_OUTPUTS` (`4`) outputs, non-zero dimensions
+   and `refresh_mhz`, transforms containing `Transform::Identity`, and
+   consistent capabilities; operations on an invalid `OutputId` return
+   `DeviceError::InvalidArgument`.
+3. **Scan-out allocation (`DisplayDevice::alloc_scanout`):** allocates up to
+   `max_scanouts` distinct handles per output with `stride >= width * bpp`;
+   exceeding `max_scanouts` returns `DeviceError::Exhausted`, and unsupported
+   formats or invalid outputs return `Unsupported` / `InvalidArgument`.
+4. **Scan-out writing (`DisplayDevice::write_scanout`):** writes in-bounds
+   rectangles cleanly, rejects out-of-bounds rectangles with
+   `DeviceError::InvalidArgument`, and rejects handles from older epochs with
+   `DeviceError::StaleHandle`.
+5. **Atomic commits (`DisplayDevice::commit`):** accepts at most
+   `MAX_COMMIT_RECTS` (`16`) damage rectangles, delivers `Completed { commit, time }`,
+   and rejects a concurrent second commit on the same output with
+   `DeviceError::Busy` and oversized damage with `InvalidArgument`.
+6. **Panel power (`DisplayDevice::set_power`):** switches `On`, `Standby`, and
+   `Off` when `capabilities.panel_power` is `true`, returns
+   `DeviceError::Unsupported` when `false`, and returns
+   `DeviceError::InvalidArgument` for unknown outputs.
+7. **Display ownership handover:** normal writes and commits succeed while held,
+   `HolderLost` causes subsequent writes/commits to return
+   `DeviceError::NotHolder`, `EpochChanged` invalidates prior handles with
+   `DeviceError::StaleHandle`, and re-reading `info()` plus reallocating
+   scan-outs restores presentation.
+8. **Input device port (`InputDevice`):** `info()` returns valid epoch,
+   category (`Keyboard` or `Buttons`), layout hint, and registered reserved keys;
+   `take_records` drains `InputRecord` packets non-blockingly; `EpochChanged`
+   and `Removed` discard stale prior-epoch records; `query_state` never appends
+   more than `MAX_PRESSED` (`32`) usages.
+9. **Session transport (`SessionTransport`):** all 10 non-blocking operations
+   (`accept`, `take_call`, `take_queued`, `reply`, `post`, `events_taken`,
+   `close`, `ended`, `copy_rows`, `drop_memory`) preserve `MAX_FRAME` message
+   boundaries and the `events_taken` read cursor; `copy_rows` returns
+   `CopyFault::OutOfBounds` on out-of-range rectangles and
+   `CopyFault::MappingFault` on faulted shared memory; oversized frames are
+   rejected without corrupting subsequent frames.
+10. **Stop-request port (`StopPort`):** `request` submits `StopRequest { peer,
+    scope: FocusedJobs }` non-blockingly within reserved control capacity,
+    `take_reports` drains `Accepted` and `Rejected` reports non-blockingly, and
+    exceeding reserved capacity returns `Err(StopError::Full)` without blocking.
+
+### Minimal frame-buffer subset and degraded behaviors
+
+A minimal device service exposes six mandatory capabilities (output
+enumeration, `>= 1` scan-out allocation per output, `write_scanout`,
+damage-list `commit`, `Completed`, and `HolderLost` / `EpochChanged` on service
+restart) and may omit five optional capabilities reported in
+`DisplayCapabilities`:
+
+| Omitted capability | Server degraded behavior |
+| --- | --- |
+| `vblank == false` | Computes output frame budget `T = round(10^12 / refresh_mhz)` ns (`16_666_667` ns at `60_000` mHz) and schedules the next frame after `Completed` without waiting for `Vblank`. |
+| `released == false` | Treats `Completed` of commit `n` on an output as releasing commit `n - 1`'s scan-out buffer (or the single scan-out buffer when `max_scanouts == 1`). |
+| `max_scanouts == 1` | Serializes `write_scanout` and `commit` so writes occur only when no device commit is in flight. |
+| `panel_power == false` | Never calls `DisplayDevice::set_power`. |
+| `transforms == Identity` | Performs non-identity transforms in software compositing (`0.1` uses `Identity`). |
+
+### Holder handover
+
+- On `DisplayEvent::HolderLost`, `ServerLoop` clears in-flight commit tracking
+  for that display, immediately stops compositing, `write_scanout`, and
+  `commit` on its outputs (never retrying `DeviceError::NotHolder`), while
+  clients, input routing, and the server's side of the stop key continue running.
+- On `DisplayEvent::EpochChanged { epoch }`, `ServerLoop` re-reads `info()`,
+  reallocates scan-out buffers under the new device epoch, queues whole-output
+  damage, and performs a full-frame composite and commit. Device epoch
+  transitions leave the server protocol `Epoch` and `FocusGen` unchanged.
+
+## Input pipeline and key maps
+
+`InputPipeline` polls `Buttons` and reserved-key input devices before other
+devices, preserves packet boundaries (`RecordBody::PacketEnd`) per instance so
+partial packets never interleave, and deduplicates simultaneous presses across
+multiple instances at the seat level. On `RecordBody::Dropped`, it discards
+records up to the next `PacketEnd`, queries `InputDevice::query_state`, and
+synthesizes `synthetic = true` releases only for keys the server considered
+pressed that the device reports released. On `InputEvent::EpochChanged` or
+`InputEvent::Removed`, it synthesizes releases for that instance's pressed
+keys, clears its partial packet, and releases any `Fn` hold from that instance.
+
+- **Multi-layer engine and `ModSet`:** `Keymap` validates exhaustive coverage
+  across reachable layer masks (`Shift`, `Alpha`, `Fn`), PC Shift levels,
+  mutually exclusive per-key timing (`None`, `Repeat`, `LongPress`), and
+  absence of reserved-key conflicts. `Shift` and `Alpha` use a 3-state
+  `Off -> Latched -> Locked -> Off` machine (where `Latched` consumes on the
+  next normal key press and clears on focus change while `Locked` persists);
+  `Fn` is held-while-pressed. `ModSet` packs PC modifiers (`0x07:0xE0..=0xE7`) in
+  bits `0..=7`, `Shift` in bits `8..=9`, `Alpha` in bits `10..=11`, and `Fn` in
+  bits `12..=13` (bits `14..=15` remain `0`).
+- **Repeat and long press:** `InputSettings` defaults to `500 ms` repeat delay,
+  `33 ms` repeat interval, and `600 ms` long-press threshold, all driven purely
+  by the injected `MonoTime` clock. Only the most recently pressed repeatable key
+  repeats, coalescing skipped intervals to the latest scheduled time under load
+  and cancelling on focus change. Long-press fires once at `t0 + threshold`.
+- **`HOST_US` and host layout limitation:** `host_us_keymap()` maps US-ANSI PC
+  keys (`a-z`, `1-0`, space, punctuation, keypad operators/digits, `Left`,
+  `Right`, `Delete`, `Execute`, `Cancel`, and the four `Mod*` PC modifiers) with
+  no layer keys. Because host key codes map by physical position rather than the
+  host OS layout's character, non-US keyboards produce US-ANSI characters on the
+  host; this is a limit of the first release.
+- **Priority-0 stop and global keys:** `DEFAULT_STOP_KEY` (`F12`, `0x07:0x45`,
+  excluded from `HOST_US`) and any device-registered reserved keys are intercepted
+  by `kosmo-focus` before the key map. A `Press` on a stop key immediately emits
+  a Priority-0 `StopRequest` for the foreground session without waiting for
+  `PacketEnd` or timers; holding or releasing it produces no duplicate requests.
+
+## Event loop, fairness, and headless runner
+
+`ServerLoop` runs a single-threaded 4-priority event loop (`0` control/stop,
+`1` input/timers/display events, `2` round-robin client requests up to
+`REQ_PER_ROUND = 8` frames per session with a Priority-0/1 preemption check
+after every frame, `3` at most one `SLICE_PX = 16_384` copy or compositing
+slice).
+
+### Headless backend and runner
+
+`HeadlessSessionTransport` bounds inbound queued requests at `C_R = 64`
+(`TransportError::QueueFull` when full) and outbound events at `C_E + R = 98`
+(`64` ordinary slots + `34` reserved slots). When a slow reader stops consuming
+outbound events past `C_E = 64`, `ServerCore` emits `Keyboard.Overflow` in a
+reserved slot and keeps the session open and bounded without blocking other
+clients. Under a `P = 64` queued-request flood by one client, another client's
+`InputRecord` still routes at Priority 1 within at most one slice checkpoint
+and its `q <= REQ_PER_ROUND` queued requests finish in one round.
+
+`ServerRunner` drives `HeadlessServerHost` and `ServerLoop` through four
+virtual-clock commands:
+
+1. `inject_record(instance, record)`: queues an `InputRecord` on an input device.
+2. `advance_time(target)`: steps monotonically through every scheduled repeat,
+   long-press, and frame-budget deadline `<= target` in chronological order,
+   then runs to idle at `target`.
+3. `run_until_idle()`: runs `ServerLoop::step_round` until priorities `0..=3`
+   are idle, no timer is expired at `now`, and no device commit is in flight.
+4. `pixel_digest(display_idx, output)`: computes `PixelDigest` from the
+   currently active committed scan-out buffer on `(display_idx, output)` using
+   `sha2::Sha256` over `[width, height, stride, format_code]` (little-endian
+   `u32`s) and raw pixels.
+
+## Limits
+
+- The server end of the host Unix-socket and shared-memory transport and the
+  step-mode headless server binary remain `planned`.
+- The nested host window backend (`kosmo-server-host`) remains `planned`.
+- Non-identity software output rotation in `kosmo-compositor` and trusted
+  server-drawn indicator rendering remain `planned`.
+
+## Requirements
+
+Tests live in `display/server/src/` (unit tests), `display/server/tests/`
+(`d1_sessions.rs`, `d2_input.rs`, `d3_port_conformance.rs`, `d3_inbound_fuzz.rs`,
+`d3_loop_and_handover.rs`), `display/server-headless/src/` (unit tests), and
+`display/server-headless/tests/` (`d3_headless_conformance.rs`,
+`d4_headless_fairness.rs`):
+
+1. **Sessions, roles, and quotas:** server-assigned authenticated peer roles,
+   singleton shell-role slot, restricted unknown-peer fallback, per-session
+   quotas, and zero live child objects/release obligations on close. Tests:
+   `display/server/tests/d1_sessions.rs`.
+2. **Input pipeline, layers, repeat, long press, and stop key:** `HOST_US`,
+   3-state `Shift`/`Alpha`, held `Fn`, focus-change clearing/cancellation,
+   repeat coalescing, exact long-press threshold, `Dropped` resync,
+   `EpochChanged`/`Removed` cleanup, and Priority-0 stop-key deduplication.
+   Tests: `display/server/tests/d2_input.rs`.
+3. **Port conformance (`1..=10`):** all 10 server port checks (20 positive and
+   negative cases) pass on `HeadlessConformanceDriver`. Tests:
+   `display/server/tests/d3_port_conformance.rs`,
+   `display/server-headless/tests/d3_headless_conformance.rs`:
+   `dp01_to_dp10_headless_port_conformance`.
+4. **Subset profile and handover:** mandatory subset items `1..=6`, all five
+   degraded behaviors (`!vblank`, `!released`, `max_scanouts == 1`,
+   `!panel_power`, `Identity`-only transforms), and `HolderLost` /
+   `EpochChanged` recovery preserving server `Epoch` and `FocusGen`. Tests:
+   `display/server/tests/d3_loop_and_handover.rs`,
+   `display/server-headless/tests/d3_headless_conformance.rs`:
+   `sb00_subset_profile_required_items_1_to_6`,
+   `sb07_to_sb11_subset_degraded_behaviors`, `ho01_minimal_recovery_handover`.
+5. **Inbound fuzzing:** fixed-seed random (`FUZZ_INBOUND_RANDOM = 10_000`) and
+   mutated (`FUZZ_INBOUND_MUTATED = 1_000`) inbound `InputRecord`,
+   `DisplayEvent`, `InputEvent`, and client byte sequences preserve session,
+   quota, `FocusGen`, and `MAX_PRESSED` invariants with zero panics. Tests:
+   `display/server/tests/d3_inbound_fuzz.rs`.
+6. **Headless determinism, non-blocking isolation, and flooding fairness:**
+   identical checkpoint `PixelDigest`s across independent runs, slow-reader
+   isolation (`C_E = 64` -> `KeyboardOverflow` within `C_E + R = 98`), and
+   `P = 64` flood fairness (`InputRecord` within `<= 1` slice checkpoint and
+   `q = 4` queued requests in `1` round). Tests:
+   `display/server-headless/tests/d4_headless_fairness.rs`:
+   `hd01_deterministic_pixel_digest_across_independent_runs`,
+   `nb01_slow_reader_non_blocking_isolation`, `fl01_flooding_fairness_p64_l1`.
