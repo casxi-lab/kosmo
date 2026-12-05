@@ -1,0 +1,1438 @@
+//! Single-threaded 4-priority server event loop (ADR-0051 Decisions 30–32, 36–37).
+
+use std::collections::BTreeMap;
+
+use kosmo_compositor::{
+    BudgetError, FrameBuffer, FrameError, OutputFrameState, SLICE_PX, SliceOutcome, ViewId,
+};
+use kosmo_focus::ReservedKey;
+use kosmo_proto::{MAX_FRAME, ServerConfig};
+use kosmo_scene::Size;
+use kosmo_types::{BufferDesc, Damage, DamageRect, Epoch, MonoTime, PixelFormat, convert};
+
+use crate::input::{InputPipeline, PipelineAction};
+use crate::keymap::{DEFAULT_STOP_KEY, InputSettings, Keymap, KeymapError, host_us_keymap};
+use crate::policy::WindowPolicy;
+use crate::ports::{
+    CommitId, ConnId, CopySource, DeviceEpoch, DeviceError, DisplayCapabilities, DisplayDevice,
+    DisplayEvent, InputDevice, MAX_COMMIT_RECTS, OutputId, PanelPower, PixelFormatSet, Scanout,
+    ScanoutId, ScanoutRect, ServerHost, SessionTransport, StopPort, StopReport, TransportError,
+};
+use crate::session::{
+    PolicyTable, ReservedRecordOutcome, ServerCore, ServerInitError, ServerSessionId,
+};
+
+/// Maximum Priority-2 request frames dispatched per connection in one event-loop round.
+pub const REQ_PER_ROUND: usize = kosmo_compositor::REQ_PER_ROUND;
+
+/// Default opaque-black compositing background (`[0, 0, 0, 255]`).
+pub const DEFAULT_BG: [u8; 4] = [0, 0, 0, 255];
+
+/// Configuration for [`ServerLoop`].
+#[derive(Clone, Debug)]
+pub struct ServerLoopConfig {
+    /// Base protocol configuration (`epoch`, `quotas`, fallback output dimensions).
+    pub base_config: ServerConfig,
+    /// Maximum concurrent open client sessions.
+    pub max_sessions: usize,
+    /// Seat-wide reserved keys (combined with per-device `info.reserved_keys`).
+    pub reserved_keys: Vec<ReservedKey>,
+    /// Keymap used for normal-key and layer resolution.
+    pub keymap: Keymap,
+    /// Seat-wide key repeat and long-press settings.
+    pub input_settings: InputSettings,
+    /// Background clear color (`Rgba8Premul`).
+    pub bg_color: [u8; 4],
+}
+
+impl Default for ServerLoopConfig {
+    fn default() -> Self {
+        Self {
+            base_config: ServerConfig::v0_default(Epoch::new(1)),
+            max_sessions: 16,
+            reserved_keys: vec![ReservedKey {
+                usage: DEFAULT_STOP_KEY,
+                kind: kosmo_focus::ReservedKind::Stop,
+            }],
+            keymap: host_us_keymap(),
+            input_settings: InputSettings::default(),
+            bg_color: DEFAULT_BG,
+        }
+    }
+}
+
+/// Error returned by [`ServerLoop::new`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ServerLoopError {
+    /// No display outputs were exposed by `host.displays()`.
+    NoOutputs,
+    /// A display device returned invalid [`DisplayInfo`](crate::DisplayInfo).
+    InvalidDisplayInfo {
+        /// Index in `host.displays()`.
+        display: usize,
+        /// Validation error.
+        error: DeviceError,
+    },
+    /// Allocating an initial scanout buffer failed.
+    DisplayAllocFailed {
+        /// Index in `host.displays()`.
+        display: usize,
+        /// Target output ID.
+        output: OutputId,
+        /// Device error.
+        error: DeviceError,
+    },
+    /// Output mode has `refresh_mhz == 0` or unsupported scanout pixel format.
+    UnsupportedMode {
+        /// Index in `host.displays()`.
+        display: usize,
+        /// Target output ID.
+        output: OutputId,
+    },
+    /// Frame budget construction failed.
+    FrameBudget(BudgetError),
+    /// Framebuffer allocation failed.
+    FrameBuffer(FrameError),
+    /// Input keymap/settings validation failed.
+    Keymap(KeymapError),
+    /// Underlying [`ServerCore`] initialization failed.
+    ServerInit(ServerInitError),
+}
+
+impl From<BudgetError> for ServerLoopError {
+    fn from(err: BudgetError) -> Self {
+        Self::FrameBudget(err)
+    }
+}
+
+impl From<FrameError> for ServerLoopError {
+    fn from(err: FrameError) -> Self {
+        Self::FrameBuffer(err)
+    }
+}
+
+impl From<KeymapError> for ServerLoopError {
+    fn from(err: KeymapError) -> Self {
+        Self::Keymap(err)
+    }
+}
+
+impl From<ServerInitError> for ServerLoopError {
+    fn from(err: ServerInitError) -> Self {
+        Self::ServerInit(err)
+    }
+}
+
+/// Summary of work performed during a single [`ServerLoop::step_round`] call.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RoundReport {
+    /// Priority-0 reserved records and stop-port reports processed.
+    pub priority0_events: usize,
+    /// Priority-1 key events, timer ticks, and display events processed.
+    pub priority1_events: usize,
+    /// Priority-2 inbound client request frames dispatched.
+    pub priority2_frames: usize,
+    /// Priority-3 client-buffer copy slices executed (`0` or `1`).
+    pub priority3_copy_slices: usize,
+    /// Priority-3 compositing slices executed (`0` or `1`).
+    pub priority3_compose_slices: usize,
+    /// Whether any event, connection, frame, or slice made progress.
+    pub did_work: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ScanoutState {
+    Free,
+    ScanningOut,
+    InFlight,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ScanoutSlot {
+    scanout: Scanout,
+    state: ScanoutState,
+}
+
+#[derive(Clone, Debug)]
+struct DisplayRuntime {
+    epoch: DeviceEpoch,
+    capabilities: DisplayCapabilities,
+    held: bool,
+    outputs: Vec<usize>,
+}
+
+#[derive(Clone, Debug)]
+struct OutputRuntime {
+    display_idx: usize,
+    output_id: OutputId,
+    scene_key: kosmo_scene::OutputKey,
+    scanout_format: PixelFormat,
+    scanouts: Vec<ScanoutSlot>,
+    frame_state: OutputFrameState,
+    framebuffer: FrameBuffer,
+    in_flight_commit: Option<(CommitId, usize)>,
+    last_committed_scanout: Option<usize>,
+    next_scanout_cursor: usize,
+    next_frame_due: Option<MonoTime>,
+}
+
+#[derive(Clone, Debug)]
+struct LatchedCopyJob {
+    session: ServerSessionId,
+    view_key: u64,
+    buf_key: kosmo_surface::BufferKey,
+    desc: BufferDesc,
+    damage: Damage,
+    rect_idx: usize,
+    y_off: u32,
+    x_off: u32,
+    staging: Vec<u8>,
+}
+
+/// Single-threaded 4-priority display server event loop.
+pub struct ServerLoop<P: WindowPolicy, M> {
+    config: ServerLoopConfig,
+    core: ServerCore<P>,
+    input: InputPipeline,
+    displays: Vec<DisplayRuntime>,
+    outputs: Vec<OutputRuntime>,
+    connections: BTreeMap<ConnId, ServerSessionId>,
+    session_to_conn: BTreeMap<ServerSessionId, ConnId>,
+    buffer_memories: BTreeMap<kosmo_surface::BufferKey, M>,
+    stop_reports: Vec<StopReport>,
+    rr_cursor: Option<ConnId>,
+    copy_rr_cursor: usize,
+    output_rr_cursor: usize,
+    active_copy: Option<LatchedCopyJob>,
+}
+
+impl<P: WindowPolicy, M> ServerLoop<P, M> {
+    /// Constructs a [`ServerLoop`] from `host`'s initial displays and inputs.
+    pub fn new<H>(
+        mut config: ServerLoopConfig,
+        policy_table: PolicyTable,
+        policy: P,
+        host: &mut H,
+    ) -> Result<Self, ServerLoopError>
+    where
+        H: ServerHost<Transport: SessionTransport<Memory = M>>,
+    {
+        config.input_settings.validate()?;
+
+        let input_infos: Vec<_> = host.inputs().iter().map(InputDevice::info).collect();
+        let mut merged_reserved_map = BTreeMap::new();
+        for rk in &config.reserved_keys {
+            merged_reserved_map.entry(rk.usage).or_insert(rk.kind);
+        }
+        for info in &input_infos {
+            for rk in &info.reserved_keys {
+                merged_reserved_map.entry(rk.usage).or_insert(rk.kind);
+            }
+        }
+        let merged_reserved: Vec<ReservedKey> = merged_reserved_map
+            .into_iter()
+            .map(|(usage, kind)| ReservedKey { usage, kind })
+            .collect();
+
+        let input = InputPipeline::new(
+            config.keymap.clone(),
+            config.input_settings,
+            &merged_reserved,
+            &input_infos,
+        )?;
+
+        let mut displays_rt = Vec::new();
+        let mut outputs_rt = Vec::new();
+        let mut output_sizes = Vec::new();
+
+        for (d_idx, display) in host.displays_mut().iter_mut().enumerate() {
+            let info = display.info();
+            if let Err(error) = info.validate() {
+                return Err(ServerLoopError::InvalidDisplayInfo {
+                    display: d_idx,
+                    error,
+                });
+            }
+            let mut disp_out_indices = Vec::with_capacity(info.outputs.len());
+            for out_info in &info.outputs {
+                let out_idx = outputs_rt.len();
+                let scene_key = kosmo_scene::OutputKey::new(out_idx as u64);
+                let scanout_format = pick_scanout_format(out_info.formats).ok_or(
+                    ServerLoopError::UnsupportedMode {
+                        display: d_idx,
+                        output: out_info.id,
+                    },
+                )?;
+                let period_ns =
+                    out_info
+                        .mode
+                        .frame_period_ns()
+                        .ok_or(ServerLoopError::UnsupportedMode {
+                            display: d_idx,
+                            output: out_info.id,
+                        })?;
+                let scanouts = alloc_initial_scanouts(
+                    display,
+                    d_idx,
+                    out_info.id,
+                    scanout_format,
+                    info.capabilities.max_scanouts,
+                )?;
+                let framebuffer =
+                    FrameBuffer::new_opaque_black(out_info.mode.width, out_info.mode.height)?;
+                let frame_state = OutputFrameState::new(framebuffer.desc(), period_ns)?;
+                output_sizes.push(Size::new(out_info.mode.width, out_info.mode.height));
+                outputs_rt.push(OutputRuntime {
+                    display_idx: d_idx,
+                    output_id: out_info.id,
+                    scene_key,
+                    scanout_format,
+                    scanouts,
+                    frame_state,
+                    framebuffer,
+                    in_flight_commit: None,
+                    last_committed_scanout: None,
+                    next_scanout_cursor: 0,
+                    next_frame_due: None,
+                });
+                disp_out_indices.push(out_idx);
+            }
+            displays_rt.push(DisplayRuntime {
+                epoch: info.epoch,
+                capabilities: info.capabilities,
+                held: true,
+                outputs: disp_out_indices,
+            });
+        }
+
+        if output_sizes.is_empty() {
+            return Err(ServerLoopError::NoOutputs);
+        }
+
+        if let Some(first) = output_sizes.first() {
+            config.base_config.output_width = first.width;
+            config.base_config.output_height = first.height;
+        }
+
+        let core = ServerCore::new_with_outputs(
+            config.base_config,
+            &output_sizes,
+            config.max_sessions,
+            &merged_reserved,
+            policy_table,
+            policy,
+        )?;
+
+        Ok(Self {
+            config,
+            core,
+            input,
+            displays: displays_rt,
+            outputs: outputs_rt,
+            connections: BTreeMap::new(),
+            session_to_conn: BTreeMap::new(),
+            buffer_memories: BTreeMap::new(),
+            stop_reports: Vec::new(),
+            rr_cursor: None,
+            copy_rr_cursor: 0,
+            output_rr_cursor: 0,
+            active_copy: None,
+        })
+    }
+
+    /// Read-only access to the inner [`ServerCore`].
+    pub const fn core(&self) -> &ServerCore<P> {
+        &self.core
+    }
+
+    /// Mutable access to the inner [`ServerCore`].
+    pub const fn core_mut(&mut self) -> &mut ServerCore<P> {
+        &mut self.core
+    }
+
+    /// Read-only access to the [`InputPipeline`].
+    pub const fn input(&self) -> &InputPipeline {
+        &self.input
+    }
+
+    /// Accumulated stop-port reports drained from [`StopPort::take_reports`].
+    pub fn stop_reports(&self) -> &[StopReport] {
+        &self.stop_reports
+    }
+
+    /// Number of configured outputs across all displays.
+    pub fn output_count(&self) -> usize {
+        self.outputs.len()
+    }
+
+    /// Read-only access to output `index`'s [`OutputFrameState`].
+    pub fn output_frame_state(&self, index: usize) -> Option<&OutputFrameState> {
+        self.outputs.get(index).map(|o| &o.frame_state)
+    }
+
+    /// Read-only access to output `index`'s [`FrameBuffer`].
+    pub fn output_framebuffer(&self, index: usize) -> Option<&FrameBuffer> {
+        self.outputs.get(index).map(|o| &o.framebuffer)
+    }
+
+    /// Whether display device `display_idx` is currently held by the server.
+    pub fn is_display_held(&self, display_idx: usize) -> bool {
+        self.displays.get(display_idx).is_some_and(|d| d.held)
+    }
+
+    /// Current observed [`DeviceEpoch`] of display device `display_idx`.
+    pub fn display_epoch(&self, display_idx: usize) -> Option<DeviceEpoch> {
+        self.displays.get(display_idx).map(|d| d.epoch)
+    }
+
+    /// Number of active transport connections.
+    pub fn live_connection_count(&self) -> usize {
+        self.connections.len()
+    }
+
+    /// Number of retained client memory-object handles.
+    pub fn buffer_memory_count(&self) -> usize {
+        self.buffer_memories.len()
+    }
+
+    /// Sets panel power on `output_index`, obeying `SB10` (`!panel_power` is a no-op).
+    pub fn set_output_power<D: DisplayDevice>(
+        &self,
+        displays: &mut [D],
+        output_index: usize,
+        power: PanelPower,
+    ) -> Result<(), DeviceError> {
+        let Some(out) = self.outputs.get(output_index) else {
+            return Err(DeviceError::InvalidArgument);
+        };
+        let Some(disp_rt) = self.displays.get(out.display_idx) else {
+            return Err(DeviceError::InvalidArgument);
+        };
+        if !disp_rt.capabilities.panel_power {
+            return Ok(());
+        }
+        let Some(dev) = displays.get_mut(out.display_idx) else {
+            return Err(DeviceError::InvalidArgument);
+        };
+        dev.set_power(out.output_id, power)
+    }
+
+    /// Earliest scheduled deadline across input timers and active `!vblank` frame budgets.
+    pub fn next_deadline(&self, _now: MonoTime) -> Option<MonoTime> {
+        let input_due = self.input.next_timer_deadline();
+        let frame_due = self.outputs.iter().filter_map(|o| o.next_frame_due).min();
+        match (input_due, frame_due) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        }
+    }
+
+    /// Runs [`Self::step_round`] until a round reports `did_work == false` or `max_rounds` is reached.
+    /// Returns the number of rounds executed that performed work.
+    pub fn run_until_idle<H>(&mut self, host: &mut H, max_rounds: usize) -> usize
+    where
+        H: ServerHost<Transport: SessionTransport<Memory = M>>,
+    {
+        for round in 0..max_rounds {
+            let report = self.step_round(host);
+            if !report.did_work {
+                return round;
+            }
+        }
+        max_rounds
+    }
+
+    /// Executes one full 4-priority round of the server event loop.
+    pub fn step_round<H>(&mut self, host: &mut H) -> RoundReport
+    where
+        H: ServerHost<Transport: SessionTransport<Memory = M>>,
+    {
+        let mut report = RoundReport::default();
+
+        // Priority 0 & 1 drain at start of round.
+        self.drain_priority_0_and_1(host, &mut report);
+
+        // Priority 2: accept/end connections, flush outbound, round-robin client requests.
+        self.run_priority_2(host, &mut report);
+
+        // Priority 3: at most 1 copy slice OR 1 composite slice.
+        self.run_priority_3(host, &mut report);
+
+        // Final outbound flush & memory drops.
+        self.flush_all_outbound(host);
+        self.drop_pending_memories(host.transport_mut());
+
+        report
+    }
+
+    fn drain_priority_0_and_1<H>(&mut self, host: &mut H, report: &mut RoundReport)
+    where
+        H: ServerHost<Transport: SessionTransport<Memory = M>>,
+    {
+        let now = host.now();
+        let mut cur_focus_gen = self.core.focus_generation();
+        let parts = host.parts_mut();
+
+        let mut actions = Vec::new();
+        self.input.poll_devices(parts.inputs, now, &mut actions);
+        for action in actions {
+            report.did_work = true;
+            match action {
+                PipelineAction::ReservedRecord {
+                    instance: _,
+                    record,
+                } => {
+                    report.priority0_events = report.priority0_events.saturating_add(1);
+                    if let ReservedRecordOutcome::Stop(req) =
+                        self.core.handle_reserved_record(record, now)
+                    {
+                        let _ = parts.stop_port.request(req);
+                    }
+                    let next_gen = self.core.focus_generation();
+                    if next_gen != cur_focus_gen {
+                        self.input.on_focus_changed();
+                        cur_focus_gen = next_gen;
+                    }
+                }
+                PipelineAction::KeyEvent(ev) => {
+                    report.priority1_events = report.priority1_events.saturating_add(1);
+                    self.core.send_key(ev);
+                    let next_gen = self.core.focus_generation();
+                    if next_gen != cur_focus_gen {
+                        self.input.on_focus_changed();
+                        cur_focus_gen = next_gen;
+                    }
+                }
+            }
+        }
+
+        let mut reports = Vec::new();
+        let stop_cnt = parts.stop_port.take_reports(&mut reports);
+        if stop_cnt > 0 {
+            report.priority0_events = report.priority0_events.saturating_add(stop_cnt);
+            report.did_work = true;
+            self.stop_reports.extend(reports);
+        }
+
+        let mut timer_actions = Vec::new();
+        self.input.tick_timers(now, &mut timer_actions);
+        for action in timer_actions {
+            report.did_work = true;
+            if let PipelineAction::KeyEvent(ev) = action {
+                report.priority1_events = report.priority1_events.saturating_add(1);
+                self.core.send_key(ev);
+            }
+        }
+
+        self.drain_display_events(parts.displays, report);
+
+        if self.core.focus_generation() != cur_focus_gen {
+            self.input.on_focus_changed();
+        }
+    }
+
+    fn drain_display_events<D: DisplayDevice>(
+        &mut self,
+        displays: &mut [D],
+        report: &mut RoundReport,
+    ) {
+        let mut events = Vec::new();
+        for (d_idx, dev) in displays.iter_mut().enumerate() {
+            events.clear();
+            let cnt = dev.take_events(&mut events);
+            if cnt == 0 {
+                continue;
+            }
+            report.priority1_events = report.priority1_events.saturating_add(cnt);
+            report.did_work = true;
+
+            for &ev in &events {
+                match ev {
+                    DisplayEvent::Completed { commit, .. } => {
+                        self.handle_display_completed(d_idx, commit);
+                    }
+                    DisplayEvent::Vblank { .. } => {}
+                    DisplayEvent::Released { scanout } => {
+                        self.handle_display_released(d_idx, scanout);
+                    }
+                    DisplayEvent::HolderLost => {
+                        self.handle_display_holder_lost(d_idx);
+                    }
+                    DisplayEvent::EpochChanged { epoch } => {
+                        self.handle_display_epoch_changed(d_idx, dev, epoch);
+                    }
+                }
+            }
+        }
+    }
+
+    fn handle_display_completed(&mut self, d_idx: usize, commit: CommitId) {
+        let Some(disp) = self.displays.get(d_idx) else {
+            return;
+        };
+        let released_supported = disp.capabilities.released;
+        let out_indices = disp.outputs.clone();
+
+        for out_idx in out_indices {
+            let Some(out) = self.outputs.get_mut(out_idx) else {
+                continue;
+            };
+            let Some((in_flight_id, slot_idx)) = out.in_flight_commit else {
+                continue;
+            };
+            if in_flight_id != commit {
+                continue;
+            }
+            out.in_flight_commit = None;
+            out.frame_state.complete_device_commit();
+            out.next_frame_due = None;
+
+            let single_buffer = out.scanouts.len() <= 1;
+            let prev_scanning = out.last_committed_scanout;
+            if let Some(slot) = out.scanouts.get_mut(slot_idx) {
+                slot.state = if single_buffer {
+                    // SB09 / SB08 single-buffer: writable immediately after Completed.
+                    ScanoutState::Free
+                } else {
+                    ScanoutState::ScanningOut
+                };
+            }
+            out.last_committed_scanout = Some(slot_idx);
+
+            if !released_supported
+                && let Some(prev_idx) = prev_scanning
+                && prev_idx != slot_idx
+                && let Some(prev_slot) = out.scanouts.get_mut(prev_idx)
+            {
+                // SB08: n-th Completed releases (n-1)-th scanout buffer.
+                prev_slot.state = ScanoutState::Free;
+            }
+            break;
+        }
+    }
+
+    fn handle_display_released(&mut self, d_idx: usize, scanout_id: ScanoutId) {
+        let Some(out_indices) = self.displays.get(d_idx).map(|d| d.outputs.clone()) else {
+            return;
+        };
+        for out_idx in out_indices {
+            let Some(out) = self.outputs.get_mut(out_idx) else {
+                continue;
+            };
+            for slot in &mut out.scanouts {
+                if slot.scanout.id == scanout_id {
+                    if slot.state == ScanoutState::ScanningOut {
+                        slot.state = ScanoutState::Free;
+                    }
+                    return;
+                }
+            }
+        }
+    }
+
+    fn handle_display_holder_lost(&mut self, d_idx: usize) {
+        let Some(disp) = self.displays.get_mut(d_idx) else {
+            return;
+        };
+        disp.held = false;
+        let out_indices = disp.outputs.clone();
+        for out_idx in out_indices {
+            if let Some(out) = self.outputs.get_mut(out_idx) {
+                out.in_flight_commit = None;
+                out.frame_state.complete_device_commit();
+                out.next_frame_due = None;
+            }
+        }
+    }
+
+    fn handle_display_epoch_changed<D: DisplayDevice>(
+        &mut self,
+        d_idx: usize,
+        dev: &mut D,
+        epoch: DeviceEpoch,
+    ) {
+        let info = dev.info();
+        if info.validate().is_err() || info.epoch != epoch {
+            if let Some(disp) = self.displays.get_mut(d_idx) {
+                disp.held = false;
+            }
+            return;
+        }
+        let Some(disp) = self.displays.get_mut(d_idx) else {
+            return;
+        };
+        disp.epoch = info.epoch;
+        disp.capabilities = info.capabilities;
+        disp.held = true;
+        let out_indices = disp.outputs.clone();
+
+        for (pos, out_idx) in out_indices.into_iter().enumerate() {
+            let Some(out_info) = info.outputs.get(pos) else {
+                continue;
+            };
+            let Some(out) = self.outputs.get_mut(out_idx) else {
+                continue;
+            };
+            let Some(fmt) = pick_scanout_format(out_info.formats) else {
+                continue;
+            };
+            let Some(period_ns) = out_info.mode.frame_period_ns() else {
+                continue;
+            };
+            let Ok(scanouts) = alloc_initial_scanouts(
+                dev,
+                d_idx,
+                out_info.id,
+                fmt,
+                info.capabilities.max_scanouts,
+            ) else {
+                continue;
+            };
+            if out.framebuffer.desc().width() != out_info.mode.width
+                || out.framebuffer.desc().height() != out_info.mode.height
+            {
+                let Ok(fb) =
+                    FrameBuffer::new_opaque_black(out_info.mode.width, out_info.mode.height)
+                else {
+                    continue;
+                };
+                out.framebuffer = fb;
+            }
+            if let Ok(mut fs) = OutputFrameState::new(out.framebuffer.desc(), period_ns) {
+                let whole = out.framebuffer.whole();
+                let _ = fs.queue_damage(&whole);
+                out.frame_state = fs;
+            }
+            out.output_id = out_info.id;
+            out.scanout_format = fmt;
+            out.scanouts = scanouts;
+            out.in_flight_commit = None;
+            out.last_committed_scanout = None;
+            out.next_scanout_cursor = 0;
+            out.next_frame_due = None;
+        }
+    }
+
+    fn run_priority_2<H>(&mut self, host: &mut H, report: &mut RoundReport)
+    where
+        H: ServerHost<Transport: SessionTransport<Memory = M>>,
+    {
+        // Accept incoming connections.
+        loop {
+            let accepted = host.transport_mut().accept();
+            let Some(acc) = accepted else {
+                break;
+            };
+            report.did_work = true;
+            match self.core.open_session(acc.peer) {
+                Ok(sess_id) => {
+                    self.connections.insert(acc.conn, sess_id);
+                    self.session_to_conn.insert(sess_id, acc.conn);
+                }
+                Err(_) => {
+                    host.transport_mut().close(acc.conn);
+                }
+            }
+        }
+
+        // Handle peer-ended connections.
+        let mut prev_focus_gen = self.core.focus_generation();
+        loop {
+            let ended = host.transport_mut().ended();
+            let Some(conn) = ended else {
+                break;
+            };
+            report.did_work = true;
+            if let Some(sess_id) = self.connections.remove(&conn) {
+                self.session_to_conn.remove(&sess_id);
+                self.core.close_session(sess_id);
+            }
+            self.drop_pending_memories(host.transport_mut());
+        }
+        let next_gen = self.core.focus_generation();
+        if next_gen != prev_focus_gen {
+            self.input.on_focus_changed();
+            prev_focus_gen = next_gen;
+        }
+        let _ = prev_focus_gen;
+
+        self.flush_all_outbound(host);
+
+        let ordered_conns = self.round_robin_conn_order();
+        let mut scratch = [0_u8; MAX_FRAME];
+
+        for conn in ordered_conns {
+            let Some(&sess_id) = self.connections.get(&conn) else {
+                continue;
+            };
+            self.rr_cursor = Some(conn);
+            if self.core.session_is_closed(sess_id) {
+                continue;
+            }
+
+            for _ in 0..REQ_PER_ROUND {
+                if self.core.session_is_closed(sess_id) {
+                    break;
+                }
+                let (len, mem) = {
+                    let transport = host.transport_mut();
+                    if let Some(call) = transport.take_call(conn, &mut scratch) {
+                        (call.len, call.memory)
+                    } else if let Some(len) = transport.take_queued(conn, &mut scratch) {
+                        (len, None)
+                    } else {
+                        break;
+                    }
+                };
+
+                report.priority2_frames = report.priority2_frames.saturating_add(1);
+                report.did_work = true;
+
+                let attached_objects = usize::from(mem.is_some());
+                let attached_bytes = if mem.is_some() { usize::MAX } else { 0 };
+                let safe_len = len.min(scratch.len());
+                let frame_slice = scratch.get(..safe_len).unwrap_or(&[]);
+
+                let prev_gen = self.core.focus_generation();
+                let step =
+                    self.core
+                        .send_request(sess_id, frame_slice, attached_objects, attached_bytes);
+
+                match (self.core.take_last_created_buffer(), mem) {
+                    (Some((_, buf_key)), Some(m)) => {
+                        self.buffer_memories.insert(buf_key, m);
+                    }
+                    (_, Some(m)) => {
+                        host.transport_mut().drop_memory(m);
+                    }
+                    _ => {}
+                }
+
+                if let Some(reply_bytes) = step.reply {
+                    let _ = host.transport_mut().reply(conn, &reply_bytes);
+                }
+
+                let dead = self.flush_session_outbound(sess_id, conn, host.transport_mut());
+                self.drop_pending_memories(host.transport_mut());
+
+                if dead {
+                    self.core.close_session(sess_id);
+                    host.transport_mut().close(conn);
+                    self.connections.remove(&conn);
+                    self.session_to_conn.remove(&sess_id);
+                    self.drop_pending_memories(host.transport_mut());
+                } else if step.closed || self.core.session_is_closed(sess_id) {
+                    self.try_close_transport_conn(sess_id, conn, host.transport_mut());
+                }
+
+                if self.core.focus_generation() != prev_gen {
+                    self.input.on_focus_changed();
+                }
+
+                // Preemption checkpoint after EVERY client frame (Decision 30.3).
+                self.drain_priority_0_and_1(host, report);
+            }
+        }
+    }
+
+    fn run_priority_3<H>(&mut self, host: &mut H, report: &mut RoundReport)
+    where
+        H: ServerHost<Transport: SessionTransport<Memory = M>>,
+    {
+        // Drain scene-dirty outputs into output frame states before latching/slicing.
+        let dirty_outputs = self.core.take_scene_dirty_outputs();
+        for dirty_key in dirty_outputs {
+            for out in &mut self.outputs {
+                if out.scene_key == dirty_key
+                    && self.displays.get(out.display_idx).is_some_and(|d| d.held)
+                {
+                    let whole = out.framebuffer.whole();
+                    let _ = out.frame_state.queue_damage(&whole);
+                }
+            }
+        }
+
+        if self.active_copy.is_none() {
+            let targets = self.core.pending_commit_targets();
+            if !targets.is_empty() {
+                let start = self.copy_rr_cursor % targets.len();
+                for offset in 0..targets.len() {
+                    let idx = (start + offset) % targets.len();
+                    if let Some(&(sess, surf)) = targets.get(idx)
+                        && let Some(latched) = self.core.latch_surface_for_copy(sess, surf)
+                    {
+                        self.copy_rr_cursor = (idx + 1) % targets.len();
+                        self.active_copy = Some(LatchedCopyJob {
+                            session: latched.session,
+                            view_key: latched.view_key,
+                            buf_key: latched.buffer,
+                            desc: latched.desc,
+                            damage: latched.damage,
+                            rect_idx: 0,
+                            y_off: 0,
+                            x_off: 0,
+                            staging: Vec::new(),
+                        });
+                        break;
+                    }
+                }
+            }
+        }
+
+        if self.active_copy.is_some() {
+            self.step_copy_slice(host, report);
+        } else {
+            self.step_compose_slice(host, report);
+        }
+    }
+
+    fn step_copy_slice<H>(&mut self, host: &mut H, report: &mut RoundReport)
+    where
+        H: ServerHost<Transport: SessionTransport<Memory = M>>,
+    {
+        let Some(mut job) = self.active_copy.take() else {
+            return;
+        };
+        report.priority3_copy_slices = 1;
+        report.did_work = true;
+
+        if self.core.session_is_closed(job.session) {
+            return;
+        }
+        let Some(target_desc) = self
+            .core
+            .private_copies()
+            .get(ViewId::new(job.view_key))
+            .map(FrameBuffer::desc)
+        else {
+            return;
+        };
+        let Some(mem) = self.buffer_memories.get(&job.buf_key) else {
+            self.fail_latched_copy(job.session, job.buf_key, host);
+            return;
+        };
+
+        let rects = job.damage.rects();
+        let mut budget = SLICE_PX;
+        let mut copy_fault = false;
+
+        while budget > 0 && job.rect_idx < rects.len() {
+            let Some(&rect) = rects.get(job.rect_idx) else {
+                break;
+            };
+            let (sub, px) = if job.x_off == 0 && budget >= rect.width() {
+                let rows_left = rect.height().saturating_sub(job.y_off);
+                let max_rows = (budget / rect.width()).max(1);
+                let take_rows = rows_left.min(max_rows);
+                let s = DamageRect::new(
+                    rect.x(),
+                    rect.y().saturating_add(job.y_off),
+                    rect.width(),
+                    take_rows,
+                );
+                let px = take_rows.saturating_mul(rect.width());
+                job.y_off = job.y_off.saturating_add(take_rows);
+                if job.y_off >= rect.height() {
+                    job.y_off = 0;
+                    job.rect_idx = job.rect_idx.saturating_add(1);
+                }
+                (s, px)
+            } else {
+                let row_left = rect.width().saturating_sub(job.x_off);
+                let take_cols = row_left.min(budget);
+                let s = DamageRect::new(
+                    rect.x().saturating_add(job.x_off),
+                    rect.y().saturating_add(job.y_off),
+                    take_cols,
+                    1,
+                );
+                job.x_off = job.x_off.saturating_add(take_cols);
+                if job.x_off >= rect.width() {
+                    job.x_off = 0;
+                    job.y_off = job.y_off.saturating_add(1);
+                    if job.y_off >= rect.height() {
+                        job.y_off = 0;
+                        job.rect_idx = job.rect_idx.saturating_add(1);
+                    }
+                }
+                (s, take_cols)
+            };
+            budget = budget.saturating_sub(px);
+
+            let Some(sub) = sub else {
+                continue;
+            };
+            if sub.x() >= target_desc.width() || sub.y() >= target_desc.height() {
+                continue;
+            }
+            let cw = (target_desc.width() - sub.x()).min(sub.width());
+            let ch = (target_desc.height() - sub.y()).min(sub.height());
+            if cw == 0 || ch == 0 {
+                continue;
+            }
+
+            let Some(target_buf) = self
+                .core
+                .private_copies_mut()
+                .get_mut(ViewId::new(job.view_key))
+            else {
+                return;
+            };
+            let target_bytes = target_buf.bytes_mut();
+
+            if job.desc.format() == PixelFormat::Rgba8Premul {
+                let dst_off =
+                    sub.y() as usize * target_desc.stride() as usize + sub.x() as usize * 4;
+                let Some(dst_slice) = target_bytes.get_mut(dst_off..) else {
+                    copy_fault = true;
+                    break;
+                };
+                if host
+                    .transport()
+                    .copy_rows(
+                        mem,
+                        CopySource {
+                            offset: 0,
+                            stride: job.desc.stride(),
+                            bytes_per_pixel: 4,
+                            x: sub.x(),
+                            y: sub.y(),
+                            width: cw,
+                            height: ch,
+                        },
+                        dst_slice,
+                        target_desc.stride(),
+                    )
+                    .is_err()
+                {
+                    copy_fault = true;
+                    break;
+                }
+            } else {
+                let bpp = job.desc.format().bytes_per_pixel();
+                let Some(row_stride) = cw.checked_mul(bpp) else {
+                    copy_fault = true;
+                    break;
+                };
+                let Some(needed) = row_stride.checked_mul(ch).map(|v| v as usize) else {
+                    copy_fault = true;
+                    break;
+                };
+                job.staging.resize(needed, 0);
+                let Some(staging_slice) = job.staging.get_mut(..needed) else {
+                    copy_fault = true;
+                    break;
+                };
+                if host
+                    .transport()
+                    .copy_rows(
+                        mem,
+                        CopySource {
+                            offset: 0,
+                            stride: job.desc.stride(),
+                            bytes_per_pixel: bpp,
+                            x: sub.x(),
+                            y: sub.y(),
+                            width: cw,
+                            height: ch,
+                        },
+                        staging_slice,
+                        row_stride,
+                    )
+                    .is_err()
+                {
+                    copy_fault = true;
+                    break;
+                }
+                let Ok(src_desc) = BufferDesc::new(cw, ch, row_stride, job.desc.format()) else {
+                    copy_fault = true;
+                    break;
+                };
+                let Some(src_rect) = DamageRect::new(0, 0, cw, ch) else {
+                    copy_fault = true;
+                    break;
+                };
+                if convert(
+                    src_desc,
+                    staging_slice,
+                    src_rect,
+                    target_desc,
+                    target_bytes,
+                    sub.x(),
+                    sub.y(),
+                )
+                .is_err()
+                {
+                    copy_fault = true;
+                    break;
+                }
+            }
+        }
+
+        if copy_fault {
+            self.fail_latched_copy(job.session, job.buf_key, host);
+            return;
+        }
+
+        if job.rect_idx >= job.damage.rects().len() {
+            let _ = self
+                .core
+                .finish_latched_copy(job.session, job.buf_key, false);
+            if let Some((out_key, view_rect)) = self.core.view_output_rect(job.view_key) {
+                for out in &mut self.outputs {
+                    if out.scene_key == out_key
+                        && self.displays.get(out.display_idx).is_some_and(|d| d.held)
+                    {
+                        let mut out_dmg = Damage::new(out.framebuffer.desc());
+                        for &r in job.damage.rects() {
+                            if r.x() >= view_rect.width || r.y() >= view_rect.height {
+                                continue;
+                            }
+                            let cw = (view_rect.width - r.x()).min(r.width());
+                            let ch = (view_rect.height - r.y()).min(r.height());
+                            out_dmg.add(
+                                view_rect.x.saturating_add(r.x()),
+                                view_rect.y.saturating_add(r.y()),
+                                cw,
+                                ch,
+                            );
+                        }
+                        let _ = out.frame_state.queue_damage(&out_dmg);
+                    }
+                }
+            }
+        } else {
+            self.active_copy = Some(job);
+        }
+    }
+
+    fn fail_latched_copy<H>(
+        &mut self,
+        session: ServerSessionId,
+        buf_key: kosmo_surface::BufferKey,
+        host: &mut H,
+    ) where
+        H: ServerHost<Transport: SessionTransport<Memory = M>>,
+    {
+        let prev_gen = self.core.focus_generation();
+        let _ = self.core.finish_latched_copy(session, buf_key, true);
+        if let Some(&conn) = self.session_to_conn.get(&session) {
+            let dead = self.flush_session_outbound(session, conn, host.transport_mut());
+            if dead {
+                host.transport_mut().close(conn);
+                self.connections.remove(&conn);
+                self.session_to_conn.remove(&session);
+            } else {
+                self.try_close_transport_conn(session, conn, host.transport_mut());
+            }
+        }
+        self.drop_pending_memories(host.transport_mut());
+        if self.core.focus_generation() != prev_gen {
+            self.input.on_focus_changed();
+        }
+    }
+
+    fn step_compose_slice<H>(&mut self, host: &mut H, report: &mut RoundReport)
+    where
+        H: ServerHost<Transport: SessionTransport<Memory = M>>,
+    {
+        let total = self.outputs.len();
+        if total == 0 {
+            return;
+        }
+        let now = host.now();
+        let start = self.output_rr_cursor % total;
+
+        let mut chosen = None;
+        for offset in 0..total {
+            let idx = (start + offset) % total;
+            let Some(out) = self.outputs.get(idx) else {
+                continue;
+            };
+            if !self.displays.get(out.display_idx).is_some_and(|d| d.held) {
+                continue;
+            }
+            let ready = out.frame_state.has_in_flight()
+                || (out.frame_state.has_pending_damage()
+                    && !out.frame_state.is_device_commit_pending()
+                    && out.in_flight_commit.is_none()
+                    && find_free_scanout(out).is_some());
+            if ready {
+                chosen = Some(idx);
+                break;
+            }
+        }
+
+        let Some(idx) = chosen else {
+            return;
+        };
+        self.output_rr_cursor = (idx + 1) % total;
+
+        let Some(out) = self.outputs.get_mut(idx) else {
+            return;
+        };
+        let vblank_supported = self
+            .displays
+            .get(out.display_idx)
+            .is_some_and(|d| d.capabilities.vblank);
+
+        if !out.frame_state.has_in_flight() {
+            if !out.frame_state.latch(now) {
+                return;
+            }
+            if !vblank_supported {
+                out.next_frame_due = out.frame_state.in_flight_deadline();
+            }
+        }
+
+        let scene: Vec<kosmo_scene::Placed> = self.core.scene().scene(out.scene_key).collect();
+        let Ok(outcome) = out.frame_state.step_slice(
+            now,
+            &scene,
+            self.core.private_copies(),
+            self.config.bg_color,
+            &mut out.framebuffer,
+        ) else {
+            return;
+        };
+
+        if matches!(outcome, SliceOutcome::Idle) {
+            return;
+        }
+        report.priority3_compose_slices = 1;
+        report.did_work = true;
+
+        let SliceOutcome::Committed { damage, .. } = outcome else {
+            return;
+        };
+
+        let Some(slot_idx) = find_free_scanout(out) else {
+            out.frame_state.complete_device_commit();
+            return;
+        };
+        let Some(slot) = out.scanouts.get(slot_idx).map(|s| s.scanout) else {
+            out.frame_state.complete_device_commit();
+            return;
+        };
+        let Some(dev) = host.displays_mut().get_mut(out.display_idx) else {
+            out.frame_state.complete_device_commit();
+            return;
+        };
+
+        let fb_desc = out.framebuffer.desc();
+        let bpp = slot.format.bytes_per_pixel();
+        let mut commit_rects = Vec::with_capacity(MAX_COMMIT_RECTS);
+        let mut staging = Vec::new();
+        let mut write_err = None;
+
+        for &rect in damage.rects() {
+            if commit_rects.len() >= MAX_COMMIT_RECTS {
+                break;
+            }
+            let Some(row_stride) = rect.width().checked_mul(bpp) else {
+                continue;
+            };
+            let Some(byte_len) = row_stride.checked_mul(rect.height()).map(|v| v as usize) else {
+                continue;
+            };
+            staging.resize(byte_len, 0);
+            let Ok(dst_desc) =
+                BufferDesc::new(rect.width(), rect.height(), row_stride, slot.format)
+            else {
+                continue;
+            };
+            let Some(staging_slice) = staging.get_mut(..byte_len) else {
+                continue;
+            };
+            if convert(
+                fb_desc,
+                out.framebuffer.bytes(),
+                rect,
+                dst_desc,
+                staging_slice,
+                0,
+                0,
+            )
+            .is_err()
+            {
+                continue;
+            }
+            let srect = ScanoutRect::new(rect.x(), rect.y(), rect.width(), rect.height());
+            if let Err(err) = dev.write_scanout(slot.id, srect, staging_slice, row_stride) {
+                write_err = Some(err);
+                break;
+            }
+            commit_rects.push(srect);
+        }
+
+        if let Some(err) = write_err {
+            out.frame_state.complete_device_commit();
+            out.next_frame_due = None;
+            if matches!(err, DeviceError::NotHolder | DeviceError::StaleHandle)
+                && let Some(disp) = self.displays.get_mut(out.display_idx)
+            {
+                disp.held = false;
+            }
+            return;
+        }
+
+        match dev.commit(out.output_id, slot.id, &commit_rects) {
+            Ok(commit_id) => {
+                if let Some(slot_mut) = out.scanouts.get_mut(slot_idx) {
+                    slot_mut.state = ScanoutState::InFlight;
+                }
+                out.in_flight_commit = Some((commit_id, slot_idx));
+                out.next_scanout_cursor = (slot_idx + 1) % out.scanouts.len().max(1);
+            }
+            Err(DeviceError::NotHolder | DeviceError::StaleHandle) => {
+                out.frame_state.complete_device_commit();
+                out.next_frame_due = None;
+                if let Some(disp) = self.displays.get_mut(out.display_idx) {
+                    disp.held = false;
+                }
+            }
+            Err(_) => {
+                out.frame_state.complete_device_commit();
+                out.next_frame_due = None;
+            }
+        }
+    }
+
+    fn round_robin_conn_order(&self) -> Vec<ConnId> {
+        let mut ordered = Vec::with_capacity(self.connections.len());
+        if let Some(cursor) = self.rr_cursor {
+            for &conn in self.connections.keys() {
+                if conn > cursor {
+                    ordered.push(conn);
+                }
+            }
+            for &conn in self.connections.keys() {
+                if conn <= cursor {
+                    ordered.push(conn);
+                }
+            }
+        } else {
+            ordered.extend(self.connections.keys().copied());
+        }
+        ordered
+    }
+
+    fn flush_all_outbound<H>(&mut self, host: &mut H)
+    where
+        H: ServerHost<Transport: SessionTransport<Memory = M>>,
+    {
+        let pairs: Vec<(ConnId, ServerSessionId)> =
+            self.connections.iter().map(|(&c, &s)| (c, s)).collect();
+        for (conn, sess_id) in pairs {
+            let dead = self.flush_session_outbound(sess_id, conn, host.transport_mut());
+            if dead {
+                self.core.close_session(sess_id);
+                host.transport_mut().close(conn);
+                self.connections.remove(&conn);
+                self.session_to_conn.remove(&sess_id);
+            } else if self.core.session_is_closed(sess_id) {
+                self.try_close_transport_conn(sess_id, conn, host.transport_mut());
+            }
+        }
+    }
+
+    /// Flushes queued outbound frames for `session` to `conn`.
+    /// Returns `true` if `transport` reported the connection closed/unknown.
+    fn flush_session_outbound<T: SessionTransport>(
+        &mut self,
+        session: ServerSessionId,
+        conn: ConnId,
+        transport: &mut T,
+    ) -> bool {
+        let taken = transport.events_taken(conn);
+        self.core.sync_transport_cursor(session, taken);
+
+        while let Some(frame) = self.core.peek_outbound_event(session) {
+            match transport.post(conn, &frame) {
+                Ok(()) => {
+                    self.core.commit_outbound_posted(session);
+                }
+                Err(TransportError::QueueFull) => return false,
+                Err(_) => return true,
+            }
+        }
+        false
+    }
+
+    fn try_close_transport_conn<T: SessionTransport>(
+        &mut self,
+        session: ServerSessionId,
+        conn: ConnId,
+        transport: &mut T,
+    ) {
+        if self.core.peek_outbound_event(session).is_none() {
+            transport.close(conn);
+            self.connections.remove(&conn);
+            self.session_to_conn.remove(&session);
+        }
+    }
+
+    fn drop_pending_memories<T: SessionTransport<Memory = M>>(&mut self, transport: &mut T) {
+        for bk in self.core.drain_dropped_buffers() {
+            if let Some(mem) = self.buffer_memories.remove(&bk) {
+                transport.drop_memory(mem);
+            }
+        }
+    }
+}
+
+fn pick_scanout_format(formats: PixelFormatSet) -> Option<PixelFormat> {
+    const PREFERENCE: [PixelFormat; 4] = [
+        PixelFormat::Rgba8Premul,
+        PixelFormat::Xrgb8888,
+        PixelFormat::Argb8888Premul,
+        PixelFormat::Rgb565,
+    ];
+    PREFERENCE.into_iter().find(|&fmt| formats.contains(fmt))
+}
+
+fn alloc_initial_scanouts<D: DisplayDevice>(
+    display: &mut D,
+    d_idx: usize,
+    output: OutputId,
+    format: PixelFormat,
+    max_scanouts: u32,
+) -> Result<Vec<ScanoutSlot>, ServerLoopError> {
+    let count = (max_scanouts.min(2) as usize).max(1);
+    let mut slots = Vec::with_capacity(count);
+    for _ in 0..count {
+        let scanout = display.alloc_scanout(output, format).map_err(|error| {
+            ServerLoopError::DisplayAllocFailed {
+                display: d_idx,
+                output,
+                error,
+            }
+        })?;
+        slots.push(ScanoutSlot {
+            scanout,
+            state: ScanoutState::Free,
+        });
+    }
+    Ok(slots)
+}
+
+fn find_free_scanout(out: &OutputRuntime) -> Option<usize> {
+    let len = out.scanouts.len();
+    if len == 0 {
+        return None;
+    }
+    let start = out.next_scanout_cursor % len;
+    for offset in 0..len {
+        let idx = (start + offset) % len;
+        if out
+            .scanouts
+            .get(idx)
+            .is_some_and(|s| s.state == ScanoutState::Free)
+        {
+            return Some(idx);
+        }
+    }
+    None
+}

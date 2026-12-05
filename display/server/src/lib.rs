@@ -1,13 +1,24 @@
 //! Display server assembly: sessions, roles, quotas, temporary window policy
-//! interface, device/transport/stop ports, and server-side port conformance.
+//! interface, device/transport/stop ports, input pipeline, keymaps, 4-priority
+//! server event loop, and server-side port conformance.
 
 #![forbid(unsafe_code)]
 
+pub mod input;
+pub mod keymap;
 pub mod policy;
 pub mod port_conformance;
 pub mod ports;
+pub mod server_loop;
 pub mod session;
 
+pub use input::{InputPipeline, PipelineAction};
+pub use keymap::{
+    DEFAULT_LONG_PRESS_THRESHOLD_NS, DEFAULT_REPEAT_DELAY_NS, DEFAULT_REPEAT_INTERVAL_NS,
+    DEFAULT_STOP_KEY, InputSettings, KeyEntry, Keymap, KeymapError, LayerKey, LayerKeyDef,
+    LayerMask, LayerMode, LongPressParams, RepeatParams, TimingKind, encode_mod_set,
+    host_us_keymap, pc_modifier_info,
+};
 pub use policy::{
     NoopPolicy, PolicyDecision, PolicyEvent, PolicyOutputId, PolicySessionId, PolicyViewId,
     WindowPolicy,
@@ -25,7 +36,10 @@ pub use ports::{
     StopId, StopPort, StopProgress, StopRejected, StopReport, StopRequest, StopScope, Transform,
     TransformSet, TransportError,
 };
+pub use server_loop::{
+    DEFAULT_BG, REQ_PER_ROUND, RoundReport, ServerLoop, ServerLoopConfig, ServerLoopError,
+};
 pub use session::{
-    ConformanceServer, ConformanceStep, PeerPolicy, PolicyTable, ServerCore, ServerError,
-    ServerInitError, ServerSessionId, SessionState,
+    ConformanceServer, ConformanceStep, LatchedSurfaceCopy, PeerPolicy, PolicyTable,
+    ReservedRecordOutcome, ServerCore, ServerError, ServerInitError, ServerSessionId, SessionState,
 };

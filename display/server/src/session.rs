@@ -13,15 +13,15 @@ use kosmo_proto::{
 use kosmo_scene::{Size, ViewKind, ViewTree};
 use kosmo_surface::Surfaces;
 use kosmo_types::{
-    BufferDesc, Damage, Epoch, FocusGen, HidUsage, KeyAction, KeyEvent, KeyMeaning, ModSet,
-    MonoTime,
+    BufferDesc, Damage, Epoch, FocusGen, HidUsage, InputRecord, KeyAction, KeyEvent, KeyMeaning,
+    KeyState, ModSet, MonoTime,
 };
 
 use crate::policy::{
     NoopPolicy, PolicyDecision, PolicyEvent, PolicyOutputId, PolicySessionId, PolicyViewId,
     WindowPolicy,
 };
-use crate::ports::{MAX_PRESSED, PeerId};
+use crate::ports::{MAX_PRESSED, PeerId, StopRequest, StopScope};
 
 /// Monotonic server-assigned session identifier within one server epoch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -219,6 +219,11 @@ pub struct SessionState {
     seat: Option<ObjectId>,
     keyboard: Option<ObjectId>,
     pending_releases: usize,
+    transport_posted_total: u64,
+    transport_events_taken: u64,
+    transport_unconsumed_ordinary: VecDeque<u64>,
+    transport_pending_releases: VecDeque<(u64, ObjectId)>,
+    transport_overflow_seq: Option<u64>,
 }
 
 impl SessionState {
@@ -255,6 +260,11 @@ impl SessionState {
             seat: None,
             keyboard: None,
             pending_releases: 0,
+            transport_posted_total: 0,
+            transport_events_taken: 0,
+            transport_unconsumed_ordinary: VecDeque::new(),
+            transport_pending_releases: VecDeque::new(),
+            transport_overflow_seq: None,
         }
     }
 
@@ -362,7 +372,11 @@ impl SessionState {
     }
 
     fn ordinary_queued_count(&self) -> usize {
-        self.events.iter().filter(|ev| !ev.reserved).count()
+        self.events
+            .iter()
+            .filter(|ev| !ev.reserved)
+            .count()
+            .saturating_add(self.transport_unconsumed_ordinary.len())
     }
 
     fn enqueue_ordinary(
@@ -436,6 +450,34 @@ pub struct ConformanceStep {
     pub closed: bool,
 }
 
+/// Outcome of dispatching a raw device record through [`ServerCore::handle_reserved_record`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReservedRecordOutcome {
+    /// Record did not match the reserved key table; pass to [`crate::InputPipeline`].
+    NotReserved,
+    /// Stop key pressed with an active foreground session; submit [`StopRequest`] immediately.
+    Stop(StopRequest),
+    /// Reserved key handled internally (release, no foreground session, or global key).
+    Handled,
+}
+
+/// Latched surface copy job metadata returned by [`ServerCore::latch_surface_for_copy`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LatchedSurfaceCopy {
+    /// Owning session identifier.
+    pub session: ServerSessionId,
+    /// Surface object identifier.
+    pub surface: ObjectId,
+    /// Associated view key in [`ViewTree`] / [`PrivateCopies`].
+    pub view_key: u64,
+    /// Latched client buffer key in [`Surfaces`].
+    pub buffer: kosmo_surface::BufferKey,
+    /// Client buffer description.
+    pub desc: BufferDesc,
+    /// Merged damage region to copy into the view's private copy.
+    pub damage: Damage,
+}
+
 /// Display server core assembling [`PolicyTable`], [`Surfaces`], [`ViewTree`],
 /// [`Focus`], [`PrivateCopies`], and a [`WindowPolicy`].
 pub struct ServerCore<P: WindowPolicy> {
@@ -457,11 +499,15 @@ pub struct ServerCore<P: WindowPolicy> {
     next_buffer_key: u64,
     next_view_key: u64,
     policy_rejections: u64,
+    stop_no_foreground_count: u64,
+    scene_dirty_outputs: BTreeSet<kosmo_scene::OutputKey>,
+    last_created_buffer: Option<(ServerSessionId, kosmo_surface::BufferKey)>,
+    dropped_buffer_keys: Vec<kosmo_surface::BufferKey>,
 }
 
 impl<P: WindowPolicy> ServerCore<P> {
-    /// Builds a [`ServerCore`] whose pure cores are bounded by `max_sessions`
-    /// and the ceiling [`PolicyTable::max_quotas`] (`UD-111`).
+    /// Builds a [`ServerCore`] with a single output sized from `base_config`
+    /// whose pure cores are bounded by `max_sessions` and [`PolicyTable::max_quotas`] (`UD-111`).
     pub fn new(
         base_config: ServerConfig,
         max_sessions: usize,
@@ -474,6 +520,29 @@ impl<P: WindowPolicy> ServerCore<P> {
                 kosmo_scene::ConfigError::EmptyOutput(kosmo_scene::OutputKey::new(0)),
             ));
         }
+        Self::new_with_outputs(
+            base_config,
+            &[Size::new(
+                base_config.output_width,
+                base_config.output_height,
+            )],
+            max_sessions,
+            reserved_keys,
+            policy_table,
+            policy,
+        )
+    }
+
+    /// Builds a [`ServerCore`] with explicit `output_sizes`, notifying `policy`
+    /// for each output `0..output_sizes.len()`.
+    pub fn new_with_outputs(
+        base_config: ServerConfig,
+        output_sizes: &[Size],
+        max_sessions: usize,
+        reserved_keys: &[ReservedKey],
+        policy_table: PolicyTable,
+        policy: P,
+    ) -> Result<Self, ServerInitError> {
         let ceiling = policy_table.max_quotas();
         let default_sq = to_surface_quotas(policy_table.default_quotas());
         let surfaces = Surfaces::new(kosmo_surface::Limits {
@@ -485,10 +554,7 @@ impl<P: WindowPolicy> ServerCore<P> {
 
         let total_views = max_sessions.saturating_mul(ceiling.views);
         let scene = ViewTree::new(
-            &[Size::new(
-                base_config.output_width,
-                base_config.output_height,
-            )],
+            output_sizes,
             kosmo_scene::Limits {
                 views: total_views,
                 views_per_session: ceiling.views,
@@ -527,17 +593,23 @@ impl<P: WindowPolicy> ServerCore<P> {
             next_buffer_key: 1,
             next_view_key: 1,
             policy_rejections: 0,
+            stop_no_foreground_count: 0,
+            scene_dirty_outputs: BTreeSet::new(),
+            last_created_buffer: None,
+            dropped_buffer_keys: Vec::new(),
         };
 
         let mut decisions = Vec::new();
-        core.policy.handle(
-            PolicyEvent::OutputConfigured {
-                output: PolicyOutputId(0),
-                width: base_config.output_width,
-                height: base_config.output_height,
-            },
-            &mut decisions,
-        );
+        for (idx, size) in output_sizes.iter().enumerate() {
+            core.policy.handle(
+                PolicyEvent::OutputConfigured {
+                    output: PolicyOutputId(idx as u32),
+                    width: size.width,
+                    height: size.height,
+                },
+                &mut decisions,
+            );
+        }
         core.apply_policy_decisions(&decisions);
         Ok(core)
     }
@@ -605,6 +677,70 @@ impl<P: WindowPolicy> ServerCore<P> {
     /// Read-only access to the [`PrivateCopies`] store.
     pub const fn private_copies(&self) -> &PrivateCopies {
         &self.copies
+    }
+
+    /// Mutable access to the [`PrivateCopies`] store.
+    pub const fn private_copies_mut(&mut self) -> &mut PrivateCopies {
+        &mut self.copies
+    }
+
+    /// Current [`FocusGen`] of the [`Focus`] core.
+    pub fn focus_generation(&self) -> FocusGen {
+        self.focus.generation()
+    }
+
+    /// View key currently holding focus, if any.
+    pub fn focus_holder(&self) -> Option<kosmo_focus::ViewKey> {
+        self.focus.holder()
+    }
+
+    /// Count of reserved stop-key presses observed while no foreground session was active.
+    pub const fn stop_no_foreground_count(&self) -> u64 {
+        self.stop_no_foreground_count
+    }
+
+    /// Drains outputs dirtied by scene layout/stacking/teardown changes.
+    pub fn take_scene_dirty_outputs(&mut self) -> BTreeSet<kosmo_scene::OutputKey> {
+        std::mem::take(&mut self.scene_dirty_outputs)
+    }
+
+    /// Takes the `(session, buffer_key)` of the most recently created client buffer, if any.
+    pub fn take_last_created_buffer(
+        &mut self,
+    ) -> Option<(ServerSessionId, kosmo_surface::BufferKey)> {
+        self.last_created_buffer.take()
+    }
+
+    /// Drains [`kosmo_surface::BufferKey`]s whose backing memory handles should be dropped.
+    pub fn drain_dropped_buffers(&mut self) -> Vec<kosmo_surface::BufferKey> {
+        std::mem::take(&mut self.dropped_buffer_keys)
+    }
+
+    /// Returns all currently open session IDs in ascending order.
+    pub fn open_session_ids(&self) -> Vec<ServerSessionId> {
+        self.sessions
+            .iter()
+            .filter(|(_, s)| !s.closed)
+            .map(|(&id, _)| id)
+            .collect()
+    }
+
+    /// Whether `session` is unknown or closed.
+    pub fn session_is_closed(&self, session: ServerSessionId) -> bool {
+        self.sessions
+            .get(&session)
+            .is_none_or(SessionState::is_closed)
+    }
+
+    /// Returns `(output_key, rect)` where `view_key` is currently placed, if any.
+    pub fn view_output_rect(
+        &self,
+        view_key: u64,
+    ) -> Option<(kosmo_scene::OutputKey, kosmo_scene::Rect)> {
+        self.scene
+            .view(kosmo_scene::ViewKey::new(view_key))?
+            .placement
+            .map(|p| (p.output, p.rect))
     }
 
     /// Read-only access to [`PolicyTable`].
@@ -966,6 +1102,7 @@ impl<P: WindowPolicy> ServerCore<P> {
                 sess.buffers.insert(new_id, buf_key);
                 self.buffer_to_session
                     .insert(buf_key_raw, (session, new_id));
+                self.last_created_buffer = Some((session, buf_key));
                 let reply = Event::Reply {
                     status: ReplyStatus::Ok,
                     detail: 0,
@@ -1432,6 +1569,7 @@ impl<P: WindowPolicy> ServerCore<P> {
                     .and_then(|s| s.buffers.remove(&target));
                 if let Some(bk) = buf_key {
                     self.buffer_to_session.remove(&bk.get());
+                    self.dropped_buffer_keys.push(bk);
                     let _ = self.surfaces.step(kosmo_surface::Input::DestroyBuffer {
                         session: kosmo_surface::SessionKey::new(session.0),
                         buffer: bk,
@@ -1562,9 +1700,13 @@ impl<P: WindowPolicy> ServerCore<P> {
 
     fn teardown_view(&mut self, session: ServerSessionId, view_key: u64) {
         self.copies.remove(ViewId::new(view_key));
-        let _ = self.scene.step(kosmo_scene::Input::Destroy {
-            view: kosmo_scene::ViewKey::new(view_key),
-        });
+        let scene_view = kosmo_scene::ViewKey::new(view_key);
+        if let Some(placement) = self.scene.view(scene_view).and_then(|v| v.placement) {
+            self.scene_dirty_outputs.insert(placement.output);
+        }
+        let _ = self
+            .scene
+            .step(kosmo_scene::Input::Destroy { view: scene_view });
         let focus_view = kosmo_focus::ViewKey::new(view_key);
         let was_holder = self.focus.holder() == Some(focus_view);
         if let kosmo_focus::Outcome::Accepted(outputs) = self
@@ -1715,14 +1857,25 @@ impl<P: WindowPolicy> ServerCore<P> {
                     layer,
                     rect,
                 } => {
+                    let scene_view = kosmo_scene::ViewKey::new(view.0);
+                    let prev_output = self
+                        .scene
+                        .view(scene_view)
+                        .and_then(|v| v.placement.map(|p| p.output));
+                    let target_output = kosmo_scene::OutputKey::new(u64::from(output.0));
                     let res = self.scene.step(kosmo_scene::Input::Place {
-                        view: kosmo_scene::ViewKey::new(view.0),
-                        output: kosmo_scene::OutputKey::new(u64::from(output.0)),
+                        view: scene_view,
+                        output: target_output,
                         layer,
                         rect,
                     });
                     if res != kosmo_scene::Outcome::Accepted {
                         self.policy_rejections = self.policy_rejections.saturating_add(1);
+                    } else {
+                        if let Some(prev) = prev_output {
+                            self.scene_dirty_outputs.insert(prev);
+                        }
+                        self.scene_dirty_outputs.insert(target_output);
                     }
                 }
                 PolicyDecision::SetFocus { view } => {
@@ -1780,6 +1933,8 @@ impl<P: WindowPolicy> ServerCore<P> {
                     });
                     if res != kosmo_scene::Outcome::Accepted {
                         self.policy_rejections = self.policy_rejections.saturating_add(1);
+                    } else {
+                        self.scene_dirty_outputs.insert(placement.output);
                     }
                 }
             }
@@ -1824,37 +1979,42 @@ impl<P: WindowPolicy> ServerCore<P> {
 
     /// Pops the next outbound event frame for `session`, advancing the read cursor.
     pub fn pop_event(&mut self, session: ServerSessionId) -> Option<Vec<u8>> {
-        let (queued, should_resend_enter) = {
+        let queued = {
             let sess = self.sessions.get_mut(&session)?;
             let queued = sess.events.pop_front()?;
             if let Some(buf_id) = queued.release_buffer {
                 let _ = sess.negotiator.release_buffer(buf_id);
                 sess.pending_releases = sess.pending_releases.saturating_sub(1);
             }
-            if queued.is_overflow {
-                sess.in_overflow = false;
-                let lost: Vec<ObjectId> = sess.overflow_lost_configures.iter().copied().collect();
-                sess.overflow_lost_configures.clear();
-                for view_id in &lost {
-                    if let Some(view) = sess.views.get(view_id).copied() {
-                        let _ = sess.enqueue_ordinary(
-                            *view_id,
-                            Event::AppViewConfigure {
-                                width: view.width,
-                                height: view.height,
-                            },
-                            Some(*view_id),
-                        );
-                    }
-                }
-                (queued, true)
-            } else {
-                (queued, false)
-            }
+            queued
         };
+        if queued.is_overflow {
+            self.requeue_overflow_recovery(session);
+        }
 
-        if should_resend_enter
-            && let Some(holder) = self.focus.holder()
+        Some(encode_event_frame(queued.object, &queued.event))
+    }
+
+    fn requeue_overflow_recovery(&mut self, session: ServerSessionId) {
+        if let Some(sess) = self.sessions.get_mut(&session) {
+            sess.in_overflow = false;
+            let lost: Vec<ObjectId> = sess.overflow_lost_configures.iter().copied().collect();
+            sess.overflow_lost_configures.clear();
+            for view_id in &lost {
+                if let Some(view) = sess.views.get(view_id).copied() {
+                    let _ = sess.enqueue_ordinary(
+                        *view_id,
+                        Event::AppViewConfigure {
+                            width: view.width,
+                            height: view.height,
+                        },
+                        Some(*view_id),
+                    );
+                }
+            }
+        }
+
+        if let Some(holder) = self.focus.holder()
             && let Some(&(holder_sess, _, surf_obj)) = self.view_to_session.get(&holder.get())
             && holder_sess == session
             && let Some(sess) = self.sessions.get_mut(&session)
@@ -1872,8 +2032,81 @@ impl<P: WindowPolicy> ServerCore<P> {
                 None,
             );
         }
+    }
 
+    /// Peeks the next encoded outbound event frame for `session` without removing it.
+    pub fn peek_outbound_event(&self, session: ServerSessionId) -> Option<Vec<u8>> {
+        let sess = self.sessions.get(&session)?;
+        let queued = sess.events.front()?;
         Some(encode_event_frame(queued.object, &queued.event))
+    }
+
+    /// Commits the front outbound event of `session` as posted to [`crate::SessionTransport`],
+    /// deferring `BufferReleased` / `KeyboardOverflow` recovery until [`Self::sync_transport_cursor`]
+    /// observes `events_taken >= posted_seq`.
+    pub fn commit_outbound_posted(&mut self, session: ServerSessionId) {
+        let Some(sess) = self.sessions.get_mut(&session) else {
+            return;
+        };
+        let Some(queued) = sess.events.pop_front() else {
+            return;
+        };
+        sess.transport_posted_total = sess.transport_posted_total.saturating_add(1);
+        let seq = sess.transport_posted_total;
+        if !queued.reserved {
+            sess.transport_unconsumed_ordinary.push_back(seq);
+        }
+        if let Some(buf_id) = queued.release_buffer {
+            sess.transport_pending_releases.push_back((seq, buf_id));
+        }
+        if queued.is_overflow {
+            sess.transport_overflow_seq = Some(seq);
+        }
+    }
+
+    /// Advances transport read-cursor tracking for `session`, releasing completed
+    /// `BufferReleased` obligations and recovering from `KeyboardOverflow` once consumed.
+    pub fn sync_transport_cursor(&mut self, session: ServerSessionId, events_taken: u64) {
+        let overflow_consumed = {
+            let Some(sess) = self.sessions.get_mut(&session) else {
+                return;
+            };
+            let clamped = events_taken.min(sess.transport_posted_total);
+            if clamped <= sess.transport_events_taken {
+                return;
+            }
+            sess.transport_events_taken = clamped;
+            while sess
+                .transport_unconsumed_ordinary
+                .front()
+                .is_some_and(|&seq| seq <= clamped)
+            {
+                sess.transport_unconsumed_ordinary.pop_front();
+            }
+            while sess
+                .transport_pending_releases
+                .front()
+                .is_some_and(|&(seq, _)| seq <= clamped)
+            {
+                if let Some((_, buf_id)) = sess.transport_pending_releases.pop_front() {
+                    let _ = sess.negotiator.release_buffer(buf_id);
+                    sess.pending_releases = sess.pending_releases.saturating_sub(1);
+                }
+            }
+            if sess
+                .transport_overflow_seq
+                .is_some_and(|seq| seq <= clamped)
+            {
+                sess.transport_overflow_seq = None;
+                true
+            } else {
+                false
+            }
+        };
+
+        if overflow_consumed {
+            self.requeue_overflow_recovery(session);
+        }
     }
 
     /// Enqueues a `Session.Ping` on `session`.
@@ -1892,6 +2125,151 @@ impl<P: WindowPolicy> ServerCore<P> {
         } else {
             false
         }
+    }
+
+    /// Returns `(session, surface)` pairs for live sessions with pending commits.
+    pub fn pending_commit_targets(&self) -> Vec<(ServerSessionId, ObjectId)> {
+        let mut targets = Vec::new();
+        for (&sess_id, sess) in &self.sessions {
+            if sess.closed {
+                continue;
+            }
+            for &surf_obj in sess.surface_pending_damage.keys() {
+                targets.push((sess_id, surf_obj));
+            }
+        }
+        targets
+    }
+
+    /// Latches `surface` on `session` for sliced copy into the view's private copy.
+    pub fn latch_surface_for_copy(
+        &mut self,
+        session: ServerSessionId,
+        surface: ObjectId,
+    ) -> Option<LatchedSurfaceCopy> {
+        let (surf_key, is_closed) = self.sessions.get(&session).map_or((None, true), |s| {
+            (s.surfaces.get(&surface).copied(), s.closed)
+        });
+        if is_closed {
+            return None;
+        }
+        let surf_key = surf_key?;
+        let latch_out = self
+            .surfaces
+            .step(kosmo_surface::Input::Latch { surface: surf_key });
+        let kosmo_surface::Outcome::Accepted(outputs) = latch_out else {
+            return None;
+        };
+        let mut task = None;
+        let mut other_outputs = Vec::new();
+        for out in outputs {
+            if let kosmo_surface::Output::CopyTask {
+                view,
+                buffer,
+                desc,
+                damage,
+                ..
+            } = out
+            {
+                task = Some((view, buffer, desc, damage));
+            } else {
+                other_outputs.push(out);
+            }
+        }
+        if let Some(sess) = self.sessions.get_mut(&session) {
+            sess.surface_pending_damage.remove(&surface);
+            if let Some((_, bk, _, _)) = task {
+                sess.reading_buffers.insert(bk);
+            }
+        }
+        if !other_outputs.is_empty() {
+            self.dispatch_surface_outputs(other_outputs);
+        }
+        let (view, buffer, desc, damage) = task?;
+        Some(LatchedSurfaceCopy {
+            session,
+            surface,
+            view_key: view.get(),
+            buffer,
+            desc,
+            damage,
+        })
+    }
+
+    /// Completes (`fault == false`) or fails (`fault == true`) a latched copy for `buf_key`.
+    pub fn finish_latched_copy(
+        &mut self,
+        session: ServerSessionId,
+        buf_key: kosmo_surface::BufferKey,
+        fault: bool,
+    ) -> bool {
+        let input = if fault {
+            kosmo_surface::Input::FailCopy { buffer: buf_key }
+        } else {
+            kosmo_surface::Input::CompleteCopy { buffer: buf_key }
+        };
+        let step_out = self.surfaces.step(input);
+        if let kosmo_surface::Outcome::Accepted(done) = step_out {
+            if let Some(sess) = self.sessions.get_mut(&session) {
+                sess.reading_buffers.remove(&buf_key);
+            }
+            self.dispatch_surface_outputs(done);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Processes a raw [`InputRecord`] through [`Focus`] before the keymap engine.
+    pub fn handle_reserved_record(
+        &mut self,
+        record: InputRecord,
+        now: MonoTime,
+    ) -> ReservedRecordOutcome {
+        let kosmo_focus::Outcome::Accepted(outputs) =
+            self.focus.step(kosmo_focus::Input::Record(record))
+        else {
+            return ReservedRecordOutcome::NotReserved;
+        };
+        for out in outputs {
+            match out {
+                kosmo_focus::Output::NotReserved => return ReservedRecordOutcome::NotReserved,
+                kosmo_focus::Output::Stop(dec) => {
+                    let target_sess = ServerSessionId(dec.session.get());
+                    if let Some(sess) = self.sessions.get(&target_sess)
+                        && !sess.closed
+                    {
+                        return ReservedRecordOutcome::Stop(StopRequest {
+                            peer: sess.peer,
+                            scope: StopScope::FocusedJobs,
+                        });
+                    }
+                    self.stop_no_foreground_count = self.stop_no_foreground_count.saturating_add(1);
+                    return ReservedRecordOutcome::Handled;
+                }
+                kosmo_focus::Output::NoForeground => {
+                    self.stop_no_foreground_count = self.stop_no_foreground_count.saturating_add(1);
+                    return ReservedRecordOutcome::Handled;
+                }
+                kosmo_focus::Output::GlobalKey { usage, state } => {
+                    if state == KeyState::Press {
+                        let mut decisions = Vec::new();
+                        self.policy.handle(
+                            PolicyEvent::GlobalKey {
+                                usage,
+                                kind: kosmo_focus::ReservedKind::System,
+                                time: now,
+                            },
+                            &mut decisions,
+                        );
+                        self.apply_policy_decisions(&decisions);
+                    }
+                    return ReservedRecordOutcome::Handled;
+                }
+                _ => {}
+            }
+        }
+        ReservedRecordOutcome::Handled
     }
 
     fn latch_surface(
@@ -2062,6 +2440,9 @@ impl<P: WindowPolicy> ServerCore<P> {
             sess.pending_pings.clear();
             sess.in_overflow = false;
             sess.overflow_lost_configures.clear();
+            sess.transport_unconsumed_ordinary.clear();
+            sess.transport_pending_releases.clear();
+            sess.transport_overflow_seq = None;
             if clear_outbound_events {
                 sess.events.clear();
             }
@@ -2072,12 +2453,21 @@ impl<P: WindowPolicy> ServerCore<P> {
         for vk in &view_keys {
             self.view_to_session.remove(vk);
             self.copies.remove(ViewId::new(*vk));
+            if let Some(placement) = self
+                .scene
+                .view(kosmo_scene::ViewKey::new(*vk))
+                .and_then(|v| v.placement)
+            {
+                self.scene_dirty_outputs.insert(placement.output);
+            }
         }
         for sk in &surf_keys {
             self.surface_to_session.remove(sk);
         }
         for bk in &buf_keys {
             self.buffer_to_session.remove(bk);
+            self.dropped_buffer_keys
+                .push(kosmo_surface::BufferKey::new(*bk));
         }
 
         let surf_sess = kosmo_surface::SessionKey::new(session.0);
@@ -2153,11 +2543,16 @@ impl<P: WindowPolicy> ServerCore<P> {
         if !matches!(info.status, kosmo_surface::BufferStatus::Writable) {
             return false;
         }
-        // Read-cursor gating: BufferReleased still queued in outbound events keeps buffer non-writable.
+        // Read-cursor gating: BufferReleased still queued in outbound events or unconsumed on
+        // transport keeps buffer non-writable.
         !sess
             .events
             .iter()
             .any(|ev| ev.release_buffer == Some(buffer))
+            && !sess
+                .transport_pending_releases
+                .iter()
+                .any(|&(_, id)| id == buffer)
     }
 
     /// Number of live views charged in `Surfaces` for `session`.
