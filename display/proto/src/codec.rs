@@ -1,0 +1,1225 @@
+//! Zero-allocation canonical encoder and bounded decoder for all 23 v0 messages.
+
+use kosmo_types::{BufferDesc, Epoch, FocusGen, KeyMeaning};
+
+use crate::bounds::{HEADER_LEN, MAX_DAMAGE, MAX_INTERFACES};
+use crate::error::{EncodeError, ReplyStatus, ViolationReason};
+use crate::messages::{
+    DecodedEvent, DecodedRequest, Event, Message, Request, app_view_evt, app_view_req, buffer_evt,
+    buffer_req, build_key_event, keyboard_evt, keyboard_req, seat_req, session_evt, session_req,
+    surface_req, validate_key_event,
+};
+use crate::session::ObjectTable;
+use crate::types::{
+    DamageRectList, Direction, FormatSet, InterfaceId, InterfaceList, InterfaceOffer, ObjectId,
+    RawDamageRect, key_action_to_wire, pixel_format_from_wire, pixel_format_to_wire,
+};
+use crate::wire::{FrameHeader, WireReader, WireWriter};
+
+/// Encodes a client-to-server [`Request`] into `dst`, returning the total frame byte length.
+pub fn encode_request(
+    object: ObjectId,
+    request: &Request,
+    dst: &mut [u8],
+) -> Result<usize, EncodeError> {
+    let mut writer = WireWriter::new_frame(dst)?;
+    match *request {
+        Request::Hello {
+            queued_before,
+            major,
+            session_version,
+        } => {
+            if session_version == 0 {
+                return Err(EncodeError::InvalidField(ViolationReason::OutOfRange));
+            }
+            writer.write_u64(queued_before)?;
+            writer.write_u16(major)?;
+            writer.write_u32(session_version)?;
+        }
+        Request::Bind {
+            queued_before,
+            interface,
+            version,
+            new_id,
+        } => {
+            if interface == 0 || version == 0 {
+                return Err(EncodeError::InvalidField(ViolationReason::OutOfRange));
+            }
+            writer.write_u64(queued_before)?;
+            writer.write_u16(interface)?;
+            writer.write_u32(version)?;
+            writer.write_u32(new_id.get())?;
+        }
+        Request::CreateBuffer {
+            queued_before,
+            new_id,
+            version,
+            width,
+            height,
+            stride,
+            format,
+        } => {
+            let format_code = pixel_format_to_wire(format);
+            if version == 0 || format_code == 0 {
+                return Err(EncodeError::InvalidField(ViolationReason::OutOfRange));
+            }
+            writer.write_u64(queued_before)?;
+            writer.write_u32(new_id.get())?;
+            writer.write_u32(version)?;
+            writer.write_u32(width)?;
+            writer.write_u32(height)?;
+            writer.write_u32(stride)?;
+            writer.write_u16(format_code)?;
+        }
+        Request::CreateSurface {
+            queued_before,
+            new_id,
+            version,
+        } => {
+            if version == 0 {
+                return Err(EncodeError::InvalidField(ViolationReason::OutOfRange));
+            }
+            writer.write_u64(queued_before)?;
+            writer.write_u32(new_id.get())?;
+            writer.write_u32(version)?;
+        }
+        Request::CreateAppView {
+            queued_before,
+            new_id,
+            version,
+            surface,
+        } => {
+            if version == 0 {
+                return Err(EncodeError::InvalidField(ViolationReason::OutOfRange));
+            }
+            writer.write_u64(queued_before)?;
+            writer.write_u32(new_id.get())?;
+            writer.write_u32(version)?;
+            writer.write_u32(surface.get())?;
+        }
+        Request::Pong { serial } => {
+            writer.write_u32(serial)?;
+        }
+        Request::BufferDestroy
+        | Request::SurfaceDestroy
+        | Request::AppViewDestroy
+        | Request::SeatDestroy
+        | Request::KeyboardDestroy => {}
+        Request::SurfaceCommit {
+            seq,
+            buffer,
+            damage,
+        } => {
+            writer.write_u64(seq)?;
+            writer.write_u32(buffer.get())?;
+            writer.write_array_with(damage.as_slice(), MAX_DAMAGE, |w, rect| {
+                w.write_u32(rect.x)?;
+                w.write_u32(rect.y)?;
+                w.write_u32(rect.width)?;
+                w.write_u32(rect.height)
+            })?;
+        }
+        Request::SeatGetKeyboard {
+            queued_before,
+            new_id,
+            version,
+        } => {
+            if version == 0 {
+                return Err(EncodeError::InvalidField(ViolationReason::OutOfRange));
+            }
+            writer.write_u64(queued_before)?;
+            writer.write_u32(new_id.get())?;
+            writer.write_u32(version)?;
+        }
+    }
+    writer.finish_frame(object.get(), request.opcode())
+}
+
+/// Encodes a server-to-client [`Event`] into `dst`, returning the total frame byte length.
+pub fn encode_event(object: ObjectId, event: &Event, dst: &mut [u8]) -> Result<usize, EncodeError> {
+    let mut writer = WireWriter::new_frame(dst)?;
+    match *event {
+        Event::Welcome {
+            epoch,
+            formats,
+            output_width,
+            output_height,
+            session_version,
+            interfaces,
+        } => {
+            if session_version == 0 || FormatSet::from_bits_checked(formats.bits()).is_err() {
+                return Err(EncodeError::InvalidField(ViolationReason::OutOfRange));
+            }
+            for offer in interfaces.as_slice() {
+                if offer.version == 0 {
+                    return Err(EncodeError::InvalidField(ViolationReason::OutOfRange));
+                }
+            }
+            writer.write_u64(epoch.get())?;
+            writer.write_u32(formats.bits())?;
+            writer.write_u32(output_width)?;
+            writer.write_u32(output_height)?;
+            writer.write_u32(session_version)?;
+            writer.write_array_with(interfaces.as_slice(), MAX_INTERFACES, |w, offer| {
+                w.write_u16(offer.interface.number())?;
+                w.write_u32(offer.version)
+            })?;
+        }
+        Event::Reply { status, detail } => {
+            writer.write_u16(status.code())?;
+            writer.write_u32(detail)?;
+        }
+        Event::Ping { serial } => {
+            writer.write_u32(serial)?;
+        }
+        Event::Violation {
+            reason,
+            opcode,
+            object: offending_object,
+        } => {
+            writer.write_u16(reason.code())?;
+            writer.write_u16(opcode)?;
+            writer.write_u32(offending_object)?;
+        }
+        Event::BufferReleased { commit_seq } => {
+            writer.write_u64(commit_seq)?;
+        }
+        Event::AppViewConfigure { width, height } => {
+            writer.write_u32(width)?;
+            writer.write_u32(height)?;
+        }
+        Event::KeyboardEnter {
+            surface,
+            epoch,
+            focus_gen,
+        }
+        | Event::KeyboardLeave {
+            surface,
+            epoch,
+            focus_gen,
+        } => {
+            writer.write_u32(surface.get())?;
+            writer.write_u64(epoch.get())?;
+            writer.write_u64(focus_gen.get())?;
+        }
+        Event::KeyboardKey {
+            surface,
+            epoch,
+            focus_gen,
+            event: key,
+        } => {
+            validate_key_event(&key, 1).map_err(EncodeError::InvalidField)?;
+            let action_code = key_action_to_wire(key.action);
+            if action_code == u8::MAX {
+                return Err(EncodeError::InvalidField(ViolationReason::OutOfRange));
+            }
+            let (meaning_kind, meaning_value): (u16, u32) = match key.meaning {
+                KeyMeaning::Char(ch) => (1, u32::from(ch)),
+                KeyMeaning::Named(named) => (2, u32::from(named.number())),
+            };
+            writer.write_u32(surface.get())?;
+            writer.write_u64(epoch.get())?;
+            writer.write_u64(focus_gen.get())?;
+            writer.write_u16(key.usage.page)?;
+            writer.write_u16(key.usage.id)?;
+            writer.write_u16(meaning_kind)?;
+            writer.write_u32(meaning_value)?;
+            writer.write_u16(key.mods.bits())?;
+            writer.write_u8(action_code)?;
+            writer.write_bool(key.synthetic)?;
+            writer.write_u64(key.time.as_nanos())?;
+        }
+        Event::KeyboardOverflow => {}
+    }
+    writer.finish_frame(object.get(), event.opcode())
+}
+
+/// Encodes any [`Message`] into `dst`, returning the total frame byte length.
+pub fn encode_message(
+    object: ObjectId,
+    message: &Message,
+    dst: &mut [u8],
+) -> Result<usize, EncodeError> {
+    match message {
+        Message::Request(req) => encode_request(object, req, dst),
+        Message::Event(evt) => encode_event(object, evt, dst),
+    }
+}
+
+/// Decodes a client-to-server request frame against the live `table` without heap allocation.
+pub fn decode_request(
+    bytes: &[u8],
+    table: &ObjectTable,
+) -> Result<DecodedRequest, ViolationReason> {
+    let header = FrameHeader::parse(bytes)?;
+    let object = ObjectId::new(header.object).map_err(|_| ViolationReason::UnknownObject)?;
+    let (interface, version) = table.get(object).ok_or(ViolationReason::UnknownObject)?;
+    let body = bytes
+        .get(HEADER_LEN..header.length as usize)
+        .ok_or(ViolationReason::Truncated)?;
+    let request = decode_request_body(interface, version, header.opcode, body)?;
+    Ok(DecodedRequest {
+        object,
+        version,
+        request,
+    })
+}
+
+/// Decodes a server-to-client event frame against the live `table` without heap allocation.
+pub fn decode_event(bytes: &[u8], table: &ObjectTable) -> Result<DecodedEvent, ViolationReason> {
+    let header = FrameHeader::parse(bytes)?;
+    let object = ObjectId::new(header.object).map_err(|_| ViolationReason::UnknownObject)?;
+    let (interface, version) = table.get(object).ok_or(ViolationReason::UnknownObject)?;
+    let body = bytes
+        .get(HEADER_LEN..header.length as usize)
+        .ok_or(ViolationReason::Truncated)?;
+    let event = decode_event_body(interface, version, header.opcode, body)?;
+    Ok(DecodedEvent {
+        object,
+        version,
+        event,
+    })
+}
+
+/// Decodes a frame directly for a known `(interface, version, direction)` without an object table.
+pub fn decode_with_interface(
+    bytes: &[u8],
+    interface: InterfaceId,
+    version: u32,
+    direction: Direction,
+) -> Result<(ObjectId, Message), ViolationReason> {
+    if version == 0 {
+        return Err(ViolationReason::OutOfRange);
+    }
+    let header = FrameHeader::parse(bytes)?;
+    let object = ObjectId::new(header.object).map_err(|_| ViolationReason::UnknownObject)?;
+    let body = bytes
+        .get(HEADER_LEN..header.length as usize)
+        .ok_or(ViolationReason::Truncated)?;
+    let message = match direction {
+        Direction::Request => Message::Request(decode_request_body(
+            interface,
+            version,
+            header.opcode,
+            body,
+        )?),
+        Direction::Event => {
+            Message::Event(decode_event_body(interface, version, header.opcode, body)?)
+        }
+    };
+    Ok((object, message))
+}
+
+fn decode_request_body(
+    interface: InterfaceId,
+    version: u32,
+    opcode: u16,
+    body: &[u8],
+) -> Result<Request, ViolationReason> {
+    if version == 0 {
+        return Err(ViolationReason::OutOfRange);
+    }
+    let mut reader = WireReader::new(body);
+    let req = match (interface, opcode) {
+        (InterfaceId::Session, session_req::HELLO) => {
+            let queued_before = reader.read_u64()?;
+            let major = reader.read_u16()?;
+            let session_version = reader.read_u32()?;
+            if session_version == 0 {
+                return Err(ViolationReason::OutOfRange);
+            }
+            Request::Hello {
+                queued_before,
+                major,
+                session_version,
+            }
+        }
+        (InterfaceId::Session, session_req::BIND) => {
+            let queued_before = reader.read_u64()?;
+            let iface = reader.read_u16()?;
+            if iface == 0 {
+                return Err(ViolationReason::OutOfRange);
+            }
+            let obj_version = reader.read_u32()?;
+            if obj_version == 0 {
+                return Err(ViolationReason::OutOfRange);
+            }
+            let new_id = ObjectId::new(reader.read_u32()?)?;
+            Request::Bind {
+                queued_before,
+                interface: iface,
+                version: obj_version,
+                new_id,
+            }
+        }
+        (InterfaceId::Session, session_req::CREATE_BUFFER) => {
+            let queued_before = reader.read_u64()?;
+            let new_id = ObjectId::new(reader.read_u32()?)?;
+            let obj_version = reader.read_u32()?;
+            if obj_version == 0 {
+                return Err(ViolationReason::OutOfRange);
+            }
+            let width = reader.read_u32()?;
+            let height = reader.read_u32()?;
+            let stride = reader.read_u32()?;
+            let format = pixel_format_from_wire(reader.read_u16()?)?;
+            Request::CreateBuffer {
+                queued_before,
+                new_id,
+                version: obj_version,
+                width,
+                height,
+                stride,
+                format,
+            }
+        }
+        (InterfaceId::Session, session_req::CREATE_SURFACE) => {
+            let queued_before = reader.read_u64()?;
+            let new_id = ObjectId::new(reader.read_u32()?)?;
+            let obj_version = reader.read_u32()?;
+            if obj_version == 0 {
+                return Err(ViolationReason::OutOfRange);
+            }
+            Request::CreateSurface {
+                queued_before,
+                new_id,
+                version: obj_version,
+            }
+        }
+        (InterfaceId::Session, session_req::CREATE_APP_VIEW) => {
+            let queued_before = reader.read_u64()?;
+            let new_id = ObjectId::new(reader.read_u32()?)?;
+            let obj_version = reader.read_u32()?;
+            if obj_version == 0 {
+                return Err(ViolationReason::OutOfRange);
+            }
+            let surface = ObjectId::new(reader.read_u32()?)?;
+            Request::CreateAppView {
+                queued_before,
+                new_id,
+                version: obj_version,
+                surface,
+            }
+        }
+        (InterfaceId::Session, session_req::PONG) => {
+            let serial = reader.read_u32()?;
+            Request::Pong { serial }
+        }
+        (InterfaceId::Buffer, buffer_req::DESTROY) => Request::BufferDestroy,
+        (InterfaceId::Surface, surface_req::COMMIT) => {
+            let seq = reader.read_u64()?;
+            let buffer = ObjectId::new(reader.read_u32()?)?;
+            let mut damage = DamageRectList::new();
+            reader.read_array_with(MAX_DAMAGE, 4, |sub| {
+                let x = sub.read_u32()?;
+                let y = sub.read_u32()?;
+                let width = sub.read_u32()?;
+                let height = sub.read_u32()?;
+                damage.push(RawDamageRect::new(x, y, width, height))
+            })?;
+            Request::SurfaceCommit {
+                seq,
+                buffer,
+                damage,
+            }
+        }
+        (InterfaceId::Surface, surface_req::DESTROY) => Request::SurfaceDestroy,
+        (InterfaceId::AppView, app_view_req::DESTROY) => Request::AppViewDestroy,
+        (InterfaceId::Seat, seat_req::GET_KEYBOARD) => {
+            let queued_before = reader.read_u64()?;
+            let new_id = ObjectId::new(reader.read_u32()?)?;
+            let obj_version = reader.read_u32()?;
+            if obj_version == 0 {
+                return Err(ViolationReason::OutOfRange);
+            }
+            Request::SeatGetKeyboard {
+                queued_before,
+                new_id,
+                version: obj_version,
+            }
+        }
+        (InterfaceId::Seat, seat_req::DESTROY) => Request::SeatDestroy,
+        (InterfaceId::Keyboard, keyboard_req::DESTROY) => Request::KeyboardDestroy,
+        _ => return Err(ViolationReason::UnknownOperation),
+    };
+    reader.finish()?;
+    Ok(req)
+}
+
+fn decode_event_body(
+    interface: InterfaceId,
+    version: u32,
+    opcode: u16,
+    body: &[u8],
+) -> Result<Event, ViolationReason> {
+    if version == 0 {
+        return Err(ViolationReason::OutOfRange);
+    }
+    let mut reader = WireReader::new(body);
+    let evt = match (interface, opcode) {
+        (InterfaceId::Session, session_evt::WELCOME) => {
+            let epoch = Epoch::new(reader.read_u64()?);
+            let formats = FormatSet::from_bits_checked(reader.read_u32()?)?;
+            let output_width = reader.read_u32()?;
+            let output_height = reader.read_u32()?;
+            let session_version = reader.read_u32()?;
+            if session_version == 0 {
+                return Err(ViolationReason::OutOfRange);
+            }
+            let mut interfaces = InterfaceList::new();
+            reader.read_array_with(MAX_INTERFACES, 2, |sub| {
+                let iface = InterfaceId::from_raw(sub.read_u16()?)?;
+                let ver = sub.read_u32()?;
+                let offer = InterfaceOffer::new(iface, ver)?;
+                interfaces.push(offer)
+            })?;
+            Event::Welcome {
+                epoch,
+                formats,
+                output_width,
+                output_height,
+                session_version,
+                interfaces,
+            }
+        }
+        (InterfaceId::Session, session_evt::REPLY) => {
+            let status = ReplyStatus::from_code(reader.read_u16()?)?;
+            let detail = reader.read_u32()?;
+            Event::Reply { status, detail }
+        }
+        (InterfaceId::Session, session_evt::PING) => {
+            let serial = reader.read_u32()?;
+            Event::Ping { serial }
+        }
+        (InterfaceId::Session, session_evt::VIOLATION) => {
+            let reason = ViolationReason::from_code(reader.read_u16()?)
+                .ok_or(ViolationReason::OutOfRange)?;
+            let offending_opcode = reader.read_u16()?;
+            let offending_object = reader.read_u32()?;
+            Event::Violation {
+                reason,
+                opcode: offending_opcode,
+                object: offending_object,
+            }
+        }
+        (InterfaceId::Buffer, buffer_evt::RELEASED) => {
+            let commit_seq = reader.read_u64()?;
+            Event::BufferReleased { commit_seq }
+        }
+        (InterfaceId::AppView, app_view_evt::CONFIGURE) => {
+            let width = reader.read_u32()?;
+            let height = reader.read_u32()?;
+            Event::AppViewConfigure { width, height }
+        }
+        (InterfaceId::Keyboard, keyboard_evt::ENTER) => {
+            let surface = ObjectId::new(reader.read_u32()?)?;
+            let epoch = Epoch::new(reader.read_u64()?);
+            let focus_gen = FocusGen::new(reader.read_u64()?);
+            Event::KeyboardEnter {
+                surface,
+                epoch,
+                focus_gen,
+            }
+        }
+        (InterfaceId::Keyboard, keyboard_evt::LEAVE) => {
+            let surface = ObjectId::new(reader.read_u32()?)?;
+            let epoch = Epoch::new(reader.read_u64()?);
+            let focus_gen = FocusGen::new(reader.read_u64()?);
+            Event::KeyboardLeave {
+                surface,
+                epoch,
+                focus_gen,
+            }
+        }
+        (InterfaceId::Keyboard, keyboard_evt::KEY) => {
+            let surface = ObjectId::new(reader.read_u32()?)?;
+            let epoch = Epoch::new(reader.read_u64()?);
+            let focus_gen = FocusGen::new(reader.read_u64()?);
+            let usage_page = reader.read_u16()?;
+            let usage_id = reader.read_u16()?;
+            let meaning_kind = reader.read_u16()?;
+            let meaning_value = reader.read_u32()?;
+            let mods = reader.read_u16()?;
+            let action = reader.read_u8()?;
+            let synthetic = reader.read_bool()?;
+            let time_nanos = reader.read_u64()?;
+            let event = build_key_event(
+                usage_page,
+                usage_id,
+                meaning_kind,
+                meaning_value,
+                mods,
+                action,
+                synthetic,
+                time_nanos,
+                version,
+            )?;
+            Event::KeyboardKey {
+                surface,
+                epoch,
+                focus_gen,
+                event,
+            }
+        }
+        (InterfaceId::Keyboard, keyboard_evt::OVERFLOW) => Event::KeyboardOverflow,
+        _ => return Err(ViolationReason::UnknownOperation),
+    };
+    reader.finish()?;
+    Ok(evt)
+}
+
+/// Validates `BufferDesc` fields for `Session.CreateBuffer` without allocating.
+pub const fn validate_create_buffer_desc(
+    width: u32,
+    height: u32,
+    stride: u32,
+    format: kosmo_types::PixelFormat,
+) -> Result<BufferDesc, crate::error::CallError> {
+    match BufferDesc::new(width, height, stride, format) {
+        Ok(desc) => Ok(desc),
+        Err(_) => Err(crate::error::CallError::InvalidArgument),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kosmo_types::{
+        DamageRect, Epoch, FocusGen, HidUsage, KeyAction, KeyEvent, KeyMeaning, ModSet, MonoTime,
+        NamedKey, PixelFormat,
+    };
+
+    use super::*;
+    use crate::bounds::{
+        C_E, C_R, DECODE_MAX_HEAP_ALLOC, FUZZ_MUTATED_FRAMES, FUZZ_RANDOM_BYTES, HEADER_LEN,
+        MAX_DAMAGE, MAX_FRAME, MAX_INTERFACES, MAX_NESTING,
+    };
+    use crate::error::CallError;
+
+    fn full_test_table() -> ObjectTable {
+        let mut table = ObjectTable::with_session(1).unwrap();
+        table
+            .insert_client(ObjectId::new(2).unwrap(), InterfaceId::Buffer, 1)
+            .unwrap();
+        table
+            .insert_client(ObjectId::new(3).unwrap(), InterfaceId::Surface, 1)
+            .unwrap();
+        table
+            .insert_client(ObjectId::new(4).unwrap(), InterfaceId::AppView, 1)
+            .unwrap();
+        table
+            .insert_client(ObjectId::new(5).unwrap(), InterfaceId::Seat, 1)
+            .unwrap();
+        table
+            .insert_client(ObjectId::new(6).unwrap(), InterfaceId::Keyboard, 1)
+            .unwrap();
+        table
+    }
+
+    fn obj_for(iface: InterfaceId) -> ObjectId {
+        match iface {
+            InterfaceId::Session => ObjectId::SESSION,
+            InterfaceId::Buffer => ObjectId::new(2).unwrap(),
+            InterfaceId::Surface => ObjectId::new(3).unwrap(),
+            InterfaceId::AppView => ObjectId::new(4).unwrap(),
+            InterfaceId::Seat => ObjectId::new(5).unwrap(),
+            InterfaceId::Keyboard => ObjectId::new(6).unwrap(),
+        }
+    }
+
+    fn assert_request_roundtrip(req: Request, expected_len: Option<usize>) {
+        let table = full_test_table();
+        let target = obj_for(req.interface());
+        let mut buf = [0u8; MAX_FRAME];
+        let len = encode_request(target, &req, &mut buf).unwrap();
+        if let Some(exact) = expected_len {
+            assert_eq!(len, exact);
+        }
+        let frame = &buf[..len];
+        let decoded = decode_request(frame, &table).unwrap();
+        assert_eq!(decoded.object, target);
+        assert_eq!(decoded.request, req);
+
+        // Canonical bijection: encode(decode(b)) == b
+        let mut reencoded = [0u8; MAX_FRAME];
+        let relen = encode_request(decoded.object, &decoded.request, &mut reencoded).unwrap();
+        assert_eq!(&reencoded[..relen], frame);
+    }
+
+    fn assert_event_roundtrip(evt: Event, expected_len: Option<usize>) {
+        let table = full_test_table();
+        let source = obj_for(evt.interface());
+        let mut buf = [0u8; MAX_FRAME];
+        let len = encode_event(source, &evt, &mut buf).unwrap();
+        if let Some(exact) = expected_len {
+            assert_eq!(len, exact);
+        }
+        let frame = &buf[..len];
+        let decoded = decode_event(frame, &table).unwrap();
+        assert_eq!(decoded.object, source);
+        assert_eq!(decoded.event, evt);
+
+        // Canonical bijection: encode(decode(b)) == b
+        let mut reencoded = [0u8; MAX_FRAME];
+        let relen = encode_event(decoded.object, &decoded.event, &mut reencoded).unwrap();
+        assert_eq!(&reencoded[..relen], frame);
+    }
+
+    #[test]
+    fn roundtrip_m01_session_hello() {
+        assert_request_roundtrip(
+            Request::Hello {
+                queued_before: 0,
+                major: 0,
+                session_version: 1,
+            },
+            Some(24),
+        );
+    }
+
+    #[test]
+    fn roundtrip_m02_session_welcome() {
+        let mut full_ifaces = InterfaceList::new();
+        for idx in 0..MAX_INTERFACES {
+            let iface = InterfaceId::ALL[idx % InterfaceId::ALL.len()];
+            full_ifaces
+                .push(InterfaceOffer::new(iface, 1 + (idx as u32)).unwrap())
+                .unwrap();
+        }
+        assert_event_roundtrip(
+            Event::Welcome {
+                epoch: Epoch::new(7),
+                formats: FormatSet::ALL,
+                output_width: 800,
+                output_height: 480,
+                session_version: 1,
+                interfaces: full_ifaces,
+            },
+            Some(292),
+        );
+    }
+
+    #[test]
+    fn roundtrip_m03_session_reply() {
+        assert_event_roundtrip(
+            Event::Reply {
+                status: ReplyStatus::Error(CallError::InvalidArgument),
+                detail: 0,
+            },
+            Some(16),
+        );
+    }
+
+    #[test]
+    fn roundtrip_m04_session_bind() {
+        assert_request_roundtrip(
+            Request::Bind {
+                queued_before: 2,
+                interface: InterfaceId::Seat.number(),
+                version: 1,
+                new_id: ObjectId::new(10).unwrap(),
+            },
+            Some(28),
+        );
+    }
+
+    #[test]
+    fn roundtrip_m05_session_create_buffer() {
+        assert_request_roundtrip(
+            Request::CreateBuffer {
+                queued_before: 3,
+                new_id: ObjectId::new(10).unwrap(),
+                version: 1,
+                width: 800,
+                height: 480,
+                stride: 3_200,
+                format: PixelFormat::Rgba8Premul,
+            },
+            Some(40),
+        );
+    }
+
+    #[test]
+    fn roundtrip_m06_session_create_surface() {
+        assert_request_roundtrip(
+            Request::CreateSurface {
+                queued_before: 4,
+                new_id: ObjectId::new(10).unwrap(),
+                version: 1,
+            },
+            Some(24),
+        );
+    }
+
+    #[test]
+    fn roundtrip_m07_session_create_app_view() {
+        assert_request_roundtrip(
+            Request::CreateAppView {
+                queued_before: 5,
+                new_id: ObjectId::new(10).unwrap(),
+                version: 1,
+                surface: ObjectId::new(3).unwrap(),
+            },
+            Some(28),
+        );
+    }
+
+    #[test]
+    fn roundtrip_m08_session_ping() {
+        assert_event_roundtrip(Event::Ping { serial: 99 }, Some(12));
+    }
+
+    #[test]
+    fn roundtrip_m09_session_pong() {
+        assert_request_roundtrip(Request::Pong { serial: 42 }, Some(12));
+    }
+
+    #[test]
+    fn roundtrip_m10_session_violation() {
+        assert_event_roundtrip(
+            Event::Violation {
+                reason: ViolationReason::OutOfRange,
+                opcode: 2,
+                object: 0,
+            },
+            Some(20),
+        );
+    }
+
+    #[test]
+    fn roundtrip_m11_buffer_destroy() {
+        assert_request_roundtrip(Request::BufferDestroy, Some(8));
+    }
+
+    #[test]
+    fn roundtrip_m12_buffer_released() {
+        assert_event_roundtrip(Event::BufferReleased { commit_seq: 1234 }, Some(16));
+    }
+
+    #[test]
+    fn roundtrip_m13_surface_commit_empty_and_multi_rect() {
+        let buf_id = ObjectId::new(2).unwrap();
+        assert_request_roundtrip(
+            Request::SurfaceCommit {
+                seq: 1,
+                buffer: buf_id,
+                damage: DamageRectList::new(),
+            },
+            Some(24),
+        );
+        let mut max_damage = DamageRectList::new();
+        for i in 0..MAX_DAMAGE {
+            max_damage
+                .push(RawDamageRect::from(
+                    DamageRect::new(i as u32 * 4, 0, 4, 8).unwrap(),
+                ))
+                .unwrap();
+        }
+        assert_request_roundtrip(
+            Request::SurfaceCommit {
+                seq: 2,
+                buffer: buf_id,
+                damage: max_damage,
+            },
+            Some(280),
+        );
+    }
+
+    #[test]
+    fn roundtrip_m14_surface_destroy() {
+        assert_request_roundtrip(Request::SurfaceDestroy, Some(8));
+    }
+
+    #[test]
+    fn roundtrip_m15_app_view_configure() {
+        assert_event_roundtrip(
+            Event::AppViewConfigure {
+                width: 800,
+                height: 480,
+            },
+            Some(16),
+        );
+    }
+
+    #[test]
+    fn roundtrip_m16_app_view_destroy() {
+        assert_request_roundtrip(Request::AppViewDestroy, Some(8));
+    }
+
+    #[test]
+    fn roundtrip_m17_seat_get_keyboard() {
+        assert_request_roundtrip(
+            Request::SeatGetKeyboard {
+                queued_before: 6,
+                new_id: ObjectId::new(10).unwrap(),
+                version: 1,
+            },
+            Some(24),
+        );
+    }
+
+    #[test]
+    fn roundtrip_m18_seat_destroy() {
+        assert_request_roundtrip(Request::SeatDestroy, Some(8));
+    }
+
+    #[test]
+    fn roundtrip_m19_keyboard_enter() {
+        assert_event_roundtrip(
+            Event::KeyboardEnter {
+                surface: ObjectId::new(3).unwrap(),
+                epoch: Epoch::new(1),
+                focus_gen: FocusGen::new(3),
+            },
+            Some(28),
+        );
+    }
+
+    #[test]
+    fn roundtrip_m20_keyboard_leave() {
+        assert_event_roundtrip(
+            Event::KeyboardLeave {
+                surface: ObjectId::new(3).unwrap(),
+                epoch: Epoch::new(1),
+                focus_gen: FocusGen::new(4),
+            },
+            Some(28),
+        );
+    }
+
+    #[test]
+    fn roundtrip_m21_keyboard_key() {
+        let surf = ObjectId::new(3).unwrap();
+        assert_event_roundtrip(
+            Event::KeyboardKey {
+                surface: surf,
+                epoch: Epoch::new(1),
+                focus_gen: FocusGen::new(5),
+                event: KeyEvent {
+                    usage: HidUsage::new(0x07, 0x04),
+                    meaning: KeyMeaning::Char('a'),
+                    mods: ModSet::from_bits(0x0201),
+                    action: KeyAction::Press,
+                    time: MonoTime::from_nanos(1_000_000),
+                    synthetic: false,
+                },
+            },
+            Some(64),
+        );
+        assert_event_roundtrip(
+            Event::KeyboardKey {
+                surface: surf,
+                epoch: Epoch::new(2),
+                focus_gen: FocusGen::new(6),
+                event: KeyEvent {
+                    usage: HidUsage::new(0x07, 0xE7),
+                    meaning: KeyMeaning::Named(NamedKey::MOD_GUI),
+                    mods: ModSet::EMPTY,
+                    action: KeyAction::Release,
+                    time: MonoTime::from_nanos(2_000_000),
+                    synthetic: true,
+                },
+            },
+            Some(64),
+        );
+    }
+
+    #[test]
+    fn roundtrip_m22_keyboard_overflow() {
+        assert_event_roundtrip(Event::KeyboardOverflow, Some(8));
+    }
+
+    #[test]
+    fn roundtrip_m23_keyboard_destroy() {
+        assert_request_roundtrip(Request::KeyboardDestroy, Some(8));
+    }
+
+    #[test]
+    fn constants_and_reserved_interfaces_match_contract() {
+        assert_eq!(MAX_FRAME, 512);
+        assert_eq!(MAX_DAMAGE, 16);
+        assert_eq!(MAX_INTERFACES, 32);
+        assert_eq!(MAX_NESTING, 1);
+        assert_eq!(C_E, 64);
+        assert_eq!(C_R, 64);
+        assert_eq!(DECODE_MAX_HEAP_ALLOC, 0);
+        assert_eq!(FUZZ_RANDOM_BYTES, 10_000);
+        assert_eq!(FUZZ_MUTATED_FRAMES, 1_000);
+
+        assert_eq!(InterfaceId::ALL.len(), 6);
+        for reserved in 7..=11 {
+            assert!(InterfaceId::is_reserved_core_slot(reserved));
+            assert_eq!(
+                InterfaceId::from_raw(reserved),
+                Err(ViolationReason::OutOfRange)
+            );
+        }
+        assert!(InterfaceId::is_shell_extension(0x0100));
+        assert_eq!(
+            InterfaceId::from_raw(0x0100),
+            Err(ViolationReason::OutOfRange)
+        );
+    }
+
+    #[test]
+    fn create_buffer_and_memory_object_attachment_validation() {
+        assert!(validate_create_buffer_desc(800, 480, 3_200, PixelFormat::Rgba8Premul).is_ok());
+        assert_eq!(
+            validate_create_buffer_desc(0, 480, 3_200, PixelFormat::Rgba8Premul),
+            Err(CallError::InvalidArgument)
+        );
+        assert_eq!(
+            validate_create_buffer_desc(8_193, 1, 32_772, PixelFormat::Rgba8Premul),
+            Err(CallError::InvalidArgument)
+        );
+        assert_eq!(
+            validate_create_buffer_desc(100, 10, 399, PixelFormat::Rgba8Premul),
+            Err(CallError::InvalidArgument)
+        );
+        assert_eq!(
+            validate_create_buffer_desc(1, 4_096, 16_385, PixelFormat::Rgb565),
+            Err(CallError::InvalidArgument)
+        );
+        assert_eq!(pixel_format_from_wire(0), Err(ViolationReason::OutOfRange));
+        assert_eq!(pixel_format_from_wire(5), Err(ViolationReason::OutOfRange));
+
+        let id10 = ObjectId::new(10).unwrap();
+        let surf = ObjectId::new(3).unwrap();
+        let create_buf = Request::CreateBuffer {
+            queued_before: 0,
+            new_id: id10,
+            version: 1,
+            width: 10,
+            height: 10,
+            stride: 40,
+            format: PixelFormat::Rgba8Premul,
+        };
+        assert_eq!(create_buf.validate_memory_objects(1), Ok(()));
+        assert_eq!(
+            create_buf.validate_memory_objects(0),
+            Err(CallError::InvalidArgument)
+        );
+        assert_eq!(
+            create_buf.validate_memory_objects(2),
+            Err(CallError::InvalidArgument)
+        );
+
+        let non_buffer_calls = [
+            Request::Hello {
+                queued_before: 0,
+                major: 0,
+                session_version: 1,
+            },
+            Request::Bind {
+                queued_before: 0,
+                interface: 5,
+                version: 1,
+                new_id: id10,
+            },
+            Request::CreateSurface {
+                queued_before: 0,
+                new_id: id10,
+                version: 1,
+            },
+            Request::CreateAppView {
+                queued_before: 0,
+                new_id: id10,
+                version: 1,
+                surface: surf,
+            },
+            Request::SeatGetKeyboard {
+                queued_before: 0,
+                new_id: id10,
+                version: 1,
+            },
+        ];
+        for req in non_buffer_calls {
+            assert_eq!(req.validate_memory_objects(0), Ok(()));
+            assert_eq!(
+                req.validate_memory_objects(1),
+                Err(CallError::InvalidArgument)
+            );
+        }
+    }
+
+    #[test]
+    fn keyboard_key_synthetic_and_range_checks() {
+        let table = full_test_table();
+        let kb = ObjectId::new(6).unwrap();
+        let surf = ObjectId::new(3).unwrap();
+
+        let make_key_bytes = |action_word: u32, synthetic_word: u32, mods_word: u32| {
+            let mut buf = [0u8; 64];
+            let ok_evt = Event::KeyboardKey {
+                surface: surf,
+                epoch: Epoch::new(1),
+                focus_gen: FocusGen::new(1),
+                event: KeyEvent {
+                    usage: HidUsage::new(0x07, 0x04),
+                    meaning: KeyMeaning::Named(NamedKey::LEFT),
+                    mods: ModSet::EMPTY,
+                    action: KeyAction::Release,
+                    time: MonoTime::from_nanos(50),
+                    synthetic: true,
+                },
+            };
+            encode_event(kb, &ok_evt, &mut buf).unwrap();
+            buf[44..48].copy_from_slice(&mods_word.to_le_bytes());
+            buf[48..52].copy_from_slice(&action_word.to_le_bytes());
+            buf[52..56].copy_from_slice(&synthetic_word.to_le_bytes());
+            buf
+        };
+
+        // synthetic=1 with Release(1) is valid
+        assert!(decode_event(&make_key_bytes(1, 1, 0), &table).is_ok());
+
+        // synthetic=1 with Press(0), Repeat(2), LongPress(3) => OutOfRange(66)
+        for action in [0, 2, 3] {
+            assert_eq!(
+                decode_event(&make_key_bytes(action, 1, 0), &table),
+                Err(ViolationReason::OutOfRange)
+            );
+        }
+
+        // synthetic=2 => OutOfRange(66)
+        assert_eq!(
+            decode_event(&make_key_bytes(1, 2, 0), &table),
+            Err(ViolationReason::OutOfRange)
+        );
+
+        // reserved mods bit => OutOfRange(66)
+        assert_eq!(
+            decode_event(&make_key_bytes(1, 0, 0x4000), &table),
+            Err(ViolationReason::OutOfRange)
+        );
+    }
+
+    #[test]
+    fn commit_drops_empty_rects_when_applied_to_damage() {
+        let mut list = DamageRectList::new();
+        list.push(RawDamageRect::new(0, 0, 0, 10)).unwrap();
+        list.push(RawDamageRect::new(5, 5, 20, 20)).unwrap();
+        let buffer = BufferDesc::new(16, 16, 64, PixelFormat::Rgba8Premul).unwrap();
+        let damage = list.to_damage(buffer);
+        assert_eq!(damage.rects(), [DamageRect::new(5, 5, 11, 11).unwrap()]);
+    }
+
+    #[test]
+    fn negative_wire_cases_return_distinct_errors_without_panic() {
+        let table = full_test_table();
+
+        // Truncated(64): < 8 bytes, shorter than declared length, truncated body
+        assert_eq!(
+            decode_request(&[1, 0, 0], &table),
+            Err(ViolationReason::Truncated)
+        );
+        let mut short_body = [0u8; 16];
+        FrameHeader {
+            object: 1,
+            opcode: session_req::HELLO,
+            length: 24,
+        }
+        .write(&mut short_body)
+        .unwrap();
+        assert_eq!(
+            decode_request(&short_body, &table),
+            Err(ViolationReason::Truncated)
+        );
+
+        // TooLong(65): length > MAX_FRAME, trailing bytes, segment count > bound
+        let mut over_max = [0u8; 516];
+        FrameHeader {
+            object: 1,
+            opcode: session_req::PONG,
+            length: 516,
+        }
+        .write(&mut over_max)
+        .unwrap();
+        assert_eq!(
+            decode_request(&over_max, &table),
+            Err(ViolationReason::TooLong)
+        );
+
+        let mut trailing = [0u8; 16];
+        FrameHeader {
+            object: 1,
+            opcode: session_req::PONG,
+            length: 16,
+        }
+        .write(&mut trailing)
+        .unwrap();
+        assert_eq!(
+            decode_request(&trailing, &table),
+            Err(ViolationReason::TooLong)
+        );
+
+        // OutOfRange(66): unaligned length, nonzero high bits, zero version
+        let mut unaligned = [0u8; 10];
+        FrameHeader {
+            object: 1,
+            opcode: session_req::PONG,
+            length: 10,
+        }
+        .write(&mut unaligned)
+        .unwrap();
+        assert_eq!(
+            decode_request(&unaligned, &table),
+            Err(ViolationReason::OutOfRange)
+        );
+
+        let mut bad_hello = [0u8; 24];
+        FrameHeader {
+            object: 1,
+            opcode: session_req::HELLO,
+            length: 24,
+        }
+        .write(&mut bad_hello)
+        .unwrap();
+        bad_hello[16..20].copy_from_slice(&0x0001_0000u32.to_le_bytes()); // nonzero high bits for major: u16
+        bad_hello[20..24].copy_from_slice(&1u32.to_le_bytes());
+        assert_eq!(
+            decode_request(&bad_hello, &table),
+            Err(ViolationReason::OutOfRange)
+        );
+
+        // UnknownObject(68): object 0 or unknown/destroyed object
+        let mut obj_zero = [0u8; 8];
+        FrameHeader {
+            object: 0,
+            opcode: 0,
+            length: 8,
+        }
+        .write(&mut obj_zero)
+        .unwrap();
+        assert_eq!(
+            decode_request(&obj_zero, &table),
+            Err(ViolationReason::UnknownObject)
+        );
+        let mut obj_missing = [0u8; 8];
+        FrameHeader {
+            object: 99,
+            opcode: 0,
+            length: 8,
+        }
+        .write(&mut obj_missing)
+        .unwrap();
+        assert_eq!(
+            decode_request(&obj_missing, &table),
+            Err(ViolationReason::UnknownObject)
+        );
+
+        // UnknownOperation(67)
+        let mut bad_op = [0u8; 8];
+        FrameHeader {
+            object: 1,
+            opcode: 99,
+            length: 8,
+        }
+        .write(&mut bad_op)
+        .unwrap();
+        assert_eq!(
+            decode_request(&bad_op, &table),
+            Err(ViolationReason::UnknownOperation)
+        );
+        let _ = HEADER_LEN;
+    }
+}

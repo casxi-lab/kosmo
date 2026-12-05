@@ -452,6 +452,26 @@ fn this_repository_passes() {
     assert_eq!(check(&tree, &check::WORKSPACES), Vec::<String>::new());
 }
 
+#[test]
+fn this_repository_rejects_a_pure_core_dependency_on_provisional_kosmo_proto() {
+    let mut tree = Tree::load(&repo::root()).expect("the repository is a Git working copy");
+    let mut scene_manifest = tree
+        .text("display/scene/Cargo.toml")
+        .expect("display/scene/Cargo.toml exists")
+        .to_string();
+    scene_manifest.push_str("\n[dependencies]\nkosmo-proto.workspace = true\n");
+    tree.insert(
+        "display/scene/Cargo.toml",
+        repo::Entry::File(scene_manifest.into_bytes()),
+    );
+    assert_eq!(
+        check(&tree, &check::WORKSPACES),
+        [
+            "display/scene/Cargo.toml: [dependencies] kosmo-proto: the pure-core crate kosmo-scene may not depend on the provisional crate kosmo-proto"
+        ]
+    );
+}
+
 // The eight cases below are the main failures that the layout step exists
 // to catch: a dependency against the layer order, a dependency against the
 // workspace direction, interior mutability in a pure-core crate, a
