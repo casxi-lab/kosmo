@@ -1,0 +1,19 @@
+[package]
+name = "kosmo-compositor"
+description = "Software compositing, damage-region pixel blending, private view backing copies, scan-out format conversion and per-output frame budget state for kosmo's display server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+kosmo-types.workspace = true
+kosmo-scene.workspace = true
+kosmo-surface.workspace = true
+
+[dev-dependencies]
+kosmo-focus.workspace = true
+
+[lints]
+workspace = true

@@ -493,7 +493,7 @@ fn the_git_attributes_keep_the_files_of_every_kind_of_golden_as_they_are() {
 fn a_crate_with_goldens_without_its_test_file_is_reported() {
     // The fixtures hold the goldens of kosmo-render alone, so with every
     // crate of `SETS` the test files of kosmo-text, kosmo-ui,
-    // kosmo-controls and kosmo-math-controls are missing.
+    // kosmo-controls, kosmo-math-controls and kosmo-compositor are missing.
     let mut problems = Problems::default();
     assert_eq!(check(&valid(), &SETS, &mut problems), 2);
     let missing = |tests: &str| {
@@ -509,6 +509,7 @@ fn a_crate_with_goldens_without_its_test_file_is_reported() {
     assert_eq!(
         problems.lines(),
         [
+            missing("display/compositor/tests/golden.rs"),
             missing("framework/controls/tests/golden.rs"),
             missing("framework/math-controls/tests/golden.rs"),
             missing("framework/text/tests/golden.rs"),
@@ -581,13 +582,15 @@ fn the_command_runs_the_ignored_writers_of_each_crate() {
             ("kosmo-ui", "framework/ui"),
             ("kosmo-controls", "framework/controls"),
             ("kosmo-math-controls", "framework/math-controls"),
+            ("kosmo-compositor", "display/compositor"),
         ]
     );
     for set in SETS {
         let args = |test: &str| set.writer(test).args.join(" ");
+        let workspace = set.workspace;
         let package = set.package;
         let start = format!(
-            "test --locked --manifest-path framework/Cargo.toml -p {package} --test golden"
+            "test --locked --manifest-path {workspace}/Cargo.toml -p {package} --test golden"
         );
         assert_eq!(
             args(WRITE),
@@ -598,7 +601,10 @@ fn the_command_runs_the_ignored_writers_of_each_crate() {
             format!("{start} -- --ignored --exact redraw_goldens")
         );
         assert_eq!(set.golden_dir(), format!("{}/tests/golden", set.dir));
-        assert_eq!(set.redrawn(), format!("framework/target/golden/{package}"));
+        assert_eq!(
+            set.redrawn(),
+            format!("{workspace}/target/golden/{package}")
+        );
     }
     assert_eq!(SETS[0].golden_dir(), DIR);
 }

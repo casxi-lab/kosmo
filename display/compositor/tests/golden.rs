@@ -1,0 +1,118 @@
+//! Each compositing scene and pixel format conversion matches its pixel
+//! golden byte for byte, without tolerance. The ignored tests write the
+//! goldens; `cargo xtask golden` runs them.
+
+pub mod support;
+
+use kosmo_types::{BufferDesc, PixelFormat};
+use support::golden::{self, matches_golden};
+use support::{Checked, failed};
+
+#[test]
+fn opaque_single_view_matches_golden() -> Checked {
+    matches_golden("compose-opaque-single")
+}
+
+#[test]
+fn stacked_alpha_views_match_golden() -> Checked {
+    matches_golden("compose-stacked-alpha")
+}
+
+#[test]
+fn clipped_and_unaligned_buffers_match_golden() -> Checked {
+    matches_golden("compose-clip-and-unaligned")
+}
+
+#[test]
+fn multi_damage_preserves_undamaged_pixels_and_matches_golden() -> Checked {
+    matches_golden("compose-multi-damage")
+}
+
+#[test]
+fn overlap_occlusion_across_damage_boundary_matches_golden() -> Checked {
+    matches_golden("compose-overlap-occlusion")
+}
+
+#[test]
+fn boundary_edge_and_empty_damage_match_golden() -> Checked {
+    matches_golden("compose-boundary-edge")
+}
+
+#[test]
+fn format_rgba8_premul_matches_golden() -> Checked {
+    matches_golden("format-rgba8-premul")
+}
+
+#[test]
+fn format_xrgb8888_matches_golden() -> Checked {
+    matches_golden("format-xrgb8888")
+}
+
+#[test]
+fn format_rgb565_matches_golden() -> Checked {
+    matches_golden("format-rgb565")
+}
+
+#[test]
+fn format_argb8888_premul_matches_golden() -> Checked {
+    matches_golden("format-argb8888-premul")
+}
+
+#[test]
+fn the_helper_fails_without_a_named_scene() {
+    let name = String::from("nowhere");
+    assert_eq!(
+        matches_golden(&name),
+        Err("no scene is named nowhere".to_string())
+    );
+}
+
+#[test]
+#[ignore = "writes the goldens; cargo xtask golden runs it and then writes MANIFEST"]
+fn write_goldens() -> Checked {
+    golden::write(golden::GOLDENS)
+}
+
+#[test]
+#[ignore = "draws the goldens again into the build directory; cargo xtask golden --verify runs it"]
+fn redraw_goldens() -> Checked {
+    golden::write(golden::REDRAWN)
+}
+
+#[test]
+fn the_encoding_is_the_description_and_the_bytes() -> Checked {
+    let codes = [
+        (PixelFormat::Rgba8Premul, 1),
+        (PixelFormat::Xrgb8888, 2),
+        (PixelFormat::Rgb565, 3),
+        (PixelFormat::Argb8888Premul, 4),
+    ];
+    for (format, code) in codes {
+        let desc = BufferDesc::new(3, 2, 7 * format.bytes_per_pixel(), format).map_err(failed)?;
+        let bytes: Vec<u8> = (0..desc.byte_len()).map(|byte| byte as u8).collect();
+        let stride = 7 * format.bytes_per_pixel();
+        let mut expected = Vec::new();
+        for field in [3, 2, stride, code] {
+            expected.extend_from_slice(&field.to_le_bytes());
+        }
+        expected.extend_from_slice(&bytes);
+        assert_eq!(golden::encode(desc, &bytes)?, expected, "{format:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_golden_one_byte_off_fails_at_the_first_differing_pixel() -> Checked {
+    let (name, golden) = golden::drawings()?.remove(0);
+    assert_eq!(name, "compose-opaque-single");
+    let mut drawn = golden.clone();
+    let at = |x: usize, y: usize, byte: usize| 16 + y * 64 * 4 + x * 4 + byte;
+    drawn[at(10, 5, 1)] = drawn[at(10, 5, 1)].wrapping_add(1);
+    let error = golden::compare(name, &golden, &drawn).unwrap_err();
+    assert!(
+        error.starts_with("compose-opaque-single: pixel (10, 5) is "),
+        "{error}"
+    );
+    assert_eq!(golden::compare(name, &golden, &golden), Ok(()));
+    Ok(())
+}
