@@ -149,6 +149,15 @@ pure-core = true
 publish = false
 deterministic = true
 
+[crates.kosmo-proto]
+path = "display/proto"
+layer = "D0"
+export = true
+pure-core = true
+publish = false
+provisional = "until display protocol v0 is frozen at v0.4.0-dev.1"
+same-layer = ["kosmo-types"]
+
 [crates.kosmo-scene]
 path = "display/scene"
 layer = "D1"

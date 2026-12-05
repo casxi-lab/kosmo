@@ -20,6 +20,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "kosmo-proto"
+version = "0.1.0"
+dependencies = [
+ "kosmo-types",
+]
+
+[[package]]
 name = "kosmo-scene"
 version = "0.1.0"
 
