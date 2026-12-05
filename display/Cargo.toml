@@ -3,7 +3,7 @@
 # conformance tests. It depends on no other product workspace.
 [workspace]
 resolver = "3"
-members = ["types", "scene", "focus"]
+members = ["types", "scene", "focus", "surface"]
 
 [workspace.package]
 version = "0.1.0"
@@ -13,6 +13,7 @@ rust-version = "1.99"
 
 [workspace.dependencies]
 kosmo-types = { path = "types", version = "=0.1.0" }
+kosmo-surface = { path = "surface", version = "=0.1.0" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

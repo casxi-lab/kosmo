@@ -1,0 +1,14 @@
+[package]
+name = "kosmo-surface"
+description = "Surface and buffer lifecycle of kosmo's display server: sessions, surfaces and their application views, buffer states, damage merging, copy-on-latch sealing and per-session quotas"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+kosmo-types.workspace = true
+
+[lints]
+workspace = true

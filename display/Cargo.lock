@@ -14,5 +14,12 @@ name = "kosmo-scene"
 version = "0.1.0"
 
 [[package]]
+name = "kosmo-surface"
+version = "0.1.0"
+dependencies = [
+ "kosmo-types",
+]
+
+[[package]]
 name = "kosmo-types"
 version = "0.1.0"

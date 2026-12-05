@@ -478,6 +478,50 @@ fn rejects_a_dependency_on_a_higher_layer() {
 }
 
 #[test]
+fn rejects_a_display_pure_core_depending_on_compositor() {
+    let mut files = valid();
+    append(
+        &mut files,
+        TABLE,
+        "\n[crates.kosmo-surface]\npath = \"display/surface\"\nlayer = \"D1\"\nexport = false\npublish = false\npure-core = true\n\n[crates.kosmo-compositor]\npath = \"display/compositor\"\nlayer = \"D2\"\nexport = false\npure-core = false\npublish = false\ndeterministic = true\n",
+    );
+    edit(
+        &mut files,
+        "display/Cargo.toml",
+        "members = [\"types\", \"proto\", \"scene\", \"server\"]",
+        "members = [\"types\", \"proto\", \"scene\", \"surface\", \"compositor\", \"server\"]",
+    );
+    declare(
+        &mut files,
+        "display",
+        "kosmo-compositor = { path = \"compositor\", version = \"=0.1.0-dev.1\" }",
+    );
+    files.insert(
+        "display/surface/Cargo.toml".to_string(),
+        crate_manifest("kosmo-surface", &["kosmo-types", "kosmo-compositor"]),
+    );
+    files.insert(
+        "display/surface/src/lib.rs".to_string(),
+        PURE_LIB.to_string(),
+    );
+    files.insert(
+        "display/compositor/Cargo.toml".to_string(),
+        crate_manifest("kosmo-compositor", &["kosmo-types"]),
+    );
+    files.insert(
+        "display/compositor/src/lib.rs".to_string(),
+        "//! The crate kosmo-compositor.\n".to_string(),
+    );
+    let found = check(&tree(&files), &ALL);
+    assert_eq!(
+        found,
+        [
+            "display/surface/Cargo.toml: [dependencies] kosmo-compositor: a crate of layer D1 may not depend on kosmo-compositor of the higher layer D2"
+        ]
+    );
+}
+
+#[test]
 fn rejects_a_dependency_against_the_workspace_direction() {
     let found = problems_with(|files| {
         declare(

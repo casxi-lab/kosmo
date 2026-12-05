@@ -163,6 +163,13 @@ export = false
 pure-core = true
 publish = false
 
+[crates.kosmo-surface]
+path = "display/surface"
+layer = "D1"
+export = false
+pure-core = true
+publish = false
+
 [crates.kosmo-math-model]
 path = "framework/math-model"
 layer = "F0"
