@@ -96,6 +96,17 @@ fn a_usage_listed_twice_in_the_reserved_key_table_is_refused() {
             "{table:?}"
         );
     }
+    // Duplicate reserved keys are checked before zero limits.
+    let zero = Limits {
+        sessions: 0,
+        views: 0,
+        pressed_keys: 0,
+    };
+    let twice = [RESERVED[0], RESERVED[0]];
+    assert_eq!(
+        refusal(EPOCH, &twice, zero),
+        Some(ConfigError::DuplicateReservedKey(STOP))
+    );
 }
 
 #[test]

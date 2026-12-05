@@ -109,6 +109,12 @@ fn a_session_beyond_the_limit_is_rejected_until_one_closes() -> Checked {
     let mut focus = build(EPOCH, 0, &RESERVED, limits)?;
     accept_all(&mut focus, [register_session(1), register_session(2)])?;
     let before = focus.clone();
+    // The key is checked before the limit.
+    assert_eq!(
+        focus.step(register_session(2)),
+        Outcome::Rejected(Rejection::SessionKeyNotGreater)
+    );
+    assert_eq!(focus, before);
     assert_eq!(
         focus.step(register_session(3)),
         Outcome::Rejected(Rejection::SessionsFull)
@@ -142,15 +148,17 @@ fn a_view_beyond_the_limit_is_rejected_until_one_goes() -> Checked {
         );
         assert_eq!(focus, before);
     }
-    // The key is checked first, then the session.
+    // The key is checked first, then the session, then the limit.
     assert_eq!(
-        focus.step(register_view(3, 1)),
+        focus.step(register_view(3, 9)),
         Outcome::Rejected(Rejection::ViewKeyNotGreater)
     );
+    assert_eq!(focus, before);
     assert_eq!(
         focus.step(register_view(4, 9)),
         Outcome::Rejected(Rejection::UnknownSession)
     );
+    assert_eq!(focus, before);
     accept_all(&mut focus, [close(2)])?;
     assert_eq!(focus.step(register_view(4, 1)), Outcome::Accepted(vec![]));
     Ok(())
