@@ -33,6 +33,44 @@ jobs:
           CHECK_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: cargo xtask check --receipt artifacts/check-receipt.json
 
+      - name: Run Linux Xvfb host backend smoke test
+        shell: bash
+        run: |
+          set -euo pipefail
+          PREINSTALLED=()
+          MISSING=()
+          if command -v xvfb-run >/dev/null 2>&1 && command -v Xvfb >/dev/null 2>&1; then
+            PREINSTALLED+=("xvfb")
+          else
+            MISSING+=("xvfb")
+          fi
+          LD_CACHE="$(ldconfig -p)"
+          check_lib() {
+            local lib="$1"
+            local pkg="$2"
+            if grep -Fq "$lib" <<<"$LD_CACHE"; then
+              PREINSTALLED+=("${lib}(${pkg})")
+            else
+              MISSING+=("$pkg")
+            fi
+          }
+          check_lib "libX11.so" "libx11-6"
+          check_lib "libXcursor.so" "libxcursor1"
+          check_lib "libX11-xcb.so" "libx11-xcb1"
+          check_lib "libXi.so" "libxi6"
+          check_lib "libxkbcommon.so" "libxkbcommon0"
+          check_lib "libxcb.so" "libxcb1"
+          check_lib "libxkbcommon-x11.so" "libxkbcommon-x11-0"
+          echo "PREINSTALLED: ${PREINSTALLED[*]:-none}"
+          echo "MISSING: ${MISSING[*]:-none}"
+          if (( ${#MISSING[@]} > 0 )); then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends "${MISSING[@]}"
+          fi
+          CARGO_NET_OFFLINE=true xvfb-run -a -s "-screen 0 800x480x24" \
+            cargo test --locked --offline --manifest-path display/Cargo.toml \
+            -p kosmo-server-host --test d3_xvfb_smoke -- --ignored --nocapture
+
       - name: Upload the receipt
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

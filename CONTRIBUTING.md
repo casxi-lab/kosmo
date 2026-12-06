@@ -245,6 +245,12 @@ attribute of a library root, do not. It checks:
   `package` that it renames, or else its key. So a renamed `kalyx` fails here
   as well as being a rename. A crate that depends on `kosmo-math-kalyx`
   reaches kalyx through it, which this rule does not check;
+- window libraries: no crate of the table other than the nested display server
+  backend `kosmo-server-host`, and not the tool workspace `xtask`, declares
+  `winit` or `softbuffer` in any dependency table, `[target.*]` forms and
+  `[workspace.dependencies]` of `xtask` included (found by package name as the
+  kalyx rule finds kalyx), and no crate in the table depends on
+  `kosmo-server-host`;
 - the control crates: the basic controls `kosmo-controls` declare no
   package whose name starts with `kosmo-math-`, found by its name as the
   kalyx rule finds kalyx, in any dependency table, `[target.*]` forms, dev
@@ -320,8 +326,9 @@ attribute of a library root, do not. It checks:
   [platform boundary](docs/architecture.md#platform-boundary) forbids is
   used, unless one of the crate's categories allows it; the comments of
   `layout.toml` list what each category allows: `standard-streams`,
-  `arguments`, `exit-code`, `real-clock`, `threads` and `files`, which
-  allows `std::fs` and `std::path` but not `std::io`. The step expands `use`
+  `arguments`, `exit-code`, `real-clock`, `threads`, `files` (which
+  allows `std::fs` and `std::path` but not `std::io`), `local-sockets`,
+  `shared-memory`, `window-library`, `environment` and `child-processes`. The step expands `use`
   trees with their renames and glob imports, follows `extern crate` renames,
   type aliases, paths from the crate root, paths that start with `self` or,
   in an `impl`, with `Self`, and qualified paths such as
