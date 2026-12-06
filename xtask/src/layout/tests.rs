@@ -281,18 +281,23 @@ fn layout_of(crates: &[Spec], declared: &[(&str, &[(&str, &str)])]) -> Files {
             crate_manifest(name, dependencies),
         );
         let (source, text) = if name == PROGRAM {
-            ("src/main.rs", "fn main() {}\n".to_string())
+            (
+                "src/main.rs",
+                "#![forbid(unsafe_code)] fn main() {}\n".to_string(),
+            )
         } else if pure {
             ("src/lib.rs", PURE_LIB.to_string())
+        } else if name == "kosmo-client" || name == "kosmo-server-headless" {
+            ("src/lib.rs", format!("#![deny(unsafe_code)] // {name}\n"))
         } else {
-            ("src/lib.rs", format!("//! The crate {name}.\n"))
+            ("src/lib.rs", format!("#![forbid(unsafe_code)] // {name}\n"))
         };
         files.insert(format!("{dir}/{source}"), text);
         if name == PROGRAM {
             // As in this repository, the program also has a library target.
             files.insert(
                 format!("{dir}/src/lib.rs"),
-                format!("//! The crate {name}.\n"),
+                format!("#![forbid(unsafe_code)] // {name}\n"),
             );
         }
     }
@@ -472,6 +477,43 @@ fn this_repository_rejects_a_pure_core_dependency_on_provisional_kosmo_proto() {
     );
 }
 
+#[test]
+fn this_repository_rejects_kosmo_client_depending_on_kosmo_compositor() {
+    let mut tree = Tree::load(&repo::root()).expect("the repository is a Git working copy");
+    let mut client_manifest = tree
+        .text("framework/client/Cargo.toml")
+        .expect("framework/client/Cargo.toml exists")
+        .to_string();
+    replace(
+        &mut client_manifest,
+        "kosmo-types.workspace = true\n",
+        "kosmo-types.workspace = true\nkosmo-compositor.workspace = true\n",
+    );
+    tree.insert(
+        "framework/client/Cargo.toml",
+        repo::Entry::File(client_manifest.into_bytes()),
+    );
+    let mut framework_root = tree
+        .text("framework/Cargo.toml")
+        .expect("framework/Cargo.toml exists")
+        .to_string();
+    replace(
+        &mut framework_root,
+        "kosmo-types = { path = \"../display/types\", version = \"=0.1.0\" }\n",
+        "kosmo-compositor = { path = \"../display/compositor\", version = \"=0.1.0\" }\nkosmo-types = { path = \"../display/types\", version = \"=0.1.0\" }\n",
+    );
+    tree.insert(
+        "framework/Cargo.toml",
+        repo::Entry::File(framework_root.into_bytes()),
+    );
+    assert_eq!(
+        check(&tree, &check::WORKSPACES),
+        [
+            "framework/client/Cargo.toml: [dependencies] kosmo-compositor: kosmo-compositor is not an export crate of the workspace display"
+        ]
+    );
+}
+
 // The eight cases below are the main failures that the layout step exists
 // to catch: a dependency against the layer order, a dependency against the
 // workspace direction, interior mutability in a pure-core crate, a
@@ -530,7 +572,7 @@ fn rejects_a_display_pure_core_depending_on_compositor() {
     );
     files.insert(
         "display/compositor/src/lib.rs".to_string(),
-        "//! The crate kosmo-compositor.\n".to_string(),
+        "#![forbid(unsafe_code)]\n//! The crate kosmo-compositor.\n".to_string(),
     );
     let found = check(&tree(&files), &ALL);
     assert_eq!(
@@ -932,7 +974,7 @@ fn reports_the_whole_shortest_path_from_each_entry_of_the_math_controls() {
 
 #[test]
 fn a_core_library_may_not_use_standard_io() {
-    let found = problems_with(|files| append(files, RENDER_LIB, "use std::io::Write;\n"));
+    let found = problems_with(|files| append(files, RENDER_LIB, "use std::io::stdin;\n"));
     assert_eq!(
         found,
         [
@@ -2220,7 +2262,7 @@ fn pure_core_crates_depend_only_on_pure_core_crates() {
         );
         files.insert(
             "display/d0/src/lib.rs".to_string(),
-            "//! A crate that is not pure core.\n".to_string(),
+            "#![forbid(unsafe_code)]\n//! A crate that is not pure core.\n".to_string(),
         );
         append(
             files,
@@ -2376,7 +2418,7 @@ fn source_and_target_paths_stay_inside_their_workspace() {
     let found = problems_with(|files| {
         files.insert(
             "desktop/kosmo/src/main.rs".to_string(),
-            "fn main() {\n    let _ = include_str!(\n        \"../../../framework/notes.txt\"\n    );\n}\n#[path = \"../../../display/shared.rs\"]\nmod shared;\n".to_string(),
+            "#![forbid(unsafe_code)] fn main() {\n    let _ = include_str!(\n        \"../../../framework/notes.txt\"\n    );\n}\n#[path = \"../../../display/shared.rs\"]\nmod shared;\n".to_string(),
         );
         append(
             files,
@@ -2399,7 +2441,7 @@ fn paths_in_cfg_attr_and_inline_modules_stay_inside_their_workspace() {
     let found = problems_with(|files| {
         files.insert(
             "desktop/kosmo/src/main.rs".to_string(),
-            "#[cfg_attr(unix, path = \"../../../display/shared.rs\")]\nmod shared;\nmod inline {\n    #[path = \"../../../../framework/x.rs\"]\n    mod x;\n}\nfn main() {}\n".to_string(),
+            "#[cfg_attr(unix, path = \"../../../display/shared.rs\")]\nmod shared;\nmod inline {\n    #[path = \"../../../../framework/x.rs\"]\n    mod x;\n}\n#![forbid(unsafe_code)] fn main() {}\n".to_string(),
         );
     });
     assert_problems(
@@ -2416,7 +2458,7 @@ fn paths_behind_raw_identifiers_stay_inside_their_workspace() {
     let found = problems_with(|files| {
         files.insert(
             "desktop/kosmo/src/main.rs".to_string(),
-            "#[r#path = \"../../../display/shared.rs\"]\nmod shared;\n#[r#cfg_attr(unix, path = \"../../../display/other.rs\")]\nmod other;\nr#include!(\"../../../framework/code.rs\");\nconst S: &str = r#include_str!(\"../../../framework/notes.txt\");\nfn main() {}\n".to_string(),
+            "#[r#path = \"../../../display/shared.rs\"]\nmod shared;\n#[r#cfg_attr(unix, path = \"../../../display/other.rs\")]\nmod other;\nr#include!(\"../../../framework/code.rs\");\nconst S: &str = r#include_str!(\"../../../framework/notes.txt\");\n#![forbid(unsafe_code)] fn main() {}\n".to_string(),
         );
     });
     assert_problems(
@@ -2435,7 +2477,7 @@ fn inner_paths_of_inline_modules_stay_inside_their_workspace() {
     let found = problems_with(|files| {
         files.insert(
             "desktop/kosmo/src/main.rs".to_string(),
-            "mod m {\n    #![path = \"../../../display\"]\n    mod n;\n}\nmod c {\n    #![cfg_attr(unix, path = \"../..\")]\n    #[path = \"../framework/x.rs\"]\n    mod x;\n}\nfn main() {}\n".to_string(),
+            "mod m {\n    #![path = \"../../../display\"]\n    mod n;\n}\nmod c {\n    #![cfg_attr(unix, path = \"../..\")]\n    #[path = \"../framework/x.rs\"]\n    mod x;\n}\n#![forbid(unsafe_code)] fn main() {}\n".to_string(),
         );
     });
     // The directory ../.. of c stays inside desktop/, but x.rs, read from
@@ -3550,7 +3592,7 @@ fn assert_render_uses(code: &str, expected: &[(usize, &str, Option<&str>)]) {
 #[test]
 fn use_trees_renames_and_paths_from_the_root_are_expanded() {
     assert_render_uses(
-        "use std::{fs, io::Read};\n",
+        "use std::{fs, io::stdin};\n",
         &[
             (2, "std::fs", Some("files")),
             (2, "std::io", Some("standard-streams")),
@@ -3571,8 +3613,9 @@ fn use_trees_renames_and_paths_from_the_root_are_expanded() {
     );
     assert_render_uses(
         "use std::os::unix::net::UnixStream;\n",
-        &[(2, "std::os", None)],
+        &[(2, "std::os::unix::net", Some("local-sockets"))],
     );
+    assert_render_uses("use std::os::unix::fs::symlink;\n", &[(2, "std::os", None)]);
 }
 
 #[test]
@@ -3665,14 +3708,14 @@ fn a_registered_crate_uses_only_what_its_categories_allow() {
     let found = problems_with(|files| {
         files.insert(
             lib.to_string(),
-            "use std::io::{self, Write};\nuse std::process::ExitCode;\nuse std::time::Instant;\npub fn f() -> ExitCode {\n    let args: Vec<std::ffi::OsString> = std::env::args_os().collect();\n    let _ = (args, Instant::now(), io::stdout().flush());\n    std::process::exit(0)\n}\n".to_string(),
+            "#![forbid(unsafe_code)] use std::io::{self, Write};\nuse std::process::ExitCode;\nuse std::time::Instant;\npub fn f() -> ExitCode {\n    let args: Vec<std::ffi::OsString> = std::env::args_os().collect();\n    let _ = (args, Instant::now(), io::stdout().flush());\n    std::process::exit(0)\n}\n".to_string(),
         );
     });
     assert_eq!(found, Vec::<String>::new());
     let found = problems_with(|files| {
         files.insert(
             lib.to_string(),
-            "pub fn f() {\n    let _ = std::env::var(\"X\");\n    std::thread::yield_now();\n}\n"
+            "#![forbid(unsafe_code)] pub fn f() {\n    let _ = std::env::var(\"X\");\n    std::thread::yield_now();\n}\n"
                 .to_string(),
         );
     });
@@ -3699,14 +3742,14 @@ fn the_files_category_allows_files_and_paths_but_not_input_and_output() {
         append(
             files,
             lib,
-            "use std::path::Path;\npub fn f(path: &Path) -> Result<Vec<u8>, String> {\n    std::fs::read(path).map_err(|error| error.to_string())\n}\npub fn g() -> std::io::Result<()> {\n    Ok(())\n}\n",
+            "use std::path::Path;\npub fn f(path: &Path) -> Result<Vec<u8>, String> {\n    std::fs::read(path).map_err(|error| error.to_string())\n}\npub fn g() {\n    let _ = std::io::stdin();\n}\n",
         );
     });
     assert_eq!(
         found,
         [forbidden(
             lib,
-            6,
+            7,
             "the crate kosmo-jobs, registered for threads, files,",
             "std::io",
             Some("standard-streams")
@@ -3736,7 +3779,7 @@ fn a_crate_without_a_library_is_not_checked() {
         files.remove("desktop/calc/src/lib.rs");
         files.insert(
             "desktop/calc/src/main.rs".to_string(),
-            "fn main() {\n    println!(\"{:?}\", std::fs::read(\"x\"));\n}\n".to_string(),
+            "#![forbid(unsafe_code)]\nfn main() {\n    println!(\"{:?}\", std::fs::read(\"x\"));\n}\n".to_string(),
         );
     });
     assert_eq!(found, Vec::<String>::new());
@@ -3748,7 +3791,7 @@ fn a_crate_without_a_library_registers_no_platform_category() {
         files.remove("desktop/calc/src/lib.rs");
         files.insert(
             "desktop/calc/src/main.rs".to_string(),
-            "fn main() {}\n".to_string(),
+            "#![forbid(unsafe_code)]\nfn main() {}\n".to_string(),
         );
         edit(
             files,
@@ -3778,7 +3821,7 @@ fn the_platform_column_names_known_categories_for_crates_that_are_not_pure_core(
     assert_problems(
         &unknown,
         &[
-            "layout.toml: crates.kosmo-jobs: platform lists the unknown category windows; the categories are standard-streams, arguments, exit-code, real-clock, threads, files",
+            "layout.toml: crates.kosmo-jobs: platform lists the unknown category windows; the categories are standard-streams, arguments, exit-code, real-clock, threads, files, local-sockets, shared-memory",
             "layout.toml: crates.kosmo-jobs: platform lists threads twice",
         ],
     );
@@ -4337,7 +4380,119 @@ fn add_crate(files: &mut Files, name: &str, workspace: &str, layer: &str, marks:
     );
     files.insert(
         format!("{workspace}/{dir}/src/lib.rs"),
-        format!("//! The crate {name}.\n"),
+        format!("#![forbid(unsafe_code)] // {name}\n"),
+    );
+}
+
+#[test]
+fn local_sockets_and_shared_memory_categories_allow_their_boundary_items() {
+    let found = problems_with(|files| {
+        edit(
+            files,
+            TABLE,
+            "path = \"framework/client\"\n",
+            "path = \"framework/client\"\nplatform = [\"local-sockets\", \"shared-memory\"]\n",
+        );
+        append(
+            files,
+            "framework/client/src/lib.rs",
+            "use std::io::{Error, ErrorKind, IoSlice, IoSliceMut, Read, Result, Write};\nuse std::os::fd::{AsFd, OwnedFd};\nuse std::os::unix::io::FromRawFd;\nuse std::os::unix::net::UnixStream;\npub fn f(s: &UnixStream, fd: OwnedFd) -> Result<()> {\n    let _ = (s, fd.as_fd(), Error::last_os_error(), ErrorKind::WouldBlock);\n    Ok(())\n}\n",
+        );
+    });
+    assert_eq!(found, Vec::<String>::new());
+
+    let bad = problems_with(|files| {
+        edit(
+            files,
+            TABLE,
+            "path = \"framework/client\"\n",
+            "path = \"framework/client\"\nplatform = [\"local-sockets\", \"shared-memory\"]\n",
+        );
+        append(
+            files,
+            "framework/client/src/lib.rs",
+            "pub fn f() {\n    let _ = std::io::stdout();\n}\n",
+        );
+    });
+    assert_eq!(
+        bad,
+        [forbidden(
+            "framework/client/src/lib.rs",
+            3,
+            "the crate kosmo-client, registered for local-sockets, shared-memory,",
+            "std::io",
+            Some("standard-streams")
+        )]
+    );
+
+    let multi = problems_with(|files| {
+        append(
+            files,
+            RENDER_LIB,
+            "pub fn f() -> std::io::Result<()> {\n    Ok(())\n}\n",
+        );
+    });
+    assert_eq!(
+        multi,
+        [
+            "framework/render/src/lib.rs:2: the core library kosmo-render may not use std::io::Result; only a crate registered for one of the platform categories standard-streams, local-sockets may"
+        ]
+    );
+}
+
+#[test]
+fn missing_forbid_unsafe_code_on_a_normal_crate_is_rejected() {
+    let found = problems_with(|files| {
+        files.insert(
+            RENDER_LIB.to_string(),
+            "//! Missing forbid.\npub fn ok() {}\n".to_string(),
+        );
+    });
+    assert_eq!(
+        found,
+        ["framework/render/src/lib.rs: the crate kosmo-render must have #![forbid(unsafe_code)]"]
+    );
+}
+
+#[test]
+fn unsafe_code_in_unauthorized_module_of_host_transport_crate_is_rejected() {
+    let found = problems_with(|files| {
+        files.insert(
+            "framework/client/src/lib.rs".to_string(),
+            "#![deny(unsafe_code)]\nmod bad;\n".to_string(),
+        );
+        files.insert(
+            "framework/client/src/bad.rs".to_string(),
+            "#[allow(unsafe_code, reason = \"not allowed here\")]\npub fn nope() {}\n".to_string(),
+        );
+        files.insert(
+            "framework/client/src/host_sys.rs".to_string(),
+            "#[allow(unsafe_code, reason = \"allowed in host_sys\")]\npub fn ok() {\n    unsafe {}\n}\n".to_string(),
+        );
+    });
+    assert_eq!(
+        found,
+        [
+            "framework/client/src/bad.rs:1: only the host-transport modules of kosmo-client may use allow(unsafe_code)"
+        ]
+    );
+}
+
+#[test]
+fn unsafe_code_in_integration_tests_of_normal_crate_is_rejected() {
+    let found = problems_with(|files| {
+        files.insert(
+            "framework/render/tests/bad_unsafe.rs".to_string(),
+            "#[allow(unsafe_code, reason = \"tests must not use unsafe\")]\n#[test]\nfn t() {\n    unsafe {}\n}\n"
+                .to_string(),
+        );
+    });
+    assert_eq!(
+        found,
+        [
+            "framework/render/tests/bad_unsafe.rs:1: integration tests of kosmo-render may not use allow(unsafe_code)",
+            "framework/render/tests/bad_unsafe.rs:4: integration tests of kosmo-render may not use unsafe",
+        ]
     );
 }
 

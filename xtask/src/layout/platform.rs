@@ -40,17 +40,23 @@ pub enum Category {
     Threads,
     /// Files and paths.
     Files,
+    /// Local Unix domain sockets and stream I/O primitives.
+    LocalSockets,
+    /// Shared memory descriptors and file descriptor ownership.
+    SharedMemory,
 }
 
 impl Category {
     /// Every category, in the order of the table's comments.
-    pub const ALL: [Category; 6] = [
+    pub const ALL: [Category; 8] = [
         Category::StandardStreams,
         Category::Arguments,
         Category::ExitCode,
         Category::RealClock,
         Category::Threads,
         Category::Files,
+        Category::LocalSockets,
+        Category::SharedMemory,
     ];
 
     /// The name that the table uses.
@@ -62,6 +68,8 @@ impl Category {
             Category::RealClock => "real-clock",
             Category::Threads => "threads",
             Category::Files => "files",
+            Category::LocalSockets => "local-sockets",
+            Category::SharedMemory => "shared-memory",
         }
     }
 
@@ -84,12 +92,12 @@ enum Form {
 }
 
 /// A forbidden item: its path from a crate root, how it is used, and the
-/// category that allows it, if one does.
+/// categories that allow it, if any do.
 #[derive(Debug)]
 struct Item {
     path: &'static [&'static str],
     form: Form,
-    category: Option<Category>,
+    categories: &'static [Category],
 }
 
 impl Item {
@@ -102,21 +110,31 @@ impl Item {
     }
 }
 
-const fn path(path: &'static [&'static str], category: Option<Category>) -> Item {
+const fn path(path: &'static [&'static str], categories: &'static [Category]) -> Item {
     Item {
         path,
         form: Form::Path,
-        category,
+        categories,
     }
 }
 
-const fn called(path: &'static [&'static str], category: Category) -> Item {
+const fn called(path: &'static [&'static str], categories: &'static [Category]) -> Item {
     Item {
         path,
         form: Form::Macro,
-        category: Some(category),
+        categories,
     }
 }
+
+const STANDARD_STREAMS: &[Category] = &[Category::StandardStreams];
+const ARGUMENTS: &[Category] = &[Category::Arguments];
+const EXIT_CODE: &[Category] = &[Category::ExitCode];
+const REAL_CLOCK: &[Category] = &[Category::RealClock];
+const THREADS: &[Category] = &[Category::Threads];
+const FILES: &[Category] = &[Category::Files];
+const LOCAL_SOCKETS: &[Category] = &[Category::LocalSockets];
+const SHARED_MEMORY: &[Category] = &[Category::SharedMemory];
+const STREAMS_OR_SOCKETS: &[Category] = &[Category::StandardStreams, Category::LocalSockets];
 
 /// The forbidden items of a core library, as the platform boundary in
 /// `docs/architecture.md` lists them. For a path, the longest item that it
@@ -126,50 +144,48 @@ const fn called(path: &'static [&'static str], category: Category) -> Item {
 /// kalyx 0.1.0 make public, and kalyx's `MonotonicClock` also under the
 /// crate root, as the platform boundary names it; the macros' paths
 /// through `std::prelude` are read as their paths from the crate root.
-const ITEMS: [Item; 31] = [
-    path(&["std", "fs"], Some(Category::Files)),
-    path(&["std", "path"], Some(Category::Files)),
-    path(&["std", "ffi", "OsStr"], Some(Category::Arguments)),
-    path(&["std", "ffi", "OsString"], Some(Category::Arguments)),
-    path(
-        &["std", "ffi", "os_str", "OsStr"],
-        Some(Category::Arguments),
-    ),
-    path(
-        &["std", "ffi", "os_str", "OsString"],
-        Some(Category::Arguments),
-    ),
-    path(&["std", "net"], None),
-    path(&["std", "os"], None),
-    path(&["std", "process"], None),
-    path(&["std", "process", "ExitCode"], Some(Category::ExitCode)),
-    path(&["std", "process", "exit"], Some(Category::ExitCode)),
-    path(&["std", "env"], None),
-    path(&["std", "env", "args"], Some(Category::Arguments)),
-    path(&["std", "env", "args_os"], Some(Category::Arguments)),
-    path(&["std", "env", "Args"], Some(Category::Arguments)),
-    path(&["std", "env", "ArgsOs"], Some(Category::Arguments)),
-    path(&["std", "thread"], Some(Category::Threads)),
-    path(&["std", "time", "Instant"], Some(Category::RealClock)),
-    path(&["std", "time", "SystemTime"], Some(Category::RealClock)),
-    path(&["std", "time", "UNIX_EPOCH"], Some(Category::RealClock)),
-    path(&["std", "io"], Some(Category::StandardStreams)),
-    path(&["kalyx", "MonotonicClock"], Some(Category::RealClock)),
-    path(
-        &["kalyx", "context", "MonotonicClock"],
-        Some(Category::RealClock),
-    ),
-    path(&["kalyx", "Context", "new"], Some(Category::RealClock)),
-    path(
-        &["kalyx", "context", "Context", "new"],
-        Some(Category::RealClock),
-    ),
-    called(&["std", "print"], Category::StandardStreams),
-    called(&["std", "println"], Category::StandardStreams),
-    called(&["std", "eprint"], Category::StandardStreams),
-    called(&["std", "eprintln"], Category::StandardStreams),
-    called(&["std", "dbg"], Category::StandardStreams),
-    called(&["std", "thread_local"], Category::Threads),
+const ITEMS: [Item; 41] = [
+    path(&["std", "fs"], FILES),
+    path(&["std", "path"], FILES),
+    path(&["std", "ffi", "OsStr"], ARGUMENTS),
+    path(&["std", "ffi", "OsString"], ARGUMENTS),
+    path(&["std", "ffi", "os_str", "OsStr"], ARGUMENTS),
+    path(&["std", "ffi", "os_str", "OsString"], ARGUMENTS),
+    path(&["std", "net"], &[]),
+    path(&["std", "os"], &[]),
+    path(&["std", "os", "fd"], SHARED_MEMORY),
+    path(&["std", "os", "unix", "io"], SHARED_MEMORY),
+    path(&["std", "os", "unix", "net"], LOCAL_SOCKETS),
+    path(&["std", "process"], &[]),
+    path(&["std", "process", "ExitCode"], EXIT_CODE),
+    path(&["std", "process", "exit"], EXIT_CODE),
+    path(&["std", "env"], &[]),
+    path(&["std", "env", "args"], ARGUMENTS),
+    path(&["std", "env", "args_os"], ARGUMENTS),
+    path(&["std", "env", "Args"], ARGUMENTS),
+    path(&["std", "env", "ArgsOs"], ARGUMENTS),
+    path(&["std", "thread"], THREADS),
+    path(&["std", "time", "Instant"], REAL_CLOCK),
+    path(&["std", "time", "SystemTime"], REAL_CLOCK),
+    path(&["std", "time", "UNIX_EPOCH"], REAL_CLOCK),
+    path(&["std", "io"], STANDARD_STREAMS),
+    path(&["std", "io", "Error"], STREAMS_OR_SOCKETS),
+    path(&["std", "io", "ErrorKind"], STREAMS_OR_SOCKETS),
+    path(&["std", "io", "Result"], STREAMS_OR_SOCKETS),
+    path(&["std", "io", "Read"], STREAMS_OR_SOCKETS),
+    path(&["std", "io", "Write"], STREAMS_OR_SOCKETS),
+    path(&["std", "io", "IoSlice"], STREAMS_OR_SOCKETS),
+    path(&["std", "io", "IoSliceMut"], STREAMS_OR_SOCKETS),
+    path(&["kalyx", "MonotonicClock"], REAL_CLOCK),
+    path(&["kalyx", "context", "MonotonicClock"], REAL_CLOCK),
+    path(&["kalyx", "Context", "new"], REAL_CLOCK),
+    path(&["kalyx", "context", "Context", "new"], REAL_CLOCK),
+    called(&["std", "print"], STANDARD_STREAMS),
+    called(&["std", "println"], STANDARD_STREAMS),
+    called(&["std", "eprint"], STANDARD_STREAMS),
+    called(&["std", "eprintln"], STANDARD_STREAMS),
+    called(&["std", "dbg"], STANDARD_STREAMS),
+    called(&["std", "thread_local"], THREADS),
 ];
 
 /// The crates whose paths the scan follows when a path starts with their
@@ -202,8 +218,8 @@ pub struct Hit {
     pub line: usize,
     /// The item, as [`Item::shown`] names it.
     pub item: String,
-    /// The category that allows it, if one does.
-    pub category: Option<Category>,
+    /// The categories that allow it; empty if none do.
+    pub categories: &'static [Category],
 }
 
 /// The forbidden items in `stream`, the tokens of a file, that the
@@ -221,8 +237,8 @@ pub fn scan(stream: TokenStream, allowed: &[Category]) -> BTreeSet<Hit> {
 /// The functions through which a test would take time from the host
 /// instead of an injected clock.
 const CLOCK_READS: [Item; 2] = [
-    path(&["std", "thread", "sleep"], None),
-    path(&["std", "time", "SystemTime", "now"], None),
+    path(&["std", "thread", "sleep"], &[]),
+    path(&["std", "time", "SystemTime", "now"], &[]),
 ];
 
 /// The uses of `std::thread::sleep` and `std::time::SystemTime::now` in
@@ -925,15 +941,16 @@ fn import_targets(
 /// it.
 fn record(item: &Item, line: usize, rules: &Rules, hits: &mut BTreeSet<Hit>) {
     if item
-        .category
-        .is_some_and(|category| rules.allowed.contains(&category))
+        .categories
+        .iter()
+        .any(|category| rules.allowed.contains(category))
     {
         return;
     }
     hits.insert(Hit {
         line,
         item: item.shown(),
-        category: item.category,
+        categories: item.categories,
     });
 }
 
@@ -1164,9 +1181,37 @@ mod tests {
     fn every_category_has_a_name_and_allows_an_item() {
         for category in Category::ALL {
             assert_eq!(Category::named(category.name()), Some(category));
-            assert!(ITEMS.iter().any(|item| item.category == Some(category)));
+            assert!(ITEMS.iter().any(|item| item.categories.contains(&category)));
         }
         assert_eq!(Category::named("windows"), None);
+    }
+
+    #[test]
+    fn local_sockets_and_shared_memory_allow_only_their_items() {
+        let socket_code = "use std::os::unix::net::UnixStream;\nuse std::io::{Error, ErrorKind, Result, Read, Write, IoSlice, IoSliceMut};\nfn f() {\n    let _ = Error::last_os_error();\n}\n";
+        assert_eq!(hits(socket_code, &[Category::LocalSockets]), []);
+
+        // `std::io` itself and `stdin`/`println!` are NOT allowed by `local-sockets`.
+        let bad_socket =
+            "use std::io;\nfn f() {\n    let _ = io::stdin();\n    println!(\"x\");\n}\n";
+        assert_eq!(
+            hits(bad_socket, &[Category::LocalSockets]),
+            [at(1, "std::io"), at(3, "std::io"), at(4, "println!"),]
+        );
+
+        let shm_code = "use std::os::fd::{AsFd, OwnedFd};\nuse std::os::unix::io::FromRawFd;\n";
+        assert_eq!(hits(shm_code, &[Category::SharedMemory]), []);
+        assert_eq!(
+            hits(shm_code, &[Category::LocalSockets]),
+            [at(1, "std::os::fd"), at(2, "std::os::unix::io")]
+        );
+        assert_eq!(
+            hits(
+                "use std::os::unix::fs::symlink;\n",
+                &[Category::LocalSockets, Category::SharedMemory]
+            ),
+            [at(1, "std::os")]
+        );
     }
 
     #[test]
@@ -1191,7 +1236,11 @@ mod tests {
         let text = "use io::Write;\nuse std::io;\nfn f(w: &mut impl Write) {}\n";
         assert_eq!(
             hits(text, &[]),
-            [at(1, "std::io"), at(2, "std::io"), at(3, "std::io")]
+            [
+                at(1, "std::io::Write"),
+                at(2, "std::io"),
+                at(3, "std::io::Write")
+            ]
         );
     }
 
@@ -1201,7 +1250,7 @@ mod tests {
         assert_eq!(
             hits(text, &[]),
             [
-                at(1, "std::io"),
+                at(1, "std::io::Result"),
                 at(3, "std::fs"),
                 at(4, "std::process::exit")
             ]
@@ -1274,8 +1323,8 @@ mod tests {
                 at(1, "std::fs"),
                 at(2, "std::env"),
                 at(4, "std::path"),
-                at(5, "std::io"),
-                at(6, "std::io")
+                at(5, "std::io::Write"),
+                at(6, "std::io::Read")
             ]
         );
     }

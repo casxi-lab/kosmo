@@ -9,6 +9,15 @@
 # describes the fields and the rules.
 
 [[package]]
+name = "bitflags"
+version = "2.13.2"
+source = "crates.io"
+license = "MIT OR Apache-2.0"
+build-script = false
+features = ["std"]
+crates = ["kosmo-server-headless"]
+
+[[package]]
 name = "block-buffer"
 version = "0.12.1"
 source = "crates.io"
@@ -54,6 +63,15 @@ features = ["block-api", "default"]
 crates = ["kosmo-server-headless"]
 
 [[package]]
+name = "errno"
+version = "0.3.14"
+source = "crates.io"
+license = "MIT OR Apache-2.0"
+build-script = false
+features = ["std"]
+crates = ["kosmo-server-headless"]
+
+[[package]]
 name = "hybrid-array"
 version = "0.4.15"
 source = "crates.io"
@@ -68,7 +86,25 @@ version = "0.2.191"
 source = "crates.io"
 license = "MIT OR Apache-2.0"
 build-script = true
-features = []
+features = ["std"]
+crates = ["kosmo-server-headless"]
+
+[[package]]
+name = "linux-raw-sys"
+version = "0.12.1"
+source = "crates.io"
+license = "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT"
+build-script = false
+features = ["auxvec", "elf", "errno", "general", "if_ether", "ioctl", "net", "netlink", "no_std", "xdp"]
+crates = ["kosmo-server-headless"]
+
+[[package]]
+name = "rustix"
+version = "1.1.6"
+source = "crates.io"
+license = "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT"
+build-script = true
+features = ["alloc", "event", "fs", "mm", "net", "std"]
 crates = ["kosmo-server-headless"]
 
 [[package]]

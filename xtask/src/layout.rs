@@ -1766,6 +1766,7 @@ fn check_crate<'a>(
         check_pure_sources(tree, place, repo::parent(&root.manifest), table, problems);
     }
     check_platform(tree, place, manifest, table, problems);
+    check_unsafe_code(tree, place, table, problems);
     if lints::DETERMINISTIC.contains(&name) && !krate.deterministic {
         problems.insert(format!(
             "{TABLE}: crates.{name}: must set deterministic = true; the architecture puts it on the deterministic path"
@@ -2074,6 +2075,156 @@ fn has_library(tree: &Tree, dir: &str, table: &Table) -> bool {
         || (autolib != Some(false) && tree.exists(&format!("{dir}/src/lib.rs")))
 }
 
+/// Host-transport boundary crates and the specific `src/` modules permitted
+/// to use `unsafe_code`.
+const UNSAFE_BOUNDARY_CRATES: [(&str, &[&str]); 2] = [
+    ("kosmo-client", &["framework/client/src/host_sys.rs"]),
+    (
+        "kosmo-server-headless",
+        &[
+            "display/server-headless/src/host_mmap.rs",
+            "display/server-headless/src/host_copy.rs",
+        ],
+    ),
+];
+
+/// Binary target paths of `table` under `dir`: explicit `[[bin]]` entries,
+/// or `src/main.rs` when `autobins` is not `false` and `src/main.rs` exists.
+fn binary_roots(tree: &Tree, dir: &str, table: &Table) -> Vec<String> {
+    let mut roots = Vec::new();
+    if let Some(bins) = table.get("bin").and_then(Value::as_array) {
+        for bin in bins {
+            let rel = bin
+                .get("path")
+                .and_then(Value::as_str)
+                .unwrap_or("src/main.rs");
+            if let Ok(resolved) = resolve(tree, dir, rel) {
+                roots.push(resolved);
+            }
+        }
+        return roots;
+    }
+    let autobins = table
+        .get("package")
+        .and_then(|package| package.get("autobins"))
+        .and_then(Value::as_bool);
+    if autobins != Some(false) {
+        let main = format!("{dir}/src/main.rs");
+        if tree.exists(&main) {
+            roots.push(main);
+        }
+    }
+    roots
+}
+
+/// Checks `#![forbid(unsafe_code)]` on normal crates, `#![deny(unsafe_code)]`
+/// plus module-scoped unsafe confinement on host-transport boundary crates, and
+/// rejects `unsafe` or `allow(unsafe_code)` in integration tests (`tests/`).
+fn check_unsafe_code(tree: &Tree, place: Place, table: &Table, problems: &mut Problems) {
+    let (name, krate) = (place.name, place.krate);
+    let allowed_modules = UNSAFE_BOUNDARY_CRATES
+        .iter()
+        .find(|(boundary, _)| *boundary == name)
+        .map(|(_, modules)| *modules);
+
+    let lib_root = if has_library(tree, &krate.path, table) {
+        let rel = table
+            .get("lib")
+            .and_then(|lib| lib.get("path"))
+            .and_then(Value::as_str)
+            .unwrap_or("src/lib.rs");
+        resolve(tree, &krate.path, rel).ok()
+    } else {
+        None
+    };
+
+    if let Some(allowed) = allowed_modules {
+        if let Some(lib) = &lib_root
+            && let Some(text) = tree.text(lib)
+            && let Ok(attributes) = source::crate_attributes(text)
+            && !attributes.denies_unsafe_code
+        {
+            problems.insert(format!(
+                "{lib}: the host-transport crate {name} must have #![deny(unsafe_code)]"
+            ));
+        }
+        for bin in binary_roots(tree, &krate.path, table) {
+            if let Some(text) = tree.text(&bin)
+                && let Ok(attributes) = source::crate_attributes(text)
+                && !attributes.forbids_unsafe_code
+            {
+                problems.insert(format!(
+                    "{bin}: the binary root of {name} must have #![forbid(unsafe_code)]"
+                ));
+            }
+        }
+        let src = format!("{}/src", krate.path);
+        let tests_dir = format!("{}/tests", krate.path);
+        scan_unsafe_under(
+            tree,
+            &[src.as_str(), tests_dir.as_str()],
+            allowed,
+            &format!("only the host-transport modules of {name} may use"),
+            problems,
+        );
+        return;
+    }
+
+    if !krate.pure_core
+        && let Some(lib) = &lib_root
+        && let Some(text) = tree.text(lib)
+        && let Ok(attributes) = source::crate_attributes(text)
+        && !attributes.forbids_unsafe_code
+    {
+        problems.insert(format!(
+            "{lib}: the crate {name} must have #![forbid(unsafe_code)]"
+        ));
+    }
+    for bin in binary_roots(tree, &krate.path, table) {
+        if let Some(text) = tree.text(&bin)
+            && let Ok(attributes) = source::crate_attributes(text)
+            && !attributes.forbids_unsafe_code
+        {
+            problems.insert(format!(
+                "{bin}: the binary root of {name} must have #![forbid(unsafe_code)]"
+            ));
+        }
+    }
+    let tests_dir = format!("{}/tests", krate.path);
+    scan_unsafe_under(
+        tree,
+        &[tests_dir.as_str()],
+        &[],
+        &format!("integration tests of {name} may not use"),
+        problems,
+    );
+}
+
+fn scan_unsafe_under(
+    tree: &Tree,
+    dirs: &[&str],
+    allowed: &[&str],
+    reason: &str,
+    problems: &mut Problems,
+) {
+    for (path, text) in tree
+        .texts()
+        .filter(|(path, _)| dirs.iter().any(|dir| is_rust_under(path, dir)))
+    {
+        if allowed.contains(&path) {
+            continue;
+        }
+        let Ok(stream) = source::tokens(text) else {
+            continue;
+        };
+        let mut found = Vec::new();
+        source::unsafe_uses(stream, &mut found);
+        for (line, kind) in found {
+            problems.insert(format!("{path}:{line}: {reason} {kind}"));
+        }
+    }
+}
+
 /// The platform boundary of a library crate: no Rust file under its `src/`
 /// uses a forbidden path, macro or type that its platform categories do
 /// not allow; a crate without a library target registers no category. A
@@ -2114,12 +2265,19 @@ fn check_platform(
             continue;
         };
         for hit in platform::scan(stream, &categories) {
-            let allowed_by = match hit.category {
-                Some(category) => format!(
+            let allowed_by = match hit.categories {
+                [] => "no platform category allows it".to_string(),
+                [category] => format!(
                     "only a crate registered for the platform category {} may",
                     category.name()
                 ),
-                None => "no platform category allows it".to_string(),
+                categories => {
+                    let names: Vec<&str> = categories.iter().map(|c| c.name()).collect();
+                    format!(
+                        "only a crate registered for one of the platform categories {} may",
+                        names.join(", ")
+                    )
+                }
             };
             problems.insert(format!(
                 "{path}:{}: {who} may not use {}; {allowed_by}",

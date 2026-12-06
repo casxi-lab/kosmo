@@ -392,6 +392,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "kosmo-client"
+version = "0.1.0"
+dependencies = [
+ "kosmo-proto",
+ "kosmo-types",
+]
+
+[[package]]
 name = "kosmo-controls"
 version = "0.1.0"
 dependencies = [
@@ -442,6 +450,13 @@ name = "kosmo-platform"
 version = "0.1.0"
 dependencies = [
  "accesskit",
+ "kosmo-types",
+]
+
+[[package]]
+name = "kosmo-proto"
+version = "0.1.0"
+dependencies = [
  "kosmo-types",
 ]
 

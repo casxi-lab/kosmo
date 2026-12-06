@@ -441,16 +441,18 @@ pub fn extern_std(stream: TokenStream, found: &mut Vec<usize>) {
     }
 }
 
-/// The crate attributes of a library root that the layout step needs.
+/// The crate attributes of a library or binary root that the layout step needs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CrateAttributes {
     /// `#![no_std]`, not behind `cfg_attr`.
     pub no_std: bool,
     /// `#![forbid(unsafe_code)]`, possibly with other lints.
     pub forbids_unsafe_code: bool,
+    /// `#![deny(unsafe_code)]`, possibly with other lints.
+    pub denies_unsafe_code: bool,
 }
 
-/// Reads the inner attributes of the library root `text`.
+/// Reads the inner attributes of the crate root `text`.
 pub fn crate_attributes(text: &str) -> Result<CrateAttributes, String> {
     let file = syn::parse_file(text).map_err(|error| error.to_string())?;
     let inner = || {
@@ -467,7 +469,77 @@ pub fn crate_attributes(text: &str) -> Result<CrateAttributes, String> {
         no_std: inner()
             .any(|attr| matches!(&attr.meta, syn::Meta::Path(path) if path.is_ident("no_std"))),
         forbids_unsafe_code: inner().any(|attr| attr.path().is_ident("forbid") && lints(attr)),
+        denies_unsafe_code: inner().any(|attr| attr.path().is_ident("deny") && lints(attr)),
     })
+}
+
+/// Finds lines in `stream` that contain an `unsafe` keyword token or an
+/// attribute (`allow`, `expect`, `warn`, also inside `cfg_attr`) lowering
+/// `unsafe_code`.
+pub fn unsafe_uses(stream: TokenStream, found: &mut Vec<(usize, &'static str)>) {
+    let trees: Vec<TokenTree> = stream.into_iter().collect();
+    for (at, tree) in trees.iter().enumerate() {
+        match tree {
+            TokenTree::Ident(ident) if unraw(ident) == "unsafe" => {
+                found.push((ident.span().start().line, "unsafe"));
+            }
+            TokenTree::Punct(hash) if hash.as_char() == '#' => {
+                let inner = is_punct(trees.get(at + 1), '!');
+                if let Some(TokenTree::Group(attribute)) = trees.get(at + 1 + usize::from(inner))
+                    && attribute.delimiter() == Delimiter::Bracket
+                {
+                    unsafe_attr_uses(attribute.stream(), hash.span().start().line, found);
+                }
+            }
+            TokenTree::Group(group) => unsafe_uses(group.stream(), found),
+            _ => {}
+        }
+    }
+}
+
+fn unsafe_attr_uses(meta: TokenStream, line: usize, found: &mut Vec<(usize, &'static str)>) {
+    let trees: Vec<TokenTree> = meta.into_iter().collect();
+    let [TokenTree::Ident(name), TokenTree::Group(arguments)] = trees.as_slice() else {
+        return;
+    };
+    if arguments.delimiter() != Delimiter::Parenthesis {
+        return;
+    }
+    let name = unraw(name);
+    if name == "cfg_attr" {
+        let inner: Vec<TokenTree> = arguments.stream().into_iter().collect();
+        for attr in inner.split(|t| is_punct(Some(t), ',')).skip(1) {
+            unsafe_attr_uses(attr.iter().cloned().collect(), line, found);
+        }
+        return;
+    }
+    let kind = match name.as_str() {
+        "allow" => "allow(unsafe_code)",
+        "expect" => "expect(unsafe_code)",
+        "warn" => "warn(unsafe_code)",
+        _ => return,
+    };
+    let inner: Vec<TokenTree> = arguments.stream().into_iter().collect();
+    for part in inner.split(|t| is_punct(Some(t), ',')) {
+        let names_unsafe_code = match part {
+            [TokenTree::Ident(lint)] => unraw(lint) == "unsafe_code",
+            [
+                TokenTree::Ident(ns),
+                TokenTree::Punct(c1),
+                TokenTree::Punct(c2),
+                TokenTree::Ident(lint),
+            ] => {
+                unraw(ns) == "rust"
+                    && c1.as_char() == ':'
+                    && c2.as_char() == ':'
+                    && unraw(lint) == "unsafe_code"
+            }
+            _ => false,
+        };
+        if names_unsafe_code {
+            found.push((line, kind));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -638,6 +710,7 @@ mod tests {
         let both = CrateAttributes {
             no_std: true,
             forbids_unsafe_code: true,
+            denies_unsafe_code: false,
         };
         assert_eq!(
             read("#![no_std]\n#![forbid(missing_docs, unsafe_code)]\n"),
@@ -648,6 +721,7 @@ mod tests {
             CrateAttributes {
                 no_std: false,
                 forbids_unsafe_code: false,
+                denies_unsafe_code: true,
             }
         );
         assert!(crate_attributes("fn (").is_err());
