@@ -95,6 +95,7 @@ mod os {
     pub const SOL_SOCKET: c_int = 1;
     pub const SCM_RIGHTS: c_int = 1;
     pub const MSG_NOSIGNAL: c_int = 0x4000;
+    pub const MSG_CTRUNC: c_int = 0x08;
     pub const MFD_CLOEXEC: c_uint = 1;
     pub const MFD_ALLOW_SEALING: c_uint = 2;
     pub const F_ADD_SEALS: c_int = 1033;
@@ -129,6 +130,7 @@ mod os {
     pub const SO_NOSIGPIPE: c_int = 0x1022;
     pub const SCM_RIGHTS: c_int = 0x01;
     pub const MSG_NOSIGNAL: c_int = 0;
+    pub const MSG_CTRUNC: c_int = 0x20;
     pub const O_RDWR: c_int = 0x0002;
     pub const O_CREAT: c_int = 0x0200;
     pub const O_EXCL: c_int = 0x0800;
@@ -213,6 +215,9 @@ impl SharedMemoryMapping {
         let len_i64 = i64::try_from(len).map_err(|_| Error::from(ErrorKind::InvalidInput))?;
         let fd = create_backing_fd(len_i64)?;
 
+        #[cfg(target_os = "linux")]
+        seal_memfd(&fd)?;
+
         // SAFETY: `fd` is a valid open shared-memory descriptor sized to `len`.
         let raw_ptr = unsafe {
             mmap(
@@ -228,11 +233,10 @@ impl SharedMemoryMapping {
             return Err(Error::last_os_error());
         }
         let Some(ptr) = NonNull::new(raw_ptr.cast::<u8>()) else {
+            // SAFETY: `raw_ptr` came from a successful `mmap` call with `len` bytes.
+            let _ = unsafe { munmap(raw_ptr, len) };
             return Err(Error::from(ErrorKind::Other));
         };
-
-        #[cfg(target_os = "linux")]
-        seal_memfd(&fd)?;
 
         Ok(Self { fd, ptr, len })
     }
@@ -413,13 +417,45 @@ pub fn configure_socket(stream: &UnixStream) -> Result<()> {
     Ok(())
 }
 
+#[repr(C, align(8))]
+struct AlignedCmsgBuf<const N: usize>([MaybeUninit<u8>; N]);
+
+impl<const N: usize> AlignedCmsgBuf<N> {
+    const fn uninit() -> Self {
+        Self([MaybeUninit::uninit(); N])
+    }
+
+    const fn len(&self) -> usize {
+        N
+    }
+
+    fn as_slice(&self) -> &[MaybeUninit<u8>] {
+        &self.0
+    }
+
+    fn as_mut_slice(&mut self) -> &mut [MaybeUninit<u8>] {
+        &mut self.0
+    }
+
+    fn as_mut_ptr(&mut self) -> *mut MaybeUninit<u8> {
+        self.0.as_mut_ptr()
+    }
+}
+
 /// Sends a complete `[header(12), payload]` frame over a non-blocking Unix socket,
 /// optionally attaching one `SCM_RIGHTS` descriptor on the first byte batch.
+///
+/// When `wait_timeout_ms` is `None`, returns `ErrorKind::WouldBlock` immediately if
+/// the socket is full before any byte is written (or waits briefly up to 100 ms to
+/// complete an in-flight partial frame). When `wait_timeout_ms` is `Some(ms)`, waits
+/// up to `ms` milliseconds for writability via `poll_fd`, returning `ErrorKind::TimedOut`
+/// if the socket remains blocked.
 pub fn send_frame_msg(
     fd: BorrowedFd<'_>,
     header: &[u8; 12],
     payload: &[u8],
     attach_fd: Option<BorrowedFd<'_>>,
+    wait_timeout_ms: Option<c_int>,
 ) -> Result<()> {
     let total = 12_usize.saturating_add(payload.len());
     let mut sent = 0_usize;
@@ -438,7 +474,7 @@ pub fn send_frame_msg(
         ];
         let iov_count = build_send_iovs(header, payload, sent, &mut iovs);
 
-        let mut cmsg_buf = [MaybeUninit::<u8>::uninit(); CMSG_RIGHTS_SPACE + 16];
+        let mut cmsg_buf = AlignedCmsgBuf::<{ CMSG_RIGHTS_SPACE + 16 }>::uninit();
         let mut msg = make_empty_msghdr();
         msg.msg_iov = iovs.as_mut_ptr();
         #[cfg(target_os = "linux")]
@@ -451,7 +487,7 @@ pub fn send_frame_msg(
         }
 
         if let Some(raw_attach) = pending_fd {
-            init_scm_rights(&mut cmsg_buf, raw_attach);
+            init_scm_rights(cmsg_buf.as_mut_slice(), raw_attach);
             msg.msg_control = cmsg_buf.as_mut_ptr().cast::<c_void>();
             #[cfg(target_os = "linux")]
             {
@@ -478,7 +514,15 @@ pub fn send_frame_msg(
         match err.kind() {
             ErrorKind::Interrupted => continue,
             ErrorKind::WouldBlock => {
-                let revents = poll_fd(fd, POLL_OUT, -1)?;
+                let poll_ms = match wait_timeout_ms {
+                    Some(ms) => ms.max(0),
+                    None if sent == 0 => return Err(err),
+                    None => 100,
+                };
+                let revents = poll_fd(fd, POLL_OUT, poll_ms)?;
+                if revents == 0 {
+                    return Err(Error::from(ErrorKind::TimedOut));
+                }
                 if (revents & (POLL_ERR | POLL_HUP)) != 0 && (revents & POLL_OUT) == 0 {
                     return Err(Error::from(ErrorKind::BrokenPipe));
                 }
@@ -555,24 +599,20 @@ pub fn recv_nonblocking(fd: BorrowedFd<'_>, buf: &mut [u8]) -> Result<Option<usi
     if buf.is_empty() {
         return Ok(Some(0));
     }
-    let mut iov = [IoVec {
-        iov_base: buf.as_mut_ptr().cast::<c_void>(),
-        iov_len: buf.len(),
-    }];
-    let mut msg = make_empty_msghdr();
-    msg.msg_iov = iov.as_mut_ptr();
-    #[cfg(target_os = "linux")]
-    {
-        msg.msg_iovlen = 1;
-    }
-    #[cfg(target_os = "macos")]
-    {
-        msg.msg_iovlen = 1;
-    }
     loop {
+        let mut iov = [IoVec {
+            iov_base: buf.as_mut_ptr().cast::<c_void>(),
+            iov_len: buf.len(),
+        }];
+        let mut msg = make_empty_msghdr();
+        msg.msg_iov = iov.as_mut_ptr();
+        msg.msg_iovlen = 1;
         // SAFETY: `fd` is open and `msg` references valid `buf`.
         let n = unsafe { recvmsg(fd.as_raw_fd(), &mut msg, 0) };
         if n >= 0 {
+            if (msg.msg_flags & os::MSG_CTRUNC) != 0 {
+                return Err(Error::from(ErrorKind::InvalidData));
+            }
             return Ok(Some(usize::try_from(n).unwrap_or(0)));
         }
         let err = Error::last_os_error();
@@ -614,32 +654,43 @@ pub fn recv_chunk_with_fds(
     if buf.is_empty() {
         return Ok(Some(0));
     }
-    let mut iov = [IoVec {
-        iov_base: buf.as_mut_ptr().cast::<c_void>(),
-        iov_len: buf.len(),
-    }];
-    let mut cmsg_buf = [MaybeUninit::<u8>::uninit(); CMSG_RIGHTS_SPACE * 4 + 32];
-    let mut msg = make_empty_msghdr();
-    msg.msg_iov = iov.as_mut_ptr();
-    #[cfg(target_os = "linux")]
-    {
-        msg.msg_iovlen = 1;
-        msg.msg_control = cmsg_buf.as_mut_ptr().cast::<c_void>();
-        msg.msg_controllen = cmsg_buf.len();
-    }
-    #[cfg(target_os = "macos")]
-    {
-        msg.msg_iovlen = 1;
-        msg.msg_control = cmsg_buf.as_mut_ptr().cast::<c_void>();
-        msg.msg_controllen = u32::try_from(cmsg_buf.len()).unwrap_or(0);
-    }
 
     loop {
+        let mut iov = [IoVec {
+            iov_base: buf.as_mut_ptr().cast::<c_void>(),
+            iov_len: buf.len(),
+        }];
+        let mut cmsg_buf = AlignedCmsgBuf::<{ CMSG_RIGHTS_SPACE * 4 + 32 }>::uninit();
+        let mut msg = make_empty_msghdr();
+        msg.msg_iov = iov.as_mut_ptr();
+        #[cfg(target_os = "linux")]
+        {
+            msg.msg_iovlen = 1;
+            msg.msg_control = cmsg_buf.as_mut_ptr().cast::<c_void>();
+            msg.msg_controllen = cmsg_buf.len();
+        }
+        #[cfg(target_os = "macos")]
+        {
+            msg.msg_iovlen = 1;
+            msg.msg_control = cmsg_buf.as_mut_ptr().cast::<c_void>();
+            msg.msg_controllen = u32::try_from(cmsg_buf.len()).unwrap_or(0);
+        }
+
         // SAFETY: `fd` is open and `msg` points to valid `buf` and `cmsg_buf`.
         let n = unsafe { recvmsg(fd.as_raw_fd(), &mut msg, 0) };
         if n >= 0 {
             let ctrl_len = usize::try_from(msg.msg_controllen).unwrap_or(0);
-            extract_scm_rights(&cmsg_buf, ctrl_len.min(cmsg_buf.len()), fds_out);
+            if (msg.msg_flags & os::MSG_CTRUNC) != 0 {
+                let mut partial = Vec::new();
+                extract_scm_rights(
+                    cmsg_buf.as_slice(),
+                    ctrl_len.min(cmsg_buf.len()),
+                    &mut partial,
+                );
+                drop(partial);
+                return Err(Error::from(ErrorKind::InvalidData));
+            }
+            extract_scm_rights(cmsg_buf.as_slice(), ctrl_len.min(cmsg_buf.len()), fds_out);
             return Ok(Some(usize::try_from(n).unwrap_or(0)));
         }
         let err = Error::last_os_error();
@@ -717,6 +768,8 @@ impl ReadOnlyShmView {
             return Err(Error::last_os_error());
         }
         let Some(ptr) = NonNull::new(raw_ptr.cast::<u8>()) else {
+            // SAFETY: `raw_ptr` came from a successful `mmap` call with `len` bytes.
+            let _ = unsafe { munmap(raw_ptr, len) };
             return Err(Error::from(ErrorKind::Other));
         };
         Ok(Self { ptr, len })

@@ -60,9 +60,11 @@ pub trait ClientTransport {
 
     /// Non-blockingly pops the next queued server event frame into `out`.
     ///
-    /// Returns `Some(len)` if an event was copied, or `None` if no buffered event
-    /// is available.
-    fn take_event(&mut self, out: &mut [u8]) -> Option<usize>;
+    /// Returns `Ok(Some(len))` if an event was copied, `Ok(None)` if no
+    /// buffered event is available, `Err(TransportError::TooLarge)` without
+    /// consuming the queued event if `out` is smaller than the next event, or
+    /// `Err(TransportError::Closed)` after disconnect or timeout.
+    fn take_event(&mut self, out: &mut [u8]) -> Result<Option<usize>, TransportError>;
 
     /// Waits until at least one server event is readable, `deadline` expires, or
     /// the peer closes.

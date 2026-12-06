@@ -27,6 +27,7 @@ const KIND_SERVER_ACK: u8 = 6;
 const KIND_CANCEL: u8 = 7;
 
 const FLAG_HAS_FD: u8 = 1;
+const DEFAULT_BLOCKING_SEND_TIMEOUT_MS: c_int = 5_000;
 
 static NEXT_HOST_TRANSPORT_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -153,18 +154,28 @@ impl HostClientTransport {
         hdr
     }
 
-    fn send_client_ack_if_needed(&mut self) -> Result<(), TransportError> {
-        if self.events_taken <= self.last_acked_events_taken {
+    fn try_send_client_ack_if_needed(&mut self) -> Result<(), TransportError> {
+        if self.events_taken <= self.last_acked_events_taken || self.peer_eof {
             return Ok(());
         }
         let hdr = Self::encode_header(KIND_CLIENT_ACK, 0, 0, self.events_taken);
-        if send_frame_msg(self.stream.as_fd(), &hdr, &[], None).is_err() {
-            self.closed = true;
-            return Err(TransportError::Closed);
+        match send_frame_msg(self.stream.as_fd(), &hdr, &[], None, None) {
+            Ok(()) => {
+                self.last_acked_events_taken = self.events_taken;
+                self.messages_sent = self.messages_sent.saturating_add(1);
+                Ok(())
+            }
+            Err(err) if err.kind() == ErrorKind::WouldBlock => Ok(()),
+            Err(_) => {
+                self.peer_eof = true;
+                if self.inbound_events.is_empty() {
+                    self.closed = true;
+                    Err(TransportError::Closed)
+                } else {
+                    Ok(())
+                }
+            }
         }
-        self.last_acked_events_taken = self.events_taken;
-        self.messages_sent = self.messages_sent.saturating_add(1);
-        Ok(())
     }
 
     fn drain_inbound_nonblocking(&mut self) {
@@ -217,6 +228,7 @@ impl HostClientTransport {
                 _ => false,
             };
             if !valid_kind || !valid_flags || !valid_len {
+                self.closed = true;
                 self.peer_eof = true;
                 self.read_buf.clear();
                 break;
@@ -234,6 +246,7 @@ impl HostClientTransport {
             match kind {
                 KIND_REPLY => {
                     if self.pending_reply.is_some() {
+                        self.closed = true;
                         self.peer_eof = true;
                         self.read_buf.clear();
                         break;
@@ -299,18 +312,32 @@ impl ClientTransport for HostClientTransport {
             }
             None => None,
         };
-        if let Some(dl) = deadline
-            && (self.clock)() >= dl
-        {
-            self.closed = true;
-            return Err(TransportError::Timeout);
-        }
+        let send_wait_ms = match deadline {
+            Some(dl) => match self.timeout_ms_until(Some(dl)) {
+                Some(ms) => ms,
+                None => {
+                    self.closed = true;
+                    return Err(TransportError::Timeout);
+                }
+            },
+            None => DEFAULT_BLOCKING_SEND_TIMEOUT_MS,
+        };
 
         let flags = if attach_fd.is_some() { FLAG_HAS_FD } else { 0 };
         let hdr = Self::encode_header(KIND_CALL, flags, frame.len(), self.events_taken);
-        if send_frame_msg(self.stream.as_fd(), &hdr, frame, attach_fd).is_err() {
+        if let Err(err) = send_frame_msg(
+            self.stream.as_fd(),
+            &hdr,
+            frame,
+            attach_fd,
+            Some(send_wait_ms),
+        ) {
             self.closed = true;
-            return Err(TransportError::Closed);
+            return Err(if err.kind() == ErrorKind::TimedOut {
+                TransportError::Timeout
+            } else {
+                TransportError::Closed
+            });
         }
         self.last_acked_events_taken = self.events_taken;
         self.requests_sent = self.requests_sent.saturating_add(1);
@@ -394,9 +421,16 @@ impl ClientTransport for HostClientTransport {
         }
 
         let hdr = Self::encode_header(KIND_QUEUED, 0, frame.len(), self.events_taken);
-        if send_frame_msg(self.stream.as_fd(), &hdr, frame, None).is_err() {
+        if let Err(err) = send_frame_msg(self.stream.as_fd(), &hdr, frame, None, None) {
+            if err.kind() == ErrorKind::WouldBlock {
+                return Err(TransportError::QueueFull);
+            }
             self.closed = true;
-            return Err(TransportError::Closed);
+            return Err(if err.kind() == ErrorKind::TimedOut {
+                TransportError::Timeout
+            } else {
+                TransportError::Closed
+            });
         }
         self.last_acked_events_taken = self.events_taken;
         self.requests_sent = self.requests_sent.saturating_add(1);
@@ -404,29 +438,48 @@ impl ClientTransport for HostClientTransport {
         Ok(())
     }
 
-    fn take_event(&mut self, out: &mut [u8]) -> Option<usize> {
-        self.drain_inbound_nonblocking();
-        let next_len = self.inbound_events.front()?.len();
-        if next_len > out.len() {
-            return None;
-        }
-        let ev = self.inbound_events.pop_front()?;
-        if let Some(dst) = out.get_mut(..ev.len()) {
-            dst.copy_from_slice(&ev);
-        }
-        self.events_taken = self.events_taken.saturating_add(1);
-        Some(ev.len())
-    }
-
-    fn wait(&mut self, deadline: Option<MonoTime>) -> Result<WaitEnd, TransportError> {
-        if !self.inbound_events.is_empty() {
-            return Ok(WaitEnd::Events);
-        }
+    fn take_event(&mut self, out: &mut [u8]) -> Result<Option<usize>, TransportError> {
         if self.closed {
             return Err(TransportError::Closed);
         }
         self.drain_inbound_nonblocking();
+        if self.closed {
+            return Err(TransportError::Closed);
+        }
+        let Some(next_len) = self.inbound_events.front().map(Vec::len) else {
+            if self.peer_eof {
+                self.closed = true;
+                return Err(TransportError::Closed);
+            }
+            return Ok(None);
+        };
+        if next_len > out.len() {
+            return Err(TransportError::TooLarge);
+        }
+        let Some(ev) = self.inbound_events.pop_front() else {
+            return Ok(None);
+        };
+        if let Some(dst) = out.get_mut(..ev.len()) {
+            dst.copy_from_slice(&ev);
+        }
+        self.events_taken = self.events_taken.saturating_add(1);
+        Ok(Some(ev.len()))
+    }
+
+    fn wait(&mut self, deadline: Option<MonoTime>) -> Result<WaitEnd, TransportError> {
+        if self.closed {
+            return Err(TransportError::Closed);
+        }
         if !self.inbound_events.is_empty() {
+            let _ = self.try_send_client_ack_if_needed();
+            return Ok(WaitEnd::Events);
+        }
+        self.drain_inbound_nonblocking();
+        if self.closed {
+            return Err(TransportError::Closed);
+        }
+        if !self.inbound_events.is_empty() {
+            let _ = self.try_send_client_ack_if_needed();
             return Ok(WaitEnd::Events);
         }
         if self.peer_eof {
@@ -434,11 +487,14 @@ impl ClientTransport for HostClientTransport {
             return Err(TransportError::Closed);
         }
 
-        self.send_client_ack_if_needed()?;
+        self.try_send_client_ack_if_needed()?;
 
         if self.step_hook.is_some() {
             self.run_step_hook();
             self.drain_inbound_nonblocking();
+            if self.closed {
+                return Err(TransportError::Closed);
+            }
             if !self.inbound_events.is_empty() {
                 return Ok(WaitEnd::Events);
             }
@@ -447,8 +503,8 @@ impl ClientTransport for HostClientTransport {
                 return Err(TransportError::Closed);
             }
             return match deadline {
-                Some(_) => Ok(WaitEnd::Deadline),
-                None => Ok(WaitEnd::Idle),
+                Some(dl) if (self.clock)() >= dl => Ok(WaitEnd::Deadline),
+                Some(_) | None => Ok(WaitEnd::Idle),
             };
         }
 
@@ -460,6 +516,9 @@ impl ClientTransport for HostClientTransport {
                 Ok(0) => return Ok(WaitEnd::Deadline),
                 Ok(revents) => {
                     self.drain_inbound_nonblocking();
+                    if self.closed {
+                        return Err(TransportError::Closed);
+                    }
                     if !self.inbound_events.is_empty() {
                         return Ok(WaitEnd::Events);
                     }

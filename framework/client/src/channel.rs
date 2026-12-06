@@ -325,13 +325,24 @@ impl ClientTransport for ChannelTransport {
         Ok(())
     }
 
-    fn take_event(&mut self, out: &mut [u8]) -> Option<usize> {
-        let _ = self.sync_and_pull();
-        let next_len = self.inbound_events.front()?.len();
-        if next_len > out.len() {
-            return None;
+    fn take_event(&mut self, out: &mut [u8]) -> Result<Option<usize>, TransportError> {
+        if self.closed {
+            return Err(TransportError::Closed);
         }
-        let ev = self.inbound_events.pop_front()?;
+        let server_closed = self.sync_and_pull()?;
+        let Some(next_len) = self.inbound_events.front().map(Vec::len) else {
+            if server_closed {
+                self.closed = true;
+                return Err(TransportError::Closed);
+            }
+            return Ok(None);
+        };
+        if next_len > out.len() {
+            return Err(TransportError::TooLarge);
+        }
+        let Some(ev) = self.inbound_events.pop_front() else {
+            return Ok(None);
+        };
         if let Some(dst) = out.get_mut(..ev.len()) {
             dst.copy_from_slice(&ev);
         }
@@ -339,7 +350,7 @@ impl ClientTransport for ChannelTransport {
         if let Ok(mut st) = self.shared.lock() {
             st.events_taken_acked = st.events_taken_acked.max(self.events_taken);
         }
-        Some(ev.len())
+        Ok(Some(ev.len()))
     }
 
     fn wait(&mut self, deadline: Option<MonoTime>) -> Result<WaitEnd, TransportError> {
@@ -366,11 +377,8 @@ impl ClientTransport for ChannelTransport {
         }
 
         match deadline {
-            Some(dl) => {
-                let _ = dl >= (self.clock)();
-                Ok(WaitEnd::Deadline)
-            }
-            None => Ok(WaitEnd::Idle),
+            Some(dl) if (self.clock)() >= dl => Ok(WaitEnd::Deadline),
+            Some(_) | None => Ok(WaitEnd::Idle),
         }
     }
 

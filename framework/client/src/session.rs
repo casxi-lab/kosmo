@@ -592,10 +592,26 @@ impl<T: ClientTransport> ClientSession<T> {
     /// Drains all buffered wire events from the transport, handles `Ping` / `Buffer.Released` /
     /// stale-epoch filtering, and returns the count of newly queued [`ClientEvent`]s.
     pub fn drain_events(&mut self) -> Result<usize, ClientError> {
+        if self.closed {
+            return Err(ClientError::Closed);
+        }
         let mut frame = [0_u8; MAX_FRAME];
         let mut added = 0_usize;
 
-        while let Some(len) = self.transport.take_event(&mut frame) {
+        loop {
+            let len = match self.transport.take_event(&mut frame) {
+                Ok(Some(len)) => len,
+                Ok(None) => break,
+                Err(err) => {
+                    if matches!(err, TransportError::Closed | TransportError::Timeout) {
+                        self.closed = true;
+                    }
+                    if added > 0 && matches!(err, TransportError::Closed) {
+                        return Ok(added);
+                    }
+                    return Err(ClientError::from(err));
+                }
+            };
             let wire = &frame[..len];
             match decode_event(wire, &self.table) {
                 Ok(decoded) => {
@@ -716,7 +732,14 @@ impl<T: ClientTransport> ClientSession<T> {
 
     /// Waits for new application-facing events up to `deadline`.
     pub fn wait_events(&mut self, deadline: Option<MonoTime>) -> Result<WaitEnd, ClientError> {
-        let _ = self.drain_events()?;
+        if !self.closed
+            && let Err(err) = self.drain_events()
+        {
+            if !self.events.is_empty() {
+                return Ok(WaitEnd::Events);
+            }
+            return Err(err);
+        }
         if !self.events.is_empty() {
             return Ok(WaitEnd::Events);
         }
@@ -728,17 +751,24 @@ impl<T: ClientTransport> ClientSession<T> {
             let end = match self.transport.wait(deadline) {
                 Ok(end) => end,
                 Err(err) => {
-                    let _ = self.drain_events()?;
+                    if !self.closed {
+                        let _ = self.drain_events();
+                    }
                     if !self.events.is_empty() {
                         return Ok(WaitEnd::Events);
                     }
-                    if matches!(err, TransportError::Closed) {
+                    if matches!(err, TransportError::Closed | TransportError::Timeout) {
                         self.closed = true;
                     }
                     return Err(ClientError::from(err));
                 }
             };
-            let _ = self.drain_events()?;
+            if let Err(err) = self.drain_events() {
+                if !self.events.is_empty() {
+                    return Ok(WaitEnd::Events);
+                }
+                return Err(err);
+            }
             if !self.events.is_empty() {
                 return Ok(WaitEnd::Events);
             }

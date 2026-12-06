@@ -2117,8 +2117,9 @@ fn binary_roots(tree: &Tree, dir: &str, table: &Table) -> Vec<String> {
     roots
 }
 
-/// Checks `#![forbid(unsafe_code)]` on normal crates and `#![deny(unsafe_code)]`
-/// plus module-scoped unsafe confinement on host-transport boundary crates.
+/// Checks `#![forbid(unsafe_code)]` on normal crates, `#![deny(unsafe_code)]`
+/// plus module-scoped unsafe confinement on host-transport boundary crates, and
+/// rejects `unsafe` or `allow(unsafe_code)` in integration tests (`tests/`).
 fn check_unsafe_code(tree: &Tree, place: Place, table: &Table, problems: &mut Problems) {
     let (name, krate) = (place.name, place.krate);
     let allowed_modules = UNSAFE_BOUNDARY_CRATES
@@ -2158,21 +2159,14 @@ fn check_unsafe_code(tree: &Tree, place: Place, table: &Table, problems: &mut Pr
             }
         }
         let src = format!("{}/src", krate.path);
-        for (path, text) in tree.texts().filter(|(path, _)| is_rust_under(path, &src)) {
-            if allowed.contains(&path) {
-                continue;
-            }
-            let Ok(stream) = source::tokens(text) else {
-                continue;
-            };
-            let mut found = Vec::new();
-            source::unsafe_uses(stream, &mut found);
-            for (line, kind) in found {
-                problems.insert(format!(
-                    "{path}:{line}: only the host-transport modules of {name} may use {kind}"
-                ));
-            }
-        }
+        let tests_dir = format!("{}/tests", krate.path);
+        scan_unsafe_under(
+            tree,
+            &[src.as_str(), tests_dir.as_str()],
+            allowed,
+            &format!("only the host-transport modules of {name} may use"),
+            problems,
+        );
         return;
     }
 
@@ -2194,6 +2188,39 @@ fn check_unsafe_code(tree: &Tree, place: Place, table: &Table, problems: &mut Pr
             problems.insert(format!(
                 "{bin}: the binary root of {name} must have #![forbid(unsafe_code)]"
             ));
+        }
+    }
+    let tests_dir = format!("{}/tests", krate.path);
+    scan_unsafe_under(
+        tree,
+        &[tests_dir.as_str()],
+        &[],
+        &format!("integration tests of {name} may not use"),
+        problems,
+    );
+}
+
+fn scan_unsafe_under(
+    tree: &Tree,
+    dirs: &[&str],
+    allowed: &[&str],
+    reason: &str,
+    problems: &mut Problems,
+) {
+    for (path, text) in tree
+        .texts()
+        .filter(|(path, _)| dirs.iter().any(|dir| is_rust_under(path, dir)))
+    {
+        if allowed.contains(&path) {
+            continue;
+        }
+        let Ok(stream) = source::tokens(text) else {
+            continue;
+        };
+        let mut found = Vec::new();
+        source::unsafe_uses(stream, &mut found);
+        for (line, kind) in found {
+            problems.insert(format!("{path}:{line}: {reason} {kind}"));
         }
     }
 }

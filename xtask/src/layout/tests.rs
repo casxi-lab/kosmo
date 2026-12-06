@@ -4479,6 +4479,24 @@ fn unsafe_code_in_unauthorized_module_of_host_transport_crate_is_rejected() {
 }
 
 #[test]
+fn unsafe_code_in_integration_tests_of_normal_crate_is_rejected() {
+    let found = problems_with(|files| {
+        files.insert(
+            "framework/render/tests/bad_unsafe.rs".to_string(),
+            "#[allow(unsafe_code, reason = \"tests must not use unsafe\")]\n#[test]\nfn t() {\n    unsafe {}\n}\n"
+                .to_string(),
+        );
+    });
+    assert_eq!(
+        found,
+        [
+            "framework/render/tests/bad_unsafe.rs:1: integration tests of kosmo-render may not use allow(unsafe_code)",
+            "framework/render/tests/bad_unsafe.rs:4: integration tests of kosmo-render may not use unsafe",
+        ]
+    );
+}
+
+#[test]
 fn rejects_sleeps_and_wall_clock_reads_in_tests() {
     let path = "framework/math-model/tests/wait.rs";
     let found = problems_with(|files| {

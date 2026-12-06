@@ -15,7 +15,9 @@ use kosmo_server::{
 };
 use kosmo_types::{HidUsage, MonoTime};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
-use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SendFlags, recvmsg, send};
+use rustix::net::{
+    RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags, SendFlags, recvmsg, send,
+};
 
 use crate::host::{
     DisplayDeviceConfig, HeadlessDisplayDevice, HeadlessInputDevice, HeadlessStopPort,
@@ -104,10 +106,18 @@ impl WakeHandle {
     }
 }
 
+struct PendingFd {
+    chunk_start: u64,
+    _chunk_end: u64,
+    fd: OwnedFd,
+}
+
 struct HostConnState {
     stream: UnixStream,
     read_buf: Vec<u8>,
-    pending_fds: VecDeque<OwnedFd>,
+    bytes_received: u64,
+    bytes_parsed: u64,
+    pending_fds: VecDeque<PendingFd>,
     inbound_calls: VecDeque<(Vec<u8>, Option<HostMemory>)>,
     inbound_queued: VecDeque<Vec<u8>>,
     events_taken: u64,
@@ -129,6 +139,8 @@ impl HostConnState {
         Self {
             stream,
             read_buf: Vec::new(),
+            bytes_received: 0,
+            bytes_parsed: 0,
             pending_fds: VecDeque::new(),
             inbound_calls: VecDeque::new(),
             inbound_queued: VecDeque::new(),
@@ -588,19 +600,39 @@ fn read_and_parse_conn(c: &mut HostConnState, inbound_queued_capacity: usize) ->
         let mut ancillary = RecvAncillaryBuffer::new(&mut cmsg_space);
         match recvmsg(&c.stream, &mut iov, &mut ancillary, RecvFlags::empty()) {
             Ok(msg) => {
-                for item in ancillary.drain() {
-                    if let RecvAncillaryMessage::ScmRights(fds) = item {
-                        for fd in fds {
-                            c.pending_fds.push_back(fd);
-                        }
+                if msg.flags.contains(ReturnFlags::CTRUNC) {
+                    for item in ancillary.drain() {
+                        drop(item);
                     }
+                    c.peer_closed = true;
+                    c.clear_inbound();
+                    return parsed_count;
                 }
                 if msg.bytes == 0 {
+                    for item in ancillary.drain() {
+                        drop(item);
+                    }
                     c.peer_closed = true;
                     break;
                 }
+                let chunk_start = c.bytes_received;
                 if let Some(chunk) = buf.get(..msg.bytes) {
                     c.read_buf.extend_from_slice(chunk);
+                    c.bytes_received = c
+                        .bytes_received
+                        .saturating_add(u64::try_from(chunk.len()).unwrap_or(u64::MAX));
+                }
+                let chunk_end = c.bytes_received;
+                for item in ancillary.drain() {
+                    if let RecvAncillaryMessage::ScmRights(fds) = item {
+                        for fd in fds {
+                            c.pending_fds.push_back(PendingFd {
+                                chunk_start,
+                                _chunk_end: chunk_end,
+                                fd,
+                            });
+                        }
+                    }
                 }
             }
             Err(e) if e == rustix::io::Errno::AGAIN => break,
@@ -644,32 +676,46 @@ fn read_and_parse_conn(c: &mut HostConnState, inbound_queued_capacity: usize) ->
             break;
         }
 
+        let frame_end = c
+            .bytes_parsed
+            .saturating_add(u64::try_from(total_len).unwrap_or(u64::MAX));
+        let mut frame_fds = Vec::new();
+        while let Some(front) = c.pending_fds.front() {
+            if front.chunk_start < frame_end {
+                if let Some(pfd) = c.pending_fds.pop_front() {
+                    frame_fds.push(pfd.fd);
+                }
+            } else {
+                break;
+            }
+        }
+
         let payload = c.read_buf[TRANSPORT_HEADER_LEN..total_len].to_vec();
         c.read_buf.drain(..total_len);
+        c.bytes_parsed = frame_end;
         c.events_taken = c.events_taken.max(count);
         parsed_count = parsed_count.saturating_add(1);
 
         match kind {
             KIND_CALL => {
-                if c.inbound_calls.len() >= C_R {
+                if c.inbound_calls.len().saturating_add(c.inbound_queued.len()) >= C_R {
                     c.peer_closed = true;
                     c.clear_inbound();
                     break;
                 }
                 if flags == FLAG_HAS_FD {
-                    if c.pending_fds.len() != 1 {
+                    if frame_fds.len() != 1 {
                         c.peer_closed = true;
                         c.clear_inbound();
                         break;
                     }
-                    let mem = c
-                        .pending_fds
-                        .pop_front()
+                    let mem = frame_fds
+                        .pop()
                         .and_then(|fd| ReadOnlyMapping::from_fd(fd, 1).ok())
                         .map(|mapping| HostMemory { mapping });
                     c.inbound_calls.push_back((payload, mem));
                 } else {
-                    if !c.pending_fds.is_empty() {
+                    if !frame_fds.is_empty() {
                         c.peer_closed = true;
                         c.clear_inbound();
                         break;
@@ -678,14 +724,17 @@ fn read_and_parse_conn(c: &mut HostConnState, inbound_queued_capacity: usize) ->
                 }
             }
             KIND_QUEUED => {
-                if !c.pending_fds.is_empty() || c.inbound_queued.len() >= inbound_queued_capacity {
+                if !frame_fds.is_empty()
+                    || c.inbound_calls.len().saturating_add(c.inbound_queued.len())
+                        >= inbound_queued_capacity.min(C_R)
+                {
                     c.peer_closed = true;
                     c.clear_inbound();
                     break;
                 }
                 c.inbound_queued.push_back(payload);
             }
-            KIND_CLIENT_ACK if !c.pending_fds.is_empty() => {
+            KIND_CLIENT_ACK if !frame_fds.is_empty() => {
                 c.peer_closed = true;
                 c.clear_inbound();
                 break;
@@ -905,5 +954,126 @@ impl ServerHost for HostServerHost {
             transport: &mut self.transport,
             stop_port: &mut self.stop_port,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::IoSlice;
+    use std::os::fd::AsFd;
+
+    use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, sendmsg};
+
+    use super::*;
+
+    fn encode_client_frame(kind: u8, flags: u8, payload: &[u8], count: u64) -> Vec<u8> {
+        let mut out = Vec::with_capacity(TRANSPORT_HEADER_LEN + payload.len());
+        out.push(kind);
+        out.push(flags);
+        out.extend_from_slice(&u16::try_from(payload.len()).unwrap().to_le_bytes());
+        out.extend_from_slice(&count.to_le_bytes());
+        out.extend_from_slice(payload);
+        out
+    }
+
+    fn send_with_fds(stream: &UnixStream, bytes: &[u8], fds: &[BorrowedFd<'_>]) {
+        let iov = [IoSlice::new(bytes)];
+        if fds.is_empty() {
+            let mut empty = SendAncillaryBuffer::default();
+            sendmsg(stream, &iov, &mut empty, SendFlags::empty()).unwrap();
+            return;
+        }
+        let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(4))];
+        let mut anc = SendAncillaryBuffer::new(&mut space);
+        assert!(anc.push(SendAncillaryMessage::ScmRights(fds)));
+        sendmsg(stream, &iov, &mut anc, SendFlags::empty()).unwrap();
+    }
+
+    #[test]
+    fn pipelined_non_fd_and_fd_frames_associate_by_chunk_span() {
+        let (client, server) = UnixStream::pair().unwrap();
+        server.set_nonblocking(true).unwrap();
+        let mut conn = HostConnState::new(server);
+
+        let (r1, _w1) = UnixStream::pair().unwrap();
+        let (r2, _w2) = UnixStream::pair().unwrap();
+
+        let q1 = encode_client_frame(KIND_QUEUED, 0, b"queued-first", 0);
+        let c1 = encode_client_frame(KIND_CALL, FLAG_HAS_FD, b"call-fd-1", 0);
+        let c2 = encode_client_frame(KIND_CALL, FLAG_HAS_FD, b"call-fd-2", 0);
+
+        send_with_fds(&client, &q1, &[]);
+        send_with_fds(&client, &c1, &[r1.as_fd()]);
+        send_with_fds(&client, &c2, &[r2.as_fd()]);
+
+        let parsed = read_and_parse_conn(&mut conn, C_R);
+        assert_eq!(parsed, 3);
+        assert!(!conn.peer_closed);
+        assert_eq!(conn.inbound_queued.len(), 1);
+        assert_eq!(conn.inbound_queued[0], b"queued-first");
+        assert_eq!(conn.inbound_calls.len(), 2);
+        assert_eq!(conn.inbound_calls[0].0, b"call-fd-1");
+        assert_eq!(conn.inbound_calls[1].0, b"call-fd-2");
+    }
+
+    #[test]
+    fn fd_attached_to_non_fd_frame_closes_connection() {
+        let (client, server) = UnixStream::pair().unwrap();
+        server.set_nonblocking(true).unwrap();
+        let mut conn = HostConnState::new(server);
+        let (r1, _w1) = UnixStream::pair().unwrap();
+
+        let q1 = encode_client_frame(KIND_QUEUED, 0, b"bad-queued", 0);
+        send_with_fds(&client, &q1, &[r1.as_fd()]);
+
+        let _ = read_and_parse_conn(&mut conn, C_R);
+        assert!(conn.peer_closed);
+        assert!(conn.inbound_queued.is_empty());
+        assert!(conn.inbound_calls.is_empty());
+    }
+
+    #[test]
+    fn flag_has_fd_with_zero_or_multiple_fds_closes_connection() {
+        let (client1, server1) = UnixStream::pair().unwrap();
+        server1.set_nonblocking(true).unwrap();
+        let mut conn1 = HostConnState::new(server1);
+        let missing_fd = encode_client_frame(KIND_CALL, FLAG_HAS_FD, b"missing", 0);
+        send_with_fds(&client1, &missing_fd, &[]);
+        let _ = read_and_parse_conn(&mut conn1, C_R);
+        assert!(conn1.peer_closed);
+
+        let (client2, server2) = UnixStream::pair().unwrap();
+        server2.set_nonblocking(true).unwrap();
+        let mut conn2 = HostConnState::new(server2);
+        let (r1, _w1) = UnixStream::pair().unwrap();
+        let (r2, _w2) = UnixStream::pair().unwrap();
+        let two_fds = encode_client_frame(KIND_CALL, FLAG_HAS_FD, b"two", 0);
+        send_with_fds(&client2, &two_fds, &[r1.as_fd(), r2.as_fd()]);
+        let _ = read_and_parse_conn(&mut conn2, C_R);
+        assert!(conn2.peer_closed);
+    }
+
+    #[test]
+    fn inbound_calls_plus_queued_bounded_by_c_r() {
+        let (client, server) = UnixStream::pair().unwrap();
+        server.set_nonblocking(true).unwrap();
+        let mut conn = HostConnState::new(server);
+
+        for i in 0..(C_R / 2) {
+            let f = encode_client_frame(KIND_QUEUED, 0, &[u8::try_from(i).unwrap()], 0);
+            send_with_fds(&client, &f, &[]);
+        }
+        for i in 0..(C_R - C_R / 2) {
+            let f = encode_client_frame(KIND_CALL, 0, &[u8::try_from(i).unwrap()], 0);
+            send_with_fds(&client, &f, &[]);
+        }
+        let parsed = read_and_parse_conn(&mut conn, C_R);
+        assert_eq!(parsed, u64::try_from(C_R).unwrap());
+        assert!(!conn.peer_closed);
+
+        let extra = encode_client_frame(KIND_CALL, 0, b"overflow", 0);
+        send_with_fds(&client, &extra, &[]);
+        let _ = read_and_parse_conn(&mut conn, C_R);
+        assert!(conn.peer_closed);
     }
 }

@@ -7,7 +7,7 @@ use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
-use kosmo_proto::{C_E, C_R, MAX_FRAME};
+use kosmo_proto::{C_R, MAX_FRAME};
 use kosmo_types::{MAX_BUFFER_BYTES, MonoTime};
 
 use crate::channel::{ChannelServerEnd, ChannelServerMemory, ChannelTransport};
@@ -167,11 +167,18 @@ impl ConformanceRig for ChannelRig {
     }
 }
 
+struct MockPendingFd {
+    chunk_start: u64,
+    fd: OwnedFd,
+}
+
 /// Minimal in-process mock server peer over `UnixStream::pair()` driving [`HostClientTransport`].
 pub struct HostMockServer {
     stream: Option<UnixStream>,
     read_buf: Vec<u8>,
-    pending_fds: VecDeque<OwnedFd>,
+    bytes_received: u64,
+    bytes_parsed: u64,
+    pending_fds: VecDeque<MockPendingFd>,
     inbound_calls: VecDeque<(Vec<u8>, Option<OwnedFd>)>,
     inbound_queued: VecDeque<Vec<u8>>,
     events_taken: u64,
@@ -186,6 +193,8 @@ impl HostMockServer {
         Self {
             stream: Some(stream),
             read_buf: Vec::new(),
+            bytes_received: 0,
+            bytes_parsed: 0,
             pending_fds: VecDeque::new(),
             inbound_calls: VecDeque::new(),
             inbound_queued: VecDeque::new(),
@@ -212,11 +221,16 @@ impl HostMockServer {
                     break;
                 }
                 Ok(Some(n)) => {
-                    for fd in fds.drain(..) {
-                        self.pending_fds.push_back(fd);
-                    }
+                    let chunk_start = self.bytes_received;
                     if let Some(chunk) = buf.get(..n) {
                         self.read_buf.extend_from_slice(chunk);
+                        self.bytes_received = self
+                            .bytes_received
+                            .saturating_add(u64::try_from(chunk.len()).unwrap_or(u64::MAX));
+                    }
+                    for fd in fds.drain(..) {
+                        self.pending_fds
+                            .push_back(MockPendingFd { chunk_start, fd });
                     }
                 }
                 Ok(None) => break,
@@ -240,11 +254,26 @@ impl HostMockServer {
                 self.read_buf[10],
                 self.read_buf[11],
             ]);
-            if self.read_buf.len() < HEADER_LEN + len {
+            let total_len = HEADER_LEN + len;
+            if self.read_buf.len() < total_len {
                 break;
             }
-            let payload = self.read_buf[HEADER_LEN..HEADER_LEN + len].to_vec();
-            self.read_buf.drain(..HEADER_LEN + len);
+            let frame_end = self
+                .bytes_parsed
+                .saturating_add(u64::try_from(total_len).unwrap_or(u64::MAX));
+            let mut frame_fds = Vec::new();
+            while let Some(front) = self.pending_fds.front() {
+                if front.chunk_start < frame_end {
+                    if let Some(pfd) = self.pending_fds.pop_front() {
+                        frame_fds.push(pfd.fd);
+                    }
+                } else {
+                    break;
+                }
+            }
+            let payload = self.read_buf[HEADER_LEN..total_len].to_vec();
+            self.read_buf.drain(..total_len);
+            self.bytes_parsed = frame_end;
             if count > self.events_taken {
                 let delta = usize::try_from(count - self.events_taken).unwrap_or(usize::MAX);
                 self.outbound_events_in_flight =
@@ -253,17 +282,27 @@ impl HostMockServer {
             }
             match kind {
                 KIND_CALL => {
-                    let fd = if flags == FLAG_HAS_FD {
-                        self.pending_fds.pop_front()
-                    } else {
+                    let fd = if flags == FLAG_HAS_FD && frame_fds.len() == 1 {
+                        frame_fds.pop()
+                    } else if flags == 0 && frame_fds.is_empty() {
                         None
+                    } else {
+                        self.peer_closed = true;
+                        break;
                     };
                     self.inbound_calls.push_back((payload, fd));
                 }
                 KIND_QUEUED => {
+                    if !frame_fds.is_empty() {
+                        self.peer_closed = true;
+                        break;
+                    }
                     self.inbound_queued.push_back(payload);
                 }
-                KIND_CLIENT_ACK => {}
+                KIND_CLIENT_ACK if !frame_fds.is_empty() => {
+                    self.peer_closed = true;
+                    break;
+                }
                 _ => {}
             }
         }
@@ -278,10 +317,11 @@ impl HostMockServer {
         let len_u16 = u16::try_from(payload.len()).unwrap_or(u16::MAX);
         hdr[2..4].copy_from_slice(&len_u16.to_le_bytes());
         hdr[4..12].copy_from_slice(&self.requests_taken.to_le_bytes());
-        send_frame_msg(stream.as_fd(), &hdr, payload, None).map_err(|_| TransportError::Closed)
+        send_frame_msg(stream.as_fd(), &hdr, payload, None, Some(5_000))
+            .map_err(|_| TransportError::Closed)
     }
 
-    /// Sends raw bytes directly on the server stream (for negative framing checks).
+    /// Sends raw header + payload directly on the server stream (for negative framing checks).
     pub fn send_raw_header(
         &mut self,
         kind: u8,
@@ -297,7 +337,18 @@ impl HostMockServer {
         hdr[1] = flags;
         hdr[2..4].copy_from_slice(&len.to_le_bytes());
         hdr[4..12].copy_from_slice(&self.requests_taken.to_le_bytes());
-        send_frame_msg(stream.as_fd(), &hdr, payload, None).map_err(|_| TransportError::Closed)
+        send_frame_msg(stream.as_fd(), &hdr, payload, None, Some(5_000))
+            .map_err(|_| TransportError::Closed)
+    }
+
+    /// Sends a truncated frame (header claiming `claimed_len` with fewer `payload` bytes).
+    pub fn send_truncated_frame(
+        &mut self,
+        kind: u8,
+        claimed_len: u16,
+        partial_payload: &[u8],
+    ) -> Result<(), TransportError> {
+        self.send_raw_header(kind, 0, claimed_len, partial_payload)
     }
 
     /// Pops the next call frame.
@@ -413,6 +464,11 @@ impl HostPipeRig {
         self.server.lock().ok().map(|mut g| f(&mut g))
     }
 
+    /// Consumes the rig and returns the inner [`HostClientTransport`] and shared [`HostMockServer`].
+    pub fn into_parts(self) -> (HostClientTransport, Arc<std::sync::Mutex<HostMockServer>>) {
+        (self.client, self.server)
+    }
+
     /// Creates a separate unconnected-pair client transport for foreign-memory checks.
     pub fn foreign_transport(&self) -> Result<HostClientTransport, String> {
         let (c, _s) = UnixStream::pair().map_err(|e| format!("pair failed: {e}"))?;
@@ -505,65 +561,132 @@ impl ConformanceRig for HostPipeRig {
     }
 }
 
-/// `CT01`: Synchronous `call`/`reply` round-trip and small-reply-buffer `TooLarge` check.
-pub fn ct01_sync_call_reply<R: ConformanceRig>(
+/// `CT01`: `create_memory`/`memory_mut` zero-init + read/write round-trip and negative bounds.
+pub fn ct01_memory_allocation_and_view<R: ConformanceRig>(
     rig: &mut R,
-    setup_echo: impl FnOnce(&mut R),
-) -> ConformanceResult {
-    setup_echo(rig);
-    let mut reply = [0_u8; MAX_FRAME];
-    let dl = MonoTime::from_nanos(rig.now().as_nanos() + 1_000_000_000);
-    let n = rig
-        .client_mut()
-        .call(b"hello-ct01", None, &mut reply, Some(dl))
-        .map_err(|e| format!("ct01 call failed: {e:?}"))?;
-    check(
-        &reply[..n] == b"reply:hello-ct01",
-        "ct01 reply bytes mismatch",
-    )?;
-
-    let mut tiny = [0_u8; 4];
-    let err = rig
-        .client_mut()
-        .call(b"second", None, &mut tiny, Some(dl))
-        .err();
-    check(
-        err == Some(TransportError::TooLarge),
-        "ct01 small reply buffer should return TooLarge",
-    )
-}
-
-/// `CT02`: Shared memory `create_memory`, `memory_mut`, `call` attachment, server read, and foreign/empty rejection.
-pub fn ct02_shared_memory_attachment<R: ConformanceRig>(
-    rig: &mut R,
-    setup_handler: impl FnOnce(&mut R),
-    mut foreign_mem: <R::Client as ClientTransport>::Memory,
+    foreign_mem: &mut <R::Client as ClientTransport>::Memory,
 ) -> ConformanceResult {
     check(
         rig.client_mut().create_memory(0).err() == Some(TransportError::InvalidMemory),
-        "ct02 zero-byte memory should return InvalidMemory",
+        "ct01 zero-byte memory should return InvalidMemory",
     )?;
     check(
         rig.client_mut()
             .create_memory(usize::try_from(MAX_BUFFER_BYTES).unwrap_or(usize::MAX) + 1)
             .err()
             == Some(TransportError::TooLarge),
-        "ct02 oversized memory should return TooLarge",
+        "ct01 oversized memory should return TooLarge",
     )?;
     check(
-        rig.client_mut().memory_mut(&mut foreign_mem).err() == Some(TransportError::InvalidMemory),
-        "ct02 foreign memory should fail memory_mut",
+        rig.client_mut().memory_mut(foreign_mem).err() == Some(TransportError::InvalidMemory),
+        "ct01 foreign memory should fail memory_mut",
     )?;
 
     let mut mem = rig
         .client_mut()
         .create_memory(4096)
-        .map_err(|e| format!("ct02 create_memory failed: {e:?}"))?;
+        .map_err(|e| format!("ct01 create_memory failed: {e:?}"))?;
+    let slice = rig
+        .client_mut()
+        .memory_mut(&mut mem)
+        .map_err(|e| format!("ct01 memory_mut failed: {e:?}"))?;
+    check(
+        slice.len() == 4096 && slice.iter().all(|&b| b == 0),
+        "ct01 created memory must be zero-initialized",
+    )?;
+    for (idx, b) in slice.iter_mut().enumerate() {
+        *b = u8::try_from((idx * 11 + 5) & 0xff).unwrap_or(0);
+    }
+    let slice_again = rig
+        .client_mut()
+        .memory_mut(&mut mem)
+        .map_err(|e| format!("ct01 second memory_mut failed: {e:?}"))?;
+    check(
+        slice_again
+            .iter()
+            .enumerate()
+            .all(|(idx, &b)| b == u8::try_from((idx * 11 + 5) & 0xff).unwrap_or(0)),
+        "ct01 read/write round-trip mismatch",
+    )
+}
+
+/// `CT02`: Synchronous `call`/reply without memory, oversized request `TooLarge`, empty/unmatched reply.
+pub fn ct02_sync_call_reply_without_memory<R: ConformanceRig>(
+    rig: &mut R,
+    setup_echo: impl FnOnce(&mut R),
+    mut empty_reply_rig: R,
+    setup_empty: impl FnOnce(&mut R),
+    mut unmatched_rig: R,
+) -> ConformanceResult {
+    setup_echo(rig);
+    let oversized = [0x5A_u8; MAX_FRAME + 1];
+    let mut reply = [0_u8; MAX_FRAME];
+    check(
+        rig.client_mut()
+            .call(&oversized, None, &mut reply, None)
+            .err()
+            == Some(TransportError::TooLarge),
+        "ct02 oversized call must return TooLarge",
+    )?;
+    rig.pump_io();
+    check(
+        rig.server_take_call(&mut reply).is_none(),
+        "ct02 oversized call must not be sent to server",
+    )?;
+
+    let dl = MonoTime::from_nanos(rig.now().as_nanos() + 1_000_000_000);
+    let n = rig
+        .client_mut()
+        .call(b"hello-ct02", None, &mut reply, Some(dl))
+        .map_err(|e| format!("ct02 call failed: {e:?}"))?;
+    check(
+        &reply[..n] == b"reply:hello-ct02",
+        "ct02 reply bytes mismatch",
+    )?;
+
+    let mut tiny = [0_u8; 4];
+    check(
+        rig.client_mut()
+            .call(b"second", None, &mut tiny, Some(dl))
+            .err()
+            == Some(TransportError::TooLarge),
+        "ct02 small reply buffer should return TooLarge",
+    )?;
+
+    setup_empty(&mut empty_reply_rig);
+    let empty_n = empty_reply_rig
+        .client_mut()
+        .call(b"empty", None, &mut reply, Some(dl))
+        .map_err(|e| format!("ct02 empty reply call failed: {e:?}"))?;
+    check(empty_n == 0, "ct02 empty reply should return Ok(0)")?;
+
+    unmatched_rig.server_close();
+    let unmatched_err = unmatched_rig
+        .client_mut()
+        .call(b"unmatched", None, &mut reply, None)
+        .err();
+    check(
+        unmatched_err == Some(TransportError::Closed),
+        "ct02 missing reply on closed peer should return Closed without panic",
+    )
+}
+
+/// `CT03`: Synchronous `call` with `ClientMemory`, foreign rejection, and closed peer handling.
+pub fn ct03_call_with_memory<R: ConformanceRig>(
+    rig: &mut R,
+    setup_handler: impl FnOnce(&mut R),
+    foreign_mem: &<R::Client as ClientTransport>::Memory,
+    mut closed_rig: R,
+) -> ConformanceResult {
+    let mut mem = rig
+        .client_mut()
+        .create_memory(4096)
+        .map_err(|e| format!("ct03 create_memory failed: {e:?}"))?;
     {
         let slice = rig
             .client_mut()
             .memory_mut(&mut mem)
-            .map_err(|e| format!("ct02 memory_mut failed: {e:?}"))?;
+            .map_err(|e| format!("ct03 memory_mut failed: {e:?}"))?;
         for (idx, b) in slice.iter_mut().enumerate() {
             *b = u8::try_from((idx * 7 + 3) & 0xff).unwrap_or(0);
         }
@@ -571,93 +694,57 @@ pub fn ct02_shared_memory_attachment<R: ConformanceRig>(
 
     setup_handler(rig);
     let mut reply = [0_u8; MAX_FRAME];
+    check(
+        rig.client_mut()
+            .call(b"foreign", Some(foreign_mem), &mut reply, None)
+            .err()
+            == Some(TransportError::InvalidMemory),
+        "ct03 call with foreign memory must return InvalidMemory",
+    )?;
+
     let n = rig
         .client_mut()
         .call(b"shm-check", Some(&mem), &mut reply, None)
-        .map_err(|e| format!("ct02 call with mem failed: {e:?}"))?;
+        .map_err(|e| format!("ct03 call with mem failed: {e:?}"))?;
     check(
         &reply[..n] == b"shm-ok",
-        "ct02 server should validate shared bytes",
+        "ct03 server should validate shared bytes",
     )?;
 
     let slice = rig
         .client_mut()
         .memory_mut(&mut mem)
-        .map_err(|e| format!("ct02 post-call memory_mut failed: {e:?}"))?;
+        .map_err(|e| format!("ct03 post-call memory_mut failed: {e:?}"))?;
     slice[0] = 0xAA;
     check(
         slice[0] == 0xAA,
-        "ct02 client retains writable mapping after call",
+        "ct03 client retains writable mapping after call",
+    )?;
+
+    let closed_mem = closed_rig
+        .client_mut()
+        .create_memory(256)
+        .map_err(|e| format!("ct03 closed_rig create_memory failed: {e:?}"))?;
+    closed_rig.server_close();
+    let closed_err = closed_rig
+        .client_mut()
+        .call(b"after-close", Some(&closed_mem), &mut reply, None)
+        .err();
+    check(
+        closed_err == Some(TransportError::Closed),
+        "ct03 call with memory on closed peer must return Closed",
     )
 }
 
-/// `CT03`: Asynchronous `send`, server `take_queued`, `post` FIFO events, `take_event`, and `events_taken` Ack.
-pub fn ct03_async_send_and_fifo_events<R: ConformanceRig>(rig: &mut R) -> ConformanceResult {
-    rig.client_mut()
-        .send(b"q1")
-        .map_err(|e| format!("ct03 send q1 failed: {e:?}"))?;
-    rig.client_mut()
-        .send(b"q2")
-        .map_err(|e| format!("ct03 send q2 failed: {e:?}"))?;
-    rig.pump_io();
-
-    let mut buf = [0_u8; MAX_FRAME];
-    let n1 = rig
-        .server_take_queued(&mut buf)
-        .ok_or_else(|| "ct03 missing q1".to_owned())?;
-    check(&buf[..n1] == b"q1", "ct03 q1 mismatch")?;
-    let n2 = rig
-        .server_take_queued(&mut buf)
-        .ok_or_else(|| "ct03 missing q2".to_owned())?;
-    check(&buf[..n2] == b"q2", "ct03 q2 mismatch")?;
-    check(
-        rig.server_take_queued(&mut buf).is_none(),
-        "ct03 extra queued",
-    )?;
-
-    rig.server_post(b"e1")
-        .map_err(|e| format!("ct03 post e1 failed: {e:?}"))?;
-    rig.server_post(b"e2")
-        .map_err(|e| format!("ct03 post e2 failed: {e:?}"))?;
-
-    let dl = MonoTime::from_nanos(rig.now().as_nanos() + 100_000_000);
-    let end = rig
-        .client_mut()
-        .wait(Some(dl))
-        .map_err(|e| format!("ct03 wait failed: {e:?}"))?;
-    check(end == WaitEnd::Events, "ct03 expected WaitEnd::Events")?;
-
-    let e1 = rig
-        .client_mut()
-        .take_event(&mut buf)
-        .ok_or_else(|| "ct03 missing e1".to_owned())?;
-    check(&buf[..e1] == b"e1", "ct03 e1 mismatch")?;
-    let e2 = rig
-        .client_mut()
-        .take_event(&mut buf)
-        .ok_or_else(|| "ct03 missing e2".to_owned())?;
-    check(&buf[..e2] == b"e2", "ct03 e2 mismatch")?;
-    check(
-        rig.client_mut().take_event(&mut buf).is_none(),
-        "ct03 extra event",
-    )?;
-
-    let now = rig.now();
-    let _ = rig.client_mut().wait(Some(now));
-    rig.pump_io();
-    check(
-        rig.server_events_taken() == 2,
-        "ct03 server should observe events_taken == 2 after Ack",
-    )
-}
-
-/// `CT04`: Bounded client outbound queue returns `QueueFull` at `C_R` (`64`) without closing.
-pub fn ct04_client_send_queue_full<R: ConformanceRig>(
+/// `CT04`: Queued `send` strict FIFO ordering (`<= C_R`) and `QueueFull` at `> C_R`.
+pub fn ct04_queued_fifo_and_capacity<R: ConformanceRig>(
     rig: &mut R,
-    drain_and_ack: impl FnOnce(&mut R),
+    drain_and_ack: impl FnOnce(&mut R) -> Vec<Vec<u8>>,
 ) -> ConformanceResult {
     for idx in 0..C_R {
-        let payload = [u8::try_from(idx & 0xff).unwrap_or(0); 8];
+        let mut payload = [0_u8; 8];
+        payload[0] = u8::try_from(idx & 0xff).unwrap_or(0);
+        payload[7] = u8::try_from((idx ^ 0x5A) & 0xff).unwrap_or(0);
         rig.client_mut()
             .send(&payload)
             .map_err(|e| format!("ct04 send {idx} failed: {e:?}"))?;
@@ -668,111 +755,249 @@ pub fn ct04_client_send_queue_full<R: ConformanceRig>(
         "ct04 65th queued send must return QueueFull",
     )?;
 
-    drain_and_ack(rig);
+    let drained = drain_and_ack(rig);
+    check(
+        drained.len() == C_R,
+        "ct04 server must receive all C_R queued frames without loss",
+    )?;
+    for (idx, frame) in drained.iter().enumerate() {
+        let mut expected = [0_u8; 8];
+        expected[0] = u8::try_from(idx & 0xff).unwrap_or(0);
+        expected[7] = u8::try_from((idx ^ 0x5A) & 0xff).unwrap_or(0);
+        check(
+            frame.as_slice() == expected,
+            "ct04 queued frames must arrive in strict FIFO order without overflow frame",
+        )?;
+    }
+
     rig.client_mut()
         .send(b"recovered")
-        .map_err(|e| format!("ct04 post-drain send failed: {e:?}"))
+        .map_err(|e| format!("ct04 post-drain send failed: {e:?}"))?;
+    rig.pump_io();
+    let mut buf = [0_u8; MAX_FRAME];
+    let rec_len = rig
+        .server_take_queued(&mut buf)
+        .ok_or_else(|| "ct04 missing recovered frame".to_owned())?;
+    check(
+        &buf[..rec_len] == b"recovered",
+        "ct04 recovered frame mismatch",
+    )
 }
 
-/// `CT05`: Server event backpressure (`QueueFull`) clears once client calls `take_event` + `wait`.
-pub fn ct05_server_event_backpressure<R: ConformanceRig>(
+/// `CT05`: Event FIFO ordering (`take_event`) and `events_taken` advancement rules.
+pub fn ct05_event_fifo_and_events_taken<R: ConformanceRig>(
     rig: &mut R,
-    cap: usize,
+    setup_echo: impl FnOnce(&mut R),
 ) -> ConformanceResult {
-    for idx in 0..cap {
-        let msg = [u8::try_from(idx & 0xff).unwrap_or(0); 4];
-        rig.server_post(&msg)
-            .map_err(|e| format!("ct05 post {idx} failed: {e:?}"))?;
-    }
+    setup_echo(rig);
     check(
-        rig.server_post(b"too-many").err() == Some(TransportError::QueueFull),
-        "ct05 server post beyond cap must return QueueFull",
+        rig.server_events_taken() == 0,
+        "ct05 initial events_taken must be 0",
+    )?;
+
+    for ev in [b"e1".as_slice(), b"e2".as_slice(), b"e3".as_slice()] {
+        rig.server_post(ev)
+            .map_err(|e| format!("ct05 post failed: {e:?}"))?;
+    }
+
+    let dl = MonoTime::from_nanos(rig.now().as_nanos() + 100_000_000);
+    let end = rig
+        .client_mut()
+        .wait(Some(dl))
+        .map_err(|e| format!("ct05 wait failed: {e:?}"))?;
+    check(end == WaitEnd::Events, "ct05 expected WaitEnd::Events")?;
+    check(
+        rig.server_events_taken() == 0,
+        "ct05 events_taken must remain 0 before take_event",
+    )?;
+
+    let mut rep = [0_u8; MAX_FRAME];
+    let rn = rig
+        .client_mut()
+        .call(b"ping", None, &mut rep, Some(dl))
+        .map_err(|e| format!("ct05 call failed: {e:?}"))?;
+    check(
+        &rep[..rn] == b"pong",
+        "ct05 call reply mismatch while events buffered",
+    )?;
+    check(
+        rig.server_events_taken() == 0,
+        "ct05 events_taken must remain 0 after call/reply without take_event",
     )?;
 
     let mut buf = [0_u8; MAX_FRAME];
+    let mut prev_acked = 0_u64;
+    for expected in [b"e1".as_slice(), b"e2".as_slice(), b"e3".as_slice()] {
+        let len = rig
+            .client_mut()
+            .take_event(&mut buf)
+            .map_err(|e| format!("ct05 take_event error: {e:?}"))?
+            .ok_or_else(|| "ct05 missing event".to_owned())?;
+        check(&buf[..len] == expected, "ct05 event FIFO order mismatch")?;
+        let now = rig.now();
+        let _ = rig.client_mut().wait(Some(now));
+        rig.pump_io();
+        let acked = rig.server_events_taken();
+        check(
+            acked > prev_acked,
+            "ct05 events_taken must advance monotonically",
+        )?;
+        prev_acked = acked;
+    }
+
+    check(
+        rig.client_mut()
+            .take_event(&mut buf)
+            .map_err(|e| format!("ct05 empty take_event err: {e:?}"))?
+            .is_none(),
+        "ct05 empty take_event should return Ok(None)",
+    )?;
+    check(prev_acked == 3, "ct05 final events_taken must equal 3")
+}
+
+/// `CT06`: Reply slot vs event queue demux isolation and server event backpressure (`C_E`).
+pub fn ct06_reply_event_demux_and_backpressure<R: ConformanceRig>(
+    rig: &mut R,
+    cap: usize,
+    setup_interleaved: impl FnOnce(&mut R),
+) -> ConformanceResult {
+    let mut buf = [0_u8; MAX_FRAME];
+    check(
+        rig.client_mut()
+            .take_event(&mut buf)
+            .map_err(|e| format!("ct06 initial empty take_event err: {e:?}"))?
+            .is_none(),
+        "ct06 empty take_event must return Ok(None)",
+    )?;
+
+    rig.server_post(b"ev-before")
+        .map_err(|e| format!("ct06 post ev-before failed: {e:?}"))?;
+    setup_interleaved(rig);
+    let n = rig
+        .client_mut()
+        .call(b"sync-req", None, &mut buf, None)
+        .map_err(|e| format!("ct06 interleaved call failed: {e:?}"))?;
+    check(
+        &buf[..n] == b"sync-rep",
+        "ct06 call must receive reply without consuming buffered events",
+    )?;
+    rig.server_post(b"ev-after")
+        .map_err(|e| format!("ct06 post ev-after failed: {e:?}"))?;
+    let now = rig.now();
+    let _ = rig.client_mut().wait(Some(now));
+
+    for expected in [
+        b"ev-before".as_slice(),
+        b"ev-during".as_slice(),
+        b"ev-after".as_slice(),
+    ] {
+        let len = rig
+            .client_mut()
+            .take_event(&mut buf)
+            .map_err(|e| format!("ct06 take_event err: {e:?}"))?
+            .ok_or_else(|| "ct06 missing interleaved event".to_owned())?;
+        check(&buf[..len] == expected, "ct06 interleaved event mismatch")?;
+    }
+    check(
+        rig.client_mut()
+            .take_event(&mut buf)
+            .map_err(|e| format!("ct06 empty take_event err: {e:?}"))?
+            .is_none(),
+        "ct06 extra event after draining interleaved stream",
+    )?;
+    let now = rig.now();
+    let _ = rig.client_mut().wait(Some(now));
+    rig.pump_io();
+
+    for idx in 0..cap {
+        let msg = [u8::try_from(idx & 0xff).unwrap_or(0); 4];
+        rig.server_post(&msg)
+            .map_err(|e| format!("ct06 backpressure post {idx} failed: {e:?}"))?;
+    }
+    check(
+        rig.server_post(b"too-many").err() == Some(TransportError::QueueFull),
+        "ct06 server post beyond cap must return QueueFull",
+    )?;
+
     let mut drained = 0_usize;
     let now = rig.now();
     let _ = rig.client_mut().wait(Some(now));
-    while rig.client_mut().take_event(&mut buf).is_some() {
+    while rig
+        .client_mut()
+        .take_event(&mut buf)
+        .map_err(|e| format!("ct06 drain backpressure err: {e:?}"))?
+        .is_some()
+    {
         drained += 1;
     }
-    check(drained == cap, "ct05 client should take all posted events")?;
+    check(drained == cap, "ct06 client should take all C_E events")?;
 
     let now = rig.now();
     let _ = rig.client_mut().wait(Some(now));
     rig.pump_io();
     rig.server_post(b"after-ack")
-        .map_err(|e| format!("ct05 post after ack failed: {e:?}"))
+        .map_err(|e| format!("ct06 post after ack failed: {e:?}"))
 }
 
-/// `CT06`: `wait` returns `Events` when buffered, `Deadline` on elapsed timeout, `Idle` when non-blocking.
-pub fn ct06_wait_outcomes<R: ConformanceRig>(
+/// `CT07`: `wait(deadline)` all 3 outcomes (`Events`, `Deadline`, `Idle`).
+pub fn ct07_wait_outcomes<R: ConformanceRig>(
     rig: &mut R,
-    expect_idle_on_none: bool,
+    expect_idle_on_future_and_none: bool,
 ) -> ConformanceResult {
-    let past = rig.now();
-    let dl = MonoTime::from_nanos(past.as_nanos() + 2_000_000);
-    let end_dl = rig
-        .client_mut()
-        .wait(Some(dl))
-        .map_err(|e| format!("ct06 wait deadline failed: {e:?}"))?;
+    let now = rig.now();
+    let past_dl = MonoTime::from_nanos(now.as_nanos().saturating_sub(1));
     check(
-        end_dl == WaitEnd::Deadline,
-        "ct06 wait with no events should return Deadline",
+        rig.client_mut()
+            .wait(Some(now))
+            .map_err(|e| format!("ct07 wait(now) failed: {e:?}"))?
+            == WaitEnd::Deadline,
+        "ct07 wait(Some(now)) when empty must return Deadline immediately",
+    )?;
+    check(
+        rig.client_mut()
+            .wait(Some(past_dl))
+            .map_err(|e| format!("ct07 wait(past) failed: {e:?}"))?
+            == WaitEnd::Deadline,
+        "ct07 wait(Some(past)) when empty must return Deadline immediately",
     )?;
 
-    if expect_idle_on_none {
-        let end_idle = rig
-            .client_mut()
-            .wait(None)
-            .map_err(|e| format!("ct06 wait idle failed: {e:?}"))?;
+    let future_dl = MonoTime::from_nanos(now.as_nanos() + 2_000_000);
+    if expect_idle_on_future_and_none {
         check(
-            end_idle == WaitEnd::Idle,
-            "ct06 non-blocking channel wait(None) should return Idle",
+            rig.client_mut()
+                .wait(Some(future_dl))
+                .map_err(|e| format!("ct07 wait(future) failed: {e:?}"))?
+                == WaitEnd::Idle,
+            "ct07 channel wait(Some(future)) when empty must return Idle",
+        )?;
+        check(
+            rig.client_mut()
+                .wait(None)
+                .map_err(|e| format!("ct07 wait(None) failed: {e:?}"))?
+                == WaitEnd::Idle,
+            "ct07 channel wait(None) when empty must return Idle",
+        )?;
+    } else {
+        check(
+            rig.client_mut()
+                .wait(Some(future_dl))
+                .map_err(|e| format!("ct07 host wait(future) failed: {e:?}"))?
+                == WaitEnd::Deadline,
+            "ct07 host wait(Some(future)) with no events must return Deadline",
         )?;
     }
 
     rig.server_post(b"ping-evt")
-        .map_err(|e| format!("ct06 server_post failed: {e:?}"))?;
+        .map_err(|e| format!("ct07 server_post failed: {e:?}"))?;
     let end_ev = rig
         .client_mut()
-        .wait(Some(dl))
-        .map_err(|e| format!("ct06 wait events failed: {e:?}"))?;
-    check(end_ev == WaitEnd::Events, "ct06 wait should return Events")
+        .wait(Some(future_dl))
+        .map_err(|e| format!("ct07 wait events failed: {e:?}"))?;
+    check(end_ev == WaitEnd::Events, "ct07 wait should return Events")
 }
 
-/// `CT07`: Timeout in `call` returns `Timeout` and permanently marks connection closed.
-pub fn ct07_call_timeout_closes<R: ConformanceRig>(rig: &mut R) -> ConformanceResult {
-    let dl = MonoTime::from_nanos(rig.now().as_nanos() + 2_000_000);
-    let mut reply = [0_u8; MAX_FRAME];
-    let err = rig
-        .client_mut()
-        .call(b"no-reply", None, &mut reply, Some(dl))
-        .err();
-    check(
-        err == Some(TransportError::Timeout),
-        "ct07 call without reply should return Timeout",
-    )?;
-
-    check(
-        rig.client_mut()
-            .call(b"after", None, &mut reply, None)
-            .err()
-            == Some(TransportError::Closed),
-        "ct07 subsequent call must return Closed",
-    )?;
-    check(
-        rig.client_mut().send(b"after").err() == Some(TransportError::Closed),
-        "ct07 subsequent send must return Closed",
-    )?;
-    check(
-        rig.client_mut().wait(None).err() == Some(TransportError::Closed),
-        "ct07 subsequent wait must return Closed",
-    )
-}
-
-/// `CT08`: Oversized outbound frames (`> MAX_FRAME`) return `TooLarge` without corrupting stream.
-pub fn ct08_frame_bounds<R: ConformanceRig>(
+/// `CT08`: `MAX_FRAME` exact round-trip + undersized `take_event` `TooLarge` preserving event.
+pub fn ct08_frame_bounds_and_undersized_event<R: ConformanceRig>(
     rig: &mut R,
     setup_echo: impl FnOnce(&mut R),
 ) -> ConformanceResult {
@@ -796,11 +1021,101 @@ pub fn ct08_frame_bounds<R: ConformanceRig>(
         .client_mut()
         .call(&exact, None, &mut reply, None)
         .map_err(|e| format!("ct08 MAX_FRAME call failed: {e:?}"))?;
-    check(n == 2 && &reply[..2] == b"ok", "ct08 follow-up call failed")
+    check(
+        n == MAX_FRAME && reply == exact,
+        "ct08 MAX_FRAME call/reply round-trip mismatch",
+    )?;
+
+    rig.server_post(&exact)
+        .map_err(|e| format!("ct08 post MAX_FRAME event failed: {e:?}"))?;
+    let now = rig.now();
+    let _ = rig.client_mut().wait(Some(now));
+    let mut small = [0_u8; 64];
+    check(
+        rig.client_mut().take_event(&mut small).err() == Some(TransportError::TooLarge),
+        "ct08 undersized take_event must return Err(TooLarge)",
+    )?;
+    let mut full = [0_u8; MAX_FRAME];
+    let ev_len = rig
+        .client_mut()
+        .take_event(&mut full)
+        .map_err(|e| format!("ct08 retry take_event failed: {e:?}"))?
+        .ok_or_else(|| "ct08 undersized take_event dropped queued event".to_owned())?;
+    check(
+        ev_len == MAX_FRAME && full == exact,
+        "ct08 retried MAX_FRAME event mismatch",
+    )
 }
 
-/// `CT09`: Peer close preserves buffered events for `take_event`, then reports `Closed`.
-pub fn ct09_peer_close_drains_then_closed<R: ConformanceRig>(rig: &mut R) -> ConformanceResult {
+/// `CT08` (Host wire guards): Malformed headers (`kind`, `flags`, `payload_len > MAX_FRAME`) and truncated frames.
+pub fn ct08_host_wire_guards() -> ConformanceResult {
+    let mut rep = [0_u8; MAX_FRAME];
+
+    // 1. Invalid header kind
+    let mut bad_kind = HostPipeRig::with_event_cap(kosmo_proto::C_E)?;
+    bad_kind.set_step_hook(|srv| {
+        let mut buf = [0_u8; MAX_FRAME];
+        if srv.take_call(&mut buf).is_some() {
+            let _ = srv.send_raw_header(99, 0, 0, &[]);
+        }
+    });
+    check(
+        bad_kind.client_mut().call(b"k", None, &mut rep, None).err()
+            == Some(TransportError::Closed),
+        "ct08 invalid header kind must close cleanly",
+    )?;
+
+    // 2. Invalid header flags on server frame
+    let mut bad_flags = HostPipeRig::with_event_cap(kosmo_proto::C_E)?;
+    bad_flags.set_step_hook(|srv| {
+        let mut buf = [0_u8; MAX_FRAME];
+        if srv.take_call(&mut buf).is_some() {
+            let _ = srv.send_raw_header(KIND_REPLY, 1, 2, b"ok");
+        }
+    });
+    check(
+        bad_flags
+            .client_mut()
+            .call(b"f", None, &mut rep, None)
+            .err()
+            == Some(TransportError::Closed),
+        "ct08 invalid header flags must close cleanly",
+    )?;
+
+    // 3. Oversized payload_len > MAX_FRAME in header
+    let mut bad_len = HostPipeRig::with_event_cap(kosmo_proto::C_E)?;
+    bad_len.set_step_hook(|srv| {
+        let mut buf = [0_u8; MAX_FRAME];
+        if srv.take_call(&mut buf).is_some() {
+            let len_u16 = u16::try_from(MAX_FRAME + 1).unwrap_or(u16::MAX);
+            let _ = srv.send_raw_header(KIND_REPLY, 0, len_u16, &[]);
+        }
+    });
+    check(
+        bad_len.client_mut().call(b"l", None, &mut rep, None).err() == Some(TransportError::Closed),
+        "ct08 payload_len > MAX_FRAME must close cleanly",
+    )?;
+
+    // 4. Truncated wire frame followed by peer close
+    let mut trunc = HostPipeRig::with_event_cap(kosmo_proto::C_E)?;
+    trunc.set_step_hook(|srv| {
+        let mut buf = [0_u8; MAX_FRAME];
+        if srv.take_call(&mut buf).is_some() {
+            let _ = srv.send_truncated_frame(KIND_REPLY, 32, b"half");
+            srv.close();
+        }
+    });
+    check(
+        trunc.client_mut().call(b"t", None, &mut rep, None).err() == Some(TransportError::Closed),
+        "ct08 truncated frame must close cleanly without panic",
+    )
+}
+
+/// `CT09`: Peer disconnect drains buffered events then returns `Closed`, and `call` timeout closes connection.
+pub fn ct09_disconnect_and_timeout_close<R: ConformanceRig>(
+    rig: &mut R,
+    mut timeout_rig: R,
+) -> ConformanceResult {
     rig.server_post(b"ev-before-close-1")
         .map_err(|e| format!("ct09 post 1 failed: {e:?}"))?;
     rig.server_post(b"ev-before-close-2")
@@ -821,14 +1136,20 @@ pub fn ct09_peer_close_drains_then_closed<R: ConformanceRig>(rig: &mut R) -> Con
     let n1 = rig
         .client_mut()
         .take_event(&mut buf)
+        .map_err(|e| format!("ct09 take_event 1 err: {e:?}"))?
         .ok_or_else(|| "ct09 missing ev1".to_owned())?;
     check(&buf[..n1] == b"ev-before-close-1", "ct09 ev1 mismatch")?;
     let n2 = rig
         .client_mut()
         .take_event(&mut buf)
+        .map_err(|e| format!("ct09 take_event 2 err: {e:?}"))?
         .ok_or_else(|| "ct09 missing ev2".to_owned())?;
     check(&buf[..n2] == b"ev-before-close-2", "ct09 ev2 mismatch")?;
 
+    check(
+        rig.client_mut().take_event(&mut buf).err() == Some(TransportError::Closed),
+        "ct09 take_event after drain + close must return Closed",
+    )?;
     check(
         rig.client_mut().wait(None).err() == Some(TransportError::Closed),
         "ct09 wait after drain + close must return Closed",
@@ -836,40 +1157,100 @@ pub fn ct09_peer_close_drains_then_closed<R: ConformanceRig>(rig: &mut R) -> Con
     check(
         rig.client_mut().send(b"after-close").err() == Some(TransportError::Closed),
         "ct09 send after close must return Closed",
-    )
-}
-
-/// `CT10` (Channel): Closing disables further memory creation and `MAX_FRAME` edge works.
-pub fn ct10_channel_edge_checks(rig: &mut ChannelRig) -> ConformanceResult {
-    let max = [0x11_u8; MAX_FRAME];
-    rig.set_step_hook(|srv| {
-        let mut buf = [0_u8; MAX_FRAME];
-        if let Some((n, None)) = srv.take_call(&mut buf)
-            && n == MAX_FRAME
-        {
-            let _ = srv.reply(b"max-ok");
-        }
-    });
-    let mut rep = [0_u8; MAX_FRAME];
-    let n = rig
-        .client_mut()
-        .call(&max, None, &mut rep, None)
-        .map_err(|e| format!("ct10 channel max frame failed: {e:?}"))?;
-    check(&rep[..n] == b"max-ok", "ct10 channel max-ok mismatch")?;
-
-    rig.server_close();
+    )?;
     check(
-        rig.client_mut().wait(None).err() == Some(TransportError::Closed),
-        "ct10 channel wait after close should return Closed",
+        rig.client_mut()
+            .call(b"after-close", None, &mut buf, None)
+            .err()
+            == Some(TransportError::Closed),
+        "ct09 call after close must return Closed",
     )?;
     check(
         rig.client_mut().create_memory(64).err() == Some(TransportError::Closed),
-        "ct10 channel create_memory after close should return Closed",
+        "ct09 create_memory after close must return Closed",
+    )?;
+
+    // Part B: call timeout permanently closes connection and rejects late reply
+    let dl = MonoTime::from_nanos(timeout_rig.now().as_nanos() + 2_000_000);
+    let mut reply = [0_u8; MAX_FRAME];
+    check(
+        timeout_rig
+            .client_mut()
+            .call(b"no-reply", None, &mut reply, Some(dl))
+            .err()
+            == Some(TransportError::Timeout),
+        "ct09 call without reply before deadline must return Timeout",
+    )?;
+    let _ = timeout_rig.server_reply(b"late-reply");
+    let _ = timeout_rig.server_post(b"late-event");
+
+    check(
+        timeout_rig
+            .client_mut()
+            .call(b"after-timeout", None, &mut reply, None)
+            .err()
+            == Some(TransportError::Closed),
+        "ct09 subsequent call after Timeout must return Closed",
+    )?;
+    check(
+        timeout_rig.client_mut().send(b"after-timeout").err() == Some(TransportError::Closed),
+        "ct09 subsequent send after Timeout must return Closed",
+    )?;
+    check(
+        timeout_rig.client_mut().take_event(&mut buf).err() == Some(TransportError::Closed),
+        "ct09 subsequent take_event after Timeout must return Closed",
+    )?;
+    check(
+        timeout_rig.client_mut().wait(None).err() == Some(TransportError::Closed),
+        "ct09 subsequent wait after Timeout must return Closed",
     )
 }
 
-/// `CT10` (Host): Cancel frame dispatch during `call`, plus malformed server header rejection.
-pub fn ct10_host_wire_checks(rig: &mut HostPipeRig) -> ConformanceResult {
+/// `CT10`: Repeated `create_memory -> write -> call -> drop` lifecycle across descriptors (`64` rounds).
+pub fn ct10_repeated_memory_lifecycle<R: ConformanceRig>(
+    rig: &mut R,
+    setup_mem_echo: impl FnOnce(&mut R),
+) -> ConformanceResult {
+    setup_mem_echo(rig);
+    let mut reply = [0_u8; MAX_FRAME];
+
+    for round in 0_usize..64 {
+        let len = 4096 + (round % 4) * 512;
+        let mut mem = rig
+            .client_mut()
+            .create_memory(len)
+            .map_err(|e| format!("ct10 round {round} create_memory failed: {e:?}"))?;
+        {
+            let slice = rig
+                .client_mut()
+                .memory_mut(&mut mem)
+                .map_err(|e| format!("ct10 round {round} memory_mut failed: {e:?}"))?;
+            check(
+                slice.iter().all(|&b| b == 0),
+                "ct10 round memory must be zero-initialized",
+            )?;
+            for (idx, b) in slice.iter_mut().enumerate() {
+                *b = u8::try_from((idx + round * 37 + 1) & 0xff).unwrap_or(0);
+            }
+        }
+        let mut req = [0_u8; 8];
+        req[..4].copy_from_slice(&u32::try_from(round).unwrap_or(0).to_le_bytes());
+        req[4..8].copy_from_slice(&u32::try_from(len).unwrap_or(0).to_le_bytes());
+        let n = rig
+            .client_mut()
+            .call(&req, Some(&mem), &mut reply, None)
+            .map_err(|e| format!("ct10 round {round} call failed: {e:?}"))?;
+        check(
+            n == 4 && reply[..4] == req[..4],
+            "ct10 round reply mismatch",
+        )?;
+        drop(mem);
+    }
+    Ok(())
+}
+
+/// Extra host wire check: `Cancel` frame callback dispatch during `call`.
+pub fn extra_host_cancel_dispatch(rig: &mut HostPipeRig) -> ConformanceResult {
     let cancelled_scope = Arc::new(AtomicU32::new(0));
     let scope_capture = Arc::clone(&cancelled_scope);
     rig.client_mut().set_cancel_handler(move |scope| {
@@ -886,29 +1267,51 @@ pub fn ct10_host_wire_checks(rig: &mut HostPipeRig) -> ConformanceResult {
     let n = rig
         .client_mut()
         .call(b"req", None, &mut rep, None)
-        .map_err(|e| format!("ct10 cancel call failed: {e:?}"))?;
-    check(
-        &rep[..n] == b"after-cancel",
-        "ct10 reply after cancel mismatch",
-    )?;
+        .map_err(|e| format!("extra cancel call failed: {e:?}"))?;
+    check(&rep[..n] == b"after-cancel", "extra cancel reply mismatch")?;
     check(
         cancelled_scope.load(Ordering::Relaxed) == 0x1234_5678,
-        "ct10 cancel handler did not receive exact scope",
-    )?;
+        "extra cancel handler did not receive exact scope",
+    )
+}
 
-    let mut bad_rig = HostPipeRig::with_event_cap(C_E)?;
-    bad_rig.set_step_hook(|srv| {
-        let mut buf = [0_u8; MAX_FRAME];
-        if srv.take_call(&mut buf).is_some() {
-            let _ = srv.send_raw_header(99, 0, 0, &[]);
+/// Extra host wire check: pipelined non-FD `send` followed immediately by FD `call`s.
+pub fn extra_host_pipelined_non_fd_and_fd(rig: &mut HostPipeRig) -> ConformanceResult {
+    rig.client_mut()
+        .send(b"queued-before-fd")
+        .map_err(|e| format!("extra pipelined send failed: {e:?}"))?;
+    let mut mem = rig
+        .client_mut()
+        .create_memory(1024)
+        .map_err(|e| format!("extra pipelined create_memory failed: {e:?}"))?;
+    {
+        let slice = rig
+            .client_mut()
+            .memory_mut(&mut mem)
+            .map_err(|e| format!("extra pipelined memory_mut failed: {e:?}"))?;
+        slice.fill(0xCD);
+    }
+
+    rig.set_step_hook(|srv| {
+        let mut qbuf = [0_u8; MAX_FRAME];
+        let qn = srv.take_queued(&mut qbuf);
+        let mut cbuf = [0_u8; MAX_FRAME];
+        if let Some((cn, Some(fd))) = srv.take_call(&mut cbuf) {
+            let mut view = vec![0_u8; 1024];
+            if qn == Some(b"queued-before-fd".len())
+                && qbuf[..b"queued-before-fd".len()] == *b"queued-before-fd"
+                && &cbuf[..cn] == b"call-with-fd"
+                && HostMockServer::read_fd(fd, &mut view).is_ok()
+                && view.iter().all(|&b| b == 0xCD)
+            {
+                let _ = srv.reply(b"pipe-ok");
+            }
         }
     });
-    let err = bad_rig
+    let mut rep = [0_u8; MAX_FRAME];
+    let n = rig
         .client_mut()
-        .call(b"bad", None, &mut rep, None)
-        .err();
-    check(
-        err == Some(TransportError::Closed),
-        "ct10 malformed wire header must close connection cleanly",
-    )
+        .call(b"call-with-fd", Some(&mem), &mut rep, None)
+        .map_err(|e| format!("extra pipelined call failed: {e:?}"))?;
+    check(&rep[..n] == b"pipe-ok", "extra pipelined reply mismatch")
 }
