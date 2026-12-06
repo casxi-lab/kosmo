@@ -747,6 +747,8 @@ impl<T: ClientTransport> Presenter for DisplayBackend<T> {
     }
 
     fn present(&mut self, s: SurfaceId, damage: &[DamageRect]) -> Result<(), PlatformError> {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-backend-display::present");
         self.live()?;
         #[cfg(feature = "test-hooks")]
         self.fault(FaultPort::Present)?;

@@ -25,6 +25,7 @@ const CMD_INJECT_INPUT: u8 = 3;
 const CMD_READ_BACK: u8 = 4;
 const CMD_STOP: u8 = 5;
 const CMD_QUERY_SESSION: u8 = 6;
+const CMD_GET_PROBES: u8 = 7;
 
 struct CliConfig {
     socket: String,
@@ -336,6 +337,35 @@ fn main() -> ExitCode {
                 reply[9..13].copy_from_slice(&buffer_memory_count.to_le_bytes());
                 if !write_all_retry(&mut ctrl_stream, &reply) {
                     return ExitCode::FAILURE;
+                }
+            }
+            CMD_GET_PROBES => {
+                #[cfg(not(feature = "call-probes"))]
+                {
+                    if !write_all_retry(&mut ctrl_stream, &[0_u8; 5]) {
+                        return ExitCode::FAILURE;
+                    }
+                }
+                #[cfg(feature = "call-probes")]
+                {
+                    let entries = kosmo_server::probes::recorded();
+                    let Ok(count) = u32::try_from(entries.len()) else {
+                        return ExitCode::FAILURE;
+                    };
+                    let mut reply = Vec::with_capacity(5);
+                    reply.push(0_u8);
+                    reply.extend_from_slice(&count.to_le_bytes());
+                    for entry in entries {
+                        let bytes = entry.as_bytes();
+                        let Ok(len) = u32::try_from(bytes.len()) else {
+                            return ExitCode::FAILURE;
+                        };
+                        reply.extend_from_slice(&len.to_le_bytes());
+                        reply.extend_from_slice(bytes);
+                    }
+                    if !write_all_retry(&mut ctrl_stream, &reply) {
+                        return ExitCode::FAILURE;
+                    }
                 }
             }
             _ => return ExitCode::FAILURE,

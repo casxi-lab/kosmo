@@ -322,6 +322,8 @@ impl InputPipeline {
 
     /// Fires any repeat and long-press timers due at or before `now` in chronological order.
     pub fn tick_timers(&mut self, now: MonoTime, out: &mut Vec<PipelineAction>) {
+        #[cfg(feature = "call-probes")]
+        crate::probe!("kosmo-server::tick_timers");
         let mut due: Vec<(MonoTime, HidUsage, KeyEvent)> = Vec::new();
         let mods = self.current_mods();
 

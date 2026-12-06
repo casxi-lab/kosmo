@@ -34,18 +34,25 @@ pub const FEATURE_PASSES: [(&str, &str, &str); 2] = [
 /// The workspaces that the clippy and test steps cover once more with call
 /// probes on, as `(workspace, features)`, the features separated by
 /// commas: the `call-probes` of every member that has the feature, and the
-/// test hooks that its tests of call relations need: in `framework` those
-/// of the headless backend for its `tests/call_relations.rs`, and in
-/// `desktop` those of `kosmo-calc`, which turn on the headless backend's
-/// through the facade, for its `tests/call_relations.rs`. Only the command
-/// line turns these features on, so the workspace's command and the other
-/// passes build no probe code; this pass, run last, lints the probe code
-/// and runs every test of the workspace with the probes compiled in, the
-/// tests of call relations among them.
-pub const PROBE_PASSES: [(&str, &str); 2] = [
+/// test hooks that its tests of call relations need: in `display` the
+/// compositor, server, and headless server probes, in `framework` those of
+/// the headless backend for its `tests/call_relations.rs` together with
+/// every probed crate including `kosmo-client` and `kosmo-backend-display`,
+/// and in `desktop` those of `kosmo-calc`, which turn on both backends'
+/// hooks through the facade, for its `tests/call_relations.rs` and
+/// `tests/display_call_relations.rs`. Only the command line turns these
+/// features on, so the workspace's command and the other passes build no
+/// probe code; this pass, run last, lints the probe code and runs every
+/// test of the workspace with the probes compiled in, the tests of call
+/// relations among them.
+pub const PROBE_PASSES: [(&str, &str); 3] = [
+    (
+        "display",
+        "kosmo-compositor/call-probes,kosmo-server/call-probes,kosmo-server-headless/call-probes",
+    ),
     (
         "framework",
-        "kosmo-testkit/call-probes,kosmo-render/call-probes,kosmo-text/call-probes,kosmo-ui/call-probes,kosmo-backend-headless/test-hooks,kosmo-backend-headless/call-probes,kosmo-sdk/call-probes",
+        "kosmo-testkit/call-probes,kosmo-render/call-probes,kosmo-text/call-probes,kosmo-client/call-probes,kosmo-ui/call-probes,kosmo-backend-headless/test-hooks,kosmo-backend-headless/call-probes,kosmo-backend-display/call-probes,kosmo-sdk/call-probes",
     ),
     ("desktop", "kosmo-calc/call-probes,kosmo-calc/test-hooks"),
 ];
@@ -644,24 +651,38 @@ mod tests {
                     expected.push("framework/Cargo.toml");
                 }
                 // The test-hooks passes of the backends and the probe passes
-                // of the framework and the desktop.
+                // of the display, framework, and desktop workspaces.
                 if step.name == "clippy" || step.name == "test" {
-                    expected.extend(["framework/Cargo.toml"; 3]);
-                    expected.push("desktop/Cargo.toml");
+                    expected.extend([
+                        "framework/Cargo.toml",
+                        "framework/Cargo.toml",
+                        "display/Cargo.toml",
+                        "framework/Cargo.toml",
+                        "desktop/Cargo.toml",
+                    ]);
                 }
                 assert_eq!(targets, expected, "{}", step.name);
             }
         }
     }
 
+    /// The features that `PROBE_PASSES` turns on for the display workspace.
+    const DISPLAY_PROBE_FEATURES: [&str; 3] = [
+        "kosmo-compositor/call-probes",
+        "kosmo-server/call-probes",
+        "kosmo-server-headless/call-probes",
+    ];
+
     /// The features that `PROBE_PASSES` turns on for the framework.
-    const FRAMEWORK_PROBE_FEATURES: [&str; 7] = [
+    const FRAMEWORK_PROBE_FEATURES: [&str; 9] = [
         "kosmo-testkit/call-probes",
         "kosmo-render/call-probes",
         "kosmo-text/call-probes",
+        "kosmo-client/call-probes",
         "kosmo-ui/call-probes",
         "kosmo-backend-headless/test-hooks",
         "kosmo-backend-headless/call-probes",
+        "kosmo-backend-display/call-probes",
         "kosmo-sdk/call-probes",
     ];
 
@@ -677,7 +698,7 @@ mod tests {
             let Action::Commands(commands) = step.action else {
                 panic!("the {} step runs Cargo", step.name);
             };
-            let (others, passes) = commands.split_at(commands.len() - 4);
+            let (others, passes) = commands.split_at(commands.len() - 5);
             // The workspace commands and the pass without the testkit turn
             // on no feature.
             for cmd in others {
@@ -687,8 +708,8 @@ mod tests {
                     cmd.shown()
                 );
             }
-            let [headless_hooks, display_hooks, framework, desktop] = passes else {
-                panic!("the {} step ends with four passes", step.name);
+            let [headless_hooks, display_hooks, display, framework, desktop] = passes else {
+                panic!("the {} step ends with five passes", step.name);
             };
             // The test hooks of the headless and display server backends,
             // without call probes.
@@ -710,12 +731,14 @@ mod tests {
                 );
                 assert_eq!(hooks.timing, format!("{pkg}_test-hooks_ms"));
             }
-            // The whole framework with every call probe and the test hooks
-            // of the test of call relations, and the whole desktop with the
-            // call probes and the test hooks of the calculator.
+            // The whole display, framework, and desktop workspaces with every
+            // call probe and the test hooks needed by the tests of call
+            // relations.
+            let display_features = DISPLAY_PROBE_FEATURES.join(",");
             let framework_features = FRAMEWORK_PROBE_FEATURES.join(",");
             let desktop_features = DESKTOP_PROBE_FEATURES.join(",");
             for (probes, workspace, features) in [
+                (display, "display", display_features.as_str()),
                 (framework, "framework", framework_features.as_str()),
                 (desktop, "desktop", desktop_features.as_str()),
             ] {

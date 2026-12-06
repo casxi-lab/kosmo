@@ -90,8 +90,12 @@ relies on from the other parts of casξ.
 ## Status
 
 kosmo has one application on its framework so far, the [one-line
-calculator](docs/features/desktop/calculator.md), which runs only on the
-framework's headless backend, without a window. On a host computer, the
+calculator](docs/features/desktop/calculator.md), which runs both on the
+framework's headless backend (`kosmo calc`) and as the first client of
+kosmo's display server (`kosmo calc --display <path>`), headlessly against
+`kosmo-server-headless` or inside a host preview window through
+`kosmo-server-host`, verified by cross-process end-to-end, disconnect, and
+display-stack call-relation tests. On a host computer, the
 `kosmo` program computes one line at a time in a terminal: the
 [line-mode terminal](docs/features/desktop/line-mode-terminal.md) reads
 expressions and a few commands from standard input and writes exact results,

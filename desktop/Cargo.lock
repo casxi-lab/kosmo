@@ -392,6 +392,7 @@ dependencies = [
  "kosmo-client",
  "kosmo-platform",
  "kosmo-proto",
+ "kosmo-testkit",
  "kosmo-types",
 ]
 
@@ -415,6 +416,7 @@ name = "kosmo-client"
 version = "0.1.0"
 dependencies = [
  "kosmo-proto",
+ "kosmo-testkit",
  "kosmo-types",
 ]
 

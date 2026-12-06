@@ -300,6 +300,8 @@ impl ClientTransport for HostClientTransport {
         reply: &mut [u8],
         deadline: Option<MonoTime>,
     ) -> Result<usize, TransportError> {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-client::call");
         if self.closed {
             return Err(TransportError::Closed);
         }

@@ -60,8 +60,14 @@ result -
 history 0
 ```
 
-Any other arguments print `Usage: kosmo [--version | calc]` to standard
-error. Run the program's tests from the repository root with:
+`kosmo calc --display <path>` connects the one-line calculator to the
+display server listening at `<path>` and runs until the server disconnects
+or a fatal error occurs, writing a single diagnostic line to standard error
+(`kosmo: display server disconnected` on disconnect) and exiting with code
+1; see [one-line calculator](calculator.md#running-it).
+
+Any other arguments print `Usage: kosmo [--version | calc [--display <path>]]`
+to standard error. Run the program's tests from the repository root with:
 
 ```sh
 cargo test --locked --manifest-path desktop/Cargo.toml -p kosmo
@@ -181,9 +187,9 @@ an expression, words such as `diff` and `expand` are ordinary names.
 
 | Exit code | When |
 | --- | --- |
-| 0 | The input ended or `:quit` was read, `--version` printed the version, or `calc` wrote the calculator's record |
-| 1 | Reading the input or writing the output failed, the job layer could not start its worker thread or open a session, or the calculator could not run on the headless backend |
-| 2 | Arguments other than none, the single `--version` or the single `calc` |
+| 0 | The input ended or `:quit` was read, `--version` printed the version, or `calc` (without `--display`) wrote the calculator's record |
+| 1 | Reading the input or writing the output failed, the job layer could not start its worker thread or open a session, the calculator could not run on the headless backend, or `calc --display <path>` failed to connect to or was disconnected by the display server |
+| 2 | Arguments other than none, the single `--version`, `calc`, or `calc --display <path>` |
 
 The job layer is shut down before the program exits, so its worker thread
 has ended. The error of a line never changes the exit code.
@@ -350,11 +356,16 @@ that always reads 0, so no test sleeps or reads the wall clock.
 2. Without arguments the program runs the terminal, `kosmo --version` prints
    the program name and version, `kosmo calc` writes the view model record
    of the one-line calculator, run on the headless backend until it is
-   idle, with exit code 0, and any other arguments, `calc` with a further
-   argument among them, print the usage to standard error with exit code 2.
+   idle, with exit code 0, `kosmo calc --display <path>` connects the
+   calculator to the display server at `<path>` and exits with 1 on
+   connection failure or disconnect, and any other arguments print the
+   usage to standard error with exit code 2.
    Tests: `tests/version.rs`: `prints_the_name_and_version`;
    `tests/calculator.rs`:
    `the_calculator_writes_its_view_model_record_and_exits_with_zero`;
+   `tests/display_disconnect.rs`:
+   `kosmo_calc_display_exits_with_one_without_panic_when_server_is_killed`,
+   `kosmo_calc_display_exits_with_one_when_socket_cannot_be_reached`;
    `calculator::tests::the_calculator_runs_rounds_until_its_surface_has_the_focus`;
    `tests/arguments.rs`: `other_arguments_get_the_usage_and_exit_with_two`;
    `tests::no_arguments_run_the_terminal_and_only_the_single_version_flag_prints_the_version`,

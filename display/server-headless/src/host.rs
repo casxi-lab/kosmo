@@ -486,6 +486,8 @@ impl DisplayDevice for HeadlessDisplayDevice {
         scanout: ScanoutId,
         damage: &[ScanoutRect],
     ) -> Result<CommitId, DeviceError> {
+        #[cfg(feature = "call-probes")]
+        kosmo_server::probe!("kosmo-server-headless::display_commit");
         self.commit_calls = self.commit_calls.saturating_add(1);
         let out = self
             .output_info(output)
@@ -652,6 +654,8 @@ impl InputDevice for HeadlessInputDevice {
     }
 
     fn take_records(&mut self, out: &mut Vec<InputRecord>) -> usize {
+        #[cfg(feature = "call-probes")]
+        kosmo_server::probe!("kosmo-server-headless::input_take_records");
         let mut count = 0;
         while let Some(rec) = self.records.pop_front() {
             out.push(rec);

@@ -1,8 +1,12 @@
-//! Direct tests for [`SocketGuard`] and [`unlink_socket_pair`].
+//! Direct tests for [`SocketGuard`], [`unlink_socket_pair`], `HostStopPort`,
+//! and step-mode `CMD_GET_PROBES`.
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Component, Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Condvar, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use kosmo_server::{
     PeerId, SessionTransport, StopError, StopPort, StopProgress, StopRejected, StopReport,
@@ -224,4 +228,132 @@ fn host_stop_port_delivers_wire_cancel_frame_over_transport() {
             progress: StopProgress::Rejected(StopRejected::UnknownPeer),
         }]
     );
+}
+
+fn wait_briefly(dur: Duration) {
+    let gate = (Mutex::new(()), Condvar::new());
+    let guard = gate.0.lock().unwrap_or_else(PoisonError::into_inner);
+    let _ = gate.1.wait_timeout(guard, dur);
+}
+
+struct ChildGuard(Option<Child>);
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+#[allow(
+    clippy::unwrap_used,
+    reason = "test helper queries CMD_GET_PROBES over the control socket"
+)]
+fn query_probes(ctrl: &mut UnixStream) -> Vec<String> {
+    const CMD_GET_PROBES: u8 = 7;
+    ctrl.write_all(&[CMD_GET_PROBES]).unwrap();
+    let mut header = [0_u8; 5];
+    ctrl.read_exact(&mut header).unwrap();
+    assert_eq!(header[0], 0);
+    let count = u32::from_le_bytes([header[1], header[2], header[3], header[4]]) as usize;
+    let mut entries = Vec::with_capacity(count);
+    for _ in 0..count {
+        let mut len_bytes = [0_u8; 4];
+        ctrl.read_exact(&mut len_bytes).unwrap();
+        let len = u32::from_le_bytes(len_bytes) as usize;
+        let mut buf = vec![0_u8; len];
+        ctrl.read_exact(&mut buf).unwrap();
+        entries.push(String::from_utf8(buf).unwrap());
+    }
+    entries
+}
+
+#[test]
+fn step_mode_get_probes_reflects_call_probes_feature() {
+    const CMD_STEP: u8 = 1;
+    const CMD_STOP: u8 = 5;
+
+    let sock = socket_path("probes");
+    let ctrl = socket_path("probes-ctrl");
+    let _guard = SocketGuard::with_extra(sock.clone(), ctrl.clone());
+    _guard.unlink_now();
+
+    let bin = env!("CARGO_BIN_EXE_kosmo-server-headless");
+    let mut child = ChildGuard(Some(
+        Command::new(bin)
+            .args([
+                "--socket",
+                &sock,
+                "--control",
+                &ctrl,
+                "--width",
+                "64",
+                "--height",
+                "64",
+                "--epoch",
+                "1",
+                "--format",
+                "xrgb8888",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    ));
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut stream = loop {
+        match UnixStream::connect(&ctrl) {
+            Ok(s) => break s,
+            Err(_) if Instant::now() < deadline => {
+                if let Some(proc) = child.0.as_mut()
+                    && let Ok(Some(status)) = proc.try_wait()
+                {
+                    panic!("kosmo-server-headless exited prematurely: {status}");
+                }
+                wait_briefly(Duration::from_millis(5));
+            }
+            Err(err) => panic!("timed out connecting to control socket: {err}"),
+        }
+    };
+
+    // Before stepping, no probes have fired regardless of build features.
+    assert!(query_probes(&mut stream).is_empty());
+
+    // Step the server once with zero expected client messages.
+    let mut step_cmd = [0_u8; 9];
+    step_cmd[0] = CMD_STEP;
+    stream.write_all(&step_cmd).unwrap();
+    let mut step_reply = [0_u8; 17];
+    stream.read_exact(&mut step_reply).unwrap();
+    assert_eq!(step_reply[0], 0);
+
+    let after_step = query_probes(&mut stream);
+
+    #[cfg(not(feature = "call-probes"))]
+    assert!(after_step.is_empty());
+
+    #[cfg(feature = "call-probes")]
+    {
+        assert!(
+            after_step
+                .iter()
+                .any(|entry| entry == "kosmo-server-headless::run_until_idle"),
+            "expected run_until_idle probe after CMD_STEP, got {after_step:?}"
+        );
+        let mut sorted = after_step.clone();
+        sorted.sort();
+        sorted.dedup();
+        assert_eq!(after_step, sorted);
+    }
+
+    stream.write_all(&[CMD_STOP]).unwrap();
+    let mut stop_reply = [0_u8; 1];
+    stream.read_exact(&mut stop_reply).unwrap();
+    assert_eq!(stop_reply[0], 0);
+    let status = child.0.take().unwrap().wait().unwrap();
+    assert!(status.success());
 }

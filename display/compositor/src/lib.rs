@@ -69,6 +69,17 @@
 mod budget;
 mod buffer;
 mod compose;
+#[cfg(feature = "call-probes")]
+pub mod probes;
+
+/// Records a call of the entry named by the literal, `"<crate>::<entry>"`.
+#[cfg(feature = "call-probes")]
+#[macro_export]
+macro_rules! probe {
+    ($entry:literal) => {
+        $crate::probes::record($entry)
+    };
+}
 
 pub use budget::{
     BudgetError, DEFAULT_FRAME_PERIOD_NS, OutputFrameState, REQ_PER_ROUND, SLICE_PX, SliceOutcome,

@@ -7,8 +7,15 @@ license.workspace = true
 rust-version.workspace = true
 publish = false
 
+[features]
+# Call probe for host transport calls, for tests of call relations.
+# Off by default; only the command line turns it on, as
+# `--features kosmo-client/call-probes`.
+call-probes = ["dep:kosmo-testkit"]
+
 [dependencies]
 kosmo-proto.workspace = true
+kosmo-testkit = { workspace = true, optional = true }
 kosmo-types.workspace = true
 
 [lints]

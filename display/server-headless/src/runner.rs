@@ -129,6 +129,8 @@ impl<P: WindowPolicy, H: ServerHost> ServerRunner<P, H> {
     /// Command 3: runs [`ServerLoop::step_round`] until priorities 0–3 are idle,
     /// no timers are expired at `now`, and no device commit remains pending.
     pub fn run_until_idle(&mut self) -> usize {
+        #[cfg(feature = "call-probes")]
+        kosmo_server::probe!("kosmo-server-headless::run_until_idle");
         self.server_loop
             .run_until_idle(&mut self.host, self.max_rounds_per_idle)
     }
