@@ -2842,7 +2842,6 @@ fn check_feature_gated_tests(
         crates.push((tool.path.as_str(), name.as_str(), tool.path.as_str()));
     }
 
-    let empty = BTreeSet::new();
     for (workspace_dir, crate_name, crate_path) in crates {
         let prefix = format!("{crate_path}/tests/");
         for (path, text) in tree.texts() {
@@ -2856,7 +2855,7 @@ fn check_feature_gated_tests(
                     continue;
                 }
             };
-            if gates.is_empty() || gates.iter().all(|(_, expr)| expr.eval(&empty)) {
+            if gates.is_empty() || gates.iter().all(|(_, expr)| expr.compiled_under_default()) {
                 continue;
             }
 
@@ -2872,7 +2871,7 @@ fn check_feature_gated_tests(
                         .filter(|feat| !feat.is_empty())
                         .map(|feat| feat.strip_prefix(&pkg_prefix).unwrap_or(feat))
                         .collect();
-                    gates.iter().all(|(_, expr)| expr.eval(&enabled))
+                    gates.iter().all(|(_, expr)| expr.covered_by_pass(&enabled))
                 });
 
             let covered_by_probe_pass = probe_passes.iter().any(|(pass_ws, features)| {
@@ -2885,7 +2884,7 @@ fn check_feature_gated_tests(
                     .map(str::trim)
                     .filter_map(|feat| feat.strip_prefix(&pkg_prefix))
                     .collect();
-                gates.iter().all(|(_, expr)| expr.eval(&enabled))
+                gates.iter().all(|(_, expr)| expr.covered_by_pass(&enabled))
             });
 
             if !covered_by_feature_pass && !covered_by_probe_pass {

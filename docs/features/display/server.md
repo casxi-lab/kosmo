@@ -240,7 +240,10 @@ virtual-clock commands:
 ## Limits
 
 - The server end of the host Unix-socket and shared-memory transport and the
-  step-mode headless server binary remain `planned`.
+  step-mode headless server binary are delivered in `kosmo-server-headless`
+  (see [display client and host transport](client.md#step-mode-headless-server-binary)),
+  and are scoped to development hosts rather than the target device's security
+  boundary.
 - The nested host window backend (`kosmo-server-host`) remains `planned`.
 - Non-identity software output rotation in `kosmo-compositor` and trusted
   server-drawn indicator rendering remain `planned`.

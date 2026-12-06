@@ -938,11 +938,12 @@ steps](../CONTRIBUTING.md#the-fetch-and-deps-steps) and their limits.
   converts the errors where it reads them), `kosmo-client` for
   `local-sockets` and `shared-memory`, and `kosmo-server-headless` for
   `local-sockets`, `shared-memory`, `arguments` and `exit-code`;
-  `kosmo-types`, `kosmo-proto`, `kosmo-scene`, `kosmo-focus`, `kosmo-surface`,
-  `kosmo-compositor`, `kosmo-server`, `kosmo-math-model`, `kosmo-math-kalyx`,
-  `kosmo-render`, `kosmo-text`, `kosmo-platform`, `kosmo-backend-headless`,
-  `kosmo-backend-display`, `kosmo-controls`, `kosmo-math-controls`,
-  `kosmo-scratchpad`, `kosmo-sdk` and `kosmo-ui` are core libraries. Other
+  `kosmo-types`, `kosmo-proto`, `kosmo-proto-conformance`, `kosmo-scene`,
+  `kosmo-focus`, `kosmo-surface`, `kosmo-compositor`, `kosmo-server`,
+  `kosmo-math-model`, `kosmo-math-kalyx`, `kosmo-render`, `kosmo-text`,
+  `kosmo-platform`, `kosmo-backend-headless`, `kosmo-backend-display`,
+  `kosmo-controls`, `kosmo-math-controls`, `kosmo-scratchpad`, `kosmo-sdk`,
+  `kosmo-ui` and `kosmo-calc` are core libraries. Other
   crates are registered by the change that creates them;
   [host programs](#host-programs) lists the boundary crates of the display
   stack with their categories.
@@ -4039,8 +4040,10 @@ hosts and is not the device's security boundary.
    without default features, with the features `std`, `net`, `mm`, `fs` and
    `event`. rustix gives safe interfaces for receiving descriptors, reading
    seals and `poll`; only mapping needs unsafe code. The server end isolates
-   its unsafe code (read-only mapping and reading mapped memory in
-   `copy_rows`) inside `display/server-headless/src/host_transport.rs`, with
+   its unsafe code across two dedicated modules
+   (`display/server-headless/src/host_mmap.rs` for read-only mapping and
+   `display/server-headless/src/host_copy.rs` for reading mapped memory in
+   `copy_rows`, each carrying `#![allow(unsafe_code, reason = "...")]`), with
    `#![deny(unsafe_code)]` on the library root and `#![forbid(unsafe_code)]`
    on the binary root (`src/main.rs`). Its closure (`rustix`, `linux-raw-sys`,
    `bitflags`, `libc`, `errno`) needs no allowlist exceptions and lies within
@@ -4053,9 +4056,9 @@ hosts and is not the device's security boundary.
      library's `UnixStream`, and error codes come from
      `std::io::Error::last_os_error()`.
    - `extern "C"` declarations give the calls that the standard library lacks:
-     `memfd_create`, `fcntl`, `ftruncate`, `mmap`, `munmap`, `poll`, `sendmsg`
-     and `recvmsg` on Linux; `shm_open`, `shm_unlink`, `ftruncate`, `mmap`,
-     `munmap`, `poll`, `sendmsg` and `recvmsg` on macOS.
+     `sendmsg`, `recvmsg`, `poll`, `ftruncate`, `mmap`, `munmap` and `fcntl`
+     on both systems, plus `memfd_create` on Linux and `setsockopt`,
+     `shm_open`, `shm_unlink` and `getpid` on macOS.
    - `msghdr`, `cmsghdr` and the alignment of control messages differ between
      the two systems, so each has its own `repr(C)` layout, checked against the
      system headers by compile-time assertions of sizes and field offsets. Only

@@ -472,6 +472,7 @@ pub fn capture_with_timeout(root: &Path, cmd: &Cmd, timeout: Duration) -> Result
         .args(&cmd.args)
         .envs(cmd.env.iter().map(|(name, value)| (name, value)))
         .current_dir(root)
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -494,11 +495,9 @@ pub fn capture_with_timeout(root: &Path, cmd: &Cmd, timeout: Duration) -> Result
         buf
     });
 
-    let wait_result = wait_with_timeout(&mut child, timeout, &shown);
+    let status = wait_with_timeout(&mut child, timeout, &shown)?;
     let stdout_bytes = stdout_reader.join().unwrap_or_default();
     let stderr_bytes = stderr_reader.join().unwrap_or_default();
-
-    let status = wait_result?;
     let stderr = String::from_utf8_lossy(&stderr_bytes);
     if status.success() {
         eprint!("{stderr}");
@@ -1263,5 +1262,65 @@ mod tests {
         let out = capture_with_timeout(Path::new("."), &cmd, Duration::from_secs(10))
             .expect("large output succeeds without deadlock");
         assert!(out.len() >= 80_000, "got {} bytes", out.len());
+    }
+
+    #[test]
+    fn capture_with_timeout_returns_promptly_when_grandchild_holds_pipes_open() {
+        struct RemoveOnDrop(PathBuf);
+        impl Drop for RemoveOnDrop {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+
+        let target_dir = std::env::var_os("CARGO_TARGET_DIR")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| crate::repo::root().join("xtask").join("target"));
+        let tmp_dir = target_dir.join("tmp");
+        std::fs::create_dir_all(&tmp_dir).expect("create target tmp dir");
+        let keep_file = tmp_dir.join(format!("xtask-b1-keep-{}", std::process::id()));
+        std::fs::write(&keep_file, b"keep").expect("write keep file");
+        let _guard = RemoveOnDrop(keep_file.clone());
+
+        let cmd = Cmd {
+            program: "sh".into(),
+            args: vec![
+                "-c".into(),
+                "(i=0; while [ -f \"$1\" ] && [ \"$i\" -lt 200000 ]; do i=$((i+1)); done) & while :; do :; done"
+                    .into(),
+                "_".into(),
+                keep_file.to_string_lossy().into_owned(),
+            ],
+            env: Vec::new(),
+            timing: "grandchild_timeout_ms".to_string(),
+        };
+        let started = Instant::now();
+        let err = capture_with_timeout(Path::new("."), &cmd, Duration::from_millis(120))
+            .expect_err("timed-out command with grandchild holding pipes must fail promptly");
+        let elapsed = started.elapsed();
+        // Removing the keep file immediately lets the backgrounded grandchild exit.
+        drop(_guard);
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "capture_with_timeout blocked on grandchild pipe readers: {elapsed:?}"
+        );
+        assert!(
+            err.contains("timed out") && err.contains("120ms"),
+            "unexpected timeout error: {err}"
+        );
+    }
+
+    #[test]
+    fn capture_with_timeout_sets_stdin_to_null() {
+        let cmd = Cmd {
+            program: "sh".into(),
+            args: vec!["-c".into(), "cat".into()],
+            env: Vec::new(),
+            timing: "stdin_null_ms".to_string(),
+        };
+        let out = capture_with_timeout(Path::new("."), &cmd, Duration::from_secs(2))
+            .expect("cat with null stdin must receive immediate EOF");
+        assert!(out.is_empty());
     }
 }

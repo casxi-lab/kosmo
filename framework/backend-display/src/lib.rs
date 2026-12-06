@@ -52,7 +52,7 @@ use kosmo_platform::{
 };
 #[cfg(feature = "test-hooks")]
 use kosmo_platform::{FaultPort, MAX_INJECTED, PlatformTestHooks, ReadBack};
-use kosmo_proto::{DamageRectList, InterfaceId, ObjectId, RawDamageRect};
+use kosmo_proto::{CallError, DamageRectList, InterfaceId, ObjectId, RawDamageRect, ReplyStatus};
 use kosmo_types::{BufferDesc, DamageRect, MAX_BUFFER_BYTES, MonoTime, PixelFormat};
 
 const PROTOCOL_SESSION_VERSION: u32 = 1;
@@ -114,6 +114,8 @@ struct DisplaySurface {
     buffer_obj: ObjectId,
     desc: BufferDesc,
     in_flight: bool,
+    view_destroyed: bool,
+    surface_destroyed: bool,
     tree: Option<AccessibilityTree>,
     #[cfg(feature = "test-hooks")]
     presented: Option<(Vec<u8>, Vec<DamageRect>)>,
@@ -290,9 +292,9 @@ impl<T: ClientTransport> DisplayBackend<T> {
                     }
                 }
                 ClientEvent::BufferReleased { buffer, .. } => {
-                    if self.retired_buffers.remove(&buffer) {
-                        let _ = self.session.destroy_buffer(buffer);
-                    } else if let Some(&surface) = self.surface_by_buffer.get(&buffer) {
+                    if !self.retired_buffers.contains(&buffer)
+                        && let Some(&surface) = self.surface_by_buffer.get(&buffer)
+                    {
                         self.queue.push_back(Queued {
                             event: PlatformEvent::Released { surface },
                             origin: Origin::Release(surface),
@@ -349,6 +351,47 @@ impl<T: ClientTransport> DisplayBackend<T> {
                 ClientEvent::KeyboardOverflow => {}
                 _ => {}
             }
+        }
+        self.flush_retired_buffers();
+    }
+
+    fn flush_retired_buffers(&mut self) {
+        if self.peer_closed || self.retired_buffers.is_empty() {
+            return;
+        }
+        let candidates: Vec<ObjectId> = self.retired_buffers.iter().copied().collect();
+        for buffer in candidates {
+            if self.session.is_buffer_busy(buffer) {
+                continue;
+            }
+            match self.session.destroy_buffer(buffer) {
+                Ok(()) | Err(ClientError::InvalidState) => {
+                    self.retired_buffers.remove(&buffer);
+                }
+                Err(ClientError::BufferBusy) => {}
+                Err(ClientError::Transport(TransportError::QueueFull)) => {
+                    break;
+                }
+                Err(err) => {
+                    if self.handle_session_err(err) == PlatformError::Disconnected {
+                        self.retired_buffers.clear();
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    fn remove_local_surface(&mut self, s: SurfaceId) {
+        if let Some(surface) = self.surfaces.remove(&s) {
+            self.surface_by_obj.remove(&surface.surface_obj);
+            self.surface_by_view.remove(&surface.view_obj);
+            self.surface_by_buffer.remove(&surface.buffer_obj);
+            self.queue.retain(|queued| match queued.origin {
+                #[cfg(feature = "test-hooks")]
+                Origin::Injected => true,
+                Origin::Server(of) | Origin::Release(of) => of != s,
+            });
         }
     }
 
@@ -407,8 +450,21 @@ fn map_client_error(err: ClientError) -> PlatformError {
         ClientError::Transport(TransportError::TooLarge | TransportError::InvalidMemory)
         | ClientError::Encode(_) => PlatformError::InvalidArgument,
         ClientError::UnsupportedInterface => PlatformError::Unsupported,
-        ClientError::Decode(_)
-        | ClientError::CallRejected { .. }
+        ClientError::CallRejected {
+            status: ReplyStatus::Error(call_err),
+            ..
+        } => match call_err {
+            CallError::Unsupported => PlatformError::Unsupported,
+            CallError::QuotaExceeded | CallError::OutOfMemory => PlatformError::Exhausted,
+            CallError::InvalidArgument => PlatformError::InvalidArgument,
+            CallError::VersionMismatch => PlatformError::Disconnected,
+            CallError::PermissionDenied => PlatformError::Backend,
+        },
+        ClientError::CallRejected {
+            status: ReplyStatus::Ok,
+            ..
+        }
+        | ClientError::Decode(_)
         | ClientError::InvalidState
         | _ => PlatformError::Backend,
     }
@@ -420,14 +476,32 @@ impl<T: ClientTransport> Platform for DisplayBackend<T> {
         self.fault(FaultPort::Shutdown)?;
 
         if !self.shut_down && !self.peer_closed {
-            let surfaces: Vec<(ObjectId, ObjectId, ObjectId)> = self
+            let surfaces: Vec<(ObjectId, ObjectId, ObjectId, bool, bool)> = self
                 .surfaces
                 .values()
-                .map(|s| (s.view_obj, s.surface_obj, s.buffer_obj))
+                .map(|s| {
+                    (
+                        s.view_obj,
+                        s.surface_obj,
+                        s.buffer_obj,
+                        s.view_destroyed,
+                        s.surface_destroyed,
+                    )
+                })
                 .collect();
-            for (view, surf, buf) in surfaces {
-                let _ = self.session.destroy_app_view(view);
-                let _ = self.session.destroy_surface(surf);
+            for (view, surf, buf, view_destroyed, surface_destroyed) in surfaces {
+                if !view_destroyed {
+                    let _ = self.session.destroy_app_view(view);
+                }
+                if !surface_destroyed {
+                    let _ = self.session.destroy_surface(surf);
+                }
+                if !self.session.is_buffer_busy(buf) {
+                    let _ = self.session.destroy_buffer(buf);
+                }
+            }
+            let retired: Vec<ObjectId> = self.retired_buffers.iter().copied().collect();
+            for buf in retired {
                 if !self.session.is_buffer_busy(buf) {
                     let _ = self.session.destroy_buffer(buf);
                 }
@@ -579,6 +653,8 @@ impl<T: ClientTransport> SurfacePort for DisplayBackend<T> {
                 buffer_obj,
                 desc,
                 in_flight: false,
+                view_destroyed: false,
+                surface_destroyed: false,
                 tree: None,
                 #[cfg(feature = "test-hooks")]
                 presented: None,
@@ -594,24 +670,60 @@ impl<T: ClientTransport> SurfacePort for DisplayBackend<T> {
         self.live()?;
         #[cfg(feature = "test-hooks")]
         self.fault(FaultPort::DestroySurface)?;
-        let surface = self.surfaces.remove(&s).ok_or(PlatformError::StaleHandle)?;
-        self.surface_by_obj.remove(&surface.surface_obj);
-        self.surface_by_view.remove(&surface.view_obj);
-        self.surface_by_buffer.remove(&surface.buffer_obj);
-        self.queue.retain(|queued| match queued.origin {
-            #[cfg(feature = "test-hooks")]
-            Origin::Injected => true,
-            Origin::Server(of) | Origin::Release(of) => of != s,
-        });
-
-        let _ = self.drain_wire_nonblocking();
-        let _ = self.session.destroy_app_view(surface.view_obj);
-        let _ = self.session.destroy_surface(surface.surface_obj);
-        if self.session.is_buffer_busy(surface.buffer_obj) {
-            self.retired_buffers.insert(surface.buffer_obj);
-        } else {
-            let _ = self.session.destroy_buffer(surface.buffer_obj);
+        if !self.surfaces.contains_key(&s) {
+            return Err(PlatformError::StaleHandle);
         }
+
+        self.drain_wire_nonblocking()?;
+        self.live()?;
+
+        let (view_obj, surface_obj, buffer_obj, view_destroyed, surface_destroyed) = {
+            let surface = self.surfaces.get(&s).ok_or(PlatformError::StaleHandle)?;
+            (
+                surface.view_obj,
+                surface.surface_obj,
+                surface.buffer_obj,
+                surface.view_destroyed,
+                surface.surface_destroyed,
+            )
+        };
+
+        if !view_destroyed {
+            self.session
+                .destroy_app_view(view_obj)
+                .map_err(|err| self.handle_session_err(err))?;
+            if let Some(surface) = self.surfaces.get_mut(&s) {
+                surface.view_destroyed = true;
+            }
+        }
+        if !surface_destroyed {
+            self.session
+                .destroy_surface(surface_obj)
+                .map_err(|err| self.handle_session_err(err))?;
+            if let Some(surface) = self.surfaces.get_mut(&s) {
+                surface.surface_destroyed = true;
+            }
+        }
+
+        if self.session.is_buffer_busy(buffer_obj) {
+            self.retired_buffers.insert(buffer_obj);
+        } else {
+            match self.session.destroy_buffer(buffer_obj) {
+                Ok(()) => {}
+                Err(
+                    ClientError::BufferBusy | ClientError::Transport(TransportError::QueueFull),
+                ) => {
+                    self.retired_buffers.insert(buffer_obj);
+                }
+                Err(err) => {
+                    let mapped = self.handle_session_err(err);
+                    self.remove_local_surface(s);
+                    return Err(mapped);
+                }
+            }
+        }
+
+        self.remove_local_surface(s);
         Ok(())
     }
 }
@@ -778,5 +890,183 @@ impl<T: ClientTransport> PlatformTestHooks for DisplayBackend<T> {
     fn a11y_tree(&self, s: SurfaceId) -> Result<Option<&AccessibilityTree>, PlatformError> {
         let surface = self.surfaces.get(&s).ok_or(PlatformError::StaleHandle)?;
         Ok(surface.tree.as_ref())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kosmo_client::ChannelTransport;
+    use kosmo_platform::{PixelSize, SurfaceRole};
+    use kosmo_proto::{
+        Event, FormatSet, InterfaceList, MAX_FRAME, ObjectTable, Request, decode_request,
+        encode_event,
+    };
+    use kosmo_types::{Epoch, PixelFormat};
+
+    use super::*;
+
+    #[test]
+    fn map_client_error_preserves_class_a_call_errors() {
+        assert_eq!(
+            map_client_error(ClientError::CallRejected {
+                status: ReplyStatus::Error(CallError::Unsupported),
+                detail: 0,
+            }),
+            PlatformError::Unsupported
+        );
+        assert_eq!(
+            map_client_error(ClientError::CallRejected {
+                status: ReplyStatus::Error(CallError::QuotaExceeded),
+                detail: 4,
+            }),
+            PlatformError::Exhausted
+        );
+        assert_eq!(
+            map_client_error(ClientError::CallRejected {
+                status: ReplyStatus::Error(CallError::OutOfMemory),
+                detail: 0,
+            }),
+            PlatformError::Exhausted
+        );
+        assert_eq!(
+            map_client_error(ClientError::CallRejected {
+                status: ReplyStatus::Error(CallError::InvalidArgument),
+                detail: 0,
+            }),
+            PlatformError::InvalidArgument
+        );
+        assert_eq!(
+            map_client_error(ClientError::CallRejected {
+                status: ReplyStatus::Error(CallError::VersionMismatch),
+                detail: 1,
+            }),
+            PlatformError::Disconnected
+        );
+        assert_eq!(
+            map_client_error(ClientError::CallRejected {
+                status: ReplyStatus::Error(CallError::PermissionDenied),
+                detail: 0,
+            }),
+            PlatformError::Backend
+        );
+        assert_eq!(
+            map_client_error(ClientError::CallRejected {
+                status: ReplyStatus::Ok,
+                detail: 0,
+            }),
+            PlatformError::Backend
+        );
+    }
+
+    #[test]
+    fn destroy_surface_surfaces_disconnect_even_with_queued_events() {
+        let clock = Arc::new(AtomicU64::new(0));
+        let transport_clock = Arc::clone(&clock);
+        let (mut transport, mut server) = ChannelTransport::new_pair(move || {
+            MonoTime::from_nanos(transport_clock.load(Ordering::Relaxed))
+        });
+        let mut table = ObjectTable::with_session(1).expect("initial object table");
+
+        transport.set_step_hook(move |srv| {
+            let mut buf = [0_u8; MAX_FRAME];
+            let mut reply = [0_u8; MAX_FRAME];
+            while let Some((len, _shm)) = srv.take_call(&mut buf) {
+                let decoded = decode_request(&buf[..len], &table).expect("decode request");
+                match decoded.request {
+                    Request::Hello { .. } => {
+                        let formats = FormatSet::EMPTY.with(PixelFormat::Rgba8Premul);
+                        let n = encode_event(
+                            ObjectId::SESSION,
+                            &Event::Welcome {
+                                epoch: Epoch::new(1),
+                                formats,
+                                output_width: 32,
+                                output_height: 32,
+                                session_version: 1,
+                                interfaces: InterfaceList::new(),
+                            },
+                            &mut reply,
+                        )
+                        .expect("encode Welcome");
+                        srv.reply(&reply[..n]).expect("send Welcome");
+                    }
+                    Request::CreateBuffer { new_id, .. } => {
+                        table
+                            .insert_client(new_id, InterfaceId::Buffer, 1)
+                            .expect("insert buffer");
+                        let n = encode_event(
+                            ObjectId::SESSION,
+                            &Event::Reply {
+                                status: ReplyStatus::Ok,
+                                detail: 0,
+                            },
+                            &mut reply,
+                        )
+                        .expect("encode reply");
+                        srv.reply(&reply[..n]).expect("send reply");
+                    }
+                    Request::CreateSurface { new_id, .. } => {
+                        table
+                            .insert_client(new_id, InterfaceId::Surface, 1)
+                            .expect("insert surface");
+                        let n = encode_event(
+                            ObjectId::SESSION,
+                            &Event::Reply {
+                                status: ReplyStatus::Ok,
+                                detail: 0,
+                            },
+                            &mut reply,
+                        )
+                        .expect("encode reply");
+                        srv.reply(&reply[..n]).expect("send reply");
+                    }
+                    Request::CreateAppView { new_id, .. } => {
+                        table
+                            .insert_client(new_id, InterfaceId::AppView, 1)
+                            .expect("insert view");
+                        let n = encode_event(
+                            ObjectId::SESSION,
+                            &Event::Reply {
+                                status: ReplyStatus::Ok,
+                                detail: 0,
+                            },
+                            &mut reply,
+                        )
+                        .expect("encode reply");
+                        srv.reply(&reply[..n]).expect("send reply");
+                        let cfg = encode_event(
+                            new_id,
+                            &Event::AppViewConfigure {
+                                width: 32,
+                                height: 32,
+                            },
+                            &mut reply,
+                        )
+                        .expect("encode configure");
+                        srv.post(&reply[..cfg]).expect("post configure");
+                    }
+                    _ => {}
+                }
+            }
+        });
+
+        let mut backend =
+            DisplayBackend::from_transport_with_virtual_clock(transport, clock, BTreeMap::new())
+                .expect("connect");
+        let surface = backend
+            .create_surface(SurfaceRequest {
+                role: SurfaceRole::Main,
+                size: PixelSize::new(8, 8).unwrap(),
+                format: PixelFormat::Rgba8Premul,
+            })
+            .expect("create_surface");
+
+        // Close the server side while a Configure event is still buffered.
+        server.close_server();
+
+        assert_eq!(
+            backend.destroy_surface(surface),
+            Err(PlatformError::Disconnected)
+        );
     }
 }

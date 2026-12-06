@@ -98,9 +98,10 @@ Every workspace denies the Clippy lints `unwrap_used`, `expect_used`, `panic`,
 enforces `#![forbid(unsafe_code)]` on every crate except the two host-transport
 boundary crates (`kosmo-client` and `kosmo-server-headless`), which set
 `#![deny(unsafe_code)]` on their library roots and isolate every
-`#[allow(unsafe_code, reason = "...")]` block strictly to
-`framework/client/src/host_sys.rs` and
-`display/server-headless/src/host_transport.rs`. Every external command run by
+`#![allow(unsafe_code, reason = "...")]` module strictly to
+`framework/client/src/host_sys.rs`,
+`display/server-headless/src/host_mmap.rs`, and
+`display/server-headless/src/host_copy.rs`. Every external command run by
 `cargo xtask check` is also bounded by a 300-second per-command timeout
 (`COMMAND_TIMEOUT`) so a blocking wait is killed and reported cleanly instead
 of stalling CI, and the `layout` step verifies that every tracked integration

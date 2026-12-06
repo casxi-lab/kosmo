@@ -144,9 +144,10 @@ deterministically on one thread.
   `shm_unlink` + `ftruncate`. The server maps received descriptors read-only
   and validates file type and byte length before reading rows.
 - **Zero external crates on the client:** `HostClientTransport` isolates its
-  `extern "C"` syscalls (`sendmsg`, `recvmsg`, `poll`, `mmap`, `munmap`,
-  `ftruncate`, `memfd_create`/`fcntl` on Linux, `shm_open`/`shm_unlink` on
-  macOS) inside `framework/client/src/host_sys.rs`, with compile-time
+  `extern "C"` syscalls (`sendmsg`, `recvmsg`, `poll`, `ftruncate`, `mmap`,
+  `munmap`, and `fcntl` on both Linux and macOS; `memfd_create` on Linux;
+  `setsockopt`, `shm_open`, `shm_unlink`, and `getpid` on macOS) inside
+  `framework/client/src/host_sys.rs`, with compile-time
   `size_of`/`offset_of` layout assertions for `msghdr` and `cmsghdr`.
 - **Framed wire header:** every transport message starts with a 12-byte
   little-endian header `[kind: u8, flags: u8, payload_len: u16, count: u64]`:
@@ -199,7 +200,7 @@ shutdown:
 | --- | --- | --- |
 | `1` | `Step` | `expected_client_msgs: u64`; waits until cumulative inbound client messages reach the count, runs `ServerRunner::run_until_idle`, flushes outbound frames, and replies `[0, req_delta: u64, evt_delta: u64]` |
 | `2` | `AdvanceTime` | `target_ns: u64`; calls `ServerRunner::advance_time`, flushes outbound frames, and replies `[0]` |
-| `3` | `InjectInput` | `instance: u32, time_ns: u64, body` (`0` = key press/release, `1` = `PacketEnd`, `2` = `Dropped`); injects into `ServerRunner` and replies `[0]` |
+| `3` | `InjectInput` | `instance: u32, time_ns: u64, body_tag: u8` (`0` followed by `usage_page: u16, usage_id: u16, state: u8` where `0` = release and `1` = press; `1` = `PacketEnd`; `2` = `Dropped`); injects into `ServerRunner` and replies `[0]` |
 | `4` | `ReadBack` | `display_idx: u32, output_id: u32`; replies `[0]` if none or `[1, width, height, stride, format_code, sha256: [u8; 32]]` |
 | `5` | `Stop` | replies `[0]` and exits cleanly with status `0`, unlinking its socket paths |
 

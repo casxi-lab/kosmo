@@ -65,15 +65,62 @@ fn headless_server_bin() -> &'static Path {
                 .status()
                 .expect("spawn cargo build for kosmo-server-headless");
             assert!(status.success(), "building kosmo-server-headless failed");
-            let bin = root
-                .join("display")
-                .join("target")
-                .join("debug")
-                .join("kosmo-server-headless");
+            let target_dir = std::env::var_os("CARGO_TARGET_DIR")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| root.join("display").join("target"));
+            let bin = target_dir.join("debug").join("kosmo-server-headless");
             assert!(bin.is_file(), "missing binary at {}", bin.display());
             bin
         })
         .as_path()
+}
+
+fn relative_path(from: &Path, to: &Path) -> Option<PathBuf> {
+    use std::path::Component;
+    let from_comps: Vec<Component<'_>> = from.components().collect();
+    let to_comps: Vec<Component<'_>> = to.components().collect();
+    if from_comps.first() != to_comps.first() {
+        return None;
+    }
+    let common = from_comps
+        .iter()
+        .zip(to_comps.iter())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let mut rel = PathBuf::new();
+    for _ in common..from_comps.len() {
+        rel.push("..");
+    }
+    for comp in &to_comps[common..] {
+        rel.push(comp.as_os_str());
+    }
+    Some(rel)
+}
+
+fn socket_dir() -> PathBuf {
+    let target_tmp = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    let _ = std::fs::create_dir_all(&target_tmp);
+    let cwd = std::env::current_dir().ok();
+
+    let shortest_for = |dir: PathBuf| -> PathBuf {
+        if let Some(ref cwd) = cwd
+            && let Some(rel) = relative_path(cwd, &dir)
+            && rel.to_str().map_or(usize::MAX, str::len) < dir.to_str().map_or(usize::MAX, str::len)
+        {
+            return rel;
+        }
+        dir
+    };
+
+    let primary = shortest_for(target_tmp);
+    if primary.to_str().is_some_and(|s| s.len() <= 64) {
+        return primary;
+    }
+
+    let workspace_tmp = repo_root().join("framework").join("target").join("tmp");
+    let _ = std::fs::create_dir_all(&workspace_tmp);
+    shortest_for(workspace_tmp)
 }
 
 struct ServerProcess {
@@ -88,7 +135,7 @@ impl ServerProcess {
     fn spawn(width: u32, height: u32, epoch: u64) -> Self {
         let seq = SOCKET_SEQ.fetch_add(1, Ordering::Relaxed);
         let pid = std::process::id();
-        let dir = std::env::temp_dir();
+        let dir = socket_dir();
         let sock = dir.join(format!("k-db3-{pid}-{seq}.sock"));
         let ctrl = dir.join(format!("k-db3-{pid}-{seq}.ctrl"));
         let sock_path = sock.to_str().expect("utf8 sock path").to_owned();
@@ -104,7 +151,7 @@ impl ServerProcess {
         let _ = remove_file(&ctrl_path);
 
         let bin = headless_server_bin();
-        let mut child = Command::new(bin)
+        let child = Command::new(bin)
             .args([
                 "--socket",
                 &sock_path,
@@ -123,15 +170,27 @@ impl ServerProcess {
             .spawn()
             .expect("spawn kosmo-server-headless");
 
+        // Wrap `child` immediately so any panic during startup connect still
+        // kills, reaps, and removes socket files via `Drop`.
+        let mut server = Self {
+            child: Some(child),
+            sock_path,
+            shell_path,
+            ctrl_path,
+            ctrl: None,
+        };
+
         let mut ctrl_stream = None;
         for _ in 0..5_000_000 {
-            match UnixStream::connect(&ctrl_path) {
+            match UnixStream::connect(&server.ctrl_path) {
                 Ok(s) => {
                     ctrl_stream = Some(s);
                     break;
                 }
                 Err(_) => {
-                    if let Ok(Some(status)) = child.try_wait() {
+                    if let Some(child) = server.child.as_mut()
+                        && let Ok(Some(status)) = child.try_wait()
+                    {
                         assert!(
                             status.success(),
                             "kosmo-server-headless exited prematurely: {status}"
@@ -142,14 +201,8 @@ impl ServerProcess {
                 }
             }
         }
-        let ctrl_stream = ctrl_stream.expect("timed out connecting to server control socket");
-        Self {
-            child: Some(child),
-            sock_path,
-            shell_path,
-            ctrl_path,
-            ctrl: Some(ctrl_stream),
-        }
+        server.ctrl = Some(ctrl_stream.expect("timed out connecting to server control socket"));
+        server
     }
 
     fn ctrl_mut(&mut self) -> &mut UnixStream {
@@ -432,7 +485,10 @@ fn db03_event_source_keyboard_and_focus_stamps() {
             }
 
             rx_keys_done.recv().unwrap();
-            let mut key_count = 0usize;
+            let mut key_count = events
+                .iter()
+                .filter(|e| matches!(e, PlatformEvent::Key { .. }))
+                .count();
             while key_count < 2 {
                 assert_eq!(backend.wait(None, &mut events), Ok(WaitEnd::Events));
                 key_count = events
@@ -445,7 +501,9 @@ fn db03_event_source_keyboard_and_focus_stamps() {
                 .unwrap();
 
             rx_c2_done.recv().unwrap();
-            let mut has_focus_out = false;
+            let mut has_focus_out = events
+                .iter()
+                .any(|e| matches!(e, PlatformEvent::FocusOut { .. }));
             while !has_focus_out {
                 assert_eq!(backend.wait(None, &mut events), Ok(WaitEnd::Events));
                 has_focus_out = events
