@@ -48,23 +48,27 @@ cargo run --locked --manifest-path display/Cargo.toml -p kosmo-server-host -- \
 ### Launching a client command
 
 Pass a client command after `--` to launch it automatically once the server's
-Unix-domain sockets are bound and the display loop is initialized. The server
-appends `--display <socket-path>` to the client command's argument list and does
-not wait for the child process when the server exits:
+Unix-domain sockets are bound and the display loop is initialized.
+`kosmo-server-host` appends `--display <socket-path>` to the launched command's
+argument list and does not wait for the child process when the server exits:
 
 ```sh
 cargo run --locked --manifest-path display/Cargo.toml -p kosmo-server-host -- \
   --width 800 --height 480 --scale 1 -- \
-  cargo run --locked --manifest-path desktop/Cargo.toml -p kosmo -- calc
+  <client-cmd> [args...]
 ```
+
+Connecting `kosmo calc --display <socket-path>` end-to-end is not yet wired in
+the current release (`kosmo calc` is the planned client target; see
+[scope](../../scope.md)).
 
 ### CLI flags and defaults
 
 | Flag | Default | Description |
 | --- | --- | --- |
 | `--socket <path>` | `$XDG_RUNTIME_DIR/kosmo-display-<pid>.sock` (Linux) or `$TMPDIR/kosmo-display-<pid>.sock` (macOS) | Application rendezvous socket path; the companion shell socket is `<path>.shell`. Both paths are unlinked on clean exit. Fails with a non-zero exit code if omitted and the runtime directory environment variable is unset or empty. |
-| `--width <u32>` | `800` | Simulated output width in kosmo pixels (`>= 1`, bounded by `MAX_BUFFER_SIDE`). |
-| `--height <u32>` | `480` | Simulated output height in kosmo pixels (`>= 1`, bounded by `MAX_BUFFER_SIDE`). |
+| `--width <u32>` | `800` | Simulated output width in kosmo pixels (`>= 1`, bounded by `MAX_BUFFER_SIDE`, and together with `--height` bounded by the combined `Xrgb8888` buffer byte limit `MAX_BUFFER_BYTES`, 64 MiB, enforced via `BufferDesc::new`). |
+| `--height <u32>` | `480` | Simulated output height in kosmo pixels (`>= 1`, bounded by `MAX_BUFFER_SIDE`, and together with `--width` bounded by the combined `Xrgb8888` buffer byte limit `MAX_BUFFER_BYTES`, 64 MiB, enforced via `BufferDesc::new`). |
 | `--scale <u32>` | `1` | Integer nearest-neighbor window scale factor (`>= 1`, checked against overflow of `width * scale` and `height * scale`). |
 | `--refresh-mhz <u32>` | `60000` | Monotonic frame pacing rate in millihertz (`>= 1`). |
 | `--format <fmt>` | `xrgb8888` | Simulated scan-out pixel format (`xrgb8888`, `rgba8-premul`, `rgb565`, or `argb8888-premul`). |
@@ -126,9 +130,11 @@ trait:
     `winit::keyboard::KeyCode` positions to USB HID Keyboard/Keypad Usage Page
     (`0x07`), covering every key in `host_us_keymap()`, all PC modifiers, and
     `F12` as `DEFAULT_STOP_KEY` while ignoring unmapped media/browser keys.
-  - `scale_xrgb8888_to_softbuffer` and `scale_damage_rect`: integer
-    nearest-neighbor replication from `Xrgb8888` (`[B, G, R, X]`) scan-out rows
-    into `softbuffer`'s `0x00RRGGBB` `u32` buffer format.
+  - `scale_xrgb8888_to_softbuffer`: integer nearest-neighbor pixel replication
+    from `Xrgb8888` (`[B, G, R, X]`) scan-out rows into `softbuffer`'s
+    `0x00RRGGBB` `u32` buffer format.
+  - `scale_damage_rect`: scales a `ScanoutRect` by the integer scale factor into
+    a `softbuffer::Rect`.
   - `WinitWindowHandle` and `WinitApp`: the live `winit` + `softbuffer`
     implementation of `HostWindow`.
 

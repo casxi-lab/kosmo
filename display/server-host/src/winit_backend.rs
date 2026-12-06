@@ -78,7 +78,12 @@ struct FrameMailbox {
 }
 
 impl FrameMailbox {
-    fn store(&mut self, width: u32, height: u32, stride: u32, scale: u32, pixels: &[u8]) {
+    /// Stores the latest frame in the 1-slot mailbox.
+    ///
+    /// Returns `true` when the slot transitioned from empty to occupied (so the
+    /// caller should send a wake event) and `false` when an unread frame was
+    /// overwritten in place.
+    fn store(&mut self, width: u32, height: u32, stride: u32, scale: u32, pixels: &[u8]) -> bool {
         if let Some(existing) = &mut self.slot {
             existing.width = width;
             existing.height = height;
@@ -87,6 +92,7 @@ impl FrameMailbox {
             existing.pixels.clear();
             existing.pixels.extend_from_slice(pixels);
             self.overwritten_count = self.overwritten_count.saturating_add(1);
+            false
         } else {
             self.slot = Some(PendingFrame {
                 width,
@@ -95,6 +101,7 @@ impl FrameMailbox {
                 scale,
                 pixels: pixels.to_vec(),
             });
+            true
         }
     }
 
@@ -213,6 +220,22 @@ impl SharedInner {
             loop_exited: false,
             shutdown_sent: false,
         }
+    }
+
+    fn record_close(&mut self, window: WindowId) -> Result<(), HostWindowError> {
+        if self.windows.remove(&window).is_some() {
+            self.closed_windows.insert(window);
+            self.pending_closes.push_back(window);
+            Ok(())
+        } else if self.closed_windows.contains(&window) {
+            Err(HostWindowError::Closed)
+        } else {
+            Err(HostWindowError::UnknownWindow)
+        }
+    }
+
+    fn drain_pending_closes(&mut self) -> Vec<WindowId> {
+        self.pending_closes.drain(..).collect()
     }
 }
 
@@ -449,7 +472,7 @@ impl HostWindow for WinitWindowHandle {
     }
 
     fn present(&mut self, window: WindowId, frame: HostFrame<'_>) -> Result<(), HostWindowError> {
-        {
+        let should_notify = {
             let mut inner = self.shared.lock();
             if inner.loop_exited {
                 return Err(HostWindowError::BackendFailed);
@@ -468,10 +491,10 @@ impl HostWindow for WinitWindowHandle {
                 .ok_or(HostWindowError::InvalidFrame)?;
             let scale = slot.spec.scale();
             slot.mailbox
-                .store(frame.width, frame.height, frame.stride, scale, pixels);
-        }
+                .store(frame.width, frame.height, frame.stride, scale, pixels)
+        };
 
-        if self.proxy.send_event(UserEvent::Present(window)).is_err() {
+        if should_notify && self.proxy.send_event(UserEvent::Present(window)).is_err() {
             self.shared.mark_exited();
             return Err(HostWindowError::BackendFailed);
         }
@@ -486,14 +509,7 @@ impl HostWindow for WinitWindowHandle {
     fn close(&mut self, window: WindowId) -> Result<(), HostWindowError> {
         {
             let mut inner = self.shared.lock();
-            if inner.windows.remove(&window).is_some() {
-                inner.closed_windows.insert(window);
-                inner.pending_closes.push_back(window);
-            } else if inner.closed_windows.contains(&window) {
-                return Err(HostWindowError::Closed);
-            } else {
-                return Err(HostWindowError::UnknownWindow);
-            }
+            inner.record_close(window)?;
         }
 
         let _ = self.proxy.send_event(UserEvent::Close(window));
@@ -553,7 +569,7 @@ impl WinitApp {
         let (opens, closes) = {
             let mut inner = self.shared.lock();
             let opens: Vec<OpenRequest> = inner.pending_opens.drain(..).collect();
-            let closes: Vec<WindowId> = inner.pending_closes.drain(..).collect();
+            let closes = inner.drain_pending_closes();
             (opens, closes)
         };
 
@@ -634,7 +650,7 @@ impl WinitApp {
         self.winit_to_host.clear();
     }
 
-    fn present_window(&mut self, id: WindowId) {
+    fn present_window(&mut self, id: WindowId, redraw_if_unchanged: bool) {
         let incoming = {
             let mut inner = self.shared.lock();
             inner
@@ -649,6 +665,8 @@ impl WinitApp {
 
         if let Some(frame) = incoming {
             open.last_frame = Some(frame);
+        } else if !redraw_if_unchanged {
+            return;
         }
 
         let Some(frame) = open.last_frame.as_ref() else {
@@ -720,11 +738,20 @@ impl ApplicationHandler<UserEvent> for WinitApp {
             }
             UserEvent::Present(id) => {
                 if self.resumed {
-                    self.present_window(id);
+                    self.present_window(id, false);
                 }
             }
             UserEvent::Close(id) => {
+                let pending = {
+                    let mut inner = self.shared.lock();
+                    inner.drain_pending_closes()
+                };
                 self.destroy_window(id);
+                for pending_id in pending {
+                    if pending_id != id {
+                        self.destroy_window(pending_id);
+                    }
+                }
             }
             UserEvent::Shutdown => {
                 self.destroy_all_windows();
@@ -747,7 +774,7 @@ impl ApplicationHandler<UserEvent> for WinitApp {
         match event {
             WindowEvent::RedrawRequested => {
                 if self.resumed {
-                    self.present_window(host_id);
+                    self.present_window(host_id, true);
                 }
             }
             WindowEvent::Resized(size) => {
@@ -759,7 +786,17 @@ impl ApplicationHandler<UserEvent> for WinitApp {
                     open.window.request_redraw();
                 }
             }
-            WindowEvent::KeyboardInput { event, .. } => {
+            WindowEvent::KeyboardInput {
+                event,
+                is_synthetic,
+                ..
+            } => {
+                // Ignore synthetic key events generated around X11 focus
+                // transitions so focus loss routes solely through
+                // HostEvent::FocusLost -> server-side release synthesis.
+                if is_synthetic {
+                    return;
+                }
                 if let Some(host_ev) =
                     translate_keyboard_input(event.physical_key, event.state, event.repeat)
                 {
@@ -877,11 +914,11 @@ mod tests {
         let mut mailbox = FrameMailbox::default();
         assert!(mailbox.take().is_none());
 
-        mailbox.store(2, 1, 8, 1, &[1, 2, 3, 4, 5, 6, 7, 8]);
+        assert!(mailbox.store(2, 1, 8, 1, &[1, 2, 3, 4, 5, 6, 7, 8]));
         assert_eq!(mailbox.overwritten_count, 0);
 
-        // Overwrite before reader takes the first frame.
-        mailbox.store(2, 1, 8, 2, &[9, 10, 11, 12, 13, 14, 15, 16]);
+        // Overwrite before reader takes the first frame: coalesced wakeup.
+        assert!(!mailbox.store(2, 1, 8, 2, &[9, 10, 11, 12, 13, 14, 15, 16]));
         assert_eq!(mailbox.overwritten_count, 1);
 
         let taken = mailbox.take().unwrap();
@@ -891,6 +928,66 @@ mod tests {
         assert_eq!(taken.scale, 2);
         assert_eq!(taken.pixels, vec![9, 10, 11, 12, 13, 14, 15, 16]);
         assert!(mailbox.take().is_none());
+    }
+
+    #[test]
+    fn frame_mailbox_coalesces_wake_notifications_across_multiple_overwrites() {
+        let mut mailbox = FrameMailbox::default();
+
+        // Transition None -> Some requires a wake notification.
+        assert!(mailbox.store(1, 1, 4, 1, &[1, 2, 3, 4]));
+        // Subsequent overwrites before take() must not trigger extra wakeups.
+        assert!(!mailbox.store(1, 1, 4, 1, &[5, 6, 7, 8]));
+        assert!(!mailbox.store(1, 1, 4, 1, &[9, 10, 11, 12]));
+        assert_eq!(mailbox.overwritten_count, 2);
+
+        // Only the latest frame is retained.
+        let latest = mailbox.take().unwrap();
+        assert_eq!(latest.pixels, vec![9, 10, 11, 12]);
+        assert!(mailbox.take().is_none());
+
+        // After draining the slot, the next store requires a fresh wakeup.
+        assert!(mailbox.store(1, 1, 4, 1, &[13, 14, 15, 16]));
+        assert_eq!(mailbox.overwritten_count, 2);
+        assert_eq!(mailbox.take().unwrap().pixels, vec![13, 14, 15, 16]);
+    }
+
+    #[test]
+    fn shared_inner_close_drains_pending_closes_without_lingering_ids() {
+        let mut inner = SharedInner::new();
+        let spec = WindowSpec::preview(2, 2, 1).unwrap();
+        let w1 = WindowId(1);
+        let w2 = WindowId(2);
+        inner.windows.insert(
+            w1,
+            WindowSlotState {
+                spec: spec.clone(),
+                mailbox: FrameMailbox::default(),
+            },
+        );
+        inner.windows.insert(
+            w2,
+            WindowSlotState {
+                spec,
+                mailbox: FrameMailbox::default(),
+            },
+        );
+
+        assert_eq!(inner.record_close(w1), Ok(()));
+        assert_eq!(inner.record_close(w1), Err(HostWindowError::Closed));
+        assert_eq!(
+            inner.record_close(WindowId(99)),
+            Err(HostWindowError::UnknownWindow)
+        );
+        assert_eq!(inner.pending_closes.len(), 1);
+
+        assert_eq!(inner.drain_pending_closes(), vec![w1]);
+        assert!(inner.pending_closes.is_empty());
+
+        assert_eq!(inner.record_close(w2), Ok(()));
+        assert_eq!(inner.drain_pending_closes(), vec![w2]);
+        assert!(inner.pending_closes.is_empty());
+        assert!(inner.drain_pending_closes().is_empty());
     }
 
     #[test]
