@@ -8,7 +8,6 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
-kosmo-compositor.workspace = true
 kosmo-focus.workspace = true
 kosmo-proto.workspace = true
 kosmo-scene.workspace = true
@@ -16,6 +15,9 @@ kosmo-server.workspace = true
 kosmo-surface.workspace = true
 kosmo-types.workspace = true
 sha2.workspace = true
+
+[dev-dependencies]
+kosmo-compositor.workspace = true
 
 [lints]
 workspace = true

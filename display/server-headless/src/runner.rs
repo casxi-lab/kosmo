@@ -105,6 +105,7 @@ impl<P: WindowPolicy> ServerRunner<P> {
         if target <= self.host.now() {
             return;
         }
+        self.run_until_idle();
         loop {
             let now = self.host.now();
             let Some(due) = self.server_loop.next_deadline(now) else {
@@ -113,11 +114,19 @@ impl<P: WindowPolicy> ServerRunner<P> {
             if due > target {
                 break;
             }
+            if due <= now {
+                self.run_until_idle();
+                if self
+                    .server_loop
+                    .next_deadline(self.host.now())
+                    .is_some_and(|next| next <= self.host.now())
+                {
+                    break;
+                }
+                continue;
+            }
             self.host.advance_now(due);
             self.run_until_idle();
-            if due <= now {
-                break;
-            }
         }
         self.host.advance_now(target);
         self.run_until_idle();
@@ -136,5 +145,303 @@ impl<P: WindowPolicy> ServerRunner<P> {
         let disp = self.host.displays().get(display_idx)?;
         let (desc, bytes) = disp.committed_scanout_desc_and_bytes(output)?;
         PixelDigest::of(desc, bytes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kosmo_proto::{
+        Direction, Event, InterfaceId, MAX_FRAME, Message, ObjectId, PROTOCOL_MAJOR, Request,
+        SessionRole, decode_with_interface, encode_message,
+    };
+    use kosmo_server::{
+        ConnId, DEFAULT_LONG_PRESS_THRESHOLD_NS, DEFAULT_REPEAT_DELAY_NS,
+        DEFAULT_REPEAT_INTERVAL_NS, KeyEntry, Keymap, LayerMask, PeerId, TimingKind,
+        host_us_keymap,
+    };
+    use kosmo_types::{HidUsage, KeyAction, KeyMeaning, KeyState, NamedKey, RecordBody};
+
+    use super::*;
+
+    fn encode_req(object: ObjectId, req: Request) -> Vec<u8> {
+        let mut buf = [0_u8; MAX_FRAME];
+        let len = encode_message(object, &Message::Request(req), &mut buf).unwrap();
+        buf[..len].to_vec()
+    }
+
+    fn oid(raw: u32) -> ObjectId {
+        ObjectId::new(raw).unwrap()
+    }
+
+    fn setup_keyboard_runner(
+        long_press_usage: HidUsage,
+    ) -> (ServerRunner<FullscreenPolicy>, ConnId) {
+        let mut entries = host_us_keymap().entries().to_vec();
+        for pc_shift in [false, true] {
+            entries.push(KeyEntry {
+                usage: long_press_usage,
+                layers: LayerMask::EMPTY,
+                pc_shift,
+                meaning: Some(KeyMeaning::Named(NamedKey::EXECUTE)),
+                timing: TimingKind::LongPress,
+            });
+        }
+        let keymap = Keymap::new(vec![], entries, true).unwrap();
+        let cfg = ServerLoopConfig {
+            keymap,
+            ..ServerLoopConfig::default()
+        };
+        let pt = PolicyTable::new(cfg.base_config.quotas).with_peer(
+            PeerId(1),
+            SessionRole::APPLICATION,
+            None,
+        );
+        let host = HeadlessServerHost::with_display_config(
+            DisplayDeviceConfig::new(64, 48),
+            DEFAULT_STOP_KEY,
+        );
+        let mut runner = ServerRunner::new(cfg, pt, FullscreenPolicy::new(64, 48), host).unwrap();
+        let conn = runner.host_mut().transport_mut().connect_client(PeerId(1));
+        for frame in [
+            encode_req(
+                ObjectId::SESSION,
+                Request::Hello {
+                    queued_before: 0,
+                    major: PROTOCOL_MAJOR,
+                    session_version: 1,
+                },
+            ),
+            encode_req(
+                ObjectId::SESSION,
+                Request::Bind {
+                    queued_before: 0,
+                    interface: InterfaceId::Seat.number(),
+                    new_id: oid(2),
+                    version: 1,
+                },
+            ),
+            encode_req(
+                oid(2),
+                Request::SeatGetKeyboard {
+                    queued_before: 0,
+                    new_id: oid(3),
+                    version: 1,
+                },
+            ),
+            encode_req(
+                ObjectId::SESSION,
+                Request::CreateSurface {
+                    queued_before: 0,
+                    new_id: oid(4),
+                    version: 1,
+                },
+            ),
+            encode_req(
+                ObjectId::SESSION,
+                Request::CreateAppView {
+                    queued_before: 0,
+                    new_id: oid(5),
+                    version: 1,
+                    surface: oid(4),
+                },
+            ),
+        ] {
+            runner
+                .host_mut()
+                .transport_mut()
+                .client_send_call(conn, &frame, None)
+                .unwrap();
+        }
+        runner.run_until_idle();
+        while runner
+            .host_mut()
+            .transport_mut()
+            .client_recv_reply(conn)
+            .is_some()
+        {}
+        while runner
+            .host_mut()
+            .transport_mut()
+            .client_recv_event(conn)
+            .is_some()
+        {}
+        (runner, conn)
+    }
+
+    fn collect_keyboard_events(
+        runner: &mut ServerRunner<FullscreenPolicy>,
+        conn: ConnId,
+    ) -> Vec<(HidUsage, KeyAction, u64)> {
+        let mut events = Vec::new();
+        while let Some(ev) = runner.host_mut().transport_mut().client_recv_event(conn) {
+            if let Ok((_, Message::Event(Event::KeyboardKey { event, .. }))) =
+                decode_with_interface(&ev, InterfaceId::Keyboard, 1, Direction::Event)
+            {
+                events.push((event.usage, event.action, event.time.as_nanos()));
+            }
+        }
+        events
+    }
+
+    #[test]
+    fn advance_time_fires_expired_and_intermediate_timers_in_order() {
+        let long_press_usage = HidUsage::new(0x07, 0x3D);
+        let repeat_usage = HidUsage::new(0x07, 0x04);
+        let (mut runner, conn) = setup_keyboard_runner(long_press_usage);
+
+        // Press long-press key at 10ms (fires at 10ms + 600ms = 610ms) and repeatable key
+        // at 200ms (repeats at 200ms + 500ms = 700ms and 733ms).
+        let t_lp = 10_000_000_u64;
+        let t_rep = 200_000_000_u64;
+        runner.inject_record(
+            0,
+            InputRecord {
+                time: MonoTime::from_nanos(t_lp),
+                body: RecordBody::Key {
+                    usage: long_press_usage,
+                    state: KeyState::Press,
+                },
+            },
+        );
+        runner.inject_record(
+            0,
+            InputRecord {
+                time: MonoTime::from_nanos(t_lp),
+                body: RecordBody::PacketEnd,
+            },
+        );
+        runner.inject_record(
+            0,
+            InputRecord {
+                time: MonoTime::from_nanos(t_rep),
+                body: RecordBody::Key {
+                    usage: repeat_usage,
+                    state: KeyState::Press,
+                },
+            },
+        );
+        runner.inject_record(
+            0,
+            InputRecord {
+                time: MonoTime::from_nanos(t_rep),
+                body: RecordBody::PacketEnd,
+            },
+        );
+        runner.run_until_idle();
+        let initial = collect_keyboard_events(&mut runner, conn);
+        assert_eq!(
+            initial,
+            vec![
+                (long_press_usage, KeyAction::Press, t_lp),
+                (repeat_usage, KeyAction::Press, t_rep),
+            ]
+        );
+
+        // Move host clock to 650ms so the 610ms long-press deadline is already expired at `now`,
+        // while 700ms and 733ms repeat deadlines remain in `(now, 750ms]`.
+        let now_past_lp = t_lp + DEFAULT_LONG_PRESS_THRESHOLD_NS + 40_000_000;
+        let target = t_rep + DEFAULT_REPEAT_DELAY_NS + DEFAULT_REPEAT_INTERVAL_NS + 17_000_000;
+        runner
+            .host_mut()
+            .advance_now(MonoTime::from_nanos(now_past_lp));
+
+        runner.advance_time(MonoTime::from_nanos(target));
+        let fired = collect_keyboard_events(&mut runner, conn);
+        assert_eq!(
+            fired,
+            vec![
+                (
+                    long_press_usage,
+                    KeyAction::LongPress,
+                    t_lp + DEFAULT_LONG_PRESS_THRESHOLD_NS
+                ),
+                (
+                    repeat_usage,
+                    KeyAction::Repeat,
+                    t_rep + DEFAULT_REPEAT_DELAY_NS
+                ),
+                (
+                    repeat_usage,
+                    KeyAction::Repeat,
+                    t_rep + DEFAULT_REPEAT_DELAY_NS + DEFAULT_REPEAT_INTERVAL_NS
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn advance_time_drains_unpolled_records_at_now_before_deadline_loop() {
+        let long_press_usage = HidUsage::new(0x07, 0x3D);
+        let repeat_usage = HidUsage::new(0x07, 0x04);
+        let (mut runner, conn) = setup_keyboard_runner(long_press_usage);
+
+        let t_lp = 10_000_000_u64;
+        let t_rep = 200_000_000_u64;
+        let now_past_lp = t_lp + DEFAULT_LONG_PRESS_THRESHOLD_NS + 40_000_000;
+        let target = t_rep + DEFAULT_REPEAT_DELAY_NS + DEFAULT_REPEAT_INTERVAL_NS + 17_000_000;
+        runner
+            .host_mut()
+            .advance_now(MonoTime::from_nanos(now_past_lp));
+
+        // Inject records at `now = 650ms` without calling `run_until_idle()` beforehand.
+        runner.inject_record(
+            0,
+            InputRecord {
+                time: MonoTime::from_nanos(t_lp),
+                body: RecordBody::Key {
+                    usage: long_press_usage,
+                    state: KeyState::Press,
+                },
+            },
+        );
+        runner.inject_record(
+            0,
+            InputRecord {
+                time: MonoTime::from_nanos(t_lp),
+                body: RecordBody::PacketEnd,
+            },
+        );
+        runner.inject_record(
+            0,
+            InputRecord {
+                time: MonoTime::from_nanos(t_rep),
+                body: RecordBody::Key {
+                    usage: repeat_usage,
+                    state: KeyState::Press,
+                },
+            },
+        );
+        runner.inject_record(
+            0,
+            InputRecord {
+                time: MonoTime::from_nanos(t_rep),
+                body: RecordBody::PacketEnd,
+            },
+        );
+
+        runner.advance_time(MonoTime::from_nanos(target));
+        let fired = collect_keyboard_events(&mut runner, conn);
+        assert_eq!(
+            fired,
+            vec![
+                (long_press_usage, KeyAction::Press, t_lp),
+                (repeat_usage, KeyAction::Press, t_rep),
+                (
+                    long_press_usage,
+                    KeyAction::LongPress,
+                    t_lp + DEFAULT_LONG_PRESS_THRESHOLD_NS
+                ),
+                (
+                    repeat_usage,
+                    KeyAction::Repeat,
+                    t_rep + DEFAULT_REPEAT_DELAY_NS
+                ),
+                (
+                    repeat_usage,
+                    KeyAction::Repeat,
+                    t_rep + DEFAULT_REPEAT_DELAY_NS + DEFAULT_REPEAT_INTERVAL_NS
+                ),
+            ]
+        );
     }
 }

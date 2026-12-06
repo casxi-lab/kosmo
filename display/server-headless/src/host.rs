@@ -841,10 +841,8 @@ impl HeadlessSessionTransport {
 
     /// Simulates the client disconnecting `conn`.
     pub fn client_disconnect(&mut self, conn: ConnId) {
-        if let Some(c) = self.conns.get_mut(&conn)
-            && !c.closed
-        {
-            c.closed = true;
+        if self.conns.get(&conn).is_some_and(|c| !c.closed) {
+            self.close(conn);
             self.ended.push_back(conn);
         }
     }
@@ -1391,7 +1389,7 @@ impl PortConformanceDriver for HeadlessConformanceDriver {
         if let Some(inp) = self.host.inputs_mut().first_mut() {
             let pressed = (0..count)
                 .map(|i| {
-                    let usage_id = u16::try_from(4 + i).unwrap_or(u16::MAX);
+                    let usage_id = u16::try_from(i.saturating_add(4)).unwrap_or(u16::MAX);
                     HidUsage::new(0x07, usage_id)
                 })
                 .collect();
@@ -1440,5 +1438,38 @@ impl PortConformanceDriver for HeadlessConformanceDriver {
 
     fn complete_stop(&mut self, id: StopId, progress: StopProgress) {
         self.host.stop_port_mut().complete_stop(id, progress);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn client_disconnect_drops_unread_attached_memory() {
+        let mut transport = HeadlessSessionTransport::new();
+        let conn = transport.connect_client(PeerId(1));
+        assert_eq!(
+            transport.accept(),
+            Some(Accepted {
+                conn,
+                peer: PeerId(1),
+            })
+        );
+
+        let mem_id = transport
+            .client_send_call(conn, b"create-buffer", Some(&[0_u8; 64]))
+            .expect("call with attached memory should enqueue")
+            .expect("attached memory id should be returned");
+        transport.fault_memory(mem_id);
+        assert_eq!(transport.live_memory_count(), 1);
+        assert!(transport.has_pending_server_work());
+
+        transport.client_disconnect(conn);
+
+        assert_eq!(transport.live_memory_count(), 0);
+        assert!(transport.is_conn_closed(conn));
+        assert_eq!(transport.ended(), Some(conn));
+        assert!(!transport.has_pending_server_work());
     }
 }

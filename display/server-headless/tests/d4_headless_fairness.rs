@@ -884,9 +884,11 @@ fn fl01_flooding_fairness_p64_l1() {
         "Client B's InputRecord must route in L = 1 round under P = 64 flood"
     );
 
-    // Also verify <= 1 slice checkpoint preemption while Priority 3 is executing a multi-slice copy:
-    // After `step_round()` above, 1 slice of Priority 3 executed (1 remain for 256x128).
-    // Inject another InputRecord and verify it routes at the very next slice checkpoint!
+    // Also verify <= 1 round preemption while Priority 3 and Client A's remaining
+    // queued commits (C_R - REQ_PER_ROUND = 56, 4x4 damage) are still pending:
+    // after `step_round()` above, 1 slice of Priority 3 executed while remaining
+    // commits and 4x4 damage copy work remain queued. Inject another InputRecord
+    // and verify Priority 1 routes it at the very next round before queued/Priority-3 work!
     runner.inject_record(
         0,
         InputRecord {
