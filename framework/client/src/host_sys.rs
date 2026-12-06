@@ -15,10 +15,21 @@ use core::slice;
 use std::io::{Error, ErrorKind, Result};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
+#[cfg(target_os = "macos")]
 use std::sync::atomic::{AtomicU64, Ordering};
 
 #[cfg(target_os = "macos")]
 static SHM_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+#[cfg(target_os = "linux")]
+const fn cmsg_len_usize(len: usize) -> usize {
+    len
+}
+
+#[cfg(target_os = "macos")]
+fn cmsg_len_usize(len: u32) -> usize {
+    usize::try_from(len).unwrap_or(0)
+}
 
 #[cfg(target_os = "linux")]
 type Nfds = usize;
@@ -679,7 +690,7 @@ pub fn recv_chunk_with_fds(
         // SAFETY: `fd` is open and `msg` points to valid `buf` and `cmsg_buf`.
         let n = unsafe { recvmsg(fd.as_raw_fd(), &mut msg, 0) };
         if n >= 0 {
-            let ctrl_len = usize::try_from(msg.msg_controllen).unwrap_or(0);
+            let ctrl_len = cmsg_len_usize(msg.msg_controllen);
             if (msg.msg_flags & os::MSG_CTRUNC) != 0 {
                 let mut partial = Vec::new();
                 extract_scm_rights(
@@ -716,7 +727,7 @@ fn extract_scm_rights(cmsg_buf: &[MaybeUninit<u8>], ctrl_len: usize, out: &mut V
             );
             hdr.assume_init()
         };
-        let cmsg_len = usize::try_from(hdr.cmsg_len).unwrap_or(0);
+        let cmsg_len = cmsg_len_usize(hdr.cmsg_len);
         if cmsg_len < CMSG_HEADER_ALIGNED || offset.saturating_add(cmsg_len) > ctrl_len {
             break;
         }
