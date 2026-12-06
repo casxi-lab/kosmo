@@ -1,0 +1,532 @@
+//! In-process protocol peer over [`ChannelServerEnd`] and defective backend
+//! wrappers for running the `kosmo-platform` conformance suite (`C01`–`C16`)
+//! against [`DisplayBackend<ChannelTransport>`].
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "conformance test support peer and defective wrapper"
+)]
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use kosmo_backend_display::DisplayBackend;
+use kosmo_client::{ChannelServerEnd, ChannelServerMemory, ChannelTransport};
+use kosmo_platform::accesskit::{NodeId, TreeId, TreeUpdate};
+use kosmo_platform::{
+    AccessibilitySink, AccessibilityTree, Capabilities, Clock, EventSource, FaultPort,
+    MAX_EVENTS_PER_WAIT, MAX_RECTS_PER_PRESENT, PixelBufferMut, Platform, PlatformCaps,
+    PlatformError, PlatformEvent, PlatformTestHooks, Presenter, ReadBack, ResourceId,
+    ResourceProvider, SurfaceId, SurfacePort, SurfaceRequest, WaitEnd,
+};
+use kosmo_proto::{
+    Event, FormatSet, InterfaceId, InterfaceList, InterfaceOffer, MAX_FRAME, ObjectId, ObjectTable,
+    ReplyStatus, Request, decode_request, encode_event,
+};
+use kosmo_testkit::conformance::Setup;
+use kosmo_types::{BufferDesc, DamageRect, Epoch, MonoTime};
+
+struct MockPeer {
+    table: ObjectTable,
+    formats: FormatSet,
+    output_width: u32,
+    output_height: u32,
+    buffers: BTreeMap<ObjectId, (ChannelServerMemory, usize)>,
+}
+
+impl MockPeer {
+    fn new(caps: &PlatformCaps) -> Self {
+        let mut formats = FormatSet::EMPTY;
+        for &fmt in caps.formats() {
+            formats = formats.with(fmt);
+        }
+        Self {
+            table: ObjectTable::with_session(1).expect("initial object table"),
+            formats,
+            output_width: caps.output().width(),
+            output_height: caps.output().height(),
+            buffers: BTreeMap::new(),
+        }
+    }
+
+    fn send_reply(srv: &mut ChannelServerEnd, object: ObjectId, event: &Event) {
+        let mut rep = [0_u8; MAX_FRAME];
+        let n = encode_event(object, event, &mut rep).expect("encode reply");
+        srv.reply(&rep[..n]).expect("send reply");
+    }
+
+    fn post_event(srv: &mut ChannelServerEnd, object: ObjectId, event: &Event) {
+        let mut ev = [0_u8; MAX_FRAME];
+        let n = encode_event(object, event, &mut ev).expect("encode event");
+        srv.post(&ev[..n]).expect("post event");
+    }
+
+    fn step(&mut self, srv: &mut ChannelServerEnd) {
+        let mut frame = [0_u8; MAX_FRAME];
+
+        // Drain queued requests first to match `queued_before` ordering.
+        while let Some(len) = srv.take_queued(&mut frame) {
+            let decoded = decode_request(&frame[..len], &self.table).expect("decode queued");
+            match decoded.request {
+                Request::SurfaceCommit { seq, buffer, .. } => {
+                    if let Some((mem, byte_len)) = self.buffers.get(&buffer) {
+                        let mut scratch = vec![0_u8; *byte_len];
+                        srv.read_memory(mem, &mut scratch)
+                            .expect("read committed client memory");
+                    }
+                    Self::post_event(srv, buffer, &Event::BufferReleased { commit_seq: seq });
+                }
+                Request::BufferDestroy => {
+                    let _ = self.table.remove(decoded.object);
+                    if let Some((mem, _)) = self.buffers.remove(&decoded.object) {
+                        srv.drop_memory(mem);
+                    }
+                }
+                Request::AppViewDestroy
+                | Request::SurfaceDestroy
+                | Request::KeyboardDestroy
+                | Request::SeatDestroy => {
+                    let _ = self.table.remove(decoded.object);
+                }
+                Request::Pong { .. } => {}
+                other => panic!("unexpected queued request in conformance peer: {other:?}"),
+            }
+        }
+
+        while let Some((len, mem)) = srv.take_call(&mut frame) {
+            let decoded = decode_request(&frame[..len], &self.table).expect("decode call");
+            match decoded.request {
+                Request::Hello {
+                    session_version, ..
+                } => {
+                    let mut interfaces = InterfaceList::new();
+                    let _ = interfaces.push(InterfaceOffer {
+                        interface: InterfaceId::Seat,
+                        version: 1,
+                    });
+                    Self::send_reply(
+                        srv,
+                        ObjectId::SESSION,
+                        &Event::Welcome {
+                            epoch: Epoch::new(1),
+                            formats: self.formats,
+                            output_width: self.output_width,
+                            output_height: self.output_height,
+                            session_version: session_version.min(1),
+                            interfaces,
+                        },
+                    );
+                }
+                Request::Bind {
+                    interface,
+                    version,
+                    new_id,
+                    ..
+                } => {
+                    let iface = InterfaceId::from_raw(interface).expect("known interface");
+                    self.table
+                        .insert_client(new_id, iface, version)
+                        .expect("insert bound global");
+                    Self::send_reply(
+                        srv,
+                        ObjectId::SESSION,
+                        &Event::Reply {
+                            status: ReplyStatus::Ok,
+                            detail: 0,
+                        },
+                    );
+                }
+                Request::SeatGetKeyboard {
+                    new_id, version, ..
+                } => {
+                    self.table
+                        .insert_client(new_id, InterfaceId::Keyboard, version)
+                        .expect("insert keyboard");
+                    Self::send_reply(
+                        srv,
+                        ObjectId::SESSION,
+                        &Event::Reply {
+                            status: ReplyStatus::Ok,
+                            detail: 0,
+                        },
+                    );
+                }
+                Request::CreateBuffer {
+                    new_id,
+                    version,
+                    height,
+                    stride,
+                    ..
+                } => {
+                    let server_mem = mem.expect("CreateBuffer attaches shared memory");
+                    let byte_len = usize::try_from(u64::from(stride) * u64::from(height))
+                        .expect("buffer byte length");
+                    self.table
+                        .insert_client(new_id, InterfaceId::Buffer, version)
+                        .expect("insert buffer");
+                    self.buffers.insert(new_id, (server_mem, byte_len));
+                    Self::send_reply(
+                        srv,
+                        ObjectId::SESSION,
+                        &Event::Reply {
+                            status: ReplyStatus::Ok,
+                            detail: 0,
+                        },
+                    );
+                }
+                Request::CreateSurface {
+                    new_id, version, ..
+                } => {
+                    self.table
+                        .insert_client(new_id, InterfaceId::Surface, version)
+                        .expect("insert surface");
+                    Self::send_reply(
+                        srv,
+                        ObjectId::SESSION,
+                        &Event::Reply {
+                            status: ReplyStatus::Ok,
+                            detail: 0,
+                        },
+                    );
+                }
+                Request::CreateAppView {
+                    new_id, version, ..
+                } => {
+                    self.table
+                        .insert_client(new_id, InterfaceId::AppView, version)
+                        .expect("insert app view");
+                    Self::send_reply(
+                        srv,
+                        ObjectId::SESSION,
+                        &Event::Reply {
+                            status: ReplyStatus::Ok,
+                            detail: 0,
+                        },
+                    );
+                    Self::post_event(
+                        srv,
+                        new_id,
+                        &Event::AppViewConfigure {
+                            width: self.output_width,
+                            height: self.output_height,
+                        },
+                    );
+                }
+                other => panic!("unexpected call in conformance peer: {other:?}"),
+            }
+        }
+    }
+}
+
+/// Builds a [`DisplayBackend<ChannelTransport>`] backed by an in-process
+/// protocol peer driven over [`ChannelServerEnd`].
+pub fn display_backend(setup: &Setup) -> DisplayBackend<ChannelTransport> {
+    let clock = Arc::new(AtomicU64::new(0));
+    let transport_clock = Arc::clone(&clock);
+    let (mut transport, _srv) = ChannelTransport::new_pair(move || {
+        MonoTime::from_nanos(transport_clock.load(Ordering::Relaxed))
+    });
+    let mut peer = MockPeer::new(&setup.caps);
+    transport.set_step_hook(move |srv| {
+        peer.step(srv);
+    });
+    DisplayBackend::from_transport_with_virtual_clock(transport, clock, setup.resources.clone())
+        .expect("DisplayBackend handshake succeeds")
+}
+
+/// Wraps [`DisplayBackend<ChannelTransport>`] to inject a single defect
+/// breaking exactly requirement `defect` (`1..=16`).
+pub struct Defective {
+    inner: DisplayBackend<ChannelTransport>,
+    defect: usize,
+    spill: VecDeque<PlatformEvent>,
+    last_presented: Option<SurfaceId>,
+    previous: BTreeMap<SurfaceId, (BufferDesc, Vec<u8>, Vec<DamageRect>)>,
+    copies: BTreeMap<SurfaceId, (BufferDesc, Vec<u8>)>,
+    trees: BTreeSet<SurfaceId>,
+    overflow: VecDeque<PlatformEvent>,
+}
+
+impl Defective {
+    pub fn new(inner: DisplayBackend<ChannelTransport>, defect: usize) -> Self {
+        Self {
+            inner,
+            defect,
+            spill: VecDeque::new(),
+            last_presented: None,
+            previous: BTreeMap::new(),
+            copies: BTreeMap::new(),
+            trees: BTreeSet::new(),
+            overflow: VecDeque::new(),
+        }
+    }
+
+    fn last_nodes_only(&self, s: SurfaceId, mut update: TreeUpdate) -> TreeUpdate {
+        let kept = self.inner.a11y_tree(s).ok().flatten();
+        let Some(root) = update
+            .tree
+            .as_ref()
+            .map(|info| info.root)
+            .or_else(|| kept.map(AccessibilityTree::root))
+        else {
+            return update;
+        };
+        let children: Vec<NodeId> = update
+            .nodes
+            .iter()
+            .map(|(id, _)| *id)
+            .filter(|id| *id != root)
+            .collect();
+        if let Some((_, node)) = update.nodes.iter_mut().find(|(id, _)| *id == root) {
+            node.set_children(children);
+        } else if let Some(mut node) = kept.and_then(|tree| tree.node(root)).cloned() {
+            node.set_children(children);
+            update.nodes.push((root, node));
+        }
+        update
+    }
+}
+
+impl Platform for Defective {
+    fn shutdown(&mut self) -> Result<(), PlatformError> {
+        self.inner.shutdown()
+    }
+}
+
+impl EventSource for Defective {
+    fn wait(
+        &mut self,
+        deadline: Option<MonoTime>,
+        out: &mut Vec<PlatformEvent>,
+    ) -> Result<WaitEnd, PlatformError> {
+        match self.defect {
+            1 => {
+                let start = out.len();
+                let end = self.inner.wait(deadline, out)?;
+                let returned = &mut out[start..];
+                let has = |wanted: fn(&PlatformEvent) -> bool| returned.iter().any(wanted);
+                let keys = has(|event| matches!(event, PlatformEvent::Key { .. }));
+                let focus = has(|event| {
+                    matches!(
+                        event,
+                        PlatformEvent::FocusIn { .. } | PlatformEvent::FocusOut { .. }
+                    )
+                });
+                if keys && focus {
+                    returned.reverse();
+                }
+                Ok(end)
+            }
+            2 => match self.inner.wait(deadline, out)? {
+                WaitEnd::Deadline => Ok(WaitEnd::Idle),
+                end => Ok(end),
+            },
+            3 => {
+                let mut events: Vec<PlatformEvent> = self.spill.drain(..).collect();
+                let mut end = self.inner.wait(deadline, &mut events)?;
+                if events.len() >= MAX_EVENTS_PER_WAIT {
+                    self.inner.wait(deadline, &mut events)?;
+                }
+                let kept = events.len().min(MAX_EVENTS_PER_WAIT + 1);
+                self.spill.extend(events.drain(kept..));
+                if !events.is_empty() {
+                    end = WaitEnd::Events;
+                }
+                out.extend(events);
+                Ok(end)
+            }
+            4 => {
+                let end = self.inner.wait(deadline, out)?;
+                let later = self.inner.now().saturating_add_nanos(1);
+                self.inner.advance_to(later)?;
+                Ok(end)
+            }
+            15 => {
+                let start = out.len();
+                let mut end = self.inner.wait(deadline, out)?;
+                while out.len() - start < MAX_EVENTS_PER_WAIT {
+                    let Some(event) = self.overflow.pop_front() else {
+                        break;
+                    };
+                    out.push(event);
+                    end = WaitEnd::Events;
+                }
+                Ok(end)
+            }
+            _ => self.inner.wait(deadline, out),
+        }
+    }
+}
+
+impl Clock for Defective {
+    fn now(&self) -> MonoTime {
+        self.inner.now()
+    }
+}
+
+impl SurfacePort for Defective {
+    fn create_surface(&mut self, req: SurfaceRequest) -> Result<SurfaceId, PlatformError> {
+        match (self.defect, self.inner.create_surface(req)) {
+            (6, Err(PlatformError::Exhausted)) => Ok(SurfaceId::new(u32::MAX)),
+            (11, Err(PlatformError::Unsupported)) => {
+                let caps = self.inner.caps();
+                let format = *caps.formats().first().ok_or(PlatformError::Unsupported)?;
+                self.inner.create_surface(SurfaceRequest { format, ..req })
+            }
+            (_, result) => result,
+        }
+    }
+
+    fn destroy_surface(&mut self, s: SurfaceId) -> Result<(), PlatformError> {
+        self.inner.destroy_surface(s)
+    }
+}
+
+impl Presenter for Defective {
+    fn buffer(&mut self, s: SurfaceId) -> Result<PixelBufferMut<'_>, PlatformError> {
+        if self.defect != 9 {
+            return self.inner.buffer(s);
+        }
+        match self.inner.buffer(s) {
+            Ok(buffer) => {
+                self.copies.insert(s, (buffer.desc, buffer.bytes.to_vec()));
+                Ok(buffer)
+            }
+            Err(PlatformError::Busy) => {
+                let (desc, bytes) = self.copies.get_mut(&s).ok_or(PlatformError::Busy)?;
+                Ok(PixelBufferMut { desc: *desc, bytes })
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn present(&mut self, s: SurfaceId, damage: &[DamageRect]) -> Result<(), PlatformError> {
+        match self.defect {
+            5 => match self.inner.present(s, damage) {
+                Err(PlatformError::StaleHandle) => Ok(()),
+                result => result,
+            },
+            7 => {
+                self.inner.present(s, damage)?;
+                self.last_presented = Some(s);
+                Ok(())
+            }
+            8 => {
+                let before = self
+                    .inner
+                    .read_back(s)?
+                    .map(|read| (read.desc, read.bytes.to_vec(), read.damage.to_vec()));
+                self.inner.present(s, damage)?;
+                if let Some(before) = before {
+                    self.previous.insert(s, before);
+                }
+                Ok(())
+            }
+            10 => self
+                .inner
+                .present(s, &damage[..damage.len().min(MAX_RECTS_PER_PRESENT)]),
+            _ => self.inner.present(s, damage),
+        }
+    }
+}
+
+impl Capabilities for Defective {
+    fn caps(&self) -> PlatformCaps {
+        self.inner.caps()
+    }
+}
+
+impl ResourceProvider for Defective {
+    fn resource(&self, id: ResourceId) -> Result<&[u8], PlatformError> {
+        match (self.defect, self.inner.resource(id)) {
+            (12, Err(PlatformError::NotFound)) => Ok(&[]),
+            (_, result) => result,
+        }
+    }
+}
+
+impl AccessibilitySink for Defective {
+    fn update(&mut self, s: SurfaceId, update: TreeUpdate) -> Result<(), PlatformError> {
+        match self.defect {
+            13 => {
+                if let Some(mut whole) = self.inner.a11y_tree(s)?.cloned() {
+                    whole.apply(update.clone())?;
+                }
+                let update = if self.trees.contains(&s) {
+                    self.last_nodes_only(s, update)
+                } else {
+                    update
+                };
+                self.inner.update(s, update)?;
+                self.trees.insert(s);
+                Ok(())
+            }
+            14 => match self.inner.update(s, update) {
+                Err(PlatformError::Exhausted) => {
+                    let tree = self.inner.a11y_tree(s)?;
+                    let root = tree.map(|tree| (tree.root(), tree.node(tree.root()).cloned()));
+                    if let Some((root, Some(mut node))) = root {
+                        node.set_label("changed");
+                        self.inner.update(
+                            s,
+                            TreeUpdate {
+                                nodes: vec![(root, node)],
+                                tree: None,
+                                tree_id: TreeId::ROOT,
+                                focus: root,
+                            },
+                        )?;
+                    }
+                    Err(PlatformError::Exhausted)
+                }
+                result => result,
+            },
+            _ => self.inner.update(s, update),
+        }
+    }
+}
+
+impl PlatformTestHooks for Defective {
+    fn inject(&mut self, e: PlatformEvent) -> Result<(), PlatformError> {
+        match (self.defect, PlatformTestHooks::inject(&mut self.inner, e)) {
+            (15, Err(PlatformError::Exhausted)) => {
+                self.overflow.push_back(e);
+                Ok(())
+            }
+            (_, result) => result,
+        }
+    }
+
+    fn advance_to(&mut self, time: MonoTime) -> Result<(), PlatformError> {
+        PlatformTestHooks::advance_to(&mut self.inner, time)
+    }
+
+    fn read_back(&self, s: SurfaceId) -> Result<Option<ReadBack<'_>>, PlatformError> {
+        match self.defect {
+            7 => self.inner.read_back(self.last_presented.unwrap_or(s)),
+            8 => match self.previous.get(&s) {
+                Some((desc, bytes, damage)) => Ok(Some(ReadBack {
+                    desc: *desc,
+                    bytes,
+                    damage,
+                })),
+                None => self.inner.read_back(s),
+            },
+            _ => self.inner.read_back(s),
+        }
+    }
+
+    fn inject_fault(&mut self, port: FaultPort, error: PlatformError) -> Result<(), PlatformError> {
+        if self.defect == 16 && port == FaultPort::Wait && error == PlatformError::Disconnected {
+            return Ok(());
+        }
+        self.inner.inject_fault(port, error)
+    }
+
+    fn a11y_tree(&self, s: SurfaceId) -> Result<Option<&AccessibilityTree>, PlatformError> {
+        self.inner.a11y_tree(s)
+    }
+}

@@ -7,7 +7,7 @@
 //! like any other tokens. Doc comments become `#[doc = "..."]` attributes
 //! whose text is a string literal.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::str::FromStr;
 
 use proc_macro2::{Delimiter, Group, Literal, TokenStream, TokenTree};
@@ -540,6 +540,122 @@ fn unsafe_attr_uses(meta: TokenStream, line: usize, found: &mut Vec<(usize, &'st
             found.push((line, kind));
         }
     }
+}
+
+/// Parsed boolean predicate from an inner `#![cfg(...)]` attribute for
+/// checking whether a Cargo feature pass compiles a gated integration test.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CfgFeatureExpr {
+    Feature(String),
+    All(Vec<CfgFeatureExpr>),
+    Any(Vec<CfgFeatureExpr>),
+    Not(Box<CfgFeatureExpr>),
+    NonFeature,
+}
+
+impl CfgFeatureExpr {
+    fn from_meta(meta: &syn::Meta) -> Self {
+        match meta {
+            syn::Meta::NameValue(nv) if nv.path.is_ident("feature") => {
+                if let syn::Expr::Lit(syn::ExprLit {
+                    lit: syn::Lit::Str(s),
+                    ..
+                }) = &nv.value
+                {
+                    Self::Feature(s.value())
+                } else {
+                    Self::NonFeature
+                }
+            }
+            syn::Meta::List(list) if list.path.is_ident("all") => {
+                let subs = list
+                    .parse_args_with(Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated)
+                    .map(|items| items.iter().map(Self::from_meta).collect())
+                    .unwrap_or_default();
+                Self::All(subs)
+            }
+            syn::Meta::List(list) if list.path.is_ident("any") => {
+                let subs = list
+                    .parse_args_with(Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated)
+                    .map(|items| items.iter().map(Self::from_meta).collect())
+                    .unwrap_or_default();
+                Self::Any(subs)
+            }
+            syn::Meta::List(list) if list.path.is_ident("not") => {
+                let inner = list
+                    .parse_args::<syn::Meta>()
+                    .map(|m| Self::from_meta(&m))
+                    .unwrap_or(Self::NonFeature);
+                Self::Not(Box::new(inner))
+            }
+            _ => Self::NonFeature,
+        }
+    }
+
+    /// Whether this expression references any `feature = "..."` predicate.
+    pub fn mentions_feature(&self) -> bool {
+        match self {
+            Self::Feature(_) => true,
+            Self::All(items) | Self::Any(items) => items.iter().any(Self::mentions_feature),
+            Self::Not(inner) => inner.mentions_feature(),
+            Self::NonFeature => false,
+        }
+    }
+
+    /// Evaluates the expression assuming non-feature predicates (such as OS
+    /// targets) hold and exactly `enabled` features are active.
+    pub fn eval(&self, enabled: &BTreeSet<&str>) -> bool {
+        match self {
+            Self::Feature(name) => enabled.contains(name.as_str()),
+            Self::All(items) => items.iter().all(|item| item.eval(enabled)),
+            Self::Any(items) => items.iter().any(|item| item.eval(enabled)),
+            Self::Not(inner) => {
+                if inner.mentions_feature() {
+                    !inner.eval(enabled)
+                } else {
+                    true
+                }
+            }
+            Self::NonFeature => true,
+        }
+    }
+
+    /// Collects all feature names referenced by this expression.
+    pub fn collect_features(&self, out: &mut BTreeSet<String>) {
+        match self {
+            Self::Feature(name) => {
+                out.insert(name.clone());
+            }
+            Self::All(items) | Self::Any(items) => {
+                for item in items {
+                    item.collect_features(out);
+                }
+            }
+            Self::Not(inner) => inner.collect_features(out),
+            Self::NonFeature => {}
+        }
+    }
+}
+
+/// Reads inner `#![cfg(...)]` attributes from a Rust file that reference at
+/// least one `feature = "..."` predicate, returning `(line, expr)` pairs.
+pub fn inner_cfg_feature_gates(text: &str) -> Result<Vec<(usize, CfgFeatureExpr)>, String> {
+    let file = syn::parse_file(text).map_err(|error| error.to_string())?;
+    let mut gates = Vec::new();
+    for attr in &file.attrs {
+        if !matches!(attr.style, syn::AttrStyle::Inner(_)) || !attr.path().is_ident("cfg") {
+            continue;
+        }
+        let Ok(meta) = attr.parse_args::<syn::Meta>() else {
+            continue;
+        };
+        let expr = CfgFeatureExpr::from_meta(&meta);
+        if expr.mentions_feature() {
+            let line = attr.pound_token.span.start().line;
+            gates.push((line, expr));
+        }
+    }
+    Ok(gates)
 }
 
 #[cfg(test)]

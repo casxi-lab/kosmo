@@ -92,8 +92,20 @@ do not change the result; add a new file to the index with `git add` before
 running the check.
 
 Every workspace denies the Clippy lints `unwrap_used`, `expect_used`, `panic`,
-`todo`, `unimplemented` and `allow_attributes_without_reason`, and
-`display/`, `framework/`, `desktop/` and `xtask/` also forbid unsafe code. The root
+`todo`, `unimplemented` and `allow_attributes_without_reason`. `desktop/` and
+`xtask/` forbid `unsafe_code` at the workspace level; `display/` and
+`framework/` deny `unsafe_code` at the workspace level while the `layout` step
+enforces `#![forbid(unsafe_code)]` on every crate except the two host-transport
+boundary crates (`kosmo-client` and `kosmo-server-headless`), which set
+`#![deny(unsafe_code)]` on their library roots and isolate every
+`#[allow(unsafe_code, reason = "...")]` block strictly to
+`framework/client/src/host_sys.rs` and
+`display/server-headless/src/host_transport.rs`. Every external command run by
+`cargo xtask check` is also bounded by a 300-second per-command timeout
+(`COMMAND_TIMEOUT`) so a blocking wait is killed and reported cleanly instead
+of stalling CI, and the `layout` step verifies that every tracked integration
+test under `tests/**/*.rs` gated by an inner `#![cfg(feature = ...)]` attribute
+is covered by `FEATURE_PASSES` or `PROBE_PASSES`. The root
 `clippy.toml` lets tests unwrap, expect and panic: code in `#[cfg(test)]`
 modules and in `#[test]` functions. `todo!()` is rejected in tests too. A
 helper function in `tests/` outside a `#[test]` function returns a `Result`
