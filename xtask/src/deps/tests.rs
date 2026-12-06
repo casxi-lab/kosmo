@@ -157,7 +157,7 @@ fn this_repository_passes() {
     for (key, value) in [
         ("display_members", "9"),
         ("display_exports", "2"),
-        ("display_crates_io", "9"),
+        ("display_crates_io", "13"),
         ("display_internal_edges", "23"),
         ("desktop_members", members.as_str()),
         ("desktop_exports", exports.as_str()),

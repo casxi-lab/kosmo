@@ -1,0 +1,323 @@
+//! Step-mode headless display server binary (`kosmo-server-headless`).
+//!
+//! CLI:
+//!   `kosmo-server-headless --socket <path> --control <path> [--width <u32>] [--height <u32>] [--epoch <u64>]`
+
+#![forbid(unsafe_code)]
+
+use std::io::{ErrorKind, Read, Write};
+use std::os::fd::AsFd;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::process::ExitCode;
+
+use kosmo_server::{DEFAULT_STOP_KEY, OutputId, ServerHost, ServerLoopConfig};
+use kosmo_server_headless::{
+    DEFAULT_HOST_MAX_PEERS, DisplayDeviceConfig, FullscreenPolicy, HostServerHost,
+    HostServerTransport, ServerRunner, format_code, host_policy_table,
+};
+use kosmo_types::{Epoch, HidUsage, InputRecord, KeyState, MonoTime, RecordBody};
+
+const CMD_STEP: u8 = 1;
+const CMD_ADVANCE_TIME: u8 = 2;
+const CMD_INJECT_INPUT: u8 = 3;
+const CMD_READ_BACK: u8 = 4;
+const CMD_STOP: u8 = 5;
+
+struct CliConfig {
+    socket: String,
+    control: String,
+    width: u32,
+    height: u32,
+    epoch: u64,
+}
+
+fn parse_args() -> Option<CliConfig> {
+    let mut args = std::env::args().skip(1);
+    let mut socket: Option<String> = None;
+    let mut control: Option<String> = None;
+    let mut width: u32 = 800;
+    let mut height: u32 = 480;
+    let mut epoch: u64 = 1;
+
+    while let Some(flag) = args.next() {
+        match flag.as_str() {
+            "--socket" => socket = Some(args.next()?),
+            "--control" => control = Some(args.next()?),
+            "--width" => width = args.next()?.parse::<u32>().ok()?,
+            "--height" => height = args.next()?.parse::<u32>().ok()?,
+            "--epoch" => epoch = args.next()?.parse::<u64>().ok()?,
+            _ => return None,
+        }
+    }
+
+    let socket = socket?;
+    let control = control?;
+    if width == 0 || height == 0 || epoch == 0 {
+        return None;
+    }
+    Some(CliConfig {
+        socket,
+        control,
+        width,
+        height,
+        epoch,
+    })
+}
+
+struct SocketCleanup {
+    paths: Vec<String>,
+}
+
+impl SocketCleanup {
+    fn unlink_all(&self) {
+        for p in &self.paths {
+            let _ = rustix::fs::unlink(p.as_str());
+        }
+    }
+}
+
+impl Drop for SocketCleanup {
+    fn drop(&mut self) {
+        self.unlink_all();
+    }
+}
+
+fn read_exact_or_eof(stream: &mut UnixStream, buf: &mut [u8]) -> Option<bool> {
+    let mut filled = 0;
+    while filled < buf.len() {
+        match stream.read(&mut buf[filled..]) {
+            Ok(0) => {
+                return if filled == 0 { Some(false) } else { None };
+            }
+            Ok(n) => filled += n,
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(_) => return None,
+        }
+    }
+    Some(true)
+}
+
+fn write_all_retry(stream: &mut UnixStream, mut data: &[u8]) -> bool {
+    while !data.is_empty() {
+        match stream.write(data) {
+            Ok(0) => return false,
+            Ok(n) => data = &data[n..],
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(_) => return false,
+        }
+    }
+    true
+}
+
+fn main() -> ExitCode {
+    let Some(cli) = parse_args() else {
+        return ExitCode::FAILURE;
+    };
+
+    let shell_socket = format!("{}.shell", cli.socket);
+    let cleanup = SocketCleanup {
+        paths: vec![cli.socket.clone(), shell_socket, cli.control.clone()],
+    };
+    cleanup.unlink_all();
+
+    let Ok(transport) = HostServerTransport::bind(&cli.socket) else {
+        return ExitCode::FAILURE;
+    };
+    let Ok(ctrl_listener) = UnixListener::bind(&cli.control) else {
+        return ExitCode::FAILURE;
+    };
+
+    let mut cfg = ServerLoopConfig::default();
+    cfg.base_config.epoch = Epoch::new(cli.epoch);
+    cfg.base_config.output_width = cli.width;
+    cfg.base_config.output_height = cli.height;
+
+    let policy_table = host_policy_table(cfg.base_config.quotas, DEFAULT_HOST_MAX_PEERS);
+    let mut disp_cfg = DisplayDeviceConfig::new(cli.width, cli.height);
+    if let Some(epoch) = kosmo_server::DeviceEpoch::new(cli.epoch) {
+        disp_cfg.epoch = epoch;
+    }
+    let host = HostServerHost::with_display_config(disp_cfg, DEFAULT_STOP_KEY, transport, true);
+    let Ok(mut runner) = ServerRunner::with_host(
+        cfg,
+        policy_table,
+        FullscreenPolicy::new(cli.width, cli.height),
+        host,
+    ) else {
+        return ExitCode::FAILURE;
+    };
+
+    // Accept the single test-driver control connection while servicing client
+    // accepts/inbound reads so early client connects never stall.
+    if ctrl_listener.set_nonblocking(true).is_err() {
+        return ExitCode::FAILURE;
+    }
+    let mut ctrl_stream = loop {
+        match ctrl_listener.accept() {
+            Ok((stream, _)) => break stream,
+            Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                if runner
+                    .host_mut()
+                    .transport_mut()
+                    .poll_with_extra(Some(ctrl_listener.as_fd()), None)
+                    .is_err()
+                {
+                    return ExitCode::FAILURE;
+                }
+            }
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(_) => return ExitCode::FAILURE,
+        }
+    };
+    if ctrl_stream.set_nonblocking(false).is_err() {
+        return ExitCode::FAILURE;
+    }
+
+    loop {
+        // While waiting for the next control command, continue draining
+        // client socket buffers into bounded queues without dispatching them.
+        loop {
+            let ready = runner
+                .host_mut()
+                .transport_mut()
+                .poll_with_extra(Some(ctrl_stream.as_fd()), None);
+            match ready {
+                Ok(true) => break,
+                Ok(false) => continue,
+                Err(_) => return ExitCode::FAILURE,
+            }
+        }
+
+        let mut tag = [0_u8; 1];
+        match read_exact_or_eof(&mut ctrl_stream, &mut tag) {
+            Some(true) => {}
+            Some(false) => return ExitCode::SUCCESS,
+            None => return ExitCode::FAILURE,
+        }
+
+        match tag[0] {
+            CMD_STEP => {
+                let mut arg = [0_u8; 8];
+                if read_exact_or_eof(&mut ctrl_stream, &mut arg) != Some(true) {
+                    return ExitCode::FAILURE;
+                }
+                let expected_msgs = u64::from_le_bytes(arg);
+                runner.host_mut().transport_mut().drain_inbound();
+                while runner.host().transport().total_inbound_msgs() < expected_msgs {
+                    if runner
+                        .host_mut()
+                        .transport_mut()
+                        .poll_with_extra(None, Some(50_000_000))
+                        .is_err()
+                    {
+                        return ExitCode::FAILURE;
+                    }
+                }
+                let req_before = runner.host().transport().total_requests_taken();
+                let evt_before = runner.host().transport().total_events_posted();
+                let _ = runner.run_until_idle();
+                runner.host_mut().transport_mut().flush_all();
+                let req_delta = runner
+                    .host()
+                    .transport()
+                    .total_requests_taken()
+                    .saturating_sub(req_before);
+                let evt_delta = runner
+                    .host()
+                    .transport()
+                    .total_events_posted()
+                    .saturating_sub(evt_before);
+                let mut reply = [0_u8; 17];
+                reply[0] = 0;
+                reply[1..9].copy_from_slice(&req_delta.to_le_bytes());
+                reply[9..17].copy_from_slice(&evt_delta.to_le_bytes());
+                if !write_all_retry(&mut ctrl_stream, &reply) {
+                    return ExitCode::FAILURE;
+                }
+            }
+            CMD_ADVANCE_TIME => {
+                let mut arg = [0_u8; 8];
+                if read_exact_or_eof(&mut ctrl_stream, &mut arg) != Some(true) {
+                    return ExitCode::FAILURE;
+                }
+                let target_ns = u64::from_le_bytes(arg);
+                runner.advance_time(MonoTime::from_nanos(target_ns));
+                runner.host_mut().transport_mut().flush_all();
+                if !write_all_retry(&mut ctrl_stream, &[0_u8]) {
+                    return ExitCode::FAILURE;
+                }
+            }
+            CMD_INJECT_INPUT => {
+                let mut hdr = [0_u8; 13];
+                if read_exact_or_eof(&mut ctrl_stream, &mut hdr) != Some(true) {
+                    return ExitCode::FAILURE;
+                }
+                let instance = u32::from_le_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]) as usize;
+                let time_ns = u64::from_le_bytes([
+                    hdr[4], hdr[5], hdr[6], hdr[7], hdr[8], hdr[9], hdr[10], hdr[11],
+                ]);
+                let body = match hdr[12] {
+                    0 => {
+                        let mut k = [0_u8; 5];
+                        if read_exact_or_eof(&mut ctrl_stream, &mut k) != Some(true) {
+                            return ExitCode::FAILURE;
+                        }
+                        let page = u16::from_le_bytes([k[0], k[1]]);
+                        let id = u16::from_le_bytes([k[2], k[3]]);
+                        let state = match k[4] {
+                            0 => KeyState::Release,
+                            1 => KeyState::Press,
+                            _ => return ExitCode::FAILURE,
+                        };
+                        RecordBody::Key {
+                            usage: HidUsage::new(page, id),
+                            state,
+                        }
+                    }
+                    1 => RecordBody::PacketEnd,
+                    2 => RecordBody::Dropped,
+                    _ => return ExitCode::FAILURE,
+                };
+                runner.inject_record(
+                    instance,
+                    InputRecord {
+                        time: MonoTime::from_nanos(time_ns),
+                        body,
+                    },
+                );
+                if !write_all_retry(&mut ctrl_stream, &[0_u8]) {
+                    return ExitCode::FAILURE;
+                }
+            }
+            CMD_READ_BACK => {
+                let mut arg = [0_u8; 8];
+                if read_exact_or_eof(&mut ctrl_stream, &mut arg) != Some(true) {
+                    return ExitCode::FAILURE;
+                }
+                let display_idx = u32::from_le_bytes([arg[0], arg[1], arg[2], arg[3]]) as usize;
+                let output_id = u32::from_le_bytes([arg[4], arg[5], arg[6], arg[7]]);
+                if let Some(digest) = runner.pixel_digest(display_idx, OutputId(output_id)) {
+                    let desc = digest.desc();
+                    let code = format_code(desc.format()).unwrap_or(0);
+                    let mut reply = [0_u8; 49];
+                    reply[0] = 1;
+                    reply[1..5].copy_from_slice(&desc.width().to_le_bytes());
+                    reply[5..9].copy_from_slice(&desc.height().to_le_bytes());
+                    reply[9..13].copy_from_slice(&desc.stride().to_le_bytes());
+                    reply[13..17].copy_from_slice(&code.to_le_bytes());
+                    reply[17..49].copy_from_slice(&digest.sha256());
+                    if !write_all_retry(&mut ctrl_stream, &reply) {
+                        return ExitCode::FAILURE;
+                    }
+                } else if !write_all_retry(&mut ctrl_stream, &[0_u8]) {
+                    return ExitCode::FAILURE;
+                }
+            }
+            CMD_STOP => {
+                let _ = write_all_retry(&mut ctrl_stream, &[0_u8]);
+                return ExitCode::SUCCESS;
+            }
+            _ => return ExitCode::FAILURE,
+        }
+    }
+}

@@ -1,0 +1,15 @@
+[package]
+name = "kosmo-client"
+description = "Display client transport port, host transport, and session protocol client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+kosmo-proto.workspace = true
+kosmo-types.workspace = true
+
+[lints]
+workspace = true

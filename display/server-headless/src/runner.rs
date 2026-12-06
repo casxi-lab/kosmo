@@ -4,26 +4,47 @@
 
 use kosmo_server::{
     DEFAULT_STOP_KEY, OutputId, PolicyTable, RoundReport, ServerHost, ServerLoop, ServerLoopConfig,
-    ServerLoopError, WindowPolicy,
+    ServerLoopError, SessionTransport, WindowPolicy,
 };
 use kosmo_types::{InputRecord, MonoTime};
 
-use crate::host::{DisplayDeviceConfig, HeadlessMemory, HeadlessServerHost};
+use crate::host::{
+    DisplayDeviceConfig, HeadlessDisplayDevice, HeadlessInputDevice, HeadlessServerHost,
+};
+use crate::host_transport::HostServerHost;
 use crate::pixels::PixelDigest;
 use crate::policy::FullscreenPolicy;
 
 /// Default maximum rounds executed per [`ServerRunner::run_until_idle`] call.
 pub const DEFAULT_RUN_UNTIL_IDLE_MAX_ROUNDS: usize = 10_000;
 
-/// Deterministic headless runner wrapping [`HeadlessServerHost`] and
-/// [`ServerLoop`].
-pub struct ServerRunner<P: WindowPolicy> {
-    host: HeadlessServerHost,
-    server_loop: ServerLoop<P, HeadlessMemory>,
+/// Virtual-clock extension for headless [`ServerHost`] implementations driven
+/// by [`ServerRunner`].
+pub trait VirtualClockHost: ServerHost {
+    /// Monotonically advances the host's virtual clock to `target`.
+    fn advance_now(&mut self, target: MonoTime);
+}
+
+impl VirtualClockHost for HeadlessServerHost {
+    fn advance_now(&mut self, target: MonoTime) {
+        HeadlessServerHost::advance_now(self, target);
+    }
+}
+
+impl VirtualClockHost for HostServerHost {
+    fn advance_now(&mut self, target: MonoTime) {
+        HostServerHost::advance_now(self, target);
+    }
+}
+
+/// Deterministic headless runner wrapping a [`ServerHost`] and [`ServerLoop`].
+pub struct ServerRunner<P: WindowPolicy, H: ServerHost = HeadlessServerHost> {
+    host: H,
+    server_loop: ServerLoop<P, <H::Transport as SessionTransport>::Memory>,
     max_rounds_per_idle: usize,
 }
 
-impl ServerRunner<FullscreenPolicy> {
+impl ServerRunner<FullscreenPolicy, HeadlessServerHost> {
     /// Builds a [`ServerRunner`] with a single `width x height` output,
     /// [`FullscreenPolicy`], and [`DisplayDeviceConfig::new`].
     pub fn with_fullscreen(
@@ -44,14 +65,26 @@ impl ServerRunner<FullscreenPolicy> {
     }
 }
 
-impl<P: WindowPolicy> ServerRunner<P> {
+impl<P: WindowPolicy> ServerRunner<P, HeadlessServerHost> {
     /// Builds a [`ServerRunner`] from explicit server loop config, policy table,
     /// window policy, and headless host.
     pub fn new(
         config: ServerLoopConfig,
         policy_table: PolicyTable,
         policy: P,
-        mut host: HeadlessServerHost,
+        host: HeadlessServerHost,
+    ) -> Result<Self, ServerLoopError> {
+        Self::with_host(config, policy_table, policy, host)
+    }
+}
+
+impl<P: WindowPolicy, H: ServerHost> ServerRunner<P, H> {
+    /// Builds a [`ServerRunner`] over any [`ServerHost`] implementation.
+    pub fn with_host(
+        config: ServerLoopConfig,
+        policy_table: PolicyTable,
+        policy: P,
+        mut host: H,
     ) -> Result<Self, ServerLoopError> {
         let server_loop = ServerLoop::new(config, policy_table, policy, &mut host)?;
         Ok(Self {
@@ -61,28 +94,30 @@ impl<P: WindowPolicy> ServerRunner<P> {
         })
     }
 
-    /// Returns the current virtual clock timestamp.
+    /// Returns the current clock timestamp.
     pub fn now(&self) -> MonoTime {
         self.host.now()
     }
 
-    /// Read-only access to the underlying [`HeadlessServerHost`].
-    pub const fn host(&self) -> &HeadlessServerHost {
+    /// Read-only access to the underlying [`ServerHost`].
+    pub const fn host(&self) -> &H {
         &self.host
     }
 
-    /// Mutable access to the underlying [`HeadlessServerHost`].
-    pub const fn host_mut(&mut self) -> &mut HeadlessServerHost {
+    /// Mutable access to the underlying [`ServerHost`].
+    pub const fn host_mut(&mut self) -> &mut H {
         &mut self.host
     }
 
     /// Read-only access to the underlying [`ServerLoop`].
-    pub const fn server_loop(&self) -> &ServerLoop<P, HeadlessMemory> {
+    pub const fn server_loop(&self) -> &ServerLoop<P, <H::Transport as SessionTransport>::Memory> {
         &self.server_loop
     }
 
     /// Mutable access to the underlying [`ServerLoop`].
-    pub const fn server_loop_mut(&mut self) -> &mut ServerLoop<P, HeadlessMemory> {
+    pub const fn server_loop_mut(
+        &mut self,
+    ) -> &mut ServerLoop<P, <H::Transport as SessionTransport>::Memory> {
         &mut self.server_loop
     }
 
@@ -91,6 +126,18 @@ impl<P: WindowPolicy> ServerRunner<P> {
         self.server_loop.step_round(&mut self.host)
     }
 
+    /// Command 3: runs [`ServerLoop::step_round`] until priorities 0–3 are idle,
+    /// no timers are expired at `now`, and no device commit remains pending.
+    pub fn run_until_idle(&mut self) -> usize {
+        self.server_loop
+            .run_until_idle(&mut self.host, self.max_rounds_per_idle)
+    }
+}
+
+impl<P: WindowPolicy, H> ServerRunner<P, H>
+where
+    H: VirtualClockHost<Display = HeadlessDisplayDevice, Input = HeadlessInputDevice>,
+{
     /// Command 1: injects a raw [`InputRecord`] into input device `instance`.
     pub fn inject_record(&mut self, instance: usize, record: InputRecord) {
         if let Some(input) = self.host.inputs_mut().get_mut(instance) {
@@ -130,13 +177,6 @@ impl<P: WindowPolicy> ServerRunner<P> {
         }
         self.host.advance_now(target);
         self.run_until_idle();
-    }
-
-    /// Command 3: runs [`ServerLoop::step_round`] until priorities 0–3 are idle,
-    /// no timers are expired at `now`, and no device commit remains pending.
-    pub fn run_until_idle(&mut self) -> usize {
-        self.server_loop
-            .run_until_idle(&mut self.host, self.max_rounds_per_idle)
     }
 
     /// Command 4: computes the canonical [`PixelDigest`] from the currently active

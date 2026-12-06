@@ -1,0 +1,19 @@
+//! Client display transport port, deterministic channel transport, Unix socket + shared
+//! memory host transport, and stateful [`ClientSession`] (ADR-0051 Decisions 48, 54).
+
+#![deny(unsafe_code)]
+
+pub mod channel;
+pub mod conformance;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod host;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod host_sys;
+pub mod session;
+pub mod transport;
+
+pub use channel::{ChannelMemory, ChannelServerEnd, ChannelServerMemory, ChannelTransport};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub use host::{HostClientMemory, HostClientTransport};
+pub use session::{ClientError, ClientEvent, ClientSession, WelcomeInfo};
+pub use transport::{ClientTransport, TransportError, WaitEnd};

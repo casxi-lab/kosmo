@@ -5,6 +5,7 @@
 resolver = "3"
 members = [
     "backend-headless",
+    "client",
     "controls",
     "jobs",
     "math-controls",
@@ -29,12 +30,14 @@ rust-version = "1.99"
 accesskit = { version = "=0.25.2", default-features = false }
 kalyx = "=0.1.0"
 kosmo-backend-headless = { path = "backend-headless", version = "=0.1.0" }
+kosmo-client = { path = "client", version = "=0.1.0" }
 kosmo-controls = { path = "controls", version = "=0.1.0" }
 kosmo-jobs = { path = "jobs", version = "=0.1.0" }
 kosmo-math-controls = { path = "math-controls", version = "=0.1.0" }
 kosmo-math-kalyx = { path = "math-kalyx", version = "=0.1.0" }
 kosmo-math-model = { path = "math-model", version = "=0.1.0" }
 kosmo-platform = { path = "platform", version = "=0.1.0" }
+kosmo-proto = { path = "../display/proto", version = "=0.1.0" }
 kosmo-render = { path = "render", version = "=0.1.0" }
 kosmo-scratchpad = { path = "scratchpad", version = "=0.1.0" }
 kosmo-testkit = { path = "testkit", version = "=0.1.0" }
@@ -48,7 +51,7 @@ skrifa = { version = "=0.49.0", default-features = false, features = ["libm"] }
 vello_cpu = { version = "=0.4.0", default-features = false, features = ["libm", "u8_pipeline"] }
 
 [workspace.lints.rust]
-unsafe_code = "forbid"
+unsafe_code = "deny"
 
 # Code outside tests never unwraps, panics or leaves a placeholder, and an
 # `#[allow]` states its reason. The root `clippy.toml` lets tests unwrap,

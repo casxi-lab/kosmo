@@ -14,6 +14,7 @@ kosmo-scene.workspace = true
 kosmo-server.workspace = true
 kosmo-surface.workspace = true
 kosmo-types.workspace = true
+rustix.workspace = true
 sha2.workspace = true
 
 [dev-dependencies]
