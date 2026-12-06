@@ -1096,6 +1096,13 @@ fn check_crates(tree: &Tree, index: &Index, covered: &[&str], problems: &mut Pro
     check_source_paths(tree, index, problems);
     clock::check(tree, index, problems);
     check_coverage(index, covered, problems);
+    check_feature_gated_tests(
+        tree,
+        index,
+        &check::FEATURE_PASSES,
+        &check::PROBE_PASSES,
+        problems,
+    );
 }
 
 /// Every tracked manifest is the root of a workspace that exists, the
@@ -2812,6 +2819,87 @@ fn check_coverage(index: &Index, covered: &[&str], problems: &mut Problems) {
         problems.insert(format!(
             "{COVERAGE_SOURCE}: the fmt, clippy and test steps run in {extra}, which is not a workspace of the layout table with crates"
         ));
+    }
+}
+
+/// Every tracked integration test file (`tests/**/*.rs`) gated by an inner
+/// `#![cfg(...)]` feature attribute that compiles empty under default features
+/// must be covered by a pass in `check::FEATURE_PASSES` or
+/// `check::PROBE_PASSES`.
+fn check_feature_gated_tests(
+    tree: &Tree,
+    index: &Index,
+    feature_passes: &[(&str, &str, &str)],
+    probe_passes: &[(&str, &str)],
+    problems: &mut Problems,
+) {
+    let mut crates: Vec<(&str, &str, &str)> = Vec::new();
+    for place in index.places() {
+        let workspace_dir = index.workspaces[place.workspace].1.path.as_str();
+        crates.push((workspace_dir, place.name, place.krate.path.as_str()));
+    }
+    for (name, tool) in &index.layout.tools {
+        crates.push((tool.path.as_str(), name.as_str(), tool.path.as_str()));
+    }
+
+    for (workspace_dir, crate_name, crate_path) in crates {
+        let prefix = format!("{crate_path}/tests/");
+        for (path, text) in tree.texts() {
+            if !path.starts_with(&prefix) || !path.ends_with(".rs") {
+                continue;
+            }
+            let gates = match source::inner_cfg_feature_gates(text) {
+                Ok(gates) => gates,
+                Err(error) => {
+                    problems.insert(format!("{path}: cannot parse Rust file: {error}"));
+                    continue;
+                }
+            };
+            if gates.is_empty() || gates.iter().all(|(_, expr)| expr.compiled_under_default()) {
+                continue;
+            }
+
+            let covered_by_feature_pass =
+                feature_passes.iter().any(|(pass_ws, pass_pkg, features)| {
+                    if *pass_ws != workspace_dir || *pass_pkg != crate_name {
+                        return false;
+                    }
+                    let pkg_prefix = format!("{crate_name}/");
+                    let enabled: BTreeSet<&str> = features
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|feat| !feat.is_empty())
+                        .map(|feat| feat.strip_prefix(&pkg_prefix).unwrap_or(feat))
+                        .collect();
+                    gates.iter().all(|(_, expr)| expr.covered_by_pass(&enabled))
+                });
+
+            let covered_by_probe_pass = probe_passes.iter().any(|(pass_ws, features)| {
+                if *pass_ws != workspace_dir {
+                    return false;
+                }
+                let pkg_prefix = format!("{crate_name}/");
+                let enabled: BTreeSet<&str> = features
+                    .split(',')
+                    .map(str::trim)
+                    .filter_map(|feat| feat.strip_prefix(&pkg_prefix))
+                    .collect();
+                gates.iter().all(|(_, expr)| expr.covered_by_pass(&enabled))
+            });
+
+            if !covered_by_feature_pass && !covered_by_probe_pass {
+                let first_line = gates.first().map_or(1, |(line, _)| *line);
+                let mut names = BTreeSet::new();
+                for (_, expr) in &gates {
+                    expr.collect_features(&mut names);
+                }
+                let listed: Vec<&str> = names.iter().map(String::as_str).collect();
+                problems.insert(format!(
+                    "{path}:{first_line}: #![cfg(...)] gates this integration test on features ({}) that neither check::FEATURE_PASSES nor check::PROBE_PASSES turns on for {crate_name} in {workspace_dir}",
+                    listed.join(", ")
+                ));
+            }
+        }
     }
 }
 

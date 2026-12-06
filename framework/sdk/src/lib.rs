@@ -20,6 +20,9 @@
 //!   shaping, line breaking and the glyph cache;
 //! - [`kosmo_platform`]: the platform interface, with AccessKit
 //!   re-exported;
+//! - [`kosmo_client`]: the client transport port (`ClientTransport`),
+//!   in-process channel transport, host Unix-socket and shared-memory
+//!   transport, and stateful display protocol [`ClientSession`](kosmo_client::ClientSession);
 //! - [`kosmo_math_kalyx`]: formula conversion into the text that kalyx
 //!   reads, the reading of kalyx's output lines and the kalyx runner of the
 //!   job layer;
@@ -29,6 +32,8 @@
 //! - [`kosmo_backend_headless`]: the headless backend of the platform
 //!   interface, without threads, with a virtual clock that only its driver
 //!   advances;
+//! - [`kosmo_backend_display`]: the display server backend of the platform
+//!   interface, driving [`kosmo_client`] over any `ClientTransport`;
 //! - [`kosmo_controls`]: the basic controls, labels, lists, scroll views
 //!   and stacks;
 //! - [`kosmo_math_controls`]: the formula editing control and the result
@@ -44,18 +49,20 @@
 //! re-exports those crates as well; no framework crate changes its
 //! interface for the facade.
 //!
-//! It is the only export crate of the framework so far, so crates outside
-//! the `framework/` workspace reach the framework only through it. Their
-//! tests do so too, through its two features, which are off by default and
-//! which only the command line turns on, directly or through the feature of
-//! the same name of a crate that depends on the facade:
+//! It is the only facade crate of the framework (alongside the exported
+//! client library `kosmo-client`), so first-party applications in `desktop/`
+//! reach the framework only through it. Their tests do so too, through its
+//! two features, which are off by default and which only the command line
+//! turns on, directly or through the feature of the same name of a crate
+//! that depends on the facade:
 //!
 //! - `call-probes` turns on the call probes of `kosmo-testkit`,
 //!   `kosmo-ui`, `kosmo-render` and `kosmo-text` and the optional
 //!   dependency on `kosmo-testkit`, which the facade then re-exports, for
 //!   tests that run event scripts, query accessibility trees or check call
 //!   relations;
-//! - `test-hooks` turns on the test hooks of the headless backend.
+//! - `test-hooks` turns on the test hooks of the headless and display server
+//!   backends.
 //!
 //! An SDK interface of its own, with its contracts, is planned; until then
 //! the facade adds nothing to what it re-exports.
@@ -72,7 +79,9 @@
 
 #![forbid(unsafe_code)]
 
+pub use kosmo_backend_display;
 pub use kosmo_backend_headless;
+pub use kosmo_client;
 pub use kosmo_controls;
 pub use kosmo_jobs;
 pub use kosmo_math_controls;

@@ -2,8 +2,10 @@
 //! failure.
 
 use std::ffi::OsString;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::{Child, Command, ExitCode, ExitStatus, Stdio};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::repo::{Entry, Tree};
@@ -17,15 +19,17 @@ pub const WORKSPACES: [&str; 4] = ["xtask", "display", "framework", "desktop"];
 
 /// The packages that the clippy and test steps build once more with
 /// features of their own turned on, as `(workspace, package, features)`,
-/// the features separated by commas: the headless backend with its test
-/// hooks, which only tests turn on. The workspace's command builds the
-/// package without them, which compiles the test files that
-/// `#![cfg(feature = ...)]` gates on them empty; each pass, run after the
-/// workspace commands, builds the package with its features and runs the
-/// test files that they turn on, as ordinary test builds do, without call
-/// probes.
-pub const FEATURE_PASSES: [(&str, &str, &str); 1] =
-    [("framework", "kosmo-backend-headless", "test-hooks")];
+/// the features separated by commas: the headless and display server
+/// backends with their test hooks, which only tests turn on. The
+/// workspace's command builds each package without them, which compiles
+/// the test files that `#![cfg(feature = ...)]` gates on them empty; each
+/// pass, run after the workspace commands, builds the package with its
+/// features and runs the test files that they turn on, as ordinary test
+/// builds do, without call probes.
+pub const FEATURE_PASSES: [(&str, &str, &str); 2] = [
+    ("framework", "kosmo-backend-headless", "test-hooks"),
+    ("framework", "kosmo-backend-display", "test-hooks"),
+];
 
 /// The workspaces that the clippy and test steps cover once more with call
 /// probes on, as `(workspace, features)`, the features separated by
@@ -59,6 +63,11 @@ pub const ORDINARY_PASSES: [(&str, &str); 1] = [("framework", "kosmo-testkit")];
 /// network. Every Cargo command after the fetch step sets it; `cargo fmt`
 /// does not accept `--offline`.
 pub const OFFLINE: (&str, &str) = ("CARGO_NET_OFFLINE", "true");
+
+/// Per-command wall-clock timeout enforced by [`run_command`] and [`capture`].
+/// A command that exceeds this duration is killed and reaped so a blocking wait
+/// fails within minutes instead of stalling CI until the runner limit.
+pub const COMMAND_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// A command run in the repository root.
 #[derive(Debug, Clone)]
@@ -388,17 +397,57 @@ pub fn failure(outcomes: &[Outcome]) -> Option<(&'static str, &str)> {
     })
 }
 
-/// Runs `cmd` in `root`, its output going to this process's, and fails
-/// when it does not exit with status 0.
-pub fn run_command(root: &Path, cmd: &Cmd) -> Result<(), String> {
+fn format_timeout(timeout: Duration) -> String {
+    if timeout.subsec_nanos() == 0 {
+        format!("{}s", timeout.as_secs())
+    } else {
+        format!("{}ms", timeout.as_millis())
+    }
+}
+
+fn wait_with_timeout(
+    child: &mut Child,
+    timeout: Duration,
+    shown: &str,
+) -> Result<ExitStatus, String> {
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(status),
+            Ok(None) => {
+                let elapsed = started.elapsed();
+                if elapsed >= timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!(
+                        "`{shown}` timed out after {}",
+                        format_timeout(timeout)
+                    ));
+                }
+                let remaining = timeout.saturating_sub(elapsed);
+                thread::sleep(remaining.min(Duration::from_millis(20)));
+            }
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("cannot wait for `{shown}`: {error}"));
+            }
+        }
+    }
+}
+
+/// Runs `cmd` in `root`, its output going to this process's, failing when it
+/// exceeds `timeout` or exits with a non-zero status.
+pub fn run_command_with_timeout(root: &Path, cmd: &Cmd, timeout: Duration) -> Result<(), String> {
     let shown = cmd.shown();
     println!("$ {shown}");
-    let status = Command::new(&cmd.program)
+    let mut child = Command::new(&cmd.program)
         .args(&cmd.args)
         .envs(cmd.env.iter().map(|(name, value)| (name, value)))
         .current_dir(root)
-        .status()
+        .spawn()
         .map_err(|error| format!("cannot run `{shown}`: {error}"))?;
+    let status = wait_with_timeout(&mut child, timeout, &shown)?;
     if status.success() {
         Ok(())
     } else {
@@ -406,31 +455,69 @@ pub fn run_command(root: &Path, cmd: &Cmd) -> Result<(), String> {
     }
 }
 
-/// Runs `cmd` in `root` with its output captured and returns its standard
-/// output. The standard error follows on this process's standard error
-/// when the command succeeds, and in the error, each line indented, when
-/// it fails.
-pub fn capture(root: &Path, cmd: &Cmd) -> Result<Vec<u8>, String> {
+/// Runs `cmd` in `root`, its output going to this process's, and fails
+/// when it exceeds [`COMMAND_TIMEOUT`] or does not exit with status 0.
+pub fn run_command(root: &Path, cmd: &Cmd) -> Result<(), String> {
+    run_command_with_timeout(root, cmd, COMMAND_TIMEOUT)
+}
+
+/// Runs `cmd` in `root` with its output captured, draining stdout and stderr
+/// concurrently on helper threads and enforcing `timeout`. The standard error
+/// follows on this process's standard error when the command succeeds, and in
+/// the error, each line indented, when it fails.
+pub fn capture_with_timeout(root: &Path, cmd: &Cmd, timeout: Duration) -> Result<Vec<u8>, String> {
     let shown = cmd.shown();
     println!("$ {shown}");
-    let output = Command::new(&cmd.program)
+    let mut child = Command::new(&cmd.program)
         .args(&cmd.args)
         .envs(cmd.env.iter().map(|(name, value)| (name, value)))
         .current_dir(root)
-        .output()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(|error| format!("cannot run `{shown}`: {error}"))?;
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    if output.status.success() {
+
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let stdout_reader = thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut pipe) = stdout_pipe {
+            let _ = pipe.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let stderr_reader = thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut pipe) = stderr_pipe {
+            let _ = pipe.read_to_end(&mut buf);
+        }
+        buf
+    });
+
+    let status = wait_with_timeout(&mut child, timeout, &shown)?;
+    let stdout_bytes = stdout_reader.join().unwrap_or_default();
+    let stderr_bytes = stderr_reader.join().unwrap_or_default();
+    let stderr = String::from_utf8_lossy(&stderr_bytes);
+    if status.success() {
         eprint!("{stderr}");
-        Ok(output.stdout)
+        Ok(stdout_bytes)
     } else {
-        let mut problem = format!("`{shown}` exited with {}", output.status);
+        let mut problem = format!("`{shown}` exited with {status}");
         for line in stderr.lines().filter(|line| !line.trim().is_empty()) {
             problem.push_str("\n  ");
             problem.push_str(line.trim_end());
         }
         Err(problem)
     }
+}
+
+/// Runs `cmd` in `root` with its output captured and returns its standard
+/// output, enforcing [`COMMAND_TIMEOUT`]. The standard error follows on this
+/// process's standard error when the command succeeds, and in the error, each
+/// line indented, when it fails.
+pub fn capture(root: &Path, cmd: &Cmd) -> Result<Vec<u8>, String> {
+    capture_with_timeout(root, cmd, COMMAND_TIMEOUT)
 }
 
 /// Runs every command of `commands` in `root`, also after one fails, and
@@ -556,10 +643,10 @@ mod tests {
                 if step.name == "clippy" {
                     expected.push("framework/Cargo.toml");
                 }
-                // The test-hooks pass of the headless backend and the probe
-                // passes of the framework and the desktop.
+                // The test-hooks passes of the backends and the probe passes
+                // of the framework and the desktop.
                 if step.name == "clippy" || step.name == "test" {
-                    expected.extend(["framework/Cargo.toml"; 2]);
+                    expected.extend(["framework/Cargo.toml"; 3]);
                     expected.push("desktop/Cargo.toml");
                 }
                 assert_eq!(targets, expected, "{}", step.name);
@@ -590,7 +677,7 @@ mod tests {
             let Action::Commands(commands) = step.action else {
                 panic!("the {} step runs Cargo", step.name);
             };
-            let (others, passes) = commands.split_at(commands.len() - 3);
+            let (others, passes) = commands.split_at(commands.len() - 4);
             // The workspace commands and the pass without the testkit turn
             // on no feature.
             for cmd in others {
@@ -600,28 +687,29 @@ mod tests {
                     cmd.shown()
                 );
             }
-            let [hooks, framework, desktop] = passes else {
-                panic!("the {} step ends with three passes", step.name);
+            let [headless_hooks, display_hooks, framework, desktop] = passes else {
+                panic!("the {} step ends with four passes", step.name);
             };
-            // The test hooks of the headless backend, without call probes.
-            let window = [
-                "--package",
-                "kosmo-backend-headless",
-                "--features",
-                "test-hooks",
-            ];
-            assert!(
-                hooks.args.windows(4).any(|args| args == window),
-                "{}",
-                hooks.shown()
-            );
-            assert!(!hooks.args.iter().any(|arg| arg == "--workspace"));
-            assert!(
-                !hooks.args.iter().any(|arg| arg.contains("call-probes")),
-                "{}",
-                hooks.shown()
-            );
-            assert_eq!(hooks.timing, "kosmo-backend-headless_test-hooks_ms");
+            // The test hooks of the headless and display server backends,
+            // without call probes.
+            for (hooks, pkg) in [
+                (headless_hooks, "kosmo-backend-headless"),
+                (display_hooks, "kosmo-backend-display"),
+            ] {
+                let window = ["--package", pkg, "--features", "test-hooks"];
+                assert!(
+                    hooks.args.windows(4).any(|args| args == window),
+                    "{}",
+                    hooks.shown()
+                );
+                assert!(!hooks.args.iter().any(|arg| arg == "--workspace"));
+                assert!(
+                    !hooks.args.iter().any(|arg| arg.contains("call-probes")),
+                    "{}",
+                    hooks.shown()
+                );
+                assert_eq!(hooks.timing, format!("{pkg}_test-hooks_ms"));
+            }
             // The whole framework with every call probe and the test hooks
             // of the test of call relations, and the whole desktop with the
             // call probes and the test hooks of the calculator.
@@ -1104,5 +1192,135 @@ mod tests {
             let distinct: BTreeSet<&str> = keys.iter().copied().collect();
             assert_eq!(distinct.len(), keys.len(), "{}: {keys:?}", step.name);
         }
+    }
+
+    #[test]
+    fn command_timeout_is_300_seconds() {
+        assert_eq!(COMMAND_TIMEOUT, Duration::from_secs(300));
+    }
+
+    #[test]
+    fn run_command_with_timeout_kills_a_hanging_command() {
+        let cmd = Cmd {
+            program: "sh".into(),
+            args: vec!["-c".into(), "while :; do :; done".into()],
+            env: Vec::new(),
+            timing: "hang_ms".to_string(),
+        };
+        let started = Instant::now();
+        let err = run_command_with_timeout(Path::new("."), &cmd, Duration::from_millis(120))
+            .expect_err("hanging command must time out");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "timeout took too long: {:?}",
+            started.elapsed()
+        );
+        assert!(
+            err.contains("timed out")
+                && err.contains("120ms")
+                && err.contains("while :; do :; done"),
+            "unexpected timeout error: {err}"
+        );
+    }
+
+    #[test]
+    fn capture_with_timeout_kills_a_hanging_command_without_pipe_deadlock() {
+        let cmd = Cmd {
+            program: "sh".into(),
+            args: vec![
+                "-c".into(),
+                "echo out-line; echo err-line >&2; while :; do :; done".into(),
+            ],
+            env: Vec::new(),
+            timing: "hang_capture_ms".to_string(),
+        };
+        let started = Instant::now();
+        let err = capture_with_timeout(Path::new("."), &cmd, Duration::from_millis(120))
+            .expect_err("hanging captured command must time out");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "capture timeout took too long: {:?}",
+            started.elapsed()
+        );
+        assert!(
+            err.contains("timed out") && err.contains("120ms"),
+            "unexpected capture timeout error: {err}"
+        );
+    }
+
+    #[test]
+    fn capture_with_timeout_drains_large_stdout_and_stderr_without_deadlock() {
+        let cmd = Cmd {
+            program: "sh".into(),
+            args: vec![
+                "-c".into(),
+                "i=0; while [ $i -lt 512 ]; do printf '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n'; printf 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\n' >&2; i=$((i+1)); done".into(),
+            ],
+            env: Vec::new(),
+            timing: "large_capture_ms".to_string(),
+        };
+        let out = capture_with_timeout(Path::new("."), &cmd, Duration::from_secs(10))
+            .expect("large output succeeds without deadlock");
+        assert!(out.len() >= 80_000, "got {} bytes", out.len());
+    }
+
+    #[test]
+    fn capture_with_timeout_returns_promptly_when_grandchild_holds_pipes_open() {
+        struct RemoveOnDrop(PathBuf);
+        impl Drop for RemoveOnDrop {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+
+        let target_dir = std::env::var_os("CARGO_TARGET_DIR")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| crate::repo::root().join("xtask").join("target"));
+        let tmp_dir = target_dir.join("tmp");
+        std::fs::create_dir_all(&tmp_dir).expect("create target tmp dir");
+        let keep_file = tmp_dir.join(format!("xtask-b1-keep-{}", std::process::id()));
+        std::fs::write(&keep_file, b"keep").expect("write keep file");
+        let _guard = RemoveOnDrop(keep_file.clone());
+
+        let cmd = Cmd {
+            program: "sh".into(),
+            args: vec![
+                "-c".into(),
+                "(i=0; while [ -f \"$1\" ] && [ \"$i\" -lt 200000 ]; do i=$((i+1)); done) & while :; do :; done"
+                    .into(),
+                "_".into(),
+                keep_file.to_string_lossy().into_owned(),
+            ],
+            env: Vec::new(),
+            timing: "grandchild_timeout_ms".to_string(),
+        };
+        let started = Instant::now();
+        let err = capture_with_timeout(Path::new("."), &cmd, Duration::from_millis(120))
+            .expect_err("timed-out command with grandchild holding pipes must fail promptly");
+        let elapsed = started.elapsed();
+        // Removing the keep file immediately lets the backgrounded grandchild exit.
+        drop(_guard);
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "capture_with_timeout blocked on grandchild pipe readers: {elapsed:?}"
+        );
+        assert!(
+            err.contains("timed out") && err.contains("120ms"),
+            "unexpected timeout error: {err}"
+        );
+    }
+
+    #[test]
+    fn capture_with_timeout_sets_stdin_to_null() {
+        let cmd = Cmd {
+            program: "sh".into(),
+            args: vec!["-c".into(), "cat".into()],
+            env: Vec::new(),
+            timing: "stdin_null_ms".to_string(),
+        };
+        let out = capture_with_timeout(Path::new("."), &cmd, Duration::from_secs(2))
+            .expect("cat with null stdin must receive immediate EOF");
+        assert!(out.is_empty());
     }
 }

@@ -23,14 +23,19 @@ call-probes = [
     "kosmo-render/call-probes",
     "kosmo-text/call-probes",
 ]
-# The test hooks of the headless backend, for tests outside the framework
-# workspace. Off by default; only the command line turns it on, directly
-# or through the feature `test-hooks` of a crate that depends on the
-# facade.
-test-hooks = ["kosmo-backend-headless/test-hooks"]
+# The test hooks of the headless and display server backends, for tests
+# outside the framework workspace. Off by default; only the command line
+# turns it on, directly or through the feature `test-hooks` of a crate that
+# depends on the facade.
+test-hooks = [
+    "kosmo-backend-headless/test-hooks",
+    "kosmo-backend-display/test-hooks",
+]
 
 [dependencies]
+kosmo-backend-display.workspace = true
 kosmo-backend-headless.workspace = true
+kosmo-client.workspace = true
 kosmo-controls.workspace = true
 kosmo-jobs.workspace = true
 kosmo-math-controls.workspace = true

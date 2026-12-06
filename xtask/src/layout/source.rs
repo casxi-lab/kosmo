@@ -7,7 +7,7 @@
 //! like any other tokens. Doc comments become `#[doc = "..."]` attributes
 //! whose text is a string literal.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::str::FromStr;
 
 use proc_macro2::{Delimiter, Group, Literal, TokenStream, TokenTree};
@@ -542,6 +542,205 @@ fn unsafe_attr_uses(meta: TokenStream, line: usize, found: &mut Vec<(usize, &'st
     }
 }
 
+/// Three-valued (Kleene) evaluation outcome for a `#![cfg(...)]` predicate
+/// when non-feature predicates (such as `target_os`) are unknown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tri {
+    True,
+    False,
+    Unknown,
+}
+
+/// Parsed boolean predicate from an inner `#![cfg(...)]` attribute for
+/// checking whether a Cargo feature pass compiles a gated integration test.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CfgFeatureExpr {
+    Feature(String),
+    All(Vec<CfgFeatureExpr>),
+    Any(Vec<CfgFeatureExpr>),
+    Not(Box<CfgFeatureExpr>),
+    NonFeature,
+}
+
+impl CfgFeatureExpr {
+    fn from_meta(meta: &syn::Meta) -> Result<Self, syn::Error> {
+        match meta {
+            syn::Meta::NameValue(nv) if nv.path.is_ident("feature") => {
+                if let syn::Expr::Lit(syn::ExprLit {
+                    lit: syn::Lit::Str(s),
+                    ..
+                }) = &nv.value
+                {
+                    Ok(Self::Feature(s.value()))
+                } else {
+                    Err(syn::Error::new(
+                        nv.eq_token.span,
+                        "expected string literal for cfg feature predicate",
+                    ))
+                }
+            }
+            syn::Meta::List(list) if list.path.is_ident("all") => {
+                let items = list
+                    .parse_args_with(Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated)?;
+                let mut subs = Vec::with_capacity(items.len());
+                for item in &items {
+                    subs.push(Self::from_meta(item)?);
+                }
+                Ok(Self::All(subs))
+            }
+            syn::Meta::List(list) if list.path.is_ident("any") => {
+                let items = list
+                    .parse_args_with(Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated)?;
+                let mut subs = Vec::with_capacity(items.len());
+                for item in &items {
+                    subs.push(Self::from_meta(item)?);
+                }
+                Ok(Self::Any(subs))
+            }
+            syn::Meta::List(list) if list.path.is_ident("not") => {
+                let inner_meta = list.parse_args::<syn::Meta>()?;
+                Ok(Self::Not(Box::new(Self::from_meta(&inner_meta)?)))
+            }
+            _ => Ok(Self::NonFeature),
+        }
+    }
+
+    /// Whether this expression references any `feature = "..."` predicate.
+    pub fn mentions_feature(&self) -> bool {
+        match self {
+            Self::Feature(_) => true,
+            Self::All(items) | Self::Any(items) => items.iter().any(Self::mentions_feature),
+            Self::Not(inner) => inner.mentions_feature(),
+            Self::NonFeature => false,
+        }
+    }
+
+    /// Whether this expression contains a `feature = "..."` predicate under an
+    /// even number of negations (so turning a feature on can enable the gate).
+    pub fn mentions_positive_feature(&self, negated: bool) -> bool {
+        match self {
+            Self::Feature(_) => !negated,
+            Self::All(items) | Self::Any(items) => items
+                .iter()
+                .any(|item| item.mentions_positive_feature(negated)),
+            Self::Not(inner) => inner.mentions_positive_feature(!negated),
+            Self::NonFeature => false,
+        }
+    }
+
+    /// Evaluates the expression in Kleene 3-valued logic with non-feature
+    /// predicates treated as [`Tri::Unknown`] and exactly `enabled` features
+    /// active.
+    pub fn eval_tri(&self, enabled: &BTreeSet<&str>) -> Tri {
+        match self {
+            Self::Feature(name) => {
+                if enabled.contains(name.as_str()) {
+                    Tri::True
+                } else {
+                    Tri::False
+                }
+            }
+            Self::All(items) => {
+                let mut acc = Tri::True;
+                for item in items {
+                    match item.eval_tri(enabled) {
+                        Tri::False => return Tri::False,
+                        Tri::Unknown => acc = Tri::Unknown,
+                        Tri::True => {}
+                    }
+                }
+                acc
+            }
+            Self::Any(items) => {
+                let mut acc = Tri::False;
+                for item in items {
+                    match item.eval_tri(enabled) {
+                        Tri::True => return Tri::True,
+                        Tri::Unknown => acc = Tri::Unknown,
+                        Tri::False => {}
+                    }
+                }
+                acc
+            }
+            Self::Not(inner) => match inner.eval_tri(enabled) {
+                Tri::True => Tri::False,
+                Tri::False => Tri::True,
+                Tri::Unknown => Tri::Unknown,
+            },
+            Self::NonFeature => Tri::Unknown,
+        }
+    }
+
+    /// Whether this gate already compiles under default (empty) features
+    /// without needing any feature pass to enable it.
+    pub fn compiled_under_default(&self) -> bool {
+        let empty = BTreeSet::new();
+        match self.eval_tri(&empty) {
+            Tri::True => true,
+            Tri::False => false,
+            Tri::Unknown => !self.mentions_positive_feature(false),
+        }
+    }
+
+    /// Whether a Cargo pass with `enabled` features covers this gate.
+    pub fn covered_by_pass(&self, enabled: &BTreeSet<&str>) -> bool {
+        match self.eval_tri(enabled) {
+            Tri::True => true,
+            Tri::False => false,
+            Tri::Unknown => {
+                let empty = BTreeSet::new();
+                self.eval_tri(&empty) == Tri::False || !self.mentions_positive_feature(false)
+            }
+        }
+    }
+
+    /// Collects all feature names referenced by this expression.
+    pub fn collect_features(&self, out: &mut BTreeSet<String>) {
+        match self {
+            Self::Feature(name) => {
+                out.insert(name.clone());
+            }
+            Self::All(items) | Self::Any(items) => {
+                for item in items {
+                    item.collect_features(out);
+                }
+            }
+            Self::Not(inner) => inner.collect_features(out),
+            Self::NonFeature => {}
+        }
+    }
+}
+
+/// Reads inner `#![cfg(...)]` attributes from a Rust file that reference at
+/// least one `feature = "..."` predicate, returning `(line, expr)` pairs.
+/// Fails closed if any `#![cfg(...)]` attribute cannot be parsed.
+pub fn inner_cfg_feature_gates(text: &str) -> Result<Vec<(usize, CfgFeatureExpr)>, String> {
+    let file = syn::parse_file(text).map_err(|error| error.to_string())?;
+    let mut gates = Vec::new();
+    for attr in &file.attrs {
+        if !matches!(attr.style, syn::AttrStyle::Inner(_)) || !attr.path().is_ident("cfg") {
+            continue;
+        }
+        let line = attr.pound_token.span.start().line;
+        let meta = attr.parse_args::<syn::Meta>().map_err(|error| {
+            format!(
+                "line {}: invalid #![cfg(...)] predicate: {error}",
+                error.span().start().line.max(line)
+            )
+        })?;
+        let expr = CfgFeatureExpr::from_meta(&meta).map_err(|error| {
+            format!(
+                "line {}: invalid #![cfg(...)] predicate: {error}",
+                error.span().start().line.max(line)
+            )
+        })?;
+        if expr.mentions_feature() {
+            gates.push((line, expr));
+        }
+    }
+    Ok(gates)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -725,5 +924,97 @@ mod tests {
             }
         );
         assert!(crate_attributes("fn (").is_err());
+    }
+
+    #[test]
+    fn cfg_feature_expr_evaluates_three_valued_logic_and_mixed_os_gates() {
+        let empty = BTreeSet::new();
+        let hooks = BTreeSet::from(["test-hooks"]);
+        let hooks_and_bar = BTreeSet::from(["test-hooks", "bar"]);
+        let foo = BTreeSet::from(["foo"]);
+        let unrelated = BTreeSet::from(["unrelated"]);
+
+        // not(any(feature = "foo", target_os = "windows")) compiles under default
+        // features on non-Windows targets (not falsely unsatisfiable).
+        let gates = inner_cfg_feature_gates(
+            "#![cfg(not(any(feature = \"foo\", target_os = \"windows\")))]\n",
+        )
+        .unwrap();
+        assert_eq!(gates.len(), 1);
+        assert_eq!(gates[0].1.eval_tri(&empty), Tri::Unknown);
+        assert_eq!(gates[0].1.eval_tri(&foo), Tri::False);
+        assert!(gates[0].1.compiled_under_default());
+
+        // all(feature = "test-hooks", not(any(feature = "bar", target_os = "windows")))
+        // requires test-hooks and is covered by test-hooks (not test-hooks + bar).
+        let gates = inner_cfg_feature_gates(
+            "#![cfg(all(feature = \"test-hooks\", not(any(feature = \"bar\", target_os = \"windows\"))))]\n",
+        )
+        .unwrap();
+        assert_eq!(gates[0].1.eval_tri(&empty), Tri::False);
+        assert!(!gates[0].1.compiled_under_default());
+        assert!(gates[0].1.covered_by_pass(&hooks));
+        assert!(!gates[0].1.covered_by_pass(&hooks_and_bar));
+
+        // any(feature = "foo", target_os = "windows") compiles empty on Linux/macOS
+        // without feature = "foo", so it is NOT default-compiled and is only covered
+        // by a pass that actually enables "foo".
+        let gates =
+            inner_cfg_feature_gates("#![cfg(any(feature = \"foo\", target_os = \"windows\"))]\n")
+                .unwrap();
+        assert_eq!(gates[0].1.eval_tri(&empty), Tri::Unknown);
+        assert!(!gates[0].1.compiled_under_default());
+        assert!(!gates[0].1.covered_by_pass(&unrelated));
+        assert!(gates[0].1.covered_by_pass(&foo));
+
+        // not(feature = "foo") is unconditionally true under default features.
+        let gates = inner_cfg_feature_gates("#![cfg(not(feature = \"foo\"))]\n").unwrap();
+        assert_eq!(gates[0].1.eval_tri(&empty), Tri::True);
+        assert!(gates[0].1.compiled_under_default());
+    }
+
+    #[test]
+    fn inner_cfg_feature_gates_handles_multiple_attrs_raw_strings_and_block_comments() {
+        let text = r####"
+/* #![cfg(feature = "commented-out")] */
+//! Module docs mentioning `#![cfg(feature = "doc-only")]`.
+#![cfg(feature = r#"alpha"#)]
+#![cfg(any(feature = "beta", feature = "gamma"))]
+const S: &str = r##"#![cfg(feature = "in-string")]"##;
+"####;
+        let gates = inner_cfg_feature_gates(text).unwrap();
+        assert_eq!(gates.len(), 2);
+        assert_eq!(gates[0].0, 4);
+        assert_eq!(gates[1].0, 5);
+        let mut names = BTreeSet::new();
+        for (_, expr) in &gates {
+            expr.collect_features(&mut names);
+        }
+        assert_eq!(
+            names,
+            BTreeSet::from(["alpha".to_string(), "beta".to_string(), "gamma".to_string()])
+        );
+        let alpha_only = BTreeSet::from(["alpha"]);
+        let alpha_beta = BTreeSet::from(["alpha", "beta"]);
+        assert!(!gates.iter().all(|(_, e)| e.covered_by_pass(&alpha_only)));
+        assert!(gates.iter().all(|(_, e)| e.covered_by_pass(&alpha_beta)));
+    }
+
+    #[test]
+    fn inner_cfg_feature_gates_fails_closed_on_malformed_cfg_predicates() {
+        for bad in [
+            "#![cfg(123)]\n",
+            "#![cfg(feature = 42)]\n",
+            "#![cfg(not(feature = \"a\", feature = \"b\"))]\n",
+            "#![cfg(all(feature = 1))]\n",
+            "#![cfg(any(1 + 2))]\n",
+        ] {
+            let err = inner_cfg_feature_gates(bad)
+                .expect_err(&format!("expected parse error for {bad:?}"));
+            assert!(
+                err.contains("line 1") && err.contains("invalid #![cfg(...)] predicate"),
+                "unexpected error for {bad:?}: {err}"
+            );
+        }
     }
 }

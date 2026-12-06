@@ -378,6 +378,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "kosmo-backend-display"
+version = "0.1.0"
+dependencies = [
+ "kosmo-client",
+ "kosmo-platform",
+ "kosmo-proto",
+ "kosmo-testkit",
+ "kosmo-types",
+]
+
+[[package]]
 name = "kosmo-backend-headless"
 version = "0.1.0"
 dependencies = [
@@ -483,7 +494,9 @@ dependencies = [
 name = "kosmo-sdk"
 version = "0.1.0"
 dependencies = [
+ "kosmo-backend-display",
  "kosmo-backend-headless",
+ "kosmo-client",
  "kosmo-controls",
  "kosmo-jobs",
  "kosmo-math-controls",

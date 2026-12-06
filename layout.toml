@@ -354,6 +354,13 @@ pure-core = false
 publish = false
 same-layer = ["kosmo-ui"]
 
+[crates.kosmo-backend-display]
+path = "framework/backend-display"
+layer = "F1"
+export = false
+pure-core = false
+publish = false
+
 [crates.kosmo-controls]
 path = "framework/controls"
 layer = "F2"

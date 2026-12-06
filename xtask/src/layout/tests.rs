@@ -5273,3 +5273,82 @@ fn only_dev_dependencies_and_the_testkit_turn_on_test_hooks() {
         ]
     );
 }
+
+#[test]
+fn feature_gated_integration_tests_must_be_covered_by_check_passes() {
+    // Covered passes: single feature, multi-line all(...) with leading comments,
+    // and non-feature OS gates all pass.
+    let ok = probes_with(|files| {
+        files.insert(
+            "framework/backend-headless/tests/covered_single.rs".to_string(),
+            "//! Doc comment.\n// Regular comment.\n#![cfg(feature = \"test-hooks\")]\n#[test] fn t() {}\n"
+                .to_string(),
+        );
+        files.insert(
+            "framework/backend-headless/tests/covered_multi.rs".to_string(),
+            "//! Multi-line gate.\n#![cfg(\n    all(\n        feature = \"test-hooks\",\n        feature = \"call-probes\",\n    )\n)]\n#[test] fn t() {}\n"
+                .to_string(),
+        );
+        files.insert(
+            "framework/x/tests/os_only_gate.rs".to_string(),
+            "#![cfg(any(target_os = \"linux\", target_os = \"macos\"))]\n#[test] fn t() {}\n"
+                .to_string(),
+        );
+        files.insert(
+            "framework/x/tests/negated_any_os_gate.rs".to_string(),
+            "#![cfg(not(any(feature = \"extra\", target_os = \"windows\")))]\n#[test] fn t() {}\n"
+                .to_string(),
+        );
+        files.insert(
+            "framework/backend-headless/tests/covered_mixed_negation.rs".to_string(),
+            "#![cfg(all(feature = \"test-hooks\", not(any(feature = \"extra\", target_os = \"windows\"))))]\n#[test] fn t() {}\n"
+                .to_string(),
+        );
+    });
+    assert_eq!(ok, Vec::<String>::new());
+
+    // Uncovered feature gates (single feature on an uncovered crate,
+    // multi-line all(...) requiring a feature not turned on in any pass,
+    // any(feature, non-ci-os) not covered by any pass, and malformed cfg).
+    let found = probes_with(|files| {
+        files.insert(
+            "framework/x/tests/uncovered_single.rs".to_string(),
+            "//! Leading doc.\n\n#![cfg(feature = \"test-hooks\")]\n#[test] fn t() {}\n"
+                .to_string(),
+        );
+        files.insert(
+            "framework/backend-headless/tests/uncovered_all.rs".to_string(),
+            "// Comment\n#![cfg(\n    all(\n        feature = \"test-hooks\",\n        feature = \"extra-feature\",\n    )\n)]\n#[test] fn t() {}\n"
+                .to_string(),
+        );
+        files.insert(
+            "framework/backend-headless/tests/uncovered_any_os.rs".to_string(),
+            "#![cfg(any(feature = \"extra-feature\", target_os = \"windows\"))]\n#[test] fn t() {}\n"
+                .to_string(),
+        );
+        files.insert(
+            "framework/x/tests/malformed_cfg.rs".to_string(),
+            "#![cfg(not(feature = \"a\", feature = \"b\"))]\n#[test] fn t() {}\n".to_string(),
+        );
+    });
+    assert_eq!(found.len(), 4, "got {found:?}");
+    assert_eq!(
+        found[0],
+        "framework/backend-headless/tests/uncovered_all.rs:2: #![cfg(...)] gates this integration test on features (extra-feature, test-hooks) that neither check::FEATURE_PASSES nor check::PROBE_PASSES turns on for kosmo-backend-headless in framework"
+    );
+    assert_eq!(
+        found[1],
+        "framework/backend-headless/tests/uncovered_any_os.rs:1: #![cfg(...)] gates this integration test on features (extra-feature) that neither check::FEATURE_PASSES nor check::PROBE_PASSES turns on for kosmo-backend-headless in framework"
+    );
+    assert!(
+        found[2].starts_with(
+            "framework/x/tests/malformed_cfg.rs: cannot parse Rust file: line 1: invalid #![cfg(...)] predicate:"
+        ),
+        "unexpected malformed_cfg diagnostic: {}",
+        found[2]
+    );
+    assert_eq!(
+        found[3],
+        "framework/x/tests/uncovered_single.rs:3: #![cfg(...)] gates this integration test on features (test-hooks) that neither check::FEATURE_PASSES nor check::PROBE_PASSES turns on for kosmo-x in framework"
+    );
+}

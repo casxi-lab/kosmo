@@ -132,9 +132,9 @@ scan-out formats and tracks per-output frame budgets and dropped frames;
 which combines authenticated peer roles, per-session quotas, the multi-instance
 input pipeline, key maps, the 4-priority single-threaded event loop, device and
 transport ports and the port conformance suite; and `kosmo-server-headless`,
-its deterministic in-process headless backend with canonical pixel digests and
-the virtual-clock server runner (while host socket transport and the step-mode
-headless binary remain planned).
+its deterministic headless backend with canonical pixel digests, the
+virtual-clock server runner, the server end of the host Unix-socket and
+shared-memory transport and the step-mode headless server binary.
 The `framework/` workspace has the
 libraries `kosmo-math-model`, which holds
 [one-line formula input](docs/features/math/one-line-editing.md) while you edit
@@ -152,7 +152,11 @@ paragraphs into glyph runs of display lists and the glyph cache of their
 coverage masks, `kosmo-platform`, the [platform
 interface](docs/features/framework/platform-interface.md) through which the
 framework reaches surfaces, input, its clock, resources and the
-accessibility tree, with AccessKit re-exported, `kosmo-math-kalyx`,
+accessibility tree, with AccessKit re-exported, `kosmo-client`, the exported
+[display client and host transport](docs/features/display/client.md) library
+with `ClientTransport`, `ChannelTransport`, `HostClientTransport`,
+`ClientSession` and its 10-requirement transport conformance suite,
+`kosmo-math-kalyx`,
 which [converts](docs/features/math/formula-conversion.md) the input into the
 text that kalyx reads and runs the jobs with kalyx, `kosmo-scratchpad`, the
 [Scratchpad](docs/features/framework/scratchpad.md), which keeps a history of
@@ -177,9 +181,12 @@ cursor and turns key presses into edits of the line, and the result view,
 which shows the current or stale result of a result slot), the headless
 backend `kosmo-backend-headless`, which implements
 the platform interface without threads or a display, with a clock and input
-that only its driver gives it, `kosmo-testkit`, test support with the
-conformance suite of the platform interface, which the headless backend
-passes, with the runner of
+that only its driver gives it, the
+[display server backend](docs/features/framework/display-backend.md)
+`kosmo-backend-display`, which implements all nine traits of the platform
+interface over `kosmo-client`, `kosmo-testkit`, test support with the
+conformance suite of the platform interface, which both the headless and
+display server backends pass, with the runner of
 [event scripts](docs/features/framework/platform-interface.md#event-scripts),
 which drives the framework on the headless backend and writes view model
 records, display lists and pixel digests at each checkpoint, with the digests
@@ -207,12 +214,14 @@ cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-jobs
 cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-render
 cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-text
 cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-platform --features test-hooks
+cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-client
 cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-math-kalyx
 cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-scratchpad
 cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-ui
 cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-controls
 cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-math-controls
 cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-backend-headless --features test-hooks
+cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-backend-display --features test-hooks
 cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-testkit
 cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-sdk
 cargo test --locked --manifest-path display/Cargo.toml -p kosmo-proto
@@ -231,7 +240,7 @@ The first runs two derivatives and lists the history in the terminal; without
 the pipe, `cargo run --quiet --locked --manifest-path desktop/Cargo.toml -p kosmo`
 reads the lines that you type. The second prints `kosmo` and its version. The
 third runs the one-line calculator on the headless backend until it is idle
-and writes its view model record. The next twenty-four run the tests of the
+and writes its view model record. The next twenty-six run the tests of the
 terminal, of the one-line calculator, with its event scripts, their
 expected records and the queries of its accessibility tree, which need
 the call probes and test hooks that its two features turn on, of the
@@ -240,13 +249,17 @@ the job layer, of rendering, with its pixel goldens and the wrapper of
 transcendental functions, of the text crate, with its font set, shaping,
 line breaking, glyph cache, pixel goldens and the coverage of the interface
 strings, of the platform interface
-with its test hooks, of formula conversion with the kalyx runner, of the
+with its test hooks, of the display client library, with its channel and host
+transport conformance suite and cross-process step-mode tests, of formula
+conversion with the kalyx runner, of the
 Scratchpad, of the framework core, with its layout tree and pixel
 goldens, of the basic controls, with their layout tree and pixel goldens,
 of the math controls, with the event scripts and pixel goldens of the
 formula editing control and the pixel goldens of the result view,
 of the headless backend with its test hooks, the conformance
-suite, the shell and the script runner, of the event scripts, the pixel
+suite, the shell and the script runner, of the display server backend with its
+test hooks, the conformance suite and cross-process step-mode tests, of the
+event scripts, the pixel
 digests and the call probes of the test support, of the facade, of the
 display protocol codec, with its round-trip, negotiation, error-code,
 zero-allocation and deterministic fuzz tests, of the display protocol
