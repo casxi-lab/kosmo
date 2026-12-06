@@ -13,7 +13,7 @@ use std::process::ExitCode;
 use kosmo_server::{DEFAULT_STOP_KEY, OutputId, ServerHost, ServerLoopConfig};
 use kosmo_server_headless::{
     DEFAULT_HOST_MAX_PEERS, DisplayDeviceConfig, FullscreenPolicy, HostServerHost,
-    HostServerTransport, ServerRunner, format_code, host_policy_table,
+    HostServerTransport, ServerRunner, SocketGuard, format_code, host_policy_table,
 };
 use kosmo_types::{Epoch, HidUsage, InputRecord, KeyState, MonoTime, RecordBody};
 
@@ -64,24 +64,6 @@ fn parse_args() -> Option<CliConfig> {
     })
 }
 
-struct SocketCleanup {
-    paths: Vec<String>,
-}
-
-impl SocketCleanup {
-    fn unlink_all(&self) {
-        for p in &self.paths {
-            let _ = rustix::fs::unlink(p.as_str());
-        }
-    }
-}
-
-impl Drop for SocketCleanup {
-    fn drop(&mut self) {
-        self.unlink_all();
-    }
-}
-
 fn read_exact_or_eof(stream: &mut UnixStream, buf: &mut [u8]) -> Option<bool> {
     let mut filled = 0;
     while filled < buf.len() {
@@ -114,11 +96,8 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     };
 
-    let shell_socket = format!("{}.shell", cli.socket);
-    let cleanup = SocketCleanup {
-        paths: vec![cli.socket.clone(), shell_socket, cli.control.clone()],
-    };
-    cleanup.unlink_all();
+    let cleanup = SocketGuard::with_extra(cli.socket.clone(), cli.control.clone());
+    cleanup.unlink_now();
 
     let Ok(transport) = HostServerTransport::bind(&cli.socket) else {
         return ExitCode::FAILURE;

@@ -1,0 +1,21 @@
+[package]
+name = "kosmo-server-host"
+description = "Nested host display server backend over a platform window interface"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+kosmo-server.workspace = true
+kosmo-server-headless.workspace = true
+kosmo-types.workspace = true
+softbuffer.workspace = true
+winit.workspace = true
+
+[dev-dependencies]
+kosmo-proto.workspace = true
+
+[lints]
+workspace = true

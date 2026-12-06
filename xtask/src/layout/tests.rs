@@ -3626,7 +3626,7 @@ fn unit_tests_and_inline_modules_count() {
     );
     assert_render_uses(
         "mod inner {\n    use std::process::Command;\n}\n",
-        &[(3, "std::process", None)],
+        &[(3, "std::process::Command", Some("child-processes"))],
     );
 }
 
@@ -3646,7 +3646,7 @@ fn forbidden_macros_types_and_functions_are_found() {
     );
     assert_render_uses(
         "pub fn f() -> bool {\n    std::env::var(\"X\").is_ok()\n}\n",
-        &[(3, "std::env", None)],
+        &[(3, "std::env::var", Some("environment"))],
     );
     assert_render_uses(
         "use std::ffi::{OsStr, OsString};\n",
@@ -3723,7 +3723,7 @@ fn a_registered_crate_uses_only_what_its_categories_allow() {
     assert_eq!(
         found,
         [
-            forbidden(lib, 2, who, "std::env", None),
+            forbidden(lib, 2, who, "std::env::var", Some("environment")),
             forbidden(lib, 3, who, "std::thread", Some("threads")),
         ]
     );
@@ -3821,7 +3821,7 @@ fn the_platform_column_names_known_categories_for_crates_that_are_not_pure_core(
     assert_problems(
         &unknown,
         &[
-            "layout.toml: crates.kosmo-jobs: platform lists the unknown category windows; the categories are standard-streams, arguments, exit-code, real-clock, threads, files, local-sockets, shared-memory",
+            "layout.toml: crates.kosmo-jobs: platform lists the unknown category windows; the categories are standard-streams, arguments, exit-code, real-clock, threads, files, local-sockets, shared-memory, window-library, environment, child-processes",
             "layout.toml: crates.kosmo-jobs: platform lists threads twice",
         ],
     );
@@ -5350,5 +5350,172 @@ fn feature_gated_integration_tests_must_be_covered_by_check_passes() {
     assert_eq!(
         found[3],
         "framework/x/tests/uncovered_single.rs:3: #![cfg(...)] gates this integration test on features (test-hooks) that neither check::FEATURE_PASSES nor check::PROBE_PASSES turns on for kosmo-x in framework"
+    );
+}
+
+// Window libraries and nested host backend isolation.
+
+fn add_nested_backend(files: &mut Files) {
+    declare(
+        files,
+        "display",
+        "kosmo-server = { path = \"server\", version = \"=0.1.0-dev.1\" }",
+    );
+    declare(files, "display", "winit = \"=0.30.13\"");
+    declare(files, "display", "softbuffer = \"=0.4.8\"");
+    edit(
+        files,
+        "display/Cargo.toml",
+        "members = [\"types\", \"proto\", \"scene\", \"server\"]",
+        "members = [\"types\", \"proto\", \"scene\", \"server\", \"server-host\"]",
+    );
+    append(
+        files,
+        TABLE,
+        "\n[crates.kosmo-server-host]\npath = \"display/server-host\"\nlayer = \"D3\"\nexport = false\npure-core = false\npublish = false\nsame-layer = [\"kosmo-server\"]\nplatform = [\"window-library\", \"environment\", \"child-processes\"]\n",
+    );
+    files.insert(
+        "display/server-host/Cargo.toml".to_string(),
+        crate_manifest(
+            "kosmo-server-host",
+            &["kosmo-server", "winit", "softbuffer"],
+        ),
+    );
+    files.insert(
+        "display/server-host/src/lib.rs".to_string(),
+        "#![forbid(unsafe_code)]\nuse winit::keyboard::KeyCode;\nuse softbuffer::Context;\npub fn env_and_proc() {\n    let _ = (KeyCode::KeyA, Context::new);\n    let _ = std::env::var(\"X\");\n    let _ = std::env::var_os(\"Y\");\n    let _ = std::process::id();\n    let _ = std::process::Command::new(\"true\");\n}\n"
+            .to_string(),
+    );
+}
+
+#[test]
+fn only_the_nested_backend_may_declare_window_libraries() {
+    // Positive case: kosmo-server-host declares both winit and softbuffer and
+    // uses window-library, environment, and child-processes items cleanly.
+    let ok = problems_with(add_nested_backend);
+    assert_eq!(ok, Vec::<String>::new());
+
+    // Negative case 1: another display crate (kosmo-server) declares winit.
+    let server_winit = problems_with(|files| {
+        add_nested_backend(files);
+        append(
+            files,
+            "display/server/Cargo.toml",
+            "winit.workspace = true\n",
+        );
+    });
+    assert_eq!(
+        server_winit,
+        [
+            "display/server/Cargo.toml: [dependencies] winit: declares the window library winit, which only the nested backend kosmo-server-host may declare"
+        ]
+    );
+
+    // Negative case 2: another display crate declares softbuffer (in dev/build/target tables too).
+    let headless_softbuffer = problems_with(|files| {
+        add_nested_backend(files);
+        declare(
+            files,
+            "display",
+            "kosmo-server-headless = { path = \"server-headless\", version = \"=0.1.0-dev.1\" }",
+        );
+        edit(
+            files,
+            "display/Cargo.toml",
+            "members = [\"types\", \"proto\", \"scene\", \"server\", \"server-host\"]",
+            "members = [\"types\", \"proto\", \"scene\", \"server\", \"server-headless\", \"server-host\"]",
+        );
+        append(
+            files,
+            TABLE,
+            "\n[crates.kosmo-server-headless]\npath = \"display/server-headless\"\nlayer = \"D3\"\nexport = false\npure-core = false\npublish = false\n",
+        );
+        files.insert(
+            "display/server-headless/Cargo.toml".to_string(),
+            format!(
+                "{}\n[target.'cfg(unix)'.dev-dependencies]\nsoftbuffer.workspace = true\n",
+                crate_manifest("kosmo-server-headless", &[])
+            ),
+        );
+        files.insert(
+            "display/server-headless/src/lib.rs".to_string(),
+            "#![deny(unsafe_code)]\n".to_string(),
+        );
+    });
+    assert_eq!(
+        headless_softbuffer,
+        [
+            "display/server-headless/Cargo.toml: [target.'cfg(unix)'.dev-dependencies] softbuffer: declares the window library softbuffer, which only the nested backend kosmo-server-host may declare"
+        ]
+    );
+
+    // Negative case 3: renamed package = "winit" and tool workspace xtask declaring softbuffer.
+    let renamed_and_xtask = problems_with(|files| {
+        declare(
+            files,
+            "display",
+            "win = { package = \"winit\", version = \"=0.30.13\" }",
+        );
+        append(files, "display/server/Cargo.toml", "win.workspace = true\n");
+        append(files, "xtask/Cargo.toml", "softbuffer = \"=0.4.8\"\n");
+    });
+    assert_problems(
+        &renamed_and_xtask,
+        &[
+            "display/Cargo.toml: [workspace.dependencies] win: may not rename a dependency",
+            "display/server/Cargo.toml: [dependencies] win: declares the window library winit, which only the nested backend kosmo-server-host may declare",
+            "xtask/Cargo.toml: [dependencies] softbuffer: declares the window library softbuffer, which only the nested backend kosmo-server-host may declare",
+        ],
+    );
+}
+
+#[test]
+fn no_crate_may_depend_on_the_nested_backend() {
+    let found = problems_with(|files| {
+        add_nested_backend(files);
+        declare(
+            files,
+            "display",
+            "kosmo-server-host = { path = \"server-host\", version = \"=0.1.0-dev.1\" }",
+        );
+        edit(
+            files,
+            TABLE,
+            "[crates.kosmo-server]\npath = \"display/server\"\nlayer = \"D3\"\nexport = false\npure-core = false\npublish = false\n",
+            "[crates.kosmo-server]\npath = \"display/server\"\nlayer = \"D3\"\nexport = false\npure-core = false\npublish = false\nsame-layer = [\"kosmo-server-host\"]\n",
+        );
+        append(
+            files,
+            "display/server/Cargo.toml",
+            "kosmo-server-host.workspace = true\n",
+        );
+    });
+    assert_eq!(
+        found,
+        [
+            "display/server/Cargo.toml: [dependencies] kosmo-server-host: no crate may depend on the nested backend kosmo-server-host",
+            "display/server/Cargo.toml: the internal dependency graph has a cycle: kosmo-server -> kosmo-server-host -> kosmo-server",
+        ]
+    );
+}
+
+#[test]
+fn core_library_may_not_use_window_library_environment_or_child_processes() {
+    let found = problems_with(|files| {
+        append(
+            files,
+            "display/server/src/lib.rs",
+            "use winit::keyboard::KeyCode;\nfn f() {\n    let _ = KeyCode::KeyA;\n    let _ = softbuffer::Context::new;\n    let _ = std::env::var(\"X\");\n    let _ = std::process::Command::new(\"true\");\n}\n",
+        );
+    });
+    assert_problems(
+        &found,
+        &[
+            "display/server/src/lib.rs:2: the core library kosmo-server may not use winit; only a crate registered for the platform category window-library may",
+            "display/server/src/lib.rs:4: the core library kosmo-server may not use winit; only a crate registered for the platform category window-library may",
+            "display/server/src/lib.rs:5: the core library kosmo-server may not use softbuffer; only a crate registered for the platform category window-library may",
+            "display/server/src/lib.rs:6: the core library kosmo-server may not use std::env::var; only a crate registered for the platform category environment may",
+            "display/server/src/lib.rs:7: the core library kosmo-server may not use std::process::Command; only a crate registered for the platform category child-processes may",
+        ],
     );
 }
