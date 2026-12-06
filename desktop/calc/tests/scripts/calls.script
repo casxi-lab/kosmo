@@ -1,10 +1,14 @@
 kosmo-script 1 surface 480x200 xrgb8888
+at 900000 press 7:e0 named:mod-ctrl mods=0001
 at 1000000 press 7:7 char:d mods=0001
 at 1000000 release 7:7 char:d mods=0001
+at 1600000 release 7:e0 named:mod-ctrl mods=0000
 at 2000000 press 7:1b char:x mods=0000
 at 2000000 release 7:1b char:x mods=0000
+at 2900000 press 7:e1 named:mod-shift mods=0002
 at 3000000 press 7:23 char:^ mods=0002
 at 3000000 release 7:23 char:^ mods=0002
+at 3600000 release 7:e1 named:mod-shift mods=0000
 at 4000000 press 7:1f char:2 mods=0000
 at 4000000 release 7:1f char:2 mods=0000
 at 5000000 press 7:28 named:execute mods=0000

@@ -12,11 +12,12 @@ use kosmo_server::{
     CommitId, DEFAULT_STOP_KEY, DeviceEpoch, DeviceError, DisplayCapabilities, DisplayDevice,
     DisplayEvent, DisplayInfo, DisplayMode, HostPartsMut, InputDevice, InputDeviceInfo, InputEvent,
     MAX_COMMIT_RECTS, MAX_OUTPUTS, MAX_PRESSED, OutputId, OutputInfo, PanelPower, PixelFormatSet,
-    Scanout, ScanoutId, ScanoutRect, ServerHost, ServerWaitEnd, SessionTransport, TransformSet,
+    Scanout, ScanoutId, ScanoutRect, ServerHost, ServerWaitEnd, SessionTransport, StopPort,
+    TransformSet,
 };
 use kosmo_server_headless::{
     DEFAULT_REFRESH_MHZ, HeadlessInputDevice, HeadlessSessionTransport, HeadlessStopPort,
-    HostServerTransport, PixelDigest,
+    HostServerTransport, HostStopPort, PixelDigest,
 };
 use kosmo_types::{BufferDesc, DamageRect, HidUsage, InputRecord, MonoTime, PixelFormat, convert};
 
@@ -1085,26 +1086,45 @@ impl TransportWorkProbe for HostServerTransport {
     }
 }
 
+/// Non-blocking readiness probe for [`StopPort`] implementations paired with
+/// [`NestedServerHost`].
+pub trait StopWorkProbe {
+    /// Returns whether the stop port has pending reports ready for the server loop.
+    fn has_pending_reports(&self) -> bool;
+}
+
+impl StopWorkProbe for HeadlessStopPort {
+    fn has_pending_reports(&self) -> bool {
+        HeadlessStopPort::has_pending_reports(self)
+    }
+}
+
+impl StopWorkProbe for HostStopPort {
+    fn has_pending_reports(&self) -> bool {
+        HostStopPort::has_pending_reports(self)
+    }
+}
+
 /// Root [`ServerHost`] pairing [`NestedDisplayDevice`] and
-/// [`NestedInputDevice`] with any [`SessionTransport`] and [`HeadlessStopPort`].
+/// [`NestedInputDevice`] with any [`SessionTransport`] and [`StopPort`].
 #[derive(Debug)]
-pub struct NestedServerHost<W: HostWindow, T: SessionTransport> {
+pub struct NestedServerHost<W: HostWindow, T: SessionTransport, S: StopPort = HeadlessStopPort> {
     now: MonoTime,
     displays: Vec<NestedDisplayDevice<W>>,
     inputs: Vec<NestedInputDevice>,
     transport: T,
-    stop_port: HeadlessStopPort,
+    stop_port: S,
     shutdown_requested: bool,
     forced_work_ready: bool,
 }
 
-impl<W: HostWindow, T: SessionTransport> NestedServerHost<W, T> {
+impl<W: HostWindow, T: SessionTransport, S: StopPort> NestedServerHost<W, T, S> {
     /// Constructs a [`NestedServerHost`] from explicit port instances.
     pub fn new(
         displays: Vec<NestedDisplayDevice<W>>,
         inputs: Vec<NestedInputDevice>,
         transport: T,
-        stop_port: HeadlessStopPort,
+        stop_port: S,
     ) -> Self {
         Self {
             now: MonoTime::ZERO,
@@ -1117,19 +1137,21 @@ impl<W: HostWindow, T: SessionTransport> NestedServerHost<W, T> {
         }
     }
 
-    /// Constructs a single-display, single-keyboard [`NestedServerHost`].
-    pub fn with_config(
+    /// Constructs a single-display, single-keyboard [`NestedServerHost`] with an
+    /// explicit [`StopPort`].
+    pub fn with_config_and_stop_port(
         display_config: NestedDisplayConfig,
         window: W,
         stop_key: HidUsage,
         transport: T,
+        stop_port: S,
     ) -> Result<Self, HostWindowError> {
         let display = NestedDisplayDevice::new(display_config, window)?;
         Ok(Self::new(
             vec![display],
             vec![NestedInputDevice::new(stop_key)],
             transport,
-            HeadlessStopPort::default(),
+            stop_port,
         ))
     }
 
@@ -1206,7 +1228,28 @@ impl<W: HostWindow, T: SessionTransport> NestedServerHost<W, T> {
     }
 }
 
-impl<W: HostWindow, T: SessionTransport + TransportWorkProbe> NestedServerHost<W, T> {
+impl<W: HostWindow, T: SessionTransport> NestedServerHost<W, T, HeadlessStopPort> {
+    /// Constructs a single-display, single-keyboard [`NestedServerHost`] using
+    /// [`HeadlessStopPort`].
+    pub fn with_config(
+        display_config: NestedDisplayConfig,
+        window: W,
+        stop_key: HidUsage,
+        transport: T,
+    ) -> Result<Self, HostWindowError> {
+        Self::with_config_and_stop_port(
+            display_config,
+            window,
+            stop_key,
+            transport,
+            HeadlessStopPort::default(),
+        )
+    }
+}
+
+impl<W: HostWindow, T: SessionTransport + TransportWorkProbe, S: StopPort + StopWorkProbe>
+    NestedServerHost<W, T, S>
+{
     /// Whether any port has queued work ready to dispatch.
     pub fn has_pending_work(&self) -> bool {
         self.forced_work_ready
@@ -1220,13 +1263,13 @@ impl<W: HostWindow, T: SessionTransport + TransportWorkProbe> NestedServerHost<W
     }
 }
 
-impl<W: HostWindow, T: SessionTransport + TransportWorkProbe> ServerHost
-    for NestedServerHost<W, T>
+impl<W: HostWindow, T: SessionTransport + TransportWorkProbe, S: StopPort + StopWorkProbe>
+    ServerHost for NestedServerHost<W, T, S>
 {
     type Display = NestedDisplayDevice<W>;
     type Input = NestedInputDevice;
     type Transport = T;
-    type Stop = HeadlessStopPort;
+    type Stop = S;
 
     fn now(&self) -> MonoTime {
         self.now

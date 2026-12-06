@@ -71,6 +71,7 @@ pub struct HostClientTransport {
     messages_sent: u64,
     peer_eof: bool,
     closed: bool,
+    cancel_received: bool,
 }
 
 impl HostClientTransport {
@@ -105,6 +106,7 @@ impl HostClientTransport {
             messages_sent: 0,
             peer_eof: false,
             closed: false,
+            cancel_received: false,
         })
     }
 
@@ -258,6 +260,7 @@ impl HostClientTransport {
                 }
                 KIND_SERVER_ACK => {}
                 KIND_CANCEL => {
+                    self.cancel_received = true;
                     let scope =
                         u32::from_le_bytes([payload[0], payload[1], payload[2], payload[3]]);
                     if let Some(mut handler) = self.cancel_handler.take() {
@@ -471,6 +474,7 @@ impl ClientTransport for HostClientTransport {
             return Err(TransportError::Closed);
         }
         if !self.inbound_events.is_empty() {
+            self.cancel_received = false;
             let _ = self.try_send_client_ack_if_needed();
             return Ok(WaitEnd::Events);
         }
@@ -479,8 +483,14 @@ impl ClientTransport for HostClientTransport {
             return Err(TransportError::Closed);
         }
         if !self.inbound_events.is_empty() {
+            self.cancel_received = false;
             let _ = self.try_send_client_ack_if_needed();
             return Ok(WaitEnd::Events);
+        }
+        if self.cancel_received {
+            self.cancel_received = false;
+            let _ = self.try_send_client_ack_if_needed();
+            return Ok(WaitEnd::Idle);
         }
         if self.peer_eof {
             self.closed = true;
@@ -496,7 +506,12 @@ impl ClientTransport for HostClientTransport {
                 return Err(TransportError::Closed);
             }
             if !self.inbound_events.is_empty() {
+                self.cancel_received = false;
                 return Ok(WaitEnd::Events);
+            }
+            if self.cancel_received {
+                self.cancel_received = false;
+                return Ok(WaitEnd::Idle);
             }
             if self.peer_eof {
                 self.closed = true;
@@ -520,7 +535,12 @@ impl ClientTransport for HostClientTransport {
                         return Err(TransportError::Closed);
                     }
                     if !self.inbound_events.is_empty() {
+                        self.cancel_received = false;
                         return Ok(WaitEnd::Events);
+                    }
+                    if self.cancel_received {
+                        self.cancel_received = false;
+                        return Ok(WaitEnd::Idle);
                     }
                     if self.peer_eof
                         || ((revents & (POLL_ERR | POLL_HUP)) != 0 && (revents & POLL_IN) == 0)

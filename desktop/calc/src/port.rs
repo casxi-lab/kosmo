@@ -1,6 +1,8 @@
 //! The execution port of the calculator, on the job layer.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use kosmo_sdk::kosmo_jobs::machine::CancelAnswer;
 use kosmo_sdk::kosmo_jobs::{
@@ -55,6 +57,9 @@ pub struct Jobs<B: JobBackend> {
     session: SessionId,
     /// The accepted jobs whose terminal states have not been taken.
     open: BTreeSet<JobId>,
+    /// Optional cross-port session-cancel signal incremented by a transport
+    /// cancel handler and drained on the holding thread inside `take_reports`.
+    cancel_signal: Option<Arc<AtomicUsize>>,
 }
 
 impl<B: JobBackend> Jobs<B> {
@@ -69,6 +74,27 @@ impl<B: JobBackend> Jobs<B> {
             layer,
             session,
             open: BTreeSet::new(),
+            cancel_signal: None,
+        })
+    }
+
+    /// The port on `layer`, with a session that it opens there and a shared
+    /// session-cancel signal drained on the job layer's holding thread at the
+    /// start of [`JobPort::take_reports`].
+    ///
+    /// # Errors
+    ///
+    /// The refusal of the job layer when it opens no session.
+    pub fn with_cancel_signal(
+        mut layer: JobLayer<B>,
+        cancel_signal: Arc<AtomicUsize>,
+    ) -> Result<Jobs<B>, Rejected> {
+        let session = layer.open_session()?;
+        Ok(Jobs {
+            layer,
+            session,
+            open: BTreeSet::new(),
+            cancel_signal: Some(cancel_signal),
         })
     }
 
@@ -121,6 +147,11 @@ impl<B: JobBackend> JobPort for Jobs<B> {
     }
 
     fn take_reports(&mut self, out: &mut Vec<Terminal>) -> usize {
+        if let Some(signal) = &self.cancel_signal
+            && signal.swap(0, Ordering::AcqRel) > 0
+        {
+            let _ = self.layer.cancel_session(self.session);
+        }
         for id in self.layer.poll() {
             if let Some(terminal) = self.layer.take(id) {
                 self.open.remove(&id);
@@ -128,5 +159,53 @@ impl<B: JobBackend> JobPort for Jobs<B> {
             }
         }
         self.open.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kosmo_sdk::kosmo_jobs::controllable::{ControllableBackend, Gate, Plan, Release};
+    use kosmo_sdk::kosmo_jobs::{JobClock, Operation, Request, TerminalState};
+    use kosmo_sdk::kosmo_math_model::version::Versions;
+
+    use super::*;
+
+    struct Still;
+    impl JobClock for Still {
+        fn now(&mut self) -> u64 {
+            0
+        }
+        fn fork(&self) -> Box<dyn JobClock> {
+            Box::new(Still)
+        }
+    }
+
+    #[test]
+    fn cancel_signal_cancels_session_on_holding_thread_during_take_reports() {
+        let mut backend = ControllableBackend::new();
+        backend.plan(0, Plan::new().gate(Gate::Between(0), Release::Manual));
+        let signal = Arc::new(AtomicUsize::new(0));
+        let mut jobs =
+            Jobs::with_cancel_signal(JobLayer::new(backend, Box::new(Still)), Arc::clone(&signal))
+                .unwrap();
+        let req = Request::new(Operation::Eval, "", "1+2");
+        let id = jobs
+            .submit(Submission::new(jobs.session(), Versions::default(), req))
+            .unwrap();
+
+        let mut reports = Vec::new();
+        assert_eq!(jobs.take_reports(&mut reports), 1);
+        assert!(!jobs.layer().backend().was_cancelled(0));
+
+        signal.fetch_add(1, Ordering::Release);
+        assert_eq!(jobs.take_reports(&mut reports), 1);
+        assert_eq!(signal.load(Ordering::Acquire), 0);
+        assert!(jobs.layer().backend().was_cancelled(0));
+
+        jobs.layer_mut().controllable().release(0, Gate::Between(0));
+        assert_eq!(jobs.take_reports(&mut reports), 0);
+        assert_eq!(reports.len(), 1);
+        assert_eq!(reports[0].id(), id);
+        assert_eq!(reports[0].record().state(), TerminalState::Cancelled);
     }
 }

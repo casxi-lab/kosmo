@@ -1,0 +1,1295 @@
+//! Cross-process end-to-end tests driving the calculator over
+//! `DisplayBackend<HostClientTransport>` against the step-mode
+//! `kosmo-server-headless` binary.
+//!
+//! Covers:
+//! - End-to-end replay of `tests/scripts/cancel.script` and
+//!   `tests/scripts/late.script` projected to raw input records, verified
+//!   field-for-field against delivered key events, checkpoint view records,
+//!   and server-composited scanout pixel digests across two independent runs.
+//! - Stop-key (`F12`) short-press cancelling only the focused client's job
+//!   while an unfocused client's job finishes normally.
+//! - Focus migration and stale-generation input rejection leaving the
+//!   previously focused client's `EditBuffer` unchanged.
+//! - Client disconnect clearing all surviving server-side child objects for
+//!   that session while leaving another connected client unaffected.
+
+#![cfg(all(feature = "test-hooks", feature = "call-probes"))]
+#![forbid(unsafe_code)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "integration test harness and assertions"
+)]
+
+mod support;
+
+use std::fmt::Write as _;
+use std::fs::remove_file;
+use std::io::{Read, Write};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use kosmo_calc::{Calculator, Jobs, SURFACE_FORMAT, main_surface, resources};
+use kosmo_sdk::kosmo_backend_display::DisplayBackend;
+use kosmo_sdk::kosmo_client::HostClientTransport;
+use kosmo_sdk::kosmo_jobs::controllable::{ControllableBackend, Gate, Plan, Release};
+use kosmo_sdk::kosmo_jobs::{JobClock, JobLayer, Report, StopReason};
+use kosmo_sdk::kosmo_platform::accesskit::TreeUpdate;
+use kosmo_sdk::kosmo_platform::{
+    AccessibilitySink, Capabilities, Clock, EventSource, PixelBufferMut, Platform, PlatformCaps,
+    PlatformError, PlatformEvent, PlatformTestHooks, Presenter, ResourceId, ResourceProvider,
+    Stamp, SurfaceId, SurfacePort, SurfaceRequest, WaitEnd,
+};
+use kosmo_sdk::kosmo_testkit::script::{Line, Script};
+use kosmo_sdk::kosmo_types::{
+    DamageRect, FocusGen, HidUsage, KeyAction, KeyEvent, KeyMeaning, ModSet, MonoTime,
+};
+use kosmo_sdk::kosmo_ui::Shell;
+use support::{NEW_LINE, OLD_LINE, Step, reporting};
+
+const CMD_STEP: u8 = 1;
+const CMD_ADVANCE_TIME: u8 = 2;
+const CMD_INJECT_INPUT: u8 = 3;
+const CMD_READ_BACK: u8 = 4;
+const CMD_STOP: u8 = 5;
+const CMD_QUERY_SESSION: u8 = 6;
+
+const XRGB8888_FORMAT_CODE: u32 = 2;
+
+const CANCEL_RECORD: &[u8] = include_bytes!("data/cancel.record");
+const LATE_RECORD: &[u8] = include_bytes!("data/late.record");
+const CANCEL_SERVER_PIXELS: &str = include_str!("data/cancel-server.pixels");
+const LATE_SERVER_PIXELS: &str = include_str!("data/late-server.pixels");
+
+const CANCEL_PRESSED: usize = 19;
+const SHIFT_PRESSED: usize = 23;
+
+const HID_PAGE_KEYBOARD: u16 = 0x07;
+const HID_KEY_D: u16 = 0x0007;
+const HID_KEY_X: u16 = 0x001B;
+const HID_KEY_2: u16 = 0x001F;
+const HID_KEY_6: u16 = 0x0023;
+const HID_KEY_9: u16 = 0x0026;
+const HID_KEY_ENTER: u16 = 0x0028;
+const HID_KEY_F12: u16 = 0x0045;
+const HID_KEY_LEFT_CTRL: u16 = 0x00E0;
+const HID_KEY_LEFT_SHIFT: u16 = 0x00E1;
+
+static BINARY_PATH: OnceLock<PathBuf> = OnceLock::new();
+static SOCKET_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn repo_root() -> PathBuf {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    manifest
+        .parent()
+        .and_then(Path::parent)
+        .expect("workspace parent")
+        .to_path_buf()
+}
+
+fn headless_server_bin() -> &'static Path {
+    BINARY_PATH
+        .get_or_init(|| {
+            let root = repo_root();
+            let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
+            let display_manifest = root.join("display").join("Cargo.toml");
+            let status = Command::new(cargo)
+                .args([
+                    "build",
+                    "--offline",
+                    "--locked",
+                    "--bin",
+                    "kosmo-server-headless",
+                ])
+                .arg("--manifest-path")
+                .arg(&display_manifest)
+                .status()
+                .expect("spawn cargo build for kosmo-server-headless");
+            assert!(status.success(), "building kosmo-server-headless failed");
+            let target_dir = std::env::var_os("CARGO_TARGET_DIR")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| root.join("display").join("target"));
+            let bin = target_dir.join("debug").join("kosmo-server-headless");
+            assert!(bin.is_file(), "missing binary at {}", bin.display());
+            bin
+        })
+        .as_path()
+}
+
+fn relative_path(from: &Path, to: &Path) -> Option<PathBuf> {
+    use std::path::Component;
+    let from_comps: Vec<Component<'_>> = from.components().collect();
+    let to_comps: Vec<Component<'_>> = to.components().collect();
+    if from_comps.first() != to_comps.first() {
+        return None;
+    }
+    let common = from_comps
+        .iter()
+        .zip(to_comps.iter())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let mut rel = PathBuf::new();
+    for _ in common..from_comps.len() {
+        rel.push("..");
+    }
+    for comp in &to_comps[common..] {
+        rel.push(comp.as_os_str());
+    }
+    Some(rel)
+}
+
+fn socket_dir() -> PathBuf {
+    let target_tmp = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    let _ = std::fs::create_dir_all(&target_tmp);
+    let cwd = std::env::current_dir().ok();
+
+    let shortest_for = |dir: PathBuf| -> PathBuf {
+        if let Some(ref cwd) = cwd
+            && let Some(rel) = relative_path(cwd, &dir)
+            && rel.to_str().map_or(usize::MAX, str::len) < dir.to_str().map_or(usize::MAX, str::len)
+        {
+            return rel;
+        }
+        dir
+    };
+
+    let primary = shortest_for(target_tmp);
+    if primary.to_str().is_some_and(|s| s.len() <= 64) {
+        return primary;
+    }
+
+    let workspace_tmp = repo_root().join("desktop").join("target").join("tmp");
+    let _ = std::fs::create_dir_all(&workspace_tmp);
+    shortest_for(workspace_tmp)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SessionQuery {
+    is_closed: bool,
+    live_child_objects: u32,
+    live_connections: u32,
+    buffer_memory_count: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ServerPixels {
+    width: u32,
+    height: u32,
+    stride: u32,
+    format_code: u32,
+    sha256: [u8; 32],
+}
+
+impl ServerPixels {
+    fn format_line(self) -> String {
+        assert_eq!(self.format_code, XRGB8888_FORMAT_CODE);
+        let mut hex = String::with_capacity(64);
+        for byte in self.sha256 {
+            let _ = write!(&mut hex, "{byte:02x}");
+        }
+        format!(
+            "pixels {}x{} stride={} xrgb8888 sha256={hex}",
+            self.width, self.height, self.stride
+        )
+    }
+}
+
+struct ServerProcess {
+    child: Option<Child>,
+    sock_path: String,
+    shell_path: String,
+    ctrl_path: String,
+    ctrl: Option<UnixStream>,
+}
+
+impl ServerProcess {
+    fn spawn(width: u32, height: u32, epoch: u64) -> Self {
+        let seq = SOCKET_SEQ.fetch_add(1, Ordering::Relaxed);
+        let pid = std::process::id();
+        let dir = socket_dir();
+        let sock = dir.join(format!("k-ce2e-{pid}-{seq}.sock"));
+        let ctrl = dir.join(format!("k-ce2e-{pid}-{seq}.ctrl"));
+        let sock_path = sock.to_str().expect("utf8 sock path").to_owned();
+        let shell_path = format!("{sock_path}.shell");
+        let ctrl_path = ctrl.to_str().expect("utf8 ctrl path").to_owned();
+
+        assert!(
+            sock_path.len() < 100 && shell_path.len() < 100 && ctrl_path.len() < 100,
+            "Unix socket paths must stay below 100 bytes: {sock_path}, {shell_path}, {ctrl_path}"
+        );
+        let _ = remove_file(&sock_path);
+        let _ = remove_file(&shell_path);
+        let _ = remove_file(&ctrl_path);
+
+        let bin = headless_server_bin();
+        let child = Command::new(bin)
+            .args([
+                "--socket",
+                &sock_path,
+                "--control",
+                &ctrl_path,
+                "--width",
+                &width.to_string(),
+                "--height",
+                &height.to_string(),
+                "--epoch",
+                &epoch.to_string(),
+                "--format",
+                "xrgb8888",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn kosmo-server-headless");
+
+        let mut server = Self {
+            child: Some(child),
+            sock_path,
+            shell_path,
+            ctrl_path,
+            ctrl: None,
+        };
+
+        let mut ctrl_stream = None;
+        for _ in 0..5_000_000 {
+            match UnixStream::connect(&server.ctrl_path) {
+                Ok(s) => {
+                    ctrl_stream = Some(s);
+                    break;
+                }
+                Err(_) => {
+                    if let Some(child) = server.child.as_mut()
+                        && let Ok(Some(status)) = child.try_wait()
+                    {
+                        assert!(
+                            status.success(),
+                            "kosmo-server-headless exited prematurely: {status}"
+                        );
+                        break;
+                    }
+                    std::thread::yield_now();
+                }
+            }
+        }
+        server.ctrl = Some(ctrl_stream.expect("timed out connecting to server control socket"));
+        server
+    }
+
+    fn ctrl_mut(&mut self) -> &mut UnixStream {
+        self.ctrl.as_mut().expect("control socket closed")
+    }
+
+    fn step(&mut self, expected_client_msgs: u64) -> (u64, u64) {
+        let mut cmd = [0_u8; 9];
+        cmd[0] = CMD_STEP;
+        cmd[1..9].copy_from_slice(&expected_client_msgs.to_le_bytes());
+        self.ctrl_mut().write_all(&cmd).expect("write CMD_STEP");
+        let mut rep = [0_u8; 17];
+        self.ctrl_mut()
+            .read_exact(&mut rep)
+            .expect("read CMD_STEP reply");
+        assert_eq!(rep[0], 0);
+        let req_delta = u64::from_le_bytes(rep[1..9].try_into().unwrap());
+        let evt_delta = u64::from_le_bytes(rep[9..17].try_into().unwrap());
+        (req_delta, evt_delta)
+    }
+
+    fn advance_time(&mut self, target_ns: u64) {
+        let mut cmd = [0_u8; 9];
+        cmd[0] = CMD_ADVANCE_TIME;
+        cmd[1..9].copy_from_slice(&target_ns.to_le_bytes());
+        self.ctrl_mut()
+            .write_all(&cmd)
+            .expect("write CMD_ADVANCE_TIME");
+        let mut rep = [0_u8; 1];
+        self.ctrl_mut()
+            .read_exact(&mut rep)
+            .expect("read CMD_ADVANCE_TIME reply");
+        assert_eq!(rep[0], 0);
+    }
+
+    fn inject_key(
+        &mut self,
+        instance: u32,
+        time_ns: u64,
+        usage_page: u16,
+        usage_id: u16,
+        pressed: bool,
+    ) {
+        let mut cmd = [0_u8; 19];
+        cmd[0] = CMD_INJECT_INPUT;
+        cmd[1..5].copy_from_slice(&instance.to_le_bytes());
+        cmd[5..13].copy_from_slice(&time_ns.to_le_bytes());
+        cmd[13] = 0;
+        cmd[14..16].copy_from_slice(&usage_page.to_le_bytes());
+        cmd[16..18].copy_from_slice(&usage_id.to_le_bytes());
+        cmd[18] = u8::from(pressed);
+        self.ctrl_mut()
+            .write_all(&cmd)
+            .expect("write CMD_INJECT_INPUT key");
+        let mut rep = [0_u8; 1];
+        self.ctrl_mut()
+            .read_exact(&mut rep)
+            .expect("read key reply");
+        assert_eq!(rep[0], 0);
+    }
+
+    fn inject_packet_end(&mut self, instance: u32, time_ns: u64) {
+        let mut cmd = [0_u8; 14];
+        cmd[0] = CMD_INJECT_INPUT;
+        cmd[1..5].copy_from_slice(&instance.to_le_bytes());
+        cmd[5..13].copy_from_slice(&time_ns.to_le_bytes());
+        cmd[13] = 1;
+        self.ctrl_mut()
+            .write_all(&cmd)
+            .expect("write CMD_INJECT_INPUT packet_end");
+        let mut rep = [0_u8; 1];
+        self.ctrl_mut()
+            .read_exact(&mut rep)
+            .expect("read packet_end reply");
+        assert_eq!(rep[0], 0);
+    }
+
+    fn read_back(&mut self, display_idx: u32, output_id: u32) -> Option<ServerPixels> {
+        let mut cmd = [0_u8; 9];
+        cmd[0] = CMD_READ_BACK;
+        cmd[1..5].copy_from_slice(&display_idx.to_le_bytes());
+        cmd[5..9].copy_from_slice(&output_id.to_le_bytes());
+        self.ctrl_mut()
+            .write_all(&cmd)
+            .expect("write CMD_READ_BACK");
+        let mut tag = [0_u8; 1];
+        self.ctrl_mut()
+            .read_exact(&mut tag)
+            .expect("read read_back tag");
+        if tag[0] == 0 {
+            return None;
+        }
+        assert_eq!(tag[0], 1);
+        let mut body = [0_u8; 48];
+        self.ctrl_mut()
+            .read_exact(&mut body)
+            .expect("read read_back body");
+        Some(ServerPixels {
+            width: u32::from_le_bytes(body[0..4].try_into().unwrap()),
+            height: u32::from_le_bytes(body[4..8].try_into().unwrap()),
+            stride: u32::from_le_bytes(body[8..12].try_into().unwrap()),
+            format_code: u32::from_le_bytes(body[12..16].try_into().unwrap()),
+            sha256: body[16..48].try_into().unwrap(),
+        })
+    }
+
+    fn query_session(&mut self, peer_id: u64) -> SessionQuery {
+        let mut cmd = [0_u8; 9];
+        cmd[0] = CMD_QUERY_SESSION;
+        cmd[1..9].copy_from_slice(&peer_id.to_le_bytes());
+        self.ctrl_mut()
+            .write_all(&cmd)
+            .expect("write CMD_QUERY_SESSION");
+        let mut rep = [0_u8; 13];
+        self.ctrl_mut()
+            .read_exact(&mut rep)
+            .expect("read CMD_QUERY_SESSION reply");
+        SessionQuery {
+            is_closed: rep[0] != 0,
+            live_child_objects: u32::from_le_bytes(rep[1..5].try_into().unwrap()),
+            live_connections: u32::from_le_bytes(rep[5..9].try_into().unwrap()),
+            buffer_memory_count: u32::from_le_bytes(rep[9..13].try_into().unwrap()),
+        }
+    }
+
+    fn stop(&mut self) -> std::process::ExitStatus {
+        let _ = self.ctrl_mut().write_all(&[CMD_STOP]);
+        let mut rep = [0_u8; 1];
+        let _ = self.ctrl_mut().read_exact(&mut rep);
+        self.ctrl = None;
+        let mut child = self.child.take().expect("child present");
+        child.wait().expect("wait child exit")
+    }
+}
+
+impl Drop for ServerProcess {
+    fn drop(&mut self) {
+        self.ctrl = None;
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        let _ = remove_file(&self.sock_path);
+        let _ = remove_file(&self.shell_path);
+        let _ = remove_file(&self.ctrl_path);
+    }
+}
+
+struct NoTimeLimits;
+
+impl JobClock for NoTimeLimits {
+    fn now(&mut self) -> u64 {
+        0
+    }
+
+    fn fork(&self) -> Box<dyn JobClock> {
+        Box::new(NoTimeLimits)
+    }
+}
+
+/// Observing wrapper around `DisplayBackend<HostClientTransport>` that records
+/// every `PlatformEvent::Key` delivered by the server verbatim.
+struct ObservingPlatform<'a> {
+    inner: &'a mut DisplayBackend<HostClientTransport>,
+    observed_keys: &'a mut Vec<KeyEvent>,
+}
+
+impl Platform for ObservingPlatform<'_> {
+    fn shutdown(&mut self) -> Result<(), PlatformError> {
+        self.inner.shutdown()
+    }
+}
+
+impl EventSource for ObservingPlatform<'_> {
+    fn wait(
+        &mut self,
+        deadline: Option<MonoTime>,
+        out: &mut Vec<PlatformEvent>,
+    ) -> Result<WaitEnd, PlatformError> {
+        let before = out.len();
+        let end = self.inner.wait(deadline, out)?;
+        for event in &out[before..] {
+            if let PlatformEvent::Key { event, .. } = *event {
+                self.observed_keys.push(event);
+            }
+        }
+        Ok(end)
+    }
+}
+
+impl Clock for ObservingPlatform<'_> {
+    fn now(&self) -> MonoTime {
+        self.inner.now()
+    }
+}
+
+impl SurfacePort for ObservingPlatform<'_> {
+    fn create_surface(&mut self, req: SurfaceRequest) -> Result<SurfaceId, PlatformError> {
+        self.inner.create_surface(req)
+    }
+
+    fn destroy_surface(&mut self, s: SurfaceId) -> Result<(), PlatformError> {
+        self.inner.destroy_surface(s)
+    }
+}
+
+impl Presenter for ObservingPlatform<'_> {
+    fn buffer(&mut self, s: SurfaceId) -> Result<PixelBufferMut<'_>, PlatformError> {
+        self.inner.buffer(s)
+    }
+
+    fn present(&mut self, s: SurfaceId, damage: &[DamageRect]) -> Result<(), PlatformError> {
+        self.inner.present(s, damage)
+    }
+}
+
+impl Capabilities for ObservingPlatform<'_> {
+    fn caps(&self) -> PlatformCaps {
+        self.inner.caps()
+    }
+}
+
+impl ResourceProvider for ObservingPlatform<'_> {
+    fn resource(&self, id: ResourceId) -> Result<&[u8], PlatformError> {
+        self.inner.resource(id)
+    }
+}
+
+impl AccessibilitySink for ObservingPlatform<'_> {
+    fn update(&mut self, surface: SurfaceId, update: TreeUpdate) -> Result<(), PlatformError> {
+        self.inner.update(surface, update)
+    }
+}
+
+struct ClientHarness {
+    backend: DisplayBackend<HostClientTransport>,
+    shell: Shell<Calculator<ControllableBackend>>,
+    surface: SurfaceId,
+    clock_ns: Arc<AtomicU64>,
+    cancel_signal: Arc<AtomicUsize>,
+    observed_keys: Vec<KeyEvent>,
+    release: Vec<(Step, bool)>,
+    keys_handled: usize,
+    applied_reports: usize,
+    deliveries_kept_line: Vec<bool>,
+    record_lines: Vec<String>,
+}
+
+impl ClientHarness {
+    fn connect(
+        server: &Arc<Mutex<ServerProcess>>,
+        sock_path: &str,
+        prior_msgs: u64,
+        plans: Vec<Plan>,
+        release: Vec<Step>,
+    ) -> Self {
+        let clock_ns = Arc::new(AtomicU64::new(0));
+        let transport_clock = Arc::clone(&clock_ns);
+        let mut transport = HostClientTransport::connect(sock_path, move || {
+            MonoTime::from_nanos(transport_clock.load(Ordering::Relaxed))
+        })
+        .expect("connect HostClientTransport");
+
+        let cancel_signal = Arc::new(AtomicUsize::new(0));
+        let signal_cb = Arc::clone(&cancel_signal);
+        transport.set_cancel_handler(move |_scope| {
+            signal_cb.fetch_add(1, Ordering::Release);
+        });
+
+        let sync_mode = Arc::new(AtomicBool::new(true));
+        let sync_expected = Arc::new(AtomicU64::new(prior_msgs));
+        let srv_hook = Arc::clone(server);
+        let sync_flag = Arc::clone(&sync_mode);
+        let sync_counter = Arc::clone(&sync_expected);
+        transport.set_step_hook(move || {
+            if sync_flag.load(Ordering::Acquire) {
+                let target = sync_counter.fetch_add(1, Ordering::AcqRel) + 1;
+                srv_hook.lock().unwrap().step(target);
+            }
+        });
+
+        let mut backend = DisplayBackend::from_transport_with_virtual_clock(
+            transport,
+            Arc::clone(&clock_ns),
+            resources(),
+        )
+        .expect("DisplayBackend::from_transport_with_virtual_clock");
+
+        let surface = backend
+            .create_surface(main_surface().expect("main surface"))
+            .expect("create_surface");
+
+        sync_mode.store(false, Ordering::Release);
+
+        let mut job_backend = ControllableBackend::new();
+        for (order, plan) in plans.into_iter().enumerate() {
+            job_backend.plan(order, plan);
+        }
+        let layer = JobLayer::new(job_backend, Box::new(NoTimeLimits));
+        let jobs = Jobs::with_cancel_signal(layer, Arc::clone(&cancel_signal))
+            .expect("Jobs::with_cancel_signal");
+        let shell = Shell::new(Calculator::new(jobs.session()), jobs);
+
+        Self {
+            backend,
+            shell,
+            surface,
+            clock_ns,
+            cancel_signal,
+            observed_keys: Vec::new(),
+            release: release.into_iter().map(|s| (s, false)).collect(),
+            keys_handled: 0,
+            applied_reports: 0,
+            deliveries_kept_line: Vec::new(),
+            record_lines: Vec::new(),
+        }
+    }
+
+    fn messages_sent(&self) -> u64 {
+        self.backend.session().transport().messages_sent()
+    }
+
+    fn set_clock(&self, ns: u64) {
+        self.clock_ns.store(ns, Ordering::Relaxed);
+    }
+
+    fn has_pending_work(&self) -> bool {
+        self.shell.has_receipts()
+            || self.shell.port().layer().backend().sent().len() > self.applied_reports
+            || self.cancel_signal.load(Ordering::Acquire) > 0
+    }
+
+    fn step_round(&mut self) -> bool {
+        let msgs_before = self.messages_sent();
+        self.applied_reports = self.shell.port().layer().backend().sent().len();
+        let line_before = self.shell.app().scratchpad().line().clone();
+        let deadline = self.shell.next_deadline();
+        let mut platform = ObservingPlatform {
+            inner: &mut self.backend,
+            observed_keys: &mut self.observed_keys,
+        };
+        let end = self
+            .shell
+            .run_round(&mut platform, deadline)
+            .expect("shell.run_round");
+        let lines = end.output.record.lines();
+        self.record_lines.extend(lines.iter().cloned());
+        self.keys_handled += lines.iter().filter(|l| l.starts_with("key ")).count();
+        if lines.iter().any(|l| l.starts_with("report ")) {
+            let line_after = self.shell.app().scratchpad().line().clone();
+            self.deliveries_kept_line.push(line_before == line_after);
+        }
+
+        let keys = self.keys_handled;
+        let job_backend = self.shell.port_mut().layer_mut().controllable();
+        let mut released_any = false;
+        for (step, done) in &mut self.release {
+            if !*done && keys >= step.keys && job_backend.received() > step.job {
+                job_backend.release(step.job, step.gate);
+                *done = true;
+                released_any = true;
+            }
+        }
+
+        let msgs_after = self.messages_sent();
+        end.wait != WaitEnd::Idle
+            || !end.output.frames.is_empty()
+            || msgs_after != msgs_before
+            || released_any
+            || self.has_pending_work()
+    }
+}
+
+fn drive_quiescent(
+    server: &Arc<Mutex<ServerProcess>>,
+    clients: &mut [&mut ClientHarness],
+    closed_msgs: u64,
+) {
+    let mut last_state = String::new();
+    for _ in 0..1024 {
+        let live_msgs: u64 = clients.iter().map(|c| c.messages_sent()).sum();
+        let (req_delta, evt_delta) = server.lock().unwrap().step(closed_msgs + live_msgs);
+        let mut any_progress = req_delta > 0 || evt_delta > 0;
+        let mut client_progress = Vec::new();
+        for client in clients.iter_mut() {
+            let progressed = client.step_round();
+            client_progress.push((
+                progressed,
+                client.messages_sent(),
+                client.shell.next_deadline(),
+                client.shell.has_receipts(),
+                client.shell.port().layer().backend().sent().len(),
+                client.applied_reports,
+            ));
+            if progressed {
+                any_progress = true;
+            }
+        }
+        let live_msgs_after: u64 = clients.iter().map(|c| c.messages_sent()).sum();
+        if live_msgs_after != live_msgs {
+            any_progress = true;
+        }
+        last_state = format!(
+            "req_delta={req_delta} evt_delta={evt_delta} live_msgs={live_msgs}->{live_msgs_after} clients={client_progress:?}"
+        );
+        if !any_progress {
+            return;
+        }
+    }
+    panic!("server and clients did not reach quiescence within 1024 rounds: {last_state}");
+}
+
+fn parse_expected_views(record_bytes: &[u8]) -> Vec<Vec<String>> {
+    let text = std::str::from_utf8(record_bytes).expect("utf8 expected record");
+    let mut lines = text.lines().peekable();
+    let mut sections = Vec::new();
+    while let Some(line) = lines.next() {
+        if line.starts_with("checkpoint ") {
+            let view_hdr = lines.next().expect("view header");
+            let count: usize = view_hdr
+                .strip_prefix("view ")
+                .expect("view prefix")
+                .parse()
+                .expect("view count");
+            let mut view = Vec::with_capacity(count);
+            for _ in 0..count {
+                view.push(lines.next().expect("view line").to_owned());
+            }
+            sections.push(view);
+        }
+    }
+    sections
+}
+
+fn inject_key_packet(
+    server: &Arc<Mutex<ServerProcess>>,
+    clients: &mut [&mut ClientHarness],
+    closed_msgs: u64,
+    time_ns: u64,
+    keys: &[(u16, u16, bool)],
+) {
+    {
+        let mut srv = server.lock().unwrap();
+        srv.advance_time(time_ns);
+        for &(page, id, pressed) in keys {
+            srv.inject_key(0, time_ns, page, id, pressed);
+        }
+        srv.inject_packet_end(0, time_ns);
+    }
+    for client in clients.iter() {
+        client.set_clock(time_ns);
+    }
+    drive_quiescent(server, clients, closed_msgs);
+}
+
+struct E2eRunOutcome {
+    views: Vec<Vec<String>>,
+    pixels_text: String,
+    deliveries_kept_line: Vec<bool>,
+}
+
+fn run_script_over_server(
+    script_name: &str,
+    plans: Vec<Plan>,
+    release: Vec<Step>,
+) -> E2eRunOutcome {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/scripts")
+        .join(script_name);
+    let script = Script::read(&path).expect("read script");
+    let header = script.header();
+    let surface = main_surface().expect("main surface");
+    assert_eq!((header.size, header.format), (surface.size, SURFACE_FORMAT));
+
+    let srv = Arc::new(Mutex::new(ServerProcess::spawn(
+        header.size.width(),
+        header.size.height(),
+        1,
+    )));
+    let sock_path = srv.lock().unwrap().sock_path.clone();
+
+    let mut client = ClientHarness::connect(&srv, &sock_path, 0, plans, release);
+    drive_quiescent(&srv, &mut [&mut client], 0);
+
+    let mut expected_keys = Vec::new();
+    let mut views = Vec::new();
+    let mut pixels_text = String::new();
+    let mut checkpoint_idx = 0_usize;
+    let mut last_time_ns = 0_u64;
+
+    let script_lines = script.lines();
+    let mut idx = 0_usize;
+    while idx < script_lines.len() {
+        match &script_lines[idx].1 {
+            Line::Key { event, .. } => {
+                let time_ns = event.time.as_nanos();
+                last_time_ns = time_ns;
+                let mut packet = Vec::new();
+                while idx < script_lines.len() {
+                    if let Line::Key {
+                        event: next_event, ..
+                    } = &script_lines[idx].1
+                        && next_event.time.as_nanos() == time_ns
+                    {
+                        let pressed = match next_event.action {
+                            KeyAction::Press => true,
+                            KeyAction::Release => false,
+                            other => panic!(
+                                "dual-run script must only contain press/release, got {other:?}"
+                            ),
+                        };
+                        expected_keys.push(*next_event);
+                        packet.push((next_event.usage.page, next_event.usage.id, pressed));
+                        idx += 1;
+                    } else {
+                        break;
+                    }
+                }
+                inject_key_packet(&srv, &mut [&mut client], 0, time_ns, &packet);
+            }
+            Line::Time(time) => {
+                let time_ns = time.as_nanos();
+                last_time_ns = time_ns;
+                srv.lock().unwrap().advance_time(time_ns);
+                client.set_clock(time_ns);
+                drive_quiescent(&srv, &mut [&mut client], 0);
+                idx += 1;
+            }
+            Line::Checkpoint => {
+                checkpoint_idx += 1;
+                drive_quiescent(&srv, &mut [&mut client], 0);
+                views.push(client.shell.app().record());
+                let pixels = srv
+                    .lock()
+                    .unwrap()
+                    .read_back(0, 0)
+                    .expect("server composited scanout at checkpoint");
+                assert_eq!(pixels.width, header.size.width());
+                assert_eq!(pixels.height, header.size.height());
+                assert_eq!(pixels.stride, header.size.width() * 4);
+                assert_eq!(pixels.format_code, XRGB8888_FORMAT_CODE);
+                let _ = writeln!(
+                    &mut pixels_text,
+                    "checkpoint {checkpoint_idx} at {last_time_ns}\n{}",
+                    pixels.format_line()
+                );
+                idx += 1;
+            }
+            other => panic!("unexpected script line: {other:?}"),
+        }
+    }
+
+    // Verify every server-delivered KeyEvent matches the script field-for-field.
+    assert_eq!(
+        client.observed_keys.len(),
+        expected_keys.len(),
+        "key event count mismatch for {script_name}"
+    );
+    for (i, (actual, expected)) in client
+        .observed_keys
+        .iter()
+        .zip(expected_keys.iter())
+        .enumerate()
+    {
+        assert_eq!(
+            (actual.usage, actual.meaning, actual.mods, actual.action),
+            (
+                expected.usage,
+                expected.meaning,
+                expected.mods,
+                expected.action
+            ),
+            "key event {i} mismatch in {script_name}: actual={actual:?}, expected={expected:?}"
+        );
+    }
+
+    let _ = client.backend.destroy_surface(client.surface);
+    let _ = client.backend.shutdown();
+    let final_msgs = client.messages_sent();
+    srv.lock().unwrap().step(final_msgs);
+    assert!(srv.lock().unwrap().stop().success());
+
+    E2eRunOutcome {
+        views,
+        pixels_text,
+        deliveries_kept_line: client.deliveries_kept_line,
+    }
+}
+
+#[test]
+fn cancel_script_end_to_end_over_headless_server_is_deterministic() {
+    let expected_views = parse_expected_views(CANCEL_RECORD);
+    let mut first_run: Option<E2eRunOutcome> = None;
+
+    for _ in 0..2 {
+        let plans = vec![
+            reporting(OLD_LINE)
+                .unwrap()
+                .gate(Gate::Between(0), Release::Manual),
+            reporting(NEW_LINE).unwrap(),
+        ];
+        let release = vec![Step {
+            job: 0,
+            gate: Gate::Between(0),
+            keys: CANCEL_PRESSED,
+        }];
+        let outcome = run_script_over_server("cancel.script", plans, release);
+        assert_eq!(outcome.views, expected_views);
+        assert_eq!(outcome.pixels_text, CANCEL_SERVER_PIXELS);
+        if let Some(ref prev) = first_run {
+            assert_eq!(outcome.views, prev.views);
+            assert_eq!(outcome.pixels_text, prev.pixels_text);
+        } else {
+            first_run = Some(outcome);
+        }
+    }
+}
+
+#[test]
+fn late_script_end_to_end_over_headless_server_is_deterministic() {
+    let expected_views = parse_expected_views(LATE_RECORD);
+    let mut first_run: Option<E2eRunOutcome> = None;
+
+    for _ in 0..2 {
+        let plans = vec![
+            reporting(OLD_LINE)
+                .unwrap()
+                .gate(Gate::Finished, Release::Manual),
+            reporting(NEW_LINE).unwrap(),
+        ];
+        let release = vec![Step {
+            job: 0,
+            gate: Gate::Finished,
+            keys: SHIFT_PRESSED,
+        }];
+        let outcome = run_script_over_server("late.script", plans, release);
+        assert_eq!(outcome.views, expected_views);
+        assert_eq!(outcome.pixels_text, LATE_SERVER_PIXELS);
+        assert_eq!(outcome.deliveries_kept_line, vec![true, true]);
+        if let Some(ref prev) = first_run {
+            assert_eq!(outcome.views, prev.views);
+            assert_eq!(outcome.pixels_text, prev.pixels_text);
+        } else {
+            first_run = Some(outcome);
+        }
+    }
+}
+
+fn type_diff_x_squared_and_execute(
+    server: &Arc<Mutex<ServerProcess>>,
+    clients: &mut [&mut ClientHarness],
+    closed_msgs: u64,
+    start_ns: u64,
+) -> u64 {
+    let sequence = [
+        (HID_KEY_LEFT_CTRL, true),
+        (HID_KEY_D, true),
+        (HID_KEY_D, false),
+        (HID_KEY_LEFT_CTRL, false),
+        (HID_KEY_X, true),
+        (HID_KEY_X, false),
+        (HID_KEY_LEFT_SHIFT, true),
+        (HID_KEY_6, true),
+        (HID_KEY_6, false),
+        (HID_KEY_LEFT_SHIFT, false),
+        (HID_KEY_2, true),
+        (HID_KEY_2, false),
+        (HID_KEY_ENTER, true),
+        (HID_KEY_ENTER, false),
+    ];
+    let mut t = start_ns;
+    for (usage, pressed) in sequence {
+        t += 500_000;
+        inject_key_packet(
+            server,
+            clients,
+            closed_msgs,
+            t,
+            &[(HID_PAGE_KEYBOARD, usage, pressed)],
+        );
+    }
+    t
+}
+
+#[test]
+fn stop_key_short_press_cancels_only_focused_client_job() {
+    let srv = Arc::new(Mutex::new(ServerProcess::spawn(480, 200, 1)));
+    let sock_path = srv.lock().unwrap().sock_path.clone();
+
+    let plan_gated = || {
+        vec![
+            reporting(OLD_LINE)
+                .unwrap()
+                .gate(Gate::Between(0), Release::Manual),
+        ]
+    };
+
+    // Connect client 1, give it focus, and submit a gated job.
+    let mut c1 = ClientHarness::connect(&srv, &sock_path, 0, plan_gated(), Vec::new());
+    drive_quiescent(&srv, &mut [&mut c1], 0);
+    let mut t = type_diff_x_squared_and_execute(&srv, &mut [&mut c1], 0, 0);
+    assert_eq!(c1.shell.port().unfinished(), 1);
+    assert!(!c1.shell.port().layer().backend().was_cancelled(0));
+
+    // Connect client 2; FullscreenPolicy shifts focus to client 2. Submit its gated job.
+    let c1_msgs = c1.messages_sent();
+    let mut c2 = ClientHarness::connect(&srv, &sock_path, c1_msgs, plan_gated(), Vec::new());
+    drive_quiescent(&srv, &mut [&mut c1, &mut c2], 0);
+    t = type_diff_x_squared_and_execute(&srv, &mut [&mut c1, &mut c2], 0, t);
+    assert_eq!(c2.shell.port().unfinished(), 1);
+    assert!(!c2.shell.port().layer().backend().was_cancelled(0));
+
+    // Inject F12 stop-key press + release while client 2 holds focus.
+    t += 500_000;
+    inject_key_packet(
+        &srv,
+        &mut [&mut c1, &mut c2],
+        0,
+        t,
+        &[(HID_PAGE_KEYBOARD, HID_KEY_F12, true)],
+    );
+    t += 500_000;
+    inject_key_packet(
+        &srv,
+        &mut [&mut c1, &mut c2],
+        0,
+        t,
+        &[(HID_PAGE_KEYBOARD, HID_KEY_F12, false)],
+    );
+
+    assert!(c2.shell.port().layer().backend().was_cancelled(0));
+    assert!(!c1.shell.port().layer().backend().was_cancelled(0));
+
+    // Release both gates and drive both clients to completion.
+    c1.shell
+        .port_mut()
+        .layer_mut()
+        .controllable()
+        .release(0, Gate::Between(0));
+    c2.shell
+        .port_mut()
+        .layer_mut()
+        .controllable()
+        .release(0, Gate::Between(0));
+    drive_quiescent(&srv, &mut [&mut c1, &mut c2], 0);
+
+    // Client 2's job ended Cancelled with no result shown.
+    let c2_ends: Vec<_> = c2
+        .shell
+        .port()
+        .layer()
+        .backend()
+        .sent()
+        .iter()
+        .filter_map(|r| match r {
+            Report::Finished(end) => Some((end.requests().len(), end.stop())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(c2_ends, vec![(0, Some(StopReason::Cancellation))]);
+    assert!(c2.shell.app().record().iter().any(|l| l == "result -"));
+    assert!(
+        c2.shell
+            .app()
+            .record()
+            .iter()
+            .any(|l| l.contains("the job was cancelled"))
+    );
+
+    // Client 1's job finished normally with 2*x.
+    let c1_ends: Vec<_> = c1
+        .shell
+        .port()
+        .layer()
+        .backend()
+        .sent()
+        .iter()
+        .filter_map(|r| match r {
+            Report::Finished(end) => Some((end.requests().len(), end.stop())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(c1_ends, vec![(1, None)]);
+    assert!(
+        c1.shell
+            .app()
+            .record()
+            .iter()
+            .any(|l| l == "result value (source 3, settings 0): 2*x")
+    );
+
+    assert!(srv.lock().unwrap().stop().success());
+}
+
+#[test]
+fn stale_generation_input_after_focus_change_leaves_edit_buffer_unchanged() {
+    let srv = Arc::new(Mutex::new(ServerProcess::spawn(480, 200, 1)));
+    let sock_path = srv.lock().unwrap().sock_path.clone();
+
+    let mut c1 = ClientHarness::connect(&srv, &sock_path, 0, Vec::new(), Vec::new());
+    drive_quiescent(&srv, &mut [&mut c1], 0);
+
+    let (g1_stamp, g1_holds) = c1
+        .shell
+        .runtime()
+        .focus(c1.surface)
+        .expect("c1 initial focus");
+    assert!(g1_holds);
+
+    // Type x^2 into client 1 and snapshot its EditBuffer.
+    let mut t = 0_u64;
+    for (usage, pressed) in [
+        (HID_KEY_X, true),
+        (HID_KEY_X, false),
+        (HID_KEY_LEFT_SHIFT, true),
+        (HID_KEY_6, true),
+        (HID_KEY_6, false),
+        (HID_KEY_LEFT_SHIFT, false),
+        (HID_KEY_2, true),
+        (HID_KEY_2, false),
+    ] {
+        t += 500_000;
+        inject_key_packet(
+            &srv,
+            &mut [&mut c1],
+            0,
+            t,
+            &[(HID_PAGE_KEYBOARD, usage, pressed)],
+        );
+    }
+    let snapshot_c1 = c1.shell.app().scratchpad().line().clone();
+    assert!(
+        c1.shell
+            .app()
+            .record()
+            .iter()
+            .any(|l| l == "input x^2 cursor 3")
+    );
+
+    // Connect client 2 -> focus moves to client 2 (g2 > g1) and client 1 loses focus.
+    let c1_msgs = c1.messages_sent();
+    let mut c2 = ClientHarness::connect(&srv, &sock_path, c1_msgs, Vec::new(), Vec::new());
+    drive_quiescent(&srv, &mut [&mut c1, &mut c2], 0);
+
+    let (c1_after_leave_stamp, c1_after_leave_holds) = c1
+        .shell
+        .runtime()
+        .focus(c1.surface)
+        .expect("c1 focus record after leave");
+    assert_eq!(c1_after_leave_stamp, g1_stamp);
+    assert!(!c1_after_leave_holds);
+
+    let (g2_stamp, g2_holds) = c2
+        .shell
+        .runtime()
+        .focus(c2.surface)
+        .expect("c2 focus record");
+    assert!(g2_holds);
+    assert!(g2_stamp.generation > g1_stamp.generation);
+
+    // Server-injected keystrokes route exclusively to client 2.
+    t += 500_000;
+    inject_key_packet(
+        &srv,
+        &mut [&mut c1, &mut c2],
+        0,
+        t,
+        &[(HID_PAGE_KEYBOARD, HID_KEY_9, true)],
+    );
+    t += 500_000;
+    inject_key_packet(
+        &srv,
+        &mut [&mut c1, &mut c2],
+        0,
+        t,
+        &[(HID_PAGE_KEYBOARD, HID_KEY_9, false)],
+    );
+    assert!(
+        c2.shell
+            .app()
+            .record()
+            .iter()
+            .any(|l| l == "input 9 cursor 1")
+    );
+    assert_eq!(*c1.shell.app().scratchpad().line(), snapshot_c1);
+
+    // Disconnect client 2 so focus returns to client 1 at generation g3 > g2 > g1.
+    let _ = c2.backend.destroy_surface(c2.surface);
+    let _ = c2.backend.shutdown();
+    let closed_msgs = c2.messages_sent();
+    drop(c2);
+    drive_quiescent(&srv, &mut [&mut c1], closed_msgs);
+
+    let (g3_stamp, g3_holds) = c1
+        .shell
+        .runtime()
+        .focus(c1.surface)
+        .expect("c1 focus after return");
+    assert!(g3_holds);
+    assert!(g3_stamp.generation > g2_stamp.generation);
+    assert!(g3_stamp.generation > FocusGen::new(1));
+
+    // Inject a stale-generation PlatformEvent::Key carrying old stamp g1 into client 1.
+    let stale_stamp = Stamp::new(g1_stamp.epoch, g1_stamp.generation);
+    let stale_key = KeyEvent {
+        usage: HidUsage::new(HID_PAGE_KEYBOARD, HID_KEY_9),
+        meaning: KeyMeaning::Char('9'),
+        mods: ModSet::EMPTY,
+        action: KeyAction::Press,
+        time: MonoTime::from_nanos(t + 500_000),
+        synthetic: false,
+    };
+    c1.backend
+        .inject(PlatformEvent::Key {
+            surface: c1.surface,
+            stamp: stale_stamp,
+            event: stale_key,
+        })
+        .expect("inject stale-generation key");
+    c1.record_lines.clear();
+    drive_quiescent(&srv, &mut [&mut c1], closed_msgs);
+
+    // Focus-generation guard dropped the stale key and left EditBuffer identical.
+    assert_eq!(*c1.shell.app().scratchpad().line(), snapshot_c1);
+    assert_eq!(c1.shell.runtime().counts().dropped_generation, 1);
+    assert!(
+        c1.record_lines
+            .iter()
+            .any(|line| line.contains("dropped generation")),
+        "expected generation drop in record lines: {:?}",
+        c1.record_lines
+    );
+
+    assert!(srv.lock().unwrap().stop().success());
+}
+
+#[test]
+fn client_disconnect_leaves_zero_child_objects_and_other_client_unaffected() {
+    let srv = Arc::new(Mutex::new(ServerProcess::spawn(480, 200, 1)));
+    let sock_path = srv.lock().unwrap().sock_path.clone();
+
+    // Client 1 gets PeerId(2), Client 2 gets PeerId(4).
+    let mut c1 = ClientHarness::connect(&srv, &sock_path, 0, Vec::new(), Vec::new());
+    drive_quiescent(&srv, &mut [&mut c1], 0);
+
+    let c1_msgs = c1.messages_sent();
+    let mut c2 = ClientHarness::connect(
+        &srv,
+        &sock_path,
+        c1_msgs,
+        vec![reporting(OLD_LINE).unwrap()],
+        Vec::new(),
+    );
+    drive_quiescent(&srv, &mut [&mut c1, &mut c2], 0);
+
+    let before_c1 = srv.lock().unwrap().query_session(2);
+    assert!(!before_c1.is_closed);
+    assert!(before_c1.live_child_objects >= 5, "{before_c1:?}");
+    assert_eq!(before_c1.live_connections, 2);
+
+    let initial_pixels = srv
+        .lock()
+        .unwrap()
+        .read_back(0, 0)
+        .expect("initial composited frame");
+
+    // Disconnect client 1 and close its socket.
+    let _ = c1.backend.shutdown();
+    let closed_msgs = c1.messages_sent();
+    drop(c1);
+
+    let mut after_c1 = srv.lock().unwrap().query_session(2);
+    for _ in 0..100 {
+        drive_quiescent(&srv, &mut [&mut c2], closed_msgs);
+        after_c1 = srv.lock().unwrap().query_session(2);
+        if after_c1.is_closed {
+            break;
+        }
+        std::thread::yield_now();
+    }
+    assert!(after_c1.is_closed, "expected c1 closed: {after_c1:?}");
+    assert_eq!(after_c1.live_child_objects, 0);
+    assert_eq!(after_c1.live_connections, 1);
+
+    let live_c2 = srv.lock().unwrap().query_session(4);
+    assert!(!live_c2.is_closed);
+    assert!(live_c2.live_child_objects >= 5, "{live_c2:?}");
+
+    // Client 2 continues editing, computing, and compositing a new frame.
+    let _ = type_diff_x_squared_and_execute(&srv, &mut [&mut c2], closed_msgs, 0);
+    assert!(
+        c2.shell
+            .app()
+            .record()
+            .iter()
+            .any(|l| l == "input x^2 cursor 3")
+    );
+    assert!(
+        c2.shell
+            .app()
+            .record()
+            .iter()
+            .any(|l| l == "result value (source 3, settings 0): 2*x")
+    );
+    let updated_pixels = srv
+        .lock()
+        .unwrap()
+        .read_back(0, 0)
+        .expect("updated composited frame");
+    assert_ne!(updated_pixels.sha256, initial_pixels.sha256);
+
+    assert!(srv.lock().unwrap().stop().success());
+}

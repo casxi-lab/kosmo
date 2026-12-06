@@ -5,7 +5,7 @@ use std::rc::Rc;
 use kosmo_platform::accesskit::{Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate};
 use kosmo_platform::{
     AccessibilitySink, Capabilities, Clock, EventSource, PixelBufferMut, PlatformCaps,
-    ResourceProvider, SurfacePort, SurfaceRequest,
+    ResourceProvider, SurfacePort, SurfaceRequest, SurfaceRole,
 };
 use kosmo_render::{Color, Command, FontId, Glyph, GlyphId, ListBuilder, RenderError};
 use kosmo_text::{GlyphError, MONO, SANS};
@@ -40,6 +40,7 @@ struct Fake {
     updates: Vec<(SurfaceId, TreeUpdate)>,
     refuse_updates: bool,
     refuse_surface: Option<SurfaceId>,
+    create_surface_error: Option<PlatformError>,
 }
 
 impl Fake {
@@ -63,6 +64,7 @@ impl Fake {
             updates: Vec::new(),
             refuse_updates: false,
             refuse_surface: None,
+            create_surface_error: None,
         }
     }
 
@@ -102,11 +104,16 @@ impl Clock for Fake {
 
 impl SurfacePort for Fake {
     fn create_surface(&mut self, _: SurfaceRequest) -> Result<SurfaceId, PlatformError> {
-        Err(PlatformError::Unsupported)
+        self.log("create_surface".to_string());
+        if let Some(error) = self.create_surface_error {
+            return Err(error);
+        }
+        Ok(SURFACE)
     }
 
-    fn destroy_surface(&mut self, _: SurfaceId) -> Result<(), PlatformError> {
-        Err(PlatformError::Unsupported)
+    fn destroy_surface(&mut self, surface: SurfaceId) -> Result<(), PlatformError> {
+        self.log(format!("destroy_surface {}", surface.get()));
+        Ok(())
     }
 }
 
@@ -1266,6 +1273,14 @@ fn an_rgb565_buffer_takes_the_conversion_of_a_frame_of_4_bytes_per_pixel() {
     assert_eq!(&fake.bytes[..2], &[0x26, 0xC3]);
 }
 
+fn main_request() -> SurfaceRequest {
+    SurfaceRequest {
+        role: SurfaceRole::Main,
+        size: PixelSize::new(4, 2).unwrap(),
+        format: PixelFormat::Rgba8Premul,
+    }
+}
+
 #[test]
 fn run_waits_with_the_deadline_that_each_round_leaves_and_shuts_down() {
     let log = Log::default();
@@ -1274,7 +1289,7 @@ fn run_waits_with_the_deadline_that_each_round_leaves_and_shuts_down() {
     fake.batches.push_back(Vec::new());
     fake.disconnect = true;
     let Shell { app, port, .. } = calculator(&log, 1);
-    let status = run(&mut fake, app, port);
+    let status = run(&mut fake, app, port, main_request());
     assert_eq!(
         status,
         ExitStatus {
@@ -1286,6 +1301,7 @@ fn run_waits_with_the_deadline_that_each_round_leaves_and_shuts_down() {
     assert_eq!(
         taken(&log),
         [
+            "create_surface".to_string(),
             FETCHES[0].to_string(),
             FETCHES[1].to_string(),
             "wait 0".to_string(),
@@ -1296,6 +1312,7 @@ fn run_waits_with_the_deadline_that_each_round_leaves_and_shuts_down() {
             "now".to_string(),
             "take_reports".to_string(),
             format!("wait {polling}"),
+            "destroy_surface 1".to_string(),
             "shutdown".to_string(),
         ]
     );
@@ -1306,17 +1323,82 @@ fn run_shuts_down_and_reports_a_missing_resource_before_any_wait() {
     let log = Log::default();
     let mut fake = Fake::new(&log, 4, 2, PixelFormat::Rgba8Premul);
     fake.resources.remove(&SANS_RESOURCE);
-    let status = run(&mut fake, TestApp::default(), TestPort::default());
+    let status = run(
+        &mut fake,
+        TestApp::default(),
+        TestPort::default(),
+        main_request(),
+    );
     assert_eq!(status.reason, ExitReason::MissingResource(SANS_RESOURCE));
     assert_eq!(status.shutdown, Ok(()));
-    assert_eq!(taken(&log), [FETCHES[0], "shutdown"]);
+    assert_eq!(
+        taken(&log),
+        [
+            "create_surface",
+            FETCHES[0],
+            "destroy_surface 1",
+            "shutdown"
+        ]
+    );
     // Bytes that are not the fonts end it with a failure.
     let mut fake = Fake::new(&log, 4, 2, PixelFormat::Rgba8Premul);
     fake.resources.insert(MONO_RESOURCE, Vec::new());
-    let status = run(&mut fake, TestApp::default(), TestPort::default());
+    let status = run(
+        &mut fake,
+        TestApp::default(),
+        TestPort::default(),
+        main_request(),
+    );
     let fonts = ShellError::Fonts(FontSetError::NotTrueType(MONO));
     assert_eq!(status.reason, ExitReason::Failed(fonts));
-    assert_eq!(taken(&log), [FETCHES[0], FETCHES[1], "shutdown"]);
+    assert_eq!(
+        taken(&log),
+        [
+            "create_surface",
+            FETCHES[0],
+            FETCHES[1],
+            "destroy_surface 1",
+            "shutdown",
+        ]
+    );
+}
+
+#[test]
+fn run_shuts_down_without_destroying_when_creating_the_main_surface_fails() {
+    let log = Log::default();
+    let mut fake = Fake::new(&log, 4, 2, PixelFormat::Rgba8Premul);
+    fake.create_surface_error = Some(PlatformError::Disconnected);
+    let status = run(
+        &mut fake,
+        TestApp::default(),
+        TestPort::default(),
+        main_request(),
+    );
+    assert_eq!(
+        status,
+        ExitStatus {
+            reason: ExitReason::Disconnected,
+            shutdown: Ok(()),
+        }
+    );
+    assert_eq!(taken(&log), ["create_surface", "shutdown"]);
+
+    let mut fake = Fake::new(&log, 4, 2, PixelFormat::Rgba8Premul);
+    fake.create_surface_error = Some(PlatformError::Unsupported);
+    let status = run(
+        &mut fake,
+        TestApp::default(),
+        TestPort::default(),
+        main_request(),
+    );
+    assert_eq!(
+        status,
+        ExitStatus {
+            reason: ExitReason::Failed(ShellError::Platform(PlatformError::Unsupported)),
+            shutdown: Ok(()),
+        }
+    );
+    assert_eq!(taken(&log), ["create_surface", "shutdown"]);
 }
 
 #[test]

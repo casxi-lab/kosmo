@@ -16,8 +16,8 @@ use kosmo_server::{
     ServerLoopConfig, ServerWaitEnd,
 };
 use kosmo_server_headless::{
-    DEFAULT_HOST_MAX_PEERS, DEFAULT_REFRESH_MHZ, FullscreenPolicy, HeadlessStopPort,
-    HostServerTransport, SocketGuard, format_named, host_policy_table, unlink_socket_pair,
+    DEFAULT_HOST_MAX_PEERS, DEFAULT_REFRESH_MHZ, FullscreenPolicy, HostServerTransport,
+    HostStopPort, SocketGuard, format_named, host_policy_table, unlink_socket_pair,
 };
 use kosmo_server_host::{
     DEFAULT_HEIGHT, DEFAULT_WIDTH, NestedCommitTiming, NestedDisplayConfig, NestedDisplayDevice,
@@ -192,13 +192,13 @@ fn spawn_client(client: &ClientLaunch, socket: &str) -> bool {
 }
 
 struct LiveNestedServerHost {
-    inner: NestedServerHost<WinitWindowHandle, HostServerTransport>,
+    inner: NestedServerHost<WinitWindowHandle, HostServerTransport, HostStopPort>,
     origin: Instant,
 }
 
 impl LiveNestedServerHost {
     fn new(
-        inner: NestedServerHost<WinitWindowHandle, HostServerTransport>,
+        inner: NestedServerHost<WinitWindowHandle, HostServerTransport, HostStopPort>,
         origin: Instant,
     ) -> Self {
         Self { inner, origin }
@@ -232,7 +232,7 @@ impl ServerHost for LiveNestedServerHost {
     type Display = NestedDisplayDevice<WinitWindowHandle>;
     type Input = NestedInputDevice;
     type Transport = HostServerTransport;
-    type Stop = HeadlessStopPort;
+    type Stop = HostStopPort;
 
     fn now(&self) -> MonoTime {
         self.inner.now()
@@ -326,9 +326,14 @@ fn run_server_thread(cli: CliConfig, handle: WinitWindowHandle) -> ExitCode {
         .with_epoch(dev_epoch)
         .with_commit_timing(NestedCommitTiming::TimerDriven);
 
-    let Ok(nested_host) =
-        NestedServerHost::with_config(disp_cfg, handle.clone(), DEFAULT_STOP_KEY, transport)
-    else {
+    let stop_port = transport.stop_port();
+    let Ok(nested_host) = NestedServerHost::with_config_and_stop_port(
+        disp_cfg,
+        handle.clone(),
+        DEFAULT_STOP_KEY,
+        transport,
+        stop_port,
+    ) else {
         handle.shutdown();
         return ExitCode::FAILURE;
     };

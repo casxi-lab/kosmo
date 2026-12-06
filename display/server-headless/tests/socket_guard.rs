@@ -1,9 +1,16 @@
 //! Direct tests for [`SocketGuard`] and [`unlink_socket_pair`].
 
+use std::io::Read;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Component, Path, PathBuf};
 
-use kosmo_server_headless::{HostServerTransport, SocketGuard, unlink_socket_pair};
+use kosmo_server::{
+    PeerId, SessionTransport, StopError, StopPort, StopProgress, StopRejected, StopReport,
+    StopRequest, StopScope,
+};
+use kosmo_server_headless::{
+    HostServerTransport, SocketGuard, TRANSPORT_HEADER_LEN, unlink_socket_pair,
+};
 
 fn relative_path(from: &Path, to: &Path) -> Option<PathBuf> {
     let from_comps: Vec<Component<'_>> = from.components().collect();
@@ -122,4 +129,99 @@ fn socket_guard_with_extra_and_unlink_socket_pair_clean_all_paths() {
 
     // Calling unlink_socket_pair a second time ignores missing files cleanly.
     unlink_socket_pair(&direct);
+}
+
+#[test]
+fn host_stop_port_delivers_wire_cancel_frame_over_transport() {
+    let sock_str = socket_path("stop");
+    let _guard = SocketGuard::new(sock_str.clone());
+    unlink_socket_pair(&sock_str);
+
+    let mut transport = HostServerTransport::bind(&sock_str).unwrap();
+    let mut stop_port = transport.stop_port_with_capacity(2);
+
+    let id_unknown = stop_port
+        .request(StopRequest {
+            peer: PeerId(999),
+            scope: StopScope::FocusedJobs,
+        })
+        .unwrap();
+    let mut reports = Vec::new();
+    assert_eq!(stop_port.take_reports(&mut reports), 1);
+    assert_eq!(
+        reports,
+        vec![StopReport {
+            id: id_unknown,
+            progress: StopProgress::Rejected(StopRejected::UnknownPeer),
+        }]
+    );
+
+    let mut client = UnixStream::connect(&sock_str).unwrap();
+    transport.poll_nonblocking().unwrap();
+    let accepted = transport.accept().unwrap();
+
+    let id1 = stop_port
+        .request(StopRequest {
+            peer: accepted.peer,
+            scope: StopScope::FocusedJobs,
+        })
+        .unwrap();
+    let id2 = stop_port
+        .request(StopRequest {
+            peer: accepted.peer,
+            scope: StopScope::FocusedJobs,
+        })
+        .unwrap();
+    assert_eq!(
+        stop_port.request(StopRequest {
+            peer: accepted.peer,
+            scope: StopScope::FocusedJobs,
+        }),
+        Err(StopError::Full)
+    );
+    assert!(transport.has_pending_server_work());
+
+    reports.clear();
+    assert_eq!(stop_port.take_reports(&mut reports), 2);
+    assert_eq!(
+        reports,
+        vec![
+            StopReport {
+                id: id1,
+                progress: StopProgress::Accepted,
+            },
+            StopReport {
+                id: id2,
+                progress: StopProgress::Accepted,
+            },
+        ]
+    );
+
+    transport.flush_all();
+    let mut wire = [0_u8; TRANSPORT_HEADER_LEN + 4];
+    client.read_exact(&mut wire).unwrap();
+    assert_eq!(wire[0], 7);
+    assert_eq!(wire[1], 0);
+    assert_eq!(u16::from_le_bytes([wire[2], wire[3]]), 4);
+    assert_eq!(
+        u32::from_le_bytes([wire[12], wire[13], wire[14], wire[15]]),
+        1
+    );
+
+    transport.close(accepted.conn);
+    let id_after_close = stop_port
+        .request(StopRequest {
+            peer: accepted.peer,
+            scope: StopScope::FocusedJobs,
+        })
+        .unwrap();
+    reports.clear();
+    assert_eq!(stop_port.take_reports(&mut reports), 1);
+    assert_eq!(
+        reports,
+        vec![StopReport {
+            id: id_after_close,
+            progress: StopProgress::Rejected(StopRejected::UnknownPeer),
+        }]
+    );
 }

@@ -23,7 +23,7 @@ pub mod winit_backend;
 pub use keycode::keycode_to_hid_usage;
 pub use nested::{
     DEFAULT_HEIGHT, DEFAULT_WIDTH, NestedCommitTiming, NestedDisplayConfig, NestedDisplayDevice,
-    NestedInputDevice, NestedOutputConfig, NestedServerHost, TransportWorkProbe,
+    NestedInputDevice, NestedOutputConfig, NestedServerHost, StopWorkProbe, TransportWorkProbe,
 };
 pub use normalize::{HostInputNormalizer, NormalizeOutcome};
 pub use scale::{ScaleError, scale_damage_rect, scale_xrgb8888_to_softbuffer, scaled_dimensions};

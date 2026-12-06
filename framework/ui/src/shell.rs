@@ -6,7 +6,8 @@ use std::error::Error;
 use std::fmt;
 
 use kosmo_platform::{
-    PixelSize, Platform, PlatformError, PlatformEvent, Presenter, ResourceId, SurfaceId, WaitEnd,
+    PixelSize, Platform, PlatformError, PlatformEvent, Presenter, ResourceId, SurfaceId,
+    SurfaceRequest, WaitEnd,
 };
 use kosmo_render::{
     DisplayList, GlyphCoverage, ImageStore, NoGlyphs, Rasterizer, RenderError, RenderTarget,
@@ -597,26 +598,53 @@ pub struct ExitStatus {
     pub shutdown: Result<(), PlatformError>,
 }
 
-/// Runs `app` with its execution port `port` on `platform` until the shell
-/// stops, then calls `shutdown` once and returns the exit status.
+/// Runs `app` with its execution port `port` on `platform`, creating its main
+/// surface from `main` before the first round and destroying it before
+/// calling `shutdown` once when the shell stops.
 ///
+/// Before entering the round loop it calls `SurfacePort::create_surface` with
+/// `main`; if creating the surface fails with
+/// [`PlatformError::Disconnected`] it shuts the platform down at once and
+/// returns [`ExitReason::Disconnected`], and any other surface error shuts
+/// down and returns [`ExitReason::Failed`] with [`ShellError::Platform`].
 /// Before the first round it fetches the two fonts through
 /// `ResourceProvider`, as [`Shell::run_round`] states; when one does not
-/// exist, it shuts the platform down at once and returns
-/// [`ExitReason::MissingResource`], and when the font set refuses their
-/// bytes, [`ExitReason::Failed`] with [`ShellError::Fonts`]. Then it runs
-/// rounds with [`Shell::run_round`], each waiting with the
+/// exist, it destroys the main surface, shuts the platform down at once and
+/// returns [`ExitReason::MissingResource`], and when the font set refuses
+/// their bytes, [`ExitReason::Failed`] with [`ShellError::Fonts`]. Then it
+/// runs rounds with [`Shell::run_round`], each waiting with the
 /// [`Shell::next_deadline`] that the round before left. When a port returns
 /// [`PlatformError::Disconnected`] it returns
 /// [`ExitReason::Disconnected`]; any other error ends it with
-/// [`ExitReason::Failed`]. `run` runs on the thread that calls it and
-/// creates no threads. With a backend that never blocks, such as the
-/// headless backend, a wait without events returns at once, so `run`
-/// keeps running rounds until the platform disconnects; a driver of such
-/// a backend runs rounds with [`Shell::run_round`] instead. `run` destroys
-/// no surface, so the surfaces of the application that it drives are not
-/// destroyed before `shutdown`.
-pub fn run<P: Platform, A: App>(platform: &mut P, app: A, port: A::Port) -> ExitStatus {
+/// [`ExitReason::Failed`]. On exit from the loop it destroys the main
+/// surface with `SurfacePort::destroy_surface` (ignoring any error such as
+/// [`PlatformError::Disconnected`]) immediately before `platform.shutdown()`.
+/// `run` runs on the thread that calls it and creates no threads. With a
+/// backend that never blocks, such as the headless backend, a wait without
+/// events returns at once, so `run` keeps running rounds until the platform
+/// disconnects; a driver of such a backend runs rounds with
+/// [`Shell::run_round`] instead.
+pub fn run<P: Platform, A: App>(
+    platform: &mut P,
+    app: A,
+    port: A::Port,
+    main: SurfaceRequest,
+) -> ExitStatus {
+    let surface = match platform.create_surface(main) {
+        Ok(surface) => surface,
+        Err(PlatformError::Disconnected) => {
+            return ExitStatus {
+                reason: ExitReason::Disconnected,
+                shutdown: platform.shutdown(),
+            };
+        }
+        Err(error) => {
+            return ExitStatus {
+                reason: ExitReason::Failed(ShellError::Platform(error)),
+                shutdown: platform.shutdown(),
+            };
+        }
+    };
     let mut shell = Shell::new(app, port);
     let reason = loop {
         let deadline = shell.next_deadline();
@@ -629,6 +657,7 @@ pub fn run<P: Platform, A: App>(platform: &mut P, app: A, port: A::Port) -> Exit
             Err(error) => break ExitReason::Failed(error),
         }
     };
+    let _ = platform.destroy_surface(surface);
     ExitStatus {
         reason,
         shutdown: platform.shutdown(),

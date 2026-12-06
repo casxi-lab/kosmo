@@ -1,6 +1,6 @@
-//! Arguments other than none, the single `--version` and the single `calc`
-//! get the usage on standard error and the exit code 2, with nothing on
-//! standard output.
+//! Arguments other than none, the single `--version`, `calc`, and
+//! `calc --display <path>` get the usage on standard error and the exit code
+//! 2, with nothing on standard output.
 
 use std::process::Command;
 
@@ -12,6 +12,9 @@ fn other_arguments_get_the_usage_and_exit_with_two() {
         &["--help"],
         &[""],
         &["calc", "x"],
+        &["calc", "--display"],
+        &["calc", "--display", ""],
+        &["calc", "--display", "/run/kosmo.sock", "extra"],
     ];
     for args in cases {
         let output = Command::new(env!("CARGO_BIN_EXE_kosmo"))
@@ -21,7 +24,7 @@ fn other_arguments_get_the_usage_and_exit_with_two() {
         assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
         assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
         assert_eq!(
-            output.stderr, b"Usage: kosmo [--version | calc]\n",
+            output.stderr, b"Usage: kosmo [--version | calc [--display <path>]]\n",
             "{args:?}"
         );
     }
