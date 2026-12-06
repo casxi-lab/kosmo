@@ -1,7 +1,7 @@
 //! Step-mode headless display server binary (`kosmo-server-headless`).
 //!
 //! CLI:
-//!   `kosmo-server-headless --socket <path> --control <path> [--width <u32>] [--height <u32>] [--epoch <u64>]`
+//!   `kosmo-server-headless --socket <path> --control <path> [--width <u32>] [--height <u32>] [--epoch <u64>] [--format <fmt>]`
 
 #![forbid(unsafe_code)]
 
@@ -10,18 +10,21 @@ use std::os::fd::AsFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::process::ExitCode;
 
-use kosmo_server::{DEFAULT_STOP_KEY, OutputId, ServerHost, ServerLoopConfig};
+use kosmo_server::{
+    DEFAULT_STOP_KEY, OutputId, PeerId, PixelFormatSet, ServerHost, ServerLoopConfig,
+};
 use kosmo_server_headless::{
     DEFAULT_HOST_MAX_PEERS, DisplayDeviceConfig, FullscreenPolicy, HostServerHost,
-    HostServerTransport, ServerRunner, SocketGuard, format_code, host_policy_table,
+    HostServerTransport, ServerRunner, SocketGuard, format_code, format_named, host_policy_table,
 };
-use kosmo_types::{Epoch, HidUsage, InputRecord, KeyState, MonoTime, RecordBody};
+use kosmo_types::{Epoch, HidUsage, InputRecord, KeyState, MonoTime, PixelFormat, RecordBody};
 
 const CMD_STEP: u8 = 1;
 const CMD_ADVANCE_TIME: u8 = 2;
 const CMD_INJECT_INPUT: u8 = 3;
 const CMD_READ_BACK: u8 = 4;
 const CMD_STOP: u8 = 5;
+const CMD_QUERY_SESSION: u8 = 6;
 
 struct CliConfig {
     socket: String,
@@ -29,6 +32,7 @@ struct CliConfig {
     width: u32,
     height: u32,
     epoch: u64,
+    format: Option<PixelFormat>,
 }
 
 fn parse_args() -> Option<CliConfig> {
@@ -38,6 +42,7 @@ fn parse_args() -> Option<CliConfig> {
     let mut width: u32 = 800;
     let mut height: u32 = 480;
     let mut epoch: u64 = 1;
+    let mut format: Option<PixelFormat> = None;
 
     while let Some(flag) = args.next() {
         match flag.as_str() {
@@ -46,6 +51,10 @@ fn parse_args() -> Option<CliConfig> {
             "--width" => width = args.next()?.parse::<u32>().ok()?,
             "--height" => height = args.next()?.parse::<u32>().ok()?,
             "--epoch" => epoch = args.next()?.parse::<u64>().ok()?,
+            "--format" => {
+                let raw = args.next()?.to_ascii_lowercase();
+                format = Some(format_named(&raw)?);
+            }
             _ => return None,
         }
     }
@@ -61,6 +70,7 @@ fn parse_args() -> Option<CliConfig> {
         width,
         height,
         epoch,
+        format,
     })
 }
 
@@ -115,6 +125,11 @@ fn main() -> ExitCode {
     let mut disp_cfg = DisplayDeviceConfig::new(cli.width, cli.height);
     if let Some(epoch) = kosmo_server::DeviceEpoch::new(cli.epoch) {
         disp_cfg.epoch = epoch;
+    }
+    if let Some(fmt) = cli.format {
+        for output in &mut disp_cfg.outputs {
+            output.formats = PixelFormatSet::from_format(fmt);
+        }
     }
     let host = HostServerHost::with_display_config(disp_cfg, DEFAULT_STOP_KEY, transport, true);
     let Ok(mut runner) = ServerRunner::with_host(
@@ -295,6 +310,33 @@ fn main() -> ExitCode {
             CMD_STOP => {
                 let _ = write_all_retry(&mut ctrl_stream, &[0_u8]);
                 return ExitCode::SUCCESS;
+            }
+            CMD_QUERY_SESSION => {
+                let mut arg = [0_u8; 8];
+                if read_exact_or_eof(&mut ctrl_stream, &mut arg) != Some(true) {
+                    return ExitCode::FAILURE;
+                }
+                let peer = PeerId(u64::from_le_bytes(arg));
+                let (is_closed, live_child_objects) =
+                    match runner.server_loop().core().session_by_peer(peer) {
+                        Some(sess) => (
+                            u8::from(sess.is_closed()),
+                            u32::try_from(sess.live_child_objects()).unwrap_or(u32::MAX),
+                        ),
+                        None => (1_u8, 0_u32),
+                    };
+                let live_connections =
+                    u32::try_from(runner.server_loop().live_connection_count()).unwrap_or(u32::MAX);
+                let buffer_memory_count =
+                    u32::try_from(runner.server_loop().buffer_memory_count()).unwrap_or(u32::MAX);
+                let mut reply = [0_u8; 13];
+                reply[0] = is_closed;
+                reply[1..5].copy_from_slice(&live_child_objects.to_le_bytes());
+                reply[5..9].copy_from_slice(&live_connections.to_le_bytes());
+                reply[9..13].copy_from_slice(&buffer_memory_count.to_le_bytes());
+                if !write_all_retry(&mut ctrl_stream, &reply) {
+                    return ExitCode::FAILURE;
+                }
             }
             _ => return ExitCode::FAILURE,
         }

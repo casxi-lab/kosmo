@@ -64,12 +64,12 @@ const CANCEL_RECORD: &[u8] = include_bytes!("data/cancel.record");
 const LATE_RECORD: &[u8] = include_bytes!("data/late.record");
 
 /// The key events after which the release plan of `cancel.script` opens the
-/// gate of job 1 before its request: the 15th is the press of Cancel.
-const CANCEL_PRESSED: usize = 15;
+/// gate of job 1 before its request: the 19th is the press of Cancel.
+const CANCEL_PRESSED: usize = 19;
 
 /// The key events after which the release plan of `late.script` lets job 1
-/// end: the 19th is the press of Shift, after job 2 has ended.
-const SHIFT_PRESSED: usize = 19;
+/// end: the 23rd is the press of Shift, after job 2 has ended.
+const SHIFT_PRESSED: usize = 23;
 
 /// What the calculator shows at the two checkpoints of `cancel.script`:
 /// after Cancel, job 1 has ended cancelled and the result view is empty;

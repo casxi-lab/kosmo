@@ -6,8 +6,10 @@
 //! output. `kosmo --version` prints the program name and version. `kosmo
 //! calc` runs the one-line calculator `kosmo-calc` on the headless backend
 //! of the framework until it is idle and writes its view model record to
-//! standard output. Any other arguments print the usage to standard error
-//! and exit with 2.
+//! standard output. `kosmo calc --display <path>` connects `kosmo-calc` to
+//! the display server at `<path>` and runs until the server disconnects or
+//! fails, writing a diagnostic line to standard error and exiting with 1.
+//! Any other arguments print the usage to standard error and exit with 2.
 //!
 //! The terminal is the library function [`run`], which reads a `BufRead`
 //! and writes a `Write`, with a Scratchpad and a job layer that its caller
@@ -72,7 +74,7 @@ pub use terminal::{Ended, Layer, job_layer, run};
 
 /// The usage that the program writes to standard error for arguments that
 /// it does not take.
-pub const USAGE: &str = "Usage: kosmo [--version | calc]";
+pub const USAGE: &str = "Usage: kosmo [--version | calc [--display <path>]]";
 
 /// What the program does for its arguments.
 #[derive(Debug, PartialEq, Eq)]
@@ -81,8 +83,11 @@ enum Reply {
     Terminal,
     /// Print the program name and version.
     Version,
-    /// Run the one-line calculator and print its view model record.
+    /// Run the one-line calculator on the headless backend and print its view
+    /// model record.
     Calculator,
+    /// Run the one-line calculator connected to a display server socket.
+    CalculatorDisplay(String),
     /// Print the usage and exit with 2.
     Usage,
 }
@@ -95,6 +100,10 @@ fn reply(args: &[OsString]) -> Reply {
         [] => Reply::Terminal,
         [only] if *only == "--version" => Reply::Version,
         [only] if *only == "calc" => Reply::Calculator,
+        [cmd, flag, path] if *cmd == "calc" && *flag == "--display" => match path.to_str() {
+            Some(text) if !text.is_empty() => Reply::CalculatorDisplay(text.to_owned()),
+            _ => Reply::Usage,
+        },
         _ => Reply::Usage,
     }
 }
@@ -112,9 +121,14 @@ fn reply(args: &[OsString]) -> Reply {
 /// `kosmo-calc` on the headless backend until it is idle and writes its view
 /// model record to `output`, one line feed after each line, with the exit
 /// code 0, or 1 when the calculator could not run or writing failed; it
-/// reads no input. Any other arguments write [`USAGE`] to `errors`, with the
-/// exit code 2. `errors` gets nothing else but the reason why the terminal
-/// or the calculator could not start or run, with the exit code 1.
+/// reads no input. With `calc --display <path>` (for a non-empty UTF-8
+/// `<path>`) it connects `kosmo-calc` to the display server at `<path>` and
+/// runs until the server disconnects or fails, writing a single diagnostic
+/// line to `errors` and returning exit code 1; it reads no input and writes
+/// nothing to `output`. Any other arguments write [`USAGE`] to `errors`,
+/// with the exit code 2. `errors` gets nothing else but the reason why the
+/// terminal or the calculator could not start or run, or why the display
+/// server disconnected, with the exit code 1.
 pub fn program(
     args: &[OsString],
     input: &mut dyn BufRead,
@@ -124,6 +138,7 @@ pub fn program(
     match reply(args) {
         Reply::Terminal => terminal(input, output, errors),
         Reply::Calculator => calculator::calculator(output, errors),
+        Reply::CalculatorDisplay(path) => calculator::calculator_display(&path, errors),
         Reply::Version => {
             let line = format!("{} {}\n", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
             match output
@@ -176,6 +191,16 @@ mod tests {
         assert_eq!(reply(&args(&[])), Reply::Terminal);
         assert_eq!(reply(&args(&["--version"])), Reply::Version);
         assert_eq!(reply(&args(&["calc"])), Reply::Calculator);
+        assert_eq!(
+            reply(&args(&["calc", "--display", "/run/kosmo.sock"])),
+            Reply::CalculatorDisplay("/run/kosmo.sock".to_owned())
+        );
+        assert_eq!(reply(&args(&["calc", "--display"])), Reply::Usage);
+        assert_eq!(reply(&args(&["calc", "--display", ""])), Reply::Usage);
+        assert_eq!(
+            reply(&args(&["calc", "--display", "/run/kosmo.sock", "extra"])),
+            Reply::Usage
+        );
         assert_eq!(reply(&args(&["calc", "x"])), Reply::Usage);
         assert_eq!(reply(&args(&["--version", "--version"])), Reply::Usage);
         assert_eq!(reply(&args(&["-V"])), Reply::Usage);
@@ -202,7 +227,10 @@ mod tests {
         let code = program(&args(&["-V"]), &mut &b""[..], &mut output, &mut errors);
         assert_eq!(code, 2);
         assert!(output.is_empty());
-        assert_eq!(errors, b"Usage: kosmo [--version | calc]\n");
+        assert_eq!(
+            errors,
+            b"Usage: kosmo [--version | calc [--display <path>]]\n"
+        );
     }
 
     #[test]

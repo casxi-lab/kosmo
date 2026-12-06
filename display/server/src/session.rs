@@ -770,6 +770,11 @@ impl<P: WindowPolicy> ServerCore<P> {
         self.sessions.get(&session)
     }
 
+    /// Returns the most recent session registered for `peer`, if any.
+    pub fn session_by_peer(&self, peer: PeerId) -> Option<&SessionState> {
+        self.sessions.values().rfind(|s| s.peer == peer)
+    }
+
     /// Dispatches one encoded client frame to `session`.
     pub fn send_request(
         &mut self,

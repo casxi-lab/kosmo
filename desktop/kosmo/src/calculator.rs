@@ -1,12 +1,27 @@
-//! The subcommand `calc`: the one-line calculator on the headless backend.
+//! The subcommand `calc`: the one-line calculator on the headless backend
+//! or connected to a display server via `--display <path>`.
 
 use std::io::Write;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use std::sync::Arc;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use kosmo_calc::{Calculator, Jobs, headless_backend, main_surface, run_to_idle};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use kosmo_calc::{SURFACE_FORMAT, resources};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use kosmo_sdk::kosmo_backend_display::DisplayBackend;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use kosmo_sdk::kosmo_client::HostClientTransport;
 use kosmo_sdk::kosmo_jobs::stub::HostStub;
 use kosmo_sdk::kosmo_math_kalyx::KalyxPreparer;
 use kosmo_sdk::kosmo_platform::SurfacePort;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use kosmo_sdk::kosmo_platform::{Capabilities, PlatformError, SurfaceRequest, SurfaceRole};
 use kosmo_sdk::kosmo_ui::Shell;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use kosmo_sdk::kosmo_ui::{ExitReason, run as run_ui};
 
 use crate::clock::HostClock;
 use crate::terminal::job_layer;
@@ -75,6 +90,99 @@ fn run(shell: &mut CalcShell) -> Result<(), String> {
         .create_surface(surface)
         .map_err(|error| format!("the main surface was not created: {error}"))?;
     run_to_idle(shell, &mut backend).map_err(|error| error.to_string())
+}
+
+/// Runs the one-line calculator as a client of the display server listening at
+/// `socket_path` until the server disconnects or a fatal error occurs.
+///
+/// The exit code is 1 when connecting fails, the display server disconnects,
+/// or the job layer / runtime stops with an error, writing a single diagnostic
+/// line to `errors` and shutting down the job layer cleanly without panicking.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn calculator_display(socket_path: &str, errors: &mut dyn Write) -> u8 {
+    let clock = HostClock::new();
+    let transport_clock = clock.clone();
+    let mut transport =
+        match HostClientTransport::connect(socket_path, move || transport_clock.now_mono()) {
+            Ok(transport) => transport,
+            Err(reason) => {
+                return failed(
+                    errors,
+                    &format!("could not connect to display server: {reason}"),
+                );
+            }
+        };
+
+    let cancel_signal = Arc::new(AtomicUsize::new(0));
+    let signal_for_handler = Arc::clone(&cancel_signal);
+    transport.set_cancel_handler(move |_scope| {
+        signal_for_handler.fetch_add(1, Ordering::Release);
+    });
+
+    let backend_clock = clock.clone();
+    let mut backend = match DisplayBackend::from_transport(
+        transport,
+        move || backend_clock.now_mono(),
+        resources(),
+    ) {
+        Ok(backend) => backend,
+        Err(PlatformError::Disconnected) => return failed(errors, "display server disconnected"),
+        Err(reason) => return failed(errors, &format!("display backend failed: {reason}")),
+    };
+
+    let caps = backend.caps();
+    let format = if caps.accepts(SURFACE_FORMAT) {
+        SURFACE_FORMAT
+    } else if let Some(&fallback) = caps.formats().first() {
+        fallback
+    } else {
+        return failed(
+            errors,
+            "display server advertised no supported pixel format",
+        );
+    };
+    let surface = SurfaceRequest {
+        role: SurfaceRole::Main,
+        size: caps.output(),
+        format,
+    };
+
+    let layer = match job_layer(Box::new(clock)) {
+        Ok(layer) => layer,
+        Err(reason) => return failed(errors, &reason.to_string()),
+    };
+    // A job layer that opens no session is dropped, which shuts it down.
+    let jobs = match Jobs::with_cancel_signal(layer, cancel_signal) {
+        Ok(jobs) => jobs,
+        Err(reason) => {
+            return failed(
+                errors,
+                &format!("the job layer opened no session: {reason}"),
+            );
+        }
+    };
+
+    // `run_ui` owns `jobs` inside `Shell`, destroys the main surface before
+    // `backend.shutdown()`, and drops `Jobs` -> `JobLayer::drop` (which shuts
+    // down and joins the worker thread) before returning.
+    let status = run_ui(&mut backend, Calculator::new(jobs.session()), jobs, surface);
+    match status.reason {
+        ExitReason::Disconnected => failed(errors, "display server disconnected"),
+        ExitReason::MissingResource(id) => {
+            failed(errors, &format!("missing required resource: {}", id.name()))
+        }
+        ExitReason::Failed(error) => failed(errors, &error.to_string()),
+        _ => failed(errors, "display session ended"),
+    }
+}
+
+/// Fallback on targets without Unix-domain-socket display transport.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub(crate) fn calculator_display(_socket_path: &str, errors: &mut dyn Write) -> u8 {
+    failed(
+        errors,
+        "display server transport is unsupported on this target",
+    )
 }
 
 /// Writes `reason` to `errors` and gives the exit code 1.

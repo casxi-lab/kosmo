@@ -195,13 +195,22 @@ fn pixels(x: i32, y: i32, width: i32, height: i32) -> Rect {
     )
 }
 
+#[allow(clippy::unwrap_used, reason = "a fixed size that is valid")]
+fn main_request() -> SurfaceRequest {
+    SurfaceRequest {
+        role: SurfaceRole::Main,
+        size: PixelSize::new(8, 4).unwrap(),
+        format: PixelFormat::Xrgb8888,
+    }
+}
+
 #[test]
 fn run_shuts_down_and_returns_when_the_platform_disconnects() {
     let mut backend = backend();
     backend
         .inject_fault(FaultPort::Wait, PlatformError::Disconnected)
         .unwrap();
-    let status = run(&mut backend, Boxes, NoJobs);
+    let status = run(&mut backend, Boxes, NoJobs, main_request());
     assert_eq!(status.reason, ExitReason::Disconnected);
     assert_eq!(status.shutdown, Ok(()));
     // The backend is shut down: its ports report the disconnection.
@@ -217,7 +226,7 @@ fn run_returns_another_status_when_a_resource_is_missing_at_start_up() {
     backend
         .inject_fault(FaultPort::Resource, PlatformError::NotFound)
         .unwrap();
-    let status = run(&mut backend, Boxes, NoJobs);
+    let status = run(&mut backend, Boxes, NoJobs, main_request());
     assert_eq!(status.reason, ExitReason::MissingResource(SANS_RESOURCE));
     assert_ne!(status.reason, ExitReason::Disconnected);
     assert_eq!(status.shutdown, Ok(()));
@@ -230,7 +239,12 @@ fn run_returns_another_status_when_a_resource_is_missing_at_start_up() {
     let mut table = fonts();
     table.remove(&MONO_RESOURCE);
     let caps = PlatformCaps::new(vec![PixelFormat::Xrgb8888], PixelSize::new(8, 4).unwrap());
-    let status = run(&mut HeadlessBackend::new(caps, table), Boxes, NoJobs);
+    let status = run(
+        &mut HeadlessBackend::new(caps, table),
+        Boxes,
+        NoJobs,
+        main_request(),
+    );
     assert_eq!(status.reason, ExitReason::MissingResource(MONO_RESOURCE));
     assert_eq!(status.shutdown, Ok(()));
 }
@@ -247,7 +261,7 @@ fn run_stops_at_any_other_error_with_a_failure_and_shuts_down() {
     resource
         .inject_fault(FaultPort::Wait, PlatformError::Disconnected)
         .unwrap();
-    let status = run(&mut resource, Boxes, NoJobs);
+    let status = run(&mut resource, Boxes, NoJobs, main_request());
     let failed = ExitReason::Failed(ShellError::Platform(PlatformError::Backend));
     assert_eq!(status.reason, failed);
     assert_ne!(status.reason, ExitReason::MissingResource(SANS_RESOURCE));
@@ -261,7 +275,7 @@ fn run_stops_at_any_other_error_with_a_failure_and_shuts_down() {
     let mut wait = backend();
     wait.inject_fault(FaultPort::Wait, PlatformError::Backend)
         .unwrap();
-    let status = run(&mut wait, Boxes, NoJobs);
+    let status = run(&mut wait, Boxes, NoJobs, main_request());
     assert_eq!(status.reason, failed);
     assert_eq!(status.shutdown, Ok(()));
     assert_eq!(

@@ -692,13 +692,15 @@ an optional dependency on `kosmo-testkit` and nothing else, so ordinary
 builds and tests of `kosmo-ui` compile no probe code and do not depend on
 `kosmo-testkit`.
 
-`run(platform, app, port)` runs a shell until it stops and then
-calls `shutdown` once. It runs each round with the `next_deadline` that the
-round before left. It returns an `ExitStatus` with the `reason` and what
-`shutdown` returned: `ExitReason::Disconnected` when a port returns
-`PlatformError::Disconnected`, which is how applications of the first
-release end; `ExitReason::MissingResource` when a font does not exist
-before the first round; and `ExitReason::Failed` with the
+`run(platform, app, port, main)` creates the main surface from `main`
+through `SurfacePort::create_surface`, runs a shell until it stops,
+destroys that surface immediately before calling `shutdown` once (skipping
+destruction if creating the surface failed), and returns an `ExitStatus`
+with the `reason` and what `shutdown` returned. It runs each round with the
+`next_deadline` that the round before left: `ExitReason::Disconnected` when
+a port returns `PlatformError::Disconnected`, which is how applications of
+the first release end; `ExitReason::MissingResource` when a font does not
+exist before the first round; and `ExitReason::Failed` with the
 `ShellError` of any other error. Exit codes exist only at the entry of a
 program, which maps the status to one. `run` runs on the calling thread and
 creates no threads.
@@ -819,11 +821,12 @@ time; review checks these, as the
   mutability, such as a `Cell` in its value or its state, without taking
   the state through `Context::state_mut` gives no frame: the change shows
   only when something else draws its surfaces again.
-- The shell creates and destroys no surface: the application's assembly or
-  the driver creates them through `SurfacePort` before the first round. A
-  driver of `Shell::run_round` destroys them before it calls `shutdown`;
-  `run` calls `shutdown` itself, so the surfaces of an application that
-  `run` drives are not destroyed before `shutdown`. A frame that fails to
+- `Shell` itself creates and destroys no surface: a driver of
+  `Shell::run_round` creates them through `SurfacePort` before the first
+  round and destroys them before it calls `shutdown`. The loop helper `run`
+  takes the main `SurfaceRequest`, creates the main surface before the first
+  round, and destroys it immediately before calling `shutdown` (skipping
+  destruction if creating the surface failed). A frame that fails to
   present is drawn and presented again in the next round, and one that
   keeps failing in every later round, which returns the error again, also
   when nothing changed, while the frames of the surfaces after it wait

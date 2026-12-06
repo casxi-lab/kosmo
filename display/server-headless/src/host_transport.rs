@@ -6,12 +6,13 @@ use std::collections::{BTreeMap, VecDeque};
 use std::io::{Error, ErrorKind, IoSliceMut, Read, Result};
 use std::os::fd::{BorrowedFd, OwnedFd};
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use kosmo_proto::{C_R, MAX_FRAME, SessionQuotas};
 use kosmo_server::{
     Accepted, Call, ConnId, CopyFault, CopySource, HostPartsMut, PeerId, PolicyTable, ServerHost,
-    ServerWaitEnd, SessionTransport, TransportError,
+    ServerWaitEnd, SessionTransport, StopError, StopId, StopPort, StopProgress, StopRejected,
+    StopReport, StopRequest, StopScope, TransportError,
 };
 use kosmo_types::{HidUsage, MonoTime};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
@@ -20,7 +21,7 @@ use rustix::net::{
 };
 
 use crate::host::{
-    DisplayDeviceConfig, HeadlessDisplayDevice, HeadlessInputDevice, HeadlessStopPort,
+    DEFAULT_STOP_CAPACITY, DisplayDeviceConfig, HeadlessDisplayDevice, HeadlessInputDevice,
     INBOUND_QUEUED_CAPACITY, OUTBOUND_EVENT_CAPACITY,
 };
 use crate::host_copy::copy_rows;
@@ -43,6 +44,89 @@ const KIND_EVENT: u8 = 5;
 const KIND_SERVER_ACK: u8 = 6;
 /// Server -> Client: transport-level session cancel notification.
 const KIND_CANCEL: u8 = 7;
+
+/// Wire scope code for [`StopScope::FocusedJobs`].
+const STOP_SCOPE_FOCUSED_JOBS: u32 = 1;
+
+fn stop_scope_code(scope: StopScope) -> u32 {
+    match scope {
+        StopScope::FocusedJobs => STOP_SCOPE_FOCUSED_JOBS,
+        _ => STOP_SCOPE_FOCUSED_JOBS,
+    }
+}
+
+#[derive(Debug, Default)]
+struct HostCancelBridge {
+    peer_to_conn: BTreeMap<PeerId, ConnId>,
+    conn_to_peer: BTreeMap<ConnId, PeerId>,
+    pending_cancels: VecDeque<(ConnId, u32)>,
+}
+
+/// Host [`StopPort`] paired with [`HostServerTransport`] that translates stop
+/// requests into transport-level `KIND_CANCEL` notifications for the target
+/// peer's active connection.
+#[derive(Debug)]
+pub struct HostStopPort {
+    bridge: Arc<Mutex<HostCancelBridge>>,
+    capacity: usize,
+    next_id: u64,
+    reports: VecDeque<StopReport>,
+}
+
+impl HostStopPort {
+    fn from_bridge(bridge: Arc<Mutex<HostCancelBridge>>, capacity: usize) -> Self {
+        Self {
+            bridge,
+            capacity,
+            next_id: 1,
+            reports: VecDeque::new(),
+        }
+    }
+
+    /// Reserved request capacity.
+    pub const fn capacity(&self) -> usize {
+        self.capacity
+    }
+
+    /// Whether any [`StopReport`] is queued for [`StopPort::take_reports`].
+    pub fn has_pending_reports(&self) -> bool {
+        !self.reports.is_empty()
+    }
+}
+
+impl StopPort for HostStopPort {
+    fn request(&mut self, req: StopRequest) -> core::result::Result<StopId, StopError> {
+        if self.reports.len() >= self.capacity {
+            return Err(StopError::Full);
+        }
+        let mut bridge = self.bridge.lock().unwrap_or_else(|e| e.into_inner());
+        let id = StopId(self.next_id);
+        let progress = if let Some(&conn) = bridge.peer_to_conn.get(&req.peer) {
+            if bridge.pending_cancels.len() >= self.capacity {
+                return Err(StopError::Full);
+            }
+            bridge
+                .pending_cancels
+                .push_back((conn, stop_scope_code(req.scope)));
+            StopProgress::Accepted
+        } else {
+            StopProgress::Rejected(StopRejected::UnknownPeer)
+        };
+        drop(bridge);
+        self.next_id = self.next_id.saturating_add(1);
+        self.reports.push_back(StopReport { id, progress });
+        Ok(id)
+    }
+
+    fn take_reports(&mut self, out: &mut Vec<StopReport>) -> usize {
+        let mut count = 0;
+        while let Some(report) = self.reports.pop_front() {
+            out.push(report);
+            count += 1;
+        }
+        count
+    }
+}
 
 /// Header flag bit indicating an attached `SCM_RIGHTS` descriptor on `KIND_CALL`.
 const FLAG_HAS_FD: u8 = 1;
@@ -220,6 +304,21 @@ impl HostConnState {
         self.inbound_calls.clear();
         self.inbound_queued.clear();
     }
+
+    fn enqueue_cancel(
+        &mut self,
+        scope: u32,
+        capacity: usize,
+    ) -> core::result::Result<(), TransportError> {
+        if self.server_closed || self.peer_closed {
+            return Err(TransportError::Closed);
+        }
+        if self.outbound_cancels.len() >= capacity {
+            return Err(TransportError::QueueFull);
+        }
+        self.outbound_cancels.push_back(scope);
+        Ok(())
+    }
 }
 
 /// Server-side host [`SessionTransport`] listening on `<socket_path>` for
@@ -231,9 +330,11 @@ pub struct HostServerTransport {
     wake_write: Arc<UnixStream>,
     inbound_queued_capacity: usize,
     outbound_event_capacity: usize,
+    outbound_cancel_capacity: usize,
     accepts: VecDeque<Accepted>,
     ended: VecDeque<ConnId>,
     conns: BTreeMap<ConnId, HostConnState>,
+    cancel_bridge: Arc<Mutex<HostCancelBridge>>,
     next_conn_id: u64,
     next_peer_seq: u64,
     total_inbound_msgs: u64,
@@ -261,9 +362,11 @@ impl HostServerTransport {
             wake_write: Arc::new(wake_write),
             inbound_queued_capacity: INBOUND_QUEUED_CAPACITY,
             outbound_event_capacity: OUTBOUND_EVENT_CAPACITY,
+            outbound_cancel_capacity: DEFAULT_STOP_CAPACITY,
             accepts: VecDeque::new(),
             ended: VecDeque::new(),
             conns: BTreeMap::new(),
+            cancel_bridge: Arc::new(Mutex::new(HostCancelBridge::default())),
             next_conn_id: 1,
             next_peer_seq: 1,
             total_inbound_msgs: 0,
@@ -276,6 +379,41 @@ impl HostServerTransport {
     pub fn wake_handle(&self) -> WakeHandle {
         WakeHandle {
             writer: Arc::clone(&self.wake_write),
+        }
+    }
+
+    /// Creates a [`HostStopPort`] wired to this transport with
+    /// [`DEFAULT_STOP_CAPACITY`].
+    pub fn stop_port(&self) -> HostStopPort {
+        self.stop_port_with_capacity(DEFAULT_STOP_CAPACITY)
+    }
+
+    /// Creates a [`HostStopPort`] wired to this transport with `capacity`
+    /// reserved control slots.
+    pub fn stop_port_with_capacity(&self, capacity: usize) -> HostStopPort {
+        HostStopPort::from_bridge(Arc::clone(&self.cancel_bridge), capacity)
+    }
+
+    fn register_cancel_peer(&self, peer: PeerId, conn: ConnId) {
+        let mut bridge = self.cancel_bridge.lock().unwrap_or_else(|e| e.into_inner());
+        bridge.peer_to_conn.insert(peer, conn);
+        bridge.conn_to_peer.insert(conn, peer);
+    }
+
+    fn unregister_cancel_conn(&self, conn: ConnId) {
+        let mut bridge = self.cancel_bridge.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(peer) = bridge.conn_to_peer.remove(&conn) {
+            bridge.peer_to_conn.remove(&peer);
+        }
+    }
+
+    fn drain_pending_cancels(&mut self) {
+        let pending: Vec<(ConnId, u32)> = {
+            let mut bridge = self.cancel_bridge.lock().unwrap_or_else(|e| e.into_inner());
+            bridge.pending_cancels.drain(..).collect()
+        };
+        for (conn, scope) in pending {
+            let _ = self.send_cancel(conn, scope);
         }
     }
 
@@ -296,7 +434,7 @@ impl HostServerTransport {
         self.total_events_posted
     }
 
-    /// Enqueues a transport-level cancel notification on `conn`.
+    /// Enqueues a bounded transport-level cancel notification on `conn`.
     pub fn send_cancel(
         &mut self,
         conn: ConnId,
@@ -306,16 +444,13 @@ impl HostServerTransport {
             .conns
             .get_mut(&conn)
             .ok_or(TransportError::UnknownConn)?;
-        if c.server_closed || c.peer_closed {
-            return Err(TransportError::Closed);
-        }
-        c.outbound_cancels.push_back(scope);
-        Ok(())
+        c.enqueue_cancel(scope, self.outbound_cancel_capacity)
     }
 
     /// Non-blockingly accepts new clients, drains inbound client bytes into
     /// bounded per-connection queues, and flushes pending outbound frames.
     pub fn poll_nonblocking(&mut self) -> Result<()> {
+        self.drain_pending_cancels();
         self.drain_wake_pipe();
         self.accept_all();
         self.drain_all_inbound();
@@ -390,9 +525,11 @@ impl HostServerTransport {
     /// Flushes all pending outbound frames and drops fully-drained closed
     /// connections.
     pub fn flush_all(&mut self) {
+        self.drain_pending_cancels();
         let ids: Vec<ConnId> = self.conns.keys().copied().collect();
         for id in ids {
             let mut remove = false;
+            let mut closed = false;
             if let Some(c) = self.conns.get_mut(&id) {
                 if c.requests_taken_dirty
                     && c.outbound_reply.is_none()
@@ -407,9 +544,13 @@ impl HostServerTransport {
                     c.ended_reported = true;
                     self.ended.push_back(id);
                 }
+                closed = c.peer_closed || c.server_closed;
                 if (c.server_closed && !c.has_pending_write()) || c.peer_closed {
                     remove = c.server_closed || c.ended_reported;
                 }
+            }
+            if closed {
+                self.unregister_cancel_conn(id);
             }
             if remove {
                 self.conns.remove(&id);
@@ -454,6 +595,7 @@ impl HostServerTransport {
                     self.next_peer_seq = self.next_peer_seq.saturating_add(1);
                     let peer = PeerId((seq << 1) | u64::from(is_shell));
                     self.conns.insert(conn, HostConnState::new(stream));
+                    self.register_cancel_peer(peer, conn);
                     self.accepts.push_back(Accepted { conn, peer });
                 }
                 Err(e) if e.kind() == ErrorKind::WouldBlock => break,
@@ -477,14 +619,22 @@ impl HostServerTransport {
             if c.peer_closed && !c.ended_reported {
                 c.ended_reported = true;
                 self.ended.push_back(id);
+                self.unregister_cancel_conn(id);
             }
         }
     }
 
-    /// Whether any accepted connections, peer disconnects, or inbound requests
-    /// are waiting for [`ServerLoop`].
+    /// Whether any accepted connections, peer disconnects, queued cancel
+    /// notifications, or inbound requests are waiting for [`ServerLoop`].
     pub fn has_pending_server_work(&self) -> bool {
-        !self.accepts.is_empty()
+        let has_pending_cancels = !self
+            .cancel_bridge
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pending_cancels
+            .is_empty();
+        has_pending_cancels
+            || !self.accepts.is_empty()
             || !self.ended.is_empty()
             || self.conns.values().any(|c| {
                 !c.server_closed && (!c.inbound_calls.is_empty() || !c.inbound_queued.is_empty())
@@ -587,6 +737,7 @@ impl SessionTransport for HostServerTransport {
     }
 
     fn close(&mut self, conn: ConnId) {
+        self.unregister_cancel_conn(conn);
         let mut remove = false;
         if let Some(c) = self.conns.get_mut(&conn) {
             c.server_closed = true;
@@ -835,12 +986,6 @@ fn prepare_next_write(c: &mut HostConnState) -> bool {
         encode_transport_frame(KIND_REPLY, c.requests_taken, &reply, &mut c.write_buf);
         return true;
     }
-    if let Some(event) = c.outbound_events.pop_front() {
-        c.requests_taken_dirty = false;
-        c.outbound_ack = false;
-        encode_transport_frame(KIND_EVENT, c.requests_taken, &event, &mut c.write_buf);
-        return true;
-    }
     if let Some(scope) = c.outbound_cancels.pop_front() {
         c.requests_taken_dirty = false;
         c.outbound_ack = false;
@@ -850,6 +995,12 @@ fn prepare_next_write(c: &mut HostConnState) -> bool {
             &scope.to_le_bytes(),
             &mut c.write_buf,
         );
+        return true;
+    }
+    if let Some(event) = c.outbound_events.pop_front() {
+        c.requests_taken_dirty = false;
+        c.outbound_ack = false;
+        encode_transport_frame(KIND_EVENT, c.requests_taken, &event, &mut c.write_buf);
         return true;
     }
     if c.outbound_ack || c.requests_taken_dirty {
@@ -891,13 +1042,13 @@ fn flush_conn_writes(c: &mut HostConnState) {
 }
 
 /// Server host port combining [`HeadlessDisplayDevice`], [`HeadlessInputDevice`],
-/// [`HostServerTransport`], and [`HeadlessStopPort`] for step-mode headless runs.
+/// [`HostServerTransport`], and [`HostStopPort`] for step-mode headless runs.
 pub struct HostServerHost {
     now: MonoTime,
     displays: Vec<HeadlessDisplayDevice>,
     inputs: Vec<HeadlessInputDevice>,
     transport: HostServerTransport,
-    stop_port: HeadlessStopPort,
+    stop_port: HostStopPort,
     step_mode: bool,
 }
 
@@ -911,12 +1062,13 @@ impl HostServerHost {
         transport: HostServerTransport,
         step_mode: bool,
     ) -> Self {
+        let stop_port = transport.stop_port();
         Self {
             now: MonoTime::ZERO,
             displays: vec![HeadlessDisplayDevice::new(display_config)],
             inputs: vec![HeadlessInputDevice::default_keyboard(stop_key)],
             transport,
-            stop_port: HeadlessStopPort::default(),
+            stop_port,
             step_mode,
         }
     }
@@ -950,7 +1102,7 @@ impl ServerHost for HostServerHost {
     type Display = HeadlessDisplayDevice;
     type Input = HeadlessInputDevice;
     type Transport = HostServerTransport;
-    type Stop = HeadlessStopPort;
+    type Stop = HostStopPort;
 
     fn now(&self) -> MonoTime {
         self.now
@@ -1141,5 +1293,146 @@ mod tests {
         send_with_fds(&client, &extra, &[]);
         let _ = read_and_parse_conn(&mut conn, C_R);
         assert!(conn.peer_closed);
+    }
+
+    #[test]
+    fn host_stop_port_accepts_live_peer_rejects_unknown_and_enforces_capacity() {
+        let bridge = Arc::new(Mutex::new(HostCancelBridge::default()));
+        let mut stop_port = HostStopPort::from_bridge(Arc::clone(&bridge), 2);
+
+        // Unknown peer is rejected immediately.
+        let id1 = stop_port
+            .request(StopRequest {
+                peer: PeerId(999),
+                scope: StopScope::FocusedJobs,
+            })
+            .unwrap();
+        let mut reports = Vec::new();
+        assert_eq!(stop_port.take_reports(&mut reports), 1);
+        assert_eq!(
+            reports,
+            vec![StopReport {
+                id: id1,
+                progress: StopProgress::Rejected(StopRejected::UnknownPeer),
+            }]
+        );
+
+        // Register a live peer and verify Accepted + queued cancel + capacity bound.
+        let peer = PeerId(2);
+        let conn = ConnId(1);
+        {
+            let mut locked = bridge.lock().unwrap();
+            locked.peer_to_conn.insert(peer, conn);
+            locked.conn_to_peer.insert(conn, peer);
+        }
+
+        let id2 = stop_port
+            .request(StopRequest {
+                peer,
+                scope: StopScope::FocusedJobs,
+            })
+            .unwrap();
+        let id3 = stop_port
+            .request(StopRequest {
+                peer,
+                scope: StopScope::FocusedJobs,
+            })
+            .unwrap();
+        assert_eq!(
+            stop_port.request(StopRequest {
+                peer,
+                scope: StopScope::FocusedJobs,
+            }),
+            Err(StopError::Full)
+        );
+        assert!(stop_port.has_pending_reports());
+
+        reports.clear();
+        assert_eq!(stop_port.take_reports(&mut reports), 2);
+        assert_eq!(
+            reports,
+            vec![
+                StopReport {
+                    id: id2,
+                    progress: StopProgress::Accepted,
+                },
+                StopReport {
+                    id: id3,
+                    progress: StopProgress::Accepted,
+                },
+            ]
+        );
+
+        let queued: Vec<(ConnId, u32)> = bridge.lock().unwrap().pending_cancels.drain(..).collect();
+        assert_eq!(
+            queued,
+            vec![
+                (conn, STOP_SCOPE_FOCUSED_JOBS),
+                (conn, STOP_SCOPE_FOCUSED_JOBS),
+            ]
+        );
+
+        // Unregistering the peer causes subsequent stop requests to report UnknownPeer.
+        {
+            let mut locked = bridge.lock().unwrap();
+            locked.conn_to_peer.remove(&conn);
+            locked.peer_to_conn.remove(&peer);
+        }
+        let id4 = stop_port
+            .request(StopRequest {
+                peer,
+                scope: StopScope::FocusedJobs,
+            })
+            .unwrap();
+        reports.clear();
+        assert_eq!(stop_port.take_reports(&mut reports), 1);
+        assert_eq!(
+            reports,
+            vec![StopReport {
+                id: id4,
+                progress: StopProgress::Rejected(StopRejected::UnknownPeer),
+            }]
+        );
+    }
+
+    #[test]
+    fn outbound_cancels_are_prioritized_ahead_of_events_and_bounded() {
+        let (_client, server) = UnixStream::pair().unwrap();
+        server.set_nonblocking(true).unwrap();
+        let mut conn = HostConnState::new(server);
+
+        conn.outbound_events.push_back(b"ev-1".to_vec());
+        assert_eq!(conn.enqueue_cancel(STOP_SCOPE_FOCUSED_JOBS, 2), Ok(()));
+        assert_eq!(conn.enqueue_cancel(2, 2), Ok(()));
+        assert_eq!(conn.enqueue_cancel(3, 2), Err(TransportError::QueueFull));
+        assert_eq!(conn.outbound_cancels.len(), 2);
+
+        // Reply still takes precedence ahead of cancel and events.
+        conn.outbound_reply = Some(b"rep-1".to_vec());
+        assert!(prepare_next_write(&mut conn));
+        assert_eq!(conn.write_buf[0], KIND_REPLY);
+        assert_eq!(&conn.write_buf[TRANSPORT_HEADER_LEN..], b"rep-1");
+
+        // Cancel frames are scheduled ahead of normal outbound events.
+        conn.write_offset = conn.write_buf.len();
+        assert!(prepare_next_write(&mut conn));
+        assert_eq!(conn.write_buf[0], KIND_CANCEL);
+        assert_eq!(
+            &conn.write_buf[TRANSPORT_HEADER_LEN..],
+            &STOP_SCOPE_FOCUSED_JOBS.to_le_bytes()
+        );
+
+        conn.write_offset = conn.write_buf.len();
+        assert!(prepare_next_write(&mut conn));
+        assert_eq!(conn.write_buf[0], KIND_CANCEL);
+        assert_eq!(
+            &conn.write_buf[TRANSPORT_HEADER_LEN..],
+            &2_u32.to_le_bytes()
+        );
+
+        conn.write_offset = conn.write_buf.len();
+        assert!(prepare_next_write(&mut conn));
+        assert_eq!(conn.write_buf[0], KIND_EVENT);
+        assert_eq!(&conn.write_buf[TRANSPORT_HEADER_LEN..], b"ev-1");
     }
 }

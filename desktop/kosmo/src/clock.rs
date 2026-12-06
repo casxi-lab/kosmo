@@ -3,9 +3,11 @@
 use std::time::Instant;
 
 use kosmo_sdk::kosmo_jobs::JobClock;
+use kosmo_sdk::kosmo_types::MonoTime;
 
 /// The monotonic clock of the host: nanoseconds since the clock was built.
 /// A fork reads the same clock from the same origin.
+#[derive(Clone)]
 pub(crate) struct HostClock {
     origin: Instant,
 }
@@ -16,6 +18,13 @@ impl HostClock {
         HostClock {
             origin: Instant::now(),
         }
+    }
+
+    /// Elapsed nanoseconds since this clock was created, as a [`MonoTime`].
+    pub(crate) fn now_mono(&self) -> MonoTime {
+        // Saturates after about 584 years.
+        let ns = u64::try_from(self.origin.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        MonoTime::from_nanos(ns)
     }
 }
 
