@@ -21,7 +21,10 @@
 # layout step requires them as they are written here: changing them
 # changes those rules. The layout step also lets no crate other than the
 # kalyx adapter kosmo-math-kalyx, and not the tool workspace xtask, declare
-# the package kalyx; keeps the basic controls kosmo-controls from declaring
+# the package kalyx; lets no crate other than the nested host backend
+# kosmo-server-host, and not the tool workspace xtask, declare the window
+# libraries winit or softbuffer, and lets no crate depend on
+# kosmo-server-host; keeps the basic controls kosmo-controls from declaring
 # a crate whose name starts with kosmo-math-; and keeps kosmo-jobs,
 # kosmo-math-kalyx and the package kalyx out of what the math controls
 # kosmo-math-controls depend on, directly or through the normal and build
@@ -121,8 +124,14 @@ lock-allowlist = "xtask/allowlist.toml"
 # `MonotonicClock` and `kalyx::Context::new`; `threads`, `std::thread` and
 # `thread_local!`; `files`, `std::fs` and `std::path`, without `std::io`,
 # so a crate registered for it alone converts errors of reading files where
-# it reads them. A category never allows more than this, and other
-# categories are added with the first crate registered for them. The
+# it reads them; `local-sockets`, `std::os::unix::net` and the `std::io`
+# error and I/O trait/slice items (`Error`, `ErrorKind`, `Result`, `Read`,
+# `Write`, `IoSlice`, `IoSliceMut`); `shared-memory`, `std::os::fd` and
+# `std::os::unix::io`; `window-library`, `winit` and `softbuffer`;
+# `environment`, `std::env::var` and `std::env::var_os`; and
+# `child-processes`, `std::process::Command`, `Child`, `Stdio` and `id`. A
+# category never allows more than this, and other categories are added with
+# the first crate registered for them. The
 # layout step reads the Rust files under `src/` of each library crate and
 # reports, with file and line, every forbidden item that its categories do
 # not allow; the platform boundary in docs/architecture.md lists the items.
@@ -215,7 +224,7 @@ name = "rustix"
 version = "=1.1.6"
 default-features = false
 features = ["event", "fs", "mm", "net", "std"]
-resolved-features = ["alloc", "event", "fs", "mm", "net", "std"]
+resolved-features = ["alloc", "event", "fs", "mm", "net", "pipe", "process", "shm", "std", "system", "time"]
 
 [[crates.kosmo-server-headless.external]]
 name = "sha2"
@@ -223,6 +232,29 @@ version = "=0.11.1"
 default-features = false
 features = []
 resolved-features = []
+
+[crates.kosmo-server-host]
+path = "display/server-host"
+layer = "D3"
+export = false
+pure-core = false
+publish = false
+same-layer = ["kosmo-server", "kosmo-server-headless"]
+platform = ["window-library", "threads", "real-clock", "arguments", "environment", "exit-code", "child-processes"]
+
+[[crates.kosmo-server-host.external]]
+name = "softbuffer"
+version = "=0.4.8"
+default-features = false
+features = ["x11", "x11-dlopen"]
+resolved-features = ["as-raw-xcb-connection", "bytemuck", "fastrand", "rustix", "tiny-xlib", "x11", "x11-dlopen", "x11rb"]
+
+[[crates.kosmo-server-host.external]]
+name = "winit"
+version = "=0.30.13"
+default-features = false
+features = ["rwh_06", "x11"]
+resolved-features = ["bytemuck", "percent-encoding", "rwh_06", "x11", "x11-dl", "x11rb"]
 
 [crates.kosmo-math-model]
 path = "framework/math-model"

@@ -106,6 +106,52 @@ impl WakeHandle {
     }
 }
 
+/// Unlinks the application socket (`socket_path`) and companion shell socket
+/// (`<socket_path>.shell`), ignoring missing-file errors.
+pub fn unlink_socket_pair(socket_path: &str) {
+    let _ = rustix::fs::unlink(socket_path);
+    let shell_path = format!("{socket_path}.shell");
+    let _ = rustix::fs::unlink(shell_path.as_str());
+}
+
+/// RAII guard that unlinks a server's Unix socket pair (and optional extra
+/// socket paths) on drop.
+#[derive(Debug)]
+pub struct SocketGuard {
+    paths: Vec<String>,
+}
+
+impl SocketGuard {
+    /// Tracks `socket_path` and `<socket_path>.shell` for cleanup on drop.
+    pub fn new(socket_path: impl Into<String>) -> Self {
+        let primary = socket_path.into();
+        let shell = format!("{primary}.shell");
+        Self {
+            paths: vec![primary, shell],
+        }
+    }
+
+    /// Tracks `socket_path`, `<socket_path>.shell`, and one additional socket path.
+    pub fn with_extra(socket_path: impl Into<String>, extra: impl Into<String>) -> Self {
+        let mut guard = Self::new(socket_path);
+        guard.paths.push(extra.into());
+        guard
+    }
+
+    /// Immediately unlinks every tracked path, ignoring errors.
+    pub fn unlink_now(&self) {
+        for path in &self.paths {
+            let _ = rustix::fs::unlink(path.as_str());
+        }
+    }
+}
+
+impl Drop for SocketGuard {
+    fn drop(&mut self) {
+        self.unlink_now();
+    }
+}
+
 struct PendingFd {
     chunk_start: u64,
     chunk_end: u64,

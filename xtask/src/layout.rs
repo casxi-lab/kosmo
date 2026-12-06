@@ -47,6 +47,11 @@ pub const PROGRAM: &str = "kosmo";
 const KALYX: &str = "kalyx";
 /// The kalyx adapter, the only crate that declares a dependency on kalyx.
 const KALYX_ADAPTER: &str = "kosmo-math-kalyx";
+/// The host windowing libraries, which only the nested backend declares.
+const WINDOW_LIBRARIES: [&str; 2] = ["winit", "softbuffer"];
+/// The nested display server backend, the only crate that declares a window
+/// library and a leaf that no crate may depend on.
+const NESTED_BACKEND: &str = "kosmo-server-host";
 /// The basic controls, which depend directly on no crate whose name starts
 /// with [`MATH_PREFIX`].
 const CONTROLS: &str = "kosmo-controls";
@@ -1376,6 +1381,16 @@ fn names_kalyx(dependency: &str, entry: &Value, declared: Option<&Table>) -> boo
     named_package(dependency, entry, declared) == KALYX
 }
 
+/// The window library package that a dependency entry names, if any.
+fn named_window_library<'a>(
+    dependency: &'a str,
+    entry: &'a Value,
+    declared: Option<&'a Table>,
+) -> Option<&'a str> {
+    let package = named_package(dependency, entry, declared);
+    WINDOW_LIBRARIES.iter().copied().find(|&lib| lib == package)
+}
+
 /// The checks of a dependency entry that apply wherever it is written.
 fn check_entry(manifest: &str, kind: &str, name: &str, entry: &Value, problems: &mut Problems) {
     let Some(entry) = entry.as_table() else {
@@ -1700,6 +1715,13 @@ fn check_crate<'a>(
                     kind: kind.clone(),
                     dev,
                 });
+            }
+            if let Some(window_lib) = named_window_library(dependency, entry, declared)
+                && name != NESTED_BACKEND
+            {
+                problems.insert(format!(
+                    "{manifest}: {kind} {dependency}: declares the window library {window_lib}, which only the nested backend {NESTED_BACKEND} may declare"
+                ));
             }
             if name == CONTROLS
                 && named_package(dependency, entry, declared).starts_with(MATH_PREFIX)
@@ -2396,6 +2418,11 @@ fn untokenized(path: &str, (line, error): (usize, String)) -> String {
 /// The rules of the layout table for the edge `from` -> `to`: the first one
 /// it breaks.
 pub fn direction(index: &Index, from: Place, to: Place) -> Option<String> {
+    if to.name == NESTED_BACKEND {
+        return Some(format!(
+            "no crate may depend on the nested backend {NESTED_BACKEND}"
+        ));
+    }
     let (from_workspace, from_entry) = index.workspaces[from.workspace];
     let (to_workspace, _) = index.workspaces[to.workspace];
     let from_layer = index.layer(from);
@@ -2628,6 +2655,11 @@ fn check_tool(
             if names_kalyx(dependency, entry, declared) {
                 problems.insert(format!(
                     "{manifest}: {kind} {dependency}: {ONLY_THE_ADAPTER}"
+                ));
+            }
+            if let Some(window_lib) = named_window_library(dependency, entry, declared) {
+                problems.insert(format!(
+                    "{manifest}: {kind} {dependency}: declares the window library {window_lib}, which only the nested backend {NESTED_BACKEND} may declare"
                 ));
             }
             if entry.get("workspace").and_then(Value::as_bool) == Some(true) {

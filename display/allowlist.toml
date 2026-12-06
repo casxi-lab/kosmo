@@ -9,13 +9,33 @@
 # describes the fields and the rules.
 
 [[package]]
+name = "as-raw-xcb-connection"
+version = "1.0.1"
+source = "crates.io"
+license = "MIT OR Apache-2.0"
+build-script = false
+features = ["alloc", "default"]
+crates = ["kosmo-server-host"]
+
+[[package]]
+name = "bitflags"
+version = "1.3.2"
+source = "crates.io"
+license = "MIT/Apache-2.0"
+build-script = false
+features = ["default"]
+crates = ["kosmo-server-host"]
+duplicate = "winit 0.30.13 pulls bitflags 1.3.2 transitively via macOS core-graphics 0.23.2 while kosmo-server-headless, winit 0.30.13, and softbuffer 0.4.8 resolve bitflags 2.13.2"
+
+[[package]]
 name = "bitflags"
 version = "2.13.2"
 source = "crates.io"
 license = "MIT OR Apache-2.0"
 build-script = false
 features = ["std"]
-crates = ["kosmo-server-headless"]
+crates = ["kosmo-server-headless", "kosmo-server-host"]
+duplicate = "winit 0.30.13 pulls bitflags 1.3.2 transitively via macOS core-graphics 0.23.2 while kosmo-server-headless, winit 0.30.13, and softbuffer 0.4.8 resolve bitflags 2.13.2"
 
 [[package]]
 name = "block-buffer"
@@ -27,13 +47,85 @@ features = []
 crates = ["kosmo-server-headless"]
 
 [[package]]
+name = "block2"
+version = "0.5.1"
+source = "crates.io"
+license = "MIT"
+build-script = false
+features = ["alloc", "default", "std"]
+crates = ["kosmo-server-host"]
+
+[[package]]
+name = "bytemuck"
+version = "1.25.2"
+source = "crates.io"
+license = "Zlib OR Apache-2.0 OR MIT"
+build-script = false
+features = []
+crates = ["kosmo-server-host"]
+
+[[package]]
+name = "calloop"
+version = "0.13.0"
+source = "crates.io"
+license = "MIT"
+build-script = false
+features = []
+crates = ["kosmo-server-host"]
+
+[[package]]
 name = "cfg-if"
 version = "1.0.5"
 source = "crates.io"
 license = "MIT OR Apache-2.0"
 build-script = false
 features = []
-crates = ["kosmo-server-headless"]
+crates = ["kosmo-server-headless", "kosmo-server-host"]
+
+[[package]]
+name = "cfg_aliases"
+version = "0.2.2"
+source = "crates.io"
+license = "MIT"
+build-script = false
+features = []
+crates = ["kosmo-server-host"]
+
+[[package]]
+name = "core-foundation"
+version = "0.9.4"
+source = "crates.io"
+license = "MIT OR Apache-2.0"
+build-script = false
+features = ["default", "link"]
+crates = ["kosmo-server-host"]
+
+[[package]]
+name = "core-foundation-sys"
+version = "0.8.7"
+source = "crates.io"
+license = "MIT OR Apache-2.0"
+build-script = false
+features = ["link"]
+crates = ["kosmo-server-host"]
+
+[[package]]
+name = "core-graphics"
+version = "0.23.2"
+source = "crates.io"
+license = "MIT OR Apache-2.0"
+build-script = false
+features = ["default", "link"]
+crates = ["kosmo-server-host"]
+
+[[package]]
+name = "core-graphics-types"
+version = "0.1.3"
+source = "crates.io"
+license = "MIT OR Apache-2.0"
+build-script = false
+features = ["link"]
+crates = ["kosmo-server-host"]
 
 [[package]]
 name = "cpufeatures"
@@ -54,6 +146,24 @@ features = []
 crates = ["kosmo-server-headless"]
 
 [[package]]
+name = "ctor"
+version = "0.10.1"
+source = "crates.io"
+license = "Apache-2.0 OR MIT"
+build-script = false
+features = ["std"]
+crates = ["kosmo-server-host"]
+
+[[package]]
+name = "cursor-icon"
+version = "1.2.0"
+source = "crates.io"
+license = "MIT OR Apache-2.0 OR Zlib"
+build-script = false
+features = ["alloc", "default", "std"]
+crates = ["kosmo-server-host"]
+
+[[package]]
 name = "digest"
 version = "0.11.3"
 source = "crates.io"
@@ -63,13 +173,104 @@ features = ["block-api", "default"]
 crates = ["kosmo-server-headless"]
 
 [[package]]
+name = "dispatch"
+version = "0.2.0"
+source = "crates.io"
+license = "MIT"
+build-script = false
+features = []
+crates = ["kosmo-server-host"]
+
+[[package]]
+name = "dispatch2"
+version = "0.3.1"
+source = "crates.io"
+license = "Zlib OR Apache-2.0 OR MIT"
+build-script = false
+features = ["alloc", "objc2"]
+crates = ["kosmo-server-host"]
+
+[[package]]
+name = "dlib"
+version = "0.5.3"
+source = "crates.io"
+license = "MIT"
+build-script = false
+features = []
+crates = ["kosmo-server-host"]
+
+[[package]]
+name = "dpi"
+version = "0.1.2"
+source = "crates.io"
+license = "Apache-2.0 AND MIT"
+build-script = false
+features = ["default", "std"]
+crates = ["kosmo-server-host"]
+
+[[package]]
+name = "dtor"
+version = "0.8.1"
+source = "crates.io"
+license = "Apache-2.0 OR MIT"
+build-script = false
+features = ["std"]
+crates = ["kosmo-server-host"]
+
+[[package]]
 name = "errno"
 version = "0.3.14"
 source = "crates.io"
 license = "MIT OR Apache-2.0"
 build-script = false
 features = ["std"]
-crates = ["kosmo-server-headless"]
+crates = ["kosmo-server-headless", "kosmo-server-host"]
+
+[[package]]
+name = "fastrand"
+version = "2.5.0"
+source = "crates.io"
+license = "Apache-2.0 OR MIT"
+build-script = false
+features = ["alloc", "default", "std"]
+crates = ["kosmo-server-host"]
+
+[[package]]
+name = "foreign-types"
+version = "0.5.0"
+source = "crates.io"
+license = "MIT/Apache-2.0"
+build-script = false
+features = ["default", "std"]
+crates = ["kosmo-server-host"]
+
+[[package]]
+name = "foreign-types-macros"
+version = "0.2.4"
+source = "crates.io"
+license = "MIT/Apache-2.0"
+build-script = false
+proc-macro = true
+features = ["std"]
+crates = ["kosmo-server-host"]
+
+[[package]]
+name = "foreign-types-shared"
+version = "0.3.1"
+source = "crates.io"
+license = "MIT/Apache-2.0"
+build-script = false
+features = []
+crates = ["kosmo-server-host"]
+
+[[package]]
+name = "gethostname"
+version = "1.1.0"
+source = "crates.io"
+license = "Apache-2.0"
+build-script = false
+features = []
+crates = ["kosmo-server-host"]
 
 [[package]]
 name = "hybrid-array"
@@ -86,8 +287,17 @@ version = "0.2.191"
 source = "crates.io"
 license = "MIT OR Apache-2.0"
 build-script = true
-features = ["std"]
-crates = ["kosmo-server-headless"]
+features = ["default", "extra_traits", "std"]
+crates = ["kosmo-server-headless", "kosmo-server-host"]
+
+[[package]]
+name = "libloading"
+version = "0.8.9"
+source = "crates.io"
+license = "ISC"
+build-script = false
+features = []
+crates = ["kosmo-server-host"]
 
 [[package]]
 name = "linux-raw-sys"
@@ -95,8 +305,253 @@ version = "0.12.1"
 source = "crates.io"
 license = "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT"
 build-script = false
-features = ["auxvec", "elf", "errno", "general", "if_ether", "ioctl", "net", "netlink", "no_std", "xdp"]
-crates = ["kosmo-server-headless"]
+features = ["auxvec", "elf", "errno", "general", "if_ether", "ioctl", "net", "netlink", "no_std", "prctl", "system", "xdp"]
+crates = ["kosmo-server-headless", "kosmo-server-host"]
+duplicate = "winit 0.30.13 and calloop 0.13.0 pull rustix 0.38.44 (linux-raw-sys 0.4.15) on Linux while kosmo-server-headless, softbuffer 0.4.8, polling 3.12.0, and x11rb 0.13.2 resolve rustix 1.1.6 (linux-raw-sys 0.12.1)"
+
+[[package]]
+name = "linux-raw-sys"
+version = "0.4.15"
+source = "crates.io"
+license = "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT"
+build-script = false
+features = ["elf", "errno", "general", "ioctl", "no_std", "prctl", "system"]
+crates = ["kosmo-server-host"]
+duplicate = "winit 0.30.13 and calloop 0.13.0 pull rustix 0.38.44 (linux-raw-sys 0.4.15) on Linux while kosmo-server-headless, softbuffer 0.4.8, polling 3.12.0, and x11rb 0.13.2 resolve rustix 1.1.6 (linux-raw-sys 0.12.1)"
+
+[[package]]
+name = "log"
+version = "0.4.35"
+source = "crates.io"
+license = "MIT OR Apache-2.0"
+build-script = false
+features = []
+crates = ["kosmo-server-host"]
+
+[[package]]
+name = "objc-sys"
+version = "0.3.5"
+source = "crates.io"
+license = "MIT"
+build-script = true
+links = "objc_0_3"
+features = ["alloc", "std"]
+crates = ["kosmo-server-host"]
+links-exception = "macOS-only transitive dependency of winit 0.30.13; build.rs emits only cargo:rustc-link-lib=dylib=objc against the Apple system libobjc without compiling C code or downloading"
+
+[[package]]
+name = "objc2"
+version = "0.5.3"
+source = "crates.io"
+license = "MIT"
+build-script = false
+features = ["alloc", "default", "relax-sign-encoding", "std"]
+crates = ["kosmo-server-host"]
+duplicate = "winit 0.30.13 depends on objc2 0.5.3 on macOS while softbuffer 0.4.8 depends on objc2 0.6.5"
+
+[[package]]
+name = "objc2"
+version = "0.6.5"
+source = "crates.io"
+license = "MIT"
+build-script = true
+features = ["alloc", "default", "std"]
+crates = ["kosmo-server-host"]
+duplicate = "winit 0.30.13 depends on objc2 0.5.3 on macOS while softbuffer 0.4.8 depends on objc2 0.6.5"
+
+[[package]]
+name = "objc2-app-kit"
+version = "0.2.2"
+source = "crates.io"
+license = "MIT"
+build-script = false
+features = ["NSAppearance", "NSApplication", "NSBitmapImageRep", "NSButton", "NSColor", "NSControl", "NSCursor", "NSDragging", "NSEvent", "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep", "NSMenu", "NSMenuItem", "NSOpenGLView", "NSPasteboard", "NSResponder", "NSRunningApplication", "NSScreen", "NSTextInputClient", "NSTextInputContext", "NSView", "NSWindow", "NSWindowScripting", "NSWindowTabGroup", "alloc", "bitflags", "default", "std"]
+crates = ["kosmo-server-host"]
+
+[[package]]
+name = "objc2-core-data"
+version = "0.2.2"
+source = "crates.io"
+license = "MIT"
+build-script = false
+features = ["alloc", "bitflags", "std"]
+crates = ["kosmo-server-host"]
+
+[[package]]
+name = "objc2-core-foundation"
+version = "0.3.2"
+source = "crates.io"
+license = "Zlib OR Apache-2.0 OR MIT"
+build-script = false
+features = ["CFArray", "CFAttributedString", "CFCGTypes", "CFCalendar", "CFCharacterSet", "CFData", "CFDate", "CFDictionary", "CFError", "CFFileSecurity", "CFLocale", "CFMachPort", "CFMessagePort", "CFRunLoop", "CFSet", "CFStream", "CFURL", "alloc", "bitflags", "objc2", "std"]
+crates = ["kosmo-server-host"]
+
+[[package]]
+name = "objc2-core-graphics"
+version = "0.3.2"
+source = "crates.io"
+license = "Zlib OR Apache-2.0 OR MIT"
+build-script = false
+features = ["CGColorSpace", "CGDataProvider", "CGImage", "alloc", "bitflags", "objc2", "std"]
+crates = ["kosmo-server-host"]
+
+[[package]]
+name = "objc2-core-image"
+version = "0.2.2"
+source = "crates.io"
+license = "MIT"
+build-script = false
+features = ["CIColor", "CIContext", "CIImage", "alloc", "std"]
+crates = ["kosmo-server-host"]
+
+[[package]]
+name = "objc2-encode"
+version = "4.1.0"
+source = "crates.io"
+license = "MIT"
+build-script = false
+features = ["alloc", "std"]
+crates = ["kosmo-server-host"]
+
+[[package]]
+name = "objc2-foundation"
+version = "0.2.2"
+source = "crates.io"
+license = "MIT"
+build-script = false
+features = ["NSArray", "NSAttributedString", "NSBundle", "NSCoder", "NSData", "NSDate", "NSDictionary", "NSDistributedNotificationCenter", "NSEnumerator", "NSError", "NSException", "NSExtensionContext", "NSExtensionRequestHandling", "NSFileWrapper", "NSFormatter", "NSGeometry", "NSItemProvider", "NSKeyValueObserving", "NSLocale", "NSNotification", "NSNull", "NSObjCRuntime", "NSObject", "NSOperation", "NSPathUtilities", "NSProcessInfo", "NSRange", "NSRunLoop", "NSScriptCommand", "NSScriptStandardSuiteCommands", "NSSet", "NSString", "NSThread", "NSURL", "NSUUID", "NSUndoManager", "NSUserActivity", "NSValue", "NSZone", "alloc", "bitflags", "block2", "default", "dispatch", "std"]
+crates = ["kosmo-server-host"]
+duplicate = "winit 0.30.13 depends on objc2-foundation 0.2.2 on macOS while softbuffer 0.4.8 depends on objc2-foundation 0.3.2"
+
+[[package]]
+name = "objc2-foundation"
+version = "0.3.2"
+source = "crates.io"
+license = "MIT"
+build-script = false
+features = ["NSArray", "NSDictionary", "NSGeometry", "NSKeyValueObserving", "NSNull", "NSObject", "NSString", "NSThread", "NSValue", "alloc", "bitflags", "objc2-core-foundation", "std"]
+crates = ["kosmo-server-host"]
+duplicate = "winit 0.30.13 depends on objc2-foundation 0.2.2 on macOS while softbuffer 0.4.8 depends on objc2-foundation 0.3.2"
+
+[[package]]
+name = "objc2-io-surface"
+version = "0.3.2"
+source = "crates.io"
+license = "Zlib OR Apache-2.0 OR MIT"
+build-script = false
+features = ["IOSurfaceRef", "bitflags", "objc2"]
+crates = ["kosmo-server-host"]
+
+[[package]]
+name = "objc2-metal"
+version = "0.2.2"
+source = "crates.io"
+license = "MIT"
+build-script = false
+features = ["MTLCommandQueue", "MTLDevice", "MTLResource", "MTLTexture", "alloc", "bitflags", "std"]
+crates = ["kosmo-server-host"]
+
+[[package]]
+name = "objc2-quartz-core"
+version = "0.2.2"
+source = "crates.io"
+license = "MIT"
+build-script = false
+features = ["CADisplayLink", "CALayer", "CATransform3D", "alloc", "bitflags", "std"]
+crates = ["kosmo-server-host"]
+duplicate = "winit 0.30.13 pulls objc2-quartz-core 0.2.2 via objc2-app-kit 0.2.2 on macOS while softbuffer 0.4.8 depends on objc2-quartz-core 0.3.2"
+
+[[package]]
+name = "objc2-quartz-core"
+version = "0.3.2"
+source = "crates.io"
+license = "Zlib OR Apache-2.0 OR MIT"
+build-script = false
+features = ["CALayer", "CATransaction", "alloc", "bitflags", "objc2-core-foundation", "std"]
+crates = ["kosmo-server-host"]
+duplicate = "winit 0.30.13 pulls objc2-quartz-core 0.2.2 via objc2-app-kit 0.2.2 on macOS while softbuffer 0.4.8 depends on objc2-quartz-core 0.3.2"
+
+[[package]]
+name = "once_cell"
+version = "1.21.4"
+source = "crates.io"
+license = "MIT OR Apache-2.0"
+build-script = false
+features = ["alloc", "default", "race", "std"]
+crates = ["kosmo-server-host"]
+
+[[package]]
+name = "percent-encoding"
+version = "2.3.2"
+source = "crates.io"
+license = "MIT OR Apache-2.0"
+build-script = false
+features = ["alloc", "default", "std"]
+crates = ["kosmo-server-host"]
+
+[[package]]
+name = "pin-project-lite"
+version = "0.2.19"
+source = "crates.io"
+license = "Apache-2.0 OR MIT"
+build-script = false
+features = []
+crates = ["kosmo-server-host"]
+
+[[package]]
+name = "pkg-config"
+version = "0.3.34"
+source = "crates.io"
+license = "MIT OR Apache-2.0"
+build-script = false
+features = []
+crates = ["kosmo-server-host"]
+
+[[package]]
+name = "polling"
+version = "3.12.0"
+source = "crates.io"
+license = "Apache-2.0 OR MIT"
+build-script = false
+features = []
+crates = ["kosmo-server-host"]
+
+[[package]]
+name = "proc-macro2"
+version = "1.0.107"
+source = "crates.io"
+license = "MIT OR Apache-2.0"
+build-script = true
+features = ["default", "proc-macro"]
+crates = ["kosmo-server-host"]
+
+[[package]]
+name = "quote"
+version = "1.0.47"
+source = "crates.io"
+license = "MIT OR Apache-2.0"
+build-script = true
+features = ["default", "proc-macro"]
+crates = ["kosmo-server-host"]
+
+[[package]]
+name = "raw-window-handle"
+version = "0.6.2"
+source = "crates.io"
+license = "MIT OR Apache-2.0 OR Zlib"
+build-script = false
+features = ["alloc", "std"]
+crates = ["kosmo-server-host"]
+
+[[package]]
+name = "rustix"
+version = "0.38.44"
+source = "crates.io"
+license = "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT"
+build-script = true
+features = ["alloc", "event", "fs", "libc-extra-traits", "pipe", "process", "std", "system", "thread"]
+crates = ["kosmo-server-host"]
+duplicate = "winit 0.30.13 and calloop 0.13.0 depend on rustix 0.38.44 on Linux while kosmo-server-headless, softbuffer 0.4.8, polling 3.12.0, and x11rb 0.13.2 resolve rustix 1.1.6"
 
 [[package]]
 name = "rustix"
@@ -104,8 +559,27 @@ version = "1.1.6"
 source = "crates.io"
 license = "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT"
 build-script = true
-features = ["alloc", "event", "fs", "mm", "net", "std"]
-crates = ["kosmo-server-headless"]
+features = ["alloc", "event", "fs", "mm", "net", "pipe", "process", "shm", "std", "system", "time"]
+crates = ["kosmo-server-headless", "kosmo-server-host"]
+duplicate = "winit 0.30.13 and calloop 0.13.0 depend on rustix 0.38.44 on Linux while kosmo-server-headless, softbuffer 0.4.8, polling 3.12.0, and x11rb 0.13.2 resolve rustix 1.1.6"
+
+[[package]]
+name = "serde"
+version = "1.0.229"
+source = "crates.io"
+license = "MIT OR Apache-2.0"
+build-script = true
+features = ["std"]
+crates = ["kosmo-server-host"]
+
+[[package]]
+name = "serde_core"
+version = "1.0.229"
+source = "crates.io"
+license = "MIT OR Apache-2.0"
+build-script = true
+features = ["alloc", "result", "std"]
+crates = ["kosmo-server-host"]
 
 [[package]]
 name = "sha2"
@@ -117,6 +591,100 @@ features = []
 crates = ["kosmo-server-headless"]
 
 [[package]]
+name = "slab"
+version = "0.4.12"
+source = "crates.io"
+license = "MIT"
+build-script = false
+features = ["default", "std"]
+crates = ["kosmo-server-host"]
+
+[[package]]
+name = "smol_str"
+version = "0.2.2"
+source = "crates.io"
+license = "MIT OR Apache-2.0"
+build-script = false
+features = ["default", "std"]
+crates = ["kosmo-server-host"]
+
+[[package]]
+name = "softbuffer"
+version = "0.4.8"
+source = "crates.io"
+license = "MIT OR Apache-2.0"
+build-script = false
+features = ["as-raw-xcb-connection", "bytemuck", "fastrand", "rustix", "tiny-xlib", "x11", "x11-dlopen", "x11rb"]
+crates = ["kosmo-server-host"]
+
+[[package]]
+name = "syn"
+version = "2.0.119"
+source = "crates.io"
+license = "MIT OR Apache-2.0"
+build-script = false
+features = ["clone-impls", "default", "derive", "extra-traits", "full", "parsing", "printing", "proc-macro"]
+crates = ["kosmo-server-host"]
+duplicate = "thiserror-impl 1.0.69 on Linux requires syn 2.x while foreign-types-macros 0.2.4 on macOS requires syn 3.0.10"
+
+[[package]]
+name = "syn"
+version = "3.0.10"
+source = "crates.io"
+license = "MIT OR Apache-2.0"
+build-script = false
+features = ["clone-impls", "default", "derive", "extra-traits", "full", "parsing", "printing", "proc-macro", "visit", "visit-mut"]
+crates = ["kosmo-server-host"]
+duplicate = "thiserror-impl 1.0.69 on Linux requires syn 2.x while foreign-types-macros 0.2.4 on macOS requires syn 3.0.10"
+
+[[package]]
+name = "thiserror"
+version = "1.0.69"
+source = "crates.io"
+license = "MIT OR Apache-2.0"
+build-script = true
+features = []
+crates = ["kosmo-server-host"]
+
+[[package]]
+name = "thiserror-impl"
+version = "1.0.69"
+source = "crates.io"
+license = "MIT OR Apache-2.0"
+build-script = false
+proc-macro = true
+features = []
+crates = ["kosmo-server-host"]
+
+[[package]]
+name = "tiny-xlib"
+version = "0.2.5"
+source = "crates.io"
+license = "MIT OR Apache-2.0 OR Zlib"
+build-script = true
+features = ["default", "dlopen", "libloading", "tracing"]
+crates = ["kosmo-server-host"]
+native-code-exception = "Linux X11 transitive dependency of softbuffer 0.4.8 with x11-dlopen; build.rs queries pkg-config only for an optional libdir hint without compiling or linking native X11 libraries"
+
+[[package]]
+name = "tracing"
+version = "0.1.44"
+source = "crates.io"
+license = "MIT"
+build-script = false
+features = []
+crates = ["kosmo-server-host"]
+
+[[package]]
+name = "tracing-core"
+version = "0.1.36"
+source = "crates.io"
+license = "MIT"
+build-script = false
+features = []
+crates = ["kosmo-server-host"]
+
+[[package]]
 name = "typenum"
 version = "1.20.1"
 source = "crates.io"
@@ -124,3 +692,95 @@ license = "MIT OR Apache-2.0"
 build-script = false
 features = ["const-generics"]
 crates = ["kosmo-server-headless"]
+
+[[package]]
+name = "unicode-ident"
+version = "1.0.27"
+source = "crates.io"
+license = "(MIT OR Apache-2.0) AND Unicode-3.0"
+build-script = false
+features = []
+crates = ["kosmo-server-host"]
+
+[[package]]
+name = "winit"
+version = "0.30.13"
+source = "crates.io"
+license = "Apache-2.0"
+build-script = true
+features = ["bytemuck", "percent-encoding", "rwh_06", "x11", "x11-dl", "x11rb"]
+crates = ["kosmo-server-host"]
+
+[[package]]
+name = "x11-dl"
+version = "2.21.0"
+source = "crates.io"
+license = "MIT"
+build-script = true
+features = []
+crates = ["kosmo-server-host"]
+native-code-exception = "Linux X11 transitive dependency of winit 0.30.13; build.rs queries pkg-config only for an optional libdir hint and links libdl for runtime dlopen without compiling native code or requiring X11 development headers"
+
+[[package]]
+name = "x11rb"
+version = "0.13.2"
+source = "crates.io"
+license = "MIT OR Apache-2.0"
+build-script = false
+features = ["allow-unsafe-code", "as-raw-xcb-connection", "dl-libxcb", "libc", "libloading", "once_cell", "randr", "render", "resource_manager", "shape", "shm", "xfixes", "xinput", "xkb"]
+crates = ["kosmo-server-host"]
+
+[[package]]
+name = "x11rb-protocol"
+version = "0.13.2"
+source = "crates.io"
+license = "MIT OR Apache-2.0"
+build-script = false
+features = ["randr", "render", "resource_manager", "shape", "shm", "std", "xfixes", "xinput", "xkb"]
+crates = ["kosmo-server-host"]
+
+[[package]]
+name = "xkbcommon-dl"
+version = "0.4.2"
+source = "crates.io"
+license = "MIT"
+build-script = false
+features = ["x11"]
+crates = ["kosmo-server-host"]
+
+[[package]]
+name = "xkeysym"
+version = "0.2.1"
+source = "crates.io"
+license = "MIT OR Apache-2.0 OR Zlib"
+build-script = false
+features = []
+crates = ["kosmo-server-host"]
+
+[[license-exception]]
+name = "bitflags"
+version = "1.3.2"
+license = "MIT/Apache-2.0"
+reading = "MIT OR Apache-2.0"
+reason = "Legacy crates.io slash syntax for MIT OR Apache-2.0 on macOS transitive dependency of winit 0.30.13"
+
+[[license-exception]]
+name = "foreign-types"
+version = "0.5.0"
+license = "MIT/Apache-2.0"
+reading = "MIT OR Apache-2.0"
+reason = "Legacy crates.io slash syntax for MIT OR Apache-2.0 on macOS transitive dependency of winit 0.30.13"
+
+[[license-exception]]
+name = "foreign-types-macros"
+version = "0.2.4"
+license = "MIT/Apache-2.0"
+reading = "MIT OR Apache-2.0"
+reason = "Legacy crates.io slash syntax for MIT OR Apache-2.0 on macOS transitive dependency of winit 0.30.13"
+
+[[license-exception]]
+name = "foreign-types-shared"
+version = "0.3.1"
+license = "MIT/Apache-2.0"
+reading = "MIT OR Apache-2.0"
+reason = "Legacy crates.io slash syntax for MIT OR Apache-2.0 on macOS transitive dependency of winit 0.30.13"

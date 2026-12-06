@@ -44,11 +44,17 @@ pub enum Category {
     LocalSockets,
     /// Shared memory descriptors and file descriptor ownership.
     SharedMemory,
+    /// Host windowing and presentation libraries (`winit`, `softbuffer`).
+    WindowLibrary,
+    /// Process environment variables (`std::env::var`, `std::env::var_os`).
+    Environment,
+    /// Child process spawning and process identifier (`std::process::Command`, `Child`, `Stdio`, `id`).
+    ChildProcesses,
 }
 
 impl Category {
     /// Every category, in the order of the table's comments.
-    pub const ALL: [Category; 8] = [
+    pub const ALL: [Category; 11] = [
         Category::StandardStreams,
         Category::Arguments,
         Category::ExitCode,
@@ -57,6 +63,9 @@ impl Category {
         Category::Files,
         Category::LocalSockets,
         Category::SharedMemory,
+        Category::WindowLibrary,
+        Category::Environment,
+        Category::ChildProcesses,
     ];
 
     /// The name that the table uses.
@@ -70,6 +79,9 @@ impl Category {
             Category::Files => "files",
             Category::LocalSockets => "local-sockets",
             Category::SharedMemory => "shared-memory",
+            Category::WindowLibrary => "window-library",
+            Category::Environment => "environment",
+            Category::ChildProcesses => "child-processes",
         }
     }
 
@@ -134,6 +146,9 @@ const THREADS: &[Category] = &[Category::Threads];
 const FILES: &[Category] = &[Category::Files];
 const LOCAL_SOCKETS: &[Category] = &[Category::LocalSockets];
 const SHARED_MEMORY: &[Category] = &[Category::SharedMemory];
+const WINDOW_LIBRARY: &[Category] = &[Category::WindowLibrary];
+const ENVIRONMENT: &[Category] = &[Category::Environment];
+const CHILD_PROCESSES: &[Category] = &[Category::ChildProcesses];
 const STREAMS_OR_SOCKETS: &[Category] = &[Category::StandardStreams, Category::LocalSockets];
 
 /// The forbidden items of a core library, as the platform boundary in
@@ -144,7 +159,7 @@ const STREAMS_OR_SOCKETS: &[Category] = &[Category::StandardStreams, Category::L
 /// kalyx 0.1.0 make public, and kalyx's `MonotonicClock` also under the
 /// crate root, as the platform boundary names it; the macros' paths
 /// through `std::prelude` are read as their paths from the crate root.
-const ITEMS: [Item; 41] = [
+const ITEMS: [Item; 49] = [
     path(&["std", "fs"], FILES),
     path(&["std", "path"], FILES),
     path(&["std", "ffi", "OsStr"], ARGUMENTS),
@@ -159,11 +174,17 @@ const ITEMS: [Item; 41] = [
     path(&["std", "process"], &[]),
     path(&["std", "process", "ExitCode"], EXIT_CODE),
     path(&["std", "process", "exit"], EXIT_CODE),
+    path(&["std", "process", "Command"], CHILD_PROCESSES),
+    path(&["std", "process", "Child"], CHILD_PROCESSES),
+    path(&["std", "process", "Stdio"], CHILD_PROCESSES),
+    path(&["std", "process", "id"], CHILD_PROCESSES),
     path(&["std", "env"], &[]),
     path(&["std", "env", "args"], ARGUMENTS),
     path(&["std", "env", "args_os"], ARGUMENTS),
     path(&["std", "env", "Args"], ARGUMENTS),
     path(&["std", "env", "ArgsOs"], ARGUMENTS),
+    path(&["std", "env", "var"], ENVIRONMENT),
+    path(&["std", "env", "var_os"], ENVIRONMENT),
     path(&["std", "thread"], THREADS),
     path(&["std", "time", "Instant"], REAL_CLOCK),
     path(&["std", "time", "SystemTime"], REAL_CLOCK),
@@ -180,6 +201,8 @@ const ITEMS: [Item; 41] = [
     path(&["kalyx", "context", "MonotonicClock"], REAL_CLOCK),
     path(&["kalyx", "Context", "new"], REAL_CLOCK),
     path(&["kalyx", "context", "Context", "new"], REAL_CLOCK),
+    path(&["winit"], WINDOW_LIBRARY),
+    path(&["softbuffer"], WINDOW_LIBRARY),
     called(&["std", "print"], STANDARD_STREAMS),
     called(&["std", "println"], STANDARD_STREAMS),
     called(&["std", "eprint"], STANDARD_STREAMS),
@@ -190,7 +213,7 @@ const ITEMS: [Item; 41] = [
 
 /// The crates whose paths the scan follows when a path starts with their
 /// name.
-const CRATES: [&str; 2] = ["std", "kalyx"];
+const CRATES: [&str; 4] = ["std", "kalyx", "winit", "softbuffer"];
 
 /// The first segments of paths to items of the crate itself.
 const LOCAL: [&str; 4] = ["crate", "self", "super", "Self"];
@@ -1215,6 +1238,57 @@ mod tests {
     }
 
     #[test]
+    fn window_library_environment_and_child_processes_allow_only_their_items() {
+        let win_code = "use winit::keyboard::KeyCode;\nuse softbuffer::Context;\nfn f() {\n    let _ = KeyCode::KeyA;\n    let _ = Context::new;\n}\n";
+        assert_eq!(hits(win_code, &[Category::WindowLibrary]), []);
+        assert_eq!(
+            hits(win_code, &[]),
+            [
+                at(1, "winit"),
+                at(2, "softbuffer"),
+                at(4, "winit"),
+                at(5, "softbuffer"),
+            ]
+        );
+
+        let env_code = "fn f() {\n    let _ = std::env::var(\"X\");\n    let _ = std::env::var_os(\"Y\");\n}\n";
+        assert_eq!(hits(env_code, &[Category::Environment]), []);
+        assert_eq!(
+            hits(env_code, &[Category::Arguments]),
+            [at(2, "std::env::var"), at(3, "std::env::var_os")]
+        );
+        assert_eq!(
+            hits(
+                "fn f() {\n    let _ = std::env::vars();\n}\n",
+                &[Category::Environment]
+            ),
+            [at(2, "std::env")]
+        );
+
+        let proc_code = "use std::process::{Child, Command, Stdio};\nfn f() {\n    let _ = std::process::id();\n    let _: Option<(Command, Child, Stdio)> = None;\n}\n";
+        assert_eq!(hits(proc_code, &[Category::ChildProcesses]), []);
+        assert_eq!(
+            hits(proc_code, &[Category::ExitCode]),
+            [
+                at(1, "std::process::Child"),
+                at(1, "std::process::Command"),
+                at(1, "std::process::Stdio"),
+                at(3, "std::process::id"),
+                at(4, "std::process::Child"),
+                at(4, "std::process::Command"),
+                at(4, "std::process::Stdio"),
+            ]
+        );
+        assert_eq!(
+            hits(
+                "fn f() {\n    std::process::exit(1);\n    std::process::abort();\n}\n",
+                &[Category::ChildProcesses]
+            ),
+            [at(2, "std::process::exit"), at(3, "std::process")]
+        );
+    }
+
+    #[test]
     fn the_longest_item_decides() {
         let path = |text: &str| text.split("::").map(str::to_string).collect::<Vec<_>>();
         let shown = |text: &str| item_of_path(&ITEMS, &path(text)).map(Item::shown);
@@ -1321,7 +1395,7 @@ mod tests {
             hits(text, &[]),
             [
                 at(1, "std::fs"),
-                at(2, "std::env"),
+                at(2, "std::env::var"),
                 at(4, "std::path"),
                 at(5, "std::io::Write"),
                 at(6, "std::io::Read")
@@ -1404,7 +1478,7 @@ mod tests {
             [
                 at(1, "std::fs"),
                 at(4, "std::fs"),
-                at(5, "std::env"),
+                at(5, "std::env::var"),
                 at(10, "kalyx::Context::new")
             ]
         );
@@ -1435,7 +1509,7 @@ mod tests {
         let text = "pub fn f(n: usize) -> bool {\n    n > ::std::env::args().count()\n}\npub fn g(n: u32) -> u32 {\n    n >> ::std::process::id()\n}\n";
         assert_eq!(
             hits(text, &[]),
-            [at(2, "std::env::args"), at(5, "std::process")]
+            [at(2, "std::env::args"), at(5, "std::process::id")]
         );
     }
 

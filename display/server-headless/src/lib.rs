@@ -20,8 +20,8 @@ pub use host::{
 };
 pub use host_mmap::{MmapReject, ReadOnlyMapping};
 pub use host_transport::{
-    DEFAULT_HOST_MAX_PEERS, HostMemory, HostServerHost, HostServerTransport, TRANSPORT_HEADER_LEN,
-    WakeHandle, host_policy_table,
+    DEFAULT_HOST_MAX_PEERS, HostMemory, HostServerHost, HostServerTransport, SocketGuard,
+    TRANSPORT_HEADER_LEN, WakeHandle, host_policy_table, unlink_socket_pair,
 };
 pub use pixels::{PixelDigest, format_code, format_name, format_named};
 pub use policy::FullscreenPolicy;
