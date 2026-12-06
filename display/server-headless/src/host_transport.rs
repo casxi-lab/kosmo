@@ -108,7 +108,7 @@ impl WakeHandle {
 
 struct PendingFd {
     chunk_start: u64,
-    _chunk_end: u64,
+    chunk_end: u64,
     fd: OwnedFd,
 }
 
@@ -628,7 +628,7 @@ fn read_and_parse_conn(c: &mut HostConnState, inbound_queued_capacity: usize) ->
                         for fd in fds {
                             c.pending_fds.push_back(PendingFd {
                                 chunk_start,
-                                _chunk_end: chunk_end,
+                                chunk_end,
                                 fd,
                             });
                         }
@@ -676,17 +676,28 @@ fn read_and_parse_conn(c: &mut HostConnState, inbound_queued_capacity: usize) ->
             break;
         }
 
-        let frame_end = c
-            .bytes_parsed
-            .saturating_add(u64::try_from(total_len).unwrap_or(u64::MAX));
+        let frame_start = c.bytes_parsed;
+        let frame_end = frame_start.saturating_add(u64::try_from(total_len).unwrap_or(u64::MAX));
+        if c.pending_fds
+            .front()
+            .is_some_and(|pfd| pfd.chunk_end <= frame_start)
+        {
+            c.peer_closed = true;
+            c.clear_inbound();
+            break;
+        }
+
+        let expects_fd = kind == KIND_CALL && flags == FLAG_HAS_FD;
         let mut frame_fds = Vec::new();
-        while let Some(front) = c.pending_fds.front() {
-            if front.chunk_start < frame_end {
-                if let Some(pfd) = c.pending_fds.pop_front() {
-                    frame_fds.push(pfd.fd);
+        if expects_fd {
+            while let Some(front) = c.pending_fds.front() {
+                if front.chunk_start < frame_end && frame_start < front.chunk_end {
+                    if let Some(pfd) = c.pending_fds.pop_front() {
+                        frame_fds.push(pfd.fd);
+                    }
+                } else {
+                    break;
                 }
-            } else {
-                break;
             }
         }
 
@@ -740,6 +751,15 @@ fn read_and_parse_conn(c: &mut HostConnState, inbound_queued_capacity: usize) ->
                 break;
             }
             _ => {}
+        }
+
+        if c.pending_fds
+            .front()
+            .is_some_and(|pfd| pfd.chunk_end <= c.bytes_parsed)
+        {
+            c.peer_closed = true;
+            c.clear_inbound();
+            break;
         }
     }
 

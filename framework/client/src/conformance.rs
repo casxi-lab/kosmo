@@ -169,6 +169,7 @@ impl ConformanceRig for ChannelRig {
 
 struct MockPendingFd {
     chunk_start: u64,
+    chunk_end: u64,
     fd: OwnedFd,
 }
 
@@ -228,9 +229,13 @@ impl HostMockServer {
                             .bytes_received
                             .saturating_add(u64::try_from(chunk.len()).unwrap_or(u64::MAX));
                     }
+                    let chunk_end = self.bytes_received;
                     for fd in fds.drain(..) {
-                        self.pending_fds
-                            .push_back(MockPendingFd { chunk_start, fd });
+                        self.pending_fds.push_back(MockPendingFd {
+                            chunk_start,
+                            chunk_end,
+                            fd,
+                        });
                     }
                 }
                 Ok(None) => break,
@@ -258,17 +263,27 @@ impl HostMockServer {
             if self.read_buf.len() < total_len {
                 break;
             }
-            let frame_end = self
-                .bytes_parsed
-                .saturating_add(u64::try_from(total_len).unwrap_or(u64::MAX));
+            let frame_start = self.bytes_parsed;
+            let frame_end =
+                frame_start.saturating_add(u64::try_from(total_len).unwrap_or(u64::MAX));
+            if self
+                .pending_fds
+                .front()
+                .is_some_and(|pfd| pfd.chunk_end <= frame_start)
+            {
+                self.peer_closed = true;
+                break;
+            }
             let mut frame_fds = Vec::new();
-            while let Some(front) = self.pending_fds.front() {
-                if front.chunk_start < frame_end {
-                    if let Some(pfd) = self.pending_fds.pop_front() {
-                        frame_fds.push(pfd.fd);
+            if kind == KIND_CALL && flags == FLAG_HAS_FD {
+                while let Some(front) = self.pending_fds.front() {
+                    if front.chunk_start < frame_end && frame_start < front.chunk_end {
+                        if let Some(pfd) = self.pending_fds.pop_front() {
+                            frame_fds.push(pfd.fd);
+                        }
+                    } else {
+                        break;
                     }
-                } else {
-                    break;
                 }
             }
             let payload = self.read_buf[HEADER_LEN..total_len].to_vec();
@@ -304,6 +319,14 @@ impl HostMockServer {
                     break;
                 }
                 _ => {}
+            }
+            if self
+                .pending_fds
+                .front()
+                .is_some_and(|pfd| pfd.chunk_end <= self.bytes_parsed)
+            {
+                self.peer_closed = true;
+                break;
             }
         }
     }
