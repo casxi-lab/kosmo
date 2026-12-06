@@ -1383,7 +1383,8 @@ following the paragraph of the architecture that it links:
 ### Call probes
 
 A test of call relations checks that what it runs reaches a fixed list of
-public entries. It does so with the call probes of `kosmo-testkit`:
+public entries. It does so with the call probes of `kosmo-testkit` (in
+`framework/` and `desktop/`) and `kosmo-compositor` (in `display/`):
 statements at the start of the entries that record their names when a test
 build turns them on. kosmo uses no coverage tools, neither
 `-C instrument-coverage` nor coverage packages.
@@ -1519,13 +1520,15 @@ build turns them on. kosmo uses no coverage tools, neither
   exactly the workspaces that have members with the feature `call-probes`
   and, in each, the `call-probes` of exactly the members that have one.
   The other commands of the step build no probe code. The pass builds
-  again the crates whose features it changes, in `framework/`
-  `kosmo-testkit`, `kosmo-render`, `kosmo-text`, `kosmo-ui` and the crates
-  that depend on them, and in `desktop/` these crates and the headless
-  backend with its test hooks, the facade and the crates of `desktop/`,
-  and runs every test of the workspace again, so its time adds to the
-  check; the receipt records it as `<workspace>_call-probes_ms` in both
-  steps.
+  again the crates whose features it changes — in `display/`
+  `kosmo-compositor`, `kosmo-server`, `kosmo-server-headless`, and the
+  crates that depend on them, in `framework/` `kosmo-testkit`,
+  `kosmo-render`, `kosmo-text`, `kosmo-client`, `kosmo-ui`,
+  `kosmo-backend-display`, and the crates that depend on them, and in
+  `desktop/` these framework crates together with both backends with their
+  test hooks, the facade, and the crates of `desktop/` — and runs every
+  test of the workspace again, so its time adds to the check; the receipt
+  records it as `<workspace>_call-probes_ms` in both steps.
 
 The hosted check took these times, in milliseconds, as the receipts of its
 runs record them: the ten steps together, the test command of `framework/`

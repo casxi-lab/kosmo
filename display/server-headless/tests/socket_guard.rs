@@ -1,4 +1,5 @@
-//! Direct tests for [`SocketGuard`] and [`unlink_socket_pair`].
+//! Direct tests for [`SocketGuard`], [`unlink_socket_pair`], `HostStopPort`,
+//! and step-mode `CMD_GET_PROBES`.
 
 use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -345,6 +346,7 @@ fn step_mode_get_probes_reflects_call_probes_feature() {
         );
         let mut sorted = after_step.clone();
         sorted.sort();
+        sorted.dedup();
         assert_eq!(after_step, sorted);
     }
 

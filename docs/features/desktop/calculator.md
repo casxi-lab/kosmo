@@ -364,9 +364,12 @@ records do not depend on the host that runs the check.
 The tests are in `desktop/calc`: the unit tests in the `tests` modules under
 `src/` (named here with their module, such as `app::tests::…`), the
 examples of the crate documentation, and the integration tests in `tests/`
-(named with their file), which run event scripts on the headless backend
+(named with their file), which run event scripts on the headless backend or
+over `DisplayBackend` against the step-mode `kosmo-server-headless` binary
 with the controllable backend of the job layer. The tests of `kosmo calc`
-are in `desktop/kosmo`. No test sleeps or reads the wall clock.
+are in `desktop/kosmo`. No test sleeps; event scripts run against virtual
+clocks, and the cross-process server tests read `Instant` only to bound
+subprocess startup and shutdown timeouts.
 
 1. A new calculator shows an empty line with the operation `eval`, no
    result and no history, and `kosmo calc` writes that view model record

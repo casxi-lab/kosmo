@@ -96,6 +96,19 @@ const CLIENT_FRAMEWORK_ENTRIES: [&str; 6] = [
     "kosmo-ui::run_round",
 ];
 
+/// All 8 client-side call probes (2 display-stack + 6 framework), in
+/// lexicographical order.
+const ALL_CLIENT_ENTRIES: [&str; 8] = [
+    "kosmo-backend-display::present",
+    "kosmo-client::call",
+    "kosmo-render::finish",
+    "kosmo-render::render",
+    "kosmo-text::prepare",
+    "kosmo-ui::deliver",
+    "kosmo-ui::finish_with",
+    "kosmo-ui::run_round",
+];
+
 /// What the calculator shows at the checkpoint: the derivative of `x^2`
 /// in the result view and in the entry of its job.
 const VIEW: [&str; 5] = [
@@ -281,7 +294,14 @@ impl ChildGuard {
                 }
             }
         }
-        server.ctrl = Some(ctrl_stream.expect("timed out connecting to server control socket"));
+        let ctrl_stream = ctrl_stream.expect("timed out connecting to server control socket");
+        ctrl_stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .expect("set control socket read timeout");
+        ctrl_stream
+            .set_write_timeout(Some(Duration::from_secs(10)))
+            .expect("set control socket write timeout");
+        server.ctrl = Some(ctrl_stream);
         server
     }
 
@@ -553,9 +573,13 @@ fn drive_quiescent(server: &Arc<Mutex<ChildGuard>>, client: &mut ClientHarness) 
 
 #[test]
 fn a_calculation_over_the_display_server_reaches_all_twelve_display_probes() {
-    // 1. Before running, neither client display probes nor server probes are recorded.
-    let before = probes::check(&CLIENT_DISPLAY_ENTRIES).unwrap_err();
-    assert_eq!(before.entries, CLIENT_DISPLAY_ENTRIES);
+    // 1. Before running, neither client probes nor server probes are recorded.
+    assert!(
+        probes::recorded().is_empty(),
+        "client process must start with no recorded probes"
+    );
+    let before = probes::check(&ALL_CLIENT_ENTRIES).unwrap_err();
+    assert_eq!(before.entries, ALL_CLIENT_ENTRIES);
 
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/scripts/calls.script");
     let script = Script::read(&path).expect("read calls.script");
@@ -647,13 +671,18 @@ fn a_calculation_over_the_display_server_reaches_all_twelve_display_probes() {
     assert_eq!(server_probes, SERVER_DISPLAY_ENTRIES);
     assert!(srv.lock().unwrap().stop().success());
 
-    // 4. Verify the 2 client display probes, all 12 combined, and the 6 framework probes.
+    // 4. Verify the 8 client probes (2 display + 6 framework) and all 12
+    //    display-stack probes combined.
     assert_eq!(probes::check(&CLIENT_DISPLAY_ENTRIES), Ok(()));
     assert_eq!(probes::check(&CLIENT_FRAMEWORK_ENTRIES), Ok(()));
+    let client_probes = probes::recorded();
+    assert_eq!(client_probes, ALL_CLIENT_ENTRIES);
 
     let mut combined: BTreeSet<String> = server_probes.into_iter().collect();
-    for entry in CLIENT_DISPLAY_ENTRIES {
-        combined.insert(entry.to_owned());
+    for entry in client_probes {
+        if CLIENT_DISPLAY_ENTRIES.contains(&entry) {
+            combined.insert(entry.to_owned());
+        }
     }
     let combined_vec: Vec<String> = combined.into_iter().collect();
     assert_eq!(combined_vec, ALL_DISPLAY_ENTRIES);
