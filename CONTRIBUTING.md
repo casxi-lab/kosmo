@@ -1255,8 +1255,10 @@ interaction with the shell. Test errors, cancellation and resource limits
 beside the successful paths.
 
 Fuzz tests and bounded exhaustive tests (including the fixed-seed protocol
-fuzz tests in `display/proto/tests/fuzz_zero_alloc.rs` and the protocol
-conformance suite in `kosmo-proto-conformance`) take their number of cases
+fuzz tests in `display/proto/tests/fuzz_zero_alloc.rs`, the protocol
+conformance suite in `kosmo-proto-conformance`, and the server inbound fuzz
+constants `FUZZ_INBOUND_RANDOM` and `FUZZ_INBOUND_MUTATED` in
+`display/server/tests/d3_inbound_fuzz.rs`) take their number of cases
 from named constants, so that a count can be lowered in one place when the
 check comes close to its time budget.
 

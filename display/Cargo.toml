@@ -12,6 +12,7 @@ members = [
     "surface",
     "compositor",
     "server",
+    "server-headless",
 ]
 
 [workspace.package]
@@ -29,6 +30,8 @@ kosmo-focus = { path = "focus", version = "=0.1.0" }
 kosmo-surface = { path = "surface", version = "=0.1.0" }
 kosmo-compositor = { path = "compositor", version = "=0.1.0" }
 kosmo-server = { path = "server", version = "=0.1.0" }
+kosmo-server-headless = { path = "server-headless", version = "=0.1.0" }
+sha2 = { version = "=0.11.1", default-features = false }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
