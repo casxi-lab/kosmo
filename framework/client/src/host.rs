@@ -474,7 +474,6 @@ impl ClientTransport for HostClientTransport {
             return Err(TransportError::Closed);
         }
         if !self.inbound_events.is_empty() {
-            self.cancel_received = false;
             let _ = self.try_send_client_ack_if_needed();
             return Ok(WaitEnd::Events);
         }
@@ -483,7 +482,6 @@ impl ClientTransport for HostClientTransport {
             return Err(TransportError::Closed);
         }
         if !self.inbound_events.is_empty() {
-            self.cancel_received = false;
             let _ = self.try_send_client_ack_if_needed();
             return Ok(WaitEnd::Events);
         }
@@ -506,7 +504,6 @@ impl ClientTransport for HostClientTransport {
                 return Err(TransportError::Closed);
             }
             if !self.inbound_events.is_empty() {
-                self.cancel_received = false;
                 return Ok(WaitEnd::Events);
             }
             if self.cancel_received {
@@ -535,7 +532,6 @@ impl ClientTransport for HostClientTransport {
                         return Err(TransportError::Closed);
                     }
                     if !self.inbound_events.is_empty() {
-                        self.cancel_received = false;
                         return Ok(WaitEnd::Events);
                     }
                     if self.cancel_received {
@@ -586,5 +582,123 @@ impl ClientTransport for HostClientTransport {
             return Err(TransportError::InvalidMemory);
         }
         Ok(mem.mapping.as_slice_mut())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+
+    use kosmo_proto::{Event, FormatSet, InterfaceList, ObjectId, encode_event};
+    use kosmo_types::{Epoch, PixelFormat};
+
+    use super::*;
+    use crate::session::ClientSession;
+
+    fn send_coalesced_frames(server: &UnixStream, frames: &[(u8, &[u8])]) {
+        let mut bytes = Vec::new();
+        for &(kind, payload) in frames {
+            let hdr = HostClientTransport::encode_header(kind, 0, payload.len(), 0);
+            bytes.extend_from_slice(&hdr);
+            bytes.extend_from_slice(payload);
+        }
+        let first_hdr: [u8; 12] = bytes[..12].try_into().unwrap();
+        send_frame_msg(server.as_fd(), &first_hdr, &bytes[12..], None, Some(1_000)).unwrap();
+    }
+
+    #[test]
+    fn coalesced_event_and_cancel_wakes_followup_wait_and_resets() {
+        let (client_stream, server_stream) = UnixStream::pair().unwrap();
+        let mut transport =
+            HostClientTransport::from_stream(client_stream, || MonoTime::ZERO).unwrap();
+        let cancel_count = Arc::new(AtomicUsize::new(0));
+        let last_scope = Arc::new(AtomicU32::new(0));
+        let count_cb = Arc::clone(&cancel_count);
+        let scope_cb = Arc::clone(&last_scope);
+        transport.set_cancel_handler(move |scope| {
+            scope_cb.store(scope, Ordering::Release);
+            count_cb.fetch_add(1, Ordering::Release);
+        });
+
+        let scope_bytes = 1_u32.to_le_bytes();
+        send_coalesced_frames(
+            &server_stream,
+            &[
+                (KIND_EVENT, b"coalesced-event"),
+                (KIND_CANCEL, &scope_bytes),
+            ],
+        );
+
+        let far_deadline = MonoTime::from_nanos(5_000_000_000);
+        assert_eq!(transport.wait(Some(far_deadline)), Ok(WaitEnd::Events));
+        assert_eq!(cancel_count.load(Ordering::Acquire), 1);
+        assert_eq!(last_scope.load(Ordering::Acquire), 1);
+
+        let mut buf = [0_u8; 64];
+        let len = transport.take_event(&mut buf).unwrap().unwrap();
+        assert_eq!(&buf[..len], b"coalesced-event");
+        assert_eq!(transport.take_event(&mut buf), Ok(None));
+
+        // Follow-up wait must still wake immediately for the coalesced cancel
+        // rather than blocking until `far_deadline`.
+        assert_eq!(transport.wait(Some(far_deadline)), Ok(WaitEnd::Idle));
+
+        // Once consumed, `cancel_received` is reset so a subsequent wait does
+        // not spin and instead waits until its deadline.
+        let short_deadline = MonoTime::from_nanos(15_000_000);
+        assert_eq!(transport.wait(Some(short_deadline)), Ok(WaitEnd::Deadline));
+    }
+
+    #[test]
+    fn client_session_wait_events_wakes_on_ping_coalesced_with_cancel() {
+        let (client_stream, server_stream) = UnixStream::pair().unwrap();
+        let mut transport =
+            HostClientTransport::from_stream(client_stream, || MonoTime::ZERO).unwrap();
+        let cancel_count = Arc::new(AtomicUsize::new(0));
+        let count_cb = Arc::clone(&cancel_count);
+        transport.set_cancel_handler(move |_scope| {
+            count_cb.fetch_add(1, Ordering::Release);
+        });
+
+        let formats = FormatSet::EMPTY.with(PixelFormat::Xrgb8888);
+        let welcome = Event::Welcome {
+            epoch: Epoch::new(1),
+            formats,
+            output_width: 480,
+            output_height: 200,
+            session_version: 1,
+            interfaces: InterfaceList::new(),
+        };
+        let mut welcome_buf = [0_u8; MAX_FRAME];
+        let welcome_len = encode_event(ObjectId::SESSION, &welcome, &mut welcome_buf).unwrap();
+        send_coalesced_frames(&server_stream, &[(KIND_REPLY, &welcome_buf[..welcome_len])]);
+
+        let mut session =
+            ClientSession::connect(transport, 1, Some(MonoTime::from_nanos(5_000_000_000)))
+                .unwrap();
+
+        let ping = Event::Ping { serial: 42 };
+        let mut ping_buf = [0_u8; MAX_FRAME];
+        let ping_len = encode_event(ObjectId::SESSION, &ping, &mut ping_buf).unwrap();
+        let scope_bytes = 1_u32.to_le_bytes();
+        send_coalesced_frames(
+            &server_stream,
+            &[
+                (KIND_EVENT, &ping_buf[..ping_len]),
+                (KIND_CANCEL, &scope_bytes),
+            ],
+        );
+
+        let far_deadline = MonoTime::from_nanos(5_000_000_000);
+        assert_eq!(session.wait_events(Some(far_deadline)), Ok(WaitEnd::Idle));
+        assert_eq!(cancel_count.load(Ordering::Acquire), 1);
+        assert_eq!(session.pop_event(), None);
+
+        let short_deadline = MonoTime::from_nanos(15_000_000);
+        assert_eq!(
+            session.wait_events(Some(short_deadline)),
+            Ok(WaitEnd::Deadline)
+        );
     }
 }

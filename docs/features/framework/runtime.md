@@ -692,13 +692,15 @@ an optional dependency on `kosmo-testkit` and nothing else, so ordinary
 builds and tests of `kosmo-ui` compile no probe code and do not depend on
 `kosmo-testkit`.
 
-`run(platform, app, port)` runs a shell until it stops and then
-calls `shutdown` once. It runs each round with the `next_deadline` that the
-round before left. It returns an `ExitStatus` with the `reason` and what
-`shutdown` returned: `ExitReason::Disconnected` when a port returns
-`PlatformError::Disconnected`, which is how applications of the first
-release end; `ExitReason::MissingResource` when a font does not exist
-before the first round; and `ExitReason::Failed` with the
+`run(platform, app, port, main)` creates the main surface from `main`
+through `SurfacePort::create_surface`, runs a shell until it stops,
+destroys that surface immediately before calling `shutdown` once (skipping
+destruction if creating the surface failed), and returns an `ExitStatus`
+with the `reason` and what `shutdown` returned. It runs each round with the
+`next_deadline` that the round before left: `ExitReason::Disconnected` when
+a port returns `PlatformError::Disconnected`, which is how applications of
+the first release end; `ExitReason::MissingResource` when a font does not
+exist before the first round; and `ExitReason::Failed` with the
 `ShellError` of any other error. Exit codes exist only at the entry of a
 program, which maps the status to one. `run` runs on the calling thread and
 creates no threads.

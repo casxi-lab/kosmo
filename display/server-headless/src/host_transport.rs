@@ -304,6 +304,21 @@ impl HostConnState {
         self.inbound_calls.clear();
         self.inbound_queued.clear();
     }
+
+    fn enqueue_cancel(
+        &mut self,
+        scope: u32,
+        capacity: usize,
+    ) -> core::result::Result<(), TransportError> {
+        if self.server_closed || self.peer_closed {
+            return Err(TransportError::Closed);
+        }
+        if self.outbound_cancels.len() >= capacity {
+            return Err(TransportError::QueueFull);
+        }
+        self.outbound_cancels.push_back(scope);
+        Ok(())
+    }
 }
 
 /// Server-side host [`SessionTransport`] listening on `<socket_path>` for
@@ -315,6 +330,7 @@ pub struct HostServerTransport {
     wake_write: Arc<UnixStream>,
     inbound_queued_capacity: usize,
     outbound_event_capacity: usize,
+    outbound_cancel_capacity: usize,
     accepts: VecDeque<Accepted>,
     ended: VecDeque<ConnId>,
     conns: BTreeMap<ConnId, HostConnState>,
@@ -346,6 +362,7 @@ impl HostServerTransport {
             wake_write: Arc::new(wake_write),
             inbound_queued_capacity: INBOUND_QUEUED_CAPACITY,
             outbound_event_capacity: OUTBOUND_EVENT_CAPACITY,
+            outbound_cancel_capacity: DEFAULT_STOP_CAPACITY,
             accepts: VecDeque::new(),
             ended: VecDeque::new(),
             conns: BTreeMap::new(),
@@ -417,7 +434,7 @@ impl HostServerTransport {
         self.total_events_posted
     }
 
-    /// Enqueues a transport-level cancel notification on `conn`.
+    /// Enqueues a bounded transport-level cancel notification on `conn`.
     pub fn send_cancel(
         &mut self,
         conn: ConnId,
@@ -427,11 +444,7 @@ impl HostServerTransport {
             .conns
             .get_mut(&conn)
             .ok_or(TransportError::UnknownConn)?;
-        if c.server_closed || c.peer_closed {
-            return Err(TransportError::Closed);
-        }
-        c.outbound_cancels.push_back(scope);
-        Ok(())
+        c.enqueue_cancel(scope, self.outbound_cancel_capacity)
     }
 
     /// Non-blockingly accepts new clients, drains inbound client bytes into
@@ -973,12 +986,6 @@ fn prepare_next_write(c: &mut HostConnState) -> bool {
         encode_transport_frame(KIND_REPLY, c.requests_taken, &reply, &mut c.write_buf);
         return true;
     }
-    if let Some(event) = c.outbound_events.pop_front() {
-        c.requests_taken_dirty = false;
-        c.outbound_ack = false;
-        encode_transport_frame(KIND_EVENT, c.requests_taken, &event, &mut c.write_buf);
-        return true;
-    }
     if let Some(scope) = c.outbound_cancels.pop_front() {
         c.requests_taken_dirty = false;
         c.outbound_ack = false;
@@ -988,6 +995,12 @@ fn prepare_next_write(c: &mut HostConnState) -> bool {
             &scope.to_le_bytes(),
             &mut c.write_buf,
         );
+        return true;
+    }
+    if let Some(event) = c.outbound_events.pop_front() {
+        c.requests_taken_dirty = false;
+        c.outbound_ack = false;
+        encode_transport_frame(KIND_EVENT, c.requests_taken, &event, &mut c.write_buf);
         return true;
     }
     if c.outbound_ack || c.requests_taken_dirty {
@@ -1380,5 +1393,46 @@ mod tests {
                 progress: StopProgress::Rejected(StopRejected::UnknownPeer),
             }]
         );
+    }
+
+    #[test]
+    fn outbound_cancels_are_prioritized_ahead_of_events_and_bounded() {
+        let (_client, server) = UnixStream::pair().unwrap();
+        server.set_nonblocking(true).unwrap();
+        let mut conn = HostConnState::new(server);
+
+        conn.outbound_events.push_back(b"ev-1".to_vec());
+        assert_eq!(conn.enqueue_cancel(STOP_SCOPE_FOCUSED_JOBS, 2), Ok(()));
+        assert_eq!(conn.enqueue_cancel(2, 2), Ok(()));
+        assert_eq!(conn.enqueue_cancel(3, 2), Err(TransportError::QueueFull));
+        assert_eq!(conn.outbound_cancels.len(), 2);
+
+        // Reply still takes precedence ahead of cancel and events.
+        conn.outbound_reply = Some(b"rep-1".to_vec());
+        assert!(prepare_next_write(&mut conn));
+        assert_eq!(conn.write_buf[0], KIND_REPLY);
+        assert_eq!(&conn.write_buf[TRANSPORT_HEADER_LEN..], b"rep-1");
+
+        // Cancel frames are scheduled ahead of normal outbound events.
+        conn.write_offset = conn.write_buf.len();
+        assert!(prepare_next_write(&mut conn));
+        assert_eq!(conn.write_buf[0], KIND_CANCEL);
+        assert_eq!(
+            &conn.write_buf[TRANSPORT_HEADER_LEN..],
+            &STOP_SCOPE_FOCUSED_JOBS.to_le_bytes()
+        );
+
+        conn.write_offset = conn.write_buf.len();
+        assert!(prepare_next_write(&mut conn));
+        assert_eq!(conn.write_buf[0], KIND_CANCEL);
+        assert_eq!(
+            &conn.write_buf[TRANSPORT_HEADER_LEN..],
+            &2_u32.to_le_bytes()
+        );
+
+        conn.write_offset = conn.write_buf.len();
+        assert!(prepare_next_write(&mut conn));
+        assert_eq!(conn.write_buf[0], KIND_EVENT);
+        assert_eq!(&conn.write_buf[TRANSPORT_HEADER_LEN..], b"ev-1");
     }
 }

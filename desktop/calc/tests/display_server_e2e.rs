@@ -32,7 +32,8 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use kosmo_calc::{Calculator, Jobs, SURFACE_FORMAT, main_surface, resources};
 use kosmo_sdk::kosmo_backend_display::DisplayBackend;
@@ -200,6 +201,18 @@ impl ServerPixels {
     }
 }
 
+fn wait_for_duration(dur: Duration) {
+    if dur.is_zero() {
+        return;
+    }
+    let gate = (Mutex::new(()), Condvar::new());
+    let guard = gate
+        .0
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _ = gate.1.wait_timeout(guard, dur);
+}
+
 struct ServerProcess {
     child: Option<Child>,
     sock_path: String,
@@ -258,7 +271,8 @@ impl ServerProcess {
         };
 
         let mut ctrl_stream = None;
-        for _ in 0..5_000_000 {
+        let connect_deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < connect_deadline {
             match UnixStream::connect(&server.ctrl_path) {
                 Ok(s) => {
                     ctrl_stream = Some(s);
@@ -268,13 +282,9 @@ impl ServerProcess {
                     if let Some(child) = server.child.as_mut()
                         && let Ok(Some(status)) = child.try_wait()
                     {
-                        assert!(
-                            status.success(),
-                            "kosmo-server-headless exited prematurely: {status}"
-                        );
-                        break;
+                        panic!("kosmo-server-headless exited prematurely: {status}");
                     }
-                    std::thread::yield_now();
+                    wait_for_duration(Duration::from_millis(5));
                 }
             }
         }

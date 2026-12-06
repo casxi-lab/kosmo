@@ -6,8 +6,10 @@
 //! output. `kosmo --version` prints the program name and version. `kosmo
 //! calc` runs the one-line calculator `kosmo-calc` on the headless backend
 //! of the framework until it is idle and writes its view model record to
-//! standard output. Any other arguments print the usage to standard error
-//! and exit with 2.
+//! standard output. `kosmo calc --display <path>` connects `kosmo-calc` to
+//! the display server at `<path>` and runs until the server disconnects or
+//! fails, writing a diagnostic line to standard error and exiting with 1.
+//! Any other arguments print the usage to standard error and exit with 2.
 //!
 //! The terminal is the library function [`run`], which reads a `BufRead`
 //! and writes a `Write`, with a Scratchpad and a job layer that its caller
@@ -119,9 +121,14 @@ fn reply(args: &[OsString]) -> Reply {
 /// `kosmo-calc` on the headless backend until it is idle and writes its view
 /// model record to `output`, one line feed after each line, with the exit
 /// code 0, or 1 when the calculator could not run or writing failed; it
-/// reads no input. Any other arguments write [`USAGE`] to `errors`, with the
-/// exit code 2. `errors` gets nothing else but the reason why the terminal
-/// or the calculator could not start or run, with the exit code 1.
+/// reads no input. With `calc --display <path>` (for a non-empty UTF-8
+/// `<path>`) it connects `kosmo-calc` to the display server at `<path>` and
+/// runs until the server disconnects or fails, writing a single diagnostic
+/// line to `errors` and returning exit code 1; it reads no input and writes
+/// nothing to `output`. Any other arguments write [`USAGE`] to `errors`,
+/// with the exit code 2. `errors` gets nothing else but the reason why the
+/// terminal or the calculator could not start or run, or why the display
+/// server disconnected, with the exit code 1.
 pub fn program(
     args: &[OsString],
     input: &mut dyn BufRead,

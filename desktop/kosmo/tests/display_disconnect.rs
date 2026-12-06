@@ -15,8 +15,8 @@ use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 const CMD_STEP: u8 = 1;
@@ -24,6 +24,18 @@ const CMD_QUERY_SESSION: u8 = 6;
 
 static SERVER_BIN: OnceLock<PathBuf> = OnceLock::new();
 static SOCKET_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn wait_for_duration(dur: Duration) {
+    if dur.is_zero() {
+        return;
+    }
+    let gate = (Mutex::new(()), Condvar::new());
+    let guard = gate
+        .0
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _ = gate.1.wait_timeout(guard, dur);
+}
 
 fn repo_root() -> PathBuf {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -166,7 +178,8 @@ impl ServerProcess {
         };
 
         let mut ctrl_stream = None;
-        for _ in 0..5_000_000 {
+        let connect_deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < connect_deadline {
             match UnixStream::connect(&server.ctrl_path) {
                 Ok(s) => {
                     ctrl_stream = Some(s);
@@ -178,7 +191,7 @@ impl ServerProcess {
                     {
                         panic!("kosmo-server-headless exited prematurely: {status}");
                     }
-                    std::thread::yield_now();
+                    wait_for_duration(Duration::from_millis(5));
                 }
             }
         }
@@ -243,16 +256,45 @@ impl Drop for ServerProcess {
     }
 }
 
+struct ChildGuard {
+    child: Option<Child>,
+}
+
+impl ChildGuard {
+    fn new(child: Child) -> Self {
+        Self { child: Some(child) }
+    }
+
+    fn as_mut(&mut self) -> &mut Child {
+        self.child.as_mut().expect("child already taken")
+    }
+
+    fn into_inner(mut self) -> Child {
+        self.child.take().expect("child already taken")
+    }
+}
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
 #[test]
 fn kosmo_calc_display_exits_with_one_without_panic_when_server_is_killed() {
     let mut srv = ServerProcess::spawn(480, 200);
-    let mut client = Command::new(env!("CARGO_BIN_EXE_kosmo"))
-        .args(["calc", "--display", &srv.sock_path])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn kosmo calc --display");
+    let mut client = ChildGuard::new(
+        Command::new(env!("CARGO_BIN_EXE_kosmo"))
+            .args(["calc", "--display", &srv.sock_path])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn kosmo calc --display"),
+    );
 
     // Step the server until the client finishes handshake and creates its main
     // surface, view, buffer, seat, and keyboard (5 live child objects).
@@ -267,15 +309,18 @@ fn kosmo_calc_display_exits_with_one_without_panic_when_server_is_killed() {
             established = true;
             break;
         }
-        if let Ok(Some(status)) = client.try_wait() {
-            let out = client.wait_with_output().expect("collect exited client");
+        if let Ok(Some(status)) = client.as_mut().try_wait() {
+            let out = client
+                .into_inner()
+                .wait_with_output()
+                .expect("collect exited client");
             panic!(
                 "kosmo calc exited prematurely with {status}: stderr={}",
                 String::from_utf8_lossy(&out.stderr)
             );
         }
         if reqs == 0 && evts == 0 {
-            std::thread::sleep(Duration::from_millis(2));
+            wait_for_duration(Duration::from_millis(2));
         }
     }
     assert!(established, "client did not complete display session setup");
@@ -284,6 +329,7 @@ fn kosmo_calc_display_exits_with_one_without_panic_when_server_is_killed() {
     srv.kill_now();
 
     let output = client
+        .into_inner()
         .wait_with_output()
         .expect("wait for kosmo calc after server kill");
     assert_eq!(output.status.code(), Some(1), "{output:?}");
@@ -334,10 +380,13 @@ fn display_backend_run_returns_disconnected_when_server_is_killed() {
         }
     }
 
-    let mut srv = ServerProcess::spawn(480, 200);
-    let sock = srv.sock_path.clone();
-
     let status = std::thread::scope(|scope| {
+        // Keep `srv` owned inside the scope closure so an assertion panic
+        // during setup drops `srv` (killing the server and unblocking `handle`)
+        // before `std::thread::scope` joins `handle`.
+        let mut srv = ServerProcess::spawn(480, 200);
+        let sock = srv.sock_path.clone();
+
         let handle = scope.spawn(move || {
             let mut backend =
                 DisplayBackend::connect(&sock, || MonoTime::ZERO, resources()).expect("connect");
@@ -358,7 +407,7 @@ fn display_backend_run_returns_disconnected_when_server_is_killed() {
                 break;
             }
             if reqs == 0 && evts == 0 {
-                std::thread::sleep(Duration::from_millis(2));
+                wait_for_duration(Duration::from_millis(2));
             }
         }
         assert!(established, "direct DisplayBackend session did not settle");

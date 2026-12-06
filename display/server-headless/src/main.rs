@@ -1,7 +1,7 @@
 //! Step-mode headless display server binary (`kosmo-server-headless`).
 //!
 //! CLI:
-//!   `kosmo-server-headless --socket <path> --control <path> [--width <u32>] [--height <u32>] [--epoch <u64>]`
+//!   `kosmo-server-headless --socket <path> --control <path> [--width <u32>] [--height <u32>] [--epoch <u64>] [--format <fmt>]`
 
 #![forbid(unsafe_code)]
 
