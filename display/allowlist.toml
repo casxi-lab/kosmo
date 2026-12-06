@@ -25,7 +25,7 @@ license = "MIT/Apache-2.0"
 build-script = false
 features = ["default"]
 crates = ["kosmo-server-host"]
-duplicate = "winit 0.30.13 pulls bitflags 1.3.2 transitively via macOS core-graphics 0.23.2 while kosmo-server-headless and softbuffer 0.4.8 resolve bitflags 2.13.2"
+duplicate = "winit 0.30.13 pulls bitflags 1.3.2 transitively via macOS core-graphics 0.23.2 while kosmo-server-headless, winit 0.30.13, and softbuffer 0.4.8 resolve bitflags 2.13.2"
 
 [[package]]
 name = "bitflags"
@@ -35,7 +35,7 @@ license = "MIT OR Apache-2.0"
 build-script = false
 features = ["std"]
 crates = ["kosmo-server-headless", "kosmo-server-host"]
-duplicate = "winit 0.30.13 pulls bitflags 1.3.2 transitively via macOS core-graphics 0.23.2 while kosmo-server-headless and softbuffer 0.4.8 resolve bitflags 2.13.2"
+duplicate = "winit 0.30.13 pulls bitflags 1.3.2 transitively via macOS core-graphics 0.23.2 while kosmo-server-headless, winit 0.30.13, and softbuffer 0.4.8 resolve bitflags 2.13.2"
 
 [[package]]
 name = "block-buffer"
@@ -307,7 +307,7 @@ license = "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT"
 build-script = false
 features = ["auxvec", "elf", "errno", "general", "if_ether", "ioctl", "net", "netlink", "no_std", "prctl", "system", "xdp"]
 crates = ["kosmo-server-headless", "kosmo-server-host"]
-duplicate = "winit 0.30.13 pulls rustix 0.38.44 (linux-raw-sys 0.4.15) via calloop/polling on Linux while kosmo-server-headless and softbuffer 0.4.8 resolve rustix 1.1.6 (linux-raw-sys 0.12.1)"
+duplicate = "winit 0.30.13 and calloop 0.13.0 pull rustix 0.38.44 (linux-raw-sys 0.4.15) on Linux while kosmo-server-headless, softbuffer 0.4.8, polling 3.12.0, and x11rb 0.13.2 resolve rustix 1.1.6 (linux-raw-sys 0.12.1)"
 
 [[package]]
 name = "linux-raw-sys"
@@ -317,7 +317,7 @@ license = "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT"
 build-script = false
 features = ["elf", "errno", "general", "ioctl", "no_std", "prctl", "system"]
 crates = ["kosmo-server-host"]
-duplicate = "winit 0.30.13 pulls rustix 0.38.44 (linux-raw-sys 0.4.15) via calloop/polling on Linux while kosmo-server-headless and softbuffer 0.4.8 resolve rustix 1.1.6 (linux-raw-sys 0.12.1)"
+duplicate = "winit 0.30.13 and calloop 0.13.0 pull rustix 0.38.44 (linux-raw-sys 0.4.15) on Linux while kosmo-server-headless, softbuffer 0.4.8, polling 3.12.0, and x11rb 0.13.2 resolve rustix 1.1.6 (linux-raw-sys 0.12.1)"
 
 [[package]]
 name = "log"
@@ -459,7 +459,7 @@ license = "MIT"
 build-script = false
 features = ["CADisplayLink", "CALayer", "CATransform3D", "alloc", "bitflags", "std"]
 crates = ["kosmo-server-host"]
-duplicate = "winit 0.30.13 depends on objc2-quartz-core 0.2.2 on macOS while softbuffer 0.4.8 depends on objc2-quartz-core 0.3.2"
+duplicate = "winit 0.30.13 pulls objc2-quartz-core 0.2.2 via objc2-app-kit 0.2.2 on macOS while softbuffer 0.4.8 depends on objc2-quartz-core 0.3.2"
 
 [[package]]
 name = "objc2-quartz-core"
@@ -469,7 +469,7 @@ license = "Zlib OR Apache-2.0 OR MIT"
 build-script = false
 features = ["CALayer", "CATransaction", "alloc", "bitflags", "objc2-core-foundation", "std"]
 crates = ["kosmo-server-host"]
-duplicate = "winit 0.30.13 depends on objc2-quartz-core 0.2.2 on macOS while softbuffer 0.4.8 depends on objc2-quartz-core 0.3.2"
+duplicate = "winit 0.30.13 pulls objc2-quartz-core 0.2.2 via objc2-app-kit 0.2.2 on macOS while softbuffer 0.4.8 depends on objc2-quartz-core 0.3.2"
 
 [[package]]
 name = "once_cell"
@@ -551,7 +551,7 @@ license = "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT"
 build-script = true
 features = ["alloc", "event", "fs", "libc-extra-traits", "pipe", "process", "std", "system", "thread"]
 crates = ["kosmo-server-host"]
-duplicate = "winit 0.30.13 pulls rustix 0.38.44 via calloop/polling on Linux while kosmo-server-headless and softbuffer 0.4.8 depend on rustix 1.1.6"
+duplicate = "winit 0.30.13 and calloop 0.13.0 depend on rustix 0.38.44 on Linux while kosmo-server-headless, softbuffer 0.4.8, polling 3.12.0, and x11rb 0.13.2 resolve rustix 1.1.6"
 
 [[package]]
 name = "rustix"
@@ -561,7 +561,7 @@ license = "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT"
 build-script = true
 features = ["alloc", "event", "fs", "mm", "net", "pipe", "process", "shm", "std", "system", "time"]
 crates = ["kosmo-server-headless", "kosmo-server-host"]
-duplicate = "winit 0.30.13 pulls rustix 0.38.44 via calloop/polling on Linux while kosmo-server-headless and softbuffer 0.4.8 depend on rustix 1.1.6"
+duplicate = "winit 0.30.13 and calloop 0.13.0 depend on rustix 0.38.44 on Linux while kosmo-server-headless, softbuffer 0.4.8, polling 3.12.0, and x11rb 0.13.2 resolve rustix 1.1.6"
 
 [[package]]
 name = "serde"
@@ -625,7 +625,7 @@ license = "MIT OR Apache-2.0"
 build-script = false
 features = ["clone-impls", "default", "derive", "extra-traits", "full", "parsing", "printing", "proc-macro"]
 crates = ["kosmo-server-host"]
-duplicate = "thiserror-impl 1.0.69 on Linux requires syn 2.x while macOS procedural macros resolve syn 3.0.10"
+duplicate = "thiserror-impl 1.0.69 on Linux requires syn 2.x while foreign-types-macros 0.2.4 on macOS requires syn 3.0.10"
 
 [[package]]
 name = "syn"
@@ -635,7 +635,7 @@ license = "MIT OR Apache-2.0"
 build-script = false
 features = ["clone-impls", "default", "derive", "extra-traits", "full", "parsing", "printing", "proc-macro", "visit", "visit-mut"]
 crates = ["kosmo-server-host"]
-duplicate = "thiserror-impl 1.0.69 on Linux requires syn 2.x while macOS procedural macros resolve syn 3.0.10"
+duplicate = "thiserror-impl 1.0.69 on Linux requires syn 2.x while foreign-types-macros 0.2.4 on macOS requires syn 3.0.10"
 
 [[package]]
 name = "thiserror"

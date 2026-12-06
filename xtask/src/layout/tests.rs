@@ -5471,7 +5471,8 @@ fn only_the_nested_backend_may_declare_window_libraries() {
 
 #[test]
 fn no_crate_may_depend_on_the_nested_backend() {
-    let found = problems_with(|files| {
+    // Cyclic same-layer edge: kosmo-server -> kosmo-server-host -> kosmo-server.
+    let cyclic = problems_with(|files| {
         add_nested_backend(files);
         declare(
             files,
@@ -5491,10 +5492,84 @@ fn no_crate_may_depend_on_the_nested_backend() {
         );
     });
     assert_eq!(
-        found,
+        cyclic,
         [
             "display/server/Cargo.toml: [dependencies] kosmo-server-host: no crate may depend on the nested backend kosmo-server-host",
             "display/server/Cargo.toml: the internal dependency graph has a cycle: kosmo-server -> kosmo-server-host -> kosmo-server",
+        ]
+    );
+
+    // Non-cyclic higher-layer edge (D4 -> D3): only the dedicated nested-backend rule fires.
+    let non_cyclic = problems_with(|files| {
+        add_nested_backend(files);
+        declare(
+            files,
+            "display",
+            "kosmo-server-host = { path = \"server-host\", version = \"=0.1.0-dev.1\" }",
+        );
+        edit(
+            files,
+            "display/Cargo.toml",
+            "members = [\"types\", \"proto\", \"scene\", \"server\", \"server-host\"]",
+            "members = [\"types\", \"proto\", \"scene\", \"server\", \"server-host\", \"conformance\"]",
+        );
+        append(
+            files,
+            TABLE,
+            "\n[crates.kosmo-conformance]\npath = \"display/conformance\"\nlayer = \"D4\"\nexport = false\npure-core = false\npublish = false\n",
+        );
+        files.insert(
+            "display/conformance/Cargo.toml".to_string(),
+            crate_manifest("kosmo-conformance", &["kosmo-server-host"]),
+        );
+        files.insert(
+            "display/conformance/src/lib.rs".to_string(),
+            "#![forbid(unsafe_code)]\n".to_string(),
+        );
+    });
+    assert_eq!(
+        non_cyclic,
+        [
+            "display/conformance/Cargo.toml: [dependencies] kosmo-server-host: no crate may depend on the nested backend kosmo-server-host",
+        ]
+    );
+
+    // Non-cyclic target dev-dependency via renamed workspace package entry.
+    let non_cyclic_renamed = problems_with(|files| {
+        add_nested_backend(files);
+        declare(
+            files,
+            "display",
+            "host = { package = \"kosmo-server-host\", path = \"server-host\", version = \"=0.1.0-dev.1\" }",
+        );
+        edit(
+            files,
+            "display/Cargo.toml",
+            "members = [\"types\", \"proto\", \"scene\", \"server\", \"server-host\"]",
+            "members = [\"types\", \"proto\", \"scene\", \"server\", \"server-host\", \"conformance\"]",
+        );
+        append(
+            files,
+            TABLE,
+            "\n[crates.kosmo-conformance]\npath = \"display/conformance\"\nlayer = \"D4\"\nexport = false\npure-core = false\npublish = false\n",
+        );
+        files.insert(
+            "display/conformance/Cargo.toml".to_string(),
+            format!(
+                "{}\n[target.'cfg(unix)'.dev-dependencies]\nhost.workspace = true\n",
+                crate_manifest("kosmo-conformance", &[])
+            ),
+        );
+        files.insert(
+            "display/conformance/src/lib.rs".to_string(),
+            "#![forbid(unsafe_code)]\n".to_string(),
+        );
+    });
+    assert_eq!(
+        non_cyclic_renamed,
+        [
+            "display/Cargo.toml: [workspace.dependencies] host: may not rename a dependency",
+            "display/conformance/Cargo.toml: [target.'cfg(unix)'.dev-dependencies] kosmo-server-host: no crate may depend on the nested backend kosmo-server-host",
         ]
     );
 }

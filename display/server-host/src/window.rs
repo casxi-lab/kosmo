@@ -192,7 +192,7 @@ pub struct RecordedFrame {
 
 /// Deterministic in-process [`HostWindow`] test double that never opens a
 /// platform window.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct StandInWindow {
     next_id: u64,
     open_windows: BTreeMap<WindowId, WindowSpec>,
@@ -267,6 +267,12 @@ impl StandInWindow {
     /// Whether any injected [`HostEvent`]s are queued.
     pub fn has_pending_events(&self) -> bool {
         !self.events.is_empty()
+    }
+}
+
+impl Default for StandInWindow {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -464,5 +470,14 @@ mod tests {
         assert_eq!(win.closed_windows(), &[id]);
         assert_eq!(win.close(id), Err(HostWindowError::Closed));
         assert_eq!(win.close(WindowId(99)), Err(HostWindowError::UnknownWindow));
+    }
+
+    #[test]
+    fn stand_in_window_default_matches_new_initial_window_id() {
+        let mut from_new = StandInWindow::new();
+        let mut from_default = StandInWindow::default();
+        let spec = WindowSpec::preview(4, 2, 1).unwrap();
+        assert_eq!(from_new.open(spec.clone()).unwrap(), WindowId(1));
+        assert_eq!(from_default.open(spec).unwrap(), WindowId(1));
     }
 }

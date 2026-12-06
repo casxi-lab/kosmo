@@ -263,21 +263,16 @@ impl<W: HostWindow> NestedDisplayDevice<W> {
                     return Err(err);
                 }
             };
-            let stride = mode
+            let scratch_len = mode
                 .width
                 .checked_mul(PixelFormat::Xrgb8888.bytes_per_pixel())
-                .ok_or(HostWindowError::InvalidSpec);
-            let scratch_len = stride.and_then(|s| {
-                s.checked_mul(mode.height)
-                    .and_then(|n| usize::try_from(n).ok())
-                    .ok_or(HostWindowError::InvalidSpec)
-            });
-            let scratch_len = match scratch_len {
-                Ok(len) => len,
-                Err(err) => {
-                    close_opened(&mut window, &outputs);
-                    return Err(err);
-                }
+                .and_then(|stride| {
+                    BufferDesc::new(mode.width, mode.height, stride, PixelFormat::Xrgb8888).ok()
+                })
+                .and_then(|desc| usize::try_from(desc.byte_len()).ok());
+            let Some(scratch_len) = scratch_len else {
+                close_opened(&mut window, &outputs);
+                return Err(HostWindowError::InvalidSpec);
             };
             let window_id = match window.open(spec) {
                 Ok(id) => id,
@@ -598,6 +593,7 @@ impl<W: HostWindow> NestedDisplayDevice<W> {
         output_idx: usize,
         scanout_id: ScanoutId,
         damage: &[ScanoutRect],
+        power: PanelPower,
     ) -> Result<PixelDigest, DeviceError> {
         let scanout = self
             .scanouts
@@ -622,7 +618,7 @@ impl<W: HostWindow> NestedDisplayDevice<W> {
             .checked_mul(PixelFormat::Xrgb8888.bytes_per_pixel())
             .ok_or(DeviceError::InvalidArgument)?;
 
-        if slot.power == PanelPower::Off {
+        if power == PanelPower::Off {
             for px in slot.xrgb_scratch.as_chunks_mut::<4>().0 {
                 *px = [0x00, 0x00, 0x00, 0xFF];
             }
@@ -852,7 +848,8 @@ impl<W: HostWindow> DisplayDevice for NestedDisplayDevice<W> {
             return Err(DeviceError::Busy);
         }
 
-        let digest = self.present_scanout(output_idx, scanout, damage)?;
+        let power = self.outputs[output_idx].power;
+        let digest = self.present_scanout(output_idx, scanout, damage, power)?;
         self.committed_digests.insert(output, digest);
 
         let commit_id = CommitId(self.next_commit_id);
@@ -906,13 +903,17 @@ impl<W: HostWindow> DisplayDevice for NestedDisplayDevice<W> {
         let idx = self
             .output_index(output)
             .ok_or(DeviceError::InvalidArgument)?;
-        self.outputs[idx].power = power;
         match power {
             PanelPower::Off => {
                 self.present_black(idx)?;
             }
             PanelPower::On | PanelPower::Standby => {
-                if let Some(&scanout_id) = self.committed_scanouts.get(&output)
+                let latest_scanout = self
+                    .in_flight
+                    .get(&output)
+                    .map(|entry| entry.scanout_id)
+                    .or_else(|| self.committed_scanouts.get(&output).copied());
+                if let Some(scanout_id) = latest_scanout
                     && self
                         .scanouts
                         .get(&scanout_id)
@@ -920,10 +921,11 @@ impl<W: HostWindow> DisplayDevice for NestedDisplayDevice<W> {
                 {
                     let mode = self.outputs[idx].info.mode;
                     let full = [ScanoutRect::new(0, 0, mode.width, mode.height)];
-                    let _ = self.present_scanout(idx, scanout_id, &full)?;
+                    let _ = self.present_scanout(idx, scanout_id, &full, power)?;
                 }
             }
         }
+        self.outputs[idx].power = power;
         Ok(())
     }
 
@@ -1283,5 +1285,100 @@ impl<W: HostWindow, T: SessionTransport + TransportWorkProbe> ServerHost
             transport: &mut self.transport,
             stop_port: &mut self.stop_port,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kosmo_types::{MAX_BUFFER_BYTES, MAX_BUFFER_SIDE};
+
+    use super::*;
+    use crate::window::StandInWindow;
+
+    #[test]
+    fn nested_display_rejects_dimensions_exceeding_buffer_desc_limits() {
+        // Side exceeding MAX_BUFFER_SIDE (8_192).
+        let over_side = NestedDisplayConfig::new(MAX_BUFFER_SIDE + 1, 1, 1);
+        assert_eq!(
+            NestedDisplayDevice::new(over_side, StandInWindow::new()).unwrap_err(),
+            HostWindowError::InvalidSpec
+        );
+
+        let over_height = NestedDisplayConfig::new(1, MAX_BUFFER_SIDE + 1, 1);
+        assert_eq!(
+            NestedDisplayDevice::new(over_height, StandInWindow::new()).unwrap_err(),
+            HostWindowError::InvalidSpec
+        );
+
+        // Both sides <= MAX_BUFFER_SIDE, but Xrgb8888 bytes exceed MAX_BUFFER_BYTES (64 MiB).
+        let max_rows =
+            MAX_BUFFER_BYTES / (MAX_BUFFER_SIDE * PixelFormat::Xrgb8888.bytes_per_pixel());
+        let mut multi = NestedDisplayConfig::new(16, 16, 1);
+        multi.outputs.push(NestedOutputConfig::new(
+            OutputId(1),
+            MAX_BUFFER_SIDE,
+            max_rows + 1,
+            1,
+        ));
+        assert_eq!(
+            NestedDisplayDevice::new(multi, StandInWindow::new()).unwrap_err(),
+            HostWindowError::InvalidSpec
+        );
+    }
+
+    #[test]
+    fn set_power_is_atomic_on_present_error_and_represents_pending_commit_on_wake() {
+        let mut cfg = NestedDisplayConfig::new(2, 1, 1);
+        cfg.commit_timing = NestedCommitTiming::TimerDriven;
+        let mut dev = NestedDisplayDevice::new(cfg, StandInWindow::new()).unwrap();
+        let out = OutputId(0);
+        let win_id = dev.window_id(out).unwrap();
+
+        let s1 = dev.alloc_scanout(out, PixelFormat::Xrgb8888).unwrap();
+        let s2 = dev.alloc_scanout(out, PixelFormat::Xrgb8888).unwrap();
+        let frame1 = [0x11, 0x22, 0x33, 0xFF, 0x44, 0x55, 0x66, 0xFF];
+        let frame2 = [0xAA, 0xBB, 0xCC, 0xFF, 0xDD, 0xEE, 0x77, 0xFF];
+        let black = [0x00, 0x00, 0x00, 0xFF, 0x00, 0x00, 0x00, 0xFF];
+        let full = ScanoutRect::new(0, 0, 2, 1);
+
+        dev.write_scanout(s1.id, full, &frame1, 8).unwrap();
+        dev.write_scanout(s2.id, full, &frame2, 8).unwrap();
+
+        // Commit s1 and complete it so committed_scanouts holds s1.
+        dev.commit(out, s1.id, &[full]).unwrap();
+        dev.complete_commit(out, None).unwrap();
+        assert_eq!(dev.window().last_frame(win_id).unwrap().pixels, frame1);
+
+        // If present fails during set_power(Off), power must stay On.
+        dev.window_mut()
+            .set_fail_present(Some(HostWindowError::BackendFailed));
+        assert_eq!(
+            dev.set_power(out, PanelPower::Off),
+            Err(DeviceError::Failed)
+        );
+        assert_eq!(dev.power_state(out), Some(PanelPower::On));
+        dev.window_mut().set_fail_present(None);
+
+        // Succeed turning power Off -> window displays black.
+        dev.set_power(out, PanelPower::Off).unwrap();
+        assert_eq!(dev.power_state(out), Some(PanelPower::Off));
+        assert_eq!(dev.window().last_frame(win_id).unwrap().pixels, black);
+
+        // Submit s2 while Off (stays in-flight in TimerDriven mode and presents black).
+        dev.commit(out, s2.id, &[full]).unwrap();
+        assert!(dev.in_flight_commit(out).is_some());
+        assert_eq!(dev.window().last_frame(win_id).unwrap().pixels, black);
+
+        // If present fails during set_power(On), power must stay Off.
+        dev.window_mut()
+            .set_fail_present(Some(HostWindowError::BackendFailed));
+        assert_eq!(dev.set_power(out, PanelPower::On), Err(DeviceError::Failed));
+        assert_eq!(dev.power_state(out), Some(PanelPower::Off));
+        dev.window_mut().set_fail_present(None);
+
+        // Turning power On before s2 completes must re-present the pending s2 frame.
+        dev.set_power(out, PanelPower::On).unwrap();
+        assert_eq!(dev.power_state(out), Some(PanelPower::On));
+        assert_eq!(dev.window().last_frame(win_id).unwrap().pixels, frame2);
     }
 }
