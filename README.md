@@ -232,6 +232,7 @@ cargo test --locked --manifest-path display/Cargo.toml -p kosmo-surface
 cargo test --locked --manifest-path display/Cargo.toml -p kosmo-compositor
 cargo test --locked --manifest-path display/Cargo.toml -p kosmo-server
 cargo test --locked --manifest-path display/Cargo.toml -p kosmo-server-headless
+cargo test --locked --manifest-path display/Cargo.toml -p kosmo-server-host
 cargo test --locked --manifest-path display/Cargo.toml -p kosmo-types
 cargo xtask check
 ```
@@ -240,7 +241,7 @@ The first runs two derivatives and lists the history in the terminal; without
 the pipe, `cargo run --quiet --locked --manifest-path desktop/Cargo.toml -p kosmo`
 reads the lines that you type. The second prints `kosmo` and its version. The
 third runs the one-line calculator on the headless backend until it is idle
-and writes its view model record. The next twenty-six run the tests of the
+and writes its view model record. The next twenty-seven run the tests of the
 terminal, of the one-line calculator, with its event scripts, their
 expected records and the queries of its accessibility tree, which need
 the call probes and test hooks that its two features turn on, of the
@@ -275,7 +276,8 @@ copy-on-latch sealing and frame-budget tests, of the display server assembly,
 with its session, input, port conformance, loop fairness, handover and
 fixed-seed inbound fuzz tests, of the headless server backend, with its
 port conformance, subset degraded-mode, handover, determinism, slow-reader
-isolation and flood fairness tests, and of the
+isolation and flood fairness tests, of the nested host display backend,
+with its stand-in port conformance, scaling, keycode and CLI tests, and of the
 shared types, and the
 last runs the repository checks. No version has
 been released yet: a release is a tagged commit, and the version that

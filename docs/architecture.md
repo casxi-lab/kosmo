@@ -843,9 +843,10 @@ only in these directions:
   marked provisional.
 - Export crates have no direct external dependency; pure-core crates and
   the export crates of `display/` have none at all. The other server crates
-  and the host backends will use only the few packages that the layout table
-  allows for each of them, and a host window library only in the nested
-  backend crate.
+  and the host backends use only the few packages that the layout table
+  allows for each of them, and the layout step enforces that the host window
+  libraries (`winit` and `softbuffer`) are declared only by
+  `kosmo-server-host`.
 - Only the kalyx adapter `kosmo-math-kalyx` depends on kalyx directly: no
   other crate, and not `xtask`, declares the package `kalyx`. Other crates
   reach kalyx only through the adapter.
@@ -883,8 +884,9 @@ Crates and workspaces appear with their first code. So far `display/` exists,
 with the shared types `kosmo-types`, the provisional display protocol
 `kosmo-proto` and its conformance suite `kosmo-proto-conformance`, the pure
 cores `kosmo-scene`, `kosmo-focus` and `kosmo-surface`, software compositing
-`kosmo-compositor`, the display server assembly `kosmo-server` and its headless
-backend and step-mode binary `kosmo-server-headless`; `framework/`, with the
+`kosmo-compositor`, the display server assembly `kosmo-server`, its headless
+backend and step-mode binary `kosmo-server-headless`, and its nested host
+window backend and binary `kosmo-server-host`; `framework/`, with the
 libraries `kosmo-math-model`, `kosmo-jobs`, `kosmo-render`, `kosmo-platform`,
 `kosmo-testkit`, `kosmo-text`, the exported client library `kosmo-client`,
 `kosmo-math-kalyx`, `kosmo-ui`, `kosmo-backend-headless`,
@@ -936,8 +938,10 @@ steps](../CONTRIBUTING.md#the-fetch-and-deps-steps) and their limits.
   threads, `kosmo-testkit` for files (allowing `std::fs` and `std::path`
   without `std::io`, so that the script runner reads script files and
   converts the errors where it reads them), `kosmo-client` for
-  `local-sockets` and `shared-memory`, and `kosmo-server-headless` for
-  `local-sockets`, `shared-memory`, `arguments` and `exit-code`;
+  `local-sockets` and `shared-memory`, `kosmo-server-headless` for
+  `local-sockets`, `shared-memory`, `arguments` and `exit-code`, and
+  `kosmo-server-host` for `window-library`, `threads`, `real-clock`,
+  `arguments`, `environment`, `exit-code` and `child-processes`;
   `kosmo-types`, `kosmo-proto`, `kosmo-proto-conformance`, `kosmo-scene`,
   `kosmo-focus`, `kosmo-surface`, `kosmo-compositor`, `kosmo-server`,
   `kosmo-math-model`, `kosmo-math-kalyx`, `kosmo-render`, `kosmo-text`,
@@ -4130,11 +4134,10 @@ Placement:
   crates, registered as [platform boundary](#platform-boundary) states, with
   these categories: `kosmo-client` for `local-sockets` and `shared-memory`;
   `kosmo-server-headless` for `local-sockets`, `shared-memory`, `arguments`
-  and `exit-code`; `kosmo-server-host` (planned) for the window library,
-  threads, the real clock and its program entry's arguments, environment, exit
-  code and child processes. The program `kosmo` adds no category: it takes the
-  rendezvous path only as an argument, and its real clock is already
-  registered.
+  and `exit-code`; `kosmo-server-host` for `window-library`, `threads`,
+  `real-clock`, `arguments`, `environment`, `exit-code` and `child-processes`.
+  The program `kosmo` adds no category: it takes the rendezvous path only as
+  an argument, and its real clock is already registered.
 
 Rendezvous and identity:
 
@@ -4164,11 +4167,11 @@ Program entries:
   headless framework. The path is an argument rather than an environment
   variable because `kosmo` is registered for arguments but not for the
   environment.
-- The commands that run `kosmo-client`, `kosmo-server-headless`, and
-  `kosmo-backend-display` are given in
-  [display client and host transport](features/display/client.md) and
-  [display server backend](features/framework/display-backend.md); the nested
-  server program remains planned.
+- The commands that run `kosmo-client`, `kosmo-server-headless`,
+  `kosmo-server-host`, and `kosmo-backend-display` are given in
+  [display client and host transport](features/display/client.md),
+  [nested host display backend](features/display/host-backend.md), and
+  [display server backend](features/framework/display-backend.md).
 
 #### Stepping two processes
 
@@ -4307,7 +4310,7 @@ A component is a unit with its own role, contract and level.
 | Session and device ports | `kosmo-server` | Port | A1, with fuzz tests of inbound messages | [Display server](features/display/server.md); unit tests in `display/server/src/`, session, port conformance, loop and handover tests in `display/server/tests/` (`d1_sessions.rs`, `d3_port_conformance.rs`, `d3_loop_and_handover.rs`), and fixed-seed inbound fuzz tests in `display/server/tests/d3_inbound_fuzz.rs` |
 | Input pipeline and key maps | `kosmo-server` (module) | Server module | A0 | [Display server](features/display/server.md#input-pipeline-and-key-maps); unit tests in `display/server/src/keymap.rs` and input pipeline tests in `display/server/tests/d2_input.rs` |
 | Headless server backend, with the server end of the host transport, the headless server program and its step mode (unsafe code only in the read-only mapping and in `copy_rows`) | `kosmo-server-headless` | Backend | A0, passing the session and device port suite | [Display server](features/display/server.md#headless-backend-and-runner) and [display client and host transport](features/display/client.md#step-mode-headless-server-binary); unit tests in `display/server-headless/src/`, port conformance, subset, handover, determinism, isolation and fairness tests in `display/server-headless/tests/`, and cross-process step-mode tests in `framework/client/tests/d2_headless_server.rs` and `framework/backend-display/tests/d3_headless_server.rs` |
-| Nested backend | `kosmo-server-host` | Backend | A0 | `planned` |
+| Nested backend | `kosmo-server-host` | Backend | A0 | [Nested host display backend](features/display/host-backend.md); unit tests in `display/server-host/src/`, port conformance and stand-in window tests in `display/server-host/tests/d2_nested_conformance.rs`, and Linux Xvfb presentation smoke test in `display/server-host/tests/d3_xvfb_smoke.rs` |
 | Client library and client transport, with the client end of the host transport (hand-written system calls in one module, a platform boundary) | `kosmo-client` | Port | A1 | [Display client and host transport](features/display/client.md); `ClientTransport`, `ChannelTransport`, `HostClientTransport`, `ClientSession`, and 10-requirement conformance suite in `framework/client/src/`, conformance tests in `framework/client/tests/d1_transport_conformance.rs`, and cross-process step-mode tests in `framework/client/tests/d2_headless_server.rs` |
 | Display server backend (through the client library and the client transport port) | `kosmo-backend-display` | Backend | A1 | [Display server backend](features/framework/display-backend.md); all nine `kosmo-platform` traits in `framework/backend-display/src/lib.rs`, platform conformance suite (positive and single-defect negative cases) in `framework/backend-display/tests/conformance.rs`, and cross-process step-mode tests in `framework/backend-display/tests/d3_headless_server.rs` |
 | Window policy module | `kosmo-wm` | Policy | A0 | `planned` |
