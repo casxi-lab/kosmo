@@ -22,6 +22,8 @@ call-probes = [
     "kosmo-ui/call-probes",
     "kosmo-render/call-probes",
     "kosmo-text/call-probes",
+    "kosmo-client/call-probes",
+    "kosmo-backend-display/call-probes",
 ]
 # The test hooks of the headless and display server backends, for tests
 # outside the framework workspace. Off by default; only the command line

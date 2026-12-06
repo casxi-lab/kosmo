@@ -209,6 +209,8 @@ impl OutputFrameState {
         bg: [u8; 4],
         target: &mut FrameBuffer,
     ) -> Result<SliceOutcome, ComposeError> {
+        #[cfg(feature = "call-probes")]
+        crate::probe!("kosmo-compositor::step_slice");
         if target.desc() != self.desc {
             return Err(ComposeError::OutputSizeMismatch);
         }

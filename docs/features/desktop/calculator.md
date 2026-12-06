@@ -17,9 +17,12 @@ facade](line-mode-terminal.md#the-sdk-facade) describes, with the
 [framework runtime](../framework/runtime.md), the [basic
 controls](../framework/controls.md#basic-controls) and the [formula editing
 control](../framework/controls.md#the-formula-editing-control) and [result
-view](../framework/controls.md#the-result-view). So far it runs only on the
-headless backend of the framework, without a window: the program `kosmo`
-runs it, and tests drive it with event scripts. The design rules that it
+view](../framework/controls.md#the-result-view). It runs both on the
+headless backend of the framework (through `kosmo calc` and script-driven
+tests) and as the first client of kosmo's display server via
+`kosmo calc --display <path>` — headlessly against `kosmo-server-headless`
+or inside a host preview window through
+[`kosmo-server-host`](../display/host-backend.md). The design rules that it
 follows are in [effects and the result
 slot](../../architecture.md#effects-and-the-result-slot),
 [focus](../../architecture.md#focus),
@@ -48,8 +51,35 @@ history 0
 The subcommand reads no input, so the calculator shows an empty line and
 submits no job. Its jobs would run on the job layer of the
 [line-mode terminal](line-mode-terminal.md), the host stub with the kalyx
-runner, which it shuts down before it writes the record; its exit codes
-are those of [the terminal's table](line-mode-terminal.md#exit-codes).
+runner, which it shuts down before it writes the record.
+
+To run the calculator as a client of a running display server listening at
+`<path>`, pass `--display <path>`:
+
+```sh
+cargo run --quiet --locked --manifest-path desktop/Cargo.toml -p kosmo -- calc --display <path>
+```
+
+To launch it directly inside the nested host preview window on Linux (X11)
+or macOS, build `kosmo` and pass it to `kosmo-server-host` (which appends
+`--display <socket-path>` automatically after binding its sockets):
+
+```sh
+cargo build --locked --manifest-path desktop/Cargo.toml --bin kosmo
+cargo run --locked --manifest-path display/Cargo.toml -p kosmo-server-host -- \
+  --width 480 --height 200 --scale 2 -- \
+  desktop/target/debug/kosmo calc
+```
+
+### Exit codes for `kosmo calc`
+
+| Exit code | When |
+| --- | --- |
+| 0 | `kosmo calc` (without `--display`) wrote the calculator's view model record |
+| 1 | The job layer or backend failed, or `kosmo calc --display <path>` failed to connect or was disconnected by the display server (writes a single diagnostic line to standard error — `kosmo: display server disconnected` on server disconnect — and shuts down the job layer cleanly without panicking) |
+| 2 | Invalid command-line arguments (writes the usage line to standard error) |
+
+These agree with [the terminal's exit code table](line-mode-terminal.md#exit-codes).
 
 The tests of the calculator run from the repository root with:
 
@@ -58,18 +88,31 @@ cargo test --locked --manifest-path desktop/Cargo.toml -p kosmo-calc --features 
 cargo test --locked --manifest-path desktop/Cargo.toml -p kosmo
 ```
 
-The first runs the unit tests and the examples of `kosmo-calc` and its
-integration tests in `desktop/calc/tests/`, which run event scripts on the
-headless backend: the features `call-probes` and `test-hooks`, off by
-default, turn on the call probes and the test hooks of the framework
-through the facade, which re-exports the test support `kosmo-testkit` with
-its script runner and its query only with `call-probes`. Without the two
-features the integration test files compile empty, and
+The first runs the unit tests and examples of `kosmo-calc` and its
+integration tests in `desktop/calc/tests/`:
+- headless script and accessibility tests (`resubmitted_line.rs`, `call_relations.rs`);
+- cross-process end-to-end tests over `kosmo-server-headless`
+  (`display_server_e2e.rs`), replaying `cancel.script` and `late.script`
+  against `desktop/calc/tests/data/cancel-server.pixels` and
+  `late-server.pixels`, and checking `F12` stop-key short-press isolation,
+  stale-generation input rejection after focus changes, and server-side
+  cleanup on client disconnect;
+- cross-process display-stack call-relation tests
+  (`display_call_relations.rs`), verifying all 12 display-stack call probes
+  (10 on the server, 2 on the client) together with the 6 framework probes
+  exercised by the calculator.
+
+The features `call-probes` and `test-hooks`, off by default, turn on the
+call probes and test hooks of the framework through the facade, which
+re-exports the test support `kosmo-testkit` with its script runner and
+query only with `call-probes`. Without the two features those integration
+test files compile empty, and
 `cargo test --locked --manifest-path desktop/Cargo.toml -p kosmo-calc` runs
-only the unit tests and the examples. The second runs the tests of the
-program `kosmo`, among them those of `kosmo calc`. `cargo xtask check` runs
-all of them: the tests of `desktop/` without features, and then its probe
-pass,
+only the unit tests and examples. The second runs the tests of the program
+`kosmo`, including `tests/calculator.rs` for `kosmo calc` and
+`tests/display_disconnect.rs` for clean exit on server termination and
+unreachable sockets. `cargo xtask check` runs all of them: the tests of
+`desktop/` without features, and then its probe pass,
 
 ```sh
 cargo test --locked --workspace --features kosmo-calc/call-probes,kosmo-calc/test-hooks --manifest-path desktop/Cargo.toml
@@ -295,11 +338,13 @@ records do not depend on the host that runs the check.
 
 ## Limits
 
-- The calculator runs only on a host and only on the headless backend of
-  the framework: it has no window. Running it as a client of the display
-  server, and through it in a host window, is planned.
-- `kosmo calc` reads no input: it shows the calculator with an empty line,
-  so a calculation runs only in the tests' scripts.
+- The calculator runs only on a host computer — either on the framework's
+  headless backend (`kosmo calc`) or as a client of kosmo's display server
+  (`kosmo calc --display <path>`, headlessly or in the nested host preview
+  window). Shell integration and running on the target device remain planned.
+- Without `--display`, `kosmo calc` reads no input and writes the view
+  model record of an empty line; interactive input runs through a display
+  server (`--display <path>`) or in script-driven tests.
 - It has two operations, evaluating the line and differentiating it with
   respect to `x`, and shows results only as one line of linear text.
 - The history list does not scroll on its own and the column does not
@@ -388,3 +433,35 @@ are in `desktop/kosmo`. No test sleeps or reads the wall clock.
     source, that of a core library, names no standard stream, argument,
     exit code, clock, thread or file of the host: the layout and deps steps
     of `cargo xtask check`.
+12. Replaying `cancel.script` and `late.script` as raw input records across
+    `DisplayBackend<HostClientTransport>` and the step-mode
+    `kosmo-server-headless` binary delivers identical `KeyEvent` streams,
+    matches the expected checkpoint view records, and produces
+    byte-identical server-composited scan-out pixel digests matching
+    `desktop/calc/tests/data/cancel-server.pixels` and
+    `late-server.pixels` across independent runs. A short press of the
+    reserved stop key (`F12`) cancels only the focused client's running job
+    while leaving an unfocused client's job running; focus changes drop
+    stale-generation input without modifying the previously focused
+    client's `EditBuffer`; and client disconnect leaves zero surviving
+    server-side child objects for that session while another connected
+    client stays unaffected. Tests: `tests/display_server_e2e.rs`:
+    `cancel_script_end_to_end_over_headless_server_is_deterministic`,
+    `late_script_end_to_end_over_headless_server_is_deterministic`,
+    `stop_key_short_press_cancels_only_focused_client_job`,
+    `stale_generation_input_after_focus_change_leaves_edit_buffer_unchanged`,
+    `client_disconnect_leaves_zero_child_objects_and_other_client_unaffected`.
+13. When the display server is terminated or the socket path is
+    unreachable, `kosmo calc --display <path>` shuts down the job layer
+    cleanly without panicking, writes a single diagnostic line to standard
+    error (`kosmo: display server disconnected` on disconnect), and exits
+    with code `1`. Tests: in `desktop/kosmo`, `tests/display_disconnect.rs`:
+    `kosmo_calc_display_exits_with_one_without_panic_when_server_is_killed`,
+    `kosmo_calc_display_exits_with_one_when_socket_cannot_be_reached`,
+    `display_backend_run_returns_disconnected_when_server_is_killed`.
+14. Replaying `tests/scripts/calls.script` over `DisplayBackend` and the
+    probed `kosmo-server-headless` binary reaches all 12 display-stack call
+    probes (10 server-side queried through `CMD_GET_PROBES = 7` and 2
+    client-side) together with the 6 framework probes exercised by the
+    calculator. Test: `tests/display_call_relations.rs`:
+    `a_calculation_over_the_display_server_reaches_all_twelve_display_probes`.

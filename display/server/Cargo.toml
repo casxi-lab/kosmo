@@ -7,6 +7,12 @@ license.workspace = true
 rust-version.workspace = true
 publish = false
 
+[features]
+# Call probes for tests of call relations across the display server stack.
+# Off by default; only the command line turns it on, as
+# `--features kosmo-server/call-probes`.
+call-probes = ["kosmo-compositor/call-probes"]
+
 [dependencies]
 kosmo-compositor.workspace = true
 kosmo-focus.workspace = true

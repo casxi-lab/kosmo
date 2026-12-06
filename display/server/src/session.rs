@@ -618,6 +618,8 @@ impl<P: WindowPolicy> ServerCore<P> {
 
     /// Opens a new session authenticated as `peer`, applying [`PolicyTable`] grants.
     pub fn open_session(&mut self, peer: PeerId) -> Result<ServerSessionId, ServerError> {
+        #[cfg(feature = "call-probes")]
+        crate::probe!("kosmo-server::open_session");
         let live_sessions = self.sessions.values().filter(|s| !s.closed).count();
         if live_sessions >= self.max_sessions {
             return Err(ServerError::SessionsFull);
@@ -1069,6 +1071,8 @@ impl<P: WindowPolicy> ServerCore<P> {
         let buf_key = kosmo_surface::BufferKey::new(buf_key_raw);
         let surf_sess = kosmo_surface::SessionKey::new(session.0);
 
+        #[cfg(feature = "call-probes")]
+        crate::probe!("kosmo-surface::step");
         match self.surfaces.step(kosmo_surface::Input::CreateBuffer {
             session: surf_sess,
             buffer: buf_key,
@@ -1144,6 +1148,8 @@ impl<P: WindowPolicy> ServerCore<P> {
         let surf_key = kosmo_surface::SurfaceKey::new(surf_key_raw);
         let surf_sess = kosmo_surface::SessionKey::new(session.0);
 
+        #[cfg(feature = "call-probes")]
+        crate::probe!("kosmo-surface::step");
         match self.surfaces.step(kosmo_surface::Input::CreateSurface {
             session: surf_sess,
             surface: surf_key,
@@ -1298,6 +1304,8 @@ impl<P: WindowPolicy> ServerCore<P> {
         }
 
         let scene_view = kosmo_scene::ViewKey::new(view_key_raw);
+        #[cfg(feature = "call-probes")]
+        crate::probe!("kosmo-scene::step");
         if self.scene.step(kosmo_scene::Input::Register {
             view: scene_view,
             session: scene_sess,
@@ -1312,6 +1320,8 @@ impl<P: WindowPolicy> ServerCore<P> {
 
         let focus_sess = kosmo_focus::SessionKey::new(session.0);
         let focus_view = kosmo_focus::ViewKey::new(view_key_raw);
+        #[cfg(feature = "call-probes")]
+        crate::probe!("kosmo-focus::step");
         if !matches!(
             self.focus.step(kosmo_focus::Input::RegisterView {
                 view: focus_view,
@@ -1610,6 +1620,8 @@ impl<P: WindowPolicy> ServerCore<P> {
                         .closed;
                 };
                 let clipped = damage.to_damage(buf_info.desc);
+                #[cfg(feature = "call-probes")]
+                crate::probe!("kosmo-surface::step");
                 let out = self.surfaces.step(kosmo_surface::Input::Commit {
                     session: kosmo_surface::SessionKey::new(session.0),
                     surface: surf_key,
@@ -1870,6 +1882,8 @@ impl<P: WindowPolicy> ServerCore<P> {
                         .view(scene_view)
                         .and_then(|v| v.placement.map(|p| p.output));
                     let target_output = kosmo_scene::OutputKey::new(u64::from(output.0));
+                    #[cfg(feature = "call-probes")]
+                    crate::probe!("kosmo-scene::step");
                     let res = self.scene.step(kosmo_scene::Input::Place {
                         view: scene_view,
                         output: target_output,
@@ -1887,6 +1901,8 @@ impl<P: WindowPolicy> ServerCore<P> {
                 }
                 PolicyDecision::SetFocus { view } => {
                     let fk = view.map(|v| kosmo_focus::ViewKey::new(v.0));
+                    #[cfg(feature = "call-probes")]
+                    crate::probe!("kosmo-focus::step");
                     match self
                         .focus
                         .step(kosmo_focus::Input::FocusDecision { view: fk })
@@ -2372,6 +2388,8 @@ impl<P: WindowPolicy> ServerCore<P> {
 
     /// Delivers a resolved `KeyEvent` through [`Focus`] to the current focus holder.
     pub fn send_key(&mut self, key: KeyEvent) {
+        #[cfg(feature = "call-probes")]
+        crate::probe!("kosmo-focus::step");
         if let kosmo_focus::Outcome::Accepted(outputs) =
             self.focus.step(kosmo_focus::Input::Key(key))
         {

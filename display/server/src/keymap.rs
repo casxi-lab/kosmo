@@ -426,6 +426,8 @@ impl Keymap {
 
     /// Exact lookup for `(usage, layers, pc_shift)`.
     pub fn lookup(&self, usage: HidUsage, layers: LayerMask, pc_shift: bool) -> Option<&KeyEntry> {
+        #[cfg(feature = "call-probes")]
+        crate::probe!("kosmo-server::keymap_lookup");
         let idx = *self.entry_map.get(&(usage, layers.bits(), pc_shift))?;
         self.entries.get(idx)
     }

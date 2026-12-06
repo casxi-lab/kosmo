@@ -12,6 +12,9 @@ pub mod ports;
 pub mod server_loop;
 pub mod session;
 
+#[cfg(feature = "call-probes")]
+pub use kosmo_compositor::{probe, probes};
+
 pub use input::{InputPipeline, PipelineAction};
 pub use keymap::{
     DEFAULT_LONG_PRESS_THRESHOLD_NS, DEFAULT_REPEAT_DELAY_NS, DEFAULT_REPEAT_INTERVAL_NS,

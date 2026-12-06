@@ -354,6 +354,7 @@ layer = "F0"
 export = true
 pure-core = false
 publish = false
+same-layer = ["kosmo-testkit"]
 platform = ["local-sockets", "shared-memory"]
 
 [crates.kosmo-math-kalyx]

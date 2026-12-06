@@ -58,9 +58,16 @@ cargo run --locked --manifest-path display/Cargo.toml -p kosmo-server-host -- \
   <client-cmd> [args...]
 ```
 
-Connecting `kosmo calc --display <socket-path>` end-to-end is not yet wired in
-the current release (`kosmo calc` is the planned client target; see
-[scope](../../scope.md)).
+To run the [one-line calculator](../desktop/calculator.md) as the first
+display server client inside the nested host preview window, build `kosmo`
+and pass it after `--`:
+
+```sh
+cargo build --locked --manifest-path desktop/Cargo.toml --bin kosmo
+cargo run --locked --manifest-path display/Cargo.toml -p kosmo-server-host -- \
+  --width 480 --height 200 --scale 2 -- \
+  desktop/target/debug/kosmo calc
+```
 
 ### CLI flags and defaults
 
