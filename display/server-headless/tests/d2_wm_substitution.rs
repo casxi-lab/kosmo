@@ -477,11 +477,13 @@ fn inject_key_tap<P: WindowPolicy>(runner: &mut ServerRunner<P>, usage: HidUsage
 fn drain_keyboard_keys<P: WindowPolicy>(
     runner: &mut ServerRunner<P>,
     conn: ConnId,
+    expected_obj: ObjectId,
 ) -> Vec<(HidUsage, KeyAction)> {
     let mut keys = Vec::new();
     while let Some(bytes) = runner.host_mut().transport_mut().client_recv_event(conn) {
-        if let Ok((_, Message::Event(Event::KeyboardKey { event, .. }))) =
+        if let Ok((obj, Message::Event(Event::KeyboardKey { event, .. }))) =
             decode_with_interface(&bytes, InterfaceId::Keyboard, 1, Direction::Event)
+            && obj == expected_obj
         {
             keys.push((event.usage, event.action));
         }
@@ -492,6 +494,7 @@ fn drain_keyboard_keys<P: WindowPolicy>(
 fn drain_active_view_changes<P: WindowPolicy>(
     runner: &mut ServerRunner<P>,
     shell_conn: ConnId,
+    expected_obj: ObjectId,
     out: &mut Vec<(u64, u64, u64)>,
 ) {
     while let Some(bytes) = runner
@@ -500,13 +503,14 @@ fn drain_active_view_changes<P: WindowPolicy>(
         .client_recv_event(shell_conn)
     {
         if let Ok((
-            _,
+            obj,
             Message::Event(Event::Shell(ShellEvent::ActiveViewChanged {
                 view_id,
                 session_id,
                 focus_gen,
             })),
         )) = decode_with_interface(&bytes, InterfaceId::ShellManager, 1, Direction::Event)
+            && obj == expected_obj
         {
             out.push((view_id, session_id, focus_gen));
         }
@@ -593,7 +597,7 @@ fn setup_app_client<P: WindowPolicy>(
         Some(&pixels),
     );
     send_commit(runner, conn, oid(4), oid(6), 1, WIDTH, HEIGHT);
-    let _ = drain_keyboard_keys(runner, conn);
+    let _ = drain_keyboard_keys(runner, conn, oid(3));
     conn
 }
 
@@ -668,7 +672,7 @@ fn setup_shell_client<P: WindowPolicy>(
         Some(&pixels),
     );
     send_commit(runner, conn, oid(3), oid(5), 1, WIDTH, HEIGHT);
-    drain_active_view_changes(runner, conn, active_changes);
+    drain_active_view_changes(runner, conn, oid(2), active_changes);
     conn
 }
 
@@ -729,7 +733,7 @@ fn run_server_scenario<P: WindowPolicy>(policy: P) -> ScenarioSummary {
         }),
         None,
     );
-    drain_active_view_changes(&mut runner, shell, &mut active_view_changes);
+    drain_active_view_changes(&mut runner, shell, oid(2), &mut active_view_changes);
     focus_checkpoints.push(runner.server_loop().core().focus_holder().map(|v| v.get()));
     digests.push(
         runner
@@ -738,12 +742,12 @@ fn run_server_scenario<P: WindowPolicy>(policy: P) -> ScenarioSummary {
     );
 
     inject_key_tap(&mut runner, KEY_A, 10_000_000);
-    app1_keys.extend(drain_keyboard_keys(&mut runner, app1));
-    app2_keys.extend(drain_keyboard_keys(&mut runner, app2));
+    app1_keys.extend(drain_keyboard_keys(&mut runner, app1, oid(3)));
+    app2_keys.extend(drain_keyboard_keys(&mut runner, app2, oid(3)));
 
     // 3. Reserved global switch key cycles back to v2; key routes to s2 only.
     inject_key_tap(&mut runner, SWITCH_KEY, 30_000_000);
-    drain_active_view_changes(&mut runner, shell, &mut active_view_changes);
+    drain_active_view_changes(&mut runner, shell, oid(2), &mut active_view_changes);
     focus_checkpoints.push(runner.server_loop().core().focus_holder().map(|v| v.get()));
     digests.push(
         runner
@@ -752,8 +756,8 @@ fn run_server_scenario<P: WindowPolicy>(policy: P) -> ScenarioSummary {
     );
 
     inject_key_tap(&mut runner, KEY_B, 50_000_000);
-    app1_keys.extend(drain_keyboard_keys(&mut runner, app1));
-    app2_keys.extend(drain_keyboard_keys(&mut runner, app2));
+    app1_keys.extend(drain_keyboard_keys(&mut runner, app1, oid(3)));
+    app2_keys.extend(drain_keyboard_keys(&mut runner, app2, oid(3)));
 
     // 4. Destroy v2 -> focus and composited output fall back to v1.
     let destroy_v2 = encode_req(oid(5), Request::AppViewDestroy);
@@ -763,7 +767,7 @@ fn run_server_scenario<P: WindowPolicy>(policy: P) -> ScenarioSummary {
         .client_send_queued(app2, &destroy_v2)
         .unwrap();
     runner.run_until_idle();
-    drain_active_view_changes(&mut runner, shell, &mut active_view_changes);
+    drain_active_view_changes(&mut runner, shell, oid(2), &mut active_view_changes);
     focus_checkpoints.push(runner.server_loop().core().focus_holder().map(|v| v.get()));
     digests.push(
         runner
@@ -774,7 +778,7 @@ fn run_server_scenario<P: WindowPolicy>(policy: P) -> ScenarioSummary {
     // 5. Close s1 -> focus clears to None, only background + shell bar remain.
     runner.host_mut().transport_mut().client_disconnect(app1);
     runner.run_until_idle();
-    drain_active_view_changes(&mut runner, shell, &mut active_view_changes);
+    drain_active_view_changes(&mut runner, shell, oid(2), &mut active_view_changes);
     focus_checkpoints.push(runner.server_loop().core().focus_holder().map(|v| v.get()));
     digests.push(
         runner
@@ -834,6 +838,29 @@ fn stand_in_window_policy_matches_fullscreen_policy_across_full_lifecycle() {
         builtin.app2_keys,
         vec![(KEY_B, KeyAction::Press), (KEY_B, KeyAction::Release)]
     );
+
+    // Verify shell ActiveViewChanged notifications cover the initial Bind(ShellManager)
+    // snapshot plus every focus transition with strictly increasing focus_gen values:
+    // v2 snapshot -> v1 (ActivateView) -> v2 (switch key) -> none (DestroyView v2)
+    // -> v1 (policy fallback) -> none (CloseSession s1).
+    assert!(!builtin.active_view_changes.is_empty());
+    let active_pairs: Vec<(u64, u64)> = builtin
+        .active_view_changes
+        .iter()
+        .map(|&(view_id, session_id, _)| (view_id, session_id))
+        .collect();
+    assert_eq!(
+        active_pairs,
+        vec![(2, 2), (1, 1), (2, 2), (0, 0), (1, 1), (0, 0)]
+    );
+    for pair in builtin.active_view_changes.windows(2) {
+        assert!(
+            pair[0].2 < pair[1].2,
+            "expected strictly increasing focus_gen across ActiveViewChanged: {:?} -> {:?}",
+            pair[0],
+            pair[1]
+        );
+    }
 
     // Verify visual checkpoints actually change when switching views and match when returning.
     assert_eq!(builtin.digests.len(), 5);

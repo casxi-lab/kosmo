@@ -186,6 +186,7 @@ impl WindowPolicy for FullscreenPolicy {
                 if output != self.output {
                     return;
                 }
+                let was_valid = self.has_valid_output();
                 self.width = width;
                 self.height = height;
                 if !self.has_valid_output() {
@@ -199,6 +200,12 @@ impl WindowPolicy for FullscreenPolicy {
                 for &(view, _) in &self.app_views {
                     out.push(self.place_decision(view, PolicyLayer::Application, app_rect));
                 }
+                if !was_valid
+                    && self.app_views.len() > 1
+                    && let Some(focused) = self.focused
+                {
+                    out.push(PolicyDecision::Raise { view: focused });
+                }
             }
             PolicyEvent::ViewCreated {
                 session,
@@ -206,6 +213,9 @@ impl WindowPolicy for FullscreenPolicy {
                 role,
             } => match role {
                 PolicyRole::Shell => {
+                    if self.app_views.iter().any(|&(v, _)| v == view) {
+                        return;
+                    }
                     let had_shell = !self.shell_views.is_empty();
                     self.shell_views.retain(|&(v, _)| v != view);
                     self.shell_views.push((view, session));
@@ -226,6 +236,9 @@ impl WindowPolicy for FullscreenPolicy {
                     }
                 }
                 PolicyRole::Application => {
+                    if self.shell_views.iter().any(|&(v, _)| v == view) {
+                        return;
+                    }
                     self.app_views.retain(|&(v, _)| v != view);
                     self.app_views.push((view, session));
                     self.touch_mru(view);
@@ -573,6 +586,42 @@ mod tests {
                 ]
             );
         }
+
+        // Verify GlobalKey cycling updates MRU order:
+        // cycle v3 -> v1 -> v2 so v1 was focused immediately prior to v2
+        // (and is not the last element of app_views). Destroying v2 must fall
+        // back to v1 rather than v3.
+        for t in [60, 70] {
+            out.clear();
+            policy.handle(
+                PolicyEvent::GlobalKey {
+                    usage,
+                    kind: PolicyGlobalKey::Switch,
+                    time: MonoTime::from_nanos(t),
+                },
+                &mut out,
+            );
+        }
+        assert_eq!(policy.focused_view(), Some(v2));
+
+        out.clear();
+        policy.handle(
+            PolicyEvent::ViewDestroyed {
+                session: s2,
+                view: v2,
+            },
+            &mut out,
+        );
+        assert_eq!(policy.focused_view(), Some(v1));
+        assert_eq!(policy.foreground_session(), Some(s1));
+        assert_eq!(
+            out,
+            vec![
+                PolicyDecision::Raise { view: v1 },
+                PolicyDecision::SetFocus { view: Some(v1) },
+                PolicyDecision::SetForeground { session: Some(s1) },
+            ]
+        );
     }
 
     #[test]
@@ -627,6 +676,32 @@ mod tests {
             assert_eq!(policy.focused_view(), Some(v_app));
             assert_eq!(policy.foreground_session(), Some(s_app));
         }
+
+        // Creating and destroying an app view leaves its id ineligible for activation.
+        let (s_dead, v_dead) = (PolicySessionId(3), PolicyViewId(30));
+        policy.handle(
+            PolicyEvent::ViewCreated {
+                session: s_dead,
+                view: v_dead,
+                role: PolicyRole::Application,
+            },
+            &mut out,
+        );
+        policy.handle(
+            PolicyEvent::ViewDestroyed {
+                session: s_dead,
+                view: v_dead,
+            },
+            &mut out,
+        );
+        assert_eq!(policy.focused_view(), Some(v_app));
+        assert_eq!(policy.foreground_session(), Some(s_app));
+
+        out.clear();
+        policy.handle(PolicyEvent::ShellActivateView { view: v_dead }, &mut out);
+        assert!(out.is_empty());
+        assert_eq!(policy.focused_view(), Some(v_app));
+        assert_eq!(policy.foreground_session(), Some(s_app));
     }
 
     #[test]
@@ -739,17 +814,19 @@ mod tests {
     fn wm08_output_resize_relayouts_all_views() {
         let mut policy = FullscreenPolicy::with_output(PolicyOutputId(1), 800, 480);
         let mut out = Vec::new();
-        let (s_app, s_shell) = (PolicySessionId(1), PolicySessionId(2));
-        let (v_app, v_shell) = (PolicyViewId(10), PolicyViewId(20));
+        let (s1, s2, s_shell) = (PolicySessionId(1), PolicySessionId(2), PolicySessionId(3));
+        let (v1, v2, v_shell) = (PolicyViewId(10), PolicyViewId(11), PolicyViewId(20));
 
-        policy.handle(
-            PolicyEvent::ViewCreated {
-                session: s_app,
-                view: v_app,
-                role: PolicyRole::Application,
-            },
-            &mut out,
-        );
+        for (session, view) in [(s1, v1), (s2, v2)] {
+            policy.handle(
+                PolicyEvent::ViewCreated {
+                    session,
+                    view,
+                    role: PolicyRole::Application,
+                },
+                &mut out,
+            );
+        }
         policy.handle(
             PolicyEvent::ViewCreated {
                 session: s_shell,
@@ -772,7 +849,7 @@ mod tests {
         assert!(out.is_empty());
         assert_eq!(policy.output_size(), (800, 480));
 
-        // Tracked output resize re-places shell and app views.
+        // Tracked output resize re-places shell and all app views.
         policy.handle(
             PolicyEvent::OutputConfigured {
                 output: PolicyOutputId(1),
@@ -792,7 +869,13 @@ mod tests {
                     rect: PolicyRect::new(0, 0, 640, 24),
                 },
                 PolicyDecision::Place {
-                    view: v_app,
+                    view: v1,
+                    output: PolicyOutputId(1),
+                    layer: PolicyLayer::Application,
+                    rect: PolicyRect::new(0, 24, 640, 336),
+                },
+                PolicyDecision::Place {
+                    view: v2,
                     output: PolicyOutputId(1),
                     layer: PolicyLayer::Application,
                     rect: PolicyRect::new(0, 24, 640, 336),
@@ -886,9 +969,10 @@ mod tests {
         let mut policy = FullscreenPolicy::new(800, 480);
         let mut out = Vec::new();
         let (s1, s2, s3) = (PolicySessionId(1), PolicySessionId(2), PolicySessionId(3));
-        let (v1, v2, v3) = (PolicyViewId(10), PolicyViewId(20), PolicyViewId(30));
+        let (v1, v2a, v2b) = (PolicyViewId(10), PolicyViewId(20), PolicyViewId(21));
+        let (v3a, v3b) = (PolicyViewId(30), PolicyViewId(31));
 
-        for (session, view) in [(s1, v1), (s2, v2), (s3, v3)] {
+        for (session, view) in [(s1, v1), (s2, v2a), (s2, v2b)] {
             policy.handle(
                 PolicyEvent::ViewCreated {
                     session,
@@ -900,27 +984,53 @@ mod tests {
         }
         out.clear();
 
-        // Closing focused session s3 falls back to v2/s2.
-        policy.handle(PolicyEvent::SessionClosed { session: s3 }, &mut out);
-        assert_eq!(policy.focused_view(), Some(v2));
-        assert_eq!(policy.foreground_session(), Some(s2));
+        // Closing multi-view session s2 purges both v2a and v2b and falls back directly to v1/s1.
+        policy.handle(PolicyEvent::SessionClosed { session: s2 }, &mut out);
+        assert_eq!(policy.focused_view(), Some(v1));
+        assert_eq!(policy.foreground_session(), Some(s1));
         assert_eq!(
             out,
             vec![
-                PolicyDecision::Raise { view: v2 },
-                PolicyDecision::SetFocus { view: Some(v2) },
-                PolicyDecision::SetForeground { session: Some(s2) },
+                PolicyDecision::Raise { view: v1 },
+                PolicyDecision::SetFocus { view: Some(v1) },
+                PolicyDecision::SetForeground { session: Some(s1) },
             ]
         );
 
-        // Follow-up FocusHolderLost for already-gone v3 emits no duplicate decisions.
+        // Follow-up FocusHolderLost(v2b) and ShellActivateView(v2a) emit nothing.
         out.clear();
-        policy.handle(PolicyEvent::FocusHolderLost { previous: v3 }, &mut out);
+        policy.handle(PolicyEvent::FocusHolderLost { previous: v2b }, &mut out);
+        assert!(out.is_empty());
+        policy.handle(PolicyEvent::ShellActivateView { view: v2a }, &mut out);
         assert!(out.is_empty());
 
-        // Standalone FocusHolderLost for live focused v2 falls back to v1/s1.
+        // Multi-view FocusHolderLost: losing v3b falls back to sibling v3a within s3
+        // without emitting a redundant SetForeground.
+        for (session, view) in [(s3, v3a), (s3, v3b)] {
+            policy.handle(
+                PolicyEvent::ViewCreated {
+                    session,
+                    view,
+                    role: PolicyRole::Application,
+                },
+                &mut out,
+            );
+        }
         out.clear();
-        policy.handle(PolicyEvent::FocusHolderLost { previous: v2 }, &mut out);
+        policy.handle(PolicyEvent::FocusHolderLost { previous: v3b }, &mut out);
+        assert_eq!(policy.focused_view(), Some(v3a));
+        assert_eq!(policy.foreground_session(), Some(s3));
+        assert_eq!(
+            out,
+            vec![
+                PolicyDecision::Raise { view: v3a },
+                PolicyDecision::SetFocus { view: Some(v3a) },
+            ]
+        );
+
+        // Losing v3a falls back across session to v1/s1.
+        out.clear();
+        policy.handle(PolicyEvent::FocusHolderLost { previous: v3a }, &mut out);
         assert_eq!(policy.focused_view(), Some(v1));
         assert_eq!(policy.foreground_session(), Some(s1));
         assert_eq!(
@@ -1117,6 +1227,413 @@ mod tests {
         assert!(out.is_empty());
         assert_eq!(policy.focused_view(), Some(v2));
         assert_eq!(policy.foreground_session(), Some(s2));
+    }
+
+    #[test]
+    fn output_transition_from_zero_to_valid_raises_focused_view() {
+        // Case 1: 0x0 start -> create v1, v2 -> activate v1 -> OutputConfigured(800, 480)
+        // must place v1 and v2, then raise focused v1.
+        let mut policy = FullscreenPolicy::new(0, 0);
+        let mut out = Vec::new();
+        let (s1, s2) = (PolicySessionId(1), PolicySessionId(2));
+        let (v1, v2) = (PolicyViewId(10), PolicyViewId(20));
+
+        for (session, view) in [(s1, v1), (s2, v2)] {
+            policy.handle(
+                PolicyEvent::ViewCreated {
+                    session,
+                    view,
+                    role: PolicyRole::Application,
+                },
+                &mut out,
+            );
+        }
+        policy.handle(PolicyEvent::ShellActivateView { view: v1 }, &mut out);
+        assert_eq!(policy.focused_view(), Some(v1));
+        out.clear();
+
+        policy.handle(
+            PolicyEvent::OutputConfigured {
+                output: PolicyOutputId(0),
+                width: 800,
+                height: 480,
+            },
+            &mut out,
+        );
+        assert_eq!(
+            out,
+            vec![
+                PolicyDecision::Place {
+                    view: v1,
+                    output: PolicyOutputId(0),
+                    layer: PolicyLayer::Application,
+                    rect: PolicyRect::new(0, 0, 800, 480),
+                },
+                PolicyDecision::Place {
+                    view: v2,
+                    output: PolicyOutputId(0),
+                    layer: PolicyLayer::Application,
+                    rect: PolicyRect::new(0, 0, 800, 480),
+                },
+                PolicyDecision::Raise { view: v1 },
+            ]
+        );
+
+        // Case 2: valid (v1 raised) -> 0x0 (focus switched to v2) -> valid
+        // must also raise v2 because Place preserves pre-existing stacking order.
+        let mut policy = FullscreenPolicy::new(800, 480);
+        out.clear();
+        for (session, view) in [(s1, v1), (s2, v2)] {
+            policy.handle(
+                PolicyEvent::ViewCreated {
+                    session,
+                    view,
+                    role: PolicyRole::Application,
+                },
+                &mut out,
+            );
+        }
+        policy.handle(PolicyEvent::ShellActivateView { view: v1 }, &mut out);
+        policy.handle(
+            PolicyEvent::OutputConfigured {
+                output: PolicyOutputId(0),
+                width: 0,
+                height: 0,
+            },
+            &mut out,
+        );
+        policy.handle(PolicyEvent::ShellActivateView { view: v2 }, &mut out);
+        assert_eq!(policy.focused_view(), Some(v2));
+        out.clear();
+
+        policy.handle(
+            PolicyEvent::OutputConfigured {
+                output: PolicyOutputId(0),
+                width: 800,
+                height: 480,
+            },
+            &mut out,
+        );
+        assert_eq!(
+            out,
+            vec![
+                PolicyDecision::Place {
+                    view: v1,
+                    output: PolicyOutputId(0),
+                    layer: PolicyLayer::Application,
+                    rect: PolicyRect::new(0, 0, 800, 480),
+                },
+                PolicyDecision::Place {
+                    view: v2,
+                    output: PolicyOutputId(0),
+                    layer: PolicyLayer::Application,
+                    rect: PolicyRect::new(0, 0, 800, 480),
+                },
+                PolicyDecision::Raise { view: v2 },
+            ]
+        );
+    }
+
+    #[test]
+    fn duplicate_view_id_with_opposite_role_is_ignored() {
+        let mut policy = FullscreenPolicy::new(800, 480);
+        let mut out = Vec::new();
+        let (s_app, s_shell) = (PolicySessionId(1), PolicySessionId(2));
+        let (v_app, v_shell) = (PolicyViewId(10), PolicyViewId(20));
+
+        policy.handle(
+            PolicyEvent::ViewCreated {
+                session: s_app,
+                view: v_app,
+                role: PolicyRole::Application,
+            },
+            &mut out,
+        );
+        policy.handle(
+            PolicyEvent::ViewCreated {
+                session: s_shell,
+                view: v_shell,
+                role: PolicyRole::Shell,
+            },
+            &mut out,
+        );
+
+        // App -> Shell duplicate attempt is ignored.
+        out.clear();
+        policy.handle(
+            PolicyEvent::ViewCreated {
+                session: s_shell,
+                view: v_app,
+                role: PolicyRole::Shell,
+            },
+            &mut out,
+        );
+        assert!(out.is_empty());
+        assert_eq!(policy.focused_view(), Some(v_app));
+        assert_eq!(policy.foreground_session(), Some(s_app));
+
+        // Shell -> App duplicate attempt is ignored.
+        out.clear();
+        policy.handle(
+            PolicyEvent::ViewCreated {
+                session: s_app,
+                view: v_shell,
+                role: PolicyRole::Application,
+            },
+            &mut out,
+        );
+        assert!(out.is_empty());
+        assert_eq!(policy.focused_view(), Some(v_app));
+        assert_eq!(policy.foreground_session(), Some(s_app));
+
+        // OutputConfigured places each view exactly once in its original layer.
+        out.clear();
+        policy.handle(
+            PolicyEvent::OutputConfigured {
+                output: PolicyOutputId(0),
+                width: 640,
+                height: 360,
+            },
+            &mut out,
+        );
+        assert_eq!(
+            out,
+            vec![
+                PolicyDecision::Place {
+                    view: v_shell,
+                    output: PolicyOutputId(0),
+                    layer: PolicyLayer::Shell,
+                    rect: PolicyRect::new(0, 0, 640, 24),
+                },
+                PolicyDecision::Place {
+                    view: v_app,
+                    output: PolicyOutputId(0),
+                    layer: PolicyLayer::Application,
+                    rect: PolicyRect::new(0, 24, 640, 336),
+                },
+            ]
+        );
+
+        // Destroying both views leaves no stale entry in either role list.
+        out.clear();
+        policy.handle(
+            PolicyEvent::ViewDestroyed {
+                session: s_shell,
+                view: v_shell,
+            },
+            &mut out,
+        );
+        assert_eq!(
+            out,
+            vec![PolicyDecision::Place {
+                view: v_app,
+                output: PolicyOutputId(0),
+                layer: PolicyLayer::Application,
+                rect: PolicyRect::new(0, 0, 640, 360),
+            }]
+        );
+
+        out.clear();
+        policy.handle(
+            PolicyEvent::ViewDestroyed {
+                session: s_app,
+                view: v_app,
+            },
+            &mut out,
+        );
+        assert_eq!(
+            out,
+            vec![
+                PolicyDecision::SetFocus { view: None },
+                PolicyDecision::SetForeground { session: None },
+            ]
+        );
+        assert_eq!(policy.focused_view(), None);
+        assert_eq!(policy.foreground_session(), None);
+
+        out.clear();
+        policy.handle(
+            PolicyEvent::OutputConfigured {
+                output: PolicyOutputId(0),
+                width: 800,
+                height: 480,
+            },
+            &mut out,
+        );
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn clamped_status_bar_height_edge_cases() {
+        let (s_app, s_shell) = (PolicySessionId(1), PolicySessionId(2));
+        let (v_app, v_shell) = (PolicyViewId(10), PolicyViewId(20));
+
+        // height == 1 -> bar_h clamps to 0, so both shell and app get (0, 0, width, 1).
+        let mut policy_h1 = FullscreenPolicy::new(800, 1);
+        let mut out = Vec::new();
+        policy_h1.handle(
+            PolicyEvent::ViewCreated {
+                session: s_app,
+                view: v_app,
+                role: PolicyRole::Application,
+            },
+            &mut out,
+        );
+        assert_eq!(
+            out,
+            vec![
+                PolicyDecision::Place {
+                    view: v_app,
+                    output: PolicyOutputId(0),
+                    layer: PolicyLayer::Application,
+                    rect: PolicyRect::new(0, 0, 800, 1),
+                },
+                PolicyDecision::SetFocus { view: Some(v_app) },
+                PolicyDecision::SetForeground {
+                    session: Some(s_app)
+                },
+            ]
+        );
+
+        out.clear();
+        policy_h1.handle(
+            PolicyEvent::ViewCreated {
+                session: s_shell,
+                view: v_shell,
+                role: PolicyRole::Shell,
+            },
+            &mut out,
+        );
+        assert_eq!(
+            out,
+            vec![PolicyDecision::Place {
+                view: v_shell,
+                output: PolicyOutputId(0),
+                layer: PolicyLayer::Shell,
+                rect: PolicyRect::new(0, 0, 800, 1),
+            }]
+        );
+
+        // height == 20 with default status_bar_height == 24 -> bar_h clamps to 19,
+        // so shell gets (0, 0, width, 19) and app gets (0, 19, width, 1).
+        let mut policy_h20 = FullscreenPolicy::new(800, 20);
+        out.clear();
+        policy_h20.handle(
+            PolicyEvent::ViewCreated {
+                session: s_app,
+                view: v_app,
+                role: PolicyRole::Application,
+            },
+            &mut out,
+        );
+        out.clear();
+        policy_h20.handle(
+            PolicyEvent::ViewCreated {
+                session: s_shell,
+                view: v_shell,
+                role: PolicyRole::Shell,
+            },
+            &mut out,
+        );
+        assert_eq!(
+            out,
+            vec![
+                PolicyDecision::Place {
+                    view: v_shell,
+                    output: PolicyOutputId(0),
+                    layer: PolicyLayer::Shell,
+                    rect: PolicyRect::new(0, 0, 800, 19),
+                },
+                PolicyDecision::Place {
+                    view: v_app,
+                    output: PolicyOutputId(0),
+                    layer: PolicyLayer::Application,
+                    rect: PolicyRect::new(0, 19, 800, 1),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn multiple_shell_views_lifecycle() {
+        let mut policy = FullscreenPolicy::new(800, 480);
+        let mut out = Vec::new();
+        let (s_app, s_shell) = (PolicySessionId(1), PolicySessionId(2));
+        let (v_app, v_shell1, v_shell2) = (PolicyViewId(10), PolicyViewId(20), PolicyViewId(21));
+
+        policy.handle(
+            PolicyEvent::ViewCreated {
+                session: s_app,
+                view: v_app,
+                role: PolicyRole::Application,
+            },
+            &mut out,
+        );
+        policy.handle(
+            PolicyEvent::ViewCreated {
+                session: s_shell,
+                view: v_shell1,
+                role: PolicyRole::Shell,
+            },
+            &mut out,
+        );
+
+        // Adding a 2nd shell view (1 -> 2) places only the new shell view without re-placing apps.
+        out.clear();
+        policy.handle(
+            PolicyEvent::ViewCreated {
+                session: s_shell,
+                view: v_shell2,
+                role: PolicyRole::Shell,
+            },
+            &mut out,
+        );
+        assert_eq!(
+            out,
+            vec![PolicyDecision::Place {
+                view: v_shell2,
+                output: PolicyOutputId(0),
+                layer: PolicyLayer::Shell,
+                rect: PolicyRect::new(0, 0, 800, 24),
+            }]
+        );
+        assert_eq!(policy.focused_view(), Some(v_app));
+        assert_eq!(policy.foreground_session(), Some(s_app));
+
+        // Destroying one of two shell views (2 -> 1) does not restore fullscreen app rect.
+        out.clear();
+        policy.handle(
+            PolicyEvent::ViewDestroyed {
+                session: s_shell,
+                view: v_shell1,
+            },
+            &mut out,
+        );
+        assert!(out.is_empty());
+        assert_eq!(policy.focused_view(), Some(v_app));
+        assert_eq!(policy.foreground_session(), Some(s_app));
+
+        // Destroying the last shell view (1 -> 0) restores fullscreen app rect
+        // without touching focus or foreground.
+        out.clear();
+        policy.handle(
+            PolicyEvent::ViewDestroyed {
+                session: s_shell,
+                view: v_shell2,
+            },
+            &mut out,
+        );
+        assert_eq!(
+            out,
+            vec![PolicyDecision::Place {
+                view: v_app,
+                output: PolicyOutputId(0),
+                layer: PolicyLayer::Application,
+                rect: PolicyRect::new(0, 0, 800, 480),
+            }]
+        );
+        assert_eq!(policy.focused_view(), Some(v_app));
+        assert_eq!(policy.foreground_session(), Some(s_app));
     }
 
     #[test]
