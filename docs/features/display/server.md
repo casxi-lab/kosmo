@@ -2,14 +2,16 @@
 
 The libraries `kosmo-server` and `kosmo-server-headless` in the `display/`
 workspace assemble kosmo's display server above the three trusted-core pure
-cores (`kosmo-scene`, `kosmo-focus`, `kosmo-surface`) and software compositor
-(`kosmo-compositor`). `kosmo-server` provides the authenticated session policy
-table, per-session resource quotas, temporary window policy trait, device and
-transport port traits, input pipeline, key-map engine, 4-priority
-single-threaded event loop, and server-side port conformance suite.
-`kosmo-server-headless` provides deterministic in-process implementations of
-every server port, the stand-in `FullscreenPolicy`, canonical `PixelDigest`
-computation via pinned `sha2` (`=0.11.1`), and `ServerRunner` for virtual-clock
+cores (`kosmo-scene`, `kosmo-focus`, `kosmo-surface`), software compositor
+(`kosmo-compositor`), and replaceable [window policy](wm.md) (`kosmo-wm`).
+`kosmo-server` provides the authenticated session policy table, per-session
+resource quotas, privileged shell-extension dispatch (`ShellManager` `0x0100`,
+`ShellSurface` `0x0101`), `WindowPolicy` integration, device and transport port
+traits, input pipeline, key-map engine, 4-priority single-threaded event loop,
+and server-side port conformance suite. `kosmo-server-headless` provides
+deterministic in-process implementations of every server port, re-exports
+`FullscreenPolicy` from `kosmo-wm`, and provides canonical `PixelDigest`
+computation via pinned `sha2` (`=0.11.1`) and `ServerRunner` for virtual-clock
 verification.
 
 kosmo defines the server-side device, session transport, and stop-request port
@@ -252,9 +254,10 @@ virtual-clock commands:
 
 Tests live in `display/server/src/` (unit tests), `display/server/tests/`
 (`d1_sessions.rs`, `d2_input.rs`, `d3_port_conformance.rs`, `d3_inbound_fuzz.rs`,
-`d3_loop_and_handover.rs`), `display/server-headless/src/` (unit tests), and
-`display/server-headless/tests/` (`d3_headless_conformance.rs`,
-`d4_headless_fairness.rs`):
+`d3_loop_and_handover.rs`, `d4_shell_extension.rs`),
+`display/server-headless/src/` (unit tests), and
+`display/server-headless/tests/` (`d2_wm_substitution.rs`,
+`d3_headless_conformance.rs`, `d4_headless_fairness.rs`):
 
 1. **Sessions, roles, and quotas:** server-assigned authenticated peer roles,
    singleton shell-role slot, restricted unknown-peer fallback, per-session
@@ -291,3 +294,15 @@ Tests live in `display/server/src/` (unit tests), `display/server/tests/`
    `display/server-headless/tests/d4_headless_fairness.rs`:
    `hd01_deterministic_pixel_digest_across_independent_runs`,
    `nb01_slow_reader_non_blocking_isolation`, `fl01_flooding_fairness_p64_l1`.
+7. **Privileged shell extension dispatch:** shell-role gating on `Bind(0x0100)`,
+   singleton shell exclusivity, `ShellSurface` placement validation (rejecting
+   `ShellLayer::Trusted` and non-`Shell` layers with `PermissionDenied`),
+   `ActivateView` forwarding through `WindowPolicy`, `RequestStop` forwarding
+   through `StopPort`, and must-deliver `ViewAppeared` / `ViewDisappeared` /
+   `ActiveViewChanged` / `StopReported` / `Configure` events. Tests:
+   `display/server/tests/d4_shell_extension.rs`.
+8. **Window policy substitution:** replacing `kosmo_wm::FullscreenPolicy` with
+   an independent `WindowPolicy` implementation preserves placements, focus
+   transitions, keyboard routing, shell notifications, and composited scanout
+   pixel digests without modifying server core behavior. Tests:
+   `display/server-headless/tests/d2_wm_substitution.rs`.

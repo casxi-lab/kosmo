@@ -1,0 +1,27 @@
+checkpoint app1_running
+surface 320x24
+active view=2 session=2 focus_gen=1
+status kosmo | app1 [running] view=2 gen=1
+apps 1
+app app1 state=running view=2 session=2
+checkpoint app2_running
+surface 320x24
+active view=3 session=3 focus_gen=2
+status kosmo | app2 [running] view=3 gen=2
+apps 2
+app app1 state=running view=2 session=2
+app app2 state=running view=3 session=3
+checkpoint switch_to_app1
+surface 320x24
+active view=2 session=2 focus_gen=3
+status kosmo | app1 [running] view=2 gen=3
+apps 2
+app app1 state=running view=2 session=2
+app app2 state=running view=3 session=3
+checkpoint switch_to_app2
+surface 320x24
+active view=3 session=3 focus_gen=4
+status kosmo | app2 [running] view=3 gen=4
+apps 2
+app app1 state=running view=2 session=2
+app app2 state=running view=3 session=3

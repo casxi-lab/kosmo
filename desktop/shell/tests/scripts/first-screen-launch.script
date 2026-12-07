@@ -1,0 +1,7 @@
+# First-screen cold start and single application launch lifecycle.
+output 320x240 xrgb8888
+checkpoint cold_start
+launch app1
+checkpoint app1_starting
+connect_app app1 48 112 192
+checkpoint app1_running

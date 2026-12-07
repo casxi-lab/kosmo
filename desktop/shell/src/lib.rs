@@ -1,0 +1,348 @@
+//! Graphical shell skeleton of kosmo.
+//!
+//! `kosmo-shell` lives in layer `S0` of the `desktop/` workspace, depends only
+//! on `kosmo-sdk` and `kosmo-client`, and uses zero platform categories. It
+//! renders the status bar directly through the framework rendering, text, and
+//! controls pipeline (`kosmo-ui`, `kosmo-controls`, `kosmo-text`,
+//! `kosmo-render`) and submits frames over [`kosmo_client::ClientSession`]'s
+//! privileged `ShellManager` / `ShellSurface` extension without routing
+//! extension events through `kosmo-backend-display`.
+//!
+//! ```
+//! use kosmo_client::ChannelTransport;
+//! use kosmo_sdk::kosmo_types::MonoTime;
+//! use kosmo_shell::{AppLifecycleState, ShellClient};
+//!
+//! let (mut transport, _server) = ChannelTransport::new_pair(|| MonoTime::from_nanos(0));
+//! transport.set_step_hook(|srv| {
+//!     let mut buf = [0_u8; 512];
+//!     while srv.take_queued(&mut buf).is_some() {}
+//!     while let Some((len, mem)) = srv.take_call(&mut buf) {
+//!         if let Some(m) = mem {
+//!             srv.drop_memory(m);
+//!         }
+//!         let opcode = u16::from_le_bytes([buf[4], buf[5]]);
+//!         let object = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]);
+//!         if object == 1 && opcode == 0 && len >= 8 {
+//!             // Session.Welcome advertising ShellManager (0x0100) v1 on 320x240.
+//!             let mut w = Vec::with_capacity(44);
+//!             w.extend_from_slice(&1_u32.to_le_bytes());
+//!             w.extend_from_slice(&0_u16.to_le_bytes());
+//!             w.extend_from_slice(&44_u16.to_le_bytes());
+//!             w.extend_from_slice(&1_u64.to_le_bytes());
+//!             w.extend_from_slice(&2_u32.to_le_bytes());
+//!             w.extend_from_slice(&320_u32.to_le_bytes());
+//!             w.extend_from_slice(&240_u32.to_le_bytes());
+//!             w.extend_from_slice(&1_u32.to_le_bytes());
+//!             w.extend_from_slice(&1_u32.to_le_bytes());
+//!             w.extend_from_slice(&0x0100_u32.to_le_bytes());
+//!             w.extend_from_slice(&1_u32.to_le_bytes());
+//!             let _ = srv.reply(&w);
+//!         } else {
+//!             // Session.Reply(Ok, 0).
+//!             let mut r = [0_u8; 16];
+//!             r[0..4].copy_from_slice(&1_u32.to_le_bytes());
+//!             r[4..6].copy_from_slice(&1_u16.to_le_bytes());
+//!             r[6..8].copy_from_slice(&16_u16.to_le_bytes());
+//!             let _ = srv.reply(&r);
+//!         }
+//!     }
+//! });
+//!
+//! let mut shell = ShellClient::connect(transport, None)?;
+//! assert_eq!(shell.state().status_text(), "kosmo | ready");
+//! shell.register_launch("calc");
+//! assert_eq!(
+//!     shell.state().app("calc").map(|e| e.state),
+//!     Some(AppLifecycleState::Starting)
+//! );
+//! # Ok::<(), kosmo_shell::ShellError>(())
+//! ```
+
+#![forbid(unsafe_code)]
+
+pub mod model;
+pub mod runtime;
+pub mod view;
+
+pub use model::{
+    AppEntry, AppLifecycleState, DEFAULT_STATUS_BAR_HEIGHT, ShellState, StatusPresentation,
+    clamped_status_bar_height,
+};
+pub use runtime::{ShellClient, ShellError};
+pub use view::ShellRenderer;
+
+#[cfg(test)]
+mod tests {
+    use kosmo_client::{
+        ChannelServerEnd, ChannelTransport, ObjectId, ShellExtensionEvent, ShellStopOutcome,
+        ShellViewRole,
+    };
+    use kosmo_sdk::kosmo_types::MonoTime;
+
+    use crate::{
+        AppLifecycleState, DEFAULT_STATUS_BAR_HEIGHT, ShellClient, ShellError, ShellRenderer,
+        ShellState, StatusPresentation,
+    };
+
+    fn welcome_frame(width: u32, height: u32, include_shell_manager: bool) -> Vec<u8> {
+        let iface_count: u32 = u32::from(include_shell_manager);
+        let total_len: u16 = if include_shell_manager { 44 } else { 36 };
+        let mut w = Vec::with_capacity(usize::from(total_len));
+        w.extend_from_slice(&1_u32.to_le_bytes());
+        w.extend_from_slice(&0_u16.to_le_bytes());
+        w.extend_from_slice(&total_len.to_le_bytes());
+        w.extend_from_slice(&1_u64.to_le_bytes()); // epoch
+        w.extend_from_slice(&2_u32.to_le_bytes()); // Rgba8Premul (bit 1)
+        w.extend_from_slice(&width.to_le_bytes());
+        w.extend_from_slice(&height.to_le_bytes());
+        w.extend_from_slice(&1_u32.to_le_bytes()); // session version
+        w.extend_from_slice(&iface_count.to_le_bytes());
+        if include_shell_manager {
+            w.extend_from_slice(&0x0100_u32.to_le_bytes());
+            w.extend_from_slice(&1_u32.to_le_bytes());
+        }
+        w
+    }
+
+    fn reply_ok_frame() -> [u8; 16] {
+        let mut r = [0_u8; 16];
+        r[0..4].copy_from_slice(&1_u32.to_le_bytes());
+        r[4..6].copy_from_slice(&1_u16.to_le_bytes());
+        r[6..8].copy_from_slice(&16_u16.to_le_bytes());
+        r
+    }
+
+    fn view_appeared_frame(
+        manager: ObjectId,
+        view_id: u64,
+        session_id: u64,
+        role: u32,
+    ) -> [u8; 28] {
+        let mut f = [0_u8; 28];
+        f[0..4].copy_from_slice(&manager.get().to_le_bytes());
+        f[4..6].copy_from_slice(&0_u16.to_le_bytes());
+        f[6..8].copy_from_slice(&28_u16.to_le_bytes());
+        f[8..16].copy_from_slice(&view_id.to_le_bytes());
+        f[16..24].copy_from_slice(&session_id.to_le_bytes());
+        f[24..28].copy_from_slice(&role.to_le_bytes());
+        f
+    }
+
+    fn active_view_changed_frame(
+        manager: ObjectId,
+        view_id: u64,
+        session_id: u64,
+        focus_gen: u64,
+    ) -> [u8; 32] {
+        let mut f = [0_u8; 32];
+        f[0..4].copy_from_slice(&manager.get().to_le_bytes());
+        f[4..6].copy_from_slice(&2_u16.to_le_bytes());
+        f[6..8].copy_from_slice(&32_u16.to_le_bytes());
+        f[8..16].copy_from_slice(&view_id.to_le_bytes());
+        f[16..24].copy_from_slice(&session_id.to_le_bytes());
+        f[24..32].copy_from_slice(&focus_gen.to_le_bytes());
+        f
+    }
+
+    fn mock_shell_transport(
+        width: u32,
+        height: u32,
+        include_shell_manager: bool,
+    ) -> (ChannelTransport, ChannelServerEnd) {
+        let (mut transport, server) = ChannelTransport::new_pair(|| MonoTime::from_nanos(0));
+        transport.set_step_hook(move |srv| {
+            let mut buf = [0_u8; 512];
+            while srv.take_queued(&mut buf).is_some() {}
+            while let Some((len, mem)) = srv.take_call(&mut buf) {
+                if let Some(m) = mem {
+                    srv.drop_memory(m);
+                }
+                let object = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]);
+                let opcode = u16::from_le_bytes([buf[4], buf[5]]);
+                if object == 1 && opcode == 0 && len >= 8 {
+                    let _ = srv.reply(&welcome_frame(width, height, include_shell_manager));
+                } else {
+                    let _ = srv.reply(&reply_ok_frame());
+                }
+            }
+        });
+        (transport, server)
+    }
+
+    #[test]
+    fn shell_state_covers_four_lifecycle_states_and_deterministic_records() {
+        let mut state = ShellState::new(320, 240);
+        assert_eq!(state.surface_width(), 320);
+        assert_eq!(state.surface_height(), DEFAULT_STATUS_BAR_HEIGHT);
+        assert_eq!(state.presentation(), StatusPresentation::Empty);
+        assert_eq!(state.status_text(), "kosmo | ready");
+
+        state.register_launch("calc");
+        assert_eq!(state.presentation(), StatusPresentation::Starting);
+        assert_eq!(state.status_text(), "kosmo | starting calc");
+
+        // Shell views are ignored for the tracked application list.
+        assert!(
+            !state.apply_extension_event(ShellExtensionEvent::ViewAppeared {
+                view_id: 1,
+                session_id: 1,
+                role: ShellViewRole::Shell,
+            })
+        );
+        assert_eq!(state.apps().len(), 1);
+
+        assert!(
+            state.apply_extension_event(ShellExtensionEvent::ViewAppeared {
+                view_id: 2,
+                session_id: 2,
+                role: ShellViewRole::Application,
+            })
+        );
+        assert!(
+            state.apply_extension_event(ShellExtensionEvent::ActiveViewChanged {
+                view_id: 2,
+                session_id: 2,
+                focus_gen: 1,
+            })
+        );
+        assert_eq!(state.presentation(), StatusPresentation::Running);
+        assert_eq!(state.app_view_id("calc"), Some(2));
+        assert_eq!(state.status_text(), "kosmo | calc [running] view=2 gen=1");
+
+        assert!(state.mark_unresponsive("calc"));
+        assert!(!state.mark_unresponsive("calc"));
+        assert_eq!(state.presentation(), StatusPresentation::Unresponsive);
+        assert_eq!(
+            state.status_text(),
+            "kosmo | calc [unresponsive] view=2 gen=1"
+        );
+
+        assert!(
+            state.apply_extension_event(ShellExtensionEvent::StopReported {
+                stop_id: 9,
+                outcome: ShellStopOutcome::Accepted,
+            })
+        );
+        assert_eq!(state.last_stop(), Some((9, ShellStopOutcome::Accepted)));
+
+        assert!(
+            state.apply_extension_event(ShellExtensionEvent::ViewDisappeared {
+                view_id: 2,
+                session_id: 2,
+            })
+        );
+        assert!(
+            state.apply_extension_event(ShellExtensionEvent::ActiveViewChanged {
+                view_id: 0,
+                session_id: 0,
+                focus_gen: 2,
+            })
+        );
+        assert_eq!(state.presentation(), StatusPresentation::Exited);
+        assert_eq!(
+            state.app("calc").map(|e| e.state),
+            Some(AppLifecycleState::Exited)
+        );
+        assert_eq!(state.status_text(), "kosmo | exited calc | ready");
+        assert_eq!(
+            state.record(),
+            vec![
+                "surface 320x24",
+                "active view=none session=none focus_gen=2",
+                "status kosmo | exited calc | ready",
+                "apps 1",
+                "app calc state=exited view=none session=2",
+            ]
+        );
+    }
+
+    #[test]
+    fn shell_renderer_is_deterministic_and_distinguishes_lifecycle_states() {
+        let mut r1 = ShellRenderer::new().expect("renderer 1");
+        let mut r2 = ShellRenderer::new().expect("renderer 2");
+
+        let mut state = ShellState::new(320, 240);
+        let len = (320 * 24 * 4) as usize;
+        let mut empty_a = vec![0_u8; len];
+        let mut empty_b = vec![0_u8; len];
+        r1.render(&state, &mut empty_a).expect("render empty a");
+        r2.render(&state, &mut empty_b).expect("render empty b");
+        assert_eq!(empty_a, empty_b);
+
+        state.register_launch("app1");
+        let mut starting = vec![0_u8; len];
+        r1.render(&state, &mut starting).expect("render starting");
+        assert_ne!(empty_a, starting);
+
+        state.apply_extension_event(ShellExtensionEvent::ViewAppeared {
+            view_id: 2,
+            session_id: 2,
+            role: ShellViewRole::Application,
+        });
+        state.apply_extension_event(ShellExtensionEvent::ActiveViewChanged {
+            view_id: 2,
+            session_id: 2,
+            focus_gen: 1,
+        });
+        let mut running = vec![0_u8; len];
+        r1.render(&state, &mut running).expect("render running");
+        assert_ne!(starting, running);
+
+        assert!(state.mark_unresponsive("app1"));
+        let mut unresponsive = vec![0_u8; len];
+        r1.render(&state, &mut unresponsive)
+            .expect("render unresponsive");
+        assert_ne!(running, unresponsive);
+
+        state.apply_extension_event(ShellExtensionEvent::ViewDisappeared {
+            view_id: 2,
+            session_id: 2,
+        });
+        state.apply_extension_event(ShellExtensionEvent::ActiveViewChanged {
+            view_id: 0,
+            session_id: 0,
+            focus_gen: 2,
+        });
+        let mut exited = vec![0_u8; len];
+        r1.render(&state, &mut exited).expect("render exited");
+        assert_ne!(unresponsive, exited);
+        assert_ne!(empty_a, exited);
+    }
+
+    #[test]
+    fn shell_client_rejects_unprivileged_session_and_isolates_extension_events() {
+        let (unpriv_transport, _srv) = mock_shell_transport(320, 240, false);
+        assert_eq!(
+            ShellClient::connect(unpriv_transport, None).err(),
+            Some(ShellError::ExtensionUnavailable)
+        );
+
+        let (transport, mut server) = mock_shell_transport(320, 240, true);
+        let mut shell = ShellClient::connect(transport, None).expect("connect shell");
+        assert_eq!(shell.state().surface_width(), 320);
+        assert_eq!(shell.state().surface_height(), 24);
+        assert_eq!(shell.last_commit_seq(), Some(1));
+
+        shell.register_launch("app1");
+        let mgr = shell.manager();
+        server
+            .post(&view_appeared_frame(mgr, 2, 2, 1))
+            .expect("post ViewAppeared");
+        server
+            .post(&active_view_changed_frame(mgr, 2, 2, 1))
+            .expect("post ActiveViewChanged");
+
+        // Drain directly on session first to verify 0 shell-extension events leak into ClientEvent.
+        let core_added = shell.session_mut().drain_events().expect("drain events");
+        assert_eq!(core_added, 0);
+        assert_eq!(shell.session_mut().pop_event(), None);
+        assert!(shell.session().has_shell_events());
+
+        let processed = shell.poll_events().expect("poll events");
+        assert_eq!(processed, 2);
+        assert_eq!(shell.state().app_view_id("app1"), Some(2));
+        assert_eq!(shell.state().active_view(), Some(2));
+        assert_eq!(shell.state().focus_gen(), 1);
+    }
+}

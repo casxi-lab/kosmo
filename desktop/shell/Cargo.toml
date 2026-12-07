@@ -1,0 +1,15 @@
+[package]
+name = "kosmo-shell"
+description = "Graphical shell skeleton of kosmo using the display protocol shell extension"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+kosmo-client.workspace = true
+kosmo-sdk.workspace = true
+
+[lints]
+workspace = true
