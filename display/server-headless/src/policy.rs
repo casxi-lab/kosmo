@@ -76,8 +76,17 @@ impl WindowPolicy for FullscreenPolicy {
             PolicyEvent::ViewCreated {
                 session,
                 view,
-                role: _,
+                role,
             } => {
+                if role.shell && !role.application {
+                    out.push(PolicyDecision::Place {
+                        view,
+                        output: self.output,
+                        layer: Layer::Shell,
+                        rect: Rect::new(0, 0, self.width, self.height),
+                    });
+                    return;
+                }
                 self.views.retain(|&(v, _)| v != view);
                 self.views.push((view, session));
                 self.focused = Some(view);
@@ -146,6 +155,23 @@ impl WindowPolicy for FullscreenPolicy {
                             session: next_session,
                         });
                     }
+                }
+            }
+            PolicyEvent::ShellActivateView { view } => {
+                if let Some((target_view, target_sess)) =
+                    self.views.iter().find(|&&(v, _)| v == view).copied()
+                {
+                    self.views.retain(|&(v, _)| v != target_view);
+                    self.views.push((target_view, target_sess));
+                    self.focused = Some(target_view);
+                    self.foreground = Some(target_sess);
+                    out.push(PolicyDecision::Raise { view: target_view });
+                    out.push(PolicyDecision::SetFocus {
+                        view: Some(target_view),
+                    });
+                    out.push(PolicyDecision::SetForeground {
+                        session: Some(target_sess),
+                    });
                 }
             }
             PolicyEvent::GlobalKey { .. } | _ => {}

@@ -10,6 +10,10 @@ use crate::messages::{
     surface_req, validate_key_event,
 };
 use crate::session::ObjectTable;
+use crate::shell_ext::{
+    decode_shell_event_body, decode_shell_request_body, encode_shell_event_body,
+    encode_shell_request_body,
+};
 use crate::types::{
     DamageRectList, Direction, FormatSet, InterfaceId, InterfaceList, InterfaceOffer, ObjectId,
     RawDamageRect, key_action_to_wire, pixel_format_from_wire, pixel_format_to_wire,
@@ -131,6 +135,9 @@ pub fn encode_request(
             writer.write_u32(new_id.get())?;
             writer.write_u32(version)?;
         }
+        Request::Shell(ref shell_req) => {
+            encode_shell_request_body(shell_req, &mut writer)?;
+        }
     }
     writer.finish_frame(object.get(), request.opcode())
 }
@@ -230,6 +237,9 @@ pub fn encode_event(object: ObjectId, event: &Event, dst: &mut [u8]) -> Result<u
             writer.write_u64(key.time.as_nanos())?;
         }
         Event::KeyboardOverflow => {}
+        Event::Shell(ref shell_evt) => {
+            encode_shell_event_body(shell_evt, &mut writer)?;
+        }
     }
     writer.finish_frame(object.get(), event.opcode())
 }
@@ -440,6 +450,9 @@ fn decode_request_body(
         }
         (InterfaceId::Seat, seat_req::DESTROY) => Request::SeatDestroy,
         (InterfaceId::Keyboard, keyboard_req::DESTROY) => Request::KeyboardDestroy,
+        (InterfaceId::ShellManager | InterfaceId::ShellSurface, op) => {
+            Request::Shell(decode_shell_request_body(interface, op, &mut reader)?)
+        }
         _ => return Err(ViolationReason::UnknownOperation),
     };
     reader.finish()?;
@@ -562,6 +575,9 @@ fn decode_event_body(
             }
         }
         (InterfaceId::Keyboard, keyboard_evt::OVERFLOW) => Event::KeyboardOverflow,
+        (InterfaceId::ShellManager | InterfaceId::ShellSurface, op) => {
+            Event::Shell(decode_shell_event_body(interface, op, &mut reader)?)
+        }
         _ => return Err(ViolationReason::UnknownOperation),
     };
     reader.finish()?;
@@ -623,6 +639,8 @@ mod tests {
             InterfaceId::AppView => ObjectId::new(4).unwrap(),
             InterfaceId::Seat => ObjectId::new(5).unwrap(),
             InterfaceId::Keyboard => ObjectId::new(6).unwrap(),
+            InterfaceId::ShellManager => ObjectId::new(7).unwrap(),
+            InterfaceId::ShellSurface => ObjectId::new(8).unwrap(),
         }
     }
 
@@ -954,8 +972,14 @@ mod tests {
             );
         }
         assert!(InterfaceId::is_shell_extension(0x0100));
+        assert_eq!(InterfaceId::from_raw(0x0100), Ok(InterfaceId::ShellManager));
+        assert_eq!(InterfaceId::from_raw(0x0101), Ok(InterfaceId::ShellSurface));
         assert_eq!(
-            InterfaceId::from_raw(0x0100),
+            InterfaceId::from_raw(0x0102),
+            Err(ViolationReason::OutOfRange)
+        );
+        assert_eq!(
+            InterfaceId::from_raw(0x01FF),
             Err(ViolationReason::OutOfRange)
         );
     }

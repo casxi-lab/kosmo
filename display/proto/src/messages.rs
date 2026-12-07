@@ -7,6 +7,7 @@ use kosmo_types::{
 
 use crate::bounds::{MAX_KEYBOARD_V1_NAMED_KEY, MOD_RESERVED_MASK};
 use crate::error::{CallError, ReplyStatus, ViolationReason};
+use crate::shell_ext::{ShellEvent, ShellRequest};
 use crate::types::{
     DamageRectList, DeliveryPath, Direction, FormatSet, InterfaceId, InterfaceList, ObjectId,
 };
@@ -141,6 +142,8 @@ pub enum Request {
     SeatDestroy,
     /// `Keyboard.Destroy` (Queued, opcode 0).
     KeyboardDestroy,
+    /// Privileged shell-extension request (`ShellManager` or `ShellSurface`).
+    Shell(ShellRequest),
 }
 
 impl Request {
@@ -158,6 +161,7 @@ impl Request {
             Request::AppViewDestroy => InterfaceId::AppView,
             Request::SeatGetKeyboard { .. } | Request::SeatDestroy => InterfaceId::Seat,
             Request::KeyboardDestroy => InterfaceId::Keyboard,
+            Request::Shell(req) => req.interface(),
         }
     }
 
@@ -177,6 +181,7 @@ impl Request {
             Request::SeatGetKeyboard { .. } => seat_req::GET_KEYBOARD,
             Request::SeatDestroy => seat_req::DESTROY,
             Request::KeyboardDestroy => keyboard_req::DESTROY,
+            Request::Shell(req) => req.opcode(),
         }
     }
 
@@ -196,6 +201,7 @@ impl Request {
             | Request::AppViewDestroy
             | Request::SeatDestroy
             | Request::KeyboardDestroy => DeliveryPath::Queued,
+            Request::Shell(req) => req.path(),
         }
     }
 
@@ -298,6 +304,8 @@ pub enum Event {
     },
     /// `Keyboard.Overflow` (Reserved event, opcode 3).
     KeyboardOverflow,
+    /// Privileged shell-extension event (`ShellManager` or `ShellSurface`).
+    Shell(ShellEvent),
 }
 
 impl Event {
@@ -314,6 +322,7 @@ impl Event {
             | Event::KeyboardLeave { .. }
             | Event::KeyboardKey { .. }
             | Event::KeyboardOverflow => InterfaceId::Keyboard,
+            Event::Shell(evt) => evt.interface(),
         }
     }
 
@@ -330,6 +339,7 @@ impl Event {
             Event::KeyboardLeave { .. } => keyboard_evt::LEAVE,
             Event::KeyboardKey { .. } => keyboard_evt::KEY,
             Event::KeyboardOverflow => keyboard_evt::OVERFLOW,
+            Event::Shell(evt) => evt.opcode(),
         }
     }
 
@@ -345,6 +355,7 @@ impl Event {
             Event::Violation { .. } | Event::BufferReleased { .. } | Event::KeyboardOverflow => {
                 DeliveryPath::EventReserved
             }
+            Event::Shell(evt) => evt.path(),
         }
     }
 }

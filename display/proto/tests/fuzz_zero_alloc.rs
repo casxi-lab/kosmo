@@ -4,8 +4,9 @@ use kosmo_proto::{
     DECODE_MAX_HEAP_ALLOC, DamageRectList, DecodedEvent, DecodedRequest, Event,
     FUZZ_MUTATED_FRAMES, FUZZ_RANDOM_BYTES, FormatSet, InterfaceId, InterfaceList, InterfaceOffer,
     MAX_FRAME, Message, ObjectId, ObjectTable, RawDamageRect, ReplyStatus, Request,
-    SessionNegotiator, ViolationReason, decode_event, decode_request, decode_with_interface,
-    encode_message,
+    SessionNegotiator, ShellEvent, ShellLayer, ShellRequest, ShellStopOutcome, ShellStopScope,
+    ShellSurfaceRole, ShellViewRole, ViolationReason, decode_event, decode_request,
+    decode_with_interface, encode_message,
 };
 use kosmo_types::{
     Epoch, FocusGen, HidUsage, KeyAction, KeyEvent, KeyMeaning, ModSet, MonoTime, PixelFormat,
@@ -268,6 +269,8 @@ fn decoded_types_and_state_are_stack_only_copy_with_zero_alloc_contract() {
     assert_eq!(DECODE_MAX_HEAP_ALLOC, 0);
     assert_copy::<Request>();
     assert_copy::<Event>();
+    assert_copy::<ShellRequest>();
+    assert_copy::<ShellEvent>();
     assert_copy::<Message>();
     assert_copy::<DecodedRequest>();
     assert_copy::<DecodedEvent>();
@@ -369,6 +372,207 @@ fn deterministic_fuzz_1000_mutated_valid_frames_never_panics() {
                 &mut reencoded,
             )
             .unwrap();
+            assert_eq!(&reencoded[..relen], input);
+        }
+    }
+}
+
+#[allow(clippy::unwrap_used, reason = "integration test fixture setup")]
+fn shell_extension_table() -> ObjectTable {
+    let mut table = full_table();
+    table
+        .insert_client(ObjectId::new(7).unwrap(), InterfaceId::ShellManager, 1)
+        .unwrap();
+    table
+        .insert_client(ObjectId::new(8).unwrap(), InterfaceId::ShellSurface, 1)
+        .unwrap();
+    table
+}
+
+#[allow(clippy::unwrap_used, reason = "integration test fixture setup")]
+fn shell_extension_sample_frames() -> [([u8; MAX_FRAME], usize, bool); 11] {
+    let id10 = ObjectId::new(10).unwrap();
+    let surf = ObjectId::new(3).unwrap();
+    let mgr = ObjectId::new(7).unwrap();
+    let shell_surf = ObjectId::new(8).unwrap();
+
+    let messages: [(ObjectId, Message, bool); 11] = [
+        (
+            mgr,
+            Message::Request(Request::Shell(ShellRequest::CreateShellSurface {
+                queued_before: 0,
+                new_id: id10,
+                version: 1,
+                surface: surf,
+                role: ShellSurfaceRole::StatusBar,
+            })),
+            true,
+        ),
+        (
+            mgr,
+            Message::Request(Request::Shell(ShellRequest::ActivateView {
+                queued_before: 1,
+                view_id: 2,
+            })),
+            true,
+        ),
+        (
+            mgr,
+            Message::Request(Request::Shell(ShellRequest::RequestStop {
+                queued_before: 2,
+                session_id: 3,
+                scope: ShellStopScope::FocusedJobs,
+            })),
+            true,
+        ),
+        (
+            mgr,
+            Message::Request(Request::Shell(ShellRequest::DestroyManager)),
+            true,
+        ),
+        (
+            shell_surf,
+            Message::Request(Request::Shell(ShellRequest::SetPlacement {
+                queued_before: 3,
+                layer: ShellLayer::Shell,
+                x: 0,
+                y: 0,
+                width: 800,
+                height: 24,
+            })),
+            true,
+        ),
+        (
+            shell_surf,
+            Message::Request(Request::Shell(ShellRequest::DestroySurface)),
+            true,
+        ),
+        (
+            mgr,
+            Message::Event(Event::Shell(ShellEvent::ViewAppeared {
+                view_id: 2,
+                session_id: 1,
+                role: ShellViewRole::Application,
+            })),
+            false,
+        ),
+        (
+            mgr,
+            Message::Event(Event::Shell(ShellEvent::ViewDisappeared {
+                view_id: 2,
+                session_id: 1,
+            })),
+            false,
+        ),
+        (
+            mgr,
+            Message::Event(Event::Shell(ShellEvent::ActiveViewChanged {
+                view_id: 2,
+                session_id: 1,
+                focus_gen: 5,
+            })),
+            false,
+        ),
+        (
+            mgr,
+            Message::Event(Event::Shell(ShellEvent::StopReported {
+                stop_id: 9,
+                outcome: ShellStopOutcome::Accepted,
+            })),
+            false,
+        ),
+        (
+            shell_surf,
+            Message::Event(Event::Shell(ShellEvent::Configure {
+                width: 800,
+                height: 24,
+            })),
+            false,
+        ),
+    ];
+
+    let mut out = [([0u8; MAX_FRAME], 0usize, false); 11];
+    for (idx, (obj, msg, is_req)) in messages.iter().enumerate() {
+        let len = encode_message(*obj, msg, &mut out[idx].0).unwrap();
+        out[idx].1 = len;
+        out[idx].2 = *is_req;
+    }
+    out
+}
+
+#[test]
+fn fuzz_mutated_shell_extension_frames_zero_alloc() {
+    assert_eq!(DECODE_MAX_HEAP_ALLOC, 0);
+    let table = shell_extension_table();
+    let frames = shell_extension_sample_frames();
+    let mut rng = Xorshift64::new(0x5348_454C_4C5F_3031);
+    let mut buf = [0u8; MAX_FRAME + 16];
+
+    for case in 0..FUZZ_MUTATED_FRAMES {
+        let (base, base_len, is_req) = &frames[case % frames.len()];
+        let mut len = *base_len;
+        buf[..len].copy_from_slice(&base[..len]);
+
+        match rng.next_usize(5) {
+            0 => {
+                let flips = 1 + rng.next_usize(4);
+                for _ in 0..flips {
+                    let pos = rng.next_usize(len);
+                    buf[pos] ^= (rng.next_u64() as u8).max(1);
+                }
+            }
+            1 => {
+                len = rng.next_usize(len);
+            }
+            2 => {
+                let extra = 1 + rng.next_usize(16);
+                rng.fill_bytes(&mut buf[len..len + extra]);
+                len += extra;
+            }
+            3 => {
+                let pos = 4 + rng.next_usize(4);
+                buf[pos] = rng.next_u64() as u8;
+            }
+            _ => {
+                if len > 8 {
+                    let pos = 8 + rng.next_usize(len - 8);
+                    buf[pos] = rng.next_u64() as u8;
+                }
+            }
+        }
+
+        let input = &buf[..len];
+        if *is_req {
+            if let Ok(decoded) = decode_request(input, &table) {
+                let mut reencoded = [0u8; MAX_FRAME];
+                let relen = encode_message(
+                    decoded.object,
+                    &Message::Request(decoded.request),
+                    &mut reencoded,
+                )
+                .unwrap();
+                assert_eq!(&reencoded[..relen], input);
+            }
+        } else if let Ok(decoded) = decode_event(input, &table) {
+            let mut reencoded = [0u8; MAX_FRAME];
+            let relen = encode_message(
+                decoded.object,
+                &Message::Event(decoded.event),
+                &mut reencoded,
+            )
+            .unwrap();
+            assert_eq!(&reencoded[..relen], input);
+        }
+
+        let iface = InterfaceId::SHELL_EXTENSION_ALL[case % InterfaceId::SHELL_EXTENSION_ALL.len()];
+        let dir = if case % 2 == 0 {
+            kosmo_proto::Direction::Request
+        } else {
+            kosmo_proto::Direction::Event
+        };
+        if let Ok((obj, msg)) = decode_with_interface(input, iface, 1, dir) {
+            let mut reencoded = [0u8; MAX_FRAME];
+            let relen = encode_message(obj, &msg, &mut reencoded).unwrap();
             assert_eq!(&reencoded[..relen], input);
         }
     }

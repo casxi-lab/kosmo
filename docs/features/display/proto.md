@@ -83,9 +83,14 @@ Protocol v0 defines exactly 6 core objects (`u16` interface numbers `1..=6`):
   interface number table. `kosmo-proto` defines no types or messages for
   them, `Session.Welcome` never lists them, and `Session.Bind` returns
   `Unsupported`.
-- **Privileged shell extension (`0x0100..=0x01FF`)**: reserved for
-  privileged shell interfaces offered only to sessions carrying the shell
-  role; non-shell sessions receive `PermissionDenied`.
+- **Privileged shell extension (`0x0100..=0x01FF`)**: defines two privileged
+  shell-extension interfaces (`0x0100` `ShellManager` v1 and `0x0101`
+  `ShellSurface` v1) kept separate from the 6 core interfaces (`1..=6`) and
+  23 core messages. `Session.Welcome` offers `ShellManager` only to sessions
+  carrying the shell role; non-shell sessions attempting `Session.Bind` in
+  `0x0100..=0x01FF` receive `PermissionDenied` (`3`) while keeping the
+  session open. Unassigned slots `0x0102..=0x01FF` return `Unsupported` for
+  shell sessions.
 - **Object identifiers (`u32`)**: `0` is invalid/none; `1` is `Session`;
   `[2, 2^31)` is the client-allocated range, strictly increasing and never
   reused within a session; `[2^31, 2^32 - 1)` is reserved for server-created
@@ -134,6 +139,54 @@ Key protocol invariants:
   attached memory object (requiring exactly 1). Attaching a memory object
   to any other call returns `InvalidArgument` (`5`); attaching one to a
   queued request is a protocol violation.
+
+## Privileged shell extension (provisional)
+
+The privileged shell extension (`shell extension v0 (provisional)`) adds two
+interfaces in the `0x0100..=0x01FF` extension range—`ShellManager` (`0x0100`,
+version `1`) and `ShellSurface` (`0x0101`, version `1`)—and 11 canonical wire
+messages (6 client requests and 5 server events), kept strictly separate from
+the 6 core objects and 23 core messages above:
+
+| Object | Opcode | Message | Direction | Path | Payload |
+| --- | --- | --- | --- | --- | --- |
+| `ShellManager` | `0` | `CreateShellSurface` | Client -> Server | Call | `queued_before: u64`, `new_id: u32`, `version: u32`, `surface: u32`, `role: u8` (`1` StatusBar, `2` Background, `3` Overlay) |
+| `ShellManager` | `1` | `ActivateView` | Client -> Server | Call | `queued_before: u64`, `view_id: u64` (`!= 0`) |
+| `ShellManager` | `2` | `RequestStop` | Client -> Server | Call | `queued_before: u64`, `session_id: u64` (`0` targets foreground), `scope: u8` (`1` FocusedJobs) |
+| `ShellManager` | `3` | `Destroy` | Client -> Server | Queued | None |
+| `ShellManager` | `0` | `ViewAppeared` | Server -> Client | Event (reserved) | `view_id: u64` (`!= 0`), `session_id: u64` (`!= 0`), `role: u8` (`1` Application, `2` Shell) |
+| `ShellManager` | `1` | `ViewDisappeared` | Server -> Client | Event (reserved) | `view_id: u64` (`!= 0`), `session_id: u64` (`!= 0`) |
+| `ShellManager` | `2` | `ActiveViewChanged` | Server -> Client | Event (reserved) | `view_id: u64`, `session_id: u64` (both `0` or both non-zero), `focus_gen: u64` |
+| `ShellManager` | `3` | `StopReported` | Server -> Client | Event (reserved) | `stop_id: u64`, `outcome: u8` (`0` Accepted, `1` RejectedUnknownPeer, `2` RejectedDenied, `3` RejectedFailed, `4` QueueFull) |
+| `ShellSurface` | `0` | `SetPlacement` | Client -> Server | Call | `queued_before: u64`, `layer: u8` (`0` Background, `1` Application, `2` Shell, `3` Overlay, `4` Trusted), `x: u32`, `y: u32`, `width: u32`, `height: u32` |
+| `ShellSurface` | `1` | `Destroy` | Client -> Server | Queued | None |
+| `ShellSurface` | `0` | `Configure` | Server -> Client | Event (reserved) | `width: u32`, `height: u32` |
+
+Key shell-extension rules:
+
+- **`Welcome` role filtering**: `Session.Welcome.interfaces` includes
+  `ShellManager` (`0x0100`, version `1`) only for sessions holding the shell
+  role when shell extensions are enabled; application and restricted sessions
+  see only the 6 core interfaces. `ShellSurface` (`0x0101`) is created through
+  `ShellManager.CreateShellSurface` and is not a bindable global.
+- **Role enforcement on `Bind`**: non-shell sessions calling `Session.Bind`
+  for any interface in `0x0100..=0x01FF` receive `Reply(PermissionDenied,
+  detail = interface)` without closing the session or advancing `last_client_id`.
+- **Layer enforcement on `SetPlacement`**: requesting any layer other than
+  `Shell` (`2`)—including the server-reserved `Trusted` (`4`) layer—returns
+  `Reply(PermissionDenied, detail = 0x0101)` without closing the session.
+  Zero-area or out-of-bounds rectangles return `Reply(InvalidArgument, detail = 0)`
+  without closing the session.
+- **Manager destruction**: `ShellManager.Destroy` releases the manager global
+  while leaving existing `ShellSurface` objects alive and usable.
+- **Must-deliver event slots**: all 5 shell-extension events (`ViewAppeared`,
+  `ViewDisappeared`, `ActiveViewChanged`, `StopReported`, and
+  `ShellSurface.Configure`) use reserved event slots (`R`) so ordinary event
+  queue overflow (`C_E = 64`) never drops shell control state.
+- **Deterministic zero-allocation fuzzing**: `kosmo-proto` tests run a
+  fixed-seed `1_000`-frame mutated wire fuzz sweep across all 11 shell
+  extension messages under `DECODE_MAX_HEAP_ALLOC = 0`, verifying zero panics
+  and canonical round-trip equality (`encode(decode(bytes)) == bytes`).
 
 ## Canonical wire format and frozen bounds
 
@@ -242,10 +295,13 @@ numbered requirements across the 6 core object state machines (`Session`
 
 ## Wayland comparison table
 
-Every core interface in protocol v0 maps one-to-one to a row below with
-status `v0 (provisional)`. An automated test in `kosmo-proto-conformance`
-verifies that this table matches `InterfaceId::ALL` (`1..=6`) and the 18
-numbered requirements above.
+Every defined interface in protocol v0 maps one-to-one to a row below: the 6
+core interfaces (`1..=6`) carry status `v0 (provisional)` and the 2 privileged
+shell-extension interfaces (`0x0100..=0x0101`) carry status
+`shell extension v0 (provisional)`. An automated test in
+`kosmo-proto-conformance` verifies that this table matches
+`InterfaceId::ALL_DEFINED` (preserving `InterfaceId::ALL` of length 6) and the
+18 numbered requirements above.
 
 | Object | Number | Status | Wayland | Difference | Difficulty |
 | --- | --- | --- | --- | --- | --- |
@@ -255,6 +311,8 @@ numbered requirements above.
 | AppView | 4 | v0 (provisional) | `xdg_toplevel` | Position and size come only from the window policy, with no configure acknowledgement in v0 | Low |
 | Seat | 5 | v0 (provisional) | `wl_seat` | One logical seat per session; v0 reports no device capability events | Medium |
 | Keyboard | 6 | v0 (provisional) | `wl_keyboard` | The server delivers physical usage and resolved key meaning without sending a key map and produces repeats itself; a compatibility service generates XKB key maps for Linux programs | Medium |
+| ShellManager | 0x0100 (256) | shell extension v0 (provisional) | `zwlr_layer_shell_v1` and `ext-foreign-toplevel-list-v1` | Offered only to the singleton privileged shell session; combines shell-surface creation, view-lifecycle notifications, activation requests, and foreground stop forwarding over reserved event slots without exposing raw peer credentials | Medium |
+| ShellSurface | 0x0101 (257) | shell extension v0 (provisional) | `zwlr_layer_surface_v1` | Restricted to the `Shell` layer (rejecting `Trusted` and non-shell layers with `PermissionDenied` without closing the session), with explicit pixel-coordinate placement and reserved `Configure` events | Low |
 
 Reserved core slots (`7..=11`, added in a later release) correspond to:
 `EmbeddedView` (`none`, High), `Pointer` (`wl_pointer`, Medium), `Touch`

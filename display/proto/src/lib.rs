@@ -28,6 +28,7 @@ mod codec;
 mod error;
 mod messages;
 mod session;
+mod shell_ext;
 mod types;
 mod wire;
 
@@ -50,6 +51,12 @@ pub use messages::{
 pub use session::{
     DispatchOutcome, ObjectEntry, ObjectTable, ServerConfig, SessionNegotiator, SessionPhase,
     SessionQuotas, SessionRole, negotiate_client_version,
+};
+pub use shell_ext::{
+    SHELL_EXTENSION_MESSAGE_COUNT, SHELL_EXTENSION_OBJECT_COUNT, SHELL_MANAGER_VERSION,
+    SHELL_SURFACE_VERSION, ShellEvent, ShellLayer, ShellRequest, ShellStopOutcome, ShellStopScope,
+    ShellSurfaceRole, ShellViewRole, shell_manager_evt, shell_manager_req, shell_surface_evt,
+    shell_surface_req,
 };
 pub use types::{
     DamageRectList, DeliveryPath, Direction, FormatSet, InterfaceId, InterfaceList, InterfaceOffer,

@@ -11,6 +11,7 @@ use crate::bounds::{MAX_SESSION_OBJECTS, PROTOCOL_MAJOR};
 use crate::codec::validate_create_buffer_desc;
 use crate::error::{CallError, QuotaKind, ReplyStatus, ViolationReason};
 use crate::messages::{Event, Request};
+use crate::shell_ext::{SHELL_MANAGER_VERSION, SHELL_SURFACE_VERSION, ShellLayer, ShellRequest};
 use crate::types::{FormatSet, InterfaceId, InterfaceList, InterfaceOffer, ObjectId};
 
 /// An entry in a session's live object table.
@@ -266,7 +267,7 @@ impl ServerConfig {
         }
     }
 
-    /// Maximum version for a core interface `1..=6`.
+    /// Maximum version for an interface (`1..=6`, or shell extension when enabled).
     pub const fn max_version(&self, interface: InterfaceId) -> u32 {
         match interface {
             InterfaceId::Session => self.max_session_version,
@@ -275,10 +276,24 @@ impl ServerConfig {
             InterfaceId::AppView => self.max_versions[3],
             InterfaceId::Seat => self.max_versions[4],
             InterfaceId::Keyboard => self.max_versions[5],
+            InterfaceId::ShellManager => {
+                if self.supports_shell_extension {
+                    SHELL_MANAGER_VERSION
+                } else {
+                    0
+                }
+            }
+            InterfaceId::ShellSurface => {
+                if self.supports_shell_extension {
+                    SHELL_SURFACE_VERSION
+                } else {
+                    0
+                }
+            }
         }
     }
 
-    /// Builds the `Welcome.interfaces` list offered for this configuration.
+    /// Builds the core `Welcome.interfaces` list offered for this configuration.
     ///
     /// Reserved `7..=11` and extension ranges never appear here.
     pub fn welcome_interfaces(&self) -> Result<InterfaceList, ViolationReason> {
@@ -288,6 +303,24 @@ impl ServerConfig {
             if ver > 0 {
                 list.push(InterfaceOffer::new(iface, ver)?)?;
             }
+        }
+        Ok(list)
+    }
+
+    /// Builds the `Welcome.interfaces` list filtered for `role`.
+    ///
+    /// Sessions carrying `role.shell == true` also receive `ShellManager` (`0x0100`)
+    /// when `self.supports_shell_extension` is enabled.
+    pub fn welcome_interfaces_for(
+        &self,
+        role: SessionRole,
+    ) -> Result<InterfaceList, ViolationReason> {
+        let mut list = self.welcome_interfaces()?;
+        if self.supports_shell_extension && role.shell {
+            list.push(InterfaceOffer::new(
+                InterfaceId::ShellManager,
+                SHELL_MANAGER_VERSION,
+            )?)?;
         }
         Ok(list)
     }
@@ -324,6 +357,7 @@ pub enum DispatchOutcome {
 enum SurfaceRoleState {
     NoRole,
     AppView(ObjectId),
+    ShellSurface(ObjectId),
     RoleLost,
 }
 
@@ -355,6 +389,7 @@ pub struct SessionNegotiator {
     queued_count: u64,
     seat: Option<ObjectId>,
     keyboard: Option<ObjectId>,
+    shell_manager: Option<ObjectId>,
     surfaces: [Option<SurfaceTrack>; 32],
     buffers: [Option<BufferTrack>; 32],
     views_count: u32,
@@ -374,6 +409,7 @@ impl SessionNegotiator {
             queued_count: 0,
             seat: None,
             keyboard: None,
+            shell_manager: None,
             surfaces: [UNUSED_SURFACE; 32],
             buffers: [UNUSED_BUFFER; 32],
             views_count: 0,
@@ -506,7 +542,7 @@ impl SessionNegotiator {
                 else {
                     return self.violation(ViolationReason::OutOfRange, opcode, target.get());
                 };
-                let Ok(interfaces) = self.config.welcome_interfaces() else {
+                let Ok(interfaces) = self.config.welcome_interfaces_for(self.role) else {
                     return self.violation(ViolationReason::StateViolation, opcode, target.get());
                 };
                 if self.table.set_session_version(negotiated).is_err() {
@@ -613,6 +649,9 @@ impl SessionNegotiator {
                         self.table.remove(target);
                         DispatchOutcome::Accepted
                     }
+                    Request::Shell(shell_req) => {
+                        self.handle_shell_request(target, opcode, shell_req)
+                    }
                 }
             }
             SessionPhase::Closed => {
@@ -655,12 +694,38 @@ impl SessionNegotiator {
             return self.violation(ViolationReason::OutOfRange, opcode, target.get());
         }
         if InterfaceId::is_shell_extension(raw_interface) {
-            if self.config.supports_shell_extension && !self.role.shell {
+            if !self.config.supports_shell_extension {
+                return self.reply_err(CallError::Unsupported, u32::from(raw_interface), false);
+            }
+            if !self.role.shell {
                 return self.reply_err(
                     CallError::PermissionDenied,
                     u32::from(raw_interface),
                     false,
                 );
+            }
+            if raw_interface == InterfaceId::ShellManager.number() {
+                let max = self.config.max_version(InterfaceId::ShellManager);
+                if max == 0 || version > max {
+                    return self.reply_err(CallError::Unsupported, u32::from(raw_interface), false);
+                }
+                if self.shell_manager.is_some() {
+                    return self.violation(ViolationReason::StateViolation, opcode, target.get());
+                }
+                if self.force_oom {
+                    return self.reply_err(CallError::OutOfMemory, 0, false);
+                }
+                if let Err(reason) =
+                    self.table
+                        .insert_client(new_id, InterfaceId::ShellManager, version)
+                {
+                    return self.violation(reason, opcode, target.get());
+                }
+                self.shell_manager = Some(new_id);
+                return self.reply_ok();
+            }
+            if raw_interface == InterfaceId::ShellSurface.number() {
+                return self.reply_err(CallError::InvalidArgument, 0, false);
             }
             return self.reply_err(CallError::Unsupported, u32::from(raw_interface), false);
         }
@@ -919,7 +984,10 @@ impl SessionNegotiator {
         let Some(surface) = self.surfaces[surf_idx] else {
             return self.violation(ViolationReason::UnknownObject, opcode, target.get());
         };
-        if !matches!(surface.role, SurfaceRoleState::AppView(_)) {
+        if !matches!(
+            surface.role,
+            SurfaceRoleState::AppView(_) | SurfaceRoleState::ShellSurface(_)
+        ) {
             return self.violation(ViolationReason::StateViolation, opcode, target.get());
         }
         if let Some(prev_seq) = surface.last_seq
@@ -998,7 +1066,7 @@ impl SessionNegotiator {
             .position(|slot| slot.is_some_and(|s| s.id == target))
         {
             if let Some(SurfaceTrack {
-                role: SurfaceRoleState::AppView(view_id),
+                role: SurfaceRoleState::AppView(view_id) | SurfaceRoleState::ShellSurface(view_id),
                 ..
             }) = self.surfaces[idx]
             {
@@ -1022,6 +1090,156 @@ impl SessionNegotiator {
         self.views_count = self.views_count.saturating_sub(1);
         self.table.remove(target);
         DispatchOutcome::Accepted
+    }
+
+    fn handle_shell_request(
+        &mut self,
+        target: ObjectId,
+        opcode: u16,
+        request: ShellRequest,
+    ) -> DispatchOutcome {
+        match request {
+            ShellRequest::CreateShellSurface {
+                queued_before,
+                new_id,
+                version,
+                surface,
+                role: _,
+            } => {
+                if let Err(reason) = self.check_call_common(queued_before, new_id, version) {
+                    return self.violation(reason, opcode, target.get());
+                }
+                if let Err(reason) = self.table.get_kind(surface, InterfaceId::Surface) {
+                    return self.violation(reason, opcode, target.get());
+                }
+                if !self.role.shell || !self.config.supports_shell_extension {
+                    return self.reply_err(
+                        CallError::PermissionDenied,
+                        u32::from(InterfaceId::ShellSurface.number()),
+                        false,
+                    );
+                }
+                let max = self.config.max_version(InterfaceId::ShellSurface);
+                if max == 0 || version > max {
+                    return self.reply_err(
+                        CallError::Unsupported,
+                        u32::from(InterfaceId::ShellSurface.number()),
+                        false,
+                    );
+                }
+                if self.views_count >= self.config.quotas.max_views {
+                    return self.reply_err(
+                        CallError::QuotaExceeded,
+                        QuotaKind::Views.code(),
+                        false,
+                    );
+                }
+                let Some(surf_idx) = self
+                    .surfaces
+                    .iter()
+                    .position(|slot| slot.is_some_and(|s| s.id == surface))
+                else {
+                    return self.violation(ViolationReason::UnknownObject, opcode, target.get());
+                };
+                if let Some(surf) = self.surfaces[surf_idx]
+                    && !matches!(surf.role, SurfaceRoleState::NoRole)
+                {
+                    return self.violation(ViolationReason::StateViolation, opcode, target.get());
+                }
+                if self.force_oom {
+                    return self.reply_err(CallError::OutOfMemory, 0, false);
+                }
+                if let Err(reason) =
+                    self.table
+                        .insert_client(new_id, InterfaceId::ShellSurface, version)
+                {
+                    return self.violation(reason, opcode, target.get());
+                }
+                if let Some(surf) = &mut self.surfaces[surf_idx] {
+                    surf.role = SurfaceRoleState::ShellSurface(new_id);
+                }
+                self.views_count = self.views_count.saturating_add(1);
+                self.reply_ok()
+            }
+            ShellRequest::ActivateView {
+                queued_before,
+                view_id,
+            } => {
+                if queued_before != self.queued_count {
+                    return self.violation(ViolationReason::StateViolation, opcode, target.get());
+                }
+                if view_id == 0 {
+                    return self.violation(ViolationReason::OutOfRange, opcode, target.get());
+                }
+                if !self.role.shell || !self.config.supports_shell_extension {
+                    return self.reply_err(
+                        CallError::PermissionDenied,
+                        u32::from(InterfaceId::ShellManager.number()),
+                        false,
+                    );
+                }
+                self.reply_ok()
+            }
+            ShellRequest::RequestStop { queued_before, .. } => {
+                if queued_before != self.queued_count {
+                    return self.violation(ViolationReason::StateViolation, opcode, target.get());
+                }
+                if !self.role.shell || !self.config.supports_shell_extension {
+                    return self.reply_err(
+                        CallError::PermissionDenied,
+                        u32::from(InterfaceId::ShellManager.number()),
+                        false,
+                    );
+                }
+                self.reply_ok()
+            }
+            ShellRequest::DestroyManager => {
+                self.shell_manager = None;
+                self.table.remove(target);
+                DispatchOutcome::Accepted
+            }
+            ShellRequest::SetPlacement {
+                queued_before,
+                layer,
+                width,
+                height,
+                ..
+            } => {
+                if queued_before != self.queued_count {
+                    return self.violation(ViolationReason::StateViolation, opcode, target.get());
+                }
+                if !self.role.shell || !self.config.supports_shell_extension {
+                    return self.reply_err(
+                        CallError::PermissionDenied,
+                        u32::from(InterfaceId::ShellSurface.number()),
+                        false,
+                    );
+                }
+                if layer != ShellLayer::Shell {
+                    return self.reply_err(
+                        CallError::PermissionDenied,
+                        u32::from(InterfaceId::ShellSurface.number()),
+                        false,
+                    );
+                }
+                if width == 0 || height == 0 {
+                    return self.reply_err(CallError::InvalidArgument, 0, false);
+                }
+                self.reply_ok()
+            }
+            ShellRequest::DestroySurface => {
+                for slot in &mut self.surfaces {
+                    if let Some(surface) = slot
+                        && surface.role == SurfaceRoleState::ShellSurface(target)
+                    {
+                        surface.role = SurfaceRoleState::RoleLost;
+                    }
+                }
+                self.views_count = self.views_count.saturating_sub(1);
+                self.table.remove(target);
+                DispatchOutcome::Accepted
+            }
+        }
     }
 }
 

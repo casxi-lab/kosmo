@@ -1,6 +1,6 @@
 //! Verifies 1-to-1 correspondence between `docs/features/display/proto.md`
-//! (both the 6-row Wayland comparison table and the 18 numbered requirements)
-//! and `kosmo_proto::InterfaceId::ALL` / `kosmo_proto_conformance::REQUIREMENTS`.
+//! (both the 8-row Wayland comparison table and the 18 numbered requirements)
+//! and `kosmo_proto::InterfaceId::ALL_DEFINED` / `kosmo_proto_conformance::REQUIREMENTS`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -23,7 +23,21 @@ fn interface_doc_name(iface: InterfaceId) -> &'static str {
         InterfaceId::AppView => "AppView",
         InterfaceId::Seat => "Seat",
         InterfaceId::Keyboard => "Keyboard",
+        InterfaceId::ShellManager => "ShellManager",
+        InterfaceId::ShellSurface => "ShellSurface",
     }
+}
+
+fn parse_extension_number(cell: &str) -> Option<(u16, u16)> {
+    let (hex_part, rest) = cell.split_once(" (")?;
+    let dec_part = rest.strip_suffix(')')?;
+    let hex_digits = hex_part.strip_prefix("0x")?;
+    if hex_digits.len() != 4 {
+        return None;
+    }
+    let hex_num = u16::from_str_radix(hex_digits, 16).ok()?;
+    let dec_num = dec_part.parse::<u16>().ok()?;
+    Some((hex_num, dec_num))
 }
 
 fn extract_section<'a>(doc: &'a str, heading: &str) -> Option<&'a str> {
@@ -85,9 +99,18 @@ fn read_proto_doc() -> String {
 fn wayland_comparison_table_matches_core_interfaces_one_to_one() {
     let doc = read_proto_doc();
 
+    assert_eq!(
+        InterfaceId::ALL.len(),
+        6,
+        "core v0 interface list must remain exactly 6 entries"
+    );
     assert!(
         doc.contains("v0 (provisional)"),
         "docs/features/display/proto.md must state `v0 (provisional)` stability status"
+    );
+    assert!(
+        doc.contains("shell extension v0 (provisional)"),
+        "docs/features/display/proto.md must state `shell extension v0 (provisional)` status"
     );
 
     let section = extract_section(&doc, "## Wayland comparison table");
@@ -110,22 +133,54 @@ fn wayland_comparison_table_matches_core_interfaces_one_to_one() {
     );
     assert_eq!(
         rows.len(),
-        InterfaceId::ALL.len(),
+        InterfaceId::ALL_DEFINED.len(),
         "Wayland comparison table must have exactly {} rows",
-        InterfaceId::ALL.len()
+        InterfaceId::ALL_DEFINED.len()
     );
 
-    for (row, iface) in rows.iter().zip(InterfaceId::ALL.iter()) {
+    let mut prev_num: Option<u16> = None;
+    for (row, iface) in rows.iter().zip(InterfaceId::ALL_DEFINED.iter()) {
         assert_eq!(row.len(), 6, "unexpected column count in row: {row:?}");
         let object = &row[0];
-        let parsed_num = row[1].parse::<u16>();
-        assert!(
-            parsed_num.is_ok(),
-            "invalid interface number `{}`: {:?}",
-            row[1],
-            parsed_num.err()
-        );
-        let number = parsed_num.unwrap_or(0);
+        let number = if iface.is_core() {
+            let parsed_num = row[1].parse::<u16>();
+            assert!(
+                parsed_num.is_ok(),
+                "invalid core interface number `{}`: {:?}",
+                row[1],
+                parsed_num.err()
+            );
+            parsed_num.unwrap_or(0)
+        } else {
+            let parsed = parse_extension_number(&row[1]);
+            assert!(
+                parsed.is_some(),
+                "extension interface number must match `0xHHHH (DDD)`: `{}`",
+                row[1]
+            );
+            let (hex_num, dec_num) = parsed.unwrap_or((0, 0));
+            assert_eq!(
+                hex_num,
+                iface.number(),
+                "extension hex number mismatch in `{}`",
+                row[1]
+            );
+            assert_eq!(
+                dec_num,
+                iface.number(),
+                "extension decimal number mismatch in `{}`",
+                row[1]
+            );
+            hex_num
+        };
+        if let Some(prev) = prev_num {
+            assert!(
+                number > prev,
+                "Wayland comparison table must be in strictly ascending interface number order"
+            );
+        }
+        prev_num = Some(number);
+
         let status = &row[2];
         let wayland = &row[3];
         let difference = &row[4];
@@ -133,7 +188,12 @@ fn wayland_comparison_table_matches_core_interfaces_one_to_one() {
 
         assert_eq!(object, interface_doc_name(*iface));
         assert_eq!(number, iface.number());
-        assert_eq!(status, "v0 (provisional)");
+        let expected_status = if iface.is_core() {
+            "v0 (provisional)"
+        } else {
+            "shell extension v0 (provisional)"
+        };
+        assert_eq!(status, expected_status);
         assert!(!wayland.is_empty(), "empty Wayland column for {object}");
         assert!(
             !difference.is_empty(),

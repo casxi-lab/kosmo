@@ -69,6 +69,11 @@ pub enum PolicyEvent {
         /// Timestamp from the monotonic server clock domain.
         time: MonoTime,
     },
+    /// Privileged shell requested activating and focusing `view`.
+    ShellActivateView {
+        /// Target view identifier.
+        view: PolicyViewId,
+    },
 }
 
 /// Decision returned by [`WindowPolicy::handle`] for the trusted core to validate and apply.
