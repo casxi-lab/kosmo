@@ -223,7 +223,8 @@ Every frame is canonical and self-delimiting:
   `Welcome.interfaces` lists every interface offered to the session's role
   with its server maximum version.
 - **Object-creation pinning**: `Bind` and creating calls (`CreateBuffer`,
-  `CreateSurface`, `CreateAppView`, `Seat.GetKeyboard`) carry the new
+  `CreateSurface`, `CreateAppView`, `Seat.GetKeyboard`,
+  `ShellManager.CreateShellSurface`) carry the new
   object's `version` (`>= 1`), which is pinned in `ObjectTable` for the
   object's lifetime. Multiple live objects of the same interface may exist
   at different versions.
@@ -244,7 +245,7 @@ session):
 | --- | --- | --- | --- |
 | `1` | `VersionMismatch` | A | `Hello` major version differs from server (`detail = server_major`), closes connection |
 | `2` | `Unsupported` | A | Unoffered/reserved interface or requested `version` above `Welcome` (`detail = interface`) |
-| `3` | `PermissionDenied` | A | Interface or `CreateAppView` disallowed for session role (`detail = interface`) |
+| `3` | `PermissionDenied` | A | Interface, `CreateAppView`, non-`Shell` `SetPlacement`, or shell-only `RequestStop` disallowed for session role (`detail = interface`) |
 | `4` | `QuotaExceeded` | A | Session quota exceeded (`detail`: `1` surfaces, `2` views, `3` buffers, `4` buffer bytes) |
 | `5` | `InvalidArgument` | A | Invalid `BufferDesc`, disallowed format, bad memory object, or unbindable interface |
 | `6` | `OutOfMemory` | A | Server could not allocate internal state for the call |
@@ -264,7 +265,8 @@ Transport rules split operations into synchronous low-frequency calls
 (carrying `queued_before: u64` and keeping at most one in-flight call) and
 bounded per-frame request/event queues (`C_R = 64` requests; `C_E = 64`
 ordinary events plus reserved slots `R = B_max + 2` for `Buffer.Released`,
-`Keyboard.Overflow`, and `Session.Violation`). The server never
+`Keyboard.Overflow`, `Session.Violation`, and the 5 must-deliver
+shell-extension events). The server never
 synchronously waits on clients when writing replies or events.
 
 ## Conformance requirements

@@ -15,7 +15,7 @@ use kosmo_proto::{
     C_E, CallError, DamageRectList, Direction, Event, InterfaceId, MAX_FRAME, Message, ObjectId,
     PROTOCOL_MAJOR, RawDamageRect, ReplyStatus, Request, ServerConfig, SessionRole, ShellEvent,
     ShellLayer, ShellRequest, ShellStopOutcome, ShellStopScope, ShellSurfaceRole, ShellViewRole,
-    decode_event, decode_with_interface, encode_message,
+    ViolationReason, decode_event, decode_with_interface, encode_message,
 };
 use kosmo_scene::{Layer, OutputKey, Rect};
 use kosmo_server::{
@@ -25,8 +25,8 @@ use kosmo_server::{
     OutputInfo, PanelPower, PeerId, PixelFormatSet, PolicyDecision, PolicyEvent, PolicyOutputId,
     PolicySessionId, PolicyTable, PolicyViewId, Scanout, ScanoutId, ScanoutRect, ServerCore,
     ServerHost, ServerLoop, ServerLoopConfig, ServerSessionId, ServerWaitEnd, SessionTransport,
-    StopError, StopId, StopPort, StopProgress, StopRejected, StopReport, StopRequest, TransformSet,
-    TransportError, WindowPolicy,
+    StopError, StopId, StopPort, StopProgress, StopRejected, StopReport, StopRequest, StopScope,
+    TransformSet, TransportError, WindowPolicy,
 };
 use kosmo_types::{Epoch, HidUsage, InputRecord, MonoTime, PixelFormat};
 
@@ -1160,6 +1160,7 @@ struct MockStopPort {
     responses: VecDeque<Result<StopProgress, StopError>>,
     next_id: u64,
     reports: VecDeque<StopReport>,
+    submitted: Vec<StopRequest>,
 }
 
 impl MockStopPort {
@@ -1168,12 +1169,14 @@ impl MockStopPort {
             responses: responses.into(),
             next_id: 1,
             reports: VecDeque::new(),
+            submitted: Vec::new(),
         }
     }
 }
 
 impl StopPort for MockStopPort {
-    fn request(&mut self, _req: StopRequest) -> Result<StopId, StopError> {
+    fn request(&mut self, req: StopRequest) -> Result<StopId, StopError> {
+        self.submitted.push(req);
         match self
             .responses
             .pop_front()
@@ -1284,6 +1287,7 @@ fn server_loop_forwards_request_stop_and_reports_all_outcomes() {
             Ok(StopProgress::Rejected(StopRejected::Failed)),
             Err(StopError::Full),
             Err(StopError::Failed),
+            Ok(StopProgress::Accepted),
         ]),
     };
 
@@ -1301,6 +1305,29 @@ fn server_loop_forwards_request_stop_and_reports_all_outcomes() {
                 queued_before: 0,
                 major: PROTOCOL_MAJOR,
                 session_version: 1,
+            },
+        ),
+    );
+    host.transport.push_call(
+        app_conn,
+        encode_req(
+            ObjectId::SESSION,
+            Request::CreateSurface {
+                queued_before: 0,
+                new_id: oid(2),
+                version: 1,
+            },
+        ),
+    );
+    host.transport.push_call(
+        app_conn,
+        encode_req(
+            ObjectId::SESSION,
+            Request::CreateAppView {
+                queued_before: 0,
+                new_id: oid(3),
+                version: 1,
+                surface: oid(2),
             },
         ),
     );
@@ -1329,6 +1356,8 @@ fn server_loop_forwards_request_stop_and_reports_all_outcomes() {
     );
     loop_rt.run_until_idle(&mut host, 16);
     assert!(host.transport.pop_reply(app_conn).is_some());
+    assert!(host.transport.pop_reply(app_conn).is_some());
+    assert!(host.transport.pop_reply(app_conn).is_some());
     assert!(host.transport.pop_reply(shell_conn).is_some());
     assert!(host.transport.pop_reply(shell_conn).is_some());
     let _ = host.transport.drain_events(shell_conn);
@@ -1336,24 +1365,25 @@ fn server_loop_forwards_request_stop_and_reports_all_outcomes() {
     // Find app session ID.
     let app_sess_id = loop_rt.core().session_by_peer(app_peer).unwrap().id().0;
 
-    // Submit 6 RequestStop calls covering all StopProgress / StopError variants.
+    // Submit 7 RequestStop calls covering explicit target outcomes plus session_id == 0 foreground stop.
     let expected = [
-        (1_u64, ShellStopOutcome::Accepted),
-        (2, ShellStopOutcome::RejectedUnknownPeer),
-        (3, ShellStopOutcome::RejectedDenied),
-        (4, ShellStopOutcome::RejectedFailed),
-        (0, ShellStopOutcome::QueueFull),
-        (0, ShellStopOutcome::RejectedFailed),
+        (app_sess_id, 1_u64, ShellStopOutcome::Accepted),
+        (app_sess_id, 2, ShellStopOutcome::RejectedUnknownPeer),
+        (app_sess_id, 3, ShellStopOutcome::RejectedDenied),
+        (app_sess_id, 4, ShellStopOutcome::RejectedFailed),
+        (app_sess_id, 0, ShellStopOutcome::QueueFull),
+        (app_sess_id, 0, ShellStopOutcome::RejectedFailed),
+        (0, 5, ShellStopOutcome::Accepted),
     ];
 
-    for (expected_id, expected_outcome) in expected {
+    for (target_session, expected_id, expected_outcome) in expected {
         host.transport.push_call(
             shell_conn,
             encode_req(
                 oid(2),
                 Request::Shell(ShellRequest::RequestStop {
                     queued_before: 0,
-                    session_id: app_sess_id,
+                    session_id: target_session,
                     scope: ShellStopScope::FocusedJobs,
                 }),
             ),
@@ -1389,4 +1419,452 @@ fn server_loop_forwards_request_stop_and_reports_all_outcomes() {
         );
     }
     assert_eq!(loop_rt.stop_port_full_count(), 1);
+    assert_eq!(host.stop_port.submitted.len(), 7);
+    for req in &host.stop_port.submitted {
+        assert_eq!(req.peer, app_peer);
+        assert_eq!(req.scope, StopScope::FocusedJobs);
+    }
+    assert_eq!(
+        loop_rt.stop_reports(),
+        &[
+            StopReport {
+                id: StopId(1),
+                progress: StopProgress::Accepted,
+            },
+            StopReport {
+                id: StopId(2),
+                progress: StopProgress::Rejected(StopRejected::UnknownPeer),
+            },
+            StopReport {
+                id: StopId(3),
+                progress: StopProgress::Rejected(StopRejected::Denied),
+            },
+            StopReport {
+                id: StopId(4),
+                progress: StopProgress::Rejected(StopRejected::Failed),
+            },
+            StopReport {
+                id: StopId(5),
+                progress: StopProgress::Accepted,
+            },
+        ]
+    );
+}
+
+#[test]
+fn dual_role_session_places_app_and_shell_views_distinctly_without_focus_theft() {
+    let mut cfg = ServerConfig::v0_default(Epoch::new(1));
+    cfg.output_width = 800;
+    cfg.output_height = 480;
+    let dual_peer = PeerId(42);
+    let dual_role = SessionRole {
+        application: true,
+        shell: true,
+    };
+    let pt = PolicyTable::new(cfg.quotas).with_peer(dual_peer, dual_role, None);
+    let mut core = ServerCore::new(cfg, 4, &[], pt, TestShellPolicy::new(800, 480)).unwrap();
+
+    let sess = core.open_session(dual_peer).unwrap();
+    let _ = establish(&mut core, sess);
+    send_call_ok(
+        &mut core,
+        sess,
+        ObjectId::SESSION,
+        Request::Bind {
+            queued_before: 0,
+            interface: 0x0100,
+            version: 1,
+            new_id: oid(2),
+        },
+        0,
+        0,
+    );
+    let _ = drain_decoded_events(&mut core, sess);
+
+    // Create an AppView in the dual-role session.
+    send_call_ok(
+        &mut core,
+        sess,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(3),
+            version: 1,
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        sess,
+        ObjectId::SESSION,
+        Request::CreateAppView {
+            queued_before: 0,
+            new_id: oid(4),
+            version: 1,
+            surface: oid(3),
+        },
+        0,
+        0,
+    );
+    let app_evts = drain_decoded_events(&mut core, sess);
+    let app_view_id = app_evts
+        .iter()
+        .find_map(|(_, e)| match *e {
+            Event::Shell(ShellEvent::ViewAppeared {
+                view_id,
+                role: ShellViewRole::Application,
+                ..
+            }) => Some(view_id),
+            _ => None,
+        })
+        .expect("app view appeared");
+
+    // Create a ShellSurface in the SAME dual-role session.
+    send_call_ok(
+        &mut core,
+        sess,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(5),
+            version: 1,
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        sess,
+        oid(2),
+        Request::Shell(ShellRequest::CreateShellSurface {
+            queued_before: 0,
+            new_id: oid(6),
+            version: 1,
+            surface: oid(5),
+            role: ShellSurfaceRole::StatusBar,
+        }),
+        0,
+        0,
+    );
+    let shell_evts = drain_decoded_events(&mut core, sess);
+    let shell_view_id = shell_evts
+        .iter()
+        .find_map(|(_, e)| match *e {
+            Event::Shell(ShellEvent::ViewAppeared {
+                view_id,
+                role: ShellViewRole::Shell,
+                ..
+            }) => Some(view_id),
+            _ => None,
+        })
+        .expect("shell view appeared");
+
+    assert_eq!(core.policy_rejections(), 0);
+    let app_scene = core
+        .scene()
+        .view(kosmo_scene::ViewKey::new(app_view_id))
+        .expect("app scene view");
+    assert_eq!(
+        app_scene.placement.expect("app placement").layer,
+        Layer::Application
+    );
+    let shell_scene = core
+        .scene()
+        .view(kosmo_scene::ViewKey::new(shell_view_id))
+        .expect("shell scene view");
+    assert_eq!(
+        shell_scene.placement.expect("shell placement").layer,
+        Layer::Shell
+    );
+    assert_eq!(
+        core.focus_holder(),
+        Some(kosmo_focus::ViewKey::new(app_view_id))
+    );
+    assert_eq!(
+        core.focus().foreground(),
+        Some(kosmo_focus::SessionKey::new(sess.0))
+    );
+}
+
+#[test]
+fn shell_surface_destroy_surface_cascade_and_manager_rebind_snapshot() {
+    let mut cfg = ServerConfig::v0_default(Epoch::new(1));
+    cfg.output_width = 800;
+    cfg.output_height = 480;
+    let app_peer = PeerId(10);
+    let shell_peer = PeerId(20);
+    let pt = PolicyTable::new(cfg.quotas)
+        .with_peer(app_peer, SessionRole::APPLICATION, None)
+        .with_peer(shell_peer, SessionRole::SHELL, None);
+    let mut core = ServerCore::new(cfg, 4, &[], pt, TestShellPolicy::new(800, 480)).unwrap();
+
+    // Open app session with one AppView so ActiveViewChanged has a live active view.
+    let app = core.open_session(app_peer).unwrap();
+    let _ = establish(&mut core, app);
+    send_call_ok(
+        &mut core,
+        app,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(2),
+            version: 1,
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        app,
+        ObjectId::SESSION,
+        Request::CreateAppView {
+            queued_before: 0,
+            new_id: oid(3),
+            version: 1,
+            surface: oid(2),
+        },
+        0,
+        0,
+    );
+
+    // Open shell session, bind manager, create two ShellSurfaces and one Buffer.
+    let shell = core.open_session(shell_peer).unwrap();
+    let _ = establish(&mut core, shell);
+    send_call_ok(
+        &mut core,
+        shell,
+        ObjectId::SESSION,
+        Request::Bind {
+            queued_before: 0,
+            interface: 0x0100,
+            version: 1,
+            new_id: oid(2),
+        },
+        0,
+        0,
+    );
+    let initial = drain_decoded_events(&mut core, shell);
+    let app_view_id = initial
+        .iter()
+        .find_map(|(_, e)| match *e {
+            Event::Shell(ShellEvent::ViewAppeared {
+                view_id,
+                role: ShellViewRole::Application,
+                ..
+            }) => Some(view_id),
+            _ => None,
+        })
+        .expect("app view in initial snapshot");
+
+    send_call_ok(
+        &mut core,
+        shell,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(3),
+            version: 1,
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(2),
+        Request::Shell(ShellRequest::CreateShellSurface {
+            queued_before: 0,
+            new_id: oid(4),
+            version: 1,
+            surface: oid(3),
+            role: ShellSurfaceRole::StatusBar,
+        }),
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        shell,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(5),
+            version: 1,
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(2),
+        Request::Shell(ShellRequest::CreateShellSurface {
+            queued_before: 0,
+            new_id: oid(6),
+            version: 1,
+            surface: oid(5),
+            role: ShellSurfaceRole::Overlay,
+        }),
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        shell,
+        ObjectId::SESSION,
+        Request::CreateBuffer {
+            queued_before: 0,
+            new_id: oid(7),
+            version: 1,
+            width: 8,
+            height: 8,
+            stride: 32,
+            format: PixelFormat::Rgba8Premul,
+        },
+        1,
+        256,
+    );
+    let created_evts = drain_decoded_events(&mut core, shell);
+    let shell_view_ids: Vec<u64> = created_evts
+        .iter()
+        .filter_map(|(_, e)| match *e {
+            Event::Shell(ShellEvent::ViewAppeared {
+                view_id,
+                role: ShellViewRole::Shell,
+                ..
+            }) => Some(view_id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(shell_view_ids.len(), 2);
+    let (sv1, sv2) = (shell_view_ids[0], shell_view_ids[1]);
+
+    // 1. DestroyManager followed by re-Bind(0x0100) delivers fresh ascending ViewAppeared
+    //    snapshot + ActiveViewChanged before Reply::Ok, while existing ShellSurfaces stay live.
+    send_queued(
+        &mut core,
+        shell,
+        oid(2),
+        Request::Shell(ShellRequest::DestroyManager),
+    );
+    assert!(drain_decoded_events(&mut core, shell).is_empty());
+    send_call_ok(
+        &mut core,
+        shell,
+        ObjectId::SESSION,
+        Request::Bind {
+            queued_before: 1,
+            interface: 0x0100,
+            version: 1,
+            new_id: oid(8),
+        },
+        0,
+        0,
+    );
+    let rebind_evts = drain_decoded_events(&mut core, shell);
+    assert_eq!(
+        rebind_evts,
+        vec![
+            (
+                oid(8),
+                Event::Shell(ShellEvent::ViewAppeared {
+                    view_id: app_view_id,
+                    session_id: app.0,
+                    role: ShellViewRole::Application,
+                }),
+            ),
+            (
+                oid(8),
+                Event::Shell(ShellEvent::ViewAppeared {
+                    view_id: sv1,
+                    session_id: shell.0,
+                    role: ShellViewRole::Shell,
+                }),
+            ),
+            (
+                oid(8),
+                Event::Shell(ShellEvent::ViewAppeared {
+                    view_id: sv2,
+                    session_id: shell.0,
+                    role: ShellViewRole::Shell,
+                }),
+            ),
+            (
+                oid(8),
+                Event::Shell(ShellEvent::ActiveViewChanged {
+                    view_id: app_view_id,
+                    session_id: app.0,
+                    focus_gen: core.focus_generation().get(),
+                }),
+            ),
+        ]
+    );
+
+    // 2. Surface.Destroy cascades to its attached ShellSurface (oid(5) -> oid(6), sv2).
+    send_queued(&mut core, shell, oid(5), Request::SurfaceDestroy);
+    let cascade_evts = drain_decoded_events(&mut core, shell);
+    assert_eq!(
+        cascade_evts,
+        vec![(
+            oid(8),
+            Event::Shell(ShellEvent::ViewDisappeared {
+                view_id: sv2,
+                session_id: shell.0,
+            }),
+        )]
+    );
+    assert_eq!(
+        core.session(shell).unwrap().object_table().get(oid(5)),
+        None
+    );
+    assert_eq!(
+        core.session(shell).unwrap().object_table().get(oid(6)),
+        None
+    );
+    assert!(core.scene().view(kosmo_scene::ViewKey::new(sv2)).is_none());
+
+    // 3. ShellSurface.Destroy (oid(4), sv1) emits ViewDisappeared and transitions oid(3) to RoleLost.
+    send_queued(
+        &mut core,
+        shell,
+        oid(4),
+        Request::Shell(ShellRequest::DestroySurface),
+    );
+    let destroy_evts = drain_decoded_events(&mut core, shell);
+    assert_eq!(
+        destroy_evts,
+        vec![(
+            oid(8),
+            Event::Shell(ShellEvent::ViewDisappeared {
+                view_id: sv1,
+                session_id: shell.0,
+            }),
+        )]
+    );
+    assert_eq!(
+        core.session(shell).unwrap().object_table().get(oid(4)),
+        None
+    );
+    assert!(core.scene().view(kosmo_scene::ViewKey::new(sv1)).is_none());
+
+    // Committing on the RoleLost surface oid(3) triggers Violation(StateViolation) and closes session.
+    let bad_commit = encode_req(
+        oid(3),
+        Request::SurfaceCommit {
+            seq: 1,
+            buffer: oid(7),
+            damage: DamageRectList::new(),
+        },
+    );
+    let step = core.send_request(shell, &bad_commit, 0, 0);
+    assert!(step.closed);
+    let violation_frame = core.pop_event(shell).expect("violation event");
+    assert!(matches!(
+        decode_session_evt(&violation_frame),
+        Event::Violation {
+            reason: ViolationReason::StateViolation,
+            ..
+        }
+    ));
 }

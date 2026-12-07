@@ -1107,3 +1107,228 @@ impl<T: ClientTransport> ClientSession<T> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use kosmo_proto::{
+        DispatchOutcome, EncodeError, Event, MAX_FRAME, ObjectId, ServerConfig, SessionNegotiator,
+        SessionRole, ShellEvent, ShellLayer, ShellSurfaceRole, ShellViewRole, ViolationReason,
+        encode_event, shell_manager_evt, shell_surface_evt,
+    };
+    use kosmo_types::{Epoch, MonoTime};
+
+    use super::*;
+    use crate::channel::{ChannelServerEnd, ChannelTransport};
+
+    fn encode_evt(object: ObjectId, event: &Event) -> Vec<u8> {
+        let mut buf = [0_u8; MAX_FRAME];
+        let len = encode_event(object, event, &mut buf).unwrap();
+        buf[..len].to_vec()
+    }
+
+    fn connect_shell_channel() -> (ClientSession<ChannelTransport>, ChannelServerEnd) {
+        let (mut transport, server) = ChannelTransport::new_pair(|| MonoTime::from_nanos(100));
+        let cfg = ServerConfig::v0_default(Epoch::new(1));
+        let neg = Arc::new(Mutex::new(SessionNegotiator::new(cfg, SessionRole::SHELL)));
+        let neg_hook = Arc::clone(&neg);
+        transport.set_step_hook(move |srv| {
+            let mut n = neg_hook.lock().unwrap();
+            let mut buf = [0_u8; MAX_FRAME];
+            while let Some(len) = srv.take_queued(&mut buf) {
+                match n.handle_raw_request(&buf[..len], 0, 0) {
+                    DispatchOutcome::Accepted => {}
+                    DispatchOutcome::Violation(ev) => {
+                        let _ = srv.post(&encode_evt(ObjectId::SESSION, &ev));
+                        srv.close_server();
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+            while let Some((len, mem)) = srv.take_call(&mut buf) {
+                let (att_objs, att_bytes) = match mem {
+                    Some(m) => {
+                        let b = m.len();
+                        srv.drop_memory(m);
+                        (1, b)
+                    }
+                    None => (0, 0),
+                };
+                match n.handle_raw_request(&buf[..len], att_objs, att_bytes) {
+                    DispatchOutcome::Welcome(ev) => {
+                        let _ = srv.reply(&encode_evt(ObjectId::SESSION, &ev));
+                    }
+                    DispatchOutcome::Reply {
+                        event,
+                        close_connection,
+                    } => {
+                        let _ = srv.reply(&encode_evt(ObjectId::SESSION, &event));
+                        if close_connection {
+                            srv.close_server();
+                            return;
+                        }
+                    }
+                    DispatchOutcome::Violation(ev) => {
+                        let _ = srv.post(&encode_evt(ObjectId::SESSION, &ev));
+                        srv.close_server();
+                        return;
+                    }
+                    DispatchOutcome::Accepted => {}
+                }
+            }
+        });
+        let session = ClientSession::connect(transport, 1, None).unwrap();
+        (session, server)
+    }
+
+    #[test]
+    fn shell_client_helpers_cascade_manager_destroy_and_local_errors() {
+        let (mut session, mut server) = connect_shell_channel();
+        assert_eq!(session.welcome().has_shell_manager(), Some(1));
+        assert!(!session.has_shell_events());
+
+        // bind_shell_manager(0, ...) returns UnsupportedInterface without closing session.
+        assert_eq!(
+            session.bind_shell_manager(0, None),
+            Err(ClientError::UnsupportedInterface)
+        );
+        assert!(!session.closed);
+
+        let mgr = session.bind_shell_manager(1, None).unwrap();
+
+        // activate_view with view_id == 0 fails local wire encode without closing session.
+        assert_eq!(
+            session.activate_view(mgr, 0, None),
+            Err(ClientError::Encode(EncodeError::InvalidField(
+                ViolationReason::OutOfRange,
+            )))
+        );
+        assert!(!session.closed);
+
+        // Create two surfaces and two shell surfaces.
+        let s1 = session.create_surface(None).unwrap();
+        let sh1 = session
+            .create_shell_surface(mgr, s1, ShellSurfaceRole::StatusBar, None)
+            .unwrap();
+        let s2 = session.create_surface(None).unwrap();
+        let sh2 = session
+            .create_shell_surface(mgr, s2, ShellSurfaceRole::Overlay, None)
+            .unwrap();
+
+        // destroy_surface cascades removal of its bound ShellSurface (s1 -> sh1).
+        session.destroy_surface(s1).unwrap();
+        assert_eq!(
+            session.set_shell_surface_placement(sh1, ShellLayer::Shell, 0, 0, 800, 24, None),
+            Err(ClientError::InvalidState)
+        );
+        assert_eq!(
+            session.destroy_shell_surface(sh1),
+            Err(ClientError::InvalidState)
+        );
+
+        // destroy_shell_manager keeps existing shell_surfaces (sh2) live and usable.
+        session.destroy_shell_manager(mgr).unwrap();
+        let s3 = session.create_surface(None).unwrap();
+        assert_eq!(
+            session.create_shell_surface(mgr, s3, ShellSurfaceRole::Overlay, None),
+            Err(ClientError::InvalidState)
+        );
+        session
+            .set_shell_surface_placement(sh2, ShellLayer::Shell, 0, 0, 800, 24, None)
+            .unwrap();
+
+        // Post a ShellSurface.Configure event and verify has_shell_events() transitions false -> true -> false.
+        server
+            .post(&encode_evt(
+                sh2,
+                &Event::Shell(ShellEvent::Configure {
+                    width: 800,
+                    height: 24,
+                }),
+            ))
+            .unwrap();
+        assert!(!session.has_shell_events());
+        assert_eq!(session.wait_any_events(None), Ok(WaitEnd::Events));
+        assert!(session.has_shell_events());
+        assert_eq!(session.pop_event(), None);
+        assert_eq!(
+            session.pop_shell_event(),
+            Some(ShellExtensionEvent::Configure {
+                shell_surface: sh2,
+                width: 800,
+                height: 24,
+            })
+        );
+        assert!(!session.has_shell_events());
+    }
+
+    #[test]
+    fn shell_extension_hook_and_wait_any_events_drain_on_close() {
+        let (mut session, mut server) = connect_shell_channel();
+        let mgr = session.bind_shell_manager(1, None).unwrap();
+        let surf = session.create_surface(None).unwrap();
+        let sh = session
+            .create_shell_surface(mgr, surf, ShellSurfaceRole::StatusBar, None)
+            .unwrap();
+
+        let hook_log: Arc<Mutex<Vec<(ObjectId, u16, usize)>>> = Arc::new(Mutex::new(Vec::new()));
+        let hook_log_cb = Arc::clone(&hook_log);
+        session.set_extension_event_hook(move |obj, op, raw| {
+            hook_log_cb.lock().unwrap().push((obj, op, raw.len()));
+        });
+
+        // Queue two shell events and then close the server side.
+        let appeared = Event::Shell(ShellEvent::ViewAppeared {
+            view_id: 7,
+            session_id: 3,
+            role: ShellViewRole::Application,
+        });
+        let configure = Event::Shell(ShellEvent::Configure {
+            width: 800,
+            height: 24,
+        });
+        server.post(&encode_evt(mgr, &appeared)).unwrap();
+        server.post(&encode_evt(sh, &configure)).unwrap();
+
+        // wait_events ignores shell-only events (returns Idle) while wait_any_events wakes on them.
+        assert_eq!(session.wait_events(None), Ok(WaitEnd::Idle));
+        assert!(session.has_shell_events());
+        assert_eq!(session.pop_event(), None);
+
+        // Extension hook was invoked with the body payload for both Event::Shell frames.
+        assert_eq!(
+            *hook_log.lock().unwrap(),
+            vec![
+                (mgr, shell_manager_evt::VIEW_APPEARED, 20),
+                (sh, shell_surface_evt::CONFIGURE, 8),
+            ]
+        );
+
+        // Close the server while shell events are still queued: wait_any_events must
+        // keep returning Ok(WaitEnd::Events) until queued shell events are drained,
+        // and only then return Err(ClientError::Closed).
+        server.close_server();
+        assert_eq!(session.wait_any_events(None), Ok(WaitEnd::Events));
+        assert_eq!(
+            session.pop_shell_event(),
+            Some(ShellExtensionEvent::ViewAppeared {
+                view_id: 7,
+                session_id: 3,
+                role: ShellViewRole::Application,
+            })
+        );
+        assert_eq!(session.wait_any_events(None), Ok(WaitEnd::Events));
+        assert_eq!(
+            session.pop_shell_event(),
+            Some(ShellExtensionEvent::Configure {
+                shell_surface: sh,
+                width: 800,
+                height: 24,
+            })
+        );
+        assert!(!session.has_shell_events());
+        assert_eq!(session.wait_any_events(None), Err(ClientError::Closed));
+    }
+}

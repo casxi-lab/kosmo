@@ -1,4 +1,5 @@
-//! Zero-allocation canonical encoder and bounded decoder for all 23 v0 messages.
+//! Zero-allocation canonical encoder and bounded decoder for the 23 core v0
+//! messages and the 11 privileged shell-extension messages.
 
 use kosmo_types::{BufferDesc, Epoch, FocusGen, KeyMeaning};
 

@@ -1,4 +1,6 @@
-//! Typed definitions for all 23 protocol v0 messages across the 6 core interfaces.
+//! Typed definitions for protocol v0 messages across the 6 core interfaces
+//! (23 core messages) and the 2-object privileged shell extension (11 messages
+//! wrapped via [`Request::Shell`] and [`Event::Shell`]).
 
 use kosmo_types::{
     BufferDesc, Epoch, FocusGen, HidUsage, KeyAction, KeyEvent, KeyMeaning, ModSet, MonoTime,
@@ -75,7 +77,7 @@ pub mod keyboard_evt {
     pub const OVERFLOW: u16 = 3;
 }
 
-/// All 13 client-to-server request payloads in v0.
+/// Client-to-server request payloads in v0 (13 core requests plus [`Request::Shell`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[allow(
     clippy::large_enum_variant,
@@ -253,7 +255,7 @@ impl Request {
     }
 }
 
-/// All 10 server-to-client event payloads in v0.
+/// Server-to-client event payloads in v0 (10 core events plus [`Event::Shell`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[allow(
     clippy::large_enum_variant,
@@ -360,7 +362,7 @@ impl Event {
     }
 }
 
-/// Unified protocol message (13 requests + 10 events = 23 messages).
+/// Unified protocol message (23 core messages plus 11 privileged shell-extension messages).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Message {
     /// Client-to-server request.

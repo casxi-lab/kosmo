@@ -1322,7 +1322,7 @@ impl<P: WindowPolicy> ServerCore<P> {
         else {
             return self.reply_error(CallError::InvalidArgument, 0);
         };
-        let (surf_key, quotas, role) = {
+        let (surf_key, quotas) = {
             let Some(sess) = self.sessions.get(&session) else {
                 return ConformanceStep {
                     reply: None,
@@ -1337,7 +1337,7 @@ impl<P: WindowPolicy> ServerCore<P> {
                     target.get(),
                 );
             };
-            (sk, sess.quotas, sess.role)
+            (sk, sess.quotas)
         };
 
         // UD-111: Enforce per-session view quota against ViewTree BEFORE Register.
@@ -1535,7 +1535,7 @@ impl<P: WindowPolicy> ServerCore<P> {
                     PolicyEvent::ViewCreated {
                         session: PolicySessionId(session.0),
                         view: PolicyViewId(view_key_raw),
-                        role,
+                        role: SessionRole::APPLICATION,
                     },
                     &mut decisions,
                 );
@@ -1583,7 +1583,7 @@ impl<P: WindowPolicy> ServerCore<P> {
         else {
             return self.reply_error(CallError::InvalidArgument, 0);
         };
-        let (surf_key, quotas, role) = {
+        let (surf_key, quotas) = {
             let Some(sess) = self.sessions.get(&session) else {
                 return ConformanceStep {
                     reply: None,
@@ -1598,7 +1598,7 @@ impl<P: WindowPolicy> ServerCore<P> {
                     target.get(),
                 );
             };
-            (sk, sess.quotas, sess.role)
+            (sk, sess.quotas)
         };
 
         let scene_sess = kosmo_scene::SessionKey::new(session.0);
@@ -1791,7 +1791,7 @@ impl<P: WindowPolicy> ServerCore<P> {
                     PolicyEvent::ViewCreated {
                         session: PolicySessionId(session.0),
                         view: PolicyViewId(view_key_raw),
-                        role,
+                        role: SessionRole::SHELL,
                     },
                     &mut decisions,
                 );
@@ -1872,14 +1872,14 @@ impl<P: WindowPolicy> ServerCore<P> {
         }
 
         let resized = width != rec.width || height != rec.height;
-        if resized
-            && self
-                .copies
-                .allocate(ViewId::new(rec.view_key), width, height)
-                .is_err()
-        {
-            return self.reply_error(CallError::OutOfMemory, 0);
-        }
+        let pending_copy = if resized {
+            match kosmo_compositor::FrameBuffer::new_opaque_black(width, height) {
+                Ok(copy) => Some(copy),
+                Err(_) => return self.reply_error(CallError::OutOfMemory, 0),
+            }
+        } else {
+            None
+        };
 
         let scene_view = kosmo_scene::ViewKey::new(rec.view_key);
         let prev_output = self
@@ -1896,28 +1896,21 @@ impl<P: WindowPolicy> ServerCore<P> {
             rect,
         }) {
             kosmo_scene::Outcome::Accepted => {
+                if let Some(copy) = pending_copy {
+                    self.copies.insert(ViewId::new(rec.view_key), copy);
+                }
                 if let Some(prev) = prev_output {
                     self.scene_dirty_outputs.insert(prev);
                 }
                 self.scene_dirty_outputs.insert(output);
             }
             kosmo_scene::Outcome::Rejected(kosmo_scene::Rejection::LayerNotAllowed) => {
-                if resized {
-                    let _ = self
-                        .copies
-                        .allocate(ViewId::new(rec.view_key), rec.width, rec.height);
-                }
                 return self.reply_error(
                     CallError::PermissionDenied,
                     u32::from(InterfaceId::ShellSurface.number()),
                 );
             }
             kosmo_scene::Outcome::Rejected(_) => {
-                if resized {
-                    let _ = self
-                        .copies
-                        .allocate(ViewId::new(rec.view_key), rec.width, rec.height);
-                }
                 return self.reply_error(CallError::InvalidArgument, 0);
             }
         }
@@ -3125,7 +3118,8 @@ impl<P: WindowPolicy> ServerCore<P> {
         }
     }
 
-    /// Queues an `AppView.Configure` event for `(session, view)`.
+    /// Queues an `AppView.Configure` (for application views) or reserved
+    /// `ShellSurface.Configure` (for shell views) event for `(session, view)`.
     pub fn configure_view(
         &mut self,
         session: ServerSessionId,
@@ -3440,7 +3434,8 @@ impl ConformanceServer {
         self.core.send_key(key);
     }
 
-    /// Queues an `AppView.Configure` for `view`.
+    /// Queues an `AppView.Configure` (for application views) or reserved
+    /// `ShellSurface.Configure` (for shell views) event for `view`.
     pub fn configure_view(&mut self, view: ObjectId, width: u32, height: u32) -> bool {
         self.core
             .configure_view(self.session_id, view, width, height)

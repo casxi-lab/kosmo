@@ -4,7 +4,11 @@
 //! - **Core objects (`6`)**: [`InterfaceId::Session`] (`1`),
 //!   [`InterfaceId::Buffer`] (`2`), [`InterfaceId::Surface`] (`3`),
 //!   [`InterfaceId::AppView`] (`4`), [`InterfaceId::Seat`] (`5`), and
-//!   [`InterfaceId::Keyboard`] (`6`), covering 23 protocol messages.
+//!   [`InterfaceId::Keyboard`] (`6`), covering 23 core protocol messages.
+//! - **Privileged shell extension (`2` objects, `11` messages)**:
+//!   [`InterfaceId::ShellManager`] (`0x0100`) and
+//!   [`InterfaceId::ShellSurface`] (`0x0101`), wrapped via [`Request::Shell`]
+//!   and [`Event::Shell`] and offered only to shell-authorized sessions.
 //! - **Canonical bounded wire encoding**: 8-byte little-endian frame header,
 //!   4-byte word alignment, low-word-first `u64`, zero upper bits on narrow
 //!   values, zero-padded bounded segments up to nesting depth `1`, and

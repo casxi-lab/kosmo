@@ -564,7 +564,7 @@ mod tests {
     use super::*;
     use crate::bounds::{MAX_FRAME, PROTOCOL_MAJOR};
     use crate::codec::{decode_event, decode_request, encode_event, encode_request};
-    use crate::error::{CallError, ReplyStatus};
+    use crate::error::{CallError, QuotaKind, ReplyStatus};
     use crate::messages::{Event, Request};
     use crate::session::{
         DispatchOutcome, ObjectTable, ServerConfig, SessionNegotiator, SessionPhase, SessionRole,
@@ -667,8 +667,8 @@ mod tests {
         );
         assert_shell_req_roundtrip(
             ShellRequest::ActivateView {
-                queued_before: 2,
-                view_id: 42,
+                queued_before: 0x0102_0304_0506_0708,
+                view_id: 0x0123_4567_89AB_CDEF,
             },
             24,
         );
@@ -721,7 +721,7 @@ mod tests {
             ShellEvent::ActiveViewChanged {
                 view_id: 1,
                 session_id: 2,
-                focus_gen: 7,
+                focus_gen: 0x0123_4567_89AB_CDEF,
             },
             32,
         );
@@ -1231,5 +1231,666 @@ mod tests {
         );
         assert_eq!(neg.object_table().get(oid(3)), None);
         assert_eq!(neg.object_table().get(oid(5)), None);
+    }
+
+    #[test]
+    fn decode_invalid_shell_frames_return_expected_violations() {
+        let table = shell_table();
+
+        // CreateShellSurface: version == 0, new_id == 0, surface == 0, invalid role, nonzero upper bits.
+        let make_create_shell = |new_id: u32, version: u32, surface: u32, role_word: u32| {
+            let mut raw = [0_u8; 32];
+            FrameHeader {
+                object: 2,
+                opcode: shell_manager_req::CREATE_SHELL_SURFACE,
+                length: 32,
+            }
+            .write(&mut raw)
+            .unwrap();
+            raw[16..20].copy_from_slice(&new_id.to_le_bytes());
+            raw[20..24].copy_from_slice(&version.to_le_bytes());
+            raw[24..28].copy_from_slice(&surface.to_le_bytes());
+            raw[28..32].copy_from_slice(&role_word.to_le_bytes());
+            raw
+        };
+        for raw in [
+            make_create_shell(10, 0, 5, 1),           // version == 0
+            make_create_shell(0, 1, 5, 1),            // new_id == 0
+            make_create_shell(10, 1, 0, 1),           // surface == 0
+            make_create_shell(10, 1, 5, 0),           // unknown role 0
+            make_create_shell(10, 1, 5, 4),           // unknown role 4
+            make_create_shell(10, 1, 5, 0x0000_0101), // nonzero upper 24 bits on u8 enum word
+        ] {
+            assert_eq!(
+                decode_request(&raw, &table),
+                Err(ViolationReason::OutOfRange)
+            );
+        }
+
+        // ActivateView: view_id == 0.
+        let mut raw_act = [0_u8; 24];
+        FrameHeader {
+            object: 2,
+            opcode: shell_manager_req::ACTIVATE_VIEW,
+            length: 24,
+        }
+        .write(&mut raw_act)
+        .unwrap();
+        assert_eq!(
+            decode_request(&raw_act, &table),
+            Err(ViolationReason::OutOfRange)
+        );
+
+        // RequestStop: invalid scope and nonzero upper 24 bits.
+        for scope_word in [0_u32, 2, 0x0000_0101] {
+            let mut raw_stop = [0_u8; 28];
+            FrameHeader {
+                object: 2,
+                opcode: shell_manager_req::REQUEST_STOP,
+                length: 28,
+            }
+            .write(&mut raw_stop)
+            .unwrap();
+            raw_stop[24..28].copy_from_slice(&scope_word.to_le_bytes());
+            assert_eq!(
+                decode_request(&raw_stop, &table),
+                Err(ViolationReason::OutOfRange)
+            );
+        }
+
+        // SetPlacement: invalid layer and nonzero upper 24 bits.
+        for layer_word in [5_u32, 0x0000_0102] {
+            let mut raw_place = [0_u8; 36];
+            FrameHeader {
+                object: 3,
+                opcode: shell_surface_req::SET_PLACEMENT,
+                length: 36,
+            }
+            .write(&mut raw_place)
+            .unwrap();
+            raw_place[16..20].copy_from_slice(&layer_word.to_le_bytes());
+            assert_eq!(
+                decode_request(&raw_place, &table),
+                Err(ViolationReason::OutOfRange)
+            );
+        }
+
+        // ViewAppeared: view_id == 0, session_id == 0, invalid ShellViewRole, nonzero upper 24 bits.
+        let make_appeared = |view_id: u64, session_id: u64, role_word: u32| {
+            let mut raw = [0_u8; 28];
+            FrameHeader {
+                object: 2,
+                opcode: shell_manager_evt::VIEW_APPEARED,
+                length: 28,
+            }
+            .write(&mut raw)
+            .unwrap();
+            raw[8..16].copy_from_slice(&view_id.to_le_bytes());
+            raw[16..24].copy_from_slice(&session_id.to_le_bytes());
+            raw[24..28].copy_from_slice(&role_word.to_le_bytes());
+            raw
+        };
+        for raw in [
+            make_appeared(0, 1, 1),
+            make_appeared(1, 0, 1),
+            make_appeared(1, 1, 0),
+            make_appeared(1, 1, 3),
+            make_appeared(1, 1, 0x0000_0101),
+        ] {
+            assert_eq!(decode_event(&raw, &table), Err(ViolationReason::OutOfRange));
+        }
+
+        // ViewDisappeared: view_id == 0 and session_id == 0.
+        for (view_id, session_id) in [(0_u64, 1_u64), (1, 0)] {
+            let mut raw = [0_u8; 24];
+            FrameHeader {
+                object: 2,
+                opcode: shell_manager_evt::VIEW_DISAPPEARED,
+                length: 24,
+            }
+            .write(&mut raw)
+            .unwrap();
+            raw[8..16].copy_from_slice(&view_id.to_le_bytes());
+            raw[16..24].copy_from_slice(&session_id.to_le_bytes());
+            assert_eq!(decode_event(&raw, &table), Err(ViolationReason::OutOfRange));
+        }
+
+        // ActiveViewChanged: mismatched (0, nonzero) and (nonzero, 0).
+        for (view_id, session_id) in [(0_u64, 2_u64), (1, 0)] {
+            let mut raw = [0_u8; 32];
+            FrameHeader {
+                object: 2,
+                opcode: shell_manager_evt::ACTIVE_VIEW_CHANGED,
+                length: 32,
+            }
+            .write(&mut raw)
+            .unwrap();
+            raw[8..16].copy_from_slice(&view_id.to_le_bytes());
+            raw[16..24].copy_from_slice(&session_id.to_le_bytes());
+            raw[24..32].copy_from_slice(&1_u64.to_le_bytes());
+            assert_eq!(decode_event(&raw, &table), Err(ViolationReason::OutOfRange));
+        }
+
+        // StopReported: unknown outcome and nonzero upper 24 bits.
+        for outcome_word in [5_u32, 0x0000_0100] {
+            let mut raw = [0_u8; 20];
+            FrameHeader {
+                object: 2,
+                opcode: shell_manager_evt::STOP_REPORTED,
+                length: 20,
+            }
+            .write(&mut raw)
+            .unwrap();
+            raw[16..20].copy_from_slice(&outcome_word.to_le_bytes());
+            assert_eq!(decode_event(&raw, &table), Err(ViolationReason::OutOfRange));
+        }
+
+        // Unknown opcodes on ShellManager and ShellSurface (both Request and Event).
+        for (obj, op) in [(2_u32, 4_u16), (3, 2)] {
+            let mut raw = [0_u8; 8];
+            FrameHeader {
+                object: obj,
+                opcode: op,
+                length: 8,
+            }
+            .write(&mut raw)
+            .unwrap();
+            assert_eq!(
+                decode_request(&raw, &table),
+                Err(ViolationReason::UnknownOperation)
+            );
+        }
+        for (obj, op) in [(2_u32, 4_u16), (3, 1)] {
+            let mut raw = [0_u8; 8];
+            FrameHeader {
+                object: obj,
+                opcode: op,
+                length: 8,
+            }
+            .write(&mut raw)
+            .unwrap();
+            assert_eq!(
+                decode_event(&raw, &table),
+                Err(ViolationReason::UnknownOperation)
+            );
+        }
+
+        // Truncated shell frames return Truncated.
+        let mut trunc_req = [0_u8; 20];
+        FrameHeader {
+            object: 2,
+            opcode: shell_manager_req::ACTIVATE_VIEW,
+            length: 20,
+        }
+        .write(&mut trunc_req)
+        .unwrap();
+        assert_eq!(
+            decode_request(&trunc_req, &table),
+            Err(ViolationReason::Truncated)
+        );
+        let mut trunc_evt = [0_u8; 12];
+        FrameHeader {
+            object: 3,
+            opcode: shell_surface_evt::CONFIGURE,
+            length: 12,
+        }
+        .write(&mut trunc_evt)
+        .unwrap();
+        assert_eq!(
+            decode_event(&trunc_evt, &table),
+            Err(ViolationReason::Truncated)
+        );
+
+        // Trailing bytes on shell frames return TooLong.
+        let mut long_req = [0_u8; 12];
+        FrameHeader {
+            object: 2,
+            opcode: shell_manager_req::DESTROY,
+            length: 12,
+        }
+        .write(&mut long_req)
+        .unwrap();
+        assert_eq!(
+            decode_request(&long_req, &table),
+            Err(ViolationReason::TooLong)
+        );
+        let mut long_evt = [0_u8; 20];
+        FrameHeader {
+            object: 3,
+            opcode: shell_surface_evt::CONFIGURE,
+            length: 20,
+        }
+        .write(&mut long_evt)
+        .unwrap();
+        assert_eq!(
+            decode_event(&long_evt, &table),
+            Err(ViolationReason::TooLong)
+        );
+    }
+
+    #[test]
+    fn shell_negotiator_negative_paths_and_attachments() {
+        // Bind(0x0100) version > 1 returns Unsupported(0x0100).
+        let (mut neg, _) = establish(SessionRole::SHELL, true);
+        assert_eq!(
+            neg.handle_request(
+                ObjectId::SESSION,
+                Request::Bind {
+                    queued_before: 0,
+                    interface: 0x0100,
+                    version: 2,
+                    new_id: oid(2),
+                },
+                0,
+                0,
+            ),
+            DispatchOutcome::Reply {
+                event: Event::Reply {
+                    status: ReplyStatus::Error(CallError::Unsupported),
+                    detail: 0x0100,
+                },
+                close_connection: false,
+            }
+        );
+
+        // Bind(0x0100) with force_oom returns OutOfMemory.
+        neg.set_force_oom(true);
+        assert_eq!(
+            neg.handle_request(
+                ObjectId::SESSION,
+                Request::Bind {
+                    queued_before: 0,
+                    interface: 0x0100,
+                    version: 1,
+                    new_id: oid(2),
+                },
+                0,
+                0,
+            ),
+            DispatchOutcome::Reply {
+                event: Event::Reply {
+                    status: ReplyStatus::Error(CallError::OutOfMemory),
+                    detail: 0,
+                },
+                close_connection: false,
+            }
+        );
+        neg.set_force_oom(false);
+
+        // Bind ShellManager + create two surfaces + buffer for subsequent checks.
+        assert!(matches!(
+            neg.handle_request(
+                ObjectId::SESSION,
+                Request::Bind {
+                    queued_before: 0,
+                    interface: 0x0100,
+                    version: 1,
+                    new_id: oid(2),
+                },
+                0,
+                0,
+            ),
+            DispatchOutcome::Reply {
+                event: Event::Reply {
+                    status: ReplyStatus::Ok,
+                    ..
+                },
+                ..
+            }
+        ));
+        assert!(matches!(
+            neg.handle_request(
+                ObjectId::SESSION,
+                Request::CreateSurface {
+                    queued_before: 0,
+                    new_id: oid(3),
+                    version: 1,
+                },
+                0,
+                0,
+            ),
+            DispatchOutcome::Reply {
+                event: Event::Reply {
+                    status: ReplyStatus::Ok,
+                    ..
+                },
+                ..
+            }
+        ));
+        assert!(matches!(
+            neg.handle_request(
+                ObjectId::SESSION,
+                Request::CreateBuffer {
+                    queued_before: 0,
+                    new_id: oid(4),
+                    version: 1,
+                    width: 8,
+                    height: 8,
+                    stride: 32,
+                    format: PixelFormat::Rgba8Premul,
+                },
+                1,
+                256,
+            ),
+            DispatchOutcome::Reply {
+                event: Event::Reply {
+                    status: ReplyStatus::Ok,
+                    ..
+                },
+                ..
+            }
+        ));
+
+        // CreateShellSurface version > 1 -> Unsupported(0x0101).
+        assert_eq!(
+            neg.handle_request(
+                oid(2),
+                Request::Shell(ShellRequest::CreateShellSurface {
+                    queued_before: 0,
+                    new_id: oid(5),
+                    version: 2,
+                    surface: oid(3),
+                    role: ShellSurfaceRole::StatusBar,
+                }),
+                0,
+                0,
+            ),
+            DispatchOutcome::Reply {
+                event: Event::Reply {
+                    status: ReplyStatus::Error(CallError::Unsupported),
+                    detail: 0x0101,
+                },
+                close_connection: false,
+            }
+        );
+
+        // CreateShellSurface with force_oom -> OutOfMemory.
+        neg.set_force_oom(true);
+        assert_eq!(
+            neg.handle_request(
+                oid(2),
+                Request::Shell(ShellRequest::CreateShellSurface {
+                    queued_before: 0,
+                    new_id: oid(5),
+                    version: 1,
+                    surface: oid(3),
+                    role: ShellSurfaceRole::StatusBar,
+                }),
+                0,
+                0,
+            ),
+            DispatchOutcome::Reply {
+                event: Event::Reply {
+                    status: ReplyStatus::Error(CallError::OutOfMemory),
+                    detail: 0,
+                },
+                close_connection: false,
+            }
+        );
+        neg.set_force_oom(false);
+
+        // CreateShellSurface with attached memory object -> Reply(InvalidArgument), session stays open.
+        assert_eq!(
+            neg.handle_request(
+                oid(2),
+                Request::Shell(ShellRequest::CreateShellSurface {
+                    queued_before: 0,
+                    new_id: oid(5),
+                    version: 1,
+                    surface: oid(3),
+                    role: ShellSurfaceRole::StatusBar,
+                }),
+                1,
+                256,
+            ),
+            DispatchOutcome::Reply {
+                event: Event::Reply {
+                    status: ReplyStatus::Error(CallError::InvalidArgument),
+                    detail: 0,
+                },
+                close_connection: false,
+            }
+        );
+        assert_eq!(neg.phase(), SessionPhase::Established);
+
+        // Create ShellSurface successfully.
+        assert!(matches!(
+            neg.handle_request(
+                oid(2),
+                Request::Shell(ShellRequest::CreateShellSurface {
+                    queued_before: 0,
+                    new_id: oid(5),
+                    version: 1,
+                    surface: oid(3),
+                    role: ShellSurfaceRole::StatusBar,
+                }),
+                0,
+                0,
+            ),
+            DispatchOutcome::Reply {
+                event: Event::Reply {
+                    status: ReplyStatus::Ok,
+                    ..
+                },
+                ..
+            }
+        ));
+
+        // SetPlacement negative geometry checks: width == 0, height == 0, x+width overflow, y+height overflow.
+        for (x, y, width, height) in [
+            (0_u32, 0_u32, 0_u32, 24_u32),
+            (0, 0, 800, 0),
+            (u32::MAX, 0, 1, 24),
+            (0, u32::MAX, 800, 1),
+        ] {
+            assert_eq!(
+                neg.handle_request(
+                    oid(5),
+                    Request::Shell(ShellRequest::SetPlacement {
+                        queued_before: 0,
+                        layer: ShellLayer::Shell,
+                        x,
+                        y,
+                        width,
+                        height,
+                    }),
+                    0,
+                    0,
+                ),
+                DispatchOutcome::Reply {
+                    event: Event::Reply {
+                        status: ReplyStatus::Error(CallError::InvalidArgument),
+                        detail: 0,
+                    },
+                    close_connection: false,
+                }
+            );
+            assert_eq!(neg.phase(), SessionPhase::Established);
+        }
+
+        // Attached memory object on a shell Call (SetPlacement) -> Reply(InvalidArgument).
+        assert_eq!(
+            neg.handle_request(
+                oid(5),
+                Request::Shell(ShellRequest::SetPlacement {
+                    queued_before: 0,
+                    layer: ShellLayer::Shell,
+                    x: 0,
+                    y: 0,
+                    width: 800,
+                    height: 24,
+                }),
+                1,
+                64,
+            ),
+            DispatchOutcome::Reply {
+                event: Event::Reply {
+                    status: ReplyStatus::Error(CallError::InvalidArgument),
+                    detail: 0,
+                },
+                close_connection: false,
+            }
+        );
+        assert_eq!(neg.phase(), SessionPhase::Established);
+
+        // Attached memory object on a queued shell request -> Violation(StateViolation).
+        let mut attached_queued_probe = neg;
+        assert!(matches!(
+            attached_queued_probe.handle_request(
+                oid(5),
+                Request::Shell(ShellRequest::DestroySurface),
+                1,
+                64,
+            ),
+            DispatchOutcome::Violation(Event::Violation {
+                reason: ViolationReason::StateViolation,
+                ..
+            })
+        ));
+        let mut attached_mgr_probe = neg;
+        assert!(matches!(
+            attached_mgr_probe.handle_request(
+                oid(2),
+                Request::Shell(ShellRequest::DestroyManager),
+                1,
+                64,
+            ),
+            DispatchOutcome::Violation(Event::Violation {
+                reason: ViolationReason::StateViolation,
+                ..
+            })
+        ));
+
+        // ShellSurface.Destroy transitions surface to RoleLost:
+        // subsequent Surface.Commit or CreateShellSurface on that surface triggers StateViolation.
+        assert_eq!(
+            neg.handle_request(oid(5), Request::Shell(ShellRequest::DestroySurface), 0, 0),
+            DispatchOutcome::Accepted
+        );
+        let mut commit_after_destroy = neg;
+        assert!(matches!(
+            commit_after_destroy.handle_request(
+                oid(3),
+                Request::SurfaceCommit {
+                    seq: 1,
+                    buffer: oid(4),
+                    damage: DamageRectList::new(),
+                },
+                0,
+                0,
+            ),
+            DispatchOutcome::Violation(Event::Violation {
+                reason: ViolationReason::StateViolation,
+                ..
+            })
+        ));
+        let mut reuse_role_lost = neg;
+        assert!(matches!(
+            reuse_role_lost.handle_request(
+                oid(2),
+                Request::Shell(ShellRequest::CreateShellSurface {
+                    queued_before: 1,
+                    new_id: oid(6),
+                    version: 1,
+                    surface: oid(3),
+                    role: ShellSurfaceRole::Overlay,
+                }),
+                0,
+                0,
+            ),
+            DispatchOutcome::Violation(Event::Violation {
+                reason: ViolationReason::StateViolation,
+                ..
+            })
+        ));
+
+        // CreateShellSurface exceeding max_views returns QuotaExceeded(Views).
+        let mut cfg = ServerConfig::v0_default(Epoch::new(1));
+        cfg.quotas.max_views = 1;
+        let mut quota_neg = SessionNegotiator::new(cfg, SessionRole::SHELL);
+        assert!(matches!(
+            quota_neg.handle_request(
+                ObjectId::SESSION,
+                Request::Hello {
+                    queued_before: 0,
+                    major: PROTOCOL_MAJOR,
+                    session_version: 1,
+                },
+                0,
+                0,
+            ),
+            DispatchOutcome::Welcome(_)
+        ));
+        for req in [
+            Request::Bind {
+                queued_before: 0,
+                interface: 0x0100,
+                version: 1,
+                new_id: oid(2),
+            },
+            Request::CreateSurface {
+                queued_before: 0,
+                new_id: oid(3),
+                version: 1,
+            },
+            Request::CreateSurface {
+                queued_before: 0,
+                new_id: oid(4),
+                version: 1,
+            },
+        ] {
+            assert!(matches!(
+                quota_neg.handle_request(ObjectId::SESSION, req, 0, 0),
+                DispatchOutcome::Reply {
+                    event: Event::Reply {
+                        status: ReplyStatus::Ok,
+                        ..
+                    },
+                    ..
+                }
+            ));
+        }
+        assert!(matches!(
+            quota_neg.handle_request(
+                oid(2),
+                Request::Shell(ShellRequest::CreateShellSurface {
+                    queued_before: 0,
+                    new_id: oid(5),
+                    version: 1,
+                    surface: oid(3),
+                    role: ShellSurfaceRole::StatusBar,
+                }),
+                0,
+                0,
+            ),
+            DispatchOutcome::Reply {
+                event: Event::Reply {
+                    status: ReplyStatus::Ok,
+                    ..
+                },
+                ..
+            }
+        ));
+        assert_eq!(
+            quota_neg.handle_request(
+                oid(2),
+                Request::Shell(ShellRequest::CreateShellSurface {
+                    queued_before: 0,
+                    new_id: oid(6),
+                    version: 1,
+                    surface: oid(4),
+                    role: ShellSurfaceRole::Overlay,
+                }),
+                0,
+                0,
+            ),
+            DispatchOutcome::Reply {
+                event: Event::Reply {
+                    status: ReplyStatus::Error(CallError::QuotaExceeded),
+                    detail: QuotaKind::Views.code(),
+                },
+                close_connection: false,
+            }
+        );
     }
 }

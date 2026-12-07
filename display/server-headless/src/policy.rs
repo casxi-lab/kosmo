@@ -258,4 +258,120 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn shell_view_placed_in_shell_layer_without_stealing_focus_or_foreground() {
+        let mut policy = FullscreenPolicy::new(800, 480);
+        let mut out = Vec::new();
+        let s_app = PolicySessionId(1);
+        let s_shell = PolicySessionId(2);
+        let v_app = PolicyViewId(10);
+        let v_shell = PolicyViewId(20);
+        let v_dual_shell = PolicyViewId(21);
+
+        policy.handle(
+            PolicyEvent::ViewCreated {
+                session: s_app,
+                view: v_app,
+                role: SessionRole::APPLICATION,
+            },
+            &mut out,
+        );
+        assert_eq!(policy.focused_view(), Some(v_app));
+        assert_eq!(policy.foreground_session(), Some(s_app));
+
+        // Shell view from dedicated shell session lands in Layer::Shell and keeps app focused.
+        out.clear();
+        policy.handle(
+            PolicyEvent::ViewCreated {
+                session: s_shell,
+                view: v_shell,
+                role: SessionRole::SHELL,
+            },
+            &mut out,
+        );
+        assert_eq!(
+            out,
+            vec![PolicyDecision::Place {
+                view: v_shell,
+                output: PolicyOutputId(0),
+                layer: Layer::Shell,
+                rect: Rect::new(0, 0, 800, 480),
+            }]
+        );
+        assert_eq!(policy.focused_view(), Some(v_app));
+        assert_eq!(policy.foreground_session(), Some(s_app));
+
+        // Shell view emitted from the same session (dual-role session) also lands in Layer::Shell
+        // without stealing focus or foreground.
+        out.clear();
+        policy.handle(
+            PolicyEvent::ViewCreated {
+                session: s_app,
+                view: v_dual_shell,
+                role: SessionRole::SHELL,
+            },
+            &mut out,
+        );
+        assert_eq!(
+            out,
+            vec![PolicyDecision::Place {
+                view: v_dual_shell,
+                output: PolicyOutputId(0),
+                layer: Layer::Shell,
+                rect: Rect::new(0, 0, 800, 480),
+            }]
+        );
+        assert_eq!(policy.focused_view(), Some(v_app));
+        assert_eq!(policy.foreground_session(), Some(s_app));
+    }
+
+    #[test]
+    fn shell_activate_view_raises_and_focuses_known_app_view_only() {
+        let mut policy = FullscreenPolicy::new(800, 480);
+        let mut out = Vec::new();
+        let (s1, s2, s_shell) = (PolicySessionId(1), PolicySessionId(2), PolicySessionId(3));
+        let (v1, v2, v_shell) = (PolicyViewId(10), PolicyViewId(20), PolicyViewId(30));
+
+        for (s, v, role) in [
+            (s1, v1, SessionRole::APPLICATION),
+            (s2, v2, SessionRole::APPLICATION),
+            (s_shell, v_shell, SessionRole::SHELL),
+        ] {
+            out.clear();
+            policy.handle(
+                PolicyEvent::ViewCreated {
+                    session: s,
+                    view: v,
+                    role,
+                },
+                &mut out,
+            );
+        }
+        assert_eq!(policy.focused_view(), Some(v2));
+        assert_eq!(policy.foreground_session(), Some(s2));
+
+        // Activating an existing application view raises, focuses, and sets foreground.
+        out.clear();
+        policy.handle(PolicyEvent::ShellActivateView { view: v1 }, &mut out);
+        assert_eq!(
+            out,
+            vec![
+                PolicyDecision::Raise { view: v1 },
+                PolicyDecision::SetFocus { view: Some(v1) },
+                PolicyDecision::SetForeground { session: Some(s1) },
+            ]
+        );
+        assert_eq!(policy.focused_view(), Some(v1));
+        assert_eq!(policy.foreground_session(), Some(s1));
+
+        // Activating an unknown view or a shell view emits no decisions.
+        for ignored in [PolicyViewId(999), v_shell] {
+            out.clear();
+            policy.handle(PolicyEvent::ShellActivateView { view: ignored }, &mut out);
+            assert!(out.is_empty());
+            assert_eq!(policy.focused_view(), Some(v1));
+            assert_eq!(policy.foreground_session(), Some(s1));
+        }
+    }
 }

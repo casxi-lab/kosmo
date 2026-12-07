@@ -206,6 +206,14 @@ impl Drop for ServerProcess {
     }
 }
 
+struct DoneGuard<'a>(&'a AtomicBool);
+
+impl Drop for DoneGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
 fn connect_host(path: &str, clock_ns: Arc<AtomicU64>) -> HostClientTransport {
     HostClientTransport::connect(path, move || {
         MonoTime::from_nanos(clock_ns.load(Ordering::Relaxed))
@@ -223,6 +231,7 @@ fn app_session_rejects_shell_manager_and_remains_usable() {
 
     std::thread::scope(|scope| {
         let handle = scope.spawn(move || {
+            let _done_guard = DoneGuard(&done_client);
             let transport = connect_host(&sock, clock);
             let mut session = ClientSession::connect(transport, 1, None).expect("app Hello");
             assert_eq!(session.welcome().has_shell_manager(), None);
@@ -269,7 +278,6 @@ fn app_session_rejects_shell_manager_and_remains_usable() {
             let _view = session
                 .create_app_view(surf, None)
                 .expect("create_app_view after denied Bind");
-            done_client.store(true, Ordering::Release);
         });
 
         srv.step_until(&done);
@@ -291,6 +299,7 @@ fn shell_session_privileges_singleton_placement_and_commit() {
 
     std::thread::scope(|scope| {
         let handle = scope.spawn(move || {
+            let _done_guard = DoneGuard(&done_client);
             let mut shell1 =
                 ClientSession::connect(connect_host(&shell_sock, clock1), 1, None).expect("shell1");
             assert_eq!(shell1.welcome().has_shell_manager(), Some(1));
@@ -410,8 +419,6 @@ fn shell_session_privileges_singleton_placement_and_commit() {
             shell1.destroy_shell_manager(mgr).unwrap();
             shell1.destroy_surface(surf).unwrap();
             shell1.destroy_buffer(buf).unwrap();
-
-            done_client.store(true, Ordering::Release);
         });
 
         srv.step_until(&done);
@@ -431,6 +438,7 @@ fn shell_view_lifecycle_activation_and_stop_forwarding() {
 
     std::thread::scope(|scope| {
         let handle = scope.spawn(move || {
+            let _done_guard = DoneGuard(&done_client);
             let clock = Arc::new(AtomicU64::new(100));
 
             let mut shell =
@@ -567,7 +575,7 @@ fn shell_view_lifecycle_activation_and_stop_forwarding() {
             }
             // Drain app1 to observe transport cancel delivery from HostStopPort.
             while app1_cancels.load(Ordering::Acquire) == 0 {
-                let _ = app1.wait_events(None);
+                app1.wait_events(None).expect("wait app1 cancel");
                 while app1.pop_event().is_some() {}
             }
             assert!(app1_cancels.load(Ordering::Acquire) >= 1);
@@ -603,8 +611,6 @@ fn shell_view_lifecycle_activation_and_stop_forwarding() {
             shell.destroy_shell_surface(shell_view).unwrap();
             shell.destroy_shell_manager(mgr).unwrap();
             shell.destroy_surface(shell_surf_raw).unwrap();
-
-            done_client.store(true, Ordering::Release);
         });
 
         srv.step_until(&done);

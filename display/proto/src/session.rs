@@ -1201,9 +1201,10 @@ impl SessionNegotiator {
             ShellRequest::SetPlacement {
                 queued_before,
                 layer,
+                x,
+                y,
                 width,
                 height,
-                ..
             } => {
                 if queued_before != self.queued_count {
                     return self.violation(ViolationReason::StateViolation, opcode, target.get());
@@ -1222,7 +1223,11 @@ impl SessionNegotiator {
                         false,
                     );
                 }
-                if width == 0 || height == 0 {
+                if width == 0
+                    || height == 0
+                    || x.checked_add(width).is_none()
+                    || y.checked_add(height).is_none()
+                {
                     return self.reply_err(CallError::InvalidArgument, 0, false);
                 }
                 self.reply_ok()
