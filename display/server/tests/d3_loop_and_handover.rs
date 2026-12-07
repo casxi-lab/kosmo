@@ -11,15 +11,15 @@ use kosmo_proto::{
     RawDamageRect, ReplyStatus, Request, SessionRole, ViolationReason, decode_with_interface,
     encode_message,
 };
-use kosmo_scene::Layer;
 use kosmo_server::{
     Accepted, Call, CommitId, ConnId, CopyFault, CopySource, DEFAULT_STOP_KEY, DeviceEpoch,
     DeviceError, DisplayCapabilities, DisplayDevice, DisplayEvent, DisplayInfo, DisplayMode,
     HostPartsMut, InputDevice, InputDeviceInfo, InputEvent, InputKind, LayoutHint, OutputId,
-    OutputInfo, PanelPower, PeerId, PixelFormatSet, PolicyDecision, PolicyEvent, PolicyOutputId,
-    PolicyTable, REQ_PER_ROUND, ReservedKeyEntry, Scanout, ScanoutId, ScanoutRect, ServerHost,
-    ServerLoop, ServerLoopConfig, ServerWaitEnd, SessionTransport, StopError, StopId, StopPort,
-    StopReport, StopRequest, TransformSet, TransportError, WindowPolicy,
+    OutputInfo, PanelPower, PeerId, PixelFormatSet, PolicyDecision, PolicyEvent, PolicyLayer,
+    PolicyOutputId, PolicyRect, PolicyTable, REQ_PER_ROUND, ReservedKeyEntry, Scanout, ScanoutId,
+    ScanoutRect, ServerHost, ServerLoop, ServerLoopConfig, ServerWaitEnd, SessionTransport,
+    StopError, StopId, StopPort, StopReport, StopRequest, TransformSet, TransportError,
+    WindowPolicy,
 };
 use kosmo_types::{
     BufferDesc, DamageRect, HidUsage, InputRecord, KeyState, MonoTime, PixelFormat, RecordBody,
@@ -613,8 +613,8 @@ impl WindowPolicy for FullscreenPolicy {
             out.push(PolicyDecision::Place {
                 view,
                 output: PolicyOutputId(0),
-                layer: Layer::Application,
-                rect: kosmo_scene::Rect::new(0, 0, self.width, self.height),
+                layer: PolicyLayer::Application,
+                rect: PolicyRect::new(0, 0, self.width, self.height),
             });
             out.push(PolicyDecision::SetFocus { view: Some(view) });
             out.push(PolicyDecision::SetForeground {

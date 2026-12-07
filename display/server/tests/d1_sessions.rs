@@ -8,8 +8,8 @@ use kosmo_proto::{
 };
 use kosmo_scene::Layer;
 use kosmo_server::{
-    NoopPolicy, PeerId, PolicyDecision, PolicyEvent, PolicyOutputId, PolicySessionId, PolicyTable,
-    PolicyViewId, ServerCore, ServerSessionId, WindowPolicy,
+    NoopPolicy, PeerId, PolicyDecision, PolicyEvent, PolicyLayer, PolicyOutputId, PolicyRect,
+    PolicySessionId, PolicyTable, PolicyViewId, ServerCore, ServerSessionId, WindowPolicy,
 };
 use kosmo_types::{
     Epoch, HidUsage, KeyAction, KeyEvent, KeyMeaning, ModSet, MonoTime, PixelFormat,
@@ -711,8 +711,8 @@ impl WindowPolicy for FallbackFocusPolicy {
                     out.push(PolicyDecision::Place {
                         view,
                         output: kosmo_server::PolicyOutputId(0),
-                        layer: Layer::Application,
-                        rect: kosmo_scene::Rect::new(0, 0, 32, 32),
+                        layer: PolicyLayer::Application,
+                        rect: PolicyRect::new(0, 0, 32, 32),
                     });
                 }
             }
@@ -1197,15 +1197,15 @@ impl WindowPolicy for ExplicitPolicy {
                 out.push(PolicyDecision::Place {
                     view,
                     output: PolicyOutputId(0),
-                    layer: Layer::Trusted,
-                    rect: kosmo_scene::Rect::new(0, 0, 32, 32),
+                    layer: PolicyLayer::Trusted,
+                    rect: PolicyRect::new(0, 0, 32, 32),
                 });
             } else {
                 out.push(PolicyDecision::Place {
                     view,
                     output: PolicyOutputId(0),
-                    layer: Layer::Application,
-                    rect: kosmo_scene::Rect::new(0, 0, 32, 32),
+                    layer: PolicyLayer::Application,
+                    rect: PolicyRect::new(0, 0, 32, 32),
                 });
                 out.push(PolicyDecision::SetForeground {
                     session: Some(session),

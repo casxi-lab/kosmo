@@ -527,6 +527,7 @@ dependencies = [
  "kosmo-scene",
  "kosmo-surface",
  "kosmo-types",
+ "kosmo-wm",
 ]
 
 [[package]]
@@ -540,6 +541,7 @@ dependencies = [
  "kosmo-server",
  "kosmo-surface",
  "kosmo-types",
+ "kosmo-wm",
  "rustix 1.1.6",
  "sha2",
 ]
@@ -566,6 +568,13 @@ dependencies = [
 [[package]]
 name = "kosmo-types"
 version = "0.1.0"
+
+[[package]]
+name = "kosmo-wm"
+version = "0.1.0"
+dependencies = [
+ "kosmo-types",
+]
 
 [[package]]
 name = "libc"

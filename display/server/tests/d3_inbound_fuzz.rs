@@ -8,15 +8,15 @@ use kosmo_proto::{
     DamageRectList, InterfaceId, MAX_FRAME, Message, ObjectId, PROTOCOL_MAJOR, RawDamageRect,
     Request, SessionRole, encode_message,
 };
-use kosmo_scene::Layer;
 use kosmo_server::{
     Accepted, Call, CommitId, ConnId, CopyFault, CopySource, DEFAULT_STOP_KEY, DeviceEpoch,
     DeviceError, DisplayCapabilities, DisplayDevice, DisplayEvent, DisplayInfo, DisplayMode,
     HostPartsMut, InputDevice, InputDeviceInfo, InputEvent, InputKind, LayoutHint, MAX_PRESSED,
     OutputId, OutputInfo, PanelPower, PeerId, PixelFormatSet, PolicyDecision, PolicyEvent,
-    PolicyOutputId, PolicyTable, ReservedKeyEntry, Scanout, ScanoutId, ScanoutRect, ServerHost,
-    ServerLoop, ServerLoopConfig, ServerWaitEnd, SessionTransport, StopError, StopId, StopPort,
-    StopReport, StopRequest, TransformSet, TransportError, WindowPolicy,
+    PolicyLayer, PolicyOutputId, PolicyRect, PolicyTable, ReservedKeyEntry, Scanout, ScanoutId,
+    ScanoutRect, ServerHost, ServerLoop, ServerLoopConfig, ServerWaitEnd, SessionTransport,
+    StopError, StopId, StopPort, StopReport, StopRequest, TransformSet, TransportError,
+    WindowPolicy,
 };
 use kosmo_types::{FocusGen, HidUsage, InputRecord, KeyState, MonoTime, PixelFormat, RecordBody};
 
@@ -435,8 +435,8 @@ impl WindowPolicy for FuzzPolicy {
             out.push(PolicyDecision::Place {
                 view,
                 output: PolicyOutputId(0),
-                layer: Layer::Application,
-                rect: kosmo_scene::Rect::new(0, 0, 32, 32),
+                layer: PolicyLayer::Application,
+                rect: PolicyRect::new(0, 0, 32, 32),
             });
             out.push(PolicyDecision::SetFocus { view: Some(view) });
             out.push(PolicyDecision::SetForeground {

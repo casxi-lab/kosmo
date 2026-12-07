@@ -9,7 +9,6 @@ pub mod host_copy;
 pub mod host_mmap;
 pub mod host_transport;
 pub mod pixels;
-pub mod policy;
 pub mod runner;
 
 pub use host::{
@@ -23,6 +22,6 @@ pub use host_transport::{
     DEFAULT_HOST_MAX_PEERS, HostMemory, HostServerHost, HostServerTransport, HostStopPort,
     SocketGuard, TRANSPORT_HEADER_LEN, WakeHandle, host_policy_table, unlink_socket_pair,
 };
+pub use kosmo_wm::FullscreenPolicy;
 pub use pixels::{PixelDigest, format_code, format_name, format_named};
-pub use policy::FullscreenPolicy;
 pub use runner::{DEFAULT_RUN_UNTIL_IDLE_MAX_ROUNDS, ServerRunner, VirtualClockHost};

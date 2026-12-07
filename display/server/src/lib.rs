@@ -1,12 +1,11 @@
-//! Display server assembly: sessions, roles, quotas, temporary window policy
-//! interface, device/transport/stop ports, input pipeline, keymaps, 4-priority
+//! Display server assembly: sessions, roles, quotas, window policy
+//! integration, device/transport/stop ports, input pipeline, keymaps, 4-priority
 //! server event loop, and server-side port conformance.
 
 #![forbid(unsafe_code)]
 
 pub mod input;
 pub mod keymap;
-pub mod policy;
 pub mod port_conformance;
 pub mod ports;
 pub mod server_loop;
@@ -22,9 +21,9 @@ pub use keymap::{
     LayerMask, LayerMode, LongPressParams, RepeatParams, TimingKind, encode_mod_set,
     host_us_keymap, pc_modifier_info,
 };
-pub use policy::{
-    NoopPolicy, PolicyDecision, PolicyEvent, PolicyOutputId, PolicySessionId, PolicyViewId,
-    WindowPolicy,
+pub use kosmo_wm::{
+    NoopPolicy, PolicyDecision, PolicyEvent, PolicyGlobalKey, PolicyLayer, PolicyOutputId,
+    PolicyRect, PolicyRole, PolicySessionId, PolicyViewId, WindowPolicy,
 };
 pub use port_conformance::{
     PORT_CHECK_COUNT, PortCheckId, PortCheckReport, PortConformanceDriver, PortConformanceReport,

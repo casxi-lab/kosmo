@@ -9,10 +9,10 @@ use kosmo_focus::ReservedKey;
 use kosmo_proto::{MAX_FRAME, ServerConfig, ShellStopOutcome};
 use kosmo_scene::Size;
 use kosmo_types::{BufferDesc, Damage, DamageRect, Epoch, MonoTime, PixelFormat, convert};
+use kosmo_wm::WindowPolicy;
 
 use crate::input::{InputPipeline, PipelineAction};
 use crate::keymap::{DEFAULT_STOP_KEY, InputSettings, Keymap, KeymapError, host_us_keymap};
-use crate::policy::WindowPolicy;
 use crate::ports::{
     CommitId, ConnId, CopySource, DeviceEpoch, DeviceError, DisplayCapabilities, DisplayDevice,
     DisplayEvent, InputDevice, MAX_COMMIT_RECTS, OutputId, PanelPower, PixelFormatSet, Scanout,
