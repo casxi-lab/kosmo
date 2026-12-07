@@ -900,6 +900,7 @@ impl LoopbackClient {
             InterfaceId::AppView => self.max_versions[3],
             InterfaceId::Seat => self.max_versions[4],
             InterfaceId::Keyboard => self.max_versions[5],
+            InterfaceId::ShellManager | InterfaceId::ShellSurface => 0,
         }
     }
 
@@ -1153,6 +1154,8 @@ impl ClientConformance for LoopbackClient {
                 self.pressed_keys.clear();
                 Request::KeyboardDestroy
             }
+            InterfaceId::ShellManager => Request::Shell(kosmo_proto::ShellRequest::DestroyManager),
+            InterfaceId::ShellSurface => Request::Shell(kosmo_proto::ShellRequest::DestroySurface),
             InterfaceId::Session => return None,
         };
         self.mark_destroyed(object);
@@ -1297,7 +1300,7 @@ impl ClientConformance for LoopbackClient {
                 self.last_accepted_event = Some(decoded.event);
                 ClientOutcome::Accepted
             }
-            Event::Welcome { .. } | Event::Reply { .. } => ClientOutcome::Dropped,
+            Event::Welcome { .. } | Event::Reply { .. } | Event::Shell(_) => ClientOutcome::Dropped,
         }
     }
 

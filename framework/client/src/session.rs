@@ -5,7 +5,9 @@ use std::collections::{BTreeMap, VecDeque};
 use kosmo_proto::{
     CLIENT_ID_MAX, CLIENT_ID_MIN, DamageRectList, EncodeError, Event, FormatSet, FrameHeader,
     HEADER_LEN, InterfaceId, InterfaceList, MAX_FRAME, ObjectId, ObjectTable, PROTOCOL_MAJOR,
-    ReplyStatus, Request, ViolationReason, decode_event, encode_request,
+    ReplyStatus, Request, SHELL_SURFACE_VERSION, ShellEvent, ShellLayer, ShellRequest,
+    ShellStopOutcome, ShellStopScope, ShellSurfaceRole, ShellViewRole, ViolationReason,
+    decode_event, encode_request,
 };
 use kosmo_types::{BufferDesc, Epoch, FocusGen, KeyEvent, MonoTime};
 
@@ -26,6 +28,63 @@ pub struct WelcomeInfo {
     pub session_version: u32,
     /// Global interfaces offered by the server.
     pub interfaces: InterfaceList,
+}
+
+impl WelcomeInfo {
+    /// Returns the offered `ShellManager` version if this session holds the shell extension.
+    pub fn has_shell_manager(&self) -> Option<u32> {
+        self.interfaces.version_of(InterfaceId::ShellManager)
+    }
+}
+
+/// Shell-extension event received by a privileged shell session.
+///
+/// Delivered separately from [`ClientEvent`] so standard application event
+/// queues never receive shell-extension frames.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShellExtensionEvent {
+    /// A view appeared in the display server.
+    ViewAppeared {
+        /// Server-assigned view identifier.
+        view_id: u64,
+        /// Owning server session identifier.
+        session_id: u64,
+        /// Whether the view belongs to an application or the shell.
+        role: ShellViewRole,
+    },
+    /// A view disappeared from the display server.
+    ViewDisappeared {
+        /// Server-assigned view identifier.
+        view_id: u64,
+        /// Owning server session identifier.
+        session_id: u64,
+    },
+    /// The active keyboard focus holder changed (`0, 0` when cleared).
+    ActiveViewChanged {
+        /// Focused view identifier, or `0` if focus is cleared.
+        view_id: u64,
+        /// Owning session identifier, or `0` if focus is cleared.
+        session_id: u64,
+        /// Current monotonic focus generation.
+        focus_gen: u64,
+    },
+    /// Outcome reported asynchronously for a stop request.
+    StopReported {
+        /// Supervisor stop identifier (`0` on immediate queue-full or failure).
+        stop_id: u64,
+        /// Reported stop outcome.
+        outcome: ShellStopOutcome,
+    },
+    /// Server configured a `ShellSurface` logical size.
+    Configure {
+        /// Target `ShellSurface` object identifier.
+        shell_surface: ObjectId,
+        /// Configured width in pixels.
+        width: u32,
+        /// Configured height in pixels.
+        height: u32,
+    },
 }
 
 /// Application-facing session event after internal protocol handling (`Ping`/`Pong`,
@@ -161,7 +220,10 @@ pub struct ClientSession<T: ClientTransport> {
     views: BTreeMap<ObjectId, ObjectId>,
     seat: Option<ObjectId>,
     keyboard: Option<ObjectId>,
+    shell_manager: Option<ObjectId>,
+    shell_surfaces: BTreeMap<ObjectId, ObjectId>,
     events: VecDeque<ClientEvent>,
+    shell_events: VecDeque<ShellExtensionEvent>,
     extension_hook: Option<ExtensionEventHook>,
     closed: bool,
 }
@@ -214,7 +276,10 @@ impl<T: ClientTransport> ClientSession<T> {
                     views: BTreeMap::new(),
                     seat: None,
                     keyboard: None,
+                    shell_manager: None,
+                    shell_surfaces: BTreeMap::new(),
                     events: VecDeque::new(),
+                    shell_events: VecDeque::new(),
                     extension_hook: None,
                     closed: false,
                 })
@@ -377,8 +442,151 @@ impl<T: ClientTransport> ClientSession<T> {
         self.table.insert_client(new_id, interface, negotiated)?;
         if interface == InterfaceId::Seat {
             self.seat = Some(new_id);
+        } else if interface == InterfaceId::ShellManager {
+            self.shell_manager = Some(new_id);
         }
         Ok(new_id)
+    }
+
+    /// Binds the privileged `ShellManager` global when advertised in `Welcome`.
+    pub fn bind_shell_manager(
+        &mut self,
+        version: u32,
+        deadline: Option<MonoTime>,
+    ) -> Result<ObjectId, ClientError> {
+        self.bind_global(InterfaceId::ShellManager, version, deadline)
+    }
+
+    /// Creates a `ShellSurface` role object bound to `surface` via `manager`.
+    pub fn create_shell_surface(
+        &mut self,
+        manager: ObjectId,
+        surface: ObjectId,
+        role: ShellSurfaceRole,
+        deadline: Option<MonoTime>,
+    ) -> Result<ObjectId, ClientError> {
+        if self
+            .table
+            .get_kind(manager, InterfaceId::ShellManager)
+            .is_err()
+            || !self.surfaces.contains_key(&surface)
+        {
+            return Err(ClientError::InvalidState);
+        }
+        let new_id = self.alloc_id()?;
+        let req = Request::Shell(ShellRequest::CreateShellSurface {
+            queued_before: self.queued_sent,
+            new_id,
+            version: SHELL_SURFACE_VERSION,
+            surface,
+            role,
+        });
+        self.call_expect_ok(manager, &req, None, deadline)?;
+        self.table
+            .insert_client(new_id, InterfaceId::ShellSurface, SHELL_SURFACE_VERSION)?;
+        self.shell_surfaces.insert(new_id, surface);
+        Ok(new_id)
+    }
+
+    /// Requests that the window policy activate and focus `view_id`.
+    pub fn activate_view(
+        &mut self,
+        manager: ObjectId,
+        view_id: u64,
+        deadline: Option<MonoTime>,
+    ) -> Result<(), ClientError> {
+        if self
+            .table
+            .get_kind(manager, InterfaceId::ShellManager)
+            .is_err()
+        {
+            return Err(ClientError::InvalidState);
+        }
+        let req = Request::Shell(ShellRequest::ActivateView {
+            queued_before: self.queued_sent,
+            view_id,
+        });
+        self.call_expect_ok(manager, &req, None, deadline)
+    }
+
+    /// Requests stopping running jobs of `session_id` (`0` targets the foreground session).
+    pub fn request_stop(
+        &mut self,
+        manager: ObjectId,
+        session_id: u64,
+        scope: ShellStopScope,
+        deadline: Option<MonoTime>,
+    ) -> Result<(), ClientError> {
+        if self
+            .table
+            .get_kind(manager, InterfaceId::ShellManager)
+            .is_err()
+        {
+            return Err(ClientError::InvalidState);
+        }
+        let req = Request::Shell(ShellRequest::RequestStop {
+            queued_before: self.queued_sent,
+            session_id,
+            scope,
+        });
+        self.call_expect_ok(manager, &req, None, deadline)
+    }
+
+    /// Requests placing `shell_surface` in `layer` at `(x, y, width, height)`.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "mirrors ShellSurface.SetPlacement wire arguments directly"
+    )]
+    pub fn set_shell_surface_placement(
+        &mut self,
+        shell_surface: ObjectId,
+        layer: ShellLayer,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+        deadline: Option<MonoTime>,
+    ) -> Result<(), ClientError> {
+        if !self.shell_surfaces.contains_key(&shell_surface) {
+            return Err(ClientError::InvalidState);
+        }
+        let req = Request::Shell(ShellRequest::SetPlacement {
+            queued_before: self.queued_sent,
+            layer,
+            x,
+            y,
+            width,
+            height,
+        });
+        self.call_expect_ok(shell_surface, &req, None, deadline)
+    }
+
+    /// Queues `ShellSurface.Destroy`.
+    pub fn destroy_shell_surface(&mut self, shell_surface: ObjectId) -> Result<(), ClientError> {
+        if !self.shell_surfaces.contains_key(&shell_surface) {
+            return Err(ClientError::InvalidState);
+        }
+        self.send_queued(shell_surface, &Request::Shell(ShellRequest::DestroySurface))?;
+        let _ = self.table.remove(shell_surface);
+        self.shell_surfaces.remove(&shell_surface);
+        Ok(())
+    }
+
+    /// Queues `ShellManager.Destroy` without removing existing `ShellSurface` objects.
+    pub fn destroy_shell_manager(&mut self, manager: ObjectId) -> Result<(), ClientError> {
+        if self
+            .table
+            .get_kind(manager, InterfaceId::ShellManager)
+            .is_err()
+        {
+            return Err(ClientError::InvalidState);
+        }
+        self.send_queued(manager, &Request::Shell(ShellRequest::DestroyManager))?;
+        let _ = self.table.remove(manager);
+        if self.shell_manager == Some(manager) {
+            self.shell_manager = None;
+        }
+        Ok(())
     }
 
     /// Acquires the `Keyboard` child object for `seat`.
@@ -566,6 +774,15 @@ impl<T: ClientTransport> ClientSession<T> {
         self.send_queued(surface, &Request::SurfaceDestroy)?;
         let _ = self.table.remove(surface);
         self.surfaces.remove(&surface);
+        let cascaded_shell: Vec<ObjectId> = self
+            .shell_surfaces
+            .iter()
+            .filter_map(|(&ss_id, &surf_id)| (surf_id == surface).then_some(ss_id))
+            .collect();
+        for ss_id in cascaded_shell {
+            self.shell_surfaces.remove(&ss_id);
+            let _ = self.table.remove(ss_id);
+        }
         Ok(())
     }
 
@@ -614,12 +831,57 @@ impl<T: ClientTransport> ClientSession<T> {
             };
             let wire = &frame[..len];
             match decode_event(wire, &self.table) {
-                Ok(decoded) => {
-                    if let Some(ev) = self.handle_core_event(decoded.object, decoded.event)? {
-                        self.events.push_back(ev);
-                        added = added.saturating_add(1);
+                Ok(decoded) => match decoded.event {
+                    Event::Shell(shell_evt) => {
+                        let mapped = match shell_evt {
+                            ShellEvent::ViewAppeared {
+                                view_id,
+                                session_id,
+                                role,
+                            } => ShellExtensionEvent::ViewAppeared {
+                                view_id,
+                                session_id,
+                                role,
+                            },
+                            ShellEvent::ViewDisappeared {
+                                view_id,
+                                session_id,
+                            } => ShellExtensionEvent::ViewDisappeared {
+                                view_id,
+                                session_id,
+                            },
+                            ShellEvent::ActiveViewChanged {
+                                view_id,
+                                session_id,
+                                focus_gen,
+                            } => ShellExtensionEvent::ActiveViewChanged {
+                                view_id,
+                                session_id,
+                                focus_gen,
+                            },
+                            ShellEvent::StopReported { stop_id, outcome } => {
+                                ShellExtensionEvent::StopReported { stop_id, outcome }
+                            }
+                            ShellEvent::Configure { width, height } => {
+                                ShellExtensionEvent::Configure {
+                                    shell_surface: decoded.object,
+                                    width,
+                                    height,
+                                }
+                            }
+                        };
+                        self.shell_events.push_back(mapped);
+                        if self.extension_hook.is_some() {
+                            self.forward_extension_event(wire)?;
+                        }
                     }
-                }
+                    other => {
+                        if let Some(ev) = self.handle_core_event(decoded.object, other)? {
+                            self.events.push_back(ev);
+                            added = added.saturating_add(1);
+                        }
+                    }
+                },
                 Err(ViolationReason::UnknownOperation) => {
                     self.forward_extension_event(wire)?;
                 }
@@ -713,7 +975,7 @@ impl<T: ClientTransport> ClientSession<T> {
                 }))
             }
             Event::KeyboardOverflow => Ok(Some(ClientEvent::KeyboardOverflow)),
-            Event::Welcome { .. } | Event::Reply { .. } => Ok(None),
+            Event::Welcome { .. } | Event::Reply { .. } | Event::Shell(_) => Ok(None),
         }
     }
 
@@ -783,5 +1045,290 @@ impl<T: ClientTransport> ClientSession<T> {
     /// Pops the next queued application-facing event.
     pub fn pop_event(&mut self) -> Option<ClientEvent> {
         self.events.pop_front()
+    }
+
+    /// Pops the next queued shell-extension event.
+    pub fn pop_shell_event(&mut self) -> Option<ShellExtensionEvent> {
+        self.shell_events.pop_front()
+    }
+
+    /// Whether any shell-extension events are queued locally.
+    pub fn has_shell_events(&self) -> bool {
+        !self.shell_events.is_empty()
+    }
+
+    /// Waits for either core [`ClientEvent`]s or [`ShellExtensionEvent`]s up to `deadline`.
+    pub fn wait_any_events(&mut self, deadline: Option<MonoTime>) -> Result<WaitEnd, ClientError> {
+        if !self.closed
+            && let Err(err) = self.drain_events()
+        {
+            if !self.events.is_empty() || !self.shell_events.is_empty() {
+                return Ok(WaitEnd::Events);
+            }
+            return Err(err);
+        }
+        if !self.events.is_empty() || !self.shell_events.is_empty() {
+            return Ok(WaitEnd::Events);
+        }
+        if self.closed {
+            return Err(ClientError::Closed);
+        }
+
+        loop {
+            let end = match self.transport.wait(deadline) {
+                Ok(end) => end,
+                Err(err) => {
+                    if !self.closed {
+                        let _ = self.drain_events();
+                    }
+                    if !self.events.is_empty() || !self.shell_events.is_empty() {
+                        return Ok(WaitEnd::Events);
+                    }
+                    if matches!(err, TransportError::Closed | TransportError::Timeout) {
+                        self.closed = true;
+                    }
+                    return Err(ClientError::from(err));
+                }
+            };
+            if let Err(err) = self.drain_events() {
+                if !self.events.is_empty() || !self.shell_events.is_empty() {
+                    return Ok(WaitEnd::Events);
+                }
+                return Err(err);
+            }
+            if !self.events.is_empty() || !self.shell_events.is_empty() {
+                return Ok(WaitEnd::Events);
+            }
+            match end {
+                WaitEnd::Events => continue,
+                WaitEnd::Deadline => return Ok(WaitEnd::Deadline),
+                WaitEnd::Idle => return Ok(WaitEnd::Idle),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use kosmo_proto::{
+        DispatchOutcome, EncodeError, Event, MAX_FRAME, ObjectId, ServerConfig, SessionNegotiator,
+        SessionRole, ShellEvent, ShellLayer, ShellSurfaceRole, ShellViewRole, ViolationReason,
+        encode_event, shell_manager_evt, shell_surface_evt,
+    };
+    use kosmo_types::{Epoch, MonoTime};
+
+    use super::*;
+    use crate::channel::{ChannelServerEnd, ChannelTransport};
+
+    fn encode_evt(object: ObjectId, event: &Event) -> Vec<u8> {
+        let mut buf = [0_u8; MAX_FRAME];
+        let len = encode_event(object, event, &mut buf).unwrap();
+        buf[..len].to_vec()
+    }
+
+    fn connect_shell_channel() -> (ClientSession<ChannelTransport>, ChannelServerEnd) {
+        let (mut transport, server) = ChannelTransport::new_pair(|| MonoTime::from_nanos(100));
+        let cfg = ServerConfig::v0_default(Epoch::new(1));
+        let neg = Arc::new(Mutex::new(SessionNegotiator::new(cfg, SessionRole::SHELL)));
+        let neg_hook = Arc::clone(&neg);
+        transport.set_step_hook(move |srv| {
+            let mut n = neg_hook.lock().unwrap();
+            let mut buf = [0_u8; MAX_FRAME];
+            while let Some(len) = srv.take_queued(&mut buf) {
+                match n.handle_raw_request(&buf[..len], 0, 0) {
+                    DispatchOutcome::Accepted => {}
+                    DispatchOutcome::Violation(ev) => {
+                        let _ = srv.post(&encode_evt(ObjectId::SESSION, &ev));
+                        srv.close_server();
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+            while let Some((len, mem)) = srv.take_call(&mut buf) {
+                let (att_objs, att_bytes) = match mem {
+                    Some(m) => {
+                        let b = m.len();
+                        srv.drop_memory(m);
+                        (1, b)
+                    }
+                    None => (0, 0),
+                };
+                match n.handle_raw_request(&buf[..len], att_objs, att_bytes) {
+                    DispatchOutcome::Welcome(ev) => {
+                        let _ = srv.reply(&encode_evt(ObjectId::SESSION, &ev));
+                    }
+                    DispatchOutcome::Reply {
+                        event,
+                        close_connection,
+                    } => {
+                        let _ = srv.reply(&encode_evt(ObjectId::SESSION, &event));
+                        if close_connection {
+                            srv.close_server();
+                            return;
+                        }
+                    }
+                    DispatchOutcome::Violation(ev) => {
+                        let _ = srv.post(&encode_evt(ObjectId::SESSION, &ev));
+                        srv.close_server();
+                        return;
+                    }
+                    DispatchOutcome::Accepted => {}
+                }
+            }
+        });
+        let session = ClientSession::connect(transport, 1, None).unwrap();
+        (session, server)
+    }
+
+    #[test]
+    fn shell_client_helpers_cascade_manager_destroy_and_local_errors() {
+        let (mut session, mut server) = connect_shell_channel();
+        assert_eq!(session.welcome().has_shell_manager(), Some(1));
+        assert!(!session.has_shell_events());
+
+        // bind_shell_manager(0, ...) returns UnsupportedInterface without closing session.
+        assert_eq!(
+            session.bind_shell_manager(0, None),
+            Err(ClientError::UnsupportedInterface)
+        );
+        assert!(!session.closed);
+
+        let mgr = session.bind_shell_manager(1, None).unwrap();
+
+        // activate_view with view_id == 0 fails local wire encode without closing session.
+        assert_eq!(
+            session.activate_view(mgr, 0, None),
+            Err(ClientError::Encode(EncodeError::InvalidField(
+                ViolationReason::OutOfRange,
+            )))
+        );
+        assert!(!session.closed);
+
+        // Create two surfaces and two shell surfaces.
+        let s1 = session.create_surface(None).unwrap();
+        let sh1 = session
+            .create_shell_surface(mgr, s1, ShellSurfaceRole::StatusBar, None)
+            .unwrap();
+        let s2 = session.create_surface(None).unwrap();
+        let sh2 = session
+            .create_shell_surface(mgr, s2, ShellSurfaceRole::Overlay, None)
+            .unwrap();
+
+        // destroy_surface cascades removal of its bound ShellSurface (s1 -> sh1).
+        session.destroy_surface(s1).unwrap();
+        assert_eq!(
+            session.set_shell_surface_placement(sh1, ShellLayer::Shell, 0, 0, 800, 24, None),
+            Err(ClientError::InvalidState)
+        );
+        assert_eq!(
+            session.destroy_shell_surface(sh1),
+            Err(ClientError::InvalidState)
+        );
+
+        // destroy_shell_manager keeps existing shell_surfaces (sh2) live and usable.
+        session.destroy_shell_manager(mgr).unwrap();
+        let s3 = session.create_surface(None).unwrap();
+        assert_eq!(
+            session.create_shell_surface(mgr, s3, ShellSurfaceRole::Overlay, None),
+            Err(ClientError::InvalidState)
+        );
+        session
+            .set_shell_surface_placement(sh2, ShellLayer::Shell, 0, 0, 800, 24, None)
+            .unwrap();
+
+        // Post a ShellSurface.Configure event and verify has_shell_events() transitions false -> true -> false.
+        server
+            .post(&encode_evt(
+                sh2,
+                &Event::Shell(ShellEvent::Configure {
+                    width: 800,
+                    height: 24,
+                }),
+            ))
+            .unwrap();
+        assert!(!session.has_shell_events());
+        assert_eq!(session.wait_any_events(None), Ok(WaitEnd::Events));
+        assert!(session.has_shell_events());
+        assert_eq!(session.pop_event(), None);
+        assert_eq!(
+            session.pop_shell_event(),
+            Some(ShellExtensionEvent::Configure {
+                shell_surface: sh2,
+                width: 800,
+                height: 24,
+            })
+        );
+        assert!(!session.has_shell_events());
+    }
+
+    #[test]
+    fn shell_extension_hook_and_wait_any_events_drain_on_close() {
+        let (mut session, mut server) = connect_shell_channel();
+        let mgr = session.bind_shell_manager(1, None).unwrap();
+        let surf = session.create_surface(None).unwrap();
+        let sh = session
+            .create_shell_surface(mgr, surf, ShellSurfaceRole::StatusBar, None)
+            .unwrap();
+
+        let hook_log: Arc<Mutex<Vec<(ObjectId, u16, usize)>>> = Arc::new(Mutex::new(Vec::new()));
+        let hook_log_cb = Arc::clone(&hook_log);
+        session.set_extension_event_hook(move |obj, op, raw| {
+            hook_log_cb.lock().unwrap().push((obj, op, raw.len()));
+        });
+
+        // Queue two shell events and then close the server side.
+        let appeared = Event::Shell(ShellEvent::ViewAppeared {
+            view_id: 7,
+            session_id: 3,
+            role: ShellViewRole::Application,
+        });
+        let configure = Event::Shell(ShellEvent::Configure {
+            width: 800,
+            height: 24,
+        });
+        server.post(&encode_evt(mgr, &appeared)).unwrap();
+        server.post(&encode_evt(sh, &configure)).unwrap();
+
+        // wait_events ignores shell-only events (returns Idle) while wait_any_events wakes on them.
+        assert_eq!(session.wait_events(None), Ok(WaitEnd::Idle));
+        assert!(session.has_shell_events());
+        assert_eq!(session.pop_event(), None);
+
+        // Extension hook was invoked with the body payload for both Event::Shell frames.
+        assert_eq!(
+            *hook_log.lock().unwrap(),
+            vec![
+                (mgr, shell_manager_evt::VIEW_APPEARED, 20),
+                (sh, shell_surface_evt::CONFIGURE, 8),
+            ]
+        );
+
+        // Close the server while shell events are still queued: wait_any_events must
+        // keep returning Ok(WaitEnd::Events) until queued shell events are drained,
+        // and only then return Err(ClientError::Closed).
+        server.close_server();
+        assert_eq!(session.wait_any_events(None), Ok(WaitEnd::Events));
+        assert_eq!(
+            session.pop_shell_event(),
+            Some(ShellExtensionEvent::ViewAppeared {
+                view_id: 7,
+                session_id: 3,
+                role: ShellViewRole::Application,
+            })
+        );
+        assert_eq!(session.wait_any_events(None), Ok(WaitEnd::Events));
+        assert_eq!(
+            session.pop_shell_event(),
+            Some(ShellExtensionEvent::Configure {
+                shell_surface: sh,
+                width: 800,
+                height: 24,
+            })
+        );
+        assert!(!session.has_shell_events());
+        assert_eq!(session.wait_any_events(None), Err(ClientError::Closed));
     }
 }

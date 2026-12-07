@@ -1,4 +1,6 @@
-//! Typed definitions for all 23 protocol v0 messages across the 6 core interfaces.
+//! Typed definitions for protocol v0 messages across the 6 core interfaces
+//! (23 core messages) and the 2-object privileged shell extension (11 messages
+//! wrapped via [`Request::Shell`] and [`Event::Shell`]).
 
 use kosmo_types::{
     BufferDesc, Epoch, FocusGen, HidUsage, KeyAction, KeyEvent, KeyMeaning, ModSet, MonoTime,
@@ -7,6 +9,7 @@ use kosmo_types::{
 
 use crate::bounds::{MAX_KEYBOARD_V1_NAMED_KEY, MOD_RESERVED_MASK};
 use crate::error::{CallError, ReplyStatus, ViolationReason};
+use crate::shell_ext::{ShellEvent, ShellRequest};
 use crate::types::{
     DamageRectList, DeliveryPath, Direction, FormatSet, InterfaceId, InterfaceList, ObjectId,
 };
@@ -74,7 +77,7 @@ pub mod keyboard_evt {
     pub const OVERFLOW: u16 = 3;
 }
 
-/// All 13 client-to-server request payloads in v0.
+/// Client-to-server request payloads in v0 (13 core requests plus [`Request::Shell`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[allow(
     clippy::large_enum_variant,
@@ -141,6 +144,8 @@ pub enum Request {
     SeatDestroy,
     /// `Keyboard.Destroy` (Queued, opcode 0).
     KeyboardDestroy,
+    /// Privileged shell-extension request (`ShellManager` or `ShellSurface`).
+    Shell(ShellRequest),
 }
 
 impl Request {
@@ -158,6 +163,7 @@ impl Request {
             Request::AppViewDestroy => InterfaceId::AppView,
             Request::SeatGetKeyboard { .. } | Request::SeatDestroy => InterfaceId::Seat,
             Request::KeyboardDestroy => InterfaceId::Keyboard,
+            Request::Shell(req) => req.interface(),
         }
     }
 
@@ -177,6 +183,7 @@ impl Request {
             Request::SeatGetKeyboard { .. } => seat_req::GET_KEYBOARD,
             Request::SeatDestroy => seat_req::DESTROY,
             Request::KeyboardDestroy => keyboard_req::DESTROY,
+            Request::Shell(req) => req.opcode(),
         }
     }
 
@@ -196,6 +203,7 @@ impl Request {
             | Request::AppViewDestroy
             | Request::SeatDestroy
             | Request::KeyboardDestroy => DeliveryPath::Queued,
+            Request::Shell(req) => req.path(),
         }
     }
 
@@ -247,7 +255,7 @@ impl Request {
     }
 }
 
-/// All 10 server-to-client event payloads in v0.
+/// Server-to-client event payloads in v0 (10 core events plus [`Event::Shell`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[allow(
     clippy::large_enum_variant,
@@ -298,6 +306,8 @@ pub enum Event {
     },
     /// `Keyboard.Overflow` (Reserved event, opcode 3).
     KeyboardOverflow,
+    /// Privileged shell-extension event (`ShellManager` or `ShellSurface`).
+    Shell(ShellEvent),
 }
 
 impl Event {
@@ -314,6 +324,7 @@ impl Event {
             | Event::KeyboardLeave { .. }
             | Event::KeyboardKey { .. }
             | Event::KeyboardOverflow => InterfaceId::Keyboard,
+            Event::Shell(evt) => evt.interface(),
         }
     }
 
@@ -330,6 +341,7 @@ impl Event {
             Event::KeyboardLeave { .. } => keyboard_evt::LEAVE,
             Event::KeyboardKey { .. } => keyboard_evt::KEY,
             Event::KeyboardOverflow => keyboard_evt::OVERFLOW,
+            Event::Shell(evt) => evt.opcode(),
         }
     }
 
@@ -345,11 +357,12 @@ impl Event {
             Event::Violation { .. } | Event::BufferReleased { .. } | Event::KeyboardOverflow => {
                 DeliveryPath::EventReserved
             }
+            Event::Shell(evt) => evt.path(),
         }
     }
 }
 
-/// Unified protocol message (13 requests + 10 events = 23 messages).
+/// Unified protocol message (23 core messages plus 11 privileged shell-extension messages).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Message {
     /// Client-to-server request.

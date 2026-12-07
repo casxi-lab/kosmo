@@ -3,8 +3,8 @@
 use kosmo_types::{BufferDesc, Damage, DamageRect, KeyAction, PixelFormat};
 
 use crate::bounds::{
-    CLIENT_ID_MAX, CLIENT_ID_MIN, MAX_DAMAGE, MAX_INTERFACES, SHELL_EXTENSION_MAX,
-    SHELL_EXTENSION_MIN,
+    CLIENT_ID_MAX, CLIENT_ID_MIN, CORE_INTERFACE_MAX, MAX_DAMAGE, MAX_INTERFACES,
+    SHELL_EXTENSION_MAX, SHELL_EXTENSION_MIN,
 };
 use crate::error::ViolationReason;
 
@@ -39,10 +39,11 @@ impl ObjectId {
     }
 }
 
-/// The 6 core interfaces of protocol v0.
+/// Protocol v0 interfaces: 6 core interfaces (`1..=6`) and 2 privileged
+/// shell-extension interfaces (`0x0100..=0x0101`).
 ///
-/// Reserved identifiers (`7..=11`) and extension ranges (`0x0100..=0x01FF`) are
-/// intentionally absent and never appear in `Session.Welcome.interfaces`.
+/// Reserved core slots (`7..=11`) and unassigned extension slots
+/// (`0x0102..=0x01FF`) are intentionally absent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(u16)]
 pub enum InterfaceId {
@@ -58,6 +59,10 @@ pub enum InterfaceId {
     Seat = 5,
     /// Interface `6`: keyboard focus and key events.
     Keyboard = 6,
+    /// Interface `0x0100` (`256`): privileged shell manager global.
+    ShellManager = 0x0100,
+    /// Interface `0x0101` (`257`): privileged shell surface role.
+    ShellSurface = 0x0101,
 }
 
 impl InterfaceId {
@@ -71,12 +76,51 @@ impl InterfaceId {
         InterfaceId::Keyboard,
     ];
 
-    /// Numeric interface identifier (`1..=6`).
+    /// All 2 privileged shell-extension interfaces in wire number order.
+    pub const SHELL_EXTENSION_ALL: [InterfaceId; 2] =
+        [InterfaceId::ShellManager, InterfaceId::ShellSurface];
+
+    /// All defined interfaces (6 core + 2 shell extension) in ascending wire number order.
+    pub const ALL_DEFINED: [InterfaceId; 8] = [
+        InterfaceId::Session,
+        InterfaceId::Buffer,
+        InterfaceId::Surface,
+        InterfaceId::AppView,
+        InterfaceId::Seat,
+        InterfaceId::Keyboard,
+        InterfaceId::ShellManager,
+        InterfaceId::ShellSurface,
+    ];
+
+    /// Numeric interface identifier.
     pub const fn number(self) -> u16 {
         self as u16
     }
 
-    /// Decodes a core v0 interface identifier (`1..=6`).
+    /// Whether this interface belongs to the core v0 range (`1..=0x00FF`).
+    pub const fn is_core(self) -> bool {
+        self.number() <= CORE_INTERFACE_MAX
+    }
+
+    /// Whether this interface belongs to the privileged shell-extension range (`0x0100..=0x01FF`).
+    pub const fn is_extension(self) -> bool {
+        Self::is_shell_extension(self.number())
+    }
+
+    /// Decodes a core v0 interface identifier (`1..=6`) only.
+    pub const fn from_core_raw(raw: u16) -> Result<InterfaceId, ViolationReason> {
+        match raw {
+            1 => Ok(InterfaceId::Session),
+            2 => Ok(InterfaceId::Buffer),
+            3 => Ok(InterfaceId::Surface),
+            4 => Ok(InterfaceId::AppView),
+            5 => Ok(InterfaceId::Seat),
+            6 => Ok(InterfaceId::Keyboard),
+            _ => Err(ViolationReason::OutOfRange),
+        }
+    }
+
+    /// Decodes any defined interface identifier (`1..=6`, `0x0100`, `0x0101`).
     pub const fn from_raw(raw: u16) -> Result<InterfaceId, ViolationReason> {
         match raw {
             1 => Ok(InterfaceId::Session),
@@ -85,6 +129,8 @@ impl InterfaceId {
             4 => Ok(InterfaceId::AppView),
             5 => Ok(InterfaceId::Seat),
             6 => Ok(InterfaceId::Keyboard),
+            0x0100 => Ok(InterfaceId::ShellManager),
+            0x0101 => Ok(InterfaceId::ShellSurface),
             _ => Err(ViolationReason::OutOfRange),
         }
     }
@@ -127,7 +173,7 @@ pub enum DeliveryPath {
 /// An `(interface, version)` pair offered in `Session.Welcome`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct InterfaceOffer {
-    /// Core interface identifier (`1..=6`).
+    /// Offered interface identifier (core `1..=6`, or `0x0100` for shell sessions).
     pub interface: InterfaceId,
     /// Highest version supported by the server for this session (`>= 1`).
     pub version: u32,

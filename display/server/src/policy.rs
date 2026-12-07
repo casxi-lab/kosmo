@@ -40,7 +40,8 @@ pub enum PolicyEvent {
         session: PolicySessionId,
         /// Newly created view.
         view: PolicyViewId,
-        /// Role granted to `session`.
+        /// Role of the created view (`SessionRole::APPLICATION` for `AppView`,
+        /// `SessionRole::SHELL` for `ShellSurface`).
         role: SessionRole,
     },
     /// A view was destroyed.
@@ -68,6 +69,11 @@ pub enum PolicyEvent {
         kind: ReservedKind,
         /// Timestamp from the monotonic server clock domain.
         time: MonoTime,
+    },
+    /// Privileged shell requested activating and focusing `view`.
+    ShellActivateView {
+        /// Target view identifier.
+        view: PolicyViewId,
     },
 }
 

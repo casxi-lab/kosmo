@@ -123,6 +123,7 @@ fn g01_application_identity_welcome_core_only_and_create_app_view_succeeds() {
             for iface in InterfaceId::ALL {
                 assert!(interfaces.version_of(iface).is_some());
             }
+            assert_eq!(interfaces.version_of(InterfaceId::ShellManager), None);
         }
         other => panic!("expected Welcome, got {other:?}"),
     }
@@ -165,10 +166,11 @@ fn g02_shell_identity_offers_extensions_and_denies_create_app_view() {
     let welcome = establish(&mut core, sess);
     match welcome {
         Event::Welcome { interfaces, .. } => {
-            assert_eq!(interfaces.len(), 6);
+            assert_eq!(interfaces.len(), 7);
             for iface in InterfaceId::ALL {
                 assert!(interfaces.version_of(iface).is_some());
             }
+            assert_eq!(interfaces.version_of(InterfaceId::ShellManager), Some(1));
         }
         other => panic!("expected Welcome, got {other:?}"),
     }

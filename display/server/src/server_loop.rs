@@ -6,7 +6,7 @@ use kosmo_compositor::{
     BudgetError, FrameBuffer, FrameError, OutputFrameState, SLICE_PX, SliceOutcome, ViewId,
 };
 use kosmo_focus::ReservedKey;
-use kosmo_proto::{MAX_FRAME, ServerConfig};
+use kosmo_proto::{MAX_FRAME, ServerConfig, ShellStopOutcome};
 use kosmo_scene::Size;
 use kosmo_types::{BufferDesc, Damage, DamageRect, Epoch, MonoTime, PixelFormat, convert};
 
@@ -534,6 +534,9 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
         if stop_cnt > 0 {
             report.priority0_events = report.priority0_events.saturating_add(stop_cnt);
             report.did_work = true;
+            for &rep in &reports {
+                self.core.deliver_stop_report(rep);
+            }
             self.stop_reports.extend(reports);
         }
 
@@ -887,6 +890,22 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
                 let step =
                     self.core
                         .send_request(sess_id, frame_slice, attached_objects, attached_bytes);
+
+                let pending_stops = self.core.drain_pending_stop_requests();
+                for req in pending_stops {
+                    match host.stop_port_mut().request(req) {
+                        Ok(_) => {}
+                        Err(StopError::Full) => {
+                            self.stop_port_full_count = self.stop_port_full_count.saturating_add(1);
+                            self.core
+                                .deliver_shell_stop_outcome(0, ShellStopOutcome::QueueFull);
+                        }
+                        Err(StopError::Failed) => {
+                            self.core
+                                .deliver_shell_stop_outcome(0, ShellStopOutcome::RejectedFailed);
+                        }
+                    }
+                }
 
                 match (self.core.take_last_created_buffer(), mem) {
                     (Some((_, buf_key)), Some(m)) => {
