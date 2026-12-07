@@ -87,7 +87,7 @@ fn the_valid_model_with_only_the_desktop_passes() {
 /// re-exports an internal dependency other than a dev-dependency, which
 /// neither the layout table nor an allowlist records, so the number stays
 /// written out here.
-const DESKTOP_INTERNAL_EDGES: &str = "58";
+const DESKTOP_INTERNAL_EDGES: &str = "60";
 
 /// The crates of the layout table in the layers of `workspace`, as the
 /// tables of their entries.

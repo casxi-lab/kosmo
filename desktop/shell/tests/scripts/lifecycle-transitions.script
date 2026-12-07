@@ -1,0 +1,10 @@
+# Four-state application lifecycle presentation and disconnect fallback.
+output 320x240 xrgb8888
+launch app1
+checkpoint app1_starting
+connect_app app1 48 144 96
+checkpoint app1_running
+mark_unresponsive app1
+checkpoint app1_unresponsive
+disconnect_app app1
+checkpoint app1_exited

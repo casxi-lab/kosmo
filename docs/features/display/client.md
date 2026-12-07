@@ -48,8 +48,12 @@ freeze.
   [`channel.rs`](../../../framework/client/src/channel.rs);
 - `HostClientTransport` and `HostClientMemory` (on Linux and macOS) in
   [`host.rs`](../../../framework/client/src/host.rs);
-- `ClientSession`, `WelcomeInfo`, `ClientEvent`, and `ClientError` in
-  [`session.rs`](../../../framework/client/src/session.rs);
+- `ClientSession`, `WelcomeInfo`, `ClientEvent`, `ShellExtensionEvent`, and
+  `ClientError` in [`session.rs`](../../../framework/client/src/session.rs),
+  plus crate-root re-exports of the protocol types referenced in the
+  `ClientSession` API (`DamageRectList`, `ObjectId`, `RawDamageRect`,
+  `SHELL_MANAGER_VERSION`, `ShellLayer`, `ShellStopOutcome`, `ShellStopScope`,
+  `ShellSurfaceRole`, and `ShellViewRole`);
 - The shared conformance harness (`ConformanceRig`, `ChannelRig`,
   `HostPipeRig`, and checks `1..=10`) in
   [`conformance.rs`](../../../framework/client/src/conformance.rs).
@@ -177,6 +181,13 @@ any `ClientTransport`:
   keyboard focus and key events carrying a stale epoch (`epoch != welcome.epoch`),
   forwards unknown extension opcodes to an optional extension hook, and maps
   transport closure or server `Violation` events to closed session errors.
+- Supports the privileged shell extension (`WelcomeInfo::has_shell_manager`,
+  `bind_shell_manager`, `create_shell_surface`, `activate_view`,
+  `request_stop`, `set_shell_surface_placement`, `destroy_shell_surface`,
+  `destroy_shell_manager`, `pop_shell_event`, `has_shell_events`, and
+  `wait_any_events`), routing all `ShellExtensionEvent`s to a dedicated queue
+  separate from `ClientEvent` so standard application event queues and
+  `kosmo-backend-display` never receive shell-extension frames.
 
 ## Step-mode headless server binary
 
@@ -209,12 +220,16 @@ Cross-process integration tests in
 verify handshake/bind/`Ping`-`Pong`, SHM buffer creation and `Configure`,
 committed pixels matching `ReadBack` SHA-256 `PixelDigest` and `Buffer.Released`,
 busy-buffer rejection, `InjectInput` focus/key `Stamp` delivery, clean teardown,
-server disconnect error handling, and stale-epoch event dropping.
+server disconnect error handling, and stale-epoch event dropping. Cross-process
+shell-extension tests in
+[`framework/client/tests/d3_shell_extension.rs`](../../../framework/client/tests/d3_shell_extension.rs)
+verify unprivileged `Bind(0x0100)` rejection, singleton shell role enforcement,
+`ShellSurface` placement and commits, `ActivateView` focus switching,
+`RequestStop` delivery, and separation of `ShellExtensionEvent` from
+`ClientEvent`.
 
 ## Limits
 
 - Host transport is a development-host boundary (Linux and macOS) and not the
   target device's security boundary; reconnection after a display server restart
   and a C ABI binding for `kosmo-client` remain `planned`.
-- Per-session shell extensions and nested host windows (`kosmo-server-host`)
-  remain `planned`.

@@ -132,6 +132,9 @@ copy-on-latch sealing and per-session resource quotas; `kosmo-compositor`,
 commits into private `Rgba8Premul` backing copies, composites placed views within
 damage regions using pure integer arithmetic, converts damaged regions to
 scan-out formats and tracks per-output frame budgets and dropped frames;
+`kosmo-wm`, the [window policy](docs/features/display/wm.md), which defines
+`WindowPolicy`, `NoopPolicy`, and single-area `FullscreenPolicy` with a
+reserved top status-bar strip;
 `kosmo-server`, the [display server](docs/features/display/server.md) assembly,
 which combines authenticated peer roles, per-session quotas, the multi-instance
 input pipeline, key maps, the 4-priority single-threaded event loop, device and
@@ -200,9 +203,10 @@ the facade `kosmo-sdk`, which re-exports these libraries, but for
 `kosmo-testkit`, which it re-exports only with its feature `call-probes`
 for tests, together with the shared types `kosmo-types`, and through which
 the `desktop/` workspace uses them. The
-`desktop/` workspace has the one-line calculator `kosmo-calc`, an
-application of the framework, and the `kosmo` program, which runs it with
-`kosmo calc`. CI runs the repository checks on every pull request to
+`desktop/` workspace has `kosmo-shell`, the [graphical shell](docs/features/desktop/shell.md)
+skeleton over the privileged display protocol shell extension, the one-line
+calculator `kosmo-calc`, an application of the framework, and the `kosmo`
+program, which runs it with `kosmo calc`. CI runs the repository checks on every pull request to
 `main` and every push to `main`, and a weekly job audits the lock files
 against the RustSec advisory database. These commands run from the
 repository root:
@@ -212,6 +216,7 @@ printf ':diff x x^2\n:diff x x^3\n:history\n' | cargo run --quiet --locked --man
 cargo run --locked --manifest-path desktop/Cargo.toml -p kosmo -- --version
 cargo run --quiet --locked --manifest-path desktop/Cargo.toml -p kosmo -- calc
 cargo test --locked --manifest-path desktop/Cargo.toml -p kosmo
+cargo test --locked --manifest-path desktop/Cargo.toml -p kosmo-shell
 cargo test --locked --manifest-path desktop/Cargo.toml -p kosmo-calc --features call-probes,test-hooks
 cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-math-model
 cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-jobs
@@ -234,6 +239,7 @@ cargo test --locked --manifest-path display/Cargo.toml -p kosmo-scene
 cargo test --locked --manifest-path display/Cargo.toml -p kosmo-focus
 cargo test --locked --manifest-path display/Cargo.toml -p kosmo-surface
 cargo test --locked --manifest-path display/Cargo.toml -p kosmo-compositor
+cargo test --locked --manifest-path display/Cargo.toml -p kosmo-wm
 cargo test --locked --manifest-path display/Cargo.toml -p kosmo-server
 cargo test --locked --manifest-path display/Cargo.toml -p kosmo-server-headless
 cargo test --locked --manifest-path display/Cargo.toml -p kosmo-server-host
@@ -245,8 +251,9 @@ The first runs two derivatives and lists the history in the terminal; without
 the pipe, `cargo run --quiet --locked --manifest-path desktop/Cargo.toml -p kosmo`
 reads the lines that you type. The second prints `kosmo` and its version. The
 third runs the one-line calculator on the headless backend until it is idle
-and writes its view model record. The next twenty-seven run the tests of the
-terminal, of the one-line calculator, with its event scripts, their
+and writes its view model record. The next twenty-nine run the tests of the
+terminal, of the graphical shell skeleton with its cross-process headless
+scripts and checked-in records and pixel digests, of the one-line calculator, with its event scripts, their
 expected records and the queries of its accessibility tree, which need
 the call probes and test hooks that its two features turn on, of the
 editing structure, of
@@ -276,11 +283,14 @@ compares its frozen vectors byte for byte, of the surface and buffer
 lifecycle, with its transition, sealing and quota tests and its bounded
 exhaustive test, which compares its frozen vectors byte for byte, of software
 compositing, with its ten pixel goldens, 1,000-seed damage-versus-full check,
-copy-on-latch sealing and frame-budget tests, of the display server assembly,
+copy-on-latch sealing and frame-budget tests, of the window policy module
+with its fullscreen layout, switching, focus fallback and no-op policy tests, of
+the display server assembly,
 with its session, input, port conformance, loop fairness, handover and
 fixed-seed inbound fuzz tests, of the headless server backend, with its
 port conformance, subset degraded-mode, handover, determinism, slow-reader
-isolation and flood fairness tests, of the nested host display backend,
+isolation, flood fairness and window policy stand-in replacement tests, of the
+nested host display backend,
 with its stand-in port conformance, scaling, keycode and CLI tests, and of the
 shared types, and the
 last runs the repository checks. No version has

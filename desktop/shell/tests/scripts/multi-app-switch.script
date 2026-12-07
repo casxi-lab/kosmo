@@ -1,0 +1,12 @@
+# Multi-application launch and privileged ActivateView switching.
+output 320x240 xrgb8888
+launch app1
+connect_app app1 48 112 192
+checkpoint app1_running
+launch app2
+connect_app app2 192 96 48
+checkpoint app2_running
+activate app1
+checkpoint switch_to_app1
+activate app2
+checkpoint switch_to_app2

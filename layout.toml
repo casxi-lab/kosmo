@@ -434,6 +434,13 @@ pure-core = false
 publish = false
 same-layer = ["kosmo-scratchpad"]
 
+[crates.kosmo-shell]
+path = "desktop/shell"
+layer = "S0"
+export = false
+pure-core = false
+publish = false
+
 [crates.kosmo-calc]
 path = "desktop/calc"
 layer = "S1"

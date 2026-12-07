@@ -148,10 +148,11 @@ enum ScanoutState {
     InFlight,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct ScanoutSlot {
     scanout: Scanout,
     state: ScanoutState,
+    dirty: Damage,
 }
 
 #[derive(Clone, Debug)]
@@ -273,15 +274,16 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
                             display: d_idx,
                             output: out_info.id,
                         })?;
+                let framebuffer =
+                    FrameBuffer::new_opaque_black(out_info.mode.width, out_info.mode.height)?;
                 let scanouts = alloc_initial_scanouts(
                     display,
                     d_idx,
                     out_info.id,
                     scanout_format,
                     info.capabilities.max_scanouts,
+                    framebuffer.desc(),
                 )?;
-                let framebuffer =
-                    FrameBuffer::new_opaque_black(out_info.mode.width, out_info.mode.height)?;
                 let frame_state = OutputFrameState::new(framebuffer.desc(), period_ns)?;
                 output_sizes.push(Size::new(out_info.mode.width, out_info.mode.height));
                 outputs_rt.push(OutputRuntime {
@@ -722,16 +724,6 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
                 self.reset_display_unheld(d_idx, &out_indices);
                 return;
             };
-            let Ok(scanouts) = alloc_initial_scanouts(
-                dev,
-                d_idx,
-                out_info.id,
-                fmt,
-                info.capabilities.max_scanouts,
-            ) else {
-                self.reset_display_unheld(d_idx, &out_indices);
-                return;
-            };
             let framebuffer = if out.framebuffer.desc().width() != out_info.mode.width
                 || out.framebuffer.desc().height() != out_info.mode.height
             {
@@ -748,6 +740,17 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
             let desc = framebuffer
                 .as_ref()
                 .map_or_else(|| out.framebuffer.desc(), FrameBuffer::desc);
+            let Ok(scanouts) = alloc_initial_scanouts(
+                dev,
+                d_idx,
+                out_info.id,
+                fmt,
+                info.capabilities.max_scanouts,
+                desc,
+            ) else {
+                self.reset_display_unheld(d_idx, &out_indices);
+                return;
+            };
             let Ok(mut frame_state) = OutputFrameState::new(desc, period_ns) else {
                 self.reset_display_unheld(d_idx, &out_indices);
                 return;
@@ -1334,6 +1337,29 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
             return;
         };
 
+        let fb_desc = out.framebuffer.desc();
+        let whole_damage = out.framebuffer.whole();
+        let is_full_rect = |r: &DamageRect| {
+            r.x() == 0
+                && r.y() == 0
+                && r.width() == fb_desc.width()
+                && r.height() == fb_desc.height()
+        };
+        for slot_entry in &mut out.scanouts {
+            if slot_entry.dirty.rects().iter().any(is_full_rect) {
+                continue;
+            }
+            if damage.rects().iter().any(is_full_rect) {
+                slot_entry.dirty = whole_damage;
+                continue;
+            }
+            for &r in damage.rects() {
+                if !slot_entry.dirty.rects().contains(&r) {
+                    slot_entry.dirty.add(r.x(), r.y(), r.width(), r.height());
+                }
+            }
+        }
+
         let Some(slot_idx) = find_free_scanout(out) else {
             out.frame_state.complete_device_commit();
             return;
@@ -1347,13 +1373,18 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
             return;
         };
 
-        let fb_desc = out.framebuffer.desc();
         let bpp = slot.format.bytes_per_pixel();
         let mut commit_rects = Vec::with_capacity(MAX_COMMIT_RECTS);
         let mut staging = Vec::new();
         let mut write_err = None;
 
-        for &rect in damage.rects() {
+        let rects_to_write = match out.scanouts.get(slot_idx) {
+            Some(entry) if entry.dirty.rects().len() > MAX_COMMIT_RECTS => whole_damage.rects(),
+            Some(entry) => entry.dirty.rects(),
+            None => &[],
+        };
+
+        for &rect in rects_to_write {
             if commit_rects.len() >= MAX_COMMIT_RECTS {
                 break;
             }
@@ -1408,6 +1439,7 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
             Ok(commit_id) => {
                 if let Some(slot_mut) = out.scanouts.get_mut(slot_idx) {
                     slot_mut.state = ScanoutState::InFlight;
+                    slot_mut.dirty = Damage::new(fb_desc);
                 }
                 out.in_flight_commit = Some((commit_id, slot_idx));
                 out.next_scanout_cursor = (slot_idx + 1) % out.scanouts.len().max(1);
@@ -1540,6 +1572,7 @@ fn alloc_initial_scanouts<D: DisplayDevice>(
     output: OutputId,
     format: PixelFormat,
     max_scanouts: u32,
+    fb_desc: BufferDesc,
 ) -> Result<Vec<ScanoutSlot>, ServerLoopError> {
     let count = (max_scanouts.min(2) as usize).max(1);
     let mut slots = Vec::with_capacity(count);
@@ -1551,9 +1584,12 @@ fn alloc_initial_scanouts<D: DisplayDevice>(
                 error,
             }
         })?;
+        let mut dirty = Damage::new(fb_desc);
+        dirty.add(0, 0, fb_desc.width(), fb_desc.height());
         slots.push(ScanoutSlot {
             scanout,
             state: ScanoutState::Free,
+            dirty,
         });
     }
     Ok(slots)

@@ -1,0 +1,85 @@
+# Window policy (`kosmo-wm`)
+
+The library `kosmo-wm` in layer D2 of the `display/` workspace defines kosmo's
+replaceable window and focus policy interface (`WindowPolicy`) and its first
+single-area fullscreen policy (`FullscreenPolicy`).
+
+`kosmo-wm` sits outside the trusted base of the display server (`kosmo-scene`,
+`kosmo-focus`, and `kosmo-surface`) and depends solely on `kosmo-types`, with
+zero external crates.io dependencies, zero platform categories,
+`#![forbid(unsafe_code)]`, no floating point, and no `HashMap` or `HashSet`.
+The display server (`kosmo-server`) depends on `kosmo-wm`, maps internal core
+and wire identifiers to policy-local value types, invokes `WindowPolicy::handle`
+synchronously, and lets the trusted cores validate and enforce every decision.
+The design rules are in the
+[window policy module](../../architecture.md#window-policy-module) section of
+the architecture.
+
+## Using it
+
+[`kosmo-wm`](../../../display/wm/src/lib.rs) exposes:
+
+- Value types decoupled from core keys and protocol wire IDs:
+  `PolicySessionId`, `PolicyViewId`, `PolicyOutputId`, `PolicyRect`,
+  `PolicyLayer`, `PolicyRole`, and `PolicyGlobalKey`;
+- Explicit message types: `PolicyEvent` (`OutputConfigured`, `ViewCreated`,
+  `ViewDestroyed`, `SessionClosed`, `FocusHolderLost`, `GlobalKey`,
+  `ShellActivateView`) and `PolicyDecision` (`Place`, `SetFocus`,
+  `SetForeground`, `Raise`);
+- The synchronous trait `WindowPolicy`, the stand-in `NoopPolicy`, and
+  `FullscreenPolicy` with `DEFAULT_STATUS_BAR_HEIGHT` (`24` pixels).
+
+Run the unit tests and the server policy-substitution tests from the repository
+root with:
+
+```sh
+cargo test --locked --manifest-path display/Cargo.toml -p kosmo-wm
+cargo test --locked --manifest-path display/Cargo.toml -p kosmo-server-headless --test d2_wm_substitution
+```
+
+## Single-area fullscreen policy
+
+`FullscreenPolicy` implements kosmo's first-release layout model of one
+fullscreen application area per output plus an optional reserved top status bar
+for the graphical [shell](../desktop/shell.md):
+
+- **No shell surface present:** application views are placed at the full output
+  rectangle `(0, 0, width, height)` on `PolicyLayer::Application`.
+- **Shell surface present:** shell views are placed on the top strip
+  `(0, 0, width, bar_h)` on `PolicyLayer::Shell` (where `bar_h` defaults to
+  `24` pixels, clamped to `height - 1`), and application views occupy the
+  non-overlapping remaining area `(0, bar_h, width, height - bar_h)` on
+  `PolicyLayer::Application`. Creating or destroying a shell surface never
+  steals keyboard focus or foreground session ownership.
+- **Activation, switching, and fallback:** a newly created application view
+  becomes active, raises above prior application views, and receives keyboard
+  focus and foreground ownership. `PolicyEvent::ShellActivateView` (forwarded
+  from `ShellManager.ActivateView`) and reserved switch global keys activate
+  the requested or next application view; idempotent or unknown targets emit no
+  decisions. When a view is destroyed, a session closes, or `FocusHolderLost`
+  arrives, `FullscreenPolicy` falls back to the most recently used remaining
+  application view, or clears focus and foreground ownership when none remain.
+- **Output resize:** `PolicyEvent::OutputConfigured` re-places all tracked
+  shell and application views to the new dimensions.
+
+## Stand-in replacement and fault boundary
+
+- **Policy replaceability:** `ServerCore` and `ServerLoop` in
+  [display server](server.md) are generic over `P: WindowPolicy`. The
+  integration test
+  [`display/server-headless/tests/d2_wm_substitution.rs`](../../../display/server-headless/tests/d2_wm_substitution.rs)
+  runs an independent `StandInFullscreenPolicy` implementing only `WindowPolicy`
+  side by side with `FullscreenPolicy` through the full multi-client server
+  lifecycle and verifies identical scene placements, focus transitions,
+  keyboard routing, shell notifications, and composited scanout pixel digests.
+- **Core enforcement and fault boundary:** every `PolicyDecision` emitted by a
+  policy is validated by [view tree](view-tree.md) and [focus routing](focus.md);
+  invalid placements or focus decisions are rejected and counted without
+  altering trusted state. In the first release, the policy executes
+  synchronously in the display server's event loop with bounded work, no I/O,
+  no clock reads, and no threads; a panic in the policy ends the server.
+
+## Limits
+
+- Multi-region split layouts, floating windows, and moving window policy out of
+  the display server process into the shell remain `planned`.

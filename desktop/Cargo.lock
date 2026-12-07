@@ -517,6 +517,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "kosmo-shell"
+version = "0.1.0"
+dependencies = [
+ "kosmo-client",
+ "kosmo-sdk",
+]
+
+[[package]]
 name = "kosmo-testkit"
 version = "0.1.0"
 dependencies = [

@@ -2932,12 +2932,12 @@ later trusted pure cores of the same layer:
    A panic in it ends the server.
 7. **Later.** When the policy moves into the shell's process, these messages
    become part of the shell extension; the first release keeps it in the server.
-8. **Before `kosmo-wm` exists.** Until then, the trait and its messages are in a
-   module of `kosmo-server`, and a stand-in policy, such as every application
-   view full screen with focus and the foreground session given to the session
-   of the newest application view, is in `kosmo-server-headless`. They move into
-   `kosmo-wm` with the first policy, and the server's tests then pass unchanged
-   with the stand-in policy.
+8. **Current implementation.** `WindowPolicy`, its message types, `NoopPolicy`,
+   and `FullscreenPolicy` live in `kosmo-wm` (depending solely on
+   `kosmo-types`). `kosmo-server` depends on `kosmo-wm` and is generic over
+   `WindowPolicy`; replacing `FullscreenPolicy` with an independent stand-in
+   policy without changing server core behavior is verified in
+   `display/server-headless/tests/d2_wm_substitution.rs`.
 
 The first policy shows applications full screen, one region per page.
 
@@ -4313,6 +4313,6 @@ A component is a unit with its own role, contract and level.
 | Nested backend | `kosmo-server-host` | Backend | A0 | [Nested host display backend](features/display/host-backend.md); unit tests in `display/server-host/src/`, port conformance and stand-in window tests in `display/server-host/tests/d2_nested_conformance.rs`, and Linux Xvfb presentation smoke test in `display/server-host/tests/d3_xvfb_smoke.rs` |
 | Client library and client transport, with the client end of the host transport (hand-written system calls in one module, a platform boundary) | `kosmo-client` | Port | A1 | [Display client and host transport](features/display/client.md); `ClientTransport`, `ChannelTransport`, `HostClientTransport`, `ClientSession`, and 10-requirement conformance suite in `framework/client/src/`, conformance tests in `framework/client/tests/d1_transport_conformance.rs`, and cross-process step-mode and `call-probes` tests in `framework/client/tests/d2_headless_server.rs`, `desktop/calc/tests/display_server_e2e.rs`, and `desktop/calc/tests/display_call_relations.rs` |
 | Display server backend (through the client library and the client transport port) | `kosmo-backend-display` | Backend | A1 | [Display server backend](features/framework/display-backend.md); all nine `kosmo-platform` traits in `framework/backend-display/src/lib.rs`, platform conformance suite (positive and single-defect negative cases) in `framework/backend-display/tests/conformance.rs`, and cross-process step-mode, disconnect, and `call-probes` tests in `framework/backend-display/tests/d3_headless_server.rs`, `desktop/calc/tests/display_server_e2e.rs`, `desktop/calc/tests/display_call_relations.rs`, and `desktop/kosmo/tests/display_disconnect.rs` |
-| Window policy module | `kosmo-wm` | Policy | A0 | `planned` |
-| Shell (skeleton, switch and stop entries, lifecycle presentation, status area, notifications) | `kosmo-shell` | Shell | A0 | `planned` |
-| Privileged shell extension (wire definition and codec; role checks and dispatch; client interface) | `kosmo-proto`, `kosmo-server`, `kosmo-client` | Protocol extension | A1, with fuzz tests of extension message decoding | `planned` |
+| Window policy module | `kosmo-wm` | Policy | A0 | [Window policy](features/display/wm.md); `WindowPolicy`, `NoopPolicy`, and `FullscreenPolicy` in `display/wm/src/`, and stand-in replacement tests in `display/server-headless/tests/d2_wm_substitution.rs` |
+| Shell (skeleton, switch and stop entries, lifecycle presentation, status area, notifications) | `kosmo-shell` | Shell | A0 | [Graphical shell](features/desktop/shell.md); shell state, status-bar rendering, and `ShellClient` in `desktop/shell/src/`, and cross-process headless script tests in `desktop/shell/tests/d3_shell_scripts.rs` (switch and stop entries, status area, notifications planned) |
+| Privileged shell extension (wire definition and codec; role checks and dispatch; client interface) | `kosmo-proto`, `kosmo-server`, `kosmo-client` | Protocol extension | A1, with fuzz tests of extension message decoding | [Display protocol](features/display/proto.md), [display server](features/display/server.md), and [display client and host transport](features/display/client.md); wire codec in `display/proto/src/shell_ext.rs`, zero-allocation extension fuzz tests in `display/proto/tests/fuzz_zero_alloc.rs`, Wayland table check in `display/proto-conformance/tests/wayland_table.rs`, role and dispatch tests in `display/server/tests/d4_shell_extension.rs`, and cross-process client extension tests in `framework/client/tests/d3_shell_extension.rs` |

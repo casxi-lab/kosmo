@@ -514,6 +514,50 @@ fn this_repository_rejects_kosmo_client_depending_on_kosmo_compositor() {
     );
 }
 
+#[test]
+fn this_repository_rejects_kosmo_shell_depending_on_kosmo_server() {
+    for (dep_name, dep_path) in [
+        ("kosmo-server", "../display/server"),
+        ("kosmo-wm", "../display/wm"),
+    ] {
+        let mut tree = Tree::load(&repo::root()).expect("the repository is a Git working copy");
+        let mut shell_manifest = tree
+            .text("desktop/shell/Cargo.toml")
+            .expect("desktop/shell/Cargo.toml exists")
+            .to_string();
+        replace(
+            &mut shell_manifest,
+            "kosmo-sdk.workspace = true\n",
+            &format!("kosmo-sdk.workspace = true\n{dep_name}.workspace = true\n"),
+        );
+        tree.insert(
+            "desktop/shell/Cargo.toml",
+            repo::Entry::File(shell_manifest.into_bytes()),
+        );
+        let mut desktop_root = tree
+            .text("desktop/Cargo.toml")
+            .expect("desktop/Cargo.toml exists")
+            .to_string();
+        replace(
+            &mut desktop_root,
+            "kosmo-sdk = { path = \"../framework/sdk\", version = \"=0.1.0\" }\n",
+            &format!(
+                "kosmo-sdk = {{ path = \"../framework/sdk\", version = \"=0.1.0\" }}\n{dep_name} = {{ path = \"{dep_path}\", version = \"=0.1.0\" }}\n"
+            ),
+        );
+        tree.insert(
+            "desktop/Cargo.toml",
+            repo::Entry::File(desktop_root.into_bytes()),
+        );
+        assert_eq!(
+            check(&tree, &check::WORKSPACES),
+            [format!(
+                "desktop/shell/Cargo.toml: [dependencies] {dep_name}: crates of desktop may not depend on crates of display"
+            )]
+        );
+    }
+}
+
 // The eight cases below are the main failures that the layout step exists
 // to catch: a dependency against the layer order, a dependency against the
 // workspace direction, interior mutability in a pure-core crate, a

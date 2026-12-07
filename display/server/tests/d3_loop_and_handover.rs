@@ -1993,3 +1993,297 @@ fn sb07_next_deadline_never_stale_and_stop_port_full_and_epoch_alloc_failure() {
     loop_srv.step_round(&mut host);
     assert!(!loop_srv.is_display_held(0));
 }
+
+#[test]
+fn double_buffered_scanout_preserves_lower_region_across_partial_commit() {
+    struct TopStripAndFullscreenPolicy {
+        width: u32,
+        height: u32,
+        top_strip_height: u32,
+        views_seen: usize,
+    }
+
+    impl WindowPolicy for TopStripAndFullscreenPolicy {
+        fn handle(&mut self, event: PolicyEvent, out: &mut Vec<PolicyDecision>) {
+            if let PolicyEvent::ViewCreated { session, view, .. } = event {
+                self.views_seen += 1;
+                let rect = if self.views_seen == 1 {
+                    PolicyRect::new(0, 0, self.width, self.height)
+                } else {
+                    PolicyRect::new(0, 0, self.width, self.top_strip_height)
+                };
+                out.push(PolicyDecision::Place {
+                    view,
+                    output: PolicyOutputId(0),
+                    layer: PolicyLayer::Application,
+                    rect,
+                });
+                out.push(PolicyDecision::SetFocus { view: Some(view) });
+                out.push(PolicyDecision::SetForeground {
+                    session: Some(session),
+                });
+            }
+        }
+    }
+
+    let w = 64_u32;
+    let h = 64_u32;
+    let bar_h = 24_u32;
+    let caps = DisplayCapabilities {
+        vblank: true,
+        released: true,
+        max_scanouts: 2,
+        panel_power: false,
+    };
+    let mut host = MockHost::new(
+        w,
+        h,
+        caps,
+        PixelFormatSet::from_format(PixelFormat::Rgba8Premul),
+    );
+    let cfg = ServerLoopConfig::default();
+    let pt = PolicyTable::new(cfg.base_config.quotas)
+        .with_peer(PeerId(1), SessionRole::APPLICATION, None)
+        .with_peer(PeerId(2), SessionRole::APPLICATION, None);
+    let mut loop_srv = ServerLoop::new(
+        cfg,
+        pt,
+        TopStripAndFullscreenPolicy {
+            width: w,
+            height: h,
+            top_strip_height: bar_h,
+            views_seen: 0,
+        },
+        &mut host,
+    )
+    .unwrap();
+    assert_eq!(host.displays[0].scanouts.len(), 2);
+
+    let connect_and_create =
+        |host: &mut MockHost, peer: PeerId, bw: u32, bh: u32, rgba: [u8; 4]| -> ConnId {
+            let conn = host.transport.connect(peer);
+            let pixels = rgba.repeat((bw * bh) as usize);
+            host.transport.push_call(
+                conn,
+                encode_req(
+                    ObjectId::SESSION,
+                    Request::Hello {
+                        queued_before: 0,
+                        major: PROTOCOL_MAJOR,
+                        session_version: 1,
+                    },
+                ),
+                None,
+            );
+            host.transport.push_call(
+                conn,
+                encode_req(
+                    ObjectId::SESSION,
+                    Request::CreateSurface {
+                        queued_before: 0,
+                        new_id: oid(2),
+                        version: 1,
+                    },
+                ),
+                None,
+            );
+            host.transport.push_call(
+                conn,
+                encode_req(
+                    ObjectId::SESSION,
+                    Request::CreateAppView {
+                        queued_before: 0,
+                        new_id: oid(3),
+                        version: 1,
+                        surface: oid(2),
+                    },
+                ),
+                None,
+            );
+            host.transport.push_call(
+                conn,
+                encode_req(
+                    ObjectId::SESSION,
+                    Request::CreateBuffer {
+                        queued_before: 0,
+                        new_id: oid(4),
+                        version: 1,
+                        width: bw,
+                        height: bh,
+                        stride: bw * 4,
+                        format: PixelFormat::Rgba8Premul,
+                    },
+                ),
+                Some(pixels),
+            );
+            conn
+        };
+
+    let color_app_1 = [10_u8, 120, 220, 255];
+    let color_bar_1 = [230_u8, 80, 40, 255];
+    let color_app_2 = [40_u8, 200, 90, 255];
+    let color_bar_2 = [200_u8, 40, 180, 255];
+
+    let mut full_dmg = DamageRectList::new();
+    full_dmg
+        .push(RawDamageRect {
+            x: 0,
+            y: 0,
+            width: w,
+            height: h,
+        })
+        .unwrap();
+    let mut bar_dmg = DamageRectList::new();
+    bar_dmg
+        .push(RawDamageRect {
+            x: 0,
+            y: 0,
+            width: w,
+            height: bar_h,
+        })
+        .unwrap();
+
+    // Connect both clients and settle the initial black placement commit onto scanout 1.
+    let conn_app = connect_and_create(&mut host, PeerId(1), w, h, color_app_1);
+    let conn_bar = connect_and_create(&mut host, PeerId(2), w, bar_h, color_bar_1);
+    loop_srv.run_until_idle(&mut host, 16);
+    while host.transport.pop_reply(conn_app).is_some() {}
+    while host.transport.pop_event(conn_app).is_some() {}
+    while host.transport.pop_reply(conn_bar).is_some() {}
+    while host.transport.pop_event(conn_bar).is_some() {}
+    host.displays[0].complete_commit(OutputId(0), 100);
+    loop_srv.run_until_idle(&mut host, 16);
+
+    // 1. Commit fullscreen application view (y=0..64) into the alternate scanout.
+    host.transport.push_queued(
+        conn_app,
+        encode_req(
+            oid(2),
+            Request::SurfaceCommit {
+                seq: 1,
+                buffer: oid(4),
+                damage: full_dmg,
+            },
+        ),
+    );
+    loop_srv.run_until_idle(&mut host, 16);
+    while host.transport.pop_event(conn_app).is_some() {}
+    let (_, scan_after_app, _, _) = host.displays[0].commits.last().unwrap().clone();
+    host.displays[0].complete_commit(OutputId(0), 200);
+    loop_srv.run_until_idle(&mut host, 16);
+
+    // 2. Commit partial top-strip view (y=0..24) into the other scanout without any placement flush.
+    host.transport.push_queued(
+        conn_bar,
+        encode_req(
+            oid(2),
+            Request::SurfaceCommit {
+                seq: 1,
+                buffer: oid(4),
+                damage: bar_dmg,
+            },
+        ),
+    );
+    loop_srv.run_until_idle(&mut host, 16);
+    while host.transport.pop_event(conn_bar).is_some() {}
+    let (_, scan_after_bar, _, _) = host.displays[0].commits.last().unwrap().clone();
+    assert_ne!(
+        scan_after_bar, scan_after_app,
+        "double-buffered display should alternate scanout slots"
+    );
+
+    let px_at = |buf: &[u8], x: u32, y: u32| -> [u8; 4] {
+        let off = ((y * w + x) * 4) as usize;
+        [buf[off], buf[off + 1], buf[off + 2], buf[off + 3]]
+    };
+
+    let scan2 = &host.displays[0].scanouts[&scan_after_bar];
+    assert_eq!(px_at(&scan2.pixels, 10, 10), color_bar_1);
+    assert_eq!(
+        px_at(&scan2.pixels, 10, 40),
+        color_app_1,
+        "partial top-strip commit must preserve lower application region on alternate scanout"
+    );
+
+    host.displays[0].complete_commit(OutputId(0), 400);
+    loop_srv.run_until_idle(&mut host, 16);
+
+    // 3. Update lower application region to color_app_2, then update top strip to color_bar_2.
+    // The scanout reused for the top-strip commit must also receive color_app_2 (not stale color_app_1).
+    host.transport.push_call(
+        conn_app,
+        encode_req(
+            ObjectId::SESSION,
+            Request::CreateBuffer {
+                queued_before: 1,
+                new_id: oid(5),
+                version: 1,
+                width: w,
+                height: h,
+                stride: w * 4,
+                format: PixelFormat::Rgba8Premul,
+            },
+        ),
+        Some(color_app_2.repeat((w * h) as usize)),
+    );
+    loop_srv.run_until_idle(&mut host, 16);
+    while host.transport.pop_reply(conn_app).is_some() {}
+    while host.transport.pop_event(conn_app).is_some() {}
+
+    host.transport.push_queued(
+        conn_app,
+        encode_req(
+            oid(2),
+            Request::SurfaceCommit {
+                seq: 2,
+                buffer: oid(5),
+                damage: full_dmg,
+            },
+        ),
+    );
+    loop_srv.run_until_idle(&mut host, 16);
+    while host.transport.pop_event(conn_app).is_some() {}
+    host.displays[0].complete_commit(OutputId(0), 500);
+    loop_srv.run_until_idle(&mut host, 16);
+
+    host.transport.push_call(
+        conn_bar,
+        encode_req(
+            ObjectId::SESSION,
+            Request::CreateBuffer {
+                queued_before: 1,
+                new_id: oid(5),
+                version: 1,
+                width: w,
+                height: bar_h,
+                stride: w * 4,
+                format: PixelFormat::Rgba8Premul,
+            },
+        ),
+        Some(color_bar_2.repeat((w * bar_h) as usize)),
+    );
+    loop_srv.run_until_idle(&mut host, 16);
+    while host.transport.pop_reply(conn_bar).is_some() {}
+    while host.transport.pop_event(conn_bar).is_some() {}
+
+    host.transport.push_queued(
+        conn_bar,
+        encode_req(
+            oid(2),
+            Request::SurfaceCommit {
+                seq: 2,
+                buffer: oid(5),
+                damage: bar_dmg,
+            },
+        ),
+    );
+    loop_srv.run_until_idle(&mut host, 16);
+    let (_, scan_final, _, _) = host.displays[0].commits.last().unwrap().clone();
+    let final_buf = &host.displays[0].scanouts[&scan_final];
+    assert_eq!(px_at(&final_buf.pixels, 10, 10), color_bar_2);
+    assert_eq!(
+        px_at(&final_buf.pixels, 10, 40),
+        color_app_2,
+        "reused scanout must preserve previous lower-region update across partial top-strip commit"
+    );
+}

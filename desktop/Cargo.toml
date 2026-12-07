@@ -3,7 +3,7 @@
 # through its export crates.
 [workspace]
 resolver = "3"
-members = ["calc", "kosmo"]
+members = ["calc", "kosmo", "shell"]
 
 [workspace.package]
 version = "0.1.0"
@@ -13,7 +13,9 @@ rust-version = "1.99"
 
 [workspace.dependencies]
 kosmo-calc = { path = "calc", version = "=0.1.0" }
+kosmo-client = { path = "../framework/client", version = "=0.1.0" }
 kosmo-sdk = { path = "../framework/sdk", version = "=0.1.0" }
+kosmo-shell = { path = "shell", version = "=0.1.0" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

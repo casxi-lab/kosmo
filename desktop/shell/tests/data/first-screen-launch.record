@@ -1,0 +1,17 @@
+checkpoint cold_start
+surface 320x24
+active view=none session=none focus_gen=0
+status kosmo | ready
+apps 0
+checkpoint app1_starting
+surface 320x24
+active view=none session=none focus_gen=0
+status kosmo | starting app1
+apps 1
+app app1 state=starting view=none session=none
+checkpoint app1_running
+surface 320x24
+active view=2 session=2 focus_gen=1
+status kosmo | app1 [running] view=2 gen=1
+apps 1
+app app1 state=running view=2 session=2
