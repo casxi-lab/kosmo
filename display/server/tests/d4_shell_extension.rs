@@ -22,11 +22,11 @@ use kosmo_server::{
     Accepted, Call, CommitId, ConnId, CopyFault, CopySource, DeviceEpoch, DeviceError,
     DisplayCapabilities, DisplayDevice, DisplayEvent, DisplayInfo, DisplayMode, HostPartsMut,
     InputDevice, InputDeviceInfo, InputEvent, InputKind, LayoutHint, NoopPolicy, OutputId,
-    OutputInfo, PanelPower, PeerId, PixelFormatSet, PolicyDecision, PolicyEvent, PolicyOutputId,
-    PolicySessionId, PolicyTable, PolicyViewId, Scanout, ScanoutId, ScanoutRect, ServerCore,
-    ServerHost, ServerLoop, ServerLoopConfig, ServerSessionId, ServerWaitEnd, SessionTransport,
-    StopError, StopId, StopPort, StopProgress, StopRejected, StopReport, StopRequest, StopScope,
-    TransformSet, TransportError, WindowPolicy,
+    OutputInfo, PanelPower, PeerId, PixelFormatSet, PolicyDecision, PolicyEvent, PolicyLayer,
+    PolicyOutputId, PolicyRect, PolicyRole, PolicySessionId, PolicyTable, PolicyViewId, Scanout,
+    ScanoutId, ScanoutRect, ServerCore, ServerHost, ServerLoop, ServerLoopConfig, ServerSessionId,
+    ServerWaitEnd, SessionTransport, StopError, StopId, StopPort, StopProgress, StopRejected,
+    StopReport, StopRequest, StopScope, TransformSet, TransportError, WindowPolicy,
 };
 use kosmo_types::{Epoch, HidUsage, InputRecord, MonoTime, PixelFormat};
 
@@ -168,12 +168,12 @@ impl WindowPolicy for TestShellPolicy {
                 view,
                 role,
             } => {
-                if role.shell && !role.application {
+                if role == PolicyRole::Shell {
                     out.push(PolicyDecision::Place {
                         view,
                         output: PolicyOutputId(0),
-                        layer: Layer::Shell,
-                        rect: Rect::new(0, 0, self.width, self.height),
+                        layer: PolicyLayer::Shell,
+                        rect: PolicyRect::new(0, 0, self.width, self.height),
                     });
                     return;
                 }
@@ -183,8 +183,8 @@ impl WindowPolicy for TestShellPolicy {
                 out.push(PolicyDecision::Place {
                     view,
                     output: PolicyOutputId(0),
-                    layer: Layer::Application,
-                    rect: Rect::new(0, 0, self.width, self.height),
+                    layer: PolicyLayer::Application,
+                    rect: PolicyRect::new(0, 0, self.width, self.height),
                 });
                 out.push(PolicyDecision::SetFocus { view: Some(view) });
                 out.push(PolicyDecision::SetForeground {

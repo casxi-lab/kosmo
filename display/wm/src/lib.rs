@@ -1,13 +1,17 @@
-//! Temporary window policy interface (ADR-0051 Decision 26.8).
+//! Window and focus policy interface and first fullscreen policy for kosmo.
 //!
-//! These policy-local identifiers, events, decisions, and [`WindowPolicy`]
-//! trait live in `kosmo-server` until `kosmo-wm` is created in `F09/T00`, at
-//! which point they move down to `D2` without changing the server core.
+//! Policy types are decoupled from the scene, focus, and protocol crates so
+//! that policies depend only on shared value types from `kosmo-types` and
+//! emit pure, synchronous [`PolicyDecision`]s for the server core to validate
+//! and apply.
 
-use kosmo_focus::ReservedKind;
-use kosmo_proto::SessionRole;
-use kosmo_scene::{Layer, Rect};
+#![forbid(unsafe_code)]
+
 use kosmo_types::{HidUsage, MonoTime};
+
+pub mod fullscreen;
+
+pub use fullscreen::{DEFAULT_STATUS_BAR_HEIGHT, FullscreenPolicy};
 
 /// Policy-local session identifier decoupled from core keys and wire IDs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -21,7 +25,66 @@ pub struct PolicyViewId(pub u64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PolicyOutputId(pub u32);
 
-/// Fact delivered from the server outer layer to the [`WindowPolicy`].
+/// Rectangle in whole output pixels with top-left origin `(x, y)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct PolicyRect {
+    /// Column of the leftmost pixels.
+    pub x: u32,
+    /// Row of the top pixels.
+    pub y: u32,
+    /// Width in pixels.
+    pub width: u32,
+    /// Height in pixels.
+    pub height: u32,
+}
+
+impl PolicyRect {
+    /// Creates a rectangle with origin `(x, y)` and dimensions `width x height`.
+    pub const fn new(x: u32, y: u32, width: u32, height: u32) -> Self {
+        Self {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+}
+
+/// Stacking layer target for a policy placement decision.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum PolicyLayer {
+    /// Lowest layer beneath applications.
+    Background,
+    /// Layer for application views.
+    Application,
+    /// Layer for shell surfaces such as the status bar.
+    Shell,
+    /// Layer above the shell.
+    Overlay,
+    /// Highest layer reserved for server-owned content.
+    Trusted,
+}
+
+/// Role of a newly created view reported to a [`WindowPolicy`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum PolicyRole {
+    /// Ordinary application view.
+    Application,
+    /// Privileged shell surface.
+    Shell,
+}
+
+/// Classification of a non-stop reserved global key forwarded to a [`WindowPolicy`].
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PolicyGlobalKey {
+    /// Reserved view-switching key.
+    Switch,
+    /// Other reserved system key.
+    System,
+}
+
+/// Fact delivered from the server outer layer to a [`WindowPolicy`].
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PolicyEvent {
@@ -40,9 +103,8 @@ pub enum PolicyEvent {
         session: PolicySessionId,
         /// Newly created view.
         view: PolicyViewId,
-        /// Role of the created view (`SessionRole::APPLICATION` for `AppView`,
-        /// `SessionRole::SHELL` for `ShellSurface`).
-        role: SessionRole,
+        /// Role of the created view.
+        role: PolicyRole,
     },
     /// A view was destroyed.
     ViewDestroyed {
@@ -61,12 +123,12 @@ pub enum PolicyEvent {
         /// View that held focus before disappearance.
         previous: PolicyViewId,
     },
-    /// A non-stop reserved system key event was observed.
+    /// A non-stop reserved global key event was observed.
     GlobalKey {
         /// Physical HID usage.
         usage: HidUsage,
         /// Reserved key classification.
-        kind: ReservedKind,
+        kind: PolicyGlobalKey,
         /// Timestamp from the monotonic server clock domain.
         time: MonoTime,
     },
@@ -88,9 +150,9 @@ pub enum PolicyDecision {
         /// Target output.
         output: PolicyOutputId,
         /// Target layer.
-        layer: Layer,
+        layer: PolicyLayer,
         /// Target rectangle in output coordinates.
-        rect: Rect,
+        rect: PolicyRect,
     },
     /// Move keyboard focus to `view`, or clear focus when `None`.
     SetFocus {

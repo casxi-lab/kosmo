@@ -9,7 +9,6 @@ use kosmo_proto::{
     Direction, Event, InterfaceId, MAX_FRAME, Message, ObjectId, PROTOCOL_MAJOR, Request,
     ServerConfig, SessionRole, decode_with_interface, encode_message,
 };
-use kosmo_scene::Layer;
 use kosmo_server::{
     Accepted, Call, CommitId, ConnId, CopyFault, CopySource, DEFAULT_LONG_PRESS_THRESHOLD_NS,
     DEFAULT_REPEAT_DELAY_NS, DEFAULT_REPEAT_INTERVAL_NS, DEFAULT_STOP_KEY, DeviceEpoch,
@@ -17,10 +16,10 @@ use kosmo_server::{
     HostPartsMut, InputDevice, InputDeviceInfo, InputEvent, InputKind, InputPipeline,
     InputSettings, KeyEntry, Keymap, KeymapError, LayerKey, LayerKeyDef, LayerMask, LayerMode,
     LayoutHint, MAX_PRESSED, OutputId, OutputInfo, PanelPower, PeerId, PipelineAction,
-    PixelFormatSet, PolicyDecision, PolicyEvent, PolicyTable, ReservedKeyEntry, Scanout, ScanoutId,
-    ScanoutRect, ServerHost, ServerLoop, ServerLoopConfig, ServerWaitEnd, SessionTransport,
-    StopError, StopId, StopPort, StopReport, StopRequest, StopScope, TimingKind, TransformSet,
-    TransportError, WindowPolicy, host_us_keymap,
+    PixelFormatSet, PolicyDecision, PolicyEvent, PolicyGlobalKey, PolicyLayer, PolicyRect,
+    PolicyTable, ReservedKeyEntry, Scanout, ScanoutId, ScanoutRect, ServerHost, ServerLoop,
+    ServerLoopConfig, ServerWaitEnd, SessionTransport, StopError, StopId, StopPort, StopReport,
+    StopRequest, StopScope, TimingKind, TransformSet, TransportError, WindowPolicy, host_us_keymap,
 };
 use kosmo_types::{
     Epoch, HidUsage, InputRecord, KeyAction, KeyEvent, KeyMeaning, KeyState, MonoTime, NamedKey,
@@ -455,7 +454,7 @@ impl ServerHost for TestHost {
 struct FocusLastPolicy {
     views: Vec<kosmo_server::PolicyViewId>,
     last_sess: Option<kosmo_server::PolicySessionId>,
-    global_keys: Vec<(HidUsage, ReservedKind, MonoTime)>,
+    global_keys: Vec<(HidUsage, PolicyGlobalKey, MonoTime)>,
 }
 
 impl WindowPolicy for FocusLastPolicy {
@@ -467,8 +466,8 @@ impl WindowPolicy for FocusLastPolicy {
                 out.push(PolicyDecision::Place {
                     view,
                     output: kosmo_server::PolicyOutputId(0),
-                    layer: Layer::Application,
-                    rect: kosmo_scene::Rect::new(0, 0, 64, 48),
+                    layer: PolicyLayer::Application,
+                    rect: PolicyRect::new(0, 0, 64, 48),
                 });
                 out.push(PolicyDecision::SetFocus { view: Some(view) });
                 out.push(PolicyDecision::SetForeground {

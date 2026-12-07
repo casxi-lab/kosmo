@@ -17,11 +17,11 @@ use kosmo_types::{
     BufferDesc, Damage, Epoch, FocusGen, HidUsage, InputRecord, KeyAction, KeyEvent, KeyMeaning,
     KeyState, ModSet, MonoTime,
 };
-
-use crate::policy::{
-    NoopPolicy, PolicyDecision, PolicyEvent, PolicyOutputId, PolicySessionId, PolicyViewId,
-    WindowPolicy,
+use kosmo_wm::{
+    NoopPolicy, PolicyDecision, PolicyEvent, PolicyGlobalKey, PolicyLayer, PolicyOutputId,
+    PolicyRect, PolicyRole, PolicySessionId, PolicyViewId, WindowPolicy,
 };
+
 use crate::ports::{
     MAX_PRESSED, PeerId, StopProgress, StopRejected, StopReport, StopRequest, StopScope,
 };
@@ -176,6 +176,20 @@ fn to_surface_quotas(q: SessionQuotas) -> kosmo_surface::SessionQuotas {
         buffers: (q.max_buffers as usize).max(1),
         buffer_bytes: q.max_buffer_bytes.max(1),
     }
+}
+
+const fn to_scene_layer(layer: PolicyLayer) -> Layer {
+    match layer {
+        PolicyLayer::Background => Layer::Background,
+        PolicyLayer::Application => Layer::Application,
+        PolicyLayer::Shell => Layer::Shell,
+        PolicyLayer::Overlay => Layer::Overlay,
+        PolicyLayer::Trusted => Layer::Trusted,
+    }
+}
+
+const fn to_scene_rect(rect: PolicyRect) -> Rect {
+    Rect::new(rect.x, rect.y, rect.width, rect.height)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1535,7 +1549,7 @@ impl<P: WindowPolicy> ServerCore<P> {
                     PolicyEvent::ViewCreated {
                         session: PolicySessionId(session.0),
                         view: PolicyViewId(view_key_raw),
-                        role: SessionRole::APPLICATION,
+                        role: PolicyRole::Application,
                     },
                     &mut decisions,
                 );
@@ -1791,7 +1805,7 @@ impl<P: WindowPolicy> ServerCore<P> {
                     PolicyEvent::ViewCreated {
                         session: PolicySessionId(session.0),
                         view: PolicyViewId(view_key_raw),
-                        role: SessionRole::SHELL,
+                        role: PolicyRole::Shell,
                     },
                     &mut decisions,
                 );
@@ -2584,8 +2598,8 @@ impl<P: WindowPolicy> ServerCore<P> {
                     let res = self.scene.step(kosmo_scene::Input::Place {
                         view: scene_view,
                         output: target_output,
-                        layer,
-                        rect,
+                        layer: to_scene_layer(layer),
+                        rect: to_scene_rect(rect),
                     });
                     if res != kosmo_scene::Outcome::Accepted {
                         self.policy_rejections = self.policy_rejections.saturating_add(1);
@@ -2658,6 +2672,9 @@ impl<P: WindowPolicy> ServerCore<P> {
                     } else {
                         self.scene_dirty_outputs.insert(placement.output);
                     }
+                }
+                _ => {
+                    self.policy_rejections = self.policy_rejections.saturating_add(1);
                 }
             }
         }
@@ -2990,7 +3007,7 @@ impl<P: WindowPolicy> ServerCore<P> {
                         self.policy.handle(
                             PolicyEvent::GlobalKey {
                                 usage,
-                                kind: kosmo_focus::ReservedKind::System,
+                                kind: PolicyGlobalKey::Switch,
                                 time: now,
                             },
                             &mut decisions,

@@ -7,13 +7,13 @@ use kosmo_server::{
     ServerLoopError, SessionTransport, WindowPolicy,
 };
 use kosmo_types::{InputRecord, MonoTime};
+use kosmo_wm::FullscreenPolicy;
 
 use crate::host::{
     DisplayDeviceConfig, HeadlessDisplayDevice, HeadlessInputDevice, HeadlessServerHost,
 };
 use crate::host_transport::HostServerHost;
 use crate::pixels::PixelDigest;
-use crate::policy::FullscreenPolicy;
 
 /// Default maximum rounds executed per [`ServerRunner::run_until_idle`] call.
 pub const DEFAULT_RUN_UNTIL_IDLE_MAX_ROUNDS: usize = 10_000;
