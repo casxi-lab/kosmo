@@ -284,12 +284,13 @@ lifecycle, with its transition, sealing and quota tests and its bounded
 exhaustive test, which compares its frozen vectors byte for byte, of software
 compositing, with its ten pixel goldens, 1,000-seed damage-versus-full check,
 copy-on-latch sealing and frame-budget tests, of the window policy module
-with its fullscreen layout, focus fallback and stand-in replacement tests, of
+with its fullscreen layout, switching, focus fallback and no-op policy tests, of
 the display server assembly,
 with its session, input, port conformance, loop fairness, handover and
 fixed-seed inbound fuzz tests, of the headless server backend, with its
 port conformance, subset degraded-mode, handover, determinism, slow-reader
-isolation and flood fairness tests, of the nested host display backend,
+isolation, flood fairness and window policy stand-in replacement tests, of the
+nested host display backend,
 with its stand-in port conformance, scaling, keycode and CLI tests, and of the
 shared types, and the
 last runs the repository checks. No version has

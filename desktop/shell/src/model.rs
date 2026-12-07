@@ -149,7 +149,8 @@ impl ShellState {
 
     /// Looks up a tracked application entry by `app_id`.
     pub fn app(&self, app_id: &str) -> Option<&AppEntry> {
-        self.apps.get(app_id)
+        let key = sanitize_app_id(app_id);
+        self.apps.get(&key)
     }
 
     /// Currently active focused view identifier, if any.
@@ -174,7 +175,8 @@ impl ShellState {
 
     /// Returns the live server view identifier for `app_id`, if present.
     pub fn app_view_id(&self, app_id: &str) -> Option<u64> {
-        self.apps.get(app_id).and_then(|entry| entry.view_id)
+        let key = sanitize_app_id(app_id);
+        self.apps.get(&key).and_then(|entry| entry.view_id)
     }
 
     /// Returns the entry owning the currently active focused view, if any.
@@ -187,7 +189,7 @@ impl ShellState {
 
     /// Registers or resets `app_id` in the [`AppLifecycleState::Starting`] state.
     pub fn register_launch(&mut self, app_id: impl Into<String>) {
-        let app_id = app_id.into();
+        let app_id = sanitize_app_id(&app_id.into());
         let entry = AppEntry {
             app_id: app_id.clone(),
             session_id: None,
@@ -199,7 +201,8 @@ impl ShellState {
 
     /// Binds a known server `session_id` to a registered `app_id`.
     pub fn bind_app_session(&mut self, app_id: &str, session_id: u64) -> bool {
-        let Some(entry) = self.apps.get_mut(app_id) else {
+        let key = sanitize_app_id(app_id);
+        let Some(entry) = self.apps.get_mut(&key) else {
             return false;
         };
         entry.session_id = Some(session_id);
@@ -209,7 +212,8 @@ impl ShellState {
     /// Transitions a [`AppLifecycleState::Running`] application to
     /// [`AppLifecycleState::Unresponsive`].
     pub fn mark_unresponsive(&mut self, app_id: &str) -> bool {
-        let Some(entry) = self.apps.get_mut(app_id) else {
+        let key = sanitize_app_id(app_id);
+        let Some(entry) = self.apps.get_mut(&key) else {
             return false;
         };
         if entry.state != AppLifecycleState::Running {
@@ -228,10 +232,28 @@ impl ShellState {
                 session_id,
                 role: ShellViewRole::Application,
             } => {
+                if let Some(key) = self
+                    .apps
+                    .iter()
+                    .find(|(_, entry)| entry.view_id == Some(view_id))
+                    .map(|(key, _)| key.clone())
+                {
+                    if let Some(entry) = self.apps.get_mut(&key) {
+                        let changed = entry.state != AppLifecycleState::Running
+                            || entry.session_id != Some(session_id);
+                        entry.state = AppLifecycleState::Running;
+                        entry.session_id = Some(session_id);
+                        return changed;
+                    }
+                    return false;
+                }
+
                 let matched_key = self
                     .apps
                     .iter()
-                    .find(|(_, entry)| entry.session_id == Some(session_id))
+                    .find(|(_, entry)| {
+                        entry.session_id == Some(session_id) && entry.view_id.is_none()
+                    })
                     .or_else(|| {
                         self.apps.iter().find(|(_, entry)| {
                             entry.state == AppLifecycleState::Starting && entry.view_id.is_none()
@@ -247,7 +269,18 @@ impl ShellState {
                         return true;
                     }
                 } else {
-                    let app_id = format!("app-{view_id}");
+                    let mut app_id = format!("app-{view_id}");
+                    if self.apps.contains_key(&app_id) {
+                        let mut suffix = 2_u64;
+                        loop {
+                            let candidate = format!("app-{view_id}-{suffix}");
+                            if !self.apps.contains_key(&candidate) {
+                                app_id = candidate;
+                                break;
+                            }
+                            suffix = suffix.saturating_add(1);
+                        }
+                    }
                     self.apps.insert(
                         app_id.clone(),
                         AppEntry {
@@ -276,6 +309,7 @@ impl ShellState {
                     .or_else(|| {
                         self.apps.iter().find(|(_, entry)| {
                             entry.session_id == Some(session_id)
+                                && entry.view_id.is_none()
                                 && entry.state != AppLifecycleState::Exited
                         })
                     })
@@ -450,6 +484,25 @@ impl ShellState {
     pub fn record_text(&self) -> String {
         let mut out = self.record().join("\n");
         out.push('\n');
+        out
+    }
+}
+
+fn sanitize_app_id(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if ch.is_control() {
+            continue;
+        }
+        if ch.is_whitespace() {
+            out.push('_');
+        } else {
+            out.push(ch);
+        }
+    }
+    if out.is_empty() {
+        "app".to_owned()
+    } else {
         out
     }
 }

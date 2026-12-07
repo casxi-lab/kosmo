@@ -51,10 +51,9 @@ freeze.
 - `ClientSession`, `WelcomeInfo`, `ClientEvent`, `ShellExtensionEvent`, and
   `ClientError` in [`session.rs`](../../../framework/client/src/session.rs),
   plus crate-root re-exports of the protocol types referenced in the
-  `ClientSession` API (`CallError`, `DamageRectList`, `ObjectId`,
-  `RawDamageRect`, `SHELL_MANAGER_VERSION`, `SHELL_SURFACE_VERSION`,
-  `ShellLayer`, `ShellStopOutcome`, `ShellStopScope`, `ShellSurfaceRole`, and
-  `ShellViewRole`);
+  `ClientSession` API (`DamageRectList`, `ObjectId`, `RawDamageRect`,
+  `SHELL_MANAGER_VERSION`, `ShellLayer`, `ShellStopOutcome`, `ShellStopScope`,
+  `ShellSurfaceRole`, and `ShellViewRole`);
 - The shared conformance harness (`ConformanceRig`, `ChannelRig`,
   `HostPipeRig`, and checks `1..=10`) in
   [`conformance.rs`](../../../framework/client/src/conformance.rs).

@@ -16,9 +16,8 @@ pub use channel::{ChannelMemory, ChannelServerEnd, ChannelServerMemory, ChannelT
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use host::{HostClientMemory, HostClientTransport};
 pub use kosmo_proto::{
-    CallError, DamageRectList, ObjectId, RawDamageRect, SHELL_MANAGER_VERSION,
-    SHELL_SURFACE_VERSION, ShellLayer, ShellStopOutcome, ShellStopScope, ShellSurfaceRole,
-    ShellViewRole,
+    DamageRectList, ObjectId, RawDamageRect, SHELL_MANAGER_VERSION, ShellLayer, ShellStopOutcome,
+    ShellStopScope, ShellSurfaceRole, ShellViewRole,
 };
 pub use session::{ClientError, ClientEvent, ClientSession, ShellExtensionEvent, WelcomeInfo};
 pub use transport::{ClientTransport, TransportError, WaitEnd};

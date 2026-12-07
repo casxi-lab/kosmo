@@ -4,7 +4,8 @@ use std::fmt;
 
 use kosmo_client::{
     ClientError, ClientEvent, ClientSession, ClientTransport, DamageRectList, ObjectId,
-    RawDamageRect, SHELL_MANAGER_VERSION, ShellLayer, ShellStopScope, ShellSurfaceRole,
+    RawDamageRect, SHELL_MANAGER_VERSION, ShellExtensionEvent, ShellLayer, ShellStopScope,
+    ShellSurfaceRole,
 };
 use kosmo_sdk::kosmo_types::{BufferDesc, MonoTime, PixelFormat};
 
@@ -105,12 +106,18 @@ impl<T: ClientTransport> ShellClient<T> {
 
         session.drain_events()?;
         while let Some(ev) = session.pop_shell_event() {
-            state.apply_extension_event(ev);
+            if !is_foreign_configure(shell_surface, &ev) {
+                state.apply_extension_event(ev);
+            }
         }
         while session.pop_event().is_some() {}
-        state.set_surface_size(bar_w, bar_h);
 
-        let buffers = allocate_pool(&mut session, bar_w, bar_h, deadline)?;
+        let (pool_w, pool_h) = (state.surface_width(), state.surface_height());
+        if pool_w == 0 || pool_h == 0 {
+            return Err(ShellError::InvalidDimensions);
+        }
+
+        let buffers = allocate_pool(&mut session, pool_w, pool_h, deadline)?;
         let renderer = ShellRenderer::new().map_err(ShellError::Render)?;
 
         let mut client = Self {
@@ -121,7 +128,7 @@ impl<T: ClientTransport> ShellClient<T> {
             state,
             renderer,
             buffers,
-            pool_size: (bar_w, bar_h),
+            pool_size: (pool_w, pool_h),
             retired_buffers: Vec::new(),
             next_buf: 0,
             last_commit_seq: None,
@@ -139,6 +146,9 @@ impl<T: ClientTransport> ShellClient<T> {
         self.session.drain_events()?;
         let mut shell_count = 0_usize;
         while let Some(ev) = self.session.pop_shell_event() {
+            if is_foreign_configure(self.shell_surface, &ev) {
+                continue;
+            }
             self.state.apply_extension_event(ev);
             shell_count = shell_count.saturating_add(1);
         }
@@ -334,29 +344,43 @@ impl<T: ClientTransport> ShellClient<T> {
         if self.pool_size == target {
             return Ok(());
         }
-        for old_buf in self.buffers {
-            self.retired_buffers.push(old_buf);
-        }
         self.reap_retired_buffers()?;
-        self.buffers = allocate_pool(&mut self.session, target.0, target.1, deadline)?;
+        let new_buffers = allocate_pool(&mut self.session, target.0, target.1, deadline)?;
+        let old_buffers = self.buffers;
+        self.buffers = new_buffers;
         self.pool_size = target;
         self.next_buf = 0;
+        self.retired_buffers.extend(old_buffers);
+        self.reap_retired_buffers()?;
         Ok(())
     }
 
     fn reap_retired_buffers(&mut self) -> Result<(), ShellError> {
         let mut still_busy = Vec::new();
-        let retired = std::mem::take(&mut self.retired_buffers);
-        for buf in retired {
+        let mut iter = std::mem::take(&mut self.retired_buffers).into_iter();
+        while let Some(buf) = iter.next() {
             if self.session.is_buffer_busy(buf) {
                 still_busy.push(buf);
-            } else {
-                self.session.destroy_buffer(buf)?;
+            } else if let Err(err) = self.session.destroy_buffer(buf) {
+                still_busy.push(buf);
+                still_busy.extend(iter);
+                self.retired_buffers = still_busy;
+                return Err(err.into());
             }
         }
         self.retired_buffers = still_busy;
         Ok(())
     }
+}
+
+fn is_foreign_configure(shell_surface: ObjectId, ev: &ShellExtensionEvent) -> bool {
+    matches!(
+        ev,
+        ShellExtensionEvent::Configure {
+            shell_surface: ev_surface,
+            ..
+        } if *ev_surface != shell_surface
+    )
 }
 
 fn allocate_pool<T: ClientTransport>(
@@ -369,6 +393,12 @@ fn allocate_pool<T: ClientTransport>(
     let desc = BufferDesc::new(width, height, stride, PixelFormat::Rgba8Premul)
         .map_err(|_| ShellError::InvalidDimensions)?;
     let b0 = session.create_buffer(desc, deadline)?;
-    let b1 = session.create_buffer(desc, deadline)?;
+    let b1 = match session.create_buffer(desc, deadline) {
+        Ok(id) => id,
+        Err(err) => {
+            let _ = session.destroy_buffer(b0);
+            return Err(err.into());
+        }
+    };
     Ok([b0, b1])
 }

@@ -2,7 +2,7 @@
 
 This page describes the complete target scope of kosmo: what it will provide,
 which other parts of casξ it builds on, and the status of each capability.
-Parts of eleven capabilities work so far: the one-line editing structure of
+Parts of fifteen capabilities work so far: the one-line editing structure of
 math input, its conversion into the text that kalyx reads and the formula
 editing control; exact results, shown as one line of text by the result
 view; labels, lists, scroll views and stacks of the basic controls; the job
@@ -15,7 +15,8 @@ commands and minimal key map; the Scratchpad's history and reuse of
 subexpressions; the line-mode terminal of the `kosmo` program, which
 computes one line at a time through the Scratchpad on a host computer; the
 SDK crate, which so far re-exports the framework's libraries, its headless
-backend and, for tests, its test support; the one-line calculator, the
+and display server backends, the display client library and, for tests, its
+test support; the one-line calculator, the
 first application of the framework, on its headless and display server backends;
 the display protocol (including the privileged shell extension), display server,
 headless and nested host backends, replaceable fullscreen window policy, and

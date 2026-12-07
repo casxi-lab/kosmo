@@ -76,7 +76,7 @@ pub use view::ShellRenderer;
 mod tests {
     use kosmo_client::{
         ChannelServerEnd, ChannelTransport, ObjectId, ShellExtensionEvent, ShellStopOutcome,
-        ShellViewRole,
+        ShellSurfaceRole, ShellViewRole,
     };
     use kosmo_sdk::kosmo_types::MonoTime;
 
@@ -142,6 +142,16 @@ mod tests {
         f[8..16].copy_from_slice(&view_id.to_le_bytes());
         f[16..24].copy_from_slice(&session_id.to_le_bytes());
         f[24..32].copy_from_slice(&focus_gen.to_le_bytes());
+        f
+    }
+
+    fn shell_configure_frame(shell_surface: ObjectId, width: u32, height: u32) -> [u8; 16] {
+        let mut f = [0_u8; 16];
+        f[0..4].copy_from_slice(&shell_surface.get().to_le_bytes());
+        f[4..6].copy_from_slice(&0_u16.to_le_bytes());
+        f[6..8].copy_from_slice(&16_u16.to_le_bytes());
+        f[8..12].copy_from_slice(&width.to_le_bytes());
+        f[12..16].copy_from_slice(&height.to_le_bytes());
         f
     }
 
@@ -344,5 +354,137 @@ mod tests {
         assert_eq!(shell.state().app_view_id("app1"), Some(2));
         assert_eq!(shell.state().active_view(), Some(2));
         assert_eq!(shell.state().focus_gen(), 1);
+    }
+
+    #[test]
+    fn duplicate_and_multi_view_events_preserve_live_entries() {
+        let mut state = ShellState::new(320, 240);
+        state.register_launch("app1");
+        assert!(state.bind_app_session("app1", 10));
+
+        assert!(
+            state.apply_extension_event(ShellExtensionEvent::ViewAppeared {
+                view_id: 100,
+                session_id: 10,
+                role: ShellViewRole::Application,
+            })
+        );
+        // Exact duplicate ViewAppeared must return false.
+        assert!(
+            !state.apply_extension_event(ShellExtensionEvent::ViewAppeared {
+                view_id: 100,
+                session_id: 10,
+                role: ShellViewRole::Application,
+            })
+        );
+        assert_eq!(state.app_view_id("app1"), Some(100));
+
+        // Second view on the same session must not overwrite app1's live view_id.
+        assert!(
+            state.apply_extension_event(ShellExtensionEvent::ViewAppeared {
+                view_id: 101,
+                session_id: 10,
+                role: ShellViewRole::Application,
+            })
+        );
+        assert_eq!(state.app_view_id("app1"), Some(100));
+        assert_eq!(state.app_view_id("app-101"), Some(101));
+
+        // Unknown / wrong-view ViewDisappeared for the same session must not mark live views Exited.
+        assert!(
+            !state.apply_extension_event(ShellExtensionEvent::ViewDisappeared {
+                view_id: 999,
+                session_id: 10,
+            })
+        );
+        assert_eq!(
+            state.app("app1").map(|e| (e.state, e.view_id)),
+            Some((AppLifecycleState::Running, Some(100)))
+        );
+        assert_eq!(
+            state.app("app-101").map(|e| (e.state, e.view_id)),
+            Some((AppLifecycleState::Running, Some(101)))
+        );
+
+        // Collision on synthetic key name must not overwrite an existing live entry.
+        state.register_launch("app-102");
+        assert!(
+            state.apply_extension_event(ShellExtensionEvent::ViewAppeared {
+                view_id: 200,
+                session_id: 20,
+                role: ShellViewRole::Application,
+            })
+        );
+        assert_eq!(state.app_view_id("app-102"), Some(200));
+        assert!(
+            state.apply_extension_event(ShellExtensionEvent::ViewAppeared {
+                view_id: 102,
+                session_id: 30,
+                role: ShellViewRole::Application,
+            })
+        );
+        assert_eq!(state.app_view_id("app-102"), Some(200));
+        assert_eq!(state.app_view_id("app-102-2"), Some(102));
+    }
+
+    #[test]
+    fn app_id_sanitization_strips_control_chars_and_newlines() {
+        let mut state = ShellState::new(320, 240);
+        state.register_launch("bad\nid\r\0\t name");
+        let status = state.status_text();
+        assert!(
+            !status.chars().any(char::is_control),
+            "status_text must never contain control characters: {status:?}"
+        );
+        assert!(!status.contains('\n') && !status.contains('\r') && !status.contains('\0'));
+        for line in state.record() {
+            assert!(
+                !line.chars().any(char::is_control),
+                "record line must never contain control characters: {line:?}"
+            );
+            assert!(!line.contains('\n') && !line.contains('\r') && !line.contains('\0'));
+        }
+        assert!(state.app("badid_name").is_some());
+
+        // Control-only app_id falls back cleanly to "app".
+        let mut fallback = ShellState::new(320, 240);
+        fallback.register_launch("\n\r\0\t");
+        assert!(fallback.app("app").is_some());
+        assert!(!fallback.status_text().chars().any(char::is_control));
+    }
+
+    #[test]
+    fn shell_client_ignores_foreign_shell_surface_configure() {
+        let (transport, mut server) = mock_shell_transport(320, 240, true);
+        let mut shell = ShellClient::connect(transport, None).expect("connect shell");
+        assert_eq!(shell.state().surface_width(), 320);
+        assert_eq!(shell.state().surface_height(), 24);
+
+        let mgr = shell.manager();
+        let other_surface = shell
+            .session_mut()
+            .create_surface(None)
+            .expect("create secondary surface");
+        let other_shell_surface = shell
+            .session_mut()
+            .create_shell_surface(mgr, other_surface, ShellSurfaceRole::Overlay, None)
+            .expect("create secondary shell surface");
+        assert_ne!(other_shell_surface, shell.shell_surface());
+
+        server
+            .post(&shell_configure_frame(other_shell_surface, 100, 80))
+            .expect("post foreign Configure");
+        let processed = shell.poll_events().expect("poll foreign Configure");
+        assert_eq!(processed, 0);
+        assert_eq!(shell.state().surface_width(), 320);
+        assert_eq!(shell.state().surface_height(), 24);
+
+        server
+            .post(&shell_configure_frame(shell.shell_surface(), 320, 32))
+            .expect("post own Configure");
+        let processed = shell.poll_events().expect("poll own Configure");
+        assert_eq!(processed, 1);
+        assert_eq!(shell.state().surface_width(), 320);
+        assert_eq!(shell.state().surface_height(), 32);
     }
 }

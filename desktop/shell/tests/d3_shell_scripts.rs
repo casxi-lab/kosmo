@@ -27,7 +27,6 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use kosmo_client::{
     ClientEvent, ClientSession, DamageRectList, HostClientTransport, ObjectId, RawDamageRect,
-    ShellLayer,
 };
 use kosmo_sdk::kosmo_types::{BufferDesc, MonoTime, PixelFormat};
 use kosmo_shell::{AppLifecycleState, ShellClient};
@@ -559,11 +558,12 @@ fn run_script(source: &str) -> ScriptOutcome {
             }
             ScriptCommand::ConnectApp { id, rgb } => {
                 let prev_gen = shell.state().focus_gen();
+                let app_height = script.height.saturating_sub(shell.state().surface_height());
                 let app = AppClient::connect_and_commit(
                     &sock_path,
                     &server,
                     script.width,
-                    script.height,
+                    app_height,
                     rgb,
                 );
                 apps.insert(id.clone(), app);
@@ -615,32 +615,21 @@ fn run_script(source: &str) -> ScriptOutcome {
                 commit_shell_and_wait(&server, &mut shell, &mut apps);
             }
             ScriptCommand::Checkpoint(name) => {
-                // Confirm placement so the headless server composites the full
-                // output (status bar + active application view) into the active
-                // scanout buffer before reading back the whole-screen digest.
-                let bar_w = shell.state().surface_width();
-                let bar_h = shell.state().surface_height();
-                shell
-                    .set_placement(ShellLayer::Shell, 0, 0, bar_w, bar_h, None)
-                    .expect("checkpoint placement sync");
-                let mut saw_configure = false;
+                // Settle until the latest status-bar commit is released and the
+                // server has no remaining queued work, then read back directly.
                 for _ in 0..MAX_STEP_ROUNDS {
                     let (reqs, evts) = server.lock().unwrap().step_now();
                     let shell_evts = shell.poll_events().expect("checkpoint poll");
-                    if shell_evts > 0 {
-                        saw_configure = true;
-                    }
                     for app in apps.values_mut() {
                         app.drain();
                     }
-                    if saw_configure && reqs == 0 && evts == 0 {
+                    if shell.is_commit_released() && shell_evts == 0 && reqs == 0 && evts == 0 {
                         break;
                     }
                     if reqs == 0 && evts == 0 {
                         std::thread::yield_now();
                     }
                 }
-                assert!(saw_configure, "checkpoint placement Configure not received");
 
                 // Verify zero leftover shell events and zero leaked core events.
                 assert_eq!(shell.session_mut().pop_event(), None);
