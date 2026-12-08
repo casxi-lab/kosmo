@@ -7,6 +7,10 @@
 use std::collections::VecDeque;
 use std::fmt;
 
+/// Maximum number of status-area updates drained in a single
+/// [`crate::ShellState::poll_status_source`] call.
+pub const MAX_STATUS_UPDATES_PER_POLL: usize = 64;
+
 /// Validation error returned when a status-area update carries out-of-range fields.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum StatusAreaError {
@@ -266,6 +270,11 @@ impl StatusAreaState {
 }
 
 /// Deterministic pull-based data source supplying status-area updates.
+///
+/// Implementations should ordinarily be finite/consuming per poll cycle;
+/// [`crate::ShellState::poll_status_source`] bounds each drain to at most
+/// [`MAX_STATUS_UPDATES_PER_POLL`] updates so non-terminating sources cannot
+/// loop forever.
 pub trait StatusSource {
     /// Pops the next queued status-area update, if any.
     fn next_update(&mut self) -> Option<StatusAreaUpdate>;

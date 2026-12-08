@@ -6,7 +6,9 @@ use kosmo_client::{ShellExtensionEvent, ShellStopOutcome, ShellViewRole};
 use kosmo_sdk::kosmo_types::MonoTime;
 
 use crate::notifications::{NoticePushOutcome, NotificationInput, NotificationQueue};
-use crate::status_area::{StatusAreaError, StatusAreaState, StatusAreaUpdate, StatusSource};
+use crate::status_area::{
+    MAX_STATUS_UPDATES_PER_POLL, StatusAreaError, StatusAreaState, StatusAreaUpdate, StatusSource,
+};
 
 /// Default top status bar height in pixels, matching the single-area
 /// fullscreen window policy.
@@ -146,7 +148,9 @@ pub const fn stop_outcome_label(outcome: ShellStopOutcome) -> &'static str {
 ///
 /// Tracks output and status-bar dimensions, applications in deterministic
 /// `BTreeMap` order, active focus view and generation, non-trusted entry menu
-/// state, and the most recent stop-request report.
+/// state, the most recent stop-request report, the mock-backed status-area
+/// view model (`status_area`), and the bounded non-focus-stealing notification
+/// queue (`notifications`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShellState {
     output_width: u32,
@@ -274,17 +278,28 @@ impl ShellState {
         self.status_area.apply_update(update)
     }
 
-    /// Drains queued updates from `source` into the status area in FIFO order.
+    /// Drains up to [`MAX_STATUS_UPDATES_PER_POLL`] queued updates from `source`
+    /// into the status area in FIFO order.
     ///
-    /// Returns the number of updates that changed observable status-area state,
-    /// or the first validation error encountered (leaving existing state
-    /// unpolluted by the rejected update).
+    /// Returns the number of updates that changed observable status-area state.
+    /// Bounding each call to [`MAX_STATUS_UPDATES_PER_POLL`] prevents custom
+    /// non-terminating [`StatusSource`] implementations from looping forever;
+    /// any remaining updates stay queued in `source` for subsequent polls.
+    ///
+    /// Partial-drain error semantics: updates are validated and applied one by
+    /// one in FIFO order. Prior valid updates remain applied; upon the first
+    /// invalid update, this method immediately returns `Err(StatusAreaError)`
+    /// without letting the rejected update mutate existing state, and any
+    /// subsequent unpopped updates remain queued in `source`.
     pub fn poll_status_source<S: StatusSource>(
         &mut self,
         source: &mut S,
     ) -> Result<usize, StatusAreaError> {
         let mut changed = 0_usize;
-        while let Some(update) = source.next_update() {
+        for _ in 0..MAX_STATUS_UPDATES_PER_POLL {
+            let Some(update) = source.next_update() else {
+                break;
+            };
             if self.status_area.apply_update(update)? {
                 changed = changed.saturating_add(1);
             }

@@ -293,7 +293,9 @@ impl<T: ClientTransport> ShellClient<T> {
         self.state.apply_status_update(update)
     }
 
-    /// Drains queued status-area updates from `source` into [`ShellState`].
+    /// Drains up to [`crate::MAX_STATUS_UPDATES_PER_POLL`] queued status-area
+    /// updates from `source` into [`ShellState`] with partial-drain error
+    /// semantics (see [`ShellState::poll_status_source`]).
     pub fn poll_status_source<S: StatusSource>(
         &mut self,
         source: &mut S,

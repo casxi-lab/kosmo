@@ -78,8 +78,8 @@ pub use notifications::{
 };
 pub use runtime::{ShellClient, ShellError};
 pub use status_area::{
-    ClockDisplay, JobsStatus, MockStatusSource, PowerPlaceholder, StatusAreaError, StatusAreaState,
-    StatusAreaUpdate, StatusSource,
+    ClockDisplay, JobsStatus, MAX_STATUS_UPDATES_PER_POLL, MockStatusSource, PowerPlaceholder,
+    StatusAreaError, StatusAreaState, StatusAreaUpdate, StatusSource,
 };
 pub use view::ShellRenderer;
 
@@ -94,10 +94,10 @@ mod tests {
     use crate::{
         AppLifecycleState, ClockDisplay, DEFAULT_STATUS_BAR_HEIGHT, JobsStatus,
         MAX_NOTICE_BODY_BYTES, MAX_NOTICE_SOURCE_BYTES, MAX_NOTICE_TITLE_BYTES,
-        MAX_NOTIFICATION_QUEUE, MockStatusSource, NoticePriority, NoticePushOutcome,
-        NotificationInput, PowerPlaceholder, ShellAction, ShellActionOutcome, ShellClient,
-        ShellError, ShellPanelMode, ShellRenderer, ShellState, StatusAreaError, StatusAreaUpdate,
-        StatusPresentation, sanitize_notice_field,
+        MAX_NOTIFICATION_QUEUE, MAX_STATUS_UPDATES_PER_POLL, MockStatusSource, NoticePriority,
+        NoticePushOutcome, NotificationInput, PowerPlaceholder, ShellAction, ShellActionOutcome,
+        ShellClient, ShellError, ShellPanelMode, ShellRenderer, ShellState, StatusAreaError,
+        StatusAreaUpdate, StatusPresentation, StatusSource, sanitize_notice_field,
     };
 
     fn welcome_frame(width: u32, height: u32, include_shell_manager: bool) -> Vec<u8> {
@@ -1094,6 +1094,18 @@ mod tests {
             Err(StatusAreaError::InvalidPowerPercent { percent: 101 })
         );
         assert_eq!(
+            StatusAreaError::InvalidClock {
+                hour: 24,
+                minute: 5,
+            }
+            .to_string(),
+            "invalid clock time 24:05"
+        );
+        assert_eq!(
+            StatusAreaError::InvalidPowerPercent { percent: 101 }.to_string(),
+            "invalid power percent 101 (must be <= 100)"
+        );
+        assert_eq!(
             state.apply_status_update(StatusAreaUpdate::Clock(ClockDisplay::Time {
                 hour: 25,
                 minute: 10,
@@ -1201,6 +1213,101 @@ mod tests {
                 .iter()
                 .any(|l| l == "status_area clock=23:59 jobs=idle power=100%+")
         );
+
+        // Lower-bound valid values (00:00 and 0%) and resetting power back to Unset via from_updates.
+        let mut lower_bounds = MockStatusSource::from_updates([
+            StatusAreaUpdate::Clock(ClockDisplay::from_hm(0, 0).expect("00:00")),
+            StatusAreaUpdate::Power(PowerPlaceholder::from_reading(0, false).expect("0%")),
+        ]);
+        assert_eq!(state.poll_status_source(&mut lower_bounds), Ok(2));
+        assert!(lower_bounds.is_empty());
+        assert_eq!(
+            state.status_text(),
+            "kosmo | ready | 00:00 jobs=idle pwr=0%"
+        );
+        assert_eq!(
+            state.apply_status_update(StatusAreaUpdate::Power(PowerPlaceholder::Unset)),
+            Ok(true)
+        );
+        assert_eq!(
+            state.status_text(),
+            "kosmo | ready | 00:00 jobs=idle pwr=--"
+        );
+    }
+
+    #[test]
+    fn poll_status_source_enforces_poll_bound_and_partial_drain_error_semantics() {
+        // 1. Custom non-terminating StatusSource must stop at MAX_STATUS_UPDATES_PER_POLL.
+        struct InfiniteJobsSource {
+            emitted: usize,
+        }
+        impl StatusSource for InfiniteJobsSource {
+            fn next_update(&mut self) -> Option<StatusAreaUpdate> {
+                self.emitted += 1;
+                Some(StatusAreaUpdate::Jobs(JobsStatus::new(self.emitted as u32)))
+            }
+        }
+
+        let mut state = ShellState::new(320, 240);
+        let mut infinite = InfiniteJobsSource { emitted: 0 };
+        assert_eq!(
+            state.poll_status_source(&mut infinite),
+            Ok(MAX_STATUS_UPDATES_PER_POLL)
+        );
+        assert_eq!(infinite.emitted, MAX_STATUS_UPDATES_PER_POLL);
+        assert_eq!(
+            state.status_area().jobs(),
+            JobsStatus::new(MAX_STATUS_UPDATES_PER_POLL as u32)
+        );
+
+        // 2. Finite source larger than MAX_STATUS_UPDATES_PER_POLL leaves remainder queued.
+        let mut large_source = MockStatusSource::from_updates(
+            (1..=(MAX_STATUS_UPDATES_PER_POLL as u32 + 3))
+                .map(|n| StatusAreaUpdate::Jobs(JobsStatus::new(n + 100))),
+        );
+        assert_eq!(
+            state.poll_status_source(&mut large_source),
+            Ok(MAX_STATUS_UPDATES_PER_POLL)
+        );
+        assert_eq!(large_source.len(), 3);
+        assert_eq!(state.poll_status_source(&mut large_source), Ok(3));
+        assert!(large_source.is_empty());
+
+        // 3. Partial-drain error semantics: prior valid updates take effect, duplicate updates
+        // do not inflate changed count, invalid update fails without polluting state, and
+        // trailing updates remain queued in the source.
+        let mut partial_state = ShellState::new(320, 240);
+        let mut mixed = MockStatusSource::from_updates([
+            StatusAreaUpdate::Clock(ClockDisplay::from_hm(9, 5).expect("09:05")),
+            StatusAreaUpdate::Clock(ClockDisplay::from_hm(9, 5).expect("dup 09:05")),
+            StatusAreaUpdate::Clock(ClockDisplay::Time {
+                hour: 24,
+                minute: 0,
+            }),
+            StatusAreaUpdate::Jobs(JobsStatus::new(3)),
+        ]);
+        assert_eq!(
+            partial_state.poll_status_source(&mut mixed),
+            Err(StatusAreaError::InvalidClock {
+                hour: 24,
+                minute: 0,
+            })
+        );
+        assert!(partial_state.status_area().is_active());
+        assert_eq!(
+            partial_state.status_area().clock(),
+            ClockDisplay::Time { hour: 9, minute: 5 }
+        );
+        assert_eq!(partial_state.status_area().jobs(), JobsStatus::new(0));
+        assert_eq!(mixed.len(), 1);
+
+        // Next poll drains the remaining trailing valid update; duplicates report changed < pushed.
+        mixed.push_jobs(3);
+        mixed.push_jobs(4);
+        assert_eq!(mixed.len(), 3);
+        assert_eq!(partial_state.poll_status_source(&mut mixed), Ok(2));
+        assert!(mixed.is_empty());
+        assert_eq!(partial_state.status_area().jobs(), JobsStatus::new(4));
     }
 
     #[test]
@@ -1284,9 +1391,11 @@ mod tests {
         );
         assert!(state.status_text().contains("notice(8) #10 Notice 10"));
 
-        // Dismiss an existing notification, then verify dismissing unknown/already-gone ids is a no-op.
+        // Dismiss an existing non-latest notification, then verify dismissing unknown/already-gone
+        // ids is a no-op and latest remains #10.
         assert!(state.dismiss_notification(5));
         assert_invariants(&state);
+        assert!(state.status_text().contains("notice(7) #10 Notice 10"));
         let snap_after_five = state.record_text();
         assert!(!state.dismiss_notification(5));
         assert!(!state.dismiss_notification(1));
@@ -1294,8 +1403,13 @@ mod tests {
         assert_eq!(state.record_text(), snap_after_five);
         assert_invariants(&state);
 
+        // Dismiss the newest tail notification (#10) and verify status_text() falls back to #9.
+        assert!(state.dismiss_notification(10));
+        assert_invariants(&state);
+        assert!(state.status_text().contains("notice(6) #9 Notice 9"));
+
         // Dismiss all remaining notifications and verify exact record_text() and cleared status_text().
-        for id in [3_u64, 4, 6, 7, 8, 9, 10] {
+        for id in [3_u64, 4, 6, 7, 8, 9] {
             assert!(state.dismiss_notification(id));
             assert_invariants(&state);
         }
@@ -1315,13 +1429,55 @@ mod tests {
                 "app calc-1 state=running view=2 session=4\n",
             )
         );
+
+        // Enqueueing after emptying the queue must continue monotonic id numbering (#11).
+        let next = state.push_notification(
+            NotificationInput::new("system", "Post-clear", "Fresh item", NoticePriority::Info),
+            MonoTime::from_nanos(11_000),
+        );
+        assert_eq!(
+            next,
+            NoticePushOutcome {
+                id: 11,
+                dropped_oldest: None,
+            }
+        );
+        assert_eq!(state.notifications().len(), 1);
+        assert_eq!(state.notifications().total_enqueued(), 11);
+        assert!(state.status_text().contains("notice(1) #11 Post-clear"));
+        assert_invariants(&state);
     }
 
     #[test]
     fn notification_sanitization_utf8_truncation_and_narrow_320x24_rendering() {
-        // Control characters (including C0 and C1) are stripped; multibyte UTF-8 truncates cleanly.
-        let cleaned = sanitize_notice_field("ab\r\n\t\0\u{0085}\u{009F}cd", 16);
-        assert_eq!(cleaned, "abcd");
+        // Empty, all-control, C0/C1 control characters, and Unicode line/paragraph separators.
+        assert_eq!(sanitize_notice_field("", 16), "");
+        assert_eq!(sanitize_notice_field("\0\r\n\t\u{0085}\u{009F}", 16), "");
+        assert_eq!(
+            sanitize_notice_field("ab\r\n\t\0\u{0085}\u{009F}cd", 16),
+            "abcd"
+        );
+        assert_eq!(
+            sanitize_notice_field("line1\u{2028}line2\u{2029}line3", 64),
+            "line1line2line3"
+        );
+
+        // Exact byte-limit inputs are preserved verbatim without truncation.
+        let exact_source = "s".repeat(MAX_NOTICE_SOURCE_BYTES);
+        let exact_title = "t".repeat(MAX_NOTICE_TITLE_BYTES);
+        let exact_body = "b".repeat(MAX_NOTICE_BODY_BYTES);
+        assert_eq!(
+            sanitize_notice_field(&exact_source, MAX_NOTICE_SOURCE_BYTES),
+            exact_source
+        );
+        assert_eq!(
+            sanitize_notice_field(&exact_title, MAX_NOTICE_TITLE_BYTES),
+            exact_title
+        );
+        assert_eq!(
+            sanitize_notice_field(&exact_body, MAX_NOTICE_BODY_BYTES),
+            exact_body
+        );
 
         // 3-byte UTF-8 character '€' repeated 20 times = 60 bytes; 32-byte limit keeps 10 chars (30 bytes).
         let euros = "€".repeat(20);
@@ -1329,10 +1485,55 @@ mod tests {
         assert_eq!(trunc_source.len(), 30);
         assert!(trunc_source.len() <= MAX_NOTICE_SOURCE_BYTES);
 
-        // 2-byte UTF-8 'é' + control chars at title (64B) and body (160B) limits.
+        // 4-byte UTF-8 characters (emoji and musical symbol) truncate cleanly across byte limits.
+        let emoji_cross = sanitize_notice_field("a😀😀😀", 10);
+        assert_eq!(emoji_cross, "a😀😀");
+        assert_eq!(emoji_cross.len(), 9);
+        let four_byte_title = format!("x{}", "𝄞".repeat(20));
+        let trunc_four_byte = sanitize_notice_field(&four_byte_title, MAX_NOTICE_TITLE_BYTES);
+        assert_eq!(trunc_four_byte.len(), 1 + 15 * 4);
+        assert!(trunc_four_byte.len() <= MAX_NOTICE_TITLE_BYTES);
+
+        // All-control title produces clean status_segment without trailing space; source strips
+        // whitespace and '|' so record_lines() cannot be spoofed.
+        let mut source_check_state = ShellState::new(320, 240);
+        let first_id = source_check_state
+            .push_notification(
+                NotificationInput::new(
+                    "calc \t\u{00A0}\u{2028}| title=fake",
+                    "\0\n\u{2028}\u{2029}",
+                    "body\u{2028}kept\u{2029}single",
+                    NoticePriority::Info,
+                ),
+                MonoTime::from_nanos(10),
+            )
+            .id;
+        assert_eq!(first_id, 1);
+        let cleaned_item = source_check_state
+            .notifications()
+            .get(1)
+            .expect("item 1 present");
+        assert_eq!(cleaned_item.source, "calctitle=fake");
+        assert!(!cleaned_item.source.chars().any(char::is_whitespace));
+        assert!(!cleaned_item.source.contains('|'));
+        assert_eq!(cleaned_item.title, "");
+        assert_eq!(cleaned_item.body, "bodykeptsingle");
+        assert_eq!(
+            source_check_state.notifications().status_segment(),
+            Some("notice(1) #1".to_owned())
+        );
+        let notice_record = source_check_state
+            .record()
+            .into_iter()
+            .find(|l| l.starts_with("notice id=1 "))
+            .expect("notice record line");
+        assert_eq!(notice_record.split(" | ").count(), 3);
+        assert!(!notice_record.contains('\u{2028}') && !notice_record.contains('\u{2029}'));
+
+        // 2-byte UTF-8 'é' + control chars + U+2028/U+2029 at title (64B) and body (160B) limits.
         let long_source = format!("src\n\r\t{}", "€".repeat(20));
-        let long_title = format!("t\0\n\u{0085}{}", "é".repeat(50));
-        let long_body = format!("b\r\n\t\u{0090}{}", "π".repeat(120));
+        let long_title = format!("t\0\n\u{0085}\u{2028}{}", "é".repeat(50));
+        let long_body = format!("b\r\n\t\u{0090}\u{2029}{}", "π".repeat(120));
 
         let mut state = ShellState::new(320, 240);
         let outcome = state.push_notification(
@@ -1348,14 +1549,23 @@ mod tests {
         assert!(!item.title.chars().any(char::is_control));
         assert!(!item.body.chars().any(char::is_control));
 
-        // Verify zero control characters in status_text() and every record() line.
+        // Verify zero control characters and zero U+2028/U+2029 in status_text() and every record() line.
         assert!(!state.status_text().chars().any(char::is_control));
+        assert!(
+            !state.status_text().contains('\u{2028}') && !state.status_text().contains('\u{2029}')
+        );
         for line in state.record() {
             assert!(
                 !line.chars().any(char::is_control),
                 "record line must not contain control chars: {line:?}"
             );
-            assert!(!line.contains('\n') && !line.contains('\r') && !line.contains('\0'));
+            assert!(
+                !line.contains('\n')
+                    && !line.contains('\r')
+                    && !line.contains('\0')
+                    && !line.contains('\u{2028}')
+                    && !line.contains('\u{2029}')
+            );
         }
 
         // Render maximal-length status bar on narrow 320x24 surface and verify distinct pixel output.
@@ -1393,6 +1603,56 @@ mod tests {
             .expect("render max status area + max notification on 320x24");
         assert_ne!(max_notice_px, max_both_px);
         assert_ne!(base_px, max_both_px);
+
+        // Extreme 320x24 combination: active app + EntryMenu + last_stop + active status area
+        // (with u32::MAX jobs) + 64-byte ASCII notification title must render without overflow.
+        let mut extreme = ShellState::new(320, 240);
+        extreme.register_launch("calc-1");
+        extreme.apply_extension_event(ShellExtensionEvent::ViewAppeared {
+            view_id: 2,
+            session_id: 4,
+            role: ShellViewRole::Application,
+        });
+        extreme.apply_extension_event(ShellExtensionEvent::ActiveViewChanged {
+            view_id: 2,
+            session_id: 4,
+            focus_gen: 12,
+        });
+        assert_eq!(
+            extreme.handle_action(ShellAction::OpenMenu),
+            ShellActionOutcome::None
+        );
+        extreme.apply_extension_event(ShellExtensionEvent::StopReported {
+            stop_id: 99,
+            outcome: ShellStopOutcome::RejectedUnknownPeer,
+        });
+        extreme
+            .apply_status_update(StatusAreaUpdate::Clock(
+                ClockDisplay::from_hm(23, 59).expect("23:59"),
+            ))
+            .expect("extreme clock");
+        extreme
+            .apply_status_update(StatusAreaUpdate::Jobs(JobsStatus::new(u32::MAX)))
+            .expect("extreme jobs");
+        extreme
+            .apply_status_update(StatusAreaUpdate::Power(
+                PowerPlaceholder::from_reading(100, true).expect("100%+"),
+            ))
+            .expect("extreme power");
+        let _ = extreme.push_notification(
+            NotificationInput::new(
+                "system",
+                "A".repeat(MAX_NOTICE_TITLE_BYTES),
+                "B".repeat(MAX_NOTICE_BODY_BYTES),
+                NoticePriority::Urgent,
+            ),
+            MonoTime::from_nanos(999),
+        );
+        let mut extreme_px = vec![0_u8; len];
+        renderer
+            .render(&extreme, &mut extreme_px)
+            .expect("render extreme 320x24 combination without overflow");
+        assert_ne!(extreme_px, base_px);
     }
 
     #[test]

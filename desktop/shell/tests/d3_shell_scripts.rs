@@ -774,7 +774,9 @@ fn run_script(source: &str) -> ScriptOutcome {
                     expected,
                     "unexpected dismiss result for notification id {id}"
                 );
-                commit_shell_and_wait(&server, &mut shell, &mut apps);
+                if expected {
+                    commit_shell_and_wait(&server, &mut shell, &mut apps);
+                }
                 assert_eq!(
                     (
                         shell.state().active_view(),

@@ -1,9 +1,11 @@
 //! Bounded, non-focus-stealing notification queue view model for `kosmo-shell`.
 //!
-//! Notifications are sanitized (stripping all Unicode control characters),
-//! truncated on UTF-8 character boundaries to fixed byte limits, stored in a
-//! bounded FIFO queue (`MAX_NOTIFICATION_QUEUE = 8`), and surfaced only inside
-//! the shell's existing status bar without altering focus or opening overlays.
+//! Notifications are sanitized (stripping all Unicode control characters plus
+//! Unicode line and paragraph separators `U+2028`/`U+2029`, and additionally
+//! stripping whitespace and `'|'` from `source`), truncated on UTF-8 character
+//! boundaries to fixed byte limits, stored in a bounded FIFO queue
+//! (`MAX_NOTIFICATION_QUEUE = 8`), and surfaced only inside the shell's
+//! existing status bar without altering focus or opening overlays.
 
 use std::collections::VecDeque;
 
@@ -79,7 +81,8 @@ impl NotificationInput {
 pub struct NotificationItem {
     /// Monotonically increasing identifier assigned starting from `1`.
     pub id: u64,
-    /// Sanitized source identifier (at most [`MAX_NOTICE_SOURCE_BYTES`] UTF-8 bytes).
+    /// Sanitized source identifier (at most [`MAX_NOTICE_SOURCE_BYTES`] UTF-8 bytes,
+    /// with control characters, whitespace, and `'|'` removed).
     pub source: String,
     /// Sanitized title (at most [`MAX_NOTICE_TITLE_BYTES`] UTF-8 bytes).
     pub title: String,
@@ -100,12 +103,14 @@ pub struct NoticePushOutcome {
     pub dropped_oldest: Option<u64>,
 }
 
-/// Strips all Unicode control characters (`char::is_control`) from `raw` and
-/// truncates the result on a UTF-8 character boundary to at most `max_bytes`.
-pub fn sanitize_notice_field(raw: &str, max_bytes: usize) -> String {
+const fn is_disallowed_notice_char(ch: char) -> bool {
+    ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}')
+}
+
+fn sanitize_with_filter(raw: &str, max_bytes: usize, skip: impl Fn(char) -> bool) -> String {
     let mut out = String::with_capacity(raw.len().min(max_bytes));
     for ch in raw.chars() {
-        if ch.is_control() {
+        if skip(ch) {
             continue;
         }
         let ch_len = ch.len_utf8();
@@ -117,10 +122,24 @@ pub fn sanitize_notice_field(raw: &str, max_bytes: usize) -> String {
     out
 }
 
+/// Strips all Unicode control characters (`char::is_control`) and Unicode line
+/// and paragraph separators (`U+2028`, `U+2029`) from `raw`, and truncates the
+/// result on a UTF-8 character boundary to at most `max_bytes`.
+pub fn sanitize_notice_field(raw: &str, max_bytes: usize) -> String {
+    sanitize_with_filter(raw, max_bytes, is_disallowed_notice_char)
+}
+
+fn sanitize_notice_source(raw: &str, max_bytes: usize) -> String {
+    sanitize_with_filter(raw, max_bytes, |ch| {
+        is_disallowed_notice_char(ch) || ch.is_whitespace() || ch == '|'
+    })
+}
+
 /// Bounded FIFO notification queue maintaining exact accounting invariants.
 ///
-/// Always preserves:
-/// - `self.len() <= MAX_NOTIFICATION_QUEUE`
+/// Always preserves `self.len() <= MAX_NOTIFICATION_QUEUE`, and for fewer than
+/// `u64::MAX` pushes (before internal saturating `u64` counters saturate)
+/// preserves:
 /// - `self.total_enqueued() == self.len() as u64 + self.dismissed_count() + self.dropped_count()`
 /// - strictly increasing `id` values across all retained items.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -211,7 +230,7 @@ impl NotificationQueue {
 
         let item = NotificationItem {
             id,
-            source: sanitize_notice_field(&input.source, MAX_NOTICE_SOURCE_BYTES),
+            source: sanitize_notice_source(&input.source, MAX_NOTICE_SOURCE_BYTES),
             title: sanitize_notice_field(&input.title, MAX_NOTICE_TITLE_BYTES),
             body: sanitize_notice_field(&input.body, MAX_NOTICE_BODY_BYTES),
             priority: input.priority,
@@ -247,6 +266,11 @@ impl NotificationQueue {
     }
 
     /// Canonical single-line record lines emitted when `total_enqueued() > 0`.
+    ///
+    /// Every field is single-line sanitized (no control characters or
+    /// `U+2028`/`U+2029`), and `source` additionally contains no whitespace or
+    /// `'|'` so the `"source=... | title=... | body=..."` delimiter layout
+    /// cannot be spoofed by `source`.
     pub fn record_lines(&self) -> Vec<String> {
         let mut lines = Vec::with_capacity(1 + self.items.len());
         lines.push(format!(

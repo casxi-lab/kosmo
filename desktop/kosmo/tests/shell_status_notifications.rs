@@ -136,6 +136,18 @@ fn notifications_and_status_updates_do_not_steal_calculator_focus() {
             "composited status bar pixels must reflect status area and notifications"
         );
         let rec_after_notices = shell.record_text();
+        assert!(
+            rec_after_notices.contains("status_area clock=09:05 jobs=running(1) power=85%"),
+            "record must reflect active status area: {rec_after_notices}"
+        );
+        assert!(
+            rec_after_notices.contains("notifications count=8 dropped=2 dismissed=0 total=10"),
+            "record must reflect bounded overflow notification summary: {rec_after_notices}"
+        );
+        assert!(rec_after_notices.contains("notice id=3 "));
+        assert!(rec_after_notices.contains("notice id=10 "));
+        assert!(!rec_after_notices.contains("notice id=1 "));
+        assert!(!rec_after_notices.contains("notice id=2 "));
 
         // 2. Shell focus_gen and active view/session remained unchanged.
         assert_eq!(shell.state().focus_gen(), gen_before);

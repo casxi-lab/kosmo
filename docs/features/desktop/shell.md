@@ -60,9 +60,9 @@ view model of the shell:
   to ready. `ShellViewRole::Shell` appearances are ignored for the application
   list.
 - **Deterministic records and styling:** `ShellState::record` emits a canonical
-  multi-line view model record (`surface`, `active`, `status`, optional `panel`
-  and `stop` lines when active, `apps`, and per-app entries in sorted key
-  order). `ShellRenderer` pairs each dominant `StatusPresentation` (`Empty`,
+  multi-line view model record (`surface`, `active`, `status`, optional `panel`,
+  `stop`, `status_area`, and `notifications`/`notice` lines when active, `apps`,
+  and per-app entries in sorted key order). `ShellRenderer` pairs each dominant `StatusPresentation` (`Empty`,
   `Starting`, `Running`, `Unresponsive`, `Exited`) and the open entry menu with
   a distinct opaque status-bar palette and `kosmo-controls` label text. For
   stop feedback, it uses two palettes — green for `Accepted`, and a shared
@@ -179,13 +179,18 @@ and zero background threads:
   only source-provided values without estimating remaining runtime. Values with
   `percent > 100` are rejected with `StatusAreaError::InvalidPowerPercent`
   without mutating existing state.
-- **Backward-compatible activation and serialization:** `StatusAreaState`
-  starts inactive (`is_active() == false`) so cold-start output and scripts
-  without status-area updates remain byte-for-byte unchanged. After the first
-  valid update via `ShellState::apply_status_update` / `poll_status_source` (or
-  the thin forwarding methods on `ShellClient`), `status_text()` appends
-  `| <clock> jobs=<jobs> pwr=<power>` and `record()` emits
-  `status_area clock=<clock> jobs=<jobs> power=<power>`.
+- **Backward-compatible activation, poll bound, and serialization:**
+  `StatusAreaState` starts inactive (`is_active() == false`) so cold-start
+  output and scripts without status-area updates remain byte-for-byte
+  unchanged. `ShellState::poll_status_source` (and its forwarding method on
+  `ShellClient`) drains at most `MAX_STATUS_UPDATES_PER_POLL` (`64`) updates
+  per call so a custom non-terminating `StatusSource` cannot loop forever, and
+  uses partial-drain error semantics: prior valid updates remain applied, the
+  first invalid update returns `Err(StatusAreaError)` without mutating state,
+  and subsequent unpopped updates stay queued in `source`. After the first
+  valid update via `ShellState::apply_status_update` / `poll_status_source`,
+  `status_text()` appends `| <clock> jobs=<jobs> pwr=<power>` and `record()`
+  emits `status_area clock=<clock> jobs=<jobs> power=<power>`.
 
 ## Bounded non-focus-stealing notification queue
 
@@ -198,9 +203,12 @@ requiring zero changes to `display/` or `kosmo-wm`):
   `MAX_NOTIFICATION_QUEUE = 8`, with per-field UTF-8 byte limits
   `MAX_NOTICE_SOURCE_BYTES = 32`, `MAX_NOTICE_TITLE_BYTES = 64`, and
   `MAX_NOTICE_BODY_BYTES = 160`. `sanitize_notice_field` strips all Unicode
-  control characters (`char::is_control()`) and truncates strictly on UTF-8
-  character boundaries so single-line records cannot be broken or panic on
-  multibyte input, and narrow `320x24` status-bar renders remain bounded.
+  control characters (`char::is_control()`) plus Unicode line and paragraph
+  separators (`U+2028`/`U+2029`), and truncates strictly on UTF-8 character
+  boundaries so single-line records cannot be broken or panic on multibyte
+  input and narrow `320x24` status-bar renders remain bounded. The `source`
+  field additionally strips whitespace (`char::is_whitespace()`) and `|` so
+  `record_lines()` delimiter boundaries cannot be spoofed.
 - **Overflow eviction and accounting invariants:** each `NotificationItem`
   receives a monotonic `id` starting at `1` and a caller-supplied `MonoTime`
   timestamp along with `NoticePriority` (`Info`, `Warning`, `Urgent`). Pushing

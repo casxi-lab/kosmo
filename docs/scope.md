@@ -20,8 +20,9 @@ test support; the one-line calculator, the
 first application of the framework, on its headless and display server backends;
 the display protocol (including the privileged shell extension), display server,
 headless and nested host backends, replaceable fullscreen window policy, and
-graphical shell (with non-trusted switch and stop entries and host-model
-four-state application lifecycle presentation); and the view
+graphical shell (with non-trusted switch and stop entries, host-model
+four-state application lifecycle presentation, mock-backed status area, and
+bounded notification queue); and the view
 tree, focus routing, and surface/buffer lifecycle pure cores of the display
 server. Every other capability has the
 status `planned`.
