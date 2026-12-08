@@ -158,6 +158,8 @@ impl ShellRenderer {
     /// `Rgba8Premul` pixel buffer sized for
     /// `(state.surface_width(), state.surface_height())`.
     pub fn render(&mut self, state: &ShellState, out_pixels: &mut [u8]) -> Result<(), String> {
+        #[cfg(feature = "call-probes")]
+        kosmo_sdk::kosmo_testkit::probe!("kosmo-shell::render");
         let width = state.surface_width();
         let height = state.surface_height();
         let stride = width

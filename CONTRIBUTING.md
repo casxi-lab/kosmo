@@ -65,13 +65,15 @@ order and stops at the first one that fails:
    `kosmo-ui/call-probes`, `kosmo-backend-headless/test-hooks`,
    `kosmo-backend-headless/call-probes`,
    `kosmo-backend-display/call-probes`, and `kosmo-sdk/call-probes`; and
-   `desktop` with `kosmo-calc/call-probes` and `kosmo-calc/test-hooks`.
+   `desktop` with `kosmo-calc/call-probes`, `kosmo-calc/test-hooks`,
+   `kosmo-shell/call-probes`, `kosmo/call-probes`, and `kosmo/test-hooks`.
    This probe pass lints the probe code and runs every test of each
    workspace with the probes compiled in, among them the tests of call
-   relations of the headless backend (`tests/call_relations.rs`) and of the
+   relations of the headless backend (`tests/call_relations.rs`), of the
    calculator (`tests/call_relations.rs` and
-   `tests/display_call_relations.rs`), as [call probes](#call-probes)
-   describes;
+   `tests/display_call_relations.rs`), and of the desktop shell
+   (`tests/desktop_call_relations.rs` of `kosmo`), as
+   [call probes](#call-probes) describes;
 5. `docs`: relative links and anchors in the Markdown files;
 6. `commits`: the header of every commit message in `<base>..HEAD` keeps to
    the rules of the commit message hook. The base is the commit that the
@@ -1397,7 +1399,7 @@ build turns them on. kosmo uses no coverage tools, neither
   `--features kosmo-ui/call-probes`: no dependency declaration of any
   manifest turns on the `call-probes` of a crate, dev-dependencies
   included, because Cargo's resolver also merges the features of
-  dev-dependencies into ordinary test builds. Four crates in `framework/`
+  dev-dependencies into ordinary test builds. Six crates in `framework/`
   and `desktop/` have a feature `call-probes` of another kind. The one of
   `kosmo-testkit` turns on nothing and compiles the probes of the crate's
   own entries. The one of `kosmo-backend-headless`, a crate without probes,
@@ -1414,15 +1416,25 @@ build turns them on. kosmo uses no coverage tools, neither
   `call-probes` of the facade, and its `test-hooks` the facade's
   `test-hooks`, for its integration tests, which run event scripts, query
   the accessibility tree, and test call relations across both the headless
-  and display server paths. In `display/`, `kosmo-compositor` declares
-  `call-probes = []`, `kosmo-server` forwards
+  and display server paths. The one of the graphical shell `kosmo-shell`
+  turns on `kosmo-sdk/call-probes` (adding zero internal dependency edges)
+  and compiles the 10 probes of the shell's own public entries. The one of
+  the `kosmo` binary crate, which has no probes of its own, forwards
+  `kosmo-sdk/call-probes`, `kosmo-shell/call-probes`, and
+  `kosmo-calc/call-probes`, and its `test-hooks` forwards
+  `kosmo-sdk/test-hooks` and `kosmo-calc/test-hooks`, for its cross-process
+  shell integration tests and desktop call-relation test. In `display/`,
+  `kosmo-compositor` declares `call-probes = []`, `kosmo-server` forwards
   `call-probes = ["kosmo-compositor/call-probes"]`, and
   `kosmo-server-headless` forwards
   `call-probes = ["kosmo-server/call-probes"]`.
 - The probe and the record: in `framework/`, a probe is the statement
   `kosmo_testkit::probe!("<crate>::<entry>")`, written `crate::probe!` in
   `kosmo-testkit`, under `#[cfg(feature = "call-probes")]` at the start of
-  the entry. In `display/`, a probe is `crate::probe!("<crate>::<entry>")`
+  the entry. In `desktop/shell`, a probe is
+  `kosmo_sdk::kosmo_testkit::probe!("kosmo-shell::<entry>")` under
+  `#[cfg(feature = "call-probes")]` at the start of the entry. In
+  `display/`, a probe is `crate::probe!("<crate>::<entry>")`
   in `kosmo-compositor` and `kosmo-server`, or
   `kosmo_server::probe!("<crate>::<entry>")` in `kosmo-server-headless`.
   Each probe adds the name to one record for the whole process, which
@@ -1437,9 +1449,9 @@ build turns them on. kosmo uses no coverage tools, neither
 - One test per binary: the record holds the calls of every test of a test
   binary, so a test of call relations is the only test in its file under
   `tests/`, and the file compiles empty without the features that it
-  needs, as `tests/call_relations.rs` of `kosmo-backend-headless` and
+  needs, as `tests/call_relations.rs` of `kosmo-backend-headless`,
   `tests/call_relations.rs` and `tests/display_call_relations.rs` of
-  `kosmo-calc` do with
+  `kosmo-calc`, and `tests/desktop_call_relations.rs` of `kosmo` do with
   `#![cfg(all(feature = "test-hooks", feature = "call-probes"))]`; review
   checks this, the check does not.
 - Where probes go, by layer of the [source
@@ -1457,8 +1469,10 @@ build turns them on. kosmo uses no coverage tools, neither
     no probes, since a pure-core crate depends only on pure-core crates; a
     probe in the crate that calls a pure-core entry, named after that
     entry, counts it;
-  - the applications of `desktop/` call the entries that have probes and
-    have none of their own;
+  - in `desktop/`, `kosmo-shell` in layer S0 records probes at its public
+    entries through `kosmo-sdk`'s `call-probes` re-export of
+    `kosmo-testkit`, whereas application crates in layer S1 and the `kosmo`
+    program crate call probed entries and have none of their own;
   - the server crates of `display/` keep their probes inside `display/`
     itself, because `display/` depends on no other product workspace:
     `kosmo-compositor` hosts the `probes` module and `probe!` macro behind
@@ -1470,7 +1484,7 @@ build turns them on. kosmo uses no coverage tools, neither
 
   The directions of the layout step reject a dependency of a pure-core
   crate on `kosmo-testkit` and of `display/` on `framework/`. So far the
-  20 probes are these, each named after its crate and entry:
+  30 probes are these, each named after its crate and entry:
 
   | Probe | Entry |
   | --- | --- |
@@ -1494,6 +1508,16 @@ build turns them on. kosmo uses no coverage tools, neither
   | `kosmo-server-headless::run_until_idle` | `ServerRunner::run_until_idle`, draining the 4-priority server event loop to quiescence |
   | `kosmo-server-headless::display_commit` | `HeadlessDisplayDevice::commit`, committing a composited scan-out to the headless display device |
   | `kosmo-server-headless::input_take_records` | `HeadlessInputDevice::take_records`, draining injected raw input records from the headless input device |
+  | `kosmo-shell::connect` | `ShellClient::connect`, connecting the privileged shell client and committing the cold-start status bar |
+  | `kosmo-shell::poll_events` | `ShellClient::poll_events`, draining transport events, applying shell-extension events, and reaping retired buffers |
+  | `kosmo-shell::render_and_commit` | `ShellClient::render_and_commit`, rendering and committing the status-bar surface |
+  | `kosmo-shell::render` | `ShellRenderer::render`, laying out and rasterizing the status bar on the CPU |
+  | `kosmo-shell::apply_extension_event` | `ShellState::apply_extension_event`, applying a `ShellExtensionEvent` to the shell view model |
+  | `kosmo-shell::activate_app` | `ShellClient::activate_app`, activating the live view bound to an application identifier |
+  | `kosmo-shell::request_stop` | `ShellClient::request_stop`, sending `ShellManager.RequestStop` to the server |
+  | `kosmo-shell::set_placement` | `ShellClient::set_placement`, sending `ShellSurface.SetPlacement` to the server |
+  | `kosmo-shell::handle_action` | `ShellState::handle_action`, advancing the non-trusted switch/stop entry menu state machine |
+  | `kosmo-shell::report_liveness` | `ShellState::report_liveness`, updating an application's liveness state between `Running` and `Unresponsive` |
 - No probe code in ordinary builds: without the feature, the compiler
   removes a probe before it resolves the macro's path, and the crate does
   not depend on `kosmo-testkit`, so ordinary builds and ordinary tests
@@ -1515,7 +1539,7 @@ build turns them on. kosmo uses no coverage tools, neither
   runs the whole workspace with `--features` naming the `call-probes` of
   every member that has the feature and the `test-hooks` that its tests of
   call relations need, those of `kosmo-backend-headless` in `framework/`
-  and those of `kosmo-calc` in `desktop/`, as `PROBE_PASSES` in
+  and those of `kosmo-calc` and `kosmo` in `desktop/`, as `PROBE_PASSES` in
   `xtask/src/check.rs` lists; a test of `xtask` checks that the list names
   exactly the workspaces that have members with the feature `call-probes`
   and, in each, the `call-probes` of exactly the members that have one.
@@ -1526,9 +1550,9 @@ build turns them on. kosmo uses no coverage tools, neither
   `kosmo-render`, `kosmo-text`, `kosmo-client`, `kosmo-ui`,
   `kosmo-backend-display`, and the crates that depend on them, and in
   `desktop/` these framework crates together with both backends with their
-  test hooks, the facade, and the crates of `desktop/` — and runs every
-  test of the workspace again, so its time adds to the check; the receipt
-  records it as `<workspace>_call-probes_ms` in both steps.
+  test hooks, the facade, `kosmo-shell`, `kosmo-calc`, and `kosmo` — and
+  runs every test of the workspace again, so its time adds to the check;
+  the receipt records it as `<workspace>_call-probes_ms` in both steps.
 
 The hosted check took these times, in milliseconds, as the receipts of its
 runs record them: the ten steps together, the test command of `framework/`

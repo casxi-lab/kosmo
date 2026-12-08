@@ -297,6 +297,8 @@ impl ShellState {
     /// in the requested liveness state, or in [`AppLifecycleState::Starting`] or
     /// [`AppLifecycleState::Exited`].
     pub fn report_liveness(&mut self, app_id: &str, responsive: bool) -> bool {
+        #[cfg(feature = "call-probes")]
+        kosmo_sdk::kosmo_testkit::probe!("kosmo-shell::report_liveness");
         let key = sanitize_app_id(app_id);
         let Some(entry) = self.apps.get_mut(&key) else {
             return false;
@@ -316,6 +318,8 @@ impl ShellState {
 
     /// Handles a local non-trusted switch/stop entry action deterministically.
     pub fn handle_action(&mut self, action: ShellAction) -> ShellActionOutcome {
+        #[cfg(feature = "call-probes")]
+        kosmo_sdk::kosmo_testkit::probe!("kosmo-shell::handle_action");
         match action {
             ShellAction::OpenMenu => {
                 let selected_app = self
@@ -410,6 +414,8 @@ impl ShellState {
     /// Applies one [`ShellExtensionEvent`] to the shell view model, returning
     /// `true` when observable state changed.
     pub fn apply_extension_event(&mut self, event: ShellExtensionEvent) -> bool {
+        #[cfg(feature = "call-probes")]
+        kosmo_sdk::kosmo_testkit::probe!("kosmo-shell::apply_extension_event");
         match event {
             ShellExtensionEvent::ViewAppeared {
                 view_id,

@@ -69,6 +69,8 @@ impl<T: ClientTransport> ShellClient<T> {
     /// creates and places the status-bar `ShellSurface`, allocates a 2-buffer
     /// `Rgba8Premul` pool, and commits the initial cold-start status bar frame.
     pub fn connect(transport: T, deadline: Option<MonoTime>) -> Result<Self, ShellError> {
+        #[cfg(feature = "call-probes")]
+        kosmo_sdk::kosmo_testkit::probe!("kosmo-shell::connect");
         let mut session = ClientSession::connect(transport, 1, deadline)?;
         let welcome = session.welcome().clone();
         if welcome.has_shell_manager().is_none() {
@@ -143,6 +145,8 @@ impl<T: ClientTransport> ShellClient<T> {
     /// buffers that are no longer busy. Returns the count of shell-extension
     /// events processed.
     pub fn poll_events(&mut self) -> Result<usize, ShellError> {
+        #[cfg(feature = "call-probes")]
+        kosmo_sdk::kosmo_testkit::probe!("kosmo-shell::poll_events");
         self.session.drain_events()?;
         let mut shell_count = 0_usize;
         while let Some(ev) = self.session.pop_shell_event() {
@@ -168,6 +172,8 @@ impl<T: ClientTransport> ShellClient<T> {
     /// pool buffer and commits it to the server. Returns `Ok(false)` when both
     /// pool buffers are still held busy awaiting `Buffer.Released`.
     pub fn render_and_commit(&mut self, deadline: Option<MonoTime>) -> Result<bool, ShellError> {
+        #[cfg(feature = "call-probes")]
+        kosmo_sdk::kosmo_testkit::probe!("kosmo-shell::render_and_commit");
         self.ensure_pool_matches_state(deadline)?;
         let Some((slot, buf)) = self.select_free_buffer() else {
             return Ok(false);
@@ -205,6 +211,8 @@ impl<T: ClientTransport> ShellClient<T> {
         app_id: &str,
         deadline: Option<MonoTime>,
     ) -> Result<bool, ShellError> {
+        #[cfg(feature = "call-probes")]
+        kosmo_sdk::kosmo_testkit::probe!("kosmo-shell::activate_app");
         let Some(view_id) = self.state.app_view_id(app_id) else {
             return Ok(false);
         };
@@ -220,6 +228,8 @@ impl<T: ClientTransport> ShellClient<T> {
         scope: ShellStopScope,
         deadline: Option<MonoTime>,
     ) -> Result<(), ShellError> {
+        #[cfg(feature = "call-probes")]
+        kosmo_sdk::kosmo_testkit::probe!("kosmo-shell::request_stop");
         self.session
             .request_stop(self.manager, session_id, scope, deadline)?;
         Ok(())
@@ -235,6 +245,8 @@ impl<T: ClientTransport> ShellClient<T> {
         height: u32,
         deadline: Option<MonoTime>,
     ) -> Result<(), ShellError> {
+        #[cfg(feature = "call-probes")]
+        kosmo_sdk::kosmo_testkit::probe!("kosmo-shell::set_placement");
         if width == 0 || height == 0 {
             return Err(ShellError::InvalidDimensions);
         }
