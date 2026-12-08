@@ -60,10 +60,16 @@ view model of the shell:
 - **Deterministic records and styling:** `ShellState::record` emits a canonical
   multi-line view model record (`surface`, `active`, `status`, optional `panel`
   and `stop` lines when active, `apps`, and per-app entries in sorted key
-  order), and `ShellRenderer` pairs each dominant `StatusPresentation`
-  (`Empty`, `Starting`, `Running`, `Unresponsive`, `Exited`), open entry menu,
-  and stop outcome with a distinct opaque status-bar palette and
-  `kosmo-controls` label text.
+  order). `ShellRenderer` pairs each dominant `StatusPresentation` (`Empty`,
+  `Starting`, `Running`, `Unresponsive`, `Exited`) and the open entry menu with
+  a distinct opaque status-bar palette and `kosmo-controls` label text. For
+  stop feedback, it uses two palettes — green for `Accepted`, and a shared
+  amber palette for the four non-accepted outcomes (`QueueFull`,
+  `RejectedUnknownPeer`, `RejectedDenied`, `RejectedFailed`), which are
+  distinguished by the `stop#<id>=<outcome>` label text — and applies this
+  override only in `ShellPanelMode::Idle` when the dominant presentation is
+  `Running` or `Empty`, preserving the dedicated lifecycle palettes for
+  `Starting`, `Unresponsive`, and `Exited`.
 
 ## Non-trusted switch and stop entry state machine
 
@@ -90,8 +96,11 @@ cancellation routed through the display server:
   `ShellState::apply_extension_event` records the outcome (`accepted`,
   `rejected_unknown_peer`, `rejected_denied`, `rejected_failed`, or
   `queue_full`), appends `| stop#<id>=<outcome>` to `status_text()` and
-  `stop id=<id> outcome=<outcome>` to `record()`, and updates the status-bar
-  palette.
+  `stop id=<id> outcome=<outcome>` to `record()`, and applies the green
+  (`Accepted`) or shared amber (non-accepted) stop-feedback palette in
+  `ShellPanelMode::Idle` when the dominant presentation is `Running` or `Empty`
+  (preserving the dedicated `Starting`, `Unresponsive`, and `Exited` lifecycle
+  palettes).
 
 ## Multi-calculator switching and server stop independence
 

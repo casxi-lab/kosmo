@@ -58,7 +58,8 @@ const DESKTOP_SHELL_ENTRIES: [&str; 10] = [
 
 #[test]
 fn desktop_shell_end_to_end_reaches_all_ten_shell_call_probes() {
-    // 1. Before running the scenario, none of the 10 shell probes are recorded.
+    // 1. Before running the scenario, no probes are recorded in this process.
+    assert!(probes::recorded().is_empty());
     let before = probes::check(&DESKTOP_SHELL_ENTRIES).unwrap_err();
     assert_eq!(before.entries, DESKTOP_SHELL_ENTRIES);
     assert!(
@@ -271,6 +272,7 @@ fn desktop_shell_end_to_end_reaches_all_ten_shell_call_probes() {
             break;
         }
     }
+    assert!(fault_client.is_commit_released());
     assert_eq!(
         shell.state().active_app().map(|e| e.app_id.as_str()),
         Some("app-fault")
