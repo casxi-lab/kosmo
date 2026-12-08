@@ -1,10 +1,11 @@
 # Graphical shell (`kosmo-shell`)
 
 The library `kosmo-shell` in layer S0 of the `desktop/` workspace is the
-graphical shell skeleton of kosmo. It connects to the display server as the
-single privileged shell client, renders a deterministic top status bar, tracks
-application launch and lifecycle presentation states, and switches active
-application views through the display protocol's privileged shell extension.
+graphical shell of kosmo. It connects to the display server as the single
+privileged shell client, renders a deterministic top status bar, tracks
+application launch and four-state lifecycle presentation, switches active
+application views, provides a non-trusted switch and stop entry state machine
+with server stop-path feedback, and exposes default-off call-relation probes.
 
 `kosmo-shell` depends only on `kosmo-sdk` and `kosmo-client`, with zero
 external crates.io dependencies, zero platform categories,
@@ -20,16 +21,18 @@ SDK facade and the framework's standard platform backend
 [`ClientSession`](../display/client.md#clientsession) and the framework's
 rendering, text, and controls pipeline:
 
-- `ShellClient<T: ClientTransport>` connects over any `ClientTransport`,
-  verifies that `Session.Welcome` advertises `ShellManager` (`0x0100`) —
-  returning `ShellError::ExtensionUnavailable` on unprivileged sessions — binds
+- [`ShellClient<T: ClientTransport>`](../../../desktop/shell/src/runtime.rs)
+  connects over any `ClientTransport`, verifies that `Session.Welcome`
+  advertises `ShellManager` (`0x0100`) — returning
+  `ShellError::ExtensionUnavailable` on unprivileged sessions — binds
   `ShellManager`, creates a `Surface` and a `ShellSurface` (`0x0101`) with role
   `ShellSurfaceRole::StatusBar`, and places it on `ShellLayer::Shell` in the
   top strip reserved by [`FullscreenPolicy`](../display/wm.md).
 - Shell-extension events (`ShellExtensionEvent`) are drained directly from
   `ClientSession::pop_shell_event` and applied to `ShellState`, keeping them
   completely isolated from `ClientEvent` and `kosmo-backend-display`.
-- Status-bar frames are laid out and rasterized on the CPU through `kosmo-ui`,
+- Status-bar frames are laid out and rasterized on the CPU by
+  [`ShellRenderer`](../../../desktop/shell/src/view.rs) through `kosmo-ui`,
   `kosmo-controls` (`Stack`, `Label`), `kosmo-text` (the two bundled fonts),
   and `kosmo-render` (`VelloRasterizer`), then committed into a two-buffer
   `Rgba8Premul` pool managed against `Buffer.Released` (with retired buffers
@@ -48,24 +51,165 @@ view model of the shell:
   bar (`kosmo | ready`). Registering a launch enters `Starting`; observing
   `ViewAppeared` (for `ShellViewRole::Application`) binds the view and enters
   `Running` while `ActiveViewChanged` updates the active view, session, and
-  monotonic `focus_gen`; `mark_unresponsive` transitions `Running` to
-  `Unresponsive`; `ViewDisappeared` clears `view_id` and transitions to
-  `Exited`, allowing the shell to present fallback or return to ready.
-  `ShellViewRole::Shell` appearances are ignored for the application list.
+  monotonic `focus_gen`; `report_liveness` (and `mark_unresponsive`)
+  transitions live applications between `Running` and `Unresponsive` without
+  mutating `Starting` or `Exited` entries; `ViewDisappeared` clears `view_id`
+  and transitions to `Exited`, allowing the shell to present fallback or return
+  to ready. `ShellViewRole::Shell` appearances are ignored for the application
+  list.
 - **Deterministic records and styling:** `ShellState::record` emits a canonical
-  multi-line view model record (`surface`, `active`, `status`, `apps`, and
-  per-app entries in sorted key order), and `ShellRenderer` pairs each dominant
-  `StatusPresentation` (`Empty`, `Starting`, `Running`, `Unresponsive`,
-  `Exited`) with a distinct opaque status-bar palette and `kosmo-controls`
-  label text.
+  multi-line view model record (`surface`, `active`, `status`, optional `panel`
+  and `stop` lines when active, `apps`, and per-app entries in sorted key
+  order). `ShellRenderer` pairs each dominant `StatusPresentation` (`Empty`,
+  `Starting`, `Running`, `Unresponsive`, `Exited`) and the open entry menu with
+  a distinct opaque status-bar palette and `kosmo-controls` label text. For
+  stop feedback, it uses two palettes — green for `Accepted`, and a shared
+  amber palette for the four non-accepted outcomes (`QueueFull`,
+  `RejectedUnknownPeer`, `RejectedDenied`, `RejectedFailed`), which are
+  distinguished by the `stop#<id>=<outcome>` label text — and applies this
+  override only in `ShellPanelMode::Idle` when the dominant presentation is
+  `Running` or `Empty`, preserving the dedicated lifecycle palettes for
+  `Starting`, `Unresponsive`, and `Exited`.
 
-## Using it and headless script verification
+## Non-trusted switch and stop entry state machine
 
-Run the unit tests, doctest, and cross-process headless scripts from the
-repository root with:
+The shell implements local non-trusted switch and stop entries in `ShellState`
+and `ShellClient::dispatch_action` while keeping every view switch and job
+cancellation routed through the display server:
+
+- **State types:** `ShellPanelMode` toggles between `Idle` and
+  `EntryMenu { selected_app }`. `ShellState::handle_action` consumes
+  `ShellAction` (`OpenMenu`, `CloseMenu`, `SelectNext`, `SelectPrev`,
+  `SelectApp(String)`, `ConfirmSwitch`, `ConfirmStop`) and returns
+  `ShellActionOutcome` (`None`, `ActivateView { app_id, view_id }`, or
+  `RequestStop { app_id, session_id }`).
+- **Active target validation:** `ConfirmSwitch` requires a live server
+  `view_id`; `ConfirmStop` only produces `RequestStop` when the highlighted
+  entry is in `Running` or `Unresponsive` with a bound non-zero `session_id`
+  (never falling back to session `0` for `Starting` or `Exited` entries).
+- **Atomic rollback on protocol failure:** `ShellClient::dispatch_action`
+  snapshots `panel_mode` before calling `handle_action` and restores it if the
+  subsequent `activate_view` or `request_stop` protocol call fails, leaving
+  `ShellState` unchanged on error.
+- **Stop feedback presentation:** when the server emits
+  `ShellExtensionEvent::StopReported { stop_id, outcome }`,
+  `ShellState::apply_extension_event` records the outcome (`accepted`,
+  `rejected_unknown_peer`, `rejected_denied`, `rejected_failed`, or
+  `queue_full`), appends `| stop#<id>=<outcome>` to `status_text()` and
+  `stop id=<id> outcome=<outcome>` to `record()`, and applies the green
+  (`Accepted`) or shared amber (non-accepted) stop-feedback palette in
+  `ShellPanelMode::Idle` when the dominant presentation is `Running` or `Empty`
+  (preserving the dedicated `Starting`, `Unresponsive`, and `Exited` lifecycle
+  palettes).
+
+## Multi-calculator switching and server stop independence
+
+The cross-process integration suite
+[`desktop/kosmo/tests/shell_switch_stop.rs`](../../../desktop/kosmo/tests/shell_switch_stop.rs)
+pairs `ShellClient` with two real `kosmo-calc` clients against the step-mode
+`kosmo-server-headless` binary:
+
+- **Two-calculator switching:** launching two calculators hands fullscreen
+  focus to the newest instance; switching back and forth through the
+  non-trusted entry menu (`OpenMenu` -> `SelectApp` -> `ConfirmSwitch` ->
+  `ShellManager.ActivateView`) advances `focus_gen`, routes keystrokes and
+  evaluations exclusively to the focused calculator while keeping the
+  background calculator's edit buffer unpolluted, drops injected keys carrying
+  a stale focus generation, and treats redundant switches to the already
+  focused view as idempotent.
+- **Stop entries and reserved hardware stop key:** both `ConfirmStop`
+  (`ShellManager.RequestStop`) and the server's reserved `F12` hardware stop
+  key cancel the focused calculator's gated job without disturbing the
+  unfocused calculator, delivering `StopReported` (`accepted`) to the shell
+  status bar.
+- **Unresponsive-shell independence:** when the shell stops reading
+  `<sock>.shell` completely and the server's outbound ping queue toward the
+  shell saturates (`pending_count >= 64`), injecting `F12` still cancels the
+  focused calculator's pending job through the server's Priority-0 stop path
+  without blocking on the shell.
+
+## Fault-injected lifecycle and `Layer::Trusted` boundary
+
+The cross-process suite
+[`desktop/kosmo/tests/shell_lifecycle_trusted.rs`](../../../desktop/kosmo/tests/shell_lifecycle_trusted.rs)
+verifies four-state lifecycle presentation under fault injection and the
+trusted-layer privilege boundary:
+
+- **Virtual-clock `Session.Ping`/`Session.Pong` liveness checks:** the
+  step-mode headless server control protocol
+  ([display client and host transport](../display/client.md#step-mode-headless-server-binary))
+  exposes `CMD_PING_SESSION = 8` with a 9-byte payload (8-byte little-endian
+  `u64` peer ID plus a 1-byte `send` flag: `0` to query, `1` to send a new
+  `Session.Ping`) returning `(found, sent, pending_count, oldest_age_ns)`.
+  A fault-injectable client delays `CreateAppView` to hold `Starting`, commits
+  its view and answers `Session.Ping` automatically with `Session.Pong` in
+  `Running`, freezes its event loop while the server's virtual clock advances
+  past `UNRESPONSIVE_TIMEOUT_NS` (`2_000_000_000` ns, 2 virtual seconds) so
+  `ShellClient::report_liveness(app_id, false)` presents `Unresponsive` without
+  closing the client session, and disconnects to emit `ViewDisappeared` and
+  present `Exited`.
+- **Non-blocking switch from an unresponsive foreground client:** while a
+  frozen foreground client leaves pings unanswered, the shell switches to a
+  healthy `kosmo-calc` instance via `ActivateView`, advancing `focus_gen` and
+  allowing the calculator to accept input and evaluate jobs normally.
+- **`Layer::Trusted` placement rejection:** calling
+  `ShellClient::set_placement(ShellLayer::Trusted, ...)` returns
+  `ShellError::Client(ClientError::CallRejected { status, detail })` with
+  `PermissionDenied` (wire code `3`) and `detail = 0x0101` (`ShellSurface`
+  interface ID), leaving the privileged shell session open and fully
+  operational for subsequent commits and switches.
+
+## Call-relation probes and verification
+
+`kosmo-shell` defines a default-off feature
+`call-probes = ["kosmo-sdk/call-probes"]` (zero new internal dependency edges;
+zero probe code in ordinary builds) that records 10 public entries through
+`kosmo_sdk::kosmo_testkit::probe!`:
+
+| Probe | Entry |
+| --- | --- |
+| `kosmo-shell::connect` | `ShellClient::connect` |
+| `kosmo-shell::poll_events` | `ShellClient::poll_events` |
+| `kosmo-shell::render_and_commit` | `ShellClient::render_and_commit` |
+| `kosmo-shell::render` | `ShellRenderer::render` |
+| `kosmo-shell::apply_extension_event` | `ShellState::apply_extension_event` |
+| `kosmo-shell::activate_app` | `ShellClient::activate_app` |
+| `kosmo-shell::request_stop` | `ShellClient::request_stop` |
+| `kosmo-shell::set_placement` | `ShellClient::set_placement` |
+| `kosmo-shell::handle_action` | `ShellState::handle_action` |
+| `kosmo-shell::report_liveness` | `ShellState::report_liveness` |
+
+The single-test binary
+[`desktop/kosmo/tests/desktop_call_relations.rs`](../../../desktop/kosmo/tests/desktop_call_relations.rs)
+(gated on `#![cfg(all(feature = "test-hooks", feature = "call-probes"))]`)
+asserts that all 10 probes are absent before the run, drives a real
+cross-process `kosmo-server-headless` + `ShellClient` + two `kosmo-calc` +
+fault-client scenario exercising switching (`dispatch_action` and
+`activate_app`), non-trusted stop with `StopReported`, virtual-clock
+`CMD_PING_SESSION` liveness timeout (`report_liveness`), and `Layer::Trusted`
+rejection (`set_placement`), and asserts that the recorded `"kosmo-shell::*"`
+probes match all 10 entries exactly. See
+[call probes](../../../CONTRIBUTING.md#call-probes) for the repository-wide
+probe rules.
+
+## Using it and verification commands
+
+Run the `kosmo-shell` unit tests, doctest, and cross-process headless scripts
+from the repository root with:
 
 ```sh
 cargo test --locked --manifest-path desktop/Cargo.toml -p kosmo-shell
+```
+
+Run the cross-process switching, stop, lifecycle fault-injection,
+`Layer::Trusted` denial, and desktop call-relation suites with:
+
+```sh
+cargo test --locked --manifest-path desktop/Cargo.toml -p kosmo \
+  --features call-probes,test-hooks \
+  --test shell_switch_stop \
+  --test shell_lifecycle_trusted \
+  --test desktop_call_relations
 ```
 
 The integration test
@@ -93,7 +237,8 @@ zero shell-extension events leaked into `ClientEvent`.
 
 ## Limits
 
-- The home screen, application launcher, interactive switch and stop UI
-  entries, status-area data sources, notifications, system dialogs, fault
-  injection flows, and device supervisor lifecycle integration remain
-  `planned`.
+- The home screen, application launcher, trusted presentation of switch and
+  stop entries (drawn by the display server in the reserved trusted layer),
+  status-area data sources, notifications, system dialogs, explicit
+  unsaved-content close handling, and device-side supervisor lifecycle
+  integration remain `planned`.

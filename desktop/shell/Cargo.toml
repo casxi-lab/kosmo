@@ -7,6 +7,12 @@ license.workspace = true
 rust-version.workspace = true
 publish = false
 
+[features]
+# Call-relation probes for the graphical shell, re-exported through the
+# SDK facade. Off by default; only the command line turns it on, as
+# `--features kosmo-shell/call-probes`.
+call-probes = ["kosmo-sdk/call-probes"]
+
 [dependencies]
 kosmo-client.workspace = true
 kosmo-sdk.workspace = true
