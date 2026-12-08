@@ -7,9 +7,19 @@ license.workspace = true
 rust-version.workspace = true
 publish = false
 
+[features]
+# Call probes and test hooks forwarded from the facade and calculator for
+# cross-process integration tests. Off by default; only the command line turns
+# them on.
+call-probes = ["kosmo-sdk/call-probes", "kosmo-calc/call-probes"]
+test-hooks = ["kosmo-sdk/test-hooks", "kosmo-calc/test-hooks"]
+
 [dependencies]
 kosmo-calc.workspace = true
 kosmo-sdk.workspace = true
+
+[dev-dependencies]
+kosmo-shell.workspace = true
 
 [lints]
 workspace = true

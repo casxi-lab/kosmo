@@ -211,6 +211,12 @@ struct ViewRecord {
     is_shell: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PendingPing {
+    serial: u32,
+    sent_at: MonoTime,
+}
+
 /// Per-session state held inside [`ServerCore`].
 #[derive(Clone, Debug)]
 pub struct SessionState {
@@ -224,7 +230,7 @@ pub struct SessionState {
     closed: bool,
     queued_count: u64,
     next_ping_serial: u32,
-    pending_pings: VecDeque<u32>,
+    pending_pings: VecDeque<PendingPing>,
     events: VecDeque<QueuedEvent>,
     in_overflow: bool,
     overflow_lost_configures: BTreeSet<ObjectId>,
@@ -1122,7 +1128,7 @@ impl<P: WindowPolicy> ServerCore<P> {
                 || attached_memory_objects != 0
             {
                 false
-            } else if let Some(pos) = sess.pending_pings.iter().position(|s| *s == serial) {
+            } else if let Some(pos) = sess.pending_pings.iter().position(|p| p.serial == serial) {
                 sess.pending_pings.remove(pos);
                 sess.queued_count = sess.queued_count.saturating_add(1);
                 let _ = sess.negotiator.handle_request(
@@ -2859,8 +2865,13 @@ impl<P: WindowPolicy> ServerCore<P> {
         }
     }
 
-    /// Enqueues a `Session.Ping` on `session`.
+    /// Enqueues a `Session.Ping` on `session` stamped at [`MonoTime::ZERO`].
     pub fn send_ping(&mut self, session: ServerSessionId) -> bool {
+        self.send_ping_at(session, MonoTime::ZERO)
+    }
+
+    /// Enqueues a `Session.Ping` on `session`, recording `now` as its send timestamp.
+    pub fn send_ping_at(&mut self, session: ServerSessionId, now: MonoTime) -> bool {
         let Some(sess) = self.sessions.get_mut(&session) else {
             return false;
         };
@@ -2870,11 +2881,30 @@ impl<P: WindowPolicy> ServerCore<P> {
         let serial = sess.next_ping_serial;
         if sess.enqueue_ordinary(ObjectId::SESSION, Event::Ping { serial }, None) {
             sess.next_ping_serial = sess.next_ping_serial.saturating_add(1);
-            sess.pending_pings.push_back(serial);
+            sess.pending_pings.push_back(PendingPing {
+                serial,
+                sent_at: now,
+            });
             true
         } else {
             false
         }
+    }
+
+    /// Returns `(pending_count, oldest_age_ns)` for unacknowledged `Session.Ping`
+    /// probes on `session` relative to `now`, or `None` if `session` is unknown.
+    pub fn pending_ping_status(
+        &self,
+        session: ServerSessionId,
+        now: MonoTime,
+    ) -> Option<(usize, u64)> {
+        let sess = self.sessions.get(&session)?;
+        let count = sess.pending_pings.len();
+        let oldest_age_ns = sess
+            .pending_pings
+            .front()
+            .map_or(0, |p| now.as_nanos().saturating_sub(p.sent_at.as_nanos()));
+        Some((count, oldest_age_ns))
     }
 
     /// Returns `(session, surface)` pairs for live sessions with pending commits.
@@ -3543,4 +3573,122 @@ fn merge_damage_list(
         rect.apply_to(&mut merged);
     }
     damage_to_list(&merged)
+}
+
+#[cfg(test)]
+mod tests {
+    use kosmo_proto::{Direction, Message, PROTOCOL_MAJOR, decode_with_interface, encode_message};
+
+    use super::*;
+
+    fn encode_req(object: ObjectId, req: Request) -> Vec<u8> {
+        let mut buf = [0_u8; MAX_FRAME];
+        let len = encode_message(object, &Message::Request(req), &mut buf).unwrap();
+        buf[..len].to_vec()
+    }
+
+    fn decode_event(bytes: &[u8]) -> Event {
+        let (_, msg) =
+            decode_with_interface(bytes, InterfaceId::Session, 1, Direction::Event).unwrap();
+        match msg {
+            Message::Event(ev) => ev,
+            other => panic!("expected Event, got {other:?}"),
+        }
+    }
+
+    fn established_core() -> (ServerCore<NoopPolicy>, ServerSessionId) {
+        let cfg = ServerConfig::v0_default(Epoch::new(1));
+        let pt = PolicyTable::new(cfg.quotas).with_peer(PeerId(2), SessionRole::APPLICATION, None);
+        let mut core = ServerCore::new(cfg, 8, &[], pt, NoopPolicy).unwrap();
+        let sess = core.open_session(PeerId(2)).unwrap();
+        let hello = encode_req(
+            ObjectId::SESSION,
+            Request::Hello {
+                queued_before: 0,
+                major: PROTOCOL_MAJOR,
+                session_version: 1,
+            },
+        );
+        let step = core.send_request(sess, &hello, 0, 0);
+        assert!(!step.closed);
+        assert!(step.reply.is_some());
+        (core, sess)
+    }
+
+    #[test]
+    fn pending_ping_status_tracks_age_and_clears_on_pong() {
+        let (mut core, sess) = established_core();
+        assert_eq!(
+            core.pending_ping_status(ServerSessionId(999), MonoTime::from_nanos(100)),
+            None
+        );
+        assert_eq!(
+            core.pending_ping_status(sess, MonoTime::from_nanos(100)),
+            Some((0, 0))
+        );
+
+        assert!(core.send_ping_at(sess, MonoTime::from_nanos(1_000)));
+        let frame = core.pop_event(sess).expect("Ping frame");
+        let serial = match decode_event(&frame) {
+            Event::Ping { serial } => serial,
+            other => panic!("expected Ping, got {other:?}"),
+        };
+
+        assert_eq!(
+            core.pending_ping_status(sess, MonoTime::from_nanos(1_000)),
+            Some((1, 0))
+        );
+        assert_eq!(
+            core.pending_ping_status(sess, MonoTime::from_nanos(2_000_001_000)),
+            Some((1, 2_000_000_000))
+        );
+
+        let pong = encode_req(ObjectId::SESSION, Request::Pong { serial });
+        let step = core.send_request(sess, &pong, 0, 0);
+        assert!(!step.closed);
+        assert_eq!(
+            core.pending_ping_status(sess, MonoTime::from_nanos(2_500_000_000)),
+            Some((0, 0))
+        );
+    }
+
+    #[test]
+    fn pending_ping_status_reports_oldest_unanswered_ping() {
+        let (mut core, sess) = established_core();
+        assert!(core.send_ping_at(sess, MonoTime::from_nanos(10_000)));
+        let first_frame = core.pop_event(sess).expect("first Ping");
+        let first_serial = match decode_event(&first_frame) {
+            Event::Ping { serial } => serial,
+            other => panic!("expected Ping, got {other:?}"),
+        };
+
+        assert!(core.send_ping_at(sess, MonoTime::from_nanos(50_000)));
+        let _second_frame = core.pop_event(sess).expect("second Ping");
+
+        assert_eq!(
+            core.pending_ping_status(sess, MonoTime::from_nanos(100_000)),
+            Some((2, 90_000))
+        );
+
+        // Answering the oldest ping shifts oldest_age_ns to the second ping.
+        let pong = encode_req(
+            ObjectId::SESSION,
+            Request::Pong {
+                serial: first_serial,
+            },
+        );
+        let step = core.send_request(sess, &pong, 0, 0);
+        assert!(!step.closed);
+        assert_eq!(
+            core.pending_ping_status(sess, MonoTime::from_nanos(100_000)),
+            Some((1, 50_000))
+        );
+
+        // Backward-compatible send_ping stamps at MonoTime::ZERO.
+        assert!(core.send_ping(sess));
+        assert_eq!(
+            core.pending_ping_status(sess, MonoTime::from_nanos(100_000)),
+            Some((2, 50_000))
+        );
+    }
 }

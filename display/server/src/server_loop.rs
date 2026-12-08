@@ -15,8 +15,8 @@ use crate::input::{InputPipeline, PipelineAction};
 use crate::keymap::{DEFAULT_STOP_KEY, InputSettings, Keymap, KeymapError, host_us_keymap};
 use crate::ports::{
     CommitId, ConnId, CopySource, DeviceEpoch, DeviceError, DisplayCapabilities, DisplayDevice,
-    DisplayEvent, InputDevice, MAX_COMMIT_RECTS, OutputId, PanelPower, PixelFormatSet, Scanout,
-    ScanoutId, ScanoutRect, ServerHost, SessionTransport, StopError, StopPort, StopReport,
+    DisplayEvent, InputDevice, MAX_COMMIT_RECTS, OutputId, PanelPower, PeerId, PixelFormatSet,
+    Scanout, ScanoutId, ScanoutRect, ServerHost, SessionTransport, StopError, StopPort, StopReport,
     TransportError,
 };
 use crate::session::{
@@ -403,6 +403,39 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
     /// Number of retained client memory-object handles.
     pub fn buffer_memory_count(&self) -> usize {
         self.buffer_memories.len()
+    }
+
+    /// Optionally enqueues a `Session.Ping` stamped at `now` for `peer`, flushes
+    /// its outbound queue when connected, and returns `(sent, pending_count, oldest_age_ns)`.
+    /// Returns `None` if no session is registered for `peer`.
+    pub fn ping_peer<H>(
+        &mut self,
+        peer: PeerId,
+        now: MonoTime,
+        send: bool,
+        host: &mut H,
+    ) -> Option<(bool, usize, u64)>
+    where
+        H: ServerHost<Transport: SessionTransport<Memory = M>>,
+    {
+        let sess_id = self.core.session_by_peer(peer)?.id();
+        let sent = if send {
+            let ok = self.core.send_ping_at(sess_id, now);
+            if ok && let Some(&conn) = self.session_to_conn.get(&sess_id) {
+                let dead = self.flush_session_outbound(sess_id, conn, host.transport_mut());
+                if dead {
+                    self.core.close_session(sess_id);
+                    host.transport_mut().close(conn);
+                    self.connections.remove(&conn);
+                    self.session_to_conn.remove(&sess_id);
+                }
+            }
+            ok
+        } else {
+            false
+        };
+        let (pending_count, oldest_age_ns) = self.core.pending_ping_status(sess_id, now)?;
+        Some((sent, pending_count, oldest_age_ns))
     }
 
     /// Sets panel power on `output_index`, obeying `SB10` (`!panel_power` is a no-op).

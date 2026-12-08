@@ -26,6 +26,7 @@ const CMD_READ_BACK: u8 = 4;
 const CMD_STOP: u8 = 5;
 const CMD_QUERY_SESSION: u8 = 6;
 const CMD_GET_PROBES: u8 = 7;
+const CMD_PING_SESSION: u8 = 8;
 
 struct CliConfig {
     socket: String,
@@ -366,6 +367,41 @@ fn main() -> ExitCode {
                     if !write_all_retry(&mut ctrl_stream, &reply) {
                         return ExitCode::FAILURE;
                     }
+                }
+            }
+            CMD_PING_SESSION => {
+                let mut arg = [0_u8; 5];
+                if read_exact_or_eof(&mut ctrl_stream, &mut arg) != Some(true) {
+                    return ExitCode::FAILURE;
+                }
+                let peer = PeerId(u64::from(u32::from_le_bytes([
+                    arg[0], arg[1], arg[2], arg[3],
+                ])));
+                let send = match arg[4] {
+                    0 => false,
+                    1 => true,
+                    _ => return ExitCode::FAILURE,
+                };
+                let (found, sent, pending_count, oldest_age_ns) =
+                    match runner.ping_session(peer, send) {
+                        Some((sent, pending_count, oldest_age_ns)) => (
+                            1_u8,
+                            u8::from(sent),
+                            u32::try_from(pending_count).unwrap_or(u32::MAX),
+                            oldest_age_ns,
+                        ),
+                        None => (0_u8, 0_u8, 0_u32, 0_u64),
+                    };
+                if send {
+                    runner.host_mut().transport_mut().flush_all();
+                }
+                let mut reply = [0_u8; 14];
+                reply[0] = found;
+                reply[1] = sent;
+                reply[2..6].copy_from_slice(&pending_count.to_le_bytes());
+                reply[6..14].copy_from_slice(&oldest_age_ns.to_le_bytes());
+                if !write_all_retry(&mut ctrl_stream, &reply) {
+                    return ExitCode::FAILURE;
                 }
             }
             _ => return ExitCode::FAILURE,

@@ -1,0 +1,983 @@
+//! Shared cross-process test harness assembling `ShellClient` and real
+//! `kosmo-calc` clients against the step-mode `kosmo-server-headless` binary.
+
+#![allow(
+    dead_code,
+    reason = "shared harness helpers are used selectively by each integration test binary"
+)]
+
+use std::fmt::Write as _;
+use std::fs::remove_file;
+use std::io::{Read, Write};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use kosmo_calc::{Calculator, Jobs, main_surface, resources};
+use kosmo_sdk::kosmo_backend_display::DisplayBackend;
+use kosmo_sdk::kosmo_client::{
+    ClientEvent, ClientSession, DamageRectList, HostClientTransport, ObjectId, RawDamageRect,
+};
+use kosmo_sdk::kosmo_jobs::controllable::{ControllableBackend, Gate, Plan, Release};
+use kosmo_sdk::kosmo_jobs::{
+    EchoedVersions, ErrorClass, JobClock, JobLayer, OutcomeKind, Report, RequestReport, StopReason,
+};
+use kosmo_sdk::kosmo_platform::{Platform, SurfaceId, SurfacePort, WaitEnd};
+use kosmo_sdk::kosmo_types::{BufferDesc, MonoTime, PixelFormat};
+use kosmo_sdk::kosmo_ui::Shell;
+use kosmo_shell::ShellClient;
+
+pub const CMD_STEP: u8 = 1;
+pub const CMD_ADVANCE_TIME: u8 = 2;
+pub const CMD_INJECT_INPUT: u8 = 3;
+pub const CMD_READ_BACK: u8 = 4;
+pub const CMD_STOP: u8 = 5;
+pub const CMD_QUERY_SESSION: u8 = 6;
+pub const CMD_PING_SESSION: u8 = 8;
+
+pub const XRGB8888_FORMAT_CODE: u32 = 2;
+
+/// Server output width matching the calculator's main surface width.
+pub const OUTPUT_WIDTH: u32 = 480;
+/// Server output height matching the calculator's main surface height.
+pub const OUTPUT_HEIGHT: u32 = 200;
+/// Unresponsive liveness timeout in virtual nanoseconds (2 seconds).
+pub const UNRESPONSIVE_TIMEOUT_NS: u64 = 2_000_000_000;
+
+/// PeerId assigned to the first connection when it connects on `<sock>.shell` (`(1 << 1) | 1`).
+pub const SHELL_PEER_ID: u64 = 3;
+
+pub const HID_PAGE_KEYBOARD: u16 = 0x07;
+pub const HID_KEY_1: u16 = 0x001E;
+pub const HID_KEY_2: u16 = 0x001F;
+pub const HID_KEY_3: u16 = 0x0020;
+pub const HID_KEY_4: u16 = 0x0021;
+pub const HID_KEY_5: u16 = 0x0022;
+pub const HID_KEY_8: u16 = 0x0025;
+pub const HID_KEY_9: u16 = 0x0026;
+pub const HID_KEY_ENTER: u16 = 0x0028;
+pub const HID_KEY_EQUAL: u16 = 0x002E;
+pub const HID_KEY_F12: u16 = 0x0045;
+pub const HID_KEY_LEFT_SHIFT: u16 = 0x00E1;
+
+const MAX_SYNC_STEP_ROUNDS: usize = 50_000;
+
+static BINARY_PATH: OnceLock<PathBuf> = OnceLock::new();
+static SOCKET_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn repo_root() -> PathBuf {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    manifest
+        .parent()
+        .and_then(Path::parent)
+        .expect("workspace parent")
+        .to_path_buf()
+}
+
+fn headless_server_bin() -> &'static Path {
+    BINARY_PATH
+        .get_or_init(|| {
+            let root = repo_root();
+            let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
+            let display_manifest = root.join("display").join("Cargo.toml");
+            let status = Command::new(cargo)
+                .args([
+                    "build",
+                    "--offline",
+                    "--locked",
+                    "--bin",
+                    "kosmo-server-headless",
+                ])
+                .arg("--manifest-path")
+                .arg(&display_manifest)
+                .status()
+                .expect("spawn cargo build for kosmo-server-headless");
+            assert!(status.success(), "building kosmo-server-headless failed");
+            let target_dir = std::env::var_os("CARGO_TARGET_DIR")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| root.join("display").join("target"));
+            let bin = target_dir.join("debug").join("kosmo-server-headless");
+            assert!(bin.is_file(), "missing binary at {}", bin.display());
+            bin
+        })
+        .as_path()
+}
+
+fn relative_path(from: &Path, to: &Path) -> Option<PathBuf> {
+    use std::path::Component;
+    let from_comps: Vec<Component<'_>> = from.components().collect();
+    let to_comps: Vec<Component<'_>> = to.components().collect();
+    if from_comps.first() != to_comps.first() {
+        return None;
+    }
+    let common = from_comps
+        .iter()
+        .zip(to_comps.iter())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let mut rel = PathBuf::new();
+    for _ in common..from_comps.len() {
+        rel.push("..");
+    }
+    for comp in &to_comps[common..] {
+        rel.push(comp.as_os_str());
+    }
+    Some(rel)
+}
+
+fn socket_dir() -> PathBuf {
+    let target_tmp = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    let _ = std::fs::create_dir_all(&target_tmp);
+    let cwd = std::env::current_dir().ok();
+
+    let shortest_for = |dir: PathBuf| -> PathBuf {
+        if let Some(ref cwd) = cwd
+            && let Some(rel) = relative_path(cwd, &dir)
+            && rel.to_str().map_or(usize::MAX, str::len) < dir.to_str().map_or(usize::MAX, str::len)
+        {
+            return rel;
+        }
+        dir
+    };
+
+    let primary = shortest_for(target_tmp);
+    if primary.to_str().is_some_and(|s| s.len() <= 64) {
+        return primary;
+    }
+
+    let workspace_tmp = repo_root().join("desktop").join("target").join("tmp");
+    let _ = std::fs::create_dir_all(&workspace_tmp);
+    shortest_for(workspace_tmp)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SessionQuery {
+    pub is_closed: bool,
+    pub live_child_objects: u32,
+    pub live_connections: u32,
+    pub buffer_memory_count: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PingStatus {
+    pub found: bool,
+    pub sent: bool,
+    pub pending_count: u32,
+    pub oldest_age_ns: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ServerPixels {
+    pub width: u32,
+    pub height: u32,
+    pub stride: u32,
+    pub format_code: u32,
+    pub sha256: [u8; 32],
+}
+
+impl ServerPixels {
+    pub fn hex(&self) -> String {
+        assert_eq!(self.format_code, XRGB8888_FORMAT_CODE);
+        let mut hex = String::with_capacity(64);
+        for byte in self.sha256 {
+            let _ = write!(&mut hex, "{byte:02x}");
+        }
+        hex
+    }
+}
+
+pub struct ServerProcess {
+    child: Option<Child>,
+    pub sock_path: String,
+    pub shell_path: String,
+    ctrl_path: String,
+    ctrl: Option<UnixStream>,
+}
+
+impl ServerProcess {
+    pub fn spawn(width: u32, height: u32, epoch: u64) -> Self {
+        let seq = SOCKET_SEQ.fetch_add(1, Ordering::Relaxed);
+        let pid = std::process::id();
+        let dir = socket_dir();
+        let sock = dir.join(format!("k-sh-{pid}-{seq}.sock"));
+        let ctrl = dir.join(format!("k-sh-{pid}-{seq}.ctrl"));
+        let sock_path = sock.to_str().expect("utf8 sock path").to_owned();
+        let shell_path = format!("{sock_path}.shell");
+        let ctrl_path = ctrl.to_str().expect("utf8 ctrl path").to_owned();
+
+        assert!(
+            sock_path.len() < 100 && shell_path.len() < 100 && ctrl_path.len() < 100,
+            "Unix socket paths must stay below 100 bytes: {sock_path}, {shell_path}, {ctrl_path}"
+        );
+        let _ = remove_file(&sock_path);
+        let _ = remove_file(&shell_path);
+        let _ = remove_file(&ctrl_path);
+
+        let bin = headless_server_bin();
+        let child = Command::new(bin)
+            .args([
+                "--socket",
+                &sock_path,
+                "--control",
+                &ctrl_path,
+                "--width",
+                &width.to_string(),
+                "--height",
+                &height.to_string(),
+                "--epoch",
+                &epoch.to_string(),
+                "--format",
+                "xrgb8888",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn kosmo-server-headless");
+
+        let mut server = Self {
+            child: Some(child),
+            sock_path,
+            shell_path,
+            ctrl_path,
+            ctrl: None,
+        };
+
+        let mut ctrl_stream = None;
+        for _ in 0..5_000_000 {
+            match UnixStream::connect(&server.ctrl_path) {
+                Ok(s) => {
+                    ctrl_stream = Some(s);
+                    break;
+                }
+                Err(_) => {
+                    if let Some(child) = server.child.as_mut()
+                        && let Ok(Some(status)) = child.try_wait()
+                    {
+                        panic!("kosmo-server-headless exited prematurely: {status}");
+                    }
+                    std::thread::yield_now();
+                }
+            }
+        }
+        server.ctrl = Some(ctrl_stream.expect("timed out connecting to server control socket"));
+        server
+    }
+
+    fn ctrl_mut(&mut self) -> &mut UnixStream {
+        self.ctrl.as_mut().expect("control socket closed")
+    }
+
+    pub fn step_now(&mut self) -> (u64, u64) {
+        self.step_wait(0)
+    }
+
+    pub fn step_wait(&mut self, expected_client_msgs: u64) -> (u64, u64) {
+        let mut cmd = [0_u8; 9];
+        cmd[0] = CMD_STEP;
+        cmd[1..9].copy_from_slice(&expected_client_msgs.to_le_bytes());
+        self.ctrl_mut().write_all(&cmd).expect("write CMD_STEP");
+        let mut rep = [0_u8; 17];
+        self.ctrl_mut()
+            .read_exact(&mut rep)
+            .expect("read CMD_STEP reply");
+        assert_eq!(rep[0], 0);
+        let req_delta = u64::from_le_bytes(rep[1..9].try_into().unwrap());
+        let evt_delta = u64::from_le_bytes(rep[9..17].try_into().unwrap());
+        (req_delta, evt_delta)
+    }
+
+    pub fn advance_time(&mut self, target_ns: u64) {
+        let mut cmd = [0_u8; 9];
+        cmd[0] = CMD_ADVANCE_TIME;
+        cmd[1..9].copy_from_slice(&target_ns.to_le_bytes());
+        self.ctrl_mut()
+            .write_all(&cmd)
+            .expect("write CMD_ADVANCE_TIME");
+        let mut rep = [0_u8; 1];
+        self.ctrl_mut()
+            .read_exact(&mut rep)
+            .expect("read CMD_ADVANCE_TIME reply");
+        assert_eq!(rep[0], 0);
+    }
+
+    pub fn inject_key(&mut self, instance: u32, time_ns: u64, page: u16, id: u16, pressed: bool) {
+        let mut cmd = [0_u8; 19];
+        cmd[0] = CMD_INJECT_INPUT;
+        cmd[1..5].copy_from_slice(&instance.to_le_bytes());
+        cmd[5..13].copy_from_slice(&time_ns.to_le_bytes());
+        cmd[13] = 0;
+        cmd[14..16].copy_from_slice(&page.to_le_bytes());
+        cmd[16..18].copy_from_slice(&id.to_le_bytes());
+        cmd[18] = u8::from(pressed);
+        self.ctrl_mut()
+            .write_all(&cmd)
+            .expect("write CMD_INJECT_INPUT key");
+        let mut rep = [0_u8; 1];
+        self.ctrl_mut()
+            .read_exact(&mut rep)
+            .expect("read CMD_INJECT_INPUT reply");
+        assert_eq!(rep[0], 0);
+    }
+
+    pub fn inject_packet_end(&mut self, instance: u32, time_ns: u64) {
+        let mut cmd = [0_u8; 14];
+        cmd[0] = CMD_INJECT_INPUT;
+        cmd[1..5].copy_from_slice(&instance.to_le_bytes());
+        cmd[5..13].copy_from_slice(&time_ns.to_le_bytes());
+        cmd[13] = 1;
+        self.ctrl_mut()
+            .write_all(&cmd)
+            .expect("write CMD_INJECT_INPUT packet_end");
+        let mut rep = [0_u8; 1];
+        self.ctrl_mut()
+            .read_exact(&mut rep)
+            .expect("read CMD_INJECT_INPUT reply");
+        assert_eq!(rep[0], 0);
+    }
+
+    pub fn read_back(&mut self, display_idx: u32, output_id: u32) -> Option<ServerPixels> {
+        let mut cmd = [0_u8; 9];
+        cmd[0] = CMD_READ_BACK;
+        cmd[1..5].copy_from_slice(&display_idx.to_le_bytes());
+        cmd[5..9].copy_from_slice(&output_id.to_le_bytes());
+        self.ctrl_mut()
+            .write_all(&cmd)
+            .expect("write CMD_READ_BACK");
+        let mut tag = [0_u8; 1];
+        self.ctrl_mut()
+            .read_exact(&mut tag)
+            .expect("read CMD_READ_BACK tag");
+        if tag[0] == 0 {
+            return None;
+        }
+        assert_eq!(tag[0], 1);
+        let mut body = [0_u8; 48];
+        self.ctrl_mut()
+            .read_exact(&mut body)
+            .expect("read CMD_READ_BACK body");
+        Some(ServerPixels {
+            width: u32::from_le_bytes(body[0..4].try_into().unwrap()),
+            height: u32::from_le_bytes(body[4..8].try_into().unwrap()),
+            stride: u32::from_le_bytes(body[8..12].try_into().unwrap()),
+            format_code: u32::from_le_bytes(body[12..16].try_into().unwrap()),
+            sha256: body[16..48].try_into().unwrap(),
+        })
+    }
+
+    pub fn query_session(&mut self, peer_id: u64) -> SessionQuery {
+        let mut cmd = [0_u8; 9];
+        cmd[0] = CMD_QUERY_SESSION;
+        cmd[1..9].copy_from_slice(&peer_id.to_le_bytes());
+        self.ctrl_mut()
+            .write_all(&cmd)
+            .expect("write CMD_QUERY_SESSION");
+        let mut rep = [0_u8; 13];
+        self.ctrl_mut()
+            .read_exact(&mut rep)
+            .expect("read CMD_QUERY_SESSION reply");
+        SessionQuery {
+            is_closed: rep[0] != 0,
+            live_child_objects: u32::from_le_bytes(rep[1..5].try_into().unwrap()),
+            live_connections: u32::from_le_bytes(rep[5..9].try_into().unwrap()),
+            buffer_memory_count: u32::from_le_bytes(rep[9..13].try_into().unwrap()),
+        }
+    }
+
+    pub fn ping_session(&mut self, peer_id: u32, send: bool) -> PingStatus {
+        let mut cmd = [0_u8; 6];
+        cmd[0] = CMD_PING_SESSION;
+        cmd[1..5].copy_from_slice(&peer_id.to_le_bytes());
+        cmd[5] = u8::from(send);
+        self.ctrl_mut()
+            .write_all(&cmd)
+            .expect("write CMD_PING_SESSION");
+        let mut rep = [0_u8; 14];
+        self.ctrl_mut()
+            .read_exact(&mut rep)
+            .expect("read CMD_PING_SESSION reply");
+        PingStatus {
+            found: rep[0] != 0,
+            sent: rep[1] != 0,
+            pending_count: u32::from_le_bytes(rep[2..6].try_into().unwrap()),
+            oldest_age_ns: u64::from_le_bytes(rep[6..14].try_into().unwrap()),
+        }
+    }
+
+    pub fn stop(&mut self) -> ExitStatus {
+        let _ = self.ctrl_mut().write_all(&[CMD_STOP]);
+        let mut rep = [0_u8; 1];
+        let _ = self.ctrl_mut().read_exact(&mut rep);
+        self.ctrl = None;
+        let mut child = self.child.take().expect("child present");
+        child.wait().expect("wait child exit")
+    }
+}
+
+impl Drop for ServerProcess {
+    fn drop(&mut self) {
+        self.ctrl = None;
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        let _ = remove_file(&self.sock_path);
+        let _ = remove_file(&self.shell_path);
+        let _ = remove_file(&self.ctrl_path);
+    }
+}
+
+pub fn connect_sync_transport(
+    path: &str,
+    server: &Arc<Mutex<ServerProcess>>,
+) -> HostClientTransport {
+    let mut transport =
+        HostClientTransport::connect(path, || MonoTime::from_nanos(0)).expect("connect transport");
+    let srv_hook = Arc::clone(server);
+    transport.set_step_hook(move || {
+        let mut srv = srv_hook.lock().unwrap();
+        for _ in 0..MAX_SYNC_STEP_ROUNDS {
+            let (reqs, _) = srv.step_now();
+            if reqs > 0 {
+                return;
+            }
+            std::thread::yield_now();
+        }
+        panic!("step_hook did not observe server processing synchronous call");
+    });
+    transport
+}
+
+pub fn connect_shell(
+    server: &Arc<Mutex<ServerProcess>>,
+    shell_path: &str,
+) -> ShellClient<HostClientTransport> {
+    let transport = connect_sync_transport(shell_path, server);
+    let mut shell = ShellClient::connect(transport, None).expect("connect ShellClient");
+    drive_shell_commit_released(server, &mut shell);
+    shell
+}
+
+pub fn drive_shell_commit_released(
+    server: &Arc<Mutex<ServerProcess>>,
+    shell: &mut ShellClient<HostClientTransport>,
+) {
+    for _ in 0..MAX_SYNC_STEP_ROUNDS {
+        let _ = server.lock().unwrap().step_now();
+        let _ = shell.poll_events().expect("shell poll_events");
+        if shell.is_commit_released() {
+            return;
+        }
+        std::thread::yield_now();
+    }
+    panic!("shell commit was not released within step limit");
+}
+
+pub fn sync_shell_and_commit(
+    server: &Arc<Mutex<ServerProcess>>,
+    shell: &mut ShellClient<HostClientTransport>,
+) {
+    let _ = shell.poll_events().expect("shell poll_events");
+    let mut committed = false;
+    for _ in 0..MAX_SYNC_STEP_ROUNDS {
+        if shell
+            .render_and_commit(None)
+            .expect("shell render_and_commit")
+        {
+            committed = true;
+            break;
+        }
+        let _ = server.lock().unwrap().step_now();
+        let _ = shell.poll_events().expect("shell poll_events");
+        std::thread::yield_now();
+    }
+    assert!(committed, "shell could not obtain a free buffer to commit");
+    drive_shell_commit_released(server, shell);
+}
+
+struct NoTimeLimits;
+
+impl JobClock for NoTimeLimits {
+    fn now(&mut self) -> u64 {
+        0
+    }
+
+    fn fork(&self) -> Box<dyn JobClock> {
+        Box::new(NoTimeLimits)
+    }
+}
+
+pub fn reporting(line: &str) -> Plan {
+    let fields: Vec<&str> = line.split('\t').collect();
+    let version = |at: usize| -> u64 {
+        fields
+            .get(at)
+            .and_then(|field| field.parse::<u64>().ok())
+            .unwrap_or_else(|| panic!("{line:?} missing version at field {at}"))
+    };
+    let echoed = EchoedVersions::new(version(1), version(2), version(3));
+    let report = RequestReport::new(
+        OutcomeKind::Value,
+        ErrorClass::NoError,
+        Some(format!("{line}\n").into_bytes()),
+        echoed,
+    );
+    Plan::new().request(report)
+}
+
+pub fn gated_plan(line: &str) -> Plan {
+    reporting(line).gate(Gate::Between(0), Release::Manual)
+}
+
+pub struct CalcClient {
+    pub backend: DisplayBackend<HostClientTransport>,
+    pub shell: Shell<Calculator<ControllableBackend>>,
+    pub surface: SurfaceId,
+    pub clock_ns: Arc<AtomicU64>,
+    pub cancel_signal: Arc<AtomicUsize>,
+    pub record_lines: Vec<String>,
+    applied_reports: usize,
+    sync_mode: Arc<AtomicBool>,
+}
+
+impl CalcClient {
+    pub fn connect(server: &Arc<Mutex<ServerProcess>>, sock_path: &str, plans: Vec<Plan>) -> Self {
+        let clock_ns = Arc::new(AtomicU64::new(0));
+        let transport_clock = Arc::clone(&clock_ns);
+        let mut transport = HostClientTransport::connect(sock_path, move || {
+            MonoTime::from_nanos(transport_clock.load(Ordering::Relaxed))
+        })
+        .expect("connect calculator HostClientTransport");
+
+        let cancel_signal = Arc::new(AtomicUsize::new(0));
+        let signal_cb = Arc::clone(&cancel_signal);
+        transport.set_cancel_handler(move |_scope| {
+            signal_cb.fetch_add(1, Ordering::Release);
+        });
+
+        let sync_mode = Arc::new(AtomicBool::new(true));
+        let srv_hook = Arc::clone(server);
+        let sync_flag = Arc::clone(&sync_mode);
+        transport.set_step_hook(move || {
+            if sync_flag.load(Ordering::Acquire) {
+                let mut srv = srv_hook.lock().unwrap();
+                for _ in 0..MAX_SYNC_STEP_ROUNDS {
+                    let (reqs, _) = srv.step_now();
+                    if reqs > 0 {
+                        return;
+                    }
+                    std::thread::yield_now();
+                }
+                panic!("calculator step_hook did not observe server processing synchronous call");
+            }
+        });
+
+        let mut backend = DisplayBackend::from_transport_with_virtual_clock(
+            transport,
+            Arc::clone(&clock_ns),
+            resources(),
+        )
+        .expect("DisplayBackend::from_transport_with_virtual_clock");
+
+        let surface = backend
+            .create_surface(main_surface().expect("main surface"))
+            .expect("create_surface");
+
+        sync_mode.store(false, Ordering::Release);
+
+        let mut job_backend = ControllableBackend::new();
+        for (order, plan) in plans.into_iter().enumerate() {
+            job_backend.plan(order, plan);
+        }
+        let layer = JobLayer::new(job_backend, Box::new(NoTimeLimits));
+        let jobs = Jobs::with_cancel_signal(layer, Arc::clone(&cancel_signal))
+            .expect("Jobs::with_cancel_signal");
+        let shell = Shell::new(Calculator::new(jobs.session()), jobs);
+
+        Self {
+            backend,
+            shell,
+            surface,
+            clock_ns,
+            cancel_signal,
+            record_lines: Vec::new(),
+            applied_reports: 0,
+            sync_mode,
+        }
+    }
+
+    pub fn messages_sent(&self) -> u64 {
+        self.backend.session().transport().messages_sent()
+    }
+
+    pub fn set_clock(&self, ns: u64) {
+        self.clock_ns.store(ns, Ordering::Relaxed);
+    }
+
+    pub fn has_pending_work(&self) -> bool {
+        self.shell.has_receipts()
+            || self.shell.port().layer().backend().sent().len() > self.applied_reports
+            || self.cancel_signal.load(Ordering::Acquire) > 0
+    }
+
+    pub fn step_round(&mut self) -> bool {
+        let msgs_before = self.messages_sent();
+        self.applied_reports = self.shell.port().layer().backend().sent().len();
+        let deadline = self.shell.next_deadline();
+        let end = self
+            .shell
+            .run_round(&mut self.backend, deadline)
+            .expect("shell.run_round");
+        self.record_lines
+            .extend(end.output.record.lines().iter().cloned());
+        let msgs_after = self.messages_sent();
+        end.wait != WaitEnd::Idle
+            || !end.output.frames.is_empty()
+            || msgs_after != msgs_before
+            || self.has_pending_work()
+    }
+
+    pub fn release_gate(&mut self, job_order: usize, gate: Gate) {
+        self.shell
+            .port_mut()
+            .layer_mut()
+            .controllable()
+            .release(job_order, gate);
+    }
+
+    pub fn was_cancelled(&self, job_order: usize) -> bool {
+        self.shell.port().layer().backend().was_cancelled(job_order)
+    }
+
+    pub fn finished_reports(&self) -> Vec<(usize, Option<StopReason>)> {
+        self.shell
+            .port()
+            .layer()
+            .backend()
+            .sent()
+            .iter()
+            .filter_map(|r| match r {
+                Report::Finished(end) => Some((end.requests().len(), end.stop())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub fn input_line_record(&self) -> String {
+        self.shell
+            .app()
+            .record()
+            .into_iter()
+            .find(|line| line.starts_with("input "))
+            .expect("calculator record has input line")
+    }
+
+    pub fn result_record(&self) -> String {
+        self.shell
+            .app()
+            .record()
+            .into_iter()
+            .find(|line| line.starts_with("result "))
+            .expect("calculator record has result line")
+    }
+
+    pub fn shutdown_cleanly(&mut self) {
+        self.sync_mode.store(true, Ordering::Release);
+        let _ = self.backend.destroy_surface(self.surface);
+        let _ = self.backend.shutdown();
+        self.sync_mode.store(false, Ordering::Release);
+    }
+}
+
+/// Fault-injectable minimal display client that can delay `CreateAppView`,
+/// commit deterministic frames, freeze its event loop (stopping `Pong` replies),
+/// and disconnect cleanly.
+pub struct FaultClient {
+    pub session: ClientSession<HostClientTransport>,
+    pub surface: Option<ObjectId>,
+    pub view: Option<ObjectId>,
+    pub buffer: Option<ObjectId>,
+    pub commit_seq: Option<u64>,
+    pub released_seq: Option<u64>,
+}
+
+impl FaultClient {
+    /// Connects and completes `Hello` while delaying `CreateAppView` (leaves app `Starting`).
+    pub fn connect_delayed_view(server: &Arc<Mutex<ServerProcess>>, sock_path: &str) -> Self {
+        let transport = connect_sync_transport(sock_path, server);
+        let session = ClientSession::connect(transport, 1, None).expect("fault client Hello");
+        assert_eq!(session.welcome().has_shell_manager(), None);
+        Self {
+            session,
+            surface: None,
+            view: None,
+            buffer: None,
+            commit_seq: None,
+            released_seq: None,
+        }
+    }
+
+    /// Lifts the view-creation delay, allocates a buffer with a deterministic pattern,
+    /// and commits the first frame.
+    pub fn create_view_and_commit(&mut self, width: u32, height: u32, rgb: [u8; 3]) {
+        let surface = self.session.create_surface(None).expect("fault surface");
+        let view = self
+            .session
+            .create_app_view(surface, None)
+            .expect("fault app view");
+        let desc = BufferDesc::new(width, height, width * 4, PixelFormat::Rgba8Premul).unwrap();
+        let buffer = self
+            .session
+            .create_buffer(desc, None)
+            .expect("fault buffer");
+        {
+            let pixels = self
+                .session
+                .buffer_pixels_mut(buffer)
+                .expect("fault pixels");
+            for y in 0..height {
+                for x in 0..width {
+                    let off = ((y * width + x) * 4) as usize;
+                    let border = x < 4 || x >= width - 4 || y < 4 || y >= height - 4;
+                    if border {
+                        pixels[off] = rgb[0].saturating_sub(24);
+                        pixels[off + 1] = rgb[1].saturating_sub(24);
+                        pixels[off + 2] = rgb[2].saturating_sub(24);
+                        pixels[off + 3] = 255;
+                    } else {
+                        pixels[off] = rgb[0];
+                        pixels[off + 1] = rgb[1];
+                        pixels[off + 2] = rgb[2];
+                        pixels[off + 3] = 255;
+                    }
+                }
+            }
+        }
+        let mut damage = DamageRectList::new();
+        damage
+            .push(RawDamageRect::new(0, 0, width, height))
+            .unwrap();
+        let seq = self
+            .session
+            .commit(surface, buffer, damage)
+            .expect("fault commit");
+        self.surface = Some(surface);
+        self.view = Some(view);
+        self.buffer = Some(buffer);
+        self.commit_seq = Some(seq);
+    }
+
+    pub fn messages_sent(&self) -> u64 {
+        self.session.transport().messages_sent()
+    }
+
+    /// Drains inbound events (automatically answering `Session.Ping` with `Session.Pong`).
+    /// Calling this is skipped while the client is frozen.
+    pub fn drain(&mut self) -> bool {
+        let before = self.messages_sent();
+        let _ = self.session.drain_events();
+        assert!(
+            !self.session.has_shell_events(),
+            "fault application client must never receive shell extension events"
+        );
+        let mut got_any = false;
+        while let Some(ev) = self.session.pop_event() {
+            got_any = true;
+            if let ClientEvent::BufferReleased { commit_seq, .. } = ev {
+                self.released_seq = Some(match self.released_seq {
+                    Some(prev) => prev.max(commit_seq),
+                    None => commit_seq,
+                });
+            }
+        }
+        got_any || self.messages_sent() != before
+    }
+
+    pub fn is_commit_released(&self) -> bool {
+        match (self.commit_seq, self.released_seq) {
+            (Some(c), Some(r)) => r >= c,
+            (None, _) => true,
+            (Some(_), None) => false,
+        }
+    }
+}
+
+/// Drives the server, optional live shell, and all live calculator clients until
+/// every message is processed, every calculator round is idle, and the shell (if
+/// live) has rendered and received `Buffer.Released` for the latest state.
+pub fn drive_quiescent(
+    server: &Arc<Mutex<ServerProcess>>,
+    mut shell: Option<&mut ShellClient<HostClientTransport>>,
+    calcs: &mut [&mut CalcClient],
+    extra_sent_msgs: u64,
+) {
+    let mut shell_dirty = false;
+    for _ in 0..2048 {
+        let shell_msgs = shell
+            .as_ref()
+            .map_or(0, |s| s.session().transport().messages_sent());
+        let calc_msgs: u64 = calcs.iter().map(|c| c.messages_sent()).sum();
+        let total_msgs = extra_sent_msgs + shell_msgs + calc_msgs;
+
+        let (req_delta, evt_delta) = server.lock().unwrap().step_wait(total_msgs);
+        let mut any_progress = req_delta > 0 || evt_delta > 0;
+
+        for calc in calcs.iter_mut() {
+            if calc.step_round() {
+                any_progress = true;
+            }
+        }
+
+        if let Some(sh) = shell.as_deref_mut() {
+            let events = sh.poll_events().expect("shell poll_events");
+            if events > 0 {
+                shell_dirty = true;
+                any_progress = true;
+            }
+            if shell_dirty && sh.render_and_commit(None).expect("shell render_and_commit") {
+                shell_dirty = false;
+                any_progress = true;
+            }
+            if !sh.is_commit_released() {
+                any_progress = true;
+            }
+        }
+
+        let shell_msgs_after = shell
+            .as_ref()
+            .map_or(0, |s| s.session().transport().messages_sent());
+        let calc_msgs_after: u64 = calcs.iter().map(|c| c.messages_sent()).sum();
+        if shell_msgs_after != shell_msgs || calc_msgs_after != calc_msgs {
+            any_progress = true;
+        }
+
+        if !any_progress && !shell_dirty {
+            return;
+        }
+    }
+    panic!("server, shell, and calculators did not reach quiescence within 2048 rounds");
+}
+
+pub fn inject_key_packet(
+    server: &Arc<Mutex<ServerProcess>>,
+    shell: Option<&mut ShellClient<HostClientTransport>>,
+    calcs: &mut [&mut CalcClient],
+    extra_sent_msgs: u64,
+    time_ns: u64,
+    keys: &[(u16, u16, bool)],
+) {
+    {
+        let mut srv = server.lock().unwrap();
+        srv.advance_time(time_ns);
+        for &(page, id, pressed) in keys {
+            srv.inject_key(0, time_ns, page, id, pressed);
+        }
+        srv.inject_packet_end(0, time_ns);
+    }
+    for calc in calcs.iter() {
+        calc.set_clock(time_ns);
+    }
+    drive_quiescent(server, shell, calcs, extra_sent_msgs);
+}
+
+/// Injects a short ASCII expression (`0`–`9`, `+`, `*`) and optionally `Execute` (`Enter`).
+pub fn type_expression(
+    server: &Arc<Mutex<ServerProcess>>,
+    mut shell: Option<&mut ShellClient<HostClientTransport>>,
+    calcs: &mut [&mut CalcClient],
+    extra_sent_msgs: u64,
+    mut time_ns: u64,
+    expr: &str,
+    execute: bool,
+) -> u64 {
+    let mut seq: Vec<(u16, bool)> = Vec::new();
+    for ch in expr.chars() {
+        match ch {
+            '1' => {
+                seq.push((HID_KEY_1, true));
+                seq.push((HID_KEY_1, false));
+            }
+            '2' => {
+                seq.push((HID_KEY_2, true));
+                seq.push((HID_KEY_2, false));
+            }
+            '3' => {
+                seq.push((HID_KEY_3, true));
+                seq.push((HID_KEY_3, false));
+            }
+            '4' => {
+                seq.push((HID_KEY_4, true));
+                seq.push((HID_KEY_4, false));
+            }
+            '5' => {
+                seq.push((HID_KEY_5, true));
+                seq.push((HID_KEY_5, false));
+            }
+            '9' => {
+                seq.push((HID_KEY_9, true));
+                seq.push((HID_KEY_9, false));
+            }
+            '+' => {
+                seq.push((HID_KEY_LEFT_SHIFT, true));
+                seq.push((HID_KEY_EQUAL, true));
+                seq.push((HID_KEY_EQUAL, false));
+                seq.push((HID_KEY_LEFT_SHIFT, false));
+            }
+            '*' => {
+                seq.push((HID_KEY_LEFT_SHIFT, true));
+                seq.push((HID_KEY_8, true));
+                seq.push((HID_KEY_8, false));
+                seq.push((HID_KEY_LEFT_SHIFT, false));
+            }
+            other => panic!("unsupported test character {other:?}"),
+        }
+    }
+    if execute {
+        seq.push((HID_KEY_ENTER, true));
+        seq.push((HID_KEY_ENTER, false));
+    }
+
+    for (usage, pressed) in seq {
+        time_ns += 500_000;
+        inject_key_packet(
+            server,
+            shell.as_deref_mut(),
+            calcs,
+            extra_sent_msgs,
+            time_ns,
+            &[(HID_PAGE_KEYBOARD, usage, pressed)],
+        );
+    }
+    time_ns
+}
+
+pub fn inject_stop_key_f12(
+    server: &Arc<Mutex<ServerProcess>>,
+    mut shell: Option<&mut ShellClient<HostClientTransport>>,
+    calcs: &mut [&mut CalcClient],
+    extra_sent_msgs: u64,
+    mut time_ns: u64,
+) -> u64 {
+    time_ns += 500_000;
+    inject_key_packet(
+        server,
+        shell.as_deref_mut(),
+        calcs,
+        extra_sent_msgs,
+        time_ns,
+        &[(HID_PAGE_KEYBOARD, HID_KEY_F12, true)],
+    );
+    time_ns += 500_000;
+    inject_key_packet(
+        server,
+        shell,
+        calcs,
+        extra_sent_msgs,
+        time_ns,
+        &[(HID_PAGE_KEYBOARD, HID_KEY_F12, false)],
+    );
+    time_ns
+}

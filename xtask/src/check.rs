@@ -54,7 +54,10 @@ pub const PROBE_PASSES: [(&str, &str); 3] = [
         "framework",
         "kosmo-testkit/call-probes,kosmo-render/call-probes,kosmo-text/call-probes,kosmo-client/call-probes,kosmo-ui/call-probes,kosmo-backend-headless/test-hooks,kosmo-backend-headless/call-probes,kosmo-backend-display/call-probes,kosmo-sdk/call-probes",
     ),
-    ("desktop", "kosmo-calc/call-probes,kosmo-calc/test-hooks"),
+    (
+        "desktop",
+        "kosmo-calc/call-probes,kosmo-calc/test-hooks,kosmo/call-probes,kosmo/test-hooks",
+    ),
 ];
 
 /// The workspaces that the clippy step lints once more without one of
@@ -687,7 +690,12 @@ mod tests {
     ];
 
     /// The features that `PROBE_PASSES` turns on for the desktop.
-    const DESKTOP_PROBE_FEATURES: [&str; 2] = ["kosmo-calc/call-probes", "kosmo-calc/test-hooks"];
+    const DESKTOP_PROBE_FEATURES: [&str; 4] = [
+        "kosmo-calc/call-probes",
+        "kosmo-calc/test-hooks",
+        "kosmo/call-probes",
+        "kosmo/test-hooks",
+    ];
 
     #[test]
     fn clippy_and_test_build_the_test_hooks_and_the_call_probes_in_passes_of_their_own() {

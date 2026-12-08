@@ -66,8 +66,8 @@ pub mod runtime;
 pub mod view;
 
 pub use model::{
-    AppEntry, AppLifecycleState, DEFAULT_STATUS_BAR_HEIGHT, ShellState, StatusPresentation,
-    clamped_status_bar_height,
+    AppEntry, AppLifecycleState, DEFAULT_STATUS_BAR_HEIGHT, ShellAction, ShellActionOutcome,
+    ShellPanelMode, ShellState, StatusPresentation, clamped_status_bar_height, stop_outcome_label,
 };
 pub use runtime::{ShellClient, ShellError};
 pub use view::ShellRenderer;
@@ -81,8 +81,8 @@ mod tests {
     use kosmo_sdk::kosmo_types::MonoTime;
 
     use crate::{
-        AppLifecycleState, DEFAULT_STATUS_BAR_HEIGHT, ShellClient, ShellError, ShellRenderer,
-        ShellState, StatusPresentation,
+        AppLifecycleState, DEFAULT_STATUS_BAR_HEIGHT, ShellAction, ShellActionOutcome, ShellClient,
+        ShellError, ShellPanelMode, ShellRenderer, ShellState, StatusPresentation,
     };
 
     fn welcome_frame(width: u32, height: u32, include_shell_manager: bool) -> Vec<u8> {
@@ -254,13 +254,17 @@ mod tests {
             state.app("calc").map(|e| e.state),
             Some(AppLifecycleState::Exited)
         );
-        assert_eq!(state.status_text(), "kosmo | exited calc | ready");
+        assert_eq!(
+            state.status_text(),
+            "kosmo | exited calc | ready | stop#9=accepted"
+        );
         assert_eq!(
             state.record(),
             vec![
                 "surface 320x24",
                 "active view=none session=none focus_gen=2",
-                "status kosmo | exited calc | ready",
+                "status kosmo | exited calc | ready | stop#9=accepted",
+                "stop id=9 outcome=accepted",
                 "apps 1",
                 "app calc state=exited view=none session=2",
             ]
@@ -486,5 +490,289 @@ mod tests {
         assert_eq!(processed, 1);
         assert_eq!(shell.state().surface_width(), 320);
         assert_eq!(shell.state().surface_height(), 32);
+    }
+
+    #[test]
+    fn entry_menu_actions_select_switch_and_stop_deterministically() {
+        let mut state = ShellState::new(320, 240);
+        // Idle actions are no-ops.
+        assert_eq!(
+            state.handle_action(ShellAction::ConfirmSwitch),
+            ShellActionOutcome::None
+        );
+        assert_eq!(
+            state.handle_action(ShellAction::ConfirmStop),
+            ShellActionOutcome::None
+        );
+
+        state.register_launch("calc-1");
+        state.apply_extension_event(ShellExtensionEvent::ViewAppeared {
+            view_id: 10,
+            session_id: 2,
+            role: ShellViewRole::Application,
+        });
+        state.register_launch("calc-2");
+        state.apply_extension_event(ShellExtensionEvent::ViewAppeared {
+            view_id: 20,
+            session_id: 4,
+            role: ShellViewRole::Application,
+        });
+        state.apply_extension_event(ShellExtensionEvent::ActiveViewChanged {
+            view_id: 20,
+            session_id: 4,
+            focus_gen: 2,
+        });
+
+        // Idle + no stop keeps legacy record format unchanged.
+        assert_eq!(state.panel_mode(), &ShellPanelMode::Idle);
+        assert_eq!(
+            state.status_text(),
+            "kosmo | calc-2 [running] view=20 gen=2"
+        );
+        assert!(!state.record().iter().any(|l| l.starts_with("panel ")));
+        assert!(!state.record().iter().any(|l| l.starts_with("stop ")));
+
+        // OpenMenu defaults to active app (calc-2).
+        assert_eq!(
+            state.handle_action(ShellAction::OpenMenu),
+            ShellActionOutcome::None
+        );
+        assert_eq!(
+            state.panel_mode(),
+            &ShellPanelMode::EntryMenu {
+                selected_app: Some("calc-2".to_owned()),
+            }
+        );
+        assert!(state.status_text().contains("menu[target=calc-2]"));
+        assert!(
+            state
+                .record()
+                .iter()
+                .any(|l| l == "panel menu target=calc-2")
+        );
+
+        // SelectNext wraps in BTreeMap order to calc-1; SelectPrev returns to calc-2.
+        state.handle_action(ShellAction::SelectNext);
+        assert_eq!(
+            state.panel_mode(),
+            &ShellPanelMode::EntryMenu {
+                selected_app: Some("calc-1".to_owned()),
+            }
+        );
+        state.handle_action(ShellAction::SelectPrev);
+        assert_eq!(
+            state.panel_mode(),
+            &ShellPanelMode::EntryMenu {
+                selected_app: Some("calc-2".to_owned()),
+            }
+        );
+
+        // SelectApp picks calc-1 and ConfirmSwitch returns ActivateView + returns to Idle.
+        state.handle_action(ShellAction::SelectApp("calc-1".to_owned()));
+        assert_eq!(
+            state.handle_action(ShellAction::ConfirmSwitch),
+            ShellActionOutcome::ActivateView {
+                app_id: "calc-1".to_owned(),
+                view_id: 10,
+            }
+        );
+        assert_eq!(state.panel_mode(), &ShellPanelMode::Idle);
+
+        // ConfirmStop returns target session_id, or 0 when session is unknown.
+        state.handle_action(ShellAction::OpenMenu);
+        assert_eq!(
+            state.handle_action(ShellAction::ConfirmStop),
+            ShellActionOutcome::RequestStop {
+                app_id: "calc-2".to_owned(),
+                session_id: 4,
+            }
+        );
+        assert_eq!(state.panel_mode(), &ShellPanelMode::Idle);
+
+        state.register_launch("calc-3");
+        state.handle_action(ShellAction::OpenMenu);
+        state.handle_action(ShellAction::SelectApp("calc-3".to_owned()));
+        assert_eq!(
+            state.handle_action(ShellAction::ConfirmStop),
+            ShellActionOutcome::RequestStop {
+                app_id: "calc-3".to_owned(),
+                session_id: 0,
+            }
+        );
+
+        state.handle_action(ShellAction::OpenMenu);
+        state.handle_action(ShellAction::CloseMenu);
+        assert_eq!(state.panel_mode(), &ShellPanelMode::Idle);
+    }
+
+    #[test]
+    fn report_liveness_transitions_running_and_unresponsive_only() {
+        let mut state = ShellState::new(320, 240);
+        assert!(!state.report_liveness("missing", false));
+
+        // Starting must never be marked Unresponsive.
+        state.register_launch("app1");
+        assert!(!state.report_liveness("app1", false));
+        assert!(!state.report_liveness("app1", true));
+        assert_eq!(
+            state.app("app1").map(|e| e.state),
+            Some(AppLifecycleState::Starting)
+        );
+
+        // Running <-> Unresponsive transitions are deterministic and idempotent.
+        state.apply_extension_event(ShellExtensionEvent::ViewAppeared {
+            view_id: 2,
+            session_id: 2,
+            role: ShellViewRole::Application,
+        });
+        assert!(!state.report_liveness("app1", true));
+        assert!(state.report_liveness("app1", false));
+        assert_eq!(
+            state.app("app1").map(|e| e.state),
+            Some(AppLifecycleState::Unresponsive)
+        );
+        assert!(!state.report_liveness("app1", false));
+        assert!(state.report_liveness("app1", true));
+        assert_eq!(
+            state.app("app1").map(|e| e.state),
+            Some(AppLifecycleState::Running)
+        );
+
+        // Exited must never be mutated by liveness reports.
+        state.apply_extension_event(ShellExtensionEvent::ViewDisappeared {
+            view_id: 2,
+            session_id: 2,
+        });
+        assert!(!state.report_liveness("app1", false));
+        assert!(!state.report_liveness("app1", true));
+        assert_eq!(
+            state.app("app1").map(|e| e.state),
+            Some(AppLifecycleState::Exited)
+        );
+    }
+
+    #[test]
+    fn stop_feedback_formatting_and_renderer_distinguish_menu_and_outcomes() {
+        let mut state = ShellState::new(320, 240);
+        state.register_launch("calc-1");
+        state.apply_extension_event(ShellExtensionEvent::ViewAppeared {
+            view_id: 2,
+            session_id: 2,
+            role: ShellViewRole::Application,
+        });
+        state.apply_extension_event(ShellExtensionEvent::ActiveViewChanged {
+            view_id: 2,
+            session_id: 2,
+            focus_gen: 1,
+        });
+
+        let mut renderer = ShellRenderer::new().expect("renderer");
+        let len = (320 * 24 * 4) as usize;
+        let mut idle_px = vec![0_u8; len];
+        renderer.render(&state, &mut idle_px).expect("render idle");
+
+        state.handle_action(ShellAction::OpenMenu);
+        let mut menu_px = vec![0_u8; len];
+        renderer.render(&state, &mut menu_px).expect("render menu");
+        assert_ne!(idle_px, menu_px);
+        state.handle_action(ShellAction::CloseMenu);
+
+        let outcomes = [
+            (1_u64, ShellStopOutcome::Accepted, "stop#1=accepted"),
+            (2, ShellStopOutcome::QueueFull, "stop#2=queue_full"),
+            (
+                3,
+                ShellStopOutcome::RejectedUnknownPeer,
+                "stop#3=rejected_unknown_peer",
+            ),
+            (
+                4,
+                ShellStopOutcome::RejectedDenied,
+                "stop#4=rejected_denied",
+            ),
+            (
+                5,
+                ShellStopOutcome::RejectedFailed,
+                "stop#5=rejected_failed",
+            ),
+        ];
+        for (id, outcome, expected_tag) in outcomes {
+            assert!(
+                state.apply_extension_event(ShellExtensionEvent::StopReported {
+                    stop_id: id,
+                    outcome,
+                })
+            );
+            assert!(
+                state.status_text().contains(expected_tag),
+                "missing {expected_tag} in {}",
+                state.status_text()
+            );
+        }
+
+        let mut stop_px = vec![0_u8; len];
+        renderer
+            .render(&state, &mut stop_px)
+            .expect("render stop feedback");
+        assert_ne!(idle_px, stop_px);
+        assert_ne!(menu_px, stop_px);
+    }
+
+    #[test]
+    fn shell_client_dispatch_action_and_report_liveness_drive_protocol() {
+        let (transport, mut server) = mock_shell_transport(320, 240, true);
+        let mut shell = ShellClient::connect(transport, None).expect("connect shell");
+        shell.register_launch("calc-1");
+        let mgr = shell.manager();
+        server
+            .post(&view_appeared_frame(mgr, 2, 2, 1))
+            .expect("post ViewAppeared");
+        server
+            .post(&active_view_changed_frame(mgr, 2, 2, 1))
+            .expect("post ActiveViewChanged");
+        assert_eq!(shell.poll_events().expect("poll"), 2);
+
+        assert_eq!(
+            shell
+                .dispatch_action(ShellAction::OpenMenu, None)
+                .expect("open menu"),
+            ShellActionOutcome::None
+        );
+        assert_eq!(
+            shell
+                .dispatch_action(ShellAction::ConfirmSwitch, None)
+                .expect("confirm switch"),
+            ShellActionOutcome::ActivateView {
+                app_id: "calc-1".to_owned(),
+                view_id: 2,
+            }
+        );
+
+        assert_eq!(
+            shell
+                .dispatch_action(ShellAction::OpenMenu, None)
+                .expect("open menu"),
+            ShellActionOutcome::None
+        );
+        assert_eq!(
+            shell
+                .dispatch_action(ShellAction::ConfirmStop, None)
+                .expect("confirm stop"),
+            ShellActionOutcome::RequestStop {
+                app_id: "calc-1".to_owned(),
+                session_id: 2,
+            }
+        );
+
+        assert!(shell.report_liveness("calc-1", false));
+        assert_eq!(
+            shell.state().app("calc-1").map(|e| e.state),
+            Some(AppLifecycleState::Unresponsive)
+        );
+        assert!(shell.report_liveness("calc-1", true));
+        assert_eq!(
+            shell.state().app("calc-1").map(|e| e.state),
+            Some(AppLifecycleState::Running)
+        );
     }
 }
