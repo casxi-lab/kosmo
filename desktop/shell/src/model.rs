@@ -3,6 +3,10 @@
 use std::collections::BTreeMap;
 
 use kosmo_client::{ShellExtensionEvent, ShellStopOutcome, ShellViewRole};
+use kosmo_sdk::kosmo_types::MonoTime;
+
+use crate::notifications::{NoticePushOutcome, NotificationInput, NotificationQueue};
+use crate::status_area::{StatusAreaError, StatusAreaState, StatusAreaUpdate, StatusSource};
 
 /// Default top status bar height in pixels, matching the single-area
 /// fullscreen window policy.
@@ -155,6 +159,8 @@ pub struct ShellState {
     focus_gen: u64,
     panel_mode: ShellPanelMode,
     last_stop: Option<(u64, ShellStopOutcome)>,
+    status_area: StatusAreaState,
+    notifications: NotificationQueue,
 }
 
 impl ShellState {
@@ -172,6 +178,8 @@ impl ShellState {
             focus_gen: 0,
             panel_mode: ShellPanelMode::Idle,
             last_stop: None,
+            status_area: StatusAreaState::new(),
+            notifications: NotificationQueue::new(),
         }
     }
 
@@ -246,6 +254,58 @@ impl ShellState {
     /// Most recently reported stop-request outcome, if any.
     pub const fn last_stop(&self) -> Option<(u64, ShellStopOutcome)> {
         self.last_stop
+    }
+
+    /// Current deterministic status-area view model.
+    pub const fn status_area(&self) -> &StatusAreaState {
+        &self.status_area
+    }
+
+    /// Current bounded non-focus-stealing notification queue.
+    pub const fn notifications(&self) -> &NotificationQueue {
+        &self.notifications
+    }
+
+    /// Validates and applies a single status-area update without affecting focus.
+    pub fn apply_status_update(
+        &mut self,
+        update: StatusAreaUpdate,
+    ) -> Result<bool, StatusAreaError> {
+        self.status_area.apply_update(update)
+    }
+
+    /// Drains queued updates from `source` into the status area in FIFO order.
+    ///
+    /// Returns the number of updates that changed observable status-area state,
+    /// or the first validation error encountered (leaving existing state
+    /// unpolluted by the rejected update).
+    pub fn poll_status_source<S: StatusSource>(
+        &mut self,
+        source: &mut S,
+    ) -> Result<usize, StatusAreaError> {
+        let mut changed = 0_usize;
+        while let Some(update) = source.next_update() {
+            if self.status_area.apply_update(update)? {
+                changed = changed.saturating_add(1);
+            }
+        }
+        Ok(changed)
+    }
+
+    /// Pushes a sanitized, bounded notification into the queue without altering
+    /// active focus view, session, or focus generation.
+    pub fn push_notification(
+        &mut self,
+        input: NotificationInput,
+        timestamp: MonoTime,
+    ) -> NoticePushOutcome {
+        self.notifications.push(input, timestamp)
+    }
+
+    /// Explicitly dismisses a queued notification by identifier without altering
+    /// active focus view, session, or focus generation.
+    pub fn dismiss_notification(&mut self, id: u64) -> bool {
+        self.notifications.dismiss(id)
     }
 
     /// Returns the live server view identifier for `app_id`, if present.
@@ -655,13 +715,25 @@ impl ShellState {
                 stop_outcome_label(outcome)
             ));
         }
+        if self.status_area.is_active() {
+            text.push_str(&format!(" | {}", self.status_area.status_segment()));
+        }
+        if let Some(notice_segment) = self.notifications.status_segment() {
+            text.push_str(&format!(" | {notice_segment}"));
+        }
         text
     }
 
     /// Canonical multi-line view model record for deterministic comparisons.
     pub fn record(&self) -> Vec<String> {
         let extra = usize::from(matches!(self.panel_mode, ShellPanelMode::EntryMenu { .. }))
-            + usize::from(self.last_stop.is_some());
+            + usize::from(self.last_stop.is_some())
+            + usize::from(self.status_area.is_active())
+            + if self.notifications.total_enqueued() > 0 {
+                1 + self.notifications.len()
+            } else {
+                0
+            };
         let mut lines = Vec::with_capacity(4 + extra + self.apps.len());
         lines.push(format!(
             "surface {}x{}",
@@ -683,6 +755,12 @@ impl ShellState {
                 "stop id={stop_id} outcome={}",
                 stop_outcome_label(outcome)
             ));
+        }
+        if self.status_area.is_active() {
+            lines.push(self.status_area.record_line());
+        }
+        if self.notifications.total_enqueued() > 0 {
+            lines.extend(self.notifications.record_lines());
         }
         lines.push(format!("apps {}", self.apps.len()));
         for entry in self.apps.values() {

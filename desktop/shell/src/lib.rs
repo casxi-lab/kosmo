@@ -62,14 +62,25 @@
 #![forbid(unsafe_code)]
 
 pub mod model;
+pub mod notifications;
 pub mod runtime;
+pub mod status_area;
 pub mod view;
 
 pub use model::{
     AppEntry, AppLifecycleState, DEFAULT_STATUS_BAR_HEIGHT, ShellAction, ShellActionOutcome,
     ShellPanelMode, ShellState, StatusPresentation, clamped_status_bar_height, stop_outcome_label,
 };
+pub use notifications::{
+    MAX_NOTICE_BODY_BYTES, MAX_NOTICE_SOURCE_BYTES, MAX_NOTICE_TITLE_BYTES, MAX_NOTIFICATION_QUEUE,
+    NoticePriority, NoticePushOutcome, NotificationInput, NotificationItem, NotificationQueue,
+    sanitize_notice_field,
+};
 pub use runtime::{ShellClient, ShellError};
+pub use status_area::{
+    ClockDisplay, JobsStatus, MockStatusSource, PowerPlaceholder, StatusAreaError, StatusAreaState,
+    StatusAreaUpdate, StatusSource,
+};
 pub use view::ShellRenderer;
 
 #[cfg(test)]
@@ -81,8 +92,12 @@ mod tests {
     use kosmo_sdk::kosmo_types::MonoTime;
 
     use crate::{
-        AppLifecycleState, DEFAULT_STATUS_BAR_HEIGHT, ShellAction, ShellActionOutcome, ShellClient,
-        ShellError, ShellPanelMode, ShellRenderer, ShellState, StatusPresentation,
+        AppLifecycleState, ClockDisplay, DEFAULT_STATUS_BAR_HEIGHT, JobsStatus,
+        MAX_NOTICE_BODY_BYTES, MAX_NOTICE_SOURCE_BYTES, MAX_NOTICE_TITLE_BYTES,
+        MAX_NOTIFICATION_QUEUE, MockStatusSource, NoticePriority, NoticePushOutcome,
+        NotificationInput, PowerPlaceholder, ShellAction, ShellActionOutcome, ShellClient,
+        ShellError, ShellPanelMode, ShellRenderer, ShellState, StatusAreaError, StatusAreaUpdate,
+        StatusPresentation, sanitize_notice_field,
     };
 
     fn welcome_frame(width: u32, height: u32, include_shell_manager: bool) -> Vec<u8> {
@@ -1050,5 +1065,376 @@ mod tests {
             &expected_menu,
             "failed ConfirmStop must restore panel_mode atomically"
         );
+    }
+
+    #[test]
+    fn status_area_clock_jobs_power_validation_and_mock_source() {
+        let mut state = ShellState::new(320, 240);
+        assert!(!state.status_area().is_active());
+        assert_eq!(state.status_text(), "kosmo | ready");
+        assert!(!state.record().iter().any(|l| l.starts_with("status_area ")));
+
+        // Out-of-range inputs before activation must be rejected without activating or mutating state.
+        assert_eq!(
+            ClockDisplay::from_hm(24, 0),
+            Err(StatusAreaError::InvalidClock {
+                hour: 24,
+                minute: 0
+            })
+        );
+        assert_eq!(
+            ClockDisplay::from_hm(12, 60),
+            Err(StatusAreaError::InvalidClock {
+                hour: 12,
+                minute: 60
+            })
+        );
+        assert_eq!(
+            PowerPlaceholder::from_reading(101, false),
+            Err(StatusAreaError::InvalidPowerPercent { percent: 101 })
+        );
+        assert_eq!(
+            state.apply_status_update(StatusAreaUpdate::Clock(ClockDisplay::Time {
+                hour: 25,
+                minute: 10,
+            })),
+            Err(StatusAreaError::InvalidClock {
+                hour: 25,
+                minute: 10,
+            })
+        );
+        assert_eq!(
+            state.apply_status_update(StatusAreaUpdate::Power(PowerPlaceholder::Reading {
+                percent: 105,
+                charging: true,
+            })),
+            Err(StatusAreaError::InvalidPowerPercent { percent: 105 })
+        );
+        assert!(!state.status_area().is_active());
+        assert_eq!(state.status_text(), "kosmo | ready");
+
+        // Drive valid clock, jobs, and power updates through MockStatusSource.
+        let mut source = MockStatusSource::new();
+        source.push_clock(ClockDisplay::Unset);
+        assert_eq!(state.poll_status_source(&mut source), Ok(1));
+        assert!(state.status_area().is_active());
+        assert_eq!(
+            state.status_text(),
+            "kosmo | ready | --:-- jobs=idle pwr=--"
+        );
+        assert!(
+            state
+                .record()
+                .iter()
+                .any(|l| l == "status_area clock=--:-- jobs=idle power=--")
+        );
+
+        source.push_clock(ClockDisplay::from_hm(9, 5).expect("09:05"));
+        source.push_jobs(1);
+        source.push_jobs(2);
+        source.push_power(PowerPlaceholder::from_reading(85, false).expect("85%"));
+        assert_eq!(source.len(), 4);
+        assert_eq!(state.poll_status_source(&mut source), Ok(4));
+        assert!(source.is_empty());
+        assert_eq!(
+            state.status_area().clock(),
+            ClockDisplay::Time { hour: 9, minute: 5 }
+        );
+        assert_eq!(state.status_area().jobs(), JobsStatus::new(2));
+        assert!(!state.status_area().jobs().is_idle());
+        assert_eq!(
+            state.status_area().power(),
+            PowerPlaceholder::Reading {
+                percent: 85,
+                charging: false,
+            }
+        );
+        assert_eq!(
+            state.status_text(),
+            "kosmo | ready | 09:05 jobs=running(2) pwr=85%"
+        );
+        assert!(
+            state
+                .record()
+                .iter()
+                .any(|l| l == "status_area clock=09:05 jobs=running(2) power=85%")
+        );
+
+        // Redundant identical update returns Ok(false); invalid update preserves prior valid state.
+        assert_eq!(
+            state.apply_status_update(StatusAreaUpdate::Jobs(JobsStatus::new(2))),
+            Ok(false)
+        );
+        let snapshot = *state.status_area();
+        assert_eq!(
+            state.apply_status_update(StatusAreaUpdate::Clock(ClockDisplay::Time {
+                hour: 24,
+                minute: 0,
+            })),
+            Err(StatusAreaError::InvalidClock {
+                hour: 24,
+                minute: 0,
+            })
+        );
+        assert_eq!(
+            state.apply_status_update(StatusAreaUpdate::Power(PowerPlaceholder::Reading {
+                percent: 101,
+                charging: false,
+            })),
+            Err(StatusAreaError::InvalidPowerPercent { percent: 101 })
+        );
+        assert_eq!(*state.status_area(), snapshot);
+
+        // Transition to 23:59, 0 running jobs (idle), and 100% charging.
+        source.push_clock(ClockDisplay::from_hm(23, 59).expect("23:59"));
+        source.push_jobs(0);
+        source.push_power(PowerPlaceholder::from_reading(100, true).expect("100%+"));
+        assert_eq!(state.poll_status_source(&mut source), Ok(3));
+        assert!(state.status_area().jobs().is_idle());
+        assert_eq!(
+            state.status_text(),
+            "kosmo | ready | 23:59 jobs=idle pwr=100%+"
+        );
+        assert!(
+            state
+                .record()
+                .iter()
+                .any(|l| l == "status_area clock=23:59 jobs=idle power=100%+")
+        );
+    }
+
+    #[test]
+    fn notification_queue_overflow_invariants_and_dismissal_preserve_focus() {
+        let mut state = ShellState::new(320, 240);
+        state.register_launch("calc-1");
+        state.apply_extension_event(ShellExtensionEvent::ViewAppeared {
+            view_id: 2,
+            session_id: 4,
+            role: ShellViewRole::Application,
+        });
+        state.apply_extension_event(ShellExtensionEvent::ActiveViewChanged {
+            view_id: 2,
+            session_id: 4,
+            focus_gen: 7,
+        });
+
+        let assert_invariants = |st: &ShellState| {
+            let q = st.notifications();
+            assert!(q.len() <= MAX_NOTIFICATION_QUEUE);
+            assert_eq!(
+                q.total_enqueued(),
+                q.len() as u64 + q.dismissed_count() + q.dropped_count()
+            );
+            let ids: Vec<u64> = q.items().iter().map(|n| n.id).collect();
+            for pair in ids.windows(2) {
+                assert!(
+                    pair[0] < pair[1],
+                    "ids must be strictly increasing: {ids:?}"
+                );
+            }
+            assert_eq!(st.active_view(), Some(2));
+            assert_eq!(st.active_session(), Some(4));
+            assert_eq!(st.focus_gen(), 7);
+        };
+
+        // Enqueue 1..=8 (fills queue without dropping) then 9..=10 (drops 1 and 2).
+        for idx in 1_u64..=10 {
+            let outcome = state.push_notification(
+                NotificationInput::new(
+                    "system",
+                    format!("Notice {idx}"),
+                    format!("Body {idx}"),
+                    if idx == 9 {
+                        NoticePriority::Urgent
+                    } else if idx % 3 == 0 {
+                        NoticePriority::Warning
+                    } else {
+                        NoticePriority::Info
+                    },
+                ),
+                MonoTime::from_nanos(idx * 1_000),
+            );
+            let expected_drop = if idx > MAX_NOTIFICATION_QUEUE as u64 {
+                Some(idx - MAX_NOTIFICATION_QUEUE as u64)
+            } else {
+                None
+            };
+            assert_eq!(
+                outcome,
+                NoticePushOutcome {
+                    id: idx,
+                    dropped_oldest: expected_drop,
+                }
+            );
+            assert_invariants(&state);
+        }
+
+        assert_eq!(state.notifications().len(), MAX_NOTIFICATION_QUEUE);
+        assert_eq!(state.notifications().dropped_count(), 2);
+        assert_eq!(state.notifications().dismissed_count(), 0);
+        assert_eq!(state.notifications().total_enqueued(), 10);
+        assert_eq!(
+            state
+                .notifications()
+                .items()
+                .iter()
+                .map(|n| n.id)
+                .collect::<Vec<_>>(),
+            vec![3, 4, 5, 6, 7, 8, 9, 10]
+        );
+        assert!(state.status_text().contains("notice(8) #10 Notice 10"));
+
+        // Dismiss an existing notification, then verify dismissing unknown/already-gone ids is a no-op.
+        assert!(state.dismiss_notification(5));
+        assert_invariants(&state);
+        let snap_after_five = state.record_text();
+        assert!(!state.dismiss_notification(5));
+        assert!(!state.dismiss_notification(1));
+        assert!(!state.dismiss_notification(999));
+        assert_eq!(state.record_text(), snap_after_five);
+        assert_invariants(&state);
+
+        // Dismiss all remaining notifications and verify exact record_text() and cleared status_text().
+        for id in [3_u64, 4, 6, 7, 8, 9, 10] {
+            assert!(state.dismiss_notification(id));
+            assert_invariants(&state);
+        }
+        assert!(state.notifications().is_empty());
+        assert_eq!(state.notifications().dropped_count(), 2);
+        assert_eq!(state.notifications().dismissed_count(), 8);
+        assert_eq!(state.notifications().total_enqueued(), 10);
+        assert_eq!(state.status_text(), "kosmo | calc-1 [running] view=2 gen=7");
+        assert_eq!(
+            state.record_text(),
+            concat!(
+                "surface 320x24\n",
+                "active view=2 session=4 focus_gen=7\n",
+                "status kosmo | calc-1 [running] view=2 gen=7\n",
+                "notifications count=0 dropped=2 dismissed=8 total=10\n",
+                "apps 1\n",
+                "app calc-1 state=running view=2 session=4\n",
+            )
+        );
+    }
+
+    #[test]
+    fn notification_sanitization_utf8_truncation_and_narrow_320x24_rendering() {
+        // Control characters (including C0 and C1) are stripped; multibyte UTF-8 truncates cleanly.
+        let cleaned = sanitize_notice_field("ab\r\n\t\0\u{0085}\u{009F}cd", 16);
+        assert_eq!(cleaned, "abcd");
+
+        // 3-byte UTF-8 character '€' repeated 20 times = 60 bytes; 32-byte limit keeps 10 chars (30 bytes).
+        let euros = "€".repeat(20);
+        let trunc_source = sanitize_notice_field(&euros, MAX_NOTICE_SOURCE_BYTES);
+        assert_eq!(trunc_source.len(), 30);
+        assert!(trunc_source.len() <= MAX_NOTICE_SOURCE_BYTES);
+
+        // 2-byte UTF-8 'é' + control chars at title (64B) and body (160B) limits.
+        let long_source = format!("src\n\r\t{}", "€".repeat(20));
+        let long_title = format!("t\0\n\u{0085}{}", "é".repeat(50));
+        let long_body = format!("b\r\n\t\u{0090}{}", "π".repeat(120));
+
+        let mut state = ShellState::new(320, 240);
+        let outcome = state.push_notification(
+            NotificationInput::new(long_source, long_title, long_body, NoticePriority::Urgent),
+            MonoTime::from_nanos(42),
+        );
+        assert_eq!(outcome.id, 1);
+        let item = state.notifications().get(1).expect("item 1 present");
+        assert!(item.source.len() <= MAX_NOTICE_SOURCE_BYTES);
+        assert!(item.title.len() <= MAX_NOTICE_TITLE_BYTES);
+        assert!(item.body.len() <= MAX_NOTICE_BODY_BYTES);
+        assert!(!item.source.chars().any(char::is_control));
+        assert!(!item.title.chars().any(char::is_control));
+        assert!(!item.body.chars().any(char::is_control));
+
+        // Verify zero control characters in status_text() and every record() line.
+        assert!(!state.status_text().chars().any(char::is_control));
+        for line in state.record() {
+            assert!(
+                !line.chars().any(char::is_control),
+                "record line must not contain control chars: {line:?}"
+            );
+            assert!(!line.contains('\n') && !line.contains('\r') && !line.contains('\0'));
+        }
+
+        // Render maximal-length status bar on narrow 320x24 surface and verify distinct pixel output.
+        let mut renderer = ShellRenderer::new().expect("renderer");
+        let len = (320 * 24 * 4) as usize;
+
+        let base_state = ShellState::new(320, 240);
+        let mut base_px = vec![0_u8; len];
+        renderer
+            .render(&base_state, &mut base_px)
+            .expect("render base");
+
+        let mut max_notice_px = vec![0_u8; len];
+        renderer
+            .render(&state, &mut max_notice_px)
+            .expect("render max-length notification on 320x24");
+        assert_ne!(base_px, max_notice_px);
+
+        state
+            .apply_status_update(StatusAreaUpdate::Clock(
+                ClockDisplay::from_hm(23, 59).expect("23:59"),
+            ))
+            .expect("apply clock");
+        state
+            .apply_status_update(StatusAreaUpdate::Jobs(JobsStatus::new(9)))
+            .expect("apply jobs");
+        state
+            .apply_status_update(StatusAreaUpdate::Power(
+                PowerPlaceholder::from_reading(100, true).expect("100%+"),
+            ))
+            .expect("apply power");
+        let mut max_both_px = vec![0_u8; len];
+        renderer
+            .render(&state, &mut max_both_px)
+            .expect("render max status area + max notification on 320x24");
+        assert_ne!(max_notice_px, max_both_px);
+        assert_ne!(base_px, max_both_px);
+    }
+
+    #[test]
+    fn shell_client_forwards_status_updates_and_notifications_without_touching_focus() {
+        let (transport, mut server) = mock_shell_transport(320, 240, true);
+        let mut shell = ShellClient::connect(transport, None).expect("connect shell");
+        shell.register_launch("calc-1");
+        let mgr = shell.manager();
+        server
+            .post(&view_appeared_frame(mgr, 2, 2, 1))
+            .expect("post ViewAppeared");
+        server
+            .post(&active_view_changed_frame(mgr, 2, 2, 1))
+            .expect("post ActiveViewChanged");
+        assert_eq!(shell.poll_events().expect("poll"), 2);
+
+        let mut src = MockStatusSource::new();
+        src.push_clock(ClockDisplay::from_hm(8, 30).expect("08:30"));
+        src.push_jobs(1);
+        src.push_power(PowerPlaceholder::from_reading(75, false).expect("75%"));
+        assert_eq!(shell.poll_status_source(&mut src), Ok(3));
+        assert_eq!(
+            shell.apply_status_update(StatusAreaUpdate::Jobs(JobsStatus::new(0))),
+            Ok(true)
+        );
+
+        let outcome = shell.push_notification(
+            NotificationInput::new("calc-1", "Done", "Result ready", NoticePriority::Info),
+            MonoTime::from_nanos(500),
+        );
+        assert_eq!(
+            outcome,
+            NoticePushOutcome {
+                id: 1,
+                dropped_oldest: None,
+            }
+        );
+        assert_eq!(shell.state().active_view(), Some(2));
+        assert_eq!(shell.state().active_session(), Some(2));
+        assert_eq!(shell.state().focus_gen(), 1);
+        assert!(shell.dismiss_notification(1));
+        assert!(shell.state().notifications().is_empty());
+        assert_eq!(shell.state().focus_gen(), 1);
     }
 }

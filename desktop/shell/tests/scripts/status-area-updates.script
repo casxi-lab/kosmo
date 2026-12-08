@@ -1,0 +1,17 @@
+# Status-area view model updates from a mock status source (clock, jobs, power).
+output 320x240 xrgb8888
+checkpoint initial_inactive
+status_clock unset
+checkpoint clock_unset
+status_clock 09:05
+checkpoint clock_morning
+status_jobs 1
+checkpoint jobs_one
+status_jobs 2
+checkpoint jobs_two
+status_power 85 discharging
+checkpoint power_discharging
+status_power 100 charging
+status_jobs 0
+status_clock 23:59
+checkpoint final_full

@@ -5,7 +5,9 @@ graphical shell of kosmo. It connects to the display server as the single
 privileged shell client, renders a deterministic top status bar, tracks
 application launch and four-state lifecycle presentation, switches active
 application views, provides a non-trusted switch and stop entry state machine
-with server stop-path feedback, and exposes default-off call-relation probes.
+with server stop-path feedback, maintains a mock-backed status-area view model
+and a bounded non-focus-stealing notification queue, and exposes default-off
+call-relation probes.
 
 `kosmo-shell` depends only on `kosmo-sdk` and `kosmo-client`, with zero
 external crates.io dependencies, zero platform categories,
@@ -159,6 +161,72 @@ trusted-layer privilege boundary:
   interface ID), leaving the privileged shell session open and fully
   operational for subsequent commits and switches.
 
+## Status-area view model and mock data source
+
+[`desktop/shell/src/status_area.rs`](../../../desktop/shell/src/status_area.rs)
+provides a deterministic status-area view model with three entries driven by an
+injected pull-based [`StatusSource`](../../../desktop/shell/src/status_area.rs)
+trait (and an in-memory FIFO `MockStatusSource`), using zero wall-clock reads
+and zero background threads:
+
+- **Clock (`ClockDisplay`):** `Unset` (`--:--`) or `Time { hour, minute }`
+  formatted as `HH:MM`. Values with `hour >= 24` or `minute >= 60` are rejected
+  with `StatusAreaError::InvalidClock` without mutating existing state.
+- **Jobs (`JobsStatus`):** count of running jobs reported by the data source
+  (`0` formatted as `idle`, `n > 0` formatted as `running(<n>)`).
+- **Power placeholder (`PowerPlaceholder`):** `Unset` (`--`) or
+  `Reading { percent, charging }` formatted as `<N>%` or `<N>%+`, displaying
+  only source-provided values without estimating remaining runtime. Values with
+  `percent > 100` are rejected with `StatusAreaError::InvalidPowerPercent`
+  without mutating existing state.
+- **Backward-compatible activation and serialization:** `StatusAreaState`
+  starts inactive (`is_active() == false`) so cold-start output and scripts
+  without status-area updates remain byte-for-byte unchanged. After the first
+  valid update via `ShellState::apply_status_update` / `poll_status_source` (or
+  the thin forwarding methods on `ShellClient`), `status_text()` appends
+  `| <clock> jobs=<jobs> pwr=<power>` and `record()` emits
+  `status_area clock=<clock> jobs=<jobs> power=<power>`.
+
+## Bounded non-focus-stealing notification queue
+
+[`desktop/shell/src/notifications.rs`](../../../desktop/shell/src/notifications.rs)
+implements a bounded FIFO notification view model presented inside the existing
+top `ShellLayer::Shell` `StatusBar` surface (creating no `Overlay` surface and
+requiring zero changes to `display/` or `kosmo-wm`):
+
+- **Fixed bounds and text sanitization:** queue capacity is fixed at
+  `MAX_NOTIFICATION_QUEUE = 8`, with per-field UTF-8 byte limits
+  `MAX_NOTICE_SOURCE_BYTES = 32`, `MAX_NOTICE_TITLE_BYTES = 64`, and
+  `MAX_NOTICE_BODY_BYTES = 160`. `sanitize_notice_field` strips all Unicode
+  control characters (`char::is_control()`) and truncates strictly on UTF-8
+  character boundaries so single-line records cannot be broken or panic on
+  multibyte input, and narrow `320x24` status-bar renders remain bounded.
+- **Overflow eviction and accounting invariants:** each `NotificationItem`
+  receives a monotonic `id` starting at `1` and a caller-supplied `MonoTime`
+  timestamp along with `NoticePriority` (`Info`, `Warning`, `Urgent`). Pushing
+  when `len == 8` evicts the oldest front entry first, increments
+  `dropped_count`, and reports `NoticePushOutcome { id, dropped_oldest }`,
+  maintaining `len <= 8`, strictly increasing IDs, and
+  `total_enqueued == len + dismissed_count + dropped_count`.
+- **Explicit dismissal and status-bar presentation:** `dismiss_notification(id)`
+  removes a matching entry, increments `dismissed_count`, and returns `true`;
+  unknown or already-removed identifiers return `false` with zero state
+  mutation. While non-empty, `status_text()` appends a compact summary
+  (`| notice(<count>) #<latest_id> <title>`); once empty, the active notice
+  segment is removed from `status_text()`, while `record()` retains
+  `notifications count=<n> dropped=<d> dismissed=<m> total=<t>` (and one
+  sanitized single-line `notice ...` entry per queued item) whenever
+  `total_enqueued > 0`.
+- **Non-focus-stealing verification:** pushing, overflowing, and dismissing
+  notifications never mutates `active_view`, `active_session`, or `focus_gen`
+  and never emits `ActivateView` or creates overlay surfaces. The cross-process
+  suite
+  [`desktop/kosmo/tests/shell_status_notifications.rs`](../../../desktop/kosmo/tests/shell_status_notifications.rs)
+  verifies against `kosmo-server-headless` and a focused `kosmo-calc` client
+  that status-area updates, overflowing notifications, and dismissals update
+  composited status-bar pixels while preserving the calculator's focus `Stamp`,
+  `focus_gen`, and subsequent `CMD_INJECT_INPUT` key routing.
+
 ## Call-relation probes and verification
 
 `kosmo-shell` defines a default-off feature
@@ -202,19 +270,21 @@ cargo test --locked --manifest-path desktop/Cargo.toml -p kosmo-shell
 ```
 
 Run the cross-process switching, stop, lifecycle fault-injection,
-`Layer::Trusted` denial, and desktop call-relation suites with:
+`Layer::Trusted` denial, status-area/notification non-focus-stealing, and
+desktop call-relation suites with:
 
 ```sh
 cargo test --locked --manifest-path desktop/Cargo.toml -p kosmo \
   --features call-probes,test-hooks \
   --test shell_switch_stop \
   --test shell_lifecycle_trusted \
+  --test shell_status_notifications \
   --test desktop_call_relations
 ```
 
 The integration test
 [`desktop/shell/tests/d3_shell_scripts.rs`](../../../desktop/shell/tests/d3_shell_scripts.rs)
-drives three checked-in scripts under `desktop/shell/tests/scripts/` against
+drives five checked-in scripts under `desktop/shell/tests/scripts/` against
 fresh step-mode `kosmo-server-headless` child processes (`<sock>` for
 application clients and `<sock>.shell` for `ShellClient<HostClientTransport>`),
 stepping strictly by completion condition with zero sleeps:
@@ -228,6 +298,12 @@ stepping strictly by completion condition with zero sleeps:
 3. `lifecycle-transitions.script`: verifies all four lifecycle presentation
    states (`Starting`, `Running`, `Unresponsive`, and disconnect
    `ViewDisappeared` to `Exited` fallback).
+4. `status-area-updates.script`: verifies mock-source updates for clock,
+   running jobs, and power placeholder entries from inactive cold start through
+   full status-area presentation.
+5. `notifications-lifecycle.script`: verifies bounded queue (`K = 8`) overflow
+   eviction, non-focus-stealing delivery while an application is focused, and
+   explicit dismissal back to an empty queue.
 
 Each script runs twice in two independent fresh server processes and asserts
 byte-for-byte agreement between both runs and the checked-in view model records
@@ -239,6 +315,6 @@ zero shell-extension events leaked into `ClientEvent`.
 
 - The home screen, application launcher, trusted presentation of switch and
   stop entries (drawn by the display server in the reserved trusted layer),
-  status-area data sources, notifications, system dialogs, explicit
-  unsaved-content close handling, and device-side supervisor lifecycle
-  integration remain `planned`.
+  live status-area data sources, the application notification protocol, system
+  dialogs, explicit unsaved-content close handling, and device-side supervisor
+  lifecycle integration remain `planned`.

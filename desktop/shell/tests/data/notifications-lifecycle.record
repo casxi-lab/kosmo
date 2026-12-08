@@ -1,0 +1,59 @@
+checkpoint one_notice
+surface 320x24
+active view=2 session=2 focus_gen=1
+status kosmo | app1 [running] view=2 gen=1 | notice(1) #1 Alert 1
+notifications count=1 dropped=0 dismissed=0 total=1
+notice id=1 priority=info ts=1000 source=system | title=Alert 1 | body=First notice
+apps 1
+app app1 state=running view=2 session=2
+checkpoint queue_full
+surface 320x24
+active view=2 session=2 focus_gen=1
+status kosmo | app1 [running] view=2 gen=1 | notice(8) #8 Alert 8
+notifications count=8 dropped=0 dismissed=0 total=8
+notice id=1 priority=info ts=1000 source=system | title=Alert 1 | body=First notice
+notice id=2 priority=info ts=2000 source=system | title=Alert 2 | body=Second notice
+notice id=3 priority=info ts=3000 source=system | title=Alert 3 | body=Third notice
+notice id=4 priority=info ts=4000 source=system | title=Alert 4 | body=Fourth notice
+notice id=5 priority=warning ts=5000 source=calc | title=Alert 5 | body=Fifth notice
+notice id=6 priority=info ts=6000 source=system | title=Alert 6 | body=Sixth notice
+notice id=7 priority=info ts=7000 source=system | title=Alert 7 | body=Seventh notice
+notice id=8 priority=warning ts=8000 source=calc | title=Alert 8 | body=Eighth notice
+apps 1
+app app1 state=running view=2 session=2
+checkpoint after_overflow
+surface 320x24
+active view=2 session=2 focus_gen=1
+status kosmo | app1 [running] view=2 gen=1 | notice(8) #10 Alert 10
+notifications count=8 dropped=2 dismissed=0 total=10
+notice id=3 priority=info ts=3000 source=system | title=Alert 3 | body=Third notice
+notice id=4 priority=info ts=4000 source=system | title=Alert 4 | body=Fourth notice
+notice id=5 priority=warning ts=5000 source=calc | title=Alert 5 | body=Fifth notice
+notice id=6 priority=info ts=6000 source=system | title=Alert 6 | body=Sixth notice
+notice id=7 priority=info ts=7000 source=system | title=Alert 7 | body=Seventh notice
+notice id=8 priority=warning ts=8000 source=calc | title=Alert 8 | body=Eighth notice
+notice id=9 priority=urgent ts=9000 source=system | title=Alert 9 | body=Overflow drops oldest
+notice id=10 priority=info ts=10000 source=system | title=Alert 10 | body=Second overflow
+apps 1
+app app1 state=running view=2 session=2
+checkpoint after_dismiss_one
+surface 320x24
+active view=2 session=2 focus_gen=1
+status kosmo | app1 [running] view=2 gen=1 | notice(7) #10 Alert 10
+notifications count=7 dropped=2 dismissed=1 total=10
+notice id=4 priority=info ts=4000 source=system | title=Alert 4 | body=Fourth notice
+notice id=5 priority=warning ts=5000 source=calc | title=Alert 5 | body=Fifth notice
+notice id=6 priority=info ts=6000 source=system | title=Alert 6 | body=Sixth notice
+notice id=7 priority=info ts=7000 source=system | title=Alert 7 | body=Seventh notice
+notice id=8 priority=warning ts=8000 source=calc | title=Alert 8 | body=Eighth notice
+notice id=9 priority=urgent ts=9000 source=system | title=Alert 9 | body=Overflow drops oldest
+notice id=10 priority=info ts=10000 source=system | title=Alert 10 | body=Second overflow
+apps 1
+app app1 state=running view=2 session=2
+checkpoint after_clear_all
+surface 320x24
+active view=2 session=2 focus_gen=1
+status kosmo | app1 [running] view=2 gen=1
+notifications count=0 dropped=2 dismissed=8 total=10
+apps 1
+app app1 state=running view=2 session=2
