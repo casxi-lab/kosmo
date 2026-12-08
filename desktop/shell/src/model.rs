@@ -74,11 +74,75 @@ pub const fn clamped_status_bar_height(output_height: u32) -> u32 {
     }
 }
 
+/// Interactive panel mode of the non-trusted shell entry surface.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum ShellPanelMode {
+    /// Default status-bar mode with no switch/stop entry menu open.
+    #[default]
+    Idle,
+    /// Non-trusted switch/stop entry menu open with an optional target selection.
+    EntryMenu {
+        /// Currently highlighted application identifier in the entry menu.
+        selected_app: Option<String>,
+    },
+}
+
+/// Local UI action handled by [`ShellState::handle_action`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ShellAction {
+    /// Opens the non-trusted switch/stop entry menu.
+    OpenMenu,
+    /// Closes the non-trusted switch/stop entry menu.
+    CloseMenu,
+    /// Advances the menu target to the next tracked application in lexicographic order.
+    SelectNext,
+    /// Moves the menu target to the previous tracked application in lexicographic order.
+    SelectPrev,
+    /// Highlights a specific tracked application in the entry menu.
+    SelectApp(String),
+    /// Confirms switching focus to the highlighted application and returns to [`ShellPanelMode::Idle`].
+    ConfirmSwitch,
+    /// Confirms requesting stop for the highlighted application and returns to [`ShellPanelMode::Idle`].
+    ConfirmStop,
+}
+
+/// Protocol request produced by [`ShellState::handle_action`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ShellActionOutcome {
+    /// Action only updated local shell state or had no actionable target.
+    None,
+    /// Shell should send `ShellManager.ActivateView` for `view_id`.
+    ActivateView {
+        /// Target application identifier.
+        app_id: String,
+        /// Live server view identifier.
+        view_id: u64,
+    },
+    /// Shell should send `ShellManager.RequestStop` for the target application's active `session_id`.
+    RequestStop {
+        /// Target application identifier.
+        app_id: String,
+        /// Active non-zero server session identifier of the target application.
+        session_id: u64,
+    },
+}
+
+/// Canonical lowercase label for a reported stop outcome.
+pub const fn stop_outcome_label(outcome: ShellStopOutcome) -> &'static str {
+    match outcome {
+        ShellStopOutcome::Accepted => "accepted",
+        ShellStopOutcome::RejectedUnknownPeer => "rejected_unknown_peer",
+        ShellStopOutcome::RejectedDenied => "rejected_denied",
+        ShellStopOutcome::RejectedFailed => "rejected_failed",
+        ShellStopOutcome::QueueFull => "queue_full",
+    }
+}
+
 /// Deterministic view model of the graphical shell skeleton.
 ///
 /// Tracks output and status-bar dimensions, applications in deterministic
-/// `BTreeMap` order, active focus view and generation, and the most recent
-/// stop-request report.
+/// `BTreeMap` order, active focus view and generation, non-trusted entry menu
+/// state, and the most recent stop-request report.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShellState {
     output_width: u32,
@@ -89,6 +153,7 @@ pub struct ShellState {
     active_view: Option<u64>,
     active_session: Option<u64>,
     focus_gen: u64,
+    panel_mode: ShellPanelMode,
     last_stop: Option<(u64, ShellStopOutcome)>,
 }
 
@@ -105,6 +170,7 @@ impl ShellState {
             active_view: None,
             active_session: None,
             focus_gen: 0,
+            panel_mode: ShellPanelMode::Idle,
             last_stop: None,
         }
     }
@@ -168,6 +234,15 @@ impl ShellState {
         self.focus_gen
     }
 
+    /// Current non-trusted entry panel mode.
+    pub const fn panel_mode(&self) -> &ShellPanelMode {
+        &self.panel_mode
+    }
+
+    pub(crate) fn restore_panel_mode(&mut self, mode: ShellPanelMode) {
+        self.panel_mode = mode;
+    }
+
     /// Most recently reported stop-request outcome, if any.
     pub const fn last_stop(&self) -> Option<(u64, ShellStopOutcome)> {
         self.last_stop
@@ -212,15 +287,124 @@ impl ShellState {
     /// Transitions a [`AppLifecycleState::Running`] application to
     /// [`AppLifecycleState::Unresponsive`].
     pub fn mark_unresponsive(&mut self, app_id: &str) -> bool {
+        self.report_liveness(app_id, false)
+    }
+
+    /// Updates liveness state for `app_id` between [`AppLifecycleState::Running`]
+    /// and [`AppLifecycleState::Unresponsive`].
+    ///
+    /// Returns `false` without mutating state when `app_id` is unknown, already
+    /// in the requested liveness state, or in [`AppLifecycleState::Starting`] or
+    /// [`AppLifecycleState::Exited`].
+    pub fn report_liveness(&mut self, app_id: &str, responsive: bool) -> bool {
         let key = sanitize_app_id(app_id);
         let Some(entry) = self.apps.get_mut(&key) else {
             return false;
         };
-        if entry.state != AppLifecycleState::Running {
-            return false;
+        match (entry.state, responsive) {
+            (AppLifecycleState::Running, false) => {
+                entry.state = AppLifecycleState::Unresponsive;
+                true
+            }
+            (AppLifecycleState::Unresponsive, true) => {
+                entry.state = AppLifecycleState::Running;
+                true
+            }
+            _ => false,
         }
-        entry.state = AppLifecycleState::Unresponsive;
-        true
+    }
+
+    /// Handles a local non-trusted switch/stop entry action deterministically.
+    pub fn handle_action(&mut self, action: ShellAction) -> ShellActionOutcome {
+        match action {
+            ShellAction::OpenMenu => {
+                let selected_app = self
+                    .active_app()
+                    .map(|entry| entry.app_id.clone())
+                    .or_else(|| self.apps.keys().next().cloned());
+                self.panel_mode = ShellPanelMode::EntryMenu { selected_app };
+                ShellActionOutcome::None
+            }
+            ShellAction::CloseMenu => {
+                self.panel_mode = ShellPanelMode::Idle;
+                ShellActionOutcome::None
+            }
+            ShellAction::SelectNext => {
+                let candidates: Vec<String> = self.apps.keys().cloned().collect();
+                if let ShellPanelMode::EntryMenu { selected_app } = &mut self.panel_mode {
+                    if candidates.is_empty() {
+                        *selected_app = None;
+                    } else if let Some(current) = selected_app.as_deref()
+                        && let Some(pos) = candidates.iter().position(|id| id == current)
+                    {
+                        *selected_app = Some(candidates[(pos + 1) % candidates.len()].clone());
+                    } else {
+                        *selected_app = candidates.first().cloned();
+                    }
+                }
+                ShellActionOutcome::None
+            }
+            ShellAction::SelectPrev => {
+                let candidates: Vec<String> = self.apps.keys().cloned().collect();
+                if let ShellPanelMode::EntryMenu { selected_app } = &mut self.panel_mode {
+                    if candidates.is_empty() {
+                        *selected_app = None;
+                    } else if let Some(current) = selected_app.as_deref()
+                        && let Some(pos) = candidates.iter().position(|id| id == current)
+                    {
+                        let prev = (pos + candidates.len() - 1) % candidates.len();
+                        *selected_app = Some(candidates[prev].clone());
+                    } else {
+                        *selected_app = candidates.last().cloned();
+                    }
+                }
+                ShellActionOutcome::None
+            }
+            ShellAction::SelectApp(raw) => {
+                let key = sanitize_app_id(&raw);
+                if self.apps.contains_key(&key)
+                    && let ShellPanelMode::EntryMenu { selected_app } = &mut self.panel_mode
+                {
+                    *selected_app = Some(key);
+                }
+                ShellActionOutcome::None
+            }
+            ShellAction::ConfirmSwitch => {
+                let selected_app = match std::mem::take(&mut self.panel_mode) {
+                    ShellPanelMode::EntryMenu { selected_app } => selected_app,
+                    ShellPanelMode::Idle => return ShellActionOutcome::None,
+                };
+                let Some(app_id) = selected_app else {
+                    return ShellActionOutcome::None;
+                };
+                if let Some(view_id) = self.apps.get(&app_id).and_then(|entry| entry.view_id) {
+                    ShellActionOutcome::ActivateView { app_id, view_id }
+                } else {
+                    ShellActionOutcome::None
+                }
+            }
+            ShellAction::ConfirmStop => {
+                let selected_app = match std::mem::take(&mut self.panel_mode) {
+                    ShellPanelMode::EntryMenu { selected_app } => selected_app,
+                    ShellPanelMode::Idle => return ShellActionOutcome::None,
+                };
+                let Some(app_id) = selected_app else {
+                    return ShellActionOutcome::None;
+                };
+                if let Some(entry) = self.apps.get(&app_id)
+                    && matches!(
+                        entry.state,
+                        AppLifecycleState::Running | AppLifecycleState::Unresponsive
+                    )
+                    && let Some(session_id) = entry.session_id
+                    && session_id != 0
+                {
+                    ShellActionOutcome::RequestStop { app_id, session_id }
+                } else {
+                    ShellActionOutcome::None
+                }
+            }
+        }
     }
 
     /// Applies one [`ShellExtensionEvent`] to the shell view model, returning
@@ -394,8 +578,7 @@ impl ShellState {
         StatusPresentation::Exited
     }
 
-    /// Single-line deterministic status-bar summary containing no control characters.
-    pub fn status_text(&self) -> String {
+    fn base_status_text(&self) -> String {
         if self.apps.is_empty() {
             return "kosmo | ready".to_owned();
         }
@@ -453,9 +636,27 @@ impl ShellState {
         "kosmo | ready".to_owned()
     }
 
+    /// Single-line deterministic status-bar summary containing no control characters.
+    pub fn status_text(&self) -> String {
+        let mut text = self.base_status_text();
+        if let ShellPanelMode::EntryMenu { selected_app } = &self.panel_mode {
+            let target = selected_app.as_deref().unwrap_or("none");
+            text.push_str(&format!(" | menu[target={target}]"));
+        }
+        if let Some((stop_id, outcome)) = self.last_stop {
+            text.push_str(&format!(
+                " | stop#{stop_id}={}",
+                stop_outcome_label(outcome)
+            ));
+        }
+        text
+    }
+
     /// Canonical multi-line view model record for deterministic comparisons.
     pub fn record(&self) -> Vec<String> {
-        let mut lines = Vec::with_capacity(4 + self.apps.len());
+        let extra = usize::from(matches!(self.panel_mode, ShellPanelMode::EntryMenu { .. }))
+            + usize::from(self.last_stop.is_some());
+        let mut lines = Vec::with_capacity(4 + extra + self.apps.len());
         lines.push(format!(
             "surface {}x{}",
             self.surface_width, self.surface_height
@@ -467,6 +668,16 @@ impl ShellState {
             self.focus_gen,
         ));
         lines.push(format!("status {}", self.status_text()));
+        if let ShellPanelMode::EntryMenu { selected_app } = &self.panel_mode {
+            let target = selected_app.as_deref().unwrap_or("none");
+            lines.push(format!("panel menu target={target}"));
+        }
+        if let Some((stop_id, outcome)) = self.last_stop {
+            lines.push(format!(
+                "stop id={stop_id} outcome={}",
+                stop_outcome_label(outcome)
+            ));
+        }
         lines.push(format!("apps {}", self.apps.len()));
         for entry in self.apps.values() {
             lines.push(format!(

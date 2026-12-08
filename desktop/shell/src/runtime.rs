@@ -9,7 +9,7 @@ use kosmo_client::{
 };
 use kosmo_sdk::kosmo_types::{BufferDesc, MonoTime, PixelFormat};
 
-use crate::model::ShellState;
+use crate::model::{ShellAction, ShellActionOutcome, ShellState};
 use crate::view::ShellRenderer;
 
 /// Error returned by [`ShellClient`] operations.
@@ -264,6 +264,40 @@ impl<T: ClientTransport> ShellClient<T> {
     /// Marks a running `app_id` as unresponsive in [`ShellState`].
     pub fn mark_unresponsive(&mut self, app_id: &str) -> bool {
         self.state.mark_unresponsive(app_id)
+    }
+
+    /// Updates liveness state (`Running` <-> `Unresponsive`) for `app_id`.
+    pub fn report_liveness(&mut self, app_id: &str, responsive: bool) -> bool {
+        self.state.report_liveness(app_id, responsive)
+    }
+
+    /// Dispatches a local non-trusted switch/stop entry action through
+    /// [`ShellState::handle_action`] and issues the resulting `ShellManager`
+    /// request when one is produced.
+    ///
+    /// If the resulting protocol request fails, the previous panel mode is
+    /// restored so `self.state` suffers zero side effects on error.
+    pub fn dispatch_action(
+        &mut self,
+        action: ShellAction,
+        deadline: Option<MonoTime>,
+    ) -> Result<ShellActionOutcome, ShellError> {
+        let prev_panel_mode = self.state.panel_mode().clone();
+        let outcome = self.state.handle_action(action);
+        let rpc_result = match &outcome {
+            ShellActionOutcome::None => Ok(()),
+            ShellActionOutcome::ActivateView { view_id, .. } => {
+                self.activate_view(*view_id, deadline)
+            }
+            ShellActionOutcome::RequestStop { session_id, .. } => {
+                self.request_stop(*session_id, ShellStopScope::FocusedJobs, deadline)
+            }
+        };
+        if let Err(err) = rpc_result {
+            self.state.restore_panel_mode(prev_panel_mode);
+            return Err(err);
+        }
+        Ok(outcome)
     }
 
     /// Borrows the current shell view model.

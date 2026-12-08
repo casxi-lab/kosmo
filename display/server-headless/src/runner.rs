@@ -3,8 +3,8 @@
 //! `pixel_digest`.
 
 use kosmo_server::{
-    DEFAULT_STOP_KEY, OutputId, PolicyTable, RoundReport, ServerHost, ServerLoop, ServerLoopConfig,
-    ServerLoopError, SessionTransport, WindowPolicy,
+    DEFAULT_STOP_KEY, OutputId, PeerId, PolicyTable, RoundReport, ServerHost, ServerLoop,
+    ServerLoopConfig, ServerLoopError, SessionTransport, WindowPolicy,
 };
 use kosmo_types::{InputRecord, MonoTime};
 use kosmo_wm::FullscreenPolicy;
@@ -133,6 +133,13 @@ impl<P: WindowPolicy, H: ServerHost> ServerRunner<P, H> {
         kosmo_server::probe!("kosmo-server-headless::run_until_idle");
         self.server_loop
             .run_until_idle(&mut self.host, self.max_rounds_per_idle)
+    }
+
+    /// Optionally enqueues a `Session.Ping` stamped at the current clock for `peer`,
+    /// flushes outbound frames for that peer, and returns `(sent, pending_count, oldest_age_ns)`.
+    pub fn ping_session(&mut self, peer: PeerId, send: bool) -> Option<(bool, usize, u64)> {
+        let now = self.host.now();
+        self.server_loop.ping_peer(peer, now, send, &mut self.host)
     }
 }
 

@@ -1,6 +1,7 @@
 //! Deterministic status-bar rendering built directly on the `kosmo-sdk`
 //! framework controls, text, layout, and CPU rasterization pipeline.
 
+use kosmo_client::ShellStopOutcome;
 use kosmo_sdk::kosmo_controls::{Label, Stack, State as ControlState};
 use kosmo_sdk::kosmo_platform::PixelSize;
 use kosmo_sdk::kosmo_platform::accesskit;
@@ -14,7 +15,7 @@ use kosmo_sdk::kosmo_ui::{
     Message, Node, Out, Runtime, Space, SurfaceId, TOKENS, View,
 };
 
-use crate::model::{ShellState, StatusPresentation};
+use crate::model::{ShellPanelMode, ShellState, StatusPresentation};
 
 const STATUS_SURFACE: SurfaceId = SurfaceId::new(1);
 
@@ -174,7 +175,40 @@ impl ShellRenderer {
         }
 
         let presentation = state.presentation();
-        let (bg_color, divider_color, text_color) = palette_for(presentation);
+        let (bg_color, divider_color, text_color) = match state.panel_mode() {
+            ShellPanelMode::EntryMenu { .. } => (
+                Color::opaque(0xE8, 0xEE, 0xFC),
+                Color::opaque(0x2B, 0x57, 0x9A),
+                ColorToken::Accent,
+            ),
+            ShellPanelMode::Idle => match state.last_stop() {
+                Some((_, ShellStopOutcome::Accepted))
+                    if matches!(
+                        presentation,
+                        StatusPresentation::Running | StatusPresentation::Empty
+                    ) =>
+                {
+                    (
+                        Color::opaque(0xE6, 0xF4, 0xEA),
+                        Color::opaque(0x1E, 0x7E, 0x34),
+                        ColorToken::Text,
+                    )
+                }
+                Some(_)
+                    if matches!(
+                        presentation,
+                        StatusPresentation::Running | StatusPresentation::Empty
+                    ) =>
+                {
+                    (
+                        Color::opaque(0xFC, 0xEC, 0xDC),
+                        Color::opaque(0xB8, 0x5C, 0x00),
+                        ColorToken::Error,
+                    )
+                }
+                _ => palette_for(presentation),
+            },
+        };
         let mut app = StatusBarApp {
             text: state.status_text(),
             text_color,
