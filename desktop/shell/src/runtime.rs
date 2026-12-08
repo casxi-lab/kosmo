@@ -274,20 +274,28 @@ impl<T: ClientTransport> ShellClient<T> {
     /// Dispatches a local non-trusted switch/stop entry action through
     /// [`ShellState::handle_action`] and issues the resulting `ShellManager`
     /// request when one is produced.
+    ///
+    /// If the resulting protocol request fails, the previous panel mode is
+    /// restored so `self.state` suffers zero side effects on error.
     pub fn dispatch_action(
         &mut self,
         action: ShellAction,
         deadline: Option<MonoTime>,
     ) -> Result<ShellActionOutcome, ShellError> {
+        let prev_panel_mode = self.state.panel_mode().clone();
         let outcome = self.state.handle_action(action);
-        match &outcome {
-            ShellActionOutcome::None => {}
+        let rpc_result = match &outcome {
+            ShellActionOutcome::None => Ok(()),
             ShellActionOutcome::ActivateView { view_id, .. } => {
-                self.activate_view(*view_id, deadline)?;
+                self.activate_view(*view_id, deadline)
             }
             ShellActionOutcome::RequestStop { session_id, .. } => {
-                self.request_stop(*session_id, ShellStopScope::FocusedJobs, deadline)?;
+                self.request_stop(*session_id, ShellStopScope::FocusedJobs, deadline)
             }
+        };
+        if let Err(err) = rpc_result {
+            self.state.restore_panel_mode(prev_panel_mode);
+            return Err(err);
         }
         Ok(outcome)
     }

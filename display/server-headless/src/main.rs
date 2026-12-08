@@ -370,14 +370,14 @@ fn main() -> ExitCode {
                 }
             }
             CMD_PING_SESSION => {
-                let mut arg = [0_u8; 5];
+                let mut arg = [0_u8; 9];
                 if read_exact_or_eof(&mut ctrl_stream, &mut arg) != Some(true) {
                     return ExitCode::FAILURE;
                 }
-                let peer = PeerId(u64::from(u32::from_le_bytes([
-                    arg[0], arg[1], arg[2], arg[3],
-                ])));
-                let send = match arg[4] {
+                let peer = PeerId(u64::from_le_bytes([
+                    arg[0], arg[1], arg[2], arg[3], arg[4], arg[5], arg[6], arg[7],
+                ]));
+                let send = match arg[8] {
                     0 => false,
                     1 => true,
                     _ => return ExitCode::FAILURE,

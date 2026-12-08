@@ -30,9 +30,9 @@ use shell_support::{
 };
 
 /// PeerId assigned to the first application client after the shell (`2 << 1 = 4`).
-const FIRST_APP_PEER_ID: u32 = 4;
+const FIRST_APP_PEER_ID: u64 = 4;
 /// PeerId assigned to the second application client after the shell (`3 << 1 = 6`).
-const SECOND_APP_PEER_ID: u32 = 6;
+const SECOND_APP_PEER_ID: u64 = 6;
 /// Application content area height below the 24 px status bar.
 const APP_AREA_HEIGHT: u32 = OUTPUT_HEIGHT - DEFAULT_STATUS_BAR_HEIGHT;
 
@@ -267,10 +267,7 @@ fn lc03_unresponsive_state_presented_after_ping_timeout() {
         );
 
         // Server keeps the unresponsive client session open without blocking.
-        let q = srv
-            .lock()
-            .unwrap()
-            .query_session(u64::from(FIRST_APP_PEER_ID));
+        let q = srv.lock().unwrap().query_session(FIRST_APP_PEER_ID);
         assert!(!q.is_closed);
 
         // Report liveness failure to shell and commit updated alert status bar.
@@ -340,23 +337,23 @@ fn lc04_exited_state_presented_after_client_disconnect() {
         let closed_a_msgs = client_a.messages_sent();
         drop(client_a);
 
+        let mut exited = false;
         for _ in 0..10_000 {
             let _ = srv.lock().unwrap().step_now();
             let _ = shell.poll_events().expect("poll after disconnect");
             if shell.state().app("app-a").map(|e| e.state) == Some(AppLifecycleState::Exited)
                 && shell.state().active_view().is_none()
             {
+                exited = true;
                 break;
             }
             std::thread::yield_now();
         }
+        assert!(exited, "timed out waiting for ViewDisappeared");
         sync_shell_and_commit(&srv, &mut shell);
         drive_fault_and_shell(&srv, &mut shell, None, closed_a_msgs);
 
-        let q = srv
-            .lock()
-            .unwrap()
-            .query_session(u64::from(FIRST_APP_PEER_ID));
+        let q = srv.lock().unwrap().query_session(FIRST_APP_PEER_ID);
         assert!(q.is_closed, "expected disconnected client A closed: {q:?}");
         assert_eq!(
             shell.state().app("app-a").map(|e| e.state),

@@ -407,7 +407,8 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
 
     /// Optionally enqueues a `Session.Ping` stamped at `now` for `peer`, flushes
     /// its outbound queue when connected, and returns `(sent, pending_count, oldest_age_ns)`.
-    /// Returns `None` if no session is registered for `peer`.
+    /// Returns `None` if no live session is registered for `peer` or if flushing
+    /// detects a disconnected transport and closes the session.
     pub fn ping_peer<H>(
         &mut self,
         peer: PeerId,
@@ -418,16 +419,26 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
     where
         H: ServerHost<Transport: SessionTransport<Memory = M>>,
     {
-        let sess_id = self.core.session_by_peer(peer)?.id();
+        let sess = self.core.session_by_peer(peer)?;
+        if sess.is_closed() {
+            return None;
+        }
+        let sess_id = sess.id();
         let sent = if send {
             let ok = self.core.send_ping_at(sess_id, now);
             if ok && let Some(&conn) = self.session_to_conn.get(&sess_id) {
+                let prev_gen = self.core.focus_generation();
                 let dead = self.flush_session_outbound(sess_id, conn, host.transport_mut());
                 if dead {
                     self.core.close_session(sess_id);
                     host.transport_mut().close(conn);
                     self.connections.remove(&conn);
                     self.session_to_conn.remove(&sess_id);
+                    self.drop_pending_memories(host.transport_mut());
+                    if self.core.focus_generation() != prev_gen {
+                        self.input.on_focus_changed();
+                    }
+                    return None;
                 }
             }
             ok

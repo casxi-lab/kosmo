@@ -118,11 +118,11 @@ pub enum ShellActionOutcome {
         /// Live server view identifier.
         view_id: u64,
     },
-    /// Shell should send `ShellManager.RequestStop` for `session_id` (`0` = foreground).
+    /// Shell should send `ShellManager.RequestStop` for the target application's active `session_id`.
     RequestStop {
         /// Target application identifier.
         app_id: String,
-        /// Target server session identifier, or `0` for the foreground session.
+        /// Active non-zero server session identifier of the target application.
         session_id: u64,
     },
 }
@@ -237,6 +237,10 @@ impl ShellState {
     /// Current non-trusted entry panel mode.
     pub const fn panel_mode(&self) -> &ShellPanelMode {
         &self.panel_mode
+    }
+
+    pub(crate) fn restore_panel_mode(&mut self, mode: ShellPanelMode) {
+        self.panel_mode = mode;
     }
 
     /// Most recently reported stop-request outcome, if any.
@@ -387,12 +391,18 @@ impl ShellState {
                 let Some(app_id) = selected_app else {
                     return ShellActionOutcome::None;
                 };
-                let session_id = self
-                    .apps
-                    .get(&app_id)
-                    .and_then(|entry| entry.session_id)
-                    .unwrap_or(0);
-                ShellActionOutcome::RequestStop { app_id, session_id }
+                if let Some(entry) = self.apps.get(&app_id)
+                    && matches!(
+                        entry.state,
+                        AppLifecycleState::Running | AppLifecycleState::Unresponsive
+                    )
+                    && let Some(session_id) = entry.session_id
+                    && session_id != 0
+                {
+                    ShellActionOutcome::RequestStop { app_id, session_id }
+                } else {
+                    ShellActionOutcome::None
+                }
             }
         }
     }

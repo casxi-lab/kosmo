@@ -2287,3 +2287,113 @@ fn double_buffered_scanout_preserves_lower_region_across_partial_commit() {
         "reused scanout must preserve previous lower-region update across partial top-strip commit"
     );
 }
+
+#[test]
+#[allow(
+    clippy::unwrap_used,
+    reason = "test assertions on mock server loop and transport"
+)]
+fn ping_peer_cleans_up_dead_transport_and_returns_none_for_closed_peer() {
+    let caps = DisplayCapabilities {
+        vblank: true,
+        released: true,
+        max_scanouts: 2,
+        panel_power: false,
+    };
+    let mut host = MockHost::new(
+        64,
+        48,
+        caps,
+        PixelFormatSet::from_format(PixelFormat::Rgba8Premul),
+    );
+    let cfg = ServerLoopConfig {
+        reserved_keys: vec![ReservedKey {
+            usage: DEFAULT_STOP_KEY,
+            kind: ReservedKind::Stop,
+        }],
+        ..Default::default()
+    };
+    let peer = PeerId(10);
+    let pt =
+        PolicyTable::new(cfg.base_config.quotas).with_peer(peer, SessionRole::APPLICATION, None);
+    let mut loop_srv = ServerLoop::new(
+        cfg,
+        pt,
+        FullscreenPolicy {
+            width: 64,
+            height: 48,
+        },
+        &mut host,
+    )
+    .unwrap();
+
+    let (conn, _mem_id) = setup_session_with_view(
+        &mut host,
+        &mut loop_srv,
+        peer,
+        64,
+        48,
+        PixelFormat::Rgba8Premul,
+        vec![0xAA; 64 * 48 * 4],
+    );
+    assert_eq!(loop_srv.live_connection_count(), 1);
+    assert_eq!(loop_srv.buffer_memory_count(), 1);
+    assert_eq!(
+        loop_srv.ping_peer(peer, MonoTime::from_nanos(1_000), false, &mut host),
+        Some((false, 0, 0))
+    );
+
+    // Press a normal key while the session holds focus so a key-repeat timer is armed.
+    host.now = MonoTime::from_nanos(1_500);
+    host.inputs[0].records.push_back(InputRecord {
+        time: host.now,
+        body: RecordBody::Key {
+            usage: HidUsage::new(0x07, 0x0004), // 'a'
+            state: KeyState::Press,
+        },
+    });
+    host.inputs[0].records.push_back(InputRecord {
+        time: host.now,
+        body: RecordBody::PacketEnd,
+    });
+    let _ = loop_srv.step_round(&mut host);
+    assert!(
+        loop_srv.next_deadline(host.now).is_some(),
+        "pressed key must arm a repeat/long-press timer before disconnect"
+    );
+
+    // Close the underlying transport connection so ping_peer's outbound flush observes dead == true.
+    let dropped_before = host.transport.dropped_mems;
+    host.transport.close(conn);
+    assert_eq!(
+        loop_srv.ping_peer(peer, MonoTime::from_nanos(2_000), true, &mut host),
+        None,
+        "ping_peer must return None when outbound flush closes a dead session"
+    );
+    assert!(
+        loop_srv.core().session_by_peer(peer).unwrap().is_closed(),
+        "session must be marked closed after dead ping flush"
+    );
+    assert_eq!(loop_srv.live_connection_count(), 0);
+    assert_eq!(
+        loop_srv.buffer_memory_count(),
+        0,
+        "dead ping flush must immediately drop retained client buffer memories"
+    );
+    assert_eq!(host.transport.dropped_mems, dropped_before + 1);
+    assert_eq!(
+        loop_srv.next_deadline(MonoTime::from_nanos(2_000)),
+        None,
+        "focus change on dead ping close must notify input pipeline and cancel repeat timers"
+    );
+
+    // Subsequent queries or sends on the closed peer must return None rather than Some((false, 0, 0)).
+    assert_eq!(
+        loop_srv.ping_peer(peer, MonoTime::from_nanos(3_000), false, &mut host),
+        None
+    );
+    assert_eq!(
+        loop_srv.ping_peer(peer, MonoTime::from_nanos(3_000), true, &mut host),
+        None
+    );
+}

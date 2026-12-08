@@ -38,9 +38,11 @@ pub const FEATURE_PASSES: [(&str, &str, &str); 2] = [
 /// compositor, server, and headless server probes, in `framework` those of
 /// the headless backend for its `tests/call_relations.rs` together with
 /// every probed crate including `kosmo-client` and `kosmo-backend-display`,
-/// and in `desktop` those of `kosmo-calc`, which turn on both backends'
-/// hooks through the facade, for its `tests/call_relations.rs` and
-/// `tests/display_call_relations.rs`. Only the command line turns these
+/// and in `desktop` those of `kosmo-calc` and `kosmo` (`kosmo-calc/call-probes`,
+/// `kosmo-calc/test-hooks`, `kosmo/call-probes`, `kosmo/test-hooks`), which turn
+/// on both backends' hooks through the facade for `kosmo-calc`'s
+/// `tests/call_relations.rs` and `tests/display_call_relations.rs` as well as
+/// `kosmo`'s cross-process shell integration tests. Only the command line turns these
 /// features on, so the workspace's command and the other passes build no
 /// probe code; this pass, run last, lints the probe code and runs every
 /// test of the workspace with the probes compiled in, the tests of call

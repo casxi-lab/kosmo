@@ -183,7 +183,10 @@ impl ShellRenderer {
             ),
             ShellPanelMode::Idle => match state.last_stop() {
                 Some((_, ShellStopOutcome::Accepted))
-                    if presentation != StatusPresentation::Unresponsive =>
+                    if matches!(
+                        presentation,
+                        StatusPresentation::Running | StatusPresentation::Empty
+                    ) =>
                 {
                     (
                         Color::opaque(0xE6, 0xF4, 0xEA),
@@ -191,11 +194,18 @@ impl ShellRenderer {
                         ColorToken::Text,
                     )
                 }
-                Some(_) if presentation != StatusPresentation::Unresponsive => (
-                    Color::opaque(0xFC, 0xEC, 0xDC),
-                    Color::opaque(0xB8, 0x5C, 0x00),
-                    ColorToken::Error,
-                ),
+                Some(_)
+                    if matches!(
+                        presentation,
+                        StatusPresentation::Running | StatusPresentation::Empty
+                    ) =>
+                {
+                    (
+                        Color::opaque(0xFC, 0xEC, 0xDC),
+                        Color::opaque(0xB8, 0x5C, 0x00),
+                        ColorToken::Error,
+                    )
+                }
                 _ => palette_for(presentation),
             },
         };

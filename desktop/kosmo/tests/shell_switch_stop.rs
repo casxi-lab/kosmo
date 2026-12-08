@@ -585,13 +585,23 @@ fn st01_shell_stop_entry_cancels_focused_job_with_feedback() {
         let px_menu = srv.lock().unwrap().read_back(0, 0).expect("menu scanout");
         assert_ne!(px_menu.sha256, px_before_stop.sha256);
 
+        let calc2_sid = shell
+            .state()
+            .app("calc-2")
+            .and_then(|entry| entry.session_id)
+            .expect("calc-2 must have a bound session_id");
+        assert_ne!(calc2_sid, 0, "calc-2 session_id must be non-zero");
+
         let stop_outcome = shell
             .dispatch_action(ShellAction::ConfirmStop, None)
             .expect("confirm stop");
-        assert!(matches!(
+        assert_eq!(
             stop_outcome,
-            ShellActionOutcome::RequestStop { ref app_id, .. } if app_id == "calc-2"
-        ));
+            ShellActionOutcome::RequestStop {
+                app_id: "calc-2".to_owned(),
+                session_id: calc2_sid,
+            }
+        );
         drive_quiescent(&srv, Some(&mut shell), &mut [&mut calc1, &mut calc2], 0);
 
         assert!(calc2.was_cancelled(0), "focused calc-2 must be cancelled");
@@ -789,14 +799,25 @@ fn st03_unresponsive_shell_does_not_block_server_stop_key() {
     );
     assert_eq!(calc2.shell.port().unfinished(), 1);
 
-    // Queue extra pings toward the frozen shell to confirm outbound pressure does not stall stop.
-    for _ in 0..4 {
-        let ping = srv
-            .lock()
-            .unwrap()
-            .ping_session(u32::try_from(SHELL_PEER_ID).unwrap(), true);
-        assert!(ping.found && ping.sent);
+    // Saturate the frozen shell's outbound ping queue (C_E = 64) until the server
+    // reports backpressure/cap (sent == false) while the shell performs zero reads.
+    let mut saturated = None;
+    for _ in 0..=128 {
+        let ping = srv.lock().unwrap().ping_session(SHELL_PEER_ID, true);
+        assert!(
+            ping.found,
+            "frozen shell session must remain live: {ping:?}"
+        );
+        if !ping.sent {
+            saturated = Some(ping);
+            break;
+        }
     }
+    let saturated = saturated.expect("frozen shell outbound ping queue must saturate");
+    assert!(
+        !saturated.sent && saturated.pending_count >= 64,
+        "expected saturated ping queue >= 64 on frozen shell: {saturated:?}"
+    );
 
     // Inject F12 stop key while shell performs zero reads and zero responses.
     let _ = inject_stop_key_f12(
@@ -837,13 +858,10 @@ fn st03_unresponsive_shell_does_not_block_server_stop_key() {
     );
 
     // Verify the shell socket remained completely unread throughout the stop flow.
-    let shell_ping = srv
-        .lock()
-        .unwrap()
-        .ping_session(u32::try_from(SHELL_PEER_ID).unwrap(), false);
+    let shell_ping = srv.lock().unwrap().ping_session(SHELL_PEER_ID, false);
     assert!(shell_ping.found);
     assert!(
-        shell_ping.pending_count >= 4,
+        shell_ping.pending_count >= 64,
         "frozen shell must have left all pings unacknowledged: {shell_ping:?}"
     );
     assert_eq!(

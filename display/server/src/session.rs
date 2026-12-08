@@ -2871,11 +2871,18 @@ impl<P: WindowPolicy> ServerCore<P> {
     }
 
     /// Enqueues a `Session.Ping` on `session`, recording `now` as its send timestamp.
+    ///
+    /// Returns `false` without advancing `next_ping_serial` or enqueuing an event
+    /// when `session` is unknown, closed, not yet established, already holds `C_E`
+    /// unacknowledged pings, or its ordinary outbound queue is full or in overflow.
     pub fn send_ping_at(&mut self, session: ServerSessionId, now: MonoTime) -> bool {
         let Some(sess) = self.sessions.get_mut(&session) else {
             return false;
         };
         if sess.closed || sess.negotiator.phase() != SessionPhase::Established {
+            return false;
+        }
+        if sess.pending_pings.len() >= C_E {
             return false;
         }
         let serial = sess.next_ping_serial;
@@ -2893,6 +2900,10 @@ impl<P: WindowPolicy> ServerCore<P> {
 
     /// Returns `(pending_count, oldest_age_ns)` for unacknowledged `Session.Ping`
     /// probes on `session` relative to `now`, or `None` if `session` is unknown.
+    ///
+    /// `oldest_age_ns` is computed from the FIFO queue head (`pending_pings.front()`),
+    /// assuming callers pass monotonic `now` timestamps to [`Self::send_ping_at`];
+    /// any non-monotonic `now < sent_at` saturates to `0`.
     pub fn pending_ping_status(
         &self,
         session: ServerSessionId,
@@ -3690,5 +3701,55 @@ mod tests {
             core.pending_ping_status(sess, MonoTime::from_nanos(100_000)),
             Some((2, 50_000))
         );
+    }
+
+    #[test]
+    fn send_ping_at_enforces_c_e_pending_ping_cap() {
+        let (mut core, sess) = established_core();
+        let mut first_serial = 0_u32;
+        let mut last_serial = 0_u32;
+        for i in 0..C_E {
+            let t = MonoTime::from_nanos(u64::try_from(i + 1).unwrap() * 1_000);
+            assert!(core.send_ping_at(sess, t), "ping {i} must succeed");
+            // Simulate a peer that consumes transport events without sending Pong.
+            let frame = core.pop_event(sess).expect("ping event enqueued");
+            let serial = match decode_event(&frame) {
+                Event::Ping { serial } => serial,
+                other => panic!("expected Ping, got {other:?}"),
+            };
+            if i == 0 {
+                first_serial = serial;
+            }
+            last_serial = serial;
+        }
+        assert_eq!(
+            core.pending_ping_status(sess, MonoTime::from_nanos(100_000)),
+            Some((C_E, 99_000))
+        );
+
+        // Once C_E pings are unacknowledged, send_ping_at must fail without
+        // enqueuing an event or advancing next_ping_serial.
+        assert!(!core.send_ping_at(sess, MonoTime::from_nanos(100_000)));
+        assert!(core.pop_event(sess).is_none());
+        assert_eq!(
+            core.pending_ping_status(sess, MonoTime::from_nanos(100_000)),
+            Some((C_E, 99_000))
+        );
+
+        // Answering one ping frees a slot and the next ping uses last_serial + 1.
+        let pong = encode_req(
+            ObjectId::SESSION,
+            Request::Pong {
+                serial: first_serial,
+            },
+        );
+        assert!(!core.send_request(sess, &pong, 0, 0).closed);
+        assert!(core.send_ping_at(sess, MonoTime::from_nanos(200_000)));
+        let next_frame = core.pop_event(sess).expect("next ping after pong");
+        let next_serial = match decode_event(&next_frame) {
+            Event::Ping { serial } => serial,
+            other => panic!("expected Ping, got {other:?}"),
+        };
+        assert_eq!(next_serial, last_serial + 1);
     }
 }

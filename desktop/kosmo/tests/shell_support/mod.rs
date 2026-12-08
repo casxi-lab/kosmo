@@ -39,9 +39,14 @@ pub const CMD_PING_SESSION: u8 = 8;
 
 pub const XRGB8888_FORMAT_CODE: u32 = 2;
 
-/// Server output width matching the calculator's main surface width.
+/// Server output width matching `kosmo_calc::main_surface()` (`480x200`).
 pub const OUTPUT_WIDTH: u32 = 480;
-/// Server output height matching the calculator's main surface height.
+/// Server output height matching `kosmo_calc::main_surface()` (`480x200`).
+///
+/// `ServerCore::CreateAppView` sends `AppView.Configure(OUTPUT_WIDTH, OUTPUT_HEIGHT)`,
+/// which must match `DisplayBackend`'s fixed `480x200` buffer to avoid
+/// `RenderError::DamageMismatch`; `FullscreenPolicy` places the status bar at
+/// `(0, 0, 480, 24)` and clips the application view to `(0, 24, 480, 176)`.
 pub const OUTPUT_HEIGHT: u32 = 200;
 /// Unresponsive liveness timeout in virtual nanoseconds (2 seconds).
 pub const UNRESPONSIVE_TIMEOUT_NS: u64 = 2_000_000_000;
@@ -387,11 +392,11 @@ impl ServerProcess {
         }
     }
 
-    pub fn ping_session(&mut self, peer_id: u32, send: bool) -> PingStatus {
-        let mut cmd = [0_u8; 6];
+    pub fn ping_session(&mut self, peer_id: u64, send: bool) -> PingStatus {
+        let mut cmd = [0_u8; 10];
         cmd[0] = CMD_PING_SESSION;
-        cmd[1..5].copy_from_slice(&peer_id.to_le_bytes());
-        cmd[5] = u8::from(send);
+        cmd[1..9].copy_from_slice(&peer_id.to_le_bytes());
+        cmd[9] = u8::from(send);
         self.ctrl_mut()
             .write_all(&cmd)
             .expect("write CMD_PING_SESSION");

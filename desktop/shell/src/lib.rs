@@ -75,8 +75,8 @@ pub use view::ShellRenderer;
 #[cfg(test)]
 mod tests {
     use kosmo_client::{
-        ChannelServerEnd, ChannelTransport, ObjectId, ShellExtensionEvent, ShellStopOutcome,
-        ShellSurfaceRole, ShellViewRole,
+        ChannelServerEnd, ChannelTransport, ClientError, ObjectId, ShellExtensionEvent,
+        ShellStopOutcome, ShellSurfaceRole, ShellViewRole,
     };
     use kosmo_sdk::kosmo_types::MonoTime;
 
@@ -110,6 +110,13 @@ mod tests {
         r[0..4].copy_from_slice(&1_u32.to_le_bytes());
         r[4..6].copy_from_slice(&1_u16.to_le_bytes());
         r[6..8].copy_from_slice(&16_u16.to_le_bytes());
+        r
+    }
+
+    fn reply_error_frame(status_code: u16, detail: u32) -> [u8; 16] {
+        let mut r = reply_ok_frame();
+        r[8..10].copy_from_slice(&status_code.to_le_bytes());
+        r[12..16].copy_from_slice(&detail.to_le_bytes());
         r
     }
 
@@ -578,7 +585,7 @@ mod tests {
         );
         assert_eq!(state.panel_mode(), &ShellPanelMode::Idle);
 
-        // ConfirmStop returns target session_id, or 0 when session is unknown.
+        // ConfirmStop returns the bound active non-zero session_id for Running and Unresponsive apps.
         state.handle_action(ShellAction::OpenMenu);
         assert_eq!(
             state.handle_action(ShellAction::ConfirmStop),
@@ -589,15 +596,65 @@ mod tests {
         );
         assert_eq!(state.panel_mode(), &ShellPanelMode::Idle);
 
+        assert!(state.report_liveness("calc-2", false));
+        state.handle_action(ShellAction::OpenMenu);
+        assert_eq!(
+            state.handle_action(ShellAction::ConfirmStop),
+            ShellActionOutcome::RequestStop {
+                app_id: "calc-2".to_owned(),
+                session_id: 4,
+            }
+        );
+        assert!(state.report_liveness("calc-2", true));
+
+        // ConfirmStop on a Starting app (unbound or bound) never falls back to session_id 0.
         state.register_launch("calc-3");
         state.handle_action(ShellAction::OpenMenu);
         state.handle_action(ShellAction::SelectApp("calc-3".to_owned()));
         assert_eq!(
             state.handle_action(ShellAction::ConfirmStop),
-            ShellActionOutcome::RequestStop {
-                app_id: "calc-3".to_owned(),
-                session_id: 0,
-            }
+            ShellActionOutcome::None
+        );
+        assert_eq!(state.panel_mode(), &ShellPanelMode::Idle);
+
+        assert!(state.bind_app_session("calc-3", 6));
+        state.handle_action(ShellAction::OpenMenu);
+        state.handle_action(ShellAction::SelectApp("calc-3".to_owned()));
+        assert_eq!(
+            state.handle_action(ShellAction::ConfirmStop),
+            ShellActionOutcome::None
+        );
+
+        // ConfirmStop on an Exited app (even with retained session_id) returns None.
+        assert!(
+            state.apply_extension_event(ShellExtensionEvent::ViewDisappeared {
+                view_id: 10,
+                session_id: 2,
+            })
+        );
+        assert_eq!(
+            state.app("calc-1").map(|e| (e.state, e.session_id)),
+            Some((AppLifecycleState::Exited, Some(2)))
+        );
+        state.handle_action(ShellAction::OpenMenu);
+        state.handle_action(ShellAction::SelectApp("calc-1".to_owned()));
+        assert_eq!(
+            state.handle_action(ShellAction::ConfirmStop),
+            ShellActionOutcome::None
+        );
+
+        // ConfirmStop on a Running app whose session_id is 0 also returns None.
+        state.register_launch("calc-zero");
+        state.apply_extension_event(ShellExtensionEvent::ViewAppeared {
+            view_id: 30,
+            session_id: 0,
+            role: ShellViewRole::Application,
+        });
+        state.handle_action(ShellAction::OpenMenu);
+        state.handle_action(ShellAction::SelectApp("calc-zero".to_owned()));
+        assert_eq!(
+            state.handle_action(ShellAction::ConfirmStop),
+            ShellActionOutcome::None
         );
 
         state.handle_action(ShellAction::OpenMenu);
@@ -716,6 +773,151 @@ mod tests {
             .expect("render stop feedback");
         assert_ne!(idle_px, stop_px);
         assert_ne!(menu_px, stop_px);
+
+        // At 480px width, verify text rasterization differs across two menu targets
+        // and across two rejected StopOutcomes that share the same palette.
+        let mut wide = ShellState::new(480, 224);
+        wide.register_launch("calc-1");
+        wide.apply_extension_event(ShellExtensionEvent::ViewAppeared {
+            view_id: 2,
+            session_id: 2,
+            role: ShellViewRole::Application,
+        });
+        wide.register_launch("calc-2");
+        wide.apply_extension_event(ShellExtensionEvent::ViewAppeared {
+            view_id: 3,
+            session_id: 4,
+            role: ShellViewRole::Application,
+        });
+        wide.apply_extension_event(ShellExtensionEvent::ActiveViewChanged {
+            view_id: 2,
+            session_id: 2,
+            focus_gen: 1,
+        });
+
+        let wide_len = (480 * 24 * 4) as usize;
+        wide.handle_action(ShellAction::OpenMenu);
+        wide.handle_action(ShellAction::SelectApp("calc-1".to_owned()));
+        let mut menu_calc1_px = vec![0_u8; wide_len];
+        renderer
+            .render(&wide, &mut menu_calc1_px)
+            .expect("render menu calc-1");
+
+        wide.handle_action(ShellAction::SelectApp("calc-2".to_owned()));
+        let mut menu_calc2_px = vec![0_u8; wide_len];
+        renderer
+            .render(&wide, &mut menu_calc2_px)
+            .expect("render menu calc-2");
+        assert_ne!(menu_calc1_px, menu_calc2_px);
+
+        wide.handle_action(ShellAction::CloseMenu);
+        wide.apply_extension_event(ShellExtensionEvent::StopReported {
+            stop_id: 4,
+            outcome: ShellStopOutcome::RejectedDenied,
+        });
+        let mut denied_px = vec![0_u8; wide_len];
+        renderer
+            .render(&wide, &mut denied_px)
+            .expect("render rejected_denied");
+
+        wide.apply_extension_event(ShellExtensionEvent::StopReported {
+            stop_id: 4,
+            outcome: ShellStopOutcome::RejectedFailed,
+        });
+        let mut failed_px = vec![0_u8; wide_len];
+        renderer
+            .render(&wide, &mut failed_px)
+            .expect("render rejected_failed");
+        assert_ne!(denied_px, failed_px);
+    }
+
+    #[test]
+    fn last_stop_palette_preserves_starting_unresponsive_and_exited_colors() {
+        let mut renderer = ShellRenderer::new().expect("renderer");
+        let len = (480 * 24 * 4) as usize;
+        let divider_offset = (480 * 23 * 4) as usize;
+
+        let render_colors = |r: &mut ShellRenderer, state: &ShellState| -> ([u8; 4], [u8; 4]) {
+            let mut px = vec![0_u8; len];
+            r.render(state, &mut px).expect("render status bar");
+            let bg = [px[0], px[1], px[2], px[3]];
+            let div = [
+                px[divider_offset],
+                px[divider_offset + 1],
+                px[divider_offset + 2],
+                px[divider_offset + 3],
+            ];
+            (bg, div)
+        };
+
+        // Empty (ready) and Running use the last_stop feedback palette when last_stop is set.
+        let mut state = ShellState::new(480, 224);
+        assert_eq!(state.presentation(), StatusPresentation::Empty);
+        let empty_base = render_colors(&mut renderer, &state);
+        state.apply_extension_event(ShellExtensionEvent::StopReported {
+            stop_id: 1,
+            outcome: ShellStopOutcome::Accepted,
+        });
+        let empty_stop = render_colors(&mut renderer, &state);
+        assert_ne!(empty_base, empty_stop);
+        assert_eq!(empty_stop.0, [0xE6, 0xF4, 0xEA, 0xFF]);
+        assert_eq!(empty_stop.1, [0x1E, 0x7E, 0x34, 0xFF]);
+
+        // Starting keeps its dedicated lifecycle palette even with last_stop present.
+        state.register_launch("calc-1");
+        assert_eq!(state.presentation(), StatusPresentation::Starting);
+        assert!(state.status_text().contains("stop#1=accepted"));
+        let starting_with_stop = render_colors(&mut renderer, &state);
+        assert_eq!(starting_with_stop.0, [0xDC, 0xEA, 0xFC, 0xFF]);
+        assert_eq!(starting_with_stop.1, [0x1F, 0x5F, 0xBF, 0xFF]);
+
+        // Running adopts the last_stop feedback palette (both Accepted and rejected).
+        state.apply_extension_event(ShellExtensionEvent::ViewAppeared {
+            view_id: 2,
+            session_id: 2,
+            role: ShellViewRole::Application,
+        });
+        state.apply_extension_event(ShellExtensionEvent::ActiveViewChanged {
+            view_id: 2,
+            session_id: 2,
+            focus_gen: 1,
+        });
+        assert_eq!(state.presentation(), StatusPresentation::Running);
+        let running_accepted = render_colors(&mut renderer, &state);
+        assert_eq!(running_accepted.0, [0xE6, 0xF4, 0xEA, 0xFF]);
+        assert_eq!(running_accepted.1, [0x1E, 0x7E, 0x34, 0xFF]);
+
+        state.apply_extension_event(ShellExtensionEvent::StopReported {
+            stop_id: 2,
+            outcome: ShellStopOutcome::RejectedFailed,
+        });
+        let running_rejected = render_colors(&mut renderer, &state);
+        assert_eq!(running_rejected.0, [0xFC, 0xEC, 0xDC, 0xFF]);
+        assert_eq!(running_rejected.1, [0xB8, 0x5C, 0x00, 0xFF]);
+
+        // Unresponsive keeps its dedicated lifecycle palette even with last_stop present.
+        assert!(state.report_liveness("calc-1", false));
+        assert_eq!(state.presentation(), StatusPresentation::Unresponsive);
+        assert!(state.status_text().contains("stop#2=rejected_failed"));
+        let unresponsive_with_stop = render_colors(&mut renderer, &state);
+        assert_eq!(unresponsive_with_stop.0, [0xFC, 0xDC, 0xDC, 0xFF]);
+        assert_eq!(unresponsive_with_stop.1, [0xB3, 0x26, 0x1E, 0xFF]);
+
+        // Exited keeps its dedicated lifecycle palette even with last_stop present.
+        state.apply_extension_event(ShellExtensionEvent::ViewDisappeared {
+            view_id: 2,
+            session_id: 2,
+        });
+        state.apply_extension_event(ShellExtensionEvent::ActiveViewChanged {
+            view_id: 0,
+            session_id: 0,
+            focus_gen: 2,
+        });
+        assert_eq!(state.presentation(), StatusPresentation::Exited);
+        assert!(state.status_text().contains("stop#2=rejected_failed"));
+        let exited_with_stop = render_colors(&mut renderer, &state);
+        assert_eq!(exited_with_stop.0, [0xF5, 0xEC, 0xD7, 0xFF]);
+        assert_eq!(exited_with_stop.1, [0xB0, 0x89, 0x3A, 0xFF]);
     }
 
     #[test]
@@ -773,6 +975,80 @@ mod tests {
         assert_eq!(
             shell.state().app("calc-1").map(|e| e.state),
             Some(AppLifecycleState::Running)
+        );
+    }
+
+    #[test]
+    fn dispatch_action_restores_panel_mode_when_rpc_fails() {
+        let (mut transport, mut server) = ChannelTransport::new_pair(|| MonoTime::from_nanos(0));
+        transport.set_step_hook(|srv| {
+            let mut buf = [0_u8; 512];
+            while srv.take_queued(&mut buf).is_some() {}
+            while let Some((len, mem)) = srv.take_call(&mut buf) {
+                if let Some(m) = mem {
+                    srv.drop_memory(m);
+                }
+                let object = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]);
+                let opcode = u16::from_le_bytes([buf[4], buf[5]]);
+                if object == 1 && opcode == 0 && len >= 8 {
+                    let _ = srv.reply(&welcome_frame(320, 240, true));
+                } else if object == 2 && (opcode == 1 || opcode == 2) {
+                    // Reject ShellManager.ActivateView (opcode 1) and RequestStop (opcode 2)
+                    // with CallError::InvalidArgument (status = 5).
+                    let _ = srv.reply(&reply_error_frame(5, 0));
+                } else {
+                    let _ = srv.reply(&reply_ok_frame());
+                }
+            }
+        });
+
+        let mut shell = ShellClient::connect(transport, None).expect("connect shell");
+        assert_eq!(shell.manager().get(), 2);
+        shell.register_launch("calc-1");
+        let mgr = shell.manager();
+        server
+            .post(&view_appeared_frame(mgr, 10, 2, 1))
+            .expect("post ViewAppeared");
+        server
+            .post(&active_view_changed_frame(mgr, 10, 2, 1))
+            .expect("post ActiveViewChanged");
+        assert_eq!(shell.poll_events().expect("poll"), 2);
+
+        let expected_menu = ShellPanelMode::EntryMenu {
+            selected_app: Some("calc-1".to_owned()),
+        };
+        assert_eq!(
+            shell
+                .dispatch_action(ShellAction::OpenMenu, None)
+                .expect("open menu"),
+            ShellActionOutcome::None
+        );
+        assert_eq!(shell.state().panel_mode(), &expected_menu);
+
+        let switch_err = shell
+            .dispatch_action(ShellAction::ConfirmSwitch, None)
+            .expect_err("ActivateView rejection must surface as error");
+        assert!(matches!(
+            switch_err,
+            ShellError::Client(ClientError::CallRejected { status, .. }) if status.code() == 5
+        ));
+        assert_eq!(
+            shell.state().panel_mode(),
+            &expected_menu,
+            "failed ConfirmSwitch must restore panel_mode atomically"
+        );
+
+        let stop_err = shell
+            .dispatch_action(ShellAction::ConfirmStop, None)
+            .expect_err("RequestStop rejection must surface as error");
+        assert!(matches!(
+            stop_err,
+            ShellError::Client(ClientError::CallRejected { status, .. }) if status.code() == 5
+        ));
+        assert_eq!(
+            shell.state().panel_mode(),
+            &expected_menu,
+            "failed ConfirmStop must restore panel_mode atomically"
         );
     }
 }
