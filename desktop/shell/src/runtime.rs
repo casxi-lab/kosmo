@@ -10,6 +10,8 @@ use kosmo_client::{
 use kosmo_sdk::kosmo_types::{BufferDesc, MonoTime, PixelFormat};
 
 use crate::model::{ShellAction, ShellActionOutcome, ShellState};
+use crate::notifications::{NoticePushOutcome, NotificationInput};
+use crate::status_area::{StatusAreaError, StatusAreaUpdate, StatusSource};
 use crate::view::ShellRenderer;
 
 /// Error returned by [`ShellClient`] operations.
@@ -281,6 +283,39 @@ impl<T: ClientTransport> ShellClient<T> {
     /// Updates liveness state (`Running` <-> `Unresponsive`) for `app_id`.
     pub fn report_liveness(&mut self, app_id: &str, responsive: bool) -> bool {
         self.state.report_liveness(app_id, responsive)
+    }
+
+    /// Validates and applies a single status-area update to [`ShellState`].
+    pub fn apply_status_update(
+        &mut self,
+        update: StatusAreaUpdate,
+    ) -> Result<bool, StatusAreaError> {
+        self.state.apply_status_update(update)
+    }
+
+    /// Drains up to [`crate::MAX_STATUS_UPDATES_PER_POLL`] queued status-area
+    /// updates from `source` into [`ShellState`] with partial-drain error
+    /// semantics (see [`ShellState::poll_status_source`]).
+    pub fn poll_status_source<S: StatusSource>(
+        &mut self,
+        source: &mut S,
+    ) -> Result<usize, StatusAreaError> {
+        self.state.poll_status_source(source)
+    }
+
+    /// Enqueues a sanitized, bounded notification in [`ShellState`] without
+    /// modifying focus or issuing any protocol activation/overlay requests.
+    pub fn push_notification(
+        &mut self,
+        input: NotificationInput,
+        timestamp: MonoTime,
+    ) -> NoticePushOutcome {
+        self.state.push_notification(input, timestamp)
+    }
+
+    /// Explicitly dismisses a queued notification by identifier in [`ShellState`].
+    pub fn dismiss_notification(&mut self, id: u64) -> bool {
+        self.state.dismiss_notification(id)
     }
 
     /// Dispatches a local non-trusted switch/stop entry action through

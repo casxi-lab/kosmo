@@ -29,7 +29,10 @@ use kosmo_client::{
     ClientEvent, ClientSession, DamageRectList, HostClientTransport, ObjectId, RawDamageRect,
 };
 use kosmo_sdk::kosmo_types::{BufferDesc, MonoTime, PixelFormat};
-use kosmo_shell::{AppLifecycleState, ShellClient};
+use kosmo_shell::{
+    AppLifecycleState, ClockDisplay, MockStatusSource, NoticePriority, NotificationInput,
+    PowerPlaceholder, ShellClient,
+};
 
 const CMD_STEP: u8 = 1;
 const CMD_READ_BACK: u8 = 4;
@@ -52,6 +55,14 @@ const MULTI_APP_PIXELS: &str = include_str!("data/multi-app-switch.pixels");
 const LIFECYCLE_SCRIPT: &str = include_str!("scripts/lifecycle-transitions.script");
 const LIFECYCLE_RECORD: &str = include_str!("data/lifecycle-transitions.record");
 const LIFECYCLE_PIXELS: &str = include_str!("data/lifecycle-transitions.pixels");
+
+const STATUS_AREA_SCRIPT: &str = include_str!("scripts/status-area-updates.script");
+const STATUS_AREA_RECORD: &str = include_str!("data/status-area-updates.record");
+const STATUS_AREA_PIXELS: &str = include_str!("data/status-area-updates.pixels");
+
+const NOTIFICATIONS_SCRIPT: &str = include_str!("scripts/notifications-lifecycle.script");
+const NOTIFICATIONS_RECORD: &str = include_str!("data/notifications-lifecycle.record");
+const NOTIFICATIONS_PIXELS: &str = include_str!("data/notifications-lifecycle.pixels");
 
 fn repo_root() -> PathBuf {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -415,10 +426,27 @@ impl AppClient {
 #[derive(Debug)]
 enum ScriptCommand {
     Launch(String),
-    ConnectApp { id: String, rgb: [u8; 3] },
+    ConnectApp {
+        id: String,
+        rgb: [u8; 3],
+    },
     Activate(String),
     MarkUnresponsive(String),
     DisconnectApp(String),
+    StatusClock(ClockDisplay),
+    StatusJobs(u32),
+    StatusPower(PowerPlaceholder),
+    Notify {
+        priority: NoticePriority,
+        timestamp_ns: u64,
+        source: String,
+        title: String,
+        body: String,
+    },
+    DismissNotice {
+        id: u64,
+        expected: bool,
+    },
     Checkpoint(String),
 }
 
@@ -438,6 +466,37 @@ fn parse_script(source: &str) -> ParsedScript {
     for (line_no, raw) in source.lines().enumerate() {
         let trimmed = raw.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("notify ") {
+            let fields: Vec<&str> = rest.split('|').map(str::trim).collect();
+            assert_eq!(
+                fields.len(),
+                3,
+                "notify expects '<priority> <ts_ns> <source> | <title> | <body>' at line {}",
+                line_no + 1
+            );
+            let header: Vec<&str> = fields[0].split_whitespace().collect();
+            assert_eq!(
+                header.len(),
+                3,
+                "notify header expects '<priority> <ts_ns> <source>' at line {}",
+                line_no + 1
+            );
+            let priority = match header[0] {
+                "info" => NoticePriority::Info,
+                "warning" => NoticePriority::Warning,
+                "urgent" => NoticePriority::Urgent,
+                other => panic!("unknown notify priority {other:?} at line {}", line_no + 1),
+            };
+            let timestamp_ns = header[1].parse::<u64>().expect("notify timestamp_ns");
+            commands.push(ScriptCommand::Notify {
+                priority,
+                timestamp_ns,
+                source: header[2].to_owned(),
+                title: fields[1].to_owned(),
+                body: fields[2].to_owned(),
+            });
             continue;
         }
         let parts: Vec<&str> = trimmed.split_whitespace().collect();
@@ -466,6 +525,45 @@ fn parse_script(source: &str) -> ParsedScript {
             ["disconnect_app", app_id] => {
                 commands.push(ScriptCommand::DisconnectApp((*app_id).to_owned()))
             }
+            ["status_clock", "unset"] => {
+                commands.push(ScriptCommand::StatusClock(ClockDisplay::Unset))
+            }
+            ["status_clock", hhmm] => {
+                let (h, m) = hhmm
+                    .split_once(':')
+                    .unwrap_or_else(|| panic!("invalid HH:MM at line {}", line_no + 1));
+                let clock = ClockDisplay::from_hm(
+                    h.parse::<u8>().expect("clock hour"),
+                    m.parse::<u8>().expect("clock minute"),
+                )
+                .expect("valid clock reading");
+                commands.push(ScriptCommand::StatusClock(clock));
+            }
+            ["status_jobs", count] => {
+                commands.push(ScriptCommand::StatusJobs(
+                    count.parse::<u32>().expect("running jobs"),
+                ));
+            }
+            ["status_power", "unset"] => {
+                commands.push(ScriptCommand::StatusPower(PowerPlaceholder::Unset))
+            }
+            ["status_power", percent, mode] => {
+                let charging = match *mode {
+                    "charging" => true,
+                    "discharging" => false,
+                    other => panic!("invalid power mode {other:?} at line {}", line_no + 1),
+                };
+                let power = PowerPlaceholder::from_reading(
+                    percent.parse::<u8>().expect("power percent"),
+                    charging,
+                )
+                .expect("valid power reading");
+                commands.push(ScriptCommand::StatusPower(power));
+            }
+            ["dismiss_notice", id, expected] => commands.push(ScriptCommand::DismissNotice {
+                id: id.parse::<u64>().expect("notice id"),
+                expected: expected.parse::<bool>().expect("expected dismiss bool"),
+            }),
             ["checkpoint", name] => commands.push(ScriptCommand::Checkpoint((*name).to_owned())),
             _ => panic!(
                 "unexpected script command at line {}: {trimmed}",
@@ -614,6 +712,81 @@ fn run_script(source: &str) -> ScriptOutcome {
                 });
                 commit_shell_and_wait(&server, &mut shell, &mut apps);
             }
+            ScriptCommand::StatusClock(clock) => {
+                let mut src = MockStatusSource::new();
+                src.push_clock(clock);
+                let _ = shell
+                    .poll_status_source(&mut src)
+                    .expect("apply status clock");
+                commit_shell_and_wait(&server, &mut shell, &mut apps);
+            }
+            ScriptCommand::StatusJobs(running) => {
+                let mut src = MockStatusSource::new();
+                src.push_jobs(running);
+                let _ = shell
+                    .poll_status_source(&mut src)
+                    .expect("apply status jobs");
+                commit_shell_and_wait(&server, &mut shell, &mut apps);
+            }
+            ScriptCommand::StatusPower(power) => {
+                let mut src = MockStatusSource::new();
+                src.push_power(power);
+                let _ = shell
+                    .poll_status_source(&mut src)
+                    .expect("apply status power");
+                commit_shell_and_wait(&server, &mut shell, &mut apps);
+            }
+            ScriptCommand::Notify {
+                priority,
+                timestamp_ns,
+                source,
+                title,
+                body,
+            } => {
+                let before_focus = (
+                    shell.state().active_view(),
+                    shell.state().active_session(),
+                    shell.state().focus_gen(),
+                );
+                let _ = shell.push_notification(
+                    NotificationInput::new(source, title, body, priority),
+                    MonoTime::from_nanos(timestamp_ns),
+                );
+                commit_shell_and_wait(&server, &mut shell, &mut apps);
+                assert_eq!(
+                    (
+                        shell.state().active_view(),
+                        shell.state().active_session(),
+                        shell.state().focus_gen(),
+                    ),
+                    before_focus,
+                    "pushing a notification must not alter focus state"
+                );
+            }
+            ScriptCommand::DismissNotice { id, expected } => {
+                let before_focus = (
+                    shell.state().active_view(),
+                    shell.state().active_session(),
+                    shell.state().focus_gen(),
+                );
+                assert_eq!(
+                    shell.dismiss_notification(id),
+                    expected,
+                    "unexpected dismiss result for notification id {id}"
+                );
+                if expected {
+                    commit_shell_and_wait(&server, &mut shell, &mut apps);
+                }
+                assert_eq!(
+                    (
+                        shell.state().active_view(),
+                        shell.state().active_session(),
+                        shell.state().focus_gen(),
+                    ),
+                    before_focus,
+                    "dismissing a notification must not alter focus state"
+                );
+            }
             ScriptCommand::Checkpoint(name) => {
                 // Settle until the latest status-bar commit is released and the
                 // server has no remaining queued work, then read back directly.
@@ -733,5 +906,27 @@ fn script_lifecycle_transitions_is_deterministic_across_processes() {
         LIFECYCLE_RECORD,
         LIFECYCLE_PIXELS,
         4,
+    );
+}
+
+#[test]
+fn script_status_area_updates_is_deterministic_across_processes() {
+    verify_script_twice(
+        "status-area-updates",
+        STATUS_AREA_SCRIPT,
+        STATUS_AREA_RECORD,
+        STATUS_AREA_PIXELS,
+        7,
+    );
+}
+
+#[test]
+fn script_notifications_lifecycle_is_deterministic_across_processes() {
+    verify_script_twice(
+        "notifications-lifecycle",
+        NOTIFICATIONS_SCRIPT,
+        NOTIFICATIONS_RECORD,
+        NOTIFICATIONS_PIXELS,
+        5,
     );
 }

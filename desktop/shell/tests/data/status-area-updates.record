@@ -1,0 +1,41 @@
+checkpoint initial_inactive
+surface 320x24
+active view=none session=none focus_gen=0
+status kosmo | ready
+apps 0
+checkpoint clock_unset
+surface 320x24
+active view=none session=none focus_gen=0
+status kosmo | ready | --:-- jobs=idle pwr=--
+status_area clock=--:-- jobs=idle power=--
+apps 0
+checkpoint clock_morning
+surface 320x24
+active view=none session=none focus_gen=0
+status kosmo | ready | 09:05 jobs=idle pwr=--
+status_area clock=09:05 jobs=idle power=--
+apps 0
+checkpoint jobs_one
+surface 320x24
+active view=none session=none focus_gen=0
+status kosmo | ready | 09:05 jobs=running(1) pwr=--
+status_area clock=09:05 jobs=running(1) power=--
+apps 0
+checkpoint jobs_two
+surface 320x24
+active view=none session=none focus_gen=0
+status kosmo | ready | 09:05 jobs=running(2) pwr=--
+status_area clock=09:05 jobs=running(2) power=--
+apps 0
+checkpoint power_discharging
+surface 320x24
+active view=none session=none focus_gen=0
+status kosmo | ready | 09:05 jobs=running(2) pwr=85%
+status_area clock=09:05 jobs=running(2) power=85%
+apps 0
+checkpoint final_full
+surface 320x24
+active view=none session=none focus_gen=0
+status kosmo | ready | 23:59 jobs=idle pwr=100%+
+status_area clock=23:59 jobs=idle power=100%+
+apps 0

@@ -1,0 +1,28 @@
+# Bounded non-focus-stealing notification queue overflow and dismissal lifecycle.
+output 320x240 xrgb8888
+launch app1
+connect_app app1 48 112 192
+notify info 1000 system | Alert 1 | First notice
+checkpoint one_notice
+notify info 2000 system | Alert 2 | Second notice
+notify info 3000 system | Alert 3 | Third notice
+notify info 4000 system | Alert 4 | Fourth notice
+notify warning 5000 calc | Alert 5 | Fifth notice
+notify info 6000 system | Alert 6 | Sixth notice
+notify info 7000 system | Alert 7 | Seventh notice
+notify warning 8000 calc | Alert 8 | Eighth notice
+checkpoint queue_full
+notify urgent 9000 system | Alert 9 | Overflow drops oldest
+notify info 10000 system | Alert 10 | Second overflow
+checkpoint after_overflow
+dismiss_notice 3 true
+dismiss_notice 999 false
+checkpoint after_dismiss_one
+dismiss_notice 4 true
+dismiss_notice 5 true
+dismiss_notice 6 true
+dismiss_notice 7 true
+dismiss_notice 8 true
+dismiss_notice 9 true
+dismiss_notice 10 true
+checkpoint after_clear_all
