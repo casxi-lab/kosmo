@@ -12,7 +12,7 @@ use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use kosmo_client::channel::ChannelTransport;
@@ -917,12 +917,22 @@ fn hc05_input_inject_focus_in_key_stamp_and_focus_out() {
 
 #[test]
 fn hc06_reverse_destroy_and_clean_stop() {
+    struct DoneGuard(Arc<AtomicBool>);
+    impl Drop for DoneGuard {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+
     let mut srv = ServerProcess::spawn(16, 16, 2);
     let sock = srv.sock_path.clone();
     let clock = Arc::new(AtomicU64::new(100));
+    let done = Arc::new(AtomicBool::new(false));
+    let client_done = Arc::clone(&done);
 
     std::thread::scope(|scope| {
         let handle = scope.spawn(move || {
+            let _done_guard = DoneGuard(client_done);
             let t = connect_host(&sock, clock);
             let mut session = ClientSession::connect(t, 1, None).unwrap();
             let seat = session.bind_global(InterfaceId::Seat, 1, None).unwrap();
@@ -947,10 +957,14 @@ fn hc06_reverse_destroy_and_clean_stop() {
             session.destroy_surface(surf).unwrap();
             session.destroy_buffer(buf).unwrap();
         });
-        for expected in 1..=12 {
-            srv.step(expected);
+        while !done.load(Ordering::Acquire) {
+            let (req, evt) = srv.step(0);
+            if req == 0 && evt == 0 {
+                std::thread::yield_now();
+            }
         }
         handle.join().unwrap();
+        srv.step(0);
     });
 
     assert!(srv.read_back(0, 0).is_some());

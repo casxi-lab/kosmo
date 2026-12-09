@@ -17,8 +17,9 @@
 //! `<type>[(<scope>)][!]: <description>`, where the type is one of [`TYPES`],
 //! the scope is one or more of `a`-`z`, `0`-`9`, `.`, `_`, `/` and `-`, and the
 //! description starts with a character that is not white space. The header
-//! is at most [`MAX_HEADER`] characters long. A message that is not UTF-8
-//! fails.
+//! is at most [`MAX_HEADER`] characters long, and any non-`#` line that
+//! immediately follows it must be empty or contain only POSIX C-locale white
+//! space. A message that is not UTF-8 fails.
 
 use std::path::Path;
 use std::process::Command;
@@ -175,17 +176,24 @@ fn is_space(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\n' | '\u{b}' | '\u{c}' | '\r')
 }
 
+/// The header of a commit message and the first non-`#` line that follows it,
+/// if any.
+fn header_and_next(message: &str) -> Option<(&str, Option<&str>)> {
+    let mut lines = message.split('\n').filter(|line| !line.starts_with('#'));
+    let header = lines.find(|line| !line.chars().all(is_space))?;
+    Some((header, lines.next()))
+}
+
 /// The header of a commit message: its first line that neither starts with
 /// `#` nor is blank.
+#[cfg(test)]
 pub fn header(message: &str) -> Option<&str> {
-    message
-        .split('\n')
-        .find(|line| !line.starts_with('#') && !line.chars().all(is_space))
+    header_and_next(message).map(|(header, _)| header)
 }
 
 /// Why the header of `message` breaks the rules, if it does.
 pub fn problem(message: &str) -> Option<String> {
-    let Some(header) = header(message) else {
+    let Some((header, next)) = header_and_next(message) else {
         return Some("the message has no header".to_string());
     };
     if EXEMPT.iter().any(|prefix| header.starts_with(prefix)) {
@@ -205,6 +213,11 @@ pub fn problem(message: &str) -> Option<String> {
         return Some(format!(
             "header `{header}` is {length} characters; keep it at most {MAX_HEADER}"
         ));
+    }
+    if let Some(second) = next
+        && !second.chars().all(is_space)
+    {
+        return Some("leave a blank line after the header before the body".to_string());
     }
     None
 }
@@ -309,6 +322,65 @@ mod tests {
                 let hook = hook_passes(&format!("{name}-{count}"), &message);
                 assert_eq!(hook, passes, "{name} {count}");
             }
+        }
+    }
+
+    #[test]
+    fn requires_a_blank_line_after_the_header_as_in_the_hook() {
+        let cases = [
+            ("header-only", "docs: describe it\n", true),
+            (
+                "header-trailing-comment",
+                "docs: describe it\n# trailing\n",
+                true,
+            ),
+            (
+                "header-blank-body",
+                "docs: describe it\n\nBody text.\n",
+                true,
+            ),
+            (
+                "header-whitespace-body",
+                "docs: describe it\n \t\r\nBody text.\n",
+                true,
+            ),
+            (
+                "header-immediate-body",
+                "docs: describe it\nBody without blank line.\n",
+                false,
+            ),
+            (
+                "header-comment-then-body",
+                "docs: describe it\n# comment\nBody without blank line.\n",
+                false,
+            ),
+            (
+                "header-indented-hash",
+                "docs: describe it\n   # indented\n",
+                false,
+            ),
+            (
+                "exempt-merge-immediate-line",
+                "Merge branch 'main' into topic\nSecond line without blank.\n",
+                true,
+            ),
+            (
+                "exempt-revert-immediate-line",
+                "Revert \"feat: add a view\"\nThis reverts commit 1234567.\n",
+                true,
+            ),
+        ];
+        for (name, message, expected_pass) in cases {
+            assert_eq!(
+                problem(message).is_none(),
+                expected_pass,
+                "problem mismatch for {name}: {message:?}"
+            );
+            assert_eq!(
+                hook_passes(name, message),
+                expected_pass,
+                "hook mismatch for {name}: {message:?}"
+            );
         }
     }
 

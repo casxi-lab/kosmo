@@ -196,6 +196,23 @@ fn a_resource_limit_gives_its_limit_scope_allowed_value_and_amount() {
 }
 
 #[test]
+fn a_parameter_limit_preserves_nested_closing_parentheses() {
+    let line = "error\t1\t2\t3\tResourceLimit\t-\tParameter(f(x))\t-\t1\tRequired(2)\tmessage\n";
+    assert_eq!(
+        read(line),
+        Content::Error {
+            kind: ErrorKind::ResourceLimit(LimitExceeded {
+                limit: LimitId::Parameter("f(x)".to_string()),
+                scope: None,
+                allowed: 1,
+                amount: LimitAmount::Required(2),
+            }),
+            place: Place::Line,
+        }
+    );
+}
+
+#[test]
 fn a_later_kind_is_kept_by_name_without_reading_its_limit_fields() {
     for fields in [
         "-\t-\t-\t-",

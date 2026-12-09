@@ -997,3 +997,82 @@ fn the_command_writes_layout_tree_goldens_again() {
     assert_eq!(manifest, tree_line_of("layout-row"));
     fs::remove_dir_all(&root).unwrap();
 }
+
+#[test]
+fn verify_passes_when_redrawn_goldens_match_manifest() {
+    let root = scratch("verify-pass");
+    let set = Goldens {
+        workspace: "w",
+        package: "p",
+        dir: "c",
+    };
+    let golden_dir = root.join(set.golden_dir());
+    fs::create_dir_all(&golden_dir).unwrap();
+    let manifest_text = line_of("fill-rect") + &tree_line_of("layout-row");
+    fs::write(golden_dir.join("MANIFEST"), &manifest_text).unwrap();
+
+    // Pre-populate a stale file in the redrawn directory to confirm verify_with
+    // cleans it before invoking the writer.
+    let out = root.join(set.redrawn());
+    fs::create_dir_all(&out).unwrap();
+    fs::write(out.join("stale.px"), b"stale").unwrap();
+
+    let mut seen_args = Vec::new();
+    let code = verify_with(&root, &[set], |run_root, cmd| {
+        assert_eq!(run_root, root);
+        assert!(
+            !out.exists(),
+            "redrawn directory should be removed before redrawing"
+        );
+        seen_args = cmd.args.clone();
+        fs::create_dir_all(&out).map_err(|error| error.to_string())?;
+        fs::write(out.join("fill-rect.px"), bytes_of("fill-rect"))
+            .map_err(|error| error.to_string())?;
+        fs::write(out.join("layout-row.tree"), tree_bytes_of("layout-row"))
+            .map_err(|error| error.to_string())?;
+        Ok(())
+    });
+    assert_eq!(code, ExitCode::SUCCESS);
+    assert_eq!(seen_args.last().map(String::as_str), Some(REDRAW));
+    assert_eq!(
+        fs::read_to_string(golden_dir.join("MANIFEST")).unwrap(),
+        manifest_text
+    );
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn verify_fails_when_redrawn_goldens_differ_from_manifest() {
+    let root = scratch("verify-fail");
+    let set = Goldens {
+        workspace: "w",
+        package: "p",
+        dir: "c",
+    };
+    let golden_dir = root.join(set.golden_dir());
+    fs::create_dir_all(&golden_dir).unwrap();
+    let manifest_text = line_of("fill-rect") + &tree_line_of("layout-row");
+    fs::write(golden_dir.join("MANIFEST"), &manifest_text).unwrap();
+
+    let out = root.join(set.redrawn());
+    fs::create_dir_all(&out).unwrap();
+    fs::write(out.join("stale.px"), b"stale").unwrap();
+
+    let code = verify_with(&root, &[set], |run_root, cmd| {
+        assert_eq!(run_root, root);
+        assert!(!out.exists());
+        assert_eq!(cmd.args.last().map(String::as_str), Some(REDRAW));
+        fs::create_dir_all(&out).map_err(|error| error.to_string())?;
+        fs::write(out.join("fill-rect.px"), b"drifted pixels")
+            .map_err(|error| error.to_string())?;
+        fs::write(out.join("layout-row.tree"), tree_bytes_of("layout-row"))
+            .map_err(|error| error.to_string())?;
+        Ok(())
+    });
+    assert_eq!(code, ExitCode::FAILURE);
+    assert_eq!(
+        fs::read_to_string(golden_dir.join("MANIFEST")).unwrap(),
+        manifest_text
+    );
+    fs::remove_dir_all(&root).unwrap();
+}

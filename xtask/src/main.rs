@@ -71,6 +71,30 @@ fn refuse_icu_data(var: impl Fn(&str) -> Option<OsString>) -> Result<(), String>
     ))
 }
 
+fn dispatch_with(
+    args: &[&str],
+    mut run_check: impl FnMut(Option<PathBuf>) -> ExitCode,
+    mut run_golden_update: impl FnMut() -> ExitCode,
+    mut run_golden_verify: impl FnMut() -> ExitCode,
+    mut run_help: impl FnMut(),
+) -> ExitCode {
+    match args {
+        ["check"] => run_check(None),
+        ["check", "--receipt", path] => run_check(Some(PathBuf::from(path))),
+        ["golden"] => run_golden_update(),
+        ["golden", "--verify"] => run_golden_verify(),
+        [] | ["help"] => {
+            run_help();
+            ExitCode::SUCCESS
+        }
+        _ => {
+            eprintln!("unknown command: cargo xtask {}\n", args.join(" "));
+            run_help();
+            ExitCode::from(2)
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -80,21 +104,13 @@ fn main() -> ExitCode {
         eprintln!("{error}");
         return ExitCode::FAILURE;
     }
-    match args.as_slice() {
-        ["check"] => check::run(repo::root(), None),
-        ["check", "--receipt", path] => check::run(repo::root(), Some(PathBuf::from(path))),
-        ["golden"] => golden::update(&repo::root()),
-        ["golden", "--verify"] => golden::verify(&repo::root()),
-        [] | ["help"] => {
-            print_help();
-            ExitCode::SUCCESS
-        }
-        _ => {
-            eprintln!("unknown command: cargo xtask {}\n", args.join(" "));
-            print_help();
-            ExitCode::from(2)
-        }
-    }
+    dispatch_with(
+        &args,
+        |receipt| check::run(repo::root(), receipt),
+        || golden::update(&repo::root()),
+        || golden::verify(&repo::root()),
+        print_help,
+    )
 }
 
 #[cfg(test)]
@@ -119,5 +135,54 @@ mod tests {
             let error = refuse_icu_data(set).unwrap_err();
             assert!(error.starts_with("ICU4X_DATA_DIR is set: "), "{error}");
         }
+    }
+
+    #[test]
+    fn golden_dispatch_routes_verify_and_update_separately() {
+        let (mut check_calls, mut update_calls, mut verify_calls, mut help_calls) = (0, 0, 0, 0);
+        let code = dispatch_with(
+            &["golden", "--verify"],
+            |_| {
+                check_calls += 1;
+                ExitCode::SUCCESS
+            },
+            || {
+                update_calls += 1;
+                ExitCode::SUCCESS
+            },
+            || {
+                verify_calls += 1;
+                ExitCode::FAILURE
+            },
+            || help_calls += 1,
+        );
+        assert_eq!(
+            (check_calls, update_calls, verify_calls, help_calls),
+            (0, 0, 1, 0)
+        );
+        assert_eq!(code, ExitCode::FAILURE);
+
+        let (mut check_calls, mut update_calls, mut verify_calls, mut help_calls) = (0, 0, 0, 0);
+        let code = dispatch_with(
+            &["golden"],
+            |_| {
+                check_calls += 1;
+                ExitCode::SUCCESS
+            },
+            || {
+                update_calls += 1;
+                ExitCode::SUCCESS
+            },
+            || {
+                verify_calls += 1;
+                ExitCode::FAILURE
+            },
+            || help_calls += 1,
+        );
+        assert_eq!(
+            (check_calls, update_calls, verify_calls, help_calls),
+            (0, 1, 0, 0)
+        );
+        assert_eq!(code, ExitCode::SUCCESS);
     }
 }
