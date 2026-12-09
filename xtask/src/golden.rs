@@ -590,8 +590,17 @@ fn write_set(
 /// into its [`Goldens::redrawn`] directory and compares each digest with
 /// `MANIFEST`.
 pub fn verify(root: &Path) -> ExitCode {
+    verify_with(root, &SETS, check::run_command)
+}
+
+/// Runs [`verify`] over `sets` using `run_writer` to execute each crate's
+/// redraw command.
+fn verify_with<F>(root: &Path, sets: &[Goldens], mut run_writer: F) -> ExitCode
+where
+    F: FnMut(&Path, &Cmd) -> Result<(), String>,
+{
     let (mut compared, mut differ) = (0, 0);
-    let result = SETS.iter().try_for_each(|set| {
+    let result = sets.iter().try_for_each(|set| {
         let out = root.join(set.redrawn());
         match fs::remove_dir_all(&out) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
@@ -599,7 +608,7 @@ pub fn verify(root: &Path) -> ExitCode {
             }
             _ => {}
         }
-        check::run_command(root, &set.writer(REDRAW))?;
+        run_writer(root, &set.writer(REDRAW))?;
         let drawn = digests_in(&out)?;
         let manifest = format!("{}/MANIFEST", set.golden_dir());
         let text = fs::read_to_string(root.join(&manifest))

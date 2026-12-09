@@ -166,8 +166,7 @@ pub trait App: Sized {
 /// #     fn update(&mut self, _: Message<Self>, _: &mut Out<Self>) {}
 /// #     fn view(&self) -> View<Label> { View::new(Key::new(0), Label) }
 /// # }
-/// // A stand-in for a port of the platform interface.
-/// trait SurfacePort { fn create_surface(&mut self) -> u32; }
+/// use kosmo_platform::{SurfaceId, SurfacePort};
 /// #[derive(Clone)]
 /// struct Label;
 /// impl Control<Model> for Label {
@@ -175,7 +174,7 @@ pub trait App: Sized {
 ///     fn kind(&self) -> Kind { Kind::new("label") }
 ///     fn draw(&self, cx: &mut DrawContext<'_, ()>) {
 ///         let _ = cx.id();
-///         let _ = SurfacePort::create_surface(cx.platform());
+///         let _ = SurfacePort::destroy_surface(cx.platform(), SurfaceId::new(1));
 ///     }
 /// }
 /// ```
@@ -265,8 +264,7 @@ pub trait App: Sized {
 /// #     fn update(&mut self, _: Message<Self>, _: &mut Out<Self>) {}
 /// #     fn view(&self) -> View<Label> { View::new(Key::new(0), Label) }
 /// # }
-/// // A stand-in for a port of the platform interface.
-/// trait SurfacePort { fn create_surface(&mut self) -> u32; }
+/// use kosmo_platform::{SurfaceId, SurfacePort};
 /// #[derive(Clone)]
 /// struct Label;
 /// impl Control<Model> for Label {

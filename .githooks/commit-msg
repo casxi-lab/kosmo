@@ -7,7 +7,7 @@ if [ "$#" -ne 1 ] || [ ! -r "$1" ]; then
   exit 1
 fi
 
-header=$(sed -n '/^#/d; /^[[:space:]]*$/d; p; q' "$1")
+header=$(LC_ALL=C sed -n '/^#/d; /^[[:space:]]*$/d; p; q' "$1")
 
 case "$header" in
   "Merge "*|"Revert "*|"fixup! "*|"squash! "*) exit 0 ;;
@@ -16,7 +16,7 @@ esac
 types='feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert'
 pattern="^(${types})(\([a-z0-9._/-]+\))?!?: [^[:space:]].*$"
 
-if ! printf '%s\n' "$header" | grep -Eq "$pattern"; then
+if ! printf '%s\n' "$header" | LC_ALL=C grep -Eq "$pattern"; then
   cat >&2 <<EOF
 commit-msg: header does not follow Conventional Commits.
 
@@ -40,5 +40,22 @@ fi
 length=$(printf '%s' "$header" | LC_ALL=C tr -d '\200-\277' | wc -c | tr -d ' ')
 if [ "$length" -gt 72 ]; then
   printf 'commit-msg: header is %s characters; keep it at most 72.\n' "$length" >&2
+  exit 1
+fi
+
+# Require a blank line between the header and any following non-comment text,
+# matching Git's strip cleanup (comment lines starting with `#` are skipped).
+nonblank_after=$(LC_ALL=C sed -n '
+  /^#/d
+  /^[[:space:]]*$/d
+  :next
+  n
+  /^#/b next
+  /^[[:space:]]*$/q
+  s/.*/nonblank/p
+  q
+' "$1")
+if [ -n "$nonblank_after" ]; then
+  printf '%s\n' 'commit-msg: leave a blank line after the header before the body.' >&2
   exit 1
 fi
