@@ -8,11 +8,11 @@ crate `kosmo-proto-conformance` in layer D4 holds the 18-requirement
 conformance suite skeleton (`ServerConformance` and `ClientConformance`),
 in-memory loopback self-tests, and the 1-to-1 Wayland table check.
 
-In the display server and client library, which are planned, the server
-dispatch and client transport layers will wire live IPC frames and memory
-objects through `kosmo-proto` and run against `kosmo-proto-conformance`.
-So far, unit tests, deterministic zero-allocation fuzz tests, and the
-conformance loopback suite drive the libraries directly.
+The [display server](server.md) (`kosmo-server`) and [display client](client.md)
+library (`kosmo-client`) wire live IPC frames and memory objects through
+`kosmo-proto` and run against `kosmo-proto-conformance`, in addition to
+`kosmo-proto`'s unit tests, deterministic zero-allocation fuzz tests, and
+loopback conformance self-tests.
 
 `kosmo-proto` is pure core: `#![no_std]` with `alloc`, `#![forbid(unsafe_code)]`,
 no build script, no interior mutability, and no external crates.io
