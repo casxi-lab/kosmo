@@ -299,9 +299,7 @@ prints `kosmo 0.1.0`). Releases remain tagged commits only, so `main` is not
 itself a release until it is tagged.
 
 What `0.1` on a host cannot do: there is no two-dimensional formula editing,
-no approximate result display, and no running on the target device (a host
-run provides no system-call isolation, device drivers, memory limits or
-power-loss handling).
+no approximate result display, and no running on the target device.
 
 kosmo is written in Rust: its programs use the standard library, and its
 pure-core crates use only `core` and `alloc`. Its first releases will run

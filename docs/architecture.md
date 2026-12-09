@@ -3524,7 +3524,9 @@ carries.
    | `close(conn)`; `ended() -> Option<ConnId>` | Closes a session; gives a connection whose peer has gone |
    | `copy_rows(mem, src, dst, dst_stride) -> Result<(), CopyFault>`; `drop_memory(mem)` | The only place that reads shared memory: copies a rectangle, by the source's offset, stride and bytes per pixel, into the server's private bytes; out of bounds or unreadable gives `CopyFault`, and the server judges the session a violator |
 
-   The server end has 10 methods.
+   The server end's `TransportError` (in `kosmo-server`, distinct from the
+   client end's) is `#[non_exhaustive]` with `UnknownConn`, `TooLarge`,
+   `QueueFull` and `Closed`. The server end has 10 methods.
 5. **What both ends guarantee.** One message is one frame. Frames put into the
    request queue before a call can be taken when the server takes that call.
    When the client takes an event and then sends a request or a call,
