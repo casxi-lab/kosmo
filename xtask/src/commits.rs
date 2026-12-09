@@ -329,6 +329,7 @@ mod tests {
     fn requires_a_blank_line_after_the_header_as_in_the_hook() {
         let cases = [
             ("header-only", "docs: describe it\n", true),
+            ("header-only-no-eol", "docs: describe it", true),
             (
                 "header-trailing-comment",
                 "docs: describe it\n# trailing\n",
@@ -345,8 +346,23 @@ mod tests {
                 true,
             ),
             (
+                "header-crlf-blank-body",
+                "docs: describe it\r\n\r\nBody\r\n",
+                true,
+            ),
+            (
                 "header-immediate-body",
                 "docs: describe it\nBody without blank line.\n",
+                false,
+            ),
+            (
+                "header-immediate-body-no-eol",
+                "docs: describe it\nBody",
+                false,
+            ),
+            (
+                "header-crlf-immediate-body",
+                "docs: describe it\r\nBody\r\n",
                 false,
             ),
             (
@@ -369,13 +385,29 @@ mod tests {
                 "Revert \"feat: add a view\"\nThis reverts commit 1234567.\n",
                 true,
             ),
+            (
+                "exempt-fixup-immediate-line",
+                "fixup! docs: describe it\nSecond line without blank.\n",
+                true,
+            ),
+            (
+                "exempt-squash-immediate-line",
+                "squash! docs: describe it\nSecond line without blank.\n",
+                true,
+            ),
         ];
         for (name, message, expected_pass) in cases {
-            assert_eq!(
-                problem(message).is_none(),
-                expected_pass,
-                "problem mismatch for {name}: {message:?}"
-            );
+            let found = problem(message);
+            if expected_pass {
+                assert_eq!(found, None, "problem mismatch for {name}: {message:?}");
+            } else {
+                let error = found
+                    .unwrap_or_else(|| panic!("expected blank-line error for {name}: {message:?}"));
+                assert!(
+                    error.contains("blank line"),
+                    "unexpected error for {name}: {error}"
+                );
+            }
             assert_eq!(
                 hook_passes(name, message),
                 expected_pass,

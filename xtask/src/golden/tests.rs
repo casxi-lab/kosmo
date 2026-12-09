@@ -1058,7 +1058,9 @@ fn verify_fails_when_redrawn_goldens_differ_from_manifest() {
     fs::create_dir_all(&out).unwrap();
     fs::write(out.join("stale.px"), b"stale").unwrap();
 
+    let mut calls = 0;
     let code = verify_with(&root, &[set], |run_root, cmd| {
+        calls += 1;
         assert_eq!(run_root, root);
         assert!(!out.exists());
         assert_eq!(cmd.args.last().map(String::as_str), Some(REDRAW));
@@ -1070,6 +1072,7 @@ fn verify_fails_when_redrawn_goldens_differ_from_manifest() {
         Ok(())
     });
     assert_eq!(code, ExitCode::FAILURE);
+    assert_eq!(calls, 1);
     assert_eq!(
         fs::read_to_string(golden_dir.join("MANIFEST")).unwrap(),
         manifest_text

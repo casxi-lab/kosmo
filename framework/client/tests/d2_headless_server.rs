@@ -956,6 +956,7 @@ fn hc06_reverse_destroy_and_clean_stop() {
             session.destroy_app_view(view).unwrap();
             session.destroy_surface(surf).unwrap();
             session.destroy_buffer(buf).unwrap();
+            session
         });
         while !done.load(Ordering::Acquire) {
             let (req, evt) = srv.step(0);
@@ -963,7 +964,9 @@ fn hc06_reverse_destroy_and_clean_stop() {
                 std::thread::yield_now();
             }
         }
-        handle.join().unwrap();
+        let session = handle.join().unwrap();
+        while srv.step(0) != (0, 0) {}
+        drop(session);
         srv.step(0);
     });
 
