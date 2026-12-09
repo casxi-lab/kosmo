@@ -246,7 +246,9 @@ virtual-clock commands:
   (see [display client and host transport](client.md#step-mode-headless-server-binary)),
   and are scoped to development hosts rather than the target device's security
   boundary.
-- The nested host window backend (`kosmo-server-host`) remains `planned`.
+- The nested host window backend (`kosmo-server-host`, see
+  [nested host display backend](host-backend.md)) is delivered and scoped to
+  development host preview rather than the target device's security boundary.
 - Non-identity software output rotation in `kosmo-compositor` and trusted
   server-drawn indicator rendering remain `planned`.
 

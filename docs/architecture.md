@@ -884,7 +884,8 @@ Crates and workspaces appear with their first code. So far `display/` exists,
 with the shared types `kosmo-types`, the provisional display protocol
 `kosmo-proto` and its conformance suite `kosmo-proto-conformance`, the pure
 cores `kosmo-scene`, `kosmo-focus` and `kosmo-surface`, software compositing
-`kosmo-compositor`, the display server assembly `kosmo-server`, its headless
+`kosmo-compositor`, the window policy module `kosmo-wm`, the display server
+assembly `kosmo-server`, its headless
 backend and step-mode binary `kosmo-server-headless`, and its nested host
 window backend and binary `kosmo-server-host`; `framework/`, with the
 libraries `kosmo-math-model`, `kosmo-jobs`, `kosmo-render`, `kosmo-platform`,
@@ -892,8 +893,8 @@ libraries `kosmo-math-model`, `kosmo-jobs`, `kosmo-render`, `kosmo-platform`,
 `kosmo-math-kalyx`, `kosmo-ui`, `kosmo-backend-headless`,
 `kosmo-backend-display`, `kosmo-controls`, `kosmo-math-controls`, which holds
 the formula editing control and the result view, `kosmo-scratchpad` and the
-facade `kosmo-sdk`; and `desktop/`, with the one-line calculator `kosmo-calc`
-and the program `kosmo`. A change that adds
+facade `kosmo-sdk`; and `desktop/`, with the graphical shell `kosmo-shell`,
+the one-line calculator `kosmo-calc` and the program `kosmo`. A change that adds
 a crate registers it in the table, and the first crate of a workspace adds
 the workspace root. The layout step of
 `cargo xtask check` enforces this layout on the tracked files, and the deps
@@ -943,11 +944,12 @@ steps](../CONTRIBUTING.md#the-fetch-and-deps-steps) and their limits.
   `kosmo-server-host` for `window-library`, `threads`, `real-clock`,
   `arguments`, `environment`, `exit-code` and `child-processes`;
   `kosmo-types`, `kosmo-proto`, `kosmo-proto-conformance`, `kosmo-scene`,
-  `kosmo-focus`, `kosmo-surface`, `kosmo-compositor`, `kosmo-server`,
-  `kosmo-math-model`, `kosmo-math-kalyx`, `kosmo-render`, `kosmo-text`,
-  `kosmo-platform`, `kosmo-backend-headless`, `kosmo-backend-display`,
-  `kosmo-controls`, `kosmo-math-controls`, `kosmo-scratchpad`, `kosmo-sdk`,
-  `kosmo-ui` and `kosmo-calc` are core libraries. Other
+  `kosmo-focus`, `kosmo-surface`, `kosmo-compositor`, `kosmo-wm`,
+  `kosmo-server`, `kosmo-math-model`, `kosmo-math-kalyx`, `kosmo-render`,
+  `kosmo-text`, `kosmo-platform`, `kosmo-backend-headless`,
+  `kosmo-backend-display`, `kosmo-controls`, `kosmo-math-controls`,
+  `kosmo-scratchpad`, `kosmo-sdk`, `kosmo-ui`, `kosmo-shell` and `kosmo-calc`
+  are core libraries. Other
   crates are registered by the change that creates them;
   [host programs](#host-programs) lists the boundary crates of the display
   stack with their categories.
@@ -2196,9 +2198,9 @@ may use the reserved part of the event queue.
 | AppView | `Destroy` | Client to server | Queued | None |
 | Seat | `GetKeyboard` | Client to server | Call | `new_id: u32`, `version: u32` |
 | Seat | `Destroy` | Client to server | Queued | None |
-| Keyboard | `Enter` | Server to client | Event | `surface: u32`, `epoch: u64`, `gen: u64` |
-| Keyboard | `Leave` | Server to client | Event | `surface`, `epoch` and `gen` as they were before leaving |
-| Keyboard | `Key` | Server to client | Event | `surface`, `epoch`, `gen`; `usage_page: u16`, `usage_id: u16`; `meaning_kind: u16`, `meaning_value: u32`; `mods: u16`; `action: u8`; `synthetic: u8`; `time: u64` |
+| Keyboard | `Enter` | Server to client | Event | `surface: u32`, `epoch: u64`, `focus_gen: u64` |
+| Keyboard | `Leave` | Server to client | Event | `surface`, `epoch` and `focus_gen` as they were before leaving |
+| Keyboard | `Key` | Server to client | Event | `surface`, `epoch`, `focus_gen`; `usage_page: u16`, `usage_id: u16`; `meaning_kind: u16`, `meaning_value: u32`; `mods: u16`; `action: u8`; `synthetic: u8`; `time: u64` |
 | Keyboard | `Overflow` | Server to client | Event, reserved | None |
 | Keyboard | `Destroy` | Client to server | Queued | None |
 
@@ -2313,7 +2315,7 @@ Seat and Keyboard:
   If focus is on one of the session's views when the Keyboard is created, the
   server sends `Enter` at once.
 - `Enter`, `Leave` and `Key` carry an outer stamp of the surface, the epoch and
-  the focus generation `gen`. The epoch and the generation are `u64` newtypes of
+  the focus generation `focus_gen`. The epoch and the generation are `u64` newtypes of
   `kosmo-types`, whose values come from the trusted core, as [epoch and focus
   generation](#epoch-and-focus-generation) state.
 - `Key` encodes the fields of the [delivered key event](#delivered-key-event)
@@ -2651,7 +2653,8 @@ counterpart:
   names A, B, G and R, and the row notes that the two premultiplied formats are
   premultiplied.
 
-The six core rows are, with the status "v0 (provisional)":
+The six core rows (status "v0 (provisional)") and the two privileged
+shell-extension rows (status "shell extension v0 (provisional)") are:
 
 | Object | Number | Wayland | Difference | Difficulty |
 | --- | --- | --- | --- | --- |
@@ -2661,6 +2664,8 @@ The six core rows are, with the status "v0 (provisional)":
 | AppView | 4 | `xdg_toplevel` | Position and size come only from the window policy; no configuration acknowledgement in the first release | Low |
 | Seat | 5 | `wl_seat` | One logical seat per session; v0 reports no capabilities | Medium |
 | Keyboard | 6 | `wl_keyboard` | The server delivers the physical usage and the key meaning and sends no key map, and it produces repeats itself; a compatibility service generates XKB key maps for Linux programs | Medium |
+| ShellManager | 0x0100 (256) | `zwlr_layer_shell_v1` and `ext-foreign-toplevel-list-v1` | Offered only to the singleton privileged shell session; combines shell-surface creation, view-lifecycle notifications, activation requests, and foreground stop forwarding over reserved event slots without exposing raw peer credentials | Medium |
+| ShellSurface | 0x0101 (257) | `zwlr_layer_surface_v1` | Restricted to the `Shell` layer (rejecting `Trusted` and non-shell layers with `PermissionDenied` without closing the session), with explicit pixel-coordinate placement and reserved `Configure` events | Low |
 
 The reserved objects will have these counterparts: EmbeddedView none, with high
 difficulty; Pointer and Touch `wl_pointer` and `wl_touch`, medium; TextInput and
@@ -3492,20 +3497,20 @@ carries.
 
    | Method (sketch) | What it does |
    | --- | --- |
-   | `call(frame, memory: Option<Self::Memory>, deadline: MonoTime, reply) -> Result<(), TransportError>` | A synchronous call: sends one frame with at most one memory object and waits for its reply until the deadline; at most one call at a time |
+   | `call(frame, mem: Option<&Self::Memory>, reply, deadline: Option<MonoTime>) -> Result<usize, TransportError>` | A synchronous call: sends one frame with at most one memory object and waits for its reply until the optional deadline, returning the reply length; at most one call at a time |
    | `send(frame) -> Result<(), TransportError>` | Puts a frame into the request queue of `C_R` frames; when it is full, returns `QueueFull` and sends nothing |
-   | `take_event(out) -> Result<bool, TransportError>` | Takes one event without blocking; taking it advances the read position that the server sees |
+   | `take_event(out) -> Result<Option<usize>, TransportError>` | Takes one event without blocking, returning `Some(len)` or `None`; taking it advances the read position that the server sees |
    | `wait(deadline: Option<MonoTime>) -> Result<WaitEnd, TransportError>` | Waits for an event, the deadline or a disconnection; `WaitEnd` is `Events`, `Deadline` or `Idle`, as for the platform interface's `wait` |
-   | `create_memory(len) -> Result<Self::Memory, TransportError>`; `memory_mut(&m) -> Result<&mut [u8], TransportError>` | Creates a memory object that can be attached to a call, and gives a writable view of it, into which the client writes a buffer's pixels |
+   | `create_memory(len) -> Result<Self::Memory, TransportError>`; `memory_mut(&mut m) -> Result<&mut [u8], TransportError>` | Creates a memory object that can be attached to a call, and gives a writable view of it, into which the client writes a buffer's pixels |
 
    Deadlines are `MonoTime` in the clock domain of the framework's `Clock`, and
-   `wait`'s deadline may be `None` when the framework waits without one.
-   `TransportError`, `#[non_exhaustive]`, has `QueueFull`, `Timeout`, `Closed`,
-   `TooLarge` and `Exhausted`. After a call times out the connection is closed,
-   and a late reply is never delivered. `kosmo-client` turns these errors, its
-   own decoding failures and a `Violation` from the server into the three
-   transport results of [protocol errors](#protocol-errors). The client end has
-   6 methods.
+   both `call`'s and `wait`'s deadlines may be `None` when the caller waits
+   without one. `TransportError`, `#[non_exhaustive]`, has `QueueFull`,
+   `Timeout`, `Closed`, `TooLarge`, `Exhausted` and `InvalidMemory`. After a
+   call times out the connection is closed, and a late reply is never
+   delivered. `kosmo-client` turns these errors, its own decoding failures and
+   a `Violation` from the server into the three transport results of [protocol
+   errors](#protocol-errors). The client end has 6 methods.
 4. **Server end.** No method blocks; the server waits in the root port's `wait`.
 
    | Method (sketch) | What it does |
@@ -3513,13 +3518,15 @@ carries.
    | `accept() -> Option<Accepted>` | A new connection with its peer identity `PeerId`, from the authenticated endpoint on the device and simulated on a host |
    | `take_call(conn, out) -> Option<Call<Self::Memory>>` | Takes the session's call without a reply: its frame and its memory object |
    | `take_queued(conn, out) -> Option<usize>` | Takes the next frame of the request queue, in order |
-   | `reply(conn, frame)` | Replies through the session's one reply slot |
-   | `post(conn, frame)` | Puts an event into the ring of `C_E + R` frames; the server counts ordinary and reserved events by the [transport rules](#transport-rules) |
+   | `reply(conn, frame) -> Result<(), TransportError>` | Replies through the session's one reply slot |
+   | `post(conn, frame) -> Result<(), TransportError>` | Puts an event into the ring of `C_E + R` frames; the server counts ordinary and reserved events by the [transport rules](#transport-rules) |
    | `events_taken(conn) -> u64` | The number of events that the client has taken, its read position |
    | `close(conn)`; `ended() -> Option<ConnId>` | Closes a session; gives a connection whose peer has gone |
    | `copy_rows(mem, src, dst, dst_stride) -> Result<(), CopyFault>`; `drop_memory(mem)` | The only place that reads shared memory: copies a rectangle, by the source's offset, stride and bytes per pixel, into the server's private bytes; out of bounds or unreadable gives `CopyFault`, and the server judges the session a violator |
 
-   The server end has 10 methods.
+   The server end's `TransportError` (in `kosmo-server`, distinct from the
+   client end's) is `#[non_exhaustive]` with `UnknownConn`, `TooLarge`,
+   `QueueFull` and `Closed`. The server end has 10 methods.
 5. **What both ends guarantee.** One message is one frame. Frames put into the
    request queue before a call can be taken when the server takes that call.
    When the client takes an event and then sends a request or a call,

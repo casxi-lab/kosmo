@@ -293,9 +293,13 @@ isolation, flood fairness and window policy stand-in replacement tests, of the
 nested host display backend,
 with its stand-in port conformance, scaling, keycode and CLI tests, and of the
 shared types, and the
-last runs the repository checks. No version has
-been released yet: a release is a tagged commit, and the version that
-`main` shows is not a release until it is tagged.
+last runs the repository checks. `v0.1.0-dev.1` was released at a tagged
+commit; since then `main` has carried version `0.1.0` (`kosmo --version`
+prints `kosmo 0.1.0`). Releases remain tagged commits only, so `main` is not
+itself a release until it is tagged.
+
+What `0.1` on a host cannot do: there is no two-dimensional formula editing,
+no approximate result display, and no running on the target device.
 
 kosmo is written in Rust: its programs use the standard library, and its
 pure-core crates use only `core` and `alloc`. Its first releases will run
