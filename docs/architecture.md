@@ -7,38 +7,29 @@ the framework, rendering, text and determinism, and the display stack. It
 also names the two frontends of the first release and lists every component
 with its verification level.
 
-The rules are fixed before the code that follows them. So far the product code
-is the `kosmo` program with its line-mode terminal, the one-line calculator
-`kosmo-calc`, an application of the framework, the one-line editing
-structure in `kosmo-math-model`, formula conversion in `kosmo-math-kalyx`, the
-job layer in `kosmo-jobs` with its host stub and its controllable backend,
-the kalyx runner in `kosmo-math-kalyx`, the versions and the display model
-of exact results in `kosmo-math-model`, which `kosmo-math-kalyx` fills from
-kalyx's output lines, the Scratchpad in `kosmo-scratchpad`, with its
-history and reuse, the display lists, the renderer interface, the rasterizer on
-vello_cpu and the wrapper of transcendental functions in `kosmo-render`, the
-two bundled fonts with their asset manifest, the font set, shaping and line
-breaking and the glyph cache in `kosmo-text`, the SDK facade `kosmo-sdk`,
-which re-exports the framework libraries named here, the platform interface
-`kosmo-platform` and the headless backend `kosmo-backend-headless`, and the
-test support `kosmo-testkit` only with its feature `call-probes`, the basic
-controls (labels, lists with their items, scroll views and stacks of rows and
-columns) in `kosmo-controls`, the one-line formula editing control and the
-result view in `kosmo-math-controls`, the view tree of the display server in
-`kosmo-scene`, its focus routing, with the reserved key table and the
-server's part of the stop key's short press, in `kosmo-focus`, part of
-the shared types in `kosmo-types`: fixed-point geometry, logical time, the focus
-generation and epoch, the keyboard event records, pixel formats, buffer
-descriptions with the conversion of pixels between them, and damage regions, and
-part of the framework core in `kosmo-ui`: the control tree, the event,
-update, view, layout and drawing passes of a round, the layout of rows,
-columns and scroll containers with baseline alignment, the table of design
-tokens from which controls take their spacings, font sizes and colours,
-result slots, timers, dispatch with the focus check, the minimal key map, hit
-testing and the shell, which fetches the two fonts before its first round and
-draws text from the glyph cache;
-[Components](#components) shows which components are delivered, and
-everything else described here is planned.
+The rules are fixed before the code that follows them. Today the product code
+spans all three workspaces: `display/` holds the shared types `kosmo-types`,
+the provisional display protocol `kosmo-proto` and its conformance suite
+`kosmo-proto-conformance`, the three pure cores `kosmo-scene` (view tree),
+`kosmo-focus` (focus routing and reserved stop-key handling) and
+`kosmo-surface` (surface and buffer lifecycle), software compositing
+`kosmo-compositor`, the window policy module `kosmo-wm`, the display server
+assembly `kosmo-server`, its headless backend `kosmo-server-headless` and its
+nested host window backend `kosmo-server-host`; `framework/` holds the one-line
+editing structure, versions and exact-display model `kosmo-math-model`, the
+versioned job layer `kosmo-jobs`, formula conversion and the kalyx runner
+`kosmo-math-kalyx`, the Scratchpad `kosmo-scratchpad`, display lists,
+rasterization and deterministic math wrappers `kosmo-render`, bundled fonts and
+text shaping `kosmo-text`, the platform interface `kosmo-platform`, the
+exported display client library `kosmo-client`, the framework core `kosmo-ui`
+(control tree, event loop rounds, layout, design tokens, accessibility tree and
+shell), the headless backend `kosmo-backend-headless`, the display server
+backend `kosmo-backend-display`, the basic controls `kosmo-controls`, the math
+controls `kosmo-math-controls`, the test support `kosmo-testkit` and the SDK
+facade `kosmo-sdk`; and `desktop/` holds the graphical shell `kosmo-shell`, the
+one-line calculator `kosmo-calc` and the `kosmo` program with its line-mode
+terminal. [Components](#components) shows the verification level of every
+delivered component, and everything else described here is planned.
 Crate names (`kosmo-jobs`, `kosmo-math-model` and the others) and the names of
 types, traits and constants (`NodeId`, `JobRunner`, `MAX_LIVE_JOBS` and the
 others) are provisional. Changing a rule is a design change, not an

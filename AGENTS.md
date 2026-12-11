@@ -53,15 +53,21 @@
 - kosmo's product code is divided into three Cargo workspaces, `display/`,
   `framework/` and `desktop/`, each with its own `Cargo.lock`, and the
   repository tasks are the separate `xtask/` workspace, as the source layout in
-  `docs/architecture.md` describes. So far `display/`, with the shared types
-  `kosmo-types`, the view tree `kosmo-scene` and the focus routing
-  `kosmo-focus`, `framework/`, with the libraries `kosmo-math-model`,
-  `kosmo-jobs`, `kosmo-render`, `kosmo-platform`, `kosmo-testkit`,
-  `kosmo-text`, `kosmo-math-kalyx`, `kosmo-ui`, `kosmo-backend-headless`,
-  `kosmo-controls`, `kosmo-math-controls` and `kosmo-scratchpad` and the
-  facade `kosmo-sdk`, `desktop/`, with the one-line calculator
-  `kosmo-calc` and the program `kosmo`, and `xtask/` exist; a workspace
-  root is added with the workspace's first crate.
+  `docs/architecture.md` describes. Today `display/` holds the shared types
+  `kosmo-types`, the provisional display protocol `kosmo-proto` and its
+  conformance suite `kosmo-proto-conformance`, the pure cores `kosmo-scene`,
+  `kosmo-focus` and `kosmo-surface`, software compositing `kosmo-compositor`,
+  the window policy module `kosmo-wm`, the display server assembly
+  `kosmo-server`, its headless backend `kosmo-server-headless` and its nested
+  host backend `kosmo-server-host`; `framework/` holds the libraries
+  `kosmo-math-model`, `kosmo-jobs`, `kosmo-render`, `kosmo-platform`,
+  `kosmo-testkit`, `kosmo-text`, the exported client library `kosmo-client`,
+  `kosmo-math-kalyx`, `kosmo-ui`, `kosmo-backend-headless`,
+  `kosmo-backend-display`, `kosmo-controls`, `kosmo-math-controls` and
+  `kosmo-scratchpad` and the facade `kosmo-sdk`; `desktop/` holds the graphical
+  shell `kosmo-shell`, the one-line calculator `kosmo-calc` and the program
+  `kosmo`; and `xtask/` holds the repository checks. A product workspace root
+  is added with its first crate.
   There is no `Cargo.toml` at the repository root.
   `layout.toml` lists every crate, and a change that adds a crate registers it
   there in the same commit.

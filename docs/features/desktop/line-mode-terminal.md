@@ -291,9 +291,10 @@ kalyx depends on. The
 facade is unstable, so its modules can change in any version, and it is
 not published.
 
-It is the framework's only export crate so far, so the crates of
-`desktop/` reach the framework only through it. The layout table marks it
-as the framework's export crate and facade, and the
+It is the framework's facade export crate (alongside `kosmo-client`, the
+framework's exported display client library), and the crates of `desktop/`
+reach the framework only through its export crates. The layout table marks
+`kosmo-sdk` as an export crate and facade, and the
 layout and deps steps of `cargo xtask check` fail when a crate of
 `desktop/` depends on a crate of `framework/` that is not an export crate.
 An SDK interface of its own, with its contracts and documentation for the
