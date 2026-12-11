@@ -133,6 +133,8 @@ pub struct RoundReport {
     pub priority1_events: usize,
     /// Priority-2 inbound client request frames dispatched.
     pub priority2_frames: usize,
+    /// Maximum Priority-2 frames dispatched for any single connection in this round.
+    pub max_priority2_frames_per_conn: usize,
     /// Priority-3 client-buffer copy slices executed (`0` or `1`).
     pub priority3_copy_slices: usize,
     /// Priority-3 compositing slices executed (`0` or `1`).
@@ -207,6 +209,7 @@ pub struct ServerLoop<P: WindowPolicy, M> {
     copy_rr_cursor: usize,
     output_rr_cursor: usize,
     active_copy: Option<LatchedCopyJob>,
+    pending_reclaim: Vec<ServerSessionId>,
 }
 
 impl<P: WindowPolicy, M> ServerLoop<P, M> {
@@ -342,6 +345,7 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
             copy_rr_cursor: 0,
             output_rr_cursor: 0,
             active_copy: None,
+            pending_reclaim: Vec::new(),
         })
     }
 
@@ -405,6 +409,16 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
         self.buffer_memories.len()
     }
 
+    /// Byte length of the in-flight copy staging buffer (`0` when idle).
+    pub fn active_copy_staging_bytes(&self) -> usize {
+        self.active_copy.as_ref().map_or(0, |job| job.staging.len())
+    }
+
+    /// Current Priority-2 round-robin starting-connection cursor.
+    pub const fn rr_cursor(&self) -> Option<ConnId> {
+        self.rr_cursor
+    }
+
     /// Optionally enqueues a `Session.Ping` stamped at `now` for `peer`, flushes
     /// its outbound queue when connected, and returns `(sent, pending_count, oldest_age_ns)`.
     /// Returns `None` if no live session is registered for `peer` or if flushing
@@ -431,6 +445,10 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
                 let dead = self.flush_session_outbound(sess_id, conn, host.transport_mut());
                 if dead {
                     self.core.close_session(sess_id);
+                    self.abort_active_copy_for(sess_id);
+                    // Defer map entry reclamation to the next event-loop round so
+                    // immediate post-ping inspection can still observe the closed state.
+                    self.pending_reclaim.push(sess_id);
                     host.transport_mut().close(conn);
                     self.connections.remove(&conn);
                     self.session_to_conn.remove(&sess_id);
@@ -856,6 +874,11 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
     where
         H: ServerHost<Transport: SessionTransport<Memory = M>>,
     {
+        // Reclaim any closed sessions deferred from out-of-band disconnect paths (e.g., ping_peer).
+        for sid in self.pending_reclaim.drain(..) {
+            self.core.reclaim_closed_session(sid);
+        }
+
         // Accept incoming connections.
         loop {
             let accepted = host.transport_mut().accept();
@@ -885,7 +908,10 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
             if let Some(sess_id) = self.connections.remove(&conn) {
                 self.session_to_conn.remove(&sess_id);
                 self.core.close_session(sess_id);
+                self.abort_active_copy_for(sess_id);
+                self.core.reclaim_closed_session(sess_id);
             }
+            host.transport_mut().close(conn);
             self.drop_pending_memories(host.transport_mut());
         }
         let next_gen = self.core.focus_generation();
@@ -909,6 +935,7 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
                 continue;
             }
 
+            let mut conn_frames = 0_usize;
             for _ in 0..REQ_PER_ROUND {
                 if self.core.session_is_closed(sess_id) {
                     break;
@@ -925,7 +952,10 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
                 };
                 self.core.sync_transport_cursor(sess_id, taken);
 
+                conn_frames = conn_frames.saturating_add(1);
                 report.priority2_frames = report.priority2_frames.saturating_add(1);
+                report.max_priority2_frames_per_conn =
+                    report.max_priority2_frames_per_conn.max(conn_frames);
                 report.did_work = true;
 
                 let attached_objects = usize::from(mem.is_some());
@@ -972,11 +1002,14 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
 
                 if dead {
                     self.core.close_session(sess_id);
+                    self.abort_active_copy_for(sess_id);
+                    self.core.reclaim_closed_session(sess_id);
                     host.transport_mut().close(conn);
                     self.connections.remove(&conn);
                     self.session_to_conn.remove(&sess_id);
                     self.drop_pending_memories(host.transport_mut());
                 } else if step.closed || self.core.session_is_closed(sess_id) {
+                    self.abort_active_copy_for(sess_id);
                     self.try_close_transport_conn(sess_id, conn, host.transport_mut());
                 }
 
@@ -1283,9 +1316,9 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
         if let Some(&conn) = self.session_to_conn.get(&session) {
             let dead = self.flush_session_outbound(session, conn, host.transport_mut());
             if dead {
-                if !self.core.session_is_closed(session) {
-                    self.core.close_session(session);
-                }
+                self.core.close_session(session);
+                self.abort_active_copy_for(session);
+                self.core.reclaim_closed_session(session);
                 host.transport_mut().close(conn);
                 self.connections.remove(&conn);
                 self.session_to_conn.remove(&session);
@@ -1532,10 +1565,13 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
             let dead = self.flush_session_outbound(sess_id, conn, host.transport_mut());
             if dead {
                 self.core.close_session(sess_id);
+                self.abort_active_copy_for(sess_id);
+                self.core.reclaim_closed_session(sess_id);
                 host.transport_mut().close(conn);
                 self.connections.remove(&conn);
                 self.session_to_conn.remove(&sess_id);
             } else if self.core.session_is_closed(sess_id) {
+                self.abort_active_copy_for(sess_id);
                 self.try_close_transport_conn(sess_id, conn, host.transport_mut());
             }
         }
@@ -1564,6 +1600,16 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
         false
     }
 
+    fn abort_active_copy_for(&mut self, session: ServerSessionId) {
+        if self
+            .active_copy
+            .as_ref()
+            .is_some_and(|job| job.session == session)
+        {
+            self.active_copy = None;
+        }
+    }
+
     fn try_close_transport_conn<T: SessionTransport>(
         &mut self,
         session: ServerSessionId,
@@ -1574,6 +1620,7 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
             transport.close(conn);
             self.connections.remove(&conn);
             self.session_to_conn.remove(&session);
+            self.core.reclaim_closed_session(session);
         }
     }
 

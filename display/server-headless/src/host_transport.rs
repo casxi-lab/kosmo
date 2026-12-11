@@ -154,13 +154,34 @@ pub fn host_policy_table(quotas: SessionQuotas, max_peers: u64) -> PolicyTable {
     table
 }
 
+#[derive(Debug, Default)]
+struct MappingAccounting {
+    live_count: usize,
+    live_bytes: usize,
+    dropped_count: u64,
+}
+
 /// Client-attached read-only shared memory handle carried over [`HostServerTransport`].
 #[derive(Debug)]
 pub struct HostMemory {
     mapping: ReadOnlyMapping,
+    accounting: Option<Arc<Mutex<MappingAccounting>>>,
 }
 
 impl HostMemory {
+    fn tracked(mapping: ReadOnlyMapping, accounting: Arc<Mutex<MappingAccounting>>) -> Self {
+        let len = mapping.len();
+        {
+            let mut acc = accounting.lock().unwrap_or_else(|e| e.into_inner());
+            acc.live_count = acc.live_count.saturating_add(1);
+            acc.live_bytes = acc.live_bytes.saturating_add(len);
+        }
+        Self {
+            mapping,
+            accounting: Some(accounting),
+        }
+    }
+
     /// Mapped byte length of the shared memory object.
     pub const fn len(&self) -> usize {
         self.mapping.len()
@@ -173,6 +194,17 @@ impl HostMemory {
 
     pub(crate) const fn mapping(&self) -> &ReadOnlyMapping {
         &self.mapping
+    }
+}
+
+impl Drop for HostMemory {
+    fn drop(&mut self) {
+        if let Some(accounting) = &self.accounting {
+            let mut acc = accounting.lock().unwrap_or_else(|e| e.into_inner());
+            acc.live_count = acc.live_count.saturating_sub(1);
+            acc.live_bytes = acc.live_bytes.saturating_sub(self.mapping.len());
+            acc.dropped_count = acc.dropped_count.saturating_add(1);
+        }
     }
 }
 
@@ -335,6 +367,7 @@ pub struct HostServerTransport {
     ended: VecDeque<ConnId>,
     conns: BTreeMap<ConnId, HostConnState>,
     cancel_bridge: Arc<Mutex<HostCancelBridge>>,
+    mapping_accounting: Arc<Mutex<MappingAccounting>>,
     next_conn_id: u64,
     next_peer_seq: u64,
     total_inbound_msgs: u64,
@@ -367,6 +400,7 @@ impl HostServerTransport {
             ended: VecDeque::new(),
             conns: BTreeMap::new(),
             cancel_bridge: Arc::new(Mutex::new(HostCancelBridge::default())),
+            mapping_accounting: Arc::new(Mutex::new(MappingAccounting::default())),
             next_conn_id: 1,
             next_peer_seq: 1,
             total_inbound_msgs: 0,
@@ -432,6 +466,49 @@ impl HostServerTransport {
     /// Cumulative outbound event frames accepted by [`SessionTransport::post`].
     pub const fn total_events_posted(&self) -> u64 {
         self.total_events_posted
+    }
+
+    /// Number of connection entries currently held by this transport.
+    pub fn live_connection_count(&self) -> usize {
+        self.conns.len()
+    }
+
+    /// Total queued ancillary file descriptors awaiting parsing across all connections.
+    pub fn pending_fd_count(&self) -> usize {
+        self.conns.values().map(|c| c.pending_fds.len()).sum()
+    }
+
+    /// Total mapped shared-memory handles still sitting in unread inbound call queues.
+    pub fn inbound_memory_count(&self) -> usize {
+        self.conns
+            .values()
+            .flat_map(|c| c.inbound_calls.iter())
+            .filter(|(_, mem)| mem.is_some())
+            .count()
+    }
+
+    /// Number of currently live read-only shared-memory mappings created by this transport.
+    pub fn active_mapping_count(&self) -> usize {
+        self.mapping_accounting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .live_count
+    }
+
+    /// Total mapped bytes across all currently live shared-memory mappings of this transport.
+    pub fn active_mapped_bytes(&self) -> usize {
+        self.mapping_accounting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .live_bytes
+    }
+
+    /// Cumulative number of shared-memory mappings created by this transport that have been dropped.
+    pub fn dropped_mapping_count(&self) -> u64 {
+        self.mapping_accounting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .dropped_count
     }
 
     /// Enqueues a bounded transport-level cancel notification on `conn`.
@@ -614,7 +691,11 @@ impl HostServerTransport {
             if c.server_closed || c.peer_closed {
                 continue;
             }
-            let newly_parsed = read_and_parse_conn(c, self.inbound_queued_capacity);
+            let newly_parsed = read_and_parse_conn(
+                c,
+                self.inbound_queued_capacity,
+                Some(&self.mapping_accounting),
+            );
             self.total_inbound_msgs = self.total_inbound_msgs.saturating_add(newly_parsed);
             if c.peer_closed && !c.ended_reported {
                 c.ended_reported = true;
@@ -787,7 +868,11 @@ const fn send_flags() -> SendFlags {
     }
 }
 
-fn read_and_parse_conn(c: &mut HostConnState, inbound_queued_capacity: usize) -> u64 {
+fn read_and_parse_conn(
+    c: &mut HostConnState,
+    inbound_queued_capacity: usize,
+    mapping_accounting: Option<&Arc<Mutex<MappingAccounting>>>,
+) -> u64 {
     let mut parsed_count = 0_u64;
     let mut buf = [0_u8; 4096];
     let mut cmsg_space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(4)) + 16];
@@ -920,7 +1005,13 @@ fn read_and_parse_conn(c: &mut HostConnState, inbound_queued_capacity: usize) ->
                     let mem = frame_fds
                         .pop()
                         .and_then(|fd| ReadOnlyMapping::from_fd(fd, 1).ok())
-                        .map(|mapping| HostMemory { mapping });
+                        .map(|mapping| match mapping_accounting {
+                            Some(acc) => HostMemory::tracked(mapping, Arc::clone(acc)),
+                            None => HostMemory {
+                                mapping,
+                                accounting: None,
+                            },
+                        });
                     c.inbound_calls.push_back((payload, mem));
                 } else {
                     if !frame_fds.is_empty() {
@@ -1224,7 +1315,7 @@ mod tests {
         send_with_fds(&client, &c1, &[r1.as_fd()]);
         send_with_fds(&client, &c2, &[r2.as_fd()]);
 
-        let parsed = read_and_parse_conn(&mut conn, C_R);
+        let parsed = read_and_parse_conn(&mut conn, C_R, None);
         assert_eq!(parsed, 3);
         assert!(!conn.peer_closed);
         assert_eq!(conn.inbound_queued.len(), 1);
@@ -1244,7 +1335,7 @@ mod tests {
         let q1 = encode_client_frame(KIND_QUEUED, 0, b"bad-queued", 0);
         send_with_fds(&client, &q1, &[r1.as_fd()]);
 
-        let _ = read_and_parse_conn(&mut conn, C_R);
+        let _ = read_and_parse_conn(&mut conn, C_R, None);
         assert!(conn.peer_closed);
         assert!(conn.inbound_queued.is_empty());
         assert!(conn.inbound_calls.is_empty());
@@ -1257,7 +1348,7 @@ mod tests {
         let mut conn1 = HostConnState::new(server1);
         let missing_fd = encode_client_frame(KIND_CALL, FLAG_HAS_FD, b"missing", 0);
         send_with_fds(&client1, &missing_fd, &[]);
-        let _ = read_and_parse_conn(&mut conn1, C_R);
+        let _ = read_and_parse_conn(&mut conn1, C_R, None);
         assert!(conn1.peer_closed);
 
         let (client2, server2) = UnixStream::pair().unwrap();
@@ -1267,7 +1358,7 @@ mod tests {
         let (r2, _w2) = UnixStream::pair().unwrap();
         let two_fds = encode_client_frame(KIND_CALL, FLAG_HAS_FD, b"two", 0);
         send_with_fds(&client2, &two_fds, &[r1.as_fd(), r2.as_fd()]);
-        let _ = read_and_parse_conn(&mut conn2, C_R);
+        let _ = read_and_parse_conn(&mut conn2, C_R, None);
         assert!(conn2.peer_closed);
     }
 
@@ -1285,13 +1376,13 @@ mod tests {
             let f = encode_client_frame(KIND_CALL, 0, &[u8::try_from(i).unwrap()], 0);
             send_with_fds(&client, &f, &[]);
         }
-        let parsed = read_and_parse_conn(&mut conn, C_R);
+        let parsed = read_and_parse_conn(&mut conn, C_R, None);
         assert_eq!(parsed, u64::try_from(C_R).unwrap());
         assert!(!conn.peer_closed);
 
         let extra = encode_client_frame(KIND_CALL, 0, b"overflow", 0);
         send_with_fds(&client, &extra, &[]);
-        let _ = read_and_parse_conn(&mut conn, C_R);
+        let _ = read_and_parse_conn(&mut conn, C_R, None);
         assert!(conn.peer_closed);
     }
 

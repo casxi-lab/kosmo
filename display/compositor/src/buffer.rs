@@ -287,6 +287,11 @@ impl PrivateCopies {
         self.views.is_empty()
     }
 
+    /// Returns the combined byte length of all live private copies.
+    pub fn total_bytes(&self) -> usize {
+        self.views.values().map(|fb| fb.bytes().len()).sum()
+    }
+
     /// Seals a latched commit into `view`'s private copy by calling
     /// [`kosmo_surface::copy_rows`].
     ///

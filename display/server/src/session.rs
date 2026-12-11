@@ -360,6 +360,11 @@ impl SessionState {
         self.events.len()
     }
 
+    /// Allocated slot capacity of the outbound event queue.
+    pub fn events_capacity(&self) -> usize {
+        self.events.capacity()
+    }
+
     /// Number of queued requests processed so far.
     pub const fn queued_request_count(&self) -> u64 {
         self.queued_count
@@ -3219,6 +3224,43 @@ impl<P: WindowPolicy> ServerCore<P> {
         self.close_session_internal(session, true);
     }
 
+    /// Removes a closed session record from the session map once its outbound
+    /// queue is empty, preventing unbounded map growth across connect/kill cycles.
+    pub fn reclaim_closed_session(&mut self, session: ServerSessionId) -> bool {
+        let removable = self
+            .sessions
+            .get(&session)
+            .is_some_and(|s| s.closed && s.events.is_empty());
+        if removable {
+            self.sessions.remove(&session);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Number of session state entries currently retained in [`ServerCore`].
+    pub fn retained_session_count(&self) -> usize {
+        self.sessions.len()
+    }
+
+    /// Total byte length of live view private copies held by [`ServerCore`].
+    pub fn private_copy_bytes(&self) -> usize {
+        self.copies.total_bytes()
+    }
+
+    /// Whether `session` is currently in outbound event-queue overflow.
+    pub fn is_session_in_overflow(&self, session: ServerSessionId) -> bool {
+        self.sessions
+            .get(&session)
+            .is_some_and(|s| !s.closed && s.in_overflow)
+    }
+
+    /// Active singleton privileged shell session, if one is open.
+    pub const fn active_shell_session(&self) -> Option<ServerSessionId> {
+        self.policy_table.active_shell_session()
+    }
+
     fn close_session_internal(&mut self, session: ServerSessionId, clear_outbound_events: bool) {
         let (view_keys, surf_keys, buf_keys) = {
             let Some(sess) = self.sessions.get_mut(&session) else {
@@ -3226,7 +3268,7 @@ impl<P: WindowPolicy> ServerCore<P> {
             };
             if sess.closed {
                 if clear_outbound_events {
-                    sess.events.clear();
+                    sess.events = VecDeque::new();
                 }
                 return;
             }
@@ -3235,24 +3277,24 @@ impl<P: WindowPolicy> ServerCore<P> {
             vk.sort_unstable();
             let sk: Vec<u64> = sess.surfaces.values().map(|s| s.get()).collect();
             let bk: Vec<u64> = sess.buffers.values().map(|b| b.get()).collect();
-            sess.surfaces.clear();
-            sess.surface_views.clear();
-            sess.surface_pending_damage.clear();
-            sess.reading_buffers.clear();
-            sess.buffers.clear();
-            sess.views.clear();
+            sess.surfaces = BTreeMap::new();
+            sess.surface_views = BTreeMap::new();
+            sess.surface_pending_damage = BTreeMap::new();
+            sess.reading_buffers = BTreeSet::new();
+            sess.buffers = BTreeMap::new();
+            sess.views = BTreeMap::new();
             sess.seat = None;
             sess.keyboard = None;
             sess.shell_manager = None;
             sess.pending_releases = 0;
-            sess.pending_pings.clear();
+            sess.pending_pings = VecDeque::new();
             sess.in_overflow = false;
-            sess.overflow_lost_configures.clear();
-            sess.transport_unconsumed_ordinary.clear();
-            sess.transport_pending_releases.clear();
+            sess.overflow_lost_configures = BTreeSet::new();
+            sess.transport_unconsumed_ordinary = VecDeque::new();
+            sess.transport_pending_releases = VecDeque::new();
             sess.transport_overflow_seq = None;
             if clear_outbound_events {
-                sess.events.clear();
+                sess.events = VecDeque::new();
             }
             (vk, sk, bk)
         };
