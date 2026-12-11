@@ -556,7 +556,7 @@ crates = ["kosmo-render", "kosmo-text"]
 
 [[package]]
 name = "serde"
-version = "1.0.229"
+version = "1.0.230"
 source = "crates.io"
 license = "MIT OR Apache-2.0"
 build-script = true
@@ -565,7 +565,7 @@ crates = ["kosmo-text"]
 
 [[package]]
 name = "serde_core"
-version = "1.0.229"
+version = "1.0.230"
 source = "crates.io"
 license = "MIT OR Apache-2.0"
 build-script = true
@@ -574,7 +574,7 @@ crates = ["kosmo-text"]
 
 [[package]]
 name = "serde_derive"
-version = "1.0.229"
+version = "1.0.230"
 source = "crates.io"
 license = "MIT OR Apache-2.0"
 build-script = false
