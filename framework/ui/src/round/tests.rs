@@ -102,7 +102,7 @@ fn a_full_timer_table_refuses_the_next_timer_distinctly() {
             stamp: stamp(1, 1),
         }],
     );
-    let mut out: Out<TestApp> = Out::new();
+    let mut out: Out<TestApp> = Out::new(MonoTime::ZERO);
     for label in 0..=crate::TIMER_CAPACITY as u64 {
         out.timer(
             MonoTime::from_nanos(1_000 + label),
@@ -170,7 +170,7 @@ fn the_next_deadline_is_the_earlier_of_polling_and_the_timers() {
     assert!(app.log.contains(&Logged::Own(Note::ControlTimer(500))));
 
     // The polling deadline is earlier than a distant timer.
-    let mut out: Out<TestApp> = Out::new();
+    let mut out: Out<TestApp> = Out::new(MonoTime::ZERO);
     out.timer(
         MonoTime::from_nanos(1_000_000_000),
         crate::TimerLabel::new(9),

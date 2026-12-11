@@ -129,6 +129,54 @@ impl EditBuffer {
         }
     }
 
+    /// An immutable capture of the line's content, cursor and selection for
+    /// local undo and redo.
+    pub fn state(&self) -> EditState {
+        EditState {
+            items: self.items().to_vec(),
+            cursor: self.cursor,
+            anchor: self.anchor,
+        }
+    }
+
+    /// Restores the line's content, cursor and selection from `state`.
+    ///
+    /// The buffer checks character set, length and parse-depth limits before
+    /// changing anything, and keeps its root identity and monotonic node
+    /// identity counter unchanged. When the items differ from the current
+    /// items, the source version increases by exactly 1 and `Ok(true)` is
+    /// returned; if the version is already at its maximum,
+    /// [`Rejected::VersionExhausted`] is returned and nothing changes. When
+    /// the items match the current items, only the cursor and selection are
+    /// restored, the source version stays as it is and `Ok(false)` is
+    /// returned.
+    pub fn restore(&mut self, state: &EditState) -> Result<bool, Rejected> {
+        if state.items.len() > MAX_ITEMS {
+            return Err(Rejected::TooManyItems);
+        }
+        for item in &state.items {
+            let c = crate::structure::character(item);
+            if !in_character_set(c) {
+                return Err(Rejected::Character(c));
+            }
+        }
+        let changed = state.items.as_slice() != self.items();
+        if changed {
+            if self.analysis_of(&state.items).depth > MAX_PARSE_DEPTH {
+                return Err(Rejected::TooDeep);
+            }
+            let next = self.version.next().ok_or(Rejected::VersionExhausted)?;
+            self.version = next;
+            self.structure.set_root_items(state.items.clone());
+        }
+        let len = self.items().len();
+        self.cursor = state.cursor.min(len);
+        self.anchor = state
+            .anchor
+            .filter(|&anchor| anchor <= len && anchor != self.cursor);
+        Ok(changed)
+    }
+
     /// Inserts a character at the cursor, replacing the selection if there is
     /// one, and puts the cursor after it.
     pub fn insert_char(&mut self, c: char) -> Result<(), Rejected> {
@@ -360,6 +408,57 @@ impl EditBuffer {
         self.cursor = cursor.min(self.items().len());
         self.anchor = None;
         Ok(())
+    }
+}
+
+/// An immutable capture of a line's items, cursor and selection for local
+/// undo and redo.
+///
+/// Unlike [`Snapshot`], an `EditState` omits the source version and node
+/// identity counter so that [`EditBuffer::restore`] always preserves node
+/// identities and advances the source version monotonically.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EditState {
+    items: Vec<Item>,
+    cursor: usize,
+    anchor: Option<usize>,
+}
+
+impl EditState {
+    /// Builds a state from `items`, `cursor` and optional selection `anchor`.
+    ///
+    /// Returns `None` when `cursor` lies past `items.len()`, or when `anchor`
+    /// lies past `items.len()` or equals `cursor` (which would form an empty
+    /// selection).
+    pub fn new(items: Vec<Item>, cursor: usize, anchor: Option<usize>) -> Option<EditState> {
+        if cursor > items.len() {
+            return None;
+        }
+        if let Some(a) = anchor
+            && (a > items.len() || a == cursor)
+        {
+            return None;
+        }
+        Some(EditState {
+            items,
+            cursor,
+            anchor,
+        })
+    }
+
+    /// The captured items of the line.
+    pub fn items(&self) -> &[Item] {
+        &self.items
+    }
+
+    /// The captured cursor index in the root block.
+    pub const fn cursor_index(&self) -> usize {
+        self.cursor
+    }
+
+    /// The captured selection anchor index in the root block, if any.
+    pub const fn anchor_index(&self) -> Option<usize> {
+        self.anchor
     }
 }
 

@@ -109,8 +109,25 @@ fn long_press_and_synthetic_releases_are_unhandled() {
 }
 
 #[test]
-fn the_minimal_key_map_has_six_bindings_without_conflict() {
-    assert_eq!(MINIMAL_KEY_MAP.len(), 6);
+fn ctrl_z_triggers_undo_and_ctrl_y_or_ctrl_shift_z_triggers_redo_on_press_only() {
+    // 0x01 is left Ctrl; 0x03 is left Ctrl + left Shift.
+    assert_eq!(
+        outcomes(KeyMeaning::Char('z'), 0x01, KeyAction::Repeat),
+        ["handled kosmo.Undo by app", "unhandled"]
+    );
+    assert_eq!(
+        outcomes(KeyMeaning::Char('y'), 0x01, KeyAction::Repeat),
+        ["handled kosmo.Redo by app", "unhandled"]
+    );
+    assert_eq!(
+        outcomes(KeyMeaning::Char('Z'), 0x03, KeyAction::Repeat),
+        ["handled kosmo.Redo by app", "unhandled"]
+    );
+}
+
+#[test]
+fn the_minimal_key_map_has_nine_bindings_without_conflict() {
+    assert_eq!(MINIMAL_KEY_MAP.len(), 9);
     assert_eq!(check_table(MINIMAL_KEY_MAP), Ok(()));
     assert_eq!(check_table(UNRELATED), Ok(()));
 }

@@ -6,7 +6,9 @@ use std::ops::Range;
 use kosmo_jobs::{JobId, Limits, Operation, Request, SessionId, Submission, Terminal};
 use kosmo_math_kalyx::convert;
 use kosmo_math_model::version::{ContextVersion, SettingsVersion, Versions, judge};
-use kosmo_math_model::{EditBuffer, Fragment, Rejected};
+use kosmo_math_model::{EditBuffer, EditState, Fragment, Rejected};
+use kosmo_types::MonoTime;
+use kosmo_ui::{EditKind, UndoOutcome, UndoStack};
 
 use crate::history::{Delivery, Destination, Entry, NotAccepted, NotPrepared, Pending};
 use crate::reuse::{NotReused, Part, read_result};
@@ -30,6 +32,7 @@ use crate::{MAX_HISTORY_ENTRIES, MAX_VARIABLE_BYTES};
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Scratchpad {
     line: EditBuffer,
+    undo: UndoStack<EditState>,
     context: ContextVersion,
     settings: SettingsVersion,
     latest: Option<JobId>,
@@ -55,10 +58,94 @@ impl Scratchpad {
         }
     }
 
+    /// Sets the maximum depth of the local undo stack, returning `None`
+    /// when `capacity == 0`.
+    pub fn with_undo_capacity(mut self, capacity: usize) -> Option<Scratchpad> {
+        self.undo = UndoStack::with_capacity(capacity)?;
+        Some(self)
+    }
+
     /// The current line. It can be read and copied, but only the editing
     /// operations of the Scratchpad change it.
     pub const fn line(&self) -> &EditBuffer {
         &self.line
+    }
+
+    /// Whether the current line has a local edit that can be undone.
+    pub fn can_undo(&self) -> bool {
+        self.undo.can_undo()
+    }
+
+    /// Whether the current line has an undone edit that can be redone.
+    pub fn can_redo(&self) -> bool {
+        self.undo.can_redo()
+    }
+
+    /// The number of steps currently on the local undo stack.
+    pub fn undo_len(&self) -> usize {
+        self.undo.undo_len()
+    }
+
+    /// The number of steps currently on the local redo stack.
+    pub fn redo_len(&self) -> usize {
+        self.undo.redo_len()
+    }
+
+    /// The maximum depth of the local undo stack.
+    pub const fn undo_capacity(&self) -> usize {
+        self.undo.capacity()
+    }
+
+    /// Whether the active undo group is currently open for time-window merging.
+    pub const fn is_undo_group_open(&self) -> bool {
+        self.undo.is_group_open()
+    }
+
+    /// Closes the active undo grouping window (for example on focus loss or
+    /// an explicit boundary) so the next edit opens a fresh undo step.
+    pub fn close_undo_group(&mut self) {
+        self.undo.close_group();
+    }
+
+    /// Undoes the most recent local edit on the current line.
+    ///
+    /// Restoring a different line content increases the source version by
+    /// exactly 1 and leaves the submitted history unchanged. When the undo
+    /// stack is empty, returns `Ok(UndoOutcome::Empty)` and changes nothing.
+    pub fn undo(&mut self) -> Result<UndoOutcome, Rejected> {
+        let line = &mut self.line;
+        self.undo.undo(|state| line.restore(state).map(|_| ()))
+    }
+
+    /// Redoes the most recently undone local edit on the current line.
+    ///
+    /// Restoring a different line content increases the source version by
+    /// exactly 1 and leaves the submitted history unchanged. When the redo
+    /// stack is empty, returns `Ok(UndoOutcome::Empty)` and changes nothing.
+    pub fn redo(&mut self) -> Result<UndoOutcome, Rejected> {
+        let line = &mut self.line;
+        self.undo.redo(|state| line.restore(state).map(|_| ()))
+    }
+
+    fn record_edit<E>(
+        &mut self,
+        kind: EditKind,
+        time: MonoTime,
+        edit: impl FnOnce(&mut EditBuffer) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let before = self.line.state();
+        let before_version = self.line.version();
+        let had_selection = self.line.selection().is_some();
+        edit(&mut self.line)?;
+        if self.line.version() != before_version {
+            let effective = if had_selection {
+                EditKind::Atomic
+            } else {
+                kind
+            };
+            self.undo.record(before, self.line.state(), effective, time);
+        }
+        Ok(())
     }
 
     /// The region's current versions: the source version of the current
@@ -96,73 +183,113 @@ impl Scratchpad {
     }
 
     /// Inserts a character at the cursor, as
-    /// [`EditBuffer::insert_char`] does.
+    /// [`EditBuffer::insert_char`] does, recording undo at [`MonoTime::ZERO`].
     pub fn insert_char(&mut self, c: char) -> Result<(), Rejected> {
-        self.line.insert_char(c)
+        self.insert_char_at(c, MonoTime::ZERO)
     }
 
-    /// Inserts text at the cursor, as [`EditBuffer::insert_text`] does.
+    /// Inserts a character at the cursor and records local undo at `time`.
+    pub fn insert_char_at(&mut self, c: char, time: MonoTime) -> Result<(), Rejected> {
+        self.record_edit(EditKind::InsertChar, time, |line| line.insert_char(c))
+    }
+
+    /// Inserts text at the cursor, as [`EditBuffer::insert_text`] does,
+    /// recording an atomic undo step at [`MonoTime::ZERO`].
     pub fn insert_text(&mut self, text: &str) -> Result<(), Rejected> {
-        self.line.insert_text(text)
+        self.insert_text_at(text, MonoTime::ZERO)
+    }
+
+    /// Inserts text at the cursor and records an atomic local undo step at
+    /// `time`.
+    pub fn insert_text_at(&mut self, text: &str, time: MonoTime) -> Result<(), Rejected> {
+        self.record_edit(EditKind::Atomic, time, |line| line.insert_text(text))
     }
 
     /// Deletes the selection or the item before the cursor, as
-    /// [`EditBuffer::delete_backward`] does.
+    /// [`EditBuffer::delete_backward`] does, recording undo at
+    /// [`MonoTime::ZERO`].
     pub fn delete_backward(&mut self) -> Result<(), Rejected> {
-        self.line.delete_backward()
+        self.delete_backward_at(MonoTime::ZERO)
+    }
+
+    /// Deletes the selection or the item before the cursor and records local
+    /// undo at `time`.
+    pub fn delete_backward_at(&mut self, time: MonoTime) -> Result<(), Rejected> {
+        self.record_edit(EditKind::DeleteBackward, time, EditBuffer::delete_backward)
     }
 
     /// Deletes the selection or the item after the cursor, as
-    /// [`EditBuffer::delete_forward`] does.
+    /// [`EditBuffer::delete_forward`] does, recording undo at
+    /// [`MonoTime::ZERO`].
     pub fn delete_forward(&mut self) -> Result<(), Rejected> {
-        self.line.delete_forward()
+        self.delete_forward_at(MonoTime::ZERO)
+    }
+
+    /// Deletes the selection or the item after the cursor and records local
+    /// undo at `time`.
+    pub fn delete_forward_at(&mut self, time: MonoTime) -> Result<(), Rejected> {
+        self.record_edit(EditKind::DeleteForward, time, EditBuffer::delete_forward)
     }
 
     /// Moves the cursor one item to the left, as
-    /// [`EditBuffer::move_left`] does.
+    /// [`EditBuffer::move_left`] does, and closes the active undo group.
     pub fn move_left(&mut self) {
         self.line.move_left();
+        self.undo.close_group();
     }
 
     /// Moves the cursor one item to the right, as
-    /// [`EditBuffer::move_right`] does.
+    /// [`EditBuffer::move_right`] does, and closes the active undo group.
     pub fn move_right(&mut self) {
         self.line.move_right();
+        self.undo.close_group();
     }
 
     /// Moves the cursor to the start of the line, as
-    /// [`EditBuffer::move_to_start`] does.
+    /// [`EditBuffer::move_to_start`] does, and closes the active undo group.
     pub fn move_to_start(&mut self) {
         self.line.move_to_start();
+        self.undo.close_group();
     }
 
     /// Moves the cursor to the end of the line, as
-    /// [`EditBuffer::move_to_end`] does.
+    /// [`EditBuffer::move_to_end`] does, and closes the active undo group.
     pub fn move_to_end(&mut self) {
         self.line.move_to_end();
+        self.undo.close_group();
     }
 
     /// Moves the active end of the selection one item to the left, as
-    /// [`EditBuffer::extend_left`] does.
+    /// [`EditBuffer::extend_left`] does, and closes the active undo group.
     pub fn extend_left(&mut self) {
         self.line.extend_left();
+        self.undo.close_group();
     }
 
     /// Moves the active end of the selection one item to the right, as
-    /// [`EditBuffer::extend_right`] does.
+    /// [`EditBuffer::extend_right`] does, and closes the active undo group.
     pub fn extend_right(&mut self) {
         self.line.extend_right();
+        self.undo.close_group();
     }
 
-    /// Selects the whole line, as [`EditBuffer::select_all`] does.
+    /// Selects the whole line, as [`EditBuffer::select_all`] does, and
+    /// closes the active undo group.
     pub fn select_all(&mut self) {
         self.line.select_all();
+        self.undo.close_group();
     }
 
-    /// Empties the line, as [`EditBuffer::clear`] does. Clearing a line
-    /// that is not empty is an edit, which increases the source version.
+    /// Empties the line, as [`EditBuffer::clear`] does, recording an atomic
+    /// undo step at [`MonoTime::ZERO`]. Clearing a line that is not empty is
+    /// an edit, which increases the source version.
     pub fn clear(&mut self) -> Result<(), Rejected> {
-        self.line.clear()
+        self.clear_at(MonoTime::ZERO)
+    }
+
+    /// Empties the line and records an atomic local undo step at `time`.
+    pub fn clear_at(&mut self, time: MonoTime) -> Result<(), Rejected> {
+        self.record_edit(EditKind::Atomic, time, EditBuffer::clear)
     }
 
     /// Inserts a copy of the items `items` of a line of the entry of job
@@ -182,20 +309,33 @@ impl Scratchpad {
     /// When nothing can be reused, the reason says why and nothing changes:
     /// not the line, its cursor, its selection or its source version.
     pub fn reuse(&mut self, id: JobId, part: Part, items: Range<usize>) -> Result<(), NotReused> {
+        self.reuse_at(id, part, items, MonoTime::ZERO)
+    }
+
+    /// Inserts a copy of a history entry's input or result fragment and
+    /// records an atomic local undo step at `time`.
+    pub fn reuse_at(
+        &mut self,
+        id: JobId,
+        part: Part,
+        items: Range<usize>,
+        time: MonoTime,
+    ) -> Result<(), NotReused> {
         let entry = find(&self.history, id).ok_or(NotReused::NotInHistory(id))?;
         let read;
         let snapshot = match part {
-            Part::Input => entry.input(),
+            Part::Input => entry.input().clone(),
             Part::Result => {
                 read = read_result(entry)?;
-                &read
+                read
             }
         };
         let fragment = Fragment::new(snapshot.root(), items)
             .ok_or(NotReused::Rejected(Rejected::NotInSnapshot))?;
-        self.line
-            .insert_fragment(snapshot, fragment)
-            .map_err(NotReused::Rejected)
+        self.record_edit(EditKind::Atomic, time, |line| {
+            line.insert_fragment(&snapshot, fragment)
+                .map_err(NotReused::Rejected)
+        })
     }
 
     /// The first step of a submission: converts the current line into a
@@ -258,15 +398,17 @@ impl Scratchpad {
     /// history held [`MAX_HISTORY_ENTRIES`] entries, the oldest is evicted
     /// first. The job of an evicted entry is not cancelled: its terminal
     /// state, when it is delivered, counts toward the discard count.
-    /// Accepting returns `id`.
+    /// Accepting also commits and clears the current line's local undo/redo
+    /// stack, leaving submitted history entries immutable; it returns `id`.
     ///
-    /// When the job layer refused the submission, nothing changes, and the
-    /// refusal comes back as [`NotAccepted::Refused`]. Nothing changes
-    /// either for an identity that does not come after the latest one,
-    /// which another job layer or a second answer would give, as
-    /// [`NotAccepted::NotAfterLatest`]: the job layer did accept that job,
-    /// and unless it is the job of an entry already, the caller cancels it
-    /// or takes its terminal state without delivering it here.
+    /// When the job layer refused the submission, nothing changes (including
+    /// the local undo/redo stack), and the refusal comes back as
+    /// [`NotAccepted::Refused`]. Nothing changes either for an identity that
+    /// does not come after the latest one, which another job layer or a second
+    /// answer would give, as [`NotAccepted::NotAfterLatest`]: the job layer
+    /// did accept that job, and unless it is the job of an entry already, the
+    /// caller cancels it or takes its terminal state without delivering it
+    /// here.
     pub fn accept(
         &mut self,
         pending: Pending,
@@ -282,6 +424,7 @@ impl Scratchpad {
         self.history.push(Entry::new(id, pending));
         let evicted = self.history.len().saturating_sub(MAX_HISTORY_ENTRIES);
         self.history.drain(..evicted);
+        self.undo.commit();
         Ok(id)
     }
 

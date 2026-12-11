@@ -390,18 +390,27 @@ pub enum Message<A: App> {
     Timer(TimerLabel),
 }
 
-/// Where `update` writes its effects and timer requests.
+/// Where `update` writes its effects and timer requests, and reads the
+/// round's injected clock time.
 pub struct Out<A: App> {
+    pub(crate) time: MonoTime,
     pub(crate) effects: Vec<Effect<A::Port>>,
     pub(crate) timers: Vec<TimerRequest>,
 }
 
 impl<A: App> Out<A> {
-    pub(crate) fn new() -> Out<A> {
+    pub(crate) fn new(time: MonoTime) -> Out<A> {
         Out {
+            time,
             effects: Vec::new(),
             timers: Vec::new(),
         }
+    }
+
+    /// The round's injected clock reading, taken once at the start of the
+    /// round.
+    pub const fn time(&self) -> MonoTime {
+        self.time
     }
 
     /// Submits a job with `request`.
@@ -450,6 +459,11 @@ impl<A: App, S> Context<'_, A, S> {
     /// The control's identity.
     pub fn id(&self) -> WidgetId {
         self.id
+    }
+
+    /// The round's injected clock reading.
+    pub const fn time(&self) -> MonoTime {
+        self.out.time
     }
 
     /// The control's presentation state. Reading it is no change of it.

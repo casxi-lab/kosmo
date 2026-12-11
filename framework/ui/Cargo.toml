@@ -9,8 +9,9 @@ publish = false
 
 [features]
 # The call probes of the single-round entry, of the second step of a round
-# with its layout pass and of the delivery into a result slot, for tests of
-# call relations. Off by default; only the command line turns it on, as
+# with its layout pass, of the delivery into a result slot and of local
+# undo/redo steps (`kosmo-ui::undo`, `kosmo-ui::redo`), for tests of call
+# relations. Off by default; only the command line turns it on, as
 # `--features kosmo-ui/call-probes`.
 call-probes = ["dep:kosmo-testkit"]
 

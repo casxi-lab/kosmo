@@ -20,8 +20,8 @@ use kosmo_types::{
 use kosmo_ui::{
     App, Binding, CANCEL_JOB, Command, CommandId, Context, Control, DELETE_BACKWARD, Delivered,
     DrawContext, EVALUATE_SELECTION, Event, Handling, INSERT_TEXT, Input, JobPort, Key, Kind,
-    MOVE_LEFT, MOVE_RIGHT, Message, Out, Output, Phase, Receipt, ResultSlot, Runtime, Stamp,
-    SurfaceId, Tagged, TimerLabel, View, execute,
+    MOVE_LEFT, MOVE_RIGHT, Message, Out, Output, Phase, REDO, Receipt, ResultSlot, Runtime, Stamp,
+    SurfaceId, Tagged, TimerLabel, UNDO, View, execute,
 };
 
 /// A control: its name, which is also its kind, the commands that it
@@ -410,11 +410,13 @@ pub const UNRELATED: &[Binding] = &[Binding {
 }];
 
 /// Every command of the minimal key map.
-pub const ALL: [CommandId; 6] = [
+pub const ALL: [CommandId; 8] = [
     MOVE_LEFT,
     MOVE_RIGHT,
     DELETE_BACKWARD,
     EVALUATE_SELECTION,
     CANCEL_JOB,
+    UNDO,
+    REDO,
     INSERT_TEXT,
 ];

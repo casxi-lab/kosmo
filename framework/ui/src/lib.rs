@@ -131,10 +131,12 @@
 //! [`ExitStatus`]. With the feature `call-probes`, off by default and
 //! turned on only from the command line, the single-round entry, the
 //! second step of a round with its layout pass, [`Round::finish_with`],
-//! and the delivery into a result slot, [`ResultSlot::deliver`], record
-//! the call probes `kosmo-ui::run_round`, `kosmo-ui::finish_with` and
-//! `kosmo-ui::deliver` of `kosmo-testkit` for tests of call relations;
-//! ordinary builds and tests compile no probe code.
+//! the delivery into a result slot, [`ResultSlot::deliver`], and local
+//! undo/redo steps, [`UndoStack::undo`] and [`UndoStack::redo`], record
+//! the call probes `kosmo-ui::run_round`, `kosmo-ui::finish_with`,
+//! `kosmo-ui::deliver`, `kosmo-ui::undo` and `kosmo-ui::redo` of
+//! `kosmo-testkit` for tests of call relations; ordinary builds and
+//! tests compile no probe code.
 //!
 //! The control tree holds at most [`MAX_WIDGETS`] controls and is at most
 //! [`MAX_DEPTH`] deep; a view beyond either leaves the tree as it was and
@@ -195,6 +197,7 @@ mod slot;
 mod timer;
 mod tokens;
 mod tree;
+mod undo;
 
 #[cfg(test)]
 mod random;
@@ -204,7 +207,8 @@ mod testing;
 pub use app::{App, Context, Control, DrawContext, Handling, Message, Out, Phase};
 pub use command::{
     Binding, CANCEL_JOB, Command, CommandId, Conflict, DELETE_BACKWARD, EVALUATE_SELECTION,
-    INSERT_TEXT, MINIMAL_KEY_MAP, MOVE_LEFT, MOVE_RIGHT, Mods, Trigger, check_table, resolve,
+    INSERT_TEXT, MINIMAL_KEY_MAP, MOVE_LEFT, MOVE_RIGHT, Mods, REDO, Trigger, UNDO, check_table,
+    resolve,
 };
 pub use focus::{Event, Stamp, SurfaceId};
 pub use hit::{LayoutBox, LayoutError, LayoutResult, hit_test};
@@ -221,6 +225,9 @@ pub use slot::{Delivered, ResultSlot, Shown, Tagged};
 pub use timer::{TIMER_CAPACITY, TimerLabel};
 pub use tokens::{ColorToken, FontSize, Space, TOKENS, Tokens};
 pub use tree::{Key, Kind, MAX_DEPTH, MAX_WIDGETS, RebuildError, Tree, View, WidgetId};
+pub use undo::{
+    DEFAULT_UNDO_DEPTH, EditKind, UNDO_GROUP_WINDOW_NS, UndoEntry, UndoOutcome, UndoStack,
+};
 
 /// The longest that the event loop waits while jobs that it submitted have
 /// not ended, in nanoseconds: 16 ms, one frame at 60 Hz rounded down. While
