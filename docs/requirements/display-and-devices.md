@@ -7,8 +7,9 @@ that starts the display server and stops jobs, application registration, memory
 pressure, restricted modes, traces from input to presentation, pointing devices,
 Linux compatibility for the compatibility service, the build of kosmo's crates
 for the device, a system configuration area, the source of role grants, and
-kosmo's part in krepi's acceptance. It is written for people who build kosmo or
-krepi.
+kosmo's part in krepi's acceptance. It also states the wait form that kosmo
+needs for job reports on the device (requirement 65). It is written for people
+who build kosmo or krepi.
 
 The numbered requirements are kosmo's needs for the display path on krepi. Each
 states what kosmo needs from krepi and how kosmo uses it; how krepi provides it
@@ -502,6 +503,21 @@ memory.
     programming, exchange with a computer companion, and learning activities
     with questions, the acceptance takes kosmo's user interface for each of them
     as an input.
+
+## Wait form for job reports
+
+65. **Job reports on a shared readiness source.** krepi's [notifications and
+    wait
+    sets](https://github.com/casxi-lab/krepi/blob/e099b40/docs/architecture.md#ipc-notifications-and-waits)
+    already allow one wait to cover several sources. kosmo needs job reports
+    from krepi's job service to arrive on a readiness source that can be waited
+    on together with the display protocol's IPC endpoint and timers in one
+    wait; how krepi provides that readiness source is krepi's decision. On the
+    device, a kosmo application runs a single-threaded event loop: the
+    platform's wait returns directly when a job report is ready, so the event
+    loop takes reports without polling when krepi's job service replaces the
+    host stub, as [job reports](../architecture.md#job-reports) and [replacing
+    the host stub](../architecture.md#replacing-the-host-stub) state.
 
 ## Form of joint acceptance input
 
