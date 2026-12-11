@@ -19,16 +19,21 @@ The last two report whitespace errors in unstaged and staged changes.
 ## Building and checking
 
 The Rust toolchain is pinned in `rust-toolchain.toml`, and rustup installs it
-on first use. Each workspace has its own `Cargo.lock`: so far the product
-workspaces `display/`, with the shared types `kosmo-types`, the view tree
-`kosmo-scene` and the focus routing `kosmo-focus`, `framework/`, with the
-libraries `kosmo-math-model`,
-`kosmo-jobs`, `kosmo-render`,
-`kosmo-platform`, `kosmo-testkit`, `kosmo-text`, `kosmo-math-kalyx`,
-`kosmo-ui`, `kosmo-backend-headless`, `kosmo-controls`,
-`kosmo-math-controls` and `kosmo-scratchpad` and the facade `kosmo-sdk`, and
-`desktop/`, with the one-line calculator `kosmo-calc` and the program
-`kosmo`, and the repository tasks in `xtask/`, run as `cargo xtask`.
+on first use. Each workspace has its own `Cargo.lock`: the product workspaces
+`display/`, with the shared types `kosmo-types`, the provisional display
+protocol `kosmo-proto` and its conformance suite `kosmo-proto-conformance`, the
+pure cores `kosmo-scene`, `kosmo-focus` and `kosmo-surface`, software
+compositing `kosmo-compositor`, the window policy module `kosmo-wm`, the
+display server assembly `kosmo-server`, its headless backend
+`kosmo-server-headless` and its nested host backend `kosmo-server-host`;
+`framework/`, with the libraries `kosmo-math-model`, `kosmo-jobs`,
+`kosmo-render`, `kosmo-platform`, `kosmo-testkit`, `kosmo-text`, the exported
+client library `kosmo-client`, `kosmo-math-kalyx`, `kosmo-ui`,
+`kosmo-backend-headless`, `kosmo-backend-display`, `kosmo-controls`,
+`kosmo-math-controls` and `kosmo-scratchpad` and the facade `kosmo-sdk`; and
+`desktop/`, with the graphical shell `kosmo-shell`, the one-line calculator
+`kosmo-calc` and the program `kosmo`, alongside the repository tasks in
+`xtask/`, run as `cargo xtask`.
 `cargo run --locked --manifest-path desktop/Cargo.toml -p kosmo` runs the
 program's line-mode terminal, and `cargo xtask check` runs these steps in
 order and stops at the first one that fails:
@@ -150,16 +155,52 @@ rustup, and uploads the receipt as the artifact
 `check-receipt-<commit>-<attempt>`.
 
 `cargo xtask check` has a time budget in CI: its target is 10 minutes and its
-upper limit is 20 minutes. The budget is not a timeout, and the job sets no
-timeout of its own. A run in which the check takes longer than 16 minutes,
+upper limit is 20 minutes. The budget is distinct from the workflow and command
+timeouts: `.github/workflows/check.yml` sets a 45-minute job timeout, and
+`xtask` enforces a 300-second per-command timeout (`COMMAND_TIMEOUT` in
+`xtask/src/check.rs`). A run in which the check takes longer than 16 minutes,
 80% of the upper limit, is reported to the maintainers; the receipt shows
-which step and workspace took the time. When the check comes close to the
-limit, the number of cases of fuzz tests and bounded exhaustive tests is
-lowered first and caching is added. Steps are added to the check without
-renaming the job or changing the branch rules of `main`. Splitting the job or
-making another CI job required for merging needs the maintainers' approval,
-and the branch rules of `main` are changed together with the pull request
-that does it.
+which step and workspace took the time.
+
+The current hosted baseline on `ubuntu-24.04-arm` is run `48237418966` at
+commit `0849fab9`: 596 s for the full job (about 551 s across the check steps,
+including 453.5 s in `test`, plus about 45 s of runner setup). Planned time
+shares for the next development cycle allow the total job to grow above the
+10-minute target to about 882 s (14.7 min), keeping roughly 78 s of margin
+below the 16-minute reporting threshold, with no single external command
+planned above 200 s (leaving at least 100 s below the 300 s command timeout):
+
+| Workspace / pass | Baseline (s) | Planned share (s) | Delta (s) |
+| --- | ---: | ---: | ---: |
+| `display/` tests | 40.1 | 95 | +55 |
+| `display/` call-probes pass | 21.6 | 60 | +38 |
+| `framework/` tests | 129.7 | 190 | +60 |
+| `framework/` call-probes pass | 87.8 | 130 | +42 |
+| `desktop/` tests | 32.7 | 60 | +27 |
+| `desktop/` call-probes pass | 42.2 | 70 | +28 |
+| `xtask/` tests | 86.7 | 92 | +5 |
+| `test-hooks` passes | 12.9 | 20 | +7 |
+| `clippy` (all passes) | 67.2 | 85 | +18 |
+| `layout` | 22.8 | 28 | +5 |
+| Full job (incl. other steps and setup) | 596 | ~882 (14.7 min) | ~+286 |
+
+New frozen exhaustive vector files stay at most 2 MB each. Existing fuzz test
+case counts (10,000 and 1,000) and bounded-exhaustive depth (`STEPS = 6`)
+remain unchanged. When the check approaches the 16-minute reporting threshold
+or the 20-minute upper limit, reductions are applied in this order:
+
+1. Lower fuzz test case counts for new work whose test scope has not yet been
+   frozen.
+2. Lower random-sequence and property-test case counts for new work whose test
+   scope has not yet been frozen.
+3. Add CI build caching under the project's caching rules.
+4. Split jobs or commands only with the maintainers' approval, updating the
+   branch rules of `main` in the same pull request.
+
+Already-frozen test ranges change only through an explicit scope change, and
+pure-core bounded-exhaustive verification ranges are excluded from trimming so
+time-budget adjustments never relax verification coverage. Steps are added to
+the check without renaming the job or changing the branch rules of `main`.
 
 ### The layout step
 
@@ -1554,9 +1595,10 @@ build turns them on. kosmo uses no coverage tools, neither
   runs every test of the workspace again, so its time adds to the check;
   the receipt records it as `<workspace>_call-probes_ms` in both steps.
 
-The hosted check took these times, in milliseconds, as the receipts of its
-runs record them: the ten steps together, the test command of `framework/`
-(`framework_ms` of the `test` step) and the passes with call probes.
+When call probes were first introduced on `framework/`, the hosted check took
+these times, in milliseconds, as the receipts of those early runs recorded
+them: the ten steps together, the test command of `framework/` (`framework_ms`
+of the `test` step) and the passes with call probes.
 
 | Commit | Run | Ten steps | Test of `framework/` | Passes with call probes |
 | --- | --- | --- | --- | --- |
@@ -1564,12 +1606,12 @@ runs record them: the ten steps together, the test command of `framework/`
 | `7b7e11e` on `main`, with call probes in a pass of the headless backend | 45931895261 | 101,205 | 37,352 | `kosmo-backend-headless` with `test-hooks,call-probes`: 4,499 in `test` and 736 in `clippy` |
 | `d3d2daf`, in the pull request that adds the probe pass over `framework/` | 45943120576 | 119,459 | 36,884 | `framework/` with every probe on: 25,897 in `test` and 858 in `clippy` |
 
-The probe pass over `framework/` took 26,755 ms of the ten steps at
-`d3d2daf`, where the pass of the headless backend that it replaces took
-5,235 ms at `7b7e11e`. The ten steps took 18,254 ms more than at `7b7e11e` and
-45,782 ms more than at `7f1d039`, which had neither the platform interface, the
-headless backend and `kosmo-testkit` nor the passes with test hooks. The runs
-are far below the target of 10 minutes.
+At `d3d2daf`, the probe pass over `framework/` added 26,755 ms across the ten
+steps (compared with 5,235 ms for the single-crate pass at `7b7e11e`). Since
+then, the display stack, desktop shell and call-probe passes over `display/`
+and `desktop/` have grown the hosted check to 596 s at `0849fab9` (run
+`48237418966`); see [Building and checking](#building-and-checking) for the
+current per-workspace and per-pass baseline, planned shares and trim order.
 
 ## License
 

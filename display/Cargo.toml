@@ -18,22 +18,22 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "MIT"
 rust-version = "1.99"
 
 [workspace.dependencies]
-kosmo-types = { path = "types", version = "=0.1.0" }
-kosmo-proto = { path = "proto", version = "=0.1.0" }
-kosmo-proto-conformance = { path = "proto-conformance", version = "=0.1.0" }
-kosmo-scene = { path = "scene", version = "=0.1.0" }
-kosmo-focus = { path = "focus", version = "=0.1.0" }
-kosmo-surface = { path = "surface", version = "=0.1.0" }
-kosmo-compositor = { path = "compositor", version = "=0.1.0" }
-kosmo-wm = { path = "wm", version = "=0.1.0" }
-kosmo-server = { path = "server", version = "=0.1.0" }
-kosmo-server-headless = { path = "server-headless", version = "=0.1.0" }
+kosmo-types = { path = "types", version = "=0.2.0" }
+kosmo-proto = { path = "proto", version = "=0.2.0" }
+kosmo-proto-conformance = { path = "proto-conformance", version = "=0.2.0" }
+kosmo-scene = { path = "scene", version = "=0.2.0" }
+kosmo-focus = { path = "focus", version = "=0.2.0" }
+kosmo-surface = { path = "surface", version = "=0.2.0" }
+kosmo-compositor = { path = "compositor", version = "=0.2.0" }
+kosmo-wm = { path = "wm", version = "=0.2.0" }
+kosmo-server = { path = "server", version = "=0.2.0" }
+kosmo-server-headless = { path = "server-headless", version = "=0.2.0" }
 rustix = { version = "=1.1.6", default-features = false, features = ["std", "net", "mm", "fs", "event"] }
 sha2 = { version = "=0.11.1", default-features = false }
 softbuffer = { version = "=0.4.8", default-features = false, features = ["x11", "x11-dlopen"] }

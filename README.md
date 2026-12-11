@@ -138,10 +138,13 @@ reserved top status-bar strip;
 `kosmo-server`, the [display server](docs/features/display/server.md) assembly,
 which combines authenticated peer roles, per-session quotas, the multi-instance
 input pipeline, key maps, the 4-priority single-threaded event loop, device and
-transport ports and the port conformance suite; and `kosmo-server-headless`,
+transport ports and the port conformance suite; `kosmo-server-headless`,
 its deterministic headless backend with canonical pixel digests, the
 virtual-clock server runner, the server end of the host Unix-socket and
-shared-memory transport and the step-mode headless server binary.
+shared-memory transport and the step-mode headless server binary; and
+`kosmo-server-host`, its nested host display backend that presents composited
+frames and routes keyboard input inside a host preview window over `winit` and
+`softbuffer`.
 The `framework/` workspace has the
 libraries `kosmo-math-model`, which holds
 [one-line formula input](docs/features/math/one-line-editing.md) while you edit
@@ -293,13 +296,13 @@ isolation, flood fairness and window policy stand-in replacement tests, of the
 nested host display backend,
 with its stand-in port conformance, scaling, keycode and CLI tests, and of the
 shared types, and the
-last runs the repository checks. `v0.1.0-dev.1` was released at a tagged
-commit; since then `main` has carried version `0.1.0` (`kosmo --version`
-prints `kosmo 0.1.0`). Releases remain tagged commits only, so `main` is not
-itself a release until it is tagged.
+last runs the repository checks. `v0.1.0-dev.1` and `v0.1.0` were released at
+tagged commits; `main` now carries version `0.2.0` (`kosmo --version` prints
+`kosmo 0.2.0`). Releases remain tagged commits only, so `main` is not itself a
+release until it is tagged.
 
-What `0.1` on a host cannot do: there is no two-dimensional formula editing,
-no approximate result display, and no running on the target device.
+What kosmo on a host cannot do yet: there is no two-dimensional formula
+editing, no approximate result display, and no running on the target device.
 
 kosmo is written in Rust: its programs use the standard library, and its
 pure-core crates use only `core` and `alloc`. Its first releases will run

@@ -8,13 +8,13 @@ and their states, pending commits with merged damage regions, and
 in-flight copy obligations. It validates every transition before
 mutating state and rejects invalid requests without changing the core.
 
-In the display server, which is planned, the outer layer will register
-sessions, buffers, surfaces and application views as clients create
-them, turn protocol requests and compositor latch or copy events into
-inputs of [`Surfaces::step`](../../../display/surface/src/surface.rs),
-route the returned outputs (`Released`, `CopyTask`, `CopyCompleted` and
-`BufferFault`) to clients and the compositor, and count rejections. So
-far tests drive the library directly.
+In the display server `kosmo-server`, the outer layer registers sessions,
+buffers, surfaces and application views as clients create them, turns protocol
+requests and compositor latch or copy events into inputs of
+[`Surfaces::step`](../../../display/surface/src/surface.rs), routes the
+returned outputs (`Released`, `CopyTask`, `CopyCompleted` and `BufferFault`) to
+clients and the compositor, and counts rejections. Unit and integration tests
+also drive the library directly.
 
 The crate is pure core: `no_std` with `alloc`, without unsafe code,
 build script, interior mutability or external dependencies. It depends

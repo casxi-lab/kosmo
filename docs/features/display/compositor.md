@@ -7,12 +7,12 @@ server. It sits in the server-library layer outside the trusted core: a
 defect in the compositor can garble pixels, never misroute input or
 bypass surface quotas.
 
-In the display server, which is planned, the outer event loop will
-connect client sessions and `kosmo-surface` latch tasks to
-`PrivateCopies`, pass the read-only scene from `ViewTree::scene` into
-`OutputFrameState`, and forward committed damage rectangles to the
-display device port. So far tests drive the library directly alongside
-`kosmo-scene`, `kosmo-surface` and `kosmo-focus`.
+In the display server `kosmo-server`, the outer event loop connects client
+sessions and `kosmo-surface` latch tasks to `PrivateCopies`, passes the
+read-only scene from `ViewTree::scene` into `OutputFrameState`, and forwards
+committed damage rectangles to the display device port. Unit and integration
+tests also drive the library directly alongside `kosmo-scene`, `kosmo-surface`
+and `kosmo-focus`.
 
 `kosmo-compositor` uses `std`, `#![forbid(unsafe_code)]`, has no build
 script and no crates.io dependencies, and is marked on the
