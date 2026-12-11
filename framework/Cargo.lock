@@ -489,6 +489,8 @@ dependencies = [
  "kosmo-jobs",
  "kosmo-math-kalyx",
  "kosmo-math-model",
+ "kosmo-types",
+ "kosmo-ui",
 ]
 
 [[package]]

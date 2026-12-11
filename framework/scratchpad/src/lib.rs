@@ -89,6 +89,7 @@ mod scratchpad;
 mod test_jobs;
 
 pub use history::{Delivery, Destination, Entry, NotAccepted, NotPrepared, Outcome, Pending};
+pub use kosmo_ui::UndoOutcome;
 pub use reuse::{NotReused, Part};
 pub use scratchpad::Scratchpad;
 

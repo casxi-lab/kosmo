@@ -469,7 +469,7 @@ impl<A: App> Runtime<A> {
             self.rounds,
             input.time.as_nanos()
         ));
-        let mut out = Out::new();
+        let mut out = Out::new(input.time);
         let mut queue = Queue {
             first: Vec::new(),
             platform: Vec::new(),

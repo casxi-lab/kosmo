@@ -11,6 +11,8 @@ publish = false
 kosmo-jobs.workspace = true
 kosmo-math-kalyx.workspace = true
 kosmo-math-model.workspace = true
+kosmo-types.workspace = true
+kosmo-ui.workspace = true
 
 [lints]
 workspace = true

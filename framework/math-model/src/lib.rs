@@ -52,7 +52,7 @@ mod parse;
 mod structure;
 pub mod version;
 
-pub use buffer::{EditBuffer, Rejected, Snapshot};
+pub use buffer::{EditBuffer, EditState, Rejected, Snapshot};
 pub use structure::{Fragment, Item, NodeId, Place, Position, Selection, TemplateKind};
 
 /// The most items a line holds. Every character is one item and one byte.

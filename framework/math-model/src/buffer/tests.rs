@@ -200,3 +200,117 @@ fn rejections_have_messages() {
         "a line holds at most 4096 items"
     );
 }
+
+#[test]
+fn restoring_an_edit_state_recovers_content_cursor_and_selection_and_advances_version() {
+    let mut buffer = line("x+1");
+    buffer.move_to_start();
+    buffer.extend_right();
+    buffer.extend_right();
+    let captured = buffer.state();
+    assert_eq!(captured.cursor_index(), 2);
+    assert_eq!(captured.anchor_index(), Some(0));
+
+    let v_before_edit = buffer.version().get();
+    buffer.insert_text("y").unwrap();
+    assert_eq!(text(&buffer), "y1");
+    assert_eq!(buffer.version().get(), v_before_edit + 1);
+    let after_edit = buffer.state();
+
+    // Restoring the prior state recovers items, cursor and selection, and
+    // strictly increases the source version rather than rolling it back.
+    let v_before_restore = buffer.version().get();
+    assert_eq!(buffer.restore(&captured), Ok(true));
+    assert_eq!(text(&buffer), "x+1");
+    assert_eq!(buffer.cursor().index, 2);
+    assert_eq!(
+        buffer
+            .selection()
+            .map(|s| (s.anchor().index, s.active().index)),
+        Some((0, 2))
+    );
+    assert_eq!(buffer.version().get(), v_before_restore + 1);
+
+    // Re-applying the post-edit state strictly increases the version again.
+    let v_before_redo = buffer.version().get();
+    assert_eq!(buffer.restore(&after_edit), Ok(true));
+    assert_eq!(text(&buffer), "y1");
+    assert_eq!(buffer.cursor().index, 1);
+    assert_eq!(buffer.selection(), None);
+    assert_eq!(buffer.version().get(), v_before_redo + 1);
+
+    // Restoring identical items updates only cursor/selection without bumping version.
+    buffer.move_to_end();
+    let v_same = buffer.version().get();
+    assert_eq!(buffer.restore(&after_edit), Ok(false));
+    assert_eq!(buffer.cursor().index, 1);
+    assert_eq!(buffer.version().get(), v_same);
+}
+
+#[test]
+fn restoring_keeps_root_identity_and_monotonic_identity_counter() {
+    let mut buffer = line("2*x");
+    let before_ids = (buffer.root(), buffer.structure.next_identity());
+    let saved = buffer.state();
+    buffer.clear().unwrap();
+    buffer.restore(&saved).unwrap();
+    assert_eq!(
+        (buffer.root(), buffer.structure.next_identity()),
+        before_ids
+    );
+    assert_eq!(text(&buffer), "2*x");
+}
+
+#[test]
+fn restoring_at_maximum_version_is_rejected_without_change() {
+    let mut buffer = line("1+2");
+    let prior = buffer.state();
+    buffer.insert_text("+3").unwrap();
+    buffer.version = SourceVersion::at(u64::MAX);
+    let frozen = buffer.clone();
+
+    assert_eq!(buffer.restore(&prior), Err(Rejected::VersionExhausted));
+    assert_eq!(buffer, frozen);
+
+    // Content-identical restore at maximum version still succeeds.
+    let mut same_items = buffer.state();
+    buffer.move_to_start();
+    same_items.cursor = buffer.items().len();
+    assert_eq!(buffer.restore(&same_items), Ok(false));
+    assert_eq!(buffer.version().get(), u64::MAX);
+    assert_eq!(buffer.cursor().index, buffer.items().len());
+}
+
+#[test]
+fn edit_state_new_and_restore_enforce_limits_and_invariants() {
+    let ok_items = vec![Item::Char('a'), Item::Char('b')];
+    assert!(EditState::new(ok_items.clone(), 3, None).is_none());
+    assert!(EditState::new(ok_items.clone(), 1, Some(3)).is_none());
+    assert!(EditState::new(ok_items.clone(), 1, Some(1)).is_none());
+    assert!(EditState::new(ok_items.clone(), 2, Some(0)).is_some());
+
+    let mut buffer = line("x+1");
+    let before = buffer.clone();
+
+    let bad_char = EditState::new(vec![Item::Char(',')], 1, None).unwrap();
+    assert_eq!(buffer.restore(&bad_char), Err(Rejected::Character(',')));
+    assert_eq!(buffer, before);
+
+    let too_long = EditState::new(vec![Item::Char('1'); MAX_ITEMS + 1], 0, None).unwrap();
+    assert_eq!(buffer.restore(&too_long), Err(Rejected::TooManyItems));
+    assert_eq!(buffer, before);
+
+    let too_deep = EditState::new(vec![Item::Char('('); MAX_PARSE_DEPTH + 1], 0, None).unwrap();
+    assert_eq!(buffer.restore(&too_deep), Err(Rejected::TooDeep));
+    assert_eq!(buffer, before);
+
+    // Even if an internal state had clamped cursor/anchor, restore preserves invariants.
+    let raw = EditState {
+        items: ok_items,
+        cursor: 99,
+        anchor: Some(2),
+    };
+    assert_eq!(buffer.restore(&raw), Ok(true));
+    assert_eq!(buffer.cursor().index, 2);
+    assert_eq!(buffer.selection(), None);
+}

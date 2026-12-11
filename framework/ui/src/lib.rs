@@ -195,6 +195,7 @@ mod slot;
 mod timer;
 mod tokens;
 mod tree;
+mod undo;
 
 #[cfg(test)]
 mod random;
@@ -204,7 +205,8 @@ mod testing;
 pub use app::{App, Context, Control, DrawContext, Handling, Message, Out, Phase};
 pub use command::{
     Binding, CANCEL_JOB, Command, CommandId, Conflict, DELETE_BACKWARD, EVALUATE_SELECTION,
-    INSERT_TEXT, MINIMAL_KEY_MAP, MOVE_LEFT, MOVE_RIGHT, Mods, Trigger, check_table, resolve,
+    INSERT_TEXT, MINIMAL_KEY_MAP, MOVE_LEFT, MOVE_RIGHT, Mods, REDO, Trigger, UNDO, check_table,
+    resolve,
 };
 pub use focus::{Event, Stamp, SurfaceId};
 pub use hit::{LayoutBox, LayoutError, LayoutResult, hit_test};
@@ -221,6 +223,9 @@ pub use slot::{Delivered, ResultSlot, Shown, Tagged};
 pub use timer::{TIMER_CAPACITY, TimerLabel};
 pub use tokens::{ColorToken, FontSize, Space, TOKENS, Tokens};
 pub use tree::{Key, Kind, MAX_DEPTH, MAX_WIDGETS, RebuildError, Tree, View, WidgetId};
+pub use undo::{
+    DEFAULT_UNDO_DEPTH, EditKind, UNDO_GROUP_WINDOW_NS, UndoEntry, UndoOutcome, UndoStack,
+};
 
 /// The longest that the event loop waits while jobs that it submitted have
 /// not ended, in nanoseconds: 16 ms, one frame at 60 Hz rounded down. While

@@ -61,6 +61,10 @@ pub const EVALUATE_SELECTION: CommandId = CommandId::new("kosmo", "EvaluateSelec
 pub const CANCEL_JOB: CommandId = CommandId::new("kosmo", "CancelJob", false);
 /// Insert the character that the command carries.
 pub const INSERT_TEXT: CommandId = CommandId::new("kosmo", "InsertText", true);
+/// Undo the last local edit.
+pub const UNDO: CommandId = CommandId::new("kosmo", "Undo", false);
+/// Redo the last undone local edit.
+pub const REDO: CommandId = CommandId::new("kosmo", "Redo", false);
 
 /// A command: its identity and its parameter, the character of a binding
 /// for any character.
@@ -209,6 +213,21 @@ pub const MINIMAL_KEY_MAP: &[Binding] = &[
         trigger: Trigger::Named(NamedKey::CANCEL),
         mods: Mods::NONE,
         command: CANCEL_JOB,
+    },
+    Binding {
+        trigger: Trigger::Char('z'),
+        mods: Mods::CTRL,
+        command: UNDO,
+    },
+    Binding {
+        trigger: Trigger::Char('y'),
+        mods: Mods::CTRL,
+        command: REDO,
+    },
+    Binding {
+        trigger: Trigger::Char('Z'),
+        mods: Mods::CTRL.union(Mods::SHIFT),
+        command: REDO,
     },
     Binding {
         trigger: Trigger::AnyChar,
