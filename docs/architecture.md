@@ -226,8 +226,8 @@ A template holds only the slots it draws.
 - The context version is what [Scope](scope.md) calls the environment
   version.
 - Source version: every accepted edit command that changes the source content
-  increases it by exactly 1, including clearing, fragment insertion and reuse
-  insertion, and later undo and redo. Cursor and selection moves, rejected
+  increases it by exactly 1, including clearing, fragment insertion, reuse
+  insertion, and undo and redo. Cursor and selection moves, rejected
   commands, commands that change no content, submitting, result arrival and
   cancellation do not change it. Snapshots and history entries keep the
   version they were taken at. An empty line is not submitted, so a submitted
@@ -1358,15 +1358,20 @@ Timers:
 - Lookup goes along the focus chain from the innermost table outwards, ending
   with the minimal key map, and the first table with a match gives the command.
 
-The minimal key map of the first release adds five `NamedKey` entries:
+The minimal key map has five `NamedKey` bindings, three local undo/redo
+bindings (`Ctrl+Z`, `Ctrl+Y`, and `Ctrl+Shift+Z`), and the any-character
+insertion binding:
 
-| Key meaning | Entry | Command | Repeats |
+| Key meaning | Entry / Modifiers | Command | Repeats |
 | --- | --- | --- | --- |
 | Move the cursor left | `Left` | `MoveLeft` | Yes |
 | Move the cursor right | `Right` | `MoveRight` | Yes |
 | Delete backwards | `Delete` | `DeleteBackward` | Yes |
 | Submit the current line | `Execute` | `EvaluateSelection` | No |
 | Cancel the current job | `Cancel` | `CancelJob` | No |
+| Undo local edit | `Char('z')`, `Ctrl` | `Undo` | No |
+| Redo local edit | `Char('y')`, `Ctrl` | `Redo` | No |
+| Redo local edit | `Char('Z')`, `Ctrl+Shift` | `Redo` | No |
 | A character `c` | `Char(c)`, a `KeyMeaning` rather than an entry | `InsertText(c)` | Yes |
 
 - Entries get their numbers when they are written into `kosmo-types`, and other

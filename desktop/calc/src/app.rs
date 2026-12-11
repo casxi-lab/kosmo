@@ -8,9 +8,10 @@ use kosmo_sdk::kosmo_jobs::{JobBackend, JobId, Limits, SessionId, Submission, Te
 use kosmo_sdk::kosmo_math_controls::{Edit, Formula, ResultView};
 use kosmo_sdk::kosmo_math_model::display::DisplayItem;
 use kosmo_sdk::kosmo_scratchpad::{Pending, Scratchpad};
+use kosmo_sdk::kosmo_types::MonoTime;
 use kosmo_sdk::kosmo_ui::{
-    self, App, Binding, CANCEL_JOB, Command, EVALUATE_SELECTION, Key, Out, ResultSlot, Space,
-    Tagged, View,
+    self, App, Binding, CANCEL_JOB, Command, EVALUATE_SELECTION, Key, Out, REDO, ResultSlot, Space,
+    Tagged, UNDO, View,
 };
 
 use crate::entry::{shown_entries, shown_item};
@@ -67,6 +68,12 @@ pub enum Action {
     Execute,
     /// Cancel: cancel the latest submission while its job runs.
     Cancel,
+    /// Undo: revert the most recent local edit group on the input line.
+    Undo,
+    /// Redo: reapply the most recently undone local edit group on the input line.
+    Redo,
+    /// Focus left the window: close the active undo grouping window.
+    FocusLost,
 }
 
 /// The calculator: the Scratchpad, which holds the input line with its
@@ -78,7 +85,11 @@ pub enum Action {
 /// port, [`Jobs`]. `update` is the only place that changes it:
 ///
 /// - an edit of the formula editing control goes to the Scratchpad's
-///   method of the same operation; a rejected edit changes nothing;
+///   method of the same operation with the round's injected clock time; a
+///   rejected edit changes nothing;
+/// - Undo and Redo step the Scratchpad's local undo/redo stack for the
+///   input line, leaving submitted history entries untouched; losing focus
+///   closes the active undo grouping window;
 /// - Execute prepares the line with the operation, the default limits and
 ///   no time limit, and submits it; a line that is empty, incomplete or
 ///   invalid is not submitted, and the formula editing control shows its
@@ -169,12 +180,12 @@ impl<B: JobBackend> Calculator<B> {
         ResultView::new(RESULT_NAME, shown)
     }
 
-    /// Applies `edit` to the input line.
-    fn edit(&mut self, edit: Edit) {
+    /// Applies `edit` to the input line at the round's injected clock `time`.
+    fn edit(&mut self, edit: Edit, time: MonoTime) {
         // A rejected edit changes nothing, as the Scratchpad states.
         let _ = match edit {
-            Edit::InsertChar(c) => self.pad.insert_char(c),
-            Edit::DeleteBackward => self.pad.delete_backward(),
+            Edit::InsertChar(c) => self.pad.insert_char_at(c, time),
+            Edit::DeleteBackward => self.pad.delete_backward_at(time),
             Edit::MoveLeft => {
                 self.pad.move_left();
                 Ok(())
@@ -245,8 +256,9 @@ impl<B: JobBackend> App for Calculator<B> {
     type Port = Jobs<B>;
 
     fn update(&mut self, message: kosmo_ui::Message<Self>, out: &mut Out<Self>) {
+        let time = out.time();
         match message {
-            kosmo_ui::Message::Own(Action::Edit(edit)) => self.edit(edit),
+            kosmo_ui::Message::Own(Action::Edit(edit)) => self.edit(edit, time),
             kosmo_ui::Message::Own(Action::SwitchOperation) => {
                 self.operation = self.operation.switched();
             }
@@ -259,6 +271,15 @@ impl<B: JobBackend> App for Calculator<B> {
                 if let Some(id) = self.running() {
                     out.cancel(id);
                 }
+            }
+            kosmo_ui::Message::Own(Action::Undo) => {
+                let _ = self.pad.undo();
+            }
+            kosmo_ui::Message::Own(Action::Redo) => {
+                let _ = self.pad.redo();
+            }
+            kosmo_ui::Message::Own(Action::FocusLost) => {
+                self.pad.close_undo_group();
             }
             kosmo_ui::Message::Accepted(id) => self.receipt(Ok(id)),
             kosmo_ui::Message::Rejected(rejected) => self.receipt(Err(rejected)),
@@ -296,6 +317,8 @@ impl<B: JobBackend> App for Calculator<B> {
         match command.id {
             EVALUATE_SELECTION => Some(Action::Execute),
             CANCEL_JOB => Some(Action::Cancel),
+            UNDO => Some(Action::Undo),
+            REDO => Some(Action::Redo),
             SWITCH_OPERATION => Some(Action::SwitchOperation),
             _ => None,
         }

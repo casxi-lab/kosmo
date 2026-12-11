@@ -1,0 +1,45 @@
+kosmo-script 1 surface 480x200 xrgb8888
+at 10000000 press 7:1e char:1 mods=0000
+at 10500000 release 7:1e char:1 mods=0000
+at 49000000 press 7:e1 named:mod-shift mods=0002
+at 50000000 press 7:2e char:+ mods=0002
+at 50500000 release 7:2e char:+ mods=0002
+at 51000000 release 7:e1 named:mod-shift mods=0000
+at 90000000 press 7:1f char:2 mods=0000
+at 90500000 release 7:1f char:2 mods=0000
+at 699000000 press 7:e1 named:mod-shift mods=0002
+at 700000000 press 7:2e char:+ mods=0002
+at 700500000 release 7:2e char:+ mods=0002
+at 701000000 release 7:e1 named:mod-shift mods=0000
+at 740000000 press 7:20 char:3 mods=0000
+at 740500000 release 7:20 char:3 mods=0000
+checkpoint
+at 799000000 press 7:e0 named:mod-ctrl mods=0001
+at 800000000 press 7:1d char:z mods=0001
+at 800500000 release 7:1d char:z mods=0001
+at 801000000 release 7:e0 named:mod-ctrl mods=0000
+checkpoint
+at 849000000 press 7:e0 named:mod-ctrl mods=0001
+at 850000000 press 7:1d char:z mods=0001
+at 850500000 release 7:1d char:z mods=0001
+at 851000000 release 7:e0 named:mod-ctrl mods=0000
+checkpoint
+at 899000000 press 7:e0 named:mod-ctrl mods=0001
+at 900000000 press 7:1c char:y mods=0001
+at 900500000 release 7:1c char:y mods=0001
+at 901000000 release 7:e0 named:mod-ctrl mods=0000
+checkpoint
+at 948000000 press 7:e0 named:mod-ctrl mods=0001
+at 949000000 press 7:e1 named:mod-shift mods=0003
+at 950000000 press 7:1d char:Z mods=0003
+at 950500000 release 7:1d char:Z mods=0003
+at 951000000 release 7:e1 named:mod-shift mods=0001
+at 952000000 release 7:e0 named:mod-ctrl mods=0000
+checkpoint
+at 1000000000 press 7:28 named:execute mods=0000
+at 1000500000 release 7:28 named:execute mods=0000
+at 1049000000 press 7:e0 named:mod-ctrl mods=0001
+at 1050000000 press 7:1d char:z mods=0001
+at 1050500000 release 7:1d char:z mods=0001
+at 1051000000 release 7:e0 named:mod-ctrl mods=0000
+checkpoint
