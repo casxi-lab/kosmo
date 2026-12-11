@@ -2664,19 +2664,27 @@ ImeSession text-input-v3 and input-method-v2, medium.
 
 ### Trusted core and execution
 
+See [the GUI security model](security.md) for the full threat catalog,
+cross-project trust boundaries with `krepi`, and detailed boundaries of the
+0.2 tier A pure cores.
+
 #### Tiers and trusted modules
 
 The display server's modules fall into three tiers. Tier A decides who gets
 input and what on the screen can be trusted; it is the trusted base of the GUI.
 Tier B affects usability and whether pictures are right, but decides no
-permission. Tier C is policy and appearance.
+permission. Tier C is policy and appearance. The GUI trusted base holds for GUI
+properties only and does not enter `krepi`'s EL0 TCB; see
+[the GUI security model](security.md#trusted-base-and-02-trusted-modules).
 
-The trusted core is the three pure cores of tier A, `kosmo-scene`, `kosmo-focus`
-and `kosmo-surface`, and an outer layer: the tier A modules of `kosmo-server`,
-which are sessions and roles, the part of request dispatch that carries out
-transitions of the cores, the wiring of global keys and the copy entry for
-client buffers, and later the trusted presentation. The trusted base holds only
-these.
+In the first release (0.1), the trusted core consists of three tier A pure
+cores (`kosmo-scene`, `kosmo-focus`, and `kosmo-surface`) plus the tier A outer
+modules of `kosmo-server` (sessions and roles, the part of request dispatch
+that drives core transitions, global-key wiring, and the copy entry for client
+buffers). Release 0.2 expands this trusted base to nine modules by adding three
+planned layer D1 pure cores (`kosmo-clipboard`, `kosmo-indicator`, and
+`kosmo-capture`) and listing `Trusted presentation` separately as a tier A
+outer module of `kosmo-server`. The trusted base holds only these.
 
 | Module | Tier | Crate |
 | --- | --- | --- |
@@ -2687,6 +2695,10 @@ these.
 | Focus routing, focus generation, the foreground session, the reserved key table and the server's part of global keys | A, pure core | `kosmo-focus` |
 | Wiring of global keys: stop requests through the stop-request port, switch reports through the shell extension | A, outer layer | `kosmo-server` |
 | Copy entry for client buffers: shared memory is read only through the copy function that it calls | A, outer layer | `kosmo-server`, calling the transport's copy function |
+| Clipboard mediation: eager immutable snapshot sealing, focus and fresh-serial gating, quota accounting, and restricted-mode clearing (planned for 0.2) | A, pure core + outer mediator | `kosmo-clipboard` (planned, layer D1) and `kosmo-server` |
+| Trusted indicator: pure logical state and deterministic draw plans for the reserved area (planned for 0.2) | A, pure core | `kosmo-indicator` (planned, layer D1) |
+| Screenshot authorization: role and expiry checks, uncapturable substitution, capture-indicator coupling, and release-build zero roles (planned for 0.2) | A, pure core + test-build outer harness | `kosmo-capture` (planned, layer D1) and `kosmo-server` |
+| Trusted presentation: last-pass software blitting of build-time pre-rendered bitmaps into the reserved area (planned for 0.2) | A, outer layer | A module of `kosmo-server` |
 | Input pipeline: device records to key meanings, layers, and the timing of repeat and long press | B | A module of `kosmo-server` |
 | Software compositing, damage, format conversion, private copies and rotation | B | `kosmo-compositor` |
 | Wiring of the device ports, the headless and nested backends | B | `kosmo-server`, `kosmo-server-headless`, `kosmo-server-host` |
@@ -2709,12 +2721,14 @@ these.
   to the layout step's pure-core checks. Quota counts are kept in the pure core
   that holds the objects: surfaces, buffers and buffer bytes in `kosmo-surface`,
   views in `kosmo-scene`.
-- Later releases add tier A modules for the trusted indicator area and trusted
-  presentation, screenshot authorization and clipboard mediation, and tier B
-  modules for frame scheduling, presentation feedback, output management and
+- Release 0.2 adds the three planned layer D1 tier A pure cores
+  (`kosmo-clipboard`, `kosmo-indicator`, and `kosmo-capture`) and the
+  separately listed `kosmo-server` tier A outer `Trusted presentation` module,
+  expanding the trusted module list from 0.1's five modules to nine; tier B
+  adds frame scheduling, presentation feedback, output management, and
   reconnection.
 
-The first release has exactly five trusted modules:
+The first release (0.1) has five trusted modules, which remain unchanged in 0.2:
 
 | Module | Where | Holds | Takes | Gives | Never |
 | --- | --- | --- | --- | --- | --- |
@@ -2724,14 +2738,18 @@ The first release has exactly five trusted modules:
 | Focus and input routing | `kosmo-focus` | The holder of focus, the focus generation, the epoch, the pressed keys and the foreground session | Delivered key events, device records only to look up the reserved key table, the policy's focus decisions, the holder's disappearance, requests that carry an input generation | `Enter`, `Leave`, synthetic releases, keys for the holder, rejected requests | Resolves key meanings, which tier B has done; reads a clock |
 | The server's part of global keys | State in `kosmo-focus`, the reserved key table; wiring in `kosmo-server` | The reserved key table and what judging a short press needs | Device records that hit a reserved key | A stop decision for the foreground session; switch reports for the shell | Recognizes the long press of a reserved key, which belongs to krepi's input driver |
 
-The four parts of the outer layer belong to these modules: sessions and roles is
-the first module; the wiring of global keys is the outer layer of the server's
-part of global keys; the copy entry, which decides when to copy which buffer and
-judges a failed copy a violation, is the outer layer of the lifecycle of buffers
-and surfaces; and dispatch belongs to the module whose core it drives. On a
+The four parts of the 0.1 outer layer belong to those five modules: sessions
+and roles is the first module; the wiring of global keys is the outer layer of
+the server's part of global keys; the copy entry, which decides when to copy
+which buffer and judges a failed copy a violation, is the outer layer of the
+lifecycle of buffers and surfaces; and dispatch belongs to the module whose
+core it drives. In 0.2, the clipboard mediator outer wiring, the test-build-only
+capture harness, and the separately listed `Trusted presentation` module join
+the tier A outer layer; the complete nine-module 0.2 table is in
+[the GUI security model](security.md#02-trusted-module-list-nine-modules). On a
 host, the code that really reads mapped memory is the server end of the client
 transport port, in the tier B backend crate `kosmo-server-headless`, and on the
-device in krepi's integration; it is outside the five modules.
+device in krepi's integration; it is outside the trusted modules.
 
 #### Sessions, roles and placement
 
@@ -2745,7 +2763,12 @@ Roles:
    notifications of krepi's policy service may change roles; the first release
    has neither, so a session's roles never change.
 2. The first release has two roles: application, which `CreateAppView` needs,
-   and shell, which the shell extension needs. Screenshot, input method and
+   and shell, which the shell extension needs. In 0.2, `kosmo-proto` reserves a
+   `Capture` protocol object slot whose `Bind` returns `Unsupported` while
+   keeping the session alive; release builds still have zero grantable capture
+   roles and zero real capture entrypoints, and screenshot authorization is
+   exercised only in test builds through `kosmo-capture` (real capture
+   requests, consent dialogs, and portals come in 0.8). Input method and
    accessibility roles come later. Injected input is no role: scripted input on
    host and headless backends enters through the device ports and has nothing to
    do with client sessions.
@@ -2859,7 +2882,15 @@ The focus generation:
 #### Pure-core rules
 
 These rules hold for `kosmo-scene`, `kosmo-focus` and `kosmo-surface`, and for
-later trusted pure cores of the same layer:
+the three planned 0.2 layer D1 trusted pure cores (`kosmo-clipboard`,
+`kosmo-indicator`, and `kosmo-capture`), as well as any later trusted pure
+cores of the same layer. Detailed states, inputs, outputs, invariants, and
+outer-layer boundaries for the three 0.2 pure cores (eager snapshot sealing on
+copy for `kosmo-clipboard`, pure logical draw plans separate from outer-layer
+bitmap blitting for `kosmo-indicator`, and test-build-only capture authorization
+with a reserved `Capture` slot returning `Unsupported` on `Bind` for
+`kosmo-capture`) are specified in
+[Boundaries of the new tier A pure cores](security.md#boundaries-of-the-new-tier-a-pure-cores):
 
 1. **Dependencies.** They depend only on `kosmo-types`, not on each other, not
    on `kosmo-proto`, which is provisional, and on no external package; they have
@@ -2927,7 +2958,10 @@ later trusted pure cores of the same layer:
    output, reads no clock, since times come in messages, and starts no threads.
    A panic in it ends the server.
 7. **Later.** When the policy moves into the shell's process, these messages
-   become part of the shell extension; the first release keeps it in the server.
+   become part of the shell extension. Release 0.2 keeps `kosmo-wm` in-process
+   with `kosmo-server` behind the splittable `WindowPolicy` value-message
+   boundary, deferring process separation to a later review (such as 0.4
+   shell-recovery work).
 8. **Current implementation.** `WindowPolicy`, its message types, `NoopPolicy`,
    and `FullscreenPolicy` live in `kosmo-wm` (depending solely on
    `kosmo-types`). `kosmo-server` depends on `kosmo-wm` and is generic over
@@ -2945,12 +2979,14 @@ the trusted layer exists in its code but stays empty.
 
 1. **Layer and area.** The trusted layer is above every other layer. Once a
    reserved area is configured, every other layer is clipped to leave it out.
-2. **Who writes the pixels.** The trusted presentation module, a tier A module
-   of the outer layer of `kosmo-server`, writes the trusted layer into the
-   composed buffer last in each frame. The compositor, in tier B, composes the
-   other layers and never writes the reserved area. The reserved area's pixels
-   are a function of trusted state only, and a defect of the compositor cannot
-   change them.
+2. **Who writes the pixels.** Logical trusted-indicator state and deterministic
+   draw-plan selection live in the planned layer D1 pure core `kosmo-indicator`
+   (zero pixels or bitmaps). The separately listed `Trusted presentation`
+   module, a tier A module of the outer layer of `kosmo-server`, executes that
+   plan and writes the trusted layer into the composed buffer last in each
+   frame. The compositor, in tier B, composes the other layers and never writes
+   the reserved area. The reserved area's pixels are a function of trusted
+   state only, and a defect of the compositor cannot change them.
 3. **Bitmaps only.** Trusted presentation only copies bitmaps of a fixed asset
    table to fixed positions: it parses no fonts or images, lays nothing out and
    depends neither on `kosmo-text` nor on `kosmo-render`. The assets are
@@ -3163,7 +3199,9 @@ process:
   interface.
 - A defect of the window policy can bring the server down.
 - A panic of any module ends the server's process. The first release has no
-  reconnection, so its clients get `Disconnected` and end.
+  reconnection, so its clients get `Disconnected` and end; release 0.2 adds
+  client reconnection against a new server epoch while keeping the same-process
+  fault boundary for `kosmo-wm` and `kosmo-compositor`.
 
 ### Device ports
 
