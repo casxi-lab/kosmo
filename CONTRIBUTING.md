@@ -1525,13 +1525,15 @@ build turns them on. kosmo uses no coverage tools, neither
 
   The directions of the layout step reject a dependency of a pure-core
   crate on `kosmo-testkit` and of `display/` on `framework/`. So far the
-  30 probes are these, each named after its crate and entry:
+  32 probes are these, each named after its crate and entry:
 
   | Probe | Entry |
   | --- | --- |
   | `kosmo-ui::run_round` | `Shell::run_round`, the single-round entry of the shell, which runs the passes of a round |
   | `kosmo-ui::deliver` | `ResultSlot::deliver`, the delivery of a result into a result slot |
   | `kosmo-ui::finish_with` | `Round::finish_with`, the second step of a round with its layout pass |
+  | `kosmo-ui::undo` | `UndoStack::undo`, stepping back one local undo group |
+  | `kosmo-ui::redo` | `UndoStack::redo`, reapplying one undone local edit group |
   | `kosmo-render::finish` | `ListBuilder::finish`, which ends a display list |
   | `kosmo-render::render` | `Rasterizer::render` of `VelloRasterizer`, which rasterizes a display list |
   | `kosmo-text::prepare` | `FontSet::prepare`, which fills the glyph cache for a display list |

@@ -148,7 +148,8 @@ cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-backend-headle
 ## Applications and controls
 
 - `App::update` handles one `Message` at a time and is the only place that
-  changes the model. It writes effects and timer requests into its `Out`:
+  changes the model. It writes effects and timer requests into its `Out` and
+  reads the round's injected clock time with `Out::time()`:
   `submit(request)`, `cancel(submission)` and `timer(deadline, label)`.
 - `App::view` reads the model and returns a `View` tree. A node has a key,
   unique among its siblings, and the control that the view gives; one node
@@ -160,7 +161,8 @@ cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-backend-headle
   own type, which starts at its default. Its event handlers, `handle` for
   commands, `focus` for focus changes of the region's root and `timer` for
   its due timers, get a `Context`: the control's `WidgetId`, its
-  presentation state, and messages, effects and timer requests to output.
+  presentation state, the round's injected clock time via `Context::time()`,
+  and messages, effects and timer requests to output.
   A handler reads its presentation state with `Context::state` and
   changes it through `Context::state_mut`; only taking it through
   `state_mut` counts as a change for the drawing pass of
@@ -499,16 +501,45 @@ long press never does. `resolve` does this for a key event and a list of
 tables, and `check_table` reports a table that maps one key meaning and set
 of modifiers to two commands.
 
-`MINIMAL_KEY_MAP` has six bindings, all without modifiers:
+`MINIMAL_KEY_MAP` has nine bindings:
 
-| Key meaning | Command | Repeats |
-| --- | --- | --- |
-| `Named(NamedKey::LEFT)` | `MOVE_LEFT`, `kosmo.MoveLeft` | Yes |
-| `Named(NamedKey::RIGHT)` | `MOVE_RIGHT`, `kosmo.MoveRight` | Yes |
-| `Named(NamedKey::DELETE)` | `DELETE_BACKWARD`, `kosmo.DeleteBackward` | Yes |
-| `Named(NamedKey::EXECUTE)` | `EVALUATE_SELECTION`, `kosmo.EvaluateSelection` | No |
-| `Named(NamedKey::CANCEL)` | `CANCEL_JOB`, `kosmo.CancelJob` | No |
-| Any character `c` | `INSERT_TEXT`, `kosmo.InsertText`, with `c` | Yes |
+| Key meaning | Modifiers | Command | Repeats |
+| --- | --- | --- | --- |
+| `Named(NamedKey::LEFT)` | None | `MOVE_LEFT`, `kosmo.MoveLeft` | Yes |
+| `Named(NamedKey::RIGHT)` | None | `MOVE_RIGHT`, `kosmo.MoveRight` | Yes |
+| `Named(NamedKey::DELETE)` | None | `DELETE_BACKWARD`, `kosmo.DeleteBackward` | Yes |
+| `Named(NamedKey::EXECUTE)` | None | `EVALUATE_SELECTION`, `kosmo.EvaluateSelection` | No |
+| `Named(NamedKey::CANCEL)` | None | `CANCEL_JOB`, `kosmo.CancelJob` | No |
+| `Char('z')` | `Ctrl` | `UNDO`, `kosmo.Undo` | No |
+| `Char('y')` | `Ctrl` | `REDO`, `kosmo.Redo` | No |
+| `Char('Z')` | `Ctrl+Shift` | `REDO`, `kosmo.Redo` | No |
+| Any character `c` | None | `INSERT_TEXT`, `kosmo.InsertText`, with `c` | Yes |
+
+## Local undo
+
+`UndoStack<S>` provides a deterministic, generic local undo/redo stack for
+editing controls and applications. Because it is generic over the snapshot
+state `S` and references no math-editing type, plain-text controls and
+formula-editing frontends share the same stack contract:
+
+- **Depth bound**: defaults to `DEFAULT_UNDO_DEPTH` (100 groups);
+  `UndoStack::with_capacity` accepts any non-zero capacity (`0` returns
+  `None`), and pushing past capacity evicts the oldest undo entry.
+- **Time-window grouping and explicit boundaries**: consecutive mergeable
+  single-step edits of the same `EditKind` (`InsertChar`, `DeleteBackward` or
+  `DeleteForward`) merge into the active entry when the injected `MonoTime`
+  interval is within `UNDO_GROUP_WINDOW_NS` (500 ms, configurable via
+  `with_group_window`). Elapsed times greater than 500 ms, backwards clock
+  readings, edit-kind changes, `EditKind::Atomic` edits (such as multi-character
+  insertions, selection replacements, clears or fragment insertions),
+  `close_group()` (cursor/selection moves or focus loss), `undo()`/`redo()`,
+  and `commit()` (submission boundaries) close the active group.
+- **Linear history and atomic apply**: recording a new edit clears any redo
+  tail. `undo(apply)` and `redo(apply)` return `Ok(UndoOutcome::Applied)` or
+  `Ok(UndoOutcome::Empty)`; when `apply` fails with `Err`, neither queue nor
+  the active group flag changes.
+- **Call probes**: with the feature `call-probes`, `UndoStack::undo` records
+  `kosmo-ui::undo` and `UndoStack::redo` records `kosmo-ui::redo`.
 
 ## Hit testing
 
@@ -686,8 +717,10 @@ With the feature `call-probes`, which is off by default and only the
 command line turns on, as `--features kosmo-ui/call-probes`, each call of
 `run_round` records the call probe `kosmo-ui::run_round` of
 `kosmo-testkit`, each call of `Round::finish_with` the probe
-`kosmo-ui::finish_with` and each call of `ResultSlot::deliver` the probe
-`kosmo-ui::deliver`, which tests of call relations check. The feature turns on
+`kosmo-ui::finish_with`, each call of `ResultSlot::deliver` the probe
+`kosmo-ui::deliver`, each call of `UndoStack::undo` the probe
+`kosmo-ui::undo` and each call of `UndoStack::redo` the probe
+`kosmo-ui::redo`, which tests of call relations check. The feature turns on
 an optional dependency on `kosmo-testkit` and nothing else, so ordinary
 builds and tests of `kosmo-ui` compile no probe code and do not depend on
 `kosmo-testkit`.
@@ -1005,7 +1038,8 @@ wall clock.
     `boxes_come_in_preorder_and_positions_fit`.
 11. Each binding of the minimal key map gives its command when the tables of
     the focus chain have no match: on press and repeat for the commands that
-    repeat, on press only for Execute and Cancel, and for any character
+    repeat, on press only for Execute, Cancel, Undo (`Ctrl+Z`) and Redo
+    (`Ctrl+Y`, `Ctrl+Shift+Z`), and for any character
     whatever its Shift and never on release; a long press and a synthetic
     release give no command; modifiers must be equal, the layer state takes
     no part, and a table with a conflict is reported. Tests:
@@ -1014,9 +1048,10 @@ wall clock.
     `delete_deletes_backwards_on_press_and_repeat`,
     `execute_evaluates_the_selection_on_press_only`,
     `cancel_cancels_the_job_on_press_only`,
+    `ctrl_z_triggers_undo_and_ctrl_y_or_ctrl_shift_z_triggers_redo_on_press_only`,
     `a_character_inserts_itself_whatever_its_shift_and_not_on_release`,
     `long_press_and_synthetic_releases_are_unhandled`,
-    `the_minimal_key_map_has_six_bindings_without_conflict`;
+    `the_minimal_key_map_has_nine_bindings_without_conflict`;
     `command::tests::` `the_minimal_key_map_has_no_conflict`,
     `a_table_that_maps_one_key_to_two_commands_is_reported`,
     `modifiers_fold_left_and_right_and_ignore_the_layer_state`,
@@ -1258,3 +1293,33 @@ wall clock.
     The other requirements of the accessibility pass, with its tests on
     the headless backend, are those of
     [accessibility](accessibility.md#requirements).
+27. `UndoStack<S>` works generically for plain-text and formula states,
+    merges consecutive mergeable edits within `500 ms` of injected `MonoTime`
+    and splits past `500 ms`, on edit-kind changes, on atomic/selection-replacing
+    edits, on cursor/selection moves, on `close_group()`, on `undo()`/`redo()`
+    and on `commit()`, keeps exact depth up to `DEFAULT_UNDO_DEPTH` (100) and
+    evicts the oldest entry on the 101st group, leaves stacks unchanged on
+    failed apply or rejected/no-op edits, and exposes the round's injected
+    clock via `Out::time()` and `Context::time()`. In 1,000 fixed-seed
+    (`0x6b6f_736d_6f02_0001`) random edit sequences of up to 64 steps checked
+    against an independent grouping oracle, undoing `n` groups and redoing
+    `n` groups restores exact items, root, cursor and selection at every step,
+    strictly increments `SourceVersion` by 1 per undo/redo step, and produces
+    identical version traces across repeated runs. Tests:
+    `undo::tests::defaults_and_capacity_validation`,
+    `undo::tests::generic_stack_works_for_plain_text_controls_and_time_groups_via_fake_clock`,
+    `undo::tests::switching_edit_kind_atomic_edits_close_group_and_backwards_clock_split_groups`,
+    `undo::tests::recording_after_undo_truncates_redo_tail_and_commit_resets_stack`,
+    `undo::tests::undo_and_redo_close_active_group_for_subsequent_mergeable_edits`,
+    `undo::tests::depth_limit_keeps_exact_cap_and_evicts_oldest_on_overflow`,
+    `undo::tests::failed_apply_leaves_undo_and_redo_stacks_unchanged`;
+    `tests/undo_sequences.rs`:
+    `seeded_random_edit_sequences_roundtrip_undo_and_redo_deterministically`,
+    `all_six_mutating_operations_and_selection_replacement_undo_and_redo`,
+    `no_ops_and_rejected_edits_leave_undo_and_redo_stacks_unchanged`,
+    `cursor_and_selection_moves_break_grouping_without_pushing_entries`,
+    `selection_replacement_does_not_merge_with_following_same_kind_edit`,
+    `consecutive_deletions_merge_within_500ms_and_split_above_500ms`,
+    `fake_clock_time_window_groups_within_500ms_and_splits_above_500ms`,
+    `default_depth_cap_keeps_100_groups_and_evicts_oldest_on_101st`,
+    `out_and_context_expose_the_round_injected_clock`.

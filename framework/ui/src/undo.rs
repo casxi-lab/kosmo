@@ -424,12 +424,15 @@ mod tests {
         assert_eq!(stack.undo_len(), 1);
         assert!(stack.is_group_open());
 
-        // Second group beyond 500 ms.
-        stack.record(2, 3, EditKind::InsertChar, ms(600));
+        // Second group split explicitly at 30 ms so the exposed first group (at 20 ms)
+        // stays within the 500 ms window after `undo()`.
+        stack.close_group();
+        stack.record(2, 3, EditKind::InsertChar, ms(30));
         assert_eq!(stack.undo_len(), 2);
         assert!(stack.is_group_open());
 
-        // Undo closes the active group; a mergeable edit within 500 ms starts a new group.
+        // Undo closes the active group; a mergeable edit within 500 ms of the exposed
+        // first group (40 ms - 20 ms = 20 ms <= 500 ms) still starts a new group.
         let mut val = 3;
         assert_eq!(
             stack.undo(|&s| -> Result<(), ()> {
@@ -441,11 +444,11 @@ mod tests {
         assert_eq!((val, stack.undo_len(), stack.redo_len()), (2, 1, 1));
         assert!(!stack.is_group_open());
 
-        stack.record(2, 4, EditKind::InsertChar, ms(610));
+        stack.record(2, 4, EditKind::InsertChar, ms(40));
         assert_eq!((stack.undo_len(), stack.redo_len()), (2, 0));
 
         // Undo and redo back; redo also closes the active group so a mergeable edit
-        // within 500 ms opens a third group instead of merging into group 2.
+        // within 500 ms (50 ms - 40 ms = 10 ms <= 500 ms) opens a third group.
         assert_eq!(
             stack.undo(|&s| -> Result<(), ()> {
                 val = s;
@@ -463,7 +466,7 @@ mod tests {
         assert_eq!((val, stack.undo_len(), stack.redo_len()), (4, 2, 0));
         assert!(!stack.is_group_open());
 
-        stack.record(4, 5, EditKind::InsertChar, ms(620));
+        stack.record(4, 5, EditKind::InsertChar, ms(50));
         assert_eq!(stack.undo_len(), 3);
     }
 

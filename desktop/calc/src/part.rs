@@ -12,8 +12,9 @@ use crate::app::{Action, Calculator};
 /// A control of the calculator's view: one of the basic controls of
 /// `kosmo-controls` or the math controls of `kosmo-math-controls`, to which
 /// it delegates its kind, the handling of commands, its layout, its
-/// accessibility node and its drawing. None of them has a binding table,
-/// a focus or timer handler or a scroll offset, so the enum keeps the
+/// accessibility node and its drawing. The root window closes the active
+/// undo group when focus leaves the surface; none of the controls has a
+/// binding table, a timer handler or a scroll offset, so the enum keeps the
 /// defaults of those entries. All of them share the presentation state
 /// `kosmo_controls::State`, which is the state of this enum too.
 #[derive(Clone, Debug)]
@@ -59,6 +60,12 @@ impl<B: JobBackend> Control<Calculator<B>> for Part {
         cx: &mut Context<'_, Calculator<B>, State>,
     ) -> Handling {
         each!(self, c => Control::<Calculator<B>>::handle(c, phase, command, cx))
+    }
+
+    fn focus(&self, holds: bool, cx: &mut Context<'_, Calculator<B>, State>) {
+        if matches!(self, Part::Window(_)) && !holds {
+            cx.message(Action::FocusLost);
+        }
     }
 
     fn layout(&self, state: &State) -> Node<'_> {

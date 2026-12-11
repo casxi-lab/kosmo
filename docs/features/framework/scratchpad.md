@@ -84,15 +84,25 @@ cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-scratchpad
 
 ## The current line
 
-- The current line is an `EditBuffer`. `line()` shows it, and the
-  Scratchpad's operations `insert_char`, `insert_text`, `delete_backward`,
-  `delete_forward`, `move_left`, `move_right`, `move_to_start`,
-  `move_to_end`, `extend_left`, `extend_right`, `select_all` and `clear`
-  pass each edit on to it unchanged, with the results that
+- The current line is an `EditBuffer` paired with a per-instance local
+  `kosmo_ui::UndoStack<EditState>`. `line()` shows the buffer, and the
+  Scratchpad's content-mutating operations (`insert_char`, `insert_text`,
+  `delete_backward`, `delete_forward` and `clear`, plus their `*_at(..., time)`
+  variants taking an injected `MonoTime`) and cursor/selection moves
+  (`move_left`, `move_right`, `move_to_start`, `move_to_end`, `extend_left`,
+  `extend_right` and `select_all`) pass each edit on to it unchanged, with the
+  results that
   [one-line editing](../math/one-line-editing.md#editing-operations)
-  describes. Fragments come into the line only through reuse.
+  describes. Fragments come into the line only through reuse (`reuse` /
+  `reuse_at`). Cursor and selection moves, `close_undo_group()`, selection
+  replacements and atomic edits close the active undo grouping window.
+- `undo()` and `redo()` step the local undo stack and return
+  `Result<UndoOutcome, Rejected>` (`Applied` or `Empty`). `with_undo_capacity`,
+  `can_undo`, `can_redo`, `undo_len`, `redo_len`, `undo_capacity` and
+  `is_undo_group_open` inspect and configure the stack.
 - The Scratchpad never hands out the buffer to be changed or replaced, so
-  the source version of the line starts at 0 and only increases.
+  the source version of the line starts at 0 and only increases — including
+  on content-changing `undo()` and `redo()`.
 - `versions()` gives the region's current versions: the source version of
   the line, and the context and settings versions. Both are 0 for
   `Scratchpad::new()`, and no operation changes them; kalyx 0.1.0 has no
@@ -122,16 +132,17 @@ after the update pass and brings each answer back in the next round.
    `NotPrepared::VariableTooLong`.
 2. `accept(pending, answer)` takes the pending value with the job layer's
    answer, `Result<JobId, kosmo_jobs::Rejected>`, as `submit` returns it. An
-   accepted submission becomes the latest one and appends an entry to the
-   history, with the snapshot and the versions of the pending value, and
-   `accept` returns its job identity. A refused submission changes nothing:
-   it appends no entry and does not become the latest, and the refusal comes
-   back as `NotAccepted::Refused`. An identity that does not come after the
-   latest accepted one, which a second answer or another job layer would
-   give, comes back as `NotAccepted::NotAfterLatest` and changes nothing
-   either. The job layer did accept that job, and it runs on: unless it is
-   the job of an entry already, as for a second answer, cancel it or take
-   its terminal state without delivering it to the Scratchpad.
+   accepted submission becomes the latest one, appends an entry to the
+   history with the snapshot and the versions of the pending value, commits
+   and clears the current line's local undo/redo stack, and returns its job
+   identity. A refused submission changes nothing (including the local
+   undo/redo stack): it appends no entry and does not become the latest, and
+   the refusal comes back as `NotAccepted::Refused`. An identity that does
+   not come after the latest accepted one, which a second answer or another
+   job layer would give, comes back as `NotAccepted::NotAfterLatest` and
+   changes nothing either. The job layer did accept that job, and it runs on:
+   unless it is the job of an entry already, as for a second answer, cancel
+   it or take its terminal state without delivering it to the Scratchpad.
 
 You keep the pending value until the answer comes; the Scratchpad keeps no
 pending submissions. An edit of the line between the two steps does not
@@ -236,6 +247,24 @@ its cursor, its selection and its source version stay as they were:
 | `NotReadBack` | The value's display text does not read back into a line, such as one longer than the 4,096 bytes of one insertion |
 | `Rejected` | The current line rejected the copy, such as past its 4,096 items, or the range runs backwards or past the reused line |
 
+## Local undo and isolation
+
+Each `Scratchpad` owns its own local `UndoStack<EditState>` for the current
+input line:
+
+- Content-changing `undo()` and `redo()` increase `SourceVersion` by exactly 1
+  (and leave it unchanged on an empty stack). Consequently, a job submitted
+  before an undo is judged `Judgement::Stale` even when undoing restores the
+  exact text that was submitted earlier — whether that job arrives before or
+  after a newer job submitted on the restored line — and goes only into its
+  own history entry without changing the current line or undo stack.
+- An accepted `accept()` commits and clears both the undo and redo queues of
+  the current line while leaving submitted history entries immutable. Rejected
+  `prepare()` or `accept()` calls keep the local undo/redo stack intact.
+- Separate `Scratchpad` instances hold independent lines, histories and undo
+  stacks; editing, submitting, undoing or redoing on one instance never
+  affects another.
+
 ## Memory only
 
 The Scratchpad and its entries hold no path, file or document: a history
@@ -250,11 +279,11 @@ history and of reuse, and finds them unchanged.
 
 ## Limits
 
-- The Scratchpad has no undo, no formula templates, no function catalog,
-  no switching between calculation and graph, no context menus and no
-  settings, and its work cannot be saved as a document. These belong to
-  the Scratchpad and discovery capability of [Scope](../../scope.md), and
-  are planned.
+- The Scratchpad has local one-line editing undo only: history-level undo,
+  formula templates, a function catalog, switching between calculation and
+  graph, context menus and settings remain planned, and its work cannot be
+  saved as a document. These belong to the Scratchpad and discovery
+  capability of [Scope](../../scope.md).
 - The terminal of the `kosmo` program lists the history but has no command
   that reuses an entry, and the one-line calculator `kosmo-calc` shows the
   history but has no key that reuses an entry.
@@ -363,3 +392,20 @@ runner and test gates around them. No test sleeps or reads the wall clock.
     the host stub, where the terminal's way of submitting, answering,
     waiting and delivering works. Test: `tests/with_kalyx.rs`:
     `the_output_lines_of_the_tests_are_those_of_kalyx`.
+12. Local `undo()` and `redo()` strictly increase `SourceVersion` by 1 on
+    content change and keep it unchanged on empty stacks; jobs submitted
+    before an undo are judged `Judgement::Stale` whether they arrive early or
+    late after undoing back to identical text, going only to their own
+    history entries without replacing the current result slot or mutating the
+    line or undo stack; accepted submissions commit and clear both undo and
+    redo queues while rejected `prepare`/`accept` keep them and submitted
+    history entries stay immutable; cursor/selection moves and
+    `close_undo_group()` break merging without pushing entries; and separate
+    `Scratchpad` instances keep isolated undo/redo stacks and histories.
+    Tests: `tests/undo.rs`:
+    `undo_and_redo_strictly_increase_source_version_on_content_change`,
+    `job_submitted_before_undo_arriving_early_stays_stale`,
+    `job_submitted_before_undo_arriving_late_does_not_replace_current_result`,
+    `accepted_submission_commits_local_undo_while_rejected_submissions_keep_it`,
+    `separate_scratchpad_instances_keep_isolated_undo_stacks_and_history`,
+    `scratchpad_moves_and_close_undo_group_break_merging_without_pushing`.

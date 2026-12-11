@@ -1,0 +1,70 @@
+checkpoint 1 at 240500000
+client 1
+view 5
+operation eval
+input 1+2+4 cursor 5
+result value (source 3, settings 0, stale): 3
+history 1
+entry 1 job 1: eval 1+2 => value (source 3, settings 0): 3
+client 2
+view 4
+operation eval
+input □ cursor 0
+result -
+history 0
+checkpoint 2 at 990500000
+client 1
+view 5
+operation eval
+input 1+2+45 cursor 6
+result value (source 3, settings 0, stale): 3
+history 1
+entry 1 job 1: eval 1+2 => value (source 3, settings 0): 3
+client 2
+view 4
+operation eval
+input 7+8+9 cursor 5
+result -
+history 0
+checkpoint 3 at 1051000000
+client 1
+view 5
+operation eval
+input 1+2+45 cursor 6
+result value (source 3, settings 0, stale): 3
+history 1
+entry 1 job 1: eval 1+2 => value (source 3, settings 0): 3
+client 2
+view 4
+operation eval
+input 7+8 cursor 3
+result -
+history 0
+checkpoint 4 at 1201000000
+client 1
+view 5
+operation eval
+input 1+2 cursor 3
+result value (source 3, settings 0, stale): 3
+history 1
+entry 1 job 1: eval 1+2 => value (source 3, settings 0): 3
+client 2
+view 4
+operation eval
+input 7+8 cursor 3
+result -
+history 0
+checkpoint 5 at 1301000000
+client 1
+view 5
+operation eval
+input 1+2+4 cursor 5
+result value (source 3, settings 0, stale): 3
+history 1
+entry 1 job 1: eval 1+2 => value (source 3, settings 0): 3
+client 2
+view 4
+operation eval
+input 7+8+9 cursor 5
+result -
+history 0

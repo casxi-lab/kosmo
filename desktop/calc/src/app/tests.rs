@@ -325,3 +325,131 @@ fn the_largest_frame_fits_one_display_list() {
     // holes.
     assert!(items > 60_000, "{items} items");
 }
+
+#[test]
+fn ctrl_z_ctrl_y_ctrl_shift_z_and_focus_out_drive_time_grouped_undo() {
+    let (mut app, _jobs) = calculator();
+    let surface = SurfaceId::new(1);
+    let stamp1 = Stamp::new(Epoch::new(1), FocusGen::new(1));
+    let mut runtime = Runtime::new();
+
+    let ms = |n: u64| MonoTime::from_nanos(n * 1_000_000);
+    let key_event = |usage: u16, meaning: KeyMeaning, mods: u16, time: MonoTime| Event::Key {
+        surface,
+        stamp: stamp1,
+        event: KeyEvent {
+            usage: HidUsage::new(0x07, usage),
+            meaning,
+            mods: ModSet::from_bits(mods),
+            action: KeyAction::Press,
+            time,
+            synthetic: false,
+        },
+    };
+
+    let mut focus_in = Input::new(ms(1));
+    focus_in.events.push(Event::FocusIn {
+        surface,
+        stamp: stamp1,
+    });
+    let _ = runtime.round(&mut app, focus_in).finish(&app);
+
+    // Group 1: "1+2" typed within 500 ms merges into one undo group.
+    for (usage, ch, t) in [(0x1e, '1', 10), (0x2e, '+', 50), (0x1f, '2', 90)] {
+        let mut input = Input::new(ms(t));
+        input
+            .events
+            .push(key_event(usage, KeyMeaning::Char(ch), 0x00, ms(t)));
+        let _ = runtime.round(&mut app, input).finish(&app);
+    }
+    assert_eq!(app.record()[1], "input 1+2 cursor 3");
+    assert_eq!(app.scratchpad().undo_len(), 1);
+    assert!(app.scratchpad().is_undo_group_open());
+
+    // FocusOut closes the active group, so typing '+' at 120 ms (30 ms <= 500 ms)
+    // opens a second group instead of merging into "1+2".
+    let mut focus_out = Input::new(ms(100));
+    focus_out.events.push(Event::FocusOut {
+        surface,
+        stamp: stamp1,
+    });
+    let _ = runtime.round(&mut app, focus_out).finish(&app);
+    assert!(!app.scratchpad().is_undo_group_open());
+
+    let stamp2 = Stamp::new(Epoch::new(1), FocusGen::new(2));
+    let mut refocus = Input::new(ms(110));
+    refocus.events.push(Event::FocusIn {
+        surface,
+        stamp: stamp2,
+    });
+    let _ = runtime.round(&mut app, refocus).finish(&app);
+
+    for (usage, ch, t) in [(0x2e, '+', 120), (0x20, '3', 150)] {
+        let mut input = Input::new(ms(t));
+        input.events.push(Event::Key {
+            surface,
+            stamp: stamp2,
+            event: KeyEvent {
+                usage: HidUsage::new(0x07, usage),
+                meaning: KeyMeaning::Char(ch),
+                mods: ModSet::EMPTY,
+                action: KeyAction::Press,
+                time: ms(t),
+                synthetic: false,
+            },
+        });
+        let _ = runtime.round(&mut app, input).finish(&app);
+    }
+    assert_eq!(app.record()[1], "input 1+2+3 cursor 5");
+    assert_eq!(app.scratchpad().undo_len(), 2);
+
+    let send_cmd =
+        |runtime: &mut Runtime<Calc>, app: &mut Calc, usage: u16, ch: char, mods: u16, t: u64| {
+            let mut input = Input::new(ms(t));
+            input.events.push(Event::Key {
+                surface,
+                stamp: stamp2,
+                event: KeyEvent {
+                    usage: HidUsage::new(0x07, usage),
+                    meaning: KeyMeaning::Char(ch),
+                    mods: ModSet::from_bits(mods),
+                    action: KeyAction::Press,
+                    time: ms(t),
+                    synthetic: false,
+                },
+            });
+            runtime.round(app, input).finish(app)
+        };
+
+    // Ctrl+Z undoes "+3" then "1+2".
+    let out1 = send_cmd(&mut runtime, &mut app, 0x1d, 'z', 0x01, 200);
+    assert!(
+        out1.record
+            .lines()
+            .iter()
+            .any(|l| l.ends_with(" handled kosmo.Undo by app"))
+    );
+    assert_eq!(app.record()[1], "input 1+2 cursor 3");
+
+    let _ = send_cmd(&mut runtime, &mut app, 0x1d, 'z', 0x01, 210);
+    assert_eq!(app.record()[1], "input \u{25a1} cursor 0");
+
+    // Ctrl+Y redoes "1+2", and Ctrl+Shift+Z redoes "+3".
+    let out2 = send_cmd(&mut runtime, &mut app, 0x1c, 'y', 0x01, 220);
+    assert!(
+        out2.record
+            .lines()
+            .iter()
+            .any(|l| l.ends_with(" handled kosmo.Redo by app"))
+    );
+    assert_eq!(app.record()[1], "input 1+2 cursor 3");
+
+    let out3 = send_cmd(&mut runtime, &mut app, 0x1d, 'Z', 0x03, 230);
+    assert!(
+        out3.record
+            .lines()
+            .iter()
+            .any(|l| l.ends_with(" handled kosmo.Redo by app"))
+    );
+    assert_eq!(app.record()[1], "input 1+2+3 cursor 5");
+}

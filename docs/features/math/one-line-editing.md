@@ -177,6 +177,29 @@ An edit that would increase it past `u64::MAX` is rejected. A snapshot keeps
 the version it was taken at. The same edits on a new buffer always give the
 same items, identities and versions.
 
+## Undo state and restoration
+
+`EditState` captures the editable state of one line — its items, cursor index
+and optional selection anchor — without the source version or the structure's
+identity counter. `EditState::new` checks that the cursor and anchor lie within
+the items and that the anchor differs from the cursor.
+
+`EditBuffer::state()` snapshots the current `EditState`, and
+`EditBuffer::restore(&state)` restores a saved state atomically:
+
+- It validates `MAX_ITEMS`, the character set, `MAX_PARSE_DEPTH` and
+  `SourceVersion::next()` before mutating anything; a rejected restore returns
+  its `Rejected` reason and leaves the buffer unchanged.
+- When `state.items()` differs from the buffer's items, `SourceVersion` increases
+  by exactly 1 and the method returns `Ok(true)`; restoring identical items
+  updates only cursor and selection and keeps the source version unchanged
+  (`Ok(false)`).
+- `NodeId::ROOT` and the structure's monotonic identity counter are never reset
+  or reused.
+
+Local undo/redo grouping and stack management live in `kosmo_ui::UndoStack`, as
+[framework runtime](../framework/runtime.md#local-undo) describes.
+
 ## Limits
 
 | Limit | Value | An edit past it |
@@ -197,7 +220,6 @@ same items, identities and versions.
   depth, so a tall tower of exponents, or brackets nested deeply inside sums
   and products, can still be rejected by kalyx as a resource limit and is
   shown as an error.
-- There is no undo yet.
 
 ## Requirements
 
@@ -360,6 +382,19 @@ file).
     `parse::tests::the_parse_depth_counts_brackets_and_unary_minus_signs`,
     `parse::tests::exponents_and_operator_chains_add_no_depth`,
     `parse::tests::surplus_brackets_do_not_lower_the_depth_below_zero`.
+15. `EditBuffer::state()` and `EditBuffer::restore()` capture and restore
+    items, cursor and selection atomically, advance `SourceVersion` by
+    exactly 1 whenever content changes (and reject past `u64::MAX` without
+    mutating the buffer), preserve `NodeId::ROOT` and monotonic structure
+    identities, and enforce all item, character-set and parse-depth bounds.
+    Tests:
+    `buffer::tests::restoring_an_edit_state_recovers_content_cursor_and_selection_and_advances_version`,
+    `buffer::tests::restoring_keeps_root_identity_and_monotonic_identity_counter`,
+    `buffer::tests::restoring_at_maximum_version_is_rejected_without_change`,
+    `buffer::tests::edit_state_new_and_restore_enforce_limits_and_invariants`;
+    see also the one-line undo/redo sequence, grouping and depth tests in
+    `framework/ui/tests/undo_sequences.rs` documented under
+    [framework runtime](../framework/runtime.md#requirements).
 
 The random sequences start from a fixed seed: 1,000 sequences of up to 64
 operations drawn from all the operations above, with random characters,

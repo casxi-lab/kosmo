@@ -3,7 +3,8 @@
 The library `kosmo-calc` in the `desktop/` workspace is the one-line
 calculator of kosmo, the first application of its framework. It shows one
 window with a line of formula input, a result view and a history list.
-You type a line, switch between evaluating it and differentiating it with
+You type a line, undo or redo local edits with `Ctrl+Z` and `Ctrl+Y` (or
+`Ctrl+Shift+Z`), switch between evaluating it and differentiating it with
 respect to `x`, submit it as a job and cancel the job while it runs; the
 result view takes only a result that is current for the line when it
 arrives, and the history list shows the newest submissions with their
@@ -90,11 +91,14 @@ cargo test --locked --manifest-path desktop/Cargo.toml -p kosmo
 
 The first runs the unit tests and examples of `kosmo-calc` and its
 integration tests in `desktop/calc/tests/`:
-- headless script and accessibility tests (`resubmitted_line.rs`, `call_relations.rs`);
+- headless script and accessibility tests (`resubmitted_line.rs`,
+  `call_relations.rs`, `undo_call_relations.rs`);
 - cross-process end-to-end tests over `kosmo-server-headless`
-  (`display_server_e2e.rs`), replaying `cancel.script` and `late.script`
-  against `desktop/calc/tests/data/cancel-server.pixels` and
-  `late-server.pixels`, and checking `F12` stop-key short-press isolation,
+  (`display_server_e2e.rs`), replaying `cancel.script`, `late.script`,
+  `undo.script`, and `undo-isolation.script` against
+  `desktop/calc/tests/data/cancel-server.pixels`, `late-server.pixels`,
+  `undo-server.pixels`, and `undo-isolation-server.pixels`, and checking
+  per-line undo/redo isolation, `F12` stop-key short-press isolation,
   stale-generation input rejection after focus changes, and server-side
   cleanup on client disconnect;
 - cross-process display-stack call-relation tests
@@ -157,28 +161,34 @@ map](../framework/runtime.md#commands-and-key-bindings):
 | Key | Command | What it does |
 | --- | --- | --- |
 | A character | `INSERT_TEXT` | Inserts the character at the cursor, as the formula editing control turns it into an edit |
-| Left, Right | `MOVE_LEFT`, `MOVE_RIGHT` | Moves the cursor |
+| Left, Right | `MOVE_LEFT`, `MOVE_RIGHT` | Moves the cursor and closes the active undo group |
 | Delete | `DELETE_BACKWARD` | Deletes before the cursor |
+| `Ctrl+Z` | `UNDO` | Undoes the most recent local edit group on the input line |
+| `Ctrl+Y`, `Ctrl+Shift+Z` | `REDO` | Redoes the most recently undone local edit group on the input line |
 | `Ctrl+D` | `calc.SwitchOperation`, `SWITCH_OPERATION` | Switches the operation between evaluating the line and differentiating it with respect to `x` |
 | Execute | `EVALUATE_SELECTION` | Submits the line with the operation |
 | Cancel | `CANCEL_JOB` | Cancels the latest submission while its job runs |
 
 Execute and Cancel are the named keys `NamedKey::EXECUTE` and
 `NamedKey::CANCEL`; the scripts of the tests give them as the keys with the
-HID usages 7:28 and 7:29, Enter and Escape on a PC keyboard, and `Ctrl+D`
-as the character `d` with the left Ctrl key.
+HID usages 7:28 and 7:29, Enter and Escape on a PC keyboard, and `Ctrl+D`,
+`Ctrl+Z`, `Ctrl+Y` and `Ctrl+Shift+Z` as their characters with the left Ctrl
+(and Shift) modifier keys.
 
-- An edit goes to the Scratchpad's method of the same operation, and an
-  edit that the line rejects changes nothing. Inserting and deleting
-  increase the source version of the line by 1 each; moving the cursor
-  does not.
+- An edit goes to the Scratchpad's `*_at(..., time)` method with the round's
+  injected clock reading (`Out::time()`), and an edit that the line rejects
+  changes nothing. Consecutive mergeable edits merge within 500 ms; losing
+  window focus (`FocusOut`) or moving the cursor closes the active undo group.
+  Inserting, deleting, undoing and redoing each increase the source version of
+  the line by 1 whenever content changes; moving the cursor does not.
 - Execute prepares the line with the operation, the default limits of
   kalyx 0.1.0 and no time limit, and submits it through the calculator's
   execution port, `Jobs`, which submits, cancels and polls jobs on the job
   layer and never waits for one. A line that is empty, incomplete or
   invalid is not submitted; the input line shows its holes. Each accepted
-  submission adds an entry to the history; Execute does not wait for a
-  running job, so several jobs can run at once.
+  submission adds an entry to the history and commits (clears) the input
+  line's local undo/redo stack while leaving history entries immutable;
+  Execute does not wait for a running job, so several jobs can run at once.
 - Cancel cancels the latest accepted submission while its job has not
   ended, and does nothing otherwise. The job ends cancelled and shows no
   result.
@@ -328,9 +338,25 @@ entry 2 job 1: diff x x^2 => value (source 3, settings 0): 2*x
 The expected records `desktop/calc/tests/data/cancel.record` and
 `late.record` hold, at each checkpoint, the view model record, the display
 list of the main surface and the digest of its pixels, in the runner's
-format. They are not pixel goldens: the goldens step does not list them,
-the tests never write them and have no switch that regenerates them, and a
-change of an expected record is a change of its file under review. Their
+format. Two additional event scripts exercise local undo and per-line
+isolation without changing `cancel.record` or `late.record`:
+
+- `undo.script` (with `desktop/calc/tests/data/undo.record` and
+  `undo-server.pixels`): types `1+2` within 500 ms and `+3` past 500 ms,
+  undoes both groups with `Ctrl+Z`, redoes them with `Ctrl+Y` and
+  `Ctrl+Shift+Z`, submits `1+2+3` at source version 9, and verifies that a
+  subsequent `Ctrl+Z` is a no-op after the accepted submission commits the
+  local undo stack.
+- `undo-isolation.script` (with `desktop/calc/tests/data/undo-isolation.record`
+  and `undo-isolation-server.pixels`): drives two independent calculator
+  clients over `kosmo-server-headless` with `ActivateView` focus switches,
+  verifying that `FocusOut` closes an active undo group even within 500 ms,
+  that each client's undo and redo stacks remain completely isolated, and that
+  undoing uncommitted edits never alters committed history entries.
+
+None of these expected records are pixel goldens: the goldens step does not
+list them, the tests never write them and have no switch that regenerates them,
+and a change of an expected record is a change of its file under review. Their
 pixel digests are computed as those of the pixel goldens, from frames that
 follow the same [determinism
 rules](../../../CONTRIBUTING.md#golden-images-and-determinism), so the
@@ -351,7 +377,8 @@ records do not depend on the host that runs the check.
   scroll, as [the column does not scroll](#the-column-does-not-scroll)
   states; there is no key that scrolls.
 - There is no recall of earlier lines, no reuse of an entry's input or
-  result in the line and no undo, although the Scratchpad can reuse them;
+  result in the line and no history-level or document-level undo (local
+  one-line input undo works), although the Scratchpad can reuse entries;
   the history is in memory only and is lost when the calculator ends.
 - The place of an error appears only in the text of the result view and of
   the entry; the input line does not mark it.
@@ -468,3 +495,28 @@ subprocess startup and shutdown timeouts.
     client-side) together with the 6 framework probes exercised by the
     calculator. Test: `tests/display_call_relations.rs`:
     `a_calculation_over_the_display_server_reaches_all_twelve_display_probes`.
+15. `Ctrl+Z`, `Ctrl+Y`, `Ctrl+Shift+Z`, and `FocusOut` drive time-grouped
+    local undo/redo on the calculator's input line using the round's injected
+    clock (`Out::time()`). Replaying `tests/scripts/undo.script` across two
+    independent runs on the headless backend matches
+    `desktop/calc/tests/data/undo.record` byte for byte (and satisfies
+    accessibility queries), and replaying it across two independent runs over
+    `kosmo-server-headless` matches the same checkpoint view records,
+    delivered `KeyEvent` stream, and `desktop/calc/tests/data/undo-server.pixels`.
+    Replaying two-client `tests/scripts/undo-isolation.script` across two
+    independent runs over `kosmo-server-headless` matches
+    `desktop/calc/tests/data/undo-isolation.record` and
+    `desktop/calc/tests/data/undo-isolation-server.pixels` byte for byte with
+    identical per-client `KeyEvent` streams, isolated per-line undo/redo
+    stacks, focus-out group boundaries, and immutable committed history
+    entries. Tests:
+    `app::tests::ctrl_z_ctrl_y_ctrl_shift_z_and_focus_out_drive_time_grouped_undo`;
+    `tests/display_server_e2e.rs`:
+    `undo_script_end_to_end_over_headless_server_is_deterministic`,
+    `undo_isolation_script_over_headless_server_is_deterministic`.
+16. Running `tests/scripts/undo.script` on the headless backend and querying
+    the resulting accessibility tree reaches all ten public framework entries
+    with call probes, including `kosmo-ui::undo` and `kosmo-ui::redo`, and no
+    other; ordinary builds without `call-probes` compile zero probe code.
+    Test: `tests/undo_call_relations.rs`:
+    `typing_undo_redo_and_submitting_reach_all_ten_framework_probes`.

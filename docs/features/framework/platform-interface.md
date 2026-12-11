@@ -739,8 +739,9 @@ runner records the call probe `kosmo-testkit::run` and each query
 `kosmo-testkit::find`; with the feature `call-probes` of `kosmo-ui`, each
 call of the single-round entry `Shell::run_round` records
 `kosmo-ui::run_round`, of the second step of a round with its layout pass
-`kosmo-ui::finish_with` and of the delivery into a result slot
-`kosmo-ui::deliver`; with that of `kosmo-render`, the end of a display list
+`kosmo-ui::finish_with`, of the delivery into a result slot
+`kosmo-ui::deliver`, and of local undo/redo steps `kosmo-ui::undo` and
+`kosmo-ui::redo`; with that of `kosmo-render`, the end of a display list
 records `kosmo-render::finish` and the rasterizer `kosmo-render::render`;
 and with that of `kosmo-text`, the preparation of glyph masks records
 `kosmo-text::prepare`. Only the command line

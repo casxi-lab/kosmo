@@ -13,12 +13,13 @@
 //! | The history list | `Role::List`, named [`HISTORY_NAME`], with one `Role::ListItem` for each shown entry, named by its text |
 //!
 //! The model is a [`Calculator`]: the Scratchpad of `kosmo-scratchpad`,
-//! which holds the line, its versions and the history, the result slot of
-//! `kosmo-ui` beside it, and the operation that Execute submits. The keys
-//! of the minimal key map edit the line, Execute submits it and Cancel
-//! cancels the latest submission while its job runs; the application's
-//! binding table adds `Ctrl+D`, which switches the operation between
-//! evaluating the line and differentiating it with respect to `x`. The
+//! which holds the line, its versions, its local undo/redo stack and the
+//! history, the result slot of `kosmo-ui` beside it, and the operation that
+//! Execute submits. The keys of the minimal key map edit the line, undo and
+//! redo local edits (`Ctrl+Z`, `Ctrl+Y`, `Ctrl+Shift+Z`), Execute submits it
+//! and Cancel cancels the latest submission while its job runs; the
+//! application's binding table adds `Ctrl+D`, which switches the operation
+//! between evaluating the line and differentiating it with respect to `x`. The
 //! execution port [`Jobs`] submits, cancels and polls the jobs on a job
 //! layer of `kosmo-jobs`, over any backend of the job layer, and never
 //! waits for one: the program `kosmo` runs the calculator with the host

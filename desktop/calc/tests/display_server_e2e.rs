@@ -3,10 +3,15 @@
 //! `kosmo-server-headless` binary.
 //!
 //! Covers:
-//! - End-to-end replay of `tests/scripts/cancel.script` and
-//!   `tests/scripts/late.script` projected to raw input records, verified
-//!   field-for-field against delivered key events, checkpoint view records,
-//!   and server-composited scanout pixel digests across two independent runs.
+//! - End-to-end replay of `tests/scripts/cancel.script`,
+//!   `tests/scripts/late.script`, and `tests/scripts/undo.script` projected
+//!   to raw input records, verified field-for-field against delivered key
+//!   events, checkpoint view records, and server-composited scanout pixel
+//!   digests across two independent runs.
+//! - End-to-end replay of `tests/scripts/undo-isolation.script` across two
+//!   independent calculator clients with focus switching via `ActivateView`,
+//!   verifying per-line undo/redo isolation, focus-out group boundaries,
+//!   and submitted history immutability across two independent runs.
 //! - Stop-key (`F12`) short-press cancelling only the focused client's job
 //!   while an unfocused client's job finishes normally.
 //! - Focus migration and stale-generation input rejection leaving the
@@ -35,23 +40,28 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use kosmo_calc::{Calculator, Jobs, SURFACE_FORMAT, main_surface, resources};
+use kosmo_calc::{
+    Calculator, INPUT_NAME, Jobs, RESULT_NAME, SURFACE_FORMAT, WINDOW_NAME, main_surface, resources,
+};
 use kosmo_sdk::kosmo_backend_display::DisplayBackend;
-use kosmo_sdk::kosmo_client::HostClientTransport;
+use kosmo_sdk::kosmo_client::{
+    ClientSession, HostClientTransport, ObjectId, ShellExtensionEvent, ShellViewRole,
+};
 use kosmo_sdk::kosmo_jobs::controllable::{ControllableBackend, Gate, Plan, Release};
 use kosmo_sdk::kosmo_jobs::{JobClock, JobLayer, Report, StopReason};
-use kosmo_sdk::kosmo_platform::accesskit::TreeUpdate;
+use kosmo_sdk::kosmo_platform::accesskit::{Role, TreeUpdate};
 use kosmo_sdk::kosmo_platform::{
     AccessibilitySink, Capabilities, Clock, EventSource, PixelBufferMut, Platform, PlatformCaps,
     PlatformError, PlatformEvent, PlatformTestHooks, Presenter, ResourceId, ResourceProvider,
     Stamp, SurfaceId, SurfacePort, SurfaceRequest, WaitEnd,
 };
+use kosmo_sdk::kosmo_testkit::query::find;
 use kosmo_sdk::kosmo_testkit::script::{Line, Script};
 use kosmo_sdk::kosmo_types::{
     DamageRect, FocusGen, HidUsage, KeyAction, KeyEvent, KeyMeaning, ModSet, MonoTime,
 };
 use kosmo_sdk::kosmo_ui::Shell;
-use support::{NEW_LINE, OLD_LINE, Step, reporting};
+use support::{CalcDriver, MAIN, NEW_LINE, OLD_LINE, Step, backend, reporting};
 
 const CMD_STEP: u8 = 1;
 const CMD_ADVANCE_TIME: u8 = 2;
@@ -64,8 +74,15 @@ const XRGB8888_FORMAT_CODE: u32 = 2;
 
 const CANCEL_RECORD: &[u8] = include_bytes!("data/cancel.record");
 const LATE_RECORD: &[u8] = include_bytes!("data/late.record");
+const UNDO_RECORD: &[u8] = include_bytes!("data/undo.record");
+const UNDO_ISOLATION_RECORD: &[u8] = include_bytes!("data/undo-isolation.record");
 const CANCEL_SERVER_PIXELS: &str = include_str!("data/cancel-server.pixels");
 const LATE_SERVER_PIXELS: &str = include_str!("data/late-server.pixels");
+const UNDO_SERVER_PIXELS: &str = include_str!("data/undo-server.pixels");
+const UNDO_ISOLATION_SERVER_PIXELS: &str = include_str!("data/undo-isolation-server.pixels");
+
+const UNDO_SUM_LINE: &str = "value\t9\t0\t0\t6";
+const ISOLATION_SUM_LINE: &str = "value\t3\t0\t0\t3";
 
 const CANCEL_PRESSED: usize = 19;
 const SHIFT_PRESSED: usize = 23;
@@ -1302,4 +1319,414 @@ fn client_disconnect_leaves_zero_child_objects_and_other_client_unaffected() {
     assert_ne!(updated_pixels.sha256, initial_pixels.sha256);
 
     assert!(srv.lock().unwrap().stop().success());
+}
+
+fn record_mismatch(diffs: &mut Vec<String>, label: &str, actual: &str, expected: &str) {
+    if actual == expected {
+        return;
+    }
+    let first = actual
+        .lines()
+        .zip(expected.lines())
+        .position(|(a, b)| a != b)
+        .unwrap_or_else(|| actual.lines().count().min(expected.lines().count()));
+    diffs.push(format!(
+        "{label} differs from checked-in expected text at line {}:\n--- ACTUAL BEGIN ({label}) ---\n{actual}--- ACTUAL END ({label}) ---",
+        first + 1
+    ));
+}
+
+#[test]
+fn undo_script_end_to_end_over_headless_server_is_deterministic() {
+    let expected_record = std::str::from_utf8(UNDO_RECORD).expect("utf8 undo.record");
+    let expected_views = parse_expected_views(UNDO_RECORD);
+    assert_eq!(expected_views.len(), 6);
+    let mut diffs = Vec::new();
+
+    // 1. Two independent runs on the framework's headless backend match undo.record byte for byte.
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/scripts/undo.script");
+    let script = Script::read(&path).expect("read undo.script");
+    let mut first_headless: Option<String> = None;
+    for _ in 0..2 {
+        let mut hbackend = backend().expect("headless backend");
+        let mut driver =
+            CalcDriver::new(vec![reporting(UNDO_SUM_LINE).unwrap()], Vec::new()).unwrap();
+        let record = script
+            .run(&mut hbackend, &mut driver)
+            .expect("run undo.script");
+        let text = record.text();
+        record_mismatch(&mut diffs, "undo.record", &text, expected_record);
+        if let Some(ref prev) = first_headless {
+            assert_eq!(&text, prev);
+        } else {
+            let tree = hbackend.a11y_tree(MAIN).unwrap().unwrap();
+            find(tree, Role::Window, WINDOW_NAME).unwrap();
+            let input_id = find(tree, Role::TextInput, INPUT_NAME).unwrap();
+            assert_eq!(tree.node(input_id).unwrap().value(), Some("1+2+3"));
+            let result_id = find(tree, Role::Status, RESULT_NAME).unwrap();
+            assert_eq!(
+                tree.node(result_id).unwrap().value(),
+                Some("value (source 9, settings 0): 6")
+            );
+            first_headless = Some(text);
+        }
+    }
+
+    // 2. Two independent runs over kosmo-server-headless match undo.record views and undo-server.pixels.
+    let mut first_server: Option<E2eRunOutcome> = None;
+    for _ in 0..2 {
+        let plans = vec![reporting(UNDO_SUM_LINE).unwrap()];
+        let outcome = run_script_over_server("undo.script", plans, Vec::new());
+        assert_eq!(outcome.views, expected_views);
+        record_mismatch(
+            &mut diffs,
+            "undo-server.pixels",
+            &outcome.pixels_text,
+            UNDO_SERVER_PIXELS,
+        );
+        if let Some(ref prev) = first_server {
+            assert_eq!(outcome.views, prev.views);
+            assert_eq!(outcome.pixels_text, prev.pixels_text);
+        } else {
+            first_server = Some(outcome);
+        }
+    }
+
+    assert!(diffs.is_empty(), "{}", diffs.join("\n"));
+}
+
+struct ShellFocusController {
+    session: ClientSession<HostClientTransport>,
+    manager: ObjectId,
+    sync_mode: Arc<AtomicBool>,
+    registered_views: Vec<u64>,
+}
+
+impl ShellFocusController {
+    fn connect(server: &Arc<Mutex<ServerProcess>>, shell_path: &str) -> Self {
+        let mut transport = HostClientTransport::connect(shell_path, || MonoTime::ZERO)
+            .expect("connect shell transport");
+        let sync_mode = Arc::new(AtomicBool::new(true));
+        let sync_flag = Arc::clone(&sync_mode);
+        let srv_hook = Arc::clone(server);
+        transport.set_step_hook(move || {
+            if !sync_flag.load(Ordering::Acquire) {
+                return;
+            }
+            let mut srv = srv_hook.lock().unwrap();
+            for _ in 0..10_000 {
+                let (reqs, _) = srv.step(0);
+                if reqs > 0 {
+                    return;
+                }
+                std::thread::yield_now();
+            }
+            panic!("shell step_hook timed out waiting for server");
+        });
+        let mut session =
+            ClientSession::connect(transport, 1, None).expect("connect shell session");
+        let version = session
+            .welcome()
+            .has_shell_manager()
+            .expect("server must advertise ShellManager on .shell socket");
+        let manager = session
+            .bind_shell_manager(version, None)
+            .expect("bind ShellManager");
+        sync_mode.store(false, Ordering::Release);
+        Self {
+            session,
+            manager,
+            sync_mode,
+            registered_views: Vec::new(),
+        }
+    }
+
+    fn messages_sent(&self) -> u64 {
+        self.session.transport().messages_sent()
+    }
+
+    fn drain_registrations(&mut self) {
+        // Keep `sync_mode` false while polling so an empty queue returns Idle
+        // immediately without invoking the synchronous-RPC step hook.
+        let _ = self
+            .session
+            .wait_any_events(Some(MonoTime::ZERO))
+            .expect("poll shell events");
+        while let Some(evt) = self.session.pop_shell_event() {
+            if let ShellExtensionEvent::ViewAppeared {
+                view_id,
+                role: ShellViewRole::Application,
+                ..
+            } = evt
+                && !self.registered_views.contains(&view_id)
+            {
+                self.registered_views.push(view_id);
+            }
+        }
+    }
+
+    fn activate(&mut self, view_id: u64) {
+        self.sync_mode.store(true, Ordering::Release);
+        let res = self.session.activate_view(self.manager, view_id, None);
+        self.sync_mode.store(false, Ordering::Release);
+        res.expect("activate_view");
+    }
+}
+
+fn run_undo_isolation_over_server() -> (String, String) {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/scripts/undo-isolation.script");
+    let script = Script::read(&path).expect("read undo-isolation.script");
+    let header = script.header();
+    let surface = main_surface().expect("main surface");
+    assert_eq!((header.size, header.format), (surface.size, SURFACE_FORMAT));
+
+    let srv = Arc::new(Mutex::new(ServerProcess::spawn(
+        header.size.width(),
+        header.size.height(),
+        1,
+    )));
+    let (sock_path, shell_path) = {
+        let s = srv.lock().unwrap();
+        (s.sock_path.clone(), s.shell_path.clone())
+    };
+
+    let mut shell_ctrl = ShellFocusController::connect(&srv, &shell_path);
+    let mut c1 = ClientHarness::connect(
+        &srv,
+        &sock_path,
+        shell_ctrl.messages_sent(),
+        vec![reporting(ISOLATION_SUM_LINE).unwrap()],
+        Vec::new(),
+    );
+    drive_quiescent(&srv, &mut [&mut c1], shell_ctrl.messages_sent());
+    shell_ctrl.drain_registrations();
+
+    let mut c2 = ClientHarness::connect(
+        &srv,
+        &sock_path,
+        shell_ctrl.messages_sent() + c1.messages_sent(),
+        Vec::new(),
+        Vec::new(),
+    );
+    drive_quiescent(&srv, &mut [&mut c1, &mut c2], shell_ctrl.messages_sent());
+    shell_ctrl.drain_registrations();
+    assert_eq!(
+        shell_ctrl.registered_views.len(),
+        2,
+        "expected 2 registered app views, got {:?}",
+        shell_ctrl.registered_views
+    );
+    let views = [
+        shell_ctrl.registered_views[0],
+        shell_ctrl.registered_views[1],
+    ];
+
+    let mut active_client = 1_usize;
+    let mut expected_keys: [Vec<KeyEvent>; 2] = [Vec::new(), Vec::new()];
+    let mut record_text = String::new();
+    let mut pixels_text = String::new();
+    let mut checkpoint_idx = 0_usize;
+    let mut last_time_ns = 0_u64;
+
+    let script_lines = script.lines();
+    let mut idx = 0_usize;
+    while idx < script_lines.len() {
+        match &script_lines[idx].1 {
+            Line::Focus {
+                enter: true,
+                surface,
+                stamp,
+            } => {
+                let target_idx = surface
+                    .get()
+                    .checked_sub(1)
+                    .and_then(|i| usize::try_from(i).ok())
+                    .expect("surface index");
+                assert!(target_idx < 2, "unexpected surface index {target_idx}");
+                let prev_idx = active_client;
+                shell_ctrl.activate(views[target_idx]);
+                active_client = target_idx;
+                drive_quiescent(&srv, &mut [&mut c1, &mut c2], shell_ctrl.messages_sent());
+                shell_ctrl.drain_registrations();
+                let clients = [&c1, &c2];
+                let target = clients[target_idx];
+                assert_eq!(
+                    target.shell.runtime().focus(target.surface),
+                    Some((*stamp, true)),
+                    "client {} did not receive expected focus stamp {stamp:?}",
+                    target_idx + 1
+                );
+                if prev_idx != target_idx {
+                    let prev = clients[prev_idx];
+                    assert!(
+                        prev.shell
+                            .runtime()
+                            .focus(prev.surface)
+                            .is_some_and(|(_, holds)| !holds),
+                        "previous client {} still holds focus",
+                        prev_idx + 1
+                    );
+                    assert!(
+                        !prev.shell.app().scratchpad().is_undo_group_open(),
+                        "FocusOut must close active undo group on client {}",
+                        prev_idx + 1
+                    );
+                }
+                idx += 1;
+            }
+            Line::Key { event, .. } => {
+                let time_ns = event.time.as_nanos();
+                last_time_ns = time_ns;
+                let mut packet = Vec::new();
+                while idx < script_lines.len() {
+                    if let Line::Key {
+                        event: next_event, ..
+                    } = &script_lines[idx].1
+                        && next_event.time.as_nanos() == time_ns
+                    {
+                        let pressed = match next_event.action {
+                            KeyAction::Press => true,
+                            KeyAction::Release => false,
+                            other => panic!(
+                                "undo-isolation script must only contain press/release, got {other:?}"
+                            ),
+                        };
+                        expected_keys[active_client].push(*next_event);
+                        packet.push((next_event.usage.page, next_event.usage.id, pressed));
+                        idx += 1;
+                    } else {
+                        break;
+                    }
+                }
+                inject_key_packet(
+                    &srv,
+                    &mut [&mut c1, &mut c2],
+                    shell_ctrl.messages_sent(),
+                    time_ns,
+                    &packet,
+                );
+            }
+            Line::Time(time) => {
+                let time_ns = time.as_nanos();
+                last_time_ns = time_ns;
+                srv.lock().unwrap().advance_time(time_ns);
+                c1.set_clock(time_ns);
+                c2.set_clock(time_ns);
+                drive_quiescent(&srv, &mut [&mut c1, &mut c2], shell_ctrl.messages_sent());
+                idx += 1;
+            }
+            Line::Checkpoint => {
+                checkpoint_idx += 1;
+                drive_quiescent(&srv, &mut [&mut c1, &mut c2], shell_ctrl.messages_sent());
+                let _ = writeln!(
+                    &mut record_text,
+                    "checkpoint {checkpoint_idx} at {last_time_ns}"
+                );
+                for (client_num, client) in [(1_usize, &c1), (2_usize, &c2)] {
+                    let view = client.shell.app().record();
+                    let _ = writeln!(&mut record_text, "client {client_num}");
+                    let _ = writeln!(&mut record_text, "view {}", view.len());
+                    for line in view {
+                        let _ = writeln!(&mut record_text, "{line}");
+                    }
+                }
+                let pixels = srv
+                    .lock()
+                    .unwrap()
+                    .read_back(0, 0)
+                    .expect("server composited scanout at checkpoint");
+                assert_eq!(pixels.width, header.size.width());
+                assert_eq!(pixels.height, header.size.height());
+                assert_eq!(pixels.stride, header.size.width() * 4);
+                assert_eq!(pixels.format_code, XRGB8888_FORMAT_CODE);
+                let _ = writeln!(
+                    &mut pixels_text,
+                    "checkpoint {checkpoint_idx} at {last_time_ns}\n{}",
+                    pixels.format_line()
+                );
+                idx += 1;
+            }
+            other => panic!("unexpected line in undo-isolation.script: {other:?}"),
+        }
+    }
+
+    // Verify every server-delivered KeyEvent on both clients matches the script field-for-field.
+    for (client_idx, client) in [&c1, &c2].into_iter().enumerate() {
+        assert_eq!(
+            client.observed_keys.len(),
+            expected_keys[client_idx].len(),
+            "key event count mismatch for client {}",
+            client_idx + 1
+        );
+        for (i, (actual, expected)) in client
+            .observed_keys
+            .iter()
+            .zip(expected_keys[client_idx].iter())
+            .enumerate()
+        {
+            assert_eq!(
+                (actual.usage, actual.meaning, actual.mods, actual.action),
+                (
+                    expected.usage,
+                    expected.meaning,
+                    expected.mods,
+                    expected.action
+                ),
+                "client {} key event {i} mismatch: actual={actual:?}, expected={expected:?}",
+                client_idx + 1
+            );
+        }
+    }
+
+    // Verify Client 1's submitted history entry stayed immutable while Client 2 kept empty history.
+    assert_eq!(c1.shell.app().scratchpad().history().len(), 1);
+    assert_eq!(c2.shell.app().scratchpad().history().len(), 0);
+    assert_eq!(
+        c1.shell.app().scratchpad().history()[0]
+            .input()
+            .version()
+            .get(),
+        3
+    );
+
+    let _ = c1.backend.destroy_surface(c1.surface);
+    let _ = c1.backend.shutdown();
+    let _ = c2.backend.destroy_surface(c2.surface);
+    let _ = c2.backend.shutdown();
+    let final_msgs = shell_ctrl.messages_sent() + c1.messages_sent() + c2.messages_sent();
+    srv.lock().unwrap().step(final_msgs);
+    assert!(srv.lock().unwrap().stop().success());
+
+    (record_text, pixels_text)
+}
+
+#[test]
+fn undo_isolation_script_over_headless_server_is_deterministic() {
+    let expected_record =
+        std::str::from_utf8(UNDO_ISOLATION_RECORD).expect("utf8 undo-isolation.record");
+    let mut first_run: Option<(String, String)> = None;
+    let mut diffs = Vec::new();
+
+    for _ in 0..2 {
+        let (record_text, pixels_text) = run_undo_isolation_over_server();
+        record_mismatch(
+            &mut diffs,
+            "undo-isolation.record",
+            &record_text,
+            expected_record,
+        );
+        record_mismatch(
+            &mut diffs,
+            "undo-isolation-server.pixels",
+            &pixels_text,
+            UNDO_ISOLATION_SERVER_PIXELS,
+        );
+        if let Some(ref prev) = first_run {
+            assert_eq!((&record_text, &pixels_text), (&prev.0, &prev.1));
+        } else {
+            first_run = Some((record_text, pixels_text));
+        }
+    }
+
+    assert!(diffs.is_empty(), "{}", diffs.join("\n"));
 }
