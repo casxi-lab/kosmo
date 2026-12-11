@@ -565,7 +565,7 @@ duplicate = "winit 0.30.13 and calloop 0.13.0 depend on rustix 0.38.44 on Linux 
 
 [[package]]
 name = "serde"
-version = "1.0.229"
+version = "1.0.230"
 source = "crates.io"
 license = "MIT OR Apache-2.0"
 build-script = true
@@ -574,7 +574,7 @@ crates = ["kosmo-server-host"]
 
 [[package]]
 name = "serde_core"
-version = "1.0.229"
+version = "1.0.230"
 source = "crates.io"
 license = "MIT OR Apache-2.0"
 build-script = true

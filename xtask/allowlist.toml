@@ -163,7 +163,7 @@ crates = ["xtask"]
 
 [[package]]
 name = "serde"
-version = "1.0.229"
+version = "1.0.230"
 source = "crates.io"
 license = "MIT OR Apache-2.0"
 build-script = true
@@ -172,7 +172,7 @@ crates = ["xtask"]
 
 [[package]]
 name = "serde_core"
-version = "1.0.229"
+version = "1.0.230"
 source = "crates.io"
 license = "MIT OR Apache-2.0"
 build-script = true
@@ -181,7 +181,7 @@ crates = ["xtask"]
 
 [[package]]
 name = "serde_derive"
-version = "1.0.229"
+version = "1.0.230"
 source = "crates.io"
 license = "MIT OR Apache-2.0"
 build-script = false
@@ -191,7 +191,7 @@ crates = ["xtask"]
 
 [[package]]
 name = "serde_json"
-version = "1.0.154"
+version = "1.0.157"
 source = "crates.io"
 license = "MIT OR Apache-2.0"
 build-script = true
