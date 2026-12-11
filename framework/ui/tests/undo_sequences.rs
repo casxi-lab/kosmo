@@ -146,9 +146,13 @@ fn run_seeded_sequence(seed: u64, sample_snapshot: &Snapshot) -> Result<Vec<u64>
     let mut now_ns: u64 = 1_000_000;
     let mut versions: Vec<u64> = vec![buffer.version().get()];
 
-    // Mirror of every `(before, after)` group retained in `stack`, so every
-    // single undo and redo step is checked for exact items, cursor and selection.
+    // Independent reference oracle tracking every `(before, after)` group
+    // and the grouping window state without inspecting `UndoStack` internals,
+    // so grouping, cursor and selection restoration are verified end-to-end.
     let mut mirror: Vec<(EditState, EditState)> = Vec::new();
+    let mut mirror_open = false;
+    let mut mirror_last_kind: Option<EditKind> = None;
+    let mut mirror_last_time = MonoTime::ZERO;
 
     let steps = 1 + rng.below(MAX_STEPS);
     for _ in 0..steps {
@@ -161,99 +165,147 @@ fn run_seeded_sequence(seed: u64, sample_snapshot: &Snapshot) -> Result<Vec<u64>
         now_ns += dt_ms * 1_000_000;
         let now = MonoTime::from_nanos(now_ns);
 
-        let before_stack_len = stack.undo_len();
         let before_state = buffer.state();
         let before_version = buffer.version();
+        let had_selection = before_state.anchor_index().is_some();
 
-        let _ = match rng.below(14) {
-            0 => record_edit(&mut buffer, &mut stack, EditKind::InsertChar, now, |b| {
-                b.insert_char(rng.character())
-            }),
-            1 => record_edit(&mut buffer, &mut stack, EditKind::Atomic, now, |b| {
-                b.insert_text(&rng.short_text())
-            }),
-            2 => record_edit(
-                &mut buffer,
-                &mut stack,
-                EditKind::DeleteBackward,
-                now,
-                EditBuffer::delete_backward,
-            ),
-            3 => record_edit(
-                &mut buffer,
-                &mut stack,
-                EditKind::DeleteForward,
-                now,
-                EditBuffer::delete_forward,
-            ),
-            4 => record_edit(
-                &mut buffer,
-                &mut stack,
-                EditKind::Atomic,
-                now,
-                EditBuffer::clear,
-            ),
-            5 => record_edit(&mut buffer, &mut stack, EditKind::Atomic, now, |b| {
-                let bound = sample_snapshot.items().len() + 2;
-                let (a, c) = (rng.below(bound), rng.below(bound));
-                match Fragment::new(sample_snapshot.root(), a.min(c)..a.max(c)) {
-                    Some(fragment) => b.insert_fragment(sample_snapshot, fragment),
-                    None => Ok(()),
-                }
-            }),
+        let op_kind: Option<EditKind> = match rng.below(14) {
+            0 => {
+                let _ = record_edit(&mut buffer, &mut stack, EditKind::InsertChar, now, |b| {
+                    b.insert_char(rng.character())
+                });
+                Some(EditKind::InsertChar)
+            }
+            1 => {
+                let _ = record_edit(&mut buffer, &mut stack, EditKind::Atomic, now, |b| {
+                    b.insert_text(&rng.short_text())
+                });
+                Some(EditKind::Atomic)
+            }
+            2 => {
+                let _ = record_edit(
+                    &mut buffer,
+                    &mut stack,
+                    EditKind::DeleteBackward,
+                    now,
+                    EditBuffer::delete_backward,
+                );
+                Some(EditKind::DeleteBackward)
+            }
+            3 => {
+                let _ = record_edit(
+                    &mut buffer,
+                    &mut stack,
+                    EditKind::DeleteForward,
+                    now,
+                    EditBuffer::delete_forward,
+                );
+                Some(EditKind::DeleteForward)
+            }
+            4 => {
+                let _ = record_edit(
+                    &mut buffer,
+                    &mut stack,
+                    EditKind::Atomic,
+                    now,
+                    EditBuffer::clear,
+                );
+                Some(EditKind::Atomic)
+            }
+            5 => {
+                let _ = record_edit(&mut buffer, &mut stack, EditKind::Atomic, now, |b| {
+                    let bound = sample_snapshot.items().len() + 2;
+                    let (a, c) = (rng.below(bound), rng.below(bound));
+                    match Fragment::new(sample_snapshot.root(), a.min(c)..a.max(c)) {
+                        Some(fragment) => b.insert_fragment(sample_snapshot, fragment),
+                        None => Ok(()),
+                    }
+                });
+                Some(EditKind::Atomic)
+            }
             6 => {
                 buffer.move_left();
                 stack.close_group();
-                Ok(())
+                mirror_open = false;
+                None
             }
             7 => {
                 buffer.move_right();
                 stack.close_group();
-                Ok(())
+                mirror_open = false;
+                None
             }
             8 => {
                 buffer.move_to_start();
                 stack.close_group();
-                Ok(())
+                mirror_open = false;
+                None
             }
             9 => {
                 buffer.move_to_end();
                 stack.close_group();
-                Ok(())
+                mirror_open = false;
+                None
             }
             10 => {
                 buffer.extend_left();
                 stack.close_group();
-                Ok(())
+                mirror_open = false;
+                None
             }
             11 => {
                 buffer.extend_right();
                 stack.close_group();
-                Ok(())
+                mirror_open = false;
+                None
             }
             12 => {
                 buffer.select_all();
                 stack.close_group();
-                Ok(())
+                mirror_open = false;
+                None
             }
             _ => {
                 // Explicit boundary such as focus loss.
                 stack.close_group();
-                Ok(())
+                mirror_open = false;
+                None
             }
         };
 
         versions.push(buffer.version().get());
 
-        if buffer.version() != before_version {
+        if let Some(kind) = op_kind
+            && buffer.version() != before_version
+        {
             let after_state = buffer.state();
-            if stack.undo_len() > before_stack_len {
+            let effective = if had_selection {
+                EditKind::Atomic
+            } else {
+                kind
+            };
+            let within_window = now
+                .as_nanos()
+                .checked_sub(mirror_last_time.as_nanos())
+                .is_some_and(|dt| dt <= UNDO_GROUP_WINDOW_NS);
+            let merges = mirror_open
+                && effective != EditKind::Atomic
+                && mirror_last_kind == Some(effective)
+                && within_window;
+
+            if merges {
+                if let Some(last) = mirror.last_mut() {
+                    last.1 = after_state;
+                }
+            } else {
                 mirror.push((before_state, after_state));
-            } else if let Some(last) = mirror.last_mut() {
-                // Merged into the active group: keep original `before`, update `after`.
-                last.1 = after_state;
             }
+            mirror_last_kind = Some(effective);
+            mirror_last_time = now;
+            mirror_open = effective != EditKind::Atomic;
         }
+        assert_eq!(stack.undo_len(), mirror.len());
+        assert_eq!(stack.is_group_open(), mirror_open);
     }
 
     // With <= 64 steps and capacity 100, no eviction occurred during this run.
@@ -268,14 +320,14 @@ fn run_seeded_sequence(seed: u64, sample_snapshot: &Snapshot) -> Result<Vec<u64>
     };
 
     // Undo `n` times: verify exact structure, cursor and selection against
-    // every group's captured `before` state, and monotonic SourceVersion.
+    // every group's captured `before` state, and strict +1 SourceVersion.
     for step in 0..n {
         let v_before = buffer.version().get();
         let items_before = buffer.items().to_vec();
         let outcome = stack.undo(|state| buffer.restore(state).map(|_| ()))?;
         assert_eq!(outcome, UndoOutcome::Applied);
-        let expected_delta = u64::from(buffer.items() != items_before.as_slice());
-        assert_eq!(buffer.version().get(), v_before + expected_delta);
+        assert_ne!(buffer.items(), items_before.as_slice());
+        assert_eq!(buffer.version().get(), v_before + 1);
         assert_eq!(buffer.root(), final_root);
         versions.push(buffer.version().get());
 
@@ -284,14 +336,14 @@ fn run_seeded_sequence(seed: u64, sample_snapshot: &Snapshot) -> Result<Vec<u64>
     }
 
     // Redo `n` times: verify exact structure, cursor and selection against
-    // every group's captured `after` state, and monotonic SourceVersion.
+    // every group's captured `after` state, and strict +1 SourceVersion.
     for step in 0..n {
         let v_before = buffer.version().get();
         let items_before = buffer.items().to_vec();
         let outcome = stack.redo(|state| buffer.restore(state).map(|_| ()))?;
         assert_eq!(outcome, UndoOutcome::Applied);
-        let expected_delta = u64::from(buffer.items() != items_before.as_slice());
-        assert_eq!(buffer.version().get(), v_before + expected_delta);
+        assert_ne!(buffer.items(), items_before.as_slice());
+        assert_eq!(buffer.version().get(), v_before + 1);
         assert_eq!(buffer.root(), final_root);
         versions.push(buffer.version().get());
 
@@ -421,24 +473,38 @@ fn all_six_mutating_operations_and_selection_replacement_undo_and_redo() {
         assert_eq!(buffer.cursor().index, exp_cursor);
         assert_eq!(buffer.selection().map(|s| s.anchor().index), exp_anchor);
     }
+    let empty_snapshot = buffer.clone();
     assert_eq!(
         stack.undo(|s| buffer.restore(s).map(|_| ())),
         Ok(UndoOutcome::Empty)
     );
+    assert_eq!(buffer, empty_snapshot);
 
-    // Redo all 7 steps forward.
-    let expected_after_redo = ["2", "2*", "2*(x+1)", "2*(x+1", "*(x+1", "9x+1", ""];
-    for exp_text in expected_after_redo {
+    // Redo all 7 steps forward, checking text, cursor and selection on each step.
+    let expected_after_redo = [
+        ("2", 1, None),
+        ("2*", 2, None),
+        ("2*(x+1)", 7, None),
+        ("2*(x+1", 6, None),
+        ("*(x+1", 0, None),
+        ("9x+1", 1, None),
+        ("", 0, None),
+    ];
+    for (exp_text, exp_cursor, exp_anchor) in expected_after_redo {
         assert_eq!(
             stack.redo(|s| buffer.restore(s).map(|_| ())),
             Ok(UndoOutcome::Applied)
         );
         assert_eq!(text_of(&buffer), exp_text);
+        assert_eq!(buffer.cursor().index, exp_cursor);
+        assert_eq!(buffer.selection().map(|s| s.anchor().index), exp_anchor);
     }
+    let final_snapshot = buffer.clone();
     assert_eq!(
         stack.redo(|s| buffer.restore(s).map(|_| ())),
         Ok(UndoOutcome::Empty)
     );
+    assert_eq!(buffer, final_snapshot);
 }
 
 #[test]
@@ -501,6 +567,19 @@ fn no_ops_and_rejected_edits_leave_undo_and_redo_stacks_unchanged() {
     .unwrap();
     assert_eq!((buffer.clone(), stack.clone()), snapshot_before);
 
+    // No-op delete_backward at start of line must not truncate redo.
+    buffer.move_to_start();
+    record_edit(
+        &mut buffer,
+        &mut stack,
+        EditKind::DeleteBackward,
+        ms(30),
+        EditBuffer::delete_backward,
+    )
+    .unwrap();
+    buffer.move_to_end();
+    assert_eq!((buffer.clone(), stack.clone()), snapshot_before);
+
     // Rejected edits: Character, InsertTooLong, TooManyItems, TooDeep, NotInSnapshot.
     assert_eq!(
         record_edit(&mut buffer, &mut stack, EditKind::InsertChar, ms(31), |b| {
@@ -532,7 +611,28 @@ fn no_ops_and_rejected_edits_leave_undo_and_redo_stacks_unchanged() {
     );
     assert_eq!((buffer.clone(), stack.clone()), snapshot_before);
 
-    // TooManyItems rejection preserves buffer and redo tail.
+    // No-op clear on an empty line with a non-empty redo tail must not truncate redo.
+    stack.undo(|s| buffer.restore(s).map(|_| ())).unwrap();
+    assert_eq!(
+        (
+            text_of(&buffer).as_str(),
+            stack.undo_len(),
+            stack.redo_len()
+        ),
+        ("", 0, 2)
+    );
+    let empty_with_redo = (buffer.clone(), stack.clone());
+    record_edit(
+        &mut buffer,
+        &mut stack,
+        EditKind::Atomic,
+        ms(35),
+        EditBuffer::clear,
+    )
+    .unwrap();
+    assert_eq!((buffer, stack), empty_with_redo);
+
+    // TooManyItems rejection preserves buffer and non-empty redo tail.
     let mut full = EditBuffer::new();
     let mut full_stack: UndoStack<EditState> = UndoStack::new();
     let max_text = "1".repeat(MAX_ITEMS);
@@ -540,13 +640,30 @@ fn no_ops_and_rejected_edits_leave_undo_and_redo_stacks_unchanged() {
         b.insert_text(&max_text)
     })
     .unwrap();
+    record_edit(
+        &mut full,
+        &mut full_stack,
+        EditKind::Atomic,
+        ms(2),
+        EditBuffer::clear,
+    )
+    .unwrap();
+    full_stack.undo(|s| full.restore(s).map(|_| ())).unwrap();
+    assert_eq!(
+        (
+            full.items().len(),
+            full_stack.undo_len(),
+            full_stack.redo_len()
+        ),
+        (MAX_ITEMS, 1, 1)
+    );
     let full_before = (full.clone(), full_stack.clone());
     assert_eq!(
         record_edit(
             &mut full,
             &mut full_stack,
             EditKind::InsertChar,
-            ms(2),
+            ms(3),
             |b| b.insert_char('2')
         ),
         Err(Rejected::TooManyItems)
@@ -582,6 +699,7 @@ fn cursor_and_selection_moves_break_grouping_without_pushing_entries() {
 
         mv(&mut buffer);
         stack.close_group();
+        assert!(!stack.is_group_open());
         assert_eq!(buffer.version(), v_before_move);
         assert_eq!(stack.undo_len(), 1);
 
@@ -592,6 +710,227 @@ fn cursor_and_selection_moves_break_grouping_without_pushing_entries() {
         .unwrap();
         assert_eq!(stack.undo_len(), 2);
     }
+}
+
+#[test]
+fn selection_replacement_does_not_merge_with_following_same_kind_edit() {
+    // 1. InsertChar replacing selection followed within 500 ms by InsertChar.
+    let mut buffer = EditBuffer::new();
+    let mut stack: UndoStack<EditState> = UndoStack::new();
+    record_edit(&mut buffer, &mut stack, EditKind::Atomic, ms(10), |b| {
+        b.insert_text("ab")
+    })
+    .unwrap();
+    buffer.extend_left();
+    stack.close_group();
+    record_edit(
+        &mut buffer,
+        &mut stack,
+        EditKind::InsertChar,
+        ms(100),
+        |b| b.insert_char('x'),
+    )
+    .unwrap();
+    assert!(!stack.is_group_open());
+    record_edit(
+        &mut buffer,
+        &mut stack,
+        EditKind::InsertChar,
+        ms(110),
+        |b| b.insert_char('y'),
+    )
+    .unwrap();
+    assert_eq!(text_of(&buffer), "axy");
+    assert_eq!(stack.undo_len(), 3);
+    stack.undo(|s| buffer.restore(s).map(|_| ())).unwrap();
+    assert_eq!(
+        (
+            text_of(&buffer).as_str(),
+            buffer.cursor().index,
+            buffer.selection()
+        ),
+        ("ax", 2, None)
+    );
+    stack.undo(|s| buffer.restore(s).map(|_| ())).unwrap();
+    assert_eq!(text_of(&buffer), "ab");
+    assert_eq!(
+        buffer
+            .selection()
+            .map(|s| (s.anchor().index, s.active().index)),
+        Some((2, 1))
+    );
+
+    // 2. DeleteBackward on selection followed within 500 ms by DeleteBackward.
+    let mut del_back = EditBuffer::new();
+    let mut db_stack: UndoStack<EditState> = UndoStack::new();
+    record_edit(
+        &mut del_back,
+        &mut db_stack,
+        EditKind::Atomic,
+        ms(10),
+        |b| b.insert_text("abcd"),
+    )
+    .unwrap();
+    del_back.extend_left();
+    db_stack.close_group();
+    record_edit(
+        &mut del_back,
+        &mut db_stack,
+        EditKind::DeleteBackward,
+        ms(100),
+        EditBuffer::delete_backward,
+    )
+    .unwrap();
+    assert!(!db_stack.is_group_open());
+    record_edit(
+        &mut del_back,
+        &mut db_stack,
+        EditKind::DeleteBackward,
+        ms(110),
+        EditBuffer::delete_backward,
+    )
+    .unwrap();
+    assert_eq!(text_of(&del_back), "ab");
+    assert_eq!(db_stack.undo_len(), 3);
+    db_stack.undo(|s| del_back.restore(s).map(|_| ())).unwrap();
+    assert_eq!(text_of(&del_back), "abc");
+    db_stack.undo(|s| del_back.restore(s).map(|_| ())).unwrap();
+    assert_eq!(text_of(&del_back), "abcd");
+    assert_eq!(
+        del_back
+            .selection()
+            .map(|s| (s.anchor().index, s.active().index)),
+        Some((4, 3))
+    );
+
+    // 3. DeleteForward on selection followed within 500 ms by DeleteForward.
+    let mut del_fwd = EditBuffer::new();
+    let mut df_stack: UndoStack<EditState> = UndoStack::new();
+    record_edit(&mut del_fwd, &mut df_stack, EditKind::Atomic, ms(10), |b| {
+        b.insert_text("abcd")
+    })
+    .unwrap();
+    del_fwd.move_to_start();
+    del_fwd.extend_right();
+    df_stack.close_group();
+    record_edit(
+        &mut del_fwd,
+        &mut df_stack,
+        EditKind::DeleteForward,
+        ms(100),
+        EditBuffer::delete_forward,
+    )
+    .unwrap();
+    assert!(!df_stack.is_group_open());
+    record_edit(
+        &mut del_fwd,
+        &mut df_stack,
+        EditKind::DeleteForward,
+        ms(110),
+        EditBuffer::delete_forward,
+    )
+    .unwrap();
+    assert_eq!(text_of(&del_fwd), "cd");
+    assert_eq!(df_stack.undo_len(), 3);
+    df_stack.undo(|s| del_fwd.restore(s).map(|_| ())).unwrap();
+    assert_eq!(text_of(&del_fwd), "bcd");
+    df_stack.undo(|s| del_fwd.restore(s).map(|_| ())).unwrap();
+    assert_eq!(text_of(&del_fwd), "abcd");
+    assert_eq!(
+        del_fwd
+            .selection()
+            .map(|s| (s.anchor().index, s.active().index)),
+        Some((0, 1))
+    );
+}
+
+#[test]
+fn consecutive_deletions_merge_within_500ms_and_split_above_500ms() {
+    // DeleteBackward: two deletes within 500 ms merge, third past 500 ms splits.
+    let mut back = EditBuffer::new();
+    let mut back_stack: UndoStack<EditState> = UndoStack::new();
+    record_edit(&mut back, &mut back_stack, EditKind::Atomic, ms(10), |b| {
+        b.insert_text("12345")
+    })
+    .unwrap();
+    record_edit(
+        &mut back,
+        &mut back_stack,
+        EditKind::DeleteBackward,
+        ms(100),
+        EditBuffer::delete_backward,
+    )
+    .unwrap();
+    record_edit(
+        &mut back,
+        &mut back_stack,
+        EditKind::DeleteBackward,
+        ms(600),
+        EditBuffer::delete_backward,
+    )
+    .unwrap();
+    assert_eq!((text_of(&back).as_str(), back_stack.undo_len()), ("123", 2));
+    record_edit(
+        &mut back,
+        &mut back_stack,
+        EditKind::DeleteBackward,
+        MonoTime::from_nanos(600_000_000 + UNDO_GROUP_WINDOW_NS + 1),
+        EditBuffer::delete_backward,
+    )
+    .unwrap();
+    assert_eq!((text_of(&back).as_str(), back_stack.undo_len()), ("12", 3));
+    back_stack.undo(|s| back.restore(s).map(|_| ())).unwrap();
+    assert_eq!((text_of(&back).as_str(), back.cursor().index), ("123", 3));
+    back_stack.undo(|s| back.restore(s).map(|_| ())).unwrap();
+    assert_eq!((text_of(&back).as_str(), back.cursor().index), ("12345", 5));
+    back_stack.redo(|s| back.restore(s).map(|_| ())).unwrap();
+    assert_eq!((text_of(&back).as_str(), back.cursor().index), ("123", 3));
+    back_stack.redo(|s| back.restore(s).map(|_| ())).unwrap();
+    assert_eq!((text_of(&back).as_str(), back.cursor().index), ("12", 2));
+
+    // DeleteForward: two deletes within 500 ms merge, third past 500 ms splits.
+    let mut fwd = EditBuffer::new();
+    let mut fwd_stack: UndoStack<EditState> = UndoStack::new();
+    record_edit(&mut fwd, &mut fwd_stack, EditKind::Atomic, ms(10), |b| {
+        b.insert_text("12345")
+    })
+    .unwrap();
+    fwd.move_to_start();
+    fwd_stack.close_group();
+    record_edit(
+        &mut fwd,
+        &mut fwd_stack,
+        EditKind::DeleteForward,
+        ms(100),
+        EditBuffer::delete_forward,
+    )
+    .unwrap();
+    record_edit(
+        &mut fwd,
+        &mut fwd_stack,
+        EditKind::DeleteForward,
+        ms(600),
+        EditBuffer::delete_forward,
+    )
+    .unwrap();
+    assert_eq!((text_of(&fwd).as_str(), fwd_stack.undo_len()), ("345", 2));
+    record_edit(
+        &mut fwd,
+        &mut fwd_stack,
+        EditKind::DeleteForward,
+        MonoTime::from_nanos(600_000_000 + UNDO_GROUP_WINDOW_NS + 1),
+        EditBuffer::delete_forward,
+    )
+    .unwrap();
+    assert_eq!((text_of(&fwd).as_str(), fwd_stack.undo_len()), ("45", 3));
+    fwd_stack.undo(|s| fwd.restore(s).map(|_| ())).unwrap();
+    assert_eq!((text_of(&fwd).as_str(), fwd.cursor().index), ("345", 0));
+    fwd_stack.undo(|s| fwd.restore(s).map(|_| ())).unwrap();
+    assert_eq!((text_of(&fwd).as_str(), fwd.cursor().index), ("12345", 0));
+    fwd_stack.redo(|s| fwd.restore(s).map(|_| ())).unwrap();
+    assert_eq!((text_of(&fwd).as_str(), fwd.cursor().index), ("345", 0));
+    fwd_stack.redo(|s| fwd.restore(s).map(|_| ())).unwrap();
+    assert_eq!((text_of(&fwd).as_str(), fwd.cursor().index), ("45", 0));
 }
 
 #[test]

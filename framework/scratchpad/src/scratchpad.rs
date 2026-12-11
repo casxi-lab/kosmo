@@ -96,6 +96,11 @@ impl Scratchpad {
         self.undo.capacity()
     }
 
+    /// Whether the active undo group is currently open for time-window merging.
+    pub const fn is_undo_group_open(&self) -> bool {
+        self.undo.is_group_open()
+    }
+
     /// Closes the active undo grouping window (for example on focus loss or
     /// an explicit boundary) so the next edit opens a fresh undo step.
     pub fn close_undo_group(&mut self) {
@@ -393,15 +398,17 @@ impl Scratchpad {
     /// history held [`MAX_HISTORY_ENTRIES`] entries, the oldest is evicted
     /// first. The job of an evicted entry is not cancelled: its terminal
     /// state, when it is delivered, counts toward the discard count.
-    /// Accepting returns `id`.
+    /// Accepting also commits and clears the current line's local undo/redo
+    /// stack, leaving submitted history entries immutable; it returns `id`.
     ///
-    /// When the job layer refused the submission, nothing changes, and the
-    /// refusal comes back as [`NotAccepted::Refused`]. Nothing changes
-    /// either for an identity that does not come after the latest one,
-    /// which another job layer or a second answer would give, as
-    /// [`NotAccepted::NotAfterLatest`]: the job layer did accept that job,
-    /// and unless it is the job of an entry already, the caller cancels it
-    /// or takes its terminal state without delivering it here.
+    /// When the job layer refused the submission, nothing changes (including
+    /// the local undo/redo stack), and the refusal comes back as
+    /// [`NotAccepted::Refused`]. Nothing changes either for an identity that
+    /// does not come after the latest one, which another job layer or a second
+    /// answer would give, as [`NotAccepted::NotAfterLatest`]: the job layer
+    /// did accept that job, and unless it is the job of an entry already, the
+    /// caller cancels it or takes its terminal state without delivering it
+    /// here.
     pub fn accept(
         &mut self,
         pending: Pending,

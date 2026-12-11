@@ -402,9 +402,69 @@ mod tests {
             Ok(UndoOutcome::Empty)
         );
 
+        // Undo one step so both undo and redo queues are non-empty, then commit.
+        stack
+            .undo(|&s| -> Result<(), ()> {
+                val = s;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!((val, stack.undo_len(), stack.redo_len()), (1, 1, 1));
+
         stack.commit();
         assert_eq!((stack.undo_len(), stack.redo_len()), (0, 0));
         assert!(!stack.is_group_open());
+    }
+
+    #[test]
+    fn undo_and_redo_close_active_group_for_subsequent_mergeable_edits() {
+        let mut stack = UndoStack::new();
+        stack.record(0, 1, EditKind::InsertChar, ms(10));
+        stack.record(1, 2, EditKind::InsertChar, ms(20));
+        assert_eq!(stack.undo_len(), 1);
+        assert!(stack.is_group_open());
+
+        // Second group beyond 500 ms.
+        stack.record(2, 3, EditKind::InsertChar, ms(600));
+        assert_eq!(stack.undo_len(), 2);
+        assert!(stack.is_group_open());
+
+        // Undo closes the active group; a mergeable edit within 500 ms starts a new group.
+        let mut val = 3;
+        assert_eq!(
+            stack.undo(|&s| -> Result<(), ()> {
+                val = s;
+                Ok(())
+            }),
+            Ok(UndoOutcome::Applied)
+        );
+        assert_eq!((val, stack.undo_len(), stack.redo_len()), (2, 1, 1));
+        assert!(!stack.is_group_open());
+
+        stack.record(2, 4, EditKind::InsertChar, ms(610));
+        assert_eq!((stack.undo_len(), stack.redo_len()), (2, 0));
+
+        // Undo and redo back; redo also closes the active group so a mergeable edit
+        // within 500 ms opens a third group instead of merging into group 2.
+        assert_eq!(
+            stack.undo(|&s| -> Result<(), ()> {
+                val = s;
+                Ok(())
+            }),
+            Ok(UndoOutcome::Applied)
+        );
+        assert_eq!(
+            stack.redo(|&s| -> Result<(), ()> {
+                val = s;
+                Ok(())
+            }),
+            Ok(UndoOutcome::Applied)
+        );
+        assert_eq!((val, stack.undo_len(), stack.redo_len()), (4, 2, 0));
+        assert!(!stack.is_group_open());
+
+        stack.record(4, 5, EditKind::InsertChar, ms(620));
+        assert_eq!(stack.undo_len(), 3);
     }
 
     #[test]

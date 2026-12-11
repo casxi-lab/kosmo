@@ -71,7 +71,7 @@ fn setup_job_before_and_after_undo() -> Checked<StaleJobFixture> {
     assert_eq!(v1.source.get(), 1);
 
     let plan1 = Plan::new()
-        .request(report(&value_line(v1.source.get(), "3"), v1))
+        .request(report(&value_line(v1.source.get(), "3 (before undo)"), v1))
         .gate(Gate::Finished, Release::Manual);
     let job1 = jobs.submit(&mut pad, Operation::Eval, "", plan1)?;
 
@@ -89,7 +89,7 @@ fn setup_job_before_and_after_undo() -> Checked<StaleJobFixture> {
     assert_eq!(v3.source.get(), 3);
 
     let plan2 = Plan::new()
-        .request(report(&value_line(v3.source.get(), "3"), v3))
+        .request(report(&value_line(v3.source.get(), "3 (after undo)"), v3))
         .gate(Gate::Finished, Release::Manual);
     let job2 = jobs.submit(&mut pad, Operation::Eval, "", plan2)?;
 
@@ -123,6 +123,7 @@ fn job_submitted_before_undo_arriving_early_stays_stale() -> Checked {
         Shown::Empty
     );
     assert_eq!(pad.line(), &line_before);
+    assert_eq!((pad.undo_len(), pad.redo_len()), (0, 0));
 
     // Job 2 (submitted after undo at v3) arrives next and becomes current.
     jobs.release(1);
@@ -143,9 +144,10 @@ fn job_submitted_before_undo_arriving_early_stays_stale() -> Checked {
     assert_eq!(slot_del2.judgement, Judgement::Current);
     assert_eq!(
         slot.shown(pad.versions(), pad.latest().as_ref()),
-        Shown::Current(&"3".to_string())
+        Shown::Current(&"3 (after undo)".to_string())
     );
     assert_eq!(pad.line(), &line_before);
+    assert_eq!((pad.undo_len(), pad.redo_len()), (0, 0));
     Ok(())
 }
 
@@ -172,7 +174,7 @@ fn job_submitted_before_undo_arriving_late_does_not_replace_current_result() -> 
     assert_eq!(slot_del2.judgement, Judgement::Current);
     assert_eq!(
         slot.shown(pad.versions(), pad.latest().as_ref()),
-        Shown::Current(&"3".to_string())
+        Shown::Current(&"3 (after undo)".to_string())
     );
 
     // Job 1 (submitted before undo at v1) arrives LATE: goes only to history entry 1,
@@ -195,10 +197,11 @@ fn job_submitted_before_undo_arriving_late_does_not_replace_current_result() -> 
     assert_eq!(slot_del1.judgement, Judgement::Stale);
     assert_eq!(
         slot.shown(pad.versions(), pad.latest().as_ref()),
-        Shown::Current(&"3".to_string())
+        Shown::Current(&"3 (after undo)".to_string())
     );
     assert!(pad.entry(job1).is_some());
     assert_eq!(pad.line(), &line_before);
+    assert_eq!((pad.undo_len(), pad.redo_len()), (0, 0));
     Ok(())
 }
 
@@ -227,8 +230,14 @@ fn accepted_submission_commits_local_undo_while_rejected_submissions_keep_it() -
     );
     assert_eq!(pad.undo_len(), 2);
 
-    // Accepted submission commits and clears the local undo/redo stack, and leaves
+    // Accepted submission commits and clears both undo and redo queues, and leaves
     // the submitted history entry immutable against subsequent edits and undos.
+    pad.insert_text_at("+9", ms(1200))?;
+    assert_eq!(pad.undo()?, UndoOutcome::Applied);
+    assert_eq!(
+        (text(&pad).as_str(), pad.undo_len(), pad.redo_len()),
+        ("1+2", 2, 1)
+    );
     let v = pad.versions();
     let job_id = jobs.submit(
         &mut pad,
@@ -238,6 +247,7 @@ fn accepted_submission_commits_local_undo_while_rejected_submissions_keep_it() -
     )?;
     assert_eq!((pad.undo_len(), pad.redo_len()), (0, 0));
     assert_eq!(pad.undo()?, UndoOutcome::Empty);
+    assert_eq!(pad.redo()?, UndoOutcome::Empty);
     assert_eq!(pad.history().len(), 1);
     let submitted_snapshot = pad.entry(job_id).unwrap().input().clone();
 
@@ -309,5 +319,38 @@ fn separate_scratchpad_instances_keep_isolated_undo_stacks_and_history() -> Chec
         }
         .source
     );
+    Ok(())
+}
+
+#[test]
+fn scratchpad_moves_and_close_undo_group_break_merging_without_pushing() -> Checked {
+    let boundaries: [fn(&mut Scratchpad); 8] = [
+        Scratchpad::move_left,
+        Scratchpad::move_right,
+        Scratchpad::move_to_start,
+        Scratchpad::move_to_end,
+        Scratchpad::extend_left,
+        Scratchpad::extend_right,
+        Scratchpad::select_all,
+        Scratchpad::close_undo_group,
+    ];
+
+    for boundary in boundaries {
+        let mut pad = Scratchpad::new();
+        pad.insert_char_at('a', ms(10))?;
+        pad.insert_char_at('b', ms(20))?;
+        assert_eq!(pad.undo_len(), 1);
+        assert!(pad.is_undo_group_open());
+        let v_before = pad.versions();
+
+        boundary(&mut pad);
+        assert!(!pad.is_undo_group_open());
+        assert_eq!(pad.versions(), v_before);
+        assert_eq!(pad.undo_len(), 1);
+
+        // Next character within 500 ms opens a second undo group.
+        pad.insert_char_at('c', ms(30))?;
+        assert_eq!(pad.undo_len(), 2);
+    }
     Ok(())
 }
