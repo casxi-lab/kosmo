@@ -1430,11 +1430,12 @@ for whoever builds them.
   `Idle`.
 - `ClipboardPort` (planned for 0.2) uses immutable value snapshots
   (`ClipboardSnapshot` and `ClipboardData`) matching the display server's
-  eager-snapshot clipboard model, with fixed bounds
-  `MAX_CLIPBOARD_BYTES = 4_096`, `MAX_CLIPBOARD_TYPES = 8` and
-  `MAX_CLIPBOARD_TYPE_LEN = 64`. Requests above those bounds return `Exhausted`
-  without changing clipboard state; empty or invalid MIME type strings return
-  `InvalidArgument`; a destroyed surface returns `StaleHandle`; and an empty
+  eager-snapshot clipboard model, gated on the focused surface and a fresh
+  input stamp, with fixed bounds `MAX_CLIPBOARD_BYTES = 4_096`,
+  `MAX_CLIPBOARD_TYPES = 8` and `MAX_CLIPBOARD_TYPE_LEN = 64`. Requests above
+  those bounds return `Exhausted` without changing clipboard state; empty or
+  invalid MIME type strings return `InvalidArgument`; a destroyed surface
+  returns `StaleHandle`; non-focused surfaces are rejected; and an empty
   clipboard or unmatched MIME type returns `Ok(None)`.
 - A buffer is `PixelBufferMut { desc: BufferDesc, bytes: &mut [u8] }`, which
   borrows `&mut self`, so the type ensures that nothing writes to it after
@@ -1589,7 +1590,7 @@ Scripts hold input only:
   on the server crates of `display/`.
 - Reconnection, frame events, clipboard, pop-ups, logical output updates,
   lifecycle and a transport on krepi are not part of the first release. Release
-  0.2 wires frame events and presentation feedback (`FrameCredit`,
+  0.2 (planned) wires frame events and presentation feedback (`FrameCredit`,
   `PresentationFeedback`), eager-snapshot clipboard (`Clipboard`), auxiliary
   surface roles (`Popup`, `AppView` v2 `Dialog`, `Overlay`), logical output
   changes (`Output` → `CapsChanged`) and client reconnection (`Session` v2
@@ -1912,10 +1913,10 @@ and uses integer arithmetic only:
 - a 5-bit or 6-bit component `v` becomes 8 bits as `(v * 255 + m / 2) / m`,
   where `m` is 31 or 63.
 
-Release 0.2 enables `Rgba8Premul` (already present as wire code 1, keeping
-`PixelFormat` at four variants with zero new enum values) as the canonical
-alpha-capable format for translucent client buffers, `kosmo-render` CPU
-rasterization (`u8_pipeline`) and `kosmo-compositor` private copies and
+Release 0.2 (planned) enables `Rgba8Premul` (already present as wire code 1,
+keeping `PixelFormat` at four variants with zero new enum values) as the
+canonical alpha-capable format for translucent client buffers, `kosmo-render`
+CPU rasterization (`u8_pipeline`) and `kosmo-compositor` private copies and
 framebuffers, while keeping `Argb8888Premul` for scan-out and hardware-plane
 conversion:
 
@@ -2338,11 +2339,11 @@ Session:
   for `QuotaExceeded` (1 surfaces, 2 views, 3 buffers, 4 buffer bytes), and 0
   otherwise.
 - `Bind` creates the root object of an interface. In 0.1 (v1) only Seat can be
-  bound among core objects; release 0.2 adds `Clipboard` (13), `Output` (14) and
-  `FrameCredit` (15), while reserved interfaces (`7..=11` and `17`) always reply
-  `Unsupported`. The root objects of extensions are bound the same way. Binding
-  an offered interface that has no root object, such as Buffer, gives
-  `InvalidArgument`.
+  bound among core objects; release 0.2 (planned) adds `Clipboard` (13),
+  `Output` (14) and `FrameCredit` (15), while reserved interfaces (`7..=11` and
+  `17`) always reply `Unsupported`. The root objects of extensions are bound the
+  same way. Binding an offered interface that has no root object, such as
+  Buffer, gives `InvalidArgument`.
 - `Ping` serials strictly increase within a session, and a `Pong` must answer a
   serial that was sent and not yet answered, or it is a state violation. The
   protocol gives only this mechanism: when the server probes, how long it waits
@@ -2549,8 +2550,10 @@ only from calls, and a client always learns them synchronously.
    among its arguments, but no segment contains another, so nesting is one
    level. Each count has a bound in the message definition, and the decoder
    compares the count with it before it computes the length, so the length
-   cannot overflow. v0 has two segments, the damage of `Commit` and the
-   interface table of `Welcome`, and no byte strings or strings.
+   cannot overflow. In 0.1 (v1), v0 has two segments, the damage of `Commit` and
+   the interface table of `Welcome`, and no byte strings or strings; release 0.2
+   (planned) adds bounded UTF-8 string and byte-string segments for `Clipboard`
+   (13).
 4. **One encoding.** Reading every argument of the definition from the start
    must end exactly at the end of the frame: ending early is `Truncated`, bytes
    left over are `TooLong`, and so is a count above its bound. Padding and the
@@ -2800,7 +2803,7 @@ shell-extension rows (status "shell extension v0 (provisional)") are:
 | Buffer | 2 | `wl_buffer`, through `wl_shm` or dma-buf | Exactly one `Released` for each commit, while a Wayland compositor may read the pixels at any time after a commit until it releases the buffer; formats map to DRM fourcc codes | Medium |
 | Surface | 3 | `wl_surface` | Content and damage come in one `Commit` with a sequence number, where Wayland has separate attach, damage and commit requests | Low |
 | AppView | 4 | `xdg_toplevel` | Position and size come only from the window policy; no configuration acknowledgement in the first release | Low |
-| Seat | 5 | `wl_seat` | One logical seat per session; v0 reports no capabilities | Medium |
+| Seat | 5 | `wl_seat` | One logical seat per session; `Seat` v1 reports no capabilities (`Seat` v2, planned for 0.2, adds `Capabilities`) | Medium |
 | Keyboard | 6 | `wl_keyboard` | The server delivers the physical usage and the key meaning and sends no key map, and it produces repeats itself; a compatibility service generates XKB key maps for Linux programs | Medium |
 | ShellManager | 0x0100 (256) | `zwlr_layer_shell_v1` and `ext-foreign-toplevel-list-v1` | Offered only to the singleton privileged shell session; combines shell-surface creation, view-lifecycle notifications, activation requests, and foreground stop forwarding over reserved event slots without exposing raw peer credentials | Medium |
 | ShellSurface | 0x0101 (257) | `zwlr_layer_surface_v1` | Restricted to the `Shell` layer (rejecting `Trusted` and non-shell layers with `PermissionDenied` without closing the session), with explicit pixel-coordinate placement and reserved `Configure` events | Low |
@@ -3701,20 +3704,20 @@ carries.
 2. **Frames and capabilities.** Both ends carry byte frames without decoding
    them. A transport keeps message boundaries: one message is one frame, whose
    length bound is a constructor argument (`MAX_FRAME = 512` for `Session` v1,
-   raised to `MAX_FRAME_V2 = 8_192` for `Session` v2 in 0.2); a received frame
-   is copied into the caller's private buffer before it is handed over. Memory
-   objects never enter frames; they are attached to calls, as the associated
-   type `Memory` of both ends. The signatures thus do not depend on the types of
-   `kosmo-proto`, and changes of the protocol's object model do not change the
-   port.
+   raised to `MAX_FRAME_V2 = 8_192` for `Session` v2, planned for 0.2); a
+   received frame is copied into the caller's private buffer before it is handed
+   over. Memory objects never enter frames; they are attached to calls, as the
+   associated type `Memory` of both ends. The signatures thus do not depend on
+   the types of `kosmo-proto`, and changes of the protocol's object model do not
+   change the port.
 3. **Client end.** A value is the connection of one session; connecting is
-   construction, not a method of the trait. Release 0.2 keeps `ClientTransport`
-   and its 6 methods unchanged (alongside `DisplayDevice`, `InputDevice` and
-   `StopPort`): client reconnection constructs a fresh transport connection
-   through a reconnect factory closure outside the trait (such as
-   `FnMut() -> Result<T, TransportError>`, with in-process tests supplying a new
-   loopback channel from the factory) and completes the `Session` v2 reconnect
-   handshake.
+   construction, not a method of the trait. Release 0.2 (planned) keeps
+   `ClientTransport` and its 6 methods unchanged (alongside `DisplayDevice`,
+   `InputDevice` and `StopPort`): client reconnection constructs a fresh
+   transport connection through a reconnect factory closure outside the trait
+   (such as `FnMut() -> Result<T, TransportError>`, with in-process tests
+   supplying a new loopback channel from the factory) and completes the
+   `Session` v2 reconnect handshake.
 
    | Method (sketch) | What it does |
    | --- | --- |
