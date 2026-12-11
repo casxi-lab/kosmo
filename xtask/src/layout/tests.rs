@@ -477,9 +477,24 @@ fn this_repository_rejects_a_pure_core_dependency_on_provisional_kosmo_proto() {
     );
 }
 
+fn repository_version(tree: &Tree) -> String {
+    let manifest = tree
+        .text("desktop/Cargo.toml")
+        .expect("desktop/Cargo.toml exists");
+    let table: Table = toml::from_str(manifest).expect("desktop/Cargo.toml parses as TOML");
+    table
+        .get("workspace")
+        .and_then(|v| v.get("package"))
+        .and_then(|v| v.get("version"))
+        .and_then(Value::as_str)
+        .expect("desktop/Cargo.toml sets [workspace.package].version")
+        .to_string()
+}
+
 #[test]
 fn this_repository_rejects_kosmo_client_depending_on_kosmo_compositor() {
     let mut tree = Tree::load(&repo::root()).expect("the repository is a Git working copy");
+    let version = repository_version(&tree);
     let mut client_manifest = tree
         .text("framework/client/Cargo.toml")
         .expect("framework/client/Cargo.toml exists")
@@ -499,8 +514,10 @@ fn this_repository_rejects_kosmo_client_depending_on_kosmo_compositor() {
         .to_string();
     replace(
         &mut framework_root,
-        "kosmo-types = { path = \"../display/types\", version = \"=0.1.0\" }\n",
-        "kosmo-compositor = { path = \"../display/compositor\", version = \"=0.1.0\" }\nkosmo-types = { path = \"../display/types\", version = \"=0.1.0\" }\n",
+        &format!("kosmo-types = {{ path = \"../display/types\", version = \"={version}\" }}\n"),
+        &format!(
+            "kosmo-compositor = {{ path = \"../display/compositor\", version = \"={version}\" }}\nkosmo-types = {{ path = \"../display/types\", version = \"={version}\" }}\n"
+        ),
     );
     tree.insert(
         "framework/Cargo.toml",
@@ -521,6 +538,7 @@ fn this_repository_rejects_kosmo_shell_depending_on_kosmo_server() {
         ("kosmo-wm", "../display/wm"),
     ] {
         let mut tree = Tree::load(&repo::root()).expect("the repository is a Git working copy");
+        let version = repository_version(&tree);
         let mut shell_manifest = tree
             .text("desktop/shell/Cargo.toml")
             .expect("desktop/shell/Cargo.toml exists")
@@ -540,9 +558,9 @@ fn this_repository_rejects_kosmo_shell_depending_on_kosmo_server() {
             .to_string();
         replace(
             &mut desktop_root,
-            "kosmo-sdk = { path = \"../framework/sdk\", version = \"=0.1.0\" }\n",
+            &format!("kosmo-sdk = {{ path = \"../framework/sdk\", version = \"={version}\" }}\n"),
             &format!(
-                "kosmo-sdk = {{ path = \"../framework/sdk\", version = \"=0.1.0\" }}\n{dep_name} = {{ path = \"{dep_path}\", version = \"=0.1.0\" }}\n"
+                "kosmo-sdk = {{ path = \"../framework/sdk\", version = \"={version}\" }}\n{dep_name} = {{ path = \"{dep_path}\", version = \"={version}\" }}\n"
             ),
         );
         tree.insert(
