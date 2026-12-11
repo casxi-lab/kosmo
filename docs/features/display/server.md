@@ -259,7 +259,8 @@ Tests live in `display/server/src/` (unit tests), `display/server/tests/`
 `d3_loop_and_handover.rs`, `d4_shell_extension.rs`),
 `display/server-headless/src/` (unit tests), and
 `display/server-headless/tests/` (`d2_wm_substitution.rs`,
-`d3_headless_conformance.rs`, `d4_headless_fairness.rs`):
+`d3_headless_conformance.rs`, `d4_headless_fairness.rs`,
+`quota_and_flood.rs`):
 
 1. **Sessions, roles, and quotas:** server-assigned authenticated peer roles,
    singleton shell-role slot, restricted unknown-peer fallback, per-session
@@ -308,3 +309,28 @@ Tests live in `display/server/src/` (unit tests), `display/server/tests/`
    transitions, keyboard routing, shell notifications, and composited scanout
    pixel digests without modifying server core behavior. Tests:
    `display/server-headless/tests/d2_wm_substitution.rs`.
+9. **Per-client bounded queues, round-robin fairness, flood rejection, and
+   killed-client cleanup:**
+   - Each session runs with bounded inbound (`C_R = 64` queued frames) and
+     outbound (`C_E = 64` ordinary + `R = 34` reserved slots) queues; Priority 2
+     rotates across connections with a persistent cursor and a per-round cap of
+     `REQ_PER_ROUND = 8` frames per connection, so a peer with `q` queued
+     requests finishes within `ceil(q / 8)` rounds (`ceil(q / 8) + 1` on
+     mid-round arrival) while Priority-1 input preempts within the first round
+     regardless of competing flooding peers.
+   - Five flood negative-test groups exercise at-limit and over-limit request
+     queues, commit and session resource quotas, oversized, over-limit damage,
+     and trailing-padded frames, outbound overflow (dropping ordinary events,
+     emitting `Keyboard.Overflow`, preserving must-deliver reserved events,
+     keeping the session open, and recovering on drain), and protocol invariance
+     (zero new wire error codes across the 15-code error table and zero changes
+     to the 8-interface, 34-message wire protocol).
+   - When a client exits or is killed, the server revokes and unmaps its shared
+     memory and closes its host connection, reclaims all session, object,
+     surface, view, focus, and singleton shell metadata, and returns tracked
+     server memory (private copies, staging buffers, closed session slots, and
+     transport queues) to baseline with zero monotonic growth across repeated
+     connect-and-kill cycles.
+   - Tests: `display/server-headless/tests/quota_and_flood.rs` and
+     `display/server-headless/src/host_mmap.rs`:
+     `killed_client_unmaps_shared_memory_and_closes_host_connection`.

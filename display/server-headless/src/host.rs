@@ -726,7 +726,7 @@ pub struct HeadlessSessionTransport {
     accepts: VecDeque<Accepted>,
     ended: VecDeque<ConnId>,
     conns: BTreeMap<ConnId, ConnState>,
-    live_memories: BTreeSet<u64>,
+    live_memories: BTreeMap<u64, usize>,
     faulted_memories: BTreeSet<u64>,
     next_conn_id: u64,
     next_mem_id: u64,
@@ -753,7 +753,7 @@ impl HeadlessSessionTransport {
             accepts: VecDeque::new(),
             ended: VecDeque::new(),
             conns: BTreeMap::new(),
-            live_memories: BTreeSet::new(),
+            live_memories: BTreeMap::new(),
             faulted_memories: BTreeSet::new(),
             next_conn_id: 1,
             next_mem_id: 1,
@@ -808,7 +808,7 @@ impl HeadlessSessionTransport {
         let mem = memory.map(|bytes| {
             let id = self.next_mem_id;
             self.next_mem_id = self.next_mem_id.saturating_add(1);
-            self.live_memories.insert(id);
+            self.live_memories.insert(id, bytes.len());
             HeadlessMemory {
                 id,
                 bytes: bytes.to_vec(),
@@ -860,6 +860,11 @@ impl HeadlessSessionTransport {
     /// Number of client memory objects not yet released via [`SessionTransport::drop_memory`].
     pub fn live_memory_count(&self) -> usize {
         self.live_memories.len()
+    }
+
+    /// Total byte length of live client memory objects not yet released.
+    pub fn live_memory_bytes(&self) -> usize {
+        self.live_memories.values().copied().sum()
     }
 
     /// Number of unread outbound events currently buffered for `conn`.
