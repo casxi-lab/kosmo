@@ -84,7 +84,12 @@ impl<A: App> Control<A> for GroupBox {
     fn draw(&self, cx: &mut DrawContext<'_, State>) {
         let rect = Rect::new(Point::default(), cx.size());
         cx.fill_rounded_rect(rect, SizeToken::CornerRadius, ColorToken::Surface);
-        cx.stroke_rect(rect, SizeToken::BorderWidth, ColorToken::Border);
+        cx.stroke_rounded_rect(
+            rect,
+            SizeToken::CornerRadius,
+            SizeToken::BorderWidth,
+            ColorToken::Border,
+        );
         let pad = cx.space(self.padding);
         if let Some(text) = cx.text() {
             let color = cx.color(text.color);

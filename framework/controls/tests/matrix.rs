@@ -253,6 +253,13 @@ fn sixteen_cell_font_tier_and_container_matrix_is_overflow_free() -> Checked {
                         "{name} ({contrast:?}, {tier:?}, {width}x{height}) root overflowed: {:?}",
                         root.overflow
                     );
+                    for laid_box in laid.boxes() {
+                        assert!(
+                            !laid_box.overflow.x,
+                            "{name} ({contrast:?}, {tier:?}, {width}x{height}) box {:?} overflowed horizontally",
+                            laid_box.widget
+                        );
+                    }
                     if let Some(path) = scroll_path {
                         let scroll_id = ran.control(path)?;
                         let scroll_box = laid

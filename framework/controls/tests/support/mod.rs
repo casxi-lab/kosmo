@@ -8,8 +8,8 @@
 //! The scenes, each the view of a surface of [`WIDTH`] × [`HEIGHT`]
 //! pixels unless it names another size:
 //!
-//! - `button`: on 180 × 60 pixels, a row of a focused default "OK" button
-//!   and a cancel "Cancel" button;
+//! - `button`: on 180 × 84 pixels, two rows exercising focused default "OK",
+//!   cancel "Cancel", standard "Reset" and disabled "Clear" buttons;
 //! - `fixed-box`: a column of "History" and a 2-line fixed-height box
 //!   wrapping a vertical scroll view over six items;
 //! - `flex`: a vertical flex container with fixed "History" and a weighted

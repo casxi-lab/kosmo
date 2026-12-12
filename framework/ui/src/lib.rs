@@ -152,9 +152,9 @@
 //! presentation states, the constraint, a table of design tokens and the
 //! text metrics of a font set. Each control gives a [`Node`] through
 //! [`Control::layout`]: a [`Row`], a [`Column`], a [`Grid`], a [`Flex`], a
-//! [`FixedHeight`] or a [`Scroll`] container, which lays out the control's
-//! children, a [`Text`] leaf, a fixed-size leaf, or by default an empty
-//! leaf. A parent passes each child the smallest and the largest size it
+//! [`FixedHeight`], a [`Scroll`] or a [`Frame`] container, which lays out the
+//! control's children, a [`Band`], a [`Text`] leaf, a fixed-size leaf, or by
+//! default an empty leaf. A parent passes each child the smallest and the largest size it
 //! may take, the child reports its size and an optional baseline, and the
 //! parent places it; rows can align their children by baseline. A box whose
 //! natural size exceeds its largest size takes the largest size and marks
@@ -181,6 +181,12 @@
 //! colours meeting WCAG 2.2 contrast thresholds. Controls draw with token
 //! values from [`DrawContext`], and the drawing pass refuses any colour or
 //! glyph size outside the round's token table with [`PaintError::Untokened`].
+//!
+//! Static shell localization lives alongside layout and tokens: [`Catalog`]
+//! parses compiled-in `.msg` catalogs addressed by [`MessageId`], validates
+//! key and placeholder parity across locales, generates deterministic
+//! pseudo-localized (`qps-ploc`) strings via [`pseudo_localize`], and pairs
+//! each [`Locale`] with compiled-in [`LocaleData`] without runtime file I/O.
 
 #![forbid(unsafe_code)]
 

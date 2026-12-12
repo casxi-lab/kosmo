@@ -163,6 +163,11 @@ impl<A: App> Control<A> for ProgressIndicator {
                 }
             }
         }
-        cx.stroke_rect(rect, SizeToken::BorderWidth, ColorToken::Border);
+        cx.stroke_rounded_rect(
+            rect,
+            SizeToken::CornerRadius,
+            SizeToken::BorderWidth,
+            ColorToken::Border,
+        );
     }
 }

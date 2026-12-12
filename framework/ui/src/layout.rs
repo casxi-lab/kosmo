@@ -653,9 +653,10 @@ pub struct TreeBox {
     pub scroll: Point,
     /// Which axes overflow.
     pub overflow: Overflow,
-    /// Whether the control draws: true for text and fixed-size leaves.
+    /// Whether the control draws: true for text, fixed-size, band and frame
+    /// nodes.
     pub draws: bool,
-    /// The laid-out text of a text leaf.
+    /// The laid-out text of a text leaf or titled frame.
     pub text: Option<LaidText>,
 }
 
@@ -1952,9 +1953,22 @@ impl<A: App> Pass<'_, '_, A> {
     }
 
     /// Computes a one-dimensional painted [`Band`] under `constraint`.
+    ///
+    /// When the main axis is bounded, the band fills the available span; when
+    /// the main axis is unbounded (for example inside a scrolling container or
+    /// an unconstrained lane), it falls back to the token body line height so
+    /// it stays finite and never expands to [`MAX_LAYOUT_INPUT`].
     fn band(&self, constraint: Constraint, band: Band) -> Result<Laid, LayoutError> {
+        const UNBOUNDED_THRESHOLD: i32 = MAX_LAYOUT_INPUT.units() / 2;
         let thickness = self.tokens.size(band.thickness);
-        let along = main(constraint.max, band.axis);
+        let max_along = main(constraint.max, band.axis);
+        let along = if max_along.units() >= UNBOUNDED_THRESHOLD {
+            self.tokens
+                .line_height(FontSize::Body)
+                .ok_or(LayoutError::Overflow)?
+        } else {
+            max_along
+        };
         let natural = size(band.axis, along, thickness)?;
         Laid::leaf(natural, constraint, true)
     }

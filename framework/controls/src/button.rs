@@ -18,7 +18,7 @@ pub enum ButtonKind {
     Standard,
     /// Primary default action button on an accent fill.
     Default,
-    /// Cancel action button on a surface fill.
+    /// Secondary cancel action button on a background fill with secondary text.
     Cancel,
 }
 
@@ -111,18 +111,24 @@ impl Button {
     const fn text_color(&self) -> ColorToken {
         if self.disabled {
             ColorToken::TextDisabled
-        } else if matches!(self.kind, ButtonKind::Default) {
-            ColorToken::AccentText
         } else {
-            ColorToken::Text
+            match self.kind {
+                ButtonKind::Default => ColorToken::AccentText,
+                ButtonKind::Cancel => ColorToken::TextSecondary,
+                ButtonKind::Standard => ColorToken::Text,
+            }
         }
     }
 
     const fn background_color(&self) -> ColorToken {
-        if !self.disabled && matches!(self.kind, ButtonKind::Default) {
-            ColorToken::Accent
-        } else {
+        if self.disabled {
             ColorToken::Surface
+        } else {
+            match self.kind {
+                ButtonKind::Default => ColorToken::Accent,
+                ButtonKind::Cancel => ColorToken::Background,
+                ButtonKind::Standard => ColorToken::Surface,
+            }
         }
     }
 
@@ -159,9 +165,29 @@ impl<A: App> Control<A> for Button {
         let rect = Rect::new(Point::default(), cx.size());
         cx.fill_rounded_rect(rect, SizeToken::CornerRadius, self.background_color());
         if self.focused && !self.disabled {
-            cx.stroke_rect(rect, SizeToken::FocusRingWidth, ColorToken::FocusRing);
+            cx.stroke_rounded_rect(
+                rect,
+                SizeToken::CornerRadius,
+                SizeToken::FocusRingWidth,
+                ColorToken::FocusRing,
+            );
+            if matches!(self.kind, ButtonKind::Default)
+                && let Some(inner) = cx.inset_rect(rect, SizeToken::FocusRingWidth)
+            {
+                cx.stroke_rounded_rect(
+                    inner,
+                    SizeToken::CornerRadius,
+                    SizeToken::BorderWidth,
+                    ColorToken::AccentText,
+                );
+            }
         } else {
-            cx.stroke_rect(rect, SizeToken::BorderWidth, self.border_color());
+            cx.stroke_rounded_rect(
+                rect,
+                SizeToken::CornerRadius,
+                SizeToken::BorderWidth,
+                self.border_color(),
+            );
         }
         let pad = cx.space(Space::S);
         if let Some(text) = cx.text() {

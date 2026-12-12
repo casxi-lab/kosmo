@@ -336,6 +336,16 @@ pub enum L10nError {
         /// Sorted placeholder names found in the target catalog.
         found: Vec<String>,
     },
+    /// The plural structure or selector variable for `key` differs from the
+    /// reference catalog.
+    PluralMismatch {
+        /// The message key.
+        key: String,
+        /// Selector variable expected by the reference catalog (`None` if plain).
+        expected_var: Option<String>,
+        /// Selector variable found in the target catalog (`None` if plain).
+        found_var: Option<String>,
+    },
     /// Formatting a message lacked a required placeholder argument.
     MissingArgument {
         /// The message key.
@@ -363,6 +373,14 @@ impl fmt::Display for L10nError {
             } => write!(
                 f,
                 "placeholder mismatch for `{key}`: expected {expected:?}, found {found:?}"
+            ),
+            L10nError::PluralMismatch {
+                key,
+                expected_var,
+                found_var,
+            } => write!(
+                f,
+                "plural structure mismatch for `{key}`: expected {expected_var:?}, found {found_var:?}"
             ),
             L10nError::MissingArgument { key, name } => {
                 write!(f, "missing argument `{name}` for message `{key}`")
@@ -398,7 +416,10 @@ impl Catalog {
                 return Err(L10nError::Syntax { line: line_no });
             };
             let key = raw_key.trim();
-            if key.is_empty() || raw_val.is_empty() {
+            if key.is_empty() || raw_val.trim().is_empty() {
+                return Err(L10nError::Syntax { line: line_no });
+            }
+            if validate_template_shape(raw_val).is_err() {
                 return Err(L10nError::Syntax { line: line_no });
             }
             if entries
@@ -472,13 +493,36 @@ impl Catalog {
             let Some(tgt_tmpl) = target.entries.get(key) else {
                 return Err(L10nError::MissingKey { key: key.clone() });
             };
-            let expected = extract_placeholders(ref_tmpl);
-            let found = extract_placeholders(tgt_tmpl);
-            if expected != found {
+            let ref_shape =
+                validate_template_shape(ref_tmpl).map_err(|()| L10nError::Syntax { line: 0 })?;
+            let tgt_shape =
+                validate_template_shape(tgt_tmpl).map_err(|()| L10nError::Syntax { line: 0 })?;
+            if let Some(id) = MessageId::from_key(key) {
+                let schema_expected: BTreeSet<String> = id
+                    .expected_placeholders()
+                    .iter()
+                    .map(|name| (*name).to_string())
+                    .collect();
+                if ref_shape.placeholders != schema_expected {
+                    return Err(L10nError::PlaceholderMismatch {
+                        key: key.clone(),
+                        expected: schema_expected.into_iter().collect(),
+                        found: ref_shape.placeholders.into_iter().collect(),
+                    });
+                }
+            }
+            if ref_shape.placeholders != tgt_shape.placeholders {
                 return Err(L10nError::PlaceholderMismatch {
                     key: key.clone(),
-                    expected: expected.into_iter().collect(),
-                    found: found.into_iter().collect(),
+                    expected: ref_shape.placeholders.into_iter().collect(),
+                    found: tgt_shape.placeholders.into_iter().collect(),
+                });
+            }
+            if ref_shape.plural_var != tgt_shape.plural_var {
+                return Err(L10nError::PluralMismatch {
+                    key: key.clone(),
+                    expected_var: ref_shape.plural_var,
+                    found_var: tgt_shape.plural_var,
                 });
             }
         }
@@ -530,9 +574,13 @@ impl Catalog {
         all_args.push((count_arg.0, &count_text));
         all_args.extend_from_slice(extra);
         let category = self.data.plural_rule.select(count_arg.1);
-        if let Some((var, one_branch, other_branch)) = parse_plural(template)
-            && var == count_arg.0
-        {
+        if let Ok(Some((var, one_branch, other_branch))) = parse_plural_strict(template) {
+            if var != count_arg.0 {
+                return Err(L10nError::MissingArgument {
+                    key: key.to_string(),
+                    name: var.to_string(),
+                });
+            }
             let chosen = match category {
                 PluralCategory::One => one_branch,
                 PluralCategory::Other => other_branch,
@@ -543,47 +591,86 @@ impl Catalog {
     }
 }
 
-/// Parses a top-level `{var|one:<branch>|other:<branch>}` plural template.
-fn parse_plural(template: &str) -> Option<(&str, &str, &str)> {
-    let inner = template.strip_prefix('{')?.strip_suffix('}')?;
-    let (var, rest) = inner.split_once('|')?;
-    if var.is_empty() || !var.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
-        return None;
-    }
-    let after_one = rest.strip_prefix("one:")?;
-    let (one_branch, other_branch) = after_one.split_once("|other:")?;
-    Some((var, one_branch, other_branch))
+struct TemplateShape {
+    plural_var: Option<String>,
+    placeholders: BTreeSet<String>,
 }
 
-/// Extracts the sorted set of placeholder variable names from `template`.
-fn extract_placeholders(template: &str) -> BTreeSet<String> {
-    let mut names = BTreeSet::new();
-    if let Some((var, one_branch, other_branch)) = parse_plural(template) {
-        names.insert(var.to_string());
-        extract_simple_placeholders(one_branch, &mut names);
-        extract_simple_placeholders(other_branch, &mut names);
-        return names;
-    }
-    extract_simple_placeholders(template, &mut names);
-    names
+fn is_valid_ident(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    let Some(&first) = bytes.first() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == b'_')
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || *b == b'_')
 }
 
-fn extract_simple_placeholders(text: &str, out: &mut BTreeSet<String>) {
+/// Strictly parses a top-level `{var|one:<branch>|other:<branch>}` plural template.
+///
+/// Returns `Ok(None)` for plain templates that do not use plural syntax, `Ok(Some(...))`
+/// for a well-formed plural template, and `Err(())` for malformed plural templates.
+fn parse_plural_strict(template: &str) -> Result<Option<(&str, &str, &str)>, ()> {
+    if !(template.starts_with('{') && template.ends_with('}') && template.contains('|')) {
+        return Ok(None);
+    }
+    let inner = &template[1..template.len() - 1];
+    let (var, rest) = inner.split_once('|').ok_or(())?;
+    if !is_valid_ident(var) {
+        return Err(());
+    }
+    let after_one = rest.strip_prefix("one:").ok_or(())?;
+    let (one_branch, other_branch) = after_one.split_once("|other:").ok_or(())?;
+    if one_branch.contains('|')
+        || other_branch.contains('|')
+        || one_branch.trim().is_empty()
+        || other_branch.trim().is_empty()
+    {
+        return Err(());
+    }
+    Ok(Some((var, one_branch, other_branch)))
+}
+
+/// Validates brace balance, placeholder identifiers, and plural syntax, returning
+/// the extracted template shape.
+fn validate_template_shape(template: &str) -> Result<TemplateShape, ()> {
+    let mut placeholders = BTreeSet::new();
+    if let Some((var, one_branch, other_branch)) = parse_plural_strict(template)? {
+        placeholders.insert(var.to_string());
+        validate_plain_placeholders(one_branch, &mut placeholders)?;
+        validate_plain_placeholders(other_branch, &mut placeholders)?;
+        return Ok(TemplateShape {
+            plural_var: Some(var.to_string()),
+            placeholders,
+        });
+    }
+    validate_plain_placeholders(template, &mut placeholders)?;
+    Ok(TemplateShape {
+        plural_var: None,
+        placeholders,
+    })
+}
+
+fn validate_plain_placeholders(text: &str, out: &mut BTreeSet<String>) -> Result<(), ()> {
     let bytes = text.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'{'
-            && let Some(rel_end) = text[i + 1..].find('}')
-        {
-            let name = &text[i + 1..i + 1 + rel_end];
-            if !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+        match bytes[i] {
+            b'{' => {
+                let rel_end = text[i + 1..].find('}').ok_or(())?;
+                let name = &text[i + 1..i + 1 + rel_end];
+                if name.contains('{') || name.contains('|') || !is_valid_ident(name) {
+                    return Err(());
+                }
                 out.insert(name.to_string());
+                i += rel_end + 2;
             }
-            i += rel_end + 2;
-            continue;
+            b'}' => return Err(()),
+            _ => i += 1,
         }
-        i += 1;
     }
+    Ok(())
 }
 
 fn substitute_placeholders(
@@ -592,26 +679,37 @@ fn substitute_placeholders(
     args: &[(&str, &str)],
 ) -> Result<String, L10nError> {
     let mut out = String::with_capacity(template.len());
-    let mut rest = template;
-    while let Some(open) = rest.find('{') {
-        out.push_str(&rest[..open]);
-        let after_open = &rest[open + 1..];
-        let Some(close) = after_open.find('}') else {
-            out.push('{');
-            rest = after_open;
-            continue;
-        };
-        let name = &after_open[..close];
-        let Some((_, value)) = args.iter().find(|(arg, _)| *arg == name) else {
-            return Err(L10nError::MissingArgument {
-                key: key.to_string(),
-                name: name.to_string(),
-            });
-        };
-        out.push_str(value);
-        rest = &after_open[close + 1..];
+    let bytes = template.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'{' => {
+                let Some(rel_end) = template[i + 1..].find('}') else {
+                    return Err(L10nError::Syntax { line: 0 });
+                };
+                let name = &template[i + 1..i + 1 + rel_end];
+                if name.contains('{') || name.contains('|') || !is_valid_ident(name) {
+                    return Err(L10nError::Syntax { line: 0 });
+                }
+                let Some((_, value)) = args.iter().find(|(arg, _)| *arg == name) else {
+                    return Err(L10nError::MissingArgument {
+                        key: key.to_string(),
+                        name: name.to_string(),
+                    });
+                };
+                out.push_str(value);
+                i += rel_end + 2;
+            }
+            b'}' => return Err(L10nError::Syntax { line: 0 }),
+            _ => {
+                let Some(ch) = template[i..].chars().next() else {
+                    break;
+                };
+                out.push(ch);
+                i += ch.len_utf8();
+            }
+        }
     }
-    out.push_str(rest);
     Ok(out)
 }
 
@@ -620,7 +718,7 @@ fn substitute_placeholders(
 /// fonts, pads visible text by at least 35%, wraps in `[...]`, and preserves
 /// `{placeholder}` and `{var|one:...|other:...}` syntax intact.
 pub fn pseudo_localize(template: &str) -> String {
-    if let Some((var, one_branch, other_branch)) = parse_plural(template) {
+    if let Ok(Some((var, one_branch, other_branch))) = parse_plural_strict(template) {
         return format!(
             "{{{var}|one:{}|other:{}}}",
             pseudo_segment(one_branch),
@@ -723,13 +821,43 @@ mod tests {
         assert_eq!(Catalog::validate(&en, &de), Ok(()));
         assert_eq!(Catalog::validate(&en, &qps), Ok(()));
 
+        assert_eq!(Locale::from_tag("en"), Some(Locale::En));
+        assert_eq!(Locale::from_tag("de"), Some(Locale::De));
+        assert_eq!(Locale::from_tag("qps-ploc"), Some(Locale::QpsPloc));
+        assert_eq!(Locale::from_tag("fr"), None);
+        assert_eq!(en.locale(), Locale::En);
+        assert_eq!(en.raw(MessageId::DialogOk), Some("OK"));
+
+        let simple_expected: [(MessageId, &str, &str); 15] = [
+            (MessageId::CalcWindowTitle, "Calculator", "Rechner"),
+            (MessageId::CalcHistoryTitle, "History", "Verlauf"),
+            (MessageId::CalcInputLabel, "Input", "Eingabe"),
+            (MessageId::CalcResultLabel, "Result", "Ergebnis"),
+            (MessageId::CalcResultStale, "Stale", "Veraltet"),
+            (MessageId::CalcStatusRunning, "Running", "Wird ausgeführt"),
+            (MessageId::CalcStatusCancelled, "Cancelled", "Abgebrochen"),
+            (MessageId::CmdEvaluate, "Evaluate", "Berechnen"),
+            (MessageId::CmdCancel, "Cancel", "Abbrechen"),
+            (MessageId::CmdUndo, "Undo", "Rückgängig"),
+            (MessageId::CmdRedo, "Redo", "Wiederholen"),
+            (MessageId::DialogOk, "OK", "OK"),
+            (MessageId::DialogClose, "Close", "Schließen"),
+            (MessageId::ShellStop, "Stop", "Stopp"),
+            (MessageId::ShellSwitch, "Switch", "Wechseln"),
+        ];
+        for (id, want_en, want_de) in simple_expected {
+            assert_eq!(id.expected_placeholders(), &[] as &[&str]);
+            assert_eq!(en.format(id, &[]), Ok(want_en.to_string()));
+            assert_eq!(de.format(id, &[]), Ok(want_de.to_string()));
+        }
+
         assert_eq!(
-            en.format(MessageId::CalcWindowTitle, &[]),
-            Ok("Calculator".to_string())
+            MessageId::CalcHistoryCount.expected_placeholders(),
+            &["count"]
         );
         assert_eq!(
-            de.format(MessageId::CalcWindowTitle, &[]),
-            Ok("Rechner".to_string())
+            en.format_count(MessageId::CalcHistoryCount, ("count", 0), &[]),
+            Ok("0 entries".to_string())
         );
         assert_eq!(
             en.format_count(MessageId::CalcHistoryCount, ("count", 1), &[]),
@@ -740,12 +868,21 @@ mod tests {
             Ok("5 entries".to_string())
         );
         assert_eq!(
+            de.format_count(MessageId::CalcHistoryCount, ("count", 0), &[]),
+            Ok("0 Einträge".to_string())
+        );
+        assert_eq!(
             de.format_count(MessageId::CalcHistoryCount, ("count", 1), &[]),
             Ok("1 Eintrag".to_string())
         );
         assert_eq!(
             de.format_count(MessageId::CalcHistoryCount, ("count", 5), &[]),
             Ok("5 Einträge".to_string())
+        );
+
+        assert_eq!(
+            MessageId::ProgressPercent.expected_placeholders(),
+            &["percent"]
         );
         assert_eq!(
             en.format(MessageId::ProgressPercent, &[("percent", "42")]),
@@ -754,6 +891,11 @@ mod tests {
         assert_eq!(
             de.format(MessageId::ProgressPercent, &[("percent", "42")]),
             Ok("42 %".to_string())
+        );
+
+        assert_eq!(
+            MessageId::ProgressStep.expected_placeholders(),
+            &["current", "total"]
         );
         assert_eq!(
             en.format(MessageId::ProgressStep, &[("current", "2"), ("total", "5")]),
@@ -814,39 +956,188 @@ mod tests {
     }
 
     #[test]
+    fn negative_malformed_braces_syntax_and_duplicate_keys_fail_parsing() {
+        let bad_lines = [
+            "dialog.ok",
+            " = OK",
+            "dialog.ok = ",
+            "dialog.ok =    ",
+            "calc.window_title = Calculator {unclosed",
+            "calc.window_title = Calculator }",
+            "calc.window_title = Calculator {}",
+            "calc.window_title = Calculator {bad-name}",
+            "calc.window_title = Calculator {{nested}}",
+            "calc.history_count = {count|one:1|many:{count}}",
+            "calc.history_count = {count|one:1|two:2|other:{count}}",
+            "calc.history_count = {count|one:1|other:{count}|few:2}",
+            "calc.history_count = {count|one:|other:{count}}",
+            "calc.history_count = {count|one:1|many:{count}} ({count})",
+        ];
+        for line in bad_lines {
+            assert_eq!(
+                Catalog::parse(line, Locale::En),
+                Err(L10nError::Syntax { line: 1 }),
+                "expected syntax error for {line:?}"
+            );
+        }
+
+        let dup = "dialog.ok = OK\ndialog.ok = Okay\n";
+        assert_eq!(
+            Catalog::parse(dup, Locale::En),
+            Err(L10nError::DuplicateKey {
+                key: "dialog.ok".to_string(),
+                line: 2,
+            })
+        );
+    }
+
+    #[test]
+    fn negative_plural_and_schema_validation_and_missing_arguments() {
+        let en = Catalog::builtin(Locale::En).unwrap();
+
+        // Plural degraded to plain non-plural template fails validation.
+        let degraded_raw = DE_RAW.replace(
+            "calc.history_count = {count|one:1 Eintrag|other:{count} Einträge}",
+            "calc.history_count = {count} Einträge",
+        );
+        let degraded = Catalog::parse(&degraded_raw, Locale::De).unwrap();
+        assert_eq!(
+            Catalog::validate(&en, &degraded),
+            Err(L10nError::PluralMismatch {
+                key: "calc.history_count".to_string(),
+                expected_var: Some("count".to_string()),
+                found_var: None,
+            })
+        );
+
+        // Selector variable swap on a plural message fails validation.
+        let swapped_ref = Catalog::parse(
+            &EN_RAW.replace(
+                "progress.step = Step {current} of {total}",
+                "progress.step = {current|one:Step 1 of {total}|other:Step {current} of {total}}",
+            ),
+            Locale::En,
+        )
+        .unwrap();
+        let swapped_tgt = Catalog::parse(
+            &DE_RAW.replace(
+                "progress.step = Schritt {current} von {total}",
+                "progress.step = {total|one:Schritt {current} von 1|other:Schritt {current} von {total}}",
+            ),
+            Locale::De,
+        )
+        .unwrap();
+        assert_eq!(
+            Catalog::validate(&swapped_ref, &swapped_tgt),
+            Err(L10nError::PluralMismatch {
+                key: "progress.step".to_string(),
+                expected_var: Some("current".to_string()),
+                found_var: Some("total".to_string()),
+            })
+        );
+
+        // Nested plural placeholder mismatch fails validation.
+        let nested_bad = Catalog::parse(
+            &DE_RAW.replace(
+                "calc.history_count = {count|one:1 Eintrag|other:{count} Einträge}",
+                "calc.history_count = {count|one:1 Eintrag|other:{items} Einträge}",
+            ),
+            Locale::De,
+        )
+        .unwrap();
+        assert_eq!(
+            Catalog::validate(&en, &nested_bad),
+            Err(L10nError::PlaceholderMismatch {
+                key: "calc.history_count".to_string(),
+                expected: vec!["count".to_string()],
+                found: vec!["count".to_string(), "items".to_string()],
+            })
+        );
+
+        // Reference catalog drifting from MessageId::expected_placeholders fails even if target matches.
+        let drifted_en = Catalog::parse(
+            &EN_RAW.replace("progress.percent = {percent}%", "progress.percent = %"),
+            Locale::En,
+        )
+        .unwrap();
+        let drifted_de = Catalog::parse(
+            &DE_RAW.replace("progress.percent = {percent} %", "progress.percent = %"),
+            Locale::De,
+        )
+        .unwrap();
+        assert_eq!(
+            Catalog::validate(&drifted_en, &drifted_de),
+            Err(L10nError::PlaceholderMismatch {
+                key: "progress.percent".to_string(),
+                expected: vec!["percent".to_string()],
+                found: vec![],
+            })
+        );
+
+        // Missing arguments report the exact missing placeholder name.
+        assert_eq!(
+            en.format(MessageId::ProgressStep, &[("current", "2")]),
+            Err(L10nError::MissingArgument {
+                key: "progress.step".to_string(),
+                name: "total".to_string(),
+            })
+        );
+        assert_eq!(
+            en.format_count(MessageId::CalcHistoryCount, ("items", 3), &[]),
+            Err(L10nError::MissingArgument {
+                key: "calc.history_count".to_string(),
+                name: "count".to_string(),
+            })
+        );
+    }
+
+    #[test]
     fn pseudo_localization_covers_all_eighteen_strings_with_expansion_and_zero_missing_glyphs() {
         let en = Catalog::builtin(Locale::En).unwrap();
         let qps = Catalog::builtin(Locale::QpsPloc).unwrap();
         let mut fonts = FontSet::new(SANS_BYTES, MONO_BYTES).unwrap();
         let body = TOKENS.font_size(FontSize::Body);
 
+        let mut pairs: Vec<(&'static str, String, String)> = Vec::new();
         for id in MessageId::ALL {
-            let (en_text, qps_text) = match id {
-                MessageId::CalcHistoryCount => (
-                    en.format_count(id, ("count", 3), &[]).unwrap(),
-                    qps.format_count(id, ("count", 3), &[]).unwrap(),
-                ),
-                MessageId::ProgressPercent => (
+            match id {
+                MessageId::CalcHistoryCount => {
+                    for count in [1u64, 3u64] {
+                        pairs.push((
+                            id.key(),
+                            en.format_count(id, ("count", count), &[]).unwrap(),
+                            qps.format_count(id, ("count", count), &[]).unwrap(),
+                        ));
+                    }
+                }
+                MessageId::ProgressPercent => pairs.push((
+                    id.key(),
                     en.format(id, &[("percent", "75")]).unwrap(),
                     qps.format(id, &[("percent", "75")]).unwrap(),
-                ),
-                MessageId::ProgressStep => (
+                )),
+                MessageId::ProgressStep => pairs.push((
+                    id.key(),
                     en.format(id, &[("current", "2"), ("total", "5")]).unwrap(),
                     qps.format(id, &[("current", "2"), ("total", "5")]).unwrap(),
-                ),
-                _ => (en.format(id, &[]).unwrap(), qps.format(id, &[]).unwrap()),
-            };
+                )),
+                _ => pairs.push((
+                    id.key(),
+                    en.format(id, &[]).unwrap(),
+                    qps.format(id, &[]).unwrap(),
+                )),
+            }
+        }
+
+        for (key, en_text, qps_text) in pairs {
             assert!(
                 qps_text.starts_with('[') && qps_text.ends_with(']'),
-                "{}: missing brackets in {qps_text:?}",
-                id.key()
+                "{key}: missing brackets in {qps_text:?}"
             );
             let en_len = en_text.chars().count();
             let qps_len = qps_text.chars().count();
             assert!(
                 qps_len * 100 >= en_len * 135,
-                "{}: expected >= 35% expansion, got {en_len} -> {qps_len} ({qps_text:?})",
-                id.key()
+                "{key}: expected >= 35% expansion, got {en_len} -> {qps_len} ({qps_text:?})"
             );
             for font in [SANS, MONO] {
                 let style = TextStyle::new(font, body).unwrap();
@@ -856,8 +1147,7 @@ mod tests {
                         assert_ne!(
                             glyph.id.get(),
                             0,
-                            "{}: missing glyph (.notdef) in {qps_text:?}",
-                            id.key()
+                            "{key}: missing glyph (.notdef) in {qps_text:?}"
                         );
                     }
                 }

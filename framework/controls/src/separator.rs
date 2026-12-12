@@ -1,6 +1,6 @@
 //! The separator: a non-interactive horizontal or vertical divider rule.
 
-use kosmo_platform::accesskit::{self, Role};
+use kosmo_platform::accesskit::{self, Orientation, Role};
 use kosmo_types::{Point, Rect};
 use kosmo_ui::{App, Axis, Band, ColorToken, Control, DrawContext, Kind, Node, SizeToken};
 
@@ -60,6 +60,10 @@ impl<A: App> Control<A> for Separator {
 
     fn accessibility(&self, _: &State, node: &mut accesskit::Node) {
         node.set_role(Role::Splitter);
+        node.set_orientation(match self.axis {
+            Axis::X => Orientation::Horizontal,
+            Axis::Y => Orientation::Vertical,
+        });
     }
 
     fn draw(&self, cx: &mut DrawContext<'_, State>) {

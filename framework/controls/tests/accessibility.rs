@@ -166,6 +166,27 @@ fn a_separator_is_an_unnamed_splitter() -> Checked {
     let node = node_of(&update, ran.control(&[1])?)?;
     assert_eq!(node.role(), Role::Splitter);
     assert_eq!(node.label(), None);
+    assert_eq!(
+        node.orientation(),
+        Some(kosmo_platform::accesskit::Orientation::Horizontal)
+    );
+
+    let mut fonts = font_set()?;
+    let vertical = support::node(
+        0,
+        support::Piece::Separator(kosmo_controls::Separator::vertical()),
+    );
+    let (ran, output) = Ran::first(vertical, 40, 40, Vec::new(), &mut fonts)?;
+    let [(_, update)] = output.accessibility.as_slice() else {
+        return Err(format!("not one update: {:?}", output.accessibility));
+    };
+    let vnode = node_of(update, ran.control(&[])?)?;
+    assert_eq!(vnode.role(), Role::Splitter);
+    assert_eq!(vnode.label(), None);
+    assert_eq!(
+        vnode.orientation(),
+        Some(kosmo_platform::accesskit::Orientation::Vertical)
+    );
     Ok(())
 }
 
@@ -192,22 +213,51 @@ fn a_progress_indicator_exposes_role_name_and_determinate_or_indeterminate_value
     assert_eq!(indet.role(), Role::ProgressIndicator);
     assert_eq!(indet.label(), Some("Working"));
     assert_eq!(indet.numeric_value(), None);
+    assert_eq!(indet.min_numeric_value(), None);
+    assert_eq!(indet.max_numeric_value(), None);
 
-    // Step-based determinate progress reports current/total bounds.
+    // Step-based determinate progress reports current/total bounds, and clamps
+    // out-of-range percent and step inputs.
     let mut fonts = font_set()?;
-    let steps = support::node(
-        0,
-        support::Piece::Progress(kosmo_controls::ProgressIndicator::steps("Job", 2, 5)),
-    );
-    let (ran, output) = Ran::first(steps, 140, 40, Vec::new(), &mut fonts)?;
-    let [(_, update)] = output.accessibility.as_slice() else {
-        return Err(format!("not one update: {:?}", output.accessibility));
-    };
-    let node = node_of(update, ran.control(&[])?)?;
-    assert_eq!(node.role(), Role::ProgressIndicator);
-    assert_eq!(node.label(), Some("Job"));
-    assert_eq!(node.min_numeric_value(), Some(0.0));
-    assert_eq!(node.max_numeric_value(), Some(5.0));
-    assert_eq!(node.numeric_value(), Some(2.0));
+    let cases = [
+        (
+            kosmo_controls::ProgressIndicator::steps("Job", 2, 5),
+            0.0,
+            5.0,
+            2.0,
+        ),
+        (
+            kosmo_controls::ProgressIndicator::steps("Over", 9, 5),
+            0.0,
+            5.0,
+            5.0,
+        ),
+        (
+            kosmo_controls::ProgressIndicator::steps("Empty", 3, 0),
+            0.0,
+            0.0,
+            0.0,
+        ),
+        (
+            kosmo_controls::ProgressIndicator::determinate("Clamped", 200),
+            0.0,
+            100.0,
+            100.0,
+        ),
+    ];
+    for (ctrl, min_v, max_v, val) in cases {
+        let name = ctrl.name().to_string();
+        let view = support::node(0, support::Piece::Progress(ctrl));
+        let (ran, output) = Ran::first(view, 140, 40, Vec::new(), &mut fonts)?;
+        let [(_, update)] = output.accessibility.as_slice() else {
+            return Err(format!("not one update: {:?}", output.accessibility));
+        };
+        let node = node_of(update, ran.control(&[])?)?;
+        assert_eq!(node.role(), Role::ProgressIndicator);
+        assert_eq!(node.label(), Some(name.as_str()));
+        assert_eq!(node.min_numeric_value(), Some(min_v));
+        assert_eq!(node.max_numeric_value(), Some(max_v));
+        assert_eq!(node.numeric_value(), Some(val));
+    }
     Ok(())
 }

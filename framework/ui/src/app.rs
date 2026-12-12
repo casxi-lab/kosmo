@@ -558,11 +558,11 @@ impl<'a, S> DrawContext<'a, S> {
         self.size
     }
 
-    /// The text of the control's text leaf as the layout pass of a round
-    /// laid it out, in the coordinates of its box, with its colour token.
-    /// It is `None` for any other control, and for every control that
-    /// [`paint`](crate::paint()) draws from a layout result, which holds no
-    /// text.
+    /// The text of the control's text leaf or titled [`Frame`](crate::Frame)
+    /// as the layout pass of a round laid it out, in the coordinates of its
+    /// box, with its colour token. It is `None` for any other control, and for
+    /// every control that [`paint`](crate::paint()) draws from a layout result,
+    /// which holds no text.
     pub fn text(&self) -> Option<&'a LaidText> {
         self.text
     }
@@ -620,44 +620,52 @@ impl<'a, S> DrawContext<'a, S> {
         });
     }
 
+    /// Returns `rect` inset on all four sides by the size token `inset`, or
+    /// `None` if the resulting width or height would be zero or negative.
+    pub fn inset_rect(&self, rect: Rect, inset: SizeToken) -> Option<Rect> {
+        let d = self.size_token(inset);
+        if d <= Fx::ZERO {
+            return Some(rect);
+        }
+        let both = d.checked_add(d)?;
+        let w = rect.size().width().checked_sub(both)?;
+        let h = rect.size().height().checked_sub(both)?;
+        if w <= Fx::ZERO || h <= Fx::ZERO {
+            return None;
+        }
+        let x = rect.origin().x.checked_add(d)?;
+        let y = rect.origin().y.checked_add(d)?;
+        let size = Size::new(w, h)?;
+        Some(Rect::new(Point::new(x, y), size))
+    }
+
     /// Strokes the inset rectangular border of `rect` with stroke width `width`
-    /// and the colour of `color`. Does nothing when `rect` has zero area or
-    /// `width` is zero.
+    /// and the colour of `color`. Falls back to filling `rect` when `width`
+    /// covers the entire width or height, and does nothing when `rect` has zero
+    /// area or `width` is zero.
     pub fn stroke_rect(&mut self, rect: Rect, width: SizeToken, color: ColorToken) {
         let stroke_w = self.size_token(width);
         let (w, h) = (rect.size().width(), rect.size().height());
         if stroke_w <= Fx::ZERO || w <= Fx::ZERO || h <= Fx::ZERO {
             return;
         }
+        if w <= stroke_w || h <= stroke_w {
+            self.fill_rect(rect, color);
+            return;
+        }
         let half = Fx::from_units(stroke_w.units() / 2);
         let (x0, y0) = (rect.origin().x, rect.origin().y);
-        let (left, right) = if w > stroke_w {
-            let Some(l) = x0.checked_add(half) else {
-                return;
-            };
-            let Some(r) = x0.checked_add(w).and_then(|v| v.checked_sub(half)) else {
-                return;
-            };
-            (l, r)
-        } else {
-            let Some(mid) = x0.checked_add(Fx::from_units(w.units() / 2)) else {
-                return;
-            };
-            (mid, mid)
+        let Some(left) = x0.checked_add(half) else {
+            return;
         };
-        let (top, bottom) = if h > stroke_w {
-            let Some(t) = y0.checked_add(half) else {
-                return;
-            };
-            let Some(b) = y0.checked_add(h).and_then(|v| v.checked_sub(half)) else {
-                return;
-            };
-            (t, b)
-        } else {
-            let Some(mid) = y0.checked_add(Fx::from_units(h.units() / 2)) else {
-                return;
-            };
-            (mid, mid)
+        let Some(right) = x0.checked_add(w).and_then(|v| v.checked_sub(half)) else {
+            return;
+        };
+        let Some(top) = y0.checked_add(half) else {
+            return;
+        };
+        let Some(bottom) = y0.checked_add(h).and_then(|v| v.checked_sub(half)) else {
+            return;
         };
         let mut path = Path::new(Point::new(left, top));
         path.line_to(Point::new(right, top))
@@ -669,6 +677,113 @@ impl<'a, S> DrawContext<'a, S> {
             path,
             width: stroke_w,
             join: Join::Miter,
+            cap: Cap::Butt,
+            color,
+        });
+    }
+
+    /// Strokes the inset rounded rectangular border of `rect` with corner
+    /// radius `radius`, stroke width `width`, and the colour of `color`.
+    /// Falls back to [`fill_rounded_rect`](Self::fill_rounded_rect) when
+    /// `width` covers the entire width or height, and does nothing when `rect`
+    /// has zero area or `width` is zero.
+    pub fn stroke_rounded_rect(
+        &mut self,
+        rect: Rect,
+        radius: SizeToken,
+        width: SizeToken,
+        color: ColorToken,
+    ) {
+        let stroke_w = self.size_token(width);
+        let (w, h) = (rect.size().width(), rect.size().height());
+        if stroke_w <= Fx::ZERO || w <= Fx::ZERO || h <= Fx::ZERO {
+            return;
+        }
+        if w <= stroke_w || h <= stroke_w {
+            self.fill_rounded_rect(rect, radius, color);
+            return;
+        }
+        let half = Fx::from_units(stroke_w.units() / 2);
+        let (x0, y0) = (rect.origin().x, rect.origin().y);
+        let Some(left) = x0.checked_add(half) else {
+            return;
+        };
+        let Some(right) = x0.checked_add(w).and_then(|v| v.checked_sub(half)) else {
+            return;
+        };
+        let Some(top) = y0.checked_add(half) else {
+            return;
+        };
+        let Some(bottom) = y0.checked_add(h).and_then(|v| v.checked_sub(half)) else {
+            return;
+        };
+        let inner_w = right.units() - left.units();
+        let inner_h = bottom.units() - top.units();
+        let max_r = inner_w.min(inner_h) / 2;
+        let outer_r = self.size_token(radius).units();
+        let r_units = (outer_r - half.units()).clamp(0, max_r);
+        if r_units == 0 {
+            self.stroke_rect(rect, width, color);
+            return;
+        }
+        let r = Fx::from_units(r_units);
+        // Quarter-circle cubic Bezier handle ratio: 4 * (sqrt(2) - 1) / 3.
+        let k = Fx::from_units(((r_units as i64 * 55_228) / 100_000) as i32);
+        let Some(lx) = left.checked_add(r) else {
+            return;
+        };
+        let Some(rx) = right.checked_sub(r) else {
+            return;
+        };
+        let Some(ty) = top.checked_add(r) else {
+            return;
+        };
+        let Some(by) = bottom.checked_sub(r) else {
+            return;
+        };
+        let Some(rx_k) = rx.checked_add(k) else {
+            return;
+        };
+        let Some(ty_k) = ty.checked_sub(k) else {
+            return;
+        };
+        let Some(by_k) = by.checked_add(k) else {
+            return;
+        };
+        let Some(lx_k) = lx.checked_sub(k) else {
+            return;
+        };
+        let mut path = Path::new(Point::new(lx, top));
+        path.line_to(Point::new(rx, top))
+            .cubic_to(
+                Point::new(rx_k, top),
+                Point::new(right, ty_k),
+                Point::new(right, ty),
+            )
+            .line_to(Point::new(right, by))
+            .cubic_to(
+                Point::new(right, by_k),
+                Point::new(rx_k, bottom),
+                Point::new(rx, bottom),
+            )
+            .line_to(Point::new(lx, bottom))
+            .cubic_to(
+                Point::new(lx_k, bottom),
+                Point::new(left, by_k),
+                Point::new(left, by),
+            )
+            .line_to(Point::new(left, ty))
+            .cubic_to(
+                Point::new(left, ty_k),
+                Point::new(lx_k, top),
+                Point::new(lx, top),
+            )
+            .close();
+        let color = self.color(color);
+        self.draw(kosmo_render::Command::StrokePath {
+            path,
+            width: stroke_w,
+            join: Join::Round,
             cap: Cap::Butt,
             color,
         });
@@ -803,4 +918,93 @@ pub enum Handling {
     Handled,
     /// The handler did not handle the command.
     Unhandled,
+}
+
+#[cfg(test)]
+mod tests {
+    use kosmo_render::{Command, ListBuilder};
+    use kosmo_types::{Fx, Point, Rect, Size};
+
+    use super::{Canvas, DrawContext};
+    use crate::tokens::{ColorToken, SizeToken, TOKENS};
+    use crate::tree::WidgetId;
+
+    fn px(v: i32) -> Fx {
+        Fx::from_pixels(v).unwrap()
+    }
+
+    fn rect_px(w: i32, h: i32) -> Rect {
+        Rect::new(Point::default(), Size::new(px(w), px(h)).unwrap())
+    }
+
+    #[test]
+    fn scale_ratio_handles_zero_negative_and_saturation() {
+        assert_eq!(DrawContext::<()>::scale_ratio(px(100), 1, 0), Fx::ZERO);
+        assert_eq!(DrawContext::<()>::scale_ratio(Fx::ZERO, 50, 100), Fx::ZERO);
+        assert_eq!(
+            DrawContext::<()>::scale_ratio(Fx::from_units(-64), 50, 100),
+            Fx::ZERO
+        );
+        assert_eq!(DrawContext::<()>::scale_ratio(px(100), 60, 100), px(60));
+        assert_eq!(
+            DrawContext::<()>::scale_ratio(Fx::from_units(i32::MAX), u32::MAX, 1),
+            Fx::from_units(i32::MAX)
+        );
+    }
+
+    #[test]
+    fn inset_rect_and_stroke_helpers_handle_normal_and_small_rects() {
+        let mut list = ListBuilder::new();
+        let id = WidgetId::for_test(0);
+        let box_rect = rect_px(40, 20);
+        let canvas = Canvas::new(&mut list, &TOKENS, id, box_rect);
+        let mut cx = DrawContext::new(id, &(), box_rect.size(), None, canvas);
+
+        // Inset by FocusRingWidth (2 px) yields 36 x 16 at (2, 2).
+        let inset = cx.inset_rect(box_rect, SizeToken::FocusRingWidth).unwrap();
+        assert_eq!(inset.origin(), Point::new(px(2), px(2)));
+        assert_eq!(inset.size(), Size::new(px(36), px(16)).unwrap());
+        // Inset on 4x4 rect by FocusRingWidth (2 px) leaves zero area -> None.
+        assert!(
+            cx.inset_rect(rect_px(4, 4), SizeToken::FocusRingWidth)
+                .is_none()
+        );
+
+        // Zero-area rect emits no commands.
+        let zero = Rect::new(Point::default(), Size::ZERO);
+        cx.stroke_rect(zero, SizeToken::BorderWidth, ColorToken::Border);
+        cx.stroke_rounded_rect(
+            zero,
+            SizeToken::CornerRadius,
+            SizeToken::BorderWidth,
+            ColorToken::Border,
+        );
+
+        // Small rect (w <= stroke_w) falls back to fill rather than degenerate stroke.
+        cx.stroke_rect(rect_px(1, 10), SizeToken::BorderWidth, ColorToken::Border);
+        cx.stroke_rounded_rect(
+            rect_px(2, 10),
+            SizeToken::CornerRadius,
+            SizeToken::FocusRingWidth,
+            ColorToken::FocusRing,
+        );
+
+        // Normal rect emits StrokePath (4 lines for stroke_rect, 4 cubic arcs for rounded).
+        cx.stroke_rect(box_rect, SizeToken::BorderWidth, ColorToken::Border);
+        cx.stroke_rounded_rect(
+            box_rect,
+            SizeToken::CornerRadius,
+            SizeToken::BorderWidth,
+            ColorToken::Border,
+        );
+        cx.canvas.finish().unwrap();
+
+        let dl = list.finish().unwrap();
+        // PushClip + FillRect + FillRoundedRect + StrokePath + StrokePath + PopClip
+        assert_eq!(dl.commands().len(), 6);
+        assert!(matches!(dl.commands()[1], Command::FillRect { .. }));
+        assert!(matches!(dl.commands()[2], Command::FillRoundedRect { .. }));
+        assert!(matches!(dl.commands()[3], Command::StrokePath { .. }));
+        assert!(matches!(dl.commands()[4], Command::StrokePath { .. }));
+    }
 }

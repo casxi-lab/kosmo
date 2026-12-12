@@ -32,8 +32,10 @@
 //! The roles of the label, the scroll view and the stack, and the names of
 //! the label and the list item, are the default that the accessibility
 //! pass gives their layout nodes; the other parts are written by the
-//! controls' accessibility entries. A label and a list item draw their
-//! laid-out text in its colour token; the other controls draw nothing
+//! controls' accessibility entries. [`Label`] and [`ListItem`] draw their
+//! laid-out text in its colour token, while [`Button`], [`GroupBox`],
+//! [`ProgressIndicator`] and [`Separator`] draw their token-driven surfaces,
+//! borders, fills and headers; the pure layout containers draw nothing
 //! themselves, and their children draw themselves.
 //!
 //! ```
