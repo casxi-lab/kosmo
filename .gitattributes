@@ -16,5 +16,6 @@ framework/text/assets/fonts/*/OFL.txt binary
 # or merged as text, while their differences stay readable line by line.
 display/focus/tests/vectors/*.tsv -text -merge
 display/surface/tests/vectors/*.tsv -text -merge
+display/clipboard/tests/vectors/*.tsv -text -merge
 display/indicator/tests/vectors/*.tsv -text -merge
 display/capture/tests/vectors/*.tsv -text -merge

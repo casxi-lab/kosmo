@@ -173,7 +173,7 @@ fn report(path: &str, line: usize, item: &str, problems: &mut Problems) {
 
 /// The attribute brackets at `at`, after `#` or `#!`, and the index after
 /// them.
-fn attribute_at(trees: &[TokenTree], at: usize) -> Option<(&Group, usize)> {
+pub(super) fn attribute_at(trees: &[TokenTree], at: usize) -> Option<(&Group, usize)> {
     if !is_punct(trees.get(at), '#') {
         return None;
     }
@@ -252,7 +252,7 @@ fn test_lines(stream: TokenStream, found: &mut Vec<(usize, usize)>) {
 /// statement, for an item of [`BRACED`] or a macro call, the first
 /// `{ ... }` outside angle brackets, and otherwise a `,` outside angle
 /// brackets; or the last token of `trees`.
-fn item_end(trees: &[TokenTree], mut at: usize) -> usize {
+pub(super) fn item_end(trees: &[TokenTree], mut at: usize) -> usize {
     while let Some((_, after)) = attribute_at(trees, at) {
         at = after;
     }

@@ -11,6 +11,36 @@ use support::golden::{self, matches_golden};
 use support::{Checked, SCENES, failed, font_set, lay_out_and_draw};
 
 #[test]
+fn the_layout_tree_of_a_fixed_box_matches_its_golden() -> Checked {
+    matches_golden("layout-fixed-box")
+}
+
+#[test]
+fn the_drawing_of_a_fixed_box_matches_its_golden() -> Checked {
+    matches_golden("fixed-box")
+}
+
+#[test]
+fn the_layout_tree_of_a_flex_matches_its_golden() -> Checked {
+    matches_golden("layout-flex")
+}
+
+#[test]
+fn the_drawing_of_a_flex_matches_its_golden() -> Checked {
+    matches_golden("flex")
+}
+
+#[test]
+fn the_layout_tree_of_a_grid_matches_its_golden() -> Checked {
+    matches_golden("layout-grid")
+}
+
+#[test]
+fn the_drawing_of_a_grid_matches_its_golden() -> Checked {
+    matches_golden("grid")
+}
+
+#[test]
 fn the_layout_tree_of_a_label_matches_its_golden() -> Checked {
     matches_golden("layout-label")
 }

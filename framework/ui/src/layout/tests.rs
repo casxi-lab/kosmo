@@ -10,6 +10,7 @@ use crate::tokens::{ColorToken, FontSize, Space, TOKENS, Tokens};
 use crate::tree::{Key, Kind, Tree, View};
 
 mod cases;
+mod containers;
 mod random;
 
 use cases::*;
@@ -33,6 +34,15 @@ enum Part {
     Row(Row),
     Column(Column),
     Scroll(Axis, Fx),
+    Grid(Grid),
+    Flex {
+        axis: Axis,
+        weights: Vec<u16>,
+        spacing: Option<Space>,
+        padding: Option<Space>,
+        align: Align,
+    },
+    FixedHeight(FixedHeight),
     Text(String, Font, FontSize, ColorToken),
     Fixed(Size),
 }
@@ -45,6 +55,9 @@ impl Control<Layouts> for Part {
             Part::Row(_) => "row",
             Part::Column(_) => "column",
             Part::Scroll(..) => "scroll",
+            Part::Grid(_) => "grid",
+            Part::Flex { .. } => "flex",
+            Part::FixedHeight(_) => "fixed-height",
             Part::Text(..) => "text",
             Part::Fixed(_) => "fixed",
         })
@@ -55,6 +68,24 @@ impl Control<Layouts> for Part {
             Part::Row(row) => Node::Row(*row),
             Part::Column(column) => Node::Column(*column),
             Part::Scroll(axis, _) => Node::Scroll(Scroll::new(*axis, *request)),
+            Part::Grid(grid) => Node::Grid(*grid),
+            Part::Flex {
+                axis,
+                weights,
+                spacing,
+                padding,
+                align,
+            } => {
+                let mut node = Flex::new(*axis).weights(weights).align(*align);
+                if let Some(spacing) = spacing {
+                    node = node.spacing(*spacing);
+                }
+                if let Some(padding) = padding {
+                    node = node.padding(*padding);
+                }
+                Node::Flex(node)
+            }
+            Part::FixedHeight(fixed) => Node::FixedHeight(*fixed),
             Part::Text(text, font, size, color) => {
                 Node::Text(Text::new(text, *font, *size).color(*color))
             }
@@ -159,6 +190,40 @@ fn column(column: Column, children: Vec<Spec>) -> Spec {
 fn scroll(axis: Axis, request: i32, content: Spec) -> Spec {
     Spec {
         part: Part::Scroll(axis, px(request)),
+        children: vec![content],
+    }
+}
+
+fn grid(grid: Grid, children: Vec<Spec>) -> Spec {
+    Spec {
+        part: Part::Grid(grid),
+        children,
+    }
+}
+
+fn flex(
+    axis: Axis,
+    weights: Vec<u16>,
+    spacing: Option<Space>,
+    padding: Option<Space>,
+    align: Align,
+    children: Vec<Spec>,
+) -> Spec {
+    Spec {
+        part: Part::Flex {
+            axis,
+            weights,
+            spacing,
+            padding,
+            align,
+        },
+        children,
+    }
+}
+
+fn fixed_height(fixed: FixedHeight, content: Spec) -> Spec {
+    Spec {
+        part: Part::FixedHeight(fixed),
         children: vec![content],
     }
 }
@@ -972,4 +1037,207 @@ fn another_constraint_table_of_tokens_or_font_set_lays_out_the_whole_tree() {
         lay(case.constraint, &TOKENS, 0, &mut fonts),
         Work::default()
     );
+}
+
+#[test]
+fn grid_distributes_weighted_tracks_with_deterministic_remainder() {
+    let mut fonts = fonts();
+    // Available width = 100 px = 6400 u; 3 equal columns -> 2134, 2133, 2133 u.
+    let spec = grid(
+        Grid::columns(3),
+        vec![fixed(10, 10), fixed(10, 20), fixed(10, 15), fixed(10, 8)],
+    );
+    let tree = layout(
+        &build(&spec),
+        constraint(0, 0, 100, 100),
+        &TOKENS,
+        &mut fonts,
+    )
+    .unwrap();
+    let boxes = tree.boxes();
+    assert_eq!(boxes[1].constraint.max.width().units(), 2134);
+    assert_eq!(boxes[2].constraint.max.width().units(), 2133);
+    assert_eq!(boxes[3].constraint.max.width().units(), 2133);
+    assert_eq!(boxes[1].position.x.units(), 0);
+    assert_eq!(boxes[2].position.x.units(), 2134);
+    assert_eq!(boxes[3].position.x.units(), 2134 + 2133);
+    // Second row starts below the tallest cell in the first row (20 px = 1280 u).
+    assert_eq!(boxes[4].position, Point::new(Fx::ZERO, px(20)));
+    assert_eq!(boxes[0].size, size_px(100, 28));
+    assert_eq!(boxes[0].overflow, Overflow::default());
+}
+
+#[test]
+fn grid_rejects_invalid_column_counts_and_zero_weights() {
+    let mut fonts = fonts();
+    for bad in [
+        Grid::columns(0),
+        Grid::columns(9),
+        Grid::weighted(&[]),
+        Grid::weighted(&[1, 0]),
+        Grid::weighted(&[1; 9]),
+    ] {
+        let spec = grid(bad, vec![fixed(10, 10)]);
+        assert_eq!(
+            layout(
+                &build(&spec),
+                constraint(0, 0, 100, 100),
+                &TOKENS,
+                &mut fonts
+            ),
+            Err(LayoutError::InputOutOfRange)
+        );
+    }
+}
+
+#[test]
+fn flex_bounds_scroll_viewport_and_preserves_preorder_when_flex_precedes_fixed() {
+    let mut fonts = fonts();
+    let tree = lay_out(&flex_scroll(), &mut fonts);
+    // Header 20 px + Space::S (4 px) -> remaining 56 px for ScrollView.
+    assert_eq!(tree.boxes()[0].size, size_px(100, 80));
+    assert_eq!(tree.boxes()[1].size, size_px(100, 20));
+    assert_eq!(tree.boxes()[2].size, size_px(100, 56));
+    assert_eq!(tree.boxes()[2].scroll, Point::new(Fx::ZERO, px(24)));
+    assert_eq!(tree.boxes()[0].overflow, Overflow::default());
+
+    // Flexible child before fixed child must still keep preorder indices.
+    let spec = flex(
+        Axis::Y,
+        vec![1, 0],
+        Some(Space::S),
+        None,
+        Align::Start,
+        vec![
+            scroll(Axis::Y, 20, column(Column::new(), vec![fixed(80, 20); 5])),
+            fixed(80, 16),
+        ],
+    );
+    let tree = layout(
+        &build(&spec),
+        constraint(80, 80, 80, 80),
+        &TOKENS,
+        &mut fonts,
+    )
+    .unwrap();
+    let boxes = tree.boxes();
+    // Box 1 is scroll, boxes 2..=7 are scroll's subtree, box 8 is the fixed footer.
+    assert_eq!(boxes[1].kind.name(), "scroll");
+    assert_eq!(boxes[1].parent, Some(0));
+    assert_eq!(boxes[1].size, size_px(80, 60));
+    assert_eq!(boxes[1].scroll, Point::new(Fx::ZERO, px(20)));
+    assert_eq!(boxes[2].parent, Some(1));
+    assert_eq!(boxes[8].kind.name(), "fixed");
+    assert_eq!(boxes[8].parent, Some(0));
+    assert_eq!(boxes[8].position, Point::new(Fx::ZERO, px(64)));
+}
+
+#[test]
+fn fixed_height_bounds_scroll_inside_column_and_scales_with_font_tier() {
+    let mut fonts = fonts();
+    let tree = lay_out(&fixed_height_scroll(), &mut fonts);
+    // Body at 100% is 16 px -> line height 1229 u -> 2 lines = 2458 u.
+    assert_eq!(tree.boxes()[2].size.height().units(), 2458);
+    assert_eq!(tree.boxes()[3].size.height().units(), 2458);
+    assert_eq!(tree.boxes()[3].scroll, Point::new(Fx::ZERO, px(16)));
+    assert_eq!(tree.boxes()[0].overflow, Overflow::default());
+
+    // SizeToken variant and out-of-range check.
+    let token_spec = fixed_height(
+        FixedHeight::token(crate::tokens::SizeToken::ProgressHeight),
+        fixed(40, 4),
+    );
+    let laid = layout(
+        &build(&token_spec),
+        constraint(0, 0, 100, 100),
+        &TOKENS,
+        &mut fonts,
+    )
+    .unwrap();
+    assert_eq!(laid.boxes()[0].size.height(), px(8));
+
+    let too_tall = fixed_height(FixedHeight::lines(FontSize::Large, 20_000), fixed(10, 10));
+    assert_eq!(
+        layout(
+            &build(&too_tall),
+            constraint(0, 0, 100, 100),
+            &TOKENS,
+            &mut fonts
+        ),
+        Err(LayoutError::InputOutOfRange)
+    );
+}
+
+#[test]
+fn single_kind_control_switching_from_flex_to_fixed_height_resets_cached_child_position() {
+    #[derive(Clone)]
+    enum Morph {
+        Flex,
+        FixedHeight,
+        Leaf(Size),
+    }
+
+    struct MorphApp;
+
+    impl App for MorphApp {
+        type Message = ();
+        type Control = Morph;
+        type Port = TestPort;
+
+        fn update(&mut self, _: Message<Self>, _: &mut Out<Self>) {}
+
+        fn view(&self) -> View<Morph> {
+            View::new(Key::new(0), Morph::Leaf(Size::ZERO))
+        }
+    }
+
+    impl Control<MorphApp> for Morph {
+        type State = ();
+
+        fn kind(&self) -> Kind {
+            // Both container variants intentionally share one Kind so the
+            // control preserves its WidgetId across shape transitions.
+            match self {
+                Morph::Flex | Morph::FixedHeight => Kind::new("container"),
+                Morph::Leaf(_) => Kind::new("leaf"),
+            }
+        }
+
+        fn layout(&self, _: &()) -> Node<'_> {
+            match self {
+                Morph::Flex => Node::Flex(Flex::column().weights(&[0, 1]).spacing(Space::M)),
+                Morph::FixedHeight => {
+                    Node::FixedHeight(FixedHeight::token(crate::tokens::SizeToken::ProgressHeight))
+                }
+                Morph::Leaf(size) => Node::Fixed(*size),
+            }
+        }
+
+        fn draw(&self, _: &mut DrawContext<'_, ()>) {}
+    }
+
+    let mut fonts = fonts();
+    let root_constraint = constraint(100, 28, 100, 28);
+    let mut tree = Tree::<MorphApp>::new();
+
+    // Round 1: Flex places child key 1 at y = 12 + 8 = 20 px with constraint
+    // min=(0, 8), max=(100, 8).
+    let round1 = View::new(Key::new(0), Morph::Flex)
+        .child(View::new(Key::new(0), Morph::Leaf(size_px(100, 12))))
+        .child(View::new(Key::new(1), Morph::Leaf(size_px(100, 8))));
+    tree.rebuild(&round1).unwrap();
+    let (kept, _) = relayout(&tree, root_constraint, &TOKENS, &mut fonts, 0, None).unwrap();
+    assert_eq!(kept.tree.boxes()[2].position, Point::new(Fx::ZERO, px(20)));
+
+    // Round 2: Same container WidgetId switches to FixedHeight (8 px) and
+    // keeps child key 1 as its only child, giving child key 1 the identical
+    // constraint min=(0, 8), max=(100, 8). Cached copy must reset position to (0, 0).
+    let round2 = View::new(Key::new(0), Morph::FixedHeight)
+        .child(View::new(Key::new(1), Morph::Leaf(size_px(100, 8))));
+    tree.rebuild(&round2).unwrap();
+    let (again, _) = relayout(&tree, root_constraint, &TOKENS, &mut fonts, 0, Some(&kept)).unwrap();
+    let (whole, _) = relayout(&tree, root_constraint, &TOKENS, &mut fonts, 0, None).unwrap();
+    assert_eq!(again.tree.boxes()[1].position, Point::default());
+    assert_eq!(again.tree.text(), whole.tree.text());
+    assert_eq!(again.tree, whole.tree);
 }

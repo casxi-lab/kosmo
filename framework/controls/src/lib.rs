@@ -1,5 +1,6 @@
 //! The basic controls of kosmo's framework: [`Label`], [`List`] with its
-//! [`ListItem`]s, [`ScrollView`] and [`Stack`].
+//! [`ListItem`]s, [`ScrollView`], [`Stack`], [`Grid`], [`Flex`] and
+//! [`FixedBox`].
 //!
 //! Each control is a value that an application's view gives, built with a
 //! constructor and builder methods, and implements `kosmo_ui::Control` for
@@ -19,6 +20,9 @@
 //! | [`ListItem`] | `list-item` | A text leaf in Fira Sans at `FontSize::Body` | `Role::ListItem`, named by its text |
 //! | [`ScrollView`] | `scroll` | A scroll container over its first child | `Role::ScrollView`, named by its name |
 //! | [`Stack`] | `stack` | A row or a column of its children | `Role::GenericContainer`, without a name |
+//! | [`Grid`] | `grid` | A weighted multi-column grid of its children | `Role::Grid`, optionally named |
+//! | [`Flex`] | `flex` | A main-axis flex container of fixed and weighted children | `Role::GenericContainer`, without a name |
+//! | [`FixedBox`] | `fixed-box` | A token-derived fixed-height container over its first child | `Role::GenericContainer`, without a name |
 //!
 //! The roles of the label, the scroll view and the stack, and the names of
 //! the label and the list item, are the default that the accessibility
@@ -127,11 +131,17 @@
 
 #![forbid(unsafe_code)]
 
+mod fixed_box;
+mod flex;
+mod grid;
 mod label;
 mod list;
 mod scroll;
 mod stack;
 
+pub use fixed_box::FixedBox;
+pub use flex::Flex;
+pub use grid::Grid;
 pub use label::Label;
 pub use list::{List, ListItem};
 pub use scroll::ScrollView;
