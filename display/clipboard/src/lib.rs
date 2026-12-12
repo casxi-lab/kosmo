@@ -7,20 +7,36 @@
 //! notifications into [`Input`] values, drives [`Clipboard::step`], applies
 //! [`Output::QuotaDelta`] to per-session quotas in emitted order (refund
 //! before charge) and forwards [`Output::SnapshotDelivered`] replies.
-//! Non-trusted modules read metadata only through `&self` queries and never
-//! obtain payload bytes without passing the focus and fresh-serial gates of
-//! [`Input::ReadSnapshot`].
 //!
-//! Outer-server trust-boundary obligations:
+//! Trust-boundary and confidentiality contract:
 //!
+//! - `&self` metadata queries never return raw payload bytes, and `Debug`
+//!   formatting on [`Clipboard`], [`Input`] and [`Output`] redacts payload
+//!   bytes (printing only lengths) so logs cannot leak clipboard secrets.
+//! - Because [`Clipboard`] derives `Clone` (for deterministic state
+//!   exploration) and [`Clipboard::step`] trusts caller-supplied focus and
+//!   input-serial fields, any module holding `&Clipboard` or `&mut Clipboard`
+//!   is inside the trusted computing base. Untrusted modules must receive
+//!   only [`SnapshotMeta`] values, never a reference to [`Clipboard`].
+//! - Metadata obtained from `&self` queries (version, offered type tags, byte
+//!   length, provider identity and pending-read counts) must be disclosed only
+//!   to the currently focused session (for example, announcing offered types
+//!   upon focus gain) and never broadcast to unfocused background sessions.
 //! - Populate `focused_session` and `min_fresh_serial` strictly from the
 //!   trusted focus and input pipeline, never from client-supplied fields.
-//! - Forward `ProviderExit` whenever a client session disconnects and
-//!   `CompleteRead` once each `SnapshotDelivered` reply completes so pending
-//!   read slots and provider quotas never leak.
-//! - Forward `RestrictedModeChanged` directly from the trusted policy service
-//!   regardless of shell health, and discard any outer-layer queued delivery
-//!   buffers upon `Cleared(RestrictedModeEntered | RestrictedModeExited)`.
+//! - Forward [`Input::ProviderExit`] whenever a client session disconnects.
+//!   Forward [`Input::CompleteRead`] exactly once for every
+//!   [`Output::SnapshotDelivered`] whether delivery completes, fails or is
+//!   abandoned under a delivery timeout (so a stalled reader cannot starve
+//!   the global pending-read cap), and never forward [`Input::CompleteRead`]
+//!   for a delivery issued prior to a
+//!   [`Output::Cleared`] (`RestrictedModeEntered` / `RestrictedModeExited`) or
+//!   prior to that session's [`Input::ProviderExit`] (for example, by tagging
+//!   outer-layer deliveries with a generation counter).
+//! - Forward [`Input::RestrictedModeChanged`] directly from the trusted policy
+//!   service regardless of shell health, and discard any outer-layer queued
+//!   delivery buffers upon
+//!   `Cleared(RestrictedModeEntered | RestrictedModeExited)`.
 //!
 //! The crate is pure core: `no_std` with `alloc`, without unsafe code, build
 //! script, interior mutability or external dependencies. It depends only on

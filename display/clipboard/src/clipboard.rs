@@ -4,6 +4,7 @@
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::fmt;
 
 use kosmo_types::Epoch;
 
@@ -14,7 +15,7 @@ use crate::types::{TypeTag, TypeTagError};
 
 /// An eagerly sealed, immutable clipboard snapshot stored inside
 /// [`Clipboard`].
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 struct SealedSnapshot {
     version: SnapshotVersion,
     /// Live provider session currently charged for this snapshot's bytes, or
@@ -24,12 +25,23 @@ struct SealedSnapshot {
     payload: Vec<u8>,
 }
 
+impl fmt::Debug for SealedSnapshot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SealedSnapshot")
+            .field("version", &self.version)
+            .field("provider", &self.provider)
+            .field("types", &self.types)
+            .field("payload_len", &self.payload.len())
+            .finish()
+    }
+}
+
 /// Read-only metadata view of the currently sealed clipboard snapshot.
 ///
-/// Raw payload bytes are deliberately omitted from `&self` queries so that
-/// non-trusted server modules cannot read clipboard contents without passing
-/// through the focus and fresh-serial gates of
-/// [`Clipboard::step`](Clipboard::step).
+/// Raw payload bytes are deliberately omitted from `SnapshotMeta` and `&self`
+/// queries. Because [`Clipboard`] is `Clone` and [`Clipboard::step`] trusts
+/// caller-supplied focus and serial fields, untrusted modules must receive
+/// only `SnapshotMeta` values and never a reference to [`Clipboard`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SnapshotMeta<'a> {
     /// The monotonic version tag assigned when this snapshot was sealed.
@@ -94,9 +106,16 @@ impl Clipboard {
 
     /// Constructs an empty clipboard core starting at `initial_version`.
     ///
-    /// Production servers start at version `0` via [`Clipboard::new`]; tests
-    /// and exhaustive exploration use this constructor to start near
-    /// `u64::MAX` and exercise version saturation without mutating state.
+    /// # Security
+    ///
+    /// Production servers must use [`Clipboard::new`] (starting at version
+    /// `0`). Supplying `SnapshotVersion::new(u64::MAX)` produces a core that
+    /// permanently denies every `SetSnapshot` with
+    /// [`DenyReason::VersionExhausted`], and restarting at an arbitrary
+    /// version can cause stale `expected_version` values to match across
+    /// reconstructed cores. This constructor exists solely for tests and
+    /// bounded exhaustive exploration near `u64::MAX`.
+    #[doc(hidden)]
     pub fn with_initial_version(
         epoch: Epoch,
         initial_version: SnapshotVersion,
@@ -144,8 +163,9 @@ impl Clipboard {
 
     /// Returns read-only metadata for the currently sealed snapshot, if any.
     ///
-    /// Payload bytes are never exposed through `&self` queries; callers must
-    /// pass the focus and fresh-serial checks of [`Input::ReadSnapshot`].
+    /// Raw payload bytes are omitted; untrusted modules should receive only
+    /// this `SnapshotMeta` value (never `&Clipboard`), and metadata must only
+    /// be exposed to the currently focused session.
     pub fn snapshot_meta(&self) -> Option<SnapshotMeta<'_>> {
         self.snapshot.as_ref().map(|snap| SnapshotMeta {
             version: snap.version,
@@ -397,11 +417,8 @@ impl Clipboard {
 
     fn step_provider_revoke(&mut self, session: SessionKey) -> Outcome {
         let old_bytes = match &self.snapshot {
-            None => return deny(session, DenyReason::Empty),
-            Some(snapshot) if snapshot.provider != Some(session) => {
-                return deny(session, DenyReason::NotProvider);
-            }
-            Some(snapshot) => snapshot.payload.len(),
+            Some(snapshot) if snapshot.provider == Some(session) => snapshot.payload.len(),
+            _ => return deny(session, DenyReason::NotProvider),
         };
         self.snapshot = None;
 

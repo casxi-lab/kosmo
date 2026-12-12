@@ -3,15 +3,27 @@
 
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::fmt;
 
 use crate::keys::{InputSerial, SessionKey, SnapshotVersion};
 use crate::types::TypeTag;
 
+/// Formats a payload slice as `<N bytes>` so `Debug` output never prints raw
+/// clipboard secrets into logs or assertion messages.
+struct RedactedPayload<'a>(&'a [u8]);
+
+impl fmt::Debug for RedactedPayload<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "<{} bytes>", self.0.len())
+    }
+}
+
 /// One input to [`Clipboard::step`](crate::Clipboard::step).
 ///
 /// All inputs are plain values supplied by the outer display server or tests.
-/// The core holds no callbacks, no trait objects and no clock.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// The core holds no callbacks, no trait objects and no clock. `Debug`
+/// formatting redacts raw payload bytes.
+#[derive(Clone, PartialEq, Eq)]
 pub enum Input {
     /// Copies a bounded, typed payload into the clipboard as an eagerly sealed
     /// immutable snapshot.
@@ -41,9 +53,12 @@ pub enum Input {
     /// `input_serial >= min_fresh_serial`, `wanted_type` is valid and offered
     /// by the current snapshot, `expected_version` (if given) matches the
     /// current snapshot version, and total pending reads are below
-    /// `Limits::max_pending_reads`. Focus and fresh-serial gates are checked
-    /// first so unfocused or stale callers cannot probe clipboard contents,
-    /// offered types, versions or backpressure state.
+    /// `Limits::max_pending_reads`. Checks execute in exact order:
+    /// `NotFocused`, `StaleInputSerial`, `TypeTagTooLong`/`InvalidTypeTag`,
+    /// `PendingReadsExceeded`, `Empty`, `VersionMismatch`, `TypeNotOffered`.
+    /// Focus and fresh-serial gates come first so unfocused or stale callers
+    /// cannot probe clipboard contents, offered types, versions or
+    /// backpressure state.
     ReadSnapshot {
         /// The requesting client session.
         session: SessionKey,
@@ -58,8 +73,16 @@ pub enum Input {
         /// Optional snapshot version expected by the caller.
         expected_version: Option<SnapshotVersion>,
     },
-    /// Reports that the outer server finished delivering one pending
-    /// `SnapshotDelivered` reply to `session`, freeing one pending-read slot.
+    /// Reports that the outer server finished (or failed/abandoned) delivering
+    /// one pending `SnapshotDelivered` reply to `session`, freeing one
+    /// pending-read slot.
+    ///
+    /// The outer server must emit `CompleteRead` exactly once for every
+    /// `SnapshotDelivered` (enforcing a delivery timeout so a stalled reader
+    /// cannot exhaust `Limits::max_pending_reads`), and must never emit
+    /// `CompleteRead` for a delivery issued prior to a
+    /// `Cleared(RestrictedModeEntered | RestrictedModeExited)` or prior to
+    /// that session's `ProviderExit`.
     CompleteRead {
         /// The session whose in-flight read completed.
         session: SessionKey,
@@ -76,6 +99,11 @@ pub enum Input {
     },
     /// Explicitly revokes and clears the current sealed snapshot on behalf of
     /// its live owning provider session.
+    ///
+    /// Any session other than the current live owner receives
+    /// [`DenyReason::NotProvider`] whether the clipboard is empty, detached or
+    /// owned by another session, so unfocused callers cannot probe clipboard
+    /// occupancy via revocation.
     ProviderRevoke {
         /// The session asking to revoke its own snapshot.
         session: SessionKey,
@@ -104,7 +132,9 @@ pub enum ClearReason {
 }
 
 /// One output emitted by an accepted [`Clipboard::step`](crate::Clipboard::step).
-#[derive(Clone, Debug, PartialEq, Eq)]
+///
+/// `Debug` formatting redacts raw payload bytes.
+#[derive(Clone, PartialEq, Eq)]
 pub enum Output {
     /// A new immutable snapshot was sealed and stored at `version`, charging
     /// `charged_bytes` against its provider's quota.
@@ -181,6 +211,99 @@ pub enum DenyReason {
     NotProvider,
     /// `CompleteRead` was issued for a session with zero pending reads.
     NoPendingRead,
+}
+
+impl fmt::Debug for Input {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Input::SetSnapshot {
+                session,
+                focused_session,
+                input_serial,
+                min_fresh_serial,
+                types,
+                payload,
+            } => f
+                .debug_struct("SetSnapshot")
+                .field("session", session)
+                .field("focused_session", focused_session)
+                .field("input_serial", input_serial)
+                .field("min_fresh_serial", min_fresh_serial)
+                .field("types", types)
+                .field("payload", &RedactedPayload(payload))
+                .finish(),
+            Input::ReadSnapshot {
+                session,
+                focused_session,
+                input_serial,
+                min_fresh_serial,
+                wanted_type,
+                expected_version,
+            } => f
+                .debug_struct("ReadSnapshot")
+                .field("session", session)
+                .field("focused_session", focused_session)
+                .field("input_serial", input_serial)
+                .field("min_fresh_serial", min_fresh_serial)
+                .field("wanted_type", wanted_type)
+                .field("expected_version", expected_version)
+                .finish(),
+            Input::CompleteRead { session } => f
+                .debug_struct("CompleteRead")
+                .field("session", session)
+                .finish(),
+            Input::ProviderExit { session } => f
+                .debug_struct("ProviderExit")
+                .field("session", session)
+                .finish(),
+            Input::ProviderRevoke { session } => f
+                .debug_struct("ProviderRevoke")
+                .field("session", session)
+                .finish(),
+            Input::RestrictedModeChanged { entered } => f
+                .debug_struct("RestrictedModeChanged")
+                .field("entered", entered)
+                .finish(),
+        }
+    }
+}
+
+impl fmt::Debug for Output {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Output::SnapshotStored {
+                version,
+                charged_bytes,
+            } => f
+                .debug_struct("SnapshotStored")
+                .field("version", version)
+                .field("charged_bytes", charged_bytes)
+                .finish(),
+            Output::SnapshotDelivered {
+                session,
+                type_tag,
+                version,
+                payload,
+            } => f
+                .debug_struct("SnapshotDelivered")
+                .field("session", session)
+                .field("type_tag", type_tag)
+                .field("version", version)
+                .field("payload", &RedactedPayload(payload))
+                .finish(),
+            Output::QuotaDelta {
+                session,
+                delta_bytes,
+            } => f
+                .debug_struct("QuotaDelta")
+                .field("session", session)
+                .field("delta_bytes", delta_bytes)
+                .finish(),
+            Output::Cleared { reason } => {
+                f.debug_struct("Cleared").field("reason", reason).finish()
+            }
+        }
+    }
 }
 
 /// The result of [`Clipboard::step`](crate::Clipboard::step).

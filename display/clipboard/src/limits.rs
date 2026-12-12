@@ -55,6 +55,10 @@ pub struct Limits {
     /// Maximum byte length of any type tag in `SetSnapshot` or `ReadSnapshot`.
     pub max_type_len: usize,
     /// Maximum number of concurrent pending reads tracked across all sessions.
+    ///
+    /// Outer-layer concurrent delivery memory scales as
+    /// `max_pending_reads * max_payload_bytes` (`64 KiB` at the default
+    /// `16 * 4_096 B`), so production servers should keep this bound small.
     pub max_pending_reads: usize,
     /// Maximum clipboard payload bytes charged to a single provider session.
     pub provider_quota_bytes: usize,
@@ -96,9 +100,8 @@ impl Limits {
     }
 }
 
-/// Why [`Clipboard::new`](crate::Clipboard::new) or
-/// [`Clipboard::with_initial_version`](crate::Clipboard::with_initial_version)
-/// refused to construct a core.
+/// Why [`Clipboard::new`](crate::Clipboard::new) (or an initial-version
+/// constructor) refused to construct a core.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ConfigError {
     /// The supplied server epoch was `0`, which is never a valid epoch.

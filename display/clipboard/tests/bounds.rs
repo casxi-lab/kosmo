@@ -389,6 +389,72 @@ fn rb05_provider_quota_accounting_and_refunds() {
     );
     assert_eq!(core.provider_quota_used(SessionKey::new(4)), 0);
     assert_eq!(core.total_quota_used(), 0);
+
+    // Default quota (4,096 B) acceptance and RestrictedModeChanged(false) exit refund.
+    let mut default_core = Clipboard::new(Epoch::new(1), Limits::DEFAULT).unwrap();
+    assert_eq!(
+        default_core.step(set_input(
+            1,
+            1,
+            vec!["text/plain".to_string()],
+            vec![0x88_u8; MAX_CLIPBOARD_BYTES],
+        )),
+        Outcome::Accepted(vec![
+            Output::QuotaDelta {
+                session: SessionKey::new(1),
+                delta_bytes: 4_096,
+            },
+            Output::SnapshotStored {
+                version: SnapshotVersion::new(1),
+                charged_bytes: 4_096,
+            },
+        ])
+    );
+    assert_eq!(default_core.provider_quota_used(SessionKey::new(1)), 4_096);
+    assert_eq!(
+        default_core.step(Input::RestrictedModeChanged { entered: true }),
+        Outcome::Accepted(vec![
+            Output::QuotaDelta {
+                session: SessionKey::new(1),
+                delta_bytes: -4_096,
+            },
+            Output::Cleared {
+                reason: ClearReason::RestrictedModeEntered,
+            },
+        ])
+    );
+    assert_eq!(
+        default_core.step(set_input(
+            2,
+            2,
+            vec!["text/plain".to_string()],
+            vec![0x99_u8; 512],
+        )),
+        Outcome::Accepted(vec![
+            Output::QuotaDelta {
+                session: SessionKey::new(2),
+                delta_bytes: 512,
+            },
+            Output::SnapshotStored {
+                version: SnapshotVersion::new(2),
+                charged_bytes: 512,
+            },
+        ])
+    );
+    assert_eq!(
+        default_core.step(Input::RestrictedModeChanged { entered: false }),
+        Outcome::Accepted(vec![
+            Output::QuotaDelta {
+                session: SessionKey::new(2),
+                delta_bytes: -512,
+            },
+            Output::Cleared {
+                reason: ClearReason::RestrictedModeExited,
+            },
+        ])
+    );
+    assert_eq!(default_core.provider_quota_used(SessionKey::new(2)), 0);
+    assert_eq!(default_core.total_quota_used(), 0);
 }
 
 #[test]

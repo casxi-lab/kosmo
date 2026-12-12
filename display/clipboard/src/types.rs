@@ -19,7 +19,10 @@ pub enum TypeTagError {
 ///
 /// Every `TypeTag` contains between `1` and [`MAX_CLIPBOARD_TYPE_LEN`] bytes
 /// (inclusive), and every byte is printable non-whitespace ASCII
-/// (`0x21..=0x7E`).
+/// (`0x21..=0x7E`). Tag comparison, duplicate detection and negotiation are
+/// byte-exact and case-sensitive; callers or outer layers that want
+/// case-insensitive media-type matching should canonicalize tags to lower case
+/// before calling [`Clipboard::step`](crate::Clipboard::step).
 ///
 /// ```
 /// use kosmo_clipboard::TypeTag;

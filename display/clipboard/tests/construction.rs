@@ -147,6 +147,21 @@ fn type_tag_parse_accepts_valid_ascii_and_rejects_invalid_or_overlong() {
     let endpoints = TypeTag::parse("!~").unwrap();
     assert_eq!(endpoints.as_str(), "!~");
 
+    // Comparison is byte-exact and case-sensitive.
+    assert_ne!(
+        TypeTag::parse("text/plain").unwrap(),
+        TypeTag::parse("TEXT/PLAIN").unwrap()
+    );
+
+    // 33 multi-byte UTF-8 characters = 66 bytes (> 64 B ceiling): byte length checked first.
+    let multibyte_over_bytes = "é".repeat(33);
+    assert!(multibyte_over_bytes.chars().count() <= MAX_CLIPBOARD_TYPE_LEN);
+    assert!(multibyte_over_bytes.len() > MAX_CLIPBOARD_TYPE_LEN);
+    assert_eq!(
+        TypeTag::parse(&multibyte_over_bytes),
+        Err(TypeTagError::TooLong)
+    );
+
     let over_limit = "a".repeat(MAX_CLIPBOARD_TYPE_LEN + 1);
     assert_eq!(TypeTag::parse(&over_limit), Err(TypeTagError::TooLong));
 

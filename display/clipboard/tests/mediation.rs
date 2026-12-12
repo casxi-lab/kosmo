@@ -74,6 +74,8 @@ fn eager_snapshot_seals_immutably_and_denied_set_preserves_existing() {
         ])
     );
 
+    assert!(core.has_snapshot());
+
     // Mutating caller's buffer after copy has no effect on the sealed snapshot.
     caller_buf.fill(b'Z');
 
@@ -317,6 +319,50 @@ fn type_validation_and_negotiation_positive_and_negative() {
         }
     );
     assert_eq!(core, before_bad_read);
+
+    // Tag comparison and duplicate detection are byte-exact and case-sensitive.
+    assert_eq!(
+        core.step(set_input(
+            1,
+            Some(1),
+            4,
+            4,
+            &["text/plain", "TEXT/PLAIN"],
+            b"case",
+        )),
+        Outcome::Accepted(vec![
+            Output::QuotaDelta {
+                session: SessionKey::new(1),
+                delta_bytes: -6,
+            },
+            Output::QuotaDelta {
+                session: SessionKey::new(1),
+                delta_bytes: 4,
+            },
+            Output::SnapshotStored {
+                version: SnapshotVersion::new(2),
+                charged_bytes: 4,
+            },
+        ])
+    );
+    assert_eq!(
+        core.step(read_input(2, Some(2), 5, 5, "TEXT/PLAIN", Some(2))),
+        Outcome::Accepted(vec![Output::SnapshotDelivered {
+            session: SessionKey::new(2),
+            type_tag: TypeTag::parse("TEXT/PLAIN").unwrap(),
+            version: SnapshotVersion::new(2),
+            payload: b"case".to_vec(),
+        }])
+    );
+    let before_case_miss = core.clone();
+    assert_eq!(
+        core.step(read_input(2, Some(2), 6, 6, "Text/Plain", Some(2))),
+        Outcome::Denied {
+            session: Some(SessionKey::new(2)),
+            reason: DenyReason::TypeNotOffered,
+        }
+    );
+    assert_eq!(core, before_case_miss);
 }
 
 #[test]
@@ -324,39 +370,83 @@ fn version_increments_monotonically_checks_expected_and_saturates_at_u64_max() {
     let mut core = Clipboard::new(Epoch::new(1), Limits::DEFAULT).unwrap();
 
     // Store -> v1, revoke (version stays 1), store -> v2, restricted clear (stays 2), store -> v3.
-    assert!(matches!(
+    assert_eq!(
         core.step(set_input(1, Some(1), 1, 1, &["text/plain"], b"a")),
-        Outcome::Accepted(_)
-    ));
+        Outcome::Accepted(vec![
+            Output::QuotaDelta {
+                session: SessionKey::new(1),
+                delta_bytes: 1,
+            },
+            Output::SnapshotStored {
+                version: SnapshotVersion::new(1),
+                charged_bytes: 1,
+            },
+        ])
+    );
     assert_eq!(core.version(), SnapshotVersion::new(1));
 
-    assert!(matches!(
+    assert_eq!(
         core.step(Input::ProviderRevoke {
             session: SessionKey::new(1),
         }),
-        Outcome::Accepted(_)
-    ));
+        Outcome::Accepted(vec![
+            Output::QuotaDelta {
+                session: SessionKey::new(1),
+                delta_bytes: -1,
+            },
+            Output::Cleared {
+                reason: ClearReason::ProviderRevoked,
+            },
+        ])
+    );
     assert_eq!(core.version(), SnapshotVersion::new(1));
 
-    assert!(matches!(
+    assert_eq!(
         core.step(set_input(1, Some(1), 2, 2, &["text/plain"], b"b")),
-        Outcome::Accepted(_)
-    ));
+        Outcome::Accepted(vec![
+            Output::QuotaDelta {
+                session: SessionKey::new(1),
+                delta_bytes: 1,
+            },
+            Output::SnapshotStored {
+                version: SnapshotVersion::new(2),
+                charged_bytes: 1,
+            },
+        ])
+    );
     assert_eq!(core.version(), SnapshotVersion::new(2));
 
-    assert!(matches!(
+    assert_eq!(
         core.step(Input::RestrictedModeChanged { entered: true }),
-        Outcome::Accepted(_)
-    ));
+        Outcome::Accepted(vec![
+            Output::QuotaDelta {
+                session: SessionKey::new(1),
+                delta_bytes: -1,
+            },
+            Output::Cleared {
+                reason: ClearReason::RestrictedModeEntered,
+            },
+        ])
+    );
     assert_eq!(core.version(), SnapshotVersion::new(2));
 
-    assert!(matches!(
+    assert_eq!(
         core.step(set_input(2, Some(2), 3, 3, &["text/plain"], b"c")),
-        Outcome::Accepted(_)
-    ));
+        Outcome::Accepted(vec![
+            Output::QuotaDelta {
+                session: SessionKey::new(2),
+                delta_bytes: 1,
+            },
+            Output::SnapshotStored {
+                version: SnapshotVersion::new(3),
+                charged_bytes: 1,
+            },
+        ])
+    );
     assert_eq!(core.version(), SnapshotVersion::new(3));
 
     // Matching expected_version and None succeed; stale (2) and future (4) are denied.
+    // VersionMismatch is also checked before TypeNotOffered when both fail.
     let before = core.clone();
     assert_eq!(
         core.step(read_input(2, Some(2), 4, 4, "text/plain", Some(2))),
@@ -368,7 +458,7 @@ fn version_increments_monotonically_checks_expected_and_saturates_at_u64_max() {
     assert_eq!(core, before);
 
     assert_eq!(
-        core.step(read_input(2, Some(2), 4, 4, "text/plain", Some(4))),
+        core.step(read_input(2, Some(2), 4, 4, "image/png", Some(4))),
         Outcome::Denied {
             session: Some(SessionKey::new(2)),
             reason: DenyReason::VersionMismatch,
@@ -376,10 +466,41 @@ fn version_increments_monotonically_checks_expected_and_saturates_at_u64_max() {
     );
     assert_eq!(core, before);
 
-    assert!(matches!(
+    assert_eq!(
         core.step(read_input(2, Some(2), 4, 4, "text/plain", Some(3))),
-        Outcome::Accepted(_)
-    ));
+        Outcome::Accepted(vec![Output::SnapshotDelivered {
+            session: SessionKey::new(2),
+            type_tag: TypeTag::parse("text/plain").unwrap(),
+            version: SnapshotVersion::new(3),
+            payload: b"c".to_vec(),
+        }])
+    );
+    assert_eq!(
+        core.step(read_input(2, Some(2), 4, 4, "text/plain", None)),
+        Outcome::Accepted(vec![Output::SnapshotDelivered {
+            session: SessionKey::new(2),
+            type_tag: TypeTag::parse("text/plain").unwrap(),
+            version: SnapshotVersion::new(3),
+            payload: b"c".to_vec(),
+        }])
+    );
+
+    // Direct initialization at u64::MAX denies SetSnapshot immediately with state unchanged.
+    let mut direct_max = Clipboard::with_initial_version(
+        Epoch::new(2),
+        SnapshotVersion::new(u64::MAX),
+        Limits::DEFAULT,
+    )
+    .unwrap();
+    let direct_before = direct_max.clone();
+    assert_eq!(
+        direct_max.step(set_input(1, Some(1), 1, 1, &["text/plain"], b"x")),
+        Outcome::Denied {
+            session: Some(SessionKey::new(1)),
+            reason: DenyReason::VersionExhausted,
+        }
+    );
+    assert_eq!(direct_max, direct_before);
 
     // Saturation at u64::MAX: starting at u64::MAX - 1 permits one store to u64::MAX,
     // then denies further SetSnapshot without wrapping or mutating state.
@@ -600,6 +721,7 @@ fn provider_exit_preserves_sealed_snapshot_refunds_quota_and_isolates_peers() {
     assert_eq!(core.total_quota_used(), 0);
     assert_eq!(core.pending_reads_for(SessionKey::new(1)), 0);
     assert_eq!(core.pending_reads_for(SessionKey::new(2)), 1);
+    assert!(core.has_snapshot());
     assert_eq!(core.snapshot_meta().unwrap().provider, None);
 
     // Repeated exit emits no second refund.
@@ -649,24 +771,42 @@ fn provider_exit_preserves_sealed_snapshot_refunds_quota_and_isolates_peers() {
         ])
     );
 
-    // Zero-byte provider exiting emits no zero-delta.
-    assert!(matches!(
+    // Zero-byte provider exiting detaches ownership without emitting a zero-delta,
+    // and denies subsequent revocation by the exited session.
+    assert_eq!(
         core.step(set_input(3, Some(3), 6, 6, &["text/plain"], b"")),
-        Outcome::Accepted(_)
-    ));
+        Outcome::Accepted(vec![Output::SnapshotStored {
+            version: SnapshotVersion::new(3),
+            charged_bytes: 0,
+        }])
+    );
     assert_eq!(
         core.step(Input::ProviderExit {
             session: SessionKey::new(3),
         }),
         Outcome::Accepted(vec![])
     );
+    assert!(core.has_snapshot());
+    assert_eq!(core.snapshot_meta().unwrap().provider, None);
+    let before_zero_revoke = core.clone();
+    assert_eq!(
+        core.step(Input::ProviderRevoke {
+            session: SessionKey::new(3),
+        }),
+        Outcome::Denied {
+            session: Some(SessionKey::new(3)),
+            reason: DenyReason::NotProvider,
+        }
+    );
+    assert_eq!(core, before_zero_revoke);
 }
 
 #[test]
 fn provider_revoke_clears_only_for_live_owner() {
     let mut core = Clipboard::new(Epoch::new(1), Limits::DEFAULT).unwrap();
 
-    // Revoking an empty clipboard is denied with Empty.
+    // Revoking an empty clipboard returns NotProvider (identical to non-owner),
+    // preventing unfocused callers from probing clipboard occupancy.
     let empty = core.clone();
     assert_eq!(
         core.step(Input::ProviderRevoke {
@@ -674,7 +814,7 @@ fn provider_revoke_clears_only_for_live_owner() {
         }),
         Outcome::Denied {
             session: Some(SessionKey::new(1)),
-            reason: DenyReason::Empty,
+            reason: DenyReason::NotProvider,
         }
     );
     assert_eq!(core, empty);
@@ -878,13 +1018,15 @@ fn restricted_mode_clears_both_entry_and_exit_and_ignores_idempotent_repeats() {
 fn security_gates_precede_state_and_type_checks() {
     let limits = Limits {
         max_payload_bytes: 4,
+        max_types: 2,
+        max_type_len: 12,
         max_pending_reads: 1,
         provider_quota_bytes: 4,
-        ..Limits::DEFAULT
     };
     let mut core =
         Clipboard::with_initial_version(Epoch::new(1), SnapshotVersion::new(u64::MAX), limits)
             .unwrap();
+    let overlong_tag = "a".repeat(13);
 
     // Unfocused caller gets NotFocused even when serial is stale, payload over-limit,
     // type list empty and version exhausted.
@@ -903,8 +1045,25 @@ fn security_gates_precede_state_and_type_checks() {
             reason: DenyReason::StaleInputSerial,
         }
     );
+    // Unfocused and stale SetSnapshot carrying valid payload but too-many, overlong,
+    // invalid and duplicate tags still fail on focus / serial first.
+    let bad_types = [overlong_tag.as_str(), "bad tag", "t1", "t1"];
+    assert_eq!(
+        core.step(set_input(1, Some(2), 0, 10, &bad_types, b"ok")),
+        Outcome::Denied {
+            session: Some(SessionKey::new(1)),
+            reason: DenyReason::NotFocused,
+        }
+    );
+    assert_eq!(
+        core.step(set_input(1, Some(1), 9, 10, &bad_types, b"ok")),
+        Outcome::Denied {
+            session: Some(SessionKey::new(1)),
+            reason: DenyReason::StaleInputSerial,
+        }
+    );
 
-    // On ReadSnapshot, unfocused and stale gates precede invalid type, pending cap and Empty.
+    // On an empty ReadSnapshot, unfocused and stale gates precede invalid type and Empty.
     assert_eq!(
         core.step(read_input(1, Some(2), 0, 10, "bad tag", Some(99))),
         Outcome::Denied {
@@ -920,17 +1079,56 @@ fn security_gates_precede_state_and_type_checks() {
         }
     );
 
-    // When pending reads are at cap, invalid wanted_type is checked before PendingReadsExceeded,
-    // and PendingReadsExceeded is checked before Empty/VersionMismatch/TypeNotOffered.
+    // On a populated core whose pending-read cap is full, unfocused and stale callers
+    // still receive NotFocused / StaleInputSerial rather than probing backpressure,
+    // overlong tags, version mismatch or unoffered types.
     let mut filled = Clipboard::new(Epoch::new(1), limits).unwrap();
-    assert!(matches!(
+    assert_eq!(
         filled.step(set_input(1, Some(1), 1, 1, &["text/plain"], b"ok")),
-        Outcome::Accepted(_)
-    ));
-    assert!(matches!(
+        Outcome::Accepted(vec![
+            Output::QuotaDelta {
+                session: SessionKey::new(1),
+                delta_bytes: 2,
+            },
+            Output::SnapshotStored {
+                version: SnapshotVersion::new(1),
+                charged_bytes: 2,
+            },
+        ])
+    );
+    assert_eq!(
         filled.step(read_input(2, Some(2), 2, 2, "text/plain", None)),
-        Outcome::Accepted(_)
-    ));
+        Outcome::Accepted(vec![Output::SnapshotDelivered {
+            session: SessionKey::new(2),
+            type_tag: TypeTag::parse("text/plain").unwrap(),
+            version: SnapshotVersion::new(1),
+            payload: b"ok".to_vec(),
+        }])
+    );
+    assert_eq!(
+        filled.step(read_input(
+            1,
+            Some(2),
+            0,
+            10,
+            overlong_tag.as_str(),
+            Some(999),
+        )),
+        Outcome::Denied {
+            session: Some(SessionKey::new(1)),
+            reason: DenyReason::NotFocused,
+        }
+    );
+    assert_eq!(
+        filled.step(read_input(2, Some(2), 2, 10, "image/png", Some(999))),
+        Outcome::Denied {
+            session: Some(SessionKey::new(2)),
+            reason: DenyReason::StaleInputSerial,
+        }
+    );
+
+    // For focused fresh reads at pending-read cap: tag validation precedes PendingReadsExceeded,
+    // and PendingReadsExceeded precedes both populated VersionMismatch/TypeNotOffered and Empty.
     assert_eq!(
         filled.step(read_input(2, Some(2), 3, 3, "bad tag", Some(999))),
         Outcome::Denied {
@@ -945,6 +1143,120 @@ fn security_gates_precede_state_and_type_checks() {
             reason: DenyReason::PendingReadsExceeded,
         }
     );
+    assert_eq!(
+        filled.step(Input::ProviderRevoke {
+            session: SessionKey::new(1),
+        }),
+        Outcome::Accepted(vec![
+            Output::QuotaDelta {
+                session: SessionKey::new(1),
+                delta_bytes: -2,
+            },
+            Output::Cleared {
+                reason: ClearReason::ProviderRevoked,
+            },
+        ])
+    );
+    assert!(!filled.has_snapshot());
+    assert_eq!(filled.pending_reads(), 1);
+    assert_eq!(
+        filled.step(read_input(2, Some(2), 4, 4, "text/plain", None)),
+        Outcome::Denied {
+            session: Some(SessionKey::new(2)),
+            reason: DenyReason::PendingReadsExceeded,
+        }
+    );
+}
+
+#[test]
+fn debug_formatting_redacts_payload_bytes_in_core_input_and_output() {
+    let sentinel = b"S3CR3T-SENTINEL-PAYLOAD";
+    let mut core = Clipboard::new(Epoch::new(1), Limits::DEFAULT).unwrap();
+    let set_inp = set_input(1, Some(1), 1, 1, &["text/plain"], sentinel);
+    let set_dbg = format!("{set_inp:?}");
+    assert!(
+        set_dbg.contains("<23 bytes>"),
+        "Input Debug should print redacted byte length: {set_dbg}"
+    );
+    assert!(
+        !set_dbg.contains("S3CR3T") && !set_dbg.contains("83, 51, 67"),
+        "Input Debug leaked payload bytes: {set_dbg}"
+    );
+
+    assert_eq!(
+        core.step(set_inp),
+        Outcome::Accepted(vec![
+            Output::QuotaDelta {
+                session: SessionKey::new(1),
+                delta_bytes: 23,
+            },
+            Output::SnapshotStored {
+                version: SnapshotVersion::new(1),
+                charged_bytes: 23,
+            },
+        ])
+    );
+    let core_dbg = format!("{core:?}");
+    assert!(
+        core_dbg.contains("payload_len: 23"),
+        "Clipboard Debug should print payload_len: {core_dbg}"
+    );
+    assert!(
+        !core_dbg.contains("S3CR3T") && !core_dbg.contains("83, 51, 67"),
+        "Clipboard Debug leaked payload bytes: {core_dbg}"
+    );
+
+    let read_out = core.step(read_input(2, Some(2), 2, 2, "text/plain", Some(1)));
+    let out_dbg = format!("{read_out:?}");
+    assert!(
+        out_dbg.contains("<23 bytes>"),
+        "Output Debug should print redacted byte length: {out_dbg}"
+    );
+    assert!(
+        !out_dbg.contains("S3CR3T") && !out_dbg.contains("83, 51, 67"),
+        "Output Debug leaked payload bytes: {out_dbg}"
+    );
+}
+
+#[test]
+fn stale_complete_read_after_restricted_clear_decrements_post_clear_slot() {
+    let mut core = Clipboard::new(Epoch::new(1), Limits::DEFAULT).unwrap();
+    assert!(matches!(
+        core.step(set_input(1, Some(1), 1, 1, &["text/plain"], b"pre")),
+        Outcome::Accepted(_)
+    ));
+    assert!(matches!(
+        core.step(read_input(2, Some(2), 2, 2, "text/plain", None)),
+        Outcome::Accepted(_)
+    ));
+    assert_eq!(core.pending_reads_for(SessionKey::new(2)), 1);
+
+    // Restricted-mode transition zeroes all pending-read counters.
+    assert!(matches!(
+        core.step(Input::RestrictedModeChanged { entered: true }),
+        Outcome::Accepted(_)
+    ));
+    assert_eq!(core.pending_reads(), 0);
+
+    // A new post-clear read opens a fresh slot for session 2; an unguarded
+    // stale CompleteRead from before the clear would consume that post-clear
+    // slot, which is why outer servers must suppress pre-clear completions.
+    assert!(matches!(
+        core.step(set_input(1, Some(1), 3, 3, &["text/plain"], b"post")),
+        Outcome::Accepted(_)
+    ));
+    assert!(matches!(
+        core.step(read_input(2, Some(2), 4, 4, "text/plain", None)),
+        Outcome::Accepted(_)
+    ));
+    assert_eq!(core.pending_reads_for(SessionKey::new(2)), 1);
+    assert_eq!(
+        core.step(Input::CompleteRead {
+            session: SessionKey::new(2),
+        }),
+        Outcome::Accepted(vec![])
+    );
+    assert_eq!(core.pending_reads_for(SessionKey::new(2)), 0);
 }
 
 #[test]
@@ -1039,57 +1351,169 @@ fn pending_read_lifecycle_isolates_sessions_and_restores_exact_state() {
 
 #[test]
 fn deterministic_replay_quota_conservation_and_extreme_values_never_panic() {
-    let inputs = vec![
-        set_input(
-            u64::MAX,
-            Some(u64::MAX),
-            u64::MAX,
-            u64::MAX,
-            &["text/plain"],
-            b"max-session",
+    let many_types: Vec<String> = (0..16).map(|i| format!("text/x-t{i}")).collect();
+    let overlong_tag = "z".repeat(128);
+    let plain = TypeTag::parse("text/plain").unwrap();
+
+    let steps: Vec<(Input, Outcome)> = vec![
+        (
+            set_input(
+                u64::MAX,
+                Some(u64::MAX),
+                u64::MAX,
+                u64::MAX,
+                &["text/plain"],
+                b"max-session",
+            ),
+            Outcome::Accepted(vec![
+                Output::QuotaDelta {
+                    session: SessionKey::new(u64::MAX),
+                    delta_bytes: 11,
+                },
+                Output::SnapshotStored {
+                    version: SnapshotVersion::new(1),
+                    charged_bytes: 11,
+                },
+            ]),
         ),
-        read_input(
-            u64::MAX,
-            Some(u64::MAX),
-            u64::MAX,
-            u64::MAX,
-            "text/plain",
-            None,
+        (
+            read_input(
+                u64::MAX,
+                Some(u64::MAX),
+                u64::MAX,
+                u64::MAX,
+                "text/plain",
+                None,
+            ),
+            Outcome::Accepted(vec![Output::SnapshotDelivered {
+                session: SessionKey::new(u64::MAX),
+                type_tag: plain.clone(),
+                version: SnapshotVersion::new(1),
+                payload: b"max-session".to_vec(),
+            }]),
         ),
-        set_input(1, Some(1), 0, 0, &["text/plain", "text/csv"], b""),
-        set_input(2, Some(2), 10, 10, &["text/plain"], &vec![0xAB; 5_000]),
-        set_input(2, Some(2), 10, 10, &["text/plain"], b"payload-2"),
-        Input::ProviderExit {
-            session: SessionKey::new(2),
-        },
-        read_input(1, Some(1), 11, 11, "text/plain", None),
-        Input::RestrictedModeChanged { entered: true },
-        Input::CompleteRead {
-            session: SessionKey::new(1),
-        },
-        Input::RestrictedModeChanged { entered: false },
+        (
+            set_input(1, Some(1), 0, 0, &["text/plain", "text/csv"], b""),
+            Outcome::Accepted(vec![
+                Output::QuotaDelta {
+                    session: SessionKey::new(u64::MAX),
+                    delta_bytes: -11,
+                },
+                Output::SnapshotStored {
+                    version: SnapshotVersion::new(2),
+                    charged_bytes: 0,
+                },
+            ]),
+        ),
+        (
+            set_input(2, Some(2), 10, 10, &["text/plain"], &vec![0xAB; 5_000]),
+            Outcome::Denied {
+                session: Some(SessionKey::new(2)),
+                reason: DenyReason::PayloadTooLarge,
+            },
+        ),
+        (
+            Input::SetSnapshot {
+                session: SessionKey::new(2),
+                focused_session: Some(SessionKey::new(2)),
+                input_serial: InputSerial::new(10),
+                min_fresh_serial: InputSerial::new(10),
+                types: many_types,
+                payload: b"ok".to_vec(),
+            },
+            Outcome::Denied {
+                session: Some(SessionKey::new(2)),
+                reason: DenyReason::TooManyTypes,
+            },
+        ),
+        (
+            set_input(2, Some(2), 10, 10, &[overlong_tag.as_str()], b"ok"),
+            Outcome::Denied {
+                session: Some(SessionKey::new(2)),
+                reason: DenyReason::TypeTagTooLong,
+            },
+        ),
+        (
+            set_input(2, Some(2), 10, 10, &["text/plain"], b"payload-2"),
+            Outcome::Accepted(vec![
+                Output::QuotaDelta {
+                    session: SessionKey::new(2),
+                    delta_bytes: 9,
+                },
+                Output::SnapshotStored {
+                    version: SnapshotVersion::new(3),
+                    charged_bytes: 9,
+                },
+            ]),
+        ),
+        (
+            Input::ProviderExit {
+                session: SessionKey::new(2),
+            },
+            Outcome::Accepted(vec![Output::QuotaDelta {
+                session: SessionKey::new(2),
+                delta_bytes: -9,
+            }]),
+        ),
+        (
+            read_input(1, Some(1), 11, 11, "text/plain", None),
+            Outcome::Accepted(vec![Output::SnapshotDelivered {
+                session: SessionKey::new(1),
+                type_tag: plain,
+                version: SnapshotVersion::new(3),
+                payload: b"payload-2".to_vec(),
+            }]),
+        ),
+        (
+            Input::RestrictedModeChanged { entered: true },
+            Outcome::Accepted(vec![Output::Cleared {
+                reason: ClearReason::RestrictedModeEntered,
+            }]),
+        ),
+        (
+            Input::CompleteRead {
+                session: SessionKey::new(1),
+            },
+            Outcome::Denied {
+                session: Some(SessionKey::new(1)),
+                reason: DenyReason::NoPendingRead,
+            },
+        ),
+        (
+            Input::RestrictedModeChanged { entered: false },
+            Outcome::Accepted(vec![Output::Cleared {
+                reason: ClearReason::RestrictedModeExited,
+            }]),
+        ),
     ];
 
     let mut a = Clipboard::new(Epoch::new(3), Limits::DEFAULT).unwrap();
     let mut b = Clipboard::new(Epoch::new(3), Limits::DEFAULT).unwrap();
     let mut ledger: BTreeMap<SessionKey, i64> = BTreeMap::new();
 
-    for inp in inputs {
+    for (inp, expected) in steps {
+        let before = a.clone();
         let out_a = a.step(inp.clone());
         let out_b = b.step(inp);
+        assert_eq!(out_a, expected);
         assert_eq!(out_a, out_b);
         assert_eq!(a, b);
 
-        if let Outcome::Accepted(outputs) = out_a {
-            for item in outputs {
-                if let Output::QuotaDelta {
-                    session,
-                    delta_bytes,
-                } = item
-                {
-                    assert_ne!(delta_bytes, 0, "QuotaDelta must always be non-zero");
-                    *ledger.entry(session).or_insert(0) += delta_bytes;
+        match out_a {
+            Outcome::Accepted(outputs) => {
+                for item in outputs {
+                    if let Output::QuotaDelta {
+                        session,
+                        delta_bytes,
+                    } = item
+                    {
+                        assert_ne!(delta_bytes, 0, "QuotaDelta must always be non-zero");
+                        *ledger.entry(session).or_insert(0) += delta_bytes;
+                    }
                 }
+            }
+            Outcome::Denied { .. } => {
+                assert_eq!(a, before, "denied step must leave core state unchanged");
             }
         }
         // Conservation invariant: running sum of QuotaDelta equals provider_quota_used.
