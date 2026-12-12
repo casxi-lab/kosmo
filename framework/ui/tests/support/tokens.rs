@@ -37,11 +37,29 @@ pub const TREE: &str = "layout-tokens";
 /// The name of the pixel golden of the scene.
 pub const PIXELS: &str = "tokens";
 
+/// The name of the high-contrast layout tree golden of the scene.
+pub const HC_TREE: &str = "layout-tokens-high-contrast";
+
+/// The name of the high-contrast pixel golden of the scene.
+pub const HC_PIXELS: &str = "tokens-high-contrast";
+
+/// The name of the double font-tier layout tree golden of the scene.
+pub const DOUBLE_TREE: &str = "layout-tokens-double";
+
+/// The name of the double font-tier pixel golden of the scene.
+pub const DOUBLE_PIXELS: &str = "tokens-double";
+
 /// The width of the surface, in pixels.
 pub const WIDTH: u32 = 240;
 
 /// The height of the surface, in pixels.
 pub const HEIGHT: u32 = 160;
+
+/// The width of the double font-tier surface, in pixels.
+pub const DOUBLE_WIDTH: u32 = 480;
+
+/// The height of the double font-tier surface, in pixels.
+pub const DOUBLE_HEIGHT: u32 = 280;
 
 /// The surface of the scene.
 const SURFACE: SurfaceId = SurfaceId::new(1);
@@ -175,9 +193,20 @@ impl App for Scene {
 /// lays it out with `fonts` and draws it, and the result is the layout tree
 /// of its layout pass and the encoding of the canvas.
 pub fn scene(tokens: Tokens, fonts: &mut FontSet) -> Checked<(LayoutTree, Vec<u8>)> {
+    scene_sized(tokens, WIDTH, HEIGHT, fonts)
+}
+
+/// The scene with the values of `tokens` on a surface of `width` × `height`
+/// pixels.
+pub fn scene_sized(
+    tokens: Tokens,
+    width: u32,
+    height: u32,
+    fonts: &mut FontSet,
+) -> Checked<(LayoutTree, Vec<u8>)> {
     let mut app = Scene;
     let mut runtime = Runtime::new();
-    let size = PixelSize::new(WIDTH, HEIGHT).ok_or("no surface size")?;
+    let size = PixelSize::new(width, height).ok_or("no surface size")?;
     let input = LayoutInput::new(fonts, 0, tokens).surface(SURFACE, size);
     let output = runtime
         .round(&mut app, Input::new(MonoTime::ZERO))
@@ -194,7 +223,7 @@ pub fn scene(tokens: Tokens, fonts: &mut FontSet) -> Checked<(LayoutTree, Vec<u8
     };
     let canvas = Rect::new(
         Point::default(),
-        Size::new(in_units(WIDTH)?, in_units(HEIGHT)?).ok_or("no canvas size")?,
+        Size::new(in_units(width)?, in_units(height)?).ok_or("no canvas size")?,
     );
     let mut list = ListBuilder::new();
     list.push(Command::FillRect {
@@ -209,7 +238,7 @@ pub fn scene(tokens: Tokens, fonts: &mut FontSet) -> Checked<(LayoutTree, Vec<u8
     let mut rasterizer = VelloRasterizer::new();
     fonts.prepare(&list, &mut rasterizer).map_err(failed)?;
     let desc =
-        BufferDesc::new(WIDTH, HEIGHT, WIDTH * 4, PixelFormat::Rgba8Premul).map_err(failed)?;
+        BufferDesc::new(width, height, width * 4, PixelFormat::Rgba8Premul).map_err(failed)?;
     let mut target = RenderTarget::new(desc).ok_or("no canvas")?;
     let whole = target.whole();
     rasterizer

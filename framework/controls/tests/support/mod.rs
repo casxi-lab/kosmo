@@ -1,13 +1,18 @@
 //! The scenes of the integration tests: an application whose controls are
-//! the five controls of the crate, to which every entry is delegated, a
-//! scene of each control, one round that lays a scene out and draws it with
-//! the table of design tokens and the font set of the two bundled fonts,
-//! and the drawing of its frame by vello_cpu. The module `golden` holds
-//! the goldens of the scenes.
+//! the eight basic controls of the crate, to which every entry is delegated,
+//! a scene of each control, one round that lays a scene out and draws it
+//! with the table of design tokens and the font set of the two bundled
+//! fonts, and the drawing of its frame by vello_cpu. The module `golden`
+//! holds the goldens of the scenes.
 //!
 //! The scenes, each the view of a surface of [`WIDTH`] × [`HEIGHT`]
 //! pixels unless it names another size:
 //!
+//! - `fixed-box`: a column of "History" and a 2-line fixed-height box
+//!   wrapping a vertical scroll view over six items;
+//! - `flex`: a vertical flex container with fixed "History" and a weighted
+//!   scroll view over six items;
+//! - `grid`: a two-column weighted grid named "History" with four labels;
 //! - `label`: the label "1+2 = 3", in Fira Sans at `FontSize::Body` in
 //!   `ColorToken::Text`;
 //! - `list`: the list "History" with the spacing `Space::S` of the items
@@ -24,14 +29,15 @@
 
 pub mod golden;
 
-use kosmo_controls::{Label, List, ListItem, ScrollView, Stack, State};
+use kosmo_controls::{FixedBox, Flex, Grid, Label, List, ListItem, ScrollView, Stack, State};
 use kosmo_platform::{PixelSize, accesskit};
 use kosmo_render::{Command, ImageStore, ListBuilder, Rasterizer, RenderTarget, VelloRasterizer};
 use kosmo_text::FontSet;
 use kosmo_types::{BufferDesc, Fx, MonoTime, PixelFormat, Point, Rect, Size};
 use kosmo_ui::{
-    App, Axis, ColorToken, Control, DrawContext, Event, Input, JobPort, Key, Kind, LayoutInput,
-    LayoutTree, Message, Node, Out, Output, Runtime, Space, SurfaceId, TOKENS, View, WidgetId,
+    App, Axis, ColorToken, Control, DrawContext, Event, FontSize, Input, JobPort, Key, Kind,
+    LayoutInput, LayoutTree, Message, Node, Out, Output, Runtime, Space, SurfaceId, TOKENS, Tokens,
+    View, WidgetId,
 };
 
 /// The result of a helper; the error says what went wrong.
@@ -69,7 +75,7 @@ pub const fn px(pixels: i32) -> Fx {
     Fx::from_units(pixels * 64)
 }
 
-/// A control of the scenes: one of the five controls of the crate.
+/// A control of the scenes: one of the basic controls of the crate.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Piece {
     Label(Label),
@@ -77,6 +83,9 @@ pub enum Piece {
     Item(ListItem),
     Scroll(ScrollView),
     Stack(Stack),
+    Grid(Grid),
+    Flex(Flex),
+    FixedBox(FixedBox),
 }
 
 /// Evaluates `$call` with the control that `$piece` holds bound to
@@ -89,6 +98,9 @@ macro_rules! each {
             Piece::Item($control) => $call,
             Piece::Scroll($control) => $call,
             Piece::Stack($control) => $call,
+            Piece::Grid($control) => $call,
+            Piece::Flex($control) => $call,
+            Piece::FixedBox($control) => $call,
         }
     };
 }
@@ -192,7 +204,25 @@ pub struct Case {
 }
 
 /// The scene of each control, in the order of the kinds.
-pub const SCENES: [Case; 5] = [
+pub const SCENES: [Case; 8] = [
+    Case {
+        kind: "fixed-box",
+        width: WIDTH,
+        height: HEIGHT,
+        view: fixed_box_scene,
+    },
+    Case {
+        kind: "flex",
+        width: WIDTH,
+        height: HEIGHT,
+        view: flex_scene,
+    },
+    Case {
+        kind: "grid",
+        width: WIDTH,
+        height: HEIGHT,
+        view: grid_scene,
+    },
     Case {
         kind: "label",
         width: WIDTH,
@@ -224,6 +254,44 @@ pub const SCENES: [Case; 5] = [
         view: stack_scene,
     },
 ];
+
+/// The view of the scene `fixed-box`.
+fn fixed_box_scene() -> View<Piece> {
+    node(0, Piece::Stack(Stack::column().spacing(Space::S)))
+        .child(node(0, Piece::Label(Label::new("History"))))
+        .child(
+            node(1, Piece::FixedBox(FixedBox::lines(FontSize::Body, 2)))
+                .child(scrolled_history(px(16))),
+        )
+}
+
+/// The view of the scene `flex`.
+fn flex_scene() -> View<Piece> {
+    let scroll = ScrollView::new(Axis::Y, "History").request(px(24));
+    node(
+        0,
+        Piece::Flex(Flex::column().weights([0, 1]).spacing(Space::S)),
+    )
+    .child(node(0, Piece::Label(Label::new("History"))))
+    .child(node(1, Piece::Scroll(scroll)).child(history(&SIX)))
+}
+
+/// The view of the scene `grid`.
+fn grid_scene() -> View<Piece> {
+    node(
+        0,
+        Piece::Grid(
+            Grid::weighted(&[1, 1])
+                .with_name("History")
+                .col_gap(Space::S)
+                .row_gap(Space::Xs),
+        ),
+    )
+    .child(node(0, Piece::Label(Label::new("1+2"))))
+    .child(node(1, Piece::Label(Label::new("3"))))
+    .child(node(2, Piece::Label(Label::new("2*3"))))
+    .child(node(3, Piece::Label(Label::new("6"))))
+}
 
 /// The view of the scene `label`.
 fn label_scene() -> View<Piece> {
@@ -285,6 +353,24 @@ impl Ran {
         Ok((ran, output))
     }
 
+    /// The first round of a new runtime over `view`, with `events` and
+    /// explicit `tokens`.
+    pub fn first_with_tokens(
+        view: View<Piece>,
+        width: u32,
+        height: u32,
+        tokens: Tokens,
+        events: Vec<Event>,
+        fonts: &mut FontSet,
+    ) -> Checked<(Ran, Output)> {
+        let mut ran = Ran {
+            runtime: Runtime::new(),
+            app: Scene { view },
+        };
+        let output = ran.round_with_tokens(width, height, tokens, events, fonts)?;
+        Ok((ran, output))
+    }
+
     /// One more round with `events` that lays the surface out at `width`
     /// × `height` pixels and draws it.
     pub fn round(
@@ -294,8 +380,20 @@ impl Ran {
         events: Vec<Event>,
         fonts: &mut FontSet,
     ) -> Checked<Output> {
+        self.round_with_tokens(width, height, TOKENS, events, fonts)
+    }
+
+    /// One more round with `events` and explicit `tokens`.
+    pub fn round_with_tokens(
+        &mut self,
+        width: u32,
+        height: u32,
+        tokens: Tokens,
+        events: Vec<Event>,
+        fonts: &mut FontSet,
+    ) -> Checked<Output> {
         let size = PixelSize::new(width, height).ok_or("no surface size")?;
-        let layout = LayoutInput::new(fonts, 0, TOKENS).surface(SURFACE, size);
+        let layout = LayoutInput::new(fonts, 0, tokens).surface(SURFACE, size);
         let mut input = Input::new(MonoTime::ZERO);
         input.events = events;
         Ok(self

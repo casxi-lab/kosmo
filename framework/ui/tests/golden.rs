@@ -105,6 +105,21 @@ fn text_of_several_lines_on_one_baseline_matches_its_golden() -> Checked {
 }
 
 #[test]
+fn a_weighted_grid_matches_its_golden() -> Checked {
+    matches_golden("layout-grid")
+}
+
+#[test]
+fn a_vertical_flex_with_scroll_matches_its_golden() -> Checked {
+    matches_golden("layout-flex")
+}
+
+#[test]
+fn a_fixed_height_container_with_scroll_matches_its_golden() -> Checked {
+    matches_golden("layout-fixed-height")
+}
+
+#[test]
 fn the_layout_tree_of_the_scene_of_the_design_tokens_matches_its_golden() -> Checked {
     matches_golden("layout-tokens")
 }
@@ -112,6 +127,26 @@ fn the_layout_tree_of_the_scene_of_the_design_tokens_matches_its_golden() -> Che
 #[test]
 fn the_scene_of_the_design_tokens_matches_its_pixel_golden() -> Checked {
     matches_golden("tokens")
+}
+
+#[test]
+fn the_high_contrast_layout_tree_matches_its_golden() -> Checked {
+    matches_golden("layout-tokens-high-contrast")
+}
+
+#[test]
+fn the_high_contrast_scene_matches_its_pixel_golden() -> Checked {
+    matches_golden("tokens-high-contrast")
+}
+
+#[test]
+fn the_double_font_tier_layout_tree_matches_its_golden() -> Checked {
+    matches_golden("layout-tokens-double")
+}
+
+#[test]
+fn the_double_font_tier_scene_matches_its_pixel_golden() -> Checked {
+    matches_golden("tokens-double")
 }
 
 #[test]
@@ -176,7 +211,7 @@ fn every_case_has_a_golden_of_its_name() -> Checked {
         .collect();
     names.sort();
     assert_eq!(files, names);
-    assert_eq!(names.len(), CASES.len() + 2);
+    assert_eq!(names.len(), CASES.len() + 6);
     Ok(())
 }
 

@@ -13,10 +13,13 @@
 
 use std::fs;
 
-use kosmo_ui::TOKENS;
+use kosmo_ui::{Appearance, ContrastMode, FontTier, TOKENS, Tokens};
 
 use super::layout::{CASES, Checked, failed, font_set, lay_out_case};
-use super::tokens::{self, HEADER, PIXELS, TREE, WIDTH};
+use super::tokens::{
+    self, DOUBLE_HEIGHT, DOUBLE_PIXELS, DOUBLE_TREE, DOUBLE_WIDTH, HC_PIXELS, HC_TREE, HEADER,
+    PIXELS, TREE, WIDTH,
+};
 
 /// The directory of the goldens.
 pub const GOLDENS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden");
@@ -26,17 +29,21 @@ pub const GOLDENS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden");
 pub const REDRAWN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../target/golden/kosmo-ui");
 
 /// The names of the goldens: the layout cases in their order, then the
-/// layout tree and the drawing of the scene of the tokens.
+/// layout trees and drawings of the design-token scenes.
 pub fn names() -> Vec<&'static str> {
     let mut names: Vec<&str> = CASES.iter().map(|(name, _)| *name).collect();
-    names.extend([TREE, PIXELS]);
+    names.extend([TREE, PIXELS, HC_TREE, HC_PIXELS, DOUBLE_TREE, DOUBLE_PIXELS]);
     names
 }
 
-/// The file of the golden `name` in `dir`: `<name>.px` for the drawing of
-/// the scene of the tokens, and `<name>.tree` for a layout tree.
+/// The file of the golden `name` in `dir`: `<name>.px` for a pixel golden
+/// and `<name>.tree` for a layout tree.
 pub fn file_in(dir: &str, name: &str) -> String {
-    let extension = if name == PIXELS { "px" } else { "tree" };
+    let extension = if matches!(name, PIXELS | HC_PIXELS | DOUBLE_PIXELS) {
+        "px"
+    } else {
+        "tree"
+    };
     format!("{dir}/{name}.{extension}")
 }
 
@@ -68,11 +75,16 @@ pub fn compare(name: &str, golden: &[u8], laid: &str) -> Checked {
     Ok(())
 }
 
-/// Compares the encoding `drawn` of the scene of the tokens with `golden`,
-/// the golden `name`, byte for byte. A difference fails with the first
-/// pixel that differs, its position and its bytes in both, or with the
-/// lengths when one encoding is the start of the other.
+/// Compares the encoding `drawn` of a scene with `golden`, the golden
+/// `name`, byte for byte. A difference fails with the first pixel that
+/// differs, its position and its bytes in both, or with the lengths when
+/// one encoding is the start of the other.
 pub fn compare_pixels(name: &str, golden: &[u8], drawn: &[u8]) -> Checked {
+    compare_pixels_width(name, WIDTH, golden, drawn)
+}
+
+/// Compares pixel buffers of width `width` pixels.
+pub fn compare_pixels_width(name: &str, width: u32, golden: &[u8], drawn: &[u8]) -> Checked {
     if golden == drawn {
         return Ok(());
     }
@@ -87,7 +99,7 @@ pub fn compare_pixels(name: &str, golden: &[u8], drawn: &[u8]) -> Checked {
             "{name}: byte {at} of the description differs from the golden's"
         ));
     };
-    let stride = WIDTH as usize * 4;
+    let stride = width as usize * 4;
     let (x, y) = ((offset % stride) / 4, offset / stride);
     let pixel = |bytes: &[u8]| {
         let start = HEADER + y * stride + x * 4;
@@ -117,21 +129,46 @@ pub fn matches_golden(name: &str) -> Checked {
 pub fn matches_file_in(dir: &str, name: &str) -> Checked {
     let mut fonts = font_set()?;
     let read = |path: String| fs::read(&path).map_err(|error| format!("{path}: {error}"));
-    if name == PIXELS {
-        let (_, drawn) = tokens::scene(TOKENS, &mut fonts)?;
-        return compare_pixels(name, &read(file_in(dir, name))?, &drawn);
+    let hc = Tokens::for_appearance(Appearance::new(
+        ContrastMode::HighContrast,
+        FontTier::Standard,
+    ));
+    let double = Tokens::for_appearance(Appearance::new(ContrastMode::Standard, FontTier::Double));
+    match name {
+        PIXELS => {
+            let (_, drawn) = tokens::scene(TOKENS, &mut fonts)?;
+            compare_pixels(name, &read(file_in(dir, name))?, &drawn)
+        }
+        HC_PIXELS => {
+            let (_, drawn) = tokens::scene(hc, &mut fonts)?;
+            compare_pixels(name, &read(file_in(dir, name))?, &drawn)
+        }
+        DOUBLE_PIXELS => {
+            let (_, drawn) = tokens::scene_sized(double, DOUBLE_WIDTH, DOUBLE_HEIGHT, &mut fonts)?;
+            compare_pixels_width(name, DOUBLE_WIDTH, &read(file_in(dir, name))?, &drawn)
+        }
+        TREE => {
+            let laid = tokens::scene(TOKENS, &mut fonts)?.0;
+            compare(name, &read(file_in(dir, name))?, &laid.text())
+        }
+        HC_TREE => {
+            let laid = tokens::scene(hc, &mut fonts)?.0;
+            compare(name, &read(file_in(dir, name))?, &laid.text())
+        }
+        DOUBLE_TREE => {
+            let laid = tokens::scene_sized(double, DOUBLE_WIDTH, DOUBLE_HEIGHT, &mut fonts)?.0;
+            compare(name, &read(file_in(dir, name))?, &laid.text())
+        }
+        _ => {
+            let laid = lay_out_case(name, &mut fonts)?;
+            compare(name, &read(file_in(dir, name))?, &laid.text())
+        }
     }
-    let laid = if name == TREE {
-        tokens::scene(TOKENS, &mut fonts)?.0
-    } else {
-        lay_out_case(name, &mut fonts)?
-    };
-    compare(name, &read(file_in(dir, name))?, &laid.text())
 }
 
 /// Writes the golden of each case into `dir`, the cases laid out in their
-/// order through one font set, and then the two goldens of the scene of the
-/// tokens, laid out and drawn through a new font set.
+/// order through one font set, and then the goldens of the token scenes,
+/// laid out and drawn through new font sets.
 pub fn write(dir: &str) -> Checked {
     fs::create_dir_all(dir).map_err(failed)?;
     let mut fonts = font_set()?;
@@ -142,5 +179,16 @@ pub fn write(dir: &str) -> Checked {
     let (laid, drawn) = tokens::scene(TOKENS, &mut font_set()?)?;
     fs::write(file_in(dir, TREE), laid.text()).map_err(failed)?;
     fs::write(file_in(dir, PIXELS), drawn).map_err(failed)?;
+    let hc = Tokens::for_appearance(Appearance::new(
+        ContrastMode::HighContrast,
+        FontTier::Standard,
+    ));
+    let (laid, drawn) = tokens::scene(hc, &mut font_set()?)?;
+    fs::write(file_in(dir, HC_TREE), laid.text()).map_err(failed)?;
+    fs::write(file_in(dir, HC_PIXELS), drawn).map_err(failed)?;
+    let double = Tokens::for_appearance(Appearance::new(ContrastMode::Standard, FontTier::Double));
+    let (laid, drawn) = tokens::scene_sized(double, DOUBLE_WIDTH, DOUBLE_HEIGHT, &mut font_set()?)?;
+    fs::write(file_in(dir, DOUBLE_TREE), laid.text()).map_err(failed)?;
+    fs::write(file_in(dir, DOUBLE_PIXELS), drawn).map_err(failed)?;
     Ok(())
 }

@@ -9,7 +9,7 @@ use kosmo_types::{Fx, Point, Rect, Size};
 
 use crate::app::{App, Control};
 use crate::hit::{LayoutBox, LayoutError, LayoutResult};
-use crate::tokens::{ColorToken, FontSize, Space, Tokens};
+use crate::tokens::{ColorToken, FontSize, SizeToken, Space, Tokens};
 use crate::tree::{Key, Kind, Tree, WidgetId};
 
 /// The largest layout input: 2^18 pixels, 2^24 units. The sides of a
@@ -268,11 +268,241 @@ impl<'a> Text<'a> {
     }
 }
 
+/// The maximum number of columns in a [`Grid`].
+pub const MAX_GRID_COLUMNS: usize = 8;
+
+/// A grid container: places its children in rows of weighted columns from
+/// left to right and top to bottom.
+///
+/// The column gap, row gap and padding are [`Space`] tokens, or none.
+/// Column counts outside `1..=MAX_GRID_COLUMNS` or zero column weights
+/// fail layout with [`LayoutError::InputOutOfRange`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Grid {
+    columns: u8,
+    weights: [u16; MAX_GRID_COLUMNS],
+    col_gap: Option<Space>,
+    row_gap: Option<Space>,
+    padding: Option<Space>,
+    align: Align,
+}
+
+impl Grid {
+    /// A grid of `count` equal-weight columns without gaps or padding.
+    pub const fn columns(count: u8) -> Grid {
+        Grid {
+            columns: count,
+            weights: [1; MAX_GRID_COLUMNS],
+            col_gap: None,
+            row_gap: None,
+            padding: None,
+            align: Align::Start,
+        }
+    }
+
+    /// A grid whose columns share available width in the integer ratios of
+    /// `weights`. Passing an empty slice, more than [`MAX_GRID_COLUMNS`]
+    /// weights, or a zero weight produces a grid that layout rejects with
+    /// [`LayoutError::InputOutOfRange`].
+    pub const fn weighted(weights: &[u16]) -> Grid {
+        if weights.is_empty() || weights.len() > MAX_GRID_COLUMNS {
+            return Grid {
+                columns: 0,
+                weights: [0; MAX_GRID_COLUMNS],
+                col_gap: None,
+                row_gap: None,
+                padding: None,
+                align: Align::Start,
+            };
+        }
+        let mut stored = [1_u16; MAX_GRID_COLUMNS];
+        let mut i = 0;
+        while i < weights.len() {
+            stored[i] = weights[i];
+            i += 1;
+        }
+        Grid {
+            columns: weights.len() as u8,
+            weights: stored,
+            col_gap: None,
+            row_gap: None,
+            padding: None,
+            align: Align::Start,
+        }
+    }
+
+    /// The grid with `gap` between adjacent columns.
+    pub const fn col_gap(self, gap: Space) -> Grid {
+        Grid {
+            col_gap: Some(gap),
+            ..self
+        }
+    }
+
+    /// The grid with `gap` between adjacent rows.
+    pub const fn row_gap(self, gap: Space) -> Grid {
+        Grid {
+            row_gap: Some(gap),
+            ..self
+        }
+    }
+
+    /// The grid with `padding` on all four sides.
+    pub const fn padding(self, padding: Space) -> Grid {
+        Grid {
+            padding: Some(padding),
+            ..self
+        }
+    }
+
+    /// The grid with cells aligned vertically inside each row by `align`.
+    pub const fn align(self, align: Align) -> Grid {
+        Grid { align, ..self }
+    }
+
+    /// The declared column count.
+    pub const fn column_count(self) -> u8 {
+        self.columns
+    }
+
+    /// The column weights slice.
+    pub fn column_weights(&self) -> &[u16] {
+        let count = usize::from(self.columns).min(MAX_GRID_COLUMNS);
+        &self.weights[..count]
+    }
+}
+
+/// A flex container: lays out fixed children (`weight == 0`) along its main
+/// axis first, then distributes the remaining bounded main-axis space
+/// proportionally among weighted children (`weight > 0`).
+///
+/// Children beyond `weights.len()` default to weight `0`. Spacing and
+/// padding are [`Space`] tokens, or none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Flex<'a> {
+    axis: Axis,
+    weights: &'a [u16],
+    spacing: Option<Space>,
+    padding: Option<Space>,
+    align: Align,
+}
+
+impl<'a> Flex<'a> {
+    /// A flex container along `axis` with all children fixed by default.
+    pub const fn new(axis: Axis) -> Flex<'static> {
+        Flex {
+            axis,
+            weights: &[],
+            spacing: None,
+            padding: None,
+            align: Align::Start,
+        }
+    }
+
+    /// A horizontal flex container (`Axis::X`).
+    pub const fn row() -> Flex<'static> {
+        Flex::new(Axis::X)
+    }
+
+    /// A vertical flex container (`Axis::Y`).
+    pub const fn column() -> Flex<'static> {
+        Flex::new(Axis::Y)
+    }
+
+    /// Sets per-child flex weights (`0` for fixed intrinsic sizing, `> 0`
+    /// for proportional share of remaining main-axis space).
+    pub const fn weights<'b>(self, weights: &'b [u16]) -> Flex<'b> {
+        Flex {
+            axis: self.axis,
+            weights,
+            spacing: self.spacing,
+            padding: self.padding,
+            align: self.align,
+        }
+    }
+
+    /// The flex container with `spacing` between adjacent children.
+    pub const fn spacing(self, spacing: Space) -> Flex<'a> {
+        Flex {
+            spacing: Some(spacing),
+            ..self
+        }
+    }
+
+    /// The flex container with `padding` on all four sides.
+    pub const fn padding(self, padding: Space) -> Flex<'a> {
+        Flex {
+            padding: Some(padding),
+            ..self
+        }
+    }
+
+    /// The flex container with children aligned across its main axis by
+    /// `align`.
+    pub const fn align(self, align: Align) -> Flex<'a> {
+        Flex { align, ..self }
+    }
+
+    /// The main axis of this flex container.
+    pub const fn axis(self) -> Axis {
+        self.axis
+    }
+}
+
+/// How a [`FixedHeight`] container derives its height from the active
+/// design tokens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum HeightSpec {
+    /// `count` nominal line heights (`1.20 * font_size` rounded to 1/64 px)
+    /// of `size`.
+    Lines {
+        /// The font size token whose line height scales this box.
+        size: FontSize,
+        /// The number of lines.
+        count: u16,
+    },
+    /// The value of a [`SizeToken`].
+    Token(SizeToken),
+}
+
+/// A container that constrains its first child to a token-derived fixed
+/// height while passing its own maximum width through.
+///
+/// Inside an unbounded vertical parent such as a [`Column`], wrapping a
+/// vertical [`Scroll`] container in [`FixedHeight`] bounds the viewport
+/// height so its content scrolls independently.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct FixedHeight {
+    height: HeightSpec,
+}
+
+impl FixedHeight {
+    /// A container whose height is `count` line heights of `size`.
+    pub const fn lines(size: FontSize, count: u16) -> FixedHeight {
+        FixedHeight {
+            height: HeightSpec::Lines { size, count },
+        }
+    }
+
+    /// A container whose height is the value of `token`.
+    pub const fn token(token: SizeToken) -> FixedHeight {
+        FixedHeight {
+            height: HeightSpec::Token(token),
+        }
+    }
+
+    /// The height specification of this container.
+    pub const fn spec(self) -> HeightSpec {
+        self.height
+    }
+}
+
 /// The layout node of a control, which [`Control::layout`] gives.
 ///
-/// Rows, columns and scroll containers lay out the control's children;
-/// leaves have none of their own. A leaf's children, and the children of
-/// a scroll container after its first, are laid out with the tight
+/// Rows, columns, grids, flex containers, fixed-height containers and
+/// scroll containers lay out the control's children; leaves have none of
+/// their own. A leaf's children, and the children of a scroll or
+/// fixed-height container after its first, are laid out with the tight
 /// constraint of size zero and placed at the origin, so they take no room.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Node<'a> {
@@ -290,6 +520,12 @@ pub enum Node<'a> {
     Column(Column),
     /// A scroll container.
     Scroll(Scroll),
+    /// A multi-column weighted grid container.
+    Grid(Grid),
+    /// A main-axis flex container.
+    Flex(Flex<'a>),
+    /// A token-derived fixed-height container over its first child.
+    FixedHeight(FixedHeight),
 }
 
 /// Which axes of a box overflow: its natural size along the axis exceeds
@@ -467,6 +703,19 @@ impl LayoutTree {
 ///   constraint, without overflow. Its offset is the request brought into
 ///   0 to the content's length less its own, or 0 when the content is
 ///   shorter.
+/// - A grid divides its available width (less padding and column gaps)
+///   across 1 to [`MAX_GRID_COLUMNS`] integer-weighted tracks with
+///   deterministic left-to-right remainder distribution, lays children out
+///   left to right and top to bottom, and aligns cells vertically inside
+///   each row.
+/// - A flex container lays out fixed children (`weight == 0`) along its
+///   main axis first, then shares the remaining bounded main-axis space
+///   proportionally among weighted children (`weight > 0`), giving each
+///   weighted child a tight main-axis share.
+/// - A fixed-height container derives a target height from the active
+///   design tokens (`HeightSpec::Lines` or `HeightSpec::Token`), passes
+///   its first child that tight height and its own maximum width, and
+///   marks vertical overflow when the target exceeds its constraint.
 /// - Every box takes its natural size brought into its constraint. Where
 ///   the natural size exceeds the largest size, the box takes the largest
 ///   size and marks the overflow of that axis; its children keep their
@@ -509,6 +758,15 @@ enum Shape {
     Row(Row),
     Column(Column),
     Scroll(Axis),
+    Grid(Grid),
+    Flex {
+        axis: Axis,
+        weights: Vec<u16>,
+        spacing: Option<Space>,
+        padding: Option<Space>,
+        align: Align,
+    },
+    FixedHeight(FixedHeight),
 }
 
 impl Shape {
@@ -530,6 +788,18 @@ impl Shape {
             Node::Row(row) => (Shape::Row(row), Fx::ZERO),
             Node::Column(column) => (Shape::Column(column), Fx::ZERO),
             Node::Scroll(scroll) => (Shape::Scroll(scroll.axis), scroll.request),
+            Node::Grid(grid) => (Shape::Grid(grid), Fx::ZERO),
+            Node::Flex(flex) => (
+                Shape::Flex {
+                    axis: flex.axis,
+                    weights: flex.weights.to_vec(),
+                    spacing: flex.spacing,
+                    padding: flex.padding,
+                    align: flex.align,
+                },
+                Fx::ZERO,
+            ),
+            Node::FixedHeight(fixed) => (Shape::FixedHeight(fixed), Fx::ZERO),
         }
     }
 }
@@ -864,6 +1134,19 @@ impl<A: App> Pass<'_, '_, A> {
             Shape::Column(column) => {
                 self.lay_lane(index, children, constraint, &Lane::column(column))?
             }
+            Shape::Grid(grid) => self.lay_grid(index, children, constraint, *grid)?,
+            Shape::Flex {
+                axis,
+                weights,
+                spacing,
+                padding,
+                ..
+            } => self.lay_flex(
+                index, children, constraint, *axis, weights, *spacing, *padding,
+            )?,
+            Shape::FixedHeight(fixed) => {
+                self.lay_fixed_height(index, children, constraint, *fixed)?
+            }
             Shape::Scroll(axis) => {
                 check_request(mark.request)?;
                 let inner = Constraint::new(
@@ -924,6 +1207,10 @@ impl<A: App> Pass<'_, '_, A> {
         let base = self.boxes.len();
         for from in at..kept.end(at) {
             let mut laid = kept.tree.boxes.get(from).ok_or(LayoutError::Order)?.clone();
+            if from == at {
+                // `Pass::lay` returns each box at the origin for its parent to place.
+                laid.position = Point::default();
+            }
             laid.parent = match laid.parent {
                 _ if from == at => parent,
                 Some(old) => Some(
@@ -1022,6 +1309,31 @@ impl<A: App> Pass<'_, '_, A> {
             } => self.text(Text::new(text, *font, *size).color(*color), constraint),
             Shape::Row(row) => self.lane(placed, constraint, &Lane::row(row)),
             Shape::Column(column) => self.lane(placed, constraint, &Lane::column(column)),
+            Shape::Grid(grid) => self.grid(placed, constraint, *grid),
+            Shape::Flex {
+                axis,
+                spacing,
+                padding,
+                align,
+                ..
+            } => {
+                let row_align = match align {
+                    Align::Start => RowAlign::Start,
+                    Align::Center => RowAlign::Center,
+                    Align::End => RowAlign::End,
+                };
+                self.lane(
+                    placed,
+                    constraint,
+                    &Lane {
+                        axis: *axis,
+                        spacing: *spacing,
+                        padding: *padding,
+                        align: row_align,
+                    },
+                )
+            }
+            Shape::FixedHeight(fixed) => self.fixed_height(placed, constraint, *fixed),
             Shape::Scroll(axis) => {
                 let content = placed.first().map_or(Ok(Size::ZERO), |&index| {
                     self.child(index).map(|content| content.size)
@@ -1194,6 +1506,341 @@ impl<A: App> Pass<'_, '_, A> {
             text: None,
         })
     }
+
+    /// Computes the column track widths and horizontal origins of `grid`
+    /// under `constraint`, validating column count and weights.
+    fn grid_tracks(
+        &self,
+        grid: Grid,
+        constraint: Constraint,
+    ) -> Result<(usize, [Fx; MAX_GRID_COLUMNS], [Fx; MAX_GRID_COLUMNS], Fx), LayoutError> {
+        let cols = usize::from(grid.columns);
+        if cols == 0 || cols > MAX_GRID_COLUMNS {
+            return Err(LayoutError::InputOutOfRange);
+        }
+        let mut weight_sum: i64 = 0;
+        for &w in &grid.weights[..cols] {
+            if w == 0 {
+                return Err(LayoutError::InputOutOfRange);
+            }
+            weight_sum += i64::from(w);
+        }
+        let padding = self.space(grid.padding);
+        let both = add(padding, padding)?;
+        let col_gap = self.space(grid.col_gap);
+        let total_gaps = i64::from(col_gap.units())
+            .checked_mul((cols - 1) as i64)
+            .ok_or(LayoutError::Overflow)?;
+        let total_gaps =
+            Fx::from_units(i32::try_from(total_gaps).map_err(|_| LayoutError::Overflow)?);
+        let fixed_w = add(both, total_gaps)?;
+        let avail = i64::from(less(constraint.max.width(), fixed_w).units());
+        let mut widths = [Fx::ZERO; MAX_GRID_COLUMNS];
+        let mut distributed: i64 = 0;
+        for (c, width) in widths.iter_mut().enumerate().take(cols) {
+            let share = (avail * i64::from(grid.weights[c])) / weight_sum;
+            *width = Fx::from_units(i32::try_from(share).map_err(|_| LayoutError::Overflow)?);
+            distributed += share;
+        }
+        let mut rem = avail - distributed;
+        for width in &mut widths[..cols] {
+            if rem <= 0 {
+                break;
+            }
+            *width = add(*width, Fx::from_units(1))?;
+            rem -= 1;
+        }
+        let mut origins = [Fx::ZERO; MAX_GRID_COLUMNS];
+        let mut x = padding;
+        for (c, (origin, &width)) in origins.iter_mut().zip(widths.iter()).enumerate().take(cols) {
+            *origin = x;
+            x = add(x, width)?;
+            if c + 1 < cols {
+                x = add(x, col_gap)?;
+            }
+        }
+        let natural_width = add(x, padding)?;
+        Ok((cols, widths, origins, natural_width))
+    }
+
+    /// Lays out the `children` of the grid `index` under `constraint`.
+    fn lay_grid(
+        &mut self,
+        index: usize,
+        children: &[WidgetId],
+        constraint: Constraint,
+        grid: Grid,
+    ) -> Result<Vec<usize>, LayoutError> {
+        let (cols, widths, _, _) = self.grid_tracks(grid, constraint)?;
+        let mut laid = Vec::with_capacity(children.len());
+        for (k, &child) in children.iter().enumerate() {
+            let track = widths[k % cols];
+            let inner = Constraint::new(
+                Size::ZERO,
+                Size::new(track, MAX_LAYOUT_INPUT).ok_or(LayoutError::Overflow)?,
+            );
+            laid.push(self.lay(child, Some(index), inner)?);
+        }
+        Ok(laid)
+    }
+
+    /// Places the children `laid` of `grid` under `constraint` and gives
+    /// its result.
+    fn grid(
+        &mut self,
+        laid: &[usize],
+        constraint: Constraint,
+        grid: Grid,
+    ) -> Result<Laid, LayoutError> {
+        let (cols, _, origins, track_natural_width) = self.grid_tracks(grid, constraint)?;
+        let padding = self.space(grid.padding);
+        let both = add(padding, padding)?;
+        if laid.is_empty() {
+            let natural = Size::new(both, both).ok_or(LayoutError::Overflow)?;
+            return Ok(Laid {
+                size: constraint.clamp(natural)?,
+                baseline: None,
+                scroll: Point::default(),
+                overflow: constraint.overflow(natural),
+                draws: false,
+                text: None,
+            });
+        }
+        let row_gap = self.space(grid.row_gap);
+        let mut y = padding;
+        let mut baseline = None;
+        for (row_index, row_children) in laid.chunks(cols).enumerate() {
+            if row_index > 0 {
+                y = add(y, row_gap)?;
+            }
+            let mut row_height = Fx::ZERO;
+            for &child in row_children {
+                row_height = row_height.max(self.child(child)?.size.height());
+            }
+            for (c, &child) in row_children.iter().enumerate() {
+                let child_height = self.child(child)?.size.height();
+                let free = sub(row_height, child_height)?;
+                let dy = match grid.align {
+                    Align::Start => Fx::ZERO,
+                    Align::Center => free.checked_mul(HALF).ok_or(LayoutError::Overflow)?,
+                    Align::End => free,
+                };
+                let position = Point::new(origins[c], add(y, dy)?);
+                self.place(child, position)?;
+                if baseline.is_none()
+                    && let Some(child_baseline) = self.child(child)?.baseline
+                {
+                    baseline = Some(add(child_baseline, position.y)?);
+                }
+            }
+            y = add(y, row_height)?;
+        }
+        let natural_height = add(y, padding)?;
+        let natural =
+            Size::new(track_natural_width, natural_height).ok_or(LayoutError::Overflow)?;
+        Ok(Laid {
+            size: constraint.clamp(natural)?,
+            baseline,
+            scroll: Point::default(),
+            overflow: constraint.overflow(natural),
+            draws: false,
+            text: None,
+        })
+    }
+
+    /// Lays out the `children` of a flex container `index` under
+    /// `constraint`, preserving preorder in `self.boxes` while laying out
+    /// fixed (`weight == 0`) children before flexible (`weight > 0`) ones.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "internal helper passing unpacked Shape::Flex fields"
+    )]
+    fn lay_flex(
+        &mut self,
+        index: usize,
+        children: &[WidgetId],
+        constraint: Constraint,
+        axis: Axis,
+        weights: &[u16],
+        spacing: Option<Space>,
+        padding: Option<Space>,
+    ) -> Result<Vec<usize>, LayoutError> {
+        let padding = self.space(padding);
+        let both = add(padding, padding)?;
+        let spacing = self.space(spacing);
+        let cross_room = less(cross(constraint.max, axis), both);
+        let fixed_inner = Constraint::new(Size::ZERO, size(axis, MAX_LAYOUT_INPUT, cross_room)?);
+        let child_weight = |i: usize| weights.get(i).copied().unwrap_or(0);
+        let has_flex = (0..children.len()).any(|i| child_weight(i) > 0);
+        if !has_flex {
+            let mut laid = Vec::with_capacity(children.len());
+            for &child in children {
+                laid.push(self.lay(child, Some(index), fixed_inner)?);
+            }
+            return Ok(laid);
+        }
+        let saved = std::mem::take(&mut self.boxes);
+        let mut subtrees: Vec<Vec<TreeBox>> = vec![Vec::new(); children.len()];
+        let mut fixed_used: i64 = 0;
+        let mut weight_sum: i64 = 0;
+        // Pass 1: lay out fixed children (weight == 0).
+        for (i, &child) in children.iter().enumerate() {
+            let w = child_weight(i);
+            if w == 0 {
+                self.boxes.clear();
+                self.lay(child, None, fixed_inner)?;
+                let child_main = self
+                    .boxes
+                    .first()
+                    .ok_or(LayoutError::Order)
+                    .map(|laid| main(laid.size, axis))?;
+                fixed_used = fixed_used
+                    .checked_add(i64::from(child_main.units()))
+                    .ok_or(LayoutError::Overflow)?;
+                subtrees[i] = std::mem::take(&mut self.boxes);
+            } else {
+                weight_sum += i64::from(w);
+            }
+        }
+        let gaps = if children.len() > 1 {
+            i64::from(spacing.units())
+                .checked_mul((children.len() - 1) as i64)
+                .ok_or(LayoutError::Overflow)?
+        } else {
+            0
+        };
+        let occupied = i64::from(both.units())
+            .checked_add(gaps)
+            .and_then(|v| v.checked_add(fixed_used))
+            .ok_or(LayoutError::Overflow)?;
+        let remaining = (i64::from(main(constraint.max, axis).units()) - occupied).max(0);
+        let mut shares: Vec<i64> = vec![0; children.len()];
+        let mut distributed: i64 = 0;
+        for (i, share) in shares.iter_mut().enumerate() {
+            let w = child_weight(i);
+            if w > 0 {
+                let base = (remaining * i64::from(w)) / weight_sum;
+                *share = base;
+                distributed += base;
+            }
+        }
+        let mut rem = remaining - distributed;
+        for (i, share) in shares.iter_mut().enumerate() {
+            if rem <= 0 {
+                break;
+            }
+            if child_weight(i) > 0 {
+                *share += 1;
+                rem -= 1;
+            }
+        }
+        // Pass 2: lay out flexible children (weight > 0) with tight main share.
+        for (i, &child) in children.iter().enumerate() {
+            if child_weight(i) > 0 {
+                let share =
+                    Fx::from_units(i32::try_from(shares[i]).map_err(|_| LayoutError::Overflow)?);
+                let flex_inner =
+                    Constraint::new(size(axis, share, Fx::ZERO)?, size(axis, share, cross_room)?);
+                self.boxes.clear();
+                self.lay(child, None, flex_inner)?;
+                subtrees[i] = std::mem::take(&mut self.boxes);
+            }
+        }
+        // Splice all child subtrees back in exact preorder.
+        self.boxes = saved;
+        let mut laid = Vec::with_capacity(children.len());
+        for subtree in subtrees {
+            let base = self.boxes.len();
+            laid.push(base);
+            for (local_i, mut tb) in subtree.into_iter().enumerate() {
+                tb.parent = if local_i == 0 {
+                    Some(index)
+                } else {
+                    match tb.parent {
+                        Some(parent) => Some(base.checked_add(parent).ok_or(LayoutError::Order)?),
+                        None => return Err(LayoutError::Order),
+                    }
+                };
+                self.boxes.push(tb);
+            }
+        }
+        Ok(laid)
+    }
+
+    /// Resolves the target height of `fixed` from the active token table.
+    fn resolve_fixed_height(&self, fixed: FixedHeight) -> Result<Fx, LayoutError> {
+        let target = match fixed.height {
+            HeightSpec::Lines { size, count } => {
+                let line = self
+                    .tokens
+                    .line_height(size)
+                    .ok_or(LayoutError::InputOutOfRange)?;
+                let total = i64::from(line.units())
+                    .checked_mul(i64::from(count))
+                    .ok_or(LayoutError::Overflow)?;
+                if total > i64::from(MAX_LAYOUT_INPUT.units()) {
+                    return Err(LayoutError::InputOutOfRange);
+                }
+                Fx::from_units(i32::try_from(total).map_err(|_| LayoutError::Overflow)?)
+            }
+            HeightSpec::Token(token) => self.tokens.size(token),
+        };
+        if target < Fx::ZERO || target > MAX_LAYOUT_INPUT {
+            return Err(LayoutError::InputOutOfRange);
+        }
+        Ok(target)
+    }
+
+    /// Lays out the first child of a [`FixedHeight`] container under its
+    /// token-derived target height and passes any extra children zero size.
+    fn lay_fixed_height(
+        &mut self,
+        index: usize,
+        children: &[WidgetId],
+        constraint: Constraint,
+        fixed: FixedHeight,
+    ) -> Result<Vec<usize>, LayoutError> {
+        let target = self.resolve_fixed_height(fixed)?;
+        let inner = Constraint::new(
+            Size::new(Fx::ZERO, target).ok_or(LayoutError::Overflow)?,
+            Size::new(constraint.max.width(), target).ok_or(LayoutError::Overflow)?,
+        );
+        match children.split_first() {
+            Some((&first, rest)) => {
+                let content = self.lay(first, Some(index), inner)?;
+                self.unplaced(index, rest)?;
+                Ok(vec![content])
+            }
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// Computes the result of a [`FixedHeight`] box once its first child is
+    /// laid out.
+    fn fixed_height(
+        &mut self,
+        placed: &[usize],
+        constraint: Constraint,
+        fixed: FixedHeight,
+    ) -> Result<Laid, LayoutError> {
+        let target = self.resolve_fixed_height(fixed)?;
+        let (width, baseline) = match placed.first() {
+            Some(&child) => {
+                let laid = self.child(child)?;
+                (laid.size.width(), laid.baseline)
+            }
+            None => (Fx::ZERO, None),
+        };
+        let natural = Size::new(width, target).ok_or(LayoutError::Overflow)?;
+        Ok(Laid {
+            size: constraint.clamp(natural)?,
+            baseline,
+            scroll: Point::default(),
+            overflow: constraint.overflow(natural),
+            draws: false,
+            text: None,
+        })
+    }
 }
 
 /// Checks that a scroll request is within `-MAX_LAYOUT_INPUT` to
@@ -1213,20 +1860,31 @@ fn offset(axis: Axis, request: Fx, content: Size, viewport: Size) -> Point {
     point(axis, request.max(Fx::ZERO).min(range), Fx::ZERO)
 }
 
-/// Checks that each spacing of `tokens` is from zero to
+/// Checks that each spacing and size token of `tokens` is from zero to
 /// [`MAX_LAYOUT_INPUT`] and each font size one that `kosmo-text` lays out.
 fn check_tokens(tokens: &Tokens) -> Result<(), LayoutError> {
     let spaces = [Space::Xs, Space::S, Space::M, Space::L];
-    let sizes = [FontSize::Small, FontSize::Body, FontSize::Large];
+    let font_sizes = [FontSize::Small, FontSize::Body, FontSize::Large];
+    let size_tokens = [
+        SizeToken::BorderWidth,
+        SizeToken::FocusRingWidth,
+        SizeToken::SeparatorThickness,
+        SizeToken::ProgressHeight,
+        SizeToken::CornerRadius,
+    ];
     let spaces_fit = spaces.iter().all(|&space| {
         let value = tokens.space(space);
         Fx::ZERO <= value && value <= MAX_LAYOUT_INPUT
     });
-    let sizes_fit = sizes.iter().all(|&font_size| {
+    let fonts_fit = font_sizes.iter().all(|&font_size| {
         let value = tokens.font_size(font_size);
         kosmo_text::MIN_SIZE <= value && value <= kosmo_text::MAX_SIZE
     });
-    if spaces_fit && sizes_fit {
+    let sizes_fit = size_tokens.iter().all(|&token| {
+        let value = tokens.size(token);
+        Fx::ZERO <= value && value <= MAX_LAYOUT_INPUT
+    });
+    if spaces_fit && fonts_fit && sizes_fit {
         Ok(())
     } else {
         Err(LayoutError::InputOutOfRange)

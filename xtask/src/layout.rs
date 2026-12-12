@@ -27,6 +27,7 @@ mod lints;
 mod platform;
 mod probes;
 mod source;
+mod tokens;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque, btree_map};
 use std::path::Path;
@@ -1100,6 +1101,7 @@ fn check_crates(tree: &Tree, index: &Index, covered: &[&str], problems: &mut Pro
     }
     check_source_paths(tree, index, problems);
     clock::check(tree, index, problems);
+    tokens::check(tree, index, problems);
     check_coverage(index, covered, problems);
     check_feature_gated_tests(
         tree,
