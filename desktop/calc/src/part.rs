@@ -1,9 +1,10 @@
 //! The calculator's controls.
 
-use kosmo_sdk::kosmo_controls::{List, ListItem, Stack, State};
+use kosmo_sdk::kosmo_controls::{Flex, Grid, ListItem, ScrollView, State};
 use kosmo_sdk::kosmo_jobs::JobBackend;
 use kosmo_sdk::kosmo_math_controls::{Formula, ResultView};
 use kosmo_sdk::kosmo_platform::accesskit::{self, Role};
+use kosmo_sdk::kosmo_types::Fx;
 use kosmo_sdk::kosmo_ui::{Command, Context, Control, DrawContext, Handling, Kind, Node, Phase};
 
 use crate::WINDOW_NAME;
@@ -11,25 +12,27 @@ use crate::app::{Action, Calculator};
 
 /// A control of the calculator's view: one of the basic controls of
 /// `kosmo-controls` or the math controls of `kosmo-math-controls`, to which
-/// it delegates its kind, the handling of commands, its layout, its
-/// accessibility node and its drawing. The root window closes the active
-/// undo group when focus leaves the surface; none of the controls has a
-/// binding table, a timer handler or a scroll offset, so the enum keeps the
+/// it delegates its kind, the handling of commands, its layout, its scroll
+/// offset write-back, its accessibility node and its drawing. The root window
+/// closes the active undo group when focus leaves the surface; none of the
+/// controls has a binding table or a timer handler, so the enum keeps the
 /// defaults of those entries. All of them share the presentation state
 /// `kosmo_controls::State`, which is the state of this enum too.
 #[derive(Clone, Debug)]
 pub enum Part {
-    /// The window: the column at the root of the view, which does not
-    /// scroll. Its accessibility node is a `Role::Window` named
-    /// [`WINDOW_NAME`], where a column has no name of its own.
-    Window(Stack),
+    /// The window: the vertical flex column at the root of the view. Its
+    /// accessibility node is a `Role::Window` named [`WINDOW_NAME`], where a
+    /// flex container has no name of its own.
+    Window(Flex),
     /// The input line, the focused control.
     Input(Formula<Action>),
     /// The result view.
     Result(ResultView),
-    /// The history list.
-    History(List),
-    /// An entry of the history list.
+    /// The vertical scroll viewport bounding the history grid.
+    HistoryScroll(ScrollView),
+    /// The history grid.
+    History(Grid),
+    /// An entry of the history grid.
     Entry(ListItem),
 }
 
@@ -40,6 +43,7 @@ macro_rules! each {
             Part::Window($control) => $call,
             Part::Input($control) => $call,
             Part::Result($control) => $call,
+            Part::HistoryScroll($control) => $call,
             Part::History($control) => $call,
             Part::Entry($control) => $call,
         }
@@ -70,6 +74,10 @@ impl<B: JobBackend> Control<Calculator<B>> for Part {
 
     fn layout(&self, state: &State) -> Node<'_> {
         each!(self, c => Control::<Calculator<B>>::layout(c, state))
+    }
+
+    fn scrolled(&self, offset: Fx, state: &mut State) {
+        each!(self, c => Control::<Calculator<B>>::scrolled(c, offset, state))
     }
 
     fn accessibility(&self, state: &State, node: &mut accesskit::Node) {

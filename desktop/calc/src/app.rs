@@ -3,21 +3,23 @@
 use std::collections::VecDeque;
 use std::marker::PhantomData;
 
-use kosmo_sdk::kosmo_controls::{List, ListItem, Stack};
+use kosmo_sdk::kosmo_controls::{Flex, Grid, ListItem, ScrollView};
 use kosmo_sdk::kosmo_jobs::{JobBackend, JobId, Limits, SessionId, Submission, Terminal};
 use kosmo_sdk::kosmo_math_controls::{Edit, Formula, ResultView};
 use kosmo_sdk::kosmo_math_model::display::DisplayItem;
 use kosmo_sdk::kosmo_scratchpad::{Pending, Scratchpad};
 use kosmo_sdk::kosmo_types::MonoTime;
 use kosmo_sdk::kosmo_ui::{
-    self, App, Binding, CANCEL_JOB, Command, EVALUATE_SELECTION, Key, Out, REDO, ResultSlot, Space,
-    Tagged, UNDO, View,
+    self, App, Axis, Binding, CANCEL_JOB, Command, EVALUATE_SELECTION, Key, Out, REDO, ResultSlot,
+    Space, Tagged, UNDO, View,
 };
 
 use crate::entry::{shown_entries, shown_item};
 use crate::part::Part;
 use crate::port::Jobs;
-use crate::{BINDINGS, HISTORY_NAME, INPUT_NAME, RESULT_NAME, SWITCH_OPERATION};
+use crate::{
+    BINDINGS, HISTORY_NAME, HISTORY_SCROLL_NAME, INPUT_NAME, RESULT_NAME, SWITCH_OPERATION,
+};
 
 /// What Execute submits the line for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -291,21 +293,33 @@ impl<B: JobBackend> App for Calculator<B> {
     }
 
     fn view(&self) -> View<Part> {
-        let mut list = View::new(
-            Key::new(2),
-            Part::History(List::new(HISTORY_NAME).spacing(Space::Xs)),
+        let mut grid = View::new(
+            Key::new(0),
+            Part::History(
+                Grid::weighted(&[1])
+                    .with_name(HISTORY_NAME)
+                    .row_gap(Space::Xs),
+            ),
         );
         for (id, text) in shown_entries(self.pad.history()) {
-            list.push(View::new(
+            grid.push(View::new(
                 Key::new(id.get()),
                 Part::Entry(ListItem::new(text)),
             ));
         }
-        let column = Stack::column().spacing(Space::S).padding(Space::M);
+        let scroll = View::new(
+            Key::new(2),
+            Part::HistoryScroll(ScrollView::new(Axis::Y, HISTORY_SCROLL_NAME)),
+        )
+        .child(grid);
+        let column = Flex::column()
+            .weights([0, 0, 1])
+            .spacing(Space::S)
+            .padding(Space::M);
         View::new(Key::new(0), Part::Window(column))
             .child(View::new(Key::new(0), Part::Input(self.input())).focused())
             .child(View::new(Key::new(1), Part::Result(self.result())))
-            .child(list)
+            .child(scroll)
             .region()
     }
 

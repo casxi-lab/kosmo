@@ -1,14 +1,16 @@
 # Layout and design tokens
 
-The framework core `kosmo-ui` lays out its control tree with rows, columns
-and scroll containers, aligns text by baseline, and finds the control at a
-point of a layout after scrolling. Controls take their spacings, font sizes
-and colours from one table of design tokens. The layout is a pure function
+The framework core `kosmo-ui` lays out its control tree with rows, columns,
+weighted grids, flex containers, token-derived fixed-height containers,
+painted bands and frames, and scroll containers, aligns text by baseline, and
+finds the control at a point of a layout after scrolling. Controls take their
+spacings, font sizes, component sizes and colours from an `Appearance` table
+of design tokens (`ContrastMode` × `FontTier`). The layout is a pure function
 of the controls with their presentation states, the constraint of the root,
 the table of tokens and the text metrics of a font set, and the layout pass
 of each round lays every surface out with it, laying out again only what
 changed. The same input gives the same layout tree byte for byte on every
-run and every host, and the tests pin layout trees and one drawing as
+run and every host, and the tests pin layout trees and rendered scenes as
 goldens.
 
 The layout uses the font set of [`kosmo-text`](text.md) for text and the
@@ -75,16 +77,23 @@ are:
 | --- | --- |
 | `Node::Row(Row)` | The control's children from left to right |
 | `Node::Column(Column)` | The control's children from top to bottom |
+| `Node::Grid(Grid)` | The control's children into up to 8 weighted columns with row and column gaps |
+| `Node::Flex(Flex)` | Fixed (`weight = 0`) and proportional (`weight > 0`) children along `Axis::X` or `Axis::Y` |
+| `Node::FixedHeight(FixedHeight)` | The control's first child bounded to a height derived from a `FontSize` line multiple or `SizeToken` |
 | `Node::Scroll(Scroll)` | The control's first child, its content, moved by the scroll offset along one axis |
+| `Node::Frame(Frame)` | A padded painted container with an optional laid-out title header above vertically stacked children |
+| `Node::Band(Band)` | A painted 1D band along `Axis::X` or `Axis::Y` with cross-axis thickness from a `SizeToken` |
 | `Node::Text(Text)` | A paragraph in one of the two fonts at a font size token, drawn in a colour token |
 | `Node::Fixed(Size)` | A leaf of this size |
 | `Node::Empty` | A leaf of size zero, the node of a control that gives none |
 
-Text and fixed-size leaves draw; rows, columns, scroll containers and empty
-leaves do not, so the drawing pass does not call their `Control::draw` and
-hit testing never finds them. A leaf's children, and the children of a
-scroll container after its first, are laid out with the tight constraint of
-size zero and placed at the origin of their parent, so they take no room.
+Text, fixed-size, band and frame nodes draw; rows, columns, grids, flex
+containers, fixed-height containers, scroll containers and empty leaves do
+not, so the drawing pass does not call their `Control::draw` and hit testing
+never finds them. A leaf's children, and the children of a scroll or
+fixed-height container after its first, are laid out with the tight
+constraint of size zero and placed at the origin of their parent, so they
+take no room.
 
 All coordinates are `Fx` values in 1/64 pixel. A constraint, the size of a
 fixed-size leaf or of a paragraph and the absolute value of a scroll
@@ -153,6 +162,69 @@ keeps follow the requests written back. The default writes nothing. A
 change of the request alone moves only the container's content and lays
 nothing out.
 
+## Grids, flex, fixed-height containers, bands and frames
+
+- **Weighted grids (`Node::Grid`)**: divide bounded width (minus padding and
+  column gaps) across up to `MAX_GRID_COLUMNS` (8) positive integer column
+  weights using exact 64-bit integer fixed-point division with deterministic
+  1-unit remainder distribution from the left track. Each row takes the tallest
+  cell height in that row; with `--features call-probes`, grid layout records
+  the `kosmo-ui::grid` call probe.
+- **Flex containers (`Node::Flex`)**: lay out fixed children (`weight == 0`)
+  first along `Axis::X` or `Axis::Y`, then distribute remaining bounded
+  main-axis room proportionally among positive-weight children. A vertical
+  `Flex` passes its weighted child a bounded maximum height, enabling a nested
+  vertical `Scroll` container to scroll independently below fixed headers.
+- **Fixed-height containers (`Node::FixedHeight`)**: resolve target height
+  from `HeightSpec::Lines { size: FontSize, lines: u16 }` (multiples of
+  `Tokens::line_height(size)`) or `HeightSpec::Token(SizeToken)` and pass that
+  bounded maximum height to their first child, also enabling independent
+  scrolling for a nested vertical `Scroll` container.
+- **Painted bands (`Node::Band`)**: span a bounded main axis with cross-axis
+  thickness from a `SizeToken` and `draws: true`; when placed along an
+  unbounded axis (for example a vertical divider inside a row under a column),
+  the main axis falls back to `Tokens::line_height(FontSize::Body)` rather than
+  expanding to `MAX_LAYOUT_INPUT`.
+- **Painted frames (`Node::Frame`)**: stack an optional laid-out `Text` header
+  (exposed via `DrawContext::text`) and child boxes vertically inside token
+  padding and spacing, propagating the header's first-line baseline (or, when
+  untitled, the first child's baseline shifted by padding) with full
+  incremental `relayout` caching.
+
+## Responsive font tiers and viewport profiles
+
+`FontTier` provides four discrete scaling tiers whose body/small/large sizes
+are exact integer `Fx` pixels within `kosmo-text`'s supported range:
+
+| Font tier | Scale | `Small` | `Body` | `Large` | Body line height (`1.20 em`) |
+| --- | --- | --- | --- | --- | --- |
+| `FontTier::Standard` | 100% | 12 px | 16 px | 24 px | 19.2 px |
+| `FontTier::Large` | 125% | 15 px | 20 px | 30 px | 24.0 px |
+| `FontTier::ExtraLarge` | 150% | 18 px | 24 px | 36 px | 28.8 px |
+| `FontTier::Double` | 200% | 24 px | 32 px | 48 px | 38.4 px |
+
+Against a 160 ppi logical reference density, candidate hardware display
+profiles map to discrete scale factors `{1.0, 1.25, 1.5, 2.0, 2.5}` and
+logical viewports; monospace character-grid capacities below are derived by
+flooring logical dimensions against Fira Mono's measured cell width (`0.60 em`)
+and line height (`1.20 em`):
+
+| Physical pixels | Active area (mm) | Density (ppi) | Scale | Logical viewport | 100% cols × rows | 125% cols × rows | 150% cols × rows | 200% cols × rows |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `1024 × 600` | `154.21 × 85.92` | 169.5 | `1.0` | `1024 × 600` | `106 × 31` | `85 × 25` | `71 × 20` | `53 × 15` |
+| `800 × 480` | `108.00 × 64.80` | 186.6 | `1.0` | `800 × 480` | `83 × 25` | `66 × 20` | `55 × 16` | `41 × 12` |
+| `1280 × 480` | `160.51 × 60.19` | 202.6 | `1.25` | `1024 × 384` | `106 × 20` | `85 × 16` | `71 × 13` | `53 × 10` |
+| `1280 × 720` | `154.56 × 86.94` | 209.8 | `1.25` | `1024 × 576` | `106 × 30` | `85 × 24` | `71 × 20` | `53 × 15` |
+| `1280 × 800` | `150.72 × 94.20` | 215.7 | `1.25` | `1024 × 640` | `106 × 33` | `85 × 26` | `71 × 22` | `53 × 16` |
+| `1440 × 720` | `136.08 × 68.04` | 268.8 | `1.5` | `960 × 480` | `100 × 25` | `80 × 20` | `66 × 16` | `50 × 12` |
+| `1280 × 720` | `110.40 × 62.10` | 293.7 | `2.0` | `640 × 360` | `66 × 18` | `53 × 15` | `44 × 12` | `33 × 9` |
+| `1920 × 1200` | `151.20 × 94.50` | 322.5 | `2.0` | `960 × 600` | `100 × 31` | `80 × 25` | `66 × 20` | `50 × 15` |
+| `2160 × 1080` | `136.51 × 68.26` | 401.9 | `2.5` | `864 × 432` | `90 × 22` | `72 × 18` | `60 × 15` | `45 × 11` |
+
+`640 × 360` is the strictest minimum logical viewport and serves as the
+primary overflow-free baseline for the 16-cell (`4 FontTier × 4 container`)
+and pseudo-localized responsive layout suites in `kosmo-controls`.
+
 ## Hit testing after scrolling
 
 `hit_test(layout, point)` returns the path from the root to the control at
@@ -169,39 +241,37 @@ describes the function.
 
 ## Design tokens
 
-`Tokens` is a table of the value of each token, and `TOKENS` is kosmo's one
-table:
+`Tokens` is a 22-token table built for any in-application `Appearance`
+(`ContrastMode::{Standard, HighContrast}` × `FontTier::{Standard, Large,
+ExtraLarge, Double}`) via `Tokens::for_appearance(appearance)`. `TOKENS` is
+the standard 100% default (`Appearance::new(ContrastMode::Standard,
+FontTier::Standard)`):
 
-| Token | Value |
-| --- | --- |
-| `Space::Xs` | 2 pixels |
-| `Space::S` | 4 pixels |
-| `Space::M` | 8 pixels |
-| `Space::L` | 16 pixels |
-| `FontSize::Small` | 12 pixels per em |
-| `FontSize::Body` | 16 pixels per em |
-| `FontSize::Large` | 24 pixels per em |
-| `ColorToken::Background` | `#FFFFFF` |
-| `ColorToken::Text` | `#1A1A1A` |
-| `ColorToken::TextSecondary` | `#595959` |
-| `ColorToken::Accent` | `#1F5FBF` |
-| `ColorToken::Error` | `#B3261E` |
+| Token | `Standard` (`100%`) | `HighContrast` (`100%`) |
+| --- | --- | --- |
+| `Space::Xs` / `S` / `M` / `L` | `2` / `4` / `8` / `16` px | `2` / `4` / `8` / `16` px |
+| `FontSize::Small` / `Body` / `Large` | `12` / `16` / `24` px (scaled by `FontTier`) | `12` / `16` / `24` px (scaled by `FontTier`) |
+| `SizeToken::BorderWidth` / `FocusRingWidth` / `CornerRadius` / `SeparatorThickness` | `1` / `2` / `4` / `1` px | `2` / `3` / `2` / `2` px |
+| `SizeToken::ProgressHeight` | `8` / `10` / `12` / `16` px (across `FontTier`) | `10` / `12` / `14` / `18` px (across `FontTier`) |
+| `ColorToken::Background` / `Surface` | `#FFFFFF` / `#F2F4F7` | `#000000` / `#141414` |
+| `ColorToken::Text` / `TextSecondary` / `TextDisabled` | `#1A1A1A` / `#595959` / `#737373` | `#FFFFFF` / `#E0E0E0` / `#A6A6A6` |
+| `ColorToken::Border` / `FocusRing` | `#595959` / `#1F5FBF` | `#FFFFFF` / `#FFE600` |
+| `ColorToken::Accent` / `AccentText` / `Error` | `#1F5FBF` / `#FFFFFF` / `#B3261E` | `#66D9FF` / `#000000` / `#FF8080` |
 
-Spacings and font sizes are `Fx` values, and colours opaque 8-bit sRGB
-constants. Controls take values only through the tokens: rows and columns
-take `Space` tokens and text leaves a `FontSize` and a `ColorToken`, so a
-length in pixels does not compile in their place, and a control draws with
-the colour that `DrawContext::color(token)` gives. The drawing pass checks
-every command that a control draws against the table of its round: a
-colour that is not the value of a colour token, or a glyph run at a size
-that is not the value of a font size token, makes it return
-`PaintError::Untokened` with the control, and the surface gets no frame,
-as [the drawing pass](runtime.md#the-drawing-pass) describes.
+Spacings, sizes and font sizes are `Fx` values, and colours opaque 8-bit sRGB
+constants. All 14 foreground/background and non-text colour pairs are checked
+against WCAG 2.2 relative luminance ratios using a `const fn` 256-entry
+linearization table: in `Standard` mode body text is `>= 4.5:1` and non-text
+/ disabled graphics are `>= 3.0:1`; in `HighContrast` mode text and non-text
+graphics are `>= 7.0:1` and disabled text is `>= 4.5:1`. Controls draw through
+`DrawContext` token helpers (`color`, `space`, `size_token`, `font_size`,
+`scale_ratio`, `inset_rect`, `fill_rect`, `fill_rounded_rect`, `stroke_rect`,
+`stroke_rounded_rect`), and the drawing pass refuses any colour or glyph size
+outside the round's token table with `PaintError::Untokened`.
 
-The shell lays out and draws every round with `TOKENS`. A round takes its
-table from its `LayoutInput`, so a test can lay out and draw with a changed
-copy, such as `Tokens { space_m: Fx::from_units(640), ..TOKENS }`; another
-table lays every surface out whole.
+A round takes its token table from `LayoutInput`, so switching `Appearance`
+in-application lays every surface out whole with the new table without adding
+a platform or protocol theme channel.
 
 ## Layout tree goldens
 
@@ -222,10 +292,12 @@ The goldens of `kosmo-ui` are in `framework/ui/tests/golden/`, listed in
 | `layout-column-spacing`, `layout-column-cross`, `layout-column-wrap`, `layout-column-overflow` | Columns with spacing, aligned at the start, centre and end, with text broken at their width and taller than their largest height |
 | `layout-scroll-y`, `layout-scroll-y-offset`, `layout-scroll-x`, `layout-scroll-cross` | Scroll containers at offset 0, at an offset in range, along `x`, and with content wider than a vertical viewport |
 | `layout-baseline-sizes`, `layout-baseline-fonts`, `layout-baseline-box`, `layout-baseline-nested`, `layout-baseline-lines` | Text of two sizes, of two fonts, beside a box without a baseline, in a nested column and of several lines on one baseline |
-| `layout-tokens` | The layout tree of the scene of the design tokens |
-| `tokens` | The pixels of the scene of the design tokens |
+| `layout-grid`, `layout-flex`, `layout-fixed-height` | Weighted grid, vertical flex bounding a scroll view, and fixed-height container bounding a scroll view |
+| `layout-tokens`, `tokens` | Layout tree and pixels of the standard 100% design-token scene |
+| `layout-tokens-high-contrast`, `tokens-high-contrast` | Layout tree and pixels of the high-contrast design-token scene |
+| `layout-tokens-double`, `tokens-double` | Layout tree and pixels of the 200% (`FontTier::Double`) design-token scene |
 
-The first 18 are layout trees of the layout cases, each a control tree laid
+The first 21 are layout trees of the layout cases, each a control tree laid
 out by `layout` under the constraint of its root with `TOKENS` and the font
 set of the two bundled fonts; the cases are in
 `framework/ui/src/layout/tests/cases.rs`, which the unit tests share. The
@@ -238,7 +310,8 @@ in `ColorToken::Accent`; and a row with the spacing `Space::S` of "error:"
 and "division by zero" at `FontSize::Body` in `ColorToken::Error`.
 "Result" and "x = 1/3" have no colour of their own and take the default,
 `ColorToken::Text`, and all text but "x = 1/3" is in Fira Sans. The first
-round of a new runtime lays it out on a surface of 240 × 160 pixels and
+round of a new runtime lays it out on a surface of 240 × 160 pixels (or
+480 × 280 pixels for `layout-tokens-double` and `tokens-double`) and
 draws it, and vello_cpu draws a rectangle of the surface in
 `ColorToken::Background` and over it the round's frame from the coverage
 masks of the glyph cache, into a tightly packed `Rgba8Premul` canvas
@@ -300,33 +373,29 @@ errors.
 
 ## Limits
 
-- The first release has rows, columns and scroll containers only: no
-  grids, no flexible sizes, no stacking, and no stretching or wrapping of
-  children. Rows, columns and scroll containers do not draw, so a
-  background behind them is drawn only by a leaf or outside the drawing
-  pass.
-- A leaf's children, and the children of a scroll container after its
-  first, are laid out under the tight constraint of size zero and placed at
-  the origin of their parent: they take no room, and the layout reports no
-  error for them.
+- Pure layout containers (`Row`, `Column`, `Grid`, `Flex`, `FixedHeight`,
+  `Scroll`) do not draw themselves; painted controls use `Node::Frame`,
+  `Node::Band`, `Node::Text`, or `Node::Fixed`.
+- A leaf's children, and the children of a scroll or fixed-height container
+  after its first, are laid out under the tight constraint of size zero and
+  placed at the origin of their parent: they take no room, and the layout
+  reports no error for them.
 - A scroll container scrolls along one axis, and only its control moves
   its request: the minimal key map has no scrolling commands, so a control
   that scrolls by keys binds its own commands in its binding table. The
   offset is written back only by a control that implements
   `Control::scrolled`.
-- There is one table of design tokens, `TOKENS`, and no theme: nothing
-  switches tables while an application runs, and there are no tokens of
-  radii, strokes, line heights or other properties.
+- `Appearance` (`ContrastMode` × `FontTier`) switching is in-application only;
+  platform or protocol system-theme channels remain planned.
 - The drawing pass checks the values of colours and glyph sizes, not where
-  they come from: a literal equal to the value of a token passes, as one
-  taken with `DrawContext::color` does, and only a value outside the table
-  is refused.
+  they come from; static source-level enforcement for `kosmo-controls` lives in
+  `xtask/src/layout/tokens.rs` ([controls](controls.md)).
 - The groups of the drawing pass count toward the limit of the display
   list, `MAX_COMMANDS` of `kosmo-render`, 16,384 commands. In a layout tree
-  only text and fixed-size leaves draw, so a frame in which `n` leaves draw
-  `c` commands in all and `m` boxes have a child visible in the damage
-  holds `c + 2n + 2m` commands; beyond the limit the round gives the
-  surface no frame and records `too-many-commands`, as
+  only `Text`, `Fixed`, `Band` and `Frame` nodes draw, so a frame in which
+  `n` drawing nodes emit `c` commands in all and `m` boxes have a child
+  visible in the damage holds `c + 2n + 2m` commands; beyond the limit the
+  round gives the surface no frame and records `too-many-commands`, as
   [rounds](runtime.md#rounds) state.
 - The update region of a surface is the whole surface or nothing: rounds
   do not work out which part of a surface changed, so a change of one
@@ -511,6 +580,35 @@ is tested in `xtask/`. No test sleeps or reads the wall clock.
     end, and a round after it in which nothing changed writes the same
     offset back and draws nothing. Test: `tests/scroll.rs`:
     `bound_commands_scroll_in_rounds_and_hit_testing_reads_the_layout_of_the_round`.
+16. Weighted grids, flex containers, fixed-height containers, bands and frames
+    satisfy their constraint, track, overflow, baseline, and incremental
+    `relayout` invariants (including `Pass::copy` origin reset and finite
+    unbounded band sizing) across 1,000 fixed-seed random trees and all four
+    font tiers, and match their layout tree goldens. Tests:
+    `layout::tests::containers::container_property_suite_holds_across_all_font_tiers`,
+    `layout::tests::containers::container_incremental_relayout_matches_whole_layout`,
+    `layout::tests::single_kind_control_switching_from_flex_to_fixed_height_resets_cached_child_position`,
+    `layout::tests::band_and_frame_layout_geometry_and_incremental_relayout`;
+    `tests/golden.rs`: `a_weighted_grid_matches_its_golden`,
+    `a_vertical_flex_with_scroll_matches_its_golden`,
+    `a_fixed_height_container_with_scroll_matches_its_golden`.
+17. `Tokens::for_appearance` produces all 22 tokens across `ContrastMode` and
+    `FontTier`, passes all 14 WCAG 2.2 contrast pair thresholds, validates
+    colour and glyph-size admission across every font tier, and matches its
+    high-contrast and 200% pixel and layout goldens. Tests:
+    `tokens::tests::high_contrast_and_font_tiers_produce_expected_tokens`,
+    `tokens::tests::line_heights_round_deterministically_across_font_tiers`,
+    `tokens::tests::all_fourteen_color_pairs_meet_wcag_contrast_thresholds`,
+    `tokens::tests::admits_accepts_all_ten_color_tokens_and_rejects_untokened_values`;
+    `tests/golden.rs`: `the_high_contrast_layout_tree_matches_its_golden`,
+    `the_high_contrast_scene_matches_its_pixel_golden`,
+    `the_double_font_tier_layout_tree_matches_its_golden`,
+    `the_double_font_tier_scene_matches_its_pixel_golden`.
+18. `DrawContext` token helpers (`scale_ratio`, `inset_rect`, `stroke_rect`,
+    `stroke_rounded_rect`) handle zero/negative lengths, saturation, small-rect
+    fill fallbacks, and rounded-border strokes deterministically. Tests:
+    `app::tests::scale_ratio_handles_zero_negative_and_saturation`,
+    `app::tests::inset_rect_and_stroke_helpers_handle_normal_and_small_rects`.
 
 ## Running the tests
 

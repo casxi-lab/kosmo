@@ -2,7 +2,7 @@
 //! on the one-line calculator over `DisplayBackend<HostClientTransport>` against
 //! the step-mode `kosmo-server-headless` binary built with call probes reaches
 //! all 12 display-stack entries (10 server-side, 2 client-side) as well as the
-//! 6 framework rendering, text, and UI entries exercised by the calculator.
+//! 7 framework rendering, text, and UI entries exercised by the calculator.
 //!
 //! Because probe records are process-wide on both the client and server sides,
 //! this test owns its test binary: it is the only test in this file.
@@ -85,20 +85,21 @@ const ALL_DISPLAY_ENTRIES: [&str; 12] = [
     "kosmo-surface::step",
 ];
 
-/// The 6 framework call probes exercised by the calculator over the display
+/// The 7 framework call probes exercised by the calculator over the display
 /// server, in lexicographical order.
-const CLIENT_FRAMEWORK_ENTRIES: [&str; 6] = [
+const CLIENT_FRAMEWORK_ENTRIES: [&str; 7] = [
     "kosmo-render::finish",
     "kosmo-render::render",
     "kosmo-text::prepare",
     "kosmo-ui::deliver",
     "kosmo-ui::finish_with",
+    "kosmo-ui::grid",
     "kosmo-ui::run_round",
 ];
 
-/// All 8 client-side call probes (2 display-stack + 6 framework), in
+/// All 9 client-side call probes (2 display-stack + 7 framework), in
 /// lexicographical order.
-const ALL_CLIENT_ENTRIES: [&str; 8] = [
+const ALL_CLIENT_ENTRIES: [&str; 9] = [
     "kosmo-backend-display::present",
     "kosmo-client::call",
     "kosmo-render::finish",
@@ -106,6 +107,7 @@ const ALL_CLIENT_ENTRIES: [&str; 8] = [
     "kosmo-text::prepare",
     "kosmo-ui::deliver",
     "kosmo-ui::finish_with",
+    "kosmo-ui::grid",
     "kosmo-ui::run_round",
 ];
 
@@ -671,7 +673,7 @@ fn a_calculation_over_the_display_server_reaches_all_twelve_display_probes() {
     assert_eq!(server_probes, SERVER_DISPLAY_ENTRIES);
     assert!(srv.lock().unwrap().stop().success());
 
-    // 4. Verify the 8 client probes (2 display + 6 framework) and all 12
+    // 4. Verify the 9 client probes (2 display + 7 framework) and all 12
     //    display-stack probes combined.
     assert_eq!(probes::check(&CLIENT_DISPLAY_ENTRIES), Ok(()));
     assert_eq!(probes::check(&CLIENT_FRAMEWORK_ENTRIES), Ok(()));

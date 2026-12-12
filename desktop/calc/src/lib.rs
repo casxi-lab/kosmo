@@ -2,15 +2,16 @@
 //! the `desktop/` workspace builds through the SDK facade `kosmo-sdk`, as
 //! any application does.
 //!
-//! The calculator shows one window, a column that does not scroll, with
-//! three controls from top to bottom:
+//! The calculator shows one window, a vertical flex column whose bottom
+//! region scrolls its history grid, with five controls from top to bottom:
 //!
 //! | Control | Accessibility node |
 //! | --- | --- |
-//! | The column, the region's root | `Role::Window`, named [`WINDOW_NAME`] |
+//! | The flex column, the region's root | `Role::Window`, named [`WINDOW_NAME`] |
 //! | The input line, the formula editing control and the focused control | `Role::TextInput`, named [`INPUT_NAME`], with the line as its value |
 //! | The result view | `Role::Status`, named [`RESULT_NAME`], with the shown result as its value |
-//! | The history list | `Role::List`, named [`HISTORY_NAME`], with one `Role::ListItem` for each shown entry, named by its text |
+//! | The history scroll viewport | `Role::ScrollView`, named [`HISTORY_SCROLL_NAME`] |
+//! | The history grid inside the scroll viewport | `Role::Grid`, named [`HISTORY_NAME`], with one `Role::ListItem` for each shown entry, named by its text |
 //!
 //! The model is a [`Calculator`]: the Scratchpad of `kosmo-scratchpad`,
 //! which holds the line, its versions, its local undo/redo stack and the
@@ -80,8 +81,9 @@
 //! `pending` before its job has ended. Its text is
 //! cut to [`MAX_ENTRY_BYTES`] bytes and then escaped, as the result view
 //! bounds and escapes its result, so that the controls of the largest
-//! model fit one display list. The column does not scroll: what does not
-//! fit the surface is cut off at its bottom edge.
+//! model fit one display list. The vertical flex container bounds the
+//! history scroll viewport to the remaining height below the input line
+//! and result view so long histories scroll independently inside the grid.
 //!
 //! The crate has two features, off by default, which only the command line
 //! turns on: `call-probes` turns on the feature of the same name of the
@@ -125,7 +127,10 @@ pub const INPUT_NAME: &str = "Input";
 /// The name of the result view.
 pub const RESULT_NAME: &str = "Result";
 
-/// The name of the history list.
+/// The name of the history scroll viewport.
+pub const HISTORY_SCROLL_NAME: &str = "History scroll";
+
+/// The name of the history grid.
 pub const HISTORY_NAME: &str = "History";
 
 /// The calculator's own command, which switches the operation that Execute

@@ -405,8 +405,8 @@ fn after_a_cancelled_job_each_control_is_found_by_its_role_and_name() {
     // The result view shows the result of job 2.
     let (_, result) = found(tree, Role::Status, RESULT_NAME).unwrap();
     assert_eq!(result.value(), Some(RESULT));
-    // The history list has an item for each entry that it shows.
-    let (_, history) = found(tree, Role::List, HISTORY_NAME).unwrap();
+    // The history grid has an item for each entry that it shows.
+    let (_, history) = found(tree, Role::Grid, HISTORY_NAME).unwrap();
     assert_eq!(shown_entries(&driver), 2);
     assert_eq!(history.children().len(), shown_entries(&driver));
     // The entry of job 1 is one of them, named by its text.
@@ -450,8 +450,8 @@ fn after_a_late_result_each_control_is_found_by_its_role_and_name() {
     // arrived later.
     let (_, result) = found(tree, Role::Status, RESULT_NAME).unwrap();
     assert_eq!(result.value(), Some(RESULT));
-    // The history list has an item for each entry that it shows.
-    let (_, history) = found(tree, Role::List, HISTORY_NAME).unwrap();
+    // The history grid has an item for each entry that it shows.
+    let (_, history) = found(tree, Role::Grid, HISTORY_NAME).unwrap();
     assert_eq!(shown_entries(&driver), 2);
     assert_eq!(history.children().len(), shown_entries(&driver));
     // Exactly one item is named by the text of the entry of job 1, with its

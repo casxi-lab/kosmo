@@ -131,12 +131,12 @@
 //! [`ExitStatus`]. With the feature `call-probes`, off by default and
 //! turned on only from the command line, the single-round entry, the
 //! second step of a round with its layout pass, [`Round::finish_with`],
-//! the delivery into a result slot, [`ResultSlot::deliver`], and local
-//! undo/redo steps, [`UndoStack::undo`] and [`UndoStack::redo`], record
-//! the call probes `kosmo-ui::run_round`, `kosmo-ui::finish_with`,
-//! `kosmo-ui::deliver`, `kosmo-ui::undo` and `kosmo-ui::redo` of
-//! `kosmo-testkit` for tests of call relations; ordinary builds and
-//! tests compile no probe code.
+//! the delivery into a result slot, [`ResultSlot::deliver`], grid layout
+//! computation, and local undo/redo steps, [`UndoStack::undo`] and
+//! [`UndoStack::redo`], record the call probes `kosmo-ui::run_round`,
+//! `kosmo-ui::finish_with`, `kosmo-ui::deliver`, `kosmo-ui::grid`,
+//! `kosmo-ui::undo` and `kosmo-ui::redo` of `kosmo-testkit` for tests of
+//! call relations; ordinary builds and tests compile no probe code.
 //!
 //! The control tree holds at most [`MAX_WIDGETS`] controls and is at most
 //! [`MAX_DEPTH`] deep; a view beyond either leaves the tree as it was and
