@@ -1,6 +1,6 @@
 use kosmo_indicator::{
-    AppId, AssetKey, Indicator, Input, Limits, MIN_RESERVED_HEIGHT, MIN_RESERVED_WIDTH, Outcome,
-    OutputKey, PolicyUpdate, Rejection, ReservedRect, ShellHealth,
+    AppId, AssetKey, DrawCommand, GlyphKey, Indicator, Input, Limits, MIN_RESERVED_HEIGHT,
+    MIN_RESERVED_WIDTH, Outcome, OutputKey, PolicyUpdate, Rejection, ReservedRect, ShellHealth,
 };
 use kosmo_types::DamageRect;
 
@@ -276,4 +276,142 @@ fn multi_output_projection_orders_by_output_key_and_projects_consistently() {
     };
     assert_eq!(after_remove.outputs, vec![saved_high]);
     assert_eq!(core.draw_plan_for(o_low), None);
+}
+
+#[test]
+fn pinned_slot_layout_matches_fixed_geometry_for_reference_rect() {
+    let mut core = Indicator::new(Limits::DEFAULT).unwrap();
+    let out = OutputKey::new(0);
+    let reserved = ReservedRect::new(0, 0, 320, 24);
+    let _ = core.step(Input::OutputReservedConfigured {
+        output: out,
+        rect: reserved,
+    });
+
+    // Fail-closed Unknown baseline: full height bands, inactive capture.
+    assert_eq!(
+        core.draw_plan_for(out).unwrap().commands,
+        vec![
+            DrawCommand {
+                rect: ReservedRect::new(0, 0, 320, 24),
+                asset: AssetKey::BackgroundStrip,
+            },
+            DrawCommand {
+                rect: ReservedRect::new(0, 0, 80, 24),
+                asset: AssetKey::StatusUnknown,
+            },
+            DrawCommand {
+                rect: ReservedRect::new(80, 0, 80, 24),
+                asset: AssetKey::CaptureInactive,
+            },
+        ]
+    );
+
+    // Normal with active capture, shell degradation, and verification key held.
+    let _ = core.step(Input::PolicyUpdated(PolicyUpdate::Normal));
+    let _ = core.step(Input::CaptureActiveChanged(true));
+    let _ = core.step(Input::ShellHealthChanged(ShellHealth::Unresponsive));
+    let _ = core.step(Input::ForegroundAppChanged(Some(AppId::new(7))));
+    let _ = core.step(Input::CheckKeyChanged(true));
+    assert_eq!(
+        core.draw_plan_for(out).unwrap().commands,
+        vec![
+            DrawCommand {
+                rect: ReservedRect::new(0, 0, 320, 24),
+                asset: AssetKey::BackgroundStrip,
+            },
+            DrawCommand {
+                rect: ReservedRect::new(0, 0, 80, 24),
+                asset: AssetKey::StatusNormal,
+            },
+            DrawCommand {
+                rect: ReservedRect::new(80, 0, 80, 24),
+                asset: AssetKey::CaptureActive,
+            },
+            DrawCommand {
+                rect: ReservedRect::new(160, 0, 40, 24),
+                asset: AssetKey::DegradedStop,
+            },
+            DrawCommand {
+                rect: ReservedRect::new(200, 0, 40, 24),
+                asset: AssetKey::DegradedSwitch,
+            },
+            DrawCommand {
+                rect: ReservedRect::new(240, 0, 80, 24),
+                asset: AssetKey::ForegroundOwner(AppId::new(7)),
+            },
+        ]
+    );
+
+    // Restricted splits the reserved area into top primary bands (h=12) and
+    // bottom glyph strip (y=12, h=12, 9 glyphs * 35 px).
+    let _ = core.step(Input::PolicyUpdated(PolicyUpdate::Restricted {
+        short_code: b"7F3A".to_vec(),
+        elapsed_s: 42,
+    }));
+    assert_eq!(
+        core.draw_plan_for(out).unwrap().commands,
+        vec![
+            DrawCommand {
+                rect: ReservedRect::new(0, 0, 320, 24),
+                asset: AssetKey::BackgroundStrip,
+            },
+            DrawCommand {
+                rect: ReservedRect::new(0, 0, 80, 12),
+                asset: AssetKey::StatusRestricted,
+            },
+            DrawCommand {
+                rect: ReservedRect::new(0, 12, 35, 12),
+                asset: AssetKey::ShortCodeGlyph(GlyphKey::Digit7),
+            },
+            DrawCommand {
+                rect: ReservedRect::new(35, 12, 35, 12),
+                asset: AssetKey::ShortCodeGlyph(GlyphKey::HexF),
+            },
+            DrawCommand {
+                rect: ReservedRect::new(70, 12, 35, 12),
+                asset: AssetKey::ShortCodeGlyph(GlyphKey::Digit3),
+            },
+            DrawCommand {
+                rect: ReservedRect::new(105, 12, 35, 12),
+                asset: AssetKey::ShortCodeGlyph(GlyphKey::HexA),
+            },
+            DrawCommand {
+                rect: ReservedRect::new(140, 12, 35, 12),
+                asset: AssetKey::TimerGlyph(GlyphKey::Digit0),
+            },
+            DrawCommand {
+                rect: ReservedRect::new(175, 12, 35, 12),
+                asset: AssetKey::TimerGlyph(GlyphKey::Digit0),
+            },
+            DrawCommand {
+                rect: ReservedRect::new(210, 12, 35, 12),
+                asset: AssetKey::TimerGlyph(GlyphKey::Colon),
+            },
+            DrawCommand {
+                rect: ReservedRect::new(245, 12, 35, 12),
+                asset: AssetKey::TimerGlyph(GlyphKey::Digit4),
+            },
+            DrawCommand {
+                rect: ReservedRect::new(280, 12, 35, 12),
+                asset: AssetKey::TimerGlyph(GlyphKey::Digit2),
+            },
+            DrawCommand {
+                rect: ReservedRect::new(80, 0, 80, 12),
+                asset: AssetKey::CaptureActive,
+            },
+            DrawCommand {
+                rect: ReservedRect::new(160, 0, 40, 12),
+                asset: AssetKey::DegradedStop,
+            },
+            DrawCommand {
+                rect: ReservedRect::new(200, 0, 40, 12),
+                asset: AssetKey::DegradedSwitch,
+            },
+            DrawCommand {
+                rect: ReservedRect::new(240, 0, 80, 12),
+                asset: AssetKey::ForegroundOwner(AppId::new(7)),
+            },
+        ]
+    );
 }
