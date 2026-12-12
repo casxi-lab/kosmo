@@ -209,6 +209,13 @@ export = false
 pure-core = true
 publish = false
 
+[crates.kosmo-clipboard]
+path = "display/clipboard"
+layer = "D1"
+export = false
+pure-core = true
+publish = false
+
 [crates.kosmo-compositor]
 path = "display/compositor"
 layer = "D2"

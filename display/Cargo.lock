@@ -488,6 +488,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "kosmo-clipboard"
+version = "0.2.0"
+dependencies = [
+ "kosmo-types",
+]
+
+[[package]]
 name = "kosmo-compositor"
 version = "0.2.0"
 dependencies = [
