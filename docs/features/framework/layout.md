@@ -251,11 +251,12 @@ FontTier::Standard)`):
 | --- | --- | --- |
 | `Space::Xs` / `S` / `M` / `L` | `2` / `4` / `8` / `16` px | `2` / `4` / `8` / `16` px |
 | `FontSize::Small` / `Body` / `Large` | `12` / `16` / `24` px (scaled by `FontTier`) | `12` / `16` / `24` px (scaled by `FontTier`) |
-| `SizeToken::BorderWidth` / `FocusRingWidth` / `CornerRadius` / `SeparatorThickness` / `ProgressHeight` | `1` / `2` / `4` / `1` / `8` px | `2` / `3` / `2` / `2` / `10` px |
-| `ColorToken::Background` / `Surface` | `#FFFFFF` / `#F2F4F7` | `#FFFFFF` / `#FFFFFF` |
-| `ColorToken::Text` / `TextSecondary` / `TextDisabled` | `#1A1A1A` / `#595959` / `#767676` | `#000000` / `#000000` / `#595959` |
-| `ColorToken::Border` / `FocusRing` | `#595959` / `#1F5FBF` | `#000000` / `#990066` |
-| `ColorToken::Accent` / `AccentText` / `Error` | `#1F5FBF` / `#FFFFFF` / `#B3261E` | `#003399` / `#FFFFFF` / `#990000` |
+| `SizeToken::BorderWidth` / `FocusRingWidth` / `CornerRadius` / `SeparatorThickness` | `1` / `2` / `4` / `1` px | `2` / `3` / `2` / `2` px |
+| `SizeToken::ProgressHeight` | `8` / `10` / `12` / `16` px (across `FontTier`) | `10` / `12` / `14` / `18` px (across `FontTier`) |
+| `ColorToken::Background` / `Surface` | `#FFFFFF` / `#F2F4F7` | `#000000` / `#141414` |
+| `ColorToken::Text` / `TextSecondary` / `TextDisabled` | `#1A1A1A` / `#595959` / `#737373` | `#FFFFFF` / `#E0E0E0` / `#A6A6A6` |
+| `ColorToken::Border` / `FocusRing` | `#595959` / `#1F5FBF` | `#FFFFFF` / `#FFE600` |
+| `ColorToken::Accent` / `AccentText` / `Error` | `#1F5FBF` / `#FFFFFF` / `#B3261E` | `#66D9FF` / `#000000` / `#FF8080` |
 
 Spacings, sizes and font sizes are `Fx` values, and colours opaque 8-bit sRGB
 constants. All 14 foreground/background and non-text colour pairs are checked
@@ -296,7 +297,7 @@ The goldens of `kosmo-ui` are in `framework/ui/tests/golden/`, listed in
 | `layout-tokens-high-contrast`, `tokens-high-contrast` | Layout tree and pixels of the high-contrast design-token scene |
 | `layout-tokens-double`, `tokens-double` | Layout tree and pixels of the 200% (`FontTier::Double`) design-token scene |
 
-The first 18 are layout trees of the layout cases, each a control tree laid
+The first 21 are layout trees of the layout cases, each a control tree laid
 out by `layout` under the constraint of its root with `TOKENS` and the font
 set of the two bundled fonts; the cases are in
 `framework/ui/src/layout/tests/cases.rs`, which the unit tests share. The
@@ -309,7 +310,8 @@ in `ColorToken::Accent`; and a row with the spacing `Space::S` of "error:"
 and "division by zero" at `FontSize::Body` in `ColorToken::Error`.
 "Result" and "x = 1/3" have no colour of their own and take the default,
 `ColorToken::Text`, and all text but "x = 1/3" is in Fira Sans. The first
-round of a new runtime lays it out on a surface of 240 × 160 pixels and
+round of a new runtime lays it out on a surface of 240 × 160 pixels (or
+480 × 280 pixels for `layout-tokens-double` and `tokens-double`) and
 draws it, and vello_cpu draws a rectangle of the surface in
 `ColorToken::Background` and over it the round's frame from the coverage
 masks of the glyph cache, into a tightly packed `Rgba8Premul` canvas
@@ -390,10 +392,10 @@ errors.
   `xtask/src/layout/tokens.rs` ([controls](controls.md)).
 - The groups of the drawing pass count toward the limit of the display
   list, `MAX_COMMANDS` of `kosmo-render`, 16,384 commands. In a layout tree
-  only text and fixed-size leaves draw, so a frame in which `n` leaves draw
-  `c` commands in all and `m` boxes have a child visible in the damage
-  holds `c + 2n + 2m` commands; beyond the limit the round gives the
-  surface no frame and records `too-many-commands`, as
+  only `Text`, `Fixed`, `Band` and `Frame` nodes draw, so a frame in which
+  `n` drawing nodes emit `c` commands in all and `m` boxes have a child
+  visible in the damage holds `c + 2n + 2m` commands; beyond the limit the
+  round gives the surface no frame and records `too-many-commands`, as
   [rounds](runtime.md#rounds) state.
 - The update region of a surface is the whole surface or nothing: rounds
   do not work out which part of a surface changed, so a change of one

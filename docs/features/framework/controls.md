@@ -253,8 +253,9 @@ line of text:
 
 The goldens of `kosmo-controls` hold the layout tree, `layout-<kind>`, and
 the drawing, `<kind>`, of a scene of each basic control, on a surface of
-120 × 80 pixels, or of 100 × 50 for the scroll view over a list of six
-items that asks for 30 pixels. Those of `kosmo-math-controls` hold the
+120 × 80 pixels, except `button` (180 × 84), `group-box` (140 × 80),
+`progress-indicator` (140 × 60), and `scroll` (100 × 50 for the vertical
+scroll view over a list of six items that asks for 30 pixels). Those of `kosmo-math-controls` hold the
 drawings of the formula editing control over a line with each kind of
 hole or with the cursor between two items, `formula-<case>`, on a surface
 of 160 × 24 pixels, and of the result view over a current value, a current
@@ -282,15 +283,15 @@ describes the files and the commands that write and verify them.
   `TOKENS`, not in the table of a round.
 - No key scrolls a scroll view: the minimal key map has no command to
   scroll, and the scroll view binds no key, so only its request moves it.
-- A vertical scroll view in a column, or a horizontal one in a row, does
-  not scroll, since the layout has no flexible or fixed-length container
-  that would limit its length there. A list that is to scroll below a line
-  of input scrolls only together with that line, under a scroll view at
-  the root of the surface.
+- A vertical scroll view directly inside an unbounded `Stack::column()` (or
+  a horizontal one directly inside an unbounded `Stack::row()`) stays at
+  offset 0 because `Stack` does not bound its children's main-axis length;
+  place it inside a weighted `Flex` slot, a `FixedBox`, or the surface root
+  when it needs a bounded viewport.
 - Every control of an application shares `kosmo_controls::State`, so a
   control with presentation state of its own adds it to that type.
-- There are no buttons, text fields, menus or dialogs, and a list item
-  holds only text.
+- There are no text fields, menus or dialogs, and a list item holds only
+  text.
 - The accessibility nodes have no actions, as
   [accessibility](accessibility.md#limits) states for every control.
 

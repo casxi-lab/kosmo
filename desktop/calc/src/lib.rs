@@ -3,7 +3,7 @@
 //! any application does.
 //!
 //! The calculator shows one window, a vertical flex column whose bottom
-//! region scrolls its history grid, with four controls from top to bottom:
+//! region scrolls its history grid, with five controls from top to bottom:
 //!
 //! | Control | Accessibility node |
 //! | --- | --- |

@@ -673,7 +673,7 @@ fn a_calculation_over_the_display_server_reaches_all_twelve_display_probes() {
     assert_eq!(server_probes, SERVER_DISPLAY_ENTRIES);
     assert!(srv.lock().unwrap().stop().success());
 
-    // 4. Verify the 8 client probes (2 display + 6 framework) and all 12
+    // 4. Verify the 9 client probes (2 display + 7 framework) and all 12
     //    display-stack probes combined.
     assert_eq!(probes::check(&CLIENT_DISPLAY_ENTRIES), Ok(()));
     assert_eq!(probes::check(&CLIENT_FRAMEWORK_ENTRIES), Ok(()));
