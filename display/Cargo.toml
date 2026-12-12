@@ -10,6 +10,8 @@ members = [
     "scene",
     "focus",
     "surface",
+    "indicator",
+    "capture",
     "clipboard",
     "compositor",
     "wm",
@@ -31,6 +33,8 @@ kosmo-proto-conformance = { path = "proto-conformance", version = "=0.2.0" }
 kosmo-scene = { path = "scene", version = "=0.2.0" }
 kosmo-focus = { path = "focus", version = "=0.2.0" }
 kosmo-surface = { path = "surface", version = "=0.2.0" }
+kosmo-indicator = { path = "indicator", version = "=0.2.0" }
+kosmo-capture = { path = "capture", version = "=0.2.0" }
 kosmo-clipboard = { path = "clipboard", version = "=0.2.0" }
 kosmo-compositor = { path = "compositor", version = "=0.2.0" }
 kosmo-wm = { path = "wm", version = "=0.2.0" }
