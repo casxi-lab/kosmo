@@ -273,8 +273,10 @@ Release 0.2 expands the GUI trusted base to nine modules by adding three new
 layer D1 pure-core crates (`kosmo-clipboard`, `kosmo-indicator`, and
 `kosmo-capture`) and listing `Trusted presentation` separately as a tier A
 outer module of `kosmo-server` (keeping pixel blitting outside the pure
-indicator core). The four new 0.2 entries are planned modules registered in
-`layout.toml` and the component table as their crates and server modules land.
+indicator core). The four new 0.2 entries are registered in `layout.toml` and the component
+table as their crates and server modules land; `kosmo-indicator` and
+`kosmo-capture` are implemented at level A1 while the outer server modules
+remain planned.
 
 | Module | Tier and location | Status and verification level (target) | Holds | Takes | Gives | Never |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -284,8 +286,8 @@ indicator core). The four new 0.2 entries are planned modules registered in
 | Focus and input routing | Tier A, `kosmo-focus` (layer D1 pure core) | 0.1 baseline; level A1 (0.5 level A2) | Focus holder, `FocusGen`, `epoch`, pressed keys, foreground session, reserved key table | Key events, raw input records (reserved keys only), policy focus decisions, holder loss, serial-stamped requests | `Enter`, `Leave`, synthetic releases, routed keys, stale rejections | Resolves key meanings; reads a clock |
 | Server's part of global keys | Tier A, state in `kosmo-focus`, wiring in `kosmo-server` outer layer | 0.1 baseline; level A1 (state 0.5 level A2, wiring stays A1) | Reserved key table (stop, verification, switch), short-press state | Physical HID usages matching reserved keys before key maps | Foreground stop request, shell switch report, verification-key state | Recognizes reserved-key long press (belongs to `krepi` input driver); allows client grabs |
 | Clipboard mediator | Tier A, `kosmo-clipboard` (`display/clipboard`, layer D1 pure core) + `kosmo-server` outer mediator | Planned for 0.2; level A1 (0.5 level A2) | Sealed snapshot, type/version tags, provider byte quota, restricted-mode flag, pending-read count | Copy/paste requests, focus and fresh-serial checks, provider exit/revoke, restricted-mode entry/exit | Immutable sealed snapshot, denial codes, quota deltas, clear events | Pulls lazily from provider on paste; trusts background or stale serials; relies on shell to clear |
-| Trusted indicator | Tier A, `kosmo-indicator` (`display/indicator`, layer D1 pure core) | Planned for 0.2; level A1 (0.5 level A2) | `TrustedState` (policy state, active capture, foreground app ID, shell health, verification key, reserved rects) | Policy updates/disconnect, capture active flag, foreground change, shell health, verification key | Deterministic `IndicatorDrawPlan` (fixed slots and asset keys) | Holds pixel buffers or bitmaps; parses fonts or images; outputs normal on `Unknown` |
-| Screenshot authorization | Tier A, `kosmo-capture` (`display/capture`, layer D1 pure core) + `kosmo-server` test-build harness | Planned for 0.2; level A1 (0.8 level A2) | Build profile (`Release`/`Test`), grants with `MonoTime` expiry, active captures, uncapturable surfaces | Grant/revoke, start/stop capture, `MonoTime` ticks, uncapturable flags, session close | Allow/deny decision, uncapturable substitution mask, capture-indicator boolean | Grants roles or exposes real capture in release builds; reads pixels |
+| Trusted indicator | Tier A, `kosmo-indicator` (`display/indicator`, layer D1 pure core) | Implemented in 0.2; level A1 (0.5 level A2) | `TrustedState` (policy state, active capture, foreground app ID, shell health, verification key, reserved rects) | Policy updates/disconnect, capture active flag, foreground change, shell health, verification key | Deterministic `IndicatorDrawPlan` (fixed slots and asset keys) | Holds pixel buffers or bitmaps; parses fonts or images; outputs normal on `Unknown` |
+| Screenshot authorization | Tier A, `kosmo-capture` (`display/capture`, layer D1 pure core) + `kosmo-server` test-build harness (planned) | Pure core implemented in 0.2; level A1 (0.8 level A2; test-build outer harness planned) | Build profile (`Release`/`Test`), grants with `MonoTime` expiry, active captures, uncapturable surfaces | Grant/revoke, start/stop capture, `MonoTime` ticks, uncapturable flags, session close | Allow/deny decision, uncapturable substitution mask, capture-indicator boolean | Grants roles or exposes real capture in release builds; reads pixels |
 | Trusted presentation | Tier A, `kosmo-server` outer module (listed separately) | Planned for 0.2; level A1 (stays A1) | Read-only pre-rendered bitmap asset table, reserved-area damage flags | `IndicatorDrawPlan` from `kosmo-indicator`, composed output buffer | Last-pass software blit of pre-rendered bitmaps into reserved area | Depends on `kosmo-text` or `kosmo-render`; parses fonts/images; reads client data; uses hardware planes |
 
 ## Boundaries of the new tier A pure cores
@@ -365,8 +367,8 @@ queries, numbered feature requirements, and bounded exhaustive frozen vectors
   registered application ID (`Option<AppId>`), `ShellHealth` (`Healthy` or
   `Unresponsive`), `check_key_held`, and per-output reserved rectangles.
 - **Inputs:** `PolicyUpdated`, `PolicyDisconnected`, `CaptureActiveChanged`,
-  `ForegroundAppChanged`, `ShellHealthChanged`, `CheckKeyChanged`, and
-  `OutputReservedConfigured`.
+  `ForegroundAppChanged`, `ShellHealthChanged`, `CheckKeyChanged`,
+  `OutputReservedConfigured`, and `OutputRemoved`.
 - **Outputs:** deterministic `IndicatorDrawPlan` (ordered draw commands per
   output: background strip, status badge or fail-closed warning, restricted
   short-code and timer glyph keys, capture active/inactive icon key,
@@ -422,7 +424,8 @@ queries, numbered feature requirements, and bounded exhaustive frozen vectors
   (`MonoTime`), `SetUncapturable`, and `SessionClosed`.
 - **Outputs:** `CaptureAllowed` (capture ID and set of surfaces requiring
   substitution), `CaptureDenied` (release build, missing role, expired grant,
-  or capacity exceeded), `CaptureStopped`, and `IndicatorCaptureActive(bool)`.
+  or capacity exceeded), `CaptureStopped`, `MaskUpdated`, and
+  `IndicatorCaptureActive(bool)`.
 - **Outer-layer side effects (`kosmo-server`, test builds only):** release
   builds always construct the core with `BuildProfile::Release` and compile or
   expose no capture readback path; test builds read composed output only for
