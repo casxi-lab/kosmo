@@ -56,8 +56,8 @@
   `docs/architecture.md` describes. Today `display/` holds the shared types
   `kosmo-types`, the provisional display protocol `kosmo-proto` and its
   conformance suite `kosmo-proto-conformance`, the pure cores `kosmo-scene`,
-  `kosmo-focus`, `kosmo-surface`, `kosmo-indicator` and `kosmo-capture`,
-  software compositing `kosmo-compositor`,
+  `kosmo-focus`, `kosmo-surface`, `kosmo-clipboard`, `kosmo-indicator` and
+  `kosmo-capture`, software compositing `kosmo-compositor`,
   the window policy module `kosmo-wm`, the display server assembly
   `kosmo-server`, its headless backend `kosmo-server-headless` and its nested
   host backend `kosmo-server-host`; `framework/` holds the libraries
