@@ -1,0 +1,4 @@
+layout-tree 1
+0 parent - kind "group-box" key 0 min 8960 5120 max 8960 5120 at 0 0 size 8960 5120 baseline 1230 scroll 0 0 overflow none draws yes
+1 parent 0 kind "label" key 0 min 0 0 max 7936 16777216 at 512 1690 size 2445 1229 baseline 957 scroll 0 0 overflow none draws yes
+2 parent 0 kind "label" key 1 min 0 0 max 7936 16777216 at 512 3175 size 2135 1229 baseline 957 scroll 0 0 overflow none draws yes

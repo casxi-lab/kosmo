@@ -137,3 +137,77 @@ fn a_fixed_box_is_a_generic_container_without_a_name() -> Checked {
     assert_eq!(node.label(), None);
     Ok(())
 }
+
+#[test]
+fn a_button_exposes_role_button_name_and_disabled_state() -> Checked {
+    let (ran, update) = first_update("button")?;
+    let ok = node_of(&update, ran.control(&[0, 0])?)?;
+    assert_eq!(ok.role(), Role::Button);
+    assert_eq!(ok.label(), Some("OK"));
+    assert!(!ok.is_disabled());
+    let cancel = node_of(&update, ran.control(&[0, 1])?)?;
+    assert_eq!(cancel.role(), Role::Button);
+    assert_eq!(cancel.label(), Some("Cancel"));
+    assert!(!cancel.is_disabled());
+    let reset = node_of(&update, ran.control(&[1, 0])?)?;
+    assert_eq!(reset.role(), Role::Button);
+    assert_eq!(reset.label(), Some("Reset"));
+    assert!(!reset.is_disabled());
+    let clear = node_of(&update, ran.control(&[1, 1])?)?;
+    assert_eq!(clear.role(), Role::Button);
+    assert_eq!(clear.label(), Some("Clear"));
+    assert!(clear.is_disabled());
+    Ok(())
+}
+
+#[test]
+fn a_separator_is_an_unnamed_splitter() -> Checked {
+    let (ran, update) = first_update("separator")?;
+    let node = node_of(&update, ran.control(&[1])?)?;
+    assert_eq!(node.role(), Role::Splitter);
+    assert_eq!(node.label(), None);
+    Ok(())
+}
+
+#[test]
+fn a_group_box_is_a_group_named_by_its_title() -> Checked {
+    let (ran, update) = first_update("group-box")?;
+    let node = node_of(&update, ran.control(&[])?)?;
+    assert_eq!(node.role(), Role::Group);
+    assert_eq!(node.label(), Some("Options"));
+    Ok(())
+}
+
+#[test]
+fn a_progress_indicator_exposes_role_name_and_determinate_or_indeterminate_value() -> Checked {
+    let (ran, update) = first_update("progress-indicator")?;
+    let det = node_of(&update, ran.control(&[0])?)?;
+    assert_eq!(det.role(), Role::ProgressIndicator);
+    assert_eq!(det.label(), Some("Evaluating"));
+    assert_eq!(det.min_numeric_value(), Some(0.0));
+    assert_eq!(det.max_numeric_value(), Some(100.0));
+    assert_eq!(det.numeric_value(), Some(60.0));
+
+    let indet = node_of(&update, ran.control(&[1])?)?;
+    assert_eq!(indet.role(), Role::ProgressIndicator);
+    assert_eq!(indet.label(), Some("Working"));
+    assert_eq!(indet.numeric_value(), None);
+
+    // Step-based determinate progress reports current/total bounds.
+    let mut fonts = font_set()?;
+    let steps = support::node(
+        0,
+        support::Piece::Progress(kosmo_controls::ProgressIndicator::steps("Job", 2, 5)),
+    );
+    let (ran, output) = Ran::first(steps, 140, 40, Vec::new(), &mut fonts)?;
+    let [(_, update)] = output.accessibility.as_slice() else {
+        return Err(format!("not one update: {:?}", output.accessibility));
+    };
+    let node = node_of(update, ran.control(&[])?)?;
+    assert_eq!(node.role(), Role::ProgressIndicator);
+    assert_eq!(node.label(), Some("Job"));
+    assert_eq!(node.min_numeric_value(), Some(0.0));
+    assert_eq!(node.max_numeric_value(), Some(5.0));
+    assert_eq!(node.numeric_value(), Some(2.0));
+    Ok(())
+}

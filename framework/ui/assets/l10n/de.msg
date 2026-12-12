@@ -1,0 +1,19 @@
+# Built-in German message catalog.
+calc.window_title = Rechner
+calc.history_title = Verlauf
+calc.input_label = Eingabe
+calc.result_label = Ergebnis
+calc.result_stale = Veraltet
+calc.history_count = {count|one:1 Eintrag|other:{count} Einträge}
+calc.status_running = Wird ausgeführt
+calc.status_cancelled = Abgebrochen
+cmd.evaluate = Berechnen
+cmd.cancel = Abbrechen
+cmd.undo = Rückgängig
+cmd.redo = Wiederholen
+dialog.ok = OK
+dialog.close = Schließen
+progress.percent = {percent} %
+progress.step = Schritt {current} von {total}
+shell.stop = Stopp
+shell.switch = Wechseln

@@ -11,6 +11,16 @@ use support::golden::{self, matches_golden};
 use support::{Checked, SCENES, failed, font_set, lay_out_and_draw};
 
 #[test]
+fn the_layout_tree_of_a_button_matches_its_golden() -> Checked {
+    matches_golden("layout-button")
+}
+
+#[test]
+fn the_drawing_of_a_button_matches_its_golden() -> Checked {
+    matches_golden("button")
+}
+
+#[test]
 fn the_layout_tree_of_a_fixed_box_matches_its_golden() -> Checked {
     matches_golden("layout-fixed-box")
 }
@@ -38,6 +48,16 @@ fn the_layout_tree_of_a_grid_matches_its_golden() -> Checked {
 #[test]
 fn the_drawing_of_a_grid_matches_its_golden() -> Checked {
     matches_golden("grid")
+}
+
+#[test]
+fn the_layout_tree_of_a_group_box_matches_its_golden() -> Checked {
+    matches_golden("layout-group-box")
+}
+
+#[test]
+fn the_drawing_of_a_group_box_matches_its_golden() -> Checked {
+    matches_golden("group-box")
 }
 
 #[test]
@@ -71,6 +91,16 @@ fn the_drawing_of_a_list_item_matches_its_golden() -> Checked {
 }
 
 #[test]
+fn the_layout_tree_of_a_progress_indicator_matches_its_golden() -> Checked {
+    matches_golden("layout-progress-indicator")
+}
+
+#[test]
+fn the_drawing_of_a_progress_indicator_matches_its_golden() -> Checked {
+    matches_golden("progress-indicator")
+}
+
+#[test]
 fn the_layout_tree_of_a_scroll_view_matches_its_golden() -> Checked {
     matches_golden("layout-scroll")
 }
@@ -78,6 +108,16 @@ fn the_layout_tree_of_a_scroll_view_matches_its_golden() -> Checked {
 #[test]
 fn the_drawing_of_a_scroll_view_matches_its_golden() -> Checked {
     matches_golden("scroll")
+}
+
+#[test]
+fn the_layout_tree_of_a_separator_matches_its_golden() -> Checked {
+    matches_golden("layout-separator")
+}
+
+#[test]
+fn the_drawing_of_a_separator_matches_its_golden() -> Checked {
+    matches_golden("separator")
 }
 
 #[test]

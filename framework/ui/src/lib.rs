@@ -189,6 +189,7 @@ mod app;
 mod command;
 mod focus;
 mod hit;
+mod l10n;
 mod layout;
 mod paint;
 mod port;
@@ -214,10 +215,14 @@ pub use command::{
 };
 pub use focus::{Event, Stamp, SurfaceId};
 pub use hit::{LayoutBox, LayoutError, LayoutResult, hit_test};
+pub use l10n::{
+    Catalog, CompiledL10nSize, L10nError, Locale, LocaleData, MessageId, PluralCategory,
+    PluralRule, compiled_l10n_size, pseudo_localize,
+};
 pub use layout::{
-    Align, Axis, Column, Constraint, FixedHeight, Flex, Font, Grid, HeightSpec, LaidText,
-    LayoutTree, MAX_GRID_COLUMNS, MAX_LAYOUT_INPUT, Node, Overflow, Row, RowAlign, Scroll, Text,
-    TreeBox, layout,
+    Align, Axis, Band, Column, Constraint, FixedHeight, Flex, Font, Frame, Grid, HeightSpec,
+    LaidText, LayoutTree, MAX_GRID_COLUMNS, MAX_LAYOUT_INPUT, Node, Overflow, Row, RowAlign,
+    Scroll, Text, TreeBox, layout,
 };
 pub use paint::{PaintError, paint};
 pub use port::{Effect, JobPort, Receipt, execute};

@@ -1241,3 +1241,140 @@ fn single_kind_control_switching_from_flex_to_fixed_height_resets_cached_child_p
     assert_eq!(again.tree.text(), whole.tree.text());
     assert_eq!(again.tree, whole.tree);
 }
+
+#[test]
+fn band_and_frame_layout_geometry_and_incremental_relayout() {
+    use crate::app::{App, Control, DrawContext, Message, Out};
+    use crate::tokens::SizeToken;
+    use crate::tree::{Key, Kind, Tree, View};
+
+    #[derive(Clone)]
+    enum Widget {
+        Frame {
+            title: Option<&'static str>,
+            padding: Option<Space>,
+            spacing: Option<Space>,
+        },
+        Band(Axis, SizeToken),
+        Leaf(Size),
+    }
+
+    struct FrameApp;
+
+    impl App for FrameApp {
+        type Message = ();
+        type Control = Widget;
+        type Port = TestPort;
+
+        fn update(&mut self, _: Message<Self>, _: &mut Out<Self>) {}
+
+        fn view(&self) -> View<Widget> {
+            View::new(Key::new(0), Widget::Leaf(Size::ZERO))
+        }
+    }
+
+    impl Control<FrameApp> for Widget {
+        type State = ();
+
+        fn kind(&self) -> Kind {
+            match self {
+                Widget::Frame { .. } => Kind::new("frame"),
+                Widget::Band(..) => Kind::new("band"),
+                Widget::Leaf(_) => Kind::new("leaf"),
+            }
+        }
+
+        fn layout(&self, _: &()) -> Node<'_> {
+            match self {
+                Widget::Frame {
+                    title,
+                    padding,
+                    spacing,
+                } => {
+                    let mut frame = Frame::new();
+                    if let Some(text) = title {
+                        frame = frame.title(Text::new(text, Font::Sans, FontSize::Body));
+                    }
+                    if let Some(space) = padding {
+                        frame = frame.padding(*space);
+                    }
+                    if let Some(space) = spacing {
+                        frame = frame.spacing(*space);
+                    }
+                    Node::Frame(frame)
+                }
+                Widget::Band(axis, thickness) => Node::Band(Band::new(*axis, *thickness)),
+                Widget::Leaf(size) => Node::Fixed(*size),
+            }
+        }
+
+        fn draw(&self, _: &mut DrawContext<'_, ()>) {}
+    }
+
+    let mut fonts = fonts();
+    let root_constraint = constraint(0, 0, 240, 180);
+    let mut tree = Tree::<FrameApp>::new();
+
+    let view1 = View::new(
+        Key::new(0),
+        Widget::Frame {
+            title: Some("Section"),
+            padding: Some(Space::S),
+            spacing: Some(Space::Xs),
+        },
+    )
+    .child(View::new(
+        Key::new(1),
+        Widget::Band(Axis::X, SizeToken::SeparatorThickness),
+    ))
+    .child(View::new(
+        Key::new(2),
+        Widget::Band(Axis::Y, SizeToken::ProgressHeight),
+    ))
+    .child(View::new(Key::new(3), Widget::Leaf(size_px(40, 20))));
+
+    tree.rebuild(&view1).unwrap();
+    let (kept, _) = relayout(&tree, root_constraint, &TOKENS, &mut fonts, 0, None).unwrap();
+    let boxes = kept.tree.boxes();
+    assert_eq!(boxes.len(), 4);
+    assert!(boxes[0].draws, "Frame must mark draws = true");
+    assert!(
+        boxes[0].text.is_some(),
+        "Titled Frame must lay out header text"
+    );
+    assert!(
+        boxes[0].baseline.is_some(),
+        "Titled Frame must propagate header baseline"
+    );
+    assert!(boxes[1].draws, "Horizontal Band must mark draws = true");
+    assert_eq!(
+        boxes[1].size.height(),
+        TOKENS.size(SizeToken::SeparatorThickness)
+    );
+    assert!(boxes[2].draws, "Vertical Band must mark draws = true");
+    assert_eq!(
+        boxes[2].size.width(),
+        TOKENS.size(SizeToken::ProgressHeight)
+    );
+
+    // Incremental update: drop the title and swap to a single Band child;
+    // incremental relayout must match a clean full layout byte-for-byte.
+    let view2 = View::new(
+        Key::new(0),
+        Widget::Frame {
+            title: None,
+            padding: Some(Space::M),
+            spacing: None,
+        },
+    )
+    .child(View::new(
+        Key::new(1),
+        Widget::Band(Axis::X, SizeToken::ProgressHeight),
+    ));
+    tree.rebuild(&view2).unwrap();
+    let (again, _) = relayout(&tree, root_constraint, &TOKENS, &mut fonts, 0, Some(&kept)).unwrap();
+    let (whole, _) = relayout(&tree, root_constraint, &TOKENS, &mut fonts, 0, None).unwrap();
+    assert!(again.tree.boxes()[0].text.is_none());
+    assert_eq!(again.tree.text(), whole.tree.text());
+    assert_eq!(again.tree, whole.tree);
+}

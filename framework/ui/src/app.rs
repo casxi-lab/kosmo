@@ -2,8 +2,8 @@
 //! event handlers of controls and the drawing entry receive.
 
 use kosmo_platform::accesskit;
-use kosmo_render::{Color, ListBuilder, ListError};
-use kosmo_types::{Fx, MonoTime, Rect, Size};
+use kosmo_render::{Cap, Color, Join, ListBuilder, ListError, Path};
+use kosmo_types::{Fx, MonoTime, Point, Rect, Size};
 
 use crate::command::{Binding, Command};
 use crate::layout::{LaidText, Node};
@@ -586,6 +586,92 @@ impl<'a, S> DrawContext<'a, S> {
     /// The font size value of `token` in the round's table of design tokens.
     pub fn font_size(&self, token: FontSize) -> Fx {
         self.canvas.tokens.font_size(token)
+    }
+
+    /// Scales a non-negative `length` by the integer ratio `numerator / denominator`,
+    /// returning `Fx::ZERO` when `denominator == 0` or `length <= Fx::ZERO`.
+    pub const fn scale_ratio(length: Fx, numerator: u32, denominator: u32) -> Fx {
+        let units = length.units();
+        if denominator == 0 || units <= 0 {
+            return Fx::ZERO;
+        }
+        let scaled = (units as i64) * (numerator as i64) / (denominator as i64);
+        if scaled > i32::MAX as i64 {
+            Fx::from_units(i32::MAX)
+        } else {
+            Fx::from_units(scaled as i32)
+        }
+    }
+
+    /// Fills `rect` with the colour of `color`.
+    pub fn fill_rect(&mut self, rect: Rect, color: ColorToken) {
+        let color = self.color(color);
+        self.draw(kosmo_render::Command::FillRect { rect, color });
+    }
+
+    /// Fills `rect` with rounded corners of `radius` and the colour of `color`.
+    pub fn fill_rounded_rect(&mut self, rect: Rect, radius: SizeToken, color: ColorToken) {
+        let radius = self.size_token(radius);
+        let color = self.color(color);
+        self.draw(kosmo_render::Command::FillRoundedRect {
+            rect,
+            radius,
+            color,
+        });
+    }
+
+    /// Strokes the inset rectangular border of `rect` with stroke width `width`
+    /// and the colour of `color`. Does nothing when `rect` has zero area or
+    /// `width` is zero.
+    pub fn stroke_rect(&mut self, rect: Rect, width: SizeToken, color: ColorToken) {
+        let stroke_w = self.size_token(width);
+        let (w, h) = (rect.size().width(), rect.size().height());
+        if stroke_w <= Fx::ZERO || w <= Fx::ZERO || h <= Fx::ZERO {
+            return;
+        }
+        let half = Fx::from_units(stroke_w.units() / 2);
+        let (x0, y0) = (rect.origin().x, rect.origin().y);
+        let (left, right) = if w > stroke_w {
+            let Some(l) = x0.checked_add(half) else {
+                return;
+            };
+            let Some(r) = x0.checked_add(w).and_then(|v| v.checked_sub(half)) else {
+                return;
+            };
+            (l, r)
+        } else {
+            let Some(mid) = x0.checked_add(Fx::from_units(w.units() / 2)) else {
+                return;
+            };
+            (mid, mid)
+        };
+        let (top, bottom) = if h > stroke_w {
+            let Some(t) = y0.checked_add(half) else {
+                return;
+            };
+            let Some(b) = y0.checked_add(h).and_then(|v| v.checked_sub(half)) else {
+                return;
+            };
+            (t, b)
+        } else {
+            let Some(mid) = y0.checked_add(Fx::from_units(h.units() / 2)) else {
+                return;
+            };
+            (mid, mid)
+        };
+        let mut path = Path::new(Point::new(left, top));
+        path.line_to(Point::new(right, top))
+            .line_to(Point::new(right, bottom))
+            .line_to(Point::new(left, bottom))
+            .close();
+        let color = self.color(color);
+        self.draw(kosmo_render::Command::StrokePath {
+            path,
+            width: stroke_w,
+            join: Join::Miter,
+            cap: Cap::Butt,
+            color,
+        });
     }
 
     /// Appends `command` to the display list, relative to the control's box:

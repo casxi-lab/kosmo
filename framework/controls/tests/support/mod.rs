@@ -1,5 +1,5 @@
 //! The scenes of the integration tests: an application whose controls are
-//! the eight basic controls of the crate, to which every entry is delegated,
+//! the twelve basic controls of the crate, to which every entry is delegated,
 //! a scene of each control, one round that lays a scene out and draws it
 //! with the table of design tokens and the font set of the two bundled
 //! fonts, and the drawing of its frame by vello_cpu. The module `golden`
@@ -8,20 +8,27 @@
 //! The scenes, each the view of a surface of [`WIDTH`] × [`HEIGHT`]
 //! pixels unless it names another size:
 //!
+//! - `button`: on 180 × 60 pixels, a row of a focused default "OK" button
+//!   and a cancel "Cancel" button;
 //! - `fixed-box`: a column of "History" and a 2-line fixed-height box
 //!   wrapping a vertical scroll view over six items;
 //! - `flex`: a vertical flex container with fixed "History" and a weighted
 //!   scroll view over six items;
 //! - `grid`: a two-column weighted grid named "History" with four labels;
+//! - `group-box`: on 140 × 80 pixels, a group box "Options" containing two
+//!   labels;
 //! - `label`: the label "1+2 = 3", in Fira Sans at `FontSize::Body` in
 //!   `ColorToken::Text`;
 //! - `list`: the list "History" with the spacing `Space::S` of the items
 //!   "1+2 = 3" and "2*3 = 6";
 //! - `list-item`: the list "History" with the one item "1+2 = 3", which
 //!   draws the pixels of the scene `label`, since the list draws nothing;
+//! - `progress-indicator`: on 140 × 60 pixels, a column of a 60% determinate
+//!   progress indicator and a phase-50 indeterminate indicator;
 //! - `scroll`: on a surface of 100 × 50 pixels, the vertical scroll view
 //!   "History", asking for 30 pixels, over the list "History" with the
 //!   spacing `Space::S` of six items;
+//! - `separator`: a column of "Input", a horizontal separator and "Result";
 //! - `stack`: a row with the spacing `Space::S` of the labels "1+2" and
 //!   "= 3".
 
@@ -29,7 +36,10 @@
 
 pub mod golden;
 
-use kosmo_controls::{FixedBox, Flex, Grid, Label, List, ListItem, ScrollView, Stack, State};
+use kosmo_controls::{
+    Button, FixedBox, Flex, Grid, GroupBox, Label, List, ListItem, ProgressIndicator, ScrollView,
+    Separator, Stack, State,
+};
 use kosmo_platform::{PixelSize, accesskit};
 use kosmo_render::{Command, ImageStore, ListBuilder, Rasterizer, RenderTarget, VelloRasterizer};
 use kosmo_text::FontSet;
@@ -78,14 +88,18 @@ pub const fn px(pixels: i32) -> Fx {
 /// A control of the scenes: one of the basic controls of the crate.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Piece {
+    Button(Button),
     Label(Label),
     List(List),
     Item(ListItem),
     Scroll(ScrollView),
+    Separator(Separator),
     Stack(Stack),
     Grid(Grid),
+    GroupBox(GroupBox),
     Flex(Flex),
     FixedBox(FixedBox),
+    Progress(ProgressIndicator),
 }
 
 /// Evaluates `$call` with the control that `$piece` holds bound to
@@ -93,14 +107,18 @@ pub enum Piece {
 macro_rules! each {
     ($piece:expr, $control:ident => $call:expr) => {
         match $piece {
+            Piece::Button($control) => $call,
             Piece::Label($control) => $call,
             Piece::List($control) => $call,
             Piece::Item($control) => $call,
             Piece::Scroll($control) => $call,
+            Piece::Separator($control) => $call,
             Piece::Stack($control) => $call,
             Piece::Grid($control) => $call,
+            Piece::GroupBox($control) => $call,
             Piece::Flex($control) => $call,
             Piece::FixedBox($control) => $call,
+            Piece::Progress($control) => $call,
         }
     };
 }
@@ -204,7 +222,13 @@ pub struct Case {
 }
 
 /// The scene of each control, in the order of the kinds.
-pub const SCENES: [Case; 8] = [
+pub const SCENES: [Case; 12] = [
+    Case {
+        kind: "button",
+        width: 180,
+        height: 84,
+        view: button_scene,
+    },
     Case {
         kind: "fixed-box",
         width: WIDTH,
@@ -222,6 +246,12 @@ pub const SCENES: [Case; 8] = [
         width: WIDTH,
         height: HEIGHT,
         view: grid_scene,
+    },
+    Case {
+        kind: "group-box",
+        width: 140,
+        height: HEIGHT,
+        view: group_box_scene,
     },
     Case {
         kind: "label",
@@ -242,10 +272,22 @@ pub const SCENES: [Case; 8] = [
         view: list_item_scene,
     },
     Case {
+        kind: "progress-indicator",
+        width: 140,
+        height: 60,
+        view: progress_indicator_scene,
+    },
+    Case {
         kind: "scroll",
         width: 100,
         height: 50,
         view: scroll_scene,
+    },
+    Case {
+        kind: "separator",
+        width: WIDTH,
+        height: HEIGHT,
+        view: separator_scene,
     },
     Case {
         kind: "stack",
@@ -254,6 +296,62 @@ pub const SCENES: [Case; 8] = [
         view: stack_scene,
     },
 ];
+
+/// The view of the scene `button`, exercising default+focused, cancel,
+/// standard and disabled states.
+fn button_scene() -> View<Piece> {
+    node(
+        0,
+        Piece::Stack(Stack::column().spacing(Space::S).padding(Space::S)),
+    )
+    .child(
+        node(0, Piece::Stack(Stack::row().spacing(Space::S)))
+            .child(node(
+                0,
+                Piece::Button(Button::new("OK").default_action().focused(true)),
+            ))
+            .child(node(1, Piece::Button(Button::new("Cancel").cancel()))),
+    )
+    .child(
+        node(1, Piece::Stack(Stack::row().spacing(Space::S)))
+            .child(node(0, Piece::Button(Button::new("Reset"))))
+            .child(node(1, Piece::Button(Button::new("Clear").disabled(true)))),
+    )
+}
+
+/// The view of the scene `group-box`.
+fn group_box_scene() -> View<Piece> {
+    node(0, Piece::GroupBox(GroupBox::new("Options")))
+        .child(node(0, Piece::Label(Label::new("Exact"))))
+        .child(node(1, Piece::Label(Label::new("Auto"))))
+}
+
+/// The view of the scene `progress-indicator`.
+fn progress_indicator_scene() -> View<Piece> {
+    node(
+        0,
+        Piece::Stack(Stack::column().spacing(Space::S).padding(Space::S)),
+    )
+    .child(node(
+        0,
+        Piece::Progress(ProgressIndicator::determinate("Evaluating", 60)),
+    ))
+    .child(node(
+        1,
+        Piece::Progress(ProgressIndicator::indeterminate("Working", 50)),
+    ))
+}
+
+/// The view of the scene `separator`.
+fn separator_scene() -> View<Piece> {
+    node(
+        0,
+        Piece::Stack(Stack::column().spacing(Space::S).padding(Space::S)),
+    )
+    .child(node(0, Piece::Label(Label::new("Input"))))
+    .child(node(1, Piece::Separator(Separator::horizontal())))
+    .child(node(2, Piece::Label(Label::new("Result"))))
+}
 
 /// The view of the scene `fixed-box`.
 fn fixed_box_scene() -> View<Piece> {

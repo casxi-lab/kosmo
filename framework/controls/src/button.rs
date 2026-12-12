@@ -1,0 +1,174 @@
+//! The button: a labelled action control with standard, default, cancel,
+//! disabled and focused visual states.
+
+use kosmo_platform::accesskit::{self, Role};
+use kosmo_types::{Point, Rect};
+use kosmo_ui::{
+    App, ColorToken, Control, DrawContext, Font, FontSize, Frame, Kind, Node, SizeToken, Space,
+    Text,
+};
+
+use crate::State;
+
+/// The visual emphasis of a [`Button`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ButtonKind {
+    /// Standard action button on a surface fill.
+    #[default]
+    Standard,
+    /// Primary default action button on an accent fill.
+    Default,
+    /// Cancel action button on a surface fill.
+    Cancel,
+}
+
+/// A button control with standard, default, cancel, disabled and focused
+/// states.
+///
+/// All colours, corner radii, stroke widths and paddings are resolved from
+/// design tokens. Its accessibility node has `Role::Button`, named by its
+/// label, and sets the disabled flag when disabled.
+///
+/// ```
+/// use kosmo_controls::{Button, ButtonKind};
+///
+/// let ok = Button::new("OK").default_action().focused(true);
+/// assert_eq!(ok.label(), "OK");
+/// assert_eq!(ok.button_kind(), ButtonKind::Default);
+/// assert!(ok.is_focused());
+/// assert!(!ok.is_disabled());
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Button {
+    label: String,
+    kind: ButtonKind,
+    disabled: bool,
+    focused: bool,
+}
+
+impl Button {
+    /// A standard, enabled, unfocused button with `label`.
+    pub fn new(label: impl Into<String>) -> Button {
+        Button {
+            label: label.into(),
+            kind: ButtonKind::Standard,
+            disabled: false,
+            focused: false,
+        }
+    }
+
+    /// Sets the button emphasis kind.
+    pub fn button_kind_of(self, kind: ButtonKind) -> Button {
+        Button { kind, ..self }
+    }
+
+    /// Marks the button as a primary default action button.
+    pub fn default_action(self) -> Button {
+        Button {
+            kind: ButtonKind::Default,
+            ..self
+        }
+    }
+
+    /// Marks the button as a cancel action button.
+    pub fn cancel(self) -> Button {
+        Button {
+            kind: ButtonKind::Cancel,
+            ..self
+        }
+    }
+
+    /// Sets whether the button is disabled.
+    pub fn disabled(self, disabled: bool) -> Button {
+        Button { disabled, ..self }
+    }
+
+    /// Sets whether the button displays the keyboard focus indicator.
+    pub fn focused(self, focused: bool) -> Button {
+        Button { focused, ..self }
+    }
+
+    /// The button's label.
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+
+    /// The button's emphasis kind.
+    pub const fn button_kind(&self) -> ButtonKind {
+        self.kind
+    }
+
+    /// Whether the button is disabled.
+    pub const fn is_disabled(&self) -> bool {
+        self.disabled
+    }
+
+    /// Whether the button displays the keyboard focus indicator.
+    pub const fn is_focused(&self) -> bool {
+        self.focused
+    }
+
+    const fn text_color(&self) -> ColorToken {
+        if self.disabled {
+            ColorToken::TextDisabled
+        } else if matches!(self.kind, ButtonKind::Default) {
+            ColorToken::AccentText
+        } else {
+            ColorToken::Text
+        }
+    }
+
+    const fn background_color(&self) -> ColorToken {
+        if !self.disabled && matches!(self.kind, ButtonKind::Default) {
+            ColorToken::Accent
+        } else {
+            ColorToken::Surface
+        }
+    }
+
+    const fn border_color(&self) -> ColorToken {
+        if !self.disabled && matches!(self.kind, ButtonKind::Default) {
+            ColorToken::Accent
+        } else {
+            ColorToken::Border
+        }
+    }
+}
+
+impl<A: App> Control<A> for Button {
+    type State = State;
+
+    fn kind(&self) -> Kind {
+        Kind::new("button")
+    }
+
+    fn layout(&self, _: &State) -> Node<'_> {
+        let label = Text::new(&self.label, Font::Sans, FontSize::Body).color(self.text_color());
+        Node::Frame(Frame::new().title(label).padding(Space::S))
+    }
+
+    fn accessibility(&self, _: &State, node: &mut accesskit::Node) {
+        node.set_role(Role::Button);
+        node.set_label(self.label.as_str());
+        if self.disabled {
+            node.set_disabled();
+        }
+    }
+
+    fn draw(&self, cx: &mut DrawContext<'_, State>) {
+        let rect = Rect::new(Point::default(), cx.size());
+        cx.fill_rounded_rect(rect, SizeToken::CornerRadius, self.background_color());
+        if self.focused && !self.disabled {
+            cx.stroke_rect(rect, SizeToken::FocusRingWidth, ColorToken::FocusRing);
+        } else {
+            cx.stroke_rect(rect, SizeToken::BorderWidth, self.border_color());
+        }
+        let pad = cx.space(Space::S);
+        if let Some(text) = cx.text() {
+            let color = cx.color(text.color);
+            if let Ok(run) = text.paragraph.run(Point::new(pad, pad), color) {
+                cx.draw(run);
+            }
+        }
+    }
+}

@@ -1,0 +1,946 @@
+//! Static externalized localization catalogs, typed message formatting,
+//! completeness validation, deterministic pseudo-localization and compiled-in
+//! locale data without external dependencies or runtime file I/O.
+//!
+//! Shell user-interface strings live in `assets/l10n/{en,de}.msg` and are
+//! compiled into the binary via `include_str!`. Mathematical expressions and
+//! exact calculation results never pass through this module.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+
+/// Raw compiled-in English catalog source.
+const EN_RAW: &str = include_str!("../assets/l10n/en.msg");
+
+/// Raw compiled-in German catalog source.
+const DE_RAW: &str = include_str!("../assets/l10n/de.msg");
+
+/// Supported shell UI locales.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Locale {
+    /// Reference English (`en`).
+    #[default]
+    En,
+    /// German (`de`).
+    De,
+    /// Deterministic pseudo-locale (`qps-ploc`) with accented Latin-1 glyphs,
+    /// +35% minimum expansion and bracketed boundaries.
+    QpsPloc,
+}
+
+impl Locale {
+    /// All built-in locales.
+    pub const ALL: [Locale; 3] = [Locale::En, Locale::De, Locale::QpsPloc];
+
+    /// The BCP 47 tag for this locale.
+    pub const fn tag(self) -> &'static str {
+        match self {
+            Locale::En => "en",
+            Locale::De => "de",
+            Locale::QpsPloc => "qps-ploc",
+        }
+    }
+
+    /// Looks up a built-in locale by its BCP 47 tag.
+    pub fn from_tag(tag: &str) -> Option<Locale> {
+        match tag {
+            "en" => Some(Locale::En),
+            "de" => Some(Locale::De),
+            "qps-ploc" => Some(Locale::QpsPloc),
+            _ => None,
+        }
+    }
+}
+
+/// Strongly typed identifier for every externalized shell UI message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum MessageId {
+    /// Calculator window title and accessible name (`calc.window_title`).
+    CalcWindowTitle,
+    /// Calculator history title and accessible name (`calc.history_title`).
+    CalcHistoryTitle,
+    /// Calculator input field label (`calc.input_label`).
+    CalcInputLabel,
+    /// Calculator result region label (`calc.result_label`).
+    CalcResultLabel,
+    /// Stale result badge label (`calc.result_stale`).
+    CalcResultStale,
+    /// History entry count with cardinal pluralization (`calc.history_count`).
+    CalcHistoryCount,
+    /// Running calculation job status (`calc.status_running`).
+    CalcStatusRunning,
+    /// Cancelled calculation job status (`calc.status_cancelled`).
+    CalcStatusCancelled,
+    /// Evaluate semantic command label (`cmd.evaluate`).
+    CmdEvaluate,
+    /// Cancel semantic command and button label (`cmd.cancel`).
+    CmdCancel,
+    /// Undo semantic command label (`cmd.undo`).
+    CmdUndo,
+    /// Redo semantic command label (`cmd.redo`).
+    CmdRedo,
+    /// Modal dialog default OK button label (`dialog.ok`).
+    DialogOk,
+    /// Modal dialog close button label (`dialog.close`).
+    DialogClose,
+    /// Determinate percentage progress format (`progress.percent`).
+    ProgressPercent,
+    /// Determinate step progress format (`progress.step`).
+    ProgressStep,
+    /// Shell stop action label (`shell.stop`).
+    ShellStop,
+    /// Shell switch action label (`shell.switch`).
+    ShellSwitch,
+}
+
+impl MessageId {
+    /// Every externalized message identifier in canonical key order.
+    pub const ALL: [MessageId; 18] = [
+        MessageId::CalcWindowTitle,
+        MessageId::CalcHistoryTitle,
+        MessageId::CalcInputLabel,
+        MessageId::CalcResultLabel,
+        MessageId::CalcResultStale,
+        MessageId::CalcHistoryCount,
+        MessageId::CalcStatusRunning,
+        MessageId::CalcStatusCancelled,
+        MessageId::CmdEvaluate,
+        MessageId::CmdCancel,
+        MessageId::CmdUndo,
+        MessageId::CmdRedo,
+        MessageId::DialogOk,
+        MessageId::DialogClose,
+        MessageId::ProgressPercent,
+        MessageId::ProgressStep,
+        MessageId::ShellStop,
+        MessageId::ShellSwitch,
+    ];
+
+    /// The string key used in `.msg` catalog files.
+    pub const fn key(self) -> &'static str {
+        match self {
+            MessageId::CalcWindowTitle => "calc.window_title",
+            MessageId::CalcHistoryTitle => "calc.history_title",
+            MessageId::CalcInputLabel => "calc.input_label",
+            MessageId::CalcResultLabel => "calc.result_label",
+            MessageId::CalcResultStale => "calc.result_stale",
+            MessageId::CalcHistoryCount => "calc.history_count",
+            MessageId::CalcStatusRunning => "calc.status_running",
+            MessageId::CalcStatusCancelled => "calc.status_cancelled",
+            MessageId::CmdEvaluate => "cmd.evaluate",
+            MessageId::CmdCancel => "cmd.cancel",
+            MessageId::CmdUndo => "cmd.undo",
+            MessageId::CmdRedo => "cmd.redo",
+            MessageId::DialogOk => "dialog.ok",
+            MessageId::DialogClose => "dialog.close",
+            MessageId::ProgressPercent => "progress.percent",
+            MessageId::ProgressStep => "progress.step",
+            MessageId::ShellStop => "shell.stop",
+            MessageId::ShellSwitch => "shell.switch",
+        }
+    }
+
+    /// Parses a `.msg` key string into a typed [`MessageId`].
+    pub fn from_key(key: &str) -> Option<MessageId> {
+        Self::ALL.into_iter().find(|id| id.key() == key)
+    }
+
+    /// The placeholder names expected by this message.
+    pub const fn expected_placeholders(self) -> &'static [&'static str] {
+        match self {
+            MessageId::CalcHistoryCount => &["count"],
+            MessageId::ProgressPercent => &["percent"],
+            MessageId::ProgressStep => &["current", "total"],
+            _ => &[],
+        }
+    }
+}
+
+/// Cardinal plural category for shell UI count messages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PluralCategory {
+    /// Singular (`n == 1`).
+    One,
+    /// Plural / default (`n != 1`).
+    Other,
+}
+
+/// Cardinal plural selection rule compiled into [`LocaleData`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PluralRule {
+    /// Standard Western European cardinal rule: `one` iff `n == 1`, else `other`.
+    CardinalOneOther,
+}
+
+impl PluralRule {
+    /// Selects the plural category for cardinal count `n`.
+    pub const fn select(self, n: u64) -> PluralCategory {
+        match self {
+            PluralRule::CardinalOneOther => {
+                if n == 1 {
+                    PluralCategory::One
+                } else {
+                    PluralCategory::Other
+                }
+            }
+        }
+    }
+}
+
+/// Compiled-in locale formatting data (five keys) for shell UI chrome.
+///
+/// Mathematical input and exact outputs never read these separators.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct LocaleData {
+    /// Decimal separator for shell numbers (e.g. `.` in `en`, `,` in `de`).
+    pub decimal_separator: &'static str,
+    /// Thousands grouping separator for shell numbers (e.g. `,` in `en`, `.` in `de`).
+    pub grouping_separator: &'static str,
+    /// Percent symbol (`%`).
+    pub percent_symbol: &'static str,
+    /// List concatenation separator (`", "`).
+    pub list_separator: &'static str,
+    /// Cardinal plural rule.
+    pub plural_rule: PluralRule,
+}
+
+const LOCALE_DATA_EN: LocaleData = LocaleData {
+    decimal_separator: ".",
+    grouping_separator: ",",
+    percent_symbol: "%",
+    list_separator: ", ",
+    plural_rule: PluralRule::CardinalOneOther,
+};
+
+const LOCALE_DATA_DE: LocaleData = LocaleData {
+    decimal_separator: ",",
+    grouping_separator: ".",
+    percent_symbol: "%",
+    list_separator: ", ",
+    plural_rule: PluralRule::CardinalOneOther,
+};
+
+const LOCALE_DATA_QPS: LocaleData = LocaleData {
+    decimal_separator: ".",
+    grouping_separator: ",",
+    percent_symbol: "%",
+    list_separator: ", ",
+    plural_rule: PluralRule::CardinalOneOther,
+};
+
+impl LocaleData {
+    /// Returns the compiled-in locale data for `locale`.
+    pub const fn for_locale(locale: Locale) -> LocaleData {
+        match locale {
+            Locale::En => LOCALE_DATA_EN,
+            Locale::De => LOCALE_DATA_DE,
+            Locale::QpsPloc => LOCALE_DATA_QPS,
+        }
+    }
+
+    /// Rejects runtime loading of external locale data files without accessing
+    /// the filesystem. All locale data is statically compiled into the binary.
+    pub fn load_external(path: &str) -> Result<LocaleData, L10nError> {
+        let _ = path;
+        Err(L10nError::ExternalDataForbidden)
+    }
+
+    /// Formats a shell decimal number (`integer` and fractional digits `fraction`)
+    /// using this locale's decimal separator.
+    pub fn format_decimal(&self, integer: i64, fraction: &str) -> String {
+        if fraction.is_empty() {
+            integer.to_string()
+        } else {
+            format!("{integer}{}{fraction}", self.decimal_separator)
+        }
+    }
+
+    /// Formats a slice of shell list labels joined by `list_separator`.
+    pub fn join_list(&self, items: &[&str]) -> String {
+        items.join(self.list_separator)
+    }
+
+    /// Exact byte size of the static string slices stored in this locale record.
+    const fn string_bytes(&self) -> usize {
+        self.decimal_separator.len()
+            + self.grouping_separator.len()
+            + self.percent_symbol.len()
+            + self.list_separator.len()
+    }
+}
+
+/// Exact static byte counts of compiled-in localization assets and tables.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct CompiledL10nSize {
+    /// Bytes of `assets/l10n/en.msg`.
+    pub en_catalog_bytes: usize,
+    /// Bytes of `assets/l10n/de.msg`.
+    pub de_catalog_bytes: usize,
+    /// Bytes of the compiled-in [`LocaleData`] tables (structs + string data)
+    /// across all three locales (`en`, `de`, `qps-ploc`).
+    pub locale_data_bytes: usize,
+    /// Combined total compiled-in localization bytes.
+    pub total_bytes: usize,
+}
+
+/// Returns the exact static byte size of all compiled-in message catalogs and
+/// locale data tables.
+pub const fn compiled_l10n_size() -> CompiledL10nSize {
+    let en_catalog_bytes = EN_RAW.len();
+    let de_catalog_bytes = DE_RAW.len();
+    let struct_bytes = 3 * std::mem::size_of::<LocaleData>();
+    let str_bytes = LOCALE_DATA_EN.string_bytes()
+        + LOCALE_DATA_DE.string_bytes()
+        + LOCALE_DATA_QPS.string_bytes();
+    let locale_data_bytes = struct_bytes + str_bytes;
+    CompiledL10nSize {
+        en_catalog_bytes,
+        de_catalog_bytes,
+        locale_data_bytes,
+        total_bytes: en_catalog_bytes + de_catalog_bytes + locale_data_bytes,
+    }
+}
+
+/// Localization parsing, validation, formatting or boundary error.
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum L10nError {
+    /// A `.msg` line did not match `key = value` syntax.
+    Syntax {
+        /// 1-based line number.
+        line: usize,
+    },
+    /// A `.msg` file defined the same key twice.
+    DuplicateKey {
+        /// The duplicated key.
+        key: String,
+        /// 1-based line number of the second definition.
+        line: usize,
+    },
+    /// A required message key is absent from the catalog.
+    MissingKey {
+        /// The missing key.
+        key: String,
+    },
+    /// The catalog contains a key absent from the reference catalog or schema.
+    ExtraKey {
+        /// The unexpected key.
+        key: String,
+    },
+    /// The placeholder set for `key` differs from the reference catalog.
+    PlaceholderMismatch {
+        /// The message key.
+        key: String,
+        /// Sorted placeholder names expected by the reference catalog.
+        expected: Vec<String>,
+        /// Sorted placeholder names found in the target catalog.
+        found: Vec<String>,
+    },
+    /// Formatting a message lacked a required placeholder argument.
+    MissingArgument {
+        /// The message key.
+        key: String,
+        /// The missing placeholder name.
+        name: String,
+    },
+    /// Runtime external locale data loading is forbidden.
+    ExternalDataForbidden,
+}
+
+impl fmt::Display for L10nError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            L10nError::Syntax { line } => write!(f, "invalid catalog entry on line {line}"),
+            L10nError::DuplicateKey { key, line } => {
+                write!(f, "duplicate catalog key `{key}` on line {line}")
+            }
+            L10nError::MissingKey { key } => write!(f, "missing catalog key `{key}`"),
+            L10nError::ExtraKey { key } => write!(f, "unexpected catalog key `{key}`"),
+            L10nError::PlaceholderMismatch {
+                key,
+                expected,
+                found,
+            } => write!(
+                f,
+                "placeholder mismatch for `{key}`: expected {expected:?}, found {found:?}"
+            ),
+            L10nError::MissingArgument { key, name } => {
+                write!(f, "missing argument `{name}` for message `{key}`")
+            }
+            L10nError::ExternalDataForbidden => {
+                write!(f, "external locale data loading is forbidden")
+            }
+        }
+    }
+}
+
+impl std::error::Error for L10nError {}
+
+/// A parsed, deterministic message catalog for a [`Locale`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Catalog {
+    locale: Locale,
+    entries: BTreeMap<String, String>,
+    data: LocaleData,
+}
+
+impl Catalog {
+    /// Parses a `.msg` source string for `locale`.
+    pub fn parse(raw: &str, locale: Locale) -> Result<Catalog, L10nError> {
+        let mut entries = BTreeMap::new();
+        for (idx, line) in raw.lines().enumerate() {
+            let line_no = idx + 1;
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            let Some((raw_key, raw_val)) = line.split_once(" = ") else {
+                return Err(L10nError::Syntax { line: line_no });
+            };
+            let key = raw_key.trim();
+            if key.is_empty() || raw_val.is_empty() {
+                return Err(L10nError::Syntax { line: line_no });
+            }
+            if entries
+                .insert(key.to_string(), raw_val.to_string())
+                .is_some()
+            {
+                return Err(L10nError::DuplicateKey {
+                    key: key.to_string(),
+                    line: line_no,
+                });
+            }
+        }
+        Ok(Catalog {
+            locale,
+            entries,
+            data: LocaleData::for_locale(locale),
+        })
+    }
+
+    /// Builds the compiled-in catalog for `locale`.
+    pub fn builtin(locale: Locale) -> Result<Catalog, L10nError> {
+        match locale {
+            Locale::En => Catalog::parse(EN_RAW, Locale::En),
+            Locale::De => Catalog::parse(DE_RAW, Locale::De),
+            Locale::QpsPloc => {
+                let en = Catalog::parse(EN_RAW, Locale::En)?;
+                let entries = en
+                    .entries
+                    .into_iter()
+                    .map(|(k, v)| (k, pseudo_localize(&v)))
+                    .collect();
+                Ok(Catalog {
+                    locale: Locale::QpsPloc,
+                    entries,
+                    data: LocaleData::for_locale(Locale::QpsPloc),
+                })
+            }
+        }
+    }
+
+    /// Validates that `target` has the exact key set and placeholder sets of
+    /// `reference` and covers every [`MessageId::ALL`] variant.
+    pub fn validate(reference: &Catalog, target: &Catalog) -> Result<(), L10nError> {
+        for id in MessageId::ALL {
+            let key = id.key();
+            if !reference.entries.contains_key(key) {
+                return Err(L10nError::MissingKey {
+                    key: key.to_string(),
+                });
+            }
+            if !target.entries.contains_key(key) {
+                return Err(L10nError::MissingKey {
+                    key: key.to_string(),
+                });
+            }
+        }
+        for key in reference.entries.keys() {
+            if MessageId::from_key(key).is_none() {
+                return Err(L10nError::ExtraKey { key: key.clone() });
+            }
+            if !target.entries.contains_key(key) {
+                return Err(L10nError::MissingKey { key: key.clone() });
+            }
+        }
+        for key in target.entries.keys() {
+            if !reference.entries.contains_key(key) {
+                return Err(L10nError::ExtraKey { key: key.clone() });
+            }
+        }
+        for (key, ref_tmpl) in &reference.entries {
+            let Some(tgt_tmpl) = target.entries.get(key) else {
+                return Err(L10nError::MissingKey { key: key.clone() });
+            };
+            let expected = extract_placeholders(ref_tmpl);
+            let found = extract_placeholders(tgt_tmpl);
+            if expected != found {
+                return Err(L10nError::PlaceholderMismatch {
+                    key: key.clone(),
+                    expected: expected.into_iter().collect(),
+                    found: found.into_iter().collect(),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// The locale of this catalog.
+    pub const fn locale(&self) -> Locale {
+        self.locale
+    }
+
+    /// The compiled-in locale formatting data for this catalog.
+    pub const fn data(&self) -> LocaleData {
+        self.data
+    }
+
+    /// The raw template for `id`, if present.
+    pub fn raw(&self, id: MessageId) -> Option<&str> {
+        self.entries.get(id.key()).map(String::as_str)
+    }
+
+    /// Formats a simple or placeholder message `id` with `args`.
+    pub fn format(&self, id: MessageId, args: &[(&str, &str)]) -> Result<String, L10nError> {
+        let key = id.key();
+        let Some(template) = self.entries.get(key) else {
+            return Err(L10nError::MissingKey {
+                key: key.to_string(),
+            });
+        };
+        substitute_placeholders(key, template, args)
+    }
+
+    /// Formats a cardinal plural message `id` using `count_arg` (`(name, value)`)
+    /// and any additional `extra` placeholder arguments.
+    pub fn format_count(
+        &self,
+        id: MessageId,
+        count_arg: (&str, u64),
+        extra: &[(&str, &str)],
+    ) -> Result<String, L10nError> {
+        let key = id.key();
+        let Some(template) = self.entries.get(key) else {
+            return Err(L10nError::MissingKey {
+                key: key.to_string(),
+            });
+        };
+        let count_text = count_arg.1.to_string();
+        let mut all_args: Vec<(&str, &str)> = Vec::with_capacity(extra.len() + 1);
+        all_args.push((count_arg.0, &count_text));
+        all_args.extend_from_slice(extra);
+        let category = self.data.plural_rule.select(count_arg.1);
+        if let Some((var, one_branch, other_branch)) = parse_plural(template)
+            && var == count_arg.0
+        {
+            let chosen = match category {
+                PluralCategory::One => one_branch,
+                PluralCategory::Other => other_branch,
+            };
+            return substitute_placeholders(key, chosen, &all_args);
+        }
+        substitute_placeholders(key, template, &all_args)
+    }
+}
+
+/// Parses a top-level `{var|one:<branch>|other:<branch>}` plural template.
+fn parse_plural(template: &str) -> Option<(&str, &str, &str)> {
+    let inner = template.strip_prefix('{')?.strip_suffix('}')?;
+    let (var, rest) = inner.split_once('|')?;
+    if var.is_empty() || !var.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+        return None;
+    }
+    let after_one = rest.strip_prefix("one:")?;
+    let (one_branch, other_branch) = after_one.split_once("|other:")?;
+    Some((var, one_branch, other_branch))
+}
+
+/// Extracts the sorted set of placeholder variable names from `template`.
+fn extract_placeholders(template: &str) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    if let Some((var, one_branch, other_branch)) = parse_plural(template) {
+        names.insert(var.to_string());
+        extract_simple_placeholders(one_branch, &mut names);
+        extract_simple_placeholders(other_branch, &mut names);
+        return names;
+    }
+    extract_simple_placeholders(template, &mut names);
+    names
+}
+
+fn extract_simple_placeholders(text: &str, out: &mut BTreeSet<String>) {
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'{'
+            && let Some(rel_end) = text[i + 1..].find('}')
+        {
+            let name = &text[i + 1..i + 1 + rel_end];
+            if !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+                out.insert(name.to_string());
+            }
+            i += rel_end + 2;
+            continue;
+        }
+        i += 1;
+    }
+}
+
+fn substitute_placeholders(
+    key: &str,
+    template: &str,
+    args: &[(&str, &str)],
+) -> Result<String, L10nError> {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(open) = rest.find('{') {
+        out.push_str(&rest[..open]);
+        let after_open = &rest[open + 1..];
+        let Some(close) = after_open.find('}') else {
+            out.push('{');
+            rest = after_open;
+            continue;
+        };
+        let name = &after_open[..close];
+        let Some((_, value)) = args.iter().find(|(arg, _)| *arg == name) else {
+            return Err(L10nError::MissingArgument {
+                key: key.to_string(),
+                name: name.to_string(),
+            });
+        };
+        out.push_str(value);
+        rest = &after_open[close + 1..];
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+
+/// Deterministic pseudo-localization (`qps-ploc`): accents ASCII letters using
+/// Latin-1 Supplement characters (`U+00C0..=U+00FF`) covered by both bundled
+/// fonts, pads visible text by at least 35%, wraps in `[...]`, and preserves
+/// `{placeholder}` and `{var|one:...|other:...}` syntax intact.
+pub fn pseudo_localize(template: &str) -> String {
+    if let Some((var, one_branch, other_branch)) = parse_plural(template) {
+        return format!(
+            "{{{var}|one:{}|other:{}}}",
+            pseudo_segment(one_branch),
+            pseudo_segment(other_branch)
+        );
+    }
+    pseudo_segment(template)
+}
+
+fn pseudo_segment(segment: &str) -> String {
+    const PAD: [char; 6] = [
+        '~', '\u{00E0}', '\u{00E9}', '\u{00EE}', '\u{00F4}', '\u{00FB}',
+    ];
+    let mut accented = String::with_capacity(segment.len() * 2);
+    let mut visible_chars: usize = 0;
+    let mut rest = segment;
+    while !rest.is_empty() {
+        if let Some(open) = rest.find('{') {
+            for ch in rest[..open].chars() {
+                accented.push(accent_char(ch));
+                visible_chars += 1;
+            }
+            let after_open = &rest[open + 1..];
+            if let Some(close) = after_open.find('}') {
+                accented.push('{');
+                accented.push_str(&after_open[..close]);
+                accented.push('}');
+                rest = &after_open[close + 1..];
+            } else {
+                accented.push('{');
+                visible_chars += 1;
+                rest = after_open;
+            }
+        } else {
+            for ch in rest.chars() {
+                accented.push(accent_char(ch));
+                visible_chars += 1;
+            }
+            break;
+        }
+    }
+    let pad_len = (visible_chars * 35).div_ceil(100).max(2);
+    let mut out = String::with_capacity(accented.len() + pad_len + 4);
+    out.push('[');
+    out.push_str(&accented);
+    out.push(' ');
+    for i in 0..pad_len {
+        out.push(PAD[i % PAD.len()]);
+    }
+    out.push(']');
+    out
+}
+
+/// Maps ASCII letters to Latin-1 Supplement (`U+00C0..=U+00FF`) accented
+/// equivalents covered by Fira Sans and Fira Mono.
+const fn accent_char(ch: char) -> char {
+    match ch {
+        'A' => '\u{00C0}',
+        'C' => '\u{00C7}',
+        'D' => '\u{00D0}',
+        'E' => '\u{00C9}',
+        'I' => '\u{00CE}',
+        'N' => '\u{00D1}',
+        'O' => '\u{00D3}',
+        'P' => '\u{00DE}',
+        'U' => '\u{00DB}',
+        'Y' => '\u{00DD}',
+        'a' => '\u{00E1}',
+        'c' => '\u{00E7}',
+        'd' => '\u{00F0}',
+        'e' => '\u{00E9}',
+        'i' => '\u{00EE}',
+        'n' => '\u{00F1}',
+        'o' => '\u{00F3}',
+        'p' => '\u{00FE}',
+        'u' => '\u{00FB}',
+        'y' => '\u{00FD}',
+        other => other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kosmo_math_model::{Completeness, EditBuffer, Item};
+    use kosmo_text::{FontSet, MONO, SANS, TextStyle};
+
+    use super::*;
+    use crate::tokens::{FontSize, TOKENS};
+
+    const SANS_BYTES: &[u8] =
+        include_bytes!("../../text/assets/fonts/firasans/FiraSans-Regular.ttf");
+    const MONO_BYTES: &[u8] =
+        include_bytes!("../../text/assets/fonts/firamono/FiraMono-Regular.ttf");
+
+    #[test]
+    fn builtin_catalogs_validate_and_format_all_eighteen_messages() {
+        let en = Catalog::builtin(Locale::En).unwrap();
+        let de = Catalog::builtin(Locale::De).unwrap();
+        let qps = Catalog::builtin(Locale::QpsPloc).unwrap();
+        assert_eq!(Catalog::validate(&en, &de), Ok(()));
+        assert_eq!(Catalog::validate(&en, &qps), Ok(()));
+
+        assert_eq!(
+            en.format(MessageId::CalcWindowTitle, &[]),
+            Ok("Calculator".to_string())
+        );
+        assert_eq!(
+            de.format(MessageId::CalcWindowTitle, &[]),
+            Ok("Rechner".to_string())
+        );
+        assert_eq!(
+            en.format_count(MessageId::CalcHistoryCount, ("count", 1), &[]),
+            Ok("1 entry".to_string())
+        );
+        assert_eq!(
+            en.format_count(MessageId::CalcHistoryCount, ("count", 5), &[]),
+            Ok("5 entries".to_string())
+        );
+        assert_eq!(
+            de.format_count(MessageId::CalcHistoryCount, ("count", 1), &[]),
+            Ok("1 Eintrag".to_string())
+        );
+        assert_eq!(
+            de.format_count(MessageId::CalcHistoryCount, ("count", 5), &[]),
+            Ok("5 Einträge".to_string())
+        );
+        assert_eq!(
+            en.format(MessageId::ProgressPercent, &[("percent", "42")]),
+            Ok("42%".to_string())
+        );
+        assert_eq!(
+            de.format(MessageId::ProgressPercent, &[("percent", "42")]),
+            Ok("42 %".to_string())
+        );
+        assert_eq!(
+            en.format(MessageId::ProgressStep, &[("current", "2"), ("total", "5")]),
+            Ok("Step 2 of 5".to_string())
+        );
+        assert_eq!(
+            de.format(MessageId::ProgressStep, &[("current", "2"), ("total", "5")]),
+            Ok("Schritt 2 von 5".to_string())
+        );
+    }
+
+    #[test]
+    fn negative_missing_key_fails_validation() {
+        let en = Catalog::builtin(Locale::En).unwrap();
+        let missing_raw: String = DE_RAW
+            .lines()
+            .filter(|line| !line.starts_with("dialog.close ="))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let missing = Catalog::parse(&missing_raw, Locale::De).unwrap();
+        assert_eq!(
+            Catalog::validate(&en, &missing),
+            Err(L10nError::MissingKey {
+                key: "dialog.close".to_string(),
+            })
+        );
+    }
+
+    #[test]
+    fn negative_extra_key_fails_validation() {
+        let en = Catalog::builtin(Locale::En).unwrap();
+        let extra_raw = format!("{DE_RAW}\nshell.extra = Unbekannt\n");
+        let extra = Catalog::parse(&extra_raw, Locale::De).unwrap();
+        assert_eq!(
+            Catalog::validate(&en, &extra),
+            Err(L10nError::ExtraKey {
+                key: "shell.extra".to_string(),
+            })
+        );
+    }
+
+    #[test]
+    fn negative_placeholder_mismatch_fails_validation() {
+        let en = Catalog::builtin(Locale::En).unwrap();
+        let bad_raw = DE_RAW.replace(
+            "progress.step = Schritt {current} von {total}",
+            "progress.step = Schritt {current} von {max}",
+        );
+        let bad = Catalog::parse(&bad_raw, Locale::De).unwrap();
+        assert_eq!(
+            Catalog::validate(&en, &bad),
+            Err(L10nError::PlaceholderMismatch {
+                key: "progress.step".to_string(),
+                expected: vec!["current".to_string(), "total".to_string()],
+                found: vec!["current".to_string(), "max".to_string()],
+            })
+        );
+    }
+
+    #[test]
+    fn pseudo_localization_covers_all_eighteen_strings_with_expansion_and_zero_missing_glyphs() {
+        let en = Catalog::builtin(Locale::En).unwrap();
+        let qps = Catalog::builtin(Locale::QpsPloc).unwrap();
+        let mut fonts = FontSet::new(SANS_BYTES, MONO_BYTES).unwrap();
+        let body = TOKENS.font_size(FontSize::Body);
+
+        for id in MessageId::ALL {
+            let (en_text, qps_text) = match id {
+                MessageId::CalcHistoryCount => (
+                    en.format_count(id, ("count", 3), &[]).unwrap(),
+                    qps.format_count(id, ("count", 3), &[]).unwrap(),
+                ),
+                MessageId::ProgressPercent => (
+                    en.format(id, &[("percent", "75")]).unwrap(),
+                    qps.format(id, &[("percent", "75")]).unwrap(),
+                ),
+                MessageId::ProgressStep => (
+                    en.format(id, &[("current", "2"), ("total", "5")]).unwrap(),
+                    qps.format(id, &[("current", "2"), ("total", "5")]).unwrap(),
+                ),
+                _ => (en.format(id, &[]).unwrap(), qps.format(id, &[]).unwrap()),
+            };
+            assert!(
+                qps_text.starts_with('[') && qps_text.ends_with(']'),
+                "{}: missing brackets in {qps_text:?}",
+                id.key()
+            );
+            let en_len = en_text.chars().count();
+            let qps_len = qps_text.chars().count();
+            assert!(
+                qps_len * 100 >= en_len * 135,
+                "{}: expected >= 35% expansion, got {en_len} -> {qps_len} ({qps_text:?})",
+                id.key()
+            );
+            for font in [SANS, MONO] {
+                let style = TextStyle::new(font, body).unwrap();
+                let para = fonts.layout(&qps_text, style, None).unwrap();
+                for line in para.lines() {
+                    for glyph in line.glyphs() {
+                        assert_ne!(
+                            glyph.id.get(),
+                            0,
+                            "{}: missing glyph (.notdef) in {qps_text:?}",
+                            id.key()
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn compiled_locale_data_covers_five_keys_and_forbids_external_files() {
+        let en = LocaleData::for_locale(Locale::En);
+        let de = LocaleData::for_locale(Locale::De);
+        let qps = LocaleData::for_locale(Locale::QpsPloc);
+
+        assert_eq!(en.decimal_separator, ".");
+        assert_eq!(en.grouping_separator, ",");
+        assert_eq!(en.percent_symbol, "%");
+        assert_eq!(en.list_separator, ", ");
+        assert_eq!(en.plural_rule.select(1), PluralCategory::One);
+        assert_eq!(en.plural_rule.select(2), PluralCategory::Other);
+
+        assert_eq!(de.decimal_separator, ",");
+        assert_eq!(de.grouping_separator, ".");
+        assert_eq!(de.percent_symbol, "%");
+        assert_eq!(de.list_separator, ", ");
+        assert_eq!(de.plural_rule.select(0), PluralCategory::Other);
+        assert_eq!(de.plural_rule.select(1), PluralCategory::One);
+
+        assert_eq!(qps, en);
+        assert_eq!(en.format_decimal(12, "5"), "12.5");
+        assert_eq!(de.format_decimal(12, "5"), "12,5");
+        assert_eq!(de.join_list(&["A", "B"]), "A, B");
+
+        // Runtime negative test: external locale file loading is rejected.
+        assert_eq!(
+            LocaleData::load_external("/etc/locale.msg"),
+            Err(L10nError::ExternalDataForbidden)
+        );
+
+        let size = compiled_l10n_size();
+        assert_eq!(size.en_catalog_bytes, EN_RAW.len());
+        assert_eq!(size.de_catalog_bytes, DE_RAW.len());
+        assert!(size.locale_data_bytes > 0);
+        assert_eq!(
+            size.total_bytes,
+            size.en_catalog_bytes + size.de_catalog_bytes + size.locale_data_bytes
+        );
+    }
+
+    #[test]
+    fn mathematical_expressions_are_never_localized_across_locales() {
+        let samples = ["1.5", "x^2+1", "3.14159+2.5"];
+        let mut results_by_locale: Vec<Vec<String>> = Vec::new();
+
+        for locale in Locale::ALL {
+            let catalog = Catalog::builtin(locale).unwrap();
+            let shell_decimal = catalog.data().format_decimal(1, "5");
+            if locale == Locale::De {
+                // Shell UI uses German decimal comma...
+                assert_eq!(shell_decimal, "1,5");
+            } else {
+                assert_eq!(shell_decimal, "1.5");
+            }
+            // ...while mathematical expressions remain invariant byte-for-byte.
+            let mut round_tripped = Vec::new();
+            for expr in samples {
+                let mut buffer = EditBuffer::new();
+                buffer.insert_text(expr).unwrap();
+                assert_eq!(buffer.completeness(), Completeness::Complete);
+                let snapshot = buffer.snapshot();
+                let rendered: String = snapshot
+                    .items()
+                    .iter()
+                    .map(|item| match item {
+                        Item::Char(c) => *c,
+                        other => panic!("unexpected math item: {other:?}"),
+                    })
+                    .collect();
+                assert_eq!(rendered, expr);
+                round_tripped.push(rendered);
+            }
+            results_by_locale.push(round_tripped);
+        }
+        assert_eq!(results_by_locale[0], results_by_locale[1]);
+        assert_eq!(results_by_locale[0], results_by_locale[2]);
+    }
+}

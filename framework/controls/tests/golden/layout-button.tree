@@ -1,0 +1,8 @@
+layout-tree 1
+0 parent - kind "stack" key 0 min 11520 5376 max 11520 5376 at 0 0 size 11520 5376 baseline 1469 scroll 0 0 overflow none draws no
+1 parent 0 kind "stack" key 0 min 0 0 max 11008 16777216 at 256 256 size 5639 1741 baseline 1213 scroll 0 0 overflow none draws no
+2 parent 1 kind "button" key 0 min 0 0 max 16777216 16777216 at 0 0 size 1824 1741 baseline 1213 scroll 0 0 overflow none draws yes
+3 parent 1 kind "button" key 1 min 0 0 max 16777216 16777216 at 2080 0 size 3559 1741 baseline 1213 scroll 0 0 overflow none draws yes
+4 parent 0 kind "stack" key 1 min 0 0 max 11008 16777216 at 256 2253 size 6206 1741 baseline 1213 scroll 0 0 overflow none draws no
+5 parent 4 kind "button" key 0 min 0 0 max 16777216 16777216 at 0 0 size 3080 1741 baseline 1213 scroll 0 0 overflow none draws yes
+6 parent 4 kind "button" key 1 min 0 0 max 16777216 16777216 at 3336 0 size 2870 1741 baseline 1213 scroll 0 0 overflow none draws yes
