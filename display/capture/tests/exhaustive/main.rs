@@ -14,7 +14,7 @@
 //! - Root `C`: `BuildProfile::Test` seeded root (`s0` holding `AllOutputs`
 //!   expiring at `20`, `s1` holding `Surface(u0)` expiring at `30`, `u0`
 //!   marked uncapturable, `now = 10`; `STEPS = 4`), covering concurrent
-//!   captures, scope mismatches, capacity limits, partial and final indicator
+//!   captures, scope mismatches, the active-capture limit, partial and final indicator
 //!   transitions, expiry ticks at `20` and `30`, regressed time, live mask
 //!   updates, role revocation, and session close.
 //!
@@ -409,6 +409,13 @@ fn p2_authorization_expiry_and_monotonic_time(step: &Step) -> Checked {
 /// fires iff `SetUncapturable` changed the set while captures are active.
 fn p3_uncapturable_masking(step: &Step) -> Checked {
     let expected_mask = step.after.mask_surfaces();
+    if !expected_mask
+        .iter()
+        .copied()
+        .eq(step.after.uncapturable_surfaces().iter().copied())
+    {
+        return Err("mask_surfaces disagrees with uncapturable_surfaces".to_string());
+    }
     if expected_mask.windows(2).any(|pair| pair[0] >= pair[1]) {
         return Err("mask_surfaces is not strictly ascending".to_string());
     }

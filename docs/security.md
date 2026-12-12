@@ -275,8 +275,9 @@ layer D1 pure-core crates (`kosmo-clipboard`, `kosmo-indicator`, and
 outer module of `kosmo-server` (keeping pixel blitting outside the pure
 indicator core). The four new 0.2 entries are registered in `layout.toml` and the component
 table as their crates and server modules land; `kosmo-indicator` and
-`kosmo-capture` are implemented at level A1 while the outer server modules
-remain planned.
+`kosmo-capture` pure cores are implemented and documented at level A1,
+`kosmo-clipboard` pure core is registered in `layout.toml` with feature
+documentation pending, and the outer server modules remain planned.
 
 | Module | Tier and location | Status and verification level (target) | Holds | Takes | Gives | Never |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -380,9 +381,11 @@ queries, numbered feature requirements, and bounded exhaustive frozen vectors
   feeding `PolicyState::Unknown` whenever no policy source exists (such as
   `krepi` 0.2–0.5); holding the read-only build-time pre-rendered bitmap table
   with zero `kosmo-text`/`kosmo-render` dependencies; blitting the draw plan
-  last in each software-composited frame above all other layers; and feeding
-  `CheckKeyChanged` exclusively from the server's reserved-key path without
-  exposing any client protocol control over the verification key.
+  last in each software-composited frame above all other layers; and enforcing
+  strict server-only provenance on every input (`CheckKeyChanged`,
+  `ForegroundAppChanged`, `CaptureActiveChanged`, `PolicyUpdated`,
+  `PolicyDisconnected`, and `ShellHealthChanged`) as detailed in
+  [Trusted indicator obligations](features/display/indicator.md#limits-and-outer-server-obligations).
 - **Invariants:**
   1. *Pure determinism:* evaluating the same `TrustedState` and reserved-area
      configuration twice yields identical `IndicatorDrawPlan` commands,
@@ -398,7 +401,7 @@ queries, numbered feature requirements, and bounded exhaustive frozen vectors
      plan displays the foreground application identity recorded by the trusted
      core, unmodifiable by client surfaces.
   6. *Reserved-area confinement and totality:* every draw command target
-     rectangle lies strictly inside its output's reserved area, and no input
+     rectangle is contained within its output's reserved area, and no input
      sequence panics.
 - **Stand-in interfaces:** test-injected policy-state sources (simulating
   normal, restricted, and disconnected states) and `IndicatorDrawPlan`
@@ -413,10 +416,10 @@ queries, numbered feature requirements, and bounded exhaustive frozen vectors
   Wayland mapping entry in the 0.2 protocol update) whose `Bind` request always
   returns `Unsupported` while keeping the session alive. Release builds
   always have zero grantable capture roles and zero real capture entrypoints.
-  In 0.2, `kosmo-capture` is exercised through direct pure-core tests, bounded
-  exhaustive frozen vectors, and a test-build-only server capture harness; full
-  capture requests, user consent dialogs, and portal integration are deferred
-  to 0.8.
+  In 0.2, `kosmo-capture` is exercised through direct pure-core tests and
+  bounded exhaustive frozen vectors, with a test-build-only server capture
+  harness planned; full capture requests, user consent dialogs, and portal
+  integration are deferred to 0.8.
 - **State:** `BuildProfile` (`Release` or `Test`), grant table (session key,
   scope, `MonoTime` expiry), active capture table (`ActiveCapture`), set of
   surfaces marked `uncapturable`, and constructor-supplied capacity bounds.
@@ -428,17 +431,22 @@ queries, numbered feature requirements, and bounded exhaustive frozen vectors
   `IndicatorCaptureActive(bool)`.
 - **Outer-layer side effects (`kosmo-server`, test builds only):** release
   builds always construct the core with `BuildProfile::Release` and compile or
-  expose no capture readback path; test builds read composed output only for
-  sessions permitted by `kosmo-capture`, replace every surface listed in
-  `mask_surfaces` with uniform substitute pixels, and forward
-  `IndicatorCaptureActive(bool)` immediately to `kosmo-indicator`.
+  expose no capture readback path; test builds enforce trusted provenance on
+  `GrantRole`/`RevokeRole`/`SetUncapturable` and session ownership on
+  `StopCapture`, submit `Input::Tick { now }` and apply `SetUncapturable` /
+  `MaskUpdated` and level-triggered `CaptureActiveChanged(auth.capture_active())`
+  before frame readback, fail closed on `Rejection::UncapturableFull`, read
+  composed output only for permitted sessions, and replace every surface in
+  `mask_surfaces` with uniform substitute pixels; see
+  [Outer-server security contracts](features/display/capture.md#outer-server-security-contracts).
 - **Invariants:**
   1. *Zero capture in release builds:* under `BuildProfile::Release`, every
      `GrantRole` and `StartCapture` is denied and `ActiveCapture` is always
      empty.
   2. *Role and expiry enforcement:* `StartCapture` is denied without a valid
-     role or when `now >= expires_at`; advancing `Tick` past expiry immediately
-     stops the active capture and emits `CaptureStopped`.
+     role or when `now >= expires_at`; advancing `Tick` to or past expiry
+     (`now >= expires_at`) immediately stops the active capture and emits
+     `CaptureStopped`.
   3. *Uncapturable substitution:* every surface marked `uncapturable` is always
      included in `mask_surfaces` so real pixels of sensitive surfaces never
      appear in captured output.

@@ -2852,9 +2852,9 @@ cores (`kosmo-scene`, `kosmo-focus`, and `kosmo-surface`) plus the tier A outer
 modules of `kosmo-server` (sessions and roles, the part of request dispatch
 that drives core transitions, global-key wiring, and the copy entry for client
 buffers). Release 0.2 expands this trusted base to nine modules by adding three
-layer D1 pure cores (`kosmo-indicator` and `kosmo-capture`, plus
-`kosmo-clipboard` planned) and listing `Trusted presentation` separately as a
-tier A outer module of `kosmo-server` (planned). The trusted base holds only these.
+layer D1 pure cores (`kosmo-clipboard`, `kosmo-indicator`, and `kosmo-capture`)
+and listing `Trusted presentation` separately as a tier A outer module of
+`kosmo-server` (planned). The trusted base holds only these.
 
 | Module | Tier | Crate |
 | --- | --- | --- |
@@ -2891,8 +2891,8 @@ tier A outer module of `kosmo-server` (planned). The trusted base holds only the
   to the layout step's pure-core checks. Quota counts are kept in the pure core
   that holds the objects: surfaces, buffers and buffer bytes in `kosmo-surface`,
   views in `kosmo-scene`.
-- Release 0.2 adds three layer D1 tier A pure cores (`kosmo-indicator` and
-  `kosmo-capture`, plus `kosmo-clipboard` planned) and the separately listed
+- Release 0.2 adds three layer D1 tier A pure cores (`kosmo-clipboard`,
+  `kosmo-indicator`, and `kosmo-capture`) and the separately listed
   `kosmo-server` tier A outer `Trusted presentation` module (planned),
   expanding the trusted module list from 0.1's five modules to nine; tier B
   adds frame scheduling, presentation feedback, output management, and
@@ -3052,7 +3052,7 @@ The focus generation:
 #### Pure-core rules
 
 These rules hold for `kosmo-scene`, `kosmo-focus` and `kosmo-surface`, and for
-the three planned 0.2 layer D1 trusted pure cores (`kosmo-clipboard`,
+the three 0.2 layer D1 trusted pure cores (`kosmo-clipboard`,
 `kosmo-indicator`, and `kosmo-capture`), as well as any later trusted pure
 cores of the same layer. Detailed states, inputs, outputs, invariants, and
 outer-layer boundaries for the three 0.2 pure cores (eager snapshot sealing on

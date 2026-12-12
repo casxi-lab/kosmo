@@ -347,8 +347,8 @@ fn p5_verification_key_reveal(step: &Step) -> Checked {
 }
 
 /// P6: Rejections leave state unchanged; every draw command rectangle is
-/// non-empty, strictly within its reserved area, fits `u32` edges, and all
-/// foreground commands are pairwise spatially disjoint.
+/// non-empty, contained within the stored reserved area, fits `u32` edges, and
+/// all foreground commands are pairwise spatially disjoint.
 fn p6_bounds_disjointness_and_atomicity(step: &Step) -> Checked {
     if matches!(step.outcome, Outcome::Rejected(_)) && step.after != step.before {
         return Err("rejected input mutated Indicator state".to_string());
@@ -358,14 +358,31 @@ fn p6_bounds_disjointness_and_atomicity(step: &Step) -> Checked {
     }
     let plan = step.after.draw_plan();
     for out_plan in &plan.outputs {
+        if step.after.output_rect(out_plan.output) != Some(out_plan.reserved) {
+            return Err(format!(
+                "plan reserved {:?} disagrees with stored output_rect {:?}",
+                out_plan.reserved,
+                step.after.output_rect(out_plan.output)
+            ));
+        }
         let Some(first) = out_plan.commands.first() else {
             return Err("configured output produced empty command list".to_string());
         };
         if first.asset != AssetKey::BackgroundStrip || first.rect != out_plan.reserved {
             return Err("first command is not full-area BackgroundStrip".to_string());
         }
+        let rx = u64::from(out_plan.reserved.x);
+        let ry = u64::from(out_plan.reserved.y);
+        let rr = rx + u64::from(out_plan.reserved.width);
+        let rb = ry + u64::from(out_plan.reserved.height);
         for cmd in &out_plan.commands {
+            let cx = u64::from(cmd.rect.x);
+            let cy = u64::from(cmd.rect.y);
+            let cr = cx + u64::from(cmd.rect.width);
+            let cb = cy + u64::from(cmd.rect.height);
+            let contained = cx >= rx && cy >= ry && cr <= rr && cb <= rb;
             if cmd.rect.is_empty()
+                || !contained
                 || !out_plan.reserved.contains_rect(cmd.rect)
                 || !cmd.rect.fits_u32_edges()
             {

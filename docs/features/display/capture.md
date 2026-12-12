@@ -145,6 +145,21 @@ Because `kosmo-capture` is a pure state machine without access to surfaces,
 pixels, or ambient clocks, the outer display-server integration layer must
 uphold the following contracts:
 
+- **Trusted provenance for grants and uncapturable marks:** `GrantRole`,
+  `RevokeRole`, and `SetUncapturable` (in particular `uncapturable: false`)
+  must originate solely from trusted server policy or the test-build outer
+  harness. The outer server must never relay an untrusted client request that
+  grants or revokes another session's role or unmarks another session's
+  surface, because the pure core cannot distinguish request origin.
+- **Pre-readback masking and indicator ordering:** `SetUncapturable(true)` must
+  take effect before a sensitive surface's pixels are first composited into any
+  frame eligible for capture readback, and every `Output::MaskUpdated` must be
+  applied before the next readback. `IndicatorCaptureActive(true)` must reach
+  `kosmo-indicator` and be presented no later than the first frame read back;
+  to avoid dropped or reordered edge signals, the outer server should
+  synchronize level-triggered state via
+  `kosmo_indicator::Input::CaptureActiveChanged(auth.capture_active())` after
+  every capture step.
 - **Fail-closed handling of `Rejection::UncapturableFull`:** if marking a
   surface uncapturable fails because `Limits::uncapturable_surfaces` is full,
   leaving capture running would fail open and risk disclosing that surface's
@@ -155,10 +170,12 @@ uphold the following contracts:
 - **Mandatory `Tick { now }` before frame readback:** non-time-bearing queries
   and inputs (`capture_active`, `active_captures`, `StopCapture`, `RevokeRole`,
   `SessionClosed`, `SetUncapturable`) do not read a clock, so an expired
-  capture remains listed until a time-bearing step arrives. The outer server
-  must submit `Input::Tick { now }` with the current monotonic clock before
-  reading back pixels for any active capture so expired captures terminate
-  before pixel readback.
+  capture remains listed until a time-bearing step arrives (and calling
+  `StopCapture` on a past-expiry capture before `Tick` stops it with
+  `StopReason::ExplicitStop` rather than `StopReason::Expired`). The outer
+  server must submit `Input::Tick { now }` with the current monotonic clock
+  before reading back pixels for any active capture so expired captures
+  terminate before pixel readback.
 - **Session ownership verification on `StopCapture`:** `Input::StopCapture`
   carries only `capture_id`, and capture identifiers are sequential. The outer
   server must check that the requesting session owns `capture_id` (via
@@ -213,11 +230,33 @@ Invariants checked on every transition:
   in any step appear in strictly ascending `CaptureId` order; `RevokeRole` and
   `SessionClosed` remove the target session's grant and captures without
   affecting peer sessions.
-- **P6 (Capacity bounds, monotonic IDs, atomicity, and model equivalence):**
-  table sizes stay within `Limits`, `next_capture_id` advances by `1` if and
-  only if `CaptureAllowed` is emitted, every rejection or denial leaves state
-  unchanged, and outcome and observable state match `tests/exhaustive/model.rs`
-  element-for-element.
+- **P6 (Capacity bounds, monotonic IDs, and atomicity):** table sizes stay
+  within `Limits`, `next_capture_id` advances by `1` if and only if
+  `CaptureAllowed` is emitted, and every rejection or denial leaves state
+  unchanged.
+
+After `P1`–`P6`, every transition's outcome and observable state are
+cross-checked element-for-element against `tests/exhaustive/model.rs`, and the
+BFS state table enforces a bijection between core and model state IDs.
+
+**Scope boundaries covered by integration tests:** the 17-action exhaustive
+scope uses two sessions (`s0`, `s1`), two surfaces (`u0`, `u1`),
+`Limits { grants: 2, active_captures: 2, uncapturable_surfaces: 2 }`, and
+fixed grant timestamps (`@10` with expiry `20`/`30`), so it does not reach
+time-advancing expiry inside accepted `GrantRole`/`StartCapture` steps
+(including simultaneous expiry + start zero-flicker), re-grant scope narrowing
+or expiry clamping, `GrantsFull`, `UncapturableFull`, `CaptureIdExhausted`, or
+`CaptureScope::Output` / `CaptureTarget::Output`. Those branches are verified
+directly by the integration tests:
+`tests/grants_and_expiry.rs`
+(`grant_role_validates_expiry_capacity_time_and_allows_in_place_update`,
+`narrowing_or_shortening_existing_grant_enforces_on_active_captures`,
+`advancing_time_on_accepted_start_expires_older_captures_cleanly`),
+`tests/scope_and_masking.rs`
+(`scope_matching_enforces_exact_boundaries`,
+`uncapturable_surfaces_are_masked_sorted_updated_live_and_bounded`), and
+`tests/bounds_and_determinism.rs`
+(`capacity_bounds_and_monotonic_capture_id_exhaustion_are_enforced`).
 
 ### The frozen vectors
 

@@ -129,8 +129,8 @@ A compile-time assertion ties `MAX_SHORT_CODE_LEN_CAP + 11 <= MIN_RESERVED_WIDTH
 guaranteeing positive glyph widths for every accepted rectangle even under a
 16-character short code and `u32::MAX` elapsed seconds. Edge calculations widen
 to `u64`, `OutputReservedConfigured` requires `fits_u32_edges()`, and every
-emitted foreground command (`commands[1..]`) is non-empty, strictly contained
-inside its output's `ReservedRect`, and pairwise spatially disjoint from every
+emitted foreground command (`commands[1..]`) is non-empty, contained inside
+its output's `ReservedRect`, and pairwise spatially disjoint from every
 other foreground command on that output.
 
 ## Inputs and rejections
@@ -189,10 +189,27 @@ Invariants checked on every transition:
   leaves unrelated trusted-state fields unchanged.
 - **P5 (Verification key reveal):** `ForegroundOwner` / `ForegroundNone` appear
   if and only if `check_key_held == true` and match `foreground_app`.
-- **P6 (Bounds, disjointness, atomicity, and model equivalence):** rejections
-  leave state unchanged; every command is non-empty, strictly within `reserved`,
-  and fits `u32` edges; foreground commands are pairwise disjoint; outcome and
-  observable state match `tests/exhaustive/model.rs` element-for-element.
+- **P6 (Bounds, disjointness, and atomicity):** rejections leave state
+  unchanged; every command is non-empty, contained within the stored `reserved`
+  rectangle (checked with `u64` edge bounds), and fits `u32` edges; and
+  foreground commands are pairwise disjoint.
+
+After `P1`–`P6`, every transition's outcome and observable state are
+cross-checked element-for-element against `tests/exhaustive/model.rs`, and the
+BFS state table enforces a bijection between core and model state IDs.
+
+**Scope boundaries and geometry coverage:** the frozen TSV records state
+transitions and ordered `AssetKey` sequences per output without command
+coordinates. Within the exhaustive run, `P6` checks non-empty containment and
+pairwise foreground disjointness on every step, while exact `(rect, asset)`
+slot coordinates are pinned across `Unknown`, `Normal`, and `Restricted` by
+`tests/outputs_and_bounds.rs`:
+`pinned_slot_layout_matches_fixed_geometry_for_reference_rect`. Because the
+exhaustive domain fixes two outputs (`o0`, `o1`) with fixed rectangles against
+`Limits::outputs = 2` and one valid restricted policy, the remaining branches
+(`OutputsFull`, in-place rectangle update, `RectOverflow`, `RectTooSmall`,
+`Empty`/`TooLong` short codes, and other timer values) are exercised by
+`tests/policy_and_fail_closed.rs` and `tests/outputs_and_bounds.rs`.
 
 ### The frozen vectors
 
@@ -242,8 +259,14 @@ shell      = "ok" / "deg"
 check      = "held" / "up"
 out-set    = "none" / output *("+" output)
 output     = "o0" / "o1"
-rejection  = "invalid-short-code-char" / "empty-rect" / "unknown-output"
+rejection  = "invalid-short-code-empty" / "invalid-short-code-too-long"
+           / "invalid-short-code-char" / "empty-rect" / "rect-overflow"
+           / "rect-too-small" / "outputs-full" / "unknown-output"
 ```
+
+(In the 18-action exhaustive scope, the three exercised rejection tokens are
+`"invalid-short-code-char"`, `"empty-rect"`, and `"unknown-output"`; the
+remaining five tokens are mapped in `record.rs` for completeness.)
 
 Sample rows from `display/indicator/tests/vectors/exhaustive.tsv`:
 
@@ -269,9 +292,18 @@ compares the result byte-for-byte against the committed TSV file.
 - `kosmo-indicator` does not own pixel buffers, pre-rendered `.px` bitmaps, or
   the server's final presentation blit; those belong to the planned
   `Trusted presentation` outer module in `kosmo-server`.
-- Provenance of `Input::CheckKeyChanged` and `Input::ForegroundAppChanged` is
-  enforced by the server outer layer: client sessions must never be able to
-  inject check-key edges or self-reported application identifiers.
+- **Trusted input provenance:** every `Input` variant must originate strictly
+  from its designated server-trusted source and never from untrusted client
+  messages:
+  - `CheckKeyChanged` exclusively from the server's reserved-key input path;
+  - `ForegroundAppChanged` exclusively from the server's trusted focus and
+    session state (never a client-supplied label or self-reported app ID);
+  - `CaptureActiveChanged` exclusively from `kosmo-capture` (a forged `false`
+    would hide an active capture);
+  - `PolicyUpdated` and `PolicyDisconnected` exclusively from the trusted
+    policy channel (feeding `PolicyState::Unknown` whenever no policy channel
+    is connected);
+  - `ShellHealthChanged` exclusively from the server's own liveness monitor.
 - `Indicator` stores no historical event counters so equality comparisons stay
   exact across paths.
 
@@ -325,13 +357,15 @@ Integration tests live under `display/indicator/tests/`:
    removals are rejected with state unchanged. Tests:
    `tests/outputs_and_bounds.rs`:
    `output_configuration_update_at_capacity_and_removal_work_and_reject_invalid`.
-9. **Zero out-of-bounds commands, overflow safety, and slot disjointness:**
+9. **Zero out-of-bounds commands, overflow safety, slot disjointness, and fixed slot geometry:**
    every command rectangle across `Unknown`, `Normal`, and worst-case
    `Restricted` on minimum (`32x8`), near-`u32::MAX` origin, and odd (`33x9`)
    reserved areas is non-empty, contained in `reserved` under `u64` edge math,
-   and pairwise disjoint across foreground slots. Tests:
+   and pairwise disjoint across foreground slots, and exact `(rect, asset)`
+   slot coordinates are pinned for a reference `320x24` reserved area. Tests:
    `tests/outputs_and_bounds.rs`:
-   `every_draw_command_stays_strictly_inside_reserved_rect_including_high_origins`.
+   `every_draw_command_stays_strictly_inside_reserved_rect_including_high_origins`,
+   `pinned_slot_layout_matches_fixed_geometry_for_reference_rect`.
 10. **Zero pixels and zero hidden counters:** draw plans reference only fixed
     keys and rectangles, and `Indicator` maintains exact `Eq`/`Ord` without
     history drift across rejections or alternate histories. Tests:
