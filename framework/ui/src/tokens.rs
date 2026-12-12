@@ -895,5 +895,28 @@ mod tests {
             };
             assert!(!table.admits(&untokened));
         }
+        // Check glyph font-size admission across all four font tiers and
+        // rejection of another tier's font size.
+        for tier in FontTier::ALL {
+            let table = Tokens::for_appearance(Appearance::new(ContrastMode::Standard, tier));
+            for size in [FontSize::Small, FontSize::Body, FontSize::Large] {
+                let glyphs = Command::Glyphs {
+                    font: kosmo_render::FontId::new(0),
+                    size: table.font_size(size),
+                    color: table.color(ColorToken::Text),
+                    glyphs: Vec::new(),
+                };
+                assert!(table.admits(&glyphs), "{tier:?} did not admit {size:?}");
+            }
+        }
+        let double =
+            Tokens::for_appearance(Appearance::new(ContrastMode::Standard, FontTier::Double));
+        let standard_small = Command::Glyphs {
+            font: kosmo_render::FontId::new(0),
+            size: TOKENS.font_size(FontSize::Small),
+            color: double.color(ColorToken::Text),
+            glyphs: Vec::new(),
+        };
+        assert!(!double.admits(&standard_small));
     }
 }

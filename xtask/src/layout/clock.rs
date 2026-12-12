@@ -188,7 +188,7 @@ pub(super) fn attribute_at(trees: &[TokenTree], at: usize) -> Option<(&Group, us
 
 /// Whether the attribute `attribute` makes what it stands on test code:
 /// `test`, or `cfg` with a condition that names `test` outside `not(...)`.
-pub(super) fn is_test_attribute(attribute: &Group) -> bool {
+fn is_test_attribute(attribute: &Group) -> bool {
     let inner: Vec<TokenTree> = attribute.stream().into_iter().collect();
     match inner.as_slice() {
         [TokenTree::Ident(test)] => test == "test",
@@ -222,7 +222,7 @@ fn end_line(tree: &TokenTree) -> usize {
 /// The lines of the test items in `stream`, at any depth, from the first
 /// attribute of each to its end. An inner test attribute, as
 /// `#![cfg(test)]`, makes all of `stream` test code.
-pub(super) fn test_lines(stream: TokenStream, found: &mut Vec<(usize, usize)>) {
+fn test_lines(stream: TokenStream, found: &mut Vec<(usize, usize)>) {
     let trees: Vec<TokenTree> = stream.into_iter().collect();
     let mut at = 0;
     while at < trees.len() {

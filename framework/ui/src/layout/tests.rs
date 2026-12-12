@@ -1167,3 +1167,77 @@ fn fixed_height_bounds_scroll_inside_column_and_scales_with_font_tier() {
         Err(LayoutError::InputOutOfRange)
     );
 }
+
+#[test]
+fn single_kind_control_switching_from_flex_to_fixed_height_resets_cached_child_position() {
+    #[derive(Clone)]
+    enum Morph {
+        Flex,
+        FixedHeight,
+        Leaf(Size),
+    }
+
+    struct MorphApp;
+
+    impl App for MorphApp {
+        type Message = ();
+        type Control = Morph;
+        type Port = TestPort;
+
+        fn update(&mut self, _: Message<Self>, _: &mut Out<Self>) {}
+
+        fn view(&self) -> View<Morph> {
+            View::new(Key::new(0), Morph::Leaf(Size::ZERO))
+        }
+    }
+
+    impl Control<MorphApp> for Morph {
+        type State = ();
+
+        fn kind(&self) -> Kind {
+            // Both container variants intentionally share one Kind so the
+            // control preserves its WidgetId across shape transitions.
+            match self {
+                Morph::Flex | Morph::FixedHeight => Kind::new("container"),
+                Morph::Leaf(_) => Kind::new("leaf"),
+            }
+        }
+
+        fn layout(&self, _: &()) -> Node<'_> {
+            match self {
+                Morph::Flex => Node::Flex(Flex::column().weights(&[0, 1]).spacing(Space::M)),
+                Morph::FixedHeight => {
+                    Node::FixedHeight(FixedHeight::token(crate::tokens::SizeToken::ProgressHeight))
+                }
+                Morph::Leaf(size) => Node::Fixed(*size),
+            }
+        }
+
+        fn draw(&self, _: &mut DrawContext<'_, ()>) {}
+    }
+
+    let mut fonts = fonts();
+    let root_constraint = constraint(100, 28, 100, 28);
+    let mut tree = Tree::<MorphApp>::new();
+
+    // Round 1: Flex places child key 1 at y = 12 + 8 = 20 px with constraint
+    // min=(0, 8), max=(100, 8).
+    let round1 = View::new(Key::new(0), Morph::Flex)
+        .child(View::new(Key::new(0), Morph::Leaf(size_px(100, 12))))
+        .child(View::new(Key::new(1), Morph::Leaf(size_px(100, 8))));
+    tree.rebuild(&round1).unwrap();
+    let (kept, _) = relayout(&tree, root_constraint, &TOKENS, &mut fonts, 0, None).unwrap();
+    assert_eq!(kept.tree.boxes()[2].position, Point::new(Fx::ZERO, px(20)));
+
+    // Round 2: Same container WidgetId switches to FixedHeight (8 px) and
+    // keeps child key 1 as its only child, giving child key 1 the identical
+    // constraint min=(0, 8), max=(100, 8). Cached copy must reset position to (0, 0).
+    let round2 = View::new(Key::new(0), Morph::FixedHeight)
+        .child(View::new(Key::new(1), Morph::Leaf(size_px(100, 8))));
+    tree.rebuild(&round2).unwrap();
+    let (again, _) = relayout(&tree, root_constraint, &TOKENS, &mut fonts, 0, Some(&kept)).unwrap();
+    let (whole, _) = relayout(&tree, root_constraint, &TOKENS, &mut fonts, 0, None).unwrap();
+    assert_eq!(again.tree.boxes()[1].position, Point::default());
+    assert_eq!(again.tree.text(), whole.tree.text());
+    assert_eq!(again.tree, whole.tree);
+}

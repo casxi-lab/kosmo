@@ -703,6 +703,19 @@ impl LayoutTree {
 ///   constraint, without overflow. Its offset is the request brought into
 ///   0 to the content's length less its own, or 0 when the content is
 ///   shorter.
+/// - A grid divides its available width (less padding and column gaps)
+///   across 1 to [`MAX_GRID_COLUMNS`] integer-weighted tracks with
+///   deterministic left-to-right remainder distribution, lays children out
+///   left to right and top to bottom, and aligns cells vertically inside
+///   each row.
+/// - A flex container lays out fixed children (`weight == 0`) along its
+///   main axis first, then shares the remaining bounded main-axis space
+///   proportionally among weighted children (`weight > 0`), giving each
+///   weighted child a tight main-axis share.
+/// - A fixed-height container derives a target height from the active
+///   design tokens (`HeightSpec::Lines` or `HeightSpec::Token`), passes
+///   its first child that tight height and its own maximum width, and
+///   marks vertical overflow when the target exceeds its constraint.
 /// - Every box takes its natural size brought into its constraint. Where
 ///   the natural size exceeds the largest size, the box takes the largest
 ///   size and marks the overflow of that axis; its children keep their
@@ -1194,6 +1207,10 @@ impl<A: App> Pass<'_, '_, A> {
         let base = self.boxes.len();
         for from in at..kept.end(at) {
             let mut laid = kept.tree.boxes.get(from).ok_or(LayoutError::Order)?.clone();
+            if from == at {
+                // `Pass::lay` returns each box at the origin for its parent to place.
+                laid.position = Point::default();
+            }
             laid.parent = match laid.parent {
                 _ if from == at => parent,
                 Some(old) => Some(

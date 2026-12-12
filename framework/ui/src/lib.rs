@@ -151,16 +151,16 @@
 //! root into a [`LayoutTree`], a pure function of the controls with their
 //! presentation states, the constraint, a table of design tokens and the
 //! text metrics of a font set. Each control gives a [`Node`] through
-//! [`Control::layout`]: a [`Row`], a [`Column`] or a [`Scroll`] container,
-//! which lays out the control's children, a [`Text`] leaf, a fixed-size
-//! leaf, or by default an empty leaf. A parent passes each child the
-//! smallest and the largest size it may take, the child reports its size
-//! and an optional baseline, and the parent places it; rows can align
-//! their children by baseline. A box whose natural size exceeds its
-//! largest size takes the largest size and marks the overflow of that
-//! axis, and a scroll container brings the offset that its control
-//! requests into the range of its content. Coordinates are `Fx` values; an
-//! input beyond [`MAX_LAYOUT_INPUT`] gives
+//! [`Control::layout`]: a [`Row`], a [`Column`], a [`Grid`], a [`Flex`], a
+//! [`FixedHeight`] or a [`Scroll`] container, which lays out the control's
+//! children, a [`Text`] leaf, a fixed-size leaf, or by default an empty
+//! leaf. A parent passes each child the smallest and the largest size it
+//! may take, the child reports its size and an optional baseline, and the
+//! parent places it; rows can align their children by baseline. A box whose
+//! natural size exceeds its largest size takes the largest size and marks
+//! the overflow of that axis, and a scroll container brings the offset that
+//! its control requests into the range of its content. Coordinates are `Fx`
+//! values; an input beyond [`MAX_LAYOUT_INPUT`] gives
 //! [`LayoutError::InputOutOfRange`], and a length beyond the numeric
 //! representation [`LayoutError::Overflow`], for the whole layout.
 //! [`LayoutTree::result`] gives the [`LayoutResult`] of the tree, and
@@ -170,15 +170,17 @@
 //! its request in its presentation state writes the offset back there,
 //! and by default a control writes nothing.
 //!
-//! Rows and columns take their spacing and padding only as [`Space`]
-//! tokens, and text leaves their size as a [`FontSize`] token and their
-//! colour as a [`ColorToken`], so a length in pixels does not compile in
-//! their place. [`TOKENS`], a [`Tokens`] table, holds the value of each:
-//! spacings of 2, 4, 8 and 16 pixels, font sizes of 12, 16 and 24 pixels
-//! and five opaque colours. Controls draw with the colours that
-//! [`DrawContext::color`] gives for colour tokens, and the drawing pass
-//! refuses a colour or a glyph size that is not the value of a token with
-//! [`PaintError::Untokened`].
+//! Containers take their spacing and padding only as [`Space`] tokens,
+//! fixed-height containers take a [`HeightSpec`] derived from [`FontSize`]
+//! or [`SizeToken`], and text leaves take their size as a [`FontSize`]
+//! token and their colour as a [`ColorToken`], so raw pixel lengths do not
+//! compile in their place. [`Tokens::for_appearance`] builds a [`Tokens`]
+//! table for any [`Appearance`] ([`ContrastMode`] × [`FontTier`]), with
+//! [`TOKENS`] as the standard 100% default: four spacings, three font sizes
+//! across four discrete tiers, five component size tokens and ten opaque
+//! colours meeting WCAG 2.2 contrast thresholds. Controls draw with token
+//! values from [`DrawContext`], and the drawing pass refuses any colour or
+//! glyph size outside the round's token table with [`PaintError::Untokened`].
 
 #![forbid(unsafe_code)]
 

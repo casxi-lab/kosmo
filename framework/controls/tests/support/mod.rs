@@ -1,13 +1,18 @@
 //! The scenes of the integration tests: an application whose controls are
-//! the five controls of the crate, to which every entry is delegated, a
-//! scene of each control, one round that lays a scene out and draws it with
-//! the table of design tokens and the font set of the two bundled fonts,
-//! and the drawing of its frame by vello_cpu. The module `golden` holds
-//! the goldens of the scenes.
+//! the eight basic controls of the crate, to which every entry is delegated,
+//! a scene of each control, one round that lays a scene out and draws it
+//! with the table of design tokens and the font set of the two bundled
+//! fonts, and the drawing of its frame by vello_cpu. The module `golden`
+//! holds the goldens of the scenes.
 //!
 //! The scenes, each the view of a surface of [`WIDTH`] × [`HEIGHT`]
 //! pixels unless it names another size:
 //!
+//! - `fixed-box`: a column of "History" and a 2-line fixed-height box
+//!   wrapping a vertical scroll view over six items;
+//! - `flex`: a vertical flex container with fixed "History" and a weighted
+//!   scroll view over six items;
+//! - `grid`: a two-column weighted grid named "History" with four labels;
 //! - `label`: the label "1+2 = 3", in Fira Sans at `FontSize::Body` in
 //!   `ColorToken::Text`;
 //! - `list`: the list "History" with the spacing `Space::S` of the items

@@ -168,6 +168,5 @@ fn flex_and_fixed_box_bound_vertical_scroll_views_for_independent_scrolling() ->
     // 100 px - 4 px gap = 96 px -> 32 px and 64 px; second column starts at 36 px.
     assert_eq!(boxes[1].position.x, support::px(0));
     assert_eq!(boxes[2].position.x, support::px(36));
-    let _ = ScrollView::new(Axis::Y, "History");
     Ok(())
 }
