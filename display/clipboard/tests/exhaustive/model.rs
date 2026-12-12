@@ -1,11 +1,12 @@
-//! Independent reference model for bounded exhaustive exploration of
+//! Companion reference model for bounded exhaustive exploration of
 //! `kosmo-clipboard`.
 //!
-//! Written directly from the specification rules using independent state
-//! representations (fixed-size arrays for per-session pending counts,
-//! independently maintained quota ledgers updated strictly from emitted
-//! `QuotaDelta` events, and boolean type-offer masks) without sharing any
-//! logic with `display/clipboard/src/`.
+//! Represents the clipboard mediation scope with simplified state structures
+//! (fixed-size arrays for per-session pending counts, boolean type-offer masks,
+//! and an independently maintained path-integral quota ledger updated strictly
+//! from emitted `QuotaDelta` events) without importing `kosmo-clipboard`.
+//! Combined with the specification-level properties `P1`–`P5` in `main.rs`,
+//! this cross-checks outcomes, observed states and BFS state deduplication.
 
 use crate::record::{ClearKind, Event, Observed, ObservedSnap, ScopeType, Seen};
 use crate::{
@@ -157,17 +158,11 @@ impl Model {
             SetSpec::OverTypes3 => ([true, true], vec![b'a'], 3),
         };
 
-        // Bounds: payload length, non-empty types, type count, provider quota.
+        // Bounds: payload length, type count, provider quota.
         if payload.len() > MAX_PAYLOAD {
             return Ok(Seen::Denied {
                 session: Some(session),
                 reason: "payload-too-large",
-            });
-        }
-        if type_count == 0 {
-            return Ok(Seen::Denied {
-                session: Some(session),
-                reason: "empty-types",
             });
         }
         if type_count > MAX_TYPES {

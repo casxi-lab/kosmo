@@ -5,10 +5,12 @@ clipboard mediation state machine of kosmo's display server, one of the pure
 cores of its trusted core. It seals bounded typed payloads eagerly into
 immutable snapshots on copy, enforces input-focus and fresh-input-serial gates
 on both copy and paste, validates and negotiates media type tags, assigns
-monotonic saturating version tags, accounts sealed bytes against per-provider
-quotas, bounds concurrent outer-layer pending reads, preserves sealed snapshots
-when the provider exits, allows explicit live-owner revocation, and clears all
-state unconditionally on restricted-mode transitions.
+monotonic, non-wrapping version tags (`SetSnapshot` is denied with
+`VersionExhausted` once `u64::MAX` is reached), accounts sealed bytes against
+per-provider quotas, bounds concurrent outer-layer pending reads, preserves
+sealed snapshots when the provider exits, allows explicit live-owner
+revocation, and clears all state unconditionally on restricted-mode
+transitions.
 
 In the display server `kosmo-server`, the outer clipboard mediator (planned)
 will turn client protocol requests, session disconnects and policy notifications
@@ -120,6 +122,12 @@ obligations:
   negative refund strictly before the new provider's positive charge so outer
   quota checks never observe a transient over-cap on same-session replacement.
   Zero-byte payloads emit no `QuotaDelta`.
+- **Session disconnect forwarding (`ProviderExit`):** forward
+  `Input::ProviderExit` whenever a client session disconnects so its pending
+  reads are released, its provider byte quota is refunded and its snapshot
+  ownership is detached (preventing a disconnected session from retaining quota
+  or revoking its snapshot under a reused key while keeping the sealed snapshot
+  readable).
 - **Pending-read completion, timeout and generation isolation:** forward
   `Input::CompleteRead` exactly once for every `Output::SnapshotDelivered`,
   whether delivery completes, fails or is abandoned under a delivery timeout
@@ -129,10 +137,14 @@ obligations:
   `RestrictedModeExited`) or prior to that session's `Input::ProviderExit` (for
   example, by tagging outer-layer in-flight deliveries with a generation
   counter).
-- **Shell-independent restricted-mode clearing:** forward
+- **Shell-independent restricted-mode clearing and domain separation:** forward
   `Input::RestrictedModeChanged` directly from the trusted policy service
   regardless of shell health, and discard any outer-layer queued delivery
   buffers upon `Cleared(RestrictedModeEntered | RestrictedModeExited)`.
+  Restricted-mode transitions clear the prior domain's snapshot and pending
+  reads, while `SetSnapshot` and `ReadSnapshot` continue to work normally
+  within the new domain; cross-domain isolation between normal and restricted
+  clients is enforced by the outer server through focus.
 - **Production construction:** production servers must construct cores with
   `Clipboard::new` (starting at version `0`), never with the hidden
   `with_initial_version` test helper.
@@ -193,7 +205,9 @@ Every `Input` is validated completely before mutating state, so every
   edge (`false -> true` or `true -> false`), flips `is_restricted()`, clears
   the snapshot and all pending reads, refunds any live non-empty provider's
   quota, preserves `version`, and emits `Cleared(RestrictedModeEntered)` or
-  `Cleared(RestrictedModeExited)`.
+  `Cleared(RestrictedModeExited)`. Restricted mode is a boundary clear rather
+  than a copy/paste block: focused sessions inside the new domain may copy and
+  paste immediately after the transition.
 
 | `DenyReason` | Input(s) | When |
 | --- | --- | --- |
@@ -244,8 +258,8 @@ should canonicalize tags to lower case before calling `Clipboard::step`.
 
 The integration test target `exhaustive` under `display/clipboard/tests/exhaustive/`
 performs a breadth-first exploration of every reachable state up to five steps
-from two roots over a narrowed scope and verifies six properties plus an
-independent reference model (`tests/exhaustive/model.rs`) on every transition.
+from two roots over a narrowed scope and verifies six properties plus a
+companion reference model (`tests/exhaustive/model.rs`) on every transition.
 
 | Constant | Value | Meaning |
 | --- | --- | --- |
@@ -271,9 +285,12 @@ The twenty-three actions in fixed canonical order:
 5. `ProviderRevoke` (2): `revoke:s0`, `revoke:s1`;
 6. `RestrictedModeChanged` (2): `restricted:enter`, `restricted:exit`.
 
-Every transition verifies six properties directly on `Clipboard` and compares
-against `tests/exhaustive/model.rs` (which uses fixed-size arrays, boolean
-offer masks, and an independent `QuotaDelta` ledger):
+Every transition verifies five specification-level properties (`P1`–`P5`)
+directly on `Clipboard` and cross-checks outcomes, observed states and BFS
+state deduplication (`P6`) against the companion model in
+`tests/exhaustive/model.rs` (which represents pending counts as fixed-size
+arrays, offered types as boolean masks, and per-session quota via an
+independently maintained path-integral `QuotaDelta` ledger):
 
 - **P1 (Focus, serial and denial immutability):** fixed `epoch` and `limits`
   never change; denied inputs leave `after == before`; unfocused or stale
@@ -294,8 +311,9 @@ offer masks, and an independent `QuotaDelta` ledger):
   idempotent no-ops; transitions flip `is_restricted()`, clear snapshot and all
   pending reads, zero total quota, preserve `version`, and end with
   `Cleared(RestrictedModeEntered | RestrictedModeExited)`.
-- **P5 (Monotonic versions and declared-type negotiation):** `version` grows by
-  exactly `+1` on accepted `SetSnapshot`, saturates at `u64::MAX`, never
+- **P5 (Monotonic non-wrapping versions and declared-type negotiation):**
+  `version` grows by exactly `+1` on accepted `SetSnapshot`, stops at
+  `u64::MAX` (denying further `SetSnapshot` with `VersionExhausted`), never
   decreases, matches `snapshot_meta().version`, and delivered reads match
   `wanted_type`, offered types and `expected_version`.
 - **P6 (Reference model equivalence and state bijection):** step `Outcome`,
@@ -318,50 +336,121 @@ One frozen TSV vector file lives under `display/clipboard/tests/vectors/`:
 
 The file is UTF-8 ASCII with LF line ends and no comments: one header line
 followed by `5,796` transition rows, seven tab-separated columns (`id`, `root`,
-`from`, `input`, `outputs`, `to`, `observed`), in ABNF (RFC 5234; `TAB = %x09`,
-case-sensitive quoted strings as with RFC 7405 `%s`):
+`from`, `input`, `outputs`, `to`, `observed`), in ABNF (RFC 5234 with RFC 7405
+case-sensitive `%s"..."` literals; `TAB = %x09`, `LF = %x0A`). The 23-action
+scope exercises 12 of the 16 `DenyReason` variants; type-tag validation
+(`EmptyTypes`, `TypeTagTooLong`, `InvalidTypeTag`, `DuplicateTypeTag`) and
+preservation of arbitrary offered-tag order are covered by the integration
+tests listed in requirements 5 and 13 below.
 
 ```text
 file       = header LF *(row LF)
-header     = "id" TAB "root" TAB "from" TAB "input" TAB "outputs" TAB "to" TAB "observed"
+header     = %s"id" TAB %s"root" TAB %s"from" TAB %s"input" TAB %s"outputs" TAB %s"to" TAB %s"observed"
 row        = id TAB root TAB from TAB input TAB outputs TAB to TAB observed
 id         = %x31-39 *DIGIT
-root       = "A" / "B"
+root       = %s"A" / %s"B"
 from       = number
 to         = number
-number     = "0" / %x31-39 *DIGIT
+number     = %s"0" / %x31-39 *DIGIT
 TAB        = %x09
+LHEX       = DIGIT / %x61-66
 
-input      = "set:s0:t0:2" / "set:s0:t0+t1:3" / "set:s1:t1:1" / "set:s1:t0:0"
-           / "set:s0:unfocused" / "set:s0:stale" / "set:s0:over-quota"
-           / "set:s0:over-bytes" / "set:s0:over-types"
-           / "read:s0:t0:cur" / "read:s1:t0:any" / "read:s1:t1:any"
-           / "read:s0:t0:old" / "read:s0:unfocused" / "read:s1:stale"
-           / "complete:" session / "exit:" session / "revoke:" session
-           / "restricted:enter" / "restricted:exit"
+input      = %s"set:s0:t0:2" / %s"set:s0:t0+t1:3" / %s"set:s1:t1:1" / %s"set:s1:t0:0"
+           / %s"set:s0:unfocused" / %s"set:s0:stale" / %s"set:s0:over-quota"
+           / %s"set:s0:over-bytes" / %s"set:s0:over-types"
+           / %s"read:s0:t0:cur" / %s"read:s1:t0:any" / %s"read:s1:t1:any"
+           / %s"read:s0:t0:old" / %s"read:s0:unfocused" / %s"read:s1:stale"
+           / %s"complete:" session / %s"exit:" session / %s"revoke:" session
+           / %s"restricted:enter" / %s"restricted:exit"
 
-outputs    = "-"
-           / "denied:" (session / "none") ":" deny-reason
-           / event *(";" event)
-event      = "stored:" number ":" number
-           / "delivered:" session ":" type-tok ":" number ":" payload-hex
-           / "quota:" session ":" ("+" / "-") %x31-39 *DIGIT
-           / "cleared:" ("provider-revoked" / "restricted-entered" / "restricted-exited")
-payload-hex = "-" / 1*(2HEXDIG)
+outputs    = %s"-"
+           / %s"denied:" (session / %s"none") %s":" deny-reason
+           / event *(%s";" event)
+event      = %s"stored:" number %s":" number
+           / %s"delivered:" session %s":" type-tok %s":" number %s":" payload-hex
+           / %s"quota:" session %s":" (%s"+" / %s"-") %x31-39 *DIGIT
+           / %s"cleared:" (%s"provider-revoked" / %s"restricted-entered" / %s"restricted-exited")
+payload-hex = %s"-" / 1*(2LHEX)
 
-observed   = number "/" ("n" / "r") "/" snap "/" number "." number "/" number "." number
-snap       = "none" / (session / "none") "." types-tok "." number
-types-tok  = type-tok *("+" type-tok)
+observed   = number %s"/" (%s"n" / %s"r") %s"/" snap %s"/" number %s"." number %s"/" number %s"." number
+snap       = %s"none" / (session / %s"none") %s"." types-tok %s"." number
+types-tok  = type-tok *(%s"+" type-tok)
 
-session    = "s0" / "s1"
-type-tok   = "t0" / "t1"
-deny-reason = "not-focused" / "stale-input-serial" / "payload-too-large"
-            / "empty-types" / "too-many-types" / "type-tag-too-long"
-            / "invalid-type-tag" / "duplicate-type-tag" / "quota-exceeded"
-            / "version-exhausted" / "pending-reads-exceeded" / "empty"
-            / "version-mismatch" / "type-not-offered" / "not-provider"
-            / "no-pending-read"
+session    = %s"s0" / %s"s1"
+type-tok   = %s"t0" / %s"t1"
+deny-reason = %s"not-focused" / %s"stale-input-serial" / %s"payload-too-large"
+            / %s"empty-types" / %s"too-many-types" / %s"type-tag-too-long"
+            / %s"invalid-type-tag" / %s"duplicate-type-tag" / %s"quota-exceeded"
+            / %s"version-exhausted" / %s"pending-reads-exceeded" / %s"empty"
+            / %s"version-mismatch" / %s"type-not-offered" / %s"not-provider"
+            / %s"no-pending-read"
 ```
+
+### Replay semantics
+
+An external verifier can replay `exhaustive.tsv` directly from this document
+without inspecting the Rust test harness:
+
+- **Roots and bounds:** Both roots construct an empty core with
+  `max_payload_bytes = 4`, `max_types = 2`, `max_type_len = 32`,
+  `max_pending_reads = 2`, and `provider_quota_bytes = 3`. Root `A` starts at
+  `epoch = 1`, `version = 0`; root `B` starts at `epoch = 2`,
+  `version = 18446744073709551614` (`u64::MAX - 1`). Session tokens `s0` and
+  `s1` map to `SessionKey(0)` and `SessionKey(1)`; media type tokens `t0` and
+  `t1` map to `"text/plain"` and `"application/x-kosmo-math"`, and the extra
+  tag used solely by `set:s0:over-types` is `"text/csv"`.
+- **State numbering and row order:** State IDs (`from` and `to`) are scoped
+  independently per root, with `0` denoting the root state. Rows for root `A`
+  precede root `B`, ordered strictly by ascending `(from, action_index)` across
+  all states discovered at BFS depth `< 5`. Whenever a transition reaches a
+  previously unseen state, it receives the next unused integer ID in order of
+  first appearance as `to`.
+- **Concrete token-to-`Input` mapping:** Fresh serials pass
+  `input_serial = 10, min_fresh_serial = 10`; stale serials pass
+  `input_serial = 9, min_fresh_serial = 10`. For `ReadSnapshot`, `cur` sets
+  `expected_version = Some(core.version())`, `any` sets `None`, and `old` sets
+  `Some(1)` when `core.version() == 0` or `Some(core.version() - 1)` otherwise.
+
+| Token | Input | `session` | `focused_session` | `serial / min` | `types` / `wanted_type` | `payload` (bytes / hex) | `expected_version` |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `set:s0:t0:2` | `SetSnapshot` | `s0` | `Some(s0)` | `10 / 10` | `[t0]` | `b"aa"` (`6161`) | — |
+| `set:s0:t0+t1:3` | `SetSnapshot` | `s0` | `Some(s0)` | `10 / 10` | `[t0, t1]` | `b"aaa"` (`616161`) | — |
+| `set:s1:t1:1` | `SetSnapshot` | `s1` | `Some(s1)` | `10 / 10` | `[t1]` | `b"b"` (`62`) | — |
+| `set:s1:t0:0` | `SetSnapshot` | `s1` | `Some(s1)` | `10 / 10` | `[t0]` | `b""` (`-`) | — |
+| `set:s0:unfocused` | `SetSnapshot` | `s0` | `Some(s1)` | `10 / 10` | `[t0]` | `b"aa"` (`6161`) | — |
+| `set:s0:stale` | `SetSnapshot` | `s0` | `Some(s0)` | `9 / 10` | `[t0]` | `b"aa"` (`6161`) | — |
+| `set:s0:over-quota` | `SetSnapshot` | `s0` | `Some(s0)` | `10 / 10` | `[t0]` | `b"aaaa"` (`61616161`) | — |
+| `set:s0:over-bytes` | `SetSnapshot` | `s0` | `Some(s0)` | `10 / 10` | `[t0]` | `b"aaaaa"` (`6161616161`) | — |
+| `set:s0:over-types` | `SetSnapshot` | `s0` | `Some(s0)` | `10 / 10` | `[t0, t1, "text/csv"]` | `b"a"` (`61`) | — |
+| `read:s0:t0:cur` | `ReadSnapshot` | `s0` | `Some(s0)` | `10 / 10` | `t0` | — | `Some(core.version())` |
+| `read:s1:t0:any` | `ReadSnapshot` | `s1` | `Some(s1)` | `10 / 10` | `t0` | — | `None` |
+| `read:s1:t1:any` | `ReadSnapshot` | `s1` | `Some(s1)` | `10 / 10` | `t1` | — | `None` |
+| `read:s0:t0:old` | `ReadSnapshot` | `s0` | `Some(s0)` | `10 / 10` | `t0` | — | `Some(old(core.version()))` |
+| `read:s0:unfocused` | `ReadSnapshot` | `s0` | `None` | `10 / 10` | `t0` | — | `None` |
+| `read:s1:stale` | `ReadSnapshot` | `s1` | `Some(s1)` | `9 / 10` | `t0` | — | `None` |
+| `complete:s0` | `CompleteRead` | `s0` | — | — | — | — | — |
+| `complete:s1` | `CompleteRead` | `s1` | — | — | — | — | — |
+| `exit:s0` | `ProviderExit` | `s0` | — | — | — | — | — |
+| `exit:s1` | `ProviderExit` | `s1` | — | — | — | — | — |
+| `revoke:s0` | `ProviderRevoke` | `s0` | — | — | — | — | — |
+| `revoke:s1` | `ProviderRevoke` | `s1` | — | — | — | — | — |
+| `restricted:enter` | `RestrictedModeChanged` | — (`entered = true`) | — | — | — | — | — |
+| `restricted:exit` | `RestrictedModeChanged` | — (`entered = false`) | — | — | — | — | — |
+
+- **`outputs` and `observed` field meanings:**
+  - `outputs`: `-` denotes `Accepted([])`; `denied:<session|none>:<deny-reason>`
+    denotes `Outcome::Denied`; semicolon-separated events encode
+    `stored:<version>:<charged_bytes>`,
+    `delivered:<session>:<type>:<version>:<payload-hex>` (`-` for empty
+    payloads, lowercase hex otherwise),
+    `quota:<session>:<+N|-N>`, and `cleared:<reason>`.
+  - `observed`: `<core_version>/<mode>/<snap>/<q0>.<q1>/<p0>.<p1>`, where
+    `mode` is `n` (unrestricted) or `r` (restricted); `snap` is `none` or
+    `<owner|none>.<offered_types>.<byte_len>` (`snapshot.version` always equals
+    `core_version`, and sealed payload bytes are verified via `delivered`);
+    `q0.q1` are `provider_quota_used(s0)` and `provider_quota_used(s1)` (zero
+    once a provider detaches); and `p0.p1` are `pending_reads_for(s0)` and
+    `pending_reads_for(s1)`.
 
 Sample rows (initial store and unfocused denial from root `A`):
 
@@ -378,8 +467,10 @@ cargo test --locked --manifest-path display/Cargo.toml -p kosmo-clipboard --test
 
 Every normal `cargo test` run recomputes the exploration in memory, compares
 the result byte-for-byte against `display/clipboard/tests/vectors/exhaustive.tsv`,
-and independently replays every row from the file through `Clipboard::step`.
-`.gitattributes` marks `display/clipboard/tests/vectors/*.tsv` with `-text -merge`.
+validates every line against the documented ABNF grammar, and replays every row
+through `Clipboard::step` using the scope's input mapping while checking target
+state equality. `.gitattributes` marks `display/clipboard/tests/vectors/*.tsv`
+with `-text -merge`.
 
 ## Limits
 
@@ -429,7 +520,7 @@ Integration tests live under `display/clipboard/tests/`: `construction.rs`,
    `type_tag_parse_accepts_valid_ascii_and_rejects_invalid_or_overlong`;
    `tests/mediation.rs`:
    `type_validation_and_negotiation_positive_and_negative`.
-6. **Monotonic saturating versions and `expected_version`:** every accepted
+6. **Monotonic non-wrapping versions and `expected_version`:** every accepted
    `SetSnapshot` increments `SnapshotVersion` by `1` without decreasing on
    clear/revoke or wrapping past `u64::MAX` (`VersionExhausted`);
    `ReadSnapshot` honors optional `expected_version` (`VersionMismatch`).

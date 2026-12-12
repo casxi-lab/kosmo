@@ -576,7 +576,13 @@ fn p1_focus_serial_and_denial_immutability(step: &Step<'_>) -> Checked {
 /// P2: Eager snapshot immutability, provider-exit survival, and owner-only revoke.
 fn p2_immutability_exit_survival_and_revoke(step: &Step<'_>) -> Checked {
     match (step.input, step.outcome) {
-        (Input::ReadSnapshot { .. }, Outcome::Accepted(outputs)) => {
+        (
+            Input::ReadSnapshot {
+                session: input_session,
+                ..
+            },
+            Outcome::Accepted(outputs),
+        ) => {
             if step.after.snapshot_meta() != step.before.snapshot_meta() {
                 return Err("P2 violated: ReadSnapshot altered snapshot metadata".to_string());
             }
@@ -585,7 +591,10 @@ fn p2_immutability_exit_survival_and_revoke(step: &Step<'_>) -> Checked {
             };
             let [
                 Output::SnapshotDelivered {
-                    version, payload, ..
+                    session: delivered_session,
+                    version,
+                    payload,
+                    ..
                 },
             ] = outputs.as_slice()
             else {
@@ -593,14 +602,22 @@ fn p2_immutability_exit_survival_and_revoke(step: &Step<'_>) -> Checked {
                     "P2 violated: ReadSnapshot emitted unexpected outputs: {outputs:?}"
                 ));
             };
-            if *version != meta.version || payload.len() != meta.byte_len {
+            if *delivered_session != *input_session
+                || *version != meta.version
+                || payload.len() != meta.byte_len
+            {
                 return Err(
-                    "P2 violated: delivered snapshot version or byte length mismatched metadata"
+                    "P2 violated: delivered snapshot session, version or byte length mismatched"
                         .to_string(),
                 );
             }
         }
-        (Input::ProviderExit { session }, Outcome::Accepted(_)) => {
+        (Input::ProviderExit { session }, outcome) => {
+            if !matches!(outcome, Outcome::Accepted(_)) {
+                return Err(format!(
+                    "P2 violated: ProviderExit must never be denied: {outcome:?}"
+                ));
+            }
             if step.after.pending_reads_for(*session) != 0 {
                 return Err(
                     "P2 violated: ProviderExit left exiting session pending reads".to_string(),
@@ -640,20 +657,29 @@ fn p2_immutability_exit_survival_and_revoke(step: &Step<'_>) -> Checked {
                 .snapshot_meta()
                 .is_some_and(|meta| meta.provider == Some(*session));
             match (is_owner, outcome) {
-                (true, Outcome::Accepted(_)) => {
+                (true, Outcome::Accepted(outputs)) => {
                     if step.after.has_snapshot() {
                         return Err(
                             "P2 violated: accepted ProviderRevoke left snapshot".to_string()
                         );
                     }
+                    if outputs.last()
+                        != Some(&Output::Cleared {
+                            reason: ClearReason::ProviderRevoked,
+                        })
+                    {
+                        return Err(format!(
+                            "P2 violated: accepted ProviderRevoke did not end with Cleared(ProviderRevoked): {outputs:?}"
+                        ));
+                    }
                 }
                 (
                     false,
                     Outcome::Denied {
+                        session: Some(denied_session),
                         reason: DenyReason::NotProvider,
-                        ..
                     },
-                ) => {}
+                ) if *denied_session == *session => {}
                 _ => {
                     return Err(format!(
                         "P2 violated: ProviderRevoke owner={is_owner} yielded {outcome:?}"
@@ -781,11 +807,15 @@ fn p4_restricted_mode_clearing(step: &Step<'_>) -> Checked {
                 ));
             }
         }
+    } else if step.after.is_restricted() != step.before.is_restricted() {
+        return Err(
+            "P4 violated: non-RestrictedModeChanged input mutated restricted_mode".to_string(),
+        );
     }
     Ok(())
 }
 
-/// P5: Monotonic saturating version tags and declared-type negotiation.
+/// P5: Monotonic non-wrapping version tags and declared-type negotiation.
 fn p5_monotonic_version_and_type_negotiation(step: &Step<'_>) -> Checked {
     let before_v = step.before.version().get();
     let after_v = step.after.version().get();
@@ -1274,6 +1304,168 @@ fn frozen_vectors_replay_independently_through_core() -> Checked {
     for (root, count) in ROOTS.iter().zip(STATES) {
         assert_eq!(root_states[root.name].len(), count, "root {}", root.name);
     }
+    Ok(())
+}
+
+fn is_abnf_number(tok: &str) -> bool {
+    tok == "0"
+        || (tok.starts_with(|c: char| matches!(c, '1'..='9'))
+            && tok.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn is_abnf_positive(tok: &str) -> bool {
+    tok.starts_with(|c: char| matches!(c, '1'..='9')) && tok.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn is_abnf_session(tok: &str) -> bool {
+    matches!(tok, "s0" | "s1")
+}
+
+fn is_abnf_type_tok(tok: &str) -> bool {
+    matches!(tok, "t0" | "t1")
+}
+
+fn is_abnf_lhex_payload(tok: &str) -> bool {
+    tok == "-"
+        || (!tok.is_empty()
+            && tok.len().is_multiple_of(2)
+            && tok.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+}
+
+fn is_abnf_deny_reason(tok: &str) -> bool {
+    matches!(
+        tok,
+        "not-focused"
+            | "stale-input-serial"
+            | "payload-too-large"
+            | "empty-types"
+            | "too-many-types"
+            | "type-tag-too-long"
+            | "invalid-type-tag"
+            | "duplicate-type-tag"
+            | "quota-exceeded"
+            | "version-exhausted"
+            | "pending-reads-exceeded"
+            | "empty"
+            | "version-mismatch"
+            | "type-not-offered"
+            | "not-provider"
+            | "no-pending-read"
+    )
+}
+
+fn is_abnf_event(tok: &str) -> bool {
+    let parts: Vec<&str> = tok.split(':').collect();
+    match parts.as_slice() {
+        ["stored", version, bytes] => is_abnf_number(version) && is_abnf_number(bytes),
+        ["delivered", sess, ty, version, hex] => {
+            is_abnf_session(sess)
+                && is_abnf_type_tok(ty)
+                && is_abnf_number(version)
+                && is_abnf_lhex_payload(hex)
+        }
+        ["quota", sess, delta] => {
+            is_abnf_session(sess)
+                && delta
+                    .strip_prefix('+')
+                    .or_else(|| delta.strip_prefix('-'))
+                    .is_some_and(is_abnf_positive)
+        }
+        ["cleared", reason] => matches!(
+            *reason,
+            "provider-revoked" | "restricted-entered" | "restricted-exited"
+        ),
+        _ => false,
+    }
+}
+
+fn is_abnf_observed(tok: &str) -> bool {
+    let parts: Vec<&str> = tok.split('/').collect();
+    let [version, mode, snap, quota, pending] = parts.as_slice() else {
+        return false;
+    };
+    if !is_abnf_number(version) || !matches!(*mode, "n" | "r") {
+        return false;
+    }
+    let snap_ok = *snap == "none" || {
+        let sp: Vec<&str> = snap.split('.').collect();
+        matches!(
+            sp.as_slice(),
+            [owner, types, len]
+                if (*owner == "none" || is_abnf_session(owner))
+                    && !types.is_empty()
+                    && types.split('+').all(is_abnf_type_tok)
+                    && is_abnf_number(len)
+        )
+    };
+    let pair_ok = |s: &str| {
+        s.split_once('.')
+            .is_some_and(|(a, b)| is_abnf_number(a) && is_abnf_number(b))
+    };
+    snap_ok && pair_ok(quota) && pair_ok(pending)
+}
+
+#[test]
+fn frozen_vectors_conform_to_documented_abnf() -> Checked {
+    let bytes = fs::read(VECTORS).map_err(|error| format!("{VECTORS}: {error}"))?;
+    assert!(
+        bytes
+            .iter()
+            .all(|&b| b == b'\n' || b == b'\t' || (0x20..=0x7E).contains(&b)),
+        "exhaustive.tsv must be strict LF-only printable ASCII with tabs"
+    );
+    assert!(bytes.ends_with(b"\n"), "exhaustive.tsv must end with LF");
+
+    let text = String::from_utf8(bytes).map_err(|error| error.to_string())?;
+    let mut lines = text.lines();
+    assert_eq!(lines.next(), Some(HEADER));
+
+    let valid_inputs: BTreeSet<&str> = actions().into_iter().map(action_token).collect();
+    let mut count = 0_usize;
+    for line in lines {
+        count += 1;
+        let cols: Vec<&str> = line.split('\t').collect();
+        assert_eq!(cols.len(), 7, "row {count}: expected 7 columns");
+        assert!(
+            is_abnf_positive(cols[0]),
+            "row {count}: bad id `{}`",
+            cols[0]
+        );
+        assert!(
+            matches!(cols[1], "A" | "B"),
+            "row {count}: bad root `{}`",
+            cols[1]
+        );
+        assert!(
+            is_abnf_number(cols[2]),
+            "row {count}: bad from `{}`",
+            cols[2]
+        );
+        assert!(
+            valid_inputs.contains(cols[3]),
+            "row {count}: bad input `{}`",
+            cols[3]
+        );
+
+        let outs = cols[4];
+        let outs_ok = outs == "-" || {
+            if let Some(rest) = outs.strip_prefix("denied:") {
+                rest.split_once(':').is_some_and(|(s, r)| {
+                    (s == "none" || is_abnf_session(s)) && is_abnf_deny_reason(r)
+                })
+            } else {
+                !outs.is_empty() && outs.split(';').all(is_abnf_event)
+            }
+        };
+        assert!(outs_ok, "row {count}: bad outputs `{outs}`");
+        assert!(is_abnf_number(cols[5]), "row {count}: bad to `{}`", cols[5]);
+        assert!(
+            is_abnf_observed(cols[6]),
+            "row {count}: bad observed `{}`",
+            cols[6]
+        );
+    }
+    assert_eq!(count, ALL_TRANSITIONS);
     Ok(())
 }
 
