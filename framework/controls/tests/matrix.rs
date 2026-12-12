@@ -6,11 +6,14 @@
 
 mod support;
 
-use kosmo_controls::{FixedBox, Flex, Grid, Label, List, ListItem, ScrollView, Stack};
+use kosmo_controls::{
+    Button, FixedBox, Flex, Grid, GroupBox, Label, List, ListItem, ProgressIndicator, ScrollView,
+    Separator, Stack,
+};
 use kosmo_types::Fx;
 use kosmo_ui::{
-    Appearance, Axis, ColorToken, ContrastMode, Font, FontSize, FontTier, Overflow, Space, Tokens,
-    View,
+    Appearance, Axis, Catalog, ColorToken, ContrastMode, Font, FontSize, FontTier, Locale,
+    MessageId, Overflow, Space, Tokens, View,
 };
 use support::{Checked, Piece, Ran, font_set, node, px};
 
@@ -146,7 +149,8 @@ fn fixed_height_scene() -> View<Piece> {
     ))
 }
 
-/// Container 4: nested Flex + Grid dialog composition inside a vertical ScrollView.
+/// Container 4: nested Flex + Grid dialog composition using GroupBox,
+/// Separator, ProgressIndicator, and Button controls inside a vertical ScrollView.
 fn nested_flex_grid_scene() -> View<Piece> {
     let status = node(
         1,
@@ -163,7 +167,7 @@ fn nested_flex_grid_scene() -> View<Piece> {
     ));
 
     let details = node(
-        2,
+        0,
         Piece::Grid(
             Grid::weighted(&[1, 2])
                 .with_name("Details")
@@ -176,11 +180,23 @@ fn nested_flex_grid_scene() -> View<Piece> {
     .child(node(2, Piece::Label(Label::new("Scale"))))
     .child(node(3, Piece::Label(Label::new("Responsive tiers"))));
 
-    let actions = node(3, Piece::Grid(Grid::weighted(&[1, 1]).col_gap(Space::S)))
-        .child(node(0, Piece::Label(Label::new("Cancel"))))
+    let grouped = node(
+        2,
+        Piece::GroupBox(GroupBox::new("Display").spacing(Space::S)),
+    )
+    .child(details)
+    .child(node(
+        1,
+        Piece::Progress(ProgressIndicator::steps("Verification", 3, 4)),
+    ));
+
+    let divider = node(3, Piece::Separator(Separator::horizontal()));
+
+    let actions = node(4, Piece::Grid(Grid::weighted(&[1, 1]).col_gap(Space::S)))
+        .child(node(0, Piece::Button(Button::new("Cancel").cancel())))
         .child(node(
             1,
-            Piece::Label(Label::new("Apply").color(ColorToken::Accent)),
+            Piece::Button(Button::new("Apply").default_action()),
         ));
 
     let content = node(
@@ -192,7 +208,8 @@ fn nested_flex_grid_scene() -> View<Piece> {
         Piece::Label(Label::new("Settings").size(FontSize::Large)),
     ))
     .child(status)
-    .child(details)
+    .child(grouped)
+    .child(divider)
     .child(actions);
 
     node(0, Piece::Scroll(ScrollView::new(Axis::Y, "Dialog"))).child(content)
@@ -236,6 +253,13 @@ fn sixteen_cell_font_tier_and_container_matrix_is_overflow_free() -> Checked {
                         "{name} ({contrast:?}, {tier:?}, {width}x{height}) root overflowed: {:?}",
                         root.overflow
                     );
+                    for laid_box in laid.boxes() {
+                        assert!(
+                            !laid_box.overflow.x,
+                            "{name} ({contrast:?}, {tier:?}, {width}x{height}) box {:?} overflowed horizontally",
+                            laid_box.widget
+                        );
+                    }
                     if let Some(path) = scroll_path {
                         let scroll_id = ran.control(path)?;
                         let scroll_box = laid
@@ -276,6 +300,78 @@ fn sixteen_cell_font_tier_and_container_matrix_is_overflow_free() -> Checked {
                         assert_eq!(state.offset(), offset);
                     }
                 }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Renders all 18 externalized shell UI messages under pseudo-localization
+/// (`qps-ploc`, >= 35% expanded with Latin-1 accented characters) inside a
+/// 640x360 viewport across every font tier and contrast mode, verifying zero
+/// root overflow and zero horizontal overflow on any control.
+#[test]
+fn pseudo_localized_strings_lay_out_without_overflow_at_minimum_viewport() -> Checked {
+    let mut fonts = font_set()?;
+    let catalog = Catalog::builtin(Locale::QpsPloc).map_err(|e| e.to_string())?;
+
+    let mut content = node(
+        0,
+        Piece::Stack(Stack::column().spacing(Space::S).padding(Space::M)),
+    );
+    for (idx, id) in MessageId::ALL.into_iter().enumerate() {
+        let key = idx as u64;
+        let text = match id {
+            MessageId::CalcHistoryCount => catalog
+                .format_count(id, ("count", 42), &[])
+                .map_err(|e| e.to_string())?,
+            MessageId::ProgressPercent => catalog
+                .format(id, &[("percent", "75")])
+                .map_err(|e| e.to_string())?,
+            MessageId::ProgressStep => catalog
+                .format(id, &[("current", "2"), ("total", "5")])
+                .map_err(|e| e.to_string())?,
+            _ => catalog.format(id, &[]).map_err(|e| e.to_string())?,
+        };
+        let child = match id {
+            MessageId::DialogOk => node(key, Piece::Button(Button::new(text).default_action())),
+            MessageId::CmdCancel | MessageId::DialogClose => {
+                node(key, Piece::Button(Button::new(text).cancel()))
+            }
+            MessageId::CalcWindowTitle | MessageId::CalcHistoryTitle => {
+                node(key, Piece::GroupBox(GroupBox::new(text)))
+            }
+            _ => node(key, Piece::Label(Label::new(text))),
+        };
+        content.push(child);
+    }
+
+    let scene = node(0, Piece::Scroll(ScrollView::new(Axis::Y, "Messages"))).child(content);
+
+    for contrast in [ContrastMode::Standard, ContrastMode::HighContrast] {
+        for tier in FontTier::ALL {
+            let tokens = Tokens::for_appearance(Appearance::new(contrast, tier));
+            let (ran, output) =
+                Ran::first_with_tokens(scene.clone(), 640, 360, tokens, Vec::new(), &mut fonts)?;
+            assert!(
+                output.paint_errors.is_empty(),
+                "pseudo-localized layout ({contrast:?}, {tier:?}) paint errors: {:?}",
+                output.paint_errors
+            );
+            let laid = ran.laid()?;
+            let root = laid.boxes().first().ok_or("empty layout")?;
+            assert_eq!(
+                root.overflow,
+                Overflow::default(),
+                "pseudo-localized root ({contrast:?}, {tier:?}) overflowed: {:?}",
+                root.overflow
+            );
+            for laid_box in laid.boxes() {
+                assert!(
+                    !laid_box.overflow.x,
+                    "pseudo-localized child {:?} ({contrast:?}, {tier:?}) overflowed horizontally",
+                    laid_box.widget
+                );
             }
         }
     }

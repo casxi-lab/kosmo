@@ -497,11 +497,82 @@ impl FixedHeight {
     }
 }
 
+/// A one-dimensional painted band along `axis` whose cross-axis thickness
+/// comes from a [`SizeToken`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Band {
+    axis: Axis,
+    thickness: SizeToken,
+}
+
+impl Band {
+    /// A band along `axis` with cross-axis thickness `thickness`.
+    pub const fn new(axis: Axis, thickness: SizeToken) -> Band {
+        Band { axis, thickness }
+    }
+
+    /// The axis along which the band spans.
+    pub const fn axis(self) -> Axis {
+        self.axis
+    }
+
+    /// The thickness token across the band's axis.
+    pub const fn thickness(self) -> SizeToken {
+        self.thickness
+    }
+}
+
+/// A painted padded container with an optional laid-out title header and
+/// vertical child stacking.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Frame<'a> {
+    title: Option<Text<'a>>,
+    padding: Option<Space>,
+    spacing: Option<Space>,
+}
+
+impl<'a> Frame<'a> {
+    /// An empty painted frame with no title, padding or spacing.
+    pub const fn new() -> Frame<'static> {
+        Frame {
+            title: None,
+            padding: None,
+            spacing: None,
+        }
+    }
+
+    /// Sets the laid-out title header of the frame.
+    pub const fn title<'b>(self, title: Text<'b>) -> Frame<'b> {
+        Frame {
+            title: Some(title),
+            padding: self.padding,
+            spacing: self.spacing,
+        }
+    }
+
+    /// Sets the padding token on all four sides.
+    pub const fn padding(self, padding: Space) -> Frame<'a> {
+        Frame {
+            padding: Some(padding),
+            ..self
+        }
+    }
+
+    /// Sets the vertical spacing token between the title and children, and
+    /// between adjacent children.
+    pub const fn spacing(self, spacing: Space) -> Frame<'a> {
+        Frame {
+            spacing: Some(spacing),
+            ..self
+        }
+    }
+}
+
 /// The layout node of a control, which [`Control::layout`] gives.
 ///
-/// Rows, columns, grids, flex containers, fixed-height containers and
-/// scroll containers lay out the control's children; leaves have none of
-/// their own. A leaf's children, and the children of a scroll or
+/// Rows, columns, grids, flex containers, fixed-height containers, frames
+/// and scroll containers lay out the control's children; leaves have none
+/// of their own. A leaf's children, and the children of a scroll or
 /// fixed-height container after its first, are laid out with the tight
 /// constraint of size zero and placed at the origin, so they take no room.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -526,6 +597,11 @@ pub enum Node<'a> {
     Flex(Flex<'a>),
     /// A token-derived fixed-height container over its first child.
     FixedHeight(FixedHeight),
+    /// A one-dimensional painted band sized by a [`SizeToken`].
+    Band(Band),
+    /// A painted padded frame with an optional title header and vertical
+    /// child stacking.
+    Frame(Frame<'a>),
 }
 
 /// Which axes of a box overflow: its natural size along the axis exceeds
@@ -577,9 +653,10 @@ pub struct TreeBox {
     pub scroll: Point,
     /// Which axes overflow.
     pub overflow: Overflow,
-    /// Whether the control draws: true for text and fixed-size leaves.
+    /// Whether the control draws: true for text, fixed-size, band and frame
+    /// nodes.
     pub draws: bool,
-    /// The laid-out text of a text leaf.
+    /// The laid-out text of a text leaf or titled frame.
     pub text: Option<LaidText>,
 }
 
@@ -742,6 +819,29 @@ pub fn layout<A: App>(
     relayout(tree, constraint, tokens, fonts, 0, None).map(|(kept, _)| kept.tree)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct OwnedText {
+    text: String,
+    font: Font,
+    size: FontSize,
+    color: ColorToken,
+}
+
+impl OwnedText {
+    fn from_text(text: Text<'_>) -> OwnedText {
+        OwnedText {
+            text: text.text.to_string(),
+            font: text.font,
+            size: text.size,
+            color: text.color,
+        }
+    }
+
+    fn as_text(&self) -> Text<'_> {
+        Text::new(&self.text, self.font, self.size).color(self.color)
+    }
+}
+
 /// A layout node as a layout keeps it for the next: the node with its text
 /// owned and, for a scroll container, without its request, which changes
 /// only the container's offset.
@@ -749,12 +849,7 @@ pub fn layout<A: App>(
 enum Shape {
     Empty,
     Fixed(Size),
-    Text {
-        text: String,
-        font: Font,
-        size: FontSize,
-        color: ColorToken,
-    },
+    Text(OwnedText),
     Row(Row),
     Column(Column),
     Scroll(Axis),
@@ -767,6 +862,12 @@ enum Shape {
         align: Align,
     },
     FixedHeight(FixedHeight),
+    Band(Band),
+    Frame {
+        title: Option<OwnedText>,
+        padding: Option<Space>,
+        spacing: Option<Space>,
+    },
 }
 
 impl Shape {
@@ -776,15 +877,7 @@ impl Shape {
         match node {
             Node::Empty => (Shape::Empty, Fx::ZERO),
             Node::Fixed(size) => (Shape::Fixed(size), Fx::ZERO),
-            Node::Text(text) => {
-                let shape = Shape::Text {
-                    text: text.text.to_string(),
-                    font: text.font,
-                    size: text.size,
-                    color: text.color,
-                };
-                (shape, Fx::ZERO)
-            }
+            Node::Text(text) => (Shape::Text(OwnedText::from_text(text)), Fx::ZERO),
             Node::Row(row) => (Shape::Row(row), Fx::ZERO),
             Node::Column(column) => (Shape::Column(column), Fx::ZERO),
             Node::Scroll(scroll) => (Shape::Scroll(scroll.axis), scroll.request),
@@ -800,6 +893,15 @@ impl Shape {
                 Fx::ZERO,
             ),
             Node::FixedHeight(fixed) => (Shape::FixedHeight(fixed), Fx::ZERO),
+            Node::Band(band) => (Shape::Band(band), Fx::ZERO),
+            Node::Frame(frame) => (
+                Shape::Frame {
+                    title: frame.title.map(OwnedText::from_text),
+                    padding: frame.padding,
+                    spacing: frame.spacing,
+                },
+                Fx::ZERO,
+            ),
         }
     }
 }
@@ -1147,6 +1249,13 @@ impl<A: App> Pass<'_, '_, A> {
             Shape::FixedHeight(fixed) => {
                 self.lay_fixed_height(index, children, constraint, *fixed)?
             }
+            Shape::Frame { padding, .. } => {
+                self.lay_frame(index, children, constraint, *padding)?
+            }
+            Shape::Band(_) => {
+                self.unplaced(index, children)?;
+                Vec::new()
+            }
             Shape::Scroll(axis) => {
                 check_request(mark.request)?;
                 let inner = Constraint::new(
@@ -1167,7 +1276,7 @@ impl<A: App> Pass<'_, '_, A> {
                 self.unplaced(index, children)?;
                 Vec::new()
             }
-            Shape::Empty | Shape::Text { .. } => {
+            Shape::Empty | Shape::Text(_) => {
                 self.unplaced(index, children)?;
                 Vec::new()
             }
@@ -1301,12 +1410,7 @@ impl<A: App> Pass<'_, '_, A> {
         match shape {
             Shape::Empty => Laid::leaf(Size::ZERO, constraint, false),
             Shape::Fixed(size) => Laid::leaf(*size, constraint, true),
-            Shape::Text {
-                text,
-                font,
-                size,
-                color,
-            } => self.text(Text::new(text, *font, *size).color(*color), constraint),
+            Shape::Text(text) => self.text(text.as_text(), constraint),
             Shape::Row(row) => self.lane(placed, constraint, &Lane::row(row)),
             Shape::Column(column) => self.lane(placed, constraint, &Lane::column(column)),
             Shape::Grid(grid) => self.grid(placed, constraint, *grid),
@@ -1334,6 +1438,12 @@ impl<A: App> Pass<'_, '_, A> {
                 )
             }
             Shape::FixedHeight(fixed) => self.fixed_height(placed, constraint, *fixed),
+            Shape::Band(band) => self.band(constraint, *band),
+            Shape::Frame {
+                title,
+                padding,
+                spacing,
+            } => self.frame(placed, constraint, title.as_ref(), *padding, *spacing),
             Shape::Scroll(axis) => {
                 let content = placed.first().map_or(Ok(Size::ZERO), |&index| {
                     self.child(index).map(|content| content.size)
@@ -1839,6 +1949,128 @@ impl<A: App> Pass<'_, '_, A> {
             overflow: constraint.overflow(natural),
             draws: false,
             text: None,
+        })
+    }
+
+    /// Computes a one-dimensional painted [`Band`] under `constraint`.
+    ///
+    /// When the main axis is bounded, the band fills the available span; when
+    /// the main axis is unbounded (for example inside a scrolling container or
+    /// an unconstrained lane), it falls back to the token body line height so
+    /// it stays finite and never expands to [`MAX_LAYOUT_INPUT`].
+    fn band(&self, constraint: Constraint, band: Band) -> Result<Laid, LayoutError> {
+        const UNBOUNDED_THRESHOLD: i32 = MAX_LAYOUT_INPUT.units() / 2;
+        let thickness = self.tokens.size(band.thickness);
+        let max_along = main(constraint.max, band.axis);
+        let along = if max_along.units() >= UNBOUNDED_THRESHOLD {
+            self.tokens
+                .line_height(FontSize::Body)
+                .ok_or(LayoutError::Overflow)?
+        } else {
+            max_along
+        };
+        let natural = size(band.axis, along, thickness)?;
+        Laid::leaf(natural, constraint, true)
+    }
+
+    /// Lays out the children of a [`Frame`] vertically inside its padded width.
+    fn lay_frame(
+        &mut self,
+        index: usize,
+        children: &[WidgetId],
+        constraint: Constraint,
+        padding: Option<Space>,
+    ) -> Result<Vec<usize>, LayoutError> {
+        let padding = self.space(padding);
+        let inner_w = less(constraint.max.width(), add(padding, padding)?);
+        let inner = Constraint::new(
+            Size::ZERO,
+            Size::new(inner_w, MAX_LAYOUT_INPUT).ok_or(LayoutError::Overflow)?,
+        );
+        let mut laid = Vec::with_capacity(children.len());
+        for &child in children {
+            laid.push(self.lay(child, Some(index), inner)?);
+        }
+        Ok(laid)
+    }
+
+    /// Lays out a [`Frame`]'s optional title header and places its children.
+    fn frame(
+        &mut self,
+        placed: &[usize],
+        constraint: Constraint,
+        title: Option<&OwnedText>,
+        padding: Option<Space>,
+        spacing: Option<Space>,
+    ) -> Result<Laid, LayoutError> {
+        let padding = self.space(padding);
+        let both = add(padding, padding)?;
+        let spacing = self.space(spacing);
+        let inner_w = less(constraint.max.width(), both);
+        let mut y = padding;
+        let mut max_w = Fx::ZERO;
+        let mut baseline = None;
+        let mut laid_text = None;
+        if let Some(title) = title {
+            let text = title.as_text();
+            let font = match text.font {
+                Font::Sans => SANS,
+                Font::Mono => MONO,
+            };
+            let style = TextStyle::new(font, self.tokens.font_size(text.size))
+                .map_err(|_| LayoutError::InputOutOfRange)?;
+            self.work.texts += 1;
+            let paragraph = self
+                .fonts
+                .layout(text.text, style, Some(inner_w))
+                .map_err(|_| LayoutError::Overflow)?;
+            let text_size =
+                Size::new(paragraph.width(), paragraph.height()).ok_or(LayoutError::Overflow)?;
+            check_size(text_size)?;
+            max_w = max_w.max(paragraph.width());
+            if let Some(first) = paragraph.lines().first() {
+                baseline = Some(add(first.baseline(), y)?);
+            }
+            y = add(y, paragraph.height())?;
+            laid_text = Some(LaidText {
+                paragraph,
+                color: text.color,
+            });
+            if !placed.is_empty() {
+                y = add(y, spacing)?;
+            }
+        }
+        for (i, &child) in placed.iter().enumerate() {
+            if i > 0 {
+                y = add(y, spacing)?;
+            }
+            let (cw, ch, child_base) = {
+                let child_box = self.child(child)?;
+                (
+                    child_box.size.width(),
+                    child_box.size.height(),
+                    child_box.baseline,
+                )
+            };
+            self.place(child, Point::new(padding, y))?;
+            max_w = max_w.max(cw);
+            if baseline.is_none()
+                && let Some(cb) = child_base
+            {
+                baseline = Some(add(cb, y)?);
+            }
+            y = add(y, ch)?;
+        }
+        let natural_w = add(max_w, both)?;
+        let natural_h = add(y, padding)?;
+        let natural = Size::new(natural_w, natural_h).ok_or(LayoutError::Overflow)?;
+        Ok(Laid {
+            size: constraint.clamp(natural)?,
+            baseline,
+            scroll: Point::default(),
+            overflow: constraint.overflow(natural),
+            draws: true,
+            text: laid_text,
         })
     }
 }

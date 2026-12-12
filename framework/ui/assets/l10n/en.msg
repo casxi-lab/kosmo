@@ -1,0 +1,19 @@
+# Built-in English message catalog.
+calc.window_title = Calculator
+calc.history_title = History
+calc.input_label = Input
+calc.result_label = Result
+calc.result_stale = Stale
+calc.history_count = {count|one:1 entry|other:{count} entries}
+calc.status_running = Running
+calc.status_cancelled = Cancelled
+cmd.evaluate = Evaluate
+cmd.cancel = Cancel
+cmd.undo = Undo
+cmd.redo = Redo
+dialog.ok = OK
+dialog.close = Close
+progress.percent = {percent}%
+progress.step = Step {current} of {total}
+shell.stop = Stop
+shell.switch = Switch

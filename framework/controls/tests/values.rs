@@ -4,11 +4,17 @@
 
 mod support;
 
-use kosmo_controls::{FixedBox, Flex, Grid, Label, List, ListItem, ScrollView, Stack};
+use kosmo_controls::{
+    Button, FixedBox, Flex, Grid, GroupBox, Label, List, ListItem, ProgressIndicator, ScrollView,
+    Separator, Stack,
+};
 use kosmo_render::{Color, Command};
 use kosmo_text::FontSet;
 use kosmo_types::{Fx, Point, Size};
-use kosmo_ui::{Axis, ColorToken, Font, FontSize, Space, TOKENS, View};
+use kosmo_ui::{
+    Appearance, Axis, ColorToken, ContrastMode, Font, FontSize, FontTier, SizeToken, Space, TOKENS,
+    Tokens, View,
+};
 use support::{Checked, HEIGHT, Piece, Ran, WIDTH, font_set, node};
 
 /// The labels "1+2" and "= 3" in `stack`.
@@ -168,5 +174,214 @@ fn flex_and_fixed_box_bound_vertical_scroll_views_for_independent_scrolling() ->
     // 100 px - 4 px gap = 96 px -> 32 px and 64 px; second column starts at 36 px.
     assert_eq!(boxes[1].position.x, support::px(0));
     assert_eq!(boxes[2].position.x, support::px(36));
+    Ok(())
+}
+
+#[test]
+fn new_controls_consume_contrast_and_font_tier_tokens_without_paint_errors() -> Checked {
+    let mut fonts = font_set()?;
+    for contrast in [ContrastMode::Standard, ContrastMode::HighContrast] {
+        for tier in FontTier::ALL {
+            let tokens = Tokens::for_appearance(Appearance::new(contrast, tier));
+            let view = node(
+                0,
+                Piece::Stack(Stack::column().spacing(Space::S).padding(Space::S)),
+            )
+            .child(
+                node(0, Piece::GroupBox(GroupBox::new("Actions")))
+                    .child(node(
+                        0,
+                        Piece::Button(Button::new("OK").default_action().focused(true)),
+                    ))
+                    .child(node(1, Piece::Button(Button::new("Cancel").cancel())))
+                    .child(node(
+                        2,
+                        Piece::Button(Button::new("Disabled").disabled(true)),
+                    )),
+            )
+            .child(node(1, Piece::Separator(Separator::horizontal())))
+            .child(
+                node(2, Piece::Stack(Stack::row().spacing(Space::S)))
+                    .child(node(0, Piece::Label(Label::new("Left"))))
+                    .child(node(1, Piece::Separator(Separator::vertical())))
+                    .child(node(2, Piece::Label(Label::new("Right")))),
+            )
+            .child(node(
+                3,
+                Piece::Progress(ProgressIndicator::steps("Step", 2, 5)),
+            ))
+            .child(node(
+                4,
+                Piece::Progress(ProgressIndicator::indeterminate("Running", 40)),
+            ));
+            let (ran, output) =
+                Ran::first_with_tokens(view, 320, 400, tokens, Vec::new(), &mut fonts)?;
+            assert!(
+                output.paint_errors.is_empty(),
+                "{contrast:?}/{tier:?} paint errors: {:?}",
+                output.paint_errors
+            );
+            let boxes = ran.laid()?.boxes();
+            assert_eq!(
+                boxes[0].overflow,
+                kosmo_ui::Overflow::default(),
+                "{contrast:?}/{tier:?} root overflowed: {:?}",
+                boxes[0].overflow
+            );
+            let sep_box = boxes
+                .iter()
+                .find(|b| b.kind.name() == "separator")
+                .ok_or("missing separator")?;
+            assert_eq!(
+                sep_box.size.height(),
+                tokens.size(SizeToken::SeparatorThickness)
+            );
+            let prog_boxes: Vec<_> = boxes
+                .iter()
+                .filter(|b| b.kind.name() == "progress-indicator")
+                .collect();
+            assert_eq!(prog_boxes.len(), 2);
+            for prog_box in prog_boxes {
+                assert_eq!(
+                    prog_box.size.height(),
+                    tokens.size(SizeToken::ProgressHeight)
+                );
+                assert!(
+                    prog_box
+                        .position
+                        .y
+                        .checked_add(prog_box.size.height())
+                        .ok_or("y overflow")?
+                        <= support::px(400),
+                    "{contrast:?}/{tier:?} progress indicator pushed offscreen at y={:?}",
+                    prog_box.position.y
+                );
+            }
+            let [(_, frame, _)] = output.frames.as_slice() else {
+                return Err(format!(
+                    "{contrast:?}/{tier:?} expected 1 frame, got {}",
+                    output.frames.len()
+                ));
+            };
+            let drawn = frame.commands();
+            assert!(
+                drawn.len() > 20,
+                "{contrast:?}/{tier:?} expected all controls to emit draw commands, got {}",
+                drawn.len()
+            );
+        }
+    }
+    // Vertical separator inside an unbounded row takes SeparatorThickness width
+    // and finite body-line-height length without overflowing.
+    let vertical = node(0, Piece::Stack(Stack::row()))
+        .child(node(0, Piece::Label(Label::new("L"))))
+        .child(node(1, Piece::Separator(Separator::vertical())))
+        .child(node(2, Piece::Label(Label::new("R"))));
+    let hc = Tokens::for_appearance(Appearance::new(
+        ContrastMode::HighContrast,
+        FontTier::Standard,
+    ));
+    let (ran, output) = Ran::first_with_tokens(vertical, 120, 40, hc, Vec::new(), &mut fonts)?;
+    assert!(output.paint_errors.is_empty());
+    assert_eq!(
+        ran.laid()?.boxes()[0].overflow,
+        kosmo_ui::Overflow::default()
+    );
+    assert_eq!(
+        ran.laid()?.boxes()[2].size.width(),
+        hc.size(SizeToken::SeparatorThickness)
+    );
+    Ok(())
+}
+
+#[test]
+fn button_states_and_focused_default_produce_distinct_frames() -> Checked {
+    let mut fonts = font_set()?;
+    let variants = [
+        ("standard", Button::new("Apply")),
+        ("default", Button::new("Apply").default_action()),
+        ("cancel", Button::new("Apply").cancel()),
+        ("disabled", Button::new("Apply").disabled(true)),
+        ("focused-standard", Button::new("Apply").focused(true)),
+        (
+            "focused-default",
+            Button::new("Apply").default_action().focused(true),
+        ),
+    ];
+
+    let std_tokens =
+        Tokens::for_appearance(Appearance::new(ContrastMode::Standard, FontTier::Standard));
+    let mut rendered: Vec<(&str, Vec<u8>)> = Vec::new();
+    for (name, button) in &variants {
+        let view = node(0, Piece::Button(button.clone()));
+        let (_, output) =
+            Ran::first_with_tokens(view, 100, 40, std_tokens, Vec::new(), &mut fonts)?;
+        assert!(output.paint_errors.is_empty());
+        let pixels = support::draw(&output, 100, 40, &mut fonts)?;
+        for (other_name, other_pixels) in &rendered {
+            assert_ne!(
+                &pixels, other_pixels,
+                "button states {name} and {other_name} rendered identically in Standard mode"
+            );
+        }
+        rendered.push((name, pixels));
+    }
+
+    // Focused vs unfocused Default button must remain visually distinct in both
+    // Standard and HighContrast modes.
+    for contrast in [ContrastMode::Standard, ContrastMode::HighContrast] {
+        let tokens = Tokens::for_appearance(Appearance::new(contrast, FontTier::Standard));
+        let (_, out1) = Ran::first_with_tokens(
+            node(0, Piece::Button(Button::new("OK").default_action())),
+            80,
+            40,
+            tokens,
+            Vec::new(),
+            &mut fonts,
+        )?;
+        let (_, out2) = Ran::first_with_tokens(
+            node(
+                0,
+                Piece::Button(Button::new("OK").default_action().focused(true)),
+            ),
+            80,
+            40,
+            tokens,
+            Vec::new(),
+            &mut fonts,
+        )?;
+        assert!(out1.paint_errors.is_empty() && out2.paint_errors.is_empty());
+        assert_ne!(
+            support::draw(&out1, 80, 40, &mut fonts)?,
+            support::draw(&out2, 80, 40, &mut fonts)?,
+            "focused and unfocused Default buttons rendered identically under {contrast:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn progress_indicator_clamps_boundary_values_without_errors() -> Checked {
+    let mut fonts = font_set()?;
+    let cases = [
+        ProgressIndicator::determinate("Zero", 0),
+        ProgressIndicator::determinate("Full", 100),
+        ProgressIndicator::determinate("Over", 250),
+        ProgressIndicator::steps("ZeroTotal", 0, 0),
+        ProgressIndicator::steps("OverSteps", 9, 4),
+        ProgressIndicator::indeterminate("PhaseStart", 0),
+        ProgressIndicator::indeterminate("PhaseEnd", 100),
+        ProgressIndicator::indeterminate("PhaseOver", 250),
+    ];
+    for indicator in cases {
+        let view = node(0, Piece::Progress(indicator));
+        let (ran, output) = Ran::first(view, 120, 20, Vec::new(), &mut fonts)?;
+        assert!(output.paint_errors.is_empty());
+        assert_eq!(
+            ran.laid()?.boxes()[0].overflow,
+            kosmo_ui::Overflow::default()
+        );
+        let _ = support::draw(&output, 120, 20, &mut fonts)?;
+    }
     Ok(())
 }

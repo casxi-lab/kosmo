@@ -1,6 +1,7 @@
-//! The basic controls of kosmo's framework: [`Label`], [`List`] with its
-//! [`ListItem`]s, [`ScrollView`], [`Stack`], [`Grid`], [`Flex`] and
-//! [`FixedBox`].
+//! The basic controls of kosmo's framework: [`Button`], [`FixedBox`],
+//! [`Flex`], [`Grid`], [`GroupBox`], [`Label`], [`List`] with its
+//! [`ListItem`]s, [`ProgressIndicator`], [`ScrollView`], [`Separator`] and
+//! [`Stack`].
 //!
 //! Each control is a value that an application's view gives, built with a
 //! constructor and builder methods, and implements `kosmo_ui::Control` for
@@ -15,20 +16,26 @@
 //!
 //! | Control | Kind | Layout node | Accessibility node |
 //! | --- | --- | --- | --- |
+//! | [`Button`] | `button` | A padded painted frame over its label | `Role::Button`, named by its label (with disabled state) |
+//! | [`FixedBox`] | `fixed-box` | A token-derived fixed-height container over its first child | `Role::GenericContainer`, without a name |
+//! | [`Flex`] | `flex` | A main-axis flex container of fixed and weighted children | `Role::GenericContainer`, without a name |
+//! | [`Grid`] | `grid` | A weighted multi-column grid of its children | `Role::Grid`, optionally named |
+//! | [`GroupBox`] | `group-box` | A titled, bordered painted frame over its children | `Role::Group`, named by its title |
 //! | [`Label`] | `label` | A text leaf | `Role::Label`, named by its text |
 //! | [`List`] | `list` | A column of its children | `Role::List`, named by its name |
 //! | [`ListItem`] | `list-item` | A text leaf in Fira Sans at `FontSize::Body` | `Role::ListItem`, named by its text |
+//! | [`ProgressIndicator`] | `progress-indicator` | A horizontal painted band sized by `SizeToken::ProgressHeight` | `Role::ProgressIndicator`, named (with numeric bounds when determinate) |
 //! | [`ScrollView`] | `scroll` | A scroll container over its first child | `Role::ScrollView`, named by its name |
+//! | [`Separator`] | `separator` | A painted band sized by `SizeToken::SeparatorThickness` | `Role::Splitter`, without a name |
 //! | [`Stack`] | `stack` | A row or a column of its children | `Role::GenericContainer`, without a name |
-//! | [`Grid`] | `grid` | A weighted multi-column grid of its children | `Role::Grid`, optionally named |
-//! | [`Flex`] | `flex` | A main-axis flex container of fixed and weighted children | `Role::GenericContainer`, without a name |
-//! | [`FixedBox`] | `fixed-box` | A token-derived fixed-height container over its first child | `Role::GenericContainer`, without a name |
 //!
 //! The roles of the label, the scroll view and the stack, and the names of
 //! the label and the list item, are the default that the accessibility
 //! pass gives their layout nodes; the other parts are written by the
-//! controls' accessibility entries. A label and a list item draw their
-//! laid-out text in its colour token; the other controls draw nothing
+//! controls' accessibility entries. [`Label`] and [`ListItem`] draw their
+//! laid-out text in its colour token, while [`Button`], [`GroupBox`],
+//! [`ProgressIndicator`] and [`Separator`] draw their token-driven surfaces,
+//! borders, fills and headers; the pure layout containers draw nothing
 //! themselves, and their children draw themselves.
 //!
 //! ```
@@ -131,20 +138,28 @@
 
 #![forbid(unsafe_code)]
 
+mod button;
 mod fixed_box;
 mod flex;
 mod grid;
+mod group_box;
 mod label;
 mod list;
+mod progress;
 mod scroll;
+mod separator;
 mod stack;
 
+pub use button::{Button, ButtonKind};
 pub use fixed_box::FixedBox;
 pub use flex::Flex;
 pub use grid::Grid;
+pub use group_box::GroupBox;
 pub use label::Label;
 pub use list::{List, ListItem};
+pub use progress::{ProgressIndicator, ProgressValue};
 pub use scroll::ScrollView;
+pub use separator::Separator;
 pub use stack::Stack;
 
 use kosmo_types::{Fx, Point};
