@@ -775,10 +775,16 @@ fn provider_exit_preserves_sealed_snapshot_refunds_quota_and_isolates_peers() {
     // and denies subsequent revocation by the exited session.
     assert_eq!(
         core.step(set_input(3, Some(3), 6, 6, &["text/plain"], b"")),
-        Outcome::Accepted(vec![Output::SnapshotStored {
-            version: SnapshotVersion::new(3),
-            charged_bytes: 0,
-        }])
+        Outcome::Accepted(vec![
+            Output::QuotaDelta {
+                session: SessionKey::new(2),
+                delta_bytes: -3,
+            },
+            Output::SnapshotStored {
+                version: SnapshotVersion::new(3),
+                charged_bytes: 0,
+            },
+        ])
     );
     assert_eq!(
         core.step(Input::ProviderExit {
