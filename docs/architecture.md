@@ -2852,9 +2852,9 @@ cores (`kosmo-scene`, `kosmo-focus`, and `kosmo-surface`) plus the tier A outer
 modules of `kosmo-server` (sessions and roles, the part of request dispatch
 that drives core transitions, global-key wiring, and the copy entry for client
 buffers). Release 0.2 expands this trusted base to nine modules by adding three
-planned layer D1 pure cores (`kosmo-clipboard`, `kosmo-indicator`, and
-`kosmo-capture`) and listing `Trusted presentation` separately as a tier A
-outer module of `kosmo-server`. The trusted base holds only these.
+layer D1 pure cores (`kosmo-clipboard`, `kosmo-indicator`, and `kosmo-capture`)
+and listing `Trusted presentation` separately as a tier A outer module of
+`kosmo-server`. The trusted base holds only these.
 
 | Module | Tier | Crate |
 | --- | --- | --- |
@@ -2865,7 +2865,7 @@ outer module of `kosmo-server`. The trusted base holds only these.
 | Focus routing, focus generation, the foreground session, the reserved key table and the server's part of global keys | A, pure core | `kosmo-focus` |
 | Wiring of global keys: stop requests through the stop-request port, switch reports through the shell extension | A, outer layer | `kosmo-server` |
 | Copy entry for client buffers: shared memory is read only through the copy function that it calls | A, outer layer | `kosmo-server`, calling the transport's copy function |
-| Clipboard mediation: eager immutable snapshot sealing, focus and fresh-serial gating, quota accounting, and restricted-mode clearing (planned for 0.2) | A, pure core + outer mediator | `kosmo-clipboard` (planned, layer D1) and `kosmo-server` |
+| Clipboard mediation: eager immutable snapshot sealing, focus and fresh-serial gating, quota accounting, and restricted-mode clearing | A, pure core + outer mediator | `kosmo-clipboard` (layer D1 pure core) and `kosmo-server` (outer mediator planned for 0.2) |
 | Trusted indicator: pure logical state and deterministic draw plans for the reserved area (planned for 0.2) | A, pure core | `kosmo-indicator` (planned, layer D1) |
 | Screenshot authorization: role and expiry checks, uncapturable substitution, capture-indicator coupling, and release-build zero roles (planned for 0.2) | A, pure core + test-build outer harness | `kosmo-capture` (planned, layer D1) and `kosmo-server` |
 | Trusted presentation: last-pass software blitting of pre-generated checked-in bitmaps into the reserved area (planned for 0.2) | A, outer layer | A module of `kosmo-server` |
@@ -2891,11 +2891,11 @@ outer module of `kosmo-server`. The trusted base holds only these.
   to the layout step's pure-core checks. Quota counts are kept in the pure core
   that holds the objects: surfaces, buffers and buffer bytes in `kosmo-surface`,
   views in `kosmo-scene`.
-- Release 0.2 adds the three planned layer D1 tier A pure cores
+- Release 0.2 adds the three layer D1 tier A pure cores
   (`kosmo-clipboard`, `kosmo-indicator`, and `kosmo-capture`) and the
-  separately listed `kosmo-server` tier A outer `Trusted presentation` module,
-  expanding the trusted module list from 0.1's five modules to nine; tier B
-  adds frame scheduling, presentation feedback, output management, and
+  separately listed `kosmo-server` tier A outer `Trusted presentation` module
+  (planned), expanding the trusted module list from 0.1's five modules to nine;
+  tier B adds frame scheduling, presentation feedback, output management, and
   reconnection.
 
 The first release (0.1) has five trusted modules, which remain unchanged in 0.2:
@@ -3052,7 +3052,7 @@ The focus generation:
 #### Pure-core rules
 
 These rules hold for `kosmo-scene`, `kosmo-focus` and `kosmo-surface`, and for
-the three planned 0.2 layer D1 trusted pure cores (`kosmo-clipboard`,
+the three 0.2 layer D1 trusted pure cores (`kosmo-clipboard`,
 `kosmo-indicator`, and `kosmo-capture`), as well as any later trusted pure
 cores of the same layer. Detailed states, inputs, outputs, invariants, and
 outer-layer boundaries for the three 0.2 pure cores (eager snapshot sealing on
@@ -4551,6 +4551,7 @@ A component is a unit with its own role, contract and level.
 | View tree and stacking order | `kosmo-scene` | Trusted-core pure core | A1 | [View tree](features/display/view-tree.md); tests in `display/scene/src/` and `display/scene/tests/`; bounded exhaustive enumeration `planned` |
 | Focus routing and focus generation (with the server part of the stop key's short press) | `kosmo-focus` | Trusted-core pure core | A1 | [Focus routing](features/display/focus.md); the examples of the crate documentation in `display/focus/src/`, tests in `display/focus/tests/`, and the bounded exhaustive enumeration in `display/focus/tests/exhaustive/` with its frozen vectors in `display/focus/tests/vectors/` |
 | Surface and buffer lifecycle | `kosmo-surface` | Trusted-core pure core | A1 | [Surface and buffer lifecycle](features/display/surface.md); the examples of the crate documentation in `display/surface/src/`, tests in `display/surface/tests/`, and the bounded exhaustive enumeration in `display/surface/tests/exhaustive/` with its frozen vectors in `display/surface/tests/vectors/` |
+| Clipboard mediation | `kosmo-clipboard` | Trusted-core pure core | A1 | [Clipboard mediation](features/display/clipboard.md); the examples of the crate documentation in `display/clipboard/src/`, tests in `display/clipboard/tests/`, and the bounded exhaustive enumeration in `display/clipboard/tests/exhaustive/` with its frozen vectors in `display/clipboard/tests/vectors/` |
 | Software compositing | `kosmo-compositor` | Presentation | A0 | [Software compositing](features/display/compositor.md); the example of the crate documentation in `display/compositor/src/lib.rs`, unit tests in `display/compositor/src/`, integration and differential tests in `display/compositor/tests/`, and the 10 pixel goldens in `display/compositor/tests/golden/` |
 | Session and device ports | `kosmo-server` | Port | A1, with fuzz tests of inbound messages | [Display server](features/display/server.md); unit tests in `display/server/src/`, session, port conformance, loop and handover tests in `display/server/tests/` (`d1_sessions.rs`, `d3_port_conformance.rs`, `d3_loop_and_handover.rs`), and fixed-seed inbound fuzz tests in `display/server/tests/d3_inbound_fuzz.rs` |
 | Input pipeline and key maps | `kosmo-server` (module) | Server module | A0 | [Display server](features/display/server.md#input-pipeline-and-key-maps); unit tests in `display/server/src/keymap.rs` and input pipeline tests in `display/server/tests/d2_input.rs` |
