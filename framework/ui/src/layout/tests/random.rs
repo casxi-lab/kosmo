@@ -213,7 +213,11 @@ fn tree(rng: &mut SplitMix64) -> Vec<Draft> {
                     && match draft.part {
                         Part::Row(_) | Part::Column(_) => true,
                         Part::Scroll(..) => draft.children.is_empty(),
-                        Part::Text(..) | Part::Fixed(_) => false,
+                        Part::Text(..)
+                        | Part::Fixed(_)
+                        | Part::Grid(_)
+                        | Part::Flex { .. }
+                        | Part::FixedHeight(_) => false,
                     }
             })
             .collect();
@@ -427,6 +431,9 @@ fn check(tree: &LayoutTree, parts: &[&Part]) -> Result<(), String> {
                 }
                 None => Err("no paragraph".to_string()),
             },
+            Part::Grid(_) | Part::Flex { .. } | Part::FixedHeight(_) => {
+                Err("unexpected container in legacy random suite".to_string())
+            }
         };
         checked.map_err(|why| format!("box {index}: {why}"))?;
     }

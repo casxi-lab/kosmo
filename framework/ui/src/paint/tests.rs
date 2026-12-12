@@ -387,6 +387,7 @@ fn the_check_compares_values_not_where_they_come_from() {
     );
     let other = Tokens {
         accent: Color::opaque(0xC0, 0, 0),
+        focus_ring: Color::opaque(0xC0, 0, 0),
         ..TOKENS
     };
     assert_eq!(

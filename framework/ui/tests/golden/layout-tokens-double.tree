@@ -1,0 +1,10 @@
+layout-tree 1
+0 parent - kind "column" key 0 min 30720 17920 max 30720 17920 at 0 0 size 30720 17920 baseline 3896 scroll 0 0 overflow none draws no
+1 parent 0 kind "label" key 0 min 0 0 max 28672 16777216 at 1024 1024 size 8718 3686 baseline 2872 scroll 0 0 overflow none draws yes
+2 parent 0 kind "row" key 1 min 0 0 max 28672 16777216 at 1024 5222 size 12091 2458 baseline 1915 scroll 0 0 overflow none draws no
+3 parent 2 kind "label" key 0 min 0 0 max 16777216 16777216 at 0 0 size 8602 2458 baseline 1915 scroll 0 0 overflow none draws yes
+4 parent 2 kind "label" key 1 min 0 0 max 16777216 16777216 at 8730 479 size 3361 1843 baseline 1436 scroll 0 0 overflow none draws yes
+5 parent 0 kind "rule" key 2 min 0 0 max 28672 16777216 at 1024 8192 size 13312 128 baseline - scroll 0 0 overflow none draws yes
+6 parent 0 kind "row" key 3 min 0 0 max 28672 16777216 at 1024 8832 size 19931 2458 baseline 1915 scroll 0 0 overflow none draws no
+7 parent 6 kind "label" key 0 min 0 0 max 16777216 16777216 at 0 0 size 5134 2458 baseline 1915 scroll 0 0 overflow none draws yes
+8 parent 6 kind "label" key 1 min 0 0 max 16777216 16777216 at 5390 0 size 14541 2458 baseline 1915 scroll 0 0 overflow none draws yes

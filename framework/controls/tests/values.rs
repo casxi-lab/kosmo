@@ -4,11 +4,11 @@
 
 mod support;
 
-use kosmo_controls::{Label, List, ListItem, Stack};
+use kosmo_controls::{FixedBox, Flex, Grid, Label, List, ListItem, ScrollView, Stack};
 use kosmo_render::{Color, Command};
 use kosmo_text::FontSet;
 use kosmo_types::{Fx, Point, Size};
-use kosmo_ui::{ColorToken, Font, FontSize, Space, TOKENS, View};
+use kosmo_ui::{Axis, ColorToken, Font, FontSize, Space, TOKENS, View};
 use support::{Checked, HEIGHT, Piece, Ran, WIDTH, font_set, node};
 
 /// The labels "1+2" and "= 3" in `stack`.
@@ -120,5 +120,53 @@ fn a_stack_or_a_list_without_spacing_or_padding_places_its_children_edge_to_edge
         ran.laid()?.boxes()[2].position,
         Point::new(Fx::ZERO, Fx::from_units(1_229))
     );
+    Ok(())
+}
+
+#[test]
+fn flex_and_fixed_box_bound_vertical_scroll_views_for_independent_scrolling() -> Checked {
+    let mut fonts = font_set()?;
+    // Under a vertical Flex, the weighted ScrollView gets the remaining height and scrolls.
+    let scroll = ScrollView::new(Axis::Y, "History").request(support::px(24));
+    let flex_view = node(
+        0,
+        Piece::Flex(Flex::column().weights([0, 1]).spacing(Space::S)),
+    )
+    .child(node(0, Piece::Label(Label::new("Header"))))
+    .child(node(1, Piece::Scroll(scroll)).child(support::history(&support::SIX)));
+    let (ran, _) = Ran::first(flex_view, 120, 80, Vec::new(), &mut fonts)?;
+    let scroll_id = ran.control(&[1])?;
+    let scroll_state = ran
+        .runtime
+        .tree()
+        .state(scroll_id)
+        .ok_or("missing scroll state")?;
+    assert_eq!(scroll_state.offset(), support::px(24));
+
+    // Under a Stack::column, FixedBox bounds the nested ScrollView so it scrolls.
+    let fixed_view = node(0, Piece::Stack(Stack::column().spacing(Space::S)))
+        .child(node(0, Piece::Label(Label::new("Header"))))
+        .child(
+            node(1, Piece::FixedBox(FixedBox::lines(FontSize::Body, 2)))
+                .child(support::scrolled_history(support::px(16))),
+        );
+    let (ran, _) = Ran::first(fixed_view, 120, 120, Vec::new(), &mut fonts)?;
+    let scroll_id = ran.control(&[1, 0])?;
+    let scroll_state = ran
+        .runtime
+        .tree()
+        .state(scroll_id)
+        .ok_or("missing scroll state")?;
+    assert_eq!(scroll_state.offset(), support::px(16));
+
+    // Grid aligns columns across weighted tracks.
+    let grid_view = node(0, Piece::Grid(Grid::weighted(&[1, 2]).col_gap(Space::S)))
+        .child(node(0, Piece::Label(Label::new("a"))))
+        .child(node(1, Piece::Label(Label::new("b"))));
+    let (ran, _) = Ran::first(grid_view, 100, 40, Vec::new(), &mut fonts)?;
+    let boxes = ran.laid()?.boxes();
+    // 100 px - 4 px gap = 96 px -> 32 px and 64 px; second column starts at 36 px.
+    assert_eq!(boxes[1].position.x, support::px(0));
+    assert_eq!(boxes[2].position.x, support::px(36));
     Ok(())
 }
