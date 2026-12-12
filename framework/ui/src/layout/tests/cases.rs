@@ -212,11 +212,62 @@ pub fn baseline_lines() -> Case {
     }
 }
 
+pub fn grid_weighted() -> Case {
+    Case {
+        constraint: constraint(0, 0, 200, 120),
+        spec: grid(
+            Grid::weighted(&[1, 2])
+                .col_gap(Space::S)
+                .row_gap(Space::Xs)
+                .padding(Space::M),
+            vec![
+                text("1+2", Font::Mono, FontSize::Body),
+                text("3", Font::Sans, FontSize::Body),
+                text("2*3", Font::Mono, FontSize::Body),
+                text("6", Font::Sans, FontSize::Body),
+            ],
+        ),
+    }
+}
+
+pub fn flex_scroll() -> Case {
+    Case {
+        constraint: constraint(100, 80, 100, 80),
+        spec: flex(
+            Axis::Y,
+            vec![0, 1],
+            Some(Space::S),
+            None,
+            Align::Start,
+            vec![
+                fixed(100, 20),
+                scroll(Axis::Y, 24, column(Column::new(), vec![fixed(100, 20); 6])),
+            ],
+        ),
+    }
+}
+
+pub fn fixed_height_scroll() -> Case {
+    Case {
+        constraint: constraint(0, 0, 120, 120),
+        spec: column(
+            Column::new().spacing(Space::S),
+            vec![
+                fixed(100, 12),
+                fixed_height(
+                    FixedHeight::lines(FontSize::Body, 2),
+                    scroll(Axis::Y, 16, column(Column::new(), vec![fixed(100, 20); 6])),
+                ),
+            ],
+        ),
+    }
+}
+
 /// A case with the name of its golden.
 pub type Named = (&'static str, fn() -> Case);
 
 /// Every case, with the name of its golden.
-pub const CASES: [Named; 18] = [
+pub const CASES: [Named; 21] = [
     ("layout-row-spacing", row_spacing),
     ("layout-row-cross", row_cross),
     ("layout-row-padding", row_padding),
@@ -235,4 +286,7 @@ pub const CASES: [Named; 18] = [
     ("layout-baseline-box", baseline_box),
     ("layout-baseline-nested", baseline_nested),
     ("layout-baseline-lines", baseline_lines),
+    ("layout-grid", grid_weighted),
+    ("layout-flex", flex_scroll),
+    ("layout-fixed-height", fixed_height_scroll),
 ];

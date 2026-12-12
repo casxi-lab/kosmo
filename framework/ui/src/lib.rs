@@ -213,8 +213,9 @@ pub use command::{
 pub use focus::{Event, Stamp, SurfaceId};
 pub use hit::{LayoutBox, LayoutError, LayoutResult, hit_test};
 pub use layout::{
-    Align, Axis, Column, Constraint, Font, LaidText, LayoutTree, MAX_LAYOUT_INPUT, Node, Overflow,
-    Row, RowAlign, Scroll, Text, TreeBox, layout,
+    Align, Axis, Column, Constraint, FixedHeight, Flex, Font, Grid, HeightSpec, LaidText,
+    LayoutTree, MAX_GRID_COLUMNS, MAX_LAYOUT_INPUT, Node, Overflow, Row, RowAlign, Scroll, Text,
+    TreeBox, layout,
 };
 pub use paint::{PaintError, paint};
 pub use port::{Effect, JobPort, Receipt, execute};
@@ -223,7 +224,10 @@ pub use round::{Counts, Input, LayoutInput, Output, Round, Runtime, ViewPass};
 pub use shell::{ExitReason, ExitStatus, RoundEnd, Shell, ShellError, run};
 pub use slot::{Delivered, ResultSlot, Shown, Tagged};
 pub use timer::{TIMER_CAPACITY, TimerLabel};
-pub use tokens::{ColorToken, FontSize, Space, TOKENS, Tokens};
+pub use tokens::{
+    Appearance, ColorToken, ContrastMode, FontSize, FontTier, SizeToken, Space, TOKENS, Tokens,
+    contrast_ratio, relative_luminance,
+};
 pub use tree::{Key, Kind, MAX_DEPTH, MAX_WIDGETS, RebuildError, Tree, View, WidgetId};
 pub use undo::{
     DEFAULT_UNDO_DEPTH, EditKind, UNDO_GROUP_WINDOW_NS, UndoEntry, UndoOutcome, UndoStack,

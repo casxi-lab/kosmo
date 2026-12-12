@@ -98,3 +98,30 @@ fn a_stack_is_a_generic_container_without_a_name() -> Checked {
     assert_eq!(node.label(), None);
     Ok(())
 }
+
+#[test]
+fn a_grid_is_a_grid_named_by_its_name() -> Checked {
+    let (ran, update) = first_update("grid")?;
+    let node = node_of(&update, ran.control(&[])?)?;
+    assert_eq!(node.role(), Role::Grid);
+    assert_eq!(node.label(), Some("History"));
+    Ok(())
+}
+
+#[test]
+fn a_flex_is_a_generic_container_without_a_name() -> Checked {
+    let (ran, update) = first_update("flex")?;
+    let node = node_of(&update, ran.control(&[])?)?;
+    assert_eq!(node.role(), Role::GenericContainer);
+    assert_eq!(node.label(), None);
+    Ok(())
+}
+
+#[test]
+fn a_fixed_box_is_a_generic_container_without_a_name() -> Checked {
+    let (ran, update) = first_update("fixed-box")?;
+    let node = node_of(&update, ran.control(&[1])?)?;
+    assert_eq!(node.role(), Role::GenericContainer);
+    assert_eq!(node.label(), None);
+    Ok(())
+}

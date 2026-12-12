@@ -173,7 +173,7 @@ fn report(path: &str, line: usize, item: &str, problems: &mut Problems) {
 
 /// The attribute brackets at `at`, after `#` or `#!`, and the index after
 /// them.
-fn attribute_at(trees: &[TokenTree], at: usize) -> Option<(&Group, usize)> {
+pub(super) fn attribute_at(trees: &[TokenTree], at: usize) -> Option<(&Group, usize)> {
     if !is_punct(trees.get(at), '#') {
         return None;
     }
@@ -188,7 +188,7 @@ fn attribute_at(trees: &[TokenTree], at: usize) -> Option<(&Group, usize)> {
 
 /// Whether the attribute `attribute` makes what it stands on test code:
 /// `test`, or `cfg` with a condition that names `test` outside `not(...)`.
-fn is_test_attribute(attribute: &Group) -> bool {
+pub(super) fn is_test_attribute(attribute: &Group) -> bool {
     let inner: Vec<TokenTree> = attribute.stream().into_iter().collect();
     match inner.as_slice() {
         [TokenTree::Ident(test)] => test == "test",
@@ -222,7 +222,7 @@ fn end_line(tree: &TokenTree) -> usize {
 /// The lines of the test items in `stream`, at any depth, from the first
 /// attribute of each to its end. An inner test attribute, as
 /// `#![cfg(test)]`, makes all of `stream` test code.
-fn test_lines(stream: TokenStream, found: &mut Vec<(usize, usize)>) {
+pub(super) fn test_lines(stream: TokenStream, found: &mut Vec<(usize, usize)>) {
     let trees: Vec<TokenTree> = stream.into_iter().collect();
     let mut at = 0;
     while at < trees.len() {
@@ -252,7 +252,7 @@ fn test_lines(stream: TokenStream, found: &mut Vec<(usize, usize)>) {
 /// statement, for an item of [`BRACED`] or a macro call, the first
 /// `{ ... }` outside angle brackets, and otherwise a `,` outside angle
 /// brackets; or the last token of `trees`.
-fn item_end(trees: &[TokenTree], mut at: usize) -> usize {
+pub(super) fn item_end(trees: &[TokenTree], mut at: usize) -> usize {
     while let Some((_, after)) = attribute_at(trees, at) {
         at = after;
     }

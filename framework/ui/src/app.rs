@@ -10,7 +10,7 @@ use crate::layout::{LaidText, Node};
 use crate::paint::PaintError;
 use crate::port::{Effect, JobPort};
 use crate::timer::{Requester, TimerLabel, TimerRequest};
-use crate::tokens::{ColorToken, Tokens};
+use crate::tokens::{ColorToken, FontSize, SizeToken, Space, Tokens};
 use crate::tree::{Kind, View, WidgetId};
 
 /// The request type of an application's execution port.
@@ -571,6 +571,21 @@ impl<'a, S> DrawContext<'a, S> {
     /// tokens that the drawing pass checks the commands against.
     pub fn color(&self, token: ColorToken) -> Color {
         self.canvas.tokens.color(token)
+    }
+
+    /// The spacing value of `token` in the round's table of design tokens.
+    pub fn space(&self, token: Space) -> Fx {
+        self.canvas.tokens.space(token)
+    }
+
+    /// The size value of `token` in the round's table of design tokens.
+    pub fn size_token(&self, token: SizeToken) -> Fx {
+        self.canvas.tokens.size(token)
+    }
+
+    /// The font size value of `token` in the round's table of design tokens.
+    pub fn font_size(&self, token: FontSize) -> Fx {
+        self.canvas.tokens.font_size(token)
     }
 
     /// Appends `command` to the display list, relative to the control's box:

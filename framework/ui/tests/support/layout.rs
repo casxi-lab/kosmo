@@ -9,9 +9,9 @@
 use kosmo_text::FontSet;
 use kosmo_types::{Fx, MonoTime, Size};
 use kosmo_ui::{
-    Align, App, Axis, ColorToken, Column, Constraint, Control, DrawContext, Font, FontSize, Input,
-    JobPort, Key, Kind, LayoutTree, Message, Node, Out, Row, RowAlign, Runtime, Scroll, Space,
-    TOKENS, Text, View, ViewPass, layout,
+    Align, App, Axis, ColorToken, Column, Constraint, Control, DrawContext, FixedHeight, Flex,
+    Font, FontSize, Grid, Input, JobPort, Key, Kind, LayoutTree, Message, Node, Out, Row, RowAlign,
+    Runtime, Scroll, Space, TOKENS, Text, View, ViewPass, layout,
 };
 
 #[path = "../../src/layout/tests/cases.rs"]
@@ -47,6 +47,15 @@ pub enum Part {
     Row(Row),
     Column(Column),
     Scroll(Axis, Fx),
+    Grid(Grid),
+    Flex {
+        axis: Axis,
+        weights: Vec<u16>,
+        spacing: Option<Space>,
+        padding: Option<Space>,
+        align: Align,
+    },
+    FixedHeight(FixedHeight),
     Text(String, Font, FontSize, ColorToken),
     Fixed(Size),
 }
@@ -59,6 +68,9 @@ impl Control<Cases> for Part {
             Part::Row(_) => "row",
             Part::Column(_) => "column",
             Part::Scroll(..) => "scroll",
+            Part::Grid(_) => "grid",
+            Part::Flex { .. } => "flex",
+            Part::FixedHeight(_) => "fixed-height",
             Part::Text(..) => "text",
             Part::Fixed(_) => "fixed",
         })
@@ -69,6 +81,24 @@ impl Control<Cases> for Part {
             Part::Row(row) => Node::Row(*row),
             Part::Column(column) => Node::Column(*column),
             Part::Scroll(axis, request) => Node::Scroll(Scroll::new(*axis, *request)),
+            Part::Grid(grid) => Node::Grid(*grid),
+            Part::Flex {
+                axis,
+                weights,
+                spacing,
+                padding,
+                align,
+            } => {
+                let mut node = Flex::new(*axis).weights(weights).align(*align);
+                if let Some(spacing) = spacing {
+                    node = node.spacing(*spacing);
+                }
+                if let Some(padding) = padding {
+                    node = node.padding(*padding);
+                }
+                Node::Flex(node)
+            }
+            Part::FixedHeight(fixed) => Node::FixedHeight(*fixed),
             Part::Text(text, font, size, color) => {
                 Node::Text(Text::new(text, *font, *size).color(*color))
             }
@@ -213,6 +243,40 @@ fn column(column: Column, children: Vec<Spec>) -> Spec {
 fn scroll(axis: Axis, request: i32, content: Spec) -> Spec {
     Spec {
         part: Part::Scroll(axis, px(request)),
+        children: vec![content],
+    }
+}
+
+fn grid(grid: Grid, children: Vec<Spec>) -> Spec {
+    Spec {
+        part: Part::Grid(grid),
+        children,
+    }
+}
+
+fn flex(
+    axis: Axis,
+    weights: Vec<u16>,
+    spacing: Option<Space>,
+    padding: Option<Space>,
+    align: Align,
+    children: Vec<Spec>,
+) -> Spec {
+    Spec {
+        part: Part::Flex {
+            axis,
+            weights,
+            spacing,
+            padding,
+            align,
+        },
+        children,
+    }
+}
+
+fn fixed_height(fixed: FixedHeight, content: Spec) -> Spec {
+    Spec {
+        part: Part::FixedHeight(fixed),
         children: vec![content],
     }
 }
