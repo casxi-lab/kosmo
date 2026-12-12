@@ -273,8 +273,10 @@ Release 0.2 expands the GUI trusted base to nine modules by adding three new
 layer D1 pure-core crates (`kosmo-clipboard`, `kosmo-indicator`, and
 `kosmo-capture`) and listing `Trusted presentation` separately as a tier A
 outer module of `kosmo-server` (keeping pixel blitting outside the pure
-indicator core). The four new 0.2 entries are planned modules registered in
-`layout.toml` and the component table as their crates and server modules land.
+indicator core). The four new 0.2 entries are registered in `layout.toml` and
+the component table as their crates and server modules land (`kosmo-clipboard`
+is implemented as a pure core, while its outer mediator and `Trusted
+presentation` remain planned).
 
 | Module | Tier and location | Status and verification level (target) | Holds | Takes | Gives | Never |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -283,7 +285,7 @@ indicator core). The four new 0.2 entries are planned modules registered in
 | View tree | Tier A, `kosmo-scene` (layer D1 pure core) | 0.1 baseline; level A1 (0.5 level A2) | Logical outputs, five-layer stacking order, reserved areas, placements, parent bounds | View creation/destruction, window-policy placements, output and reserved-area config | Read-only scene for compositing, hit tests, rejected placements | Decides layout policy; writes pixels |
 | Focus and input routing | Tier A, `kosmo-focus` (layer D1 pure core) | 0.1 baseline; level A1 (0.5 level A2) | Focus holder, `FocusGen`, `epoch`, pressed keys, foreground session, reserved key table | Key events, raw input records (reserved keys only), policy focus decisions, holder loss, serial-stamped requests | `Enter`, `Leave`, synthetic releases, routed keys, stale rejections | Resolves key meanings; reads a clock |
 | Server's part of global keys | Tier A, state in `kosmo-focus`, wiring in `kosmo-server` outer layer | 0.1 baseline; level A1 (state 0.5 level A2, wiring stays A1) | Reserved key table (stop, verification, switch), short-press state | Physical HID usages matching reserved keys before key maps | Foreground stop request, shell switch report, verification-key state | Recognizes reserved-key long press (belongs to `krepi` input driver); allows client grabs |
-| Clipboard mediator | Tier A, `kosmo-clipboard` (`display/clipboard`, layer D1 pure core) + `kosmo-server` outer mediator | Planned for 0.2; level A1 (0.5 level A2) | Sealed snapshot, type/version tags, provider byte quota, restricted-mode flag, pending-read count | Copy/paste requests, focus and fresh-serial checks, provider exit/revoke, restricted-mode entry/exit | Immutable sealed snapshot, denial codes, quota deltas, clear events | Pulls lazily from provider on paste; trusts background or stale serials; relies on shell to clear |
+| Clipboard mediator | Tier A, `kosmo-clipboard` (`display/clipboard`, layer D1 pure core) + `kosmo-server` outer mediator | Pure core implemented (outer mediator planned for 0.2); level A1 (0.5 level A2) | Sealed snapshot, type/version tags, provider byte quota, restricted-mode flag, pending-read count | Copy/paste requests, focus and fresh-serial checks, read completions, provider exit/revoke, restricted-mode entry/exit | Immutable sealed snapshot, denial codes, quota deltas, clear events | Pulls lazily from provider on paste; trusts background or stale serials; relies on shell to clear |
 | Trusted indicator | Tier A, `kosmo-indicator` (`display/indicator`, layer D1 pure core) | Planned for 0.2; level A1 (0.5 level A2) | `TrustedState` (policy state, active capture, foreground app ID, shell health, verification key, reserved rects) | Policy updates/disconnect, capture active flag, foreground change, shell health, verification key | Deterministic `IndicatorDrawPlan` (fixed slots and asset keys) | Holds pixel buffers or bitmaps; parses fonts or images; outputs normal on `Unknown` |
 | Screenshot authorization | Tier A, `kosmo-capture` (`display/capture`, layer D1 pure core) + `kosmo-server` test-build harness | Planned for 0.2; level A1 (0.8 level A2) | Build profile (`Release`/`Test`), grants with `MonoTime` expiry, active captures, uncapturable surfaces | Grant/revoke, start/stop capture, `MonoTime` ticks, uncapturable flags, session close | Allow/deny decision, uncapturable substitution mask, capture-indicator boolean | Grants roles or exposes real capture in release builds; reads pixels |
 | Trusted presentation | Tier A, `kosmo-server` outer module (listed separately) | Planned for 0.2; level A1 (stays A1) | Read-only pre-rendered bitmap asset table, reserved-area damage flags | `IndicatorDrawPlan` from `kosmo-indicator`, composed output buffer | Last-pass software blit of pre-rendered bitmaps into reserved area | Depends on `kosmo-text` or `kosmo-render`; parses fonts/images; reads client data; uses hardware planes |
@@ -308,25 +310,37 @@ queries, numbered feature requirements, and bounded exhaustive frozen vectors
 - **Delivery model (eager snapshot on copy):** when a client copies, the server
   immediately seals the bounded typed payload into an immutable snapshot. Paste
   reads that sealed snapshot synchronously without any bidirectional
-  server-to-provider pull, timeout, or cancellation protocol. This keeps the
-  state machine single-step and prevents copy-to-paste mutation races and data
-  loss when the providing client exits before paste.
+  server-to-provider pull, pull timeout, or pull cancellation protocol. This
+  keeps the state machine single-step and prevents copy-to-paste mutation races
+  and data loss when the providing client exits before paste.
 - **State:** current sealed snapshot (payload bytes, offered type tags,
   monotonic version tag, provider session key, byte size), restricted-mode
-  flag, per-session clipboard quota accounting, pending-read count, and
-  constructor-supplied bounds (maximum payload bytes, maximum type count,
-  maximum pending reads).
+  flag, per-session clipboard quota accounting, per-session pending-read
+  counts, and constructor-supplied bounds (`max_payload_bytes`, `max_types`,
+  `max_type_len`, `max_pending_reads`, and `provider_quota_bytes`).
 - **Inputs:** `SetSnapshot` (session, focused session, input serial, minimum
-  fresh serial, types, payload, version), `ReadSnapshot` (session, focused
-  session, input serial, minimum fresh serial, requested type), `ProviderExit`,
-  `ProviderRevoke`, and `RestrictedModeChanged`.
+  fresh serial, types, payload), `ReadSnapshot` (session, focused session,
+  input serial, minimum fresh serial, requested type, optional expected
+  version), `CompleteRead`, `ProviderExit`, `ProviderRevoke`, and
+  `RestrictedModeChanged`.
 - **Outputs:** `SnapshotStored` (version, charged bytes), `SnapshotDelivered`
-  (session, type, version, payload), `Denied` (unfocused, stale serial, quota
-  or bound exceeded, unmatched type, or empty), `QuotaDelta`, and `Cleared`.
+  (session, type, version, payload), `Denied` (`NotFocused`, `StaleInputSerial`,
+  `PayloadTooLarge`, `EmptyTypes`, `TooManyTypes`, `TypeTagTooLong`,
+  `InvalidTypeTag`, `DuplicateTypeTag`, `QuotaExceeded`, `VersionExhausted`,
+  `PendingReadsExceeded`, `Empty`, `VersionMismatch`, `TypeNotOffered`,
+  `NotProvider`, `NoPendingRead`), `QuotaDelta`, and `Cleared`.
 - **Outer-layer side effects (`kosmo-server`):** protocol framing and dispatch,
   supplying current focus and fresh input serial from `kosmo-focus`, applying
-  `QuotaDelta` to provider quota, and forwarding restricted-mode entry/exit
-  notifications independently of `kosmo-shell`.
+  `QuotaDelta` in emitted order (refund before charge), forwarding
+  `ProviderExit` on disconnect, forwarding `CompleteRead` exactly once per
+  `SnapshotDelivered` (with an outer delivery timeout for stalled readers and
+  outer generation isolation so pre-clear/pre-exit completions are never
+  forwarded), keeping `&Clipboard` inside the trusted computing base (passing
+  only `SnapshotMeta` to untrusted modules and disclosing offer metadata only
+  to the currently focused session), and forwarding restricted-mode entry/exit
+  notifications independently of `kosmo-shell` while discarding queued delivery
+  buffers; see
+  [trust boundary and outer-server obligations](features/display/clipboard.md#trust-boundary-and-outer-server-obligations).
 - **Invariants:**
   1. *Focus and fresh-serial gating:* set and read succeed only when the caller
      is the focused session and carries an input serial at or above the minimum
@@ -339,7 +353,9 @@ queries, numbered feature requirements, and bounded exhaustive frozen vectors
      the provider quota and refunded accurately on overwrite or clear.
   4. *Restricted-mode boundary clearing:* every entry to or exit from
      restricted mode immediately clears the snapshot and pending reads and
-     refunds quota.
+     refunds quota. Copy and paste continue inside the new domain; cross-domain
+     isolation between normal and restricted clients is enforced by the outer
+     server through focus.
   5. *Monotonic versions and declared types:* snapshot versions increase
      monotonically, and reads return only types present in the snapshot's
      declared type set.
