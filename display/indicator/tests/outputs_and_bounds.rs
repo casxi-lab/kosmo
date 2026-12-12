@@ -120,12 +120,13 @@ fn output_configuration_update_at_capacity_and_removal_work_and_reject_invalid()
 #[test]
 fn every_draw_command_stays_strictly_inside_reserved_rect_including_high_origins() {
     let mut core = Indicator::new(Limits {
-        outputs: 2,
+        outputs: 3,
         max_short_code_len: 16,
     })
     .unwrap();
     let out_min = OutputKey::new(1);
     let out_high = OutputKey::new(2);
+    let out_odd = OutputKey::new(3);
     let rect_min = ReservedRect::new(0, 0, MIN_RESERVED_WIDTH, MIN_RESERVED_HEIGHT);
     let rect_high = ReservedRect::new(
         u32::MAX - MIN_RESERVED_WIDTH,
@@ -133,6 +134,7 @@ fn every_draw_command_stays_strictly_inside_reserved_rect_including_high_origins
         MIN_RESERVED_WIDTH,
         MIN_RESERVED_HEIGHT,
     );
+    let rect_odd = ReservedRect::new(7, 5, 33, 9);
 
     assert!(rect_high.fits_u32_edges());
     assert_eq!(
@@ -149,32 +151,60 @@ fn every_draw_command_stays_strictly_inside_reserved_rect_including_high_origins
         output: out_high,
         rect: rect_high,
     });
+    let _ = core.step(Input::OutputReservedConfigured {
+        output: out_odd,
+        rect: rect_odd,
+    });
 
-    // Exhaust worst-case combination: 16-char short code + u32::MAX elapsed_s + capture + shell degraded + check key.
-    let _ = core.step(Input::PolicyUpdated(PolicyUpdate::Restricted {
-        short_code: b"0123456789ABCDEF".to_vec(),
-        elapsed_s: u32::MAX,
-    }));
     let _ = core.step(Input::CaptureActiveChanged(true));
     let _ = core.step(Input::ShellHealthChanged(ShellHealth::Unresponsive));
     let _ = core.step(Input::ForegroundAppChanged(Some(AppId::new(42))));
     let _ = core.step(Input::CheckKeyChanged(true));
 
-    let plan = core.draw_plan();
-    assert_eq!(plan.outputs.len(), 2);
-    for out_plan in &plan.outputs {
-        assert!(!out_plan.commands.is_empty());
-        assert_eq!(out_plan.commands[0].asset, AssetKey::BackgroundStrip);
-        assert_eq!(out_plan.commands[0].rect, out_plan.reserved);
-        for cmd in &out_plan.commands {
-            assert!(!cmd.rect.is_empty());
-            assert!(
-                out_plan.reserved.contains_rect(cmd.rect),
-                "command {:?} escaped reserved {:?}",
-                cmd,
-                out_plan.reserved
-            );
-            assert!(cmd.rect.fits_u32_edges());
+    // Check containment, overflow safety, and foreground slot disjointness across all
+    // three policy states (Unknown, Normal, and worst-case 16-char + u32::MAX Restricted).
+    let policy_cases = [
+        PolicyUpdate::Unknown,
+        PolicyUpdate::Normal,
+        PolicyUpdate::Restricted {
+            short_code: b"0123456789ABCDEF".to_vec(),
+            elapsed_s: u32::MAX,
+        },
+    ];
+    for policy in policy_cases {
+        let _ = core.step(Input::PolicyUpdated(policy));
+        let plan = core.draw_plan();
+        assert_eq!(plan.outputs.len(), 3);
+        for out_plan in &plan.outputs {
+            assert!(!out_plan.commands.is_empty());
+            assert_eq!(out_plan.commands[0].asset, AssetKey::BackgroundStrip);
+            assert_eq!(out_plan.commands[0].rect, out_plan.reserved);
+            for cmd in &out_plan.commands {
+                assert!(!cmd.rect.is_empty());
+                assert!(
+                    out_plan.reserved.contains_rect(cmd.rect),
+                    "command {:?} escaped reserved {:?}",
+                    cmd,
+                    out_plan.reserved
+                );
+                assert!(cmd.rect.fits_u32_edges());
+            }
+            let fg = &out_plan.commands[1..];
+            for i in 0..fg.len() {
+                for j in (i + 1)..fg.len() {
+                    let a = fg[i].rect;
+                    let b = fg[j].rect;
+                    let disjoint = a.right() <= b.x as u64
+                        || b.right() <= a.x as u64
+                        || a.bottom() <= b.y as u64
+                        || b.bottom() <= a.y as u64;
+                    assert!(
+                        disjoint,
+                        "foreground commands overlap on {:?}: {:?} vs {:?}",
+                        out_plan.reserved, fg[i], fg[j]
+                    );
+                }
+            }
         }
     }
 
@@ -182,6 +212,14 @@ fn every_draw_command_stays_strictly_inside_reserved_rect_including_high_origins
     let huge = ReservedRect::new(u32::MAX, u32::MAX, u32::MAX, u32::MAX);
     assert!(!huge.fits_u32_edges());
     assert!(huge.contains_rect(ReservedRect::new(u32::MAX, u32::MAX, 1, 1)));
+    assert!(
+        !ReservedRect::new(u32::MAX - 10, 0, 10, 10).contains_rect(ReservedRect::new(
+            u32::MAX - 10,
+            0,
+            11,
+            10
+        ))
+    );
     let box_rect = ReservedRect::new(10, 10, 20, 20);
     assert!(box_rect.contains_rect(box_rect));
     assert!(!box_rect.contains_rect(ReservedRect::new(10, 10, 0, 5)));

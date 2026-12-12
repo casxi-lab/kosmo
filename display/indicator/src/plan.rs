@@ -8,8 +8,17 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 use crate::keys::{AppId, OutputKey};
-use crate::rect::ReservedRect;
-use crate::state::{PolicyState, ShellHealth, TrustedState};
+use crate::rect::{MIN_RESERVED_WIDTH, ReservedRect};
+use crate::state::{MAX_SHORT_CODE_LEN_CAP, PolicyState, ShellHealth, TrustedState};
+
+/// Worst-case number of glyphs emitted by [`push_timer_glyphs`] (`71582788:15`
+/// for `u32::MAX` seconds).
+const MAX_TIMER_GLYPHS: usize = 11;
+
+const _: () = assert!(
+    MAX_SHORT_CODE_LEN_CAP + MAX_TIMER_GLYPHS <= MIN_RESERVED_WIDTH as usize,
+    "minimum reserved width must accommodate the longest restricted short code and timer"
+);
 
 /// A fixed glyph identifier for restricted-mode short codes and elapsed timers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]

@@ -72,6 +72,80 @@ fn scope_matching_enforces_exact_boundaries() {
             Output::IndicatorCaptureActive(true),
         ])
     );
+
+    // Output-scoped grant denies mismatched output, surface, and AllOutputs with unchanged state,
+    // and allows exact Output(o0).
+    let s1 = SessionKey::new(2);
+    let _ = auth.step(Input::GrantRole {
+        session: s1,
+        scope: CaptureScope::Output(o0),
+        expires_at: ts(50),
+        now: ts(10),
+    });
+    let output_snapshot = auth.clone();
+    for wrong_target in [
+        CaptureTarget::Output(o1),
+        CaptureTarget::Surface(u0),
+        CaptureTarget::AllOutputs,
+    ] {
+        assert_eq!(
+            auth.step(Input::StartCapture {
+                session: s1,
+                target: wrong_target,
+                now: ts(10),
+            }),
+            Outcome::Accepted(vec![Output::CaptureDenied {
+                session: s1,
+                reason: DenyReason::ScopeMismatch,
+            }])
+        );
+        assert_eq!(auth, output_snapshot);
+    }
+    assert_eq!(
+        auth.step(Input::StartCapture {
+            session: s1,
+            target: CaptureTarget::Output(o0),
+            now: ts(10),
+        }),
+        Outcome::Accepted(vec![Output::CaptureAllowed {
+            capture_id: CaptureId::new(2),
+            mask_surfaces: vec![],
+        }])
+    );
+
+    // AllOutputs grant allows AllOutputs, Output(o0), and Surface(u0) end-to-end.
+    let mut all_auth = CaptureAuth::new(BuildProfile::Test, Limits::DEFAULT).unwrap();
+    let _ = all_auth.step(Input::GrantRole {
+        session: s0,
+        scope: CaptureScope::AllOutputs,
+        expires_at: ts(50),
+        now: ts(10),
+    });
+    for (idx, target) in [
+        CaptureTarget::AllOutputs,
+        CaptureTarget::Output(o0),
+        CaptureTarget::Surface(u0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let expected_id = CaptureId::new((idx + 1) as u64);
+        let mut expected = vec![Output::CaptureAllowed {
+            capture_id: expected_id,
+            mask_surfaces: vec![],
+        }];
+        if idx == 0 {
+            expected.push(Output::IndicatorCaptureActive(true));
+        }
+        assert_eq!(
+            all_auth.step(Input::StartCapture {
+                session: s0,
+                target,
+                now: ts(10),
+            }),
+            Outcome::Accepted(expected)
+        );
+    }
 }
 
 #[test]

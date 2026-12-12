@@ -84,15 +84,15 @@ fn indicator_tracks_active_captures_iff_across_concurrent_starts_and_stops() {
     );
     assert!(auth.capture_active());
 
-    // Stopping unknown or already-stopped capture is rejected with state unchanged.
+    // Stopping unknown (never-allocated) or already-stopped captures is rejected with state unchanged.
     let before = auth.clone();
-    assert_eq!(
-        auth.step(Input::StopCapture {
-            capture_id: CaptureId::new(1),
-        }),
-        Outcome::Rejected(Rejection::UnknownCapture)
-    );
-    assert_eq!(auth, before);
+    for bad_id in [CaptureId::new(0), CaptureId::new(1), CaptureId::new(99)] {
+        assert_eq!(
+            auth.step(Input::StopCapture { capture_id: bad_id }),
+            Outcome::Rejected(Rejection::UnknownCapture)
+        );
+        assert_eq!(auth, before);
+    }
 
     // 1 -> 0 active capture turns indicator off immediately.
     assert_eq!(

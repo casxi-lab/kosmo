@@ -183,7 +183,11 @@ fn deterministic_replay_and_extreme_timestamps_never_panic() {
     let (auth_b, outcomes_b) = run();
     assert_eq!(auth_a, auth_b);
     assert_eq!(outcomes_a, outcomes_b);
+    // Idle Tick, idle SessionClosed, and idle RevokeRole emit zero spurious outputs.
+    assert_eq!(outcomes_a[0], Outcome::Accepted(vec![]));
     assert_eq!(outcomes_a[4], Outcome::Rejected(Rejection::TimeRegressed));
+    assert_eq!(outcomes_a[6], Outcome::Accepted(vec![]));
+    assert_eq!(outcomes_a[7], Outcome::Accepted(vec![]));
     assert!(!auth_a.capture_active());
     assert_eq!(auth_a.last_time(), ts(u64::MAX));
 }

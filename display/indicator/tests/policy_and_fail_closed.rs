@@ -104,9 +104,27 @@ fn restricted_all_hex_chars_and_timer_boundaries_format_deterministically() {
             _ => None,
         })
         .collect();
-    assert_eq!(short_glyphs.len(), 16);
-    assert_eq!(short_glyphs[0], GlyphKey::Digit0);
-    assert_eq!(short_glyphs[15], GlyphKey::HexF);
+    assert_eq!(
+        short_glyphs,
+        vec![
+            GlyphKey::Digit0,
+            GlyphKey::Digit1,
+            GlyphKey::Digit2,
+            GlyphKey::Digit3,
+            GlyphKey::Digit4,
+            GlyphKey::Digit5,
+            GlyphKey::Digit6,
+            GlyphKey::Digit7,
+            GlyphKey::Digit8,
+            GlyphKey::Digit9,
+            GlyphKey::HexA,
+            GlyphKey::HexB,
+            GlyphKey::HexC,
+            GlyphKey::HexD,
+            GlyphKey::HexE,
+            GlyphKey::HexF,
+        ]
+    );
 
     let timer_zero: Vec<GlyphKey> = cmds
         .iter()

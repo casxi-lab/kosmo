@@ -85,7 +85,10 @@ fn capture_indicator_matches_capture_active_iff_across_all_policy_states() {
 #[test]
 fn shell_unresponsive_emits_degraded_controls_without_altering_other_state() {
     let (mut core, out) = indicator_with_output().unwrap();
+    let app = AppId::new(77);
     let _ = core.step(Input::CaptureActiveChanged(true));
+    let _ = core.step(Input::ForegroundAppChanged(Some(app)));
+    let _ = core.step(Input::CheckKeyChanged(true));
 
     // Initially Healthy: no degraded controls.
     let initial_plan = core.draw_plan();
@@ -96,7 +99,8 @@ fn shell_unresponsive_emits_degraded_controls_without_altering_other_state() {
             .any(|c| matches!(c.asset, AssetKey::DegradedStop | AssetKey::DegradedSwitch))
     );
 
-    // Unresponsive: emits both Stop and Switch degradation controls while preserving Unknown & capture_active.
+    // Unresponsive: emits both Stop and Switch degradation controls while preserving Unknown,
+    // capture_active, and check_key_held.
     let Outcome::Accepted(degraded_plan) =
         core.step(Input::ShellHealthChanged(ShellHealth::Unresponsive))
     else {
@@ -104,6 +108,7 @@ fn shell_unresponsive_emits_degraded_controls_without_altering_other_state() {
     };
     assert_eq!(core.trusted_state().policy, PolicyState::Unknown);
     assert!(core.trusted_state().capture_active);
+    assert!(core.trusted_state().check_key_held);
     let degraded_cmds = &degraded_plan.for_output(out).unwrap().commands;
     assert!(
         degraded_cmds
@@ -125,8 +130,14 @@ fn shell_unresponsive_emits_degraded_controls_without_altering_other_state() {
             .iter()
             .any(|c| c.asset == AssetKey::CaptureActive)
     );
+    assert!(
+        degraded_cmds
+            .iter()
+            .any(|c| c.asset == AssetKey::ForegroundOwner(app))
+    );
 
-    // Recovering to Healthy withdraws degradation controls and preserves Unknown & capture_active.
+    // Recovering to Healthy withdraws degradation controls and preserves Unknown, capture_active,
+    // and check_key_held.
     let Outcome::Accepted(healthy_plan) =
         core.step(Input::ShellHealthChanged(ShellHealth::Healthy))
     else {
@@ -134,11 +145,17 @@ fn shell_unresponsive_emits_degraded_controls_without_altering_other_state() {
     };
     assert_eq!(core.trusted_state().policy, PolicyState::Unknown);
     assert!(core.trusted_state().capture_active);
+    assert!(core.trusted_state().check_key_held);
     let healthy_cmds = &healthy_plan.for_output(out).unwrap().commands;
     assert!(
         !healthy_cmds
             .iter()
             .any(|c| matches!(c.asset, AssetKey::DegradedStop | AssetKey::DegradedSwitch))
+    );
+    assert!(
+        healthy_cmds
+            .iter()
+            .any(|c| c.asset == AssetKey::ForegroundOwner(app))
     );
 }
 

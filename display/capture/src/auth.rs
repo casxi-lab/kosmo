@@ -124,7 +124,11 @@ impl CaptureAuth {
     }
 
     /// Constructs a [`CaptureAuth`] starting with `initial_capture_id`
-    /// (`>= 1`), enabling direct testing of [`CaptureId::MAX`] exhaustion.
+    /// (`>= 1`) for deterministic [`CaptureId::MAX`] exhaustion testing.
+    ///
+    /// Production callers should construct instances with [`CaptureAuth::new`]
+    /// or [`CaptureAuth::for_release`].
+    #[doc(hidden)]
     pub fn with_initial_capture_id(
         profile: BuildProfile,
         limits: Limits,

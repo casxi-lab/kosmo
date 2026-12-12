@@ -63,6 +63,11 @@ impl CaptureScope {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Input {
     /// Grants or replaces a session's capture role with scope and expiry.
+    ///
+    /// Replacing an existing grant revokes any active captures of that session
+    /// no longer covered by `scope` and clamps surviving active captures'
+    /// `expires_at` when shortened, without extending existing captures when
+    /// lengthened. Denied calls mutate no state (including monotonic time).
     GrantRole {
         /// Recipient session.
         session: SessionKey,
@@ -89,18 +94,31 @@ pub enum Input {
         now: MonoTime,
     },
     /// Explicitly stops one active capture by its [`CaptureId`].
+    ///
+    /// The core does not bind `StopCapture` to a caller session; the outer
+    /// display server must verify session ownership before forwarding a
+    /// client-initiated stop request.
     StopCapture {
         /// Identifier of the active capture to terminate.
         capture_id: CaptureId,
     },
     /// Advances logical monotonic time and expires grants and active captures
     /// whose `expires_at <= now`.
+    ///
+    /// Monotonic time advances only on accepted time-bearing inputs; the outer
+    /// server must submit `Tick { now }` before reading back pixels for any
+    /// active capture so expired captures terminate prior to readback.
     Tick {
         /// Current injected monotonic clock reading.
         now: MonoTime,
     },
     /// Marks or unmarks `surface` as uncapturable (must be replaced with
     /// uniform substitute pixels in any capture output).
+    ///
+    /// The outer server must clear uncapturable marks when surfaces are
+    /// destroyed and must fail closed (for example by stopping or denying
+    /// capture, or applying substitute masking directly) if this step returns
+    /// [`Rejection::UncapturableFull`].
     SetUncapturable {
         /// Target surface.
         surface: SurfaceKey,
@@ -135,7 +153,9 @@ pub enum DenyReason {
     InvalidExpiry,
     /// Monotonic [`CaptureId`] space reached [`CaptureId::MAX`].
     CaptureIdExhausted,
-    /// Supplied `now` was strictly earlier than the core's last monotonic time.
+    /// Supplied `now` was strictly earlier than the core's last accepted
+    /// monotonic time (reported via [`Output::CaptureDenied`] for `GrantRole`
+    /// and `StartCapture`, and via [`Rejection::TimeRegressed`] for `Tick`).
     TimeRegressed,
 }
 
@@ -198,6 +218,11 @@ pub enum Rejection {
     /// `Tick` supplied a timestamp earlier than the core's last monotonic time.
     TimeRegressed,
     /// `SetUncapturable` would exceed `Limits::uncapturable_surfaces`.
+    ///
+    /// Because rejecting a new uncapturable mark would otherwise allow real
+    /// pixels of that surface to be captured, the outer server must fail
+    /// closed on this rejection (deny or stop active captures, or substitute
+    /// the surface directly) and prune marks for destroyed surfaces.
     UncapturableFull,
 }
 
