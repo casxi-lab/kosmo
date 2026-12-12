@@ -1,6 +1,6 @@
 //! The call relations of the calculator: a run of the checked-in script
 //! `tests/scripts/calls.script` on the headless backend, and a query of the
-//! accessibility tree that it leaves, reach the eight public entries of the
+//! accessibility tree that it leaves, reach the nine public entries of the
 //! framework that have call probes, and no other entry with a probe.
 //!
 //! The script switches the operation to differentiating with respect to
@@ -32,8 +32,8 @@ use support::{CalcDriver, MAIN, OLD_LINE, backend, reporting};
 /// `kosmo-render`, the query by role and name and the script runner in
 /// `kosmo-testkit`, the preparation of glyph masks in `kosmo-text`, and the
 /// delivery into a result slot, the second step of a round with its layout
-/// pass and the single-round entry in `kosmo-ui`.
-const ENTRIES: [&str; 8] = [
+/// pass, grid layout computation and the single-round entry in `kosmo-ui`.
+const ENTRIES: [&str; 9] = [
     "kosmo-render::finish",
     "kosmo-render::render",
     "kosmo-testkit::find",
@@ -41,6 +41,7 @@ const ENTRIES: [&str; 8] = [
     "kosmo-text::prepare",
     "kosmo-ui::deliver",
     "kosmo-ui::finish_with",
+    "kosmo-ui::grid",
     "kosmo-ui::run_round",
 ];
 
@@ -55,7 +56,7 @@ const VIEW: [&str; 5] = [
 ];
 
 #[test]
-fn a_calculation_and_a_query_reach_the_eight_entries_with_probes() {
+fn a_calculation_and_a_query_reach_the_nine_entries_with_probes() {
     let before = probes::check(&ENTRIES).unwrap_err();
     assert_eq!(before.entries, ENTRIES);
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/scripts/calls.script");

@@ -2,7 +2,8 @@
 
 The library `kosmo-calc` in the `desktop/` workspace is the one-line
 calculator of kosmo, the first application of its framework. It shows one
-window with a line of formula input, a result view and a history list.
+window with a line of formula input, a result view and a scrollable history
+grid.
 You type a line, undo or redo local edits with `Ctrl+Z` and `Ctrl+Y` (or
 `Ctrl+Shift+Z`), switch between evaluating it and differentiating it with
 respect to `x`, submit it as a job and cancel the job while it runs; the
@@ -92,7 +93,7 @@ cargo test --locked --manifest-path desktop/Cargo.toml -p kosmo
 The first runs the unit tests and examples of `kosmo-calc` and its
 integration tests in `desktop/calc/tests/`:
 - headless script and accessibility tests (`resubmitted_line.rs`,
-  `call_relations.rs`, `undo_call_relations.rs`);
+  `call_relations.rs`, `grid_call_relations.rs`, `undo_call_relations.rs`);
 - cross-process end-to-end tests over `kosmo-server-headless`
   (`display_server_e2e.rs`), replaying `cancel.script`, `late.script`,
   `undo.script`, and `undo-isolation.script` against
@@ -103,8 +104,8 @@ integration tests in `desktop/calc/tests/`:
   cleanup on client disconnect;
 - cross-process display-stack call-relation tests
   (`display_call_relations.rs`), verifying all 12 display-stack call probes
-  (10 on the server, 2 on the client) together with the 6 framework probes
-  exercised by the calculator.
+  (10 on the server, 2 on the client) together with the 7 framework probes
+  (including `kosmo-ui::grid`) exercised by the calculator.
 
 The features `call-probes` and `test-hooks`, off by default, turn on the
 call probes and test hooks of the framework through the facade, which
@@ -126,22 +127,24 @@ which [call probes](../../../CONTRIBUTING.md#call-probes) describes.
 
 ## The window and its controls
 
-The view is a column at the root of the calculator's region, which does
-not scroll, with three controls from top to bottom. Each control has an
-accessibility node with a role and a name, the names given by constants of
-`kosmo-calc`:
+The view is a vertical flex column (`Flex::column().weights([0, 0, 1])`) at
+the root of the calculator's region with fixed-height input and result rows
+above a weighted vertical scroll viewport over the history grid. Each control
+has an accessibility node with a role and a name, the names given by constants
+of `kosmo-calc`:
 
 | Control | Role | Name | Value |
 | --- | --- | --- | --- |
-| The column, the window | `Role::Window` | `Calculator`, `WINDOW_NAME` | None |
+| The flex column, the window | `Role::Window` | `Calculator`, `WINDOW_NAME` | None |
 | The input line, a formula editing control | `Role::TextInput` | `Input`, `INPUT_NAME` | The line, with `□` for each hole |
 | The result view | `Role::Status` | `Result`, `RESULT_NAME` | The result that it shows; none when it is empty |
-| The history list | `Role::List` | `History`, `HISTORY_NAME` | None |
-| An entry of the history list, a list item | `Role::ListItem` | Its text | None |
+| The history scroll viewport | `Role::ScrollView` | `History scroll`, `HISTORY_SCROLL_NAME` | None |
+| The history grid | `Role::Grid` | `History`, `HISTORY_NAME` | None |
+| An entry of the history grid, a list item | `Role::ListItem` | Its text | None |
 
-A column has no name of its own, so the calculator's control gives the
-column the role `Role::Window` and its name. The input line is the focused
-control and the focus of the accessibility tree, and nothing moves the
+A flex container has no name of its own, so the calculator's control gives the
+root flex column the role `Role::Window` and its name. The input line is the
+focused control and the focus of the accessibility tree, and nothing moves the
 focus. Tests find each control only by its role and name with
 `kosmo_testkit::query::find`, as
 [queries](../framework/accessibility.md#queries) describes, and never by
@@ -246,23 +249,17 @@ bound of 4,096 bytes and a full input line with its holes draw about
 62,700 items. Without the bounds, enough long entries would pass the limits
 of a display list, and the drawing pass would refuse the frame.
 
-## The column does not scroll
+## Scrollable history grid
 
-A row or a column does not limit its children along its own axis, so a
-scroll view inside the column would be as tall as its content and never
-scroll, as [scroll views](../framework/controls.md#scroll-views) states. A
-history list that scrolls on its own below a fixed input line cannot be
-laid out until the framework has containers of flexible or fixed height,
-which are planned. The calculator keeps the input line in view instead:
-its column is the root of the surface and does not scroll, and the history
-list does not scroll either.
-
-What does not fit the surface is cut off at its bottom edge. The layout
-marks the column's overflow, the drawing pass draws only the boxes that are
-visible on the surface, and nothing scrolls to the rest. On the
-480 by 200 pixel surface, fewer than eight entries of one line fit entirely
-below the input line, so the oldest entries that the list shows can lie
-below the edge; their list items are still in the accessibility tree.
+The root `Flex::column()` assigns weight `0` to the input line and result view
+and weight `1` to the vertical `ScrollView` wrapping the single-column
+weighted `Grid` (`Grid::weighted(&[1]).with_name(HISTORY_NAME)`). Because the
+flex container bounds the scroll viewport to the remaining vertical height on
+the 480 by 200 pixel surface, the history grid scrolls independently when
+entries exceed the available height while keeping the input line and result
+view fixed at the top and producing the same rendered pixels as before.
+`Part::scrolled` delegates `Control::scrolled` so clamped scroll offsets write
+back into presentation state.
 
 ## The view model record
 
@@ -373,9 +370,10 @@ records do not depend on the host that runs the check.
   server (`--display <path>`) or in script-driven tests.
 - It has two operations, evaluating the line and differentiating it with
   respect to `x`, and shows results only as one line of linear text.
-- The history list does not scroll on its own and the column does not
-  scroll, as [the column does not scroll](#the-column-does-not-scroll)
-  states; there is no key that scrolls.
+- The history grid sits inside a flex-bounded vertical scroll viewport
+  ([scrollable history grid](#scrollable-history-grid)), so long histories
+  scroll programmatically; interactive keyboard scrolling bindings remain
+  planned.
 - There is no recall of earlier lines, no reuse of an entry's input or
   result in the line and no history-level or document-level undo (local
   one-line input undo works), although the Scratchpad can reuse entries;
@@ -446,19 +444,20 @@ subprocess startup and shutdown timeouts.
    `app::tests::the_largest_frame_fits_one_display_list`.
 9. At the end of each script, the query by role and name finds the window
    at the root of the accessibility tree, the input line with the line and
-   the focus, the result view with the result of job 2, the history list
-   with an item for each entry that it shows, and the entry of job 1 among
-   them by its text; in `late.script` the input line has the same value
-   before and after each round that delivers a result; and every node of
-   every tree that a run leaves, those at the checkpoints among them, has a
-   role and a name. Tests: `tests/resubmitted_line.rs`:
+   the focus, the result view with the result of job 2, the history grid
+   (`Role::Grid`, named `HISTORY_NAME`) with an item for each entry that it
+   shows, and the entry of job 1 among them by its text; in `late.script` the
+   input line has the same value before and after each round that delivers a
+   result; and every node of every tree that a run leaves, those at the
+   checkpoints among them, has a role and a name. Tests:
+   `tests/resubmitted_line.rs`:
    `after_a_cancelled_job_each_control_is_found_by_its_role_and_name`,
    `after_a_late_result_each_control_is_found_by_its_role_and_name`.
 10. A run of `tests/scripts/calls.script`, which differentiates `x^2`, and a
-    query of the tree that it leaves reach the eight public entries of the
-    framework that have call probes, and no other. Test:
-    `tests/call_relations.rs`:
-    `a_calculation_and_a_query_reach_the_eight_entries_with_probes`.
+    query of the tree that it leaves reach the nine public entries of the
+    framework that have call probes (including `kosmo-ui::grid`), and no
+    other. Test: `tests/call_relations.rs`:
+    `a_calculation_and_a_query_reach_the_nine_entries_with_probes`.
 11. `kosmo-calc` depends on the framework only through `kosmo-sdk`, and its
     source, that of a core library, names no standard stream, argument,
     exit code, clock, thread or file of the host: the layout and deps steps
@@ -492,8 +491,9 @@ subprocess startup and shutdown timeouts.
 14. Replaying `tests/scripts/calls.script` over `DisplayBackend` and the
     probed `kosmo-server-headless` binary reaches all 12 display-stack call
     probes (10 server-side queried through `CMD_GET_PROBES = 7` and 2
-    client-side) together with the 6 framework probes exercised by the
-    calculator. Test: `tests/display_call_relations.rs`:
+    client-side) together with the 7 framework probes (including
+    `kosmo-ui::grid`) exercised by the calculator. Test:
+    `tests/display_call_relations.rs`:
     `a_calculation_over_the_display_server_reaches_all_twelve_display_probes`.
 15. `Ctrl+Z`, `Ctrl+Y`, `Ctrl+Shift+Z`, and `FocusOut` drive time-grouped
     local undo/redo on the calculator's input line using the round's injected
@@ -515,8 +515,15 @@ subprocess startup and shutdown timeouts.
     `undo_script_end_to_end_over_headless_server_is_deterministic`,
     `undo_isolation_script_over_headless_server_is_deterministic`.
 16. Running `tests/scripts/undo.script` on the headless backend and querying
-    the resulting accessibility tree reaches all ten public framework entries
-    with call probes, including `kosmo-ui::undo` and `kosmo-ui::redo`, and no
-    other; ordinary builds without `call-probes` compile zero probe code.
-    Test: `tests/undo_call_relations.rs`:
-    `typing_undo_redo_and_submitting_reach_all_ten_framework_probes`.
+    the resulting accessibility tree reaches all eleven public framework
+    entries with call probes, including `kosmo-ui::grid`, `kosmo-ui::undo` and
+    `kosmo-ui::redo`, and no other; ordinary builds without `call-probes`
+    compile zero probe code. Test: `tests/undo_call_relations.rs`:
+    `typing_undo_redo_and_submitting_reach_all_eleven_framework_probes`.
+17. Running `tests/scripts/calls.script` on the headless backend lays out the
+    calculator's history `Grid` inside its `Flex`-bounded `ScrollView`,
+    exposes `Role::ScrollView` (`HISTORY_SCROLL_NAME`) -> `Role::Grid`
+    (`HISTORY_NAME`) -> `Role::ListItem` in the accessibility tree, and
+    reaches all nine framework call probes including `kosmo-ui::grid`. Test:
+    `tests/grid_call_relations.rs`:
+    `calculator_history_grid_reaches_grid_probe_and_exposes_scrollable_grid`.

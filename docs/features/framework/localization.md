@@ -1,0 +1,172 @@
+# Static localization
+
+The framework core `kosmo-ui` provides compiled-in shell user-interface
+localization in its `l10n` module without external crate dependencies, build
+scripts, hash maps, or runtime file I/O. Externalized `.msg` message catalogs
+are compiled into the binary through `include_str!`, addressed through the
+strongly typed `MessageId` enum, validated for key and placeholder parity,
+tested under deterministic pseudo-localization (`qps-ploc`), and paired with
+compiled-in locale formatting data (`LocaleData`).
+
+Mathematical expressions and exact calculation results never pass through this
+module: decimal points, operators, variable names, and formatted results stay
+locale-invariant across every supported locale.
+
+## Supported locales and message catalogs
+
+`Locale` defines three built-in BCP 47 locales (`Locale::ALL`), each resolvable
+through `Locale::tag` and `Locale::from_tag`:
+
+| Variant | BCP 47 tag | Source |
+| --- | --- | --- |
+| `Locale::En` | `en` | Compiled in from `framework/ui/assets/l10n/en.msg` (reference catalog) |
+| `Locale::De` | `de` | Compiled in from `framework/ui/assets/l10n/de.msg` |
+| `Locale::QpsPloc` | `qps-ploc` | Deterministically derived from `Locale::En` via `pseudo_localize` |
+
+Catalog files use a deterministic line-oriented `key = value` format (ignoring
+blank lines and `#` comments) stored in a `BTreeMap<String, String>`. All 18
+externalized shell UI messages are enumerated by `MessageId::ALL`:
+
+| `MessageId` | Key | Placeholders | English (`en`) | German (`de`) |
+| --- | --- | --- | --- | --- |
+| `CalcWindowTitle` | `calc.window_title` | — | `Calculator` | `Rechner` |
+| `CalcHistoryTitle` | `calc.history_title` | — | `History` | `Verlauf` |
+| `CalcInputLabel` | `calc.input_label` | — | `Input` | `Eingabe` |
+| `CalcResultLabel` | `calc.result_label` | — | `Result` | `Ergebnis` |
+| `CalcResultStale` | `calc.result_stale` | — | `Stale` | `Veraltet` |
+| `CalcHistoryCount` | `calc.history_count` | `count` (plural) | `{count\|one:1 entry\|other:{count} entries}` | `{count\|one:1 Eintrag\|other:{count} Einträge}` |
+| `CalcStatusRunning` | `calc.status_running` | — | `Running` | `Wird ausgeführt` |
+| `CalcStatusCancelled` | `calc.status_cancelled` | — | `Cancelled` | `Abgebrochen` |
+| `CmdEvaluate` | `cmd.evaluate` | — | `Evaluate` | `Berechnen` |
+| `CmdCancel` | `cmd.cancel` | — | `Cancel` | `Abbrechen` |
+| `CmdUndo` | `cmd.undo` | — | `Undo` | `Rückgängig` |
+| `CmdRedo` | `cmd.redo` | — | `Redo` | `Wiederholen` |
+| `DialogOk` | `dialog.ok` | — | `OK` | `OK` |
+| `DialogClose` | `dialog.close` | — | `Close` | `Schließen` |
+| `ProgressPercent` | `progress.percent` | `percent` | `{percent}%` | `{percent} %` |
+| `ProgressStep` | `progress.step` | `current`, `total` | `Step {current} of {total}` | `Schritt {current} von {total}` |
+| `ShellStop` | `shell.stop` | — | `Stop` | `Stopp` |
+| `ShellSwitch` | `shell.switch` | — | `Switch` | `Wechseln` |
+
+## Parsing, validation and formatting
+
+- `Catalog::parse(raw, locale)` rejects malformed lines, empty or
+  whitespace-only values, duplicate keys (`L10nError::DuplicateKey`), unbalanced
+  braces (`{` or `}`), empty or non-identifier placeholders (`{}`, `{bad-name}`,
+  `{{nested}}`), and malformed plural syntax (extra `|...` branches, unknown
+  branch names, or empty branches) with `L10nError::Syntax`.
+- `Catalog::validate(reference, target)` verifies:
+  1. every `MessageId::ALL` key exists in both catalogs (`L10nError::MissingKey`),
+  2. neither catalog defines unknown or extra keys (`L10nError::ExtraKey`),
+  3. every reference entry matches `MessageId::expected_placeholders()` and every
+     target entry has the exact same sorted placeholder set
+     (`L10nError::PlaceholderMismatch`), and
+  4. both catalogs agree on plain vs. plural structure and on the plural selector
+     variable name (`L10nError::PluralMismatch`).
+- `Catalog::format(id, args)` substitutes `{name}` placeholders and returns
+  `L10nError::MissingArgument` when a required argument is absent.
+- `Catalog::format_count(id, (name, count), extra)` selects the `one` or `other`
+  branch via `LocaleData::plural_rule` and verifies that `name` matches the
+  template's selector variable before substituting placeholders.
+
+## Pseudo-localization
+
+`pseudo_localize(template)` deterministically transforms English templates into
+`qps-ploc`:
+
+- ASCII letters are mapped to accented Latin-1 Supplement characters
+  (`U+00C0..=U+00FF`) covered by both bundled fonts (Fira Sans and Fira Mono),
+  producing zero missing glyphs (`.notdef`).
+- Visible text is padded with Latin-1 characters so every formatted message
+  expands by at least 35%, then wrapped in `[...]` boundary brackets to expose
+  truncation or clipping.
+- Placeholder tokens (`{percent}`, `{current}`, `{total}`) and cardinal plural
+  structures (`{count|one:...|other:...}`) are preserved intact so
+  `Catalog::validate(&en, &qps)` passes and every branch expands independently.
+
+The integration test suite in `framework/controls/tests/matrix.rs` renders all
+18 pseudo-localized messages inside a `640 × 360` viewport across all four font
+tiers (`100%`, `125%`, `150%`, `200%`) and both contrast modes (`Standard`,
+`HighContrast`), asserting zero paint errors, zero root overflow, and zero
+horizontal overflow on every control.
+
+## Mathematical non-localization boundary
+
+Shell UI formatting respects `LocaleData` (for example, `Locale::De` formats
+decimal shell statistics with a comma as `1,5`). Mathematical expressions and
+exact calculation models (`kosmo-math-model::EditBuffer`) never pass through
+`kosmo-ui::l10n` and remain byte-identical (`1.5`, `x^2+1`, `3.14159+2.5`)
+across `en`, `de`, and `qps-ploc`.
+
+## Compiled-in locale data and binary size
+
+`LocaleData::for_locale(locale)` returns a compile-time constant record holding
+five locale formatting keys across all three locales:
+
+| Key | `en` | `de` | `qps-ploc` |
+| --- | --- | --- | --- |
+| `decimal_separator` | `"."` | `","` | `"."` |
+| `grouping_separator` | `","` | `"."` | `","` |
+| `percent_symbol` | `"%"` | `"%"` | `"%"` |
+| `list_separator` | `", "` | `", "` | `", "` |
+| `plural_rule` | `CardinalOneOther` (`n == 1` -> `One`, else `Other`) | `CardinalOneOther` | `CardinalOneOther` |
+
+Runtime loading of external locale files is disallowed:
+`LocaleData::load_external(path)` always returns
+`Err(L10nError::ExternalDataForbidden)` without accessing the filesystem.
+
+`compiled_l10n_size()` reports the exact compiled-in static footprint:
+
+| Component | Exact size |
+| --- | --- |
+| `framework/ui/assets/l10n/en.msg` | `525` bytes |
+| `framework/ui/assets/l10n/de.msg` | `575` bytes |
+| `LocaleData` static string slices (3 locales × 5 bytes) | `15` bytes |
+| Architecture-independent raw asset + string payload | `1,115` bytes |
+| `LocaleData` static tables on 64-bit (`3 × 64` B structs + `15` B strings) | `207` bytes |
+| Total compiled-in static size on 64-bit (`compiled_l10n_size().total_bytes`) | `1,307` bytes |
+
+## Requirements
+
+The unit tests live in `framework/ui/src/l10n.rs` and the responsive
+pseudo-localization layout test lives in `framework/controls/tests/matrix.rs`:
+
+1. Built-in `en`, `de`, and `qps-ploc` catalogs parse, validate against each
+   other, and format all 18 messages (including cardinal plural counts `0`,
+   `1`, and `5` and multi-placeholder messages). Test:
+   `l10n::tests::builtin_catalogs_validate_and_format_all_eighteen_messages`.
+2. Missing keys, extra keys, and mismatched placeholder sets fail
+   `Catalog::validate` with distinct errors. Tests:
+   `l10n::tests::negative_missing_key_fails_validation`,
+   `l10n::tests::negative_extra_key_fails_validation`,
+   `l10n::tests::negative_placeholder_mismatch_fails_validation`.
+3. Malformed syntax, whitespace-only values, unbalanced or invalid braces,
+   malformed plural branches, duplicate keys, plural degradation, selector
+   swaps, nested plural placeholder mismatches, reference schema drift, and
+   missing format arguments are rejected deterministically. Tests:
+   `l10n::tests::negative_malformed_braces_syntax_and_duplicate_keys_fail_parsing`,
+   `l10n::tests::negative_plural_and_schema_validation_and_missing_arguments`.
+4. Pseudo-localization covers all 18 messages (both `one` and `other` plural
+   branches) with `[...]` framing, at least 35% character expansion, and zero
+   `.notdef` glyphs in Fira Sans and Fira Mono, and lays out all 18 strings in
+   a `640 × 360` viewport across all four font tiers and both contrast modes
+   with zero horizontal overflow. Tests:
+   `l10n::tests::pseudo_localization_covers_all_eighteen_strings_with_expansion_and_zero_missing_glyphs`;
+   `framework/controls/tests/matrix.rs`:
+   `pseudo_localized_strings_lay_out_without_overflow_at_minimum_viewport`.
+5. Compiled-in `LocaleData` exposes all five formatting keys for `en`, `de`,
+   and `qps-ploc`, reports exact static byte counts, and rejects external file
+   loading without filesystem I/O. Test:
+   `l10n::tests::compiled_locale_data_covers_five_keys_and_forbids_external_files`.
+6. Mathematical expressions remain byte-identical across `en`, `de`, and
+   `qps-ploc` while shell UI decimal formatting follows the active locale.
+   Test: `l10n::tests::mathematical_expressions_are_never_localized_across_locales`.
+
+## Running the tests
+
+From the repository root:
+
+```sh
+cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-ui --lib l10n
+cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-controls --test matrix
+```

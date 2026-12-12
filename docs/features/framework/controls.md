@@ -1,9 +1,11 @@
 # Controls
 
 Two libraries of the `framework/` workspace hold the controls from which
-applications build their views. `kosmo-controls` holds the basic controls:
-labels, lists with their items, scroll views and stacks of rows and
-columns. `kosmo-math-controls` holds the math controls: the one-line
+applications build their views. `kosmo-controls` holds the twelve basic
+controls: buttons, fixed-height boxes, flex containers, weighted grids, group
+boxes, labels, lists with their items, progress indicators, scroll views,
+separators and stacks of rows and columns. `kosmo-math-controls` holds the
+math controls: the one-line
 formula editing control, which shows a line of [one-line formula
 input](../math/one-line-editing.md) with its holes and cursor and turns key
 presses into edits of the line, and the result view, which shows the
@@ -49,18 +51,44 @@ slot; a scroll view asks for the offset that its value gives.
 
 | Control | Value | Kind | Layout node | Accessibility node |
 | --- | --- | --- | --- | --- |
+| `Button` | `Button::new(label)`; `default_action`, `cancel`, `disabled`, `focused` select visual/semantic states | `button` | A padded painted `Frame` over its label | `Role::Button`, named by its label (with disabled flag when disabled) |
+| `FixedBox` | `FixedBox::lines(size, lines)` or `FixedBox::token(size_token)` | `fixed-box` | A `FixedHeight` container over its first child | `Role::GenericContainer`, without a name |
+| `Flex` | `Flex::row()` or `Flex::column()`; `weights`, `spacing`, `padding`, `align` | `flex` | A `Flex` container of fixed and weighted children | `Role::GenericContainer`, without a name |
+| `Grid` | `Grid::columns(n)` or `Grid::weighted(&[...])`; `with_name`, `col_gap`, `row_gap`, `padding` | `grid` | A weighted `Grid` of its children | `Role::Grid`, optionally named |
+| `GroupBox` | `GroupBox::new(title)`; `padding`, `spacing` | `group-box` | A titled, bordered painted `Frame` over its children | `Role::Group`, named by its title |
 | `Label` | `Label::new(text)`, in Fira Sans at `FontSize::Body` in `ColorToken::Text`; `font`, `size` and `color` change them | `label` | A text leaf | `Role::Label`, named by its text |
 | `List` | `List::new(name)`, without spacing; `spacing` gives a spacing token | `list` | A column of its children, usually list items | `Role::List`, named by its name |
 | `ListItem` | `ListItem::new(text)` | `list-item` | A text leaf in Fira Sans at `FontSize::Body` | `Role::ListItem`, named by its text |
+| `ProgressIndicator` | `ProgressIndicator::determinate(name, pct)`, `steps(name, cur, total)`, `indeterminate(name, phase)` | `progress-indicator` | A horizontal painted `Band` sized by `SizeToken::ProgressHeight` | `Role::ProgressIndicator`, named (with `min`/`max`/`value` when determinate) |
 | `ScrollView` | `ScrollView::new(axis, name)`, asking for the offset 0; `request` asks for another | `scroll` | A scroll container over its first child | `Role::ScrollView`, named by its name |
+| `Separator` | `Separator::horizontal()` or `Separator::vertical()` | `separator` | A painted `Band` sized by `SizeToken::SeparatorThickness` | `Role::Splitter` without a name, with `Orientation` |
 | `Stack` | `Stack::row()` or `Stack::column()`, without spacing or padding; `spacing` and `padding` give spacing tokens | `stack` | A row or a column of its children | `Role::GenericContainer`, without a name |
 
 - The basic controls use only the layout, accessibility and drawing
   entries, and the scroll view also `Control::scrolled`. They handle no
   command, bind no key and request no timer.
-- A label and a list item draw their laid-out text in its colour token. A
-  list, a scroll view and a stack draw nothing themselves; their children
-  draw themselves.
+- `Label` and `ListItem` draw their laid-out text in its colour token, while
+  `Button`, `GroupBox`, `ProgressIndicator` and `Separator` draw their
+  token-driven surfaces, rounded borders, fills, focus rings and headers
+  through `DrawContext` helpers. Pure layout containers (`FixedBox`, `Flex`,
+  `Grid`, `List`, `ScrollView`, `Stack`) draw nothing themselves; their
+  children draw themselves.
+- Focused `ButtonKind::Default` buttons render an outer `FocusRingWidth`
+  rounded ring in `ColorToken::FocusRing` plus an inset `BorderWidth`
+  separation ring in `ColorToken::AccentText` so focus visibility exceeds
+  WCAG 2.2 contrast thresholds in both `Standard` and `HighContrast` modes.
+  `ButtonKind::Cancel` uses `ColorToken::Background` and
+  `ColorToken::TextSecondary` to stay visually distinct from `Standard`.
+- `ProgressIndicator::indeterminate` takes its visual phase directly from the
+  view model (`0..=100`, clamped) and runs no internal frame-clock animation
+  loop.
+- Every basic control in `framework/controls/src/` consumes semantic design
+  tokens exclusively: `xtask/src/layout/tokens.rs` statically checks during
+  `cargo xtask check` that non-test code under `framework/controls/src/`
+  contains zero raw `Color` or `Fx` pixel/unit constructors and zero direct
+  reads of the global `TOKENS` constant (including import/type aliases and
+  qualified paths). Existing `framework/math-controls/src/formula.rs` remains
+  outside this check.
 - The roles of the label, the scroll view and the stack, and the names of
   the label and the list item, are the defaults that the accessibility
   pass gives their layout nodes. A control's accessibility entry changes
@@ -88,11 +116,11 @@ own constraint.
   so the state holds the offset that the container shows, also for a
   request beyond the range; the request itself is not changed.
 - A row or a column does not limit its children along its own axis, so a
-  vertical scroll view under a column, or a horizontal one under a row, is
-  as long as its content and keeps the offset 0. A scroll view scrolls only
-  where its parent limits its length: at the root of a surface, or under a
-  stack of the other axis, a row for a vertical view and a column for a
-  horizontal one.
+  vertical scroll view under a `Stack::column()`, or a horizontal one under a
+  `Stack::row()`, is as long as its content and keeps the offset 0. A vertical
+  scroll view scrolls independently whenever its parent bounds its height: at
+  the root of a surface, as a weighted child of a vertical `Flex`, as the
+  child of a `FixedBox`, or under a `Stack::row()`.
 - A request whose absolute value exceeds `MAX_LAYOUT_INPUT` makes the
   layout of the whole surface fail with `LayoutError::InputOutOfRange`.
 
@@ -464,6 +492,42 @@ clock.
     `rejects_a_math_crate_declared_by_the_basic_controls_for_tests_or_a_target`,
     `rejects_a_math_crate_in_the_build_dependencies_of_the_basic_controls`,
     `the_math_controls_reach_through_optional_and_build_dependencies_but_not_dev_ones`.
+19. `Grid`, `Flex`, `FixedBox`, `Button`, `Separator`, `GroupBox` and
+    `ProgressIndicator` match their layout tree and pixel goldens (24 goldens
+    total in `framework/controls/tests/golden/MANIFEST`), expose their
+    expected AccessKit roles, names, disabled state, orientation and numeric
+    progress bounds, clamp out-of-range progress inputs, and render all six
+    button visual states distinctly across contrast modes. Tests:
+    `kosmo-controls` `tests/golden.rs` (`the_layout_tree_of_a_*_matches_its_golden`,
+    `the_drawing_of_a_*_matches_its_golden`), `tests/accessibility.rs`
+    (`a_grid_is_a_grid_named_by_its_name`,
+    `a_flex_is_a_generic_container_without_a_name`,
+    `a_fixed_box_is_a_generic_container_without_a_name`,
+    `a_button_exposes_role_button_name_and_disabled_state`,
+    `a_separator_is_an_unnamed_splitter`,
+    `a_group_box_is_a_group_named_by_its_title`,
+    `a_progress_indicator_exposes_role_name_and_determinate_or_indeterminate_value`),
+    `tests/values.rs`
+    (`flex_and_fixed_box_bound_vertical_scroll_views_for_independent_scrolling`,
+    `new_controls_consume_contrast_and_font_tier_tokens_without_paint_errors`,
+    `button_states_and_focused_default_produce_distinct_frames`,
+    `progress_indicator_clamps_boundary_values_without_errors`).
+20. All 16 responsive (`4 FontTier × 4 container`) layout cells lay out
+    without root or horizontal overflow at `640 × 360`, `1024 × 600` and
+    `960 × 480` across both contrast modes with bounded positive scroll
+    offsets inside `Flex` and `FixedBox`, and all 18 pseudo-localized shell
+    strings lay out without horizontal overflow at `640 × 360`. Tests:
+    `kosmo-controls` `tests/matrix.rs`:
+    `sixteen_cell_font_tier_and_container_matrix_is_overflow_free`,
+    `pseudo_localized_strings_lay_out_without_overflow_at_minimum_viewport`.
+21. Non-test sources under `framework/controls/src/` contain zero raw colour
+    or fixed-point literals and zero direct `TOKENS` reads; synthetic
+    violations (including renamed imports, type aliases, qualified paths and
+    `#[cfg(any(test, ...))]`) fail the check while comments and `#[cfg(test)]`
+    modules are excluded. Tests: `xtask/src/layout/tokens.rs`:
+    `negative_synthetic_control_literals_and_global_tokens_fail_check`,
+    `negative_import_renames_type_aliases_qualified_paths_and_any_cfg_are_caught`,
+    `comments_doc_comments_and_cfg_test_modules_are_excluded`.
 
 The examples of the documentation of both crates, and of `ResultView`,
 `Formula`, `Edit` and `DisplayItem::render_within`, are tests too, which

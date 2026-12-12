@@ -1681,6 +1681,8 @@ impl<A: App> Pass<'_, '_, A> {
         constraint: Constraint,
         grid: Grid,
     ) -> Result<Vec<usize>, LayoutError> {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-ui::grid");
         let (cols, widths, _, _) = self.grid_tracks(grid, constraint)?;
         let mut laid = Vec::with_capacity(children.len());
         for (k, &child) in children.iter().enumerate() {

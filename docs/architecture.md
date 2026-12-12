@@ -1025,26 +1025,41 @@ against the new version instead of being shown as current and at once as stale.
   its size and an optional baseline, and the parent places it. Layout reads only
   the view model, display parameters and text metrics and is a pure function.
 - Each control gives a layout node from its value and presentation state: a
-  row, a column or a scroll container, which lays out the control's children,
-  or a leaf, a text leaf or a leaf of a fixed size. A control that gives none is
-  a leaf of size zero without a baseline.
+  row, a column, a weighted grid, a flex container, a token-derived fixed-height
+  container, a scroll container, a padded painted frame (with an optional title
+  header), a painted 1D band, a text leaf, or a leaf of a fixed size. A control
+  that gives none is a leaf of size zero without a baseline.
 - Rows and columns place their children one after another, each at its own
   size, with spacing between them and padding around them, and align them
   across at the start, the centre or the end; a row can also align them by
-  baseline, where a child without a baseline uses its bottom edge. Nothing
-  stretches, and children do not wrap. A text leaf breaks its lines at the
-  largest width of its constraint and has the baseline of its first line; a row
-  or column has the baseline of its first child that has one.
+  baseline, where a child without a baseline uses its bottom edge. Weighted
+  grids divide bounded width into up to 8 proportional tracks using exact
+  integer fixed-point arithmetic with deterministic remainder distribution;
+  flex containers measure zero-weight children first and distribute remaining
+  bounded main-axis space by positive integer weights; fixed-height containers
+  take a height from a font-size line multiple or component size token. Both
+  flex and fixed-height containers pass a bounded height to a vertical scroll
+  container child so it scrolls independently. A text leaf or titled frame
+  breaks its lines at the largest width of its constraint and has the baseline
+  of its first line; a row, column, or untitled frame has the baseline of its
+  first child that has one.
 - A scroll container has one child, its content, which the container does not
   limit along its axis. The offset that the control's presentation state
   requests is brought into the range from 0 to the content's length less the
   container's.
-- Spacing and padding are spacing tokens and the size of text a font size
-  token, so a control cannot give a length in pixels in their place; one table
-  of design tokens holds their values. Controls draw with the colours of
-  colour tokens, and the drawing pass refuses a command whose colour or glyph
-  size is not the value of a token of its table. The shell lays out and draws
-  every round with that one table; there are no themes.
+- Spacing and padding are spacing tokens, component thicknesses/radii are size
+  tokens, and the size of text is a font size token, so a control cannot give a
+  length in pixels in their place; `Tokens::for_appearance` builds a 22-token
+  table for any in-application `Appearance` (`ContrastMode::{Standard,
+  HighContrast}` × `FontTier::{Standard, Large, ExtraLarge, Double}`) meeting
+  WCAG 2.2 contrast thresholds, while `TOKENS` remains the standard 100%
+  default. Controls draw through `DrawContext` token helpers, the drawing pass
+  refuses a command whose colour or glyph size is not in the round's token
+  table, and `xtask` statically enforces zero raw colour/size literals and zero
+  direct `TOKENS` reads in `framework/controls/src/`. Static compiled-in shell
+  UI localization (`kosmo-ui::l10n`) keeps messages and 5-key locale data in
+  the binary with zero external dependencies and leaves mathematical
+  expressions unlocalized ([localization](features/framework/localization.md)).
 - The layout pass runs in each round after the view pass, for each surface
   that has a size, with the size of the surface's latest configuration as the
   tight constraint of the root, the table of design tokens and the shell's own
@@ -1081,9 +1096,11 @@ against the new version instead of being shown as current and at once as stale.
   its maximum, a table of tokens out of its range, or a sum or a position of
   the text layout that does not fit makes the whole layout return a distinct
   error.
-- The first release has rows, columns and scrolling, written in kosmo without a
-  general layout library. [Layout](features/framework/layout.md) describes
-  them, the design tokens and their tests.
+- Layout containers (`Row`, `Column`, `Grid`, `Flex`, `FixedHeight`, `Scroll`,
+  `Frame`, `Band`) are written in kosmo in pure fixed-point arithmetic without
+  an external layout library. [Layout](features/framework/layout.md) describes
+  them, the appearance token tables, responsive display profiles and their
+  tests.
 
 ### Control tree
 
@@ -4537,16 +4554,17 @@ A component is a unit with its own role, contract and level.
 | SDK facade (re-exports only, with the features `call-probes` and `test-hooks` for tests) | `kosmo-sdk` | Facade | A0 | [The SDK facade](features/desktop/line-mode-terminal.md#the-sdk-facade); the example of the crate documentation in `framework/sdk/src/lib.rs`, the layout and deps steps of `cargo xtask check`, the probe pass of the framework, which builds it with its call probes, and the probe pass of `desktop/`, whose tests of the calculator, its test of call relations among them, use both features, and review for holding only re-exports |
 | Shared types (geometry and the 26.6 fixed-point type, logical time, focus generation and epoch, event records, pixel formats, buffer descriptions and their conversion, damage regions) | `kosmo-types` | Shared types | A0 | [Rendering](features/framework/rendering.md#pixel-formats-buffers-and-damage-regions) for pixel formats, buffer descriptions, conversion and damage regions, and [Framework runtime](features/framework/runtime.md) for the other types; tests in `display/types/src/` and `display/types/tests/` |
 | Framework runtime (control tree and passes, event loop and clock, effects and the execution port, result slot, timers, dispatch, focus checks and key bindings) | `kosmo-ui` | Framework core | A0 | [Framework runtime](features/framework/runtime.md); tests in `framework/ui/src/`, `framework/ui/tests/` and, for the shell on the headless backend, `framework/backend-headless/tests/shell.rs` |
-| Layout (rows, columns and scrolling; hit testing; design tokens) | `kosmo-ui` | Framework core | A0 | [Layout](features/framework/layout.md); tests in `framework/ui/src/layout/`, `framework/ui/src/tokens.rs`, `framework/ui/src/hit/`, `framework/ui/src/paint/`, `framework/ui/src/round/tests/layout.rs`, `framework/ui/tests/golden.rs` and `framework/ui/tests/scroll.rs` |
+| Layout (rows, columns, grids, flex, fixed-height, bands, frames and scrolling; hit testing; appearance design tokens and WCAG 2.2 contrast) | `kosmo-ui` | Framework core | A0 | [Layout](features/framework/layout.md); tests in `framework/ui/src/layout/`, `framework/ui/src/tokens.rs`, `framework/ui/src/app.rs`, `framework/ui/src/hit/`, `framework/ui/src/paint/`, `framework/ui/src/round/tests/layout.rs`, `framework/ui/tests/golden.rs` (27 goldens) and `framework/ui/tests/scroll.rs` |
+| Static localization (compiled-in `.msg` catalogs, completeness validation, `qps-ploc` pseudo-localization, 5-key `LocaleData`, math non-localization) | `kosmo-ui` | Framework core | A0 | [Static localization](features/framework/localization.md); unit tests in `framework/ui/src/l10n.rs` and responsive pseudo-localized layout test in `framework/controls/tests/matrix.rs` |
 | Accessibility tree (AccessKit nodes and tree updates) and test queries | `kosmo-ui`, `kosmo-testkit` | Framework core | A0 | [Accessibility](features/framework/accessibility.md); tests in `framework/ui/src/access/` and `framework/ui/src/shell/tests.rs`, the unit test and the example of `find` in `framework/testkit/src/query.rs` and, on the headless backend, `framework/backend-headless/tests/accessibility.rs` |
 | Rendering (renderer interface, display lists, rasterization with vello_cpu, per-pixel reference implementation, wrapper of transcendental functions) | `kosmo-render` | Presentation | A0 | [Rendering](features/framework/rendering.md); tests in `framework/render/src/` and `framework/render/tests/` |
 | Text (shaping and line breaking with parley, glyph outlines and coverage cache, the two bundled fonts and their asset manifest) | `kosmo-text` | Presentation | A0 | [Text](features/framework/text.md); tests in `framework/text/src/` and `framework/text/tests/` |
 | Platform interface (nine traits, with AccessKit re-exported) and conformance suite | `kosmo-platform`, with the suite in `kosmo-testkit` | Platform contract | A1 | [Platform interface](features/framework/platform-interface.md); the suite in `framework/testkit/src/conformance.rs`, its positive and negative cases on the headless backend in `framework/backend-headless/tests/conformance.rs`, and tests in `framework/platform/src/` |
 | Headless backend (no threads, a virtual clock that only the driver advances) | `kosmo-backend-headless` | Backend | A0, passing the platform conformance suite | [The headless backend](features/framework/platform-interface.md#the-headless-backend); the example of the crate documentation in `framework/backend-headless/src/lib.rs` and tests in `framework/backend-headless/tests/` |
 | Test support (script runner with checkpoint records, clock control, call probes, pixel digests) | `kosmo-testkit` | Tool | A0 | [Platform interface](features/framework/platform-interface.md) for the script runner, pixel digests and call probes, and [call probes](../CONTRIBUTING.md#call-probes) for their rules; tests in `framework/testkit/src/`, `framework/testkit/tests/` and, for the runner and call relations, `framework/backend-headless/tests/` |
-| Basic controls | `kosmo-controls` | Controls | A0 | [Controls](features/framework/controls.md#basic-controls); tests in `framework/controls/tests/` |
+| Basic controls (12 controls including buttons, separators, group boxes, progress indicators, grids, flex and fixed-height boxes) | `kosmo-controls` | Controls | A0 | [Controls](features/framework/controls.md#basic-controls); 24 goldens, accessibility, appearance and responsive matrix tests in `framework/controls/tests/`, and zero-literal static check in `xtask/src/layout/tokens.rs` |
 | Math controls (one-line formula editing, result view) | `kosmo-math-controls` | Controls | A0 | [The formula editing control](features/framework/controls.md#the-formula-editing-control) and [the result view](features/framework/controls.md#the-result-view); tests in `framework/math-controls/src/` and `framework/math-controls/tests/` |
-| One-line calculator | `kosmo-calc` | Application | A0 | [One-line calculator](features/desktop/calculator.md); tests in `desktop/calc/src/`, `desktop/calc/tests/` (including `display_server_e2e.rs` with `desktop/calc/tests/data/{cancel,late}-server.pixels` and `display_call_relations.rs` with `call-probes`), and, for `kosmo calc` and `kosmo calc --display <path>`, `desktop/kosmo/src/calculator.rs`, `desktop/kosmo/tests/calculator.rs`, and `desktop/kosmo/tests/display_disconnect.rs` |
+| One-line calculator | `kosmo-calc` | Application | A0 | [One-line calculator](features/desktop/calculator.md); tests in `desktop/calc/src/`, `desktop/calc/tests/` (including `display_server_e2e.rs` with `desktop/calc/tests/data/{cancel,late,undo,undo-isolation}-server.pixels`, `call_relations.rs`, `undo_call_relations.rs`, `grid_call_relations.rs`, and `display_call_relations.rs` with `call-probes`), and, for `kosmo calc` and `kosmo calc --display <path>`, `desktop/kosmo/src/calculator.rs`, `desktop/kosmo/tests/calculator.rs`, and `desktop/kosmo/tests/display_disconnect.rs` |
 | Display protocol v0 (provisional) codec and conformance-suite skeleton | `kosmo-proto`, `kosmo-proto-conformance` | Parsing of untrusted input | A1, with fuzz tests | [Display protocol](features/display/proto.md); unit tests in `display/proto/src/`, deterministic zero-allocation fuzz tests in `display/proto/tests/fuzz_zero_alloc.rs`, and conformance self-tests and the Wayland table check in `display/proto-conformance/tests/` |
 | View tree and stacking order | `kosmo-scene` | Trusted-core pure core | A1 | [View tree](features/display/view-tree.md); tests in `display/scene/src/` and `display/scene/tests/`; bounded exhaustive enumeration `planned` |
 | Focus routing and focus generation (with the server part of the stop key's short press) | `kosmo-focus` | Trusted-core pure core | A1 | [Focus routing](features/display/focus.md); the examples of the crate documentation in `display/focus/src/`, tests in `display/focus/tests/`, and the bounded exhaustive enumeration in `display/focus/tests/exhaustive/` with its frozen vectors in `display/focus/tests/vectors/` |

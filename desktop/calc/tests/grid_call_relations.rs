@@ -1,0 +1,74 @@
+//! Call relations for grid layout through the calculator's history view:
+//! running `tests/scripts/calls.script` on the headless backend and querying
+//! the accessibility tree that it leaves reaches all nine public framework
+//! entries with call probes, including `kosmo-ui::grid`, and exposes the
+//! calculator history inside a scrollable `Role::Grid`.
+//!
+//! Because probe records are process-wide, this test owns its test binary:
+//! it is the only test in this file.
+
+// The test needs the call probes and the test hooks, which only the
+// command line turns on, as `--features call-probes,test-hooks`; without
+// them this file compiles empty.
+#![cfg(all(feature = "test-hooks", feature = "call-probes"))]
+
+mod support;
+
+use std::path::Path;
+
+use kosmo_calc::{HISTORY_NAME, HISTORY_SCROLL_NAME, INPUT_NAME, RESULT_NAME, WINDOW_NAME};
+use kosmo_sdk::kosmo_platform::PlatformTestHooks;
+use kosmo_sdk::kosmo_platform::accesskit::Role;
+use kosmo_sdk::kosmo_testkit::probes;
+use kosmo_sdk::kosmo_testkit::query::find;
+use kosmo_sdk::kosmo_testkit::script::Script;
+use support::{CalcDriver, MAIN, OLD_LINE, backend, reporting};
+
+/// The nine public framework entries that laying out the calculator's
+/// flex/scroll/grid view, evaluating a submission, and querying the
+/// accessibility tree reach, in lexicographical order.
+const ENTRIES: [&str; 9] = [
+    "kosmo-render::finish",
+    "kosmo-render::render",
+    "kosmo-testkit::find",
+    "kosmo-testkit::run",
+    "kosmo-text::prepare",
+    "kosmo-ui::deliver",
+    "kosmo-ui::finish_with",
+    "kosmo-ui::grid",
+    "kosmo-ui::run_round",
+];
+
+/// Expected history entry rendered inside the history grid.
+const EXPECTED_ENTRY: &str = "job 1: diff x x^2 => value (source 3, settings 0): 2*x";
+
+#[test]
+fn calculator_history_grid_reaches_grid_probe_and_exposes_scrollable_grid() {
+    let before = probes::check(&ENTRIES).unwrap_err();
+    assert_eq!(before.entries, ENTRIES);
+
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/scripts/calls.script");
+    let script = Script::read(&path).unwrap();
+    let mut backend = backend().unwrap();
+    let mut driver = CalcDriver::new(vec![reporting(OLD_LINE).unwrap()], Vec::new()).unwrap();
+    script.run(&mut backend, &mut driver).unwrap();
+
+    let tree = backend.a11y_tree(MAIN).unwrap().unwrap();
+    find(tree, Role::Window, WINDOW_NAME).unwrap();
+    find(tree, Role::TextInput, INPUT_NAME).unwrap();
+    find(tree, Role::Status, RESULT_NAME).unwrap();
+    let scroll_id = find(tree, Role::ScrollView, HISTORY_SCROLL_NAME).unwrap();
+    let grid_id = find(tree, Role::Grid, HISTORY_NAME).unwrap();
+    assert!(
+        tree.node(scroll_id).unwrap().children().contains(&grid_id),
+        "history grid must live inside the vertical history scroll viewport"
+    );
+    let entry_id = find(tree, Role::ListItem, EXPECTED_ENTRY).unwrap();
+    assert!(
+        tree.node(grid_id).unwrap().children().contains(&entry_id),
+        "history entry must be a child of the history grid"
+    );
+
+    assert_eq!(probes::check(&ENTRIES), Ok(()));
+    assert_eq!(probes::recorded(), ENTRIES);
+}
