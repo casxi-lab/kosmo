@@ -481,6 +481,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "kosmo-capture"
+version = "0.2.0"
+dependencies = [
+ "kosmo-types",
+]
+
+[[package]]
 name = "kosmo-compositor"
 version = "0.2.0"
 dependencies = [
@@ -492,6 +499,13 @@ dependencies = [
 
 [[package]]
 name = "kosmo-focus"
+version = "0.2.0"
+dependencies = [
+ "kosmo-types",
+]
+
+[[package]]
+name = "kosmo-indicator"
 version = "0.2.0"
 dependencies = [
  "kosmo-types",

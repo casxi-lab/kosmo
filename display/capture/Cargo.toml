@@ -1,0 +1,14 @@
+[package]
+name = "kosmo-capture"
+description = "Screenshot authorization pure core of kosmo's display server: build-profile zero-role enforcement, time-bounded grants, uncapturable surface masking and active-capture indicator coupling"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+kosmo-types.workspace = true
+
+[lints]
+workspace = true

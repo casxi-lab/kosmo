@@ -195,6 +195,20 @@ export = false
 pure-core = true
 publish = false
 
+[crates.kosmo-indicator]
+path = "display/indicator"
+layer = "D1"
+export = false
+pure-core = true
+publish = false
+
+[crates.kosmo-capture]
+path = "display/capture"
+layer = "D1"
+export = false
+pure-core = true
+publish = false
+
 [crates.kosmo-compositor]
 path = "display/compositor"
 layer = "D2"
