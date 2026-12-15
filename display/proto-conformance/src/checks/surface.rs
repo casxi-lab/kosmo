@@ -247,8 +247,8 @@ pub fn check_server_r10<S: ServerConformance>() -> Result<(), String> {
 pub fn check_client_r10<S: ServerConformance, C: ClientConformance>() -> Result<(), String> {
     let cfg = default_config();
     let mut srv = S::new_session(cfg, SessionRole::APPLICATION);
-    let mut client = C::new_client(2, [2; 6]);
-    client_establish(&mut srv, &mut client, PROTOCOL_MAJOR, 2)?;
+    let mut client = C::new_client(1, [1; 6]);
+    client_establish(&mut srv, &mut client, PROTOCOL_MAJOR, 1)?;
 
     let surf = id(2)?;
     let view = id(3)?;

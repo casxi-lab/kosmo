@@ -3,8 +3,23 @@
 /// Major version of the provisional display protocol.
 pub const PROTOCOL_MAJOR: u16 = 0;
 
-/// Maximum wire frame size in bytes, including the 8-byte header.
+/// Maximum wire frame size in bytes on `Session` version 1, including the 8-byte header.
 pub const MAX_FRAME: usize = 512;
+
+/// Maximum wire frame size in bytes on `Session` version 2+, including the 8-byte header.
+pub const MAX_FRAME_V2: usize = 8_192;
+
+/// Maximum inline payload size in bytes for a single `Clipboard` snapshot frame.
+pub const MAX_CLIPBOARD_BYTES: usize = 4_096;
+
+/// Maximum number of MIME type tags in a `Clipboard` offer or snapshot.
+pub const MAX_CLIPBOARD_TYPES: usize = 8;
+
+/// Maximum byte length of a single `Clipboard` MIME type tag string.
+pub const MAX_CLIPBOARD_TYPE_LEN: usize = 64;
+
+/// Maximum byte length of a bounded UTF-8 string in reserved text-input / IME messages.
+pub const MAX_TEXT_INPUT_BYTES: usize = 256;
 
 /// Size of the little-endian frame header in bytes.
 pub const HEADER_LEN: usize = 8;
@@ -65,6 +80,21 @@ pub const SHELL_EXTENSION_MAX: u16 = 0x01FF;
 /// Highest `NamedKey` number defined in `Keyboard` version 1.
 pub const MAX_KEYBOARD_V1_NAMED_KEY: u16 = 9;
 
+/// Highest `NamedKey` number defined in `Keyboard` version 2.
+pub const MAX_KEYBOARD_V2_NAMED_KEY: u16 = 13;
+
+/// `Seat.Capabilities` bit for keyboard input.
+pub const SEAT_CAP_KEYBOARD: u32 = 1 << 0;
+
+/// `Seat.Capabilities` bit for pointer input.
+pub const SEAT_CAP_POINTER: u32 = 1 << 1;
+
+/// `Seat.Capabilities` bit for touch input.
+pub const SEAT_CAP_TOUCH: u32 = 1 << 2;
+
+/// Valid capability bit mask for `Seat.Capabilities` (`bits 0..=2`).
+pub const SEAT_CAP_VALID_MASK: u32 = SEAT_CAP_KEYBOARD | SEAT_CAP_POINTER | SEAT_CAP_TOUCH;
+
 /// Reserved high bits in `ModSet` for v0 (`bits 14..=15` must be 0).
 pub const MOD_RESERVED_MASK: u16 = 0xC000;
 
@@ -73,4 +103,11 @@ pub const MAX_SESSION_OBJECTS: usize = 128;
 
 const _: () = assert!(HEADER_LEN <= MAX_FRAME);
 const _: () = assert!(MAX_FRAME.is_multiple_of(4));
+const _: () = assert!(MAX_FRAME <= MAX_FRAME_V2);
+const _: () = assert!(MAX_FRAME_V2.is_multiple_of(4));
+const _: () = assert!(MAX_FRAME_V2 <= u16::MAX as usize);
+const _: () = assert!(
+    HEADER_LEN + 24 + MAX_CLIPBOARD_TYPES * (4 + MAX_CLIPBOARD_TYPE_LEN) + 4 + MAX_CLIPBOARD_BYTES
+        <= MAX_FRAME_V2
+);
 const _: () = assert!(C_E > 0 && C_R > 0);

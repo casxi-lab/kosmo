@@ -869,6 +869,12 @@ impl<T: ClientTransport> ClientSession<T> {
                                     height,
                                 }
                             }
+                            _ => {
+                                if self.extension_hook.is_some() {
+                                    self.forward_extension_event(wire)?;
+                                }
+                                continue;
+                            }
                         };
                         self.shell_events.push_back(mapped);
                         if self.extension_hook.is_some() {
@@ -975,7 +981,7 @@ impl<T: ClientTransport> ClientSession<T> {
                 }))
             }
             Event::KeyboardOverflow => Ok(Some(ClientEvent::KeyboardOverflow)),
-            Event::Welcome { .. } | Event::Reply { .. } | Event::Shell(_) => Ok(None),
+            _ => Ok(None),
         }
     }
 
