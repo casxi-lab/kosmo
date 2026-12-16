@@ -1,6 +1,6 @@
-//! The conformance suite of the platform interface: 16 numbered
-//! requirements that every backend keeps, checked through
-//! [`PlatformTestHooks`].
+//! The conformance suite of the platform interface: 26 numbered
+//! requirements (16 base requirements and 10 extended requirements) that
+//! backends keep, checked through [`PlatformTestHooks`].
 //!
 //! Each requirement is checked on a new backend, which the caller builds
 //! from the suite's [`Setup`]: the capabilities and the resource table
@@ -55,23 +55,57 @@
 //!     once they are returned, injecting works again.
 //! 16. A disconnection injected with `inject_fault` ends the next wait with
 //!     `Disconnected`, and `shutdown` then returns `Ok` without panicking.
+//! 17. `request_frame` checks for a live surface, coalesces duplicate pending
+//!     requests on a surface, and delivers `Frame` events with monotonically
+//!     non-decreasing `FrameHint.target_time`.
+//! 18. `present` assigns strictly increasing `commit_seq` values and delivers
+//!     `PresentationFeedback` (`Presented` and injected `Discarded`).
+//! 19. `set_clipboard` and `get_clipboard` seal immutable snapshots, negotiate
+//!     exact media types, reject invalid types or stale surfaces, and leave
+//!     stored snapshots unchanged on error.
+//! 20. `ClipboardPort` enforces `MAX_CLIPBOARD_BYTES`, `MAX_CLIPBOARD_TYPES`
+//!     and `MAX_CLIPBOARD_TYPE_LEN` (`Exhausted` on overflow without mutating
+//!     state) and gates access to the focused surface.
+//! 21. `create_surface` supports `Popup`, `Dialog` and `Overlay`, validates
+//!     parent liveness, rejects `Dialog` parented on `Overlay`, validates
+//!     anchor bounds, and enforces `MAX_SURFACES`. The platform interface
+//!     exposes no z-order query; dialog-over-parent stacking is enforced by
+//!     the scene tree and display server.
+//! 22. `SurfaceClosed` is delivered for auxiliary surfaces in order, and
+//!     `destroy_surface` drops backend-queued `SurfaceClosed` events while
+//!     preserving driver-injected events.
+//! 23. Focus stamps (`Epoch` and `FocusGen`) on `Key`, `FocusIn` and
+//!     `FocusOut` are preserved verbatim across multiple surfaces.
+//! 24. `SurfaceLost` carries `new_epoch`, allows clean destroy/recreate with
+//!     stale old handle, and preserves old and new epochs verbatim on
+//!     subsequent key events.
+//! 25. `CapsChanged` updates `caps()` upon delivery in `wait`, and later
+//!     `create_surface` calls validate formats against the updated caps.
+//! 26. `FaultPort::RequestFrame`, `SetClipboard` and `GetClipboard` support
+//!     single-shot fault injection, return `Busy` when already armed, leave
+//!     state unchanged on trigger, and recover on the next call.
 
 use std::collections::BTreeMap;
 use std::fmt;
 
 use kosmo_platform::accesskit::{Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate};
 use kosmo_platform::{
-    AccessibilityTree, FaultPort, MAX_A11Y_NODES, MAX_EVENTS_PER_WAIT, MAX_INJECTED,
-    MAX_RECTS_PER_PRESENT, MAX_SURFACES, PixelSize, PlatformCaps, PlatformError, PlatformEvent,
-    PlatformTestHooks, ResourceId, Stamp, SurfaceId, SurfaceRequest, SurfaceRole, WaitEnd,
+    AccessibilityTree, ClipboardData, ClipboardSnapshot, FaultPort, MAX_A11Y_NODES,
+    MAX_CLIPBOARD_BYTES, MAX_CLIPBOARD_TYPE_LEN, MAX_CLIPBOARD_TYPES, MAX_EVENTS_PER_WAIT,
+    MAX_INJECTED, MAX_RECTS_PER_PRESENT, MAX_SURFACES, PixelSize, PlatformCaps, PlatformError,
+    PlatformEvent, PlatformTestHooks, PresentationOutcome, ResourceId, Stamp, SurfaceId,
+    SurfaceRequest, SurfaceRole, WaitEnd,
 };
 use kosmo_types::{
     BufferDesc, DamageRect, Epoch, FocusGen, HidUsage, KeyAction, KeyEvent, KeyMeaning, ModSet,
     MonoTime, PixelFormat,
 };
 
-/// The number of requirements.
-pub const REQUIREMENTS: usize = 16;
+/// The number of base requirements (1 through 16).
+pub const BASE_REQUIREMENTS: usize = 16;
+
+/// The total number of requirements (1 through 26).
+pub const REQUIREMENTS: usize = 26;
 
 /// The title of each requirement: requirement `n` is `TITLES[n - 1]`.
 pub const TITLES: [&str; REQUIREMENTS] = [
@@ -91,6 +125,16 @@ pub const TITLES: [&str; REQUIREMENTS] = [
     "the tree of a surface has at most MAX_A11Y_NODES nodes",
     "at most MAX_INJECTED injected events wait to be returned",
     "an injected disconnection ends the next wait, and shutdown still succeeds",
+    "request_frame checks liveness, coalesces duplicates and reports monotonic hints",
+    "present delivers strictly increasing commit_seq presentation feedback",
+    "clipboard seals immutable snapshots, negotiates types and rejects invalid inputs",
+    "clipboard enforces byte and type bounds and gates access to the focused surface",
+    "surface roles validate parent liveness, anchor bounds and MAX_SURFACES",
+    "SurfaceClosed delivers in order and destroy_surface drops backend-queued closes",
+    "multi-surface input and focus events preserve their focus stamps verbatim",
+    "SurfaceLost carries new_epoch, allows clean rebuild and preserves event epochs",
+    "CapsChanged updates caps on delivery and governs subsequent create_surface calls",
+    "extended fault ports fail once without mutating state and recover",
 ];
 
 /// What the caller builds each backend under test with.
@@ -129,36 +173,37 @@ impl fmt::Display for Failure {
     }
 }
 
-/// The result of every requirement, in order.
+/// The result of every checked requirement, in order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Report {
-    results: Vec<Result<(), Failure>>,
+    results: Vec<(usize, Result<(), Failure>)>,
 }
 
 impl Report {
-    /// The result of requirement `n`, if there is one.
+    /// The result of requirement `n`, if it was checked.
     pub fn result(&self, n: usize) -> Option<&Result<(), Failure>> {
-        self.results.get(n.checked_sub(1)?)
+        self.results
+            .iter()
+            .find_map(|(req, result)| (*req == n).then_some(result))
     }
 
     /// The numbers of the requirements that failed, in order.
     pub fn failing(&self) -> Vec<usize> {
         self.results
             .iter()
-            .filter_map(|result| result.as_ref().err().map(|failure| failure.requirement))
+            .filter_map(|(_, result)| result.as_ref().err().map(|failure| failure.requirement))
             .collect()
     }
 }
 
 impl fmt::Display for Report {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for (index, result) in self.results.iter().enumerate() {
+        for (req, result) in &self.results {
             match result {
                 Ok(()) => writeln!(
                     f,
-                    "requirement {} ({}) holds",
-                    index + 1,
-                    title(index + 1).unwrap_or_default()
+                    "requirement {req} ({}) holds",
+                    title(*req).unwrap_or_default()
                 )?,
                 Err(failure) => writeln!(f, "{failure}")?,
             }
@@ -172,9 +217,48 @@ pub fn title(n: usize) -> Option<&'static str> {
     TITLES.get(n.checked_sub(1)?).copied()
 }
 
+/// Feature capabilities of a backend under conformance testing.
+///
+/// Backends implementing the full platform interface use
+/// [`BackendSupport::FULL`] (the default for [`check`] and [`run`]). Backends
+/// that intentionally return [`PlatformError::Unsupported`] for staged
+/// extensions declare those capabilities explicitly with [`check_with_support`]
+/// and [`run_subset_with_support`], so full backends cannot silently pass
+/// checks by returning `Unsupported`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BackendSupport {
+    /// Whether `create_surface` accepts [`SurfaceRole::Overlay`].
+    pub overlay_role: bool,
+    /// Whether `request_frame` is implemented rather than returning
+    /// [`PlatformError::Unsupported`].
+    pub request_frame: bool,
+    /// Whether `set_clipboard` and `get_clipboard` are implemented rather than
+    /// returning [`PlatformError::Unsupported`].
+    pub clipboard: bool,
+}
+
+impl BackendSupport {
+    /// Full platform support; every capability is required to succeed.
+    pub const FULL: Self = Self {
+        overlay_role: true,
+        request_frame: true,
+        clipboard: true,
+    };
+}
+
 /// Checks requirement `n` on a backend that `new` builds from the suite's
-/// setup.
+/// setup, requiring [`BackendSupport::FULL`].
 pub fn check<P: PlatformTestHooks>(n: usize, new: impl FnOnce(&Setup) -> P) -> Result<(), Failure> {
+    check_with_support(n, BackendSupport::FULL, new)
+}
+
+/// Checks requirement `n` on a backend that `new` builds from the suite's
+/// setup, using `support` to govern staged capabilities.
+pub fn check_with_support<P: PlatformTestHooks>(
+    n: usize,
+    support: BackendSupport,
+    new: impl FnOnce(&Setup) -> P,
+) -> Result<(), Failure> {
     let fail = |reason| Failure {
         requirement: n,
         reason,
@@ -199,6 +283,16 @@ pub fn check<P: PlatformTestHooks>(n: usize, new: impl FnOnce(&Setup) -> P) -> R
         14 => a_tree_has_at_most_the_bound_of_nodes(p),
         15 => at_most_the_bound_of_injected_events_wait(p),
         16 => an_injected_disconnection_ends_the_next_wait(p),
+        17 => frame_request_validates_coalesces_and_is_monotonic(p),
+        18 => presentation_feedback_assigns_monotonic_seq_and_delivers_outcomes(p),
+        19 => clipboard_seals_snapshot_and_negotiates_types(p),
+        20 => clipboard_enforces_bounds_and_focus_gating(p),
+        21 => surface_roles_validate_parent_anchor_and_bound(p),
+        22 => surface_closed_delivers_and_drops_backend_queued_on_destroy(p),
+        23 => multi_surface_preserves_focus_stamps(p, support),
+        24 => surface_lost_allows_clean_rebuild_and_preserves_epochs(p),
+        25 => caps_changed_updates_caps_and_surface_validation(p, &setup),
+        26 => new_fault_ports_fail_once_and_recover(p, support),
         _ => Err("no such requirement".to_string()),
     };
     outcome.map_err(fail)
@@ -208,7 +302,33 @@ pub fn check<P: PlatformTestHooks>(n: usize, new: impl FnOnce(&Setup) -> P) -> R
 /// builds from the suite's setup.
 pub fn run<P: PlatformTestHooks>(mut new: impl FnMut(&Setup) -> P) -> Report {
     Report {
-        results: (1..=REQUIREMENTS).map(|n| check(n, &mut new)).collect(),
+        results: (1..=REQUIREMENTS)
+            .map(|n| (n, check(n, &mut new)))
+            .collect(),
+    }
+}
+
+/// Checks the listed requirements in order, each on a new backend that `new`
+/// builds from the suite's setup, requiring [`BackendSupport::FULL`].
+pub fn run_subset<P: PlatformTestHooks>(
+    requirements: &[usize],
+    new: impl FnMut(&Setup) -> P,
+) -> Report {
+    run_subset_with_support(requirements, BackendSupport::FULL, new)
+}
+
+/// Checks the listed requirements in order, each on a new backend that `new`
+/// builds from the suite's setup, using `support` to govern staged capabilities.
+pub fn run_subset_with_support<P: PlatformTestHooks>(
+    requirements: &[usize],
+    support: BackendSupport,
+    mut new: impl FnMut(&Setup) -> P,
+) -> Report {
+    Report {
+        results: requirements
+            .iter()
+            .map(|&n| (n, check_with_support(n, support, &mut new)))
+            .collect(),
     }
 }
 
@@ -845,4 +965,881 @@ fn an_injected_disconnection_ends_the_next_wait<P: PlatformTestHooks>(p: &mut P)
         Err(PlatformError::Disconnected),
     )?;
     same("shutdown", p.shutdown(), Ok(()))
+}
+
+fn request_with_role(role: SurfaceRole, format: PixelFormat) -> Result<SurfaceRequest, String> {
+    let size = PixelSize::new(SURFACE.0, SURFACE.1).ok_or("the surface size is not valid")?;
+    Ok(SurfaceRequest { role, size, format })
+}
+
+fn frame_request_validates_coalesces_and_is_monotonic<P: PlatformTestHooks>(p: &mut P) -> Outcome {
+    let s = settled_surface(p)?;
+    call("first request_frame", p.request_frame(s))?;
+    call("coalesced duplicate request_frame", p.request_frame(s))?;
+    let (end, events) = wait(p, None)?;
+    same("wait end after request_frame", end, WaitEnd::Events)?;
+    let frames: Vec<_> = events
+        .iter()
+        .filter_map(|e| match *e {
+            PlatformEvent::Frame { surface, hint } if surface == s => Some(hint),
+            _ => None,
+        })
+        .collect();
+    same("coalesced frame event count", frames.len(), 1)?;
+    same("no extra events beside coalesced frame", events.len(), 1)?;
+    let first = frames
+        .first()
+        .copied()
+        .ok_or("missing coalesced Frame event")?;
+
+    call("second request_frame", p.request_frame(s))?;
+    let (_, second_events) = wait(p, None)?;
+    let second = second_events
+        .iter()
+        .find_map(|e| match *e {
+            PlatformEvent::Frame { surface, hint } if surface == s => Some(hint),
+            _ => None,
+        })
+        .ok_or_else(|| format!("missing second Frame event: {second_events:?}"))?;
+    ensure(second.target_time >= first.target_time, || {
+        format!(
+            "FrameHint.target_time decreased: {:?} < {:?}",
+            second.target_time, first.target_time
+        )
+    })?;
+
+    let later = second.target_time.saturating_add_nanos(10_000_000);
+    call("advance_to", p.advance_to(later))?;
+    call("third request_frame after advance", p.request_frame(s))?;
+    let (_, third_events) = wait(p, None)?;
+    let third = third_events
+        .iter()
+        .find_map(|e| match *e {
+            PlatformEvent::Frame { surface, hint } if surface == s => Some(hint),
+            _ => None,
+        })
+        .ok_or_else(|| format!("missing third Frame event: {third_events:?}"))?;
+    ensure(
+        third.target_time >= second.target_time && third.target_time >= later,
+        || {
+            format!(
+                "FrameHint.target_time {:?} did not stay monotonic after clock {:?}",
+                third.target_time, later
+            )
+        },
+    )?;
+
+    call("destroy_surface", p.destroy_surface(s))?;
+    same(
+        "request_frame on destroyed surface",
+        p.request_frame(s),
+        Err(PlatformError::StaleHandle),
+    )
+}
+
+fn presentation_feedback_assigns_monotonic_seq_and_delivers_outcomes<P: PlatformTestHooks>(
+    p: &mut P,
+) -> Outcome {
+    let s = settled_surface(p)?;
+    let t1_clock = MonoTime::from_nanos(1_000);
+    call("advance_to 1_000", p.advance_to(t1_clock))?;
+    draw_and_present(p, s, 1, &[whole()?])?;
+    let events1 = settle(p)?;
+    let fb1: Vec<_> = events1
+        .iter()
+        .filter_map(|e| match *e {
+            PlatformEvent::PresentationFeedback {
+                surface,
+                commit_seq,
+                outcome,
+            } if surface == s => Some((commit_seq, outcome)),
+            _ => None,
+        })
+        .collect();
+    same("first presentation feedback count", fb1.len(), 1)?;
+    let (seq1, out1) = fb1
+        .first()
+        .copied()
+        .ok_or("missing first PresentationFeedback")?;
+    let presented_t1 = match out1 {
+        PresentationOutcome::Presented { time } => time,
+        other => {
+            return Err(format!(
+                "expected Presented outcome on first present, got {other:?}"
+            ));
+        }
+    };
+    ensure(seq1 >= 1, || {
+        format!("first commit_seq must be >= 1, got {seq1}")
+    })?;
+    ensure(presented_t1 >= t1_clock, || {
+        format!("presented time {presented_t1:?} preceded clock {t1_clock:?}")
+    })?;
+
+    let t2_clock = MonoTime::from_nanos(2_000);
+    call("advance_to 2_000", p.advance_to(t2_clock))?;
+    draw_and_present(p, s, 2, &[whole()?])?;
+    let events2 = settle(p)?;
+    let fb2: Vec<_> = events2
+        .iter()
+        .filter_map(|e| match *e {
+            PlatformEvent::PresentationFeedback {
+                surface,
+                commit_seq,
+                outcome,
+            } if surface == s => Some((commit_seq, outcome)),
+            _ => None,
+        })
+        .collect();
+    same("second presentation feedback count", fb2.len(), 1)?;
+    let (seq2, out2) = fb2
+        .first()
+        .copied()
+        .ok_or("missing second PresentationFeedback")?;
+    let presented_t2 = match out2 {
+        PresentationOutcome::Presented { time } => time,
+        other => {
+            return Err(format!(
+                "expected Presented outcome on second present, got {other:?}"
+            ));
+        }
+    };
+    ensure(seq2 > seq1, || {
+        format!("commit_seq did not strictly increase: {seq2} <= {seq1}")
+    })?;
+    ensure(presented_t2 >= presented_t1, || {
+        format!("presented time decreased: {presented_t2:?} < {presented_t1:?}")
+    })?;
+
+    let discarded = PlatformEvent::PresentationFeedback {
+        surface: s,
+        commit_seq: seq2.saturating_add(1),
+        outcome: PresentationOutcome::Discarded,
+    };
+    call("inject Discarded feedback", p.inject(discarded))?;
+    same(
+        "wait after injected Discarded feedback",
+        wait(p, None)?,
+        (WaitEnd::Events, vec![discarded]),
+    )
+}
+
+fn clipboard_seals_snapshot_and_negotiates_types<P: PlatformTestHooks>(p: &mut P) -> Outcome {
+    let s = settled_surface(p)?;
+    same(
+        "get_clipboard on empty store",
+        p.get_clipboard(s, "text/plain"),
+        Ok(None),
+    )?;
+
+    let mut source = b"hello kosmo".to_vec();
+    let snap = ClipboardSnapshot::new(
+        vec!["text/plain".into(), "application/x-kosmo-math".into()],
+        source.clone(),
+    );
+    call("set_clipboard", p.set_clipboard(s, snap))?;
+    if let Some(first_byte) = source.first_mut() {
+        *first_byte = b'X';
+    }
+
+    let mut read_plain = call("get_clipboard text/plain", p.get_clipboard(s, "text/plain"))?
+        .ok_or("expected sealed text/plain snapshot")?;
+    same(
+        "sealed text/plain data",
+        &read_plain,
+        &ClipboardData::new("text/plain".into(), b"hello kosmo".to_vec()),
+    )?;
+    if let Some(first_byte) = read_plain.bytes.first_mut() {
+        *first_byte = b'Y';
+    }
+
+    same(
+        "sealed application/x-kosmo-math data after mutating caller copy",
+        p.get_clipboard(s, "application/x-kosmo-math"),
+        Ok(Some(ClipboardData::new(
+            "application/x-kosmo-math".into(),
+            b"hello kosmo".to_vec(),
+        ))),
+    )?;
+    for non_matching in [
+        "text/html",
+        "text",
+        "text/plai",
+        "text/plain2",
+        "TEXT/PLAIN",
+    ] {
+        same(
+            "non-matching MIME type returns Ok(None)",
+            p.get_clipboard(s, non_matching),
+            Ok(None),
+        )?;
+    }
+
+    for bad_types in [
+        vec![],
+        vec!["".to_string()],
+        vec!["text plain".to_string()],
+        vec!["text\nplain".to_string()],
+        vec!["text/\u{00e9}".to_string()],
+        vec!["text/plain".to_string(), "text/plain".to_string()],
+    ] {
+        same(
+            "set_clipboard with invalid MIME types",
+            p.set_clipboard(s, ClipboardSnapshot::new(bad_types, b"bad".to_vec())),
+            Err(PlatformError::InvalidArgument),
+        )?;
+    }
+    for bad_wanted in ["", "text plain", "text\tplain"] {
+        same(
+            "get_clipboard with invalid MIME type",
+            p.get_clipboard(s, bad_wanted),
+            Err(PlatformError::InvalidArgument),
+        )?;
+    }
+
+    let gone = call(
+        "create auxiliary surface to destroy",
+        p.create_surface(request_with_role(SurfaceRole::Overlay, Setup::FORMATS[0])?),
+    )?;
+    settle(p)?;
+    call("destroy auxiliary surface", p.destroy_surface(gone))?;
+    same(
+        "set_clipboard on destroyed surface",
+        p.set_clipboard(
+            gone,
+            ClipboardSnapshot::new(vec!["text/plain".into()], b"gone".to_vec()),
+        ),
+        Err(PlatformError::StaleHandle),
+    )?;
+    same(
+        "get_clipboard on destroyed surface",
+        p.get_clipboard(gone, "text/plain"),
+        Err(PlatformError::StaleHandle),
+    )?;
+
+    same(
+        "stored snapshot preserved after errors",
+        p.get_clipboard(s, "text/plain"),
+        Ok(Some(ClipboardData::new(
+            "text/plain".into(),
+            b"hello kosmo".to_vec(),
+        ))),
+    )
+}
+
+fn clipboard_enforces_bounds_and_focus_gating<P: PlatformTestHooks>(p: &mut P) -> Outcome {
+    same("MAX_CLIPBOARD_BYTES", MAX_CLIPBOARD_BYTES, 4_096)?;
+    same("MAX_CLIPBOARD_TYPES", MAX_CLIPBOARD_TYPES, 8)?;
+    same("MAX_CLIPBOARD_TYPE_LEN", MAX_CLIPBOARD_TYPE_LEN, 64)?;
+    let s1 = create(p, Setup::FORMATS[0])?;
+    let settled = settle(p)?;
+    let focus_stamp = settled
+        .iter()
+        .find_map(|e| match *e {
+            PlatformEvent::FocusIn { surface, stamp } if surface == s1 => Some(stamp),
+            _ => None,
+        })
+        .ok_or_else(|| format!("missing initial FocusIn for main surface: {settled:?}"))?;
+
+    let exact_types: Vec<String> = (0..MAX_CLIPBOARD_TYPES)
+        .map(|i| format!("t/{i:02}/{}", "x".repeat(MAX_CLIPBOARD_TYPE_LEN - 5)))
+        .collect();
+    let first_type = exact_types
+        .first()
+        .cloned()
+        .ok_or("exact_types must be non-empty")?;
+    let exact_bytes = vec![0x5A; MAX_CLIPBOARD_BYTES];
+    call(
+        "set_clipboard at exact bounds",
+        p.set_clipboard(s1, ClipboardSnapshot::new(exact_types, exact_bytes.clone())),
+    )?;
+    same(
+        "get_clipboard at exact bounds",
+        p.get_clipboard(s1, &first_type),
+        Ok(Some(ClipboardData::new(
+            first_type.clone(),
+            exact_bytes.clone(),
+        ))),
+    )?;
+
+    same(
+        "set_clipboard over MAX_CLIPBOARD_BYTES",
+        p.set_clipboard(
+            s1,
+            ClipboardSnapshot::new(
+                vec!["text/plain".into()],
+                vec![0xEE; MAX_CLIPBOARD_BYTES + 1],
+            ),
+        ),
+        Err(PlatformError::Exhausted),
+    )?;
+    let too_many_types: Vec<String> = (0..=MAX_CLIPBOARD_TYPES)
+        .map(|i| format!("text/t{i}"))
+        .collect();
+    same(
+        "set_clipboard over MAX_CLIPBOARD_TYPES",
+        p.set_clipboard(s1, ClipboardSnapshot::new(too_many_types, b"over".to_vec())),
+        Err(PlatformError::Exhausted),
+    )?;
+    let too_long_type = "a".repeat(MAX_CLIPBOARD_TYPE_LEN + 1);
+    same(
+        "set_clipboard over MAX_CLIPBOARD_TYPE_LEN",
+        p.set_clipboard(
+            s1,
+            ClipboardSnapshot::new(vec![too_long_type.clone()], b"over".to_vec()),
+        ),
+        Err(PlatformError::Exhausted),
+    )?;
+    same(
+        "get_clipboard over MAX_CLIPBOARD_TYPE_LEN",
+        p.get_clipboard(s1, &too_long_type),
+        Err(PlatformError::Exhausted),
+    )?;
+    same(
+        "exact-bound snapshot preserved after Exhausted rejections",
+        p.get_clipboard(s1, &first_type),
+        Ok(Some(ClipboardData::new(
+            first_type.clone(),
+            exact_bytes.clone(),
+        ))),
+    )?;
+
+    let s2 = call(
+        "create unfocused auxiliary surface",
+        p.create_surface(request_with_role(SurfaceRole::Overlay, Setup::FORMATS[0])?),
+    )?;
+    settle(p)?;
+    same(
+        "unfocused set_clipboard returns InvalidArgument",
+        p.set_clipboard(
+            s2,
+            ClipboardSnapshot::new(vec!["text/plain".into()], b"intruder".to_vec()),
+        ),
+        Err(PlatformError::InvalidArgument),
+    )?;
+    same(
+        "unfocused get_clipboard returns InvalidArgument",
+        p.get_clipboard(s2, &first_type),
+        Err(PlatformError::InvalidArgument),
+    )?;
+
+    call(
+        "inject FocusOut for s1",
+        p.inject(PlatformEvent::FocusOut {
+            surface: s1,
+            stamp: focus_stamp,
+        }),
+    )?;
+    settle(p)?;
+    same(
+        "get_clipboard after FocusOut returns InvalidArgument",
+        p.get_clipboard(s1, &first_type),
+        Err(PlatformError::InvalidArgument),
+    )?;
+
+    call(
+        "inject FocusIn for s2",
+        p.inject(PlatformEvent::FocusIn {
+            surface: s2,
+            stamp: Stamp::new(Epoch::new(1), FocusGen::new(99)),
+        }),
+    )?;
+    settle(p)?;
+    same(
+        "newly focused surface reads sealed snapshot",
+        p.get_clipboard(s2, &first_type),
+        Ok(Some(ClipboardData::new(first_type, exact_bytes))),
+    )
+}
+
+fn surface_roles_validate_parent_anchor_and_bound<P: PlatformTestHooks>(p: &mut P) -> Outcome {
+    same("MAX_SURFACES bound", MAX_SURFACES, 8)?;
+    let main = settled_surface(p)?;
+    // Exact bottom-right edge anchor (x + width == parent width, y + height == parent height).
+    let anchor = DamageRect::new(SURFACE.0 - 4, SURFACE.1 - 4, 4, 4).ok_or("valid edge anchor")?;
+    let popup = call(
+        "create Popup",
+        p.create_surface(request_with_role(
+            SurfaceRole::Popup {
+                parent: main,
+                anchor,
+            },
+            Setup::FORMATS[0],
+        )?),
+    )?;
+    let dialog_parented = call(
+        "create parented modal Dialog",
+        p.create_surface(request_with_role(
+            SurfaceRole::Dialog {
+                parent: Some(main),
+                modal: true,
+            },
+            Setup::FORMATS[0],
+        )?),
+    )?;
+    let dialog_unparented = call(
+        "create unparented Dialog",
+        p.create_surface(request_with_role(
+            SurfaceRole::Dialog {
+                parent: None,
+                modal: false,
+            },
+            Setup::FORMATS[0],
+        )?),
+    )?;
+    let overlay = call(
+        "create Overlay",
+        p.create_surface(request_with_role(SurfaceRole::Overlay, Setup::FORMATS[0])?),
+    )?;
+    let aux_events = settle(p)?;
+    for s in [popup, dialog_parented, dialog_unparented, overlay] {
+        ensure(
+            aux_events
+                .iter()
+                .any(|e| matches!(*e, PlatformEvent::Configure { surface, .. } if surface == s)),
+            || format!("missing Configure for auxiliary surface {s:?}: {aux_events:?}"),
+        )?;
+        ensure(
+            !aux_events
+                .iter()
+                .any(|e| matches!(*e, PlatformEvent::FocusIn { surface, .. } if surface == s)),
+            || format!("auxiliary surface {s:?} unexpectedly stole FocusIn: {aux_events:?}"),
+        )?;
+    }
+
+    let gone = call(
+        "create temporary surface",
+        p.create_surface(request_with_role(SurfaceRole::Overlay, Setup::FORMATS[0])?),
+    )?;
+    settle(p)?;
+    call("destroy temporary surface", p.destroy_surface(gone))?;
+
+    same(
+        "Popup with stale parent",
+        p.create_surface(request_with_role(
+            SurfaceRole::Popup {
+                parent: gone,
+                anchor,
+            },
+            Setup::FORMATS[0],
+        )?),
+        Err(PlatformError::StaleHandle),
+    )?;
+    same(
+        "Dialog with stale parent",
+        p.create_surface(request_with_role(
+            SurfaceRole::Dialog {
+                parent: Some(gone),
+                modal: false,
+            },
+            Setup::FORMATS[0],
+        )?),
+        Err(PlatformError::StaleHandle),
+    )?;
+    // The platform interface exposes no z-order query; dialog-over-parent
+    // stacking is enforced by the scene tree and display server, while
+    // create_surface rejects dialogs parented on Overlay surfaces.
+    for modal in [true, false] {
+        same(
+            "Dialog with Overlay parent",
+            p.create_surface(request_with_role(
+                SurfaceRole::Dialog {
+                    parent: Some(overlay),
+                    modal,
+                },
+                Setup::FORMATS[0],
+            )?),
+            Err(PlatformError::InvalidArgument),
+        )?;
+    }
+    let outside_x = DamageRect::new(SURFACE.0 - 1, 0, 2, 1).ok_or("outside_x anchor")?;
+    let outside_y = DamageRect::new(0, SURFACE.1 - 1, 1, 2).ok_or("outside_y anchor")?;
+    same(
+        "Popup with x-overflow anchor",
+        p.create_surface(request_with_role(
+            SurfaceRole::Popup {
+                parent: main,
+                anchor: outside_x,
+            },
+            Setup::FORMATS[0],
+        )?),
+        Err(PlatformError::InvalidArgument),
+    )?;
+    same(
+        "Popup with y-overflow anchor",
+        p.create_surface(request_with_role(
+            SurfaceRole::Popup {
+                parent: main,
+                anchor: outside_y,
+            },
+            Setup::FORMATS[0],
+        )?),
+        Err(PlatformError::InvalidArgument),
+    )?;
+
+    // 5 live surfaces exist (main, popup, dialog_parented, dialog_unparented, overlay).
+    for _ in 5..MAX_SURFACES {
+        call(
+            "create surface up to MAX_SURFACES",
+            p.create_surface(request_with_role(SurfaceRole::Overlay, Setup::FORMATS[0])?),
+        )?;
+    }
+    settle(p)?;
+    same(
+        "ninth surface over MAX_SURFACES",
+        p.create_surface(request_with_role(SurfaceRole::Overlay, Setup::FORMATS[0])?),
+        Err(PlatformError::Exhausted),
+    )
+}
+
+fn surface_closed_delivers_and_drops_backend_queued_on_destroy<P: PlatformTestHooks>(
+    p: &mut P,
+) -> Outcome {
+    let anchor = DamageRect::new(0, 0, 4, 4).ok_or("valid anchor")?;
+    let main1 = settled_surface(p)?;
+    let popup1 = call(
+        "create popup1",
+        p.create_surface(request_with_role(
+            SurfaceRole::Popup {
+                parent: main1,
+                anchor,
+            },
+            Setup::FORMATS[0],
+        )?),
+    )?;
+    settle(p)?;
+
+    let injected_close = PlatformEvent::SurfaceClosed { surface: popup1 };
+    call("inject SurfaceClosed", p.inject(injected_close))?;
+    same(
+        "wait returns injected SurfaceClosed",
+        wait(p, None)?,
+        (WaitEnd::Events, vec![injected_close]),
+    )?;
+
+    call("destroy parent main1", p.destroy_surface(main1))?;
+    same(
+        "destroying parent queues SurfaceClosed for child popup",
+        wait(p, None)?,
+        (
+            WaitEnd::Events,
+            vec![PlatformEvent::SurfaceClosed { surface: popup1 }],
+        ),
+    )?;
+    call("destroy popup1", p.destroy_surface(popup1))?;
+
+    let main2 = settled_surface(p)?;
+    let popup2 = call(
+        "create popup2",
+        p.create_surface(request_with_role(
+            SurfaceRole::Popup {
+                parent: main2,
+                anchor,
+            },
+            Setup::FORMATS[0],
+        )?),
+    )?;
+    settle(p)?;
+    call("destroy parent main2", p.destroy_surface(main2))?;
+    let injected_key = key(popup2, stamp(1), 42);
+    call("inject key for popup2", p.inject(injected_key))?;
+    call(
+        "destroy popup2 before wait drops backend-queued SurfaceClosed",
+        p.destroy_surface(popup2),
+    )?;
+    same(
+        "wait keeps injected event and drops backend-queued SurfaceClosed",
+        settle(p)?,
+        vec![injected_key],
+    )
+}
+
+fn multi_surface_preserves_focus_stamps<P: PlatformTestHooks>(
+    p: &mut P,
+    support: BackendSupport,
+) -> Outcome {
+    let s1 = create(p, Setup::FORMATS[0])?;
+    let s2 = create(p, Setup::FORMATS[0])?;
+    let s3 = if support.overlay_role {
+        Some(call(
+            "create_surface(Overlay)",
+            p.create_surface(request_with_role(SurfaceRole::Overlay, Setup::FORMATS[0])?),
+        )?)
+    } else {
+        same(
+            "create_surface(Overlay) unsupported",
+            p.create_surface(request_with_role(SurfaceRole::Overlay, Setup::FORMATS[0])?),
+            Err(PlatformError::Unsupported),
+        )?;
+        None
+    };
+    settle(p)?;
+
+    let st1 = Stamp::new(Epoch::new(3), FocusGen::new(10));
+    let st2 = Stamp::new(Epoch::new(3), FocusGen::new(11));
+    let mut focus_ins = vec![
+        PlatformEvent::FocusIn {
+            surface: s1,
+            stamp: st1,
+        },
+        PlatformEvent::FocusIn {
+            surface: s2,
+            stamp: st2,
+        },
+    ];
+    let mut keys_batch = vec![key(s1, st1, 10), key(s2, st2, 11)];
+    let mut focus_outs = vec![
+        PlatformEvent::FocusOut {
+            surface: s1,
+            stamp: st1,
+        },
+        PlatformEvent::FocusOut {
+            surface: s2,
+            stamp: st2,
+        },
+    ];
+    if let Some(aux) = s3 {
+        let st3 = Stamp::new(Epoch::new(4), FocusGen::new(12));
+        focus_ins.push(PlatformEvent::FocusIn {
+            surface: aux,
+            stamp: st3,
+        });
+        keys_batch.push(key(aux, st3, 12));
+        focus_outs.push(PlatformEvent::FocusOut {
+            surface: aux,
+            stamp: st3,
+        });
+    }
+    inject_all(p, &focus_ins)?;
+    same(
+        "multi-surface FocusIn preserves stamps verbatim",
+        wait(p, None)?,
+        (WaitEnd::Events, focus_ins),
+    )?;
+    inject_all(p, &keys_batch)?;
+    same(
+        "multi-surface Key preserves stamps verbatim",
+        wait(p, None)?,
+        (WaitEnd::Events, keys_batch),
+    )?;
+    inject_all(p, &focus_outs)?;
+    same(
+        "multi-surface FocusOut preserves stamps verbatim",
+        wait(p, None)?,
+        (WaitEnd::Events, focus_outs),
+    )
+}
+
+fn surface_lost_allows_clean_rebuild_and_preserves_epochs<P: PlatformTestHooks>(
+    p: &mut P,
+) -> Outcome {
+    let old_s = settled_surface(p)?;
+    draw_and_present(p, old_s, 1, &[whole()?])?;
+    release(p, old_s)?;
+
+    let old_epoch = Epoch::new(1);
+    let new_epoch = Epoch::new(2);
+    let lost = PlatformEvent::SurfaceLost {
+        surface: old_s,
+        new_epoch,
+    };
+    call("inject SurfaceLost", p.inject(lost))?;
+    same(
+        "wait returns SurfaceLost verbatim",
+        wait(p, None)?,
+        (WaitEnd::Events, vec![lost]),
+    )?;
+
+    call("destroy lost surface", p.destroy_surface(old_s))?;
+    let new_s = settled_surface(p)?;
+    ensure(new_s != old_s, || {
+        format!("rebuilt surface reused old identity {old_s:?}")
+    })?;
+    same(
+        "buffer on destroyed lost surface",
+        p.buffer(old_s).err(),
+        Some(PlatformError::StaleHandle),
+    )?;
+    same(
+        "destroy_surface on destroyed lost surface",
+        p.destroy_surface(old_s),
+        Err(PlatformError::StaleHandle),
+    )?;
+
+    let (desc, bytes) = draw_and_present(p, new_s, 9, &[whole()?])?;
+    same(
+        "read_back of rebuilt surface",
+        read_back(p, new_s)?,
+        Some((desc, bytes, vec![whole()?])),
+    )?;
+    release(p, new_s)?;
+
+    let old_key = key(new_s, Stamp::new(old_epoch, FocusGen::new(1)), 100);
+    let new_key = key(new_s, Stamp::new(new_epoch, FocusGen::new(1)), 101);
+    inject_all(p, &[old_key, new_key])?;
+    same(
+        "old and new epoch stamps are preserved verbatim after rebuild",
+        wait(p, None)?,
+        (WaitEnd::Events, vec![old_key, new_key]),
+    )
+}
+
+fn caps_changed_updates_caps_and_surface_validation<P: PlatformTestHooks>(
+    p: &mut P,
+    setup: &Setup,
+) -> Outcome {
+    same("initial caps", p.caps(), setup.caps)?;
+    ensure(!p.caps().accepts(PixelFormat::Rgb565), || {
+        "Rgb565 should not be accepted initially".to_string()
+    })?;
+    let new_output = PixelSize::new(128, 96).ok_or("valid output size")?;
+    let new_caps = PlatformCaps::new(vec![PixelFormat::Rgb565], new_output);
+    let changed = PlatformEvent::CapsChanged { caps: new_caps };
+    call("inject CapsChanged", p.inject(changed))?;
+    same(
+        "caps unchanged before wait delivers CapsChanged",
+        p.caps(),
+        setup.caps,
+    )?;
+    same(
+        "wait delivers CapsChanged",
+        wait(p, None)?,
+        (WaitEnd::Events, vec![changed]),
+    )?;
+    same(
+        "caps updated after CapsChanged delivery",
+        p.caps(),
+        new_caps,
+    )?;
+    call(
+        "previously unsupported format now succeeds",
+        p.create_surface(request(PixelFormat::Rgb565)?),
+    )?;
+    same(
+        "removed format now returns Unsupported",
+        p.create_surface(request(Setup::FORMATS[0])?),
+        Err(PlatformError::Unsupported),
+    )
+}
+
+fn new_fault_ports_fail_once_and_recover<P: PlatformTestHooks>(
+    p: &mut P,
+    support: BackendSupport,
+) -> Outcome {
+    let s = settled_surface(p)?;
+
+    // FaultPort::RequestFrame
+    call(
+        "inject RequestFrame fault",
+        p.inject_fault(FaultPort::RequestFrame, PlatformError::Backend),
+    )?;
+    same(
+        "duplicate RequestFrame fault returns Busy",
+        p.inject_fault(FaultPort::RequestFrame, PlatformError::Disconnected),
+        Err(PlatformError::Busy),
+    )?;
+    same(
+        "request_frame triggers injected fault",
+        p.request_frame(s),
+        Err(PlatformError::Backend),
+    )?;
+    same("failed request_frame queues no events", settle(p)?, vec![])?;
+    if support.request_frame {
+        call(
+            "request_frame recovers after single-shot fault",
+            p.request_frame(s),
+        )?;
+        let recovered_events = settle(p)?;
+        let recovered_frames = recovered_events
+            .iter()
+            .filter(|e| matches!(e, PlatformEvent::Frame { surface, .. } if *surface == s))
+            .count();
+        same(
+            "recovered request_frame delivers exactly one Frame event",
+            recovered_frames,
+            1,
+        )?;
+    } else {
+        same(
+            "request_frame returns Unsupported after single-shot fault",
+            p.request_frame(s),
+            Err(PlatformError::Unsupported),
+        )?;
+        same(
+            "unsupported request_frame queues no events",
+            settle(p)?,
+            vec![],
+        )?;
+    }
+
+    // FaultPort::SetClipboard
+    call(
+        "inject SetClipboard fault",
+        p.inject_fault(FaultPort::SetClipboard, PlatformError::Backend),
+    )?;
+    same(
+        "duplicate SetClipboard fault returns Busy",
+        p.inject_fault(FaultPort::SetClipboard, PlatformError::Disconnected),
+        Err(PlatformError::Busy),
+    )?;
+    let snap = ClipboardSnapshot::new(vec!["text/plain".into()], b"probe".to_vec());
+    same(
+        "set_clipboard triggers injected fault",
+        p.set_clipboard(s, snap.clone()),
+        Err(PlatformError::Backend),
+    )?;
+    if support.clipboard {
+        same(
+            "failed set_clipboard leaves clipboard empty",
+            p.get_clipboard(s, "text/plain"),
+            Ok(None),
+        )?;
+        call(
+            "set_clipboard recovers after single-shot fault",
+            p.set_clipboard(s, snap),
+        )?;
+    } else {
+        same(
+            "get_clipboard stays Unsupported after failed set_clipboard",
+            p.get_clipboard(s, "text/plain"),
+            Err(PlatformError::Unsupported),
+        )?;
+        same(
+            "set_clipboard returns Unsupported after single-shot fault",
+            p.set_clipboard(s, snap),
+            Err(PlatformError::Unsupported),
+        )?;
+    }
+
+    // FaultPort::GetClipboard
+    call(
+        "inject GetClipboard fault",
+        p.inject_fault(FaultPort::GetClipboard, PlatformError::Backend),
+    )?;
+    same(
+        "duplicate GetClipboard fault returns Busy",
+        p.inject_fault(FaultPort::GetClipboard, PlatformError::Disconnected),
+        Err(PlatformError::Busy),
+    )?;
+    same(
+        "get_clipboard triggers injected fault",
+        p.get_clipboard(s, "text/plain"),
+        Err(PlatformError::Backend),
+    )?;
+    if support.clipboard {
+        same(
+            "get_clipboard recovers and returns stored snapshot",
+            p.get_clipboard(s, "text/plain"),
+            Ok(Some(ClipboardData::new(
+                "text/plain".into(),
+                b"probe".to_vec(),
+            ))),
+        )
+    } else {
+        same(
+            "get_clipboard returns Unsupported after single-shot fault",
+            p.get_clipboard(s, "text/plain"),
+            Err(PlatformError::Unsupported),
+        )
+    }
 }

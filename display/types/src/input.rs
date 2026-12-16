@@ -95,8 +95,8 @@ pub enum KeyAction {
 /// only grows, so a number never changes its meaning. 0 is not a key.
 ///
 /// Event scripts name each of these keys, as `named:left` to
-/// `named:mod-gui`, through the table of names in the script module of
-/// `kosmo-testkit`, whose tests check that it names the keys 1 to 9; a key
+/// `named:page-down`, through the table of names in the script module of
+/// `kosmo-testkit`, whose tests check that it names the keys 1 to 13; a key
 /// added here gets a name there in the same change.
 ///
 /// ```
@@ -129,6 +129,14 @@ impl NamedKey {
     /// A GUI key of a PC keyboard, left or right, such as the Windows or
     /// Command key.
     pub const MOD_GUI: NamedKey = NamedKey(9);
+    /// Up, as the up arrow key gives it on a host.
+    pub const UP: NamedKey = NamedKey(10);
+    /// Down, as the down arrow key gives it on a host.
+    pub const DOWN: NamedKey = NamedKey(11);
+    /// Page up, as the Page Up key gives it on a host.
+    pub const PAGE_UP: NamedKey = NamedKey(12);
+    /// Page down, as the Page Down key gives it on a host.
+    pub const PAGE_DOWN: NamedKey = NamedKey(13);
 
     /// The named key with the number `number`, which may be one that this
     /// version does not name.
@@ -243,6 +251,10 @@ mod tests {
             NamedKey::MOD_CTRL,
             NamedKey::MOD_ALT,
             NamedKey::MOD_GUI,
+            NamedKey::UP,
+            NamedKey::DOWN,
+            NamedKey::PAGE_UP,
+            NamedKey::PAGE_DOWN,
         ];
         for (number, key) in (1..).zip(named) {
             assert_eq!(key.number(), number);

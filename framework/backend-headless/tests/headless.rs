@@ -7,9 +7,9 @@ use std::collections::BTreeMap;
 use kosmo_backend_headless::{HEADLESS_EPOCH, HeadlessBackend};
 use kosmo_platform::accesskit::{NodeId, TreeId, TreeUpdate};
 use kosmo_platform::{
-    AccessibilitySink, Clock, EventSource, PixelSize, Platform, PlatformCaps, PlatformError,
-    PlatformEvent, Presenter, ResourceId, ResourceProvider, Stamp, SurfaceId, SurfacePort,
-    SurfaceRequest, SurfaceRole, WaitEnd,
+    AccessibilitySink, ClipboardPort, ClipboardSnapshot, Clock, EventSource, PixelSize, Platform,
+    PlatformCaps, PlatformError, PlatformEvent, PresentationOutcome, Presenter, ResourceId,
+    ResourceProvider, Stamp, SurfaceId, SurfacePort, SurfaceRequest, SurfaceRole, WaitEnd,
 };
 use kosmo_types::{
     DamageRect, Epoch, FocusGen, HidUsage, KeyAction, KeyEvent, KeyMeaning, ModSet, MonoTime,
@@ -161,6 +161,13 @@ fn a_release_comes_back_in_the_order_it_arose() {
             vec![
                 key(surface, stamp, 1),
                 PlatformEvent::Released { surface },
+                PlatformEvent::PresentationFeedback {
+                    surface,
+                    commit_seq: 1,
+                    outcome: PresentationOutcome::Presented {
+                        time: MonoTime::ZERO,
+                    },
+                },
                 key(surface, stamp, 2),
             ]
         )
@@ -245,5 +252,302 @@ fn after_shutdown_every_port_is_disconnected() {
         backend.advance_to(MonoTime::from_nanos(1)),
         Err(PlatformError::Disconnected)
     );
+    assert_eq!(
+        backend.request_frame(surface),
+        Err(PlatformError::Disconnected)
+    );
+    assert_eq!(
+        backend.set_clipboard(
+            surface,
+            ClipboardSnapshot::new(vec!["text/plain".into()], b"x".to_vec())
+        ),
+        Err(PlatformError::Disconnected)
+    );
+    assert_eq!(
+        backend.get_clipboard(surface, "text/plain"),
+        Err(PlatformError::Disconnected)
+    );
+    assert_eq!(
+        backend.close_surface(surface),
+        Err(PlatformError::Disconnected)
+    );
     assert_eq!(backend.shutdown(), Ok(()));
+}
+
+#[test]
+fn stale_focus_out_and_unfocused_destroy_preserve_clipboard_focus() {
+    let mut backend = backend();
+    let main = backend.create_surface(main_surface()).unwrap();
+    let overlay = backend
+        .create_surface(SurfaceRequest {
+            role: SurfaceRole::Overlay,
+            size: size(),
+            format: PixelFormat::Rgba8Premul,
+        })
+        .unwrap();
+    wait(&mut backend, None);
+
+    let snap = ClipboardSnapshot::new(vec!["text/plain".into()], b"keep".to_vec());
+    backend.set_clipboard(main, snap).unwrap();
+
+    // A FocusOut with a stale stamp does not revoke focus.
+    backend
+        .inject(PlatformEvent::FocusOut {
+            surface: main,
+            stamp: Stamp::new(HEADLESS_EPOCH, FocusGen::new(99)),
+        })
+        .unwrap();
+    wait(&mut backend, None);
+    assert_eq!(
+        backend
+            .get_clipboard(main, "text/plain")
+            .unwrap()
+            .unwrap()
+            .bytes,
+        b"keep"
+    );
+
+    // Destroying an unfocused auxiliary surface preserves main's focus.
+    backend.destroy_surface(overlay).unwrap();
+    assert_eq!(
+        backend
+            .get_clipboard(main, "text/plain")
+            .unwrap()
+            .unwrap()
+            .bytes,
+        b"keep"
+    );
+
+    // Destroying the focused surface clears focus; another surface cannot read
+    // until it receives FocusIn.
+    let other = backend
+        .create_surface(SurfaceRequest {
+            role: SurfaceRole::Overlay,
+            size: size(),
+            format: PixelFormat::Rgba8Premul,
+        })
+        .unwrap();
+    wait(&mut backend, None);
+    backend.destroy_surface(main).unwrap();
+    assert_eq!(
+        backend.get_clipboard(other, "text/plain"),
+        Err(PlatformError::InvalidArgument)
+    );
+}
+
+#[test]
+fn destroy_surface_drops_pending_frame_feedback_and_closes_dialog_children() {
+    let mut backend = backend();
+    let main = backend.create_surface(main_surface()).unwrap();
+    let dialog = backend
+        .create_surface(SurfaceRequest {
+            role: SurfaceRole::Dialog {
+                parent: Some(main),
+                modal: true,
+            },
+            size: size(),
+            format: PixelFormat::Rgba8Premul,
+        })
+        .unwrap();
+    wait(&mut backend, None);
+
+    // close_surface rejects Main with InvalidArgument, coalesces duplicate
+    // pending close notifications on auxiliary surfaces, and allows re-queuing
+    // once delivered.
+    assert_eq!(
+        backend.close_surface(main),
+        Err(PlatformError::InvalidArgument)
+    );
+    assert_eq!(wait(&mut backend, None), (WaitEnd::Idle, vec![]));
+
+    backend.close_surface(dialog).unwrap();
+    backend.close_surface(dialog).unwrap();
+    assert_eq!(
+        wait(&mut backend, None),
+        (
+            WaitEnd::Events,
+            vec![PlatformEvent::SurfaceClosed { surface: dialog }]
+        )
+    );
+    backend.close_surface(dialog).unwrap();
+    assert_eq!(
+        wait(&mut backend, None),
+        (
+            WaitEnd::Events,
+            vec![PlatformEvent::SurfaceClosed { surface: dialog }]
+        )
+    );
+
+    // Queue Frame + Released + PresentationFeedback on main, plus an injected key.
+    backend.request_frame(main).unwrap();
+    let whole = DamageRect::new(0, 0, 8, 6).unwrap();
+    backend.present(main, &[whole]).unwrap();
+    let injected = key(main, Stamp::new(HEADLESS_EPOCH, FocusGen::new(1)), 77);
+    backend.inject(injected).unwrap();
+
+    // Destroying main drops its Frame/Released/Feedback, keeps injected key,
+    // and queues SurfaceClosed for its parented Dialog child.
+    backend.destroy_surface(main).unwrap();
+    assert_eq!(backend.close_surface(main), Err(PlatformError::StaleHandle));
+    assert_eq!(
+        wait(&mut backend, None),
+        (
+            WaitEnd::Events,
+            vec![injected, PlatformEvent::SurfaceClosed { surface: dialog }]
+        )
+    );
+}
+
+#[test]
+fn surface_lost_adopts_new_epoch_for_subsequent_focus_stamps() {
+    let mut backend = backend();
+    let old = backend.create_surface(main_surface()).unwrap();
+    let (_, initial) = wait(&mut backend, None);
+    assert!(initial.contains(&PlatformEvent::FocusIn {
+        surface: old,
+        stamp: Stamp::new(HEADLESS_EPOCH, FocusGen::new(1)),
+    }));
+
+    // Injecting SurfaceLost does not change epoch until wait delivers it.
+    let new_epoch = Epoch::new(5);
+    backend
+        .inject(PlatformEvent::SurfaceLost {
+            surface: old,
+            new_epoch,
+        })
+        .unwrap();
+    let before_wait = backend.create_surface(main_surface()).unwrap();
+    let (_, events) = wait(&mut backend, None);
+    assert!(events.contains(&PlatformEvent::SurfaceLost {
+        surface: old,
+        new_epoch,
+    }));
+    assert!(events.contains(&PlatformEvent::FocusIn {
+        surface: before_wait,
+        stamp: Stamp::new(HEADLESS_EPOCH, FocusGen::new(2)),
+    }));
+
+    // After SurfaceLost was delivered, rebuilding creates a surface whose
+    // FocusIn carries new_epoch.
+    backend.destroy_surface(old).unwrap();
+    backend.destroy_surface(before_wait).unwrap();
+    let rebuilt = backend.create_surface(main_surface()).unwrap();
+    let (_, rebuilt_events) = wait(&mut backend, None);
+    let expected_stamp = Stamp::new(new_epoch, FocusGen::new(3));
+    assert!(rebuilt_events.contains(&PlatformEvent::FocusIn {
+        surface: rebuilt,
+        stamp: expected_stamp,
+    }));
+
+    // Verify old-epoch keys drop with Dropped::Epoch and new-epoch keys deliver
+    // when fed through kosmo_ui::Runtime.
+    let mut runtime = kosmo_ui::Runtime::new();
+    let mut app = EpochCheckApp::default();
+    let mut round1 = kosmo_ui::Input::new(MonoTime::from_nanos(1));
+    round1.events.push(kosmo_ui::Event::FocusIn {
+        surface: rebuilt,
+        stamp: expected_stamp,
+    });
+    runtime.round(&mut app, round1).finish(&app);
+
+    let key_ev = KeyEvent {
+        usage: HidUsage::new(0x07, 0x28),
+        meaning: KeyMeaning::Named(kosmo_types::NamedKey::EXECUTE),
+        mods: ModSet::EMPTY,
+        action: KeyAction::Press,
+        time: MonoTime::from_nanos(2),
+        synthetic: false,
+    };
+    let mut round2 = kosmo_ui::Input::new(MonoTime::from_nanos(2));
+    round2.events.push(kosmo_ui::Event::Key {
+        surface: rebuilt,
+        stamp: Stamp::new(HEADLESS_EPOCH, FocusGen::new(3)),
+        event: key_ev,
+    });
+    round2.events.push(kosmo_ui::Event::Key {
+        surface: rebuilt,
+        stamp: expected_stamp,
+        event: key_ev,
+    });
+    runtime.round(&mut app, round2).finish(&app);
+    assert_eq!(runtime.counts().dropped_epoch, 1);
+    assert_eq!(app.executed, 1);
+}
+
+#[derive(Default)]
+struct EpochCheckPort;
+
+impl kosmo_ui::JobPort for EpochCheckPort {
+    type Request = ();
+    type Submission = ();
+    type Rejection = ();
+    type CancelAnswer = ();
+    type Report = ();
+    fn submit(&mut self, _: ()) -> Result<(), ()> {
+        Ok(())
+    }
+    fn cancel(&mut self, _: &()) {}
+    fn take_reports(&mut self, _: &mut Vec<()>) -> usize {
+        0
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct EpochCheckControl;
+
+impl kosmo_ui::Control<EpochCheckApp> for EpochCheckControl {
+    type State = ();
+    fn kind(&self) -> kosmo_ui::Kind {
+        kosmo_ui::Kind::new("root")
+    }
+    fn draw(&self, _: &mut kosmo_ui::DrawContext<'_, ()>) {}
+}
+
+#[derive(Default)]
+struct EpochCheckApp {
+    executed: u32,
+}
+
+impl kosmo_ui::App for EpochCheckApp {
+    type Message = ();
+    type Control = EpochCheckControl;
+    type Port = EpochCheckPort;
+    fn update(&mut self, message: kosmo_ui::Message<Self>, _: &mut kosmo_ui::Out<Self>) {
+        if matches!(message, kosmo_ui::Message::Own(())) {
+            self.executed += 1;
+        }
+    }
+    fn view(&self) -> kosmo_ui::View<EpochCheckControl> {
+        kosmo_ui::View::new(kosmo_ui::Key::new(0), EpochCheckControl)
+            .region()
+            .focused()
+    }
+    fn command(&self, command: &kosmo_ui::Command) -> Option<()> {
+        (command.id == kosmo_ui::EVALUATE_SELECTION).then_some(())
+    }
+}
+
+#[test]
+fn dialog_cannot_parent_on_overlay() {
+    let mut backend = backend();
+    let overlay = backend
+        .create_surface(SurfaceRequest {
+            role: SurfaceRole::Overlay,
+            size: size(),
+            format: PixelFormat::Rgba8Premul,
+        })
+        .unwrap();
+    for modal in [true, false] {
+        assert_eq!(
+            backend.create_surface(SurfaceRequest {
+                role: SurfaceRole::Dialog {
+                    parent: Some(overlay),
+                    modal,
+                },
+                size: size(),
+                format: PixelFormat::Rgba8Premul,
+            }),
+            Err(PlatformError::InvalidArgument)
+        );
+    }
 }

@@ -67,6 +67,16 @@ holds! {
     requirement_14_at_most_the_bound_of_nodes = 14,
     requirement_15_at_most_the_bound_of_injected_events = 15,
     requirement_16_an_injected_disconnection_ends_the_wait = 16,
+    requirement_17_request_frame_coalesces_and_checks_liveness = 17,
+    requirement_18_presentation_feedback_monotonic_and_discarded = 18,
+    requirement_19_clipboard_roundtrip_and_invalid_type_rejection = 19,
+    requirement_20_clipboard_bounds_and_focus_gating = 20,
+    requirement_21_surface_roles_and_max_surfaces_bound = 21,
+    requirement_22_surface_closed_delivery_and_destroy_cleanup = 22,
+    requirement_23_multi_surface_stamp_preservation = 23,
+    requirement_24_surface_lost_rebuild_and_epoch_preservation = 24,
+    requirement_25_caps_changed_updates_caps_and_validation = 25,
+    requirement_26_extended_fault_ports_fail_once_and_recover = 26,
 }
 
 fails_alone! {
@@ -86,4 +96,14 @@ fails_alone! {
     defect_14_changes_the_tree_over_the_bound = 14,
     defect_15_queues_injected_events_over_the_bound = 15,
     defect_16_drops_an_injected_disconnection = 16,
+    defect_17_duplicate_or_stale_frame_request = 17,
+    defect_18_drops_or_reuses_presentation_feedback = 18,
+    defect_19_corrupts_or_accepts_invalid_clipboard = 19,
+    defect_20_accepts_over_bound_or_unfocused_clipboard = 20,
+    defect_21_accepts_stale_parent_or_ninth_surface = 21,
+    defect_22_drops_surface_closed = 22,
+    defect_23_rewrites_multi_surface_stamp = 23,
+    defect_24_drops_surface_lost_or_rewrites_epoch = 24,
+    defect_25_stale_caps_after_caps_changed = 25,
+    defect_26_ignores_new_fault_ports = 26,
 }

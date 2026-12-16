@@ -337,6 +337,14 @@ impl<A: App> Shell<A> {
                 PlatformEvent::Released { surface } => {
                     self.surfaces.entry(surface).or_default().presented = false;
                 }
+                PlatformEvent::SurfaceLost { surface, new_epoch } => {
+                    self.surfaces.remove(&surface);
+                    input.events.push(Event::SurfaceLost { surface, new_epoch });
+                }
+                PlatformEvent::Frame { .. }
+                | PlatformEvent::PresentationFeedback { .. }
+                | PlatformEvent::SurfaceClosed { .. }
+                | PlatformEvent::CapsChanged { .. } => {}
                 _ => {}
             }
         }

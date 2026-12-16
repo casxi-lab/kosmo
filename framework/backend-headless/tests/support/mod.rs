@@ -7,17 +7,18 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use kosmo_backend_headless::HeadlessBackend;
 use kosmo_platform::accesskit::{NodeId, TreeId, TreeUpdate};
 use kosmo_platform::{
-    AccessibilitySink, AccessibilityTree, Capabilities, Clock, EventSource, FaultPort,
-    MAX_EVENTS_PER_WAIT, MAX_RECTS_PER_PRESENT, PixelBufferMut, Platform, PlatformCaps,
-    PlatformError, PlatformEvent, PlatformTestHooks, Presenter, ReadBack, ResourceId,
-    ResourceProvider, SurfaceId, SurfacePort, SurfaceRequest, WaitEnd,
+    AccessibilitySink, AccessibilityTree, Capabilities, ClipboardData, ClipboardPort,
+    ClipboardSnapshot, Clock, EventSource, FaultPort, FrameHint, MAX_CLIPBOARD_BYTES,
+    MAX_CLIPBOARD_TYPES, MAX_EVENTS_PER_WAIT, MAX_RECTS_PER_PRESENT, PixelBufferMut, Platform,
+    PlatformCaps, PlatformError, PlatformEvent, PlatformTestHooks, Presenter, ReadBack, ResourceId,
+    ResourceProvider, SurfaceId, SurfacePort, SurfaceRequest, SurfaceRole, WaitEnd,
 };
 use kosmo_testkit::conformance::Setup;
-use kosmo_types::{BufferDesc, DamageRect, MonoTime};
+use kosmo_types::{BufferDesc, DamageRect, Epoch, FocusGen, MonoTime};
 
 /// The headless backend built from the suite's setup.
 pub fn headless(setup: &Setup) -> HeadlessBackend {
-    HeadlessBackend::new(setup.caps.clone(), setup.resources.clone())
+    HeadlessBackend::new(setup.caps, setup.resources.clone())
 }
 
 /// The headless backend with the defect that breaks requirement `defect`
@@ -43,10 +44,22 @@ pub fn headless(setup: &Setup) -> HeadlessBackend {
 ///     checked against the whole tree;
 /// 14. an update over the bound of nodes still renames the root;
 /// 15. injected events over the bound are queued anyway;
-/// 16. an injected disconnection is dropped.
+/// 16. an injected disconnection is dropped;
+/// 17. a duplicate request_frame queues an extra Frame event;
+/// 18. PresentationFeedback events are dropped from wait;
+/// 19. empty MIME types in set_clipboard are accepted;
+/// 20. over-bound clipboard snapshots are accepted;
+/// 21. a Popup with a stale parent is accepted;
+/// 22. SurfaceClosed events are dropped from wait;
+/// 23. multi-surface focus stamps with epoch 3 and generation 11 are zeroed;
+/// 24. SurfaceLost events are dropped from wait;
+/// 25. caps() keeps returning the initial capabilities after CapsChanged;
+/// 26. injected faults on RequestFrame/SetClipboard/GetClipboard are ignored.
 pub struct Defective {
     inner: HeadlessBackend,
     defect: usize,
+    /// Initial capabilities captured at construction, for defect 25.
+    initial_caps: PlatformCaps,
     /// The events over the bound of a wait, for defect 3.
     spill: VecDeque<PlatformEvent>,
     /// The surface that presented last, for defect 7.
@@ -59,19 +72,24 @@ pub struct Defective {
     trees: BTreeSet<SurfaceId>,
     /// The injected events over the bound, for defect 15.
     overflow: VecDeque<PlatformEvent>,
+    /// Surfaces with a pending frame request, for defect 17.
+    frame_requested: BTreeSet<SurfaceId>,
 }
 
 impl Defective {
     pub fn new(inner: HeadlessBackend, defect: usize) -> Defective {
+        let initial_caps = inner.caps();
         Defective {
             inner,
             defect,
+            initial_caps,
             spill: VecDeque::new(),
             last_presented: None,
             previous: BTreeMap::new(),
             copies: BTreeMap::new(),
             trees: BTreeSet::new(),
             overflow: VecDeque::new(),
+            frame_requested: BTreeSet::new(),
         }
     }
 
@@ -169,6 +187,73 @@ impl EventSource for Defective {
                 }
                 Ok(end)
             }
+            17 => {
+                let start = out.len();
+                let end = self.inner.wait(deadline, out)?;
+                for event in &out[start..] {
+                    if let PlatformEvent::Frame { surface, .. } = *event {
+                        self.frame_requested.remove(&surface);
+                    }
+                }
+                Ok(end)
+            }
+            18 => {
+                let start = out.len();
+                let end = self.inner.wait(deadline, out)?;
+                let mut tail = out.split_off(start);
+                tail.retain(|e| !matches!(e, PlatformEvent::PresentationFeedback { .. }));
+                let empty = tail.is_empty();
+                out.extend(tail);
+                Ok(if empty && end == WaitEnd::Events {
+                    WaitEnd::Idle
+                } else {
+                    end
+                })
+            }
+            22 => {
+                let start = out.len();
+                let end = self.inner.wait(deadline, out)?;
+                let mut tail = out.split_off(start);
+                tail.retain(|e| !matches!(e, PlatformEvent::SurfaceClosed { .. }));
+                let empty = tail.is_empty();
+                out.extend(tail);
+                Ok(if empty && end == WaitEnd::Events {
+                    WaitEnd::Idle
+                } else {
+                    end
+                })
+            }
+            23 => {
+                let start = out.len();
+                let end = self.inner.wait(deadline, out)?;
+                for event in &mut out[start..] {
+                    match event {
+                        PlatformEvent::Key { stamp, .. }
+                        | PlatformEvent::FocusIn { stamp, .. }
+                        | PlatformEvent::FocusOut { stamp, .. }
+                            if stamp.epoch == Epoch::new(3)
+                                && stamp.generation == FocusGen::new(11) =>
+                        {
+                            stamp.generation = FocusGen::new(0);
+                        }
+                        _ => {}
+                    }
+                }
+                Ok(end)
+            }
+            24 => {
+                let start = out.len();
+                let end = self.inner.wait(deadline, out)?;
+                let mut tail = out.split_off(start);
+                tail.retain(|e| !matches!(e, PlatformEvent::SurfaceLost { .. }));
+                let empty = tail.is_empty();
+                out.extend(tail);
+                Ok(if empty && end == WaitEnd::Events {
+                    WaitEnd::Idle
+                } else {
+                    end
+                })
+            }
             _ => self.inner.wait(deadline, out),
         }
     }
@@ -183,11 +268,20 @@ impl Clock for Defective {
 impl SurfacePort for Defective {
     fn create_surface(&mut self, req: SurfaceRequest) -> Result<SurfaceId, PlatformError> {
         match (self.defect, self.inner.create_surface(req)) {
-            (6, Err(PlatformError::Exhausted)) => Ok(SurfaceId::new(u32::MAX)),
-            (11, Err(PlatformError::Unsupported)) => {
+            (6, Err(PlatformError::Exhausted)) if req.role == SurfaceRole::Main => {
+                Ok(SurfaceId::new(u32::MAX))
+            }
+            (11, Err(PlatformError::Unsupported))
+                if req.format == kosmo_types::PixelFormat::Rgb565 =>
+            {
                 let caps = self.inner.caps();
                 let format = *caps.formats().first().ok_or(PlatformError::Unsupported)?;
                 self.inner.create_surface(SurfaceRequest { format, ..req })
+            }
+            (21, Err(PlatformError::StaleHandle))
+                if matches!(req.role, SurfaceRole::Popup { .. }) =>
+            {
+                Ok(SurfaceId::new(u32::MAX - 1))
             }
             (_, result) => result,
         }
@@ -244,11 +338,32 @@ impl Presenter for Defective {
             _ => self.inner.present(s, damage),
         }
     }
+
+    fn request_frame(&mut self, s: SurfaceId) -> Result<(), PlatformError> {
+        if self.defect == 17 {
+            let result = self.inner.request_frame(s);
+            if result.is_ok() && !self.frame_requested.insert(s) {
+                let _ = self.inner.inject(PlatformEvent::Frame {
+                    surface: s,
+                    hint: FrameHint {
+                        target_time: self.inner.now(),
+                        interval_ns: 0,
+                    },
+                });
+            }
+            return result;
+        }
+        self.inner.request_frame(s)
+    }
 }
 
 impl Capabilities for Defective {
     fn caps(&self) -> PlatformCaps {
-        self.inner.caps()
+        if self.defect == 25 {
+            self.initial_caps
+        } else {
+            self.inner.caps()
+        }
     }
 }
 
@@ -304,6 +419,33 @@ impl AccessibilitySink for Defective {
     }
 }
 
+impl ClipboardPort for Defective {
+    fn set_clipboard(
+        &mut self,
+        surface: SurfaceId,
+        snapshot: ClipboardSnapshot,
+    ) -> Result<(), PlatformError> {
+        if self.defect == 19 && snapshot.types.iter().any(String::is_empty) {
+            return Ok(());
+        }
+        if self.defect == 20
+            && (snapshot.bytes.len() > MAX_CLIPBOARD_BYTES
+                || snapshot.types.len() > MAX_CLIPBOARD_TYPES)
+        {
+            return Ok(());
+        }
+        self.inner.set_clipboard(surface, snapshot)
+    }
+
+    fn get_clipboard(
+        &mut self,
+        surface: SurfaceId,
+        wanted_type: &str,
+    ) -> Result<Option<ClipboardData>, PlatformError> {
+        self.inner.get_clipboard(surface, wanted_type)
+    }
+}
+
 impl PlatformTestHooks for Defective {
     fn inject(&mut self, e: PlatformEvent) -> Result<(), PlatformError> {
         match (self.defect, PlatformTestHooks::inject(&mut self.inner, e)) {
@@ -336,6 +478,14 @@ impl PlatformTestHooks for Defective {
 
     fn inject_fault(&mut self, port: FaultPort, error: PlatformError) -> Result<(), PlatformError> {
         if self.defect == 16 && port == FaultPort::Wait && error == PlatformError::Disconnected {
+            return Ok(());
+        }
+        if self.defect == 26
+            && matches!(
+                port,
+                FaultPort::RequestFrame | FaultPort::SetClipboard | FaultPort::GetClipboard
+            )
+        {
             return Ok(());
         }
         self.inner.inject_fault(port, error)

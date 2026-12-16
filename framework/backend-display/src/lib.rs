@@ -45,10 +45,11 @@ use kosmo_client::{
 };
 use kosmo_platform::accesskit::TreeUpdate;
 use kosmo_platform::{
-    AccessibilitySink, AccessibilityTree, Capabilities, Clock, EventSource, MAX_EVENTS_PER_WAIT,
-    MAX_RECTS_PER_PRESENT, MAX_SURFACES, PixelBufferMut, Platform, PlatformCaps, PlatformError,
-    PlatformEvent, Presenter, ResourceId, ResourceProvider, Stamp, SurfaceId, SurfacePort,
-    SurfaceRequest, WaitEnd,
+    AccessibilitySink, AccessibilityTree, Capabilities, ClipboardData, ClipboardPort,
+    ClipboardSnapshot, Clock, EventSource, MAX_EVENTS_PER_WAIT, MAX_RECTS_PER_PRESENT,
+    MAX_SURFACES, PixelBufferMut, Platform, PlatformCaps, PlatformError, PlatformEvent, Presenter,
+    ResourceId, ResourceProvider, Stamp, SurfaceId, SurfacePort, SurfaceRequest, SurfaceRole,
+    WaitEnd,
 };
 #[cfg(feature = "test-hooks")]
 use kosmo_platform::{FaultPort, MAX_INJECTED, PlatformTestHooks, ReadBack};
@@ -251,6 +252,29 @@ impl<T: ClientTransport> DisplayBackend<T> {
     /// Returns negotiated [`WelcomeInfo`] from the server handshake.
     pub const fn welcome(&self) -> &WelcomeInfo {
         self.session.welcome()
+    }
+
+    /// Subscribes to dynamic logical output capability updates
+    /// ([`PlatformEvent::CapsChanged`]).
+    ///
+    /// Dynamic output updates are not yet wired in [`DisplayBackend`] and
+    /// return [`PlatformError::Unsupported`].
+    pub fn subscribe_output_updates(&mut self) -> Result<(), PlatformError> {
+        self.live()?;
+        Err(PlatformError::Unsupported)
+    }
+
+    /// Reconnects to the display server after a server restart and initiates
+    /// [`PlatformEvent::SurfaceLost`] recovery.
+    ///
+    /// Session reconnection is not yet wired in [`DisplayBackend`] and returns
+    /// [`PlatformError::Unsupported`], or [`PlatformError::Disconnected`]
+    /// after [`Platform::shutdown`].
+    pub fn reconnect(&mut self) -> Result<(), PlatformError> {
+        if self.shut_down {
+            return Err(PlatformError::Disconnected);
+        }
+        Err(PlatformError::Unsupported)
     }
 
     fn live(&self) -> Result<(), PlatformError> {
@@ -602,6 +626,13 @@ impl<T: ClientTransport> SurfacePort for DisplayBackend<T> {
         self.live()?;
         #[cfg(feature = "test-hooks")]
         self.fault(FaultPort::CreateSurface)?;
+        match req.role {
+            SurfaceRole::Main => {}
+            SurfaceRole::Popup { .. } | SurfaceRole::Dialog { .. } | SurfaceRole::Overlay => {
+                return Err(PlatformError::Unsupported);
+            }
+            _ => return Err(PlatformError::Unsupported),
+        }
         if !self.caps.accepts(req.format) {
             return Err(PlatformError::Unsupported);
         }
@@ -803,11 +834,18 @@ impl<T: ClientTransport> Presenter for DisplayBackend<T> {
         }
         Ok(())
     }
+
+    fn request_frame(&mut self, _s: SurfaceId) -> Result<(), PlatformError> {
+        self.live()?;
+        #[cfg(feature = "test-hooks")]
+        self.fault(FaultPort::RequestFrame)?;
+        Err(PlatformError::Unsupported)
+    }
 }
 
 impl<T: ClientTransport> Capabilities for DisplayBackend<T> {
     fn caps(&self) -> PlatformCaps {
-        self.caps.clone()
+        self.caps
     }
 }
 
@@ -841,6 +879,30 @@ impl<T: ClientTransport> AccessibilitySink for DisplayBackend<T> {
                 Ok(())
             }
         }
+    }
+}
+
+impl<T: ClientTransport> ClipboardPort for DisplayBackend<T> {
+    fn set_clipboard(
+        &mut self,
+        _surface: SurfaceId,
+        _snapshot: ClipboardSnapshot,
+    ) -> Result<(), PlatformError> {
+        self.live()?;
+        #[cfg(feature = "test-hooks")]
+        self.fault(FaultPort::SetClipboard)?;
+        Err(PlatformError::Unsupported)
+    }
+
+    fn get_clipboard(
+        &mut self,
+        _surface: SurfaceId,
+        _wanted_type: &str,
+    ) -> Result<Option<ClipboardData>, PlatformError> {
+        self.live()?;
+        #[cfg(feature = "test-hooks")]
+        self.fault(FaultPort::GetClipboard)?;
+        Err(PlatformError::Unsupported)
     }
 }
 
