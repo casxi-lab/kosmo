@@ -94,10 +94,11 @@ impl Script {
     ///   idle there. A key line and a time line move the clock this way to
     ///   their time; lines of one time do not run the framework between
     ///   them.
-    /// - A key line injects its key event for the main surface with the
-    ///   stamp that it states; without one, with the stamp of the latest
-    ///   focus line that entered the main surface, or before one, the stamp
-    ///   of the surface's focus that the driver reports.
+    /// - A key line injects its key event for its target surface (`surface=`
+    ///   when stated, otherwise the main surface) with the stamp that it
+    ///   states; without one, with the stamp of the latest focus line that
+    ///   entered that surface, or before one, the stamp of the surface's focus
+    ///   that the driver reports.
     /// - A focus line injects `FocusIn` or `FocusOut` for its surface, one
     ///   that the script created.
     /// - A `request-frame` line calls `Presenter::request_frame` on a live
@@ -196,17 +197,22 @@ impl<P: PlatformTestHooks, D: Driver<P>> Runner<'_, P, D> {
 
     fn run(&mut self, line: Line) -> Result<(), Problem> {
         match line {
-            Line::Key { event, stamp } => {
+            Line::Key {
+                event,
+                stamp,
+                surface,
+            } => {
                 self.advance(event.time)?;
-                if !self.surfaces.contains(&self.main) {
-                    return Err(Problem::NoSurface(self.main.get()));
+                let target = surface.unwrap_or(self.main);
+                if !self.surfaces.contains(&target) {
+                    return Err(Problem::NoSurface(target.get()));
                 }
                 let stamp = stamp
-                    .or_else(|| self.stamps.get(&self.main).copied())
-                    .or_else(|| self.driver.focus_stamp(self.main))
+                    .or_else(|| self.stamps.get(&target).copied())
+                    .or_else(|| self.driver.focus_stamp(target))
                     .ok_or(Problem::NoStamp)?;
                 let key = PlatformEvent::Key {
-                    surface: self.main,
+                    surface: target,
                     stamp,
                     event,
                 };

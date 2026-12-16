@@ -297,8 +297,10 @@ impl FocusTable {
     /// below `u64::MAX`).
     ///
     /// Callers that initiate surface destruction from the application side
-    /// should also route [`Event::SurfaceClosed`] through the runtime so
-    /// destroyed parent surfaces are removed before any child closes.
+    /// should use [`SurfaceManager::destroy_surface`](crate::SurfaceManager::destroy_surface)
+    /// or [`Runtime::close_surface`](crate::Runtime::close_surface) so
+    /// destroyed parent surfaces are cleared from the runtime before any child
+    /// closes.
     pub(crate) fn surface_closed(&mut self, surface: SurfaceId) -> SurfaceClosedOutcome {
         let released_keys = self.clear_held_keys(surface);
         self.suppressed_keys.remove(&surface);
@@ -455,6 +457,16 @@ impl FocusTable {
             .unwrap_or_default()
     }
 
+    /// Returns the keys currently suppressed on `surface` after synthetic
+    /// release (awaiting a fresh `Press` or trailing `Release`), in sorted
+    /// order.
+    pub(crate) fn suppressed_keys(&self, surface: SurfaceId) -> Vec<HidUsage> {
+        self.suppressed_keys
+            .get(&surface)
+            .map(|keys| keys.iter().copied().collect())
+            .unwrap_or_default()
+    }
+
     /// The currently active focused surface, if any.
     pub(crate) fn active_surface(&self) -> Option<SurfaceId> {
         self.active
@@ -473,6 +485,16 @@ impl FocusTable {
             .get(&surface)
             .copied()
             .unwrap_or(RegionGen::INITIAL)
+    }
+
+    /// Seeds `surface`'s [`RegionGen`] when it is still at [`RegionGen::INITIAL`]
+    /// and `region` is strictly greater, preserving monotonicity when attaching
+    /// a [`FocusManager`](crate::FocusManager) initialized at a specific
+    /// generation.
+    pub(crate) fn seed_region_gen(&mut self, surface: SurfaceId, region: RegionGen) {
+        if self.region_gen(surface) == RegionGen::INITIAL && region > RegionGen::INITIAL {
+            self.regions.insert(surface, region);
+        }
     }
 
     /// The effective focus triple `(Epoch, FocusGen, RegionGen)` and whether
