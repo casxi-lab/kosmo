@@ -540,24 +540,223 @@ fn region_gen_saturation_at_u64_max_refuses_wrap_in_runtime() {
             stamp: stamp(1, 1),
         }],
     );
+
+    // At u64::MAX - 1: first key succeeds and advances to u64::MAX, dropping
+    // the second buffered key in the same round with Dropped::RegionGeneration.
     runtime
         .focus
-        .set_region_gen(SURFACE, RegionGen::new(u64::MAX));
-    assert_eq!(runtime.advance_region_gen(SURFACE), None);
-    assert_eq!(runtime.region_gen(SURFACE), RegionGen::new(u64::MAX));
-
-    let output = round(
+        .set_region_gen(SURFACE, RegionGen::new(u64::MAX - 1));
+    let at_penultimate = round(
         &mut runtime,
         &mut app,
         10,
-        vec![press(NamedKey::LEFT, stamp(1, 1))],
+        vec![
+            press(NamedKey::LEFT, stamp(1, 1)),
+            press(NamedKey::LEFT, stamp(1, 1)),
+        ],
     );
     assert_eq!(runtime.region_gen(SURFACE), RegionGen::new(u64::MAX));
+    assert_eq!(app.log, [Logged::Own(Note::Handled(MOVE_LEFT))]);
+    assert_eq!(runtime.counts().dropped_region_generation, 1);
+    assert!(
+        at_penultimate
+            .record
+            .lines()
+            .contains(&format!("region-focus surface 1 region-gen {}", u64::MAX))
+    );
+
+    // At u64::MAX: advance_region_gen returns None, and a 2-key round sees
+    // Context::advance_region_focus() return false so the handler declines the
+    // move, RegionGen never wraps, and the second key stays in the same region.
+    assert_eq!(runtime.advance_region_gen(SURFACE), None);
+    assert_eq!(runtime.region_gen(SURFACE), RegionGen::new(u64::MAX));
+    app.log.clear();
+    let saturated_keys = round(
+        &mut runtime,
+        &mut app,
+        20,
+        vec![
+            press(NamedKey::LEFT, stamp(1, 1)),
+            press(NamedKey::LEFT, stamp(1, 1)),
+        ],
+    );
+    assert_eq!(runtime.region_gen(SURFACE), RegionGen::new(u64::MAX));
+    assert_eq!(
+        app.log,
+        [
+            Logged::Own(Note::RegionMoveDeclined),
+            Logged::Own(Note::RegionMoveDeclined),
+        ]
+    );
+    assert_eq!(runtime.counts().dropped_region_generation, 1);
+    assert!(
+        !saturated_keys
+            .record
+            .lines()
+            .iter()
+            .any(|line| line.starts_with("region-focus "))
+    );
+
+    // An explicit RegionFocusChanged event at u64::MAX records saturation
+    // without wrapping.
+    let explicit = round(
+        &mut runtime,
+        &mut app,
+        30,
+        vec![Event::RegionFocusChanged { surface: SURFACE }],
+    );
+    assert_eq!(runtime.region_gen(SURFACE), RegionGen::new(u64::MAX));
+    assert!(
+        explicit
+            .record
+            .lines()
+            .contains(&"region-focus saturated surface 1".to_string())
+    );
+}
+
+#[test]
+fn focus_and_timer_handlers_can_advance_region_focus() {
+    // 1. Control::focus calling advance_region_focus() advances RegionGen and
+    // drops a buffered key in the same round.
+    let focused = View::new(
+        Key::new(1),
+        Widget {
+            handles: Some(MOVE_LEFT),
+            reply: Reply::Message,
+            ..node(1, "line", 0).control().clone()
+        },
+    )
+    .focused();
+    let root = View::new(
+        Key::new(0),
+        Widget {
+            move_region_on_focus: true,
+            ..node(0, "root", 0).control().clone()
+        },
+    )
+    .region()
+    .child(focused);
+    let mut app = TestApp {
+        view: Some(root),
+        ..TestApp::default()
+    };
+    let mut runtime = Runtime::new();
+    // Build initial view so region root exists.
+    round(&mut runtime, &mut app, 0, Vec::new());
+    let output = round(
+        &mut runtime,
+        &mut app,
+        5,
+        vec![
+            Event::FocusIn {
+                surface: SURFACE,
+                stamp: stamp(1, 1),
+            },
+            press(NamedKey::LEFT, stamp(1, 1)),
+        ],
+    );
+    assert_eq!(runtime.region_gen(SURFACE), RegionGen::new(1));
+    assert_eq!(runtime.counts().dropped_region_generation, 1);
+    assert!(app.log.is_empty());
     assert!(
         output
             .record
             .lines()
-            .contains(&"region-focus saturated surface 1".to_string())
+            .contains(&"region-focus surface 1 region-gen 1".to_string())
+    );
+
+    // FocusOut handler also advances RegionGen when focus leaves.
+    let leave_out = round(
+        &mut runtime,
+        &mut app,
+        6,
+        vec![Event::FocusOut {
+            surface: SURFACE,
+            stamp: stamp(1, 1),
+        }],
+    );
+    assert_eq!(runtime.region_gen(SURFACE), RegionGen::new(2));
+    assert!(
+        leave_out
+            .record
+            .lines()
+            .contains(&"region-focus surface 1 region-gen 2".to_string())
+    );
+
+    // 2. Control::timer calling advance_region_focus() advances the active
+    // focused surface's RegionGen, and declines when no surface holds focus.
+    let timer_focused = View::new(
+        Key::new(1),
+        Widget {
+            handles: Some(MOVE_LEFT),
+            reply: Reply::Timer(100),
+            move_region_on_timer: true,
+            ..node(1, "line", 0).control().clone()
+        },
+    )
+    .focused();
+    let timer_root = node(0, "root", 0).region().child(timer_focused);
+    let mut app2 = TestApp {
+        view: Some(timer_root),
+        ..TestApp::default()
+    };
+    let mut rt2 = Runtime::new();
+    round(
+        &mut rt2,
+        &mut app2,
+        0,
+        vec![Event::FocusIn {
+            surface: SURFACE,
+            stamp: stamp(1, 1),
+        }],
+    );
+    round(
+        &mut rt2,
+        &mut app2,
+        10,
+        vec![press(NamedKey::LEFT, stamp(1, 1))],
+    );
+    assert_eq!(rt2.region_gen(SURFACE), RegionGen::INITIAL);
+    let fired = round(&mut rt2, &mut app2, 100, Vec::new());
+    assert_eq!(rt2.region_gen(SURFACE), RegionGen::new(1));
+    assert!(
+        fired
+            .record
+            .lines()
+            .contains(&"region-focus surface 1 region-gen 1".to_string())
+    );
+    assert_eq!(app2.log, [Logged::Own(Note::ControlTimer(100))]);
+
+    // Register another timer, then lose focus before it fires: no active
+    // surface -> advance_region_focus() returns false and RegionGen stays 1.
+    app2.log.clear();
+    round(
+        &mut rt2,
+        &mut app2,
+        110,
+        vec![
+            press(NamedKey::LEFT, stamp(1, 1)),
+            Event::FocusOut {
+                surface: SURFACE,
+                stamp: stamp(1, 1),
+            },
+        ],
+    );
+    let unfocused_fire = round(&mut rt2, &mut app2, 200, Vec::new());
+    assert_eq!(rt2.region_gen(SURFACE), RegionGen::new(1));
+    assert_eq!(
+        app2.log,
+        [
+            Logged::Own(Note::RegionMoveDeclined),
+            Logged::Own(Note::ControlTimer(100)),
+        ]
+    );
+    assert!(
+        !unfocused_fire
+            .record
+            .lines()
+            .iter()
+            .any(|line| line.starts_with("region-focus "))
     );
 }
 

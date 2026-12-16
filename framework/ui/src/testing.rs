@@ -22,6 +22,8 @@ pub(crate) struct Widget {
     pub(crate) value: u32,
     pub(crate) handles: Option<CommandId>,
     pub(crate) reply: Reply,
+    pub(crate) move_region_on_focus: bool,
+    pub(crate) move_region_on_timer: bool,
 }
 
 /// What a widget does when it handles a command, besides counting it.
@@ -44,6 +46,8 @@ pub(crate) fn widget(kind: &'static str, value: u32) -> Widget {
         value,
         handles: None,
         reply: Reply::Message,
+        move_region_on_focus: false,
+        move_region_on_timer: false,
     }
 }
 
@@ -71,6 +75,8 @@ pub(crate) enum Note {
     App(CommandId),
     /// A timer of a control was due.
     ControlTimer(u64),
+    /// `Context::advance_region_focus` returned `false` (saturated or no active surface).
+    RegionMoveDeclined,
 }
 
 /// The test application: the view that the test sets, the command that the
@@ -106,8 +112,11 @@ impl Control<TestApp> for Widget {
                 Reply::StateOnly => {}
                 Reply::Timer(at) => cx.timer(MonoTime::from_nanos(at), TimerLabel::new(at)),
                 Reply::MoveRegionFocus => {
-                    cx.message(Note::Handled(command.id));
-                    cx.advance_region_focus();
+                    if cx.advance_region_focus() {
+                        cx.message(Note::Handled(command.id));
+                    } else {
+                        cx.message(Note::RegionMoveDeclined);
+                    }
                 }
             }
             Handling::Handled
@@ -116,7 +125,16 @@ impl Control<TestApp> for Widget {
         }
     }
 
+    fn focus(&self, _holds: bool, cx: &mut Context<'_, TestApp, u32>) {
+        if self.move_region_on_focus && !cx.advance_region_focus() {
+            cx.message(Note::RegionMoveDeclined);
+        }
+    }
+
     fn timer(&self, label: TimerLabel, cx: &mut Context<'_, TestApp, u32>) {
+        if self.move_region_on_timer && !cx.advance_region_focus() {
+            cx.message(Note::RegionMoveDeclined);
+        }
         cx.message(Note::ControlTimer(label.get()));
     }
 

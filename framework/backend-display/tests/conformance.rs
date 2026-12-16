@@ -7,8 +7,17 @@
 
 mod support;
 
-use kosmo_testkit::conformance::{self, BASE_REQUIREMENTS};
+use kosmo_testkit::conformance::{self, BASE_REQUIREMENTS, BackendSupport};
 use support::{Defective, display_backend};
+
+/// Capabilities implemented by [`DisplayBackend`]; staged extensions return
+/// `PlatformError::Unsupported` until their corresponding display-protocol
+/// support lands.
+const DISPLAY_SUPPORT: BackendSupport = BackendSupport {
+    overlay_role: false,
+    request_frame: false,
+    clipboard: false,
+};
 
 /// Requirements supported by [`DisplayBackend`]: all base requirements
 /// (`1..=16`) plus multi-surface stamp preservation (`23`), `SurfaceLost`
@@ -22,7 +31,9 @@ macro_rules! holds {
         $(
             #[test]
             fn $name() {
-                if let Err(failure) = conformance::check($n, display_backend) {
+                if let Err(failure) =
+                    conformance::check_with_support($n, DISPLAY_SUPPORT, display_backend)
+                {
                     panic!("{failure}");
                 }
             }
@@ -40,9 +51,11 @@ macro_rules! fails_alone {
         $(
             #[test]
             fn $name() {
-                let report = conformance::run_subset(DISPLAY_REQUIREMENTS, |setup| {
-                    Defective::new(display_backend(setup), $n)
-                });
+                let report = conformance::run_subset_with_support(
+                    DISPLAY_REQUIREMENTS,
+                    DISPLAY_SUPPORT,
+                    |setup| Defective::new(display_backend(setup), $n),
+                );
                 assert_eq!(report.failing(), [$n], "\n{report}");
             }
         )*
@@ -55,7 +68,11 @@ macro_rules! fails_alone {
 
 #[test]
 fn full_conformance_run_passes() {
-    let report = conformance::run_subset(DISPLAY_REQUIREMENTS, display_backend);
+    let report = conformance::run_subset_with_support(
+        DISPLAY_REQUIREMENTS,
+        DISPLAY_SUPPORT,
+        display_backend,
+    );
     assert!(report.failing().is_empty(), "\n{report}");
 }
 

@@ -129,6 +129,7 @@ impl fmt::Display for Dropped {
 pub(crate) struct FocusTable {
     surfaces: BTreeMap<SurfaceId, (Stamp, bool)>,
     regions: BTreeMap<SurfaceId, RegionGen>,
+    active: Option<SurfaceId>,
 }
 
 impl FocusTable {
@@ -136,19 +137,27 @@ impl FocusTable {
     pub(crate) fn enter(&mut self, surface: SurfaceId, stamp: Stamp) {
         self.surfaces.insert(surface, (stamp, true));
         self.regions.entry(surface).or_insert(RegionGen::INITIAL);
+        self.active = Some(surface);
     }
 
     /// The surface lost the focus of `stamp`. A focus out with another
     /// stamp than the latest focus in is stale and changes nothing; the
     /// result says whether it applied.
     pub(crate) fn leave(&mut self, surface: SurfaceId, stamp: Stamp) -> bool {
-        match self.surfaces.get_mut(&surface) {
+        let applied = match self.surfaces.get_mut(&surface) {
             Some((current, holds)) if *current == stamp => {
                 *holds = false;
                 true
             }
             _ => false,
+        };
+        if applied && self.active == Some(surface) {
+            self.active = self
+                .surfaces
+                .iter()
+                .find_map(|(&id, &(_, holds))| holds.then_some(id));
         }
+        applied
     }
 
     /// Records that `surface` was lost under a display server transition to
@@ -157,6 +166,17 @@ impl FocusTable {
     pub(crate) fn surface_lost(&mut self, surface: SurfaceId, new_epoch: Epoch) {
         self.surfaces
             .insert(surface, (Stamp::new(new_epoch, FocusGen::new(0)), false));
+        if self.active == Some(surface) {
+            self.active = self
+                .surfaces
+                .iter()
+                .find_map(|(&id, &(_, holds))| holds.then_some(id));
+        }
+    }
+
+    /// The currently active focused surface, if any.
+    pub(crate) fn active_surface(&self) -> Option<SurfaceId> {
+        self.active
     }
 
     /// The stamp of the surface's latest focus in, and whether it holds

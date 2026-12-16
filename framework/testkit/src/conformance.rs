@@ -67,7 +67,10 @@
 //!     and `MAX_CLIPBOARD_TYPE_LEN` (`Exhausted` on overflow without mutating
 //!     state) and gates access to the focused surface.
 //! 21. `create_surface` supports `Popup`, `Dialog` and `Overlay`, validates
-//!     parent liveness and anchor bounds, and enforces `MAX_SURFACES`.
+//!     parent liveness, rejects `Dialog` parented on `Overlay`, validates
+//!     anchor bounds, and enforces `MAX_SURFACES`. The platform interface
+//!     exposes no z-order query; dialog-over-parent stacking is enforced by
+//!     the scene tree and display server.
 //! 22. `SurfaceClosed` is delivered for auxiliary surfaces in order, and
 //!     `destroy_surface` drops backend-queued `SurfaceClosed` events while
 //!     preserving driver-injected events.
@@ -214,9 +217,48 @@ pub fn title(n: usize) -> Option<&'static str> {
     TITLES.get(n.checked_sub(1)?).copied()
 }
 
+/// Feature capabilities of a backend under conformance testing.
+///
+/// Backends implementing the full platform interface use
+/// [`BackendSupport::FULL`] (the default for [`check`] and [`run`]). Backends
+/// that intentionally return [`PlatformError::Unsupported`] for staged
+/// extensions declare those capabilities explicitly with [`check_with_support`]
+/// and [`run_subset_with_support`], so full backends cannot silently pass
+/// checks by returning `Unsupported`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BackendSupport {
+    /// Whether `create_surface` accepts [`SurfaceRole::Overlay`].
+    pub overlay_role: bool,
+    /// Whether `request_frame` is implemented rather than returning
+    /// [`PlatformError::Unsupported`].
+    pub request_frame: bool,
+    /// Whether `set_clipboard` and `get_clipboard` are implemented rather than
+    /// returning [`PlatformError::Unsupported`].
+    pub clipboard: bool,
+}
+
+impl BackendSupport {
+    /// Full platform support; every capability is required to succeed.
+    pub const FULL: Self = Self {
+        overlay_role: true,
+        request_frame: true,
+        clipboard: true,
+    };
+}
+
 /// Checks requirement `n` on a backend that `new` builds from the suite's
-/// setup.
+/// setup, requiring [`BackendSupport::FULL`].
 pub fn check<P: PlatformTestHooks>(n: usize, new: impl FnOnce(&Setup) -> P) -> Result<(), Failure> {
+    check_with_support(n, BackendSupport::FULL, new)
+}
+
+/// Checks requirement `n` on a backend that `new` builds from the suite's
+/// setup, using `support` to govern staged capabilities.
+pub fn check_with_support<P: PlatformTestHooks>(
+    n: usize,
+    support: BackendSupport,
+    new: impl FnOnce(&Setup) -> P,
+) -> Result<(), Failure> {
     let fail = |reason| Failure {
         requirement: n,
         reason,
@@ -247,10 +289,10 @@ pub fn check<P: PlatformTestHooks>(n: usize, new: impl FnOnce(&Setup) -> P) -> R
         20 => clipboard_enforces_bounds_and_focus_gating(p),
         21 => surface_roles_validate_parent_anchor_and_bound(p),
         22 => surface_closed_delivers_and_drops_backend_queued_on_destroy(p),
-        23 => multi_surface_preserves_focus_stamps(p),
+        23 => multi_surface_preserves_focus_stamps(p, support),
         24 => surface_lost_allows_clean_rebuild_and_preserves_epochs(p),
         25 => caps_changed_updates_caps_and_surface_validation(p, &setup),
-        26 => new_fault_ports_fail_once_and_recover(p),
+        26 => new_fault_ports_fail_once_and_recover(p, support),
         _ => Err("no such requirement".to_string()),
     };
     outcome.map_err(fail)
@@ -267,15 +309,25 @@ pub fn run<P: PlatformTestHooks>(mut new: impl FnMut(&Setup) -> P) -> Report {
 }
 
 /// Checks the listed requirements in order, each on a new backend that `new`
-/// builds from the suite's setup.
+/// builds from the suite's setup, requiring [`BackendSupport::FULL`].
 pub fn run_subset<P: PlatformTestHooks>(
     requirements: &[usize],
+    new: impl FnMut(&Setup) -> P,
+) -> Report {
+    run_subset_with_support(requirements, BackendSupport::FULL, new)
+}
+
+/// Checks the listed requirements in order, each on a new backend that `new`
+/// builds from the suite's setup, using `support` to govern staged capabilities.
+pub fn run_subset_with_support<P: PlatformTestHooks>(
+    requirements: &[usize],
+    support: BackendSupport,
     mut new: impl FnMut(&Setup) -> P,
 ) -> Report {
     Report {
         results: requirements
             .iter()
-            .map(|&n| (n, check(n, &mut new)))
+            .map(|&n| (n, check_with_support(n, support, &mut new)))
             .collect(),
     }
 }
@@ -935,7 +987,10 @@ fn frame_request_validates_coalesces_and_is_monotonic<P: PlatformTestHooks>(p: &
         .collect();
     same("coalesced frame event count", frames.len(), 1)?;
     same("no extra events beside coalesced frame", events.len(), 1)?;
-    let first = frames[0];
+    let first = frames
+        .first()
+        .copied()
+        .ok_or("missing coalesced Frame event")?;
 
     call("second request_frame", p.request_frame(s))?;
     let (_, second_events) = wait(p, None)?;
@@ -1002,7 +1057,10 @@ fn presentation_feedback_assigns_monotonic_seq_and_delivers_outcomes<P: Platform
         })
         .collect();
     same("first presentation feedback count", fb1.len(), 1)?;
-    let (seq1, out1) = fb1[0];
+    let (seq1, out1) = fb1
+        .first()
+        .copied()
+        .ok_or("missing first PresentationFeedback")?;
     let presented_t1 = match out1 {
         PresentationOutcome::Presented { time } => time,
         other => {
@@ -1034,7 +1092,10 @@ fn presentation_feedback_assigns_monotonic_seq_and_delivers_outcomes<P: Platform
         })
         .collect();
     same("second presentation feedback count", fb2.len(), 1)?;
-    let (seq2, out2) = fb2[0];
+    let (seq2, out2) = fb2
+        .first()
+        .copied()
+        .ok_or("missing second PresentationFeedback")?;
     let presented_t2 = match out2 {
         PresentationOutcome::Presented { time } => time,
         other => {
@@ -1077,7 +1138,9 @@ fn clipboard_seals_snapshot_and_negotiates_types<P: PlatformTestHooks>(p: &mut P
         source.clone(),
     );
     call("set_clipboard", p.set_clipboard(s, snap))?;
-    source[0] = b'X';
+    if let Some(first_byte) = source.first_mut() {
+        *first_byte = b'X';
+    }
 
     let mut read_plain = call("get_clipboard text/plain", p.get_clipboard(s, "text/plain"))?
         .ok_or("expected sealed text/plain snapshot")?;
@@ -1086,7 +1149,9 @@ fn clipboard_seals_snapshot_and_negotiates_types<P: PlatformTestHooks>(p: &mut P
         &read_plain,
         &ClipboardData::new("text/plain".into(), b"hello kosmo".to_vec()),
     )?;
-    read_plain.bytes[0] = b'Y';
+    if let Some(first_byte) = read_plain.bytes.first_mut() {
+        *first_byte = b'Y';
+    }
 
     same(
         "sealed application/x-kosmo-math data after mutating caller copy",
@@ -1096,11 +1161,19 @@ fn clipboard_seals_snapshot_and_negotiates_types<P: PlatformTestHooks>(p: &mut P
             b"hello kosmo".to_vec(),
         ))),
     )?;
-    same(
-        "unoffered MIME type returns Ok(None)",
-        p.get_clipboard(s, "text/html"),
-        Ok(None),
-    )?;
+    for non_matching in [
+        "text/html",
+        "text",
+        "text/plai",
+        "text/plain2",
+        "TEXT/PLAIN",
+    ] {
+        same(
+            "non-matching MIME type returns Ok(None)",
+            p.get_clipboard(s, non_matching),
+            Ok(None),
+        )?;
+    }
 
     for bad_types in [
         vec![],
@@ -1171,19 +1244,20 @@ fn clipboard_enforces_bounds_and_focus_gating<P: PlatformTestHooks>(p: &mut P) -
     let exact_types: Vec<String> = (0..MAX_CLIPBOARD_TYPES)
         .map(|i| format!("t/{i:02}/{}", "x".repeat(MAX_CLIPBOARD_TYPE_LEN - 5)))
         .collect();
+    let first_type = exact_types
+        .first()
+        .cloned()
+        .ok_or("exact_types must be non-empty")?;
     let exact_bytes = vec![0x5A; MAX_CLIPBOARD_BYTES];
     call(
         "set_clipboard at exact bounds",
-        p.set_clipboard(
-            s1,
-            ClipboardSnapshot::new(exact_types.clone(), exact_bytes.clone()),
-        ),
+        p.set_clipboard(s1, ClipboardSnapshot::new(exact_types, exact_bytes.clone())),
     )?;
     same(
         "get_clipboard at exact bounds",
-        p.get_clipboard(s1, &exact_types[0]),
+        p.get_clipboard(s1, &first_type),
         Ok(Some(ClipboardData::new(
-            exact_types[0].clone(),
+            first_type.clone(),
             exact_bytes.clone(),
         ))),
     )?;
@@ -1223,9 +1297,9 @@ fn clipboard_enforces_bounds_and_focus_gating<P: PlatformTestHooks>(p: &mut P) -
     )?;
     same(
         "exact-bound snapshot preserved after Exhausted rejections",
-        p.get_clipboard(s1, &exact_types[0]),
+        p.get_clipboard(s1, &first_type),
         Ok(Some(ClipboardData::new(
-            exact_types[0].clone(),
+            first_type.clone(),
             exact_bytes.clone(),
         ))),
     )?;
@@ -1235,24 +1309,18 @@ fn clipboard_enforces_bounds_and_focus_gating<P: PlatformTestHooks>(p: &mut P) -
         p.create_surface(request_with_role(SurfaceRole::Overlay, Setup::FORMATS[0])?),
     )?;
     settle(p)?;
-    let set_unfocused = p.set_clipboard(
-        s2,
-        ClipboardSnapshot::new(vec!["text/plain".into()], b"intruder".to_vec()),
-    );
-    ensure(
-        matches!(
-            set_unfocused,
-            Err(PlatformError::InvalidArgument | PlatformError::Backend)
+    same(
+        "unfocused set_clipboard returns InvalidArgument",
+        p.set_clipboard(
+            s2,
+            ClipboardSnapshot::new(vec!["text/plain".into()], b"intruder".to_vec()),
         ),
-        || format!("unfocused set_clipboard must be rejected, got {set_unfocused:?}"),
+        Err(PlatformError::InvalidArgument),
     )?;
-    let get_unfocused = p.get_clipboard(s2, &exact_types[0]);
-    ensure(
-        matches!(
-            get_unfocused,
-            Err(PlatformError::InvalidArgument | PlatformError::Backend)
-        ),
-        || format!("unfocused get_clipboard must be rejected, got {get_unfocused:?}"),
+    same(
+        "unfocused get_clipboard returns InvalidArgument",
+        p.get_clipboard(s2, &first_type),
+        Err(PlatformError::InvalidArgument),
     )?;
 
     call(
@@ -1263,13 +1331,10 @@ fn clipboard_enforces_bounds_and_focus_gating<P: PlatformTestHooks>(p: &mut P) -
         }),
     )?;
     settle(p)?;
-    let get_after_out = p.get_clipboard(s1, &exact_types[0]);
-    ensure(
-        matches!(
-            get_after_out,
-            Err(PlatformError::InvalidArgument | PlatformError::Backend)
-        ),
-        || format!("get_clipboard after FocusOut must be rejected, got {get_after_out:?}"),
+    same(
+        "get_clipboard after FocusOut returns InvalidArgument",
+        p.get_clipboard(s1, &first_type),
+        Err(PlatformError::InvalidArgument),
     )?;
 
     call(
@@ -1282,11 +1347,8 @@ fn clipboard_enforces_bounds_and_focus_gating<P: PlatformTestHooks>(p: &mut P) -
     settle(p)?;
     same(
         "newly focused surface reads sealed snapshot",
-        p.get_clipboard(s2, &exact_types[0]),
-        Ok(Some(ClipboardData::new(
-            exact_types[0].clone(),
-            exact_bytes,
-        ))),
+        p.get_clipboard(s2, &first_type),
+        Ok(Some(ClipboardData::new(first_type, exact_bytes))),
     )
 }
 
@@ -1374,6 +1436,22 @@ fn surface_roles_validate_parent_anchor_and_bound<P: PlatformTestHooks>(p: &mut 
         )?),
         Err(PlatformError::StaleHandle),
     )?;
+    // The platform interface exposes no z-order query; dialog-over-parent
+    // stacking is enforced by the scene tree and display server, while
+    // create_surface rejects dialogs parented on Overlay surfaces.
+    for modal in [true, false] {
+        same(
+            "Dialog with Overlay parent",
+            p.create_surface(request_with_role(
+                SurfaceRole::Dialog {
+                    parent: Some(overlay),
+                    modal,
+                },
+                Setup::FORMATS[0],
+            )?),
+            Err(PlatformError::InvalidArgument),
+        )?;
+    }
     let outside_x = DamageRect::new(SURFACE.0 - 1, 0, 2, 1).ok_or("outside_x anchor")?;
     let outside_y = DamageRect::new(0, SURFACE.1 - 1, 1, 2).ok_or("outside_y anchor")?;
     same(
@@ -1476,13 +1554,24 @@ fn surface_closed_delivers_and_drops_backend_queued_on_destroy<P: PlatformTestHo
     )
 }
 
-fn multi_surface_preserves_focus_stamps<P: PlatformTestHooks>(p: &mut P) -> Outcome {
+fn multi_surface_preserves_focus_stamps<P: PlatformTestHooks>(
+    p: &mut P,
+    support: BackendSupport,
+) -> Outcome {
     let s1 = create(p, Setup::FORMATS[0])?;
     let s2 = create(p, Setup::FORMATS[0])?;
-    let s3 = match p.create_surface(request_with_role(SurfaceRole::Overlay, Setup::FORMATS[0])?) {
-        Ok(id) => Some(id),
-        Err(PlatformError::Unsupported) => None,
-        Err(error) => return Err(format!("create_surface(Overlay) failed with {error:?}")),
+    let s3 = if support.overlay_role {
+        Some(call(
+            "create_surface(Overlay)",
+            p.create_surface(request_with_role(SurfaceRole::Overlay, Setup::FORMATS[0])?),
+        )?)
+    } else {
+        same(
+            "create_surface(Overlay) unsupported",
+            p.create_surface(request_with_role(SurfaceRole::Overlay, Setup::FORMATS[0])?),
+            Err(PlatformError::Unsupported),
+        )?;
+        None
     };
     settle(p)?;
 
@@ -1633,7 +1722,10 @@ fn caps_changed_updates_caps_and_surface_validation<P: PlatformTestHooks>(
     )
 }
 
-fn new_fault_ports_fail_once_and_recover<P: PlatformTestHooks>(p: &mut P) -> Outcome {
+fn new_fault_ports_fail_once_and_recover<P: PlatformTestHooks>(
+    p: &mut P,
+    support: BackendSupport,
+) -> Outcome {
     let s = settled_surface(p)?;
 
     // FaultPort::RequestFrame
@@ -1652,12 +1744,33 @@ fn new_fault_ports_fail_once_and_recover<P: PlatformTestHooks>(p: &mut P) -> Out
         Err(PlatformError::Backend),
     )?;
     same("failed request_frame queues no events", settle(p)?, vec![])?;
-    let recovered_rf = p.request_frame(s);
-    ensure(
-        matches!(recovered_rf, Ok(()) | Err(PlatformError::Unsupported)),
-        || format!("request_frame did not recover after single-shot fault: {recovered_rf:?}"),
-    )?;
-    settle(p)?;
+    if support.request_frame {
+        call(
+            "request_frame recovers after single-shot fault",
+            p.request_frame(s),
+        )?;
+        let recovered_events = settle(p)?;
+        let recovered_frames = recovered_events
+            .iter()
+            .filter(|e| matches!(e, PlatformEvent::Frame { surface, .. } if *surface == s))
+            .count();
+        same(
+            "recovered request_frame delivers exactly one Frame event",
+            recovered_frames,
+            1,
+        )?;
+    } else {
+        same(
+            "request_frame returns Unsupported after single-shot fault",
+            p.request_frame(s),
+            Err(PlatformError::Unsupported),
+        )?;
+        same(
+            "unsupported request_frame queues no events",
+            settle(p)?,
+            vec![],
+        )?;
+    }
 
     // FaultPort::SetClipboard
     call(
@@ -1675,16 +1788,28 @@ fn new_fault_ports_fail_once_and_recover<P: PlatformTestHooks>(p: &mut P) -> Out
         p.set_clipboard(s, snap.clone()),
         Err(PlatformError::Backend),
     )?;
-    let check_empty = p.get_clipboard(s, "text/plain");
-    ensure(
-        matches!(check_empty, Ok(None) | Err(PlatformError::Unsupported)),
-        || format!("failed set_clipboard mutated clipboard state: {check_empty:?}"),
-    )?;
-    let recovered_set = p.set_clipboard(s, snap);
-    ensure(
-        matches!(recovered_set, Ok(()) | Err(PlatformError::Unsupported)),
-        || format!("set_clipboard did not recover after single-shot fault: {recovered_set:?}"),
-    )?;
+    if support.clipboard {
+        same(
+            "failed set_clipboard leaves clipboard empty",
+            p.get_clipboard(s, "text/plain"),
+            Ok(None),
+        )?;
+        call(
+            "set_clipboard recovers after single-shot fault",
+            p.set_clipboard(s, snap),
+        )?;
+    } else {
+        same(
+            "get_clipboard stays Unsupported after failed set_clipboard",
+            p.get_clipboard(s, "text/plain"),
+            Err(PlatformError::Unsupported),
+        )?;
+        same(
+            "set_clipboard returns Unsupported after single-shot fault",
+            p.set_clipboard(s, snap),
+            Err(PlatformError::Unsupported),
+        )?;
+    }
 
     // FaultPort::GetClipboard
     call(
@@ -1701,9 +1826,20 @@ fn new_fault_ports_fail_once_and_recover<P: PlatformTestHooks>(p: &mut P) -> Out
         p.get_clipboard(s, "text/plain"),
         Err(PlatformError::Backend),
     )?;
-    let recovered_get = p.get_clipboard(s, "text/plain");
-    ensure(
-        matches!(recovered_get, Ok(_) | Err(PlatformError::Unsupported)),
-        || format!("get_clipboard did not recover after single-shot fault: {recovered_get:?}"),
-    )
+    if support.clipboard {
+        same(
+            "get_clipboard recovers and returns stored snapshot",
+            p.get_clipboard(s, "text/plain"),
+            Ok(Some(ClipboardData::new(
+                "text/plain".into(),
+                b"probe".to_vec(),
+            ))),
+        )
+    } else {
+        same(
+            "get_clipboard returns Unsupported after single-shot fault",
+            p.get_clipboard(s, "text/plain"),
+            Err(PlatformError::Unsupported),
+        )
+    }
 }

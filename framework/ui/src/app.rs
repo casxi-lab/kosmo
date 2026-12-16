@@ -453,6 +453,9 @@ pub struct Context<'a, A: App, S> {
     /// Whether the handler took the presentation state through
     /// [`Context::state_mut`].
     pub(crate) state_taken: bool,
+    /// Whether the active surface's [`RegionGen`](crate::RegionGen) can still
+    /// advance (is below `u64::MAX`).
+    pub(crate) can_advance_region: bool,
     /// Whether the handler moved intra-surface region focus through
     /// [`Context::advance_region_focus`].
     pub(crate) region_focus_moved: bool,
@@ -514,14 +517,25 @@ impl<A: App, S> Context<'_, A, S> {
         });
     }
 
-    /// Marks that this handler moved focus to another region within the
-    /// surface.
+    /// Provisional: marks that this handler moved focus to another region
+    /// within the active surface.
     ///
-    /// The runtime increments the surface's [`RegionGen`](crate::RegionGen)
-    /// once the current key event finishes and drops any remaining buffered
-    /// key events for that surface in the same round.
-    pub fn advance_region_focus(&mut self) {
+    /// Returns `true` when an active surface exists and its
+    /// [`RegionGen`](crate::RegionGen) is below `u64::MAX`, causing the
+    /// runtime to increment the counter after the handler completes and drop
+    /// any remaining buffered key events for that surface in the same round.
+    /// Returns `false` when no active surface holds focus or the counter has
+    /// saturated at `u64::MAX`, allowing the handler to decline the focus
+    /// move without wrapping.
+    ///
+    /// This hook is provisional until multi-region focus management replaces
+    /// manual region-generation signalling.
+    pub fn advance_region_focus(&mut self) -> bool {
+        if !self.can_advance_region {
+            return false;
+        }
         self.region_focus_moved = true;
+        true
     }
 }
 

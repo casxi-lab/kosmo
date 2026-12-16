@@ -57,9 +57,18 @@ pub trait Clock {
 /// The creation and destruction of surfaces.
 pub trait SurfacePort {
     /// Creates a surface with one buffer of the requested size and format.
-    /// Returns [`PlatformError::Unsupported`] for a format outside the
-    /// capabilities and [`PlatformError::Exhausted`] when
-    /// [`MAX_SURFACES`](crate::MAX_SURFACES) surfaces exist.
+    ///
+    /// Returns:
+    /// - [`PlatformError::Unsupported`] for an unsupported surface role or a
+    ///   format outside the backend's capabilities;
+    /// - [`PlatformError::StaleHandle`] when a `Popup` or `Dialog` names a
+    ///   parent surface that does not exist;
+    /// - [`PlatformError::InvalidArgument`] when a `Popup` anchor extends
+    ///   outside its parent surface, when a `Dialog` names an `Overlay`
+    ///   surface as its parent, or when the buffer dimensions exceed buffer
+    ///   limits;
+    /// - [`PlatformError::Exhausted`] when
+    ///   [`MAX_SURFACES`](crate::MAX_SURFACES) surfaces exist.
     fn create_surface(&mut self, req: SurfaceRequest) -> Result<SurfaceId, PlatformError>;
 
     /// Destroys a surface; its identity becomes stale.
@@ -90,7 +99,8 @@ pub trait Presenter {
 
 /// What the backend supports.
 pub trait Capabilities {
-    /// The accepted pixel formats and the output size. Updates when a
+    /// The accepted pixel formats and the output size. On backends that
+    /// support dynamic output updates, this updates when a
     /// [`PlatformEvent::CapsChanged`] event is delivered by
     /// [`EventSource::wait`].
     fn caps(&self) -> PlatformCaps;
@@ -122,10 +132,9 @@ pub trait ClipboardPort {
     /// length exceed [`MAX_CLIPBOARD_BYTES`](crate::MAX_CLIPBOARD_BYTES),
     /// [`MAX_CLIPBOARD_TYPES`](crate::MAX_CLIPBOARD_TYPES) or
     /// [`MAX_CLIPBOARD_TYPE_LEN`](crate::MAX_CLIPBOARD_TYPE_LEN), and
-    /// [`PlatformError::InvalidArgument`] (or [`PlatformError::Backend`] when
-    /// denied by a display server) when `surface` does not hold focus or a
-    /// media type tag is empty, invalid or duplicated. Any error leaves the
-    /// clipboard unchanged.
+    /// [`PlatformError::InvalidArgument`] when `surface` does not hold focus
+    /// or a media type tag is empty, invalid or duplicated. Any error leaves
+    /// the clipboard unchanged.
     fn set_clipboard(
         &mut self,
         surface: SurfaceId,
@@ -139,9 +148,8 @@ pub trait ClipboardPort {
     /// Returns [`PlatformError::StaleHandle`] when `surface` does not exist,
     /// [`PlatformError::Exhausted`] when `wanted_type` exceeds
     /// [`MAX_CLIPBOARD_TYPE_LEN`](crate::MAX_CLIPBOARD_TYPE_LEN), and
-    /// [`PlatformError::InvalidArgument`] (or [`PlatformError::Backend`] when
-    /// denied by a display server) when `surface` does not hold focus or
-    /// `wanted_type` is empty or invalid.
+    /// [`PlatformError::InvalidArgument`] when `surface` does not hold focus
+    /// or `wanted_type` is empty or invalid.
     fn get_clipboard(
         &mut self,
         surface: SurfaceId,

@@ -51,6 +51,11 @@ pub enum SurfaceRole {
         anchor: DamageRect,
     },
     /// A dialog surface, optionally attached to a live parent surface.
+    ///
+    /// Application dialogs may not attach to a [`SurfaceRole::Overlay`]
+    /// parent. The platform interface exposes no z-order query; compositor
+    /// stacking order (keeping application dialogs below shell, overlay and
+    /// trusted layers) is enforced by the scene tree and display server.
     Dialog {
         /// Optional live parent surface.
         parent: Option<SurfaceId>,
@@ -84,11 +89,21 @@ pub struct PixelBufferMut<'a> {
     pub bytes: &'a mut [u8],
 }
 
-/// Maximum number of distinct pixel formats held by [`PlatformCaps`].
-const MAX_CAP_FORMATS: usize = 4;
+/// Maximum number of distinct pixel formats held inline by [`PlatformCaps`].
+///
+/// Coupled to the fixed four-variant set of `kosmo_types::PixelFormat`
+/// (`Rgba8Premul`, `Xrgb8888`, `Rgb565`, `Argb8888Premul`). If a new
+/// `PixelFormat` variant is ever added, this constant must be raised to match.
+const MAX_CAP_FORMATS_U8: u8 = 4;
+const MAX_CAP_FORMATS: usize = MAX_CAP_FORMATS_U8 as usize;
 
 /// What a backend supports: the accepted pixel formats, in the backend's order
 /// of preference, and the output size.
+///
+/// Formats are stored inline in a fixed-size array of length
+/// `MAX_CAP_FORMATS` (`4`, matching the four `PixelFormat` variants) so
+/// `PlatformCaps` and [`PlatformEvent`](crate::PlatformEvent) remain `Copy`
+/// without heap allocation.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PlatformCaps {
     formats: [PixelFormat; MAX_CAP_FORMATS],
@@ -108,18 +123,30 @@ impl fmt::Debug for PlatformCaps {
 impl PlatformCaps {
     /// The capabilities of accepting `formats`, of which a repeated format
     /// counts once, on an output of `output`.
+    ///
+    /// At most `4` distinct formats are stored inline (covering every variant
+    /// of `kosmo_types::PixelFormat`); any hypothetical distinct formats
+    /// beyond that capacity would be truncated.
     pub fn new(formats: Vec<PixelFormat>, output: PixelSize) -> PlatformCaps {
         let mut stored = [PixelFormat::Rgba8Premul; MAX_CAP_FORMATS];
         let mut count = 0_usize;
         for format in formats {
-            if !stored[..count].contains(&format) && count < MAX_CAP_FORMATS {
-                stored[count] = format;
-                count += 1;
+            if !stored[..count].contains(&format) {
+                if count < MAX_CAP_FORMATS {
+                    stored[count] = format;
+                    count += 1;
+                } else {
+                    debug_assert!(
+                        false,
+                        "PlatformCaps inline capacity ({MAX_CAP_FORMATS}) exceeded; raise MAX_CAP_FORMATS"
+                    );
+                }
             }
         }
+        let format_count = u8::try_from(count).unwrap_or(MAX_CAP_FORMATS_U8);
         PlatformCaps {
             formats: stored,
-            format_count: count as u8,
+            format_count,
             output,
         }
     }

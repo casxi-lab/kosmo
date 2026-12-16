@@ -131,6 +131,7 @@ pub struct HeadlessBackend {
     /// The injected events in `queue`.
     injected: usize,
     surfaces: BTreeMap<SurfaceId, Surface>,
+    epoch: Epoch,
     focused: Option<(SurfaceId, Stamp)>,
     clipboard: Option<ClipboardSnapshot>,
     next_surface: u32,
@@ -169,6 +170,7 @@ enum Origin {
 
 #[derive(Debug)]
 struct Surface {
+    role: SurfaceRole,
     desc: BufferDesc,
     buffer: Vec<u8>,
     /// The buffer's bytes and the update rectangles at the last
@@ -180,6 +182,9 @@ struct Surface {
     parent: Option<SurfaceId>,
     /// Whether a frame callback is already queued for this surface.
     frame_pending: bool,
+    /// Whether a backend-originated `SurfaceClosed` is already queued for
+    /// this surface.
+    close_pending: bool,
     /// Next commit sequence number for [`PlatformEvent::PresentationFeedback`].
     next_commit_seq: u64,
     tree: Option<AccessibilityTree>,
@@ -196,6 +201,7 @@ impl HeadlessBackend {
             queue: VecDeque::new(),
             injected: 0,
             surfaces: BTreeMap::new(),
+            epoch: HEADLESS_EPOCH,
             focused: None,
             clipboard: None,
             next_surface: 1,
@@ -238,13 +244,23 @@ impl HeadlessBackend {
         Ok(())
     }
 
-    /// Queues a backend-originated [`PlatformEvent::SurfaceClosed`] for live
-    /// surface `s`.
+    /// Queues a backend-originated [`PlatformEvent::SurfaceClosed`] for a
+    /// live auxiliary surface `s`.
+    ///
+    /// Returns [`PlatformError::StaleHandle`] when `s` does not exist and
+    /// [`PlatformError::InvalidArgument`] when `s` has [`SurfaceRole::Main`].
+    /// Repeated calls while a close notification is already queued for `s`
+    /// are coalesced into a single event so the queue stays bounded.
     pub fn close_surface(&mut self, s: SurfaceId) -> Result<(), PlatformError> {
         self.live()?;
-        if !self.surfaces.contains_key(&s) {
-            return Err(PlatformError::StaleHandle);
+        let surface = self.surface(s)?;
+        if surface.role == SurfaceRole::Main {
+            return Err(PlatformError::InvalidArgument);
         }
+        if surface.close_pending {
+            return Ok(());
+        }
+        surface.close_pending = true;
         self.queue.push_back(Queued {
             event: PlatformEvent::SurfaceClosed { surface: s },
             origin: Origin::SurfaceClosed(s),
@@ -312,7 +328,7 @@ impl EventSource for HeadlessBackend {
             };
             match queued.origin {
                 Origin::Injected => self.injected = self.injected.saturating_sub(1),
-                Origin::Created(_) | Origin::Feedback(_) | Origin::SurfaceClosed(_) => {}
+                Origin::Created(_) | Origin::Feedback(_) => {}
                 Origin::Release(s) => {
                     if let Some(surface) = self.surfaces.get_mut(&s) {
                         surface.in_flight = false;
@@ -321,6 +337,11 @@ impl EventSource for HeadlessBackend {
                 Origin::Frame(s) => {
                     if let Some(surface) = self.surfaces.get_mut(&s) {
                         surface.frame_pending = false;
+                    }
+                }
+                Origin::SurfaceClosed(s) => {
+                    if let Some(surface) = self.surfaces.get_mut(&s) {
+                        surface.close_pending = false;
                     }
                 }
             }
@@ -335,6 +356,9 @@ impl EventSource for HeadlessBackend {
                         self.focused = None;
                     }
                 }
+                PlatformEvent::SurfaceLost { new_epoch, .. } => {
+                    self.epoch = new_epoch;
+                }
                 PlatformEvent::CapsChanged { caps } => {
                     self.caps = caps;
                 }
@@ -343,8 +367,7 @@ impl EventSource for HeadlessBackend {
                 | PlatformEvent::Released { .. }
                 | PlatformEvent::Frame { .. }
                 | PlatformEvent::PresentationFeedback { .. }
-                | PlatformEvent::SurfaceClosed { .. }
-                | PlatformEvent::SurfaceLost { .. } => {}
+                | PlatformEvent::SurfaceClosed { .. } => {}
                 _ => {}
             }
             out.push(queued.event);
@@ -390,10 +413,11 @@ impl SurfacePort for HeadlessBackend {
                 Some(parent)
             }
             SurfaceRole::Dialog { parent, .. } => {
-                if let Some(pid) = parent
-                    && !self.surfaces.contains_key(&pid)
-                {
-                    return Err(PlatformError::StaleHandle);
+                if let Some(pid) = parent {
+                    let owner = self.surfaces.get(&pid).ok_or(PlatformError::StaleHandle)?;
+                    if owner.role == SurfaceRole::Overlay {
+                        return Err(PlatformError::InvalidArgument);
+                    }
                 }
                 parent
             }
@@ -418,12 +442,14 @@ impl SurfacePort for HeadlessBackend {
         self.surfaces.insert(
             id,
             Surface {
+                role: req.role,
                 desc,
                 buffer: vec![0; len],
                 presented: None,
                 in_flight: false,
                 parent,
                 frame_pending: false,
+                close_pending: false,
                 next_commit_seq: 1,
                 tree: None,
             },
@@ -441,7 +467,7 @@ impl SurfacePort for HeadlessBackend {
             self.queue.push_back(Queued {
                 event: PlatformEvent::FocusIn {
                     surface: id,
-                    stamp: Stamp::new(HEADLESS_EPOCH, generation),
+                    stamp: Stamp::new(self.epoch, generation),
                 },
                 origin: Origin::Created(id),
             });
@@ -469,7 +495,10 @@ impl SurfacePort for HeadlessBackend {
         for (&child_id, child) in &mut self.surfaces {
             if child.parent == Some(s) {
                 child.parent = None;
-                closed_children.push(child_id);
+                if !child.close_pending {
+                    child.close_pending = true;
+                    closed_children.push(child_id);
+                }
             }
         }
         for child_id in closed_children {

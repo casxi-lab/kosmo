@@ -470,7 +470,8 @@ impl<A: App> Runtime<A> {
 
     /// Advances `surface`'s intra-surface [`RegionGen`] by 1, returning `None`
     /// without wrapping if it is already at `u64::MAX`.
-    pub fn advance_region_gen(&mut self, surface: SurfaceId) -> Option<RegionGen> {
+    #[cfg(test)]
+    pub(crate) fn advance_region_gen(&mut self, surface: SurfaceId) -> Option<RegionGen> {
         self.focus.advance_region(surface)
     }
 
@@ -730,7 +731,8 @@ impl<A: App> Runtime<A> {
                 let mut region_moved = false;
                 let outcome = match self.focus.check(surface, stamp, round_region) {
                     Ok(()) => {
-                        let (outcome, moved) = self.dispatch(app, &event, &mut queue.first, out);
+                        let (outcome, moved) =
+                            self.dispatch(app, surface, &event, &mut queue.first, out);
                         region_moved = moved;
                         outcome
                     }
@@ -752,21 +754,29 @@ impl<A: App> Runtime<A> {
             }
             Event::FocusIn { surface, stamp } => {
                 self.focus.enter(surface, stamp);
-                let reached = self.focus_to_region(true, &mut queue.platform, out);
+                let (reached, region_moved) =
+                    self.focus_to_region(surface, true, &mut queue.platform, out);
                 record.push(format!(
                     "focus-in {}{}",
                     describe_stamp(surface, stamp),
                     no_region(reached)
                 ));
+                if region_moved {
+                    self.record_region_advance(surface, record);
+                }
             }
             Event::FocusOut { surface, stamp } => {
                 if self.focus.leave(surface, stamp) {
-                    let reached = self.focus_to_region(false, &mut queue.platform, out);
+                    let (reached, region_moved) =
+                        self.focus_to_region(surface, false, &mut queue.platform, out);
                     record.push(format!(
                         "focus-out {}{}",
                         describe_stamp(surface, stamp),
                         no_region(reached)
                     ));
+                    if region_moved {
+                        self.record_region_advance(surface, record);
+                    }
                 } else {
                     record.push(format!(
                         "focus-out ignored {}",
@@ -808,6 +818,7 @@ impl<A: App> Runtime<A> {
     fn dispatch(
         &mut self,
         app: &A,
+        surface: SurfaceId,
         event: &KeyEvent,
         messages: &mut Vec<Message<A>>,
         out: &mut Out<A>,
@@ -828,7 +839,7 @@ impl<A: App> Runtime<A> {
             } else {
                 Phase::Bubble
             };
-            let handled = self.with_control(id, messages, out, |control, cx| {
+            let handled = self.with_control(id, Some(surface), messages, out, |control, cx| {
                 control.handle(phase, &command, cx)
             });
             if let Some((handling, moved)) = handled {
@@ -870,21 +881,25 @@ impl<A: App> Runtime<A> {
         Vec::new()
     }
 
-    /// Hands a focus change to the region's root, and says whether one
-    /// received it: before the first view has been applied, there is none.
+    /// Hands a focus change to the region's root, and returns whether one
+    /// received it and whether it advanced intra-surface region focus: before
+    /// the first view has been applied, there is none.
     fn focus_to_region(
         &mut self,
+        surface: SurfaceId,
         holds: bool,
         messages: &mut Vec<Message<A>>,
         out: &mut Out<A>,
-    ) -> bool {
+    ) -> (bool, bool) {
         let Some(region) = self.tree.region() else {
-            return false;
+            return (false, false);
         };
-        self.with_control(region, messages, out, |control, cx| {
+        match self.with_control(region, Some(surface), messages, out, |control, cx| {
             control.focus(holds, cx);
-        })
-        .is_some()
+        }) {
+            Some(((), moved)) => (true, moved),
+            None => (false, false),
+        }
     }
 
     /// Takes the due timers: the application's become messages, a
@@ -910,11 +925,15 @@ impl<A: App> Runtime<A> {
                     messages.push(Message::Timer(timer.label));
                 }
                 Requester::Control(id) => {
-                    let delivered = self.with_control(id, messages, out, |control, cx| {
+                    let active = self.focus.active_surface();
+                    let delivered = self.with_control(id, active, messages, out, |control, cx| {
                         control.timer(timer.label, cx);
                     });
-                    if delivered.is_some() {
+                    if let Some(((), region_moved)) = delivered {
                         record.push(format!("timer due {line}"));
+                        if let Some(surface) = active.filter(|_| region_moved) {
+                            self.record_region_advance(surface, record);
+                        }
                     } else {
                         self.counts.dropped_missing = self.counts.dropped_missing.saturating_add(1);
                         record.push(format!("timer dropped missing {line}"));
@@ -930,10 +949,13 @@ impl<A: App> Runtime<A> {
     fn with_control<R>(
         &mut self,
         id: WidgetId,
+        active_surface: Option<SurfaceId>,
         messages: &mut Vec<Message<A>>,
         out: &mut Out<A>,
         f: impl FnOnce(&A::Control, &mut Context<'_, A, crate::app::StateOf<A>>) -> R,
     ) -> Option<(R, bool)> {
+        let can_advance_region =
+            active_surface.is_some_and(|surface| self.focus.region_gen(surface).next().is_some());
         let node = self.tree.node_mut(id)?;
         let mut cx = Context {
             id,
@@ -941,6 +963,7 @@ impl<A: App> Runtime<A> {
             messages,
             out,
             state_taken: false,
+            can_advance_region,
             region_focus_moved: false,
         };
         let result = f(&node.control, &mut cx);

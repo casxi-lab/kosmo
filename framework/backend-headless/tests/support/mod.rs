@@ -341,9 +341,8 @@ impl Presenter for Defective {
 
     fn request_frame(&mut self, s: SurfaceId) -> Result<(), PlatformError> {
         if self.defect == 17 {
-            let duplicate = !self.frame_requested.insert(s);
             let result = self.inner.request_frame(s);
-            if result.is_ok() && duplicate {
+            if result.is_ok() && !self.frame_requested.insert(s) {
                 let _ = self.inner.inject(PlatformEvent::Frame {
                     surface: s,
                     hint: FrameHint {
