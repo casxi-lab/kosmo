@@ -473,16 +473,10 @@ fn region_focus_event_drops_same_surface_tail_keys_but_not_other_surface() {
         &mut runtime,
         &mut app,
         0,
-        vec![
-            Event::FocusIn {
-                surface: SURFACE,
-                stamp: stamp(1, 1),
-            },
-            Event::FocusIn {
-                surface: other,
-                stamp: stamp(1, 2),
-            },
-        ],
+        vec![Event::FocusIn {
+            surface: SURFACE,
+            stamp: stamp(1, 1),
+        }],
     );
     let other_key = Event::Key {
         surface: other,
@@ -500,6 +494,10 @@ fn region_focus_event_drops_same_surface_tail_keys_but_not_other_surface() {
             press(NamedKey::LEFT, stamp(1, 1)),
             Event::RegionFocusChanged { surface: SURFACE },
             press(NamedKey::LEFT, stamp(1, 1)),
+            Event::FocusIn {
+                surface: other,
+                stamp: stamp(1, 2),
+            },
             other_key,
         ],
     );
@@ -978,5 +976,148 @@ fn surface_closed_clears_focus_layout_drawn_pushed_and_returns_focus() {
         r3.accessibility
             .iter()
             .any(|(s, u)| *s == popup && u.tree.is_some())
+    );
+}
+
+#[test]
+fn ghost_repeat_long_press_and_orphan_release_drop_after_region_advance() {
+    let mut app = TestApp::default();
+    let mut runtime = Runtime::new();
+    let st = stamp(1, 1);
+
+    let left = |action| {
+        let mut ev =
+            crate::testing::key_event(kosmo_types::KeyMeaning::Named(NamedKey::LEFT), action);
+        ev.usage = kosmo_types::HidUsage::new(0x07, 0x50);
+        ev
+    };
+
+    // Round 1: FocusIn + Press(Left) -> held, then RegionFocusChanged clears
+    // held keys and marks Left as synthetically released.
+    let mut r1 = input(1);
+    r1.events = vec![
+        Event::FocusIn {
+            surface: SURFACE,
+            stamp: st,
+        },
+        Event::Key {
+            surface: SURFACE,
+            stamp: st,
+            event: left(kosmo_types::KeyAction::Press),
+        },
+        Event::RegionFocusChanged { surface: SURFACE },
+    ];
+    let out1 = runtime.round(&mut app, r1).finish(&app);
+    assert!(runtime.held_keys(SURFACE).is_empty());
+    assert!(
+        out1.record
+            .lines()
+            .iter()
+            .any(|l| l.contains("synthetic-release surface 1 usage 7:50"))
+    );
+    let commands_after_r1 = app.log.len();
+
+    // Round 2 (negative cases): trailing Repeat, LongPress, and physical
+    // Release for the synthetically released Left key all drop with
+    // Dropped::RegionGeneration and dispatch nothing to the new region.
+    let mut r2 = input(2);
+    r2.events = vec![
+        Event::Key {
+            surface: SURFACE,
+            stamp: st,
+            event: left(kosmo_types::KeyAction::Repeat),
+        },
+        Event::Key {
+            surface: SURFACE,
+            stamp: st,
+            event: left(kosmo_types::KeyAction::LongPress),
+        },
+        Event::Key {
+            surface: SURFACE,
+            stamp: st,
+            event: left(kosmo_types::KeyAction::Release),
+        },
+    ];
+    let out2 = runtime.round(&mut app, r2).finish(&app);
+    assert_eq!(runtime.counts().dropped_region_generation, 3);
+    assert_eq!(app.log.len(), commands_after_r1);
+    assert_eq!(
+        out2.record
+            .lines()
+            .iter()
+            .filter(|l| l.ends_with("dropped region-generation"))
+            .count(),
+        3
+    );
+
+    // Round 3 (positive case): a fresh Press(Left) in the new region re-arms
+    // held_keys so a subsequent Repeat(Left) succeeds and dispatches.
+    let mut r3 = input(3);
+    r3.events = vec![
+        Event::Key {
+            surface: SURFACE,
+            stamp: st,
+            event: left(kosmo_types::KeyAction::Press),
+        },
+        Event::Key {
+            surface: SURFACE,
+            stamp: st,
+            event: left(kosmo_types::KeyAction::Repeat),
+        },
+        Event::Key {
+            surface: SURFACE,
+            stamp: st,
+            event: left(kosmo_types::KeyAction::Release),
+        },
+    ];
+    let out3 = runtime.round(&mut app, r3).finish(&app);
+    assert_eq!(runtime.counts().dropped_region_generation, 3);
+    assert!(runtime.held_keys(SURFACE).is_empty());
+    assert!(
+        out3.record
+            .lines()
+            .iter()
+            .filter(|l| l.contains("handled kosmo.MoveLeft"))
+            .count()
+            == 2
+    );
+}
+
+#[test]
+fn surface_closed_records_parent_region_saturation_without_wrapping() {
+    let mut app = TestApp::default();
+    let mut runtime = Runtime::new();
+    let popup = SurfaceId::new(2);
+    runtime.register_surface_parent(popup, SURFACE);
+
+    let mut r1 = input(1);
+    r1.events = vec![
+        Event::FocusIn {
+            surface: SURFACE,
+            stamp: stamp(1, 1),
+        },
+        Event::FocusIn {
+            surface: popup,
+            stamp: stamp(1, 2),
+        },
+    ];
+    runtime.round(&mut app, r1).finish(&app);
+    runtime
+        .focus
+        .set_region_gen(SURFACE, crate::RegionGen::new(u64::MAX));
+
+    let mut r2 = input(2);
+    r2.events = vec![Event::SurfaceClosed { surface: popup }];
+    let out2 = runtime.round(&mut app, r2).finish(&app);
+    assert_eq!(runtime.region_gen(SURFACE), crate::RegionGen::new(u64::MAX));
+    assert!(
+        out2.record
+            .lines()
+            .contains(&"region-focus saturated surface 1".to_string())
+    );
+    assert!(
+        out2.record
+            .lines()
+            .contains(&format!("focus-returned surface 1 region-gen {}", u64::MAX))
     );
 }

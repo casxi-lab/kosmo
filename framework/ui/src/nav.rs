@@ -101,11 +101,13 @@ pub enum NavPolicy {
     TabOrder,
     /// Four-way geometric spatial navigation over [`LayoutResult`].
     Spatial,
-    /// Custom application-defined navigation policy.
+    /// Custom application-defined navigation policy (default framework
+    /// navigation declines and bubbles to controls/application).
     Custom,
 }
 
-/// Reason a focus transfer or navigation request was refused.
+/// Reason a focus tree construction, focus transfer, or navigation request was
+/// refused.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FocusError {
@@ -117,22 +119,38 @@ pub enum FocusError {
     OutsideScope,
     /// Advancing the region focus generation would overflow `u64::MAX`.
     GenerationExhausted,
+    /// A node pushed to [`FocusTree`] duplicates an existing control identity
+    /// or names a parent that has not been pushed yet.
+    InvalidTreeOrder,
+    /// A geometric spatial navigation query encountered a [`LayoutError`].
+    Layout(LayoutError),
+}
+
+impl From<LayoutError> for FocusError {
+    fn from(error: LayoutError) -> FocusError {
+        FocusError::Layout(error)
+    }
 }
 
 impl fmt::Display for FocusError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            FocusError::PermissionDenied => "permission-denied",
-            FocusError::NotFocusable => "not-focusable",
-            FocusError::OutsideScope => "outside-scope",
-            FocusError::GenerationExhausted => "generation-exhausted",
-        })
+        match self {
+            FocusError::PermissionDenied => f.write_str("permission-denied"),
+            FocusError::NotFocusable => f.write_str("not-focusable"),
+            FocusError::OutsideScope => f.write_str("outside-scope"),
+            FocusError::GenerationExhausted => f.write_str("generation-exhausted"),
+            FocusError::InvalidTreeOrder => f.write_str("invalid-tree-order"),
+            FocusError::Layout(err) => write!(f, "layout-error:{err:?}"),
+        }
     }
 }
 
 impl std::error::Error for FocusError {}
 
 /// Focus metadata for one control node in a [`FocusTree`].
+///
+/// The tree preorder rank is managed privately by [`FocusTree::push`] so
+/// callers cannot forge or mutate preorder invariants.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FocusNode {
     /// Control identity.
@@ -157,11 +175,65 @@ pub struct FocusNode {
     /// Optional explicit Tab order index (ascending before implicit preorder
     /// controls).
     pub tab_index: Option<u32>,
-    /// Deterministic tree preorder rank (`0` is root).
-    pub preorder: usize,
+    /// Deterministic tree preorder rank assigned by [`FocusTree::push`].
+    preorder: usize,
 }
 
 impl FocusNode {
+    /// Constructs a focusable, visible, enabled [`FocusNode`] with implicit
+    /// preorder Tab traversal (`tab_index: None`).
+    pub const fn new(
+        widget: WidgetId,
+        key: Key,
+        parent: Option<WidgetId>,
+        page: PageId,
+        region: RegionId,
+        scope: ScopeId,
+    ) -> FocusNode {
+        FocusNode {
+            widget,
+            key,
+            parent,
+            page,
+            region,
+            scope,
+            focusable: true,
+            visible: true,
+            enabled: true,
+            tab_index: None,
+            preorder: 0,
+        }
+    }
+
+    /// Sets whether this control can accept focus.
+    pub const fn with_focusable(mut self, focusable: bool) -> FocusNode {
+        self.focusable = focusable;
+        self
+    }
+
+    /// Sets whether this control is visible.
+    pub const fn with_visible(mut self, visible: bool) -> FocusNode {
+        self.visible = visible;
+        self
+    }
+
+    /// Sets whether this control is enabled.
+    pub const fn with_enabled(mut self, enabled: bool) -> FocusNode {
+        self.enabled = enabled;
+        self
+    }
+
+    /// Sets an optional explicit Tab-order index.
+    pub const fn with_tab_index(mut self, tab_index: Option<u32>) -> FocusNode {
+        self.tab_index = tab_index;
+        self
+    }
+
+    /// Returns the immutable preorder rank assigned by [`FocusTree::push`].
+    pub const fn preorder(&self) -> usize {
+        self.preorder
+    }
+
     /// Returns `true` iff the node is focusable, visible, and enabled.
     pub const fn is_valid_target(&self) -> bool {
         self.focusable && self.visible && self.enabled
@@ -174,6 +246,7 @@ impl FocusNode {
 pub struct FocusTree {
     nodes: Vec<FocusNode>,
     index_by_widget: BTreeMap<WidgetId, usize>,
+    next_preorder: usize,
 }
 
 impl FocusTree {
@@ -182,20 +255,54 @@ impl FocusTree {
         FocusTree::default()
     }
 
-    /// Appends `node` in preorder. Its `preorder` rank is assigned
-    /// monotonically to its insertion index.
-    pub fn push(&mut self, mut node: FocusNode) {
-        if let Some(&existing) = self.index_by_widget.get(&node.widget) {
-            node.preorder = existing;
-            if let Some(slot) = self.nodes.get_mut(existing) {
-                *slot = node;
-            }
-            return;
+    /// Appends `node` in preorder, validating that `node.widget` is not
+    /// already present and that any named `node.parent` was already pushed
+    /// earlier.
+    ///
+    /// Assigns a strictly increasing internal preorder rank to `node`.
+    pub fn push(&mut self, mut node: FocusNode) -> Result<(), FocusError> {
+        if self.index_by_widget.contains_key(&node.widget) {
+            return Err(FocusError::InvalidTreeOrder);
         }
-        let rank = self.nodes.len();
+        if let Some(parent) = node.parent
+            && !self.index_by_widget.contains_key(&parent)
+        {
+            return Err(FocusError::InvalidTreeOrder);
+        }
+        let rank = self.next_preorder;
+        self.next_preorder = self.next_preorder.saturating_add(1);
         node.preorder = rank;
-        self.index_by_widget.insert(node.widget, rank);
+        let idx = self.nodes.len();
+        self.index_by_widget.insert(node.widget, idx);
         self.nodes.push(node);
+        Ok(())
+    }
+
+    /// Removes `widget` and any of its descendants from the tree while
+    /// preserving the relative preorder of all surviving nodes.
+    ///
+    /// Returns `true` when `widget` was present and removed.
+    pub fn remove(&mut self, widget: WidgetId) -> bool {
+        if !self.index_by_widget.contains_key(&widget) {
+            return false;
+        }
+        let mut to_remove = BTreeSet::new();
+        to_remove.insert(widget);
+        // Because parents always precede children in `self.nodes`, a single
+        // forward pass marks the entire subtree rooted at `widget`.
+        for node in &self.nodes {
+            if let Some(parent) = node.parent
+                && to_remove.contains(&parent)
+            {
+                to_remove.insert(node.widget);
+            }
+        }
+        self.nodes.retain(|node| !to_remove.contains(&node.widget));
+        self.index_by_widget.clear();
+        for (idx, node) in self.nodes.iter().enumerate() {
+            self.index_by_widget.insert(node.widget, idx);
+        }
+        true
     }
 
     /// Returns all nodes in preorder.
@@ -209,7 +316,8 @@ impl FocusTree {
         self.nodes.get(idx)
     }
 
-    /// Looks up a mutable node by [`WidgetId`].
+    /// Looks up a mutable node by [`WidgetId`]. The node's internal preorder
+    /// rank remains private and immutable.
     pub fn get_mut(&mut self, widget: WidgetId) -> Option<&mut FocusNode> {
         let &idx = self.index_by_widget.get(&widget)?;
         self.nodes.get_mut(idx)
@@ -235,7 +343,7 @@ impl FocusTree {
 
     /// Returns all valid focus targets in `scope` on `page` in deterministic
     /// Tab order: explicit `tab_index` ascending first, then remaining targets
-    /// in tree preorder.
+    /// in tree preorder. Ties on `tab_index` break by tree preorder.
     pub fn tab_order(&self, page: PageId, scope: ScopeId) -> Vec<WidgetId> {
         let mut targets: Vec<&FocusNode> = self
             .nodes
@@ -342,20 +450,22 @@ pub fn tab_prev(
 /// Pure-integer geometric spatial navigation over [`LayoutResult`].
 ///
 /// Computes visible clipped boxes for every node in `layout` (respecting
-/// ancestor scroll offsets and clipping), filters valid
-/// focusable candidates in `(page, scope)` lying strictly in `direction` from
-/// `current`, and picks the minimum-cost candidate using exact `i128` fixed-point
-/// arithmetic (no floating-point math):
+/// ancestor scroll offsets and clipping), filters valid focusable candidates
+/// in `(page, scope)` lying strictly in `direction` from `current`, and picks
+/// the minimum-cost candidate using exact `i128` fixed-point arithmetic (no
+/// floating-point math) ordered by the 4-tuple:
 ///
 /// 1. Orthogonal-axis overlap preferred (`0` when projections overlap, `1`
 ///    otherwise);
-/// 2. Smallest non-negative primary-axis gap;
+/// 2. Smallest non-negative primary-axis gap (`0` when overlapping on the
+///    primary axis);
 /// 3. Smallest perpendicular center-to-center distance;
-/// 4. Smallest primary center-to-center distance;
-/// 5. Smallest tree `preorder` rank as deterministic tie-breaker.
+/// 4. Smallest tree `preorder` rank as deterministic tie-breaker.
 ///
-/// Returns `Ok(None)` when no candidate exists in `direction` so callers leave
-/// focus unchanged and bubble the navigation command outward.
+/// Returns `Ok(None)` when no candidate exists in `direction` or when
+/// `current` has an empty visible rectangle (for example, completely scrolled
+/// out of its viewport), so callers leave focus unchanged and bubble the
+/// navigation command outward.
 pub fn spatial_navigate(
     layout: &LayoutResult,
     tree: &FocusTree,
@@ -442,7 +552,7 @@ fn rect_edges(rect: Rect) -> Option<RectEdges> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct SpatialScore(u8, i128, i128, i128, usize);
+struct SpatialScore(u8, i128, i128, usize);
 
 fn spatial_score(
     a: RectEdges,
@@ -450,66 +560,57 @@ fn spatial_score(
     direction: NavDirection,
     preorder: usize,
 ) -> Option<SpatialScore> {
-    let (in_dir, overlaps_perp, primary_gap, perp_dist, primary_dist) = match direction {
+    let (in_dir, overlaps_perp, primary_gap, perp_dist) = match direction {
         NavDirection::Right => (
             b.cx2 > a.cx2 && b.x0 >= a.x0 && b.x1 > a.x1,
             a.y1.min(b.y1) > a.y0.max(b.y0),
             (b.x0 - a.x1).max(0),
             (b.cy2 - a.cy2).abs(),
-            (b.cx2 - a.cx2).abs(),
         ),
         NavDirection::Left => (
             b.cx2 < a.cx2 && b.x1 <= a.x1 && b.x0 < a.x0,
             a.y1.min(b.y1) > a.y0.max(b.y0),
             (a.x0 - b.x1).max(0),
             (b.cy2 - a.cy2).abs(),
-            (b.cx2 - a.cx2).abs(),
         ),
         NavDirection::Down => (
             b.cy2 > a.cy2 && b.y0 >= a.y0 && b.y1 > a.y1,
             a.x1.min(b.x1) > a.x0.max(b.x0),
             (b.y0 - a.y1).max(0),
             (b.cx2 - a.cx2).abs(),
-            (b.cy2 - a.cy2).abs(),
         ),
         NavDirection::Up => (
             b.cy2 < a.cy2 && b.y1 <= a.y1 && b.y0 < a.y0,
             a.x1.min(b.x1) > a.x0.max(b.x0),
             (a.y0 - b.y1).max(0),
             (b.cx2 - a.cx2).abs(),
-            (b.cy2 - a.cy2).abs(),
         ),
     };
     if !in_dir {
         return None;
     }
     let no_overlap = u8::from(!overlaps_perp);
-    Some(SpatialScore(
-        no_overlap,
-        primary_gap,
-        perp_dist,
-        primary_dist,
-        preorder,
-    ))
+    Some(SpatialScore(no_overlap, primary_gap, perp_dist, preorder))
 }
 
 /// Checks whether `requester` has permission to move focus from `current` to
 /// `target` within `(active_page, active_scope)`.
 ///
-/// Permission rules:
-/// - `target` must exist in `tree`, be valid (`focusable && visible && enabled`),
-///   and belong to `(active_page, active_scope)`.
-/// - When `current` is `Some(cur)`:
-///   - An ancestor of `cur` (or `cur` itself) may transfer focus to any valid
-///     node within `requester`'s own subtree (covering subtree transfer,
-///     ancestor reclaim, and holder handoff to a descendant).
-///   - The current holder (`requester == cur`) may also return focus to its
-///     direct ancestor (`parent(requester) == Some(target)`).
-///   - Any other transfer (such as a sibling subtree attempting to steal
-///     focus, or jumping to a non-direct ancestor) fails with
-///     [`FocusError::PermissionDenied`].
-/// - When `current` is `None`:
-///   - `requester` may move focus to a valid node in its own subtree.
+/// Error precedence:
+/// 1. Target missing -> [`FocusError::NotFocusable`].
+/// 2. Target outside `(active_page, active_scope)` -> [`FocusError::OutsideScope`].
+/// 3. Target hidden, disabled, or not focusable -> [`FocusError::NotFocusable`].
+/// 4. Requester missing, hidden, disabled, outside `active_page`, or neither
+///    in `active_scope` nor an ancestor of `target` -> [`FocusError::PermissionDenied`].
+/// 5. Focus-chain rule:
+///    - When `current` is `Some(cur)`: an ancestor of `cur` (or `cur` itself)
+///      may transfer focus to any valid node within `requester`'s own subtree
+///      (covering subtree transfer, ancestor reclaim, and holder handoff to a
+///      descendant), or `requester == cur` may return focus to its direct
+///      parent (`parent(requester) == Some(target)`). Any other transfer fails
+///      with [`FocusError::PermissionDenied`].
+///    - When `current` is `None`: `requester` may focus a valid node in its
+///      own subtree.
 pub fn check_focus_transfer(
     tree: &FocusTree,
     active_page: PageId,
@@ -530,11 +631,17 @@ pub fn check_focus_transfer(
     let Some(req_node) = tree.get(requester) else {
         return Err(FocusError::PermissionDenied);
     };
-    if req_node.page != active_page {
+    if req_node.page != active_page || !req_node.visible || !req_node.enabled {
         return Err(FocusError::PermissionDenied);
     }
 
     let in_requester_subtree = tree.is_ancestor_or_eq(requester, target);
+    // Requester must belong to the active scope or be an enclosing ancestor of
+    // the target (ancestor scope on the active page).
+    if req_node.scope != active_scope && !in_requester_subtree {
+        return Err(FocusError::PermissionDenied);
+    }
+
     let permitted = match current {
         Some(cur) => {
             let controls_current = tree.is_ancestor_or_eq(requester, cur);
@@ -604,19 +711,28 @@ pub struct FocusTransition {
     pub previous_region: Option<RegionId>,
     /// Newly focused region, if any.
     pub current_region: Option<RegionId>,
+    /// Whether this transition crossed a region/page boundary or reconciled a
+    /// disappeared target, advancing [`RegionGen`].
+    pub region_changed: bool,
     /// Updated effective generation after the transition.
     pub effective_gen: EffectiveGen,
     /// Focus events emitted (`Lost` for departed region, `Gained` for entered
-    /// region when region changed).
+    /// region when `region_changed` is `true`).
     pub events: Vec<FocusEvent>,
 }
 
 /// Multi-page, multi-region intra-surface focus coordinator.
 ///
-/// Tracks the active page, active scope, active region and focused widget,
-/// saves and restores `(RegionId, Key)` per page across page switches,
-/// enforces focus-chain permissions, and advances [`RegionGen`] whenever focus
-/// crosses region or page boundaries or a focused target disappears.
+/// Tracks the active page, active scope, per-scope navigation policy and wrap
+/// mode, active region and focused widget; saves and restores
+/// `(RegionId, Key)` per page across page switches; enforces focus-chain
+/// permissions; and advances [`RegionGen`] whenever focus crosses region or
+/// page boundaries or a focused target disappears.
+///
+/// When attached to [`Runtime`](crate::Runtime) via
+/// [`Runtime::attach_focus_nav`](crate::Runtime::attach_focus_nav), the
+/// runtime synchronizes this manager with its per-surface `FocusTable` so
+/// there is a single [`RegionGen`] source of truth.
 #[derive(Clone, Debug)]
 pub struct FocusManager {
     active_page: PageId,
@@ -627,22 +743,68 @@ pub struct FocusManager {
     region_gen: RegionGen,
     page_memory: BTreeMap<PageId, (RegionId, Key)>,
     region_defaults: BTreeMap<RegionId, Key>,
+    scope_policies: BTreeMap<ScopeId, (NavPolicy, ScopeWrap)>,
 }
 
 impl FocusManager {
     /// Creates a focus manager on `initial_page` and `initial_scope` with
-    /// platform focus `stamp`.
+    /// platform focus `stamp` and [`RegionGen::INITIAL`].
     pub fn new(initial_page: PageId, initial_scope: ScopeId, stamp: Stamp) -> FocusManager {
+        FocusManager::from_effective_gen(
+            initial_page,
+            initial_scope,
+            EffectiveGen::from_stamp(stamp, RegionGen::INITIAL),
+        )
+    }
+
+    /// Creates a focus manager initialized from an existing [`EffectiveGen`].
+    pub fn from_effective_gen(
+        initial_page: PageId,
+        initial_scope: ScopeId,
+        effective: EffectiveGen,
+    ) -> FocusManager {
         FocusManager {
             active_page: initial_page,
             active_scope: initial_scope,
             active_region: None,
             focused: None,
-            stamp,
-            region_gen: RegionGen::INITIAL,
+            stamp: effective.stamp(),
+            region_gen: effective.region,
             page_memory: BTreeMap::new(),
             region_defaults: BTreeMap::new(),
+            scope_policies: BTreeMap::new(),
         }
+    }
+
+    /// Configures the navigation policy and Tab boundary wrap mode for
+    /// `scope`.
+    pub fn set_scope_policy(&mut self, scope: ScopeId, policy: NavPolicy, wrap: ScopeWrap) {
+        self.scope_policies.insert(scope, (policy, wrap));
+    }
+
+    /// Configures only the Tab boundary wrap mode for `scope`, preserving its
+    /// existing [`NavPolicy`] (or defaulting to [`NavPolicy::TabOrder`]).
+    pub fn set_scope_wrap(&mut self, scope: ScopeId, wrap: ScopeWrap) {
+        let policy = self
+            .scope_policies
+            .get(&scope)
+            .map_or(NavPolicy::TabOrder, |&(p, _)| p);
+        self.scope_policies.insert(scope, (policy, wrap));
+    }
+
+    /// Returns the configured `(NavPolicy, ScopeWrap)` for `scope` (defaulting
+    /// to `(NavPolicy::TabOrder, ScopeWrap::Wrap)`).
+    pub fn scope_policy(&self, scope: ScopeId) -> (NavPolicy, ScopeWrap) {
+        self.scope_policies
+            .get(&scope)
+            .copied()
+            .unwrap_or((NavPolicy::TabOrder, ScopeWrap::Wrap))
+    }
+
+    /// Returns the configured [`ScopeWrap`] for `scope` (defaulting to
+    /// [`ScopeWrap::Wrap`]).
+    pub fn scope_wrap(&self, scope: ScopeId) -> ScopeWrap {
+        self.scope_policy(scope).1
     }
 
     /// Registers a default control `key` for `region` used as fallback when a
@@ -654,6 +816,12 @@ impl FocusManager {
     /// Updates the window-level [`Stamp`] (for example on a new `FocusIn`).
     pub fn set_stamp(&mut self, stamp: Stamp) {
         self.stamp = stamp;
+    }
+
+    /// Synchronizes `region_gen` with the runtime's per-surface `FocusTable`
+    /// so both share a single source of truth.
+    pub(crate) fn sync_region_gen(&mut self, region_gen: RegionGen) {
+        self.region_gen = region_gen;
     }
 
     /// Active page.
@@ -710,16 +878,21 @@ impl FocusManager {
         self.apply_target(tree, Some(target), false)
     }
 
-    /// Advances focus in Tab order within the active page and scope.
+    /// Advances focus in Tab order within the active page and scope using the
+    /// scope's configured [`ScopeWrap`] policy.
     ///
-    /// Returns `Ok(None)` when `wrap == ScopeWrap::Clamp` and focus is already
-    /// at the boundary, or when the scope has no valid focus target.
+    /// Returns `Ok(None)` when the active scope uses [`NavPolicy::Custom`],
+    /// when its wrap policy is [`ScopeWrap::Clamp`] and focus is already at
+    /// the boundary, or when the scope has no valid focus target.
     pub fn focus_tab(
         &mut self,
         tree: &FocusTree,
         forward: bool,
-        wrap: ScopeWrap,
     ) -> Result<Option<FocusTransition>, FocusError> {
+        let (policy, wrap) = self.scope_policy(self.active_scope);
+        if policy == NavPolicy::Custom {
+            return Ok(None);
+        }
         let next = if forward {
             tab_next(
                 tree,
@@ -745,14 +918,21 @@ impl FocusManager {
 
     /// Moves focus spatially in `direction` over `layout`.
     ///
-    /// Returns `Ok(None)` when no candidate exists in `direction` (leaving
-    /// focus unchanged so the event may bubble).
+    /// Returns `Ok(None)` when the active scope uses [`NavPolicy::Custom`],
+    /// when no control is focused, or when no candidate exists in `direction`
+    /// (leaving focus unchanged so the navigation command may bubble).
+    /// Propagates [`FocusError::Layout`] on layout errors and
+    /// [`FocusError::GenerationExhausted`] when crossing a region boundary
+    /// at `RegionGen(u64::MAX)`.
     pub fn focus_spatial(
         &mut self,
         layout: &LayoutResult,
         tree: &FocusTree,
         direction: NavDirection,
-    ) -> Result<Option<FocusTransition>, LayoutError> {
+    ) -> Result<Option<FocusTransition>, FocusError> {
+        if self.scope_policy(self.active_scope).0 == NavPolicy::Custom {
+            return Ok(None);
+        }
         let Some(cur) = self.focused else {
             return Ok(None);
         };
@@ -767,12 +947,7 @@ impl FocusManager {
         else {
             return Ok(None);
         };
-        // Spatial navigation within the same page/scope only fails on
-        // GenerationExhausted, in which case focus stays unchanged.
-        match self.apply_target(tree, Some(target), false) {
-            Ok(transition) => Ok(Some(transition)),
-            Err(_) => Ok(None),
-        }
+        self.apply_target(tree, Some(target), false).map(Some)
     }
 
     /// Switches to `new_page` and `new_scope`, saving the current page's
@@ -930,6 +1105,7 @@ impl FocusManager {
             current_widget: target,
             previous_region,
             current_region: new_region,
+            region_changed,
             effective_gen: new_eff,
             events,
         })

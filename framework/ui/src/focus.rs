@@ -192,17 +192,25 @@ pub(crate) struct SurfaceClosedOutcome {
     pub(crate) released_keys: Vec<HidUsage>,
     /// Nearest surviving parent/ancestor surface that regained focus, if any.
     pub(crate) restored_surface: Option<SurfaceId>,
+    /// Updated [`RegionGen`] of `restored_surface`, or `None` if it was
+    /// already saturated at `u64::MAX` (or if no surface was restored).
+    pub(crate) restored_region_gen: Option<RegionGen>,
+    /// Keys synthetically released on `restored_surface` during focus return.
+    pub(crate) restored_released_keys: Vec<HidUsage>,
 }
 
 /// For each surface, the stamp of its latest focus in, whether it holds
 /// focus, its monotonic intra-surface [`RegionGen`], optional parent surface
-/// for focus return on closure, and currently held keys.
+/// for focus return on closure, currently held keys, and keys synthetically
+/// released on departure that must block trailing `Repeat`/`LongPress`/orphan
+/// `Release` events until a fresh `Press` arrives.
 #[derive(Debug, Default)]
 pub(crate) struct FocusTable {
     surfaces: BTreeMap<SurfaceId, (Stamp, bool)>,
     regions: BTreeMap<SurfaceId, RegionGen>,
     parents: BTreeMap<SurfaceId, SurfaceId>,
     held_keys: BTreeMap<SurfaceId, BTreeSet<HidUsage>>,
+    suppressed_keys: BTreeMap<SurfaceId, BTreeSet<HidUsage>>,
     active: Option<SurfaceId>,
 }
 
@@ -217,14 +225,18 @@ impl FocusTable {
 
     /// The surface gained focus with `stamp`.
     ///
-    /// If another surface previously held focus, its held keys are drained and
-    /// returned as synthetic releases so no key remains stuck on a departed
-    /// surface.
+    /// Enforces single-focus-holder semantics: if another surface previously
+    /// held focus, its hold flag is revoked and its held keys are drained and
+    /// returned as synthetic releases so no inactive surface can accept keys
+    /// or retain stuck keys.
     pub(crate) fn enter(&mut self, surface: SurfaceId, stamp: Stamp) -> Vec<(SurfaceId, HidUsage)> {
         let mut released = Vec::new();
         if let Some(prev) = self.active
             && prev != surface
         {
+            if let Some((_, holds)) = self.surfaces.get_mut(&prev) {
+                *holds = false;
+            }
             for usage in self.clear_held_keys(prev) {
                 released.push((prev, usage));
             }
@@ -265,6 +277,7 @@ impl FocusTable {
     /// known epoch so stale-epoch events are rejected with [`Dropped::Epoch`].
     pub(crate) fn surface_lost(&mut self, surface: SurfaceId, new_epoch: Epoch) -> Vec<HidUsage> {
         let released = self.clear_held_keys(surface);
+        self.suppressed_keys.remove(&surface);
         self.surfaces
             .insert(surface, (Stamp::new(new_epoch, FocusGen::new(0)), false));
         if self.active == Some(surface) {
@@ -277,21 +290,44 @@ impl FocusTable {
     }
 
     /// Removes a closed auxiliary `surface` from focus tracking, clears any
-    /// held keys on it, and — when it held focus — returns focus to the
-    /// nearest surviving ancestor surface along the parent chain (advancing
-    /// that ancestor's [`RegionGen`] when below `u64::MAX`).
+    /// held keys on it, reparents any children targeting it to its own parent,
+    /// and — when it held focus — performs a local focus return to the nearest
+    /// surviving ancestor surface along the parent chain (re-enabling that
+    /// ancestor with its stored stamp and advancing its [`RegionGen`] when
+    /// below `u64::MAX`).
+    ///
+    /// Callers that initiate surface destruction from the application side
+    /// should also route [`Event::SurfaceClosed`] through the runtime so
+    /// destroyed parent surfaces are removed before any child closes.
     pub(crate) fn surface_closed(&mut self, surface: SurfaceId) -> SurfaceClosedOutcome {
         let released_keys = self.clear_held_keys(surface);
+        self.suppressed_keys.remove(&surface);
         let had_focus = self
             .surfaces
             .remove(&surface)
             .is_some_and(|(_, holds)| holds)
             || self.active == Some(surface);
         let parent_start = self.parents.remove(&surface);
-        // Detach any dangling parent pointers targeting the closed surface.
-        self.parents.retain(|_, parent| *parent != surface);
+        // Reparent any child surfaces whose parent was `surface` onto
+        // `parent_start` so grandchildren keep their surviving ancestor chain
+        // when surfaces close parent-before-child.
+        match parent_start {
+            Some(grandparent) => {
+                for parent in self.parents.values_mut() {
+                    if *parent == surface {
+                        *parent = grandparent;
+                    }
+                }
+                self.parents.retain(|child, parent| child != parent);
+            }
+            None => {
+                self.parents.retain(|_, parent| *parent != surface);
+            }
+        }
 
         let mut restored_surface = None;
+        let mut restored_region_gen = None;
+        let mut restored_released_keys = Vec::new();
         if had_focus {
             // Walk parent chain (bounded by parent table length) for a
             // surviving surface that already has a focus record.
@@ -304,7 +340,15 @@ impl FocusTable {
                 if let Some((_, holds)) = self.surfaces.get_mut(&candidate) {
                     *holds = true;
                     self.active = Some(candidate);
-                    let _ = self.advance_region(candidate);
+                    match self.advance_region(candidate) {
+                        Some((next_gen, parent_released)) => {
+                            restored_region_gen = Some(next_gen);
+                            restored_released_keys = parent_released;
+                        }
+                        None => {
+                            restored_released_keys = self.clear_held_keys(candidate);
+                        }
+                    }
                     restored_surface = Some(candidate);
                     break;
                 }
@@ -321,31 +365,86 @@ impl FocusTable {
             had_focus,
             released_keys,
             restored_surface,
+            restored_region_gen,
+            restored_released_keys,
         }
     }
 
-    /// Records that `usage` was pressed on `surface`.
+    /// Records that `usage` was pressed on `surface`, clearing any prior
+    /// synthetic-release suppression for that usage.
     pub(crate) fn record_key_press(&mut self, surface: SurfaceId, usage: HidUsage) {
+        if let Some(suppressed) = self.suppressed_keys.get_mut(&surface) {
+            suppressed.remove(&usage);
+            if suppressed.is_empty() {
+                self.suppressed_keys.remove(&surface);
+            }
+        }
         self.held_keys.entry(surface).or_default().insert(usage);
     }
 
-    /// Records that `usage` was released on `surface`.
-    pub(crate) fn record_key_release(&mut self, surface: SurfaceId, usage: HidUsage) {
-        if let Some(keys) = self.held_keys.get_mut(&surface) {
-            keys.remove(&usage);
-            if keys.is_empty() {
-                self.held_keys.remove(&surface);
-            }
+    /// Returns `true` when `usage` is currently held on `surface`.
+    pub(crate) fn is_key_held(&self, surface: SurfaceId, usage: HidUsage) -> bool {
+        self.held_keys
+            .get(&surface)
+            .is_some_and(|keys| keys.contains(&usage))
+    }
+
+    /// Returns `true` when `usage` was synthetically released on `surface` and
+    /// has not yet seen a fresh press.
+    pub(crate) fn is_key_suppressed(&self, surface: SurfaceId, usage: HidUsage) -> bool {
+        self.suppressed_keys
+            .get(&surface)
+            .is_some_and(|keys| keys.contains(&usage))
+    }
+
+    /// Consumes a suppression entry for `usage` on `surface` when a trailing
+    /// physical release arrives after synthetic release; returns `true` if
+    /// `usage` was suppressed.
+    pub(crate) fn consume_suppressed_release(
+        &mut self,
+        surface: SurfaceId,
+        usage: HidUsage,
+    ) -> bool {
+        let Some(suppressed) = self.suppressed_keys.get_mut(&surface) else {
+            return false;
+        };
+        let removed = suppressed.remove(&usage);
+        if suppressed.is_empty() {
+            self.suppressed_keys.remove(&surface);
         }
+        removed
+    }
+
+    /// Records that `usage` was released on `surface`, returning `true` when
+    /// `usage` was previously held.
+    pub(crate) fn record_key_release(&mut self, surface: SurfaceId, usage: HidUsage) -> bool {
+        let Some(keys) = self.held_keys.get_mut(&surface) else {
+            return false;
+        };
+        let removed = keys.remove(&usage);
+        if keys.is_empty() {
+            self.held_keys.remove(&surface);
+        }
+        removed
     }
 
     /// Drains and returns all currently held keys for `surface` in sorted
-    /// order.
+    /// order, marking them suppressed so trailing repeats, long-presses, or
+    /// orphan releases from the departed focus epoch/region are rejected until
+    /// a fresh press arrives.
     pub(crate) fn clear_held_keys(&mut self, surface: SurfaceId) -> Vec<HidUsage> {
-        self.held_keys
+        let released: Vec<HidUsage> = self
+            .held_keys
             .remove(&surface)
             .map(|keys| keys.into_iter().collect())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if !released.is_empty() {
+            self.suppressed_keys
+                .entry(surface)
+                .or_default()
+                .extend(released.iter().copied());
+        }
+        released
     }
 
     /// Returns the currently held keys for `surface` in sorted order.
@@ -587,6 +686,8 @@ mod tests {
         assert!(outcome.had_focus);
         assert_eq!(outcome.released_keys, vec![key_b]);
         assert_eq!(outcome.restored_surface, Some(main));
+        assert_eq!(outcome.restored_region_gen, Some(RegionGen::new(1)));
+        assert!(outcome.restored_released_keys.is_empty());
         assert!(table.held_keys(popup).is_empty());
         assert_eq!(table.get(popup), None);
         assert_eq!(
@@ -600,5 +701,62 @@ mod tests {
             table.check(main, st_main, RegionGen::INITIAL),
             Err(Dropped::RegionGeneration)
         );
+    }
+
+    #[test]
+    fn enter_revokes_previous_surface_focus_and_blocks_inactive_keys() {
+        let mut table = FocusTable::default();
+        let s0 = SurfaceId::new(1);
+        let s1 = SurfaceId::new(2);
+        let st0 = Stamp::new(Epoch::new(1), FocusGen::new(1));
+        let st1 = Stamp::new(Epoch::new(1), FocusGen::new(2));
+        let key_k = HidUsage::new(0x07, 0x0e);
+
+        table.enter(s0, st0);
+        table.record_key_press(s0, key_k);
+        assert_eq!(table.enter(s1, st1), vec![(s0, key_k)]);
+
+        // Previous surface s0 no longer holds focus and rejects keys with NoFocus.
+        assert_eq!(table.get(s0), Some((st0, false)));
+        assert!(table.held_keys(s0).is_empty());
+        assert_eq!(
+            table.check(s0, st0, RegionGen::INITIAL),
+            Err(Dropped::NoFocus)
+        );
+        assert_eq!(table.active_surface(), Some(s1));
+        assert_eq!(table.check(s1, st1, RegionGen::INITIAL), Ok(()));
+    }
+
+    #[test]
+    fn closing_intermediate_parent_reparents_grandchild_for_focus_return() {
+        let mut table = FocusTable::default();
+        let main = SurfaceId::new(1);
+        let mid = SurfaceId::new(2);
+        let leaf = SurfaceId::new(3);
+        let st_main = Stamp::new(Epoch::new(1), FocusGen::new(1));
+        let st_mid = Stamp::new(Epoch::new(1), FocusGen::new(2));
+        let st_leaf = Stamp::new(Epoch::new(1), FocusGen::new(3));
+
+        table.register_parent(mid, main);
+        table.register_parent(leaf, mid);
+        table.enter(main, st_main);
+        table.enter(mid, st_mid);
+        table.enter(leaf, st_leaf);
+
+        // Close intermediate parent `mid` before `leaf`: `leaf` stays focused
+        // and reparents onto `main`.
+        let mid_closed = table.surface_closed(mid);
+        assert!(!mid_closed.had_focus);
+        assert_eq!(mid_closed.restored_surface, None);
+        assert_eq!(table.active_surface(), Some(leaf));
+
+        // Now close `leaf`: focus returns along reparented chain to `main`.
+        let leaf_closed = table.surface_closed(leaf);
+        assert!(leaf_closed.had_focus);
+        assert_eq!(leaf_closed.restored_surface, Some(main));
+        assert_eq!(leaf_closed.restored_region_gen, Some(RegionGen::new(1)));
+        assert_eq!(table.active_surface(), Some(main));
+        assert_eq!(table.region_gen(main), RegionGen::new(1));
+        assert_eq!(table.check(main, st_main, RegionGen::new(1)), Ok(()));
     }
 }
