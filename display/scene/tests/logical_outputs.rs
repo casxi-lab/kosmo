@@ -274,12 +274,15 @@ fn remove_primary_output_migrates_to_explicit_or_default_lowest_target() -> Chec
         explicit.step(place(1, Layer::Application, r)),
         Outcome::Rejected(Rejection::UnknownOutput)
     );
-    for surviving in [SECOND, out2] {
+    for (surviving, expected_reserved) in [
+        (SECOND, Rect::new(0, 380, 640, 20)),
+        (out2, Rect::new(0, 380, 500, 20)),
+    ] {
         assert_eq!(
             explicit.stacking_order(surviving, Layer::Trusted),
             Some(&[][..])
         );
-        assert!(explicit.reserved_area(surviving).is_some());
+        assert_eq!(explicit.reserved_area(surviving), Some(expected_reserved));
     }
 
     // Variant B: remove primary output 0 with migrate_to = None -> lowest surviving (1).
@@ -299,10 +302,19 @@ fn remove_primary_output_migrates_to_explicit_or_default_lowest_target() -> Chec
     );
     assert_eq!(keys_in_scene(&default_target, SECOND), [1, 2]);
     assert_eq!(keys_in_scene(&default_target, out2), []);
-    assert_eq!(
-        default_target.stacking_order(SECOND, Layer::Trusted),
-        Some(&[][..])
-    );
+    for (surviving, expected_reserved) in [
+        (SECOND, Rect::new(0, 380, 640, 20)),
+        (out2, Rect::new(0, 380, 500, 20)),
+    ] {
+        assert_eq!(
+            default_target.stacking_order(surviving, Layer::Trusted),
+            Some(&[][..])
+        );
+        assert_eq!(
+            default_target.reserved_area(surviving),
+            Some(expected_reserved)
+        );
+    }
     Ok(())
 }
 

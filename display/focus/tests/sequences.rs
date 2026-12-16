@@ -9,7 +9,7 @@
 
 mod support;
 
-use kosmo_focus::{Focus, Input, Limits, Outcome, Output, SessionKey, ViewKey};
+use kosmo_focus::{Focus, Input, Limits, MAX_POPUP_DEPTH, Outcome, Output, SessionKey, ViewKey};
 use kosmo_types::{FocusGen, HidUsage, InputRecord, KeyAction, KeyState, MonoTime, RecordBody};
 use support::{Checked, EPOCH, K0, K1, K2, RESERVED, STOP, SYSTEM, build, event};
 
@@ -74,33 +74,56 @@ fn input(
         KeyAction::Repeat,
         KeyAction::LongPress,
     ];
-    match numbers.below(24) {
+    match numbers.below(28) {
         0..=1 => {
             *next_session += 1;
             Input::RegisterSession {
                 session: SessionKey::new(numbers.key(*next_session)),
             }
         }
-        2..=4 => {
+        2..=3 => {
             *next_view += 1;
             Input::RegisterView {
                 view: ViewKey::new(numbers.key(*next_view)),
                 session: SessionKey::new(numbers.key(*next_session)),
             }
         }
-        5 => Input::DestroyView {
+        4..=5 => {
+            *next_view += 1;
+            let live_views: Vec<(ViewKey, SessionKey)> = focus.views().collect();
+            let (session, parent) = if !live_views.is_empty() && numbers.below(4) != 0 {
+                let (p, s) = numbers.pick(&live_views);
+                let sess = if numbers.below(5) == 0 {
+                    SessionKey::new(numbers.key(*next_session))
+                } else {
+                    s
+                };
+                (sess, p)
+            } else {
+                (
+                    SessionKey::new(numbers.key(*next_session)),
+                    ViewKey::new(numbers.key(*next_view)),
+                )
+            };
+            Input::RegisterPopupView {
+                view: ViewKey::new(numbers.key(*next_view)),
+                session,
+                parent,
+            }
+        }
+        6 => Input::DestroyView {
             view: ViewKey::new(numbers.key(*next_view)),
         },
-        6 => Input::CloseSession {
+        7 => Input::CloseSession {
             session: SessionKey::new(numbers.key(*next_session)),
         },
-        7..=9 => Input::FocusDecision {
+        8..=10 => Input::FocusDecision {
             view: (numbers.below(5) != 0).then(|| ViewKey::new(numbers.key(*next_view))),
         },
-        10 => Input::ForegroundDecision {
+        11 => Input::ForegroundDecision {
             session: (numbers.below(4) != 0).then(|| SessionKey::new(numbers.key(*next_session))),
         },
-        11..=12 => {
+        12..=13 => {
             let current = focus.generation().get();
             let generation = match numbers.below(3) {
                 0 => current.wrapping_sub(1),
@@ -116,7 +139,19 @@ fn input(
                 generation: FocusGen::new(generation),
             }
         }
-        13..=19 => Input::Key(event(numbers.pick(&USAGES), numbers.pick(&actions))),
+        14..=15 => {
+            let current = focus.generation().get();
+            let generation = match numbers.below(3) {
+                0 => current.wrapping_sub(1),
+                1 => current.wrapping_add(1),
+                _ => current,
+            };
+            Input::ShellFocusTransfer {
+                view: ViewKey::new(numbers.key(*next_view)),
+                generation: FocusGen::new(generation),
+            }
+        }
+        16..=22 => Input::Key(event(numbers.pick(&USAGES), numbers.pick(&actions))),
         _ => {
             let body = match numbers.below(10) {
                 0 => RecordBody::PacketEnd,
@@ -132,6 +167,39 @@ fn input(
             })
         }
     }
+}
+
+/// Returns whether `candidate` equals `root` or descends from `root` in `focus`.
+fn is_in_subtree(focus: &Focus, candidate: ViewKey, root: ViewKey) -> bool {
+    let mut cur = candidate;
+    for _ in 0..=MAX_POPUP_DEPTH {
+        if cur == root {
+            return true;
+        }
+        match focus.view_parent(cur) {
+            Some(parent) => cur = parent,
+            None => return false,
+        }
+    }
+    false
+}
+
+/// Computes the nearest ancestor of `holder` in `before` outside the subtree of
+/// `destroyed`, returning `None` if no ancestor survives.
+fn expected_surviving_ancestor(
+    before: &Focus,
+    holder: ViewKey,
+    destroyed: ViewKey,
+) -> Option<ViewKey> {
+    let mut cur = holder;
+    for _ in 0..=MAX_POPUP_DEPTH {
+        let parent = before.view_parent(cur)?;
+        if !is_in_subtree(before, parent, destroyed) && before.view_session(parent).is_some() {
+            return Some(parent);
+        }
+        cur = parent;
+    }
+    None
 }
 
 /// Checks the rules of one step: `before` stepped with `input` gave
@@ -152,6 +220,7 @@ fn check_step(before: &Focus, input: &Input, outcome: &Outcome, after: &Focus) {
                         input,
                         Input::FocusDecision { .. }
                             | Input::FocusRequest { .. }
+                            | Input::ShellFocusTransfer { .. }
                             | Input::DestroyView { .. }
                             | Input::CloseSession { .. }
                     ),
@@ -160,8 +229,35 @@ fn check_step(before: &Focus, input: &Input, outcome: &Outcome, after: &Focus) {
             } else {
                 assert_eq!(after.generation(), before.generation(), "{shown}");
             }
-            if matches!(input, Input::Record(_)) {
-                assert_eq!(after, before, "{shown}");
+            match input {
+                Input::DestroyView { view } => {
+                    if let Some(holder) = before.holder()
+                        && is_in_subtree(before, holder, *view)
+                    {
+                        let expected_holder = if next == Some(u64::MAX) {
+                            None
+                        } else {
+                            expected_surviving_ancestor(before, holder, *view)
+                        };
+                        assert_eq!(after.holder(), expected_holder, "{shown}");
+                    } else {
+                        assert_eq!(after.holder(), before.holder(), "{shown}");
+                    }
+                }
+                Input::CloseSession { session } => {
+                    if before.holder_session() == Some(*session) {
+                        assert_eq!(after.holder(), None, "{shown}");
+                    } else {
+                        assert_eq!(after.holder(), before.holder(), "{shown}");
+                    }
+                }
+                Input::ShellFocusTransfer { view, .. } => {
+                    assert_eq!(after.holder(), Some(*view), "{shown}");
+                }
+                Input::Record(_) => {
+                    assert_eq!(after, before, "{shown}");
+                }
+                _ => {}
             }
             for output in outputs {
                 if let Output::Key { view, stamp, .. } = output {
@@ -185,7 +281,24 @@ fn check_step(before: &Focus, input: &Input, outcome: &Outcome, after: &Focus) {
         assert!(after.is_open(session), "{shown}");
     }
     assert!(
-        after.views().all(|(_, session)| after.is_open(session)),
+        after.views().all(|(view, session)| {
+            if !after.is_open(session) {
+                return false;
+            }
+            let mut cur = view;
+            let mut depth = 0;
+            while let Some(parent) = after.view_parent(cur) {
+                depth += 1;
+                if depth > MAX_POPUP_DEPTH
+                    || parent >= cur
+                    || after.view_session(parent) != Some(session)
+                {
+                    return false;
+                }
+                cur = parent;
+            }
+            true
+        }),
         "{shown}"
     );
     assert!(after.sessions().count() <= LIMITS.sessions, "{shown}");
@@ -228,10 +341,35 @@ fn run(start: u64, seed: u64) -> Checked<(Vec<(Input, Outcome)>, Focus)> {
 #[test]
 fn generated_sequences_keep_the_rules_of_focus_at_every_step() -> Checked {
     let mut kinds = [0_usize; 3];
+    let mut accepted_popup_registrations = 0_usize;
+    let mut accepted_shell_transfers = 0_usize;
+    let mut popup_ancestor_restorations = 0_usize;
     for start in STARTS {
         for seed in SEEDS {
             let (steps, _) = run(start, seed)?;
-            for (_, outcome) in steps {
+            let mut replay = build(EPOCH, start, &RESERVED, LIMITS)?;
+            for (input, outcome) in steps {
+                let before = replay.clone();
+                let got = replay.step(input);
+                assert_eq!(got, outcome);
+                match (&input, &outcome) {
+                    (Input::RegisterPopupView { .. }, Outcome::Accepted(_)) => {
+                        accepted_popup_registrations += 1;
+                    }
+                    (Input::ShellFocusTransfer { .. }, Outcome::Accepted(_)) => {
+                        accepted_shell_transfers += 1;
+                    }
+                    (Input::DestroyView { .. }, Outcome::Accepted(_)) => {
+                        if let Some(prev_holder) = before.holder()
+                            && before.view_parent(prev_holder).is_some()
+                            && replay.holder().is_some()
+                            && replay.holder() != Some(prev_holder)
+                        {
+                            popup_ancestor_restorations += 1;
+                        }
+                    }
+                    _ => {}
+                }
                 let kind = match outcome {
                     Outcome::Accepted(_) => 0,
                     Outcome::Dropped(_) => 1,
@@ -243,6 +381,18 @@ fn generated_sequences_keep_the_rules_of_focus_at_every_step() -> Checked {
     }
     // The sequences reach all three kinds of outcome often.
     assert!(kinds.iter().all(|count| *count > 100), "{kinds:?}");
+    assert!(
+        accepted_popup_registrations > 0,
+        "sequences must exercise accepted RegisterPopupView"
+    );
+    assert!(
+        accepted_shell_transfers > 0,
+        "sequences must exercise accepted ShellFocusTransfer"
+    );
+    assert!(
+        popup_ancestor_restorations > 0,
+        "sequences must exercise popup-close ancestor focus restoration"
+    );
     Ok(())
 }
 

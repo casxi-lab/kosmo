@@ -14,7 +14,7 @@ use kosmo_focus::{
 };
 use kosmo_types::{HidUsage, KeyAction, KeyState};
 
-use crate::{Checked, KEY_USAGES, SESSIONS, STOP, SYSTEM};
+use crate::{Checked, KEY_USAGES, SESSIONS, STOP, SYSTEM, VIEWS};
 
 /// A key of the scope, by its name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -105,11 +105,20 @@ pub struct Observed {
     pub foreground: Option<usize>,
 }
 
+/// The token of a view of the scope: `v0`, `v1`, or `p0`.
+pub fn view_token(view: usize) -> String {
+    if view < SESSIONS {
+        format!("v{view}")
+    } else {
+        format!("p{}", view - SESSIONS)
+    }
+}
+
 /// The index of the view `view` of the scope.
 pub fn view_index(view: ViewKey) -> Checked<usize> {
     usize::try_from(view.get())
         .ok()
-        .filter(|index| *index < SESSIONS)
+        .filter(|index| *index < VIEWS)
         .ok_or_else(|| format!("the view {view:?} is not in the scope"))
 }
 
@@ -175,6 +184,9 @@ pub fn rejection_name(rejection: Rejection) -> &'static str {
         Rejection::TargetIsHolder => "target-is-holder",
         Rejection::GenerationExhausted => "generation-exhausted",
         Rejection::PressedKeysFull => "pressed-keys-full",
+        Rejection::UnknownParent => "unknown-parent",
+        Rejection::ParentSessionMismatch => "parent-session-mismatch",
+        Rejection::PopupDepthExceeded => "popup-depth-exceeded",
     }
 }
 
@@ -298,19 +310,25 @@ impl Event {
     pub fn token(&self) -> String {
         match *self {
             Event::SyntheticRelease { view, usage, stamp } => format!(
-                "synthetic-release:v{view}:{}:{}",
+                "synthetic-release:{}:{}:{}",
+                view_token(view),
                 usage_token(usage),
                 stamp_token(stamp)
             ),
-            Event::Leave { view, stamp } => format!("leave:v{view}:{}", stamp_token(stamp)),
-            Event::Enter { view, stamp } => format!("enter:v{view}:{}", stamp_token(stamp)),
+            Event::Leave { view, stamp } => {
+                format!("leave:{}:{}", view_token(view), stamp_token(stamp))
+            }
+            Event::Enter { view, stamp } => {
+                format!("enter:{}:{}", view_token(view), stamp_token(stamp))
+            }
             Event::Key {
                 view,
                 usage,
                 act,
                 stamp,
             } => format!(
-                "key:v{view}:{}:{}:{}",
+                "key:{}:{}:{}:{}",
+                view_token(view),
                 usage_token(usage),
                 act_token(act),
                 stamp_token(stamp)
@@ -351,9 +369,7 @@ impl Observed {
     /// or `none`, and the foreground session is a session or `none`; as
     /// `v0:3:k0+k1:s1` or `none:0:none:none`.
     pub fn tokens(&self) -> String {
-        let holder = self
-            .holder
-            .map_or("none".to_string(), |view| format!("v{view}"));
+        let holder = self.holder.map_or("none".to_string(), view_token);
         let pressed = if self.pressed.is_empty() {
             "none".to_string()
         } else {

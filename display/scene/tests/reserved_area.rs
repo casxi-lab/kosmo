@@ -146,6 +146,52 @@ fn new_with_config_validates_reserved_areas_and_output_limits() -> Checked {
         ViewTree::new_with_config(&[OutputConfig::unreserved(SIZE)], LIMITS, 0),
         Err(ConfigError::OutputsLimitTooSmall)
     );
+
+    // Multi-error inputs report the first problem in ConfigError declaration order:
+    // NoOutput -> EmptyOutput -> ZeroLimit -> EmptyReservedArea ->
+    // ReservedAreaOutsideOutput -> OutputsLimitTooSmall.
+    let zero_limits = Limits {
+        views: 0,
+        views_per_session: 1,
+    };
+    assert_eq!(
+        ViewTree::new_with_config(
+            &[OutputConfig::new(
+                Size::new(0, 10),
+                Some(Rect::new(0, 0, 0, 0)),
+            )],
+            zero_limits,
+            0,
+        ),
+        Err(ConfigError::EmptyOutput(OUTPUT))
+    );
+    assert_eq!(
+        ViewTree::new_with_config(
+            &[OutputConfig::new(SIZE, Some(Rect::new(0, 0, 0, 10)))],
+            zero_limits,
+            0,
+        ),
+        Err(ConfigError::ZeroLimit)
+    );
+    assert_eq!(
+        ViewTree::new_with_config(
+            &[
+                OutputConfig::new(SIZE, Some(Rect::new(0, 0, 900, 10))),
+                OutputConfig::new(SECOND_SIZE, Some(Rect::new(0, 0, 0, 10))),
+            ],
+            LIMITS,
+            1,
+        ),
+        Err(ConfigError::EmptyReservedArea(SECOND))
+    );
+    assert_eq!(
+        ViewTree::new_with_config(
+            &[OutputConfig::new(SIZE, Some(Rect::new(0, 0, 900, 10)))],
+            LIMITS,
+            0,
+        ),
+        Err(ConfigError::ReservedAreaOutsideOutput(OUTPUT))
+    );
     Ok(())
 }
 
@@ -409,8 +455,125 @@ fn random_valid_reserved(rng: &mut Rng, size: Size) -> Rect {
     }
 }
 
+/// Computes popup nesting depth and root ancestor key of `view`.
+fn prop_popup_depth_and_root(tree: &ViewTree, mut view: ViewKey) -> (usize, ViewKey) {
+    let mut depth = 0_usize;
+    while depth <= kosmo_scene::MAX_POPUP_DEPTH
+        && let Some(parent) = tree.parent(view)
+    {
+        depth += 1;
+        view = parent;
+    }
+    (depth, view)
+}
+
+/// Returns live placed views that currently have at least one placed descendant popup.
+fn placed_parents_with_popups(tree: &ViewTree) -> Vec<ViewKey> {
+    let mut parents = Vec::new();
+    for output in tree.outputs() {
+        if let Some(overlay) = tree.stacking_order(output, Layer::Overlay) {
+            for &vk in overlay {
+                if let Some(parent) = tree.parent(vk)
+                    && !parents.contains(&parent)
+                {
+                    parents.push(parent);
+                }
+            }
+        }
+    }
+    parents
+}
+
+/// Generates a rect inside `bounds`.
+fn rect_inside(rng: &mut Rng, bounds: Rect) -> Rect {
+    let bw = u64::from(bounds.width);
+    let bh = u64::from(bounds.height);
+    let dx = rng.below(bw) as u32;
+    let dy = rng.below(bh) as u32;
+    let rw = (1 + rng.below(bw - u64::from(dx))) as u32;
+    let rh = (1 + rng.below(bh - u64::from(dy))) as u32;
+    Rect::new(bounds.x + dx, bounds.y + dy, rw, rh)
+}
+
+/// Generates a submenu rect targeting valid edge-touching inside `root`,
+/// touching `parent` while extending beyond `root` (inside `out_size`), or
+/// lying inside `root` while detached from `parent`.
+fn submenu_candidate(rng: &mut Rng, parent: Rect, root: Rect, out_size: Size) -> Rect {
+    match rng.below(4) {
+        // Mode 0: valid submenu touching parent inside root (when space exists).
+        0 => {
+            if parent.right() < root.right() {
+                let max_w = (root.right() - parent.right()) as u32;
+                let w = (1 + rng.below(u64::from(max_w))) as u32;
+                Rect::new(
+                    parent.right() as u32,
+                    parent.y,
+                    w,
+                    parent.height.clamp(1, 2),
+                )
+            } else if parent.x > root.x {
+                let max_w = parent.x - root.x;
+                let w = (1 + rng.below(u64::from(max_w))) as u32;
+                Rect::new(parent.x - w, parent.y, w, parent.height.clamp(1, 2))
+            } else if parent.bottom() < root.bottom() {
+                let max_h = (root.bottom() - parent.bottom()) as u32;
+                let h = (1 + rng.below(u64::from(max_h))) as u32;
+                Rect::new(
+                    parent.x,
+                    parent.bottom() as u32,
+                    parent.width.clamp(1, 2),
+                    h,
+                )
+            } else {
+                rect_inside(rng, parent)
+            }
+        }
+        // Mode 1: touches parent AND fits output, but extends 1 px outside root.
+        1 => {
+            if root.right() < u64::from(out_size.width) {
+                let x = (parent.right().saturating_sub(1)) as u32;
+                let w = ((root.right() + 1).saturating_sub(u64::from(x))).max(1) as u32;
+                Rect::new(x, parent.y, w, 1)
+            } else if root.bottom() < u64::from(out_size.height) {
+                let y = (parent.bottom().saturating_sub(1)) as u32;
+                let h = ((root.bottom() + 1).saturating_sub(u64::from(y))).max(1) as u32;
+                Rect::new(parent.x, y, 1, h)
+            } else {
+                Rect::new(parent.x, parent.y, 1, 1)
+            }
+        }
+        // Mode 2: lies strictly inside root, but detached from parent by >= 1 px.
+        2 => {
+            let rx = (root.right() - 1) as u32;
+            let by = (root.bottom() - 1) as u32;
+            let corners = [
+                Rect::new(root.x, root.y, 1, 1),
+                Rect::new(rx, root.y, 1, 1),
+                Rect::new(root.x, by, 1, 1),
+                Rect::new(rx, by, 1, 1),
+            ];
+            corners
+                .into_iter()
+                .find(|cand| !cand.touches_or_intersects(parent))
+                .unwrap_or_else(|| rect_inside(rng, root))
+        }
+        _ => rect_inside(rng, parent),
+    }
+}
+
+/// Generates a random non-empty reserved area inside `size`, occasionally
+/// covering the entire output so migration unplace is also exercised.
+fn random_valid_reserved_or_full(rng: &mut Rng, size: Size) -> Rect {
+    if rng.chance(5) {
+        return Rect::new(0, 0, size.width, size.height);
+    }
+    random_valid_reserved(rng, size)
+}
+
 /// Generates one step input covering all 11 Input variants while keeping every
-/// initial and added output equipped with a non-empty valid reserved area.
+/// initial and added output equipped with a non-empty valid reserved area, with
+/// bias toward popup placement, submenu boundaries, parent move/hide cascades,
+/// and full-reserved migrations.
 fn next_property_input(
     rng: &mut Rng,
     tree: &ViewTree,
@@ -433,7 +596,7 @@ fn next_property_input(
         }
     };
 
-    match rng.below(32) {
+    match rng.below(34) {
         0..=4 => {
             let view_key = if rng.chance(85) {
                 *next_view += 1;
@@ -441,7 +604,11 @@ fn next_property_input(
             } else {
                 pick_view(rng, *next_view)
             };
-            let kind = rng.pick(&[ViewKind::Application, ViewKind::Shell, ViewKind::Popup]);
+            let kind = match rng.below(10) {
+                0..=4 => ViewKind::Application,
+                5..=8 => ViewKind::Shell,
+                _ => ViewKind::Popup,
+            };
             Input::Register {
                 view: view_key,
                 session: SessionKey::new(rng.below(PROP_SESSIONS)),
@@ -455,9 +622,35 @@ fn next_property_input(
             } else {
                 pick_view(rng, *next_view)
             };
-            let parent = pick_view(rng, *next_view);
+            let mut placed_popups = Vec::new();
+            let mut placed_roots = Vec::new();
+            for out in &live_outputs {
+                for layer in [
+                    Layer::Background,
+                    Layer::Application,
+                    Layer::Shell,
+                    Layer::Overlay,
+                ] {
+                    if let Some(order) = tree.stacking_order(*out, layer) {
+                        for &vk in order {
+                            if tree.parent(vk).is_some() {
+                                placed_popups.push(vk);
+                            } else {
+                                placed_roots.push(vk);
+                            }
+                        }
+                    }
+                }
+            }
+            let parent = if !placed_popups.is_empty() && rng.chance(45) {
+                rng.pick(&placed_popups)
+            } else if !placed_roots.is_empty() && rng.chance(60) {
+                rng.pick(&placed_roots)
+            } else {
+                pick_view(rng, *next_view)
+            };
             let session = match tree.view(parent) {
-                Some(v) if rng.chance(80) => v.session,
+                Some(v) if rng.chance(85) => v.session,
                 _ => SessionKey::new(rng.below(PROP_SESSIONS)),
             };
             Input::RegisterPopup {
@@ -466,11 +659,86 @@ fn next_property_input(
                 parent,
             }
         }
-        9..=16 => {
+        9..=18 => {
+            // Bias 1: move or shrink a parent that owns placed descendant popups.
+            let parents_with_popups = placed_parents_with_popups(tree);
+            if !parents_with_popups.is_empty() && rng.chance(25) {
+                let parent = rng.pick(&parents_with_popups);
+                if let Some(v) = tree.view(parent)
+                    && let Some(pl) = v.placement
+                {
+                    let (target_out, rect) = if live_outputs.len() > 1 && rng.chance(40) {
+                        let other = live_outputs
+                            .iter()
+                            .copied()
+                            .find(|&o| o != pl.output)
+                            .unwrap_or(pl.output);
+                        let sz = tree.output_size(other).unwrap_or(Size::new(8, 8));
+                        let safe_y = tree.reserved_area(other).map_or(0, |r| {
+                            if r.y == 0 && r.bottom() < u64::from(sz.height) {
+                                r.bottom() as u32
+                            } else {
+                                0
+                            }
+                        });
+                        let h = sz.height.saturating_sub(safe_y).max(1);
+                        (
+                            other,
+                            Rect::new(0, safe_y, sz.width.clamp(1, 4), h.clamp(1, 4)),
+                        )
+                    } else {
+                        (pl.output, Rect::new(pl.rect.x, pl.rect.y, 1, 1))
+                    };
+                    return Input::Place {
+                        view: parent,
+                        output: target_out,
+                        layer: pl.layer,
+                        rect,
+                    };
+                }
+            }
+            // Bias 2: place an unplaced popup whose parent is placed & visible.
+            let scan_start = next_view.saturating_sub(24).max(1);
+            let ready_popups: Vec<ViewKey> = (scan_start..=*next_view)
+                .map(ViewKey::new)
+                .filter(|&vk| {
+                    tree.view(vk)
+                        .is_some_and(|v| v.kind == ViewKind::Popup && v.placement.is_none())
+                        && tree.parent(vk).is_some_and(|p| {
+                            tree.view(p).is_some_and(|pv| pv.placement.is_some())
+                                && tree.is_visible(p) == Some(true)
+                        })
+                })
+                .collect();
+            if !ready_popups.is_empty() && rng.chance(45) {
+                let vk = rng.pick(&ready_popups);
+                if let Some(parent) = tree.parent(vk)
+                    && let Some(ppl) = tree.view(parent).and_then(|v| v.placement)
+                {
+                    let (depth, root) = prop_popup_depth_and_root(tree, vk);
+                    let out_size = tree.output_size(ppl.output).unwrap_or(Size::new(16, 12));
+                    let rect = if depth >= 2
+                        && let Some(rpl) = tree.view(root).and_then(|v| v.placement)
+                    {
+                        submenu_candidate(rng, ppl.rect, rpl.rect, out_size)
+                    } else if rng.chance(40) {
+                        Rect::new(ppl.rect.x, ppl.rect.y, 1, 1)
+                    } else {
+                        rect_inside(rng, ppl.rect)
+                    };
+                    return Input::Place {
+                        view: vk,
+                        output: ppl.output,
+                        layer: Layer::Overlay,
+                        rect,
+                    };
+                }
+            }
+
             let view_key = pick_view(rng, *next_view);
             let output = pick_output(rng);
             let layer = match tree.view(view_key) {
-                Some(known) if rng.chance(80) => match known.kind {
+                Some(known) if rng.chance(85) => match known.kind {
                     ViewKind::Application => Layer::Application,
                     ViewKind::Shell => rng.pick(&[Layer::Background, Layer::Shell, Layer::Overlay]),
                     ViewKind::Popup => Layer::Overlay,
@@ -501,15 +769,31 @@ fn next_property_input(
                 rect,
             }
         }
-        17..=18 => Input::SetShellLayer {
+        19..=20 => Input::SetShellLayer {
             view: pick_view(rng, *next_view),
             layer: rng.pick(&Layer::ALL),
         },
-        19..=20 => Input::SetVisible {
-            view: pick_view(rng, *next_view),
-            visible: rng.chance(50),
-        },
         21..=22 => {
+            let shell_parents: Vec<ViewKey> = placed_parents_with_popups(tree)
+                .into_iter()
+                .filter(|&vk| {
+                    tree.view(vk).is_some_and(|v| v.kind == ViewKind::Shell)
+                        && tree.is_visible(vk) == Some(true)
+                })
+                .collect();
+            if !shell_parents.is_empty() && rng.chance(60) {
+                Input::SetVisible {
+                    view: rng.pick(&shell_parents),
+                    visible: false,
+                }
+            } else {
+                Input::SetVisible {
+                    view: pick_view(rng, *next_view),
+                    visible: rng.chance(50),
+                }
+            }
+        }
+        23..=24 => {
             let output = pick_output(rng);
             let layer = rng.pick(&Layer::ALL);
             let mut order = tree
@@ -529,12 +813,12 @@ fn next_property_input(
                 order,
             }
         }
-        23..=24 => {
+        25..=26 => {
             // Always keep a non-empty reserved area (never None) in this
             // property test so every live output retains a valid reserved rect.
             let output = pick_output(rng);
             let rect = match tree.output_size(output) {
-                Some(size) if rng.chance(75) => random_valid_reserved(rng, size),
+                Some(size) if rng.chance(75) => random_valid_reserved_or_full(rng, size),
                 _ => Rect::new(
                     rng.below(20) as u32,
                     rng.below(16) as u32,
@@ -547,7 +831,7 @@ fn next_property_input(
                 rect: Some(rect),
             }
         }
-        25..=26 => {
+        27..=28 => {
             let out_key = if rng.chance(85) {
                 *next_output += 1;
                 OutputKey::new(*next_output)
@@ -556,7 +840,7 @@ fn next_property_input(
             };
             let size = Size::new((6 + rng.below(12)) as u32, (6 + rng.below(10)) as u32);
             let reserved = if rng.chance(85) {
-                Some(random_valid_reserved(rng, size))
+                Some(random_valid_reserved_or_full(rng, size))
             } else {
                 Some(Rect::new(0, 0, size.width + 1, 2))
             };
@@ -566,7 +850,7 @@ fn next_property_input(
                 reserved,
             }
         }
-        27..=28 => {
+        29..=30 => {
             let output = pick_output(rng);
             let migrate_to = if rng.chance(50) {
                 None
@@ -575,7 +859,7 @@ fn next_property_input(
             };
             Input::RemoveOutput { output, migrate_to }
         }
-        29..=30 => Input::Destroy {
+        31..=32 => Input::Destroy {
             view: pick_view(rng, *next_view),
         },
         _ => Input::CloseSession {
@@ -584,7 +868,9 @@ fn next_property_input(
     }
 }
 
-/// Checks all reserved-area invariants across every live output after a step.
+/// Checks all reserved-area and popup-containment invariants across every live
+/// output after a step, verifying every pixel in each reserved area returns
+/// `hit_test == None`.
 fn check_reserved_invariants(tree: &ViewTree) -> Checked {
     if tree.output_count() == 0 || tree.output_count() > tree.max_outputs() {
         return Err(format!("invalid output count {}", tree.output_count()));
@@ -603,7 +889,8 @@ fn check_reserved_invariants(tree: &ViewTree) -> Checked {
             return Err(format!("trusted layer not empty on {output:?}"));
         }
         // Every placed view on this output (visible or hidden) must lie inside
-        // the output and have zero intersection with `reserved`.
+        // the output and have zero intersection with `reserved`; placed popups
+        // must also keep valid visible parents and bounds.
         for layer in Layer::ALL {
             let order = tree
                 .stacking_order(output, layer)
@@ -630,32 +917,97 @@ fn check_reserved_invariants(tree: &ViewTree) -> Checked {
                         placement.rect
                     ));
                 }
+                if view.kind == ViewKind::Popup {
+                    let parent = tree
+                        .parent(view_key)
+                        .ok_or_else(|| format!("popup {view_key:?} missing parent"))?;
+                    if tree.is_visible(parent) != Some(true) {
+                        return Err(format!("popup {view_key:?} placed under hidden parent"));
+                    }
+                    let ppl = tree
+                        .view(parent)
+                        .and_then(|v| v.placement)
+                        .ok_or_else(|| format!("popup {view_key:?} parent unplaced"))?;
+                    if ppl.output != output {
+                        return Err(format!("popup {view_key:?} on wrong output"));
+                    }
+                    let (depth, root) = prop_popup_depth_and_root(tree, view_key);
+                    if depth == 1 {
+                        if !placement.rect.lies_inside_rect(ppl.rect) {
+                            return Err(format!("popup {view_key:?} outside parent"));
+                        }
+                    } else {
+                        let rpl = tree
+                            .view(root)
+                            .and_then(|v| v.placement)
+                            .ok_or_else(|| format!("submenu {view_key:?} root unplaced"))?;
+                        if !placement.rect.lies_inside_rect(rpl.rect)
+                            || !placement.rect.touches_or_intersects(ppl.rect)
+                        {
+                            return Err(format!("submenu {view_key:?} outside root or detached"));
+                        }
+                    }
+                }
             }
         }
-        // Sample all corners and center of the reserved area: hit_test must be None.
-        let right_px = (reserved.right() - 1) as u32;
-        let bottom_px = (reserved.bottom() - 1) as u32;
-        let mid_x = reserved.x + reserved.width / 2;
-        let mid_y = reserved.y + reserved.height / 2;
-        for pt in [
-            Point::new(reserved.x, reserved.y),
-            Point::new(right_px, reserved.y),
-            Point::new(reserved.x, bottom_px),
-            Point::new(right_px, bottom_px),
-            Point::new(mid_x, mid_y),
-        ] {
-            if let Some(hit) = tree.hit_test(output, pt) {
-                return Err(format!(
-                    "hit_test({output:?}, {pt:?}) returned {hit:?} inside reserved {reserved:?}"
-                ));
+        // Verify EVERY pixel inside the reserved area has hit_test == None.
+        let right_end = reserved.right() as u32;
+        let bottom_end = reserved.bottom() as u32;
+        for y in reserved.y..bottom_end {
+            for x in reserved.x..right_end {
+                let pt = Point::new(x, y);
+                if let Some(hit) = tree.hit_test(output, pt) {
+                    return Err(format!(
+                        "hit_test({output:?}, {pt:?}) returned {hit:?} inside reserved {reserved:?}"
+                    ));
+                }
             }
         }
     }
     Ok(())
 }
 
+/// Coverage counters collected during a reserved-area property sequence.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct PropStats {
+    reserved_rejections: usize,
+    accepted_popup_placements: usize,
+    accepted_submenu_placements: usize,
+    submenu_bounds_rejections_root_half: usize,
+    submenu_bounds_rejections_parent_half: usize,
+    parent_move_cascade_unplaces: usize,
+    parent_hide_cascade_unplaces: usize,
+    migration_fitted: usize,
+    migration_full_reserved_unplaced: usize,
+}
+
+impl PropStats {
+    fn add(&mut self, other: PropStats) {
+        self.reserved_rejections += other.reserved_rejections;
+        self.accepted_popup_placements += other.accepted_popup_placements;
+        self.accepted_submenu_placements += other.accepted_submenu_placements;
+        self.submenu_bounds_rejections_root_half += other.submenu_bounds_rejections_root_half;
+        self.submenu_bounds_rejections_parent_half += other.submenu_bounds_rejections_parent_half;
+        self.parent_move_cascade_unplaces += other.parent_move_cascade_unplaces;
+        self.parent_hide_cascade_unplaces += other.parent_hide_cascade_unplaces;
+        self.migration_fitted += other.migration_fitted;
+        self.migration_full_reserved_unplaced += other.migration_full_reserved_unplaced;
+    }
+}
+
+fn count_placed_popups(tree: &ViewTree) -> usize {
+    tree.outputs()
+        .filter_map(|out| tree.stacking_order(out, Layer::Overlay))
+        .flat_map(|order| order.iter())
+        .filter(|&&vk| tree.parent(vk).is_some())
+        .count()
+}
+
 /// Runs one deterministic reserved-area property sequence of 300 steps.
-fn run_reserved_property(seed: u64) -> Checked<(Vec<Outcome>, ViewTree, usize)> {
+fn run_reserved_property(
+    seed: u64,
+    verify_invariants: bool,
+) -> Checked<(Vec<Outcome>, ViewTree, PropStats)> {
     let initial = [
         OutputConfig::new(Size::new(16, 12), Some(Rect::new(0, 0, 16, 2))),
         OutputConfig::new(Size::new(12, 10), Some(Rect::new(0, 0, 2, 10))),
@@ -667,14 +1019,61 @@ fn run_reserved_property(seed: u64) -> Checked<(Vec<Outcome>, ViewTree, usize)> 
     let mut next_view = 0_u64;
     let mut next_output = 1_u64;
     let mut outcomes = Vec::with_capacity(RESERVED_PROPERTY_STEPS);
-    let mut reserved_rejections = 0_usize;
+    let mut stats = PropStats::default();
 
     for step_idx in 0..RESERVED_PROPERTY_STEPS {
         let input = next_property_input(&mut rng, &tree, &mut next_view, &mut next_output);
         let before = tree.clone();
+        let placed_popups_before = count_placed_popups(&before);
         let outcome = tree.step(input.clone());
         match outcome {
-            Outcome::Accepted => {}
+            Outcome::Accepted => match &input {
+                Input::Place { view, .. } => {
+                    if before
+                        .view(*view)
+                        .is_some_and(|v| v.kind == ViewKind::Popup)
+                    {
+                        stats.accepted_popup_placements += 1;
+                        if prop_popup_depth_and_root(&tree, *view).0 >= 2 {
+                            stats.accepted_submenu_placements += 1;
+                        }
+                    } else if count_placed_popups(&tree) < placed_popups_before {
+                        stats.parent_move_cascade_unplaces += 1;
+                    }
+                }
+                Input::SetVisible { visible: false, .. } => {
+                    if count_placed_popups(&tree) < placed_popups_before {
+                        stats.parent_hide_cascade_unplaces += 1;
+                    }
+                }
+                Input::RemoveOutput { output, .. } => {
+                    for layer in [
+                        Layer::Background,
+                        Layer::Application,
+                        Layer::Shell,
+                        Layer::Overlay,
+                    ] {
+                        if let Some(order) = before.stacking_order(*output, layer) {
+                            for &vk in order {
+                                if let Some(bv) = before.view(vk)
+                                    && bv.kind != ViewKind::Popup
+                                    && let Some(bpl) = bv.placement
+                                    && let Some(av) = tree.view(vk)
+                                {
+                                    match av.placement {
+                                        Some(apl) if apl.rect != bpl.rect => {
+                                            stats.migration_fitted += 1;
+                                        }
+                                        None => stats.migration_full_reserved_unplaced += 1,
+                                        _ => {}
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            },
             Outcome::Rejected(reason) => {
                 if tree != before {
                     return Err(format!(
@@ -682,27 +1081,50 @@ fn run_reserved_property(seed: u64) -> Checked<(Vec<Outcome>, ViewTree, usize)> 
                     ));
                 }
                 if reason == Rejection::IntersectsReservedArea {
-                    reserved_rejections += 1;
+                    stats.reserved_rejections += 1;
+                }
+                if reason == Rejection::OutsideParentBounds
+                    && let Input::Place { view, rect, .. } = &input
+                    && before
+                        .view(*view)
+                        .is_some_and(|v| v.kind == ViewKind::Popup)
+                {
+                    let (depth, root_key) = prop_popup_depth_and_root(&before, *view);
+                    if depth >= 2
+                        && let Some(parent_key) = before.parent(*view)
+                        && let Some(ppl) = before.view(parent_key).and_then(|v| v.placement)
+                        && let Some(rpl) = before.view(root_key).and_then(|v| v.placement)
+                    {
+                        let inside_root = rect.lies_inside_rect(rpl.rect);
+                        let touches_parent = rect.touches_or_intersects(ppl.rect);
+                        if !inside_root && touches_parent {
+                            stats.submenu_bounds_rejections_root_half += 1;
+                        } else if inside_root && !touches_parent {
+                            stats.submenu_bounds_rejections_parent_half += 1;
+                        }
+                    }
                 }
             }
         }
-        check_reserved_invariants(&tree).map_err(|err| {
-            format!("seed {seed} step {step_idx} after {input:?} -> {outcome:?}: {err}")
-        })?;
+        if verify_invariants {
+            check_reserved_invariants(&tree).map_err(|err| {
+                format!("seed {seed} step {step_idx} after {input:?} -> {outcome:?}: {err}")
+            })?;
+        }
         outcomes.push(outcome);
     }
-    Ok((outcomes, tree, reserved_rejections))
+    Ok((outcomes, tree, stats))
 }
 
 #[test]
 fn property_every_output_keeps_reserved_area_free_of_non_trusted_content() -> Checked {
     let mut total_steps = 0_usize;
-    let mut total_reserved_rejections = 0_usize;
+    let mut total_stats = PropStats::default();
     let mut total_accepted = 0_usize;
     for seed in RESERVED_PROPERTY_SEEDS {
-        let (outcomes, _tree, reserved_rejections) = run_reserved_property(seed)?;
+        let (outcomes, _tree, stats) = run_reserved_property(seed, true)?;
         total_steps += outcomes.len();
-        total_reserved_rejections += reserved_rejections;
+        total_stats.add(stats);
         total_accepted += outcomes
             .iter()
             .filter(|outcome| **outcome == Outcome::Accepted)
@@ -710,8 +1132,40 @@ fn property_every_output_keeps_reserved_area_free_of_non_trusted_content() -> Ch
     }
     assert_eq!(total_steps, 64 * RESERVED_PROPERTY_STEPS);
     assert!(
-        total_reserved_rejections > 0,
+        total_stats.reserved_rejections > 0,
         "property test must exercise reserved-area rejections"
+    );
+    assert!(
+        total_stats.accepted_popup_placements > 0,
+        "property test must exercise accepted popup placements"
+    );
+    assert!(
+        total_stats.accepted_submenu_placements > 0,
+        "property test must exercise accepted submenu placements"
+    );
+    assert!(
+        total_stats.submenu_bounds_rejections_root_half > 0,
+        "property test must exercise depth >= 2 submenu root-bounds half rejections"
+    );
+    assert!(
+        total_stats.submenu_bounds_rejections_parent_half > 0,
+        "property test must exercise depth >= 2 submenu parent-touch half rejections"
+    );
+    assert!(
+        total_stats.parent_move_cascade_unplaces > 0,
+        "property test must exercise parent-move popup cascade unplaces"
+    );
+    assert!(
+        total_stats.parent_hide_cascade_unplaces > 0,
+        "property test must exercise parent-hide popup cascade unplaces"
+    );
+    assert!(
+        total_stats.migration_fitted > 0,
+        "property test must exercise migration safe-rect fitting"
+    );
+    assert!(
+        total_stats.migration_full_reserved_unplaced > 0,
+        "property test must exercise migration unplace on fully reserved outputs"
     );
     assert!(
         total_accepted > total_steps / 4,
@@ -723,11 +1177,11 @@ fn property_every_output_keeps_reserved_area_free_of_non_trusted_content() -> Ch
 #[test]
 fn reserved_area_property_test_is_deterministic_across_runs() -> Checked {
     for seed in RESERVED_PROPERTY_SEEDS {
-        let (outcomes_a, tree_a, rej_a) = run_reserved_property(seed)?;
-        let (outcomes_b, tree_b, rej_b) = run_reserved_property(seed)?;
+        let (outcomes_a, tree_a, stats_a) = run_reserved_property(seed, false)?;
+        let (outcomes_b, tree_b, stats_b) = run_reserved_property(seed, false)?;
         assert_eq!(outcomes_a, outcomes_b, "seed {seed}");
         assert_eq!(tree_a, tree_b, "seed {seed}");
-        assert_eq!(rej_a, rej_b, "seed {seed}");
+        assert_eq!(stats_a, stats_b, "seed {seed}");
     }
     Ok(())
 }

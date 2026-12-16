@@ -705,7 +705,7 @@ fn set_visible_rejects_application_popup_and_unknown_views() -> Checked {
 }
 
 #[test]
-fn hidden_shell_view_is_omitted_from_scene_hit_test_occlusion_and_unplaces_popups() -> Checked {
+fn hidden_shell_view_is_omitted_from_scene_unplaces_popups_and_restores_on_show() -> Checked {
     let mut tree = one_output()?;
     let pt = Point::new(50, 50);
     accept_all(
@@ -725,31 +725,48 @@ fn hidden_shell_view_is_omitted_from_scene_hit_test_occlusion_and_unplaces_popup
     assert_eq!(tree.is_occluded(view(1), pt), Some(true));
     assert_eq!(tree.is_occluded(view(2), pt), Some(true));
 
-    // Hide shell 2: shell 2 disappears from scene/hit_test/occlusion, popups 3
-    // and 4 are cascade-unplaced, and lower app 1 is no longer occluded.
+    // Hide shell 2: omitted from scene, popups 3 and 4 cascade-unplaced.
     assert_eq!(tree.step(set_visible(2, false)), Outcome::Accepted);
     assert_eq!(keys_in_scene(&tree, OUTPUT), [1]);
-    assert_eq!(tree.hit_test(OUTPUT, pt), Some(view(1)));
-    assert_eq!(tree.is_occluded(view(1), pt), Some(false));
-    assert_eq!(tree.is_occluded(view(2), pt), None);
     assert_eq!(tree.view(view(3)).and_then(|v| v.placement), None);
     assert_eq!(tree.view(view(4)).and_then(|v| v.placement), None);
     assert_eq!(keys_in_order(&tree, OUTPUT, Layer::Overlay), []);
 
-    // Cannot place popup under hidden shell parent.
+    // Re-showing shell 2 restores it at its saved placement and stacking slot.
+    assert_eq!(tree.step(set_visible(2, true)), Outcome::Accepted);
+    assert_eq!(keys_in_scene(&tree, OUTPUT), [1, 2]);
+    assert_eq!(tree.hit_test(OUTPUT, pt), Some(view(2)));
+    assert_eq!(tree.is_occluded(view(1), pt), Some(true));
+    assert_eq!(tree.is_occluded(view(2), pt), Some(false));
+    Ok(())
+}
+
+#[test]
+fn hidden_shell_view_is_not_hit_or_occluded_and_blocks_popup_placement() -> Checked {
+    let mut tree = one_output()?;
+    let pt = Point::new(50, 50);
+    accept_all(
+        &mut tree,
+        [
+            app(1, 1),
+            shell(2, 2),
+            popup(3, 2, 2),
+            place(1, Layer::Application, FULL),
+            place(2, Layer::Shell, Rect::new(0, 0, 300, 200)),
+            set_visible(2, false),
+        ],
+    )?;
+    assert_eq!(tree.hit_test(OUTPUT, pt), Some(view(1)));
+    assert_eq!(tree.is_occluded(view(1), pt), Some(false));
+    assert_eq!(tree.is_occluded(view(2), pt), None);
+
+    // Placing a popup under a hidden shell parent is rejected with state unchanged.
     let before = tree.clone();
     assert_eq!(
         tree.step(place(3, Layer::Overlay, Rect::new(10, 10, 100, 100))),
         Outcome::Rejected(Rejection::ParentNotPlaced)
     );
     assert_eq!(tree, before);
-
-    // Re-showing shell 2 restores it above app 1; popups stay unplaced until re-placed.
-    assert_eq!(tree.step(set_visible(2, true)), Outcome::Accepted);
-    assert_eq!(keys_in_scene(&tree, OUTPUT), [1, 2]);
-    assert_eq!(tree.hit_test(OUTPUT, pt), Some(view(2)));
-    assert_eq!(tree.is_occluded(view(1), pt), Some(true));
-    assert_eq!(tree.is_occluded(view(2), pt), Some(false));
     Ok(())
 }
 

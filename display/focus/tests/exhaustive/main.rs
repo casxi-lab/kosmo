@@ -1,14 +1,15 @@
 //! Bounded exhaustive exploration of the focus core against a reference
 //! model.
 //!
-//! The scope: two client sessions, each with one application view, two
+//! The scope: two client sessions, each with one application view (`v0` of
+//! `s0` and `v1` of `s1`), one popup view (`p0` of `s0`, parent `v0`), two
 //! ordinary keys, a reserved key table of the stop key and one system key,
-//! and every sequence of up to six inputs drawn from thirty actions, from
-//! each of two roots. The exploration goes breadth first: every state
+//! and every sequence of up to six inputs drawn from thirty-six actions,
+//! from each of two roots. The exploration goes breadth first: every state
 //! reached in fewer than six steps takes each action once, and a successor
 //! joins the next layer unless the core is equal to a state reached before.
 //! So the transitions walked are exactly those of every sequence of up to
-//! six actions; there are 2 × 30⁶ = 1,458,000,000 sequences of six
+//! six actions; there are 2 × 36⁶ = 4,353,564,672 sequences of six
 //! actions.
 //!
 //! At every step the test checks the rules of focus on the core's step,
@@ -57,18 +58,25 @@ use record::{Act, Edge, Observed, Seen};
 /// The result of a helper or a test.
 pub type Checked<T = ()> = Result<T, String>;
 
-/// The number of client sessions. Each has one application view: the view
-/// `v<i>` belongs to the session `s<i>`, and both have the key `i`.
+/// The number of client sessions. Each has one application view (`v0` of
+/// `s0` and `v1` of `s1`), and `s0` also has one popup view (`p0`, parent
+/// `v0`).
 pub const SESSIONS: usize = 2;
+/// The index of the popup view `p0` (`ViewKey(2)`).
+pub const POPUP_VIEW: usize = 2;
+/// The index of `p0`'s parent view `v0` (`ViewKey(0)`).
+pub const POPUP_PARENT: usize = 0;
+/// The number of views in the scope: `v0`, `v1`, and `p0`.
+pub const VIEWS: usize = 3;
 /// The number of ordinary keys.
 pub const KEYS: usize = 2;
 /// The length of the longest input sequence.
 pub const STEPS: usize = 6;
-/// The number of actions: `2 * SESSIONS * SESSIONS` requests,
-/// `4 * SESSIONS + 2` focus and foreground decisions, view destructions and
-/// session closes, `4 * KEYS` delivered key events and 4 device records of
-/// the reserved keys.
-pub const ACTION_COUNT: usize = 30;
+/// The number of actions: 4 focus decisions (`v0`, `v1`, `p0`, `none`),
+/// 3 foreground decisions, 8 client focus requests, 4 privileged shell
+/// transfers (`v0`/`v1` with `current`/`old`), 3 view destructions, 2
+/// session closes, 8 delivered key events, and 4 reserved device records.
+pub const ACTION_COUNT: usize = 36;
 
 /// The ordinary keys `k0` and `k1`: A and B, in ascending order of usage.
 pub const KEY_USAGES: [HidUsage; KEYS] = [HidUsage::new(0x07, 0x04), HidUsage::new(0x07, 0x05)];
@@ -95,7 +103,7 @@ const RESERVED: [ReservedKey; 2] = [
 /// limits.
 const LIMITS: Limits = Limits {
     sessions: SESSIONS,
-    views: SESSIONS,
+    views: VIEWS,
     pressed_keys: KEYS,
 };
 
@@ -128,18 +136,21 @@ pub static ROOTS: [Root; 2] = [
 ];
 
 /// The number of states reached from the roots A and B, the roots
-/// included. From B every state is reached in fewer than six steps.
-const STATES: [usize; 2] = [394, 103];
+/// included: 575 of 766 states from A and 192 of 195 states from B are
+/// reached in fewer than six steps.
+const STATES: [usize; 2] = [766, 195];
 /// The number of states reached from both roots.
-const ALL_STATES: usize = 497;
-/// The number of transitions walked from the roots A and B: 30 for each
+const ALL_STATES: usize = 961;
+/// The number of transitions walked from the roots A and B: 36 for each
 /// state reached in fewer than six steps.
-const TRANSITIONS: [usize; 2] = [9_090, 3_090];
+const TRANSITIONS: [usize; 2] = [20_700, 6_912];
 /// The number of transitions walked from both roots.
-const ALL_TRANSITIONS: usize = 12_180;
+const ALL_TRANSITIONS: usize = 27_612;
+/// Maximum permitted size of the frozen vector file in bytes (2 MB).
+const MAX_VECTOR_BYTES: usize = 2_000_000;
 /// The number of sequences of six actions from the two roots, whose
-/// transitions the exploration walks: 2 × 30⁶.
-const EQUIVALENT_SEQUENCES: u64 = 1_458_000_000;
+/// transitions the exploration walks: 2 × 36⁶.
+const EQUIVALENT_SEQUENCES: u64 = 4_353_564_672;
 
 /// The generation that a request carries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -171,6 +182,8 @@ pub enum Action {
         view: usize,
         generation: Carried,
     },
+    /// A privileged shell transfer to a view, carrying a generation.
+    ShellTransfer { view: usize, generation: Carried },
     /// A view goes.
     Destroy(usize),
     /// A session closes.
@@ -193,14 +206,15 @@ pub fn carried(carried: Carried, current: u64) -> u64 {
 
 /// The actions in their fixed order: the focus decisions for each view and
 /// for none; the foreground decisions for each session and for none; the
-/// requests of each session for each view with the current and an old
-/// generation; the destruction of each view; the close of each session;
-/// the delivered press, release, repeat and long press of each ordinary
-/// key; the press and release records of the stop key; and those of the
-/// system key.
+/// requests of each session for each application view with the current and
+/// an old generation; the privileged shell focus transfers for each
+/// application view with the current and an old generation; the destruction
+/// of each view; the close of each session; the delivered press, release,
+/// repeat and long press of each ordinary key; the press and release
+/// records of the stop key; and those of the system key.
 pub fn actions() -> Vec<Action> {
     let mut actions = Vec::new();
-    actions.extend((0..SESSIONS).map(|view| Action::Focus(Some(view))));
+    actions.extend((0..VIEWS).map(|view| Action::Focus(Some(view))));
     actions.push(Action::Focus(None));
     actions.extend((0..SESSIONS).map(|session| Action::Foreground(Some(session))));
     actions.push(Action::Foreground(None));
@@ -215,7 +229,12 @@ pub fn actions() -> Vec<Action> {
             }
         }
     }
-    actions.extend((0..SESSIONS).map(Action::Destroy));
+    for view in 0..SESSIONS {
+        for generation in [Carried::Current, Carried::Old] {
+            actions.push(Action::ShellTransfer { view, generation });
+        }
+    }
+    actions.extend((0..VIEWS).map(Action::Destroy));
     actions.extend((0..SESSIONS).map(Action::Close));
     for key in 0..KEYS {
         for act in [Act::Press, Act::Release, Act::Repeat, Act::LongPress] {
@@ -235,6 +254,7 @@ pub fn actions() -> Vec<Action> {
 /// - `focus:<view>` and `focus:none`
 /// - `foreground:<session>` and `foreground:none`
 /// - `request:<session>:<view>:current` and `request:<session>:<view>:old`
+/// - `shell:<view>:current` and `shell:<view>:old`
 /// - `destroy:<view>`
 /// - `close:<session>`
 /// - `key:<key>:<action>`, the action being `press`, `release`, `repeat` or
@@ -242,12 +262,17 @@ pub fn actions() -> Vec<Action> {
 /// - `record:<key>:<edge>`, the key being `stop` or `sys` and the edge
 ///   `press` or `release`
 pub fn action_token(action: Action) -> String {
-    let name = |prefix: &str, index: Option<usize>| {
-        index.map_or("none".to_string(), |index| format!("{prefix}{index}"))
-    };
     match action {
-        Action::Focus(view) => format!("focus:{}", name("v", view)),
-        Action::Foreground(session) => format!("foreground:{}", name("s", session)),
+        Action::Focus(view) => {
+            format!(
+                "focus:{}",
+                view.map_or("none".to_string(), record::view_token)
+            )
+        }
+        Action::Foreground(session) => format!(
+            "foreground:{}",
+            session.map_or("none".to_string(), |index| format!("s{index}"))
+        ),
         Action::Request {
             session,
             view,
@@ -257,9 +282,19 @@ pub fn action_token(action: Action) -> String {
                 Carried::Current => "current",
                 Carried::Old => "old",
             };
-            format!("request:s{session}:v{view}:{generation}")
+            format!(
+                "request:s{session}:{}:{generation}",
+                record::view_token(view)
+            )
         }
-        Action::Destroy(view) => format!("destroy:v{view}"),
+        Action::ShellTransfer { view, generation } => {
+            let generation = match generation {
+                Carried::Current => "current",
+                Carried::Old => "old",
+            };
+            format!("shell:{}:{generation}", record::view_token(view))
+        }
+        Action::Destroy(view) => format!("destroy:{}", record::view_token(view)),
         Action::Close(session) => format!("close:s{session}"),
         Action::Key { key, act } => format!("key:k{key}:{}", record::act_token(act)),
         Action::Record { key, edge } => {
@@ -317,6 +352,10 @@ fn input(action: Action, core: &Focus) -> Input {
             view: view_key(view),
             generation: FocusGen::new(carried(generation, core.generation().get())),
         },
+        Action::ShellTransfer { view, generation } => Input::ShellFocusTransfer {
+            view: view_key(view),
+            generation: FocusGen::new(carried(generation, core.generation().get())),
+        },
         Action::Destroy(view) => Input::DestroyView {
             view: view_key(view),
         },
@@ -361,7 +400,12 @@ fn root_core(root: &Root) -> Checked<Focus> {
         .chain((0..SESSIONS).map(|view| Input::RegisterView {
             view: view_key(view),
             session: session_key(view),
-        }));
+        }))
+        .chain([Input::RegisterPopupView {
+            view: view_key(POPUP_VIEW),
+            session: session_key(POPUP_PARENT),
+            parent: view_key(POPUP_PARENT),
+        }]);
     for input in registrations {
         let outcome = core.step(input);
         if outcome != Outcome::Accepted(Vec::new()) {
@@ -424,22 +468,44 @@ fn rejections_change_nothing(step: &Step) -> Checked {
 }
 
 /// The holder changes only for an accepted decision of the window policy,
-/// an accepted request and the disappearance of the holder; when the
-/// holder's view goes or its session closes, the holder becomes none.
+/// an accepted request, an accepted privileged shell transfer, and the
+/// disappearance of the holder; when focused `p0` is destroyed while `v0`
+/// survives and the new generation is below `u64::MAX`, focus returns to
+/// `v0`; otherwise disappearance leaves no holder.
 fn focus_changes_only_for_its_causes(step: &Step) -> Checked {
     let holder = step.before.holder();
     let disappears = match step.action {
-        Action::Destroy(view) => holder == Some(view_key(view)),
+        Action::Destroy(view) => {
+            holder == Some(view_key(view))
+                || (holder == Some(view_key(POPUP_VIEW)) && view == POPUP_PARENT)
+        }
         Action::Close(session) => step.before.holder_session() == Some(session_key(session)),
         _ => false,
     };
-    if disappears && step.accepted() && step.after.holder().is_some() {
-        return Err("the holder disappeared but focus stayed".to_string());
+    if disappears && step.accepted() {
+        let expected_holder = if matches!(step.action, Action::Destroy(view) if view == POPUP_VIEW)
+            && holder == Some(view_key(POPUP_VIEW))
+            && step.before.view_session(view_key(POPUP_PARENT)).is_some()
+            && step.after.generation().get() < u64::MAX
+        {
+            Some(view_key(POPUP_PARENT))
+        } else {
+            None
+        };
+        if step.after.holder() != expected_holder {
+            return Err(format!(
+                "the holder disappeared and focus moved to {:?} instead of {expected_holder:?}",
+                step.after.holder()
+            ));
+        }
     }
     if !step.changed() {
         return Ok(());
     }
-    let cause = matches!(step.action, Action::Focus(_) | Action::Request { .. }) || disappears;
+    let cause = matches!(
+        step.action,
+        Action::Focus(_) | Action::Request { .. } | Action::ShellTransfer { .. }
+    ) || disappears;
     if !step.accepted() || !cause {
         return Err(format!(
             "the holder changed from {holder:?} to {:?}",
@@ -935,10 +1001,10 @@ fn compare(file: &[u8], computed: &str) -> Checked {
 }
 
 #[test]
-fn the_actions_are_the_thirty_of_the_scope_in_their_fixed_order() {
+fn the_actions_are_the_thirty_six_of_the_scope_in_their_fixed_order() {
     let tokens: Vec<String> = actions().into_iter().map(action_token).collect();
     assert_eq!(
-        2 * SESSIONS * SESSIONS + 4 * SESSIONS + 4 * KEYS + 6,
+        2 * SESSIONS * SESSIONS + 4 * SESSIONS + 2 * VIEWS + 4 * KEYS + 6,
         ACTION_COUNT
     );
     assert_eq!(
@@ -946,6 +1012,7 @@ fn the_actions_are_the_thirty_of_the_scope_in_their_fixed_order() {
         [
             "focus:v0",
             "focus:v1",
+            "focus:p0",
             "focus:none",
             "foreground:s0",
             "foreground:s1",
@@ -958,8 +1025,13 @@ fn the_actions_are_the_thirty_of_the_scope_in_their_fixed_order() {
             "request:s1:v0:old",
             "request:s1:v1:current",
             "request:s1:v1:old",
+            "shell:v0:current",
+            "shell:v0:old",
+            "shell:v1:current",
+            "shell:v1:old",
             "destroy:v0",
             "destroy:v1",
+            "destroy:p0",
             "close:s0",
             "close:s1",
             "key:k0:press",
@@ -998,7 +1070,17 @@ fn the_scope_has_two_roots_with_their_epochs_and_generations() -> Checked {
         let views: Vec<(ViewKey, SessionKey)> = core.views().collect();
         assert_eq!(
             views,
-            [(view_key(0), session_key(0)), (view_key(1), session_key(1))]
+            [
+                (view_key(0), session_key(0)),
+                (view_key(1), session_key(1)),
+                (view_key(POPUP_VIEW), session_key(POPUP_PARENT)),
+            ]
+        );
+        assert_eq!(core.view_parent(view_key(0)), None);
+        assert_eq!(core.view_parent(view_key(1)), None);
+        assert_eq!(
+            core.view_parent(view_key(POPUP_VIEW)),
+            Some(view_key(POPUP_PARENT))
         );
         assert_eq!(
             core.sessions().collect::<Vec<_>>(),
@@ -1095,6 +1177,11 @@ fn the_vectors_are_those_of_the_exploration_byte_for_byte() -> Checked {
         format!("{VECTORS}: {error}; the ignored test write_vectors writes the file")
     })?;
     compare(&file, &computed)?;
+    assert!(
+        file.len() <= MAX_VECTOR_BYTES,
+        "{VECTORS}: {} bytes exceeds {MAX_VECTOR_BYTES}",
+        file.len()
+    );
     // The file has the header and one line for each transition of each
     // root.
     let text = String::from_utf8(file).map_err(|error| error.to_string())?;
