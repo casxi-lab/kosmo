@@ -140,6 +140,16 @@ pub fn register_view(view: u64, session: u64) -> Input {
     }
 }
 
+/// The registration of the popup view `view` of `session` anchored to
+/// `parent`.
+pub fn register_popup_view(view: u64, session: u64, parent: u64) -> Input {
+    Input::RegisterPopupView {
+        view: ViewKey::new(view),
+        session: SessionKey::new(session),
+        parent: ViewKey::new(parent),
+    }
+}
+
 /// The destruction of `view`.
 pub fn destroy(view: u64) -> Input {
     Input::DestroyView {
@@ -183,6 +193,14 @@ pub fn foreground_none() -> Input {
 pub fn request(session: u64, view: u64, generation: u64) -> Input {
     Input::FocusRequest {
         session: SessionKey::new(session),
+        view: ViewKey::new(view),
+        generation: FocusGen::new(generation),
+    }
+}
+
+/// A privileged shell transfer of focus to `view`, carrying `generation`.
+pub fn shell_transfer(view: u64, generation: u64) -> Input {
+    Input::ShellFocusTransfer {
         view: ViewKey::new(view),
         generation: FocusGen::new(generation),
     }

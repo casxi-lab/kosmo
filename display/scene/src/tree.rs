@@ -2,6 +2,7 @@
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
+use core::ops::Bound;
 
 use crate::geometry::{Point, Rect, Size, fit_into_safe, largest_safe_rect};
 use crate::keys::{OutputKey, SessionKey, ViewKey};
@@ -423,44 +424,36 @@ impl ViewTree {
     /// assert_eq!(ViewTree::new(&empty, limits), Err(ConfigError::EmptyOutput(OutputKey::new(1))));
     /// ```
     pub fn new(outputs: &[Size], limits: Limits) -> Result<ViewTree, ConfigError> {
-        if outputs.is_empty() {
-            return Err(ConfigError::NoOutput);
-        }
-        let mut map = BTreeMap::new();
-        let mut last_output = OutputKey::new(0);
-        // A slice has fewer than 2^63 elements, so the positions fit in u64.
-        for (size, position) in outputs.iter().zip(0_u64..) {
-            let key = OutputKey::new(position);
-            if size.is_empty() {
-                return Err(ConfigError::EmptyOutput(key));
-            }
-            map.insert(
-                key,
-                Output {
-                    size: *size,
-                    reserved: None,
-                    layers: Layers::default(),
-                },
-            );
-            last_output = key;
-        }
-        if limits.views == 0 || limits.views_per_session == 0 {
-            return Err(ConfigError::ZeroLimit);
-        }
+        let configs: Vec<OutputConfig> = outputs
+            .iter()
+            .copied()
+            .map(OutputConfig::unreserved)
+            .collect();
         let max_outputs = outputs.len().max(DEFAULT_MAX_OUTPUTS);
-        Ok(ViewTree {
-            limits,
-            max_outputs,
-            outputs: map,
-            views: BTreeMap::new(),
-            last_view: None,
-            last_output,
-        })
+        Self::new_with_config(&configs, limits, max_outputs)
     }
 
     /// A view tree built from explicit [`OutputConfig`] entries (including
     /// optional per-output reserved areas), `limits`, and an explicit upper
-    /// bound `max_outputs` on simultaneously live logical outputs.
+    /// bound `max_outputs` on simultaneously live logical outputs, or the
+    /// first problem of the arguments in the order of [`ConfigError`]'s
+    /// variants.
+    ///
+    /// ```
+    /// use kosmo_scene::{ConfigError, Limits, OutputConfig, OutputKey, Rect, Size, ViewTree};
+    ///
+    /// let limits = Limits { views: 16, views_per_session: 4 };
+    /// let bar = Rect::new(0, 0, 800, 24);
+    /// let cfg = [OutputConfig::new(Size::new(800, 480), Some(bar))];
+    /// let tree = ViewTree::new_with_config(&cfg, limits, 4).unwrap();
+    /// assert_eq!(tree.reserved_area(OutputKey::new(0)), Some(bar));
+    /// assert_eq!(tree.max_outputs(), 4);
+    /// let bad_limits = Limits { views: 0, views_per_session: 4 };
+    /// assert_eq!(
+    ///     ViewTree::new_with_config(&cfg, bad_limits, 0),
+    ///     Err(ConfigError::ZeroLimit)
+    /// );
+    /// ```
     pub fn new_with_config(
         outputs: &[OutputConfig],
         limits: Limits,
@@ -469,21 +462,41 @@ impl ViewTree {
         if outputs.is_empty() {
             return Err(ConfigError::NoOutput);
         }
+        // Check arguments strictly in the declaration order of ConfigError:
+        // NoOutput -> EmptyOutput -> ZeroLimit -> EmptyReservedArea ->
+        // ReservedAreaOutsideOutput -> OutputsLimitTooSmall.
+        // A slice has fewer than 2^63 elements, so the positions fit in u64.
+        for (cfg, position) in outputs.iter().zip(0_u64..) {
+            if cfg.size.is_empty() {
+                return Err(ConfigError::EmptyOutput(OutputKey::new(position)));
+            }
+        }
+        if limits.views == 0 || limits.views_per_session == 0 {
+            return Err(ConfigError::ZeroLimit);
+        }
+        for (cfg, position) in outputs.iter().zip(0_u64..) {
+            if let Some(res) = cfg.reserved
+                && res.is_empty()
+            {
+                return Err(ConfigError::EmptyReservedArea(OutputKey::new(position)));
+            }
+        }
+        for (cfg, position) in outputs.iter().zip(0_u64..) {
+            if let Some(res) = cfg.reserved
+                && !res.lies_inside(cfg.size)
+            {
+                return Err(ConfigError::ReservedAreaOutsideOutput(OutputKey::new(
+                    position,
+                )));
+            }
+        }
+        if max_outputs < outputs.len() {
+            return Err(ConfigError::OutputsLimitTooSmall);
+        }
         let mut map = BTreeMap::new();
         let mut last_output = OutputKey::new(0);
         for (cfg, position) in outputs.iter().zip(0_u64..) {
             let key = OutputKey::new(position);
-            if cfg.size.is_empty() {
-                return Err(ConfigError::EmptyOutput(key));
-            }
-            if let Some(res) = cfg.reserved {
-                if res.is_empty() {
-                    return Err(ConfigError::EmptyReservedArea(key));
-                }
-                if !res.lies_inside(cfg.size) {
-                    return Err(ConfigError::ReservedAreaOutsideOutput(key));
-                }
-            }
             map.insert(
                 key,
                 Output {
@@ -493,12 +506,6 @@ impl ViewTree {
                 },
             );
             last_output = key;
-        }
-        if limits.views == 0 || limits.views_per_session == 0 {
-            return Err(ConfigError::ZeroLimit);
-        }
-        if max_outputs < outputs.len() {
-            return Err(ConfigError::OutputsLimitTooSmall);
         }
         Ok(ViewTree {
             limits,
@@ -1016,7 +1023,7 @@ impl ViewTree {
         }
         let target = match migrate_to {
             Some(dst) => {
-                if dst == output || !self.outputs.contains_key(&dst) {
+                if dst == output {
                     return Err(Rejection::InvalidMigrationTarget);
                 }
                 dst
@@ -1029,12 +1036,13 @@ impl ViewTree {
                 .ok_or(Rejection::LastOutputCannotBeRemoved)?,
         };
 
+        let (dest_size, dest_reserved) = self
+            .outputs
+            .get(&target)
+            .map(|dest| (dest.size, dest.reserved))
+            .ok_or(Rejection::InvalidMigrationTarget)?;
         let Some(removed) = self.outputs.remove(&output) else {
             return Err(Rejection::UnknownOutput);
-        };
-        let (dest_size, dest_reserved) = match self.outputs.get(&target) {
-            Some(dest) => (dest.size, dest.reserved),
-            None => return Err(Rejection::InvalidMigrationTarget),
         };
         let safe = largest_safe_rect(dest_size, dest_reserved);
 
@@ -1109,7 +1117,7 @@ impl ViewTree {
         // subtree.
         let mut doomed = BTreeSet::new();
         doomed.insert(key);
-        for (&candidate, entry) in &self.views {
+        for (&candidate, entry) in self.views.range((Bound::Excluded(key), Bound::Unbounded)) {
             if entry.parent.is_some_and(|parent| doomed.contains(&parent)) {
                 doomed.insert(candidate);
             }
@@ -1143,18 +1151,28 @@ impl ViewTree {
     fn cascade_unplace_invalid_descendants(&mut self, ancestor: ViewKey) {
         let mut affected = BTreeSet::new();
         affected.insert(ancestor);
-        let keys: Vec<ViewKey> = self.views.keys().copied().collect();
-        for key in keys {
+        let mut candidates = Vec::new();
+        for (&key, entry) in self
+            .views
+            .range((Bound::Excluded(ancestor), Bound::Unbounded))
+        {
+            if entry
+                .parent
+                .is_some_and(|parent| affected.contains(&parent))
+            {
+                affected.insert(key);
+                if entry.placement.is_some() {
+                    candidates.push(key);
+                }
+            }
+        }
+        for key in candidates {
             let Some(entry) = self.views.get(&key) else {
                 continue;
             };
             let Some(parent_key) = entry.parent else {
                 continue;
             };
-            if !affected.contains(&parent_key) {
-                continue;
-            }
-            affected.insert(key);
             let Some(placement) = entry.placement else {
                 continue;
             };
