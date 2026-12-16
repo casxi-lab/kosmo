@@ -9,7 +9,7 @@
     reason = "integration test helpers fail the test on invalid fixtures"
 )]
 
-use kosmo_platform::PixelSize;
+use kosmo_platform::{PixelSize, accesskit};
 use kosmo_text::FontSet;
 use kosmo_types::{
     Epoch, FocusGen, Fx, HidUsage, KeyAction, KeyEvent, KeyMeaning, ModSet, MonoTime, NamedKey,
@@ -76,8 +76,14 @@ impl NodeCtrl {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct NodeState {
+    commands: Vec<CommandId>,
+    focus_events: Vec<bool>,
+}
+
 impl Control<NavApp> for NodeCtrl {
-    type State = Vec<CommandId>;
+    type State = NodeState;
 
     fn kind(&self) -> Kind {
         Kind::new(self.name)
@@ -97,6 +103,12 @@ impl Control<NavApp> for NodeCtrl {
         Node::Empty
     }
 
+    fn focus(&self, holds: bool, cx: &mut Context<'_, NavApp, Self::State>) {
+        // Page switch is only valid on key-dispatch paths, never inside focus callbacks.
+        assert!(!cx.request_page_switch(PageId::new(99), ScopeId::new(99)));
+        cx.state_mut().focus_events.push(holds);
+    }
+
     fn handle(
         &self,
         phase: Phase,
@@ -108,18 +120,18 @@ impl Control<NavApp> for NodeCtrl {
                 && command.id == cmd_id
             {
                 assert!(cx.request_page_switch(page, scope));
-                cx.state_mut().push(command.id);
+                cx.state_mut().commands.push(command.id);
                 cx.message(*command);
                 return Handling::Handled;
             }
             if self.advance_on == Some(command.id) {
                 assert!(cx.advance_region_focus());
-                cx.state_mut().push(command.id);
+                cx.state_mut().commands.push(command.id);
                 cx.message(*command);
                 return Handling::Handled;
             }
             if self.record_commands && command.id == INSERT_TEXT {
-                cx.state_mut().push(command.id);
+                cx.state_mut().commands.push(command.id);
                 cx.message(*command);
                 return Handling::Handled;
             }
@@ -463,7 +475,10 @@ fn runtime_integrated_focus_nav_moves_focus_bubbles_and_isolates_background_page
         stamp: st,
         event: make_key(KeyMeaning::Char('b'), 0, KeyAction::Press, 0x05),
     });
-    let out2 = rt.round(&mut app, in2).finish(&app);
+    let out2 = rt.round(&mut app, in2).finish_with(
+        &app,
+        LayoutInput::new(&mut fonts, 0, TOKENS).surface(surface, size),
+    );
     assert_eq!(rt.focus_manager(surface).unwrap().focused(), Some(ids[2]));
     assert_eq!(rt.region_gen(surface), RegionGen::new(1));
     assert_eq!(
@@ -472,6 +487,8 @@ fn runtime_integrated_focus_nav_moves_focus_bubbles_and_isolates_background_page
     );
     assert_eq!(rt.counts().dropped_region_generation, 1);
     assert!(rt.held_keys(surface).is_empty());
+    assert_eq!(rt.tree().state(ids[1]).unwrap().focus_events, vec![false]);
+    assert_eq!(rt.tree().state(ids[2]).unwrap().focus_events, vec![true]);
     assert!(
         out2.record
             .lines()
@@ -482,7 +499,26 @@ fn runtime_integrated_focus_nav_moves_focus_bubbles_and_isolates_background_page
         out2.record
             .lines()
             .iter()
+            .any(|l| l.contains(&format!("focus-lost surface 1 widget {}", ids[1])))
+    );
+    assert!(
+        out2.record
+            .lines()
+            .iter()
+            .any(|l| l.contains(&format!("focus-gained surface 1 widget {}", ids[2])))
+    );
+    assert!(
+        out2.record
+            .lines()
+            .iter()
             .any(|l| l.contains("synthetic-release surface 1 usage 7:4"))
+    );
+    assert_eq!(
+        out2.accessibility
+            .iter()
+            .find(|(s, _)| *s == surface)
+            .map(|(_, u)| u.focus),
+        Some(accesskit::NodeId(ids[2].to_bits()))
     );
 
     // Round 3: Spatial navigation via real Runtime layout:
@@ -535,8 +571,8 @@ fn runtime_integrated_focus_nav_moves_focus_bubbles_and_isolates_background_page
     // followed by a trailing key 'x' in the same round:
     // Runtime::region_gen advances (2 -> 3), trailing key drops with
     // Dropped::RegionGeneration, and focus lands on Page B (ids[3]).
-    let page_a_state_before = rt.tree().state(ids[1]).unwrap().len();
-    let page_a2_state_before = rt.tree().state(ids[2]).unwrap().len();
+    let page_a_state_before = rt.tree().state(ids[1]).unwrap().commands.len();
+    let page_a2_state_before = rt.tree().state(ids[2]).unwrap().commands.len();
     let mut in5 = Input::new(MonoTime::from_nanos(5));
     in5.events.push(Event::Key {
         surface,
@@ -553,7 +589,10 @@ fn runtime_integrated_focus_nav_moves_focus_bubbles_and_isolates_background_page
         stamp: st,
         event: make_key(KeyMeaning::Char('x'), 0, KeyAction::Press, 0x1b),
     });
-    rt.round(&mut app, in5).finish(&app);
+    let out5 = rt.round(&mut app, in5).finish_with(
+        &app,
+        LayoutInput::new(&mut fonts, 0, TOKENS).surface(surface, size),
+    );
     assert_eq!(rt.focus_manager(surface).unwrap().active_page(), page_b);
     assert_eq!(rt.focus_manager(surface).unwrap().focused(), Some(ids[3]));
     assert_eq!(rt.region_gen(surface), RegionGen::new(3));
@@ -562,6 +601,35 @@ fn runtime_integrated_focus_nav_moves_focus_bubbles_and_isolates_background_page
         rt.region_gen(surface)
     );
     assert_eq!(rt.counts().dropped_region_generation, 2);
+    assert_eq!(
+        rt.tree()
+            .state(ids[1])
+            .unwrap()
+            .focus_events
+            .last()
+            .copied(),
+        Some(false)
+    );
+    assert_eq!(rt.tree().state(ids[3]).unwrap().focus_events, vec![true]);
+    assert!(
+        out5.record
+            .lines()
+            .iter()
+            .any(|l| l.contains(&format!("focus-lost surface 1 widget {}", ids[1])))
+    );
+    assert!(
+        out5.record
+            .lines()
+            .iter()
+            .any(|l| l.contains(&format!("focus-gained surface 1 widget {}", ids[3])))
+    );
+    assert_eq!(
+        out5.accessibility
+            .iter()
+            .find(|(s, _)| *s == surface)
+            .map(|(_, u)| u.focus),
+        Some(accesskit::NodeId(ids[3].to_bits()))
+    );
 
     // Round 6: While Page B is active, typing 'z' goes ONLY to Page B's focused
     // control (ids[3]); background Page A controls (ids[1], ids[2]) receive 0 commands.
@@ -572,12 +640,15 @@ fn runtime_integrated_focus_nav_moves_focus_bubbles_and_isolates_background_page
         event: make_key(KeyMeaning::Char('z'), 0, KeyAction::Press, 0x1d),
     });
     rt.round(&mut app, in6).finish(&app);
-    assert_eq!(rt.tree().state(ids[3]).unwrap(), &[INSERT_TEXT]);
+    assert_eq!(rt.tree().state(ids[3]).unwrap().commands, &[INSERT_TEXT]);
     assert_eq!(
-        rt.tree().state(ids[1]).unwrap().len(),
+        rt.tree().state(ids[1]).unwrap().commands.len(),
         page_a_state_before + 1
     ); // only Execute from round 5
-    assert_eq!(rt.tree().state(ids[2]).unwrap().len(), page_a2_state_before);
+    assert_eq!(
+        rt.tree().state(ids[2]).unwrap().commands.len(),
+        page_a2_state_before
+    );
 
     // Switching back to Page A via Runtime::switch_page restores saved ids[1]
     // and keeps FocusTable & FocusManager RegionGen equal (3 -> 4).

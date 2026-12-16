@@ -194,6 +194,27 @@ struct ControlOutcome<R> {
     page_switch: Option<(PageId, ScopeId)>,
 }
 
+/// Outcome returned by [`Runtime::dispatch`].
+struct DispatchOutcome {
+    outcome: String,
+    region_moved: bool,
+    pending_page_switch: Option<(PageId, ScopeId)>,
+    nav_transition: Option<FocusTransition>,
+    nav_refused: Option<FocusError>,
+}
+
+impl DispatchOutcome {
+    fn unhandled() -> DispatchOutcome {
+        DispatchOutcome {
+            outcome: "unhandled".to_string(),
+            region_moved: false,
+            pending_page_switch: None,
+            nav_transition: None,
+            nav_refused: None,
+        }
+    }
+}
+
 /// The framework's state between rounds: the control tree, the focus of
 /// each surface, the timer table, the counts and the latest layout of each
 /// surface.
@@ -601,6 +622,9 @@ impl<A: App> Runtime<A> {
             let _ = self.focus.advance_region(surface);
             nav.manager.sync_region_gen(self.focus.region_gen(surface));
         }
+        if transition.previous_widget != transition.current_widget || transition.region_changed {
+            self.changed = true;
+        }
         Ok(Some(transition))
     }
 
@@ -623,6 +647,9 @@ impl<A: App> Runtime<A> {
             let _ = self.focus.advance_region(surface);
             nav.manager.sync_region_gen(self.focus.region_gen(surface));
         }
+        if transition.previous_widget != transition.current_widget || transition.region_changed {
+            self.changed = true;
+        }
         Ok(Some(transition))
     }
 
@@ -643,6 +670,9 @@ impl<A: App> Runtime<A> {
         if transition.region_changed {
             let _ = self.focus.advance_region(surface);
             nav.manager.sync_region_gen(self.focus.region_gen(surface));
+        }
+        if transition.previous_widget != transition.current_widget || transition.region_changed {
+            self.changed = true;
         }
         Ok(Some(transition))
     }
@@ -877,7 +907,10 @@ impl<A: App> Runtime<A> {
         let controls = access::controls(&self.tree);
         let mut updates = Vec::new();
         for (&surface, kept) in &self.layouts {
-            let Some(built) = access::surface(&self.tree, &controls, kept.tree()) else {
+            let focused_override = self.nav.get(&surface).map(|nav| nav.manager.focused());
+            let Some(built) =
+                access::surface_with_focus(&self.tree, &controls, kept.tree(), focused_override)
+            else {
                 continue;
             };
             let (update, pushed) = access::update(self.pushed.get(&surface), built);
@@ -909,6 +942,8 @@ impl<A: App> Runtime<A> {
                 let line = describe(surface, stamp, &event);
                 let mut region_moved = false;
                 let mut pending_page_switch = None;
+                let mut nav_transition = None;
+                let mut nav_refused = None;
                 let outcome = match self.focus.check(surface, stamp, round_region) {
                     Ok(()) => {
                         let key_allowed = match event.action {
@@ -924,14 +959,8 @@ impl<A: App> Runtime<A> {
                                 if self.focus.consume_suppressed_release(surface, event.usage) {
                                     false
                                 } else {
-                                    let was_held =
-                                        self.focus.record_key_release(surface, event.usage);
-                                    // Preserve 0.1 behavior for synthetic releases or
-                                    // unpressed releases when no region transition occurred;
-                                    // drop orphan non-synthetic releases after region moves.
-                                    was_held
-                                        || event.synthetic
-                                        || self.focus.region_gen(surface) == RegionGen::INITIAL
+                                    let _ = self.focus.record_key_release(surface, event.usage);
+                                    true
                                 }
                             }
                             _ => true,
@@ -941,11 +970,13 @@ impl<A: App> Runtime<A> {
                                 self.counts.dropped_region_generation.saturating_add(1);
                             format!("dropped {}", Dropped::RegionGeneration)
                         } else {
-                            let (outcome, moved, page_switch) =
+                            let dispatched =
                                 self.dispatch(app, surface, &event, &mut queue.first, out);
-                            region_moved = moved;
-                            pending_page_switch = page_switch;
-                            outcome
+                            region_moved = dispatched.region_moved;
+                            pending_page_switch = dispatched.pending_page_switch;
+                            nav_transition = dispatched.nav_transition;
+                            nav_refused = dispatched.nav_refused;
+                            dispatched.outcome
                         }
                     }
                     Err(reason) => {
@@ -960,6 +991,22 @@ impl<A: App> Runtime<A> {
                     }
                 };
                 record.push(format!("{line} {outcome}"));
+                if let Some(err) = nav_refused {
+                    record.push(format!(
+                        "framework-nav refused surface {} {}",
+                        surface.get(),
+                        err
+                    ));
+                }
+                if let Some(transition) = nav_transition {
+                    self.deliver_focus_transition(
+                        surface,
+                        &transition,
+                        &mut queue.platform,
+                        out,
+                        record,
+                    );
+                }
                 if let Some((new_page, new_scope)) = pending_page_switch {
                     let current_gen = self.focus.region_gen(surface);
                     if let Some(nav) = self.nav.get_mut(&surface) {
@@ -976,6 +1023,13 @@ impl<A: App> Runtime<A> {
                                     nav.manager.sync_region_gen(current_gen);
                                     region_moved = true;
                                 }
+                                self.deliver_focus_transition(
+                                    surface,
+                                    &transition,
+                                    &mut queue.platform,
+                                    out,
+                                    record,
+                                );
                             }
                             Err(err) => {
                                 record.push(format!(
@@ -985,8 +1039,6 @@ impl<A: App> Runtime<A> {
                                 ));
                             }
                         }
-                    } else {
-                        region_moved = true;
                     }
                 }
                 if region_moved {
@@ -1150,10 +1202,48 @@ impl<A: App> Runtime<A> {
         }
     }
 
+    /// Delivers synthetic `Control::focus(false)` / `Control::focus(true)`
+    /// notifications for a [`FocusTransition`], records `focus-lost` /
+    /// `focus-gained`, and marks the runtime changed so the next drawing pass
+    /// redraws focus presentation.
+    fn deliver_focus_transition(
+        &mut self,
+        surface: SurfaceId,
+        transition: &FocusTransition,
+        messages: &mut Vec<Message<A>>,
+        out: &mut Out<A>,
+        record: &mut Record,
+    ) {
+        if transition.previous_widget == transition.current_widget && !transition.region_changed {
+            return;
+        }
+        self.changed = true;
+        if let Some(prev) = transition.previous_widget {
+            let _ = self.with_control(prev, Some(surface), false, messages, out, |control, cx| {
+                control.focus(false, cx);
+            });
+            record.push(format!(
+                "focus-lost surface {} widget {}",
+                surface.get(),
+                prev
+            ));
+        }
+        if let Some(curr) = transition.current_widget {
+            let _ = self.with_control(curr, Some(surface), false, messages, out, |control, cx| {
+                control.focus(true, cx);
+            });
+            record.push(format!(
+                "focus-gained surface {} widget {}",
+                surface.get(),
+                curr
+            ));
+        }
+    }
+
     /// Resolves a key event to a command along the focus chain and
     /// dispatches it, returning its outcome, whether any handler or default
-    /// navigation moved intra-surface region focus, and any pending page
-    /// switch requested by a control.
+    /// navigation moved intra-surface region focus, any navigation transition
+    /// or refusal, and any pending page switch requested by a control.
     fn dispatch(
         &mut self,
         app: &A,
@@ -1161,7 +1251,7 @@ impl<A: App> Runtime<A> {
         event: &KeyEvent,
         messages: &mut Vec<Message<A>>,
         out: &mut Out<A>,
-    ) -> (String, bool, Option<(PageId, ScopeId)>) {
+    ) -> DispatchOutcome {
         let has_nav = self.nav.contains_key(&surface);
         let chain = self.chain_for(surface);
         let default_tables: [&[crate::command::Binding]; 3] = if has_nav {
@@ -1175,7 +1265,7 @@ impl<A: App> Runtime<A> {
             .map(|control| control.bindings())
             .chain(default_tables);
         let Some(command) = resolve(event, tables) else {
-            return ("unhandled".to_string(), false, None);
+            return DispatchOutcome::unhandled();
         };
         let mut region_moved = false;
         let mut pending_page_switch = None;
@@ -1185,9 +1275,10 @@ impl<A: App> Runtime<A> {
             } else {
                 Phase::Bubble
             };
-            let handled = self.with_control(id, Some(surface), messages, out, |control, cx| {
-                control.handle(phase, &command, cx)
-            });
+            let handled =
+                self.with_control(id, Some(surface), has_nav, messages, out, |control, cx| {
+                    control.handle(phase, &command, cx)
+                });
             if let Some(ControlOutcome {
                 value: handling,
                 region_moved: moved,
@@ -1199,57 +1290,78 @@ impl<A: App> Runtime<A> {
                     pending_page_switch = page_switch;
                 }
                 if handling == Handling::Handled {
-                    return (
-                        format!("handled {command} by control {id}"),
+                    return DispatchOutcome {
+                        outcome: format!("handled {command} by control {id}"),
                         region_moved,
                         pending_page_switch,
-                    );
+                        nav_transition: None,
+                        nav_refused: None,
+                    };
                 }
             }
         }
         // Framework default navigation for FOCUS_* commands when `surface` has
         // an attached FocusManager/FocusTree. Declines (`Unhandled`) and
-        // bubbles to `app.command` when no valid candidate exists.
-        if has_nav && let Some(nav_moved) = self.try_default_nav(surface, command.id) {
-            region_moved |= nav_moved;
-            return (
-                format!("handled {command} by framework-nav"),
-                region_moved,
-                pending_page_switch,
-            );
+        // bubbles to `app.command` when no valid candidate exists or when
+        // navigation is refused (recording the refusal).
+        let mut nav_refused = None;
+        if has_nav {
+            match self.try_default_nav(surface, command.id) {
+                Ok(Some(transition)) => {
+                    region_moved |= transition.region_changed;
+                    return DispatchOutcome {
+                        outcome: format!("handled {command} by framework-nav"),
+                        region_moved,
+                        pending_page_switch,
+                        nav_transition: Some(transition),
+                        nav_refused: None,
+                    };
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    nav_refused = Some(err);
+                }
+            }
         }
         match app.command(&command) {
             Some(message) => {
                 messages.push(Message::Own(message));
-                (
-                    format!("handled {command} by app"),
+                DispatchOutcome {
+                    outcome: format!("handled {command} by app"),
                     region_moved,
                     pending_page_switch,
-                )
+                    nav_transition: None,
+                    nav_refused,
+                }
             }
-            None => (
-                format!("unhandled {command}"),
+            None => DispatchOutcome {
+                outcome: format!("unhandled {command}"),
                 region_moved,
                 pending_page_switch,
-            ),
+                nav_transition: None,
+                nav_refused,
+            },
         }
     }
 
     /// Runs default framework Tab/spatial navigation for `FOCUS_*` commands on
-    /// `surface`. Returns `Some(region_changed)` when handled, or `None` when
-    /// `command_id` is not a navigation command or no target exists (so the
-    /// command bubbles outward as unhandled).
+    /// `surface`. Returns `Ok(Some(transition))` when handled, `Ok(None)` when
+    /// `command_id` is not a navigation command or no target exists (normal
+    /// bubble), or `Err(err)` when navigation was refused (bubbles with a
+    /// record entry).
     fn try_default_nav(
         &mut self,
         surface: SurfaceId,
         command_id: crate::command::CommandId,
-    ) -> Option<bool> {
+    ) -> Result<Option<FocusTransition>, FocusError> {
         let current_gen = self.focus.region_gen(surface);
-        let nav = self.nav.get_mut(&surface)?;
+        let Some(nav) = self.nav.get_mut(&surface) else {
+            return Ok(None);
+        };
         nav.manager.sync_region_gen(current_gen);
         let transition = match command_id {
-            FOCUS_NEXT => nav.manager.focus_tab(&nav.tree, true).ok()?,
-            FOCUS_PREV => nav.manager.focus_tab(&nav.tree, false).ok()?,
+            FOCUS_NEXT => nav.manager.focus_tab(&nav.tree, true)?,
+            FOCUS_PREV => nav.manager.focus_tab(&nav.tree, false)?,
             FOCUS_UP | FOCUS_DOWN | FOCUS_LEFT | FOCUS_RIGHT => {
                 let dir = match command_id {
                     FOCUS_UP => NavDirection::Up,
@@ -1257,19 +1369,24 @@ impl<A: App> Runtime<A> {
                     FOCUS_LEFT => NavDirection::Left,
                     _ => NavDirection::Right,
                 };
-                let layout = self.layouts.get(&surface)?.tree().result().ok()?;
-                nav.manager.focus_spatial(&layout, &nav.tree, dir).ok()?
+                let Some(kept) = self.layouts.get(&surface) else {
+                    return Ok(None);
+                };
+                let layout = kept.tree().result()?;
+                nav.manager.focus_spatial(&layout, &nav.tree, dir)?
             }
-            _ => return None,
+            _ => return Ok(None),
         };
-        let transition = transition?;
+        let Some(transition) = transition else {
+            return Ok(None);
+        };
         // Reset manager's region_gen back to `current_gen` when region changed
         // because `record_region_advance` advances `self.focus` and re-syncs
         // `nav.manager` right after `dispatch` returns (single truth source).
         if transition.region_changed {
             nav.manager.sync_region_gen(current_gen);
         }
-        Some(transition.region_changed)
+        Ok(Some(transition))
     }
 
     /// Returns the focus chain for `surface`: permission- and page/scope-
@@ -1325,9 +1442,16 @@ impl<A: App> Runtime<A> {
         let Some(region) = self.tree.region() else {
             return (false, false);
         };
-        match self.with_control(region, Some(surface), messages, out, |control, cx| {
-            control.focus(holds, cx);
-        }) {
+        match self.with_control(
+            region,
+            Some(surface),
+            false,
+            messages,
+            out,
+            |control, cx| {
+                control.focus(holds, cx);
+            },
+        ) {
             Some(outcome) => (true, outcome.region_moved),
             None => (false, false),
         }
@@ -1357,9 +1481,10 @@ impl<A: App> Runtime<A> {
                 }
                 Requester::Control(id) => {
                     let active = self.focus.active_surface();
-                    let delivered = self.with_control(id, active, messages, out, |control, cx| {
-                        control.timer(timer.label, cx);
-                    });
+                    let delivered =
+                        self.with_control(id, active, false, messages, out, |control, cx| {
+                            control.timer(timer.label, cx);
+                        });
                     if let Some(outcome) = delivered {
                         record.push(format!("timer due {line}"));
                         if let Some(surface) = active.filter(|_| outcome.region_moved) {
@@ -1381,6 +1506,7 @@ impl<A: App> Runtime<A> {
         &mut self,
         id: WidgetId,
         active_surface: Option<SurfaceId>,
+        can_switch_page: bool,
         messages: &mut Vec<Message<A>>,
         out: &mut Out<A>,
         f: impl FnOnce(&A::Control, &mut Context<'_, A, crate::app::StateOf<A>>) -> R,
@@ -1395,6 +1521,7 @@ impl<A: App> Runtime<A> {
             out,
             state_taken: false,
             can_advance_region,
+            can_switch_page,
             region_focus_moved: false,
             pending_page_switch: None,
         };
