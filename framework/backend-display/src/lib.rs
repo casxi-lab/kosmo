@@ -1154,9 +1154,10 @@ impl<T: ClientTransport> Presenter for DisplayBackend<T> {
             if surface.frame_requested || surface.frame_pending_in_queue {
                 return Ok(());
             }
-            // Never emit locally while a committed buffer is still in flight; wait
-            // until `Buffer.Released` or the next wire `Credit` arrives.
-            if surface.in_flight {
+            // Never emit locally while a committed buffer is still in flight on
+            // the server; if `Buffer.Released` is already queued ahead in
+            // `self.queue`, the frame may safely follow it.
+            if surface.in_flight && !surface.release_queued {
                 surface.frame_requested = true;
                 return Ok(());
             }
@@ -2234,6 +2235,378 @@ mod tests {
             },
         }));
         assert_eq!(backend.pending_feedback_count(), 0);
+        backend.shutdown().expect("shutdown");
+    }
+
+    #[test]
+    fn request_frame_after_saturated_traced_commit_release_delivers_frame() {
+        use std::sync::Mutex;
+
+        use kosmo_proto::MAX_FRAME_V2;
+        use kosmo_types::{FocusGen, HidUsage, KeyAction, KeyEvent, KeyMeaning, ModSet};
+
+        #[derive(Default)]
+        struct PeerState {
+            table: Option<ObjectTable>,
+            surface_obj: Option<ObjectId>,
+            keyboard_obj: Option<ObjectId>,
+            credit_obj: Option<ObjectId>,
+            server_credits: u32,
+            feedbacks: BTreeMap<(ObjectId, u64), ObjectId>,
+        }
+
+        let clock = Arc::new(AtomicU64::new(0));
+        let transport_clock = Arc::clone(&clock);
+        let (mut transport, mut server) = ChannelTransport::new_pair(move || {
+            MonoTime::from_nanos(transport_clock.load(Ordering::Relaxed))
+        });
+        let peer = Arc::new(Mutex::new(PeerState {
+            table: Some(ObjectTable::with_session(1).expect("table")),
+            ..PeerState::default()
+        }));
+        let peer_cb = Arc::clone(&peer);
+
+        transport.set_step_hook(move |srv| {
+            let mut st = peer_cb.lock().expect("lock peer");
+            let mut buf = [0_u8; MAX_FRAME_V2];
+            let mut out = [0_u8; MAX_FRAME_V2];
+            while let Some(len) = srv.take_queued(&mut buf) {
+                let decoded = {
+                    let table = st.table.as_ref().expect("table");
+                    decode_request(&buf[..len], table).expect("decode queued")
+                };
+                match decoded.request {
+                    Request::SurfaceCommitV2 {
+                        seq, buffer, trace, ..
+                    } => {
+                        if trace == 0 {
+                            st.server_credits = st.server_credits.saturating_sub(1);
+                        }
+                        let n = encode_event(
+                            buffer,
+                            &Event::BufferReleased { commit_seq: seq },
+                            &mut out,
+                        )
+                        .expect("release");
+                        srv.post(&out[..n]).expect("post release");
+                        if let Some(fb) = st.feedbacks.remove(&(decoded.object, seq)) {
+                            let _ = st.table.as_mut().expect("table").remove(fb);
+                            let n = encode_event(
+                                fb,
+                                &Event::PresentationPresented {
+                                    commit_seq: seq,
+                                    time: 50_000_001,
+                                    trace,
+                                },
+                                &mut out,
+                            )
+                            .expect("presented");
+                            srv.post(&out[..n]).expect("post presented");
+                        }
+                    }
+                    Request::BufferDestroy
+                    | Request::AppViewDestroy
+                    | Request::SurfaceDestroy
+                    | Request::FrameCreditDestroy
+                    | Request::PresentationFeedbackDestroy
+                    | Request::KeyboardDestroy
+                    | Request::SeatDestroy => {
+                        let _ = st.table.as_mut().expect("table").remove(decoded.object);
+                    }
+                    _ => {}
+                }
+            }
+            while let Some((len, mem)) = srv.take_call(&mut buf) {
+                let decoded = {
+                    let table = st.table.as_ref().expect("table");
+                    decode_request(&buf[..len], table).expect("decode call")
+                };
+                if let Some(m) = mem {
+                    srv.drop_memory(m);
+                }
+                match decoded.request {
+                    Request::Hello {
+                        session_version, ..
+                    } => {
+                        let neg = session_version.min(2);
+                        st.table = Some(ObjectTable::with_session(neg).expect("v2 table"));
+                        let mut interfaces = InterfaceList::new();
+                        let _ = interfaces.push(kosmo_proto::InterfaceOffer {
+                            interface: InterfaceId::Seat,
+                            version: neg,
+                        });
+                        let n = encode_event(
+                            ObjectId::SESSION,
+                            &Event::Welcome {
+                                epoch: Epoch::new(1),
+                                formats: FormatSet::EMPTY.with(PixelFormat::Rgba8Premul),
+                                output_width: 16,
+                                output_height: 16,
+                                session_version: neg,
+                                interfaces,
+                            },
+                            &mut out,
+                        )
+                        .expect("welcome");
+                        srv.reply(&out[..n]).expect("reply");
+                    }
+                    Request::Bind {
+                        interface,
+                        version,
+                        new_id,
+                        ..
+                    } => {
+                        let iface = InterfaceId::from_raw(interface).expect("iface");
+                        st.table
+                            .as_mut()
+                            .expect("table")
+                            .insert_client(new_id, iface, version)
+                            .expect("bind");
+                        let n = encode_event(
+                            ObjectId::SESSION,
+                            &Event::Reply {
+                                status: ReplyStatus::Ok,
+                                detail: 0,
+                            },
+                            &mut out,
+                        )
+                        .expect("reply");
+                        srv.reply(&out[..n]).expect("send");
+                    }
+                    Request::SeatGetKeyboard {
+                        new_id, version, ..
+                    } => {
+                        st.keyboard_obj = Some(new_id);
+                        st.table
+                            .as_mut()
+                            .expect("table")
+                            .insert_client(new_id, InterfaceId::Keyboard, version)
+                            .expect("kb");
+                        let n = encode_event(
+                            ObjectId::SESSION,
+                            &Event::Reply {
+                                status: ReplyStatus::Ok,
+                                detail: 0,
+                            },
+                            &mut out,
+                        )
+                        .expect("reply");
+                        srv.reply(&out[..n]).expect("send");
+                    }
+                    Request::CreateBuffer {
+                        new_id, version, ..
+                    } => {
+                        st.table
+                            .as_mut()
+                            .expect("table")
+                            .insert_client(new_id, InterfaceId::Buffer, version)
+                            .expect("buf");
+                        let n = encode_event(
+                            ObjectId::SESSION,
+                            &Event::Reply {
+                                status: ReplyStatus::Ok,
+                                detail: 0,
+                            },
+                            &mut out,
+                        )
+                        .expect("reply");
+                        srv.reply(&out[..n]).expect("send");
+                    }
+                    Request::CreateSurface {
+                        new_id, version, ..
+                    } => {
+                        st.surface_obj = Some(new_id);
+                        st.table
+                            .as_mut()
+                            .expect("table")
+                            .insert_client(new_id, InterfaceId::Surface, version)
+                            .expect("surf");
+                        let n = encode_event(
+                            ObjectId::SESSION,
+                            &Event::Reply {
+                                status: ReplyStatus::Ok,
+                                detail: 0,
+                            },
+                            &mut out,
+                        )
+                        .expect("reply");
+                        srv.reply(&out[..n]).expect("send");
+                    }
+                    Request::CreateAppView {
+                        new_id, version, ..
+                    } => {
+                        st.table
+                            .as_mut()
+                            .expect("table")
+                            .insert_client(new_id, InterfaceId::AppView, version)
+                            .expect("view");
+                        let n = encode_event(
+                            ObjectId::SESSION,
+                            &Event::Reply {
+                                status: ReplyStatus::Ok,
+                                detail: 0,
+                            },
+                            &mut out,
+                        )
+                        .expect("reply");
+                        srv.reply(&out[..n]).expect("send");
+                    }
+                    Request::SurfaceRequestFrame {
+                        new_id, version, ..
+                    } => {
+                        st.credit_obj = Some(new_id);
+                        st.table
+                            .as_mut()
+                            .expect("table")
+                            .insert_client(new_id, InterfaceId::FrameCredit, version)
+                            .expect("fc");
+                        let n = encode_event(
+                            ObjectId::SESSION,
+                            &Event::Reply {
+                                status: ReplyStatus::Ok,
+                                detail: 0,
+                            },
+                            &mut out,
+                        )
+                        .expect("reply");
+                        srv.reply(&out[..n]).expect("send");
+                    }
+                    Request::SurfaceRequestFeedback {
+                        new_id,
+                        version,
+                        commit_seq,
+                        ..
+                    } => {
+                        st.table
+                            .as_mut()
+                            .expect("table")
+                            .insert_client(new_id, InterfaceId::PresentationFeedback, version)
+                            .expect("fb");
+                        st.feedbacks.insert((decoded.object, commit_seq), new_id);
+                        let n = encode_event(
+                            ObjectId::SESSION,
+                            &Event::Reply {
+                                status: ReplyStatus::Ok,
+                                detail: 0,
+                            },
+                            &mut out,
+                        )
+                        .expect("reply");
+                        srv.reply(&out[..n]).expect("send");
+                    }
+                    _ => {}
+                }
+            }
+        });
+
+        let mut backend =
+            DisplayBackend::from_transport_with_virtual_clock(transport, clock, BTreeMap::new())
+                .expect("connect");
+        let s = backend
+            .create_surface(SurfaceRequest {
+                role: SurfaceRole::Main,
+                size: PixelSize::new(4, 4).unwrap(),
+                format: PixelFormat::Rgba8Premul,
+            })
+            .expect("create_surface");
+        let dmg = [DamageRect::new(0, 0, 4, 4).unwrap()];
+
+        // Establish persistent FrameCredit and saturate server + local credits to 2.
+        backend.request_frame(s).expect("req 1");
+        let (credit_obj, surf_obj, kb_obj) = {
+            let mut st = peer.lock().expect("lock");
+            st.server_credits = 2;
+            (
+                st.credit_obj.expect("credit"),
+                st.surface_obj.expect("surface"),
+                st.keyboard_obj.expect("kb"),
+            )
+        };
+        let mut enc = [0_u8; MAX_FRAME_V2];
+        for t in [16_666_667_u64, 33_333_334_u64] {
+            let n = encode_event(
+                credit_obj,
+                &Event::FrameCredit {
+                    target_time: t,
+                    interval_ns: FALLBACK_FRAME_INTERVAL_NS,
+                },
+                &mut enc,
+            )
+            .expect("credit");
+            server.post(&enc[..n]).expect("post credit");
+        }
+        let mut events = Vec::new();
+        assert_eq!(backend.wait(None, &mut events), Ok(WaitEnd::Events));
+
+        // Deliver a traced KeyboardKeyV2 so the next commit carries `trace != 0`
+        // (leaving server credits saturated at 2 with no new wire Credit forthcoming).
+        let n = encode_event(
+            kb_obj,
+            &Event::KeyboardKeyV2 {
+                surface: surf_obj,
+                epoch: Epoch::new(1),
+                focus_gen: FocusGen::new(1),
+                event: KeyEvent {
+                    usage: HidUsage::new(0x07, 0x04),
+                    meaning: KeyMeaning::Char('a'),
+                    mods: ModSet::EMPTY,
+                    action: KeyAction::Press,
+                    time: MonoTime::from_nanos(40_000_000),
+                    synthetic: false,
+                },
+                trace: 777,
+            },
+            &mut enc,
+        )
+        .expect("key v2");
+        server.post(&enc[..n]).expect("post key v2");
+        events.clear();
+        assert_eq!(backend.wait(None, &mut events), Ok(WaitEnd::Events));
+
+        // Present traced commit (`in_flight = true`); server immediately posts
+        // BufferReleased (and does NOT decrement server_credits from 2) when stepped,
+        // without the client having popped Released via wait() yet.
+        backend.present(s, &dmg).expect("traced present");
+        // Simulate server stepping and posting BufferReleased before request_frame().
+        let _ = backend.wait(Some(MonoTime::ZERO), &mut Vec::new());
+        // Now present a second traced commit so `in_flight = true`, let the server
+        // post BufferReleased onto the transport, and call `request_frame(s)` BEFORE
+        // `wait()` pops `Released`: `drain_wire_nonblocking()` sets `release_queued = true`
+        // while `in_flight` is still `true`, and `request_frame` must still emit `Frame`.
+        backend.present(s, &dmg).expect("second traced present");
+        {
+            let st = peer.lock().expect("lock");
+            let mut buf = [0_u8; MAX_FRAME_V2];
+            while let Some(len) = server.take_queued(&mut buf) {
+                let decoded =
+                    decode_request(&buf[..len], st.table.as_ref().expect("table")).expect("decode");
+                if let Request::SurfaceCommitV2 { seq, buffer, .. } = decoded.request {
+                    let n =
+                        encode_event(buffer, &Event::BufferReleased { commit_seq: seq }, &mut enc)
+                            .expect("release");
+                    server.post(&enc[..n]).expect("post release");
+                }
+            }
+            assert_eq!(st.server_credits, 2);
+        }
+
+        backend
+            .request_frame(s)
+            .expect("request_frame with release queued");
+        events.clear();
+        assert_eq!(backend.wait(None, &mut events), Ok(WaitEnd::Events));
+        let rel_idx = events
+            .iter()
+            .position(|e| matches!(e, PlatformEvent::Released { surface } if *surface == s))
+            .expect("Released must arrive");
+        let frame_idx = events
+            .iter()
+            .position(|e| matches!(e, PlatformEvent::Frame { surface, .. } if *surface == s))
+            .expect("Frame must arrive without stalling when credits are saturated at 2");
+        assert!(
+            rel_idx < frame_idx,
+            "Released must precede Frame in event order"
+        );
         backend.shutdown().expect("shutdown");
     }
 }
