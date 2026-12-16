@@ -11,6 +11,7 @@ mod golden;
 mod layout;
 mod receipt;
 mod repo;
+mod trusted_assets;
 mod workflows;
 
 use std::ffi::OsString;
@@ -34,6 +35,10 @@ const COMMANDS: &[Command] = &[
         about: "Write the pixel and layout tree goldens and their MANIFEST; with --verify, write them again into the build directory and compare each digest with MANIFEST",
     },
     Command {
+        name: "trusted-assets",
+        about: "Generate the pre-generated pure-MIT trusted-presentation .px assets and MANIFEST.toml; with --verify, regenerate into framework/target/trusted-assets and compare every byte and digest",
+    },
+    Command {
         name: "help",
         about: "List the commands",
     },
@@ -47,16 +52,21 @@ const ICU4X_DATA_DIR: &str = "ICU4X_DATA_DIR";
 fn print_help() {
     println!("Usage: cargo xtask <command>\n\nCommands:");
     for command in COMMANDS {
-        println!("  {:<8} {}", command.name, command.about);
+        println!("  {:<14} {}", command.name, command.about);
     }
 }
 
 /// Whether `args` is a command that builds the product workspaces: the
-/// check and both forms of `golden`.
+/// check, both forms of `golden`, and both forms of `trusted-assets`.
 fn builds(args: &[&str]) -> bool {
     matches!(
         args,
-        ["check"] | ["check", "--receipt", _] | ["golden"] | ["golden", "--verify"]
+        ["check"]
+            | ["check", "--receipt", _]
+            | ["golden"]
+            | ["golden", "--verify"]
+            | ["trusted-assets"]
+            | ["trusted-assets", "--verify"]
     )
 }
 
@@ -76,6 +86,8 @@ fn dispatch_with(
     mut run_check: impl FnMut(Option<PathBuf>) -> ExitCode,
     mut run_golden_update: impl FnMut() -> ExitCode,
     mut run_golden_verify: impl FnMut() -> ExitCode,
+    mut run_trusted_update: impl FnMut() -> ExitCode,
+    mut run_trusted_verify: impl FnMut() -> ExitCode,
     mut run_help: impl FnMut(),
 ) -> ExitCode {
     match args {
@@ -83,6 +95,8 @@ fn dispatch_with(
         ["check", "--receipt", path] => run_check(Some(PathBuf::from(path))),
         ["golden"] => run_golden_update(),
         ["golden", "--verify"] => run_golden_verify(),
+        ["trusted-assets"] => run_trusted_update(),
+        ["trusted-assets", "--verify"] => run_trusted_verify(),
         [] | ["help"] => {
             run_help();
             ExitCode::SUCCESS
@@ -109,6 +123,8 @@ fn main() -> ExitCode {
         |receipt| check::run(repo::root(), receipt),
         || golden::update(&repo::root()),
         || golden::verify(&repo::root()),
+        || trusted_assets::update(&repo::root()),
+        || trusted_assets::verify(&repo::root()),
         print_help,
     )
 }
@@ -119,11 +135,13 @@ mod tests {
 
     #[test]
     fn check_and_golden_fail_first_when_icu_data_is_set() {
-        let commands: [&[&str]; 4] = [
+        let commands: [&[&str]; 6] = [
             &["check"],
             &["check", "--receipt", "receipt.json"],
             &["golden"],
             &["golden", "--verify"],
+            &["trusted-assets"],
+            &["trusted-assets", "--verify"],
         ];
         for args in commands {
             assert!(builds(args), "{args:?}");
@@ -140,6 +158,7 @@ mod tests {
     #[test]
     fn golden_dispatch_routes_verify_and_update_separately() {
         let (mut check_calls, mut update_calls, mut verify_calls, mut help_calls) = (0, 0, 0, 0);
+        let (mut trusted_update, mut trusted_verify) = (0, 0);
         let code = dispatch_with(
             &["golden", "--verify"],
             |_| {
@@ -154,15 +173,31 @@ mod tests {
                 verify_calls += 1;
                 ExitCode::FAILURE
             },
+            || {
+                trusted_update += 1;
+                ExitCode::SUCCESS
+            },
+            || {
+                trusted_verify += 1;
+                ExitCode::SUCCESS
+            },
             || help_calls += 1,
         );
         assert_eq!(
-            (check_calls, update_calls, verify_calls, help_calls),
-            (0, 0, 1, 0)
+            (
+                check_calls,
+                update_calls,
+                verify_calls,
+                trusted_update,
+                trusted_verify,
+                help_calls
+            ),
+            (0, 0, 1, 0, 0, 0)
         );
         assert_eq!(code, ExitCode::FAILURE);
 
         let (mut check_calls, mut update_calls, mut verify_calls, mut help_calls) = (0, 0, 0, 0);
+        let (mut trusted_update, mut trusted_verify) = (0, 0);
         let code = dispatch_with(
             &["golden"],
             |_| {
@@ -177,12 +212,65 @@ mod tests {
                 verify_calls += 1;
                 ExitCode::FAILURE
             },
+            || {
+                trusted_update += 1;
+                ExitCode::SUCCESS
+            },
+            || {
+                trusted_verify += 1;
+                ExitCode::SUCCESS
+            },
             || help_calls += 1,
         );
         assert_eq!(
-            (check_calls, update_calls, verify_calls, help_calls),
-            (0, 1, 0, 0)
+            (
+                check_calls,
+                update_calls,
+                verify_calls,
+                trusted_update,
+                trusted_verify,
+                help_calls
+            ),
+            (0, 1, 0, 0, 0, 0)
         );
         assert_eq!(code, ExitCode::SUCCESS);
+
+        let (mut trusted_update, mut trusted_verify) = (0, 0);
+        let code = dispatch_with(
+            &["trusted-assets"],
+            |_| ExitCode::FAILURE,
+            || ExitCode::FAILURE,
+            || ExitCode::FAILURE,
+            || {
+                trusted_update += 1;
+                ExitCode::SUCCESS
+            },
+            || {
+                trusted_verify += 1;
+                ExitCode::FAILURE
+            },
+            || {},
+        );
+        assert_eq!((trusted_update, trusted_verify), (1, 0));
+        assert_eq!(code, ExitCode::SUCCESS);
+
+        let (mut trusted_update, mut trusted_verify) = (0, 0);
+        let code = dispatch_with(
+            &["trusted-assets", "--verify"],
+            |_| ExitCode::FAILURE,
+            || ExitCode::FAILURE,
+            || ExitCode::FAILURE,
+            || {
+                trusted_update += 1;
+                ExitCode::SUCCESS
+            },
+            || {
+                trusted_verify += 1;
+                ExitCode::FAILURE
+            },
+            || {},
+        );
+        assert_eq!((trusted_update, trusted_verify), (0, 1));
+        assert_eq!(code, ExitCode::FAILURE);
     }
 }

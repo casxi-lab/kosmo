@@ -53,6 +53,18 @@ const WINDOW_LIBRARIES: [&str; 2] = ["winit", "softbuffer"];
 /// The nested display server backend, the only crate that declares a window
 /// library and a leaf that no crate may depend on.
 const NESTED_BACKEND: &str = "kosmo-server-host";
+/// The display workspace name.
+const DISPLAY_WORKSPACE: &str = "display";
+/// Text-shaping and vector-rendering crates that no crate in `display/` may
+/// depend on, directly or through renaming; trusted presentation blits only
+/// pre-generated bitmaps.
+const DISPLAY_FORBIDDEN_TEXT_RENDER: [&str; 5] = [
+    "kosmo-text",
+    "kosmo-render",
+    "parley",
+    "skrifa",
+    "vello_cpu",
+];
 /// The basic controls, which depend directly on no crate whose name starts
 /// with [`MATH_PREFIX`].
 const CONTROLS: &str = "kosmo-controls";
@@ -1393,6 +1405,25 @@ fn named_window_library<'a>(
     WINDOW_LIBRARIES.iter().copied().find(|&lib| lib == package)
 }
 
+/// Whether `workspace` is the display workspace where text/render crates are forbidden.
+fn is_display_workspace(workspace: &str) -> bool {
+    workspace == DISPLAY_WORKSPACE
+}
+
+/// The text-shaping or vector-rendering package forbidden in `display/` that a
+/// dependency entry names, if any.
+fn named_display_text_render<'a>(
+    dependency: &'a str,
+    entry: &'a Value,
+    declared: Option<&'a Table>,
+) -> Option<&'a str> {
+    let package = named_package(dependency, entry, declared);
+    DISPLAY_FORBIDDEN_TEXT_RENDER
+        .iter()
+        .copied()
+        .find(|&crate_name| crate_name == package)
+}
+
 /// The checks of a dependency entry that apply wherever it is written.
 fn check_entry(manifest: &str, kind: &str, name: &str, entry: &Value, problems: &mut Problems) {
     let Some(entry) = entry.as_table() else {
@@ -1435,10 +1466,16 @@ fn declarations<'a>(
         .and_then(Value::as_table)
         .into_iter()
         .flatten();
+    let is_display = is_display_workspace(index.workspaces[workspace].0);
     for (name, entry) in entries {
         check_entry(&manifest, kind, name, entry, problems);
         if is_krepi(name) {
             problems.insert(format!("{manifest}: {kind} {name}: {KREPI}"));
+        }
+        if is_display && let Some(forbidden) = named_display_text_render(name, entry, None) {
+            problems.insert(format!(
+                "{manifest}: {kind} {name}: declares the text or rendering crate {forbidden}, which no crate in workspace {DISPLAY_WORKSPACE} may depend on; trusted presentation blits only pre-generated bitmaps"
+            ));
         }
         let dependency = match entry_path(entry) {
             Some(path) => match resolve(tree, dir, path) {
@@ -1723,6 +1760,13 @@ fn check_crate<'a>(
             {
                 problems.insert(format!(
                     "{manifest}: {kind} {dependency}: declares the window library {window_lib}, which only the nested backend {NESTED_BACKEND} may declare"
+                ));
+            }
+            if is_display_workspace(repo::parent(&root.manifest))
+                && let Some(forbidden) = named_display_text_render(dependency, entry, declared)
+            {
+                problems.insert(format!(
+                    "{manifest}: {kind} {dependency}: declares the text or rendering crate {forbidden}, which no crate in workspace {DISPLAY_WORKSPACE} may depend on; trusted presentation blits only pre-generated bitmaps"
                 ));
             }
             if name == CONTROLS
