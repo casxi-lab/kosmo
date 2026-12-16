@@ -63,10 +63,9 @@ impl SessionKey {
     }
 }
 
-/// The key of an output: its position, from 0, in the list of outputs that
-/// the view tree was built with. The outputs are given when the tree is
-/// built and never change, so an output key names one output for the life
-/// of the tree.
+/// The key of a logical output. Initial outputs take keys from 0 in order,
+/// and later outputs added through [`Input::AddOutput`](crate::Input::AddOutput)
+/// take strictly greater keys. Keys of removed outputs are never reused.
 ///
 /// ```
 /// use kosmo_scene::OutputKey;

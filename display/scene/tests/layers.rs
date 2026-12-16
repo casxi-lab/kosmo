@@ -1,5 +1,5 @@
 //! The five layers of an output: views of different layers are ordered
-//! only by their layers, the background and overlay layers take no view,
+//! only by their layers, each view kind occupies only its allowed layers,
 //! and the trusted layer never holds a view of a session.
 
 mod support;
@@ -7,7 +7,7 @@ mod support;
 use kosmo_scene::{Layer, Outcome, Point, Rect, Rejection, ViewKind};
 use support::{
     Checked, FULL, OUTPUT, accept_all, app, keys_in_order, keys_in_scene, one_output, order, place,
-    scene, shell, view,
+    popup, scene, shell, view,
 };
 
 /// An application view and a shell view, both placed on the first output.
@@ -159,9 +159,9 @@ fn a_shell_view_in_the_trusted_layer_is_rejected() -> Checked {
 }
 
 #[test]
-fn no_kind_of_view_goes_into_the_background_overlay_or_trusted_layer_placed_or_not() -> Checked {
+fn no_kind_of_view_goes_into_the_trusted_layer_placed_or_not() -> Checked {
     let mut tree = one_output()?;
-    // Views 1 and 2 are placed in their own layers, 3 and 4 are not placed.
+    // Views 1, 2, 5 are placed; views 3, 4, 6 are not placed.
     accept_all(
         &mut tree,
         [
@@ -169,32 +169,40 @@ fn no_kind_of_view_goes_into_the_background_overlay_or_trusted_layer_placed_or_n
             shell(2, 2),
             app(3, 1),
             shell(4, 2),
+            popup(5, 1, 1),
+            popup(6, 1, 1),
             place(1, Layer::Application, FULL),
             place(2, Layer::Shell, FULL),
+            place(5, Layer::Overlay, Rect::new(10, 10, 50, 50)),
         ],
     )?;
     let before = tree.clone();
-    for key in 1..=4 {
-        for layer in [Layer::Background, Layer::Overlay, Layer::Trusted] {
-            assert_eq!(
-                tree.step(place(key, layer, FULL)),
-                Outcome::Rejected(Rejection::LayerNotAllowed),
-                "view {key} in {layer:?}"
-            );
-            assert_eq!(tree, before);
-        }
+    for key in 1..=6 {
+        assert_eq!(
+            tree.step(place(key, Layer::Trusted, Rect::new(10, 10, 50, 50))),
+            Outcome::Rejected(Rejection::LayerNotAllowed),
+            "view {key} in Trusted"
+        );
+        assert_eq!(tree, before);
     }
     Ok(())
 }
 
 #[test]
-fn each_kind_of_view_goes_only_into_its_own_layer() -> Checked {
+fn each_kind_of_view_goes_only_into_its_allowed_layers() -> Checked {
+    assert_eq!(ViewKind::Application.layer(), Layer::Application);
+    assert_eq!(ViewKind::Shell.layer(), Layer::Shell);
+    assert_eq!(ViewKind::Popup.layer(), Layer::Overlay);
     let mut tree = one_output()?;
-    accept_all(&mut tree, [app(1, 1), shell(2, 2)])?;
+    accept_all(&mut tree, [app(1, 1), shell(2, 2), popup(3, 1, 1)])?;
     let before = tree.clone();
-    for (key, kind) in [(1, ViewKind::Application), (2, ViewKind::Shell)] {
+    for (key, kind) in [
+        (1, ViewKind::Application),
+        (2, ViewKind::Shell),
+        (3, ViewKind::Popup),
+    ] {
         for layer in Layer::ALL {
-            if layer == kind.layer() {
+            if kind.allows_layer(layer) {
                 continue;
             }
             assert_eq!(
@@ -209,10 +217,13 @@ fn each_kind_of_view_goes_only_into_its_own_layer() -> Checked {
         &mut tree,
         [
             place(1, Layer::Application, FULL),
+            place(2, Layer::Background, FULL),
             place(2, Layer::Shell, FULL),
+            place(2, Layer::Overlay, FULL),
+            place(3, Layer::Overlay, Rect::new(10, 10, 100, 100)),
         ],
     )?;
-    assert_eq!(keys_in_scene(&tree, OUTPUT), [1, 2]);
+    assert_eq!(keys_in_scene(&tree, OUTPUT), [1, 2, 3]);
     Ok(())
 }
 

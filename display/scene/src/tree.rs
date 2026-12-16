@@ -1,11 +1,24 @@
 //! The view tree: its state, its one step function and its queries.
 
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
-use crate::geometry::{Point, Rect, Size};
+use crate::geometry::{Point, Rect, Size, fit_into_safe, largest_safe_rect};
 use crate::keys::{OutputKey, SessionKey, ViewKey};
 use crate::layer::{Layer, ViewKind};
+
+/// The maximum nesting depth of popup views under a non-popup root view.
+///
+/// A direct popup child of an application or shell view has depth 1; a chain
+/// of four nested popups has depth 4 and is accepted, while depth 5 is
+/// rejected with [`Rejection::PopupDepthExceeded`].
+pub const MAX_POPUP_DEPTH: usize = 4;
+
+/// The default upper bound on simultaneously live logical outputs when a tree
+/// is built with [`ViewTree::new`]. If more than `DEFAULT_MAX_OUTPUTS`
+/// initial outputs are passed to [`ViewTree::new`], the bound equals the
+/// initial output count.
+pub const DEFAULT_MAX_OUTPUTS: usize = 4;
 
 /// The bounds of a view tree, given when it is built. Every collection of
 /// the tree stays within them.
@@ -18,7 +31,35 @@ pub struct Limits {
     pub views_per_session: usize,
 }
 
-/// Why [`ViewTree::new`] refused to build a tree.
+/// Configuration of one logical output when constructing a [`ViewTree`] via
+/// [`ViewTree::new_with_config`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct OutputConfig {
+    /// The size of the output in pixels.
+    pub size: Size,
+    /// Optional trusted reserved area on this output that non-trusted
+    /// placements may not intersect.
+    pub reserved: Option<Rect>,
+}
+
+impl OutputConfig {
+    /// Creates an output configuration with `size` and optional `reserved`
+    /// area.
+    pub const fn new(size: Size, reserved: Option<Rect>) -> OutputConfig {
+        OutputConfig { size, reserved }
+    }
+
+    /// Creates an output configuration with `size` and no reserved area.
+    pub const fn unreserved(size: Size) -> OutputConfig {
+        OutputConfig {
+            size,
+            reserved: None,
+        }
+    }
+}
+
+/// Why [`ViewTree::new`] or [`ViewTree::new_with_config`] refused to build a
+/// tree.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ConfigError {
     /// The list of outputs is empty.
@@ -28,23 +69,42 @@ pub enum ConfigError {
     EmptyOutput(OutputKey),
     /// A limit is 0, which would refuse every view.
     ZeroLimit,
+    /// The initial reserved area of the output has a width or height of 0.
+    EmptyReservedArea(OutputKey),
+    /// The initial reserved area of the output does not lie inside the
+    /// output's bounds.
+    ReservedAreaOutsideOutput(OutputKey),
+    /// The configured maximum output count is smaller than the number of
+    /// initial outputs (or 0).
+    OutputsLimitTooSmall,
 }
 
-/// One input of [`ViewTree::step`]: a fact about a client's views or a
-/// decision of the window policy, which the outer layer of the display
-/// server passes on as a plain value.
+/// One input of [`ViewTree::step`]: a fact about a client's views, an output
+/// change, or a decision of the window policy, which the outer layer of the
+/// display server passes on as a plain value.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Input {
-    /// A client created a view of `kind` in `session`. The view is
-    /// registered but not in the scene until it is placed.
+    /// A client created a non-popup view of `kind` in `session`. The view is
+    /// registered but not in the scene until it is placed. Popup views must
+    /// be registered via [`Input::RegisterPopup`].
     Register {
         /// The new view's key, greater than every view key registered
         /// before in this tree.
         view: ViewKey,
         /// The session that owns the view.
         session: SessionKey,
-        /// The kind of the view, which fixes its layer.
+        /// The kind of the view (`Application` or `Shell`).
         kind: ViewKind,
+    },
+    /// A client created a popup view in `session` anchored to `parent`.
+    RegisterPopup {
+        /// The new popup view's key, greater than every view key registered
+        /// before in this tree.
+        view: ViewKey,
+        /// The session that owns both the popup and its parent.
+        session: SessionKey,
+        /// The live parent view in the same session.
+        parent: ViewKey,
     },
     /// The window policy placed `view` into `layer` of `output` at `rect`.
     Place {
@@ -57,6 +117,22 @@ pub enum Input {
         /// The pixels of the output that it covers.
         rect: Rect,
     },
+    /// The window policy moved a placed shell view to `layer` on its current
+    /// output without changing its rectangle.
+    SetShellLayer {
+        /// The placed shell view to move.
+        view: ViewKey,
+        /// The destination layer (`Background`, `Shell`, or `Overlay`).
+        layer: Layer,
+    },
+    /// The window policy toggled the visibility of a shell view, preserving
+    /// its placement and stacking slot while hidden.
+    SetVisible {
+        /// The shell view whose visibility changes.
+        view: ViewKey,
+        /// Whether the shell view is visible in scenes and hit tests.
+        visible: bool,
+    },
     /// The window policy ordered `layer` of `output`: `order` lists its
     /// placed views from the bottom.
     StackingOrder {
@@ -67,7 +143,35 @@ pub enum Input {
         /// The views of the layer from the bottom.
         order: Vec<ViewKey>,
     },
-    /// A client destroyed `view`.
+    /// Configures or clears the trusted reserved rectangle of `output`.
+    SetReservedArea {
+        /// The output whose reserved area is updated.
+        output: OutputKey,
+        /// The new reserved rectangle, or `None` to clear it.
+        rect: Option<Rect>,
+    },
+    /// Adds a new logical output with strictly monotonic key, non-empty size,
+    /// and optional reserved area.
+    AddOutput {
+        /// The new output's key, greater than every output key created so
+        /// far in this tree.
+        output: OutputKey,
+        /// The size of the new output in pixels.
+        size: Size,
+        /// Optional trusted reserved area on the new output.
+        reserved: Option<Rect>,
+    },
+    /// Removes a logical output and migrates surviving non-popup views to
+    /// `migrate_to` (or to the lowest surviving output key when `None`),
+    /// while unplacing transient popups on the removed output.
+    RemoveOutput {
+        /// The live output to remove.
+        output: OutputKey,
+        /// Explicit surviving destination output, or `None` for the lowest
+        /// surviving output key.
+        migrate_to: Option<OutputKey>,
+    },
+    /// A client destroyed `view` (cascade-removing any descendant popups).
     Destroy {
         /// The destroyed view.
         view: ViewKey,
@@ -105,11 +209,9 @@ pub enum Rejection {
     /// The view is not registered: it never was, or it has been destroyed
     /// or its session closed.
     UnknownView,
-    /// No output has this key.
+    /// No live output has this key.
     UnknownOutput,
-    /// The layer does not take views of this kind: application views go
-    /// only into the application layer and the shell's views only into the
-    /// shell layer.
+    /// The layer does not take views of this kind.
     LayerNotAllowed,
     /// The rectangle has a width or a height of 0.
     EmptyRect,
@@ -120,6 +222,46 @@ pub enum Rejection {
     /// the output: it leaves out one of them, names another view, or names
     /// a view twice.
     NotAPermutation,
+    /// A non-trusted placement intersects the output's trusted reserved
+    /// area, or a reserved-area update intersects an already-placed
+    /// non-trusted view.
+    IntersectsReservedArea,
+    /// [`Input::Register`] was called with [`ViewKind::Popup`], which must
+    /// instead be registered with [`Input::RegisterPopup`].
+    MissingParent,
+    /// [`Input::RegisterPopup`] named a parent view that is not registered.
+    UnknownParent,
+    /// [`Input::RegisterPopup`] named a parent view owned by a different
+    /// session.
+    ParentSessionMismatch,
+    /// [`Input::RegisterPopup`] would exceed [`MAX_POPUP_DEPTH`].
+    PopupDepthExceeded,
+    /// A popup cannot be placed while its parent view is unplaced or hidden.
+    ParentNotPlaced,
+    /// A popup cannot be placed on a different output than its parent view.
+    ParentOutputMismatch,
+    /// A popup rectangle violates its parent or root-ancestor bounds
+    /// constraint.
+    OutsideParentBounds,
+    /// A shell-only operation ([`Input::SetShellLayer`] or
+    /// [`Input::SetVisible`]) targeted a non-shell view.
+    RoleNotAllowed,
+    /// [`Input::SetShellLayer`] targeted a shell view that is not currently
+    /// placed.
+    ViewNotPlaced,
+    /// [`Input::AddOutput`] named an output key not strictly greater than
+    /// every output key previously created in this tree.
+    OutputKeyNotGreater,
+    /// [`Input::AddOutput`] would exceed the tree's maximum live output
+    /// count.
+    OutputsFull,
+    /// [`Input::AddOutput`] specified an output with width or height 0.
+    EmptyOutput,
+    /// [`Input::RemoveOutput`] tried to remove the sole remaining output.
+    LastOutputCannotBeRemoved,
+    /// [`Input::RemoveOutput`] specified a migration target equal to the
+    /// removed output or not currently live.
+    InvalidMigrationTarget,
 }
 
 /// Where a view is placed: an output, a layer of it and the pixels it
@@ -141,12 +283,12 @@ pub struct View {
     pub session: SessionKey,
     /// The kind of the view.
     pub kind: ViewKind,
-    /// Where the view is placed, or `None` before its first placement.
+    /// Where the view is placed, or `None` when not placed.
     pub placement: Option<Placement>,
 }
 
-/// A placed view in the scene of an output, as [`ViewTree::scene`] lists
-/// it.
+/// A placed visible view in the scene of an output, as [`ViewTree::scene`]
+/// lists it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Placed {
     /// The view.
@@ -157,58 +299,32 @@ pub struct Placed {
     pub rect: Rect,
 }
 
-/// The view tree of a display server: the outputs, each with its five
-/// layers, the registered views, and the order of the placed views within
-/// each layer of each output.
+/// Internal per-view record including popup parentage and shell visibility.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct ViewEntry {
+    session: SessionKey,
+    kind: ViewKind,
+    parent: Option<ViewKey>,
+    visible: bool,
+    placement: Option<Placement>,
+}
+
+/// The view tree of a display server: the logical outputs, each with its
+/// optional trusted reserved area and five layers, the registered views, and
+/// the order of the placed views within each layer of each output.
 ///
 /// The state changes only through [`step`](ViewTree::step). An input is
 /// checked in full before anything changes, so a rejected input leaves the
 /// tree exactly as it was; since the tree is `Clone` and `Eq`, a test can
 /// compare it with a copy taken before the step.
 ///
-/// The tree holds at most [`Limits::views`] views, and the stacking orders
+/// The tree holds at most [`Limits::views`] views and at most
+/// [`ViewTree::max_outputs`] live logical outputs, and the stacking orders
 /// together hold each placed view once, so no collection grows beyond the
-/// outputs and the limits it was built with; the work of a step is bounded
-/// by them too, whatever the length of a stacking order in the input.
-/// Besides the outputs and limits it was built with, its views, their
-/// placements and the orders, the tree keeps only the greatest view key
-/// registered so far: no counters, no clock and no history.
-///
-/// The checks of each input, in the order in which they give the reason of
-/// a rejection:
-///
-/// - [`Input::Register`]: the key is greater than every view key
-///   registered before in this tree, which also keeps the key of a
-///   destroyed view from coming back
-///   ([`Rejection::ViewKeyNotGreater`]); the session has fewer views than
-///   its quota ([`Rejection::SessionQuotaFull`]); the tree has fewer views
-///   than its limit ([`Rejection::TreeFull`]). A rejected registration
-///   does not count as using its key.
-/// - [`Input::Place`]: the view is registered ([`Rejection::UnknownView`]);
-///   the output exists ([`Rejection::UnknownOutput`]); the layer is the
-///   one of the view's kind ([`Rejection::LayerNotAllowed`]); the
-///   rectangle is not empty ([`Rejection::EmptyRect`]) and lies entirely
-///   inside the output ([`Rejection::OutsideOutput`]). A view placed for
-///   the first time, or moved to another output, goes on top of its layer
-///   there; a view's kind fixes its layer, so a view never moves to
-///   another layer. A view placed again in the same layer of the same
-///   output keeps its place in the stacking order and only takes the new
-///   rectangle.
-/// - [`Input::StackingOrder`]: the output exists
-///   ([`Rejection::UnknownOutput`]); the order is a permutation of the
-///   views placed in that layer of that output
-///   ([`Rejection::NotAPermutation`]). An empty order is the permutation
-///   of an empty layer.
-/// - [`Input::Destroy`]: the view is registered
-///   ([`Rejection::UnknownView`]). The view leaves the tree, and later
-///   inputs about it are rejected as about an unknown view.
-/// - [`Input::CloseSession`]: always accepted. The session's views leave
-///   the tree, placed or not; a session without views changes nothing,
-///   since the tree does not register sessions and the outer layer passes
-///   every session close on. The tree does not remember closed sessions
-///   either, so it accepts a view registered for the key of a session that
-///   has closed: it trusts the outer layer, which never uses the key of a
-///   closed session again within an epoch.
+/// bounds the tree was built with. Besides those bounds, its outputs, views,
+/// placements, visibility, parentage and orders, the tree keeps only the
+/// greatest view key and greatest output key seen so far: no counters, no
+/// clock and no history.
 ///
 /// ```
 /// use kosmo_scene::{
@@ -238,16 +354,21 @@ pub struct Placed {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ViewTree {
     limits: Limits,
-    outputs: Vec<Output>,
-    views: BTreeMap<ViewKey, View>,
+    max_outputs: usize,
+    outputs: BTreeMap<OutputKey, Output>,
+    views: BTreeMap<ViewKey, ViewEntry>,
     /// The greatest view key registered so far.
     last_view: Option<ViewKey>,
+    /// The greatest output key created so far.
+    last_output: OutputKey,
 }
 
-/// An output: its size and the order of the views placed in each layer.
+/// An output: its size, optional trusted reserved area, and the order of the
+/// views placed in each layer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Output {
     size: Size,
+    reserved: Option<Rect>,
     layers: Layers,
 }
 
@@ -287,8 +408,9 @@ impl Layers {
 
 impl ViewTree {
     /// A view tree with the outputs of the sizes in `outputs`, whose keys
-    /// are their positions from 0, all layers empty and no view, or the
-    /// first problem of the arguments in the order of [`ConfigError`]'s
+    /// are their positions from 0, no reserved areas, all layers empty, no
+    /// view, and an output bound of `outputs.len().max(DEFAULT_MAX_OUTPUTS)`,
+    /// or the first problem of the arguments in the order of [`ConfigError`]'s
     /// variants.
     ///
     /// ```
@@ -304,30 +426,92 @@ impl ViewTree {
         if outputs.is_empty() {
             return Err(ConfigError::NoOutput);
         }
-        let mut list = Vec::new();
-        // A slice has fewer than 2^63 elements, so the positions fit.
+        let mut map = BTreeMap::new();
+        let mut last_output = OutputKey::new(0);
+        // A slice has fewer than 2^63 elements, so the positions fit in u64.
         for (size, position) in outputs.iter().zip(0_u64..) {
+            let key = OutputKey::new(position);
             if size.is_empty() {
-                return Err(ConfigError::EmptyOutput(OutputKey::new(position)));
+                return Err(ConfigError::EmptyOutput(key));
             }
-            list.push(Output {
-                size: *size,
-                layers: Layers::default(),
-            });
+            map.insert(
+                key,
+                Output {
+                    size: *size,
+                    reserved: None,
+                    layers: Layers::default(),
+                },
+            );
+            last_output = key;
         }
         if limits.views == 0 || limits.views_per_session == 0 {
             return Err(ConfigError::ZeroLimit);
         }
+        let max_outputs = outputs.len().max(DEFAULT_MAX_OUTPUTS);
         Ok(ViewTree {
             limits,
-            outputs: list,
+            max_outputs,
+            outputs: map,
             views: BTreeMap::new(),
             last_view: None,
+            last_output,
         })
     }
 
-    /// Carries out `input` if it keeps to the rules, which the type's
-    /// documentation lists, and leaves the tree unchanged otherwise.
+    /// A view tree built from explicit [`OutputConfig`] entries (including
+    /// optional per-output reserved areas), `limits`, and an explicit upper
+    /// bound `max_outputs` on simultaneously live logical outputs.
+    pub fn new_with_config(
+        outputs: &[OutputConfig],
+        limits: Limits,
+        max_outputs: usize,
+    ) -> Result<ViewTree, ConfigError> {
+        if outputs.is_empty() {
+            return Err(ConfigError::NoOutput);
+        }
+        let mut map = BTreeMap::new();
+        let mut last_output = OutputKey::new(0);
+        for (cfg, position) in outputs.iter().zip(0_u64..) {
+            let key = OutputKey::new(position);
+            if cfg.size.is_empty() {
+                return Err(ConfigError::EmptyOutput(key));
+            }
+            if let Some(res) = cfg.reserved {
+                if res.is_empty() {
+                    return Err(ConfigError::EmptyReservedArea(key));
+                }
+                if !res.lies_inside(cfg.size) {
+                    return Err(ConfigError::ReservedAreaOutsideOutput(key));
+                }
+            }
+            map.insert(
+                key,
+                Output {
+                    size: cfg.size,
+                    reserved: cfg.reserved,
+                    layers: Layers::default(),
+                },
+            );
+            last_output = key;
+        }
+        if limits.views == 0 || limits.views_per_session == 0 {
+            return Err(ConfigError::ZeroLimit);
+        }
+        if max_outputs < outputs.len() {
+            return Err(ConfigError::OutputsLimitTooSmall);
+        }
+        Ok(ViewTree {
+            limits,
+            max_outputs,
+            outputs: map,
+            views: BTreeMap::new(),
+            last_view: None,
+            last_output,
+        })
+    }
+
+    /// Carries out `input` if it keeps to the rules, and leaves the tree
+    /// unchanged otherwise.
     pub fn step(&mut self, input: Input) -> Outcome {
         let result = match input {
             Input::Register {
@@ -335,6 +519,11 @@ impl ViewTree {
                 session,
                 kind,
             } => self.register(view, session, kind),
+            Input::RegisterPopup {
+                view,
+                session,
+                parent,
+            } => self.register_popup(view, session, parent),
             Input::Place {
                 view,
                 output,
@@ -348,11 +537,20 @@ impl ViewTree {
                     rect,
                 },
             ),
+            Input::SetShellLayer { view, layer } => self.set_shell_layer(view, layer),
+            Input::SetVisible { view, visible } => self.set_visible(view, visible),
             Input::StackingOrder {
                 output,
                 layer,
                 order,
             } => self.reorder(output, layer, order),
+            Input::SetReservedArea { output, rect } => self.set_reserved_area(output, rect),
+            Input::AddOutput {
+                output,
+                size,
+                reserved,
+            } => self.add_output(output, size, reserved),
+            Input::RemoveOutput { output, migrate_to } => self.remove_output(output, migrate_to),
             Input::Destroy { view } => self.destroy(view),
             Input::CloseSession { session } => {
                 self.close_session(session);
@@ -365,19 +563,56 @@ impl ViewTree {
         }
     }
 
-    /// The bounds that the tree was built with.
+    /// The view limits that the tree was built with.
     pub fn limits(&self) -> Limits {
         self.limits
     }
 
-    /// The size of `output`, or `None` when no output has that key.
+    /// The maximum number of live logical outputs allowed at once.
+    pub fn max_outputs(&self) -> usize {
+        self.max_outputs
+    }
+
+    /// The number of currently live logical outputs.
+    pub fn output_count(&self) -> usize {
+        self.outputs.len()
+    }
+
+    /// The keys of all currently live logical outputs in ascending order.
+    pub fn outputs(&self) -> impl DoubleEndedIterator<Item = OutputKey> + '_ {
+        self.outputs.keys().copied()
+    }
+
+    /// The size of `output`, or `None` when no live output has that key.
     pub fn output_size(&self, output: OutputKey) -> Option<Size> {
-        self.output(output).map(|output| output.size)
+        self.outputs.get(&output).map(|out| out.size)
+    }
+
+    /// The configured trusted reserved rectangle of `output`, or `None` when
+    /// no live output has that key or no reserved area is configured on it.
+    pub fn reserved_area(&self, output: OutputKey) -> Option<Rect> {
+        self.outputs.get(&output).and_then(|out| out.reserved)
     }
 
     /// The registered view `view`, or `None` when it is not registered.
     pub fn view(&self, view: ViewKey) -> Option<View> {
-        self.views.get(&view).copied()
+        self.views.get(&view).map(|entry| View {
+            session: entry.session,
+            kind: entry.kind,
+            placement: entry.placement,
+        })
+    }
+
+    /// The parent view of popup `view`, or `None` for non-popup or unknown
+    /// views.
+    pub fn parent(&self, view: ViewKey) -> Option<ViewKey> {
+        self.views.get(&view).and_then(|entry| entry.parent)
+    }
+
+    /// Whether registered view `view` is currently visible, or `None` when it
+    /// is not registered.
+    pub fn is_visible(&self, view: ViewKey) -> Option<bool> {
+        self.views.get(&view).map(|entry| entry.visible)
     }
 
     /// The number of registered views, placed or not.
@@ -393,33 +628,34 @@ impl ViewTree {
             .count()
     }
 
-    /// The views placed in `layer` of `output` from the bottom, or `None`
-    /// when no output has that key.
+    /// The views placed in `layer` of `output` from the bottom (including
+    /// hidden shell views whose stacking slot is preserved), or `None` when
+    /// no live output has that key.
     pub fn stacking_order(&self, output: OutputKey, layer: Layer) -> Option<&[ViewKey]> {
-        self.output(output).map(|output| output.layers.order(layer))
+        self.outputs.get(&output).map(|out| out.layers.order(layer))
     }
 
-    /// The scene of `output` for compositing: its placed views with their
-    /// layers and rectangles, from the bottom, by layer and within a layer
-    /// by the stacking order. Registered views that are not placed are not
-    /// in it, and an unknown output has an empty scene. The same tree
+    /// The scene of `output` for compositing: its visible placed views with
+    /// their layers and rectangles, from the bottom, by layer and within a
+    /// layer by the stacking order. Unplaced views and hidden shell views are
+    /// omitted, and an unknown output has an empty scene. The same tree
     /// always gives the same scene.
     pub fn scene(&self, output: OutputKey) -> impl DoubleEndedIterator<Item = Placed> {
-        self.output(output).into_iter().flat_map(move |output| {
+        self.outputs.get(&output).into_iter().flat_map(move |out| {
             Layer::ALL.into_iter().flat_map(move |layer| {
-                output
-                    .layers
+                out.layers
                     .order(layer)
                     .iter()
-                    .filter_map(move |view| self.placed(*view))
+                    .filter_map(move |view| self.placed_visible(*view))
             })
         })
     }
 
-    /// The view that receives `point` of `output`: the highest placed view
-    /// whose rectangle holds the point, or `None` when no rectangle holds
-    /// it, when the point is outside the output or when no output has that
-    /// key. It reads only rectangles and the order, never pixels.
+    /// The view that receives `point` of `output`: the highest visible placed
+    /// view whose rectangle holds the point, or `None` when no visible
+    /// rectangle holds it, when the point is outside the output or when no
+    /// live output has that key. It reads only rectangles and the order,
+    /// never pixels.
     ///
     /// ```
     /// use kosmo_scene::{Input, Layer, Limits, OutputKey, Point, Rect, SessionKey, Size};
@@ -436,7 +672,7 @@ impl ViewTree {
     /// assert_eq!(tree.hit_test(output, Point::new(150, 100)), None);
     /// ```
     pub fn hit_test(&self, output: OutputKey, point: Point) -> Option<ViewKey> {
-        let size = self.output(output)?.size;
+        let size = self.outputs.get(&output)?.size;
         if !size.contains(point) {
             return None;
         }
@@ -446,13 +682,17 @@ impl ViewTree {
             .map(|placed| placed.view)
     }
 
-    /// Whether `view` is occluded at `point` of its output: whether a view
-    /// placed higher on the same output, in a higher layer or higher in the
-    /// stacking order of its layer, has a rectangle that holds the point.
+    /// Whether `view` is occluded at `point` of its output: whether a visible
+    /// view placed higher on the same output, in a higher layer or higher in
+    /// the stacking order of its layer, has a rectangle that holds the point.
     /// It reads only rectangles and the order, never pixels or opacity.
-    /// `None` when the view is not placed.
+    /// Returns `None` when the view is unknown, not placed, or hidden.
     pub fn is_occluded(&self, view: ViewKey, point: Point) -> Option<bool> {
-        let placement = self.views.get(&view)?.placement?;
+        let entry = self.views.get(&view)?;
+        if !entry.visible {
+            return None;
+        }
+        let placement = entry.placement?;
         let mut above = self
             .scene(placement.output)
             .skip_while(|placed| placed.view != view)
@@ -460,18 +700,12 @@ impl ViewTree {
         Some(above.any(|placed| placed.rect.contains(point)))
     }
 
-    fn output(&self, output: OutputKey) -> Option<&Output> {
-        let position = usize::try_from(output.get()).ok()?;
-        self.outputs.get(position)
-    }
-
-    fn output_mut(&mut self, output: OutputKey) -> Option<&mut Output> {
-        let position = usize::try_from(output.get()).ok()?;
-        self.outputs.get_mut(position)
-    }
-
-    fn placed(&self, view: ViewKey) -> Option<Placed> {
-        let placement = self.views.get(&view)?.placement?;
+    fn placed_visible(&self, view: ViewKey) -> Option<Placed> {
+        let entry = self.views.get(&view)?;
+        if !entry.visible {
+            return None;
+        }
+        let placement = entry.placement?;
         Some(Placed {
             view,
             layer: placement.layer,
@@ -485,6 +719,9 @@ impl ViewTree {
         session: SessionKey,
         kind: ViewKind,
     ) -> Result<(), Rejection> {
+        if kind == ViewKind::Popup {
+            return Err(Rejection::MissingParent);
+        }
         if self.last_view.is_some_and(|last| key <= last) {
             return Err(Rejection::ViewKeyNotGreater);
         }
@@ -496,9 +733,11 @@ impl ViewTree {
         }
         self.views.insert(
             key,
-            View {
+            ViewEntry {
                 session,
                 kind,
+                parent: None,
+                visible: true,
                 placement: None,
             },
         );
@@ -506,35 +745,335 @@ impl ViewTree {
         Ok(())
     }
 
+    fn register_popup(
+        &mut self,
+        key: ViewKey,
+        session: SessionKey,
+        parent: ViewKey,
+    ) -> Result<(), Rejection> {
+        if self.last_view.is_some_and(|last| key <= last) {
+            return Err(Rejection::ViewKeyNotGreater);
+        }
+        let parent_entry = self.views.get(&parent).ok_or(Rejection::UnknownParent)?;
+        if parent_entry.session != session {
+            return Err(Rejection::ParentSessionMismatch);
+        }
+        let depth = self.popup_depth_of(parent) + 1;
+        if depth > MAX_POPUP_DEPTH {
+            return Err(Rejection::PopupDepthExceeded);
+        }
+        if self.session_view_count(session) >= self.limits.views_per_session {
+            return Err(Rejection::SessionQuotaFull);
+        }
+        if self.views.len() >= self.limits.views {
+            return Err(Rejection::TreeFull);
+        }
+        self.views.insert(
+            key,
+            ViewEntry {
+                session,
+                kind: ViewKind::Popup,
+                parent: Some(parent),
+                visible: true,
+                placement: None,
+            },
+        );
+        self.last_view = Some(key);
+        Ok(())
+    }
+
+    /// Returns the popup nesting depth of `key` (0 for a non-popup root view,
+    /// 1 for a direct popup child, and so on). Strictly monotonic view keys
+    /// guarantee the parent chain is acyclic and bounded by `MAX_POPUP_DEPTH`;
+    /// the loop also bounds steps defensively at `MAX_POPUP_DEPTH + 1`.
+    fn popup_depth_of(&self, mut key: ViewKey) -> usize {
+        let mut depth = 0_usize;
+        while depth <= MAX_POPUP_DEPTH
+            && let Some(parent) = self.views.get(&key).and_then(|entry| entry.parent)
+        {
+            depth += 1;
+            key = parent;
+        }
+        depth
+    }
+
+    /// Returns the placement rectangle of the visible root non-popup ancestor
+    /// of `start`, or `None` if any ancestor is missing, unplaced, or hidden.
+    fn root_ancestor_rect(&self, mut current: ViewKey) -> Option<Rect> {
+        for _ in 0..=MAX_POPUP_DEPTH {
+            let entry = self.views.get(&current)?;
+            if let Some(next) = entry.parent {
+                current = next;
+            } else {
+                if !entry.visible {
+                    return None;
+                }
+                return entry.placement.map(|p| p.rect);
+            }
+        }
+        None
+    }
+
+    /// Validates popup placement constraints against the popup's parent and
+    /// root ancestor.
+    fn check_popup_placement(
+        &self,
+        parent_key: ViewKey,
+        output: OutputKey,
+        rect: Rect,
+    ) -> Result<(), Rejection> {
+        let parent_entry = self
+            .views
+            .get(&parent_key)
+            .ok_or(Rejection::UnknownParent)?;
+        if !parent_entry.visible {
+            return Err(Rejection::ParentNotPlaced);
+        }
+        let parent_placement = parent_entry.placement.ok_or(Rejection::ParentNotPlaced)?;
+        if parent_placement.output != output {
+            return Err(Rejection::ParentOutputMismatch);
+        }
+        if parent_entry.kind != ViewKind::Popup {
+            if !rect.lies_inside_rect(parent_placement.rect) {
+                return Err(Rejection::OutsideParentBounds);
+            }
+            return Ok(());
+        }
+        let root_rect = self
+            .root_ancestor_rect(parent_key)
+            .ok_or(Rejection::ParentNotPlaced)?;
+        if !rect.lies_inside_rect(root_rect) || !rect.touches_or_intersects(parent_placement.rect) {
+            return Err(Rejection::OutsideParentBounds);
+        }
+        Ok(())
+    }
+
     fn place(&mut self, key: ViewKey, to: Placement) -> Result<(), Rejection> {
-        let view = self.view(key).ok_or(Rejection::UnknownView)?;
-        let size = self
-            .output_size(to.output)
+        let entry = *self.views.get(&key).ok_or(Rejection::UnknownView)?;
+        let out = self
+            .outputs
+            .get(&to.output)
             .ok_or(Rejection::UnknownOutput)?;
-        if to.layer != view.kind.layer() {
+        if !entry.kind.allows_layer(to.layer) {
             return Err(Rejection::LayerNotAllowed);
         }
         if to.rect.is_empty() {
             return Err(Rejection::EmptyRect);
         }
-        if !to.rect.lies_inside(size) {
+        if !to.rect.lies_inside(out.size) {
             return Err(Rejection::OutsideOutput);
         }
-        // The kind of a view fixes its layer, so only the output can differ;
-        // the layers are compared only to guard against that changing.
-        let stays = view
+        // Layer::Trusted is already excluded by allows_layer above, so every
+        // placement reaching this check is non-trusted.
+        if out
+            .reserved
+            .is_some_and(|reserved| to.rect.intersects(reserved))
+        {
+            return Err(Rejection::IntersectsReservedArea);
+        }
+        if entry.kind == ViewKind::Popup {
+            let parent_key = entry.parent.ok_or(Rejection::MissingParent)?;
+            self.check_popup_placement(parent_key, to.output, to.rect)?;
+        }
+
+        let stays = entry
             .placement
             .is_some_and(|from| from.output == to.output && from.layer == to.layer);
         if !stays {
-            if let Some(from) = view.placement {
+            if let Some(from) = entry.placement {
                 self.leave_order(key, from);
             }
-            if let Some(output) = self.output_mut(to.output) {
-                output.layers.order_mut(to.layer).push(key);
+            if let Some(target_out) = self.outputs.get_mut(&to.output) {
+                target_out.layers.order_mut(to.layer).push(key);
             }
         }
-        if let Some(view) = self.views.get_mut(&key) {
-            view.placement = Some(to);
+        if let Some(slot) = self.views.get_mut(&key) {
+            slot.placement = Some(to);
+        }
+        self.cascade_unplace_invalid_descendants(key);
+        Ok(())
+    }
+
+    fn set_shell_layer(&mut self, key: ViewKey, layer: Layer) -> Result<(), Rejection> {
+        let entry = *self.views.get(&key).ok_or(Rejection::UnknownView)?;
+        if entry.kind != ViewKind::Shell {
+            return Err(Rejection::RoleNotAllowed);
+        }
+        let from = entry.placement.ok_or(Rejection::ViewNotPlaced)?;
+        if !entry.kind.allows_layer(layer) {
+            return Err(Rejection::LayerNotAllowed);
+        }
+        if from.layer == layer {
+            return Ok(());
+        }
+        self.leave_order(key, from);
+        if let Some(out) = self.outputs.get_mut(&from.output) {
+            out.layers.order_mut(layer).push(key);
+        }
+        if let Some(slot) = self.views.get_mut(&key) {
+            slot.placement = Some(Placement {
+                output: from.output,
+                layer,
+                rect: from.rect,
+            });
+        }
+        Ok(())
+    }
+
+    fn set_visible(&mut self, key: ViewKey, visible: bool) -> Result<(), Rejection> {
+        let entry = self.views.get_mut(&key).ok_or(Rejection::UnknownView)?;
+        if entry.kind != ViewKind::Shell {
+            return Err(Rejection::RoleNotAllowed);
+        }
+        entry.visible = visible;
+        if !visible {
+            self.cascade_unplace_invalid_descendants(key);
+        }
+        Ok(())
+    }
+
+    fn set_reserved_area(
+        &mut self,
+        output: OutputKey,
+        rect: Option<Rect>,
+    ) -> Result<(), Rejection> {
+        let out = self.outputs.get(&output).ok_or(Rejection::UnknownOutput)?;
+        if let Some(res) = rect {
+            if res.is_empty() {
+                return Err(Rejection::EmptyRect);
+            }
+            if !res.lies_inside(out.size) {
+                return Err(Rejection::OutsideOutput);
+            }
+            // Check every placed non-trusted view on this output (including
+            // hidden shell views whose placement is preserved) so re-showing
+            // can never expose a view inside the reserved area.
+            for layer in Layer::ALL {
+                if layer == Layer::Trusted {
+                    continue;
+                }
+                for &view_key in out.layers.order(layer) {
+                    if let Some(placement) =
+                        self.views.get(&view_key).and_then(|entry| entry.placement)
+                        && placement.rect.intersects(res)
+                    {
+                        return Err(Rejection::IntersectsReservedArea);
+                    }
+                }
+            }
+        }
+        if let Some(out_mut) = self.outputs.get_mut(&output) {
+            out_mut.reserved = rect;
+        }
+        Ok(())
+    }
+
+    fn add_output(
+        &mut self,
+        output: OutputKey,
+        size: Size,
+        reserved: Option<Rect>,
+    ) -> Result<(), Rejection> {
+        if output <= self.last_output {
+            return Err(Rejection::OutputKeyNotGreater);
+        }
+        if self.outputs.len() >= self.max_outputs {
+            return Err(Rejection::OutputsFull);
+        }
+        if size.is_empty() {
+            return Err(Rejection::EmptyOutput);
+        }
+        if let Some(res) = reserved {
+            if res.is_empty() {
+                return Err(Rejection::EmptyRect);
+            }
+            if !res.lies_inside(size) {
+                return Err(Rejection::OutsideOutput);
+            }
+        }
+        self.outputs.insert(
+            output,
+            Output {
+                size,
+                reserved,
+                layers: Layers::default(),
+            },
+        );
+        self.last_output = output;
+        Ok(())
+    }
+
+    fn remove_output(
+        &mut self,
+        output: OutputKey,
+        migrate_to: Option<OutputKey>,
+    ) -> Result<(), Rejection> {
+        if !self.outputs.contains_key(&output) {
+            return Err(Rejection::UnknownOutput);
+        }
+        if self.outputs.len() <= 1 {
+            return Err(Rejection::LastOutputCannotBeRemoved);
+        }
+        let target = match migrate_to {
+            Some(dst) => {
+                if dst == output || !self.outputs.contains_key(&dst) {
+                    return Err(Rejection::InvalidMigrationTarget);
+                }
+                dst
+            }
+            None => self
+                .outputs
+                .keys()
+                .copied()
+                .find(|&key| key != output)
+                .ok_or(Rejection::LastOutputCannotBeRemoved)?,
+        };
+
+        let Some(removed) = self.outputs.remove(&output) else {
+            return Err(Rejection::UnknownOutput);
+        };
+        let (dest_size, dest_reserved) = match self.outputs.get(&target) {
+            Some(dest) => (dest.size, dest.reserved),
+            None => return Err(Rejection::InvalidMigrationTarget),
+        };
+        let safe = largest_safe_rect(dest_size, dest_reserved);
+
+        for layer in Layer::ALL {
+            for &view_key in removed.layers.order(layer) {
+                let Some(entry) = self.views.get_mut(&view_key) else {
+                    continue;
+                };
+                if entry.kind == ViewKind::Popup {
+                    entry.placement = None;
+                    continue;
+                }
+                let Some(old_placement) = entry.placement else {
+                    continue;
+                };
+                let fits_as_is = old_placement.rect.lies_inside(dest_size)
+                    && !dest_reserved
+                        .is_some_and(|reserved| old_placement.rect.intersects(reserved));
+                let migrated_rect = if fits_as_is {
+                    Some(old_placement.rect)
+                } else {
+                    safe.map(|safe_rect| fit_into_safe(old_placement.rect, safe_rect))
+                };
+                match migrated_rect {
+                    Some(rect) => {
+                        entry.placement = Some(Placement {
+                            output: target,
+                            layer,
+                            rect,
+                        });
+                        if let Some(dest) = self.outputs.get_mut(&target) {
+                            dest.layers.order_mut(layer).push(view_key);
+                        }
+                    }
+                    None => {
+                        entry.placement = None;
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -546,7 +1085,8 @@ impl ViewTree {
         order: Vec<ViewKey>,
     ) -> Result<(), Rejection> {
         let current = self
-            .output_mut(output)
+            .outputs
+            .get_mut(&output)
             .ok_or(Rejection::UnknownOutput)?
             .layers
             .order_mut(layer);
@@ -561,9 +1101,25 @@ impl ViewTree {
     }
 
     fn destroy(&mut self, key: ViewKey) -> Result<(), Rejection> {
-        let view = self.views.remove(&key).ok_or(Rejection::UnknownView)?;
-        if let Some(from) = view.placement {
-            self.leave_order(key, from);
+        if !self.views.contains_key(&key) {
+            return Err(Rejection::UnknownView);
+        }
+        // View keys are strictly monotonic, so every descendant popup has a
+        // greater key than its parent; one ascending pass finds the entire
+        // subtree.
+        let mut doomed = BTreeSet::new();
+        doomed.insert(key);
+        for (&candidate, entry) in &self.views {
+            if entry.parent.is_some_and(|parent| doomed.contains(&parent)) {
+                doomed.insert(candidate);
+            }
+        }
+        for victim in doomed {
+            if let Some(entry) = self.views.remove(&victim)
+                && let Some(from) = entry.placement
+            {
+                self.leave_order(victim, from);
+            }
         }
         Ok(())
     }
@@ -571,7 +1127,7 @@ impl ViewTree {
     fn close_session(&mut self, session: SessionKey) {
         self.views.retain(|_, view| view.session != session);
         let views = &self.views;
-        for output in &mut self.outputs {
+        for output in self.outputs.values_mut() {
             for layer in Layer::ALL {
                 output
                     .layers
@@ -581,9 +1137,42 @@ impl ViewTree {
         }
     }
 
+    /// Unplaces any placed descendant popup of `ancestor` whose placement
+    /// constraints no longer hold. Because view keys are strictly monotonic
+    /// (`parent < child`), one ascending pass handles arbitrary popup depth.
+    fn cascade_unplace_invalid_descendants(&mut self, ancestor: ViewKey) {
+        let mut affected = BTreeSet::new();
+        affected.insert(ancestor);
+        let keys: Vec<ViewKey> = self.views.keys().copied().collect();
+        for key in keys {
+            let Some(entry) = self.views.get(&key) else {
+                continue;
+            };
+            let Some(parent_key) = entry.parent else {
+                continue;
+            };
+            if !affected.contains(&parent_key) {
+                continue;
+            }
+            affected.insert(key);
+            let Some(placement) = entry.placement else {
+                continue;
+            };
+            if self
+                .check_popup_placement(parent_key, placement.output, placement.rect)
+                .is_err()
+            {
+                self.leave_order(key, placement);
+                if let Some(slot) = self.views.get_mut(&key) {
+                    slot.placement = None;
+                }
+            }
+        }
+    }
+
     /// Takes `key` out of the order of the layer it was placed in.
     fn leave_order(&mut self, key: ViewKey, from: Placement) {
-        if let Some(output) = self.output_mut(from.output) {
+        if let Some(output) = self.outputs.get_mut(&from.output) {
             output
                 .layers
                 .order_mut(from.layer)
