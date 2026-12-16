@@ -10,6 +10,10 @@ use crate::budget::SLICE_PX;
 /// An opaque-black premultiplied pixel `[0, 0, 0, 255]`.
 pub(crate) const OPAQUE_BLACK: [u8; 4] = [0, 0, 0, 255];
 
+/// A fully transparent premultiplied pixel `[0, 0, 0, 0]`.
+#[cfg(test)]
+const TRANSPARENT: [u8; 4] = [0, 0, 0, 0];
+
 /// Errors returned when constructing, wrapping or converting a [`FrameBuffer`],
 /// or managing [`PrivateCopies`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -93,15 +97,22 @@ impl FrameBuffer {
     /// [`PixelFormat::Rgba8Premul`] buffer filled with opaque black
     /// `[0, 0, 0, 255]`.
     pub fn new_opaque_black(width: u32, height: u32) -> Result<Self, FrameError> {
+        let mut buffer = Self::new_transparent(width, height)?;
+        buffer.fill(OPAQUE_BLACK);
+        Ok(buffer)
+    }
+
+    /// Allocates a tightly packed `width` by `height`
+    /// [`PixelFormat::Rgba8Premul`] buffer filled with fully transparent
+    /// `[0, 0, 0, 0]`.
+    pub fn new_transparent(width: u32, height: u32) -> Result<Self, FrameError> {
         let stride = width
             .checked_mul(PixelFormat::Rgba8Premul.bytes_per_pixel())
             .ok_or(FrameError::InvalidBuffer(
                 kosmo_types::BufferError::TooManyBytes,
             ))?;
         let desc = BufferDesc::new(width, height, stride, PixelFormat::Rgba8Premul)?;
-        let mut buffer = Self::new(desc)?;
-        buffer.fill(OPAQUE_BLACK);
-        Ok(buffer)
+        Self::new(desc)
     }
 
     /// Wraps existing [`PixelFormat::Rgba8Premul`] bytes matching `desc`.
@@ -227,8 +238,12 @@ pub(crate) fn validate_damage(desc: BufferDesc, damage: &Damage) -> Result<(), F
 /// Stores one private [`PixelFormat::Rgba8Premul`] backing buffer per live
 /// view.
 ///
-/// Newly allocated views start filled with opaque black (`[0, 0, 0, 255]`).
-/// Client commits are sealed into these private copies via
+/// Newly allocated application views start filled with opaque black
+/// (`[0, 0, 0, 255]`) via [`PrivateCopies::allocate`], while translucent roles
+/// (such as pop-ups, dialogs, overlays and shell surfaces) start filled with
+/// fully transparent pixels (`[0, 0, 0, 0]`) via
+/// [`PrivateCopies::allocate_transparent`] so uncommitted margins do not show
+/// black blocks. Client commits are sealed into these private copies via
 /// [`kosmo_surface::copy_rows`] or [`kosmo_surface::copy_rect_rows`], aligned
 /// at the top-left corner `(0, 0)` and clipped to the view's dimensions.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -255,6 +270,46 @@ impl PrivateCopies {
         let buffer = FrameBuffer::new_opaque_black(width, height)?;
         self.views.insert(view.into(), buffer);
         Ok(())
+    }
+
+    /// Allocates or reallocates a fully transparent (`[0, 0, 0, 0]`) private
+    /// copy for `view` with logical dimensions `width` by `height`.
+    ///
+    /// Intended for translucent surface roles (pop-ups, dialogs, overlays and
+    /// shell surfaces) so pixels outside a first or partial commit remain
+    /// transparent instead of showing opaque black.
+    pub fn allocate_transparent(
+        &mut self,
+        view: impl Into<ViewId>,
+        width: u32,
+        height: u32,
+    ) -> Result<(), FrameError> {
+        let buffer = FrameBuffer::new_transparent(width, height)?;
+        self.views.insert(view.into(), buffer);
+        Ok(())
+    }
+
+    /// Allocates a private copy for `view` initialized according to `kind`:
+    /// opaque black (`[0, 0, 0, 255]`) for [`kosmo_scene::ViewKind::Application`]
+    /// and fully transparent (`[0, 0, 0, 0]`) for
+    /// [`kosmo_scene::ViewKind::Popup`] and [`kosmo_scene::ViewKind::Shell`].
+    ///
+    /// Translucent dialog surfaces backed by [`kosmo_scene::ViewKind::Application`]
+    /// must call [`PrivateCopies::allocate_transparent`] explicitly rather than
+    /// this helper.
+    pub fn allocate_for_kind(
+        &mut self,
+        view: impl Into<ViewId>,
+        kind: kosmo_scene::ViewKind,
+        width: u32,
+        height: u32,
+    ) -> Result<(), FrameError> {
+        match kind {
+            kosmo_scene::ViewKind::Application => self.allocate(view, width, height),
+            kosmo_scene::ViewKind::Popup | kosmo_scene::ViewKind::Shell => {
+                self.allocate_transparent(view, width, height)
+            }
+        }
     }
 
     /// Inserts a pre-built [`FrameBuffer`] as `view`'s private copy.
@@ -484,6 +539,104 @@ impl CopySliceCursor {
             Ok(CopySliceOutcome::InProgress {
                 pixels_copied: copied,
             })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kosmo_scene::ViewKind;
+
+    use super::*;
+
+    #[test]
+    fn transparent_private_copy_preserves_transparent_uncommitted_margin() {
+        let mut copies = PrivateCopies::new();
+        let app = ViewId::new(1);
+        let popup = ViewId::new(2);
+        let shell = ViewId::new(3);
+
+        copies
+            .allocate_for_kind(app, ViewKind::Application, 4, 4)
+            .unwrap();
+        copies
+            .allocate_for_kind(popup, ViewKind::Popup, 4, 4)
+            .unwrap();
+        copies
+            .allocate_for_kind(shell, ViewKind::Shell, 4, 4)
+            .unwrap();
+
+        assert_eq!(copies.get(app).unwrap().pixel_or_black(0, 0), OPAQUE_BLACK);
+        assert_eq!(copies.get(popup).unwrap().pixel_or_black(0, 0), TRANSPARENT);
+        assert_eq!(copies.get(shell).unwrap().pixel_or_black(3, 3), TRANSPARENT);
+
+        // Partial commit (2x2) into 4x4 transparent popup leaves the margin
+        // fully transparent `[0, 0, 0, 0]`.
+        let src_desc = BufferDesc::new(2, 2, 8, PixelFormat::Rgba8Premul).unwrap();
+        let src = [100_u8, 40, 20, 160].repeat(4);
+        let mut damage = Damage::new(src_desc);
+        damage.add(0, 0, 2, 2);
+        copies.seal_commit(popup, src_desc, &src, &damage).unwrap();
+
+        let buf = copies.get(popup).unwrap();
+        assert_eq!(buf.pixel_or_black(1, 1), [100, 40, 20, 160]);
+        assert_eq!(buf.pixel_or_black(2, 0), TRANSPARENT);
+        assert_eq!(buf.pixel_or_black(0, 2), TRANSPARENT);
+        assert_eq!(buf.pixel_or_black(3, 3), TRANSPARENT);
+    }
+
+    #[test]
+    fn transparent_allocation_validates_bounds_and_resets_existing_copy() {
+        assert_eq!(
+            FrameBuffer::new_transparent(0, 4),
+            Err(FrameError::InvalidBuffer(kosmo_types::BufferError::Empty))
+        );
+        assert_eq!(
+            FrameBuffer::new_transparent(4, 0),
+            Err(FrameError::InvalidBuffer(kosmo_types::BufferError::Empty))
+        );
+        assert_eq!(
+            FrameBuffer::new_transparent(u32::MAX, 1),
+            Err(FrameError::InvalidBuffer(
+                kosmo_types::BufferError::TooManyBytes
+            ))
+        );
+
+        let mut copies = PrivateCopies::new();
+        let popup = ViewId::new(9);
+        copies.allocate_transparent(popup, 4, 4).unwrap();
+        let src_desc = BufferDesc::new(4, 4, 16, PixelFormat::Rgba8Premul).unwrap();
+        let src = [80_u8, 120, 160, 200].repeat(16);
+        let mut damage = Damage::new(src_desc);
+        damage.add(0, 0, 4, 4);
+        copies.seal_commit(popup, src_desc, &src, &damage).unwrap();
+        assert_eq!(
+            copies.get(popup).unwrap().pixel_or_black(2, 2),
+            [80, 120, 160, 200]
+        );
+
+        // Failed transparent reallocations leave the existing copy untouched.
+        assert_eq!(
+            copies.allocate_transparent(popup, 0, 4),
+            Err(FrameError::InvalidBuffer(kosmo_types::BufferError::Empty))
+        );
+        assert_eq!(
+            copies.allocate_transparent(popup, u32::MAX, 1),
+            Err(FrameError::InvalidBuffer(
+                kosmo_types::BufferError::TooManyBytes
+            ))
+        );
+        assert_eq!(
+            copies.get(popup).unwrap().pixel_or_black(2, 2),
+            [80, 120, 160, 200]
+        );
+
+        // Successful reallocation resets every pixel back to transparent.
+        copies.allocate_transparent(popup, 4, 4).unwrap();
+        for y in 0..4 {
+            for x in 0..4 {
+                assert_eq!(copies.get(popup).unwrap().pixel_or_black(x, y), TRANSPARENT);
+            }
         }
     }
 }

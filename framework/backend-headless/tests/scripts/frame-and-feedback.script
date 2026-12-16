@@ -1,0 +1,11 @@
+kosmo-script 1 surface 64x48 rgba8-premul
+checkpoint
+request-frame 1
+request-frame 1
+checkpoint
+time 16666667
+request-frame 1
+checkpoint
+at 20000000 press 7:4 char:a mods=0000
+feedback discarded 1 seq=99
+checkpoint

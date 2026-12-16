@@ -161,7 +161,7 @@ stack parley without system fonts, the shaping and line breaking of
 paragraphs into glyph runs of display lists and the glyph cache of their
 coverage masks, `kosmo-platform`, the [platform
 interface](docs/features/framework/platform-interface.md) through which the
-framework reaches surfaces, input, its clock, resources and the
+framework reaches surfaces, input, the clipboard, its clock, resources and the
 accessibility tree, with AccessKit re-exported, `kosmo-client`, the exported
 [display client and host transport](docs/features/display/client.md) library
 with `ClientTransport`, `ChannelTransport`, `HostClientTransport`,
@@ -193,10 +193,12 @@ backend `kosmo-backend-headless`, which implements
 the platform interface without threads or a display, with a clock and input
 that only its driver gives it, the
 [display server backend](docs/features/framework/display-backend.md)
-`kosmo-backend-display`, which implements all nine traits of the platform
+`kosmo-backend-display`, which implements all ten traits of the platform
 interface over `kosmo-client`, `kosmo-testkit`, test support with the
-conformance suite of the platform interface, which both the headless and
-display server backends pass, with the runner of
+26-requirement conformance suite of the platform interface (passed in full by
+the headless backend, with 19 requirements — 1 to 16, 23, 24 and 26 — passed by
+the display server backend via `check_with_support` and
+`run_subset_with_support`), with the runner of
 [event scripts](docs/features/framework/platform-interface.md#event-scripts),
 which drives the framework on the headless backend and writes view model
 records, display lists and pixel digests at each checkpoint, with the digests
@@ -271,9 +273,10 @@ Scratchpad, of the framework core, with its layout tree and pixel
 goldens, of the basic controls, with their layout tree and pixel goldens,
 of the math controls, with the event scripts and pixel goldens of the
 formula editing control and the pixel goldens of the result view,
-of the headless backend with its test hooks, the conformance
-suite, the shell and the script runner, of the display server backend with its
-test hooks, the conformance suite and cross-process step-mode tests, of the
+of the headless backend with its test hooks, the 26-requirement conformance
+suite, clipboard tests, the shell and the extended script runner, of the
+display server backend with its test hooks, its 19-requirement conformance
+subset, unsupported-placeholder tests and cross-process step-mode tests, of the
 event scripts, the pixel
 digests and the call probes of the test support, of the facade, of the
 display protocol codec, with its round-trip, negotiation, error-code,
@@ -285,7 +288,8 @@ its generated input sequences and its bounded exhaustive test, which
 compares its frozen vectors byte for byte, of the surface and buffer
 lifecycle, with its transition, sealing and quota tests and its bounded
 exhaustive test, which compares its frozen vectors byte for byte, of software
-compositing, with its ten pixel goldens, 1,000-seed damage-versus-full check,
+compositing, with its thirteen pixel goldens, transparent private backing
+copies, 1,000-seed damage-versus-full check,
 copy-on-latch sealing and frame-budget tests, of the window policy module
 with its fullscreen layout, switching, focus fallback and no-op policy tests, of
 the display server assembly,

@@ -1333,8 +1333,8 @@ Timers:
   by the display server's trusted core, as
   [epoch and focus generation](#epoch-and-focus-generation) describes; the
   framework carries them in the outer layer of platform events.
-- A region level of focus generation is added by the first code that moves focus
-  within the framework (planned for 0.2). `RegionGen(u64)` only increases and
+- A region level of focus generation tracks focus moves within the framework.
+  `RegionGen(u64)` only increases and
   never wraps; a focus change that would pass `u64::MAX` is rejected.
   `kosmo-ui::focus::FocusTable` combines `(Epoch, FocusGen, RegionGen)` into the
   effective focus stamp and counts region-generation drops under
@@ -1399,38 +1399,37 @@ insertion binding:
 
 ### Platform interface
 
-The platform interface is in `kosmo-platform` (layer F0). In the first release
-(0.1) it has nine traits: the root trait `Platform` has `EventSource`, `Clock`,
-`SurfacePort`, `Presenter`, `Capabilities`, `ResourceProvider` and
-`AccessibilitySink` as supertraits and adds only `shutdown`, and
-`PlatformTestHooks` has `Platform` as its supertrait. Release 0.2 extends the
-interface compatibly (planned) by adding `ClipboardPort` as a supertrait of
-`Platform`, adding `Presenter::request_frame`, and extending the
-`#[non_exhaustive]` enums `PlatformEvent`, `SurfaceRole` and `FaultPort`. A
-backend is one value. `run` is generic over `P: Platform`, and the conformance
-suite and the script runner over `P: PlatformTestHooks`. Backends implement the
-interface and never extend it; their constructors and inherent methods are only
-for whoever builds them.
+The platform interface is in `kosmo-platform` (layer F0). It has ten traits:
+the root trait `Platform` has `EventSource`, `Clock`, `SurfacePort`,
+`Presenter`, `Capabilities`, `ResourceProvider`, `AccessibilitySink` and
+`ClipboardPort` as supertraits and adds only `shutdown`, and
+`PlatformTestHooks` has `Platform` as its supertrait. Release 0.2 extended the
+0.1 interface compatibly by adding `ClipboardPort`, adding
+`Presenter::request_frame`, and extending the `#[non_exhaustive]` enums
+`PlatformEvent`, `SurfaceRole` and `FaultPort`. A backend is one value. `run`
+is generic over `P: Platform`, and the conformance suite and the script runner
+over `P: PlatformTestHooks`. Backends implement the interface and never extend
+it; their constructors and inherent methods are only for whoever builds them.
 
 | Trait | Methods (sketch) | Used by |
 | --- | --- | --- |
 | `Platform` | `shutdown(&mut self) -> Result<(), PlatformError>` | `run` and drivers |
 | `EventSource` | `wait(&mut self, deadline: Option<MonoTime>, out: &mut Vec<PlatformEvent>) -> Result<WaitEnd, PlatformError>` | `run` and the single-round entry, once per round |
 | `Clock` | `now(&self) -> MonoTime` | `run` and the single-round entry, once per round |
-| `SurfacePort` | `create_surface(&mut self, req: SurfaceRequest) -> Result<SurfaceId, PlatformError>`; `destroy_surface(&mut self, s: SurfaceId) -> Result<(), PlatformError>` | The application skeleton, which creates the main surface (and in 0.2 auxiliary surfaces) and destroys them before `shutdown` |
-| `Presenter` | `buffer(&mut self, s: SurfaceId) -> Result<PixelBufferMut<'_>, PlatformError>`; `present(&mut self, s: SurfaceId, damage: &[DamageRect]) -> Result<(), PlatformError>`; planned for 0.2: `request_frame(&mut self, s: SurfaceId) -> Result<(), PlatformError>` | `run`, for presentation and frame pacing |
-| `ClipboardPort` (planned for 0.2) | `set_clipboard(&mut self, surface: SurfaceId, snapshot: ClipboardSnapshot) -> Result<(), PlatformError>`; `get_clipboard(&mut self, surface: SurfaceId, wanted_type: &str) -> Result<Option<ClipboardData>, PlatformError>` | `run` and applications, for eager-snapshot clipboard copy and paste |
+| `SurfacePort` | `create_surface(&mut self, req: SurfaceRequest) -> Result<SurfaceId, PlatformError>`; `destroy_surface(&mut self, s: SurfaceId) -> Result<(), PlatformError>` | The application skeleton, which creates main and auxiliary surfaces and destroys them before `shutdown` |
+| `Presenter` | `buffer(&mut self, s: SurfaceId) -> Result<PixelBufferMut<'_>, PlatformError>`; `present(&mut self, s: SurfaceId, damage: &[DamageRect]) -> Result<(), PlatformError>`; `request_frame(&mut self, s: SurfaceId) -> Result<(), PlatformError>` | `run`, for presentation (frame pacing in `run` planned) |
+| `ClipboardPort` | `set_clipboard(&mut self, surface: SurfaceId, snapshot: ClipboardSnapshot) -> Result<(), PlatformError>`; `get_clipboard(&mut self, surface: SurfaceId, wanted_type: &str) -> Result<Option<ClipboardData>, PlatformError>` | `run` and applications, for eager-snapshot clipboard copy and paste (planned) |
 | `Capabilities` | `caps(&self) -> PlatformCaps`, which reports only the accepted pixel formats and the output size | The application skeleton, which chooses the buffer format and the initial size |
 | `ResourceProvider` | `resource(&self, id: ResourceId) -> Result<&[u8], PlatformError>` | `run`, which obtains the two fonts before the first round |
 | `AccessibilitySink` | `update(&mut self, surface: SurfaceId, update: TreeUpdate) -> Result<(), PlatformError>` | `run`, after the accessibility pass |
 | `PlatformTestHooks` | Test builds only: `inject(&mut self, e: PlatformEvent) -> Result<(), PlatformError>`, `advance_to`, `read_back`, `inject_fault`, `a11y_tree` | The conformance suite, the script runner and accessibility queries |
 
-- In the first release `EventSource` returns `Key { surface, stamp, event }`, a
-  delivered key event with its focus stamp `FocusStamp` (the epoch and the focus
+- `EventSource` returns `Key { surface, stamp, event }`, a
+  delivered key event with its focus stamp `Stamp` (the epoch and the focus
   generation); `FocusIn` and `FocusOut` with their stamps;
-  `Configure { surface, size }`; and `Released { surface }` when a presented
-  buffer is given back. The event enum is `#[non_exhaustive]`. Release 0.2 adds
-  five planned `PlatformEvent` variants:
+  `Configure { surface, size }`; `Released { surface }` when a presented
+  buffer is given back; and five extended `PlatformEvent` variants (in the
+  `#[non_exhaustive]` enum):
   - `Frame { surface, hint: FrameHint }`, where
     `FrameHint { target_time: MonoTime, interval_ns: u64 }` (`Copy, Eq`) paces
     drawing after `Presenter::request_frame` (which validates a live surface
@@ -1450,15 +1449,15 @@ for whoever builds them.
   and events carry no trace number on the platform interface. A wait ends with
   `Events`, `Deadline` or `Idle`; only a backend that never blocks returns
   `Idle`.
-- `ClipboardPort` (planned for 0.2) uses immutable value snapshots
+- `ClipboardPort` uses immutable value snapshots
   (`ClipboardSnapshot` and `ClipboardData`) matching the display server's
-  eager-snapshot clipboard model, gated on the focused surface and a fresh
-  input stamp, with fixed bounds `MAX_CLIPBOARD_BYTES = 4_096`,
-  `MAX_CLIPBOARD_TYPES = 8` and `MAX_CLIPBOARD_TYPE_LEN = 64`. Requests above
-  those bounds return `Exhausted` without changing clipboard state; empty or
-  invalid MIME type strings return `InvalidArgument`; a destroyed surface
-  returns `StaleHandle`; non-focused surfaces are rejected; and an empty
-  clipboard or unmatched MIME type returns `Ok(None)`.
+  eager-snapshot clipboard model, gated on the focused surface, with fixed
+  bounds `MAX_CLIPBOARD_BYTES = 4_096`, `MAX_CLIPBOARD_TYPES = 8` and
+  `MAX_CLIPBOARD_TYPE_LEN = 64`. Requests above those bounds return
+  `Exhausted` without changing clipboard state; empty, duplicate or invalid
+  MIME type strings return `InvalidArgument`; a destroyed surface returns
+  `StaleHandle`; non-focused surfaces are rejected; and an empty clipboard or
+  unmatched MIME type returns `Ok(None)`.
 - A buffer is `PixelBufferMut { desc: BufferDesc, bytes: &mut [u8] }`, which
   borrows `&mut self`, so the type ensures that nothing writes to it after
   presentation. A presented buffer that has not been released is not handed out
@@ -1471,15 +1470,15 @@ for whoever builds them.
   exit: when `wait` returns `Disconnected`, `run` calls `shutdown` and returns.
 - The interface allows several surfaces. The enum of surface roles is
   `#[non_exhaustive]`, and events, `Presenter` and `AccessibilitySink` name a
-  surface by its `SurfaceId`. In 0.1 `SurfaceRole` has `Main` and
-  `MAX_SURFACES` is 4; release 0.2 extends `SurfaceRole` (planned) with
+  surface by its `SurfaceId`. `SurfaceRole` supports `Main`,
   `Popup { parent: SurfaceId, anchor: DamageRect }`,
-  `Dialog { parent: Option<SurfaceId>, modal: bool }` and `Overlay`, validates
+  `Dialog { parent: Option<SurfaceId>, modal: bool }` (forbidding an `Overlay`
+  parent or any ancestor chain containing an `Overlay`) and `Overlay`, validates
   live `parent` handles (`StaleHandle`) and valid anchor rectangles
-  (`InvalidArgument`), and raises `MAX_SURFACES` from 4 to 8 (with creation
-  above 8 returning `Exhausted`).
+  (`InvalidArgument`), and caps concurrent surfaces at `MAX_SURFACES = 8` (with
+  creation above 8 returning `Exhausted`).
 - The number of events returned by one wait, of rectangles in one
-  presentation, of surfaces, of clipboard bytes and types (in 0.2), of queued
+  presentation, of surfaces, of clipboard bytes and types, of queued
   injected events and of accessibility nodes per surface is bounded, with the
   values that [bounds](features/framework/platform-interface.md#bounds) lists.
   Events beyond the bound wait for the next wait; any other operation beyond a
@@ -1501,23 +1500,26 @@ for whoever builds them.
   back. A driver that builds the headless backend may use its inherent methods.
   `read_back` returns the last presented buffer with its description, and
   `kosmo-testkit` computes its digest. `inject_fault` injects platform failures
-  such as a missing resource—extended in 0.2 (planned) with `FaultPort` variants
-  `RequestFrame`, `SetClipboard` and `GetClipboard` on both backends—and
-  `a11y_tree` returns the tree that the backend kept. In 0.2 `inject` also
-  accepts `Frame`, `PresentationFeedback`, `SurfaceLost` and `CapsChanged` so
-  headless scripts drive frame pacing, output changes and surface rebuilds
-  deterministically.
+  such as a missing resource—including `FaultPort` variants `RequestFrame`,
+  `SetClipboard` and `GetClipboard` on both backends—and `a11y_tree` returns
+  the tree that the backend kept. `inject` also accepts `Frame`,
+  `PresentationFeedback`, `SurfaceClosed`, `SurfaceLost` and `CapsChanged` so
+  headless scripts drive frame pacing, auxiliary roles, output changes and
+  surface rebuilds deterministically.
 - `kosmo-platform` and both backends read no files and are core libraries; they
   have `#![forbid(unsafe_code)]` and are not pure core. `kosmo-testkit` reads
   script files and is a boundary crate for files.
-- In 0.2 rollout, `kosmo-backend-headless` implements all six platform interface
-  extensions and their conformance tests up front, while `kosmo-backend-display`
-  initially returns distinguishable `PlatformError::Unsupported` responses for
-  extensions whose protocol bridge is not yet wired, tracking each placeholder
-  on an unsupported list until the corresponding vertical slice replaces it and
-  the list reaches zero entries. Text input, lifecycle and memory pressure stay
-  out of the 0.1 and 0.2 platform interface; adding a trait, a method or an
-  event kind is a design change.
+- `kosmo-backend-headless` implements all ten traits and passes all 26
+  conformance requirements (`1..=26`), while `kosmo-backend-display` passes 19
+  requirements (`1..=16`, `23`, `24` and `26`) and 19 single-defect wrappers
+  (`defect_01`–`16`, `23`, `24`, `26`) via `check_with_support` and
+  `run_subset_with_support` under `DISPLAY_SUPPORT` (all three capability flags
+  `false`), returning `PlatformError::Unsupported` without mutating state for
+  extensions whose server protocol bridge is not yet attached and tracking each
+  placeholder until the corresponding vertical slice replaces it and the list
+  reaches zero entries. Text input, lifecycle and memory pressure stay out of
+  the 0.1 and 0.2 platform interface; adding a trait, a method or an event kind
+  is a design change.
 
 ### Headless backend and scripts
 
@@ -1566,6 +1568,10 @@ text format, which is fixed with the runner:
 - time lines, which advance the virtual clock and only increase it, as the time
   of a key line also does;
 - focus lines, only in scripts run through the framework alone;
+- frame-request (`request-frame`), presentation-feedback (`feedback`), surface
+  lifecycle (`surface`), and capability-update (`caps`) lines for framework
+  scripts exercising frame pacing, auxiliary roles, surface loss/rebuild and
+  output changes;
 - checkpoint lines, which run the framework until it is idle and write the three
   records.
 
@@ -1611,16 +1617,14 @@ Scripts hold input only:
 - It may depend on the provisional protocol crate and on `kosmo-client`, never
   on the server crates of `display/`.
 - Reconnection, frame events, clipboard, pop-ups, logical output updates,
-  lifecycle and a transport on krepi are not part of the first release. Release
-  0.2 (planned) wires frame events and presentation feedback (`FrameCredit`,
-  `PresentationFeedback`), eager-snapshot clipboard (`Clipboard`), auxiliary
-  surface roles (`Popup`, `AppView` v2 `Dialog`, `Overlay`), logical output
-  changes (`Output` → `CapsChanged`) and client reconnection (`Session` v2
-  `Lost` → `SurfaceLost`, constructed through a reconnect factory closure
-  outside `ClientTransport`) incrementally over `kosmo-client`, returning
-  distinguishable `PlatformError::Unsupported` while an extension is not yet
-  attached. The shell extension's events do not pass through this backend:
-  `kosmo-client` hands them to a receiver that the shell registers, as [shell
+  lifecycle and a transport on krepi are not part of the first release.
+  `DisplayBackend` implements all ten traits of `kosmo-platform` and currently
+  returns `PlatformError::Unsupported` without mutating state for extensions
+  whose server protocol bridges (`FrameCredit`, `PresentationFeedback`,
+  `Clipboard`, `Popup`/`Dialog`/`Overlay` roles, dynamic `Output` updates and
+  `Session` reconnection) are wired incrementally in downstream slices. The
+  shell extension's events do not pass through this backend: `kosmo-client`
+  hands them to a receiver that the shell registers, as [shell
   extension](#shell-extension) describes.
 
 ### Accessibility
@@ -1935,25 +1939,25 @@ and uses integer arithmetic only:
 - a 5-bit or 6-bit component `v` becomes 8 bits as `(v * 255 + m / 2) / m`,
   where `m` is 31 or 63.
 
-Release 0.2 (planned) enables `Rgba8Premul` (already present as wire code 1,
-keeping `PixelFormat` at four variants with zero new enum values) as the
-canonical alpha-capable format for translucent client buffers, `kosmo-render`
-CPU rasterization (`u8_pipeline`) and `kosmo-compositor` private copies and
-framebuffers, while keeping `Argb8888Premul` for scan-out and hardware-plane
-conversion:
+Release 0.2 enables `Rgba8Premul` (wire code 1, keeping `PixelFormat` at four
+variants with zero new enum values) as the canonical alpha-capable format for
+translucent client buffers, `kosmo-render` CPU rasterization (`u8_pipeline`)
+and `kosmo-compositor` private copies and framebuffers, while keeping
+`Argb8888Premul` for scan-out and hardware-plane conversion:
 
 - **Compositing blend.** Inside each damage rectangle, `kosmo-compositor` blends
   premultiplied `Rgba8Premul` surfaces bottom to top with exact integer
   Porter-Duff Source-Over (`blend_source_over`): `src[3] == 255` takes `src`,
   `src[3] == 0` takes `dst`, and intermediate alpha computes
   `src[c].saturating_add(((dst[c] as u16 * (255 - src[3]) as u16 + 127) / 255) as u8)`.
-- **Alpha goldens and 0.1 stability.** New alpha conversion, translucent
-  rasterization and multi-surface compositing goldens are generated exclusively
-  by the explicit `cargo xtask golden` command under the CPU rasterizer (16-byte
-  little-endian `BufferDesc` header followed by raw pixel bytes, without image
-  encoding) and verified with zero-tolerance SHA-256 comparison via
-  `cargo xtask golden --verify` (matching byte-for-byte between local runs and
-  CI). Every 0.1 opaque-path golden remains byte-for-byte unchanged.
+- **Alpha goldens and 0.1 stability.** Five alpha/conversion goldens in
+  `kosmo-render` and three translucent/multi-role/round-trip goldens in
+  `kosmo-compositor` are generated exclusively by `cargo xtask golden` under the
+  CPU rasterizer (16-byte little-endian `BufferDesc` header followed by raw
+  pixel bytes, without image encoding) and verified with zero-tolerance SHA-256
+  comparison via `cargo xtask golden --verify` (matching byte-for-byte between
+  local runs and CI). Every 0.1 opaque-path golden remains byte-for-byte
+  unchanged.
 
 ### Numeric representation
 
@@ -3299,10 +3303,12 @@ Private copies:
    what lies beyond the view is clipped. Parts of the view that the buffer does
    not cover keep the private copy's previous pixels; an uncommitted `Main` or
    `AppView` private copy initializes to opaque black, `Rgba8Premul`
-   `(0, 0, 0, 255)`, whereas translucent roles (`Popup`, `Dialog`, `Overlay` and
-   `ShellSurface`, planned for 0.2) initialize to fully transparent
+   `(0, 0, 0, 255)`, whereas translucent roles initialize to fully transparent
    `(0, 0, 0, 0)` until their first commit so unpainted transparent margins
-   never appear as black blocks. This is no protocol error.
+   never appear as black blocks (`kosmo-compositor` provides
+   `PrivateCopies::allocate_transparent` and `allocate_for_kind`, while
+   `kosmo-server` integration for `ShellSurface` and future `Popup`, `Dialog`
+   and `Overlay` views remains planned). This is no protocol error.
 4. **Quota.** The bytes of a private copy count toward the session's quota of
    buffer bytes from `CreateAppView`, which otherwise fails with `QuotaExceeded`
    for buffer bytes, until the view is destroyed; `kosmo-surface` counts them.

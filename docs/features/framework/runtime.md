@@ -456,21 +456,36 @@ the first view tree has been applied reaches no control, and a region's root
 that a later view creates is not told that its surface already holds focus.
 
 For each surface the runtime records the stamp, the epoch and focus
-generation, of its latest `Event::FocusIn`, and whether it holds focus;
-`Event::FocusOut` with that stamp ends the holding, and a focus out with
-another stamp is ignored. A key event is checked once, in one place, before
+generation, of its latest `Event::FocusIn`, whether it holds focus, and its
+monotonic, non-wrapping region focus generation `RegionGen` (starting at
+`RegionGen::INITIAL`, `0`). The effective triple returned by
+`Runtime::effective_focus` combines `(Epoch, FocusGen, RegionGen)`,
+`Event::FocusOut` with the current stamp ends the holding (a focus
+out with another stamp is ignored), and `Event::SurfaceLost { surface,
+new_epoch }` clears the surface's focus and records `new_epoch` so keys from
+older epochs are dropped. `Context::advance_region_focus()` increments the
+associated surface's `RegionGen` by 1 (returning `false` at `u64::MAX` without
+wrapping or when no associated surface exists); every buffered key event taken
+at the start of a round carries the `RegionGen` current at round entry, so
+advancing region focus during a round causes all remaining buffered key events
+for that surface in the same round to be dropped as
+`Dropped::RegionGeneration`. A key event is checked once, in one place, before
 dispatch, and is dropped with its reason when:
 
 | Reason in the record | When |
 | --- | --- |
-| `epoch` | its epoch differs from the epoch of the surface's latest focus in |
+| `epoch` | its epoch differs from the epoch of the surface's latest focus in or surface loss |
 | `generation` | its focus generation differs from that of the latest focus in |
+| `region-generation` | its region focus generation differs from the surface's current `RegionGen` |
 | `no-focus` | its surface does not hold focus |
 
-So a key of an earlier focus generation never reaches the new view.
-`Runtime::counts` gives the number of drops for each reason, and
-`Runtime::focus` the recorded stamp of a surface and whether it holds focus,
-which a driver that injects key events gives them.
+So a key of an earlier epoch, focus generation or region focus generation never
+reaches the new view or region. `Runtime::counts` gives the number of drops for
+each reason (`dropped_epoch`, `dropped_generation`,
+`dropped_region_generation`, `dropped_no_focus`), `Runtime::focus` gives the
+recorded stamp of a surface and whether it holds focus, and
+`Runtime::region_gen` and `Runtime::effective_focus` expose the current region
+generation and combined stamp.
 
 ## Dispatch
 
@@ -643,8 +658,11 @@ fonts again. Then each round:
    and, when the size changes or it drops the frame, makes the whole surface
    its pending region, so that the next frame after the release is whole,
    and `Released`,
-   which makes the surface's buffer available again; kinds of events that
-   later versions add are ignored;
+   which makes the surface's buffer available again, `SurfaceLost`, which drops
+   the lost surface from layout/presentation and forwards `Event::SurfaceLost`
+   to the runtime, and `SurfaceClosed`, which drops the closed surface from
+   layout and presentation; `Frame`, `PresentationFeedback`, `CapsChanged` and
+   other platform event variants are ignored;
 5. hands the effects to the execution port, which keeps the receipts for
    the next round;
 6. runs `Round::finish_with` with a `LayoutInput` of its own font set, the
@@ -766,6 +784,8 @@ of the surfaces, and the deadline line. The lines are of these kinds:
 | `key surface <s> epoch <e> generation <g> <meaning> <action> mods <bits> time <t> <outcome>` | A key event and its outcome |
 | `focus-in surface <s> epoch <e> generation <g>` | A focus in, followed by `no-region` when no region's root received it |
 | `focus-out surface <s> epoch <e> generation <g>` | A focus out, followed by `no-region` when no region's root received it; `focus-out ignored` for one with another stamp |
+| `region-focus surface <s> region-gen <r>` | A region focus advance, or `region-focus saturated surface <s>` when saturated at `u64::MAX` |
+| `surface-lost surface <s> epoch <e>` | A lost surface whose focus, layout and accessibility state were cleared under epoch `<e>` |
 | `report <report>` | A job report |
 | `timer due <requester> deadline <t> label <l>` | A due timer |
 | `timer dropped missing <requester> deadline <t> label <l>` | A due timer of a control that no longer exists |
@@ -783,7 +803,8 @@ In a key line, `<meaning>` is `named <number>` or `char <c>`, `<action>` is
 a later version of the key event adds, followed by `synthetic` for a release
 that the display server made up, and `<bits>` is the whole `ModSet` in
 hexadecimal, such as `0x0002`. `<outcome>` is `dropped epoch`,
-`dropped generation`, `dropped no-focus`, `unhandled` for a key without a
+`dropped generation`, `dropped region-generation`, `dropped no-focus`,
+`unhandled` for a key without a
 command, `unhandled <command>` for a command that nobody handled,
 `handled <command> by control <slot>:<generation>` or
 `handled <command> by app`. A command is written `<namespace>.<name>`, and
@@ -902,8 +923,9 @@ time; review checks these, as the
   does yet: each presentation converts only its own damage region, except
   the first of a new previous frame, which converts the whole frame.
 - One region per surface, and the runtime has one control tree for all
-  surfaces; focus does not move within a region, and there is no
-  region-level focus generation.
+  surfaces; `RegionGen` and `Context::advance_region_focus()` enforce
+  monotonic region-level focus generation and same-round tail-key dropping,
+  while multi-region focus traversal remains planned.
 - The runtime keeps the focus stamp of every surface that ever gained focus,
   and the region's root learns the focus changes of every surface without
   telling them apart; several surfaces with regions of their own come with

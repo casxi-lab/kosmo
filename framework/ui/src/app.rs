@@ -518,15 +518,18 @@ impl<A: App, S> Context<'_, A, S> {
     }
 
     /// Provisional: marks that this handler moved focus to another region
-    /// within the active surface.
+    /// within the surface associated with this invocation.
     ///
-    /// Returns `true` when an active surface exists and its
-    /// [`RegionGen`](crate::RegionGen) is below `u64::MAX`, causing the
-    /// runtime to increment the counter after the handler completes and drop
-    /// any remaining buffered key events for that surface in the same round.
-    /// Returns `false` when no active surface holds focus or the counter has
-    /// saturated at `u64::MAX`, allowing the handler to decline the focus
-    /// move without wrapping.
+    /// Returns `true` when the handler has an associated surface (the key
+    /// target surface, the surface gaining or losing focus in
+    /// [`Control::focus`], or the currently active surface during
+    /// [`Control::timer`]) and that surface's [`RegionGen`](crate::RegionGen)
+    /// is below `u64::MAX`, causing the runtime to increment the counter after
+    /// the handler completes and drop any remaining buffered key events for
+    /// that surface in the same round. Returns `false` when no associated
+    /// surface exists (for example, a timer firing while no surface holds
+    /// focus) or the counter has saturated at `u64::MAX`, allowing the handler
+    /// to decline the focus move without wrapping.
     ///
     /// This hook is provisional until multi-region focus management replaces
     /// manual region-generation signalling.

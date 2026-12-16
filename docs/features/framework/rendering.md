@@ -265,11 +265,15 @@ lints](../../../CONTRIBUTING.md#the-determinism-lints) describe.
 
 ## Pixel goldens
 
-The six pixel goldens of `kosmo-render` are in `framework/render/tests/golden/`,
-one for each kind of command, each drawn by `VelloRasterizer` on a canvas of
-64 by 48 pixels: `fill-rect`, `fill-rounded-rect`, `fill-path`,
-`stroke-path`, `glyphs` and `clip-group`. The file `<name>.px` of a golden
-holds the drawn buffer encoded as the [digests
+The eleven pixel goldens of `kosmo-render` are in
+`framework/render/tests/golden/`, each drawn by `VelloRasterizer` on a canvas
+of 64 by 48 pixels: six opaque-path command goldens (`fill-rect`,
+`fill-rounded-rect`, `fill-path`, `stroke-path`, `glyphs` and `clip-group`,
+kept byte-for-byte identical) and five premultiplied-alpha and format-conversion
+goldens (`alpha-translucent-layers` in `Rgba8Premul`, `alpha-to-xrgb8888` in
+`Xrgb8888`, `alpha-to-rgb565` in `Rgb565`, `alpha-to-argb8888-premul` in
+`Argb8888Premul`, and `opaque-to-rgba8-premul` in `Rgba8Premul`). The file
+`<name>.px` of a golden holds the drawn buffer encoded as the [digests
 rule](../../architecture.md#determinism-rules) states: the description in
 16 bytes, the width, the height, the stride and the format code, each a
 little-endian `u32`, with the codes 1 for `Rgba8Premul`, 2 for `Xrgb8888`, 3
@@ -351,12 +355,17 @@ and helpers in `tests/support/`, and the examples of the crate
 documentation; the tests of pixel formats, conversion and damage regions are
 in `display/types`, and those of the checks in `xtask`.
 
-1. Each kind of command has a pixel golden, which its drawing matches byte for
-   byte, and the encoding is the description followed by the bytes. Tests:
-   `tests/golden.rs`: `rectangles_match_their_golden`,
-   `rounded_rectangles_match_their_golden`,
+1. Each kind of command and each premultiplied-alpha / format-conversion scene
+   has a pixel golden, which its drawing matches byte for byte, and the
+   encoding is the description followed by the bytes. Tests: `tests/golden.rs`:
+   `rectangles_match_their_golden`, `rounded_rectangles_match_their_golden`,
    `filled_paths_match_their_golden`, `stroked_paths_match_their_golden`,
    `glyph_runs_match_their_golden`, `clip_groups_match_their_golden`,
+   `alpha_translucent_layers_match_their_golden`,
+   `alpha_to_xrgb8888_matches_its_golden`,
+   `alpha_to_rgb565_matches_its_golden`,
+   `alpha_to_argb8888_premul_matches_its_golden_and_roundtrips`,
+   `opaque_to_rgba8_premul_matches_its_golden`,
    `the_encoding_is_the_description_and_the_bytes`.
 2. A drawing one byte off its golden, a golden file one byte off its drawing,
    a drawing of another buffer or length and an unknown format code fail and

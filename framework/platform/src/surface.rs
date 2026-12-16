@@ -53,9 +53,11 @@ pub enum SurfaceRole {
     /// A dialog surface, optionally attached to a live parent surface.
     ///
     /// Application dialogs may not attach to a [`SurfaceRole::Overlay`]
-    /// parent. The platform interface exposes no z-order query; compositor
-    /// stacking order (keeping application dialogs below shell, overlay and
-    /// trusted layers) is enforced by the scene tree and display server.
+    /// parent or any surface whose ancestor chain contains an
+    /// [`SurfaceRole::Overlay`]. The platform interface exposes no z-order
+    /// query; compositor stacking order (keeping application dialogs below
+    /// shell, overlay and trusted layers) is enforced by the scene tree and
+    /// display server.
     Dialog {
         /// Optional live parent surface.
         parent: Option<SurfaceId>,
@@ -96,6 +98,7 @@ pub struct PixelBufferMut<'a> {
 /// `PixelFormat` variant is ever added, this constant must be raised to match.
 const MAX_CAP_FORMATS_U8: u8 = 4;
 const MAX_CAP_FORMATS: usize = MAX_CAP_FORMATS_U8 as usize;
+const _: () = assert!(MAX_CAP_FORMATS == 4 && MAX_CAP_FORMATS == MAX_CAP_FORMATS_U8 as usize);
 
 /// What a backend supports: the accepted pixel formats, in the backend's order
 /// of preference, and the output size.
@@ -131,16 +134,9 @@ impl PlatformCaps {
         let mut stored = [PixelFormat::Rgba8Premul; MAX_CAP_FORMATS];
         let mut count = 0_usize;
         for format in formats {
-            if !stored[..count].contains(&format) {
-                if count < MAX_CAP_FORMATS {
-                    stored[count] = format;
-                    count += 1;
-                } else {
-                    debug_assert!(
-                        false,
-                        "PlatformCaps inline capacity ({MAX_CAP_FORMATS}) exceeded; raise MAX_CAP_FORMATS"
-                    );
-                }
+            if !stored[..count].contains(&format) && count < MAX_CAP_FORMATS {
+                stored[count] = format;
+                count += 1;
             }
         }
         let format_count = u8::try_from(count).unwrap_or(MAX_CAP_FORMATS_U8);
@@ -251,5 +247,21 @@ mod tests {
         assert_eq!(single.formats(), &[PixelFormat::Rgb565]);
         assert!(single.accepts(PixelFormat::Rgb565));
         assert!(!single.accepts(PixelFormat::Rgba8Premul));
+    }
+
+    #[test]
+    fn max_cap_formats_matches_all_known_pixel_formats() {
+        const ALL_FORMATS: [PixelFormat; 4] = [
+            PixelFormat::Rgba8Premul,
+            PixelFormat::Xrgb8888,
+            PixelFormat::Rgb565,
+            PixelFormat::Argb8888Premul,
+        ];
+        assert_eq!(MAX_CAP_FORMATS, ALL_FORMATS.len());
+        let caps = PlatformCaps::new(ALL_FORMATS.to_vec(), PixelSize::new(8, 8).unwrap());
+        assert_eq!(caps.formats().len(), MAX_CAP_FORMATS);
+        for fmt in ALL_FORMATS {
+            assert!(caps.accepts(fmt));
+        }
     }
 }

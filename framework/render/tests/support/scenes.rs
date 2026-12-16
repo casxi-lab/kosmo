@@ -349,6 +349,42 @@ pub fn primitives(rasterizer: &mut dyn Rasterizer) -> Checked<Vec<Scene>> {
     ])
 }
 
+/// Translucent rectangles, rounded rectangle, filled path and clipped glyphs
+/// drawn over a transparent `[0, 0, 0, 0]` canvas, leaving transparent
+/// margins (`A = 0`) and retaining `0 < A < 255` premultiplied pixels.
+pub fn alpha_translucent_layers(rasterizer: &mut dyn Rasterizer) -> Checked<Scene> {
+    let origins = [
+        (GLYPHS[0], Point::new(fx(10, 0), fx(36, 0)), Step::Whole),
+        (GLYPHS[1], Point::new(fx(22, 16), fx(36, 0)), Step::Quarter),
+        (GLYPHS[2], Point::new(fx(34, 32), fx(36, 0)), Step::Half),
+    ];
+    let keys: Vec<GlyphKey> = origins
+        .iter()
+        .map(|&(glyph, _, step)| glyphs::key(glyph, step))
+        .collect();
+    let mut list = Builder::new();
+    list.fill(rect(4, 4, 30, 22), premultiplied(120, 24, 18, 160)?)
+        .push(Command::FillRoundedRect {
+            rect: rect(24, 8, 34, 24),
+            radius: fx(6, 0),
+            color: premultiplied(16, 64, 140, 176)?,
+        })
+        .push(Command::FillPath {
+            path: circle(22, 28, 12),
+            color: premultiplied(24, 128, 48, 144)?,
+        })
+        .clip(rect(8, 22, 48, 20), px(0, 0))
+        .push(run(
+            premultiplied(180, 180, 200, 208)?,
+            &origins.map(|(glyph, origin, _)| (glyph, origin)),
+        ))
+        .pop();
+    Ok(Scene {
+        glyphs: TestGlyphs::filled(rasterizer, &keys)?,
+        ..small("alpha-translucent-layers", list)?
+    })
+}
+
 /// A scene of 128 by 96 pixels with every kind of command: a button with
 /// a label, a star, a triangle, a stroked line, a scrolled group with rows
 /// of text and a half-transparent circle, and a half-transparent band;

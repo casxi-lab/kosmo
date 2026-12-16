@@ -59,6 +59,21 @@ fn format_argb8888_premul_matches_golden() -> Checked {
 }
 
 #[test]
+fn translucent_backdrop_preserves_transparent_margin_and_matches_golden() -> Checked {
+    matches_golden("compose-translucent-backdrop")
+}
+
+#[test]
+fn alpha_multi_role_stack_matches_golden() -> Checked {
+    matches_golden("compose-alpha-multi-role")
+}
+
+#[test]
+fn rgba8_opaque_roundtrip_matches_golden() -> Checked {
+    matches_golden("convert-rgba8-opaque-roundtrip")
+}
+
+#[test]
 fn the_helper_fails_without_a_named_scene() {
     let name = String::from("nowhere");
     assert_eq!(

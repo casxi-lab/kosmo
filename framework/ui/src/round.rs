@@ -442,6 +442,14 @@ impl<A: App> Runtime<A> {
         self.pushed.remove(&surface);
     }
 
+    /// Clears layout, previous-frame and pushed accessibility state for a
+    /// closed surface so it does not linger in the runtime.
+    pub(crate) fn forget_surface(&mut self, surface: SurfaceId) {
+        self.layouts.remove(&surface);
+        self.drawn.remove(&surface);
+        self.pushed.remove(&surface);
+    }
+
     /// What the runtime dropped or refused so far.
     pub fn counts(&self) -> Counts {
         self.counts

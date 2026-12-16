@@ -100,6 +100,13 @@ impl Script {
     ///   of the surface's focus that the driver reports.
     /// - A focus line injects `FocusIn` or `FocusOut` for its surface, one
     ///   that the script created.
+    /// - A `request-frame` line calls `Presenter::request_frame` on a live
+    ///   surface.
+    /// - A `feedback` line injects `PresentationFeedback` for a live surface.
+    /// - A `surface` line creates a surface (updating the active main surface
+    ///   when creating `Main`), destroys a live surface, or injects
+    ///   `SurfaceClosed` or `SurfaceLost`.
+    /// - A `caps` line injects `CapsChanged`.
     /// - A checkpoint line runs the framework until it is idle and writes a
     ///   section of the record.
     ///
@@ -191,6 +198,9 @@ impl<P: PlatformTestHooks, D: Driver<P>> Runner<'_, P, D> {
         match line {
             Line::Key { event, stamp } => {
                 self.advance(event.time)?;
+                if !self.surfaces.contains(&self.main) {
+                    return Err(Problem::NoSurface(self.main.get()));
+                }
                 let stamp = stamp
                     .or_else(|| self.stamps.get(&self.main).copied())
                     .or_else(|| self.driver.focus_stamp(self.main))
@@ -219,6 +229,62 @@ impl<P: PlatformTestHooks, D: Driver<P>> Runner<'_, P, D> {
                 };
                 self.platform.inject(event).map_err(platform)
             }
+            Line::RequestFrame { surface } => {
+                if !self.surfaces.contains(&surface) {
+                    return Err(Problem::NoSurface(surface.get()));
+                }
+                self.platform.request_frame(surface).map_err(platform)
+            }
+            Line::PresentationFeedback {
+                surface,
+                commit_seq,
+                outcome,
+            } => {
+                if !self.surfaces.contains(&surface) {
+                    return Err(Problem::NoSurface(surface.get()));
+                }
+                let event = PlatformEvent::PresentationFeedback {
+                    surface,
+                    commit_seq,
+                    outcome,
+                };
+                self.platform.inject(event).map_err(platform)
+            }
+            Line::CreateSurface { request } => {
+                let id = self.platform.create_surface(request).map_err(platform)?;
+                self.surfaces.insert(id);
+                if matches!(request.role, SurfaceRole::Main) {
+                    self.main = id;
+                }
+                Ok(())
+            }
+            Line::SurfaceClosed { surface } => {
+                if !self.surfaces.contains(&surface) {
+                    return Err(Problem::NoSurface(surface.get()));
+                }
+                let event = PlatformEvent::SurfaceClosed { surface };
+                self.platform.inject(event).map_err(platform)
+            }
+            Line::DestroySurface { surface } => {
+                if !self.surfaces.contains(&surface) {
+                    return Err(Problem::NoSurface(surface.get()));
+                }
+                self.platform.destroy_surface(surface).map_err(platform)?;
+                self.surfaces.remove(&surface);
+                self.stamps.remove(&surface);
+                Ok(())
+            }
+            Line::SurfaceLost { surface, new_epoch } => {
+                if !self.surfaces.contains(&surface) {
+                    return Err(Problem::NoSurface(surface.get()));
+                }
+                let event = PlatformEvent::SurfaceLost { surface, new_epoch };
+                self.platform.inject(event).map_err(platform)
+            }
+            Line::CapsChanged { caps } => self
+                .platform
+                .inject(PlatformEvent::CapsChanged { caps })
+                .map_err(platform),
             Line::Checkpoint => {
                 self.settle()?;
                 self.checkpoint()

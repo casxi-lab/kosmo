@@ -47,7 +47,7 @@ cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-backend-displa
 
 ## Platform trait mapping
 
-`DisplayBackend<T>` implements all nine traits of `kosmo-platform` (the ninth
+`DisplayBackend<T>` implements all ten traits of `kosmo-platform` (the tenth
 behind the `test-hooks` feature, which is off by default):
 
 | Trait | Behavior on `DisplayBackend<T>` |
@@ -56,11 +56,12 @@ behind the `test-hooks` feature, which is off by default):
 | `Capabilities` | `caps` returns the `PlatformCaps` built from `Welcome`'s output dimensions and accepted `FormatSet` in canonical pixel-format order |
 | `Clock` | `now` reads the injected monotonic clock (or shared virtual clock) without advancing it during waits or port calls |
 | `ResourceProvider` | `resource` serves read-only bytes from the `BTreeMap<ResourceId, Vec<u8>>` table given at construction, or returns `PlatformError::NotFound` |
-| `SurfacePort` | `create_surface` validates format against `caps` (`Unsupported`), `MAX_SURFACES` (`Exhausted`), and `MAX_BUFFER_BYTES` (`InvalidArgument`), allocates shared memory and creates wire `Buffer`, `Surface`, and `AppView` objects, and assigns a monotonic `SurfaceId` from `1`. `destroy_surface` removes the surface, drops server-queued events for it, destroys `AppView`/`Surface`, and destroys `Buffer` immediately (or defers destruction until `Buffer.Released` if still in flight) |
-| `Presenter` | `buffer` lends mutable access directly to the surface's shared-memory buffer while not in flight (`Busy` otherwise); `present` checks `MAX_RECTS_PER_PRESENT` (`Exhausted`) and rectangle bounds (`InvalidArgument`), sends `Surface.Commit`, and holds the buffer `Busy` until `wait` delivers `PlatformEvent::Released` |
+| `SurfacePort` | `create_surface` supports `SurfaceRole::Main` (validating format against `caps` (`Unsupported`), `MAX_SURFACES` (`Exhausted`), and `MAX_BUFFER_BYTES` (`InvalidArgument`), allocating shared memory and wire `Buffer`, `Surface`, and `AppView` objects, and assigning a monotonic `SurfaceId` from `1`), and returns `PlatformError::Unsupported` without mutating state for `Popup`, `Dialog`, and `Overlay` until their protocol bindings attach. `destroy_surface` removes the surface, drops server-queued events for it, destroys `AppView`/`Surface`, and destroys `Buffer` immediately (or defers destruction until `Buffer.Released` if still in flight) |
+| `Presenter` | `buffer` lends mutable access directly to the surface's shared-memory buffer while not in flight (`Busy` otherwise); `present` checks `MAX_RECTS_PER_PRESENT` (`Exhausted`) and rectangle bounds (`InvalidArgument`), sends `Surface.Commit`, and holds the buffer `Busy` until `wait` delivers `PlatformEvent::Released`; `request_frame` checks liveness/shutdown and returns `PlatformError::Unsupported` until server frame-credit pacing attaches |
+| `ClipboardPort` | `set_clipboard` and `get_clipboard` check shutdown/fault injection and return `PlatformError::Unsupported` without mutating state until the protocol clipboard bridge attaches |
 | `EventSource` | `wait` drains and translates wire `Configure`, `Buffer.Released`, `Keyboard.Enter`, `Keyboard.Leave`, and `Keyboard.Key` events (carrying server `Epoch` and `FocusGen` as `Stamp`), caps each wait at `MAX_EVENTS_PER_WAIT`, and maps transport closure or server violations to `PlatformError::Disconnected` |
 | `AccessibilitySink` | `update` validates and applies AccessKit `TreeUpdate`s to each surface's local `AccessibilityTree`, enforcing the whole-first-update (`InvalidArgument`) and `MAX_A11Y_NODES` (`Exhausted`) contracts |
-| `PlatformTestHooks` (`test-hooks`) | Implements `inject` (`MAX_INJECTED`), `advance_to`, `read_back` (snapshot of the last presented buffer and damage rectangles), `inject_fault` (one-shot per `FaultPort`, `Busy` if already armed), and `a11y_tree` |
+| `PlatformTestHooks` (`test-hooks`) | Implements `inject` (`MAX_INJECTED`), `advance_to`, `read_back` (snapshot of the last presented buffer and damage rectangles), `inject_fault` (one-shot per `FaultPort`, including `RequestFrame`, `SetClipboard`, and `GetClipboard`, returning `Busy` if already armed), and `a11y_tree` |
 
 ## Verification
 
@@ -74,10 +75,24 @@ wire-protocol peer over `ChannelServerEnd`
 that decodes every `kosmo-proto` request, reads client memory snapshots, and
 encodes `Welcome`, `Reply`, `AppViewConfigure`, and `BufferReleased` frames.
 
-All 16 platform conformance requirements (`1..=16`) pass via
-`kosmo_testkit::conformance::check` and `conformance::run`, and all 16
-single-defect negative wrappers (`defect_01`..`defect_16`) fail their target
+All 19 supported platform conformance requirements (`1..=16`, `23`, `24` and
+`26`) pass via `kosmo_testkit::conformance::check_with_support` and
+`conformance::run_subset_with_support` under `DISPLAY_SUPPORT` (`overlay_role:
+false`, `request_frame: false`, `clipboard: false`), and all 19 single-defect
+negative wrappers (`defect_01`–`16`, `23`, `24`, `26`) fail their target
 requirement alone — identical to `kosmo-backend-headless`.
+
+### Unsupported-extension placeholders
+
+[`framework/backend-display/tests/unsupported.rs`](../../../framework/backend-display/tests/unsupported.rs)
+(reusing the shared wire-protocol peer helper in `tests/support/mod.rs`) verifies
+that every platform extension whose server protocol bridge is not yet attached
+returns `PlatformError::Unsupported` cleanly without mutating live surfaces or
+session state: `Presenter::request_frame`, `ClipboardPort::set_clipboard`,
+`ClipboardPort::get_clipboard`, `SurfaceRole::Popup`, `SurfaceRole::Dialog`,
+`SurfaceRole::Overlay`, dynamic output-capability updates, and session
+reconnection. Each entry is tracked to be replaced incrementally as its server
+protocol slice lands.
 
 ### Cross-process step-mode tests
 

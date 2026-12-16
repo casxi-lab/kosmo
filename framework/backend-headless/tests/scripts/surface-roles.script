@@ -1,0 +1,10 @@
+kosmo-script 1 surface 64x48 rgba8-premul
+surface popup 1 24x16 rgba8-premul anchor=4,4,16,8
+surface dialog 32x24 rgba8-premul parent=1 modal
+surface overlay 64x16 rgba8-premul
+checkpoint
+surface close 2
+checkpoint
+surface destroy 2
+at 1000000 press 7:4 char:k mods=0000
+checkpoint
