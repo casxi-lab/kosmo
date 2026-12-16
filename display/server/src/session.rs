@@ -5,13 +5,18 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use kosmo_compositor::{PrivateCopies, ViewId};
 use kosmo_focus::{Focus, ReservedKey};
-use kosmo_proto::{
-    C_E, CallError, DamageRectList, DispatchOutcome, Event, InterfaceId, MAX_FRAME, ObjectId,
-    ObjectTable, QuotaKind, RawDamageRect, ReplyStatus, Request, ServerConfig, SessionNegotiator,
-    SessionPhase, SessionQuotas, SessionRole, ShellEvent, ShellLayer, ShellRequest,
-    ShellStopOutcome, ShellStopScope, ShellViewRole, ViolationReason, decode_request, encode_event,
+use kosmo_indicator::{
+    AppId, DEFAULT_MAX_SHORT_CODE_LEN, Indicator, IndicatorDrawPlan, PolicyUpdate, ReservedRect,
+    ShellHealth, TrustedState,
 };
-use kosmo_scene::{Layer, OutputKey, Rect, Size, ViewKind, ViewTree};
+use kosmo_proto::{
+    C_E, CallError, DamageRectList, DispatchOutcome, Event, FrameHeader, InterfaceId, MAX_FRAME,
+    ObjectId, ObjectTable, QuotaKind, RawDamageRect, ReplyStatus, Request, ServerConfig,
+    SessionNegotiator, SessionPhase, SessionQuotas, SessionRole, ShellEvent, ShellLayer,
+    ShellRequest, ShellStopOutcome, ShellStopScope, ShellViewRole, ViolationReason, decode_request,
+    encode_event,
+};
+use kosmo_scene::{Layer, OutputConfig, OutputKey, Rect, Size, ViewKind, ViewTree};
 use kosmo_surface::Surfaces;
 use kosmo_types::{
     BufferDesc, Damage, Epoch, FocusGen, HidUsage, InputRecord, KeyAction, KeyEvent, KeyMeaning,
@@ -22,9 +27,23 @@ use kosmo_wm::{
     PolicyRect, PolicyRole, PolicySessionId, PolicyViewId, WindowPolicy,
 };
 
+use crate::frame_schedule::{
+    HostPresentationRecord, HostPresentationRing, MAX_FRAME_CREDITS, PresentationHardwareFlags,
+    TraceOutcome, TracePointKind, TraceRecord, TraceRing,
+};
+use crate::keymap::{DEFAULT_CHECK_KEY, DEFAULT_SWITCH_KEY};
 use crate::ports::{
     MAX_PRESSED, PeerId, StopProgress, StopRejected, StopReport, StopRequest, StopScope,
 };
+use crate::trusted_presentation::{
+    FallbackAppIdRejected, TrustedAssetError, TrustedPresentation, fallback_app_id,
+    is_fallback_app_id,
+};
+
+/// Default virtual-clock ping timeout (`2 s`) after which an unresponsive
+/// graphical shell triggers server degradation controls and untrusted shell
+/// bar dimming.
+pub const DEFAULT_SHELL_UNRESPONSIVE_TIMEOUT_NS: u64 = 2_000_000_000;
 
 /// Monotonic server-assigned session identifier within one server epoch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -39,6 +58,12 @@ pub enum ServerInitError {
     Focus(kosmo_focus::ConfigError),
     /// Surface-core configuration failed.
     Surfaces(kosmo_surface::ConfigError),
+    /// Indicator-core configuration failed.
+    IndicatorConfig(kosmo_indicator::ConfigError),
+    /// Indicator-core rejected an initial reserved area configuration.
+    IndicatorRejection(kosmo_indicator::Rejection),
+    /// Embedded trusted-presentation bitmap decoding failed.
+    TrustedAssets(TrustedAssetError),
 }
 
 /// Error returned when opening a session on [`ServerCore`].
@@ -70,6 +95,7 @@ pub struct PeerPolicy {
 pub struct PolicyTable {
     default_quotas: SessionQuotas,
     grants: BTreeMap<PeerId, PeerPolicy>,
+    app_ids: BTreeMap<PeerId, AppId>,
     active_shell: Option<ServerSessionId>,
 }
 
@@ -85,6 +111,7 @@ impl PolicyTable {
         Self {
             default_quotas,
             grants: BTreeMap::new(),
+            app_ids: BTreeMap::new(),
             active_shell: None,
         }
     }
@@ -103,6 +130,43 @@ impl PolicyTable {
     ) -> Self {
         self.insert(peer, role, quotas);
         self
+    }
+
+    /// Associates a server-trusted [`AppId`] with `peer` for verification-key
+    /// identity reveal.
+    ///
+    /// Rejects values carrying [`FALLBACK_APP_ID_TAG`](crate::FALLBACK_APP_ID_TAG)
+    /// so explicit identities stay strictly disjoint from fallback peer IDs.
+    pub fn set_peer_app_id(
+        &mut self,
+        peer: PeerId,
+        app_id: AppId,
+    ) -> Result<(), FallbackAppIdRejected> {
+        if is_fallback_app_id(app_id) {
+            return Err(FallbackAppIdRejected(app_id));
+        }
+        self.app_ids.insert(peer, app_id);
+        Ok(())
+    }
+
+    /// Builder-style helper setting a server-trusted [`AppId`] for `peer`.
+    pub fn with_peer_app_id(
+        mut self,
+        peer: PeerId,
+        app_id: AppId,
+    ) -> Result<Self, FallbackAppIdRejected> {
+        self.set_peer_app_id(peer, app_id)?;
+        Ok(self)
+    }
+
+    /// Resolves the server-trusted [`AppId`] for `peer`, returning a namespaced
+    /// fallback ID carrying [`FALLBACK_APP_ID_TAG`](crate::FALLBACK_APP_ID_TAG)
+    /// when no explicit identity was registered.
+    pub fn app_id_for(&self, peer: PeerId) -> AppId {
+        self.app_ids
+            .get(&peer)
+            .copied()
+            .unwrap_or_else(|| fallback_app_id(peer))
     }
 
     /// Returns the default quotas of this table.
@@ -215,7 +279,52 @@ struct ViewRecord {
 struct PendingPing {
     serial: u32,
     sent_at: MonoTime,
+    timed: bool,
 }
+
+/// Per-surface commit metadata awaiting latch/copy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PendingCommitMeta {
+    seq: u64,
+    trace: u64,
+    urgent: bool,
+}
+
+/// Per-`FrameCredit` object state inside a session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FrameCreditEntry {
+    /// `Some(surface)` for `Surface.RequestFrame`; `None` for session-wide `Session.Bind(15)`.
+    surface: Option<ObjectId>,
+    /// Last delivered `target_time` (only advanced after `enqueue_ordinary` succeeds).
+    last_time: u64,
+}
+
+/// Lifecycle state of a live `PresentationFeedback` object.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FeedbackStatus {
+    /// Waiting for commit presentation or discard.
+    Pending,
+    /// Ordinary feedback delivery was dropped by outbound overflow; stays live for
+    /// client `Destroy` and never emits any late `Presented` or `Discarded`.
+    OverflowDropped,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FeedbackEntry {
+    surface: ObjectId,
+    commit_seq: u64,
+    status: FeedbackStatus,
+}
+
+/// Maximum number of recently resolved commits retained per session so a
+/// `Surface.RequestFeedback` immediately following a discard or presentation resolves cleanly.
+const MAX_RECENT_RESOLVED: usize = 32;
+
+/// Maximum number of server-routed input `trace` IDs retained per session for urgent validation.
+const MAX_ROUTED_INPUT_TRACES: usize = 32;
+
+/// Maximum number of recently retired `PresentationFeedback` IDs retained per session.
+const MAX_RETIRED_FEEDBACKS: usize = 64;
 
 /// Per-session state held inside [`ServerCore`].
 #[derive(Clone, Debug)]
@@ -237,12 +346,22 @@ pub struct SessionState {
     surfaces: BTreeMap<ObjectId, kosmo_surface::SurfaceKey>,
     surface_views: BTreeMap<ObjectId, ObjectId>,
     surface_pending_damage: BTreeMap<ObjectId, DamageRectList>,
+    surface_pending_commit: BTreeMap<ObjectId, PendingCommitMeta>,
     reading_buffers: BTreeSet<kosmo_surface::BufferKey>,
     buffers: BTreeMap<ObjectId, kosmo_surface::BufferKey>,
     views: BTreeMap<ObjectId, ViewRecord>,
     seat: Option<ObjectId>,
     keyboard: Option<ObjectId>,
     shell_manager: Option<ObjectId>,
+    frame_credits: BTreeMap<ObjectId, FrameCreditEntry>,
+    surface_credits: BTreeMap<ObjectId, u32>,
+    session_credits: u32,
+    feedbacks: BTreeMap<ObjectId, FeedbackEntry>,
+    retired_feedbacks: VecDeque<ObjectId>,
+    recent_discarded_commits: VecDeque<(ObjectId, u64, u64)>,
+    recent_presented_commits: VecDeque<(ObjectId, u64, MonoTime, u64)>,
+    routed_input_traces: VecDeque<u64>,
+    rejected_zero_credit_commits: u64,
     pending_releases: usize,
     transport_posted_total: u64,
     transport_events_taken: u64,
@@ -279,12 +398,22 @@ impl SessionState {
             surfaces: BTreeMap::new(),
             surface_views: BTreeMap::new(),
             surface_pending_damage: BTreeMap::new(),
+            surface_pending_commit: BTreeMap::new(),
             reading_buffers: BTreeSet::new(),
             buffers: BTreeMap::new(),
             views: BTreeMap::new(),
             seat: None,
             keyboard: None,
             shell_manager: None,
+            frame_credits: BTreeMap::new(),
+            surface_credits: BTreeMap::new(),
+            session_credits: 0,
+            feedbacks: BTreeMap::new(),
+            retired_feedbacks: VecDeque::new(),
+            recent_discarded_commits: VecDeque::new(),
+            recent_presented_commits: VecDeque::new(),
+            routed_input_traces: VecDeque::new(),
+            rejected_zero_credit_commits: 0,
             pending_releases: 0,
             transport_posted_total: 0,
             transport_events_taken: 0,
@@ -411,6 +540,168 @@ impl SessionState {
             .saturating_add(self.transport_unconsumed_ordinary.len())
     }
 
+    /// Whether `surface` is credit-paced (has a live per-surface or session-wide `FrameCredit`).
+    pub fn surface_has_live_frame_credit(&self, surface: ObjectId) -> bool {
+        self.frame_credits
+            .values()
+            .any(|fc| fc.surface.is_none() || fc.surface == Some(surface))
+    }
+
+    /// Effective frame credit balance available to `surface`, capped at [`MAX_FRAME_CREDITS`]
+    /// regardless of how many `FrameCredit` objects the client created.
+    pub fn surface_frame_credits(&self, surface: ObjectId) -> u32 {
+        let per_surface = self.surface_credits.get(&surface).copied().unwrap_or(0);
+        per_surface
+            .saturating_add(self.session_credits)
+            .min(MAX_FRAME_CREDITS)
+    }
+
+    /// Total current frame credits across all surfaces and session-wide buckets in this session.
+    pub fn total_frame_credits(&self) -> u32 {
+        let per_surface_sum = self
+            .surface_credits
+            .values()
+            .copied()
+            .fold(0_u32, u32::saturating_add);
+        per_surface_sum.saturating_add(self.session_credits)
+    }
+
+    /// Number of live `FrameCredit` objects in this session.
+    pub fn live_frame_credit_count(&self) -> usize {
+        self.frame_credits.len()
+    }
+
+    /// Number of live `PresentationFeedback` objects in this session.
+    pub fn live_feedback_count(&self) -> usize {
+        self.feedbacks.len()
+    }
+
+    /// Number of paced commits rejected due to zero frame credits.
+    pub const fn rejected_zero_credit_commits(&self) -> u64 {
+        self.rejected_zero_credit_commits
+    }
+
+    /// Whether `credit_obj` can accept another credit grant without exceeding [`MAX_FRAME_CREDITS`].
+    ///
+    /// For session-wide `FrameCredit` (`None`), checks against the highest per-surface credit
+    /// balance in this session so `per_surface + session_credits <= MAX_FRAME_CREDITS` holds
+    /// for every surface when mixing surface-bound and session-wide `FrameCredit` objects.
+    fn credit_target_needs_grant(&self, surface: Option<ObjectId>) -> bool {
+        match surface {
+            Some(surf) => self.surface_frame_credits(surf) < MAX_FRAME_CREDITS,
+            None => {
+                let max_per_surface = self.surface_credits.values().copied().max().unwrap_or(0);
+                self.session_credits.saturating_add(max_per_surface) < MAX_FRAME_CREDITS
+            }
+        }
+    }
+
+    fn grant_credit_for_target(&mut self, surface: Option<ObjectId>) {
+        if !self.credit_target_needs_grant(surface) {
+            return;
+        }
+        match surface {
+            Some(surf) => {
+                let slot = self.surface_credits.entry(surf).or_insert(0);
+                *slot = (*slot).saturating_add(1).min(MAX_FRAME_CREDITS);
+            }
+            None => {
+                self.session_credits = self
+                    .session_credits
+                    .saturating_add(1)
+                    .min(MAX_FRAME_CREDITS);
+            }
+        }
+    }
+
+    fn try_consume_frame_credit(&mut self, surface: ObjectId) -> bool {
+        if let Some(bal) = self.surface_credits.get_mut(&surface)
+            && *bal > 0
+        {
+            *bal -= 1;
+            return true;
+        }
+        if self.session_credits > 0 {
+            self.session_credits -= 1;
+            return true;
+        }
+        false
+    }
+
+    fn record_routed_input_trace(&mut self, trace: u64) {
+        if trace == 0 {
+            return;
+        }
+        if self.routed_input_traces.len() >= MAX_ROUTED_INPUT_TRACES {
+            self.routed_input_traces.pop_front();
+        }
+        self.routed_input_traces.push_back(trace);
+    }
+
+    fn consume_routed_input_trace(&mut self, trace: u64) -> bool {
+        if trace == 0 {
+            return false;
+        }
+        let Some(pos) = self.routed_input_traces.iter().position(|&t| t == trace) else {
+            return false;
+        };
+        self.routed_input_traces.remove(pos);
+        true
+    }
+
+    fn record_retired_feedback(&mut self, fb_id: ObjectId) {
+        if self.retired_feedbacks.len() >= MAX_RETIRED_FEEDBACKS {
+            self.retired_feedbacks.pop_front();
+        }
+        self.retired_feedbacks.push_back(fb_id);
+    }
+
+    fn record_recent_discarded(&mut self, surface: ObjectId, commit_seq: u64, trace: u64) {
+        if self.recent_discarded_commits.len() >= MAX_RECENT_RESOLVED {
+            self.recent_discarded_commits.pop_front();
+        }
+        self.recent_discarded_commits
+            .push_back((surface, commit_seq, trace));
+    }
+
+    fn take_recent_discarded(&mut self, surface: ObjectId, commit_seq: u64) -> Option<u64> {
+        let pos = self
+            .recent_discarded_commits
+            .iter()
+            .position(|&(s, seq, _)| s == surface && seq == commit_seq)?;
+        self.recent_discarded_commits
+            .remove(pos)
+            .map(|(_, _, trace)| trace)
+    }
+
+    fn record_recent_presented(
+        &mut self,
+        surface: ObjectId,
+        commit_seq: u64,
+        time: MonoTime,
+        trace: u64,
+    ) {
+        if self.recent_presented_commits.len() >= MAX_RECENT_RESOLVED {
+            self.recent_presented_commits.pop_front();
+        }
+        self.recent_presented_commits
+            .push_back((surface, commit_seq, time, trace));
+    }
+
+    fn take_recent_presented(
+        &mut self,
+        surface: ObjectId,
+        commit_seq: u64,
+    ) -> Option<(MonoTime, u64)> {
+        let pos = self
+            .recent_presented_commits
+            .iter()
+            .position(|&(s, seq, _, _)| s == surface && seq == commit_seq)?;
+        self.recent_presented_commits
+            .remove(pos)
+            .map(|(_, _, time, trace)| (time, trace))
+    }
+
     fn enqueue_ordinary(
         &mut self,
         object: ObjectId,
@@ -508,6 +799,12 @@ pub struct LatchedSurfaceCopy {
     pub desc: BufferDesc,
     /// Merged damage region to copy into the view's private copy.
     pub damage: Damage,
+    /// Commit sequence number of the latched commit (`0` if unrecorded).
+    pub commit_seq: u64,
+    /// Input correlation trace identifier (`0` if unlinked).
+    pub trace: u64,
+    /// Whether this commit was authorized by a server-routed input `trace`.
+    pub urgent: bool,
 }
 
 /// Display server core assembling [`PolicyTable`], [`Surfaces`], [`ViewTree`],
@@ -520,6 +817,10 @@ pub struct ServerCore<P: WindowPolicy> {
     scene: ViewTree,
     focus: Focus,
     surfaces: Surfaces,
+    indicator: Indicator,
+    trusted_presentation: TrustedPresentation,
+    shell_unresponsive_timeout_ns: u64,
+    shell_ping_timed_out: bool,
     copies: PrivateCopies,
     sessions: BTreeMap<ServerSessionId, SessionState>,
     view_to_session: BTreeMap<u64, (ServerSessionId, ObjectId, ObjectId)>,
@@ -530,17 +831,25 @@ pub struct ServerCore<P: WindowPolicy> {
     next_surface_key: u64,
     next_buffer_key: u64,
     next_view_key: u64,
+    next_trace_id: u64,
     policy_rejections: u64,
     stop_no_foreground_count: u64,
     scene_dirty_outputs: BTreeSet<kosmo_scene::OutputKey>,
+    indicator_dirty_outputs: BTreeSet<kosmo_scene::OutputKey>,
     last_created_buffer: Option<(ServerSessionId, kosmo_surface::BufferKey)>,
     dropped_buffer_keys: Vec<kosmo_surface::BufferKey>,
     pending_shell_stops: VecDeque<StopRequest>,
+    destroyed_surfaces: Vec<(ServerSessionId, ObjectId)>,
+    urgent_commit_surfaces: Vec<(ServerSessionId, ObjectId)>,
+    trace_ring: TraceRing,
+    trace_now: MonoTime,
+    host_presentation_records: HostPresentationRing,
+    host_hardware_violation_count: u64,
 }
 
 impl<P: WindowPolicy> ServerCore<P> {
     /// Builds a [`ServerCore`] with a single output sized from `base_config`
-    /// whose pure cores are bounded by `max_sessions` and [`PolicyTable::max_quotas`] (`UD-111`).
+    /// whose pure cores are bounded by `max_sessions` and [`PolicyTable::max_quotas`].
     pub fn new(
         base_config: ServerConfig,
         max_sessions: usize,
@@ -576,6 +885,32 @@ impl<P: WindowPolicy> ServerCore<P> {
         policy_table: PolicyTable,
         policy: P,
     ) -> Result<Self, ServerInitError> {
+        let configs: Vec<OutputConfig> = output_sizes
+            .iter()
+            .copied()
+            .map(OutputConfig::unreserved)
+            .collect();
+        Self::new_with_output_configs(
+            base_config,
+            &configs,
+            max_sessions,
+            reserved_keys,
+            policy_table,
+            policy,
+        )
+    }
+
+    /// Builds a [`ServerCore`] with explicit [`OutputConfig`] entries (including
+    /// optional per-output trusted reserved areas), initializing both
+    /// [`ViewTree`] and [`Indicator`] atomically.
+    pub fn new_with_output_configs(
+        base_config: ServerConfig,
+        output_configs: &[OutputConfig],
+        max_sessions: usize,
+        reserved_keys: &[ReservedKey],
+        policy_table: PolicyTable,
+        policy: P,
+    ) -> Result<Self, ServerInitError> {
         let ceiling = policy_table.max_quotas();
         let default_sq = to_surface_quotas(policy_table.default_quotas());
         let surfaces = Surfaces::new(kosmo_surface::Limits {
@@ -586,12 +921,14 @@ impl<P: WindowPolicy> ServerCore<P> {
         .map_err(ServerInitError::Surfaces)?;
 
         let total_views = max_sessions.saturating_mul(ceiling.views);
-        let scene = ViewTree::new(
-            output_sizes,
+        let max_outputs = output_configs.len().max(kosmo_scene::DEFAULT_MAX_OUTPUTS);
+        let scene = ViewTree::new_with_config(
+            output_configs,
             kosmo_scene::Limits {
                 views: total_views,
                 views_per_session: ceiling.views,
             },
+            max_outputs,
         )
         .map_err(ServerInitError::Scene)?;
 
@@ -607,6 +944,35 @@ impl<P: WindowPolicy> ServerCore<P> {
         )
         .map_err(ServerInitError::Focus)?;
 
+        let mut indicator = Indicator::new(kosmo_indicator::Limits {
+            outputs: max_outputs,
+            max_short_code_len: DEFAULT_MAX_SHORT_CODE_LEN,
+        })
+        .map_err(ServerInitError::IndicatorConfig)?;
+        let trusted_presentation =
+            TrustedPresentation::new().map_err(ServerInitError::TrustedAssets)?;
+
+        let mut scene_dirty_outputs = BTreeSet::new();
+        let mut indicator_dirty_outputs = BTreeSet::new();
+        for (idx, cfg) in output_configs.iter().enumerate() {
+            if let Some(res) = cfg.reserved {
+                let out_u64 = idx as u64;
+                let ind_out = kosmo_indicator::OutputKey::new(out_u64);
+                let rect = ReservedRect::new(res.x, res.y, res.width, res.height);
+                if let kosmo_indicator::Outcome::Rejected(rej) =
+                    indicator.step(kosmo_indicator::Input::OutputReservedConfigured {
+                        output: ind_out,
+                        rect,
+                    })
+                {
+                    return Err(ServerInitError::IndicatorRejection(rej));
+                }
+                let scene_out = kosmo_scene::OutputKey::new(out_u64);
+                scene_dirty_outputs.insert(scene_out);
+                indicator_dirty_outputs.insert(scene_out);
+            }
+        }
+
         let mut core = Self {
             base_config,
             max_sessions,
@@ -615,6 +981,10 @@ impl<P: WindowPolicy> ServerCore<P> {
             scene,
             focus,
             surfaces,
+            indicator,
+            trusted_presentation,
+            shell_unresponsive_timeout_ns: DEFAULT_SHELL_UNRESPONSIVE_TIMEOUT_NS,
+            shell_ping_timed_out: false,
             copies: PrivateCopies::new(),
             sessions: BTreeMap::new(),
             view_to_session: BTreeMap::new(),
@@ -625,23 +995,31 @@ impl<P: WindowPolicy> ServerCore<P> {
             next_surface_key: 1,
             next_buffer_key: 1,
             next_view_key: 1,
+            next_trace_id: 1,
             policy_rejections: 0,
             stop_no_foreground_count: 0,
-            scene_dirty_outputs: BTreeSet::new(),
+            scene_dirty_outputs,
+            indicator_dirty_outputs,
             last_created_buffer: None,
             dropped_buffer_keys: Vec::new(),
             pending_shell_stops: VecDeque::new(),
+            destroyed_surfaces: Vec::new(),
+            urgent_commit_surfaces: Vec::new(),
+            trace_ring: TraceRing::default(),
+            trace_now: MonoTime::ZERO,
+            host_presentation_records: HostPresentationRing::default(),
+            host_hardware_violation_count: 0,
         };
 
         let mut decisions = Vec::new();
-        for (idx, size) in output_sizes.iter().enumerate() {
+        for (idx, cfg) in output_configs.iter().enumerate() {
             let output_id = u32::try_from(idx)
                 .map_err(|_| ServerInitError::Scene(kosmo_scene::ConfigError::NoOutput))?;
             core.policy.handle(
                 PolicyEvent::OutputConfigured {
                     output: PolicyOutputId(output_id),
-                    width: size.width,
-                    height: size.height,
+                    width: cfg.size.width,
+                    height: cfg.size.height,
                 },
                 &mut decisions,
             );
@@ -710,6 +1088,258 @@ impl<P: WindowPolicy> ServerCore<P> {
     /// Read-only access to the [`Surfaces`] core.
     pub const fn surfaces(&self) -> &Surfaces {
         &self.surfaces
+    }
+
+    /// Read-only access to the trusted [`Indicator`] pure core.
+    pub const fn indicator(&self) -> &Indicator {
+        &self.indicator
+    }
+
+    /// Current logical [`TrustedState`] held by the trusted indicator core.
+    pub const fn trusted_state(&self) -> TrustedState {
+        self.indicator.trusted_state()
+    }
+
+    /// Read-only access to the outer [`TrustedPresentation`] blitter and
+    /// server-trusted [`AppBitmapRegistry`](crate::AppBitmapRegistry).
+    pub const fn trusted_presentation(&self) -> &TrustedPresentation {
+        &self.trusted_presentation
+    }
+
+    /// Mutable access to [`TrustedPresentation`] (e.g. to register server-approved
+    /// foreground application identity bitmaps).
+    pub const fn trusted_presentation_mut(&mut self) -> &mut TrustedPresentation {
+        &mut self.trusted_presentation
+    }
+
+    /// Physical HID usage treated as the server-reserved foreground verification key.
+    pub const fn check_key(&self) -> HidUsage {
+        DEFAULT_CHECK_KEY
+    }
+
+    /// Physical HID usage used for degraded application switching.
+    pub const fn switch_key(&self) -> HidUsage {
+        DEFAULT_SWITCH_KEY
+    }
+
+    /// Associates a server-trusted [`AppId`] with `peer` and synchronizes the
+    /// foreground indicator identity if `peer` is currently foreground.
+    pub fn set_peer_app_id(
+        &mut self,
+        peer: PeerId,
+        app_id: AppId,
+    ) -> Result<(), FallbackAppIdRejected> {
+        self.policy_table.set_peer_app_id(peer, app_id)?;
+        self.sync_indicator_foreground();
+        Ok(())
+    }
+
+    /// Whether `session` exists, is open, and has completed handshake.
+    pub fn is_session_established(&self, session: ServerSessionId) -> bool {
+        self.sessions.get(&session).is_some_and(|sess| {
+            !sess.closed && sess.negotiator.phase() == SessionPhase::Established
+        })
+    }
+
+    /// Send timestamp of the oldest unacknowledged timed `Session.Ping`
+    /// recorded via [`Self::send_ping_at`] on `session`.
+    pub fn oldest_timed_ping_sent_at(&self, session: ServerSessionId) -> Option<MonoTime> {
+        let sess = self.sessions.get(&session)?;
+        sess.pending_pings
+            .iter()
+            .find(|p| p.timed)
+            .map(|p| p.sent_at)
+    }
+
+    /// Virtual-clock ping timeout after which an unresponsive shell enters
+    /// [`ShellHealth::Unresponsive`].
+    pub const fn shell_unresponsive_timeout_ns(&self) -> u64 {
+        self.shell_unresponsive_timeout_ns
+    }
+
+    /// Sets the virtual-clock ping timeout for graphical shell liveness monitoring.
+    pub const fn set_shell_unresponsive_timeout_ns(&mut self, timeout_ns: u64) {
+        self.shell_unresponsive_timeout_ns = timeout_ns;
+    }
+
+    /// Current graphical shell health tracked by the trusted indicator core.
+    pub const fn shell_health(&self) -> ShellHealth {
+        self.indicator.trusted_state().shell_health
+    }
+
+    fn mark_indicator_outputs_dirty(&mut self) {
+        for &ind_key in self.indicator.outputs().keys() {
+            self.indicator_dirty_outputs
+                .insert(kosmo_scene::OutputKey::new(ind_key.get()));
+        }
+    }
+
+    fn mark_shell_outputs_dirty(&mut self) {
+        let outputs: Vec<kosmo_scene::OutputKey> = self.scene.outputs().collect();
+        for out in outputs {
+            if self
+                .scene
+                .stacking_order(out, Layer::Shell)
+                .is_some_and(|views| !views.is_empty())
+            {
+                self.scene_dirty_outputs.insert(out);
+            }
+        }
+    }
+
+    /// Applies a server-trusted policy status update to [`Indicator`].
+    ///
+    /// If the indicator core rejects the update, fails closed immediately to
+    /// [`PolicyState::Unknown`](kosmo_indicator::PolicyState::Unknown) and
+    /// marks all trusted indicator outputs dirty.
+    pub fn update_policy(
+        &mut self,
+        update: PolicyUpdate,
+    ) -> Result<IndicatorDrawPlan, kosmo_indicator::Rejection> {
+        let prev = self.indicator.trusted_state().policy;
+        match self
+            .indicator
+            .step(kosmo_indicator::Input::PolicyUpdated(update))
+        {
+            kosmo_indicator::Outcome::Accepted(plan) => {
+                if self.indicator.trusted_state().policy != prev {
+                    self.mark_indicator_outputs_dirty();
+                }
+                Ok(plan)
+            }
+            kosmo_indicator::Outcome::Rejected(rej) => {
+                let _ = self.disconnect_policy();
+                Err(rej)
+            }
+        }
+    }
+
+    /// Signals that the trusted policy channel disconnected, forcing fail-closed
+    /// [`PolicyState::Unknown`](kosmo_indicator::PolicyState::Unknown).
+    pub fn disconnect_policy(&mut self) -> IndicatorDrawPlan {
+        let prev = self.indicator.trusted_state().policy;
+        let _ = self
+            .indicator
+            .step(kosmo_indicator::Input::PolicyDisconnected);
+        if self.indicator.trusted_state().policy != prev {
+            self.mark_indicator_outputs_dirty();
+        }
+        self.indicator.draw_plan()
+    }
+
+    /// Explicitly updates graphical shell health (`Healthy` or `Unresponsive`),
+    /// dirtying both trusted indicator strips and any output containing
+    /// [`Layer::Shell`] views so Tier B dimming updates immediately.
+    pub fn set_shell_health(&mut self, health: ShellHealth) -> IndicatorDrawPlan {
+        if self.indicator.trusted_state().shell_health != health {
+            let _ = self
+                .indicator
+                .step(kosmo_indicator::Input::ShellHealthChanged(health));
+            self.mark_indicator_outputs_dirty();
+            self.mark_shell_outputs_dirty();
+        }
+        self.indicator.draw_plan()
+    }
+
+    /// Evaluates the active graphical shell session's oldest timed
+    /// `Session.Ping` age against [`Self::shell_unresponsive_timeout_ns`] at
+    /// virtual time `now` and transitions [`ShellHealth`] automatically between
+    /// `Healthy` and `Unresponsive`.
+    ///
+    /// Untimed probes enqueued via legacy [`Self::send_ping`] are ignored so
+    /// they never trigger false-positive degradation.
+    pub fn refresh_shell_health(&mut self, now: MonoTime) -> ShellHealth {
+        let timed_out = self
+            .policy_table
+            .active_shell_session()
+            .and_then(|shell_sess| self.oldest_timed_ping_sent_at(shell_sess))
+            .is_some_and(|sent_at| {
+                now.as_nanos().saturating_sub(sent_at.as_nanos())
+                    >= self.shell_unresponsive_timeout_ns
+            });
+        if timed_out && !self.shell_ping_timed_out {
+            self.shell_ping_timed_out = true;
+            let _ = self.set_shell_health(ShellHealth::Unresponsive);
+        } else if !timed_out && self.shell_ping_timed_out {
+            self.shell_ping_timed_out = false;
+            let _ = self.set_shell_health(ShellHealth::Healthy);
+        }
+        self.shell_health()
+    }
+
+    fn set_check_key_held(&mut self, held: bool) {
+        if self.indicator.trusted_state().check_key_held != held {
+            let _ = self
+                .indicator
+                .step(kosmo_indicator::Input::CheckKeyChanged(held));
+            self.mark_indicator_outputs_dirty();
+        }
+    }
+
+    fn sync_indicator_foreground(&mut self) {
+        let next_app = self.focus.foreground().and_then(|sess_key| {
+            let sess = self.sessions.get(&ServerSessionId(sess_key.get()))?;
+            if sess.closed {
+                None
+            } else {
+                Some(self.policy_table.app_id_for(sess.peer))
+            }
+        });
+        if self.indicator.trusted_state().foreground_app != next_app {
+            let _ = self
+                .indicator
+                .step(kosmo_indicator::Input::ForegroundAppChanged(next_app));
+            self.mark_indicator_outputs_dirty();
+        }
+    }
+
+    /// Triggers the server-side degraded stop control while the graphical shell
+    /// is [`ShellHealth::Unresponsive`], producing a Priority-0 [`StopRequest`]
+    /// targeting the active foreground application session without touching the
+    /// frozen shell.
+    pub fn trigger_degraded_stop(&mut self) -> Option<StopRequest> {
+        if self.shell_health() != ShellHealth::Unresponsive {
+            return None;
+        }
+        if let Some(fg_key) = self.focus.foreground()
+            && let Some(sess) = self.sessions.get(&ServerSessionId(fg_key.get()))
+            && !sess.closed
+        {
+            return Some(StopRequest {
+                peer: sess.peer,
+                scope: StopScope::FocusedJobs,
+            });
+        }
+        self.stop_no_foreground_count = self.stop_no_foreground_count.saturating_add(1);
+        None
+    }
+
+    /// Triggers the server-side degraded application switch control while the
+    /// graphical shell is [`ShellHealth::Unresponsive`], forwarding a
+    /// `PolicyEvent::GlobalKey(Switch)` decision through [`WindowPolicy`].
+    pub fn trigger_degraded_switch(&mut self, now: MonoTime) -> bool {
+        if self.shell_health() != ShellHealth::Unresponsive {
+            return false;
+        }
+        let mut decisions = Vec::new();
+        self.policy.handle(
+            PolicyEvent::GlobalKey {
+                usage: DEFAULT_SWITCH_KEY,
+                kind: PolicyGlobalKey::Switch,
+                time: now,
+            },
+            &mut decisions,
+        );
+        if decisions.is_empty() {
+            return false;
+        }
+        self.apply_policy_decisions(&decisions);
+        true
+    }
+
+    /// Drains outputs whose trusted indicator strip changed and requires redraw.
+    pub fn take_indicator_dirty_outputs(&mut self) -> BTreeSet<kosmo_scene::OutputKey> {
+        std::mem::take(&mut self.indicator_dirty_outputs)
     }
 
     /// Read-only access to the [`PrivateCopies`] store.
@@ -899,6 +1529,17 @@ impl<P: WindowPolicy> ServerCore<P> {
                     closed: true,
                 };
             };
+            if let Ok(header) = FrameHeader::parse(frame)
+                && let Ok(target_id) = ObjectId::new(header.object)
+                && sess.retired_feedbacks.contains(&target_id)
+            {
+                return self.emit_violation(
+                    session,
+                    ViolationReason::UnknownObject,
+                    header.opcode,
+                    header.object,
+                );
+            }
             match decode_request(frame, sess.negotiator.object_table()) {
                 Ok(d) => d,
                 Err(_) => {
@@ -1103,12 +1744,13 @@ impl<P: WindowPolicy> ServerCore<P> {
             ),
             // `Surfaces::commit` requires `seq > last_seq` (initially `0`, so first `seq >= 1`).
             // Reject `seq == 0` as `StateViolation` before mutating `SessionNegotiator`.
-            Request::SurfaceCommit { seq: 0, .. } => self.emit_violation(
-                session,
-                ViolationReason::StateViolation,
-                request.opcode(),
-                target.get(),
-            ),
+            Request::SurfaceCommit { seq: 0, .. } | Request::SurfaceCommitV2 { seq: 0, .. } => self
+                .emit_violation(
+                    session,
+                    ViolationReason::StateViolation,
+                    request.opcode(),
+                    target.get(),
+                ),
             _ => self.commit_standard_request(
                 session,
                 target,
@@ -2178,7 +2820,7 @@ impl<P: WindowPolicy> ServerCore<P> {
                     }
                 );
                 if ok {
-                    self.apply_accepted_standard_call(session, request);
+                    self.apply_accepted_standard_call(session, target, request);
                 }
                 if close_connection {
                     self.close_session_internal(session, false);
@@ -2208,13 +2850,69 @@ impl<P: WindowPolicy> ServerCore<P> {
         }
     }
 
-    fn apply_accepted_standard_call(&mut self, session: ServerSessionId, request: Request) {
+    fn apply_accepted_standard_call(
+        &mut self,
+        session: ServerSessionId,
+        target: ObjectId,
+        request: Request,
+    ) {
         match request {
             Request::Bind {
                 interface, new_id, ..
             } if interface == InterfaceId::Seat.number() => {
                 if let Some(sess) = self.sessions.get_mut(&session) {
                     sess.seat = Some(new_id);
+                }
+            }
+            Request::Bind {
+                interface, new_id, ..
+            } if interface == InterfaceId::FrameCredit.number() => {
+                if let Some(sess) = self.sessions.get_mut(&session) {
+                    sess.frame_credits.insert(
+                        new_id,
+                        FrameCreditEntry {
+                            surface: None,
+                            last_time: 0,
+                        },
+                    );
+                }
+            }
+            Request::SurfaceRequestFrame { new_id, .. } => {
+                if let Some(sess) = self.sessions.get_mut(&session) {
+                    sess.frame_credits.insert(
+                        new_id,
+                        FrameCreditEntry {
+                            surface: Some(target),
+                            last_time: 0,
+                        },
+                    );
+                }
+            }
+            Request::SurfaceRequestFeedback {
+                new_id, commit_seq, ..
+            } => {
+                let late_event = self.sessions.get_mut(&session).and_then(|sess| {
+                    sess.feedbacks.insert(
+                        new_id,
+                        FeedbackEntry {
+                            surface: target,
+                            commit_seq,
+                            status: FeedbackStatus::Pending,
+                        },
+                    );
+                    if let Some((time, trace)) = sess.take_recent_presented(target, commit_seq) {
+                        Some(Event::PresentationPresented {
+                            commit_seq,
+                            time: time.as_nanos(),
+                            trace,
+                        })
+                    } else {
+                        sess.take_recent_discarded(target, commit_seq)
+                            .map(|trace| Event::PresentationDiscarded { commit_seq, trace })
+                    }
+                });
+                if let Some(event) = late_event {
+                    self.replay_late_feedback(session, new_id, event);
                 }
             }
             Request::Bind {
@@ -2308,7 +3006,17 @@ impl<P: WindowPolicy> ServerCore<P> {
                 seq,
                 buffer,
                 damage,
+            }
+            | Request::SurfaceCommitV2 {
+                seq,
+                buffer,
+                damage,
+                trace: _,
             } => {
+                let trace = match request {
+                    Request::SurfaceCommitV2 { trace, .. } => trace,
+                    _ => 0,
+                };
                 let (surf_key, buf_key) = {
                     let Some(sess) = self.sessions.get(&session) else {
                         return true;
@@ -2316,10 +3024,19 @@ impl<P: WindowPolicy> ServerCore<P> {
                     let (Some(&sk), Some(&bk)) =
                         (sess.surfaces.get(&target), sess.buffers.get(&buffer))
                     else {
-                        return false;
+                        return self
+                            .emit_violation(
+                                session,
+                                ViolationReason::StateViolation,
+                                request.opcode(),
+                                target.get(),
+                            )
+                            .closed;
                     };
                     (sk, bk)
                 };
+                // Validate buffer state and damage BEFORE applying zero-credit backpressure so
+                // malformed or invalid-state commits still report protocol violations.
                 let Some(buf_info) = self.surfaces.buffer(buf_key) else {
                     return self
                         .emit_violation(
@@ -2330,7 +3047,44 @@ impl<P: WindowPolicy> ServerCore<P> {
                         )
                         .closed;
                 };
+                if buf_info.status != kosmo_surface::BufferStatus::Writable {
+                    return self
+                        .emit_violation(
+                            session,
+                            ViolationReason::StateViolation,
+                            request.opcode(),
+                            target.get(),
+                        )
+                        .closed;
+                }
                 let clipped = damage.to_damage(buf_info.desc);
+                let (is_urgent_input, credit_rejected) = {
+                    let Some(sess) = self.sessions.get_mut(&session) else {
+                        return true;
+                    };
+                    let valid_input_trace = sess.consume_routed_input_trace(trace);
+                    let rejected =
+                        if sess.surface_has_live_frame_credit(target) && !valid_input_trace {
+                            !sess.try_consume_frame_credit(target)
+                        } else {
+                            false
+                        };
+                    (valid_input_trace, rejected)
+                };
+                if credit_rejected {
+                    if let Some(sess) = self.sessions.get_mut(&session) {
+                        sess.rejected_zero_credit_commits =
+                            sess.rejected_zero_credit_commits.saturating_add(1);
+                        sess.enqueue_reserved(
+                            buffer,
+                            Event::BufferReleased { commit_seq: seq },
+                            Some(buffer),
+                        );
+                    }
+                    let now = self.trace_now;
+                    self.resolve_commit_discarded(session, target, seq, trace, now, 0, None);
+                    return false;
+                }
                 #[cfg(feature = "call-probes")]
                 crate::probe!("kosmo-surface::step");
                 let out = self.surfaces.step(kosmo_surface::Input::Commit {
@@ -2342,13 +3096,38 @@ impl<P: WindowPolicy> ServerCore<P> {
                 });
                 match out {
                     kosmo_surface::Outcome::Accepted(outputs) => {
-                        if let Some(sess) = self.sessions.get_mut(&session) {
+                        let superseded = if let Some(sess) = self.sessions.get_mut(&session) {
                             let prev = sess.surface_pending_damage.remove(&target);
                             let merged = match prev {
                                 Some(old) => merge_damage_list(buf_info.desc, &old, &damage),
                                 None => damage_to_list(&clipped),
                             };
                             sess.surface_pending_damage.insert(target, merged);
+                            sess.surface_pending_commit.insert(
+                                target,
+                                PendingCommitMeta {
+                                    seq,
+                                    trace,
+                                    urgent: is_urgent_input,
+                                },
+                            )
+                        } else {
+                            None
+                        };
+                        if is_urgent_input {
+                            self.urgent_commit_surfaces.push((session, target));
+                        }
+                        if let Some(old_meta) = superseded {
+                            let now = self.trace_now;
+                            self.resolve_commit_discarded(
+                                session,
+                                target,
+                                old_meta.seq,
+                                old_meta.trace,
+                                now,
+                                0,
+                                None,
+                            );
                         }
                         self.dispatch_surface_outputs(outputs);
                     }
@@ -2365,16 +3144,27 @@ impl<P: WindowPolicy> ServerCore<P> {
                 }
             }
             Request::SurfaceDestroy => {
-                let (surf_key, view_obj, view_record) = {
+                let (surf_key, view_obj, view_record, pending_meta) = {
                     let Some(sess) = self.sessions.get_mut(&session) else {
                         return true;
                     };
                     let sk = sess.surfaces.remove(&target);
                     sess.surface_pending_damage.remove(&target);
+                    let pm = sess.surface_pending_commit.remove(&target);
+                    sess.frame_credits
+                        .retain(|_, fc| fc.surface != Some(target));
+                    sess.surface_credits.remove(&target);
                     let vo = sess.surface_views.remove(&target);
                     let vr = vo.and_then(|v| sess.views.remove(&v));
-                    (sk, vo, vr)
+                    (sk, vo, vr, pm)
                 };
+                if let Some(meta) = pending_meta {
+                    let now = self.trace_now;
+                    self.resolve_commit_discarded(
+                        session, target, meta.seq, meta.trace, now, 0, None,
+                    );
+                }
+                self.destroyed_surfaces.push((session, target));
                 if let Some(sk) = surf_key {
                     self.surface_to_session.remove(&sk.get());
                     let out = self.surfaces.step(kosmo_surface::Input::DestroySurface {
@@ -2426,6 +3216,33 @@ impl<P: WindowPolicy> ServerCore<P> {
             Request::KeyboardDestroy => {
                 if let Some(sess) = self.sessions.get_mut(&session) {
                     sess.keyboard = None;
+                }
+            }
+            Request::FrameCreditDestroy => {
+                if let Some(sess) = self.sessions.get_mut(&session)
+                    && let Some(removed) = sess.frame_credits.remove(&target)
+                {
+                    match removed.surface {
+                        Some(surf) => {
+                            if !sess
+                                .frame_credits
+                                .values()
+                                .any(|fc| fc.surface == Some(surf))
+                            {
+                                sess.surface_credits.remove(&surf);
+                            }
+                        }
+                        None => {
+                            if !sess.frame_credits.values().any(|fc| fc.surface.is_none()) {
+                                sess.session_credits = 0;
+                            }
+                        }
+                    }
+                }
+            }
+            Request::PresentationFeedbackDestroy => {
+                if let Some(sess) = self.sessions.get_mut(&session) {
+                    sess.feedbacks.remove(&target);
                 }
             }
             _ => {}
@@ -2519,23 +3336,40 @@ impl<P: WindowPolicy> ServerCore<P> {
         }
     }
 
-    fn enqueue_focus_keyboard_event(
+    fn enqueue_focus_keyboard_event_with_version(
         &mut self,
         view: kosmo_focus::ViewKey,
-        make_event: impl FnOnce(ObjectId) -> Event,
-    ) {
+        make_event: impl FnOnce(ObjectId, u32) -> Event,
+    ) -> Option<(ServerSessionId, ObjectId)> {
         if let Some(&(sess_id, _, surf_obj)) = self.view_to_session.get(&view.get())
             && let Some(sess) = self.sessions.get_mut(&sess_id)
             && !sess.closed
             && sess.surfaces.contains_key(&surf_obj)
             && let Some(kb) = sess.keyboard
         {
-            let event = make_event(surf_obj);
+            let version = sess
+                .negotiator
+                .object_table()
+                .get(kb)
+                .map_or(1, |(_, ver)| ver);
+            let event = make_event(surf_obj, version);
             let _ = sess.enqueue_ordinary(kb, event, None);
+            return Some((sess_id, surf_obj));
         }
+        None
     }
 
     fn dispatch_focus_outputs(&mut self, outputs: &[kosmo_focus::Output]) {
+        self.dispatch_focus_outputs_traced(outputs, 0, self.trace_now, 0);
+    }
+
+    fn dispatch_focus_outputs_traced(
+        &mut self,
+        outputs: &[kosmo_focus::Output],
+        trace: u64,
+        now: MonoTime,
+        input_device_idx: usize,
+    ) {
         for out in outputs {
             match *out {
                 kosmo_focus::Output::SyntheticRelease { view, stamp, usage } => {
@@ -2551,35 +3385,88 @@ impl<P: WindowPolicy> ServerCore<P> {
                     event.usage = usage;
                     event.action = KeyAction::Release;
                     event.synthetic = true;
-                    self.enqueue_focus_keyboard_event(view, |surface| Event::KeyboardKey {
-                        surface,
-                        epoch: stamp.epoch,
-                        focus_gen: stamp.generation,
-                        event,
-                    });
+                    let _ =
+                        self.enqueue_focus_keyboard_event_with_version(view, |surface, version| {
+                            if version >= 2 {
+                                Event::KeyboardKeyV2 {
+                                    surface,
+                                    epoch: stamp.epoch,
+                                    focus_gen: stamp.generation,
+                                    event,
+                                    trace: 0,
+                                }
+                            } else {
+                                Event::KeyboardKey {
+                                    surface,
+                                    epoch: stamp.epoch,
+                                    focus_gen: stamp.generation,
+                                    event,
+                                }
+                            }
+                        });
                 }
                 kosmo_focus::Output::Leave { view, stamp } => {
                     self.pressed_key_details.clear();
-                    self.enqueue_focus_keyboard_event(view, |surface| Event::KeyboardLeave {
-                        surface,
-                        epoch: stamp.epoch,
-                        focus_gen: stamp.generation,
+                    let _ = self.enqueue_focus_keyboard_event_with_version(view, |surface, _| {
+                        Event::KeyboardLeave {
+                            surface,
+                            epoch: stamp.epoch,
+                            focus_gen: stamp.generation,
+                        }
                     });
                 }
                 kosmo_focus::Output::Enter { view, stamp } => {
-                    self.enqueue_focus_keyboard_event(view, |surface| Event::KeyboardEnter {
-                        surface,
-                        epoch: stamp.epoch,
-                        focus_gen: stamp.generation,
+                    let _ = self.enqueue_focus_keyboard_event_with_version(view, |surface, _| {
+                        Event::KeyboardEnter {
+                            surface,
+                            epoch: stamp.epoch,
+                            focus_gen: stamp.generation,
+                        }
                     });
                 }
                 kosmo_focus::Output::Key { view, stamp, event } => {
-                    self.enqueue_focus_keyboard_event(view, |surface| Event::KeyboardKey {
-                        surface,
-                        epoch: stamp.epoch,
-                        focus_gen: stamp.generation,
-                        event,
-                    });
+                    let mut delivered_v2 = false;
+                    if let Some((sess_id, surf_obj)) = self
+                        .enqueue_focus_keyboard_event_with_version(view, |surface, version| {
+                            if version >= 2 {
+                                delivered_v2 = true;
+                                Event::KeyboardKeyV2 {
+                                    surface,
+                                    epoch: stamp.epoch,
+                                    focus_gen: stamp.generation,
+                                    event,
+                                    trace,
+                                }
+                            } else {
+                                Event::KeyboardKey {
+                                    surface,
+                                    epoch: stamp.epoch,
+                                    focus_gen: stamp.generation,
+                                    event,
+                                }
+                            }
+                        })
+                    {
+                        if delivered_v2
+                            && trace != 0
+                            && let Some(sess) = self.sessions.get_mut(&sess_id)
+                        {
+                            sess.record_routed_input_trace(trace);
+                        }
+                        self.trace_ring.record(TraceRecord {
+                            point: TracePointKind::InputRoute,
+                            time: now,
+                            driver_time: event.time,
+                            trace,
+                            session_id: sess_id.0,
+                            surface_id: surf_obj.get(),
+                            commit_seq: 0,
+                            driver_id: input_device_idx as u64,
+                            output_id: 0,
+                            focus_gen: stamp.generation.get(),
+                            outcome: TraceOutcome::Normal,
+                        });
+                    }
                 }
                 kosmo_focus::Output::Stop(_)
                 | kosmo_focus::Output::NoForeground
@@ -2645,7 +3532,9 @@ impl<P: WindowPolicy> ServerCore<P> {
                         .focus
                         .step(kosmo_focus::Input::ForegroundDecision { session: fs })
                     {
-                        kosmo_focus::Outcome::Accepted(_) => {}
+                        kosmo_focus::Outcome::Accepted(_) => {
+                            self.sync_indicator_foreground();
+                        }
                         kosmo_focus::Outcome::Rejected(_) | kosmo_focus::Outcome::Dropped(_) => {
                             self.policy_rejections = self.policy_rejections.saturating_add(1);
                         }
@@ -2870,17 +3759,23 @@ impl<P: WindowPolicy> ServerCore<P> {
         }
     }
 
-    /// Enqueues a `Session.Ping` on `session` stamped at [`MonoTime::ZERO`].
+    /// Enqueues an untimed legacy `Session.Ping` on `session` stamped at
+    /// [`MonoTime::ZERO`].
     pub fn send_ping(&mut self, session: ServerSessionId) -> bool {
-        self.send_ping_at(session, MonoTime::ZERO)
+        self.send_ping_inner(session, MonoTime::ZERO, false)
     }
 
-    /// Enqueues a `Session.Ping` on `session`, recording `now` as its send timestamp.
+    /// Enqueues a timed `Session.Ping` on `session`, recording `now` as its
+    /// send timestamp for liveness timeout evaluation.
     ///
     /// Returns `false` without advancing `next_ping_serial` or enqueuing an event
     /// when `session` is unknown, closed, not yet established, already holds `C_E`
     /// unacknowledged pings, or its ordinary outbound queue is full or in overflow.
     pub fn send_ping_at(&mut self, session: ServerSessionId, now: MonoTime) -> bool {
+        self.send_ping_inner(session, now, true)
+    }
+
+    fn send_ping_inner(&mut self, session: ServerSessionId, now: MonoTime, timed: bool) -> bool {
         let Some(sess) = self.sessions.get_mut(&session) else {
             return false;
         };
@@ -2896,6 +3791,7 @@ impl<P: WindowPolicy> ServerCore<P> {
             sess.pending_pings.push_back(PendingPing {
                 serial,
                 sent_at: now,
+                timed,
             });
             true
         } else {
@@ -2972,16 +3868,21 @@ impl<P: WindowPolicy> ServerCore<P> {
                 other_outputs.push(out);
             }
         }
-        if let Some(sess) = self.sessions.get_mut(&session) {
+        let pending_meta = if let Some(sess) = self.sessions.get_mut(&session) {
             sess.surface_pending_damage.remove(&surface);
             if let Some((_, bk, _, _)) = task {
                 sess.reading_buffers.insert(bk);
             }
-        }
+            sess.surface_pending_commit.remove(&surface)
+        } else {
+            None
+        };
         if !other_outputs.is_empty() {
             self.dispatch_surface_outputs(other_outputs);
         }
         let (view, buffer, desc, damage) = task?;
+        let (commit_seq, trace, urgent) =
+            pending_meta.map_or((0, 0, false), |m| (m.seq, m.trace, m.urgent));
         Some(LatchedSurfaceCopy {
             session,
             surface,
@@ -2989,6 +3890,9 @@ impl<P: WindowPolicy> ServerCore<P> {
             buffer,
             desc,
             damage,
+            commit_seq,
+            trace,
+            urgent,
         })
     }
 
@@ -3048,6 +3952,11 @@ impl<P: WindowPolicy> ServerCore<P> {
                     return ReservedRecordOutcome::Handled;
                 }
                 kosmo_focus::Output::GlobalKey { usage, state } => {
+                    if usage == DEFAULT_CHECK_KEY {
+                        let held = state == KeyState::Press;
+                        self.set_check_key_held(held);
+                        return ReservedRecordOutcome::Handled;
+                    }
                     if state == KeyState::Press {
                         let mut decisions = Vec::new();
                         self.policy.handle(
@@ -3161,8 +4070,14 @@ impl<P: WindowPolicy> ServerCore<P> {
         }
     }
 
-    /// Delivers a resolved `KeyEvent` through [`Focus`] to the current focus holder.
-    pub fn send_key(&mut self, key: KeyEvent) {
+    /// Delivers a resolved `KeyEvent` through [`Focus`] to the current focus holder,
+    /// allocating a monotonic non-zero `trace: u64` and recording `server.input_route`.
+    pub fn send_key_traced(
+        &mut self,
+        key: KeyEvent,
+        now: MonoTime,
+        input_device_idx: usize,
+    ) -> Option<u64> {
         #[cfg(feature = "call-probes")]
         crate::probe!("kosmo-focus::step");
         if let kosmo_focus::Outcome::Accepted(outputs) =
@@ -3177,7 +4092,439 @@ impl<P: WindowPolicy> ServerCore<P> {
                 }
                 _ => {}
             }
-            self.dispatch_focus_outputs(&outputs);
+            let has_key_output = outputs
+                .iter()
+                .any(|o| matches!(o, kosmo_focus::Output::Key { .. }));
+            let trace = if has_key_output {
+                let id = self.next_trace_id;
+                self.next_trace_id = self.next_trace_id.wrapping_add(1).max(1);
+                id
+            } else {
+                0
+            };
+            self.dispatch_focus_outputs_traced(&outputs, trace, now, input_device_idx);
+            if has_key_output { Some(trace) } else { None }
+        } else {
+            None
+        }
+    }
+
+    /// Delivers a resolved `KeyEvent` through [`Focus`] to the current focus holder.
+    pub fn send_key(&mut self, key: KeyEvent) {
+        let _ = self.send_key_traced(key, key.time, 0);
+    }
+
+    /// Updates the current server monotonic timestamp used when recording trace points.
+    pub fn set_trace_now(&mut self, now: MonoTime) {
+        self.trace_now = now;
+    }
+
+    /// Enables or disables recording into the bounded server [`TraceRing`].
+    pub fn set_trace_enabled(&mut self, enabled: bool) {
+        self.trace_ring.set_enabled(enabled);
+    }
+
+    /// Read-only view of the bounded server [`TraceRing`].
+    pub const fn trace_ring(&self) -> &TraceRing {
+        &self.trace_ring
+    }
+
+    /// Mutable access to the bounded server [`TraceRing`].
+    pub fn trace_ring_mut(&mut self) -> &mut TraceRing {
+        &mut self.trace_ring
+    }
+
+    /// Appends a [`TraceRecord`] into the bounded server [`TraceRing`].
+    #[inline]
+    pub fn record_trace(&mut self, record: TraceRecord) {
+        self.trace_ring.record(record);
+    }
+
+    /// Returns a chronological snapshot of host-validated presentation feedback records
+    /// from the bounded [`HostPresentationRing`].
+    pub fn host_presentation_records(&self) -> Vec<HostPresentationRecord> {
+        self.host_presentation_records.snapshot()
+    }
+
+    /// Drains all records from the bounded [`HostPresentationRing`] in chronological order.
+    pub fn drain_host_presentation_records(&mut self) -> Vec<HostPresentationRecord> {
+        self.host_presentation_records.drain()
+    }
+
+    /// Read-only reference to the bounded [`HostPresentationRing`].
+    pub const fn host_presentation_ring(&self) -> &HostPresentationRing {
+        &self.host_presentation_records
+    }
+
+    /// Number of rejected attempts to record device-only hardware flags on host.
+    pub const fn host_hardware_violation_count(&self) -> u64 {
+        self.host_hardware_violation_count
+    }
+
+    /// Whether `(session, surface)` currently has a pending commit marked input-urgent.
+    pub fn is_pending_commit_urgent(&self, session: ServerSessionId, surface: ObjectId) -> bool {
+        self.sessions
+            .get(&session)
+            .and_then(|s| s.surface_pending_commit.get(&surface))
+            .is_some_and(|m| m.urgent)
+    }
+
+    /// Drains `(session, surface)` pairs destroyed since the last call.
+    pub fn drain_destroyed_surfaces(&mut self) -> Vec<(ServerSessionId, ObjectId)> {
+        std::mem::take(&mut self.destroyed_surfaces)
+    }
+
+    /// Drains `(session, surface)` pairs that received an input-triggered (`trace != 0`) commit.
+    pub fn drain_urgent_commit_surfaces(&mut self) -> Vec<(ServerSessionId, ObjectId)> {
+        std::mem::take(&mut self.urgent_commit_surfaces)
+    }
+
+    /// Looks up the output key currently hosting `(session, surface)`, if placed.
+    pub fn surface_output_key(
+        &self,
+        session: ServerSessionId,
+        surface: ObjectId,
+    ) -> Option<OutputKey> {
+        let sess = self.sessions.get(&session)?;
+        let view_obj = sess.surface_views.get(&surface)?;
+        let view_rec = sess.views.get(view_obj)?;
+        self.scene
+            .view(kosmo_scene::ViewKey::new(view_rec.view_key))
+            .and_then(|v| v.placement.map(|p| p.output))
+    }
+
+    /// Returns the deterministic primary output key hosting any placed surface of `sess_id`.
+    fn session_primary_output_key(&self, sess_id: ServerSessionId) -> Option<OutputKey> {
+        let sess = self.sessions.get(&sess_id)?;
+        for &surf in sess.surfaces.keys() {
+            if let Some(k) = self.surface_output_key(sess_id, surf) {
+                return Some(k);
+            }
+        }
+        None
+    }
+
+    /// Whether any live session has a live `FrameCredit` on `output_key` whose credit balance
+    /// is still below [`MAX_FRAME_CREDITS`]. Session-wide `FrameCredit` follows the session's
+    /// placed output and falls back to `is_primary_output` only when no surface is placed.
+    pub fn has_unfilled_paced_clients_on_output(
+        &self,
+        output_key: OutputKey,
+        is_primary_output: bool,
+    ) -> bool {
+        for (&sess_id, sess) in &self.sessions {
+            if sess.closed || sess.frame_credits.is_empty() {
+                continue;
+            }
+            for fc in sess.frame_credits.values() {
+                let matches_output = match fc.surface {
+                    None => match self.session_primary_output_key(sess_id) {
+                        Some(k) => k == output_key,
+                        None => is_primary_output,
+                    },
+                    Some(surf) => match self.surface_output_key(sess_id, surf) {
+                        Some(k) => k == output_key,
+                        None => is_primary_output,
+                    },
+                };
+                if matches_output && sess.credit_target_needs_grant(fc.surface) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// Emits `FrameCredit.Credit { target_time, interval_ns }` to live `FrameCredit` objects
+    /// on `output_key` whose target balance is below [`MAX_FRAME_CREDITS`]. Session-wide
+    /// `FrameCredit` objects follow the session's placed output (falling back to
+    /// `is_primary_output` when unplaced) so they never double-credit across outputs.
+    pub fn emit_frame_credits_for_output(
+        &mut self,
+        output_key: OutputKey,
+        is_primary_output: bool,
+        target_time: u64,
+        interval_ns: u64,
+    ) -> usize {
+        let targets: Vec<(ServerSessionId, ObjectId)> = {
+            let mut list = Vec::new();
+            for (&sess_id, sess) in &self.sessions {
+                if sess.closed {
+                    continue;
+                }
+                for (&fc_obj, fc) in &sess.frame_credits {
+                    let matches_output = match fc.surface {
+                        None => match self.session_primary_output_key(sess_id) {
+                            Some(k) => k == output_key,
+                            None => is_primary_output,
+                        },
+                        Some(surf) => match self.surface_output_key(sess_id, surf) {
+                            Some(k) => k == output_key,
+                            None => is_primary_output,
+                        },
+                    };
+                    if matches_output {
+                        list.push((sess_id, fc_obj));
+                    }
+                }
+            }
+            list
+        };
+        let mut emitted = 0_usize;
+        for (sess_id, fc_obj) in targets {
+            if self.emit_frame_credit_to(sess_id, fc_obj, target_time, interval_ns) {
+                emitted = emitted.saturating_add(1);
+            }
+        }
+        emitted
+    }
+
+    /// Emits a single `FrameCredit.Credit` to `(session, credit_obj)` with saturation and
+    /// overflow-safe ordering: skips when target credits are already at [`MAX_FRAME_CREDITS`],
+    /// and checks `enqueue_ordinary` before advancing `last_time` or crediting.
+    pub fn emit_frame_credit_to(
+        &mut self,
+        session: ServerSessionId,
+        credit_obj: ObjectId,
+        target_time: u64,
+        interval_ns: u64,
+    ) -> bool {
+        let Some(sess) = self.sessions.get_mut(&session) else {
+            return false;
+        };
+        if sess.closed {
+            return false;
+        }
+        let Some(&entry) = sess.frame_credits.get(&credit_obj) else {
+            return false;
+        };
+        if target_time <= entry.last_time {
+            return false;
+        }
+        if !sess.credit_target_needs_grant(entry.surface) {
+            return false;
+        }
+        if !sess.enqueue_ordinary(
+            credit_obj,
+            Event::FrameCredit {
+                target_time,
+                interval_ns,
+            },
+            None,
+        ) {
+            return false;
+        }
+        if let Some(slot) = sess.frame_credits.get_mut(&credit_obj) {
+            slot.last_time = target_time;
+        }
+        sess.grant_credit_for_target(entry.surface);
+        true
+    }
+
+    /// Resolves any pending `PresentationFeedback` for `(session, surface, commit_seq)` as
+    /// `Presented`, validating zero host hardware flags and preserving overflow-dropped liveness.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "carries commit identity, presentation time, trace id, and output/driver correlation"
+    )]
+    pub fn resolve_commit_presented(
+        &mut self,
+        session: ServerSessionId,
+        surface: ObjectId,
+        commit_seq: u64,
+        trace: u64,
+        time: MonoTime,
+        output_id: u32,
+        commit_id: u64,
+    ) {
+        match HostPresentationRecord::presented_on_host(
+            commit_seq,
+            time,
+            trace,
+            PresentationHardwareFlags::HOST_NONE,
+        ) {
+            Ok(record) => self.host_presentation_records.push(record),
+            Err(_) => {
+                self.host_hardware_violation_count =
+                    self.host_hardware_violation_count.saturating_add(1);
+                debug_assert!(
+                    false,
+                    "host presentation record must never carry hardware flags"
+                );
+            }
+        }
+        let had_matching = self.sessions.get(&session).is_some_and(|s| {
+            s.feedbacks
+                .values()
+                .any(|f| f.surface == surface && f.commit_seq == commit_seq)
+        });
+        let outcome = self.deliver_feedback_for_commit(
+            session,
+            surface,
+            commit_seq,
+            Event::PresentationPresented {
+                commit_seq,
+                time: time.as_nanos(),
+                trace,
+            },
+            false,
+        );
+        if !had_matching
+            && let Some(sess) = self.sessions.get_mut(&session)
+            && !sess.closed
+        {
+            sess.record_recent_presented(surface, commit_seq, time, trace);
+        }
+        self.trace_ring.record(TraceRecord {
+            point: TracePointKind::PresentationFeedback,
+            time,
+            driver_time: time,
+            trace,
+            session_id: session.0,
+            surface_id: surface.get(),
+            commit_seq,
+            driver_id: commit_id,
+            output_id,
+            focus_gen: 0,
+            outcome,
+        });
+    }
+
+    /// Resolves any pending `PresentationFeedback` for `(session, surface, commit_seq)` as
+    /// `Discarded`, validating zero host hardware flags and preserving overflow-dropped liveness.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "carries commit identity, discard time, trace id, and optional output/driver correlation"
+    )]
+    pub fn resolve_commit_discarded(
+        &mut self,
+        session: ServerSessionId,
+        surface: ObjectId,
+        commit_seq: u64,
+        trace: u64,
+        time: MonoTime,
+        output_id: u32,
+        commit_id: Option<u64>,
+    ) {
+        match HostPresentationRecord::discarded_on_host(
+            commit_seq,
+            trace,
+            PresentationHardwareFlags::HOST_NONE,
+        ) {
+            Ok(record) => self.host_presentation_records.push(record),
+            Err(_) => {
+                self.host_hardware_violation_count =
+                    self.host_hardware_violation_count.saturating_add(1);
+                debug_assert!(
+                    false,
+                    "host presentation record must never carry hardware flags"
+                );
+            }
+        }
+        let had_matching = self.sessions.get(&session).is_some_and(|s| {
+            s.feedbacks
+                .values()
+                .any(|f| f.surface == surface && f.commit_seq == commit_seq)
+        });
+        let outcome = self.deliver_feedback_for_commit(
+            session,
+            surface,
+            commit_seq,
+            Event::PresentationDiscarded { commit_seq, trace },
+            true,
+        );
+        if !had_matching
+            && let Some(sess) = self.sessions.get_mut(&session)
+            && !sess.closed
+        {
+            sess.record_recent_discarded(surface, commit_seq, trace);
+        }
+        self.trace_ring.record(TraceRecord {
+            point: TracePointKind::PresentationFeedback,
+            time,
+            driver_time: time,
+            trace,
+            session_id: session.0,
+            surface_id: surface.get(),
+            commit_seq,
+            driver_id: commit_id.unwrap_or(0),
+            output_id,
+            focus_gen: 0,
+            outcome,
+        });
+    }
+
+    /// Replays a wire `Presented`/`Discarded` event for a late `RequestFeedback` targeting an
+    /// already-resolved commit without emitting duplicate `TraceRing` or `HostPresentationRing` entries.
+    fn replay_late_feedback(&mut self, session: ServerSessionId, fb_id: ObjectId, event: Event) {
+        let Some(sess) = self.sessions.get_mut(&session) else {
+            return;
+        };
+        if sess.closed {
+            return;
+        }
+        if sess.enqueue_ordinary(fb_id, event, None) {
+            sess.feedbacks.remove(&fb_id);
+            sess.negotiator
+                .retire_server_object(fb_id, InterfaceId::PresentationFeedback);
+            sess.record_retired_feedback(fb_id);
+        } else if let Some(entry) = sess.feedbacks.get_mut(&fb_id) {
+            entry.status = FeedbackStatus::OverflowDropped;
+        }
+    }
+
+    fn deliver_feedback_for_commit(
+        &mut self,
+        session: ServerSessionId,
+        surface: ObjectId,
+        commit_seq: u64,
+        event: Event,
+        is_discarded: bool,
+    ) -> TraceOutcome {
+        let Some(sess) = self.sessions.get_mut(&session) else {
+            return if is_discarded {
+                TraceOutcome::Discarded
+            } else {
+                TraceOutcome::Normal
+            };
+        };
+        if sess.closed {
+            return if is_discarded {
+                TraceOutcome::Discarded
+            } else {
+                TraceOutcome::Normal
+            };
+        }
+        let matching_ids: Vec<ObjectId> = sess
+            .feedbacks
+            .iter()
+            .filter_map(|(&fb_id, entry)| {
+                (entry.surface == surface
+                    && entry.commit_seq == commit_seq
+                    && entry.status == FeedbackStatus::Pending)
+                    .then_some(fb_id)
+            })
+            .collect();
+        let mut any_overflow_dropped = false;
+        for fb_id in matching_ids {
+            if sess.enqueue_ordinary(fb_id, event, None) {
+                sess.feedbacks.remove(&fb_id);
+                sess.negotiator
+                    .retire_server_object(fb_id, InterfaceId::PresentationFeedback);
+                sess.record_retired_feedback(fb_id);
+            } else if let Some(entry) = sess.feedbacks.get_mut(&fb_id) {
+                // Overflow-dropped: keep object live for client Destroy and suppress
+                // any late Presented/Discarded on subsequent paths.
+                entry.status = FeedbackStatus::OverflowDropped;
+                any_overflow_dropped = true;
+            }
+        }
+        if any_overflow_dropped {
+            TraceOutcome::OverflowDropped
+        } else if is_discarded {
+            TraceOutcome::Discarded
+        } else {
+            TraceOutcome::Normal
         }
     }
 
@@ -3280,12 +4627,22 @@ impl<P: WindowPolicy> ServerCore<P> {
             sess.surfaces = BTreeMap::new();
             sess.surface_views = BTreeMap::new();
             sess.surface_pending_damage = BTreeMap::new();
+            sess.surface_pending_commit = BTreeMap::new();
             sess.reading_buffers = BTreeSet::new();
             sess.buffers = BTreeMap::new();
             sess.views = BTreeMap::new();
             sess.seat = None;
             sess.keyboard = None;
             sess.shell_manager = None;
+            sess.frame_credits = BTreeMap::new();
+            sess.surface_credits = BTreeMap::new();
+            sess.session_credits = 0;
+            sess.feedbacks = BTreeMap::new();
+            sess.retired_feedbacks = VecDeque::new();
+            sess.recent_discarded_commits = VecDeque::new();
+            sess.recent_presented_commits = VecDeque::new();
+            sess.routed_input_traces = VecDeque::new();
+            sess.rejected_zero_credit_commits = 0;
             sess.pending_releases = 0;
             sess.pending_pings = VecDeque::new();
             sess.in_overflow = false;
@@ -3300,6 +4657,10 @@ impl<P: WindowPolicy> ServerCore<P> {
         };
 
         self.policy_table.release_session(session);
+        if self.shell_ping_timed_out && self.policy_table.active_shell_session().is_none() {
+            self.shell_ping_timed_out = false;
+            let _ = self.set_shell_health(ShellHealth::Healthy);
+        }
         for vk in &view_keys {
             self.view_to_session.remove(vk);
             self.copies.remove(ViewId::new(*vk));
@@ -3370,6 +4731,7 @@ impl<P: WindowPolicy> ServerCore<P> {
                 .handle(PolicyEvent::FocusHolderLost { previous }, &mut decisions);
         }
         self.apply_policy_decisions(&decisions);
+        self.sync_indicator_foreground();
     }
 
     /// Number of views registered in `ViewTree` for `session`.

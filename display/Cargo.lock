@@ -544,6 +544,7 @@ version = "0.2.0"
 dependencies = [
  "kosmo-compositor",
  "kosmo-focus",
+ "kosmo-indicator",
  "kosmo-proto",
  "kosmo-scene",
  "kosmo-surface",

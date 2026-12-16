@@ -87,4 +87,7 @@ pub use budget::{
 pub use buffer::{
     CopySliceCursor, CopySliceOutcome, FrameBuffer, FrameError, PrivateCopies, SealError, ViewId,
 };
-pub use compose::{ComposeError, blend_source_over, compose_scene, compose_tree_scene};
+pub use compose::{
+    ComposeError, ComposeOptions, blend_source_over, compose_scene, compose_scene_with_options,
+    compose_tree_scene, compose_tree_scene_with_options, dim_shell_pixel,
+};

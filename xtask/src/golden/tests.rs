@@ -510,6 +510,7 @@ fn a_crate_with_goldens_without_its_test_file_is_reported() {
         problems.lines(),
         [
             missing("display/compositor/tests/golden.rs"),
+            missing("display/server/tests/golden.rs"),
             missing("framework/controls/tests/golden.rs"),
             missing("framework/math-controls/tests/golden.rs"),
             missing("framework/text/tests/golden.rs"),
@@ -527,7 +528,7 @@ fn the_step_fails_with_its_problems_and_counts_the_goldens() {
         Entry::File(b"edited".to_vec()),
     );
     let mut facts = Facts::new();
-    let error = report(&tree, &RENDER, None, &mut facts).unwrap_err();
+    let error = report(&tree, &RENDER, None, false, &mut facts).unwrap_err();
     assert!(
         error.starts_with(&format!("{DIR}/fill-rect.px: SHA-256 ")),
         "{error}"
@@ -537,7 +538,10 @@ fn the_step_fails_with_its_problems_and_counts_the_goldens() {
         facts,
         counts.map(|(key, value)| (key.to_string(), value.to_string()))
     );
-    assert_eq!(report(&valid(), &RENDER, None, &mut Facts::new()), Ok(()));
+    assert_eq!(
+        report(&valid(), &RENDER, None, false, &mut Facts::new()),
+        Ok(())
+    );
 }
 
 #[test]
@@ -562,11 +566,13 @@ fn the_check_runs_the_goldens_step_on_this_repository() {
         })
         .sum();
     let fonts = crate::assets::FONTS.fonts.len();
+    let trusted = crate::trusted_assets::SPECS.len();
     assert_eq!(
         facts,
         [
             ("goldens".to_string(), listed.to_string()),
             ("fonts".to_string(), fonts.to_string()),
+            ("trusted_assets".to_string(), trusted.to_string()),
         ]
     );
 }
@@ -583,6 +589,7 @@ fn the_command_runs_the_ignored_writers_of_each_crate() {
             ("kosmo-controls", "framework/controls"),
             ("kosmo-math-controls", "framework/math-controls"),
             ("kosmo-compositor", "display/compositor"),
+            ("kosmo-server", "display/server"),
         ]
     );
     for set in SETS {

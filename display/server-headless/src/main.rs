@@ -1,7 +1,7 @@
 //! Step-mode headless display server binary (`kosmo-server-headless`).
 //!
 //! CLI:
-//!   `kosmo-server-headless --socket <path> --control <path> [--width <u32>] [--height <u32>] [--epoch <u64>] [--format <fmt>]`
+//!   `kosmo-server-headless --socket <path> --control <path> [--width <u32>] [--height <u32>] [--epoch <u64>] [--format <fmt>] [--trusted-bar <u32>]`
 
 #![forbid(unsafe_code)]
 
@@ -35,6 +35,7 @@ struct CliConfig {
     height: u32,
     epoch: u64,
     format: Option<PixelFormat>,
+    trusted_bar: u32,
 }
 
 fn parse_args() -> Option<CliConfig> {
@@ -45,6 +46,7 @@ fn parse_args() -> Option<CliConfig> {
     let mut height: u32 = 480;
     let mut epoch: u64 = 1;
     let mut format: Option<PixelFormat> = None;
+    let mut trusted_bar: u32 = 0;
 
     while let Some(flag) = args.next() {
         match flag.as_str() {
@@ -57,6 +59,7 @@ fn parse_args() -> Option<CliConfig> {
                 let raw = args.next()?.to_ascii_lowercase();
                 format = Some(format_named(&raw)?);
             }
+            "--trusted-bar" => trusted_bar = args.next()?.parse::<u32>().ok()?,
             _ => return None,
         }
     }
@@ -73,6 +76,7 @@ fn parse_args() -> Option<CliConfig> {
         height,
         epoch,
         format,
+        trusted_bar,
     })
 }
 
@@ -118,7 +122,7 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     };
 
-    let mut cfg = ServerLoopConfig::default();
+    let mut cfg = ServerLoopConfig::default().with_trusted_bar_height(cli.trusted_bar);
     cfg.base_config.epoch = Epoch::new(cli.epoch);
     cfg.base_config.output_width = cli.width;
     cfg.base_config.output_height = cli.height;
@@ -134,12 +138,9 @@ fn main() -> ExitCode {
         }
     }
     let host = HostServerHost::with_display_config(disp_cfg, DEFAULT_STOP_KEY, transport, true);
-    let Ok(mut runner) = ServerRunner::with_host(
-        cfg,
-        policy_table,
-        FullscreenPolicy::new(cli.width, cli.height),
-        host,
-    ) else {
+    let policy =
+        FullscreenPolicy::new(cli.width, cli.height).with_trusted_reserved_height(cli.trusted_bar);
+    let Ok(mut runner) = ServerRunner::with_host(cfg, policy_table, policy, host) else {
         return ExitCode::FAILURE;
     };
 

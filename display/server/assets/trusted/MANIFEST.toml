@@ -1,0 +1,278 @@
+# Pre-generated pure-MIT trusted-presentation bitmaps for kosmo-server,
+# sorted by `file`. Regenerated via `cargo xtask trusted-assets` and
+# verified by `cargo xtask trusted-assets --verify` and `cargo xtask check`.
+
+license = "MIT"
+license-file = "LICENSE"
+license-bytes = 1074
+license-sha256 = "a5ddce2c1cfd1b85bdb80aec2b0d27c88d433d3abb6a845f7d1dc865c6d6a1b8"
+
+[[asset]]
+file = "bg-strip.px"
+width = 16
+height = 24
+format = "Rgba8Premul"
+generator = "xtask-custom-mit"
+license = "MIT"
+bytes = 1552
+sha256 = "a45f6ec94616c3b59ccfbe6a68d36d7ed33be89bcc43528d934b29d76a4e2dd9"
+
+[[asset]]
+file = "capture-active.px"
+width = 80
+height = 24
+format = "Rgba8Premul"
+generator = "kosmo-text-render-x10"
+license = "MIT"
+bytes = 7696
+sha256 = "6a3cda38496c0bb9e23501e816632fe872f0343545a9cf9456a32717091d6607"
+
+[[asset]]
+file = "capture-inactive.px"
+width = 80
+height = 24
+format = "Rgba8Premul"
+generator = "kosmo-text-render-x10"
+license = "MIT"
+bytes = 7696
+sha256 = "ff15093ff9ae33e3eada1eaea7f497c466886b12b1ad73102e33f1418e7d6db4"
+
+[[asset]]
+file = "degraded-stop.px"
+width = 40
+height = 24
+format = "Rgba8Premul"
+generator = "kosmo-text-render-x10"
+license = "MIT"
+bytes = 3856
+sha256 = "ea6427a90010e98b244dd075f0e20b0e2294ff015f494a1d743acec7ea30df1f"
+
+[[asset]]
+file = "degraded-switch.px"
+width = 40
+height = 24
+format = "Rgba8Premul"
+generator = "kosmo-text-render-x10"
+license = "MIT"
+bytes = 3856
+sha256 = "323f32110468cebaea4c2715b0b1f87c7df6aed1a7678b6d93e756b6ef5060b2"
+
+[[asset]]
+file = "fg-none.px"
+width = 80
+height = 24
+format = "Rgba8Premul"
+generator = "kosmo-text-render-x10"
+license = "MIT"
+bytes = 7696
+sha256 = "28c4bf97ec8bdb02e6633dc22b58e58664381e97931e3fb6ae29d52fffce0b19"
+
+[[asset]]
+file = "fg-owner-prefix.px"
+width = 32
+height = 24
+format = "Rgba8Premul"
+generator = "kosmo-text-render-x10"
+license = "MIT"
+bytes = 3088
+sha256 = "9608a13563a5918b9d1221e1b24c4746ba4483a6150a7870c2f6516b844b7123"
+
+[[asset]]
+file = "glyph-0.px"
+width = 8
+height = 12
+format = "Rgba8Premul"
+generator = "xtask-custom-mit"
+license = "MIT"
+bytes = 400
+sha256 = "f2f36388a39b52c08b4c98d1d2be1b839a70cb38490bde6ddb408267b3fabc9c"
+
+[[asset]]
+file = "glyph-1.px"
+width = 8
+height = 12
+format = "Rgba8Premul"
+generator = "xtask-custom-mit"
+license = "MIT"
+bytes = 400
+sha256 = "19cc2eaa3ca657723aa8a3982adeb9c257cad4976f69c7be3898e039be2e6156"
+
+[[asset]]
+file = "glyph-2.px"
+width = 8
+height = 12
+format = "Rgba8Premul"
+generator = "xtask-custom-mit"
+license = "MIT"
+bytes = 400
+sha256 = "40f7afed7130f21cd119782b2d77d328d13ba9b9f4913dfe88c73c91b5589cbe"
+
+[[asset]]
+file = "glyph-3.px"
+width = 8
+height = 12
+format = "Rgba8Premul"
+generator = "xtask-custom-mit"
+license = "MIT"
+bytes = 400
+sha256 = "6a049180d5db09d88287442ec2abc1093961108ef728e60cd47422142a225f2e"
+
+[[asset]]
+file = "glyph-4.px"
+width = 8
+height = 12
+format = "Rgba8Premul"
+generator = "xtask-custom-mit"
+license = "MIT"
+bytes = 400
+sha256 = "e64576f9a490bd73c3d10e5c7e774cde9ec60bb6297fd583ee7f633ff7543027"
+
+[[asset]]
+file = "glyph-5.px"
+width = 8
+height = 12
+format = "Rgba8Premul"
+generator = "xtask-custom-mit"
+license = "MIT"
+bytes = 400
+sha256 = "806b0daa082f651e6677f1bd8803beb009f87fa336b8523037a3fe4686dc1cde"
+
+[[asset]]
+file = "glyph-6.px"
+width = 8
+height = 12
+format = "Rgba8Premul"
+generator = "xtask-custom-mit"
+license = "MIT"
+bytes = 400
+sha256 = "fa3d1e3840f6a9353a293395feca10241a7e65489890b25d0c3fa55d39fa6a41"
+
+[[asset]]
+file = "glyph-7.px"
+width = 8
+height = 12
+format = "Rgba8Premul"
+generator = "xtask-custom-mit"
+license = "MIT"
+bytes = 400
+sha256 = "102422814fafc00f3700356cc26fd544cc7ca06b4c76afa3cebf1eaaaa156408"
+
+[[asset]]
+file = "glyph-8.px"
+width = 8
+height = 12
+format = "Rgba8Premul"
+generator = "xtask-custom-mit"
+license = "MIT"
+bytes = 400
+sha256 = "791d92c35b18e8f476d5eeef0151ec63423fe128de3f04d7b8b898fb4cc129d3"
+
+[[asset]]
+file = "glyph-9.px"
+width = 8
+height = 12
+format = "Rgba8Premul"
+generator = "xtask-custom-mit"
+license = "MIT"
+bytes = 400
+sha256 = "da26e29965f34d056a005db36a18a3cf2fe50a969650e582e7b46a2989fd1f1b"
+
+[[asset]]
+file = "glyph-a.px"
+width = 8
+height = 12
+format = "Rgba8Premul"
+generator = "xtask-custom-mit"
+license = "MIT"
+bytes = 400
+sha256 = "6b6ac7a7500fd66a86ec47965996e737a8ebbb082f81b5d13911b655b1123529"
+
+[[asset]]
+file = "glyph-b.px"
+width = 8
+height = 12
+format = "Rgba8Premul"
+generator = "xtask-custom-mit"
+license = "MIT"
+bytes = 400
+sha256 = "a4f15d68607b0e8d9f4ca961b455ad3c4855f058519bdae576de2334fb1c6841"
+
+[[asset]]
+file = "glyph-c.px"
+width = 8
+height = 12
+format = "Rgba8Premul"
+generator = "xtask-custom-mit"
+license = "MIT"
+bytes = 400
+sha256 = "956f96dc8a7d06e123d1207fdea35b7627cc1dce6794cf4efb4aa69167cc3e97"
+
+[[asset]]
+file = "glyph-colon.px"
+width = 8
+height = 12
+format = "Rgba8Premul"
+generator = "xtask-custom-mit"
+license = "MIT"
+bytes = 400
+sha256 = "f0a0ff84d528b2257861ff5bbb005cdd28fe676d8b9d64e2e7b11230d3682fd7"
+
+[[asset]]
+file = "glyph-d.px"
+width = 8
+height = 12
+format = "Rgba8Premul"
+generator = "xtask-custom-mit"
+license = "MIT"
+bytes = 400
+sha256 = "740954312474de97960cfc0ecb1279f50a9b698e8c77b58fc047630563234d4c"
+
+[[asset]]
+file = "glyph-e.px"
+width = 8
+height = 12
+format = "Rgba8Premul"
+generator = "xtask-custom-mit"
+license = "MIT"
+bytes = 400
+sha256 = "ac66147e501204a5c20018cc6ec88455b6c938a325da2796f863f1dfc98abbd4"
+
+[[asset]]
+file = "glyph-f.px"
+width = 8
+height = 12
+format = "Rgba8Premul"
+generator = "xtask-custom-mit"
+license = "MIT"
+bytes = 400
+sha256 = "e04965a81d414f7cdbbe8050c957db0997c6cdaa5a3f8a795c72216e0b7c4bf6"
+
+[[asset]]
+file = "status-normal.px"
+width = 80
+height = 24
+format = "Rgba8Premul"
+generator = "kosmo-text-render-x10"
+license = "MIT"
+bytes = 7696
+sha256 = "db06f394725550a6db115b950615c03c1e2f366deabb30aee6a8d2ce9afe95a5"
+
+[[asset]]
+file = "status-restricted.px"
+width = 80
+height = 12
+format = "Rgba8Premul"
+generator = "kosmo-text-render-x10"
+license = "MIT"
+bytes = 3856
+sha256 = "04a8db6283f66162f4022d7abe9e7a0bbd5c8ed76f9bbf77f8dcb9d2c2093378"
+
+[[asset]]
+file = "status-unknown.px"
+width = 80
+height = 24
+format = "Rgba8Premul"
+generator = "kosmo-text-render-x10"
+license = "MIT"
+bytes = 7696
+sha256 = "b4fa6c29110ed8da8242d3451a262aaa05c254f6b35f72a7ef9e1aa3dbdc6790"

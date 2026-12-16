@@ -24,7 +24,12 @@ pub enum PipelineAction {
         record: InputRecord,
     },
     /// Resolved key event ready for [`kosmo_focus::Focus`] (Priority 1).
-    KeyEvent(KeyEvent),
+    KeyEvent {
+        /// Index into the `inputs` slice that originated this key event.
+        instance: usize,
+        /// Resolved key event carrying the driver-origin [`MonoTime`].
+        event: KeyEvent,
+    },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -34,6 +39,7 @@ struct LatchedKey {
 
 #[derive(Clone, Copy, Debug)]
 struct RepeatTimer {
+    instance: usize,
     usage: HidUsage,
     meaning: KeyMeaning,
     next_time: MonoTime,
@@ -42,6 +48,7 @@ struct RepeatTimer {
 
 #[derive(Clone, Copy, Debug)]
 struct LongPressTimer {
+    instance: usize,
     usage: HidUsage,
     meaning: KeyMeaning,
     fire_time: MonoTime,
@@ -324,7 +331,7 @@ impl InputPipeline {
     pub fn tick_timers(&mut self, now: MonoTime, out: &mut Vec<PipelineAction>) {
         #[cfg(feature = "call-probes")]
         crate::probe!("kosmo-server::tick_timers");
-        let mut due: Vec<(MonoTime, HidUsage, KeyEvent)> = Vec::new();
+        let mut due: Vec<(MonoTime, HidUsage, usize, KeyEvent)> = Vec::new();
         let mods = self.current_mods();
 
         if let Some(mut rt) = self.active_repeat
@@ -352,6 +359,7 @@ impl InputPipeline {
             due.push((
                 last_time,
                 rt.usage,
+                rt.instance,
                 KeyEvent {
                     usage: rt.usage,
                     meaning: rt.meaning,
@@ -369,6 +377,7 @@ impl InputPipeline {
                 due.push((
                     lp.fire_time,
                     lp.usage,
+                    lp.instance,
                     KeyEvent {
                         usage: lp.usage,
                         meaning: lp.meaning,
@@ -381,9 +390,9 @@ impl InputPipeline {
             }
         }
 
-        due.sort_by_key(|(t, u, _)| (*t, *u));
-        for (_, _, ev) in due {
-            out.push(PipelineAction::KeyEvent(ev));
+        due.sort_by_key(|(t, u, _, _)| (*t, *u));
+        for (_, _, instance, event) in due {
+            out.push(PipelineAction::KeyEvent { instance, event });
         }
     }
 
@@ -510,14 +519,17 @@ impl InputPipeline {
                 continue;
             }
             if let Some((_, named)) = self.keymap.pc_modifier(usage) {
-                out.push(PipelineAction::KeyEvent(KeyEvent {
-                    usage,
-                    meaning: KeyMeaning::Named(named),
-                    mods,
-                    action: KeyAction::Release,
-                    time: now,
-                    synthetic: true,
-                }));
+                out.push(PipelineAction::KeyEvent {
+                    instance: idx,
+                    event: KeyEvent {
+                        usage,
+                        meaning: KeyMeaning::Named(named),
+                        mods,
+                        action: KeyAction::Release,
+                        time: now,
+                        synthetic: true,
+                    },
+                });
                 continue;
             }
             if self.active_repeat.is_some_and(|rt| rt.usage == usage) {
@@ -525,14 +537,17 @@ impl InputPipeline {
             }
             self.long_press_timers.remove(&usage);
             if let Some(latched) = self.latched_normal.remove(&usage) {
-                out.push(PipelineAction::KeyEvent(KeyEvent {
-                    usage,
-                    meaning: latched.meaning,
-                    mods,
-                    action: KeyAction::Release,
-                    time: now,
-                    synthetic: true,
-                }));
+                out.push(PipelineAction::KeyEvent {
+                    instance: idx,
+                    event: KeyEvent {
+                        usage,
+                        meaning: latched.meaning,
+                        mods,
+                        action: KeyAction::Release,
+                        time: now,
+                        synthetic: true,
+                    },
+                });
             }
         }
     }
@@ -608,14 +623,17 @@ impl InputPipeline {
         }
 
         if let Some((_, named)) = self.keymap.pc_modifier(usage) {
-            out.push(PipelineAction::KeyEvent(KeyEvent {
-                usage,
-                meaning: KeyMeaning::Named(named),
-                mods: self.current_mods(),
-                action: KeyAction::Press,
-                time,
-                synthetic: false,
-            }));
+            out.push(PipelineAction::KeyEvent {
+                instance: idx,
+                event: KeyEvent {
+                    usage,
+                    meaning: KeyMeaning::Named(named),
+                    mods: self.current_mods(),
+                    action: KeyAction::Press,
+                    time,
+                    synthetic: false,
+                },
+            });
             return;
         }
 
@@ -638,19 +656,23 @@ impl InputPipeline {
             && let Some(meaning) = entry.meaning
         {
             self.latched_normal.insert(usage, LatchedKey { meaning });
-            out.push(PipelineAction::KeyEvent(KeyEvent {
-                usage,
-                meaning,
-                mods: self.current_mods(),
-                action: KeyAction::Press,
-                time,
-                synthetic: false,
-            }));
+            out.push(PipelineAction::KeyEvent {
+                instance: idx,
+                event: KeyEvent {
+                    usage,
+                    meaning,
+                    mods: self.current_mods(),
+                    action: KeyAction::Press,
+                    time,
+                    synthetic: false,
+                },
+            });
 
             match entry.timing {
                 TimingKind::Repeat => {
                     if let Some(rp) = self.settings.repeat {
                         self.active_repeat = Some(RepeatTimer {
+                            instance: idx,
                             usage,
                             meaning,
                             next_time: time.saturating_add_nanos(rp.delay_ns),
@@ -662,6 +684,7 @@ impl InputPipeline {
                     self.long_press_timers.insert(
                         usage,
                         LongPressTimer {
+                            instance: idx,
                             usage,
                             meaning,
                             fire_time: time
@@ -712,14 +735,17 @@ impl InputPipeline {
         }
 
         if let Some((_, named)) = self.keymap.pc_modifier(usage) {
-            out.push(PipelineAction::KeyEvent(KeyEvent {
-                usage,
-                meaning: KeyMeaning::Named(named),
-                mods: self.current_mods(),
-                action: KeyAction::Release,
-                time,
-                synthetic: false,
-            }));
+            out.push(PipelineAction::KeyEvent {
+                instance: idx,
+                event: KeyEvent {
+                    usage,
+                    meaning: KeyMeaning::Named(named),
+                    mods: self.current_mods(),
+                    action: KeyAction::Release,
+                    time,
+                    synthetic: false,
+                },
+            });
             return;
         }
 
@@ -739,14 +765,17 @@ impl InputPipeline {
                 self.coalesced_repeats = self
                     .coalesced_repeats
                     .saturating_add(u64::try_from(steps).unwrap_or(u64::MAX));
-                out.push(PipelineAction::KeyEvent(KeyEvent {
-                    usage,
-                    meaning: rt.meaning,
-                    mods,
-                    action: KeyAction::Repeat,
-                    time: last_time,
-                    synthetic: false,
-                }));
+                out.push(PipelineAction::KeyEvent {
+                    instance: rt.instance,
+                    event: KeyEvent {
+                        usage,
+                        meaning: rt.meaning,
+                        mods,
+                        action: KeyAction::Repeat,
+                        time: last_time,
+                        synthetic: false,
+                    },
+                });
             }
             self.active_repeat = None;
         }
@@ -755,25 +784,31 @@ impl InputPipeline {
             && !lp.fired
             && time >= lp.fire_time
         {
-            out.push(PipelineAction::KeyEvent(KeyEvent {
-                usage,
-                meaning: lp.meaning,
-                mods,
-                action: KeyAction::LongPress,
-                time: lp.fire_time,
-                synthetic: false,
-            }));
+            out.push(PipelineAction::KeyEvent {
+                instance: lp.instance,
+                event: KeyEvent {
+                    usage,
+                    meaning: lp.meaning,
+                    mods,
+                    action: KeyAction::LongPress,
+                    time: lp.fire_time,
+                    synthetic: false,
+                },
+            });
         }
 
         if let Some(latched) = self.latched_normal.remove(&usage) {
-            out.push(PipelineAction::KeyEvent(KeyEvent {
-                usage,
-                meaning: latched.meaning,
-                mods,
-                action: KeyAction::Release,
-                time,
-                synthetic: false,
-            }));
+            out.push(PipelineAction::KeyEvent {
+                instance: idx,
+                event: KeyEvent {
+                    usage,
+                    meaning: latched.meaning,
+                    mods,
+                    action: KeyAction::Release,
+                    time,
+                    synthetic: false,
+                },
+            });
         }
     }
 }

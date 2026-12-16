@@ -68,6 +68,9 @@ fn merge_damage(old: &DamageRectList, new: &DamageRectList) -> DamageRectList {
     merged
 }
 
+/// Bounded history of retired one-shot `PresentationFeedback` IDs kept by [`LoopbackServer`].
+const MAX_RETIRED_FEEDBACKS: usize = 64;
+
 /// Reference in-memory server state machine built on `kosmo_proto::SessionNegotiator`.
 #[derive(Clone, Debug)]
 pub struct LoopbackServer {
@@ -99,7 +102,7 @@ pub struct LoopbackServer {
     outputs: BTreeSet<ObjectId>,
     frame_credits: BTreeMap<ObjectId, u64>,
     feedbacks: BTreeSet<ObjectId>,
-    retired_feedbacks: BTreeSet<ObjectId>,
+    retired_feedbacks: VecDeque<ObjectId>,
     shell_manager: Option<ObjectId>,
     shell_surfaces: BTreeSet<ObjectId>,
     last_commit_trace: BTreeMap<ObjectId, u64>,
@@ -852,7 +855,7 @@ impl ServerConformance for LoopbackServer {
             outputs: BTreeSet::new(),
             frame_credits: BTreeMap::new(),
             feedbacks: BTreeSet::new(),
-            retired_feedbacks: BTreeSet::new(),
+            retired_feedbacks: VecDeque::new(),
             shell_manager: None,
             shell_surfaces: BTreeSet::new(),
             last_commit_trace: BTreeMap::new(),
@@ -1259,21 +1262,26 @@ impl ServerConformanceV2 for LoopbackServer {
         if self.closed {
             return false;
         }
-        let Some(last_time) = self.frame_credits.get_mut(&credit) else {
+        let Some(&last_time) = self.frame_credits.get(&credit) else {
             return false;
         };
-        if target_time <= *last_time {
+        if target_time <= last_time {
             return false;
         }
-        *last_time = target_time;
-        self.enqueue_ordinary(
+        if !self.enqueue_ordinary(
             credit,
             Event::FrameCredit {
                 target_time,
                 interval_ns,
             },
             None,
-        )
+        ) {
+            return false;
+        }
+        if let Some(slot) = self.frame_credits.get_mut(&credit) {
+            *slot = target_time;
+        }
+        true
     }
 
     fn emit_presentation_presented(
@@ -1283,11 +1291,10 @@ impl ServerConformanceV2 for LoopbackServer {
         time: u64,
         trace: u64,
     ) -> bool {
-        if self.closed || !self.feedbacks.remove(&feedback) {
+        if self.closed || !self.feedbacks.contains(&feedback) {
             return false;
         }
-        self.retired_feedbacks.insert(feedback);
-        self.enqueue_ordinary(
+        if !self.enqueue_ordinary(
             feedback,
             Event::PresentationPresented {
                 commit_seq,
@@ -1295,7 +1302,17 @@ impl ServerConformanceV2 for LoopbackServer {
                 trace,
             },
             None,
-        )
+        ) {
+            return false;
+        }
+        self.feedbacks.remove(&feedback);
+        self.negotiator
+            .retire_server_object(feedback, InterfaceId::PresentationFeedback);
+        if self.retired_feedbacks.len() >= MAX_RETIRED_FEEDBACKS {
+            self.retired_feedbacks.pop_front();
+        }
+        self.retired_feedbacks.push_back(feedback);
+        true
     }
 
     fn emit_presentation_discarded(
@@ -1304,15 +1321,24 @@ impl ServerConformanceV2 for LoopbackServer {
         commit_seq: u64,
         trace: u64,
     ) -> bool {
-        if self.closed || !self.feedbacks.remove(&feedback) {
+        if self.closed || !self.feedbacks.contains(&feedback) {
             return false;
         }
-        self.retired_feedbacks.insert(feedback);
-        self.enqueue_ordinary(
+        if !self.enqueue_ordinary(
             feedback,
             Event::PresentationDiscarded { commit_seq, trace },
             None,
-        )
+        ) {
+            return false;
+        }
+        self.feedbacks.remove(&feedback);
+        self.negotiator
+            .retire_server_object(feedback, InterfaceId::PresentationFeedback);
+        if self.retired_feedbacks.len() >= MAX_RETIRED_FEEDBACKS {
+            self.retired_feedbacks.pop_front();
+        }
+        self.retired_feedbacks.push_back(feedback);
+        true
     }
 
     fn send_key_traced(&mut self, key: KeyEvent, trace: u64) -> bool {
