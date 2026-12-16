@@ -1,30 +1,35 @@
 //! Long generated input sequences: every rejection leaves the tree as it
-//! was, the rules of the tree hold after every step, and the same inputs
-//! give the same outcomes and the same scene.
+//! was, all view-tree invariants hold after every step across every input
+//! kind, and the same inputs give the same outcomes and the same scene.
 //!
 //! The inputs come from a fixed pseudo-random generator, so every run of
 //! the tests steps through the same sequences. Small outputs, few keys and
-//! small limits make collisions, full quotas and overlapping rectangles
-//! common.
+//! small limits make collisions, full quotas, popup bounds, reserved areas,
+//! dynamic outputs and overlapping rectangles common.
 
 mod support;
 
 use std::collections::BTreeSet;
 
 use kosmo_scene::{
-    Input, Layer, Limits, Outcome, OutputKey, Point, Rect, Rejection, SessionKey, Size, ViewKey,
-    ViewKind, ViewTree,
+    Input, Layer, Limits, MAX_POPUP_DEPTH, Outcome, OutputConfig, OutputKey, Point, Rect,
+    Rejection, SessionKey, Size, ViewKey, ViewKind, ViewTree,
 };
 use support::Checked;
 
-/// The outputs of the generated trees.
-const OUTPUTS: [Size; 2] = [Size::new(16, 12), Size::new(10, 8)];
+/// The initial outputs of the generated trees.
+const OUTPUTS: [OutputConfig; 2] = [
+    OutputConfig::new(Size::new(16, 12), Some(Rect::new(0, 0, 16, 2))),
+    OutputConfig::new(Size::new(10, 8), None),
+];
 /// The limits of the generated trees: more views can be asked for than the
 /// tree takes, and more than a session takes.
 const LIMITS: Limits = Limits {
     views: 8,
-    views_per_session: 3,
+    views_per_session: 5,
 };
+/// Maximum simultaneous live outputs in generated trees.
+const MAX_OUTPUTS: usize = 3;
 /// The sessions that inputs name.
 const SESSIONS: u64 = 4;
 /// The steps of each sequence.
@@ -71,23 +76,21 @@ impl Numbers {
         }
     }
 
-    /// An output key, mostly of one of the two outputs and sometimes of
-    /// an unknown one.
-    fn output(&mut self) -> OutputKey {
-        match self.below(20) {
-            0..=8 => OutputKey::new(0),
-            9..=16 => OutputKey::new(1),
-            _ => OutputKey::new(2),
+    /// An output key, mostly one of the live outputs and sometimes an unknown
+    /// one.
+    fn output(&mut self, tree: &ViewTree, next_output: u64) -> OutputKey {
+        let live: Vec<OutputKey> = tree.outputs().collect();
+        if !live.is_empty() && self.chance(80) {
+            self.pick(&live)
+        } else {
+            OutputKey::new(self.below(next_output + 2))
         }
     }
 
     /// A rectangle for `output`: mostly one inside it, sometimes one that
     /// is empty or reaches beyond its edges.
-    fn rect(&mut self, output: OutputKey) -> Rect {
-        let size = usize::try_from(output.get())
-            .ok()
-            .and_then(|position| OUTPUTS.get(position));
-        match size {
+    fn rect(&mut self, tree: &ViewTree, output: OutputKey) -> Rect {
+        match tree.output_size(output) {
             Some(size) if self.chance(70) => {
                 let (width, height) = (u64::from(size.width), u64::from(size.height));
                 let (x, y) = (self.below(width), self.below(height));
@@ -104,11 +107,15 @@ impl Numbers {
     }
 }
 
-/// The next input for `tree`: mostly ones that keep to the rules, often
-/// ones that break one of them. `next_key` is one more than the greatest
-/// view key generated so far.
-fn input(numbers: &mut Numbers, tree: &ViewTree, next_key: &mut u64) -> Input {
-    match numbers.below(20) {
+/// The next input for `tree`: covers every Input variant and reaches every
+/// Rejection variant.
+fn input(
+    numbers: &mut Numbers,
+    tree: &ViewTree,
+    next_key: &mut u64,
+    next_output: &mut u64,
+) -> Input {
+    match numbers.below(40) {
         0..=5 => {
             let view = if numbers.chance(80) {
                 *next_key += 1;
@@ -116,34 +123,130 @@ fn input(numbers: &mut Numbers, tree: &ViewTree, next_key: &mut u64) -> Input {
             } else {
                 numbers.view(*next_key)
             };
-            let kind = numbers.pick(&[ViewKind::Application, ViewKind::Shell]);
+            let kind = match numbers.below(10) {
+                0..=4 => ViewKind::Application,
+                5..=8 => ViewKind::Shell,
+                _ => ViewKind::Popup, // triggers MissingParent
+            };
             Input::Register {
                 view,
                 session: SessionKey::new(numbers.below(SESSIONS)),
                 kind,
             }
         }
-        6..=12 => {
+        6..=11 => {
+            let view = if numbers.chance(85) {
+                *next_key += 1;
+                ViewKey::new(*next_key)
+            } else {
+                numbers.view(*next_key)
+            };
+            // Bias 45% toward the deepest live popup so generated sequences
+            // naturally exercise deep nesting and PopupDepthExceeded.
+            let deepest_popup = (0..=*next_key)
+                .filter_map(|raw| {
+                    let vk = ViewKey::new(raw);
+                    let v = tree.view(vk)?;
+                    (v.kind == ViewKind::Popup).then(|| {
+                        let mut d = 0_usize;
+                        let mut cur = vk;
+                        while d <= MAX_POPUP_DEPTH
+                            && let Some(p) = tree.parent(cur)
+                        {
+                            d += 1;
+                            cur = p;
+                        }
+                        (d, vk)
+                    })
+                })
+                .max_by_key(|&(d, _)| d)
+                .map(|(_, vk)| vk);
+            let parent = match deepest_popup {
+                Some(deep) if numbers.chance(45) => deep,
+                _ => numbers.view(*next_key),
+            };
+            let session = match tree.view(parent) {
+                Some(known) if numbers.chance(75) => known.session,
+                _ => SessionKey::new(numbers.below(SESSIONS)),
+            };
+            Input::RegisterPopup {
+                view,
+                session,
+                parent,
+            }
+        }
+        12..=22 => {
             let view = numbers.view(*next_key);
-            let layer = match tree.view(view) {
-                Some(known) if numbers.chance(75) => known.kind.layer(),
+            let known = tree.view(view);
+            let output = match (known.and_then(|_| tree.parent(view)), numbers.below(10)) {
+                (Some(parent), 0..=4) => tree
+                    .view(parent)
+                    .and_then(|v| v.placement.map(|p| p.output))
+                    .unwrap_or_else(|| numbers.output(tree, *next_output)),
+                (Some(parent), 5..=6) => {
+                    let parent_out = tree
+                        .view(parent)
+                        .and_then(|v| v.placement.map(|p| p.output));
+                    tree.outputs()
+                        .find(|&o| Some(o) != parent_out)
+                        .unwrap_or_else(|| numbers.output(tree, *next_output))
+                }
+                _ => numbers.output(tree, *next_output),
+            };
+            let layer = match known {
+                Some(v) if numbers.chance(75) => match v.kind {
+                    ViewKind::Application => Layer::Application,
+                    ViewKind::Shell => {
+                        numbers.pick(&[Layer::Background, Layer::Shell, Layer::Overlay])
+                    }
+                    ViewKind::Popup => Layer::Overlay,
+                },
                 _ => numbers.pick(&Layer::ALL),
             };
-            let output = numbers.output();
+            let rect = match (known, tree.parent(view)) {
+                (Some(v), Some(parent))
+                    if v.kind == ViewKind::Popup
+                        && tree
+                            .view(parent)
+                            .and_then(|p| p.placement.map(|pl| pl.output))
+                            == Some(output)
+                        && numbers.chance(60) =>
+                {
+                    if let Some(parent_rect) = tree
+                        .view(parent)
+                        .and_then(|p| p.placement.map(|pl| pl.rect))
+                    {
+                        let pw = u64::from(parent_rect.width);
+                        let ph = u64::from(parent_rect.height);
+                        let dx = numbers.below(pw) as u32;
+                        let dy = numbers.below(ph) as u32;
+                        let rw = (1 + numbers.below(pw - u64::from(dx))) as u32;
+                        let rh = (1 + numbers.below(ph - u64::from(dy))) as u32;
+                        Rect::new(parent_rect.x + dx, parent_rect.y + dy, rw, rh)
+                    } else {
+                        numbers.rect(tree, output)
+                    }
+                }
+                _ => numbers.rect(tree, output),
+            };
             Input::Place {
                 view,
                 output,
                 layer,
-                rect: numbers.rect(output),
+                rect,
             }
         }
-        13..=16 => {
-            let output = numbers.output();
-            let layer = if numbers.chance(80) {
-                numbers.pick(&[Layer::Application, Layer::Shell])
-            } else {
-                numbers.pick(&Layer::ALL)
-            };
+        23..=25 => Input::SetShellLayer {
+            view: numbers.view(*next_key),
+            layer: numbers.pick(&Layer::ALL),
+        },
+        26..=28 => Input::SetVisible {
+            view: numbers.view(*next_key),
+            visible: numbers.chance(50),
+        },
+        29..=31 => {
+            let output = numbers.output(tree, *next_output);
+            let layer = numbers.pick(&Layer::ALL);
             let mut order: Vec<ViewKey> = tree
                 .stacking_order(output, layer)
                 .unwrap_or_default()
@@ -166,7 +269,53 @@ fn input(numbers: &mut Numbers, tree: &ViewTree, next_key: &mut u64) -> Input {
                 order,
             }
         }
-        17 => Input::Destroy {
+        32..=33 => {
+            let output = numbers.output(tree, *next_output);
+            let rect = if numbers.chance(20) {
+                None
+            } else {
+                Some(numbers.rect(tree, output))
+            };
+            Input::SetReservedArea { output, rect }
+        }
+        34..=35 => {
+            let output = if numbers.chance(70) {
+                *next_output += 1;
+                OutputKey::new(*next_output)
+            } else {
+                OutputKey::new(numbers.below(*next_output + 1))
+            };
+            let size = if numbers.chance(15) {
+                Size::new(0, 8)
+            } else {
+                Size::new(
+                    (8 + numbers.below(10)) as u32,
+                    (6 + numbers.below(8)) as u32,
+                )
+            };
+            let reserved = if numbers.chance(50) {
+                None
+            } else if numbers.chance(75) && !size.is_empty() {
+                Some(Rect::new(0, 0, size.width, 1))
+            } else {
+                Some(Rect::new(0, 0, size.width + 2, 2))
+            };
+            Input::AddOutput {
+                output,
+                size,
+                reserved,
+            }
+        }
+        36..=37 => {
+            let output = numbers.output(tree, *next_output);
+            let migrate_to = if numbers.chance(50) {
+                None
+            } else {
+                Some(numbers.output(tree, *next_output))
+            };
+            Input::RemoveOutput { output, migrate_to }
+        }
+        38 => Input::Destroy {
             view: numbers.view(*next_key),
         },
         _ => Input::CloseSession {
@@ -182,12 +331,13 @@ fn run(
     seed: u64,
     mut each: impl FnMut(&ViewTree, &Input, Outcome, &ViewTree),
 ) -> Checked<(Vec<Outcome>, ViewTree)> {
-    let mut tree = support::tree(&OUTPUTS, LIMITS)?;
+    let mut tree = support::tree_with_config(&OUTPUTS, LIMITS, MAX_OUTPUTS)?;
     let mut numbers = Numbers::new(seed);
     let mut next_key = 0;
+    let mut next_output = (OUTPUTS.len() - 1) as u64;
     let mut outcomes = Vec::new();
     for _ in 0..STEPS {
-        let input = input(&mut numbers, &tree, &mut next_key);
+        let input = input(&mut numbers, &tree, &mut next_key, &mut next_output);
         let before = tree.clone();
         let outcome = tree.step(input.clone());
         each(&before, &input, outcome, &tree);
@@ -199,8 +349,11 @@ fn run(
 /// The points at which the rules are checked: the corners of each
 /// rectangle of `scene` and the pixels just outside them, and the corners
 /// of the output of `size` and the pixels just outside it.
-fn probes(scene: &[kosmo_scene::Placed], size: Size) -> Vec<Point> {
+fn probes(scene: &[kosmo_scene::Placed], size: Size, reserved: Option<Rect>) -> Vec<Point> {
     let mut edges = vec![(0, 0, u64::from(size.width), u64::from(size.height))];
+    if let Some(res) = reserved {
+        edges.push((res.x, res.y, res.right(), res.bottom()));
+    }
     edges.extend(scene.iter().map(|placed| {
         let rect = placed.rect;
         (rect.x, rect.y, rect.right(), rect.bottom())
@@ -232,16 +385,27 @@ fn probes(scene: &[kosmo_scene::Placed], size: Size) -> Vec<Point> {
     points.into_iter().map(|(x, y)| Point::new(x, y)).collect()
 }
 
-/// The rules of the tree that the queries can read: every placed view is
-/// in the scene of its output once, in the layer of its kind, with a
-/// rectangle that is not empty and lies inside the output; the layers of a
-/// scene only grow from the bottom; the stacking order of each layer of an
-/// output holds exactly the views of that layer in the scene, in the same
-/// order; the background, overlay and trusted layers are empty; the limits
-/// hold; and hit tests and occlusion agree with the scene.
+/// Computes the popup nesting depth and root ancestor key of `view`.
+fn popup_depth_and_root(tree: &ViewTree, mut view: ViewKey) -> Checked<(usize, ViewKey)> {
+    let mut depth = 0_usize;
+    while let Some(parent) = tree.parent(view) {
+        depth += 1;
+        if depth > MAX_POPUP_DEPTH {
+            return Err(format!("popup depth exceeded {MAX_POPUP_DEPTH}"));
+        }
+        view = parent;
+    }
+    Ok((depth, view))
+}
+
+/// Checks all structural, geometric, role, visibility, popup, reserved-area,
+/// and logical-output invariants of `tree`.
 fn check_rules(tree: &ViewTree) -> Checked {
     if tree.view_count() > LIMITS.views {
         return Err(format!("{} views", tree.view_count()));
+    }
+    if tree.output_count() == 0 || tree.output_count() > tree.max_outputs() {
+        return Err(format!("{} outputs", tree.output_count()));
     }
     for session in 0..=SESSIONS {
         let count = tree.session_view_count(SessionKey::new(session));
@@ -249,54 +413,118 @@ fn check_rules(tree: &ViewTree) -> Checked {
             return Err(format!("session {session} has {count} views"));
         }
     }
-    let mut seen = BTreeSet::new();
-    for (position, size) in OUTPUTS.iter().enumerate() {
-        let output = OutputKey::new(position as u64);
+    let mut seen_placed = BTreeSet::new();
+    for output in tree.outputs() {
+        let size = tree
+            .output_size(output)
+            .ok_or_else(|| format!("live output {output:?} missing size"))?;
+        let reserved = tree.reserved_area(output);
+        if let Some(res) = reserved
+            && (res.is_empty() || !res.lies_inside(size))
+        {
+            return Err(format!("invalid reserved area {res:?} on {output:?}"));
+        }
+        if tree.stacking_order(output, Layer::Trusted) != Some(&[][..]) {
+            return Err(format!("Trusted layer of {output:?} holds a view"));
+        }
+
         let scene: Vec<_> = tree.scene(output).collect();
-        for layer in [Layer::Background, Layer::Overlay, Layer::Trusted] {
-            if tree.stacking_order(output, layer) != Some(&[][..]) {
-                return Err(format!("{layer:?} of {output:?} holds a view"));
-            }
-        }
-        for layer in Layer::ALL {
-            let in_scene: Vec<ViewKey> = scene
-                .iter()
-                .filter(|placed| placed.layer == layer)
-                .map(|placed| placed.view)
-                .collect();
-            let order = tree.stacking_order(output, layer);
-            if order != Some(&in_scene[..]) {
-                return Err(format!(
-                    "the order of {layer:?} of {output:?} is {order:?}, its scene {in_scene:?}"
-                ));
-            }
-        }
         if !scene.is_sorted_by_key(|placed| placed.layer) {
             return Err(format!(
                 "the layers of {output:?} are out of order: {scene:?}"
             ));
         }
-        for placed in &scene {
-            let view = tree.view(placed.view).ok_or("a placed view is unknown")?;
-            let placement = view.placement.ok_or("a view in the scene is not placed")?;
-            if placement.output != output
-                || placement.layer != placed.layer
-                || placement.rect != placed.rect
-                || placed.layer != view.kind.layer()
-                || placed.rect.is_empty()
-                || !placed.rect.lies_inside(*size)
-                || !seen.insert(placed.view)
-            {
-                return Err(format!("{placed:?} breaks a rule: {view:?}"));
+
+        for layer in Layer::ALL {
+            let order = tree
+                .stacking_order(output, layer)
+                .ok_or_else(|| format!("missing order for {output:?} {layer:?}"))?;
+            let visible_in_order: Vec<ViewKey> = order
+                .iter()
+                .copied()
+                .filter(|view| tree.is_visible(*view) == Some(true))
+                .collect();
+            let in_scene: Vec<ViewKey> = scene
+                .iter()
+                .filter(|placed| placed.layer == layer)
+                .map(|placed| placed.view)
+                .collect();
+            if visible_in_order != in_scene {
+                return Err(format!(
+                    "visible order {visible_in_order:?} != scene {in_scene:?} on {output:?} {layer:?}"
+                ));
+            }
+            for &view_key in order {
+                let view = tree
+                    .view(view_key)
+                    .ok_or_else(|| format!("unknown view {view_key:?} in order"))?;
+                let placement = view
+                    .placement
+                    .ok_or_else(|| format!("unplaced view {view_key:?} in order"))?;
+                if placement.output != output
+                    || placement.layer != layer
+                    || !view.kind.allows_layer(layer)
+                    || placement.rect.is_empty()
+                    || !placement.rect.lies_inside(size)
+                    || reserved.is_some_and(|res| placement.rect.intersects(res))
+                    || !seen_placed.insert(view_key)
+                {
+                    return Err(format!("{view_key:?} breaks placement invariant: {view:?}"));
+                }
+                if view.kind == ViewKind::Popup {
+                    let parent_key = tree
+                        .parent(view_key)
+                        .ok_or_else(|| format!("popup {view_key:?} missing parent"))?;
+                    let parent = tree.view(parent_key).ok_or_else(|| {
+                        format!("popup {view_key:?} parent {parent_key:?} missing")
+                    })?;
+                    if parent.session != view.session || tree.is_visible(parent_key) != Some(true) {
+                        return Err(format!(
+                            "popup {view_key:?} parent session/visibility broken"
+                        ));
+                    }
+                    let parent_pl = parent
+                        .placement
+                        .ok_or_else(|| format!("popup {view_key:?} parent unplaced"))?;
+                    if parent_pl.output != output {
+                        return Err(format!("popup {view_key:?} on wrong output"));
+                    }
+                    let (depth, root_key) = popup_depth_and_root(tree, view_key)?;
+                    if depth == 1 {
+                        if !placement.rect.lies_inside_rect(parent_pl.rect) {
+                            return Err(format!("direct popup {view_key:?} outside parent"));
+                        }
+                    } else {
+                        let root_rect = tree
+                            .view(root_key)
+                            .and_then(|v| v.placement.map(|p| p.rect))
+                            .ok_or_else(|| format!("popup {view_key:?} root unplaced"))?;
+                        if !placement.rect.lies_inside_rect(root_rect)
+                            || !placement.rect.touches_or_intersects(parent_pl.rect)
+                        {
+                            return Err(format!(
+                                "submenu popup {view_key:?} outside root/detached"
+                            ));
+                        }
+                    }
+                }
             }
         }
-        for point in probes(&scene, *size) {
+
+        for point in probes(&scene, size, reserved) {
             let top = scene
                 .iter()
                 .rev()
                 .find(|placed| placed.rect.contains(point));
             if tree.hit_test(output, point) != top.map(|placed| placed.view) {
                 return Err(format!("the hit test at {point:?} of {output:?}"));
+            }
+            if reserved.is_some_and(|res| res.contains(point))
+                && tree.hit_test(output, point).is_some()
+            {
+                return Err(format!(
+                    "hit_test inside reserved at {point:?} of {output:?}"
+                ));
             }
             for (below, placed) in scene.iter().enumerate() {
                 let covered = scene[below + 1..]
@@ -308,13 +536,44 @@ fn check_rules(tree: &ViewTree) -> Checked {
             }
         }
     }
-    // Every view key generated is at most one more than the number of steps.
-    let placed = (0..=STEPS as u64 + 1)
-        .filter_map(|key| tree.view(ViewKey::new(key)))
-        .filter(|view| view.placement.is_some())
-        .count();
-    if placed != seen.len() {
-        return Err(format!("{placed} placed views, {} in scenes", seen.len()));
+
+    // Verify placed view count, hidden-view occlusion == None, and popup
+    // parentage/depth invariants across all live views.
+    let mut placed_total = 0_usize;
+    for key in 0..=STEPS as u64 + 1 {
+        let vk = ViewKey::new(key);
+        let Some(view) = tree.view(vk) else {
+            continue;
+        };
+        if view.placement.is_some() {
+            placed_total += 1;
+        }
+        if tree.is_visible(vk) == Some(false) {
+            if view.kind != ViewKind::Shell {
+                return Err(format!("non-shell view {vk:?} is hidden"));
+            }
+            if tree.is_occluded(vk, Point::new(0, 0)).is_some() {
+                return Err(format!("hidden shell view {vk:?} reported occlusion"));
+            }
+        }
+        if view.kind == ViewKind::Popup {
+            let parent_key = tree
+                .parent(vk)
+                .ok_or_else(|| format!("popup {vk:?} has no parent"))?;
+            let parent = tree
+                .view(parent_key)
+                .ok_or_else(|| format!("popup {vk:?} has dangling parent {parent_key:?}"))?;
+            if parent.session != view.session {
+                return Err(format!("popup {vk:?} parent session mismatch"));
+            }
+            let _ = popup_depth_and_root(tree, vk)?;
+        }
+    }
+    if placed_total != seen_placed.len() {
+        return Err(format!(
+            "{placed_total} placed views, {} in orders",
+            seen_placed.len()
+        ));
     }
     Ok(())
 }
@@ -332,7 +591,6 @@ fn every_rejection_of_a_generated_sequence_leaves_the_tree_as_it_was() -> Checke
             }
         })?;
     }
-    // The sequences reach every reason, and are mostly accepted.
     assert_eq!(
         reasons,
         BTreeSet::from([
@@ -345,9 +603,24 @@ fn every_rejection_of_a_generated_sequence_leaves_the_tree_as_it_was() -> Checke
             Rejection::EmptyRect,
             Rejection::OutsideOutput,
             Rejection::NotAPermutation,
+            Rejection::IntersectsReservedArea,
+            Rejection::MissingParent,
+            Rejection::UnknownParent,
+            Rejection::ParentSessionMismatch,
+            Rejection::PopupDepthExceeded,
+            Rejection::ParentNotPlaced,
+            Rejection::ParentOutputMismatch,
+            Rejection::OutsideParentBounds,
+            Rejection::RoleNotAllowed,
+            Rejection::ViewNotPlaced,
+            Rejection::OutputKeyNotGreater,
+            Rejection::OutputsFull,
+            Rejection::EmptyOutput,
+            Rejection::LastOutputCannotBeRemoved,
+            Rejection::InvalidMigrationTarget,
         ])
     );
-    assert!(accepted > STEPS * SEEDS.count() / 3, "{accepted} accepted");
+    assert!(accepted > STEPS * SEEDS.count() / 5, "{accepted} accepted");
     Ok(())
 }
 
@@ -359,10 +632,11 @@ fn the_rules_of_the_tree_hold_after_every_step_of_a_generated_sequence() -> Chec
             if let Err(broken) = check_rules(after) {
                 panic!("seed {seed}: after {input:?} gave {outcome:?}: {broken}");
             }
-            most = most.max(after.scene(OutputKey::new(0)).count());
+            for output in after.outputs() {
+                most = most.max(after.scene(output).count());
+            }
         })?;
     }
-    // The scenes grow beyond a view or two.
     assert!(most >= 4, "at most {most} views in a scene");
     Ok(())
 }
@@ -374,8 +648,7 @@ fn the_same_inputs_give_the_same_outcomes_and_the_same_scene() -> Checked {
         let (again, other) = run(seed, |_, _, _, _| {})?;
         assert_eq!(outcomes, again, "seed {seed}");
         assert_eq!(tree, other, "seed {seed}");
-        for position in 0..3 {
-            let output = OutputKey::new(position);
+        for output in tree.outputs() {
             assert!(tree.scene(output).eq(other.scene(output)), "seed {seed}");
         }
     }

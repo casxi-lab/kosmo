@@ -4,8 +4,8 @@
 #![allow(dead_code, reason = "each test file uses some of the helpers")]
 
 use kosmo_scene::{
-    Input, Layer, Limits, Outcome, OutputKey, Placed, Rect, SessionKey, Size, ViewKey, ViewKind,
-    ViewTree,
+    Input, Layer, Limits, Outcome, OutputConfig, OutputKey, Placed, Rect, SessionKey, Size,
+    ViewKey, ViewKind, ViewTree,
 };
 
 /// The result of a helper or a test.
@@ -42,6 +42,15 @@ pub fn tree(outputs: &[Size], limits: Limits) -> Checked<ViewTree> {
     ViewTree::new(outputs, limits).map_err(|error| format!("{error:?}"))
 }
 
+/// A tree with explicit output configurations, `limits`, and `max_outputs`.
+pub fn tree_with_config(
+    outputs: &[OutputConfig],
+    limits: Limits,
+    max_outputs: usize,
+) -> Checked<ViewTree> {
+    ViewTree::new_with_config(outputs, limits, max_outputs).map_err(|error| format!("{error:?}"))
+}
+
 /// The view key `n`.
 pub fn view(n: u64) -> ViewKey {
     ViewKey::new(n)
@@ -68,6 +77,50 @@ pub fn shell(view: u64, session: u64) -> Input {
         session: SessionKey::new(session),
         kind: ViewKind::Shell,
     }
+}
+
+/// The registration of the popup view `view` of `session` anchored to `parent`.
+pub fn popup(view: u64, session: u64, parent: u64) -> Input {
+    Input::RegisterPopup {
+        view: ViewKey::new(view),
+        session: SessionKey::new(session),
+        parent: ViewKey::new(parent),
+    }
+}
+
+/// Moving a placed shell view to `layer`.
+pub fn set_shell_layer(view: u64, layer: Layer) -> Input {
+    Input::SetShellLayer {
+        view: ViewKey::new(view),
+        layer,
+    }
+}
+
+/// Toggling visibility of a shell view.
+pub fn set_visible(view: u64, visible: bool) -> Input {
+    Input::SetVisible {
+        view: ViewKey::new(view),
+        visible,
+    }
+}
+
+/// Setting or clearing the reserved area on `output`.
+pub fn set_reserved(output: OutputKey, rect: Option<Rect>) -> Input {
+    Input::SetReservedArea { output, rect }
+}
+
+/// Adding a logical output.
+pub fn add_output(output: OutputKey, size: Size, reserved: Option<Rect>) -> Input {
+    Input::AddOutput {
+        output,
+        size,
+        reserved,
+    }
+}
+
+/// Removing a logical output.
+pub fn remove_output(output: OutputKey, migrate_to: Option<OutputKey>) -> Input {
+    Input::RemoveOutput { output, migrate_to }
 }
 
 /// The placement of `view` in `layer` of the first output at `rect`.
