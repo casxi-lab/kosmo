@@ -1628,3 +1628,90 @@ fn surface_lost_clears_shell_and_runtime_surface_state_and_forces_whole_redraw()
     assert_eq!(rebuilt.output.accessibility.len(), 1);
     assert!(rebuilt.output.accessibility[0].1.tree.is_some());
 }
+
+#[test]
+fn surface_closed_routes_through_round_clears_focus_and_forces_whole_redraw() {
+    let log = Log::default();
+    let mut fake = Fake::new(&log, 64, 8, PixelFormat::Rgba8Premul);
+    let size = PixelSize::new(64, 8).unwrap();
+    let popup = SurfaceId::new(2);
+
+    let mut shell = Shell::new(Labels, TestPort::default());
+    shell.register_surface_parent(popup, SURFACE);
+
+    fake.batches.push_back(vec![
+        PlatformEvent::Configure {
+            surface: SURFACE,
+            size,
+        },
+        PlatformEvent::FocusIn {
+            surface: SURFACE,
+            stamp: stamp(1, 1),
+        },
+    ]);
+    let _ = shell.run_round(&mut fake, None).unwrap();
+
+    fake.in_flight = false;
+    fake.batches.push_back(vec![
+        PlatformEvent::Configure {
+            surface: popup,
+            size,
+        },
+        PlatformEvent::FocusIn {
+            surface: popup,
+            stamp: stamp(1, 2),
+        },
+    ]);
+    let first = shell.run_round(&mut fake, None).unwrap();
+    assert_eq!(shell.size(popup), Some(size));
+    assert!(shell.runtime().layout(popup).is_some());
+    assert_eq!(first.output.frames.len(), 1);
+    assert!(
+        first
+            .output
+            .accessibility
+            .iter()
+            .any(|(s, u)| *s == popup && u.tree.is_some())
+    );
+
+    // Deliver SurfaceClosed for popup followed by a key addressed to popup.
+    fake.in_flight = false;
+    fake.batches.push_back(vec![
+        PlatformEvent::SurfaceClosed { surface: popup },
+        PlatformEvent::Key {
+            surface: popup,
+            stamp: stamp(1, 2),
+            event: key_event(KeyMeaning::Named(NamedKey::LEFT), KeyAction::Press),
+        },
+    ]);
+    let closed = shell.run_round(&mut fake, None).unwrap();
+    assert_eq!(shell.size(popup), None);
+    assert!(shell.runtime().layout(popup).is_none());
+    assert!(shell.runtime().focus(popup).is_none());
+    assert_eq!(shell.runtime().counts().dropped_no_focus, 1);
+    assert_eq!(shell.runtime().focus(SURFACE), Some((stamp(1, 1), true)));
+    assert_eq!(
+        shell.runtime().region_gen(SURFACE),
+        crate::RegionGen::new(1)
+    );
+    assert!(closed.output.frames.iter().all(|(s, _, _)| *s != popup));
+
+    // A later Configure for popup must redraw a full frame and push a full
+    // accessibility tree even though the control tree did not change.
+    fake.in_flight = false;
+    fake.batches.push_back(vec![PlatformEvent::Configure {
+        surface: popup,
+        size,
+    }]);
+    let reopened = shell.run_round(&mut fake, None).unwrap();
+    assert_eq!(shell.size(popup), Some(size));
+    assert!(shell.runtime().layout(popup).is_some());
+    assert!(reopened.output.frames.iter().any(|(s, _, _)| *s == popup));
+    assert!(
+        reopened
+            .output
+            .accessibility
+            .iter()
+            .any(|(s, u)| *s == popup && u.tree.is_some())
+    );
+}

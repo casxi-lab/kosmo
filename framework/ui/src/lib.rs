@@ -197,6 +197,7 @@ mod focus;
 mod hit;
 mod l10n;
 mod layout;
+mod nav;
 mod paint;
 mod port;
 mod record;
@@ -215,11 +216,12 @@ mod testing;
 
 pub use app::{App, Context, Control, DrawContext, Handling, Message, Out, Phase};
 pub use command::{
-    Binding, CANCEL_JOB, Command, CommandId, Conflict, DELETE_BACKWARD, EVALUATE_SELECTION,
-    INSERT_TEXT, MINIMAL_KEY_MAP, MOVE_LEFT, MOVE_RIGHT, Mods, REDO, Trigger, UNDO, check_table,
-    resolve,
+    Binding, CANCEL_JOB, Command, CommandId, Conflict, DELETE_BACKWARD, DISMISS_OVERLAY,
+    EVALUATE_SELECTION, FOCUS_DOWN, FOCUS_LEFT, FOCUS_NAV_BINDINGS, FOCUS_NEXT, FOCUS_PREV,
+    FOCUS_RIGHT, FOCUS_UP, INSERT_TEXT, MINIMAL_KEY_MAP, MOVE_LEFT, MOVE_RIGHT, Mods,
+    OVERLAY_BINDINGS, REDO, Trigger, UNDO, check_table, resolve,
 };
-pub use focus::{Event, RegionGen, Stamp, SurfaceId};
+pub use focus::{EffectiveGen, Event, FocusEvent, RegionGen, Stamp, SurfaceId};
 pub use hit::{LayoutBox, LayoutError, LayoutResult, hit_test};
 pub use l10n::{
     Catalog, CompiledL10nSize, L10nError, Locale, LocaleData, MessageId, PluralCategory,
@@ -229,6 +231,11 @@ pub use layout::{
     Align, Axis, Band, Column, Constraint, FixedHeight, Flex, Font, Frame, Grid, HeightSpec,
     LaidText, LayoutTree, MAX_GRID_COLUMNS, MAX_LAYOUT_INPUT, Node, Overflow, Row, RowAlign,
     Scroll, Text, TreeBox, layout,
+};
+pub use nav::{
+    FocusError, FocusManager, FocusNode, FocusTransition, FocusTree, NavDirection, NavPolicy,
+    PageId, RegionId, ScopeId, ScopeWrap, check_focus_transfer, filter_focus_chain,
+    spatial_navigate, tab_next, tab_prev,
 };
 pub use paint::{PaintError, paint};
 pub use port::{Effect, JobPort, Receipt, execute};

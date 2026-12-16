@@ -102,10 +102,23 @@ pub(crate) fn controls<A: App>(tree: &Tree<A>) -> Controls {
 /// of its content less its own, or 0 when the content is shorter, and
 /// clips its children. The focus is the control that the view marks as
 /// focused, or the root without one.
+#[cfg(test)]
 pub(crate) fn surface<A: App>(
     tree: &Tree<A>,
     controls: &Controls,
     layout: &LayoutTree,
+) -> Option<Built> {
+    surface_with_focus(tree, controls, layout, None)
+}
+
+/// Builds the surface accessibility tree like [`surface`], overriding the
+/// reported focus target with `focused_override` when navigation state is
+/// attached to the surface.
+pub(crate) fn surface_with_focus<A: App>(
+    tree: &Tree<A>,
+    controls: &Controls,
+    layout: &LayoutTree,
+    focused_override: Option<Option<WidgetId>>,
 ) -> Option<Built> {
     let root = tree.root()?;
     let boxes = layout.boxes();
@@ -158,7 +171,12 @@ pub(crate) fn surface<A: App>(
         nodes.push((node_id(laid.widget), node));
     }
     let root = node_id(root);
-    let focus = tree.focused().map_or(root, node_id);
+    let focus_widget = match focused_override {
+        Some(Some(id)) if controls.nodes.contains_key(&id) => Some(id),
+        Some(_) => None,
+        None => tree.focused(),
+    };
+    let focus = focus_widget.map_or(root, node_id);
     Some(Built { root, focus, nodes })
 }
 

@@ -7,6 +7,7 @@ use kosmo_types::{Fx, MonoTime, Point, Rect, Size};
 
 use crate::command::{Binding, Command};
 use crate::layout::{LaidText, Node};
+use crate::nav::{PageId, ScopeId};
 use crate::paint::PaintError;
 use crate::port::{Effect, JobPort};
 use crate::timer::{Requester, TimerLabel, TimerRequest};
@@ -456,9 +457,14 @@ pub struct Context<'a, A: App, S> {
     /// Whether the active surface's [`RegionGen`](crate::RegionGen) can still
     /// advance (is below `u64::MAX`).
     pub(crate) can_advance_region: bool,
+    /// Whether this invocation runs on a key-dispatch path whose surface has
+    /// an attached [`FocusManager`](crate::FocusManager).
+    pub(crate) can_switch_page: bool,
     /// Whether the handler moved intra-surface region focus through
     /// [`Context::advance_region_focus`].
     pub(crate) region_focus_moved: bool,
+    /// Optional page switch requested through [`Context::request_page_switch`].
+    pub(crate) pending_page_switch: Option<(PageId, ScopeId)>,
 }
 
 impl<A: App, S> Context<'_, A, S> {
@@ -538,6 +544,26 @@ impl<A: App, S> Context<'_, A, S> {
             return false;
         }
         self.region_focus_moved = true;
+        true
+    }
+
+    /// Requests switching the active surface's page and focus scope to
+    /// `(page, scope)` when a [`FocusManager`](crate::FocusManager) is
+    /// attached to the runtime on a key-dispatch path.
+    ///
+    /// Returns `true` when invoked from a key handler on a surface with an
+    /// attached [`FocusManager`](crate::FocusManager) whose
+    /// [`RegionGen`](crate::RegionGen) is below `u64::MAX`, causing the
+    /// runtime to switch pages immediately after this handler completes,
+    /// advance the surface's [`RegionGen`](crate::RegionGen), release held
+    /// keys, and drop any trailing buffered keys in the same round. Returns
+    /// `false` outside key dispatch, when no focus manager is attached, or
+    /// when `RegionGen` has saturated at `u64::MAX`.
+    pub fn request_page_switch(&mut self, page: PageId, scope: ScopeId) -> bool {
+        if !self.can_advance_region || !self.can_switch_page {
+            return false;
+        }
+        self.pending_page_switch = Some((page, scope));
         true
     }
 }
