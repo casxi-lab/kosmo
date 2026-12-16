@@ -1,6 +1,10 @@
 //! Traits defining the server and client conformance skeletons.
 
-use kosmo_proto::{DamageRectList, Event, ObjectId, ServerConfig, SessionRole};
+use kosmo_proto::{
+    ClipboardPayload, ClipboardTypeList, ClipboardTypeTag, DamageRectList, Event, ObjectId,
+    OutputTransform, SeatCapabilities, ServerConfig, SessionRole, ShellEvent, ShellRequest,
+    ShellSurfaceRole,
+};
 use kosmo_types::{BufferDesc, Epoch, HidUsage, KeyEvent};
 
 /// Result of delivering one encoded client frame to a [`ServerConformance`] target.
@@ -162,4 +166,206 @@ pub trait ClientConformance: Sized {
 
     /// Last decoded event accepted by the client, if any.
     fn last_accepted_event(&self) -> Option<Event>;
+}
+
+/// Extended v2 server-side conformance hooks tested by `run_v2_server_conformance`.
+pub trait ServerConformanceV2: ServerConformance {
+    /// Emits a reserved `Session.Lost` event (`epoch != 0` on `Session` v2+).
+    fn emit_session_lost(&mut self, epoch: Epoch) -> bool;
+
+    /// Emits `Popup.Dismissed` for a live popup.
+    fn emit_popup_dismissed(&mut self, popup: ObjectId) -> bool;
+
+    /// Emits `Output.Geometry` for a live output.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "mirrors Output.Geometry wire fields"
+    )]
+    fn emit_output_geometry(
+        &mut self,
+        output: ObjectId,
+        output_id: u32,
+        x: u32,
+        y: u32,
+        logical_width: u32,
+        logical_height: u32,
+        transform: OutputTransform,
+        scale_num: u32,
+        scale_den: u32,
+    ) -> bool;
+
+    /// Emits `Output.ModeChanged` for a live output.
+    fn emit_output_mode_changed(
+        &mut self,
+        output: ObjectId,
+        output_id: u32,
+        logical_width: u32,
+        logical_height: u32,
+        refresh_millihz: u32,
+    ) -> bool;
+
+    /// Emits `Output.Removed` for a live output.
+    fn emit_output_removed(&mut self, output: ObjectId, output_id: u32) -> bool;
+
+    /// Emits `Output.Done` for a live output.
+    fn emit_output_done(&mut self, output: ObjectId, output_id: u32) -> bool;
+
+    /// Emits `FrameCredit.Credit` for a live frame-credit object.
+    fn emit_frame_credit(&mut self, credit: ObjectId, target_time: u64, interval_ns: u64) -> bool;
+
+    /// Completes a live one-shot `PresentationFeedback` with `Presented` and retires it.
+    fn emit_presentation_presented(
+        &mut self,
+        feedback: ObjectId,
+        commit_seq: u64,
+        time: u64,
+        trace: u64,
+    ) -> bool;
+
+    /// Completes a live one-shot `PresentationFeedback` with `Discarded` and retires it.
+    fn emit_presentation_discarded(
+        &mut self,
+        feedback: ObjectId,
+        commit_seq: u64,
+        trace: u64,
+    ) -> bool;
+
+    /// Delivers `Keyboard.Key` v2 (with `trace`) on v2 keyboards, or degrades
+    /// `NamedKey 10..=13` into a 64-byte `Keyboard.Key` v1 frame on v1 keyboards.
+    fn send_key_traced(&mut self, key: KeyEvent, trace: u64) -> bool;
+
+    /// Emits a privileged shell-extension event on a live `ShellManager` or `ShellSurface`.
+    fn emit_shell_event(&mut self, object: ObjectId, event: ShellEvent) -> bool;
+
+    /// Last `trace` received on `Surface.Commit` v2 for `surface`, if any.
+    fn last_commit_trace(&self, surface: ObjectId) -> Option<u64>;
+
+    /// Last `serial` acknowledged via `AppView.AckConfigure` for `view`, if any.
+    fn last_ack_serial(&self, view: ObjectId) -> Option<u32>;
+}
+
+/// Extended v2 client-side conformance hooks tested by `run_v2_client_conformance`.
+pub trait ClientConformanceV2: ClientConformance {
+    /// Creates a client configured for baseline `1..=6`, v2 core `12..=16`,
+    /// and privileged shell extension `0x0100..=0x0101`.
+    fn new_v2_client(
+        max_session_version: u32,
+        max_versions: [u32; 6],
+        max_v2_versions: [u32; 5],
+        max_shell_versions: [u32; 2],
+    ) -> Self;
+
+    /// Encodes `Session.CreatePopup` (v2 Call).
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "mirrors Session.CreatePopup wire fields"
+    )]
+    fn build_create_popup(
+        &mut self,
+        new_id: ObjectId,
+        surface: ObjectId,
+        parent: ObjectId,
+        anchor_x: u32,
+        anchor_y: u32,
+        anchor_width: u32,
+        anchor_height: u32,
+        width: u32,
+        height: u32,
+    ) -> Option<Vec<u8>>;
+
+    /// Encodes `Popup.Reposition` (Call).
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "mirrors Popup.Reposition wire fields"
+    )]
+    fn build_popup_reposition(
+        &mut self,
+        popup: ObjectId,
+        anchor_x: u32,
+        anchor_y: u32,
+        anchor_width: u32,
+        anchor_height: u32,
+        width: u32,
+        height: u32,
+    ) -> Option<Vec<u8>>;
+
+    /// Encodes `Session.CreateDialog` (v2 Call).
+    fn build_create_dialog(
+        &mut self,
+        new_id: ObjectId,
+        surface: ObjectId,
+        parent: u32,
+        modal: bool,
+    ) -> Option<Vec<u8>>;
+
+    /// Encodes `AppView.AckConfigure` (v2 Queued).
+    fn build_ack_configure(&mut self, view: ObjectId, serial: u32) -> Option<Vec<u8>>;
+
+    /// Encodes `Surface.Commit` v2 (Queued, with trailing `trace`).
+    fn build_commit_v2(
+        &mut self,
+        surface: ObjectId,
+        seq: u64,
+        buffer: ObjectId,
+        damage: DamageRectList,
+        trace: u64,
+    ) -> Option<Vec<u8>>;
+
+    /// Encodes `Surface.RequestFrame` (v2 Call).
+    fn build_request_frame(&mut self, surface: ObjectId, new_id: ObjectId) -> Option<Vec<u8>>;
+
+    /// Encodes `Surface.RequestFeedback` (v2 Call).
+    fn build_request_feedback(
+        &mut self,
+        surface: ObjectId,
+        new_id: ObjectId,
+        commit_seq: u64,
+    ) -> Option<Vec<u8>>;
+
+    /// Encodes `Clipboard.SetSnapshot` (Call).
+    fn build_clipboard_set_snapshot(
+        &mut self,
+        clipboard: ObjectId,
+        focus_surface: ObjectId,
+        input_serial: u64,
+        types: ClipboardTypeList,
+        payload: ClipboardPayload,
+    ) -> Option<Vec<u8>>;
+
+    /// Encodes `Clipboard.ReadSnapshot` (Call).
+    fn build_clipboard_read_snapshot(
+        &mut self,
+        clipboard: ObjectId,
+        focus_surface: ObjectId,
+        input_serial: u64,
+        expected_version: u64,
+        wanted_type: ClipboardTypeTag,
+    ) -> Option<Vec<u8>>;
+
+    /// Encodes `Clipboard.Clear` (Call).
+    fn build_clipboard_clear(&mut self, clipboard: ObjectId) -> Option<Vec<u8>>;
+
+    /// Encodes `ShellManager.CreateShellSurface` (Call).
+    fn build_create_shell_surface(
+        &mut self,
+        manager: ObjectId,
+        new_id: ObjectId,
+        surface: ObjectId,
+        role: ShellSurfaceRole,
+    ) -> Option<Vec<u8>>;
+
+    /// Encodes a privileged shell-extension request on a live shell object.
+    fn build_shell_request(&mut self, object: ObjectId, request: ShellRequest) -> Option<Vec<u8>>;
+
+    /// Number of queued requests sent so far (`queued_before` baseline).
+    fn queued_sent(&self) -> u64;
+
+    /// Last `Session.Lost` epoch observed by the client, if any.
+    fn last_lost_epoch(&self) -> Option<Epoch>;
+
+    /// Last `AppView.Configure` v2 `(width, height, serial)` observed for `view`.
+    fn last_configure_v2(&self, view: ObjectId) -> Option<(u32, u32, u32)>;
+
+    /// Last `Seat.Capabilities` observed by the client, if any.
+    fn seat_capabilities(&self) -> Option<SeatCapabilities>;
 }

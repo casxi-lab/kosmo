@@ -1,6 +1,6 @@
 //! Verifies 1-to-1 correspondence between `docs/features/display/proto.md`
-//! (both the 8-row Wayland comparison table and the 18 numbered requirements)
-//! and `kosmo_proto::InterfaceId::ALL_DEFINED` / `kosmo_proto_conformance::REQUIREMENTS`.
+//! (both the 19-row Wayland comparison table and the 30 numbered requirements)
+//! and `kosmo_proto::InterfaceId::ALL_V0` / `kosmo_proto_conformance::REQUIREMENTS`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -107,13 +107,23 @@ fn read_proto_doc() -> String {
 }
 
 #[test]
-fn wayland_comparison_table_matches_core_interfaces_one_to_one() {
+fn wayland_comparison_table_matches_v0_interfaces_one_to_one() {
     let doc = read_proto_doc();
 
     assert_eq!(
         InterfaceId::ALL.len(),
         6,
-        "core v0 interface list must remain exactly 6 entries"
+        "baseline v1 core interface list must remain exactly 6 entries"
+    );
+    assert_eq!(
+        InterfaceId::ALL_DEFINED.len(),
+        8,
+        "baseline v1 defined interface list must remain exactly 8 entries"
+    );
+    assert_eq!(
+        InterfaceId::ALL_V0.len(),
+        19,
+        "full v0 interface inventory must have exactly 19 entries"
     );
     assert!(
         doc.contains("v0 (provisional)"),
@@ -144,13 +154,13 @@ fn wayland_comparison_table_matches_core_interfaces_one_to_one() {
     );
     assert_eq!(
         rows.len(),
-        InterfaceId::ALL_DEFINED.len(),
+        InterfaceId::ALL_V0.len(),
         "Wayland comparison table must have exactly {} rows",
-        InterfaceId::ALL_DEFINED.len()
+        InterfaceId::ALL_V0.len()
     );
 
     let mut prev_num: Option<u16> = None;
-    for (row, iface) in rows.iter().zip(InterfaceId::ALL_DEFINED.iter()) {
+    for (row, iface) in rows.iter().zip(InterfaceId::ALL_V0.iter()) {
         assert_eq!(row.len(), 6, "unexpected column count in row: {row:?}");
         let object = &row[0];
         let number = if iface.is_core() {
@@ -199,7 +209,9 @@ fn wayland_comparison_table_matches_core_interfaces_one_to_one() {
 
         assert_eq!(object, interface_doc_name(*iface));
         assert_eq!(number, iface.number());
-        let expected_status = if iface.is_core() {
+        let expected_status = if iface.is_reserved() {
+            "reserved"
+        } else if iface.is_core() {
             "v0 (provisional)"
         } else {
             "shell extension v0 (provisional)"
@@ -261,6 +273,6 @@ fn numbered_requirements_match_conformance_inventory_one_to_one() {
     assert_eq!(doc_numbers.len(), REQUIREMENT_COUNT);
     assert_eq!(
         doc_numbers, expected,
-        "numbered requirements in docs/features/display/proto.md must match REQUIREMENTS 1..=18"
+        "numbered requirements in docs/features/display/proto.md must match REQUIREMENTS 1..=30"
     );
 }
