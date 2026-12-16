@@ -111,8 +111,9 @@ pub use entry::{MAX_ENTRY_BYTES, MAX_SHOWN_ENTRIES};
 pub use part::Part;
 pub use port::Jobs;
 pub use run::{
-    MAX_ROUNDS, NotIdle, SURFACE_FORMAT, SURFACE_HEIGHT, SURFACE_WIDTH, headless_backend,
-    main_surface, resources, run_to_idle,
+    CalcProgressAnimation, MAX_ROUNDS, NotIdle, PROGRESS_CYCLE_NS, SURFACE_FORMAT, SURFACE_HEIGHT,
+    SURFACE_WIDTH, headless_backend, main_surface, resources, run_animated, run_to_idle,
+    step_animated_round,
 };
 
 use kosmo_sdk::kosmo_ui::{Binding, CommandId, Mods, Trigger};
@@ -126,6 +127,10 @@ pub const INPUT_NAME: &str = "Input";
 
 /// The name of the result view.
 pub const RESULT_NAME: &str = "Result";
+
+/// The name of the running-job progress indicator shown while frame-clock
+/// animation ticks drive active computation feedback.
+pub const PROGRESS_NAME: &str = "Calculating";
 
 /// The name of the history scroll viewport.
 pub const HISTORY_SCROLL_NAME: &str = "History scroll";

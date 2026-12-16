@@ -3378,8 +3378,33 @@ impl<P: WindowPolicy> ServerCore<P> {
                     };
                     (sk, bk)
                 };
-                // Validate buffer state and damage BEFORE applying zero-credit backpressure so
-                // malformed or invalid-state commits still report protocol violations.
+                // Validate surface role, commit sequence, and buffer state BEFORE applying
+                // zero-credit backpressure so malformed or invalid-state commits still report
+                // protocol violations rather than being silently discarded.
+                let Some(surf_info) = self.surfaces.surface(surf_key) else {
+                    return self
+                        .emit_violation(
+                            session,
+                            ViolationReason::StateViolation,
+                            request.opcode(),
+                            target.get(),
+                        )
+                        .closed;
+                };
+                if !matches!(
+                    surf_info.role,
+                    kosmo_surface::SurfaceRoleKind::AppView { .. }
+                ) || seq <= surf_info.last_seq
+                {
+                    return self
+                        .emit_violation(
+                            session,
+                            ViolationReason::StateViolation,
+                            request.opcode(),
+                            target.get(),
+                        )
+                        .closed;
+                }
                 let Some(buf_info) = self.surfaces.buffer(buf_key) else {
                     return self
                         .emit_violation(
@@ -5502,5 +5527,273 @@ mod tests {
             other => panic!("expected Ping, got {other:?}"),
         };
         assert_eq!(next_serial, last_serial + 1);
+    }
+
+    #[test]
+    fn zero_credit_backpressure_does_not_swallow_seq_or_role_violations() {
+        let cfg = ServerConfig::v0_v2(Epoch::new(1));
+        let pt = PolicyTable::new(cfg.quotas).with_peer(PeerId(2), SessionRole::APPLICATION, None);
+        let mut core = ServerCore::new(cfg, 8, &[], pt, NoopPolicy).unwrap();
+        let desc =
+            kosmo_types::BufferDesc::new(4, 4, 16, kosmo_types::PixelFormat::Xrgb8888).unwrap();
+
+        let assert_state_violation = |core: &mut ServerCore<NoopPolicy>,
+                                      sess: ServerSessionId,
+                                      step: ConformanceStep,
+                                      label: &str| {
+            assert!(step.closed, "{label}: must close session");
+            let mut found = None;
+            if let Some(reply) = step.reply
+                && let Ok((_, Message::Event(Event::Violation { reason, .. }))) =
+                    decode_with_interface(&reply, InterfaceId::Session, 2, Direction::Event)
+            {
+                found = Some(reason);
+            }
+            while found.is_none() {
+                let Some(frame) = core.pop_event(sess) else {
+                    break;
+                };
+                if let Ok((_, Message::Event(Event::Violation { reason, .. }))) =
+                    decode_with_interface(&frame, InterfaceId::Session, 2, Direction::Event)
+                {
+                    found = Some(reason);
+                }
+            }
+            assert_eq!(
+                found,
+                Some(ViolationReason::StateViolation),
+                "{label}: must emit Event::Violation(StateViolation)"
+            );
+        };
+
+        // Case 1: Surface without an AppView role (`NoRole`) + zero live frame credits
+        // must fail with ViolationReason::StateViolation rather than Discarded backpressure.
+        let s_role = core.open_session(PeerId(2)).unwrap();
+        let hello_v2 = encode_req(
+            ObjectId::SESSION,
+            Request::Hello {
+                queued_before: 0,
+                major: PROTOCOL_MAJOR,
+                session_version: 2,
+            },
+        );
+        assert!(!core.send_request(s_role, &hello_v2, 0, 0).closed);
+        let surf_id = ObjectId::new(10).unwrap();
+        let fc_id = ObjectId::new(11).unwrap();
+        let buf_id = ObjectId::new(12).unwrap();
+        assert!(
+            !core
+                .send_request(
+                    s_role,
+                    &encode_req(
+                        ObjectId::SESSION,
+                        Request::CreateSurface {
+                            queued_before: 0,
+                            new_id: surf_id,
+                            version: 2,
+                        },
+                    ),
+                    0,
+                    0,
+                )
+                .closed
+        );
+        // Bind session-wide FrameCredit with 0 credits granted (live credit-paced, balance = 0)
+        // so `surface_has_live_frame_credit(surf_id)` is true while `surf_id` still has `NoRole`.
+        assert!(
+            !core
+                .send_request(
+                    s_role,
+                    &encode_req(
+                        ObjectId::SESSION,
+                        Request::Bind {
+                            queued_before: 0,
+                            interface: kosmo_proto::InterfaceId::FrameCredit.number(),
+                            new_id: fc_id,
+                            version: 1,
+                        },
+                    ),
+                    0,
+                    0,
+                )
+                .closed
+        );
+        assert!(
+            !core
+                .send_request(
+                    s_role,
+                    &encode_req(
+                        ObjectId::SESSION,
+                        Request::CreateBuffer {
+                            queued_before: 0,
+                            new_id: buf_id,
+                            version: 1,
+                            width: desc.width(),
+                            height: desc.height(),
+                            stride: desc.stride(),
+                            format: kosmo_types::PixelFormat::Xrgb8888,
+                        },
+                    ),
+                    1,
+                    usize::try_from(desc.byte_len()).unwrap(),
+                )
+                .closed
+        );
+        assert_eq!(
+            core.sessions
+                .get(&s_role)
+                .expect("s_role live")
+                .surface_frame_credits(surf_id),
+            0
+        );
+        let commit_no_role = encode_req(
+            surf_id,
+            Request::SurfaceCommitV2 {
+                seq: 1,
+                buffer: buf_id,
+                damage: kosmo_proto::DamageRectList::new(),
+                trace: 0,
+            },
+        );
+        let step_no_role = core.send_request(s_role, &commit_no_role, 0, 0);
+        assert_state_violation(
+            &mut core,
+            s_role,
+            step_no_role,
+            "SurfaceCommit on NoRole surface with zero credits",
+        );
+
+        // Case 2: Surface with AppView role, first commit seq=1 accepted, then zero credits
+        // left and client sends non-increasing seq=1 -> must emit StateViolation, not Discarded.
+        let s_seq = core.open_session(PeerId(2)).unwrap();
+        assert!(!core.send_request(s_seq, &hello_v2, 0, 0).closed);
+        let surf2 = ObjectId::new(20).unwrap();
+        let view2 = ObjectId::new(21).unwrap();
+        let buf2a = ObjectId::new(22).unwrap();
+        let buf2b = ObjectId::new(23).unwrap();
+        let fc2 = ObjectId::new(24).unwrap();
+        assert!(
+            !core
+                .send_request(
+                    s_seq,
+                    &encode_req(
+                        ObjectId::SESSION,
+                        Request::CreateSurface {
+                            queued_before: 0,
+                            new_id: surf2,
+                            version: 2,
+                        },
+                    ),
+                    0,
+                    0,
+                )
+                .closed
+        );
+        assert!(
+            !core
+                .send_request(
+                    s_seq,
+                    &encode_req(
+                        ObjectId::SESSION,
+                        Request::CreateAppView {
+                            queued_before: 0,
+                            new_id: view2,
+                            version: 1,
+                            surface: surf2,
+                        },
+                    ),
+                    0,
+                    0,
+                )
+                .closed
+        );
+        for &bid in &[buf2a, buf2b] {
+            assert!(
+                !core
+                    .send_request(
+                        s_seq,
+                        &encode_req(
+                            ObjectId::SESSION,
+                            Request::CreateBuffer {
+                                queued_before: 0,
+                                new_id: bid,
+                                version: 1,
+                                width: desc.width(),
+                                height: desc.height(),
+                                stride: desc.stride(),
+                                format: kosmo_types::PixelFormat::Xrgb8888,
+                            },
+                        ),
+                        1,
+                        usize::try_from(desc.byte_len()).unwrap(),
+                    )
+                    .closed
+            );
+        }
+        // Commit seq=1 before attaching FrameCredit so last_seq becomes 1.
+        assert!(
+            !core
+                .send_request(
+                    s_seq,
+                    &encode_req(
+                        surf2,
+                        Request::SurfaceCommitV2 {
+                            seq: 1,
+                            buffer: buf2a,
+                            damage: kosmo_proto::DamageRectList::new(),
+                            trace: 0,
+                        },
+                    ),
+                    0,
+                    0,
+                )
+                .closed
+        );
+        // Attach FrameCredit with 0 credits remaining (1 one-way SurfaceCommitV2 preceded this call).
+        assert!(
+            !core
+                .send_request(
+                    s_seq,
+                    &encode_req(
+                        surf2,
+                        Request::SurfaceRequestFrame {
+                            queued_before: 1,
+                            new_id: fc2,
+                            version: 1,
+                        },
+                    ),
+                    0,
+                    0,
+                )
+                .closed
+        );
+        // Re-committing with seq=1 (<= last_seq) on writable buf2b must fail with StateViolation.
+        assert_eq!(
+            core.sessions
+                .get(&s_seq)
+                .expect("s_seq live")
+                .surface_frame_credits(surf2),
+            0
+        );
+        let step_seq = core.send_request(
+            s_seq,
+            &encode_req(
+                surf2,
+                Request::SurfaceCommitV2 {
+                    seq: 1,
+                    buffer: buf2b,
+                    damage: kosmo_proto::DamageRectList::new(),
+                    trace: 0,
+                },
+            ),
+            0,
+            0,
+        );
+        assert_state_violation(
+            &mut core,
+            s_seq,
+            step_seq,
+            "SurfaceCommit with seq <= last_seq under zero credits",
+        );
     }
 }

@@ -1,6 +1,6 @@
 //! The calculator's controls.
 
-use kosmo_sdk::kosmo_controls::{Flex, Grid, ListItem, ScrollView, State};
+use kosmo_sdk::kosmo_controls::{Flex, Grid, ListItem, ProgressIndicator, ScrollView, State};
 use kosmo_sdk::kosmo_jobs::JobBackend;
 use kosmo_sdk::kosmo_math_controls::{Formula, ResultView};
 use kosmo_sdk::kosmo_platform::accesskit::{self, Role};
@@ -28,6 +28,8 @@ pub enum Part {
     Input(Formula<Action>),
     /// The result view.
     Result(ResultView),
+    /// The indeterminate progress bar driven by `FrameClock` while a job runs.
+    Progress(ProgressIndicator),
     /// The vertical scroll viewport bounding the history grid.
     HistoryScroll(ScrollView),
     /// The history grid.
@@ -43,6 +45,7 @@ macro_rules! each {
             Part::Window($control) => $call,
             Part::Input($control) => $call,
             Part::Result($control) => $call,
+            Part::Progress($control) => $call,
             Part::HistoryScroll($control) => $call,
             Part::History($control) => $call,
             Part::Entry($control) => $call,

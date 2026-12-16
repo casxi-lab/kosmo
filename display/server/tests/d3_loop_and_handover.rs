@@ -2397,3 +2397,118 @@ fn ping_peer_cleans_up_dead_transport_and_returns_none_for_closed_peer() {
         None
     );
 }
+
+#[test]
+fn server_trace_points_table_matches_docs_one_to_one() {
+    let doc_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/features/display/server.md");
+    let content = std::fs::read_to_string(&doc_path)
+        .unwrap_or_else(|e| panic!("failed to read {}: {e}", doc_path.display()));
+    let section = content
+        .split("## Server trace points")
+        .nth(1)
+        .expect("docs/features/display/server.md must contain `## Server trace points`");
+    let section = section.split("\n## ").next().unwrap_or(section);
+
+    let mut header: Option<Vec<String>> = None;
+    let mut rows: Vec<[String; 4]> = Vec::new();
+    let mut saw_separator = false;
+    for line in section.lines() {
+        let trimmed = line.trim();
+        if !trimmed.starts_with('|') || !trimmed.ends_with('|') {
+            if saw_separator && !rows.is_empty() {
+                break;
+            }
+            continue;
+        }
+        let cells: Vec<&str> = trimmed
+            .trim_matches('|')
+            .split('|')
+            .map(str::trim)
+            .collect();
+        if header.is_none() {
+            header = Some(cells.iter().map(|s| (*s).to_string()).collect());
+            continue;
+        }
+        if !saw_separator {
+            assert_eq!(cells.len(), 4, "trace table separator must have 4 columns");
+            assert!(
+                cells
+                    .iter()
+                    .all(|cell| !cell.is_empty() && cell.chars().all(|c| c == '-' || c == ':')),
+                "unexpected trace table separator row: {cells:?}"
+            );
+            saw_separator = true;
+            continue;
+        }
+        assert_eq!(
+            cells.len(),
+            4,
+            "every trace point row must have exactly 4 columns: {cells:?}"
+        );
+        let strip_ticks = |s: &str| s.trim_matches('`').to_string();
+        rows.push([
+            strip_ticks(cells[0]),
+            strip_ticks(cells[1]),
+            strip_ticks(cells[2]),
+            strip_ticks(cells[3]),
+        ]);
+    }
+
+    assert_eq!(
+        header.as_deref(),
+        Some(
+            &[
+                "Trace point".to_string(),
+                "Clock".to_string(),
+                "Correlation key".to_string(),
+                "Stage / trace field".to_string(),
+            ][..]
+        ),
+        "docs/features/display/server.md trace table header mismatch"
+    );
+
+    assert_eq!(
+        rows.len(),
+        kosmo_server::SERVER_TRACE_POINTS.len(),
+        "docs/features/display/server.md trace point row count must match SERVER_TRACE_POINTS"
+    );
+    let mut seen_kinds = std::collections::BTreeSet::new();
+    for (idx, (doc_row, spec)) in rows
+        .iter()
+        .zip(kosmo_server::SERVER_TRACE_POINTS.iter())
+        .enumerate()
+    {
+        assert_eq!(
+            spec.kind.name(),
+            spec.name,
+            "trace point #{idx} kind.name() must match descriptor name"
+        );
+        assert!(
+            seen_kinds.insert(spec.kind as u8),
+            "trace point #{idx} kind {:?} must be distinct",
+            spec.kind
+        );
+        assert_eq!(
+            doc_row[0], spec.name,
+            "trace point #{idx} name mismatch between docs and SERVER_TRACE_POINTS"
+        );
+        assert_eq!(
+            doc_row[1], spec.clock,
+            "trace point #{idx} clock mismatch between docs and SERVER_TRACE_POINTS"
+        );
+        assert_eq!(
+            doc_row[2], spec.correlation_key,
+            "trace point #{idx} correlation_key mismatch between docs and SERVER_TRACE_POINTS"
+        );
+        assert_eq!(
+            doc_row[3], spec.stage_and_trace,
+            "trace point #{idx} stage_and_trace mismatch between docs and SERVER_TRACE_POINTS"
+        );
+    }
+    assert_eq!(
+        seen_kinds.len(),
+        3,
+        "all three trace point kinds must be present"
+    );
+}
