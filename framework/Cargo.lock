@@ -506,6 +506,7 @@ dependencies = [
  "kosmo-math-kalyx",
  "kosmo-math-model",
  "kosmo-platform",
+ "kosmo-proto",
  "kosmo-render",
  "kosmo-scratchpad",
  "kosmo-testkit",

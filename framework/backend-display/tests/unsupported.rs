@@ -15,8 +15,8 @@ use std::collections::BTreeMap;
 use kosmo_backend_display::DisplayBackend;
 use kosmo_client::{ChannelServerEnd, ChannelTransport};
 use kosmo_platform::{
-    ClipboardPort, ClipboardSnapshot, PixelSize, Platform, PlatformCaps, PlatformError, Presenter,
-    SurfaceId, SurfacePort, SurfaceRequest, SurfaceRole,
+    ClipboardPort, ClipboardSnapshot, PixelSize, Platform, PlatformCaps, PlatformError, SurfaceId,
+    SurfacePort, SurfaceRequest, SurfaceRole,
 };
 use kosmo_types::{DamageRect, PixelFormat};
 
@@ -36,18 +36,6 @@ fn create_main(backend: &mut DisplayBackend<ChannelTransport>) -> SurfaceId {
             format: PixelFormat::Rgba8Premul,
         })
         .expect("create main surface")
-}
-
-#[test]
-fn display_backend_request_frame_returns_unsupported() {
-    let (mut backend, _server) = connected_backend();
-    let main = create_main(&mut backend);
-    assert_eq!(backend.request_frame(main), Err(PlatformError::Unsupported));
-    backend.shutdown().unwrap();
-    assert_eq!(
-        backend.request_frame(main),
-        Err(PlatformError::Disconnected)
-    );
 }
 
 #[test]
