@@ -5742,28 +5742,11 @@ fn display_crates_and_trusted_presentation_may_not_depend_on_text_or_render_crat
 
 #[test]
 fn test_capture_stays_off_by_default_and_never_enabled_by_product_crates() {
-    // Negative case 1: kosmo-server enables test-capture via default or another feature.
-    let server_default = problems_with(|files| {
-        append(
-            files,
-            "display/server/Cargo.toml",
-            "\n[features]\ndefault = [\"test-capture\"]\nextra = [\"test-capture\"]\ntest-capture = []\n",
-        );
-    });
-    assert!(
-        server_default.iter().any(|msg| msg
-            == "display/server/Cargo.toml: the default features turn on test-capture; only the command line turns on test-capture"),
-        "{server_default:?}"
-    );
-    assert!(
-        server_default.iter().any(|msg| msg
-            == "display/server/Cargo.toml: the feature extra turns on test-capture; only the command line turns on test-capture"),
-        "{server_default:?}"
-    );
-
-    // Negative case 2: another crate declares test-capture, enables kosmo-server/test-capture
-    // via dependency or feature (including call-probes), or [workspace.dependencies] enables it.
-    let product_enables = problems_with(|files| {
+    // Combined negative check covering default/extra/call-probes features on kosmo-server,
+    // workspace/dev-dependency/feature enabling from other crates, unauthorized [[test]]
+    // required-features, and unlisted #![cfg(feature = "test-capture")] integration tests
+    // in a single layout pass.
+    let found = problems_with(|files| {
         declare(
             files,
             "display",
@@ -5772,70 +5755,33 @@ fn test_capture_stays_off_by_default_and_never_enabled_by_product_crates() {
         append(
             files,
             "display/server/Cargo.toml",
-            "\n[features]\ncall-probes = [\"test-capture\"]\ntest-capture = []\n",
+            "\n[features]\ndefault = [\"test-capture\"]\nextra = [\"test-capture\"]\ncall-probes = [\"test-capture\"]\ntest-capture = []\n\n[[test]]\nname = \"hidden\"\npath = \"tests/hidden.rs\"\nrequired-features = [\"test-capture\"]\n",
         );
         append(
             files,
             "display/scene/Cargo.toml",
             "\n[features]\ntest-capture = []\nextra = [\"kosmo-server/test-capture\"]\ncall-probes = [\"kosmo-server/test-capture\"]\n\n[dev-dependencies]\nkosmo-server = { workspace = true, features = [\"test-capture\"] }\n",
         );
-    });
-    assert!(
-        product_enables.iter().any(|msg| msg
-            == "display/Cargo.toml: [workspace.dependencies] kosmo-server: turns on kosmo-server/test-capture; only the command line turns on test-capture"),
-        "{product_enables:?}"
-    );
-    assert!(
-        product_enables.iter().any(|msg| msg
-            == "display/server/Cargo.toml: the feature call-probes turns on test-capture; only the command line turns on test-capture"),
-        "{product_enables:?}"
-    );
-    assert!(
-        product_enables.iter().any(|msg| msg
-            == "display/scene/Cargo.toml: the feature test-capture may be declared only by kosmo-server"),
-        "{product_enables:?}"
-    );
-    assert!(
-        product_enables.iter().any(|msg| msg
-            == "display/scene/Cargo.toml: the feature extra turns on kosmo-server/test-capture; only the command line turns on test-capture"),
-        "{product_enables:?}"
-    );
-    assert!(
-        product_enables.iter().any(|msg| msg
-            == "display/scene/Cargo.toml: the feature call-probes turns on kosmo-server/test-capture; only the command line turns on test-capture"),
-        "{product_enables:?}"
-    );
-    assert!(
-        product_enables.iter().any(|msg| msg
-            == "display/scene/Cargo.toml: [dev-dependencies] kosmo-server: turns on kosmo-server/test-capture; only the command line turns on test-capture"),
-        "{product_enables:?}"
-    );
-
-    // Negative case 3: unauthorized [[test]] required-features is rejected by the allowlist.
-    let gated_test = problems_with(|files| {
-        append(
-            files,
-            "display/server/Cargo.toml",
-            "\n[[test]]\nname = \"hidden\"\npath = \"tests/hidden.rs\"\nrequired-features = [\"test-capture\"]\n",
-        );
-    });
-    assert!(
-        gated_test.iter().any(|msg| msg
-            == "display/server/Cargo.toml: [[test]] hidden: required-features (test-capture) is not on the layout allowlist"),
-        "{gated_test:?}"
-    );
-
-    // Negative case 4: a #![cfg(feature = "test-capture")] integration test omitted from
-    // check::FEATURE_TEST_TARGETS is rejected so narrowed test passes cannot silently drop tests.
-    let unlisted_capture_test = problems_with(|files| {
         files.insert(
             "display/server/tests/extra_capture.rs".to_string(),
             "#![cfg(feature = \"test-capture\")]\n#[test]\nfn placeholder() {}\n".to_string(),
         );
     });
-    assert!(
-        unlisted_capture_test.iter().any(|msg| msg
-            == "display/server/tests/extra_capture.rs:1: #![cfg(...)] feature-gated integration test extra_capture is not listed in check::FEATURE_TEST_TARGETS for kosmo-server"),
-        "{unlisted_capture_test:?}"
-    );
+    for expected in [
+        "display/server/Cargo.toml: the default features turn on test-capture; only the command line turns on test-capture",
+        "display/server/Cargo.toml: the feature extra turns on test-capture; only the command line turns on test-capture",
+        "display/server/Cargo.toml: the feature call-probes turns on test-capture; only the command line turns on test-capture",
+        "display/Cargo.toml: [workspace.dependencies] kosmo-server: turns on kosmo-server/test-capture; only the command line turns on test-capture",
+        "display/scene/Cargo.toml: the feature test-capture may be declared only by kosmo-server",
+        "display/scene/Cargo.toml: the feature extra turns on kosmo-server/test-capture; only the command line turns on test-capture",
+        "display/scene/Cargo.toml: the feature call-probes turns on kosmo-server/test-capture; only the command line turns on test-capture",
+        "display/scene/Cargo.toml: [dev-dependencies] kosmo-server: turns on kosmo-server/test-capture; only the command line turns on test-capture",
+        "display/server/Cargo.toml: [[test]] hidden: required-features (test-capture) is not on the layout allowlist",
+        "display/server/tests/extra_capture.rs:1: #![cfg(...)] feature-gated integration test extra_capture is not listed in check::FEATURE_TEST_TARGETS for kosmo-server",
+    ] {
+        assert!(
+            found.iter().any(|msg| msg == expected),
+            "missing expected diagnostic `{expected}` in {found:?}"
+        );
+    }
 }

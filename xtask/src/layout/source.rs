@@ -715,9 +715,28 @@ impl CfgFeatureExpr {
 /// least one `feature = "..."` predicate, returning `(line, expr)` pairs.
 /// Fails closed if any `#![cfg(...)]` attribute cannot be parsed.
 pub fn inner_cfg_feature_gates(text: &str) -> Result<Vec<(usize, CfgFeatureExpr)>, String> {
-    let file = syn::parse_file(text).map_err(|error| error.to_string())?;
+    struct InnerAttrsOnly(Vec<syn::Attribute>);
+    impl syn::parse::Parse for InnerAttrsOnly {
+        fn parse(input: syn::parse::ParseStream<'_>) -> syn::Result<Self> {
+            let attrs = input.call(syn::Attribute::parse_inner)?;
+            // Skip remaining top-level token trees (groups skipped in O(1)) instead of
+            // building a full AST for every function body in every integration test file.
+            input.step(|cursor| {
+                let mut cur = *cursor;
+                while let Some((_, next)) = cur.token_tree() {
+                    cur = next;
+                }
+                Ok(((), cur))
+            })?;
+            Ok(Self(attrs))
+        }
+    }
+
+    let attrs = syn::parse_str::<InnerAttrsOnly>(text)
+        .map_err(|error| error.to_string())?
+        .0;
     let mut gates = Vec::new();
-    for attr in &file.attrs {
+    for attr in &attrs {
         if !matches!(attr.style, syn::AttrStyle::Inner(_)) || !attr.path().is_ident("cfg") {
             continue;
         }
@@ -998,6 +1017,25 @@ const S: &str = r##"#![cfg(feature = "in-string")]"##;
         let alpha_beta = BTreeSet::from(["alpha", "beta"]);
         assert!(!gates.iter().all(|(_, e)| e.covered_by_pass(&alpha_only)));
         assert!(gates.iter().all(|(_, e)| e.covered_by_pass(&alpha_beta)));
+    }
+
+    #[test]
+    fn inner_cfg_feature_gates_handles_comment_or_whitespace_between_hash_and_bang() {
+        for text in [
+            "#/* c */![cfg(feature = \"foo\")]\nfn t() {}\n",
+            "# ![cfg(feature = \"foo\")]\nfn t() {}\n",
+        ] {
+            let gates = inner_cfg_feature_gates(text).unwrap();
+            assert_eq!(
+                gates.len(),
+                1,
+                "expected 1 gate for {text:?}, got {gates:?}"
+            );
+            assert_eq!(gates[0].0, 1);
+            let mut names = BTreeSet::new();
+            gates[0].1.collect_features(&mut names);
+            assert_eq!(names, BTreeSet::from(["foo".to_string()]));
+        }
     }
 
     #[test]

@@ -161,10 +161,14 @@ restart) and may omit five optional capabilities reported in
 
 ### Holder handover
 
-- On `DisplayEvent::HolderLost`, `ServerLoop` clears in-flight commit tracking
-  for that display, immediately stops compositing, `write_scanout`, and
-  `commit` on its outputs (never retrying `DeviceError::NotHolder`), while
-  clients, input routing, and the server's side of the stop key continue running.
+- On `DisplayEvent::HolderLost` (and on `DeviceError::NotHolder` or
+  `DeviceError::StaleHandle` during scan-out write or commit), `ServerLoop`
+  clears in-flight commit tracking for that display, resets test-capture output
+  commit latches so capture readback returns `NoCommittedFrame` until
+  `EpochChanged` recomposites and completes a fresh frame, and immediately
+  stops compositing, `write_scanout`, and `commit` on its outputs (never
+  retrying `DeviceError::NotHolder`), while clients, input routing, and the
+  server's side of the stop key continue running.
 - On `DisplayEvent::EpochChanged { epoch }`, `ServerLoop` re-reads `info()`,
   reallocates scan-out buffers under the new device epoch, queues whole-output
   damage, and performs a full-frame composite and commit. Device epoch
@@ -321,8 +325,7 @@ parses the table above and verifies a 1-to-1 match against `SERVER_TRACE_POINTS`
 Tests live in `display/server/src/` (unit tests), `display/server/tests/`
 (`d1_sessions.rs`, `d2_input.rs`, `d3_port_conformance.rs`, `d3_inbound_fuzz.rs`,
 `d3_loop_and_handover.rs`, `d4_shell_extension.rs`, `golden.rs`,
-`trusted_presentation.rs`, `trusted_presentation_prop.rs`,
-`release_capture_zero.rs`, and `capture_harness.rs`),
+`trusted_presentation.rs`, and `capture_harness.rs`),
 `display/server-headless/src/` (unit tests), and
 `display/server-headless/tests/` (`d2_wm_substitution.rs`,
 `d3_headless_conformance.rs`, `d4_headless_fairness.rs`,

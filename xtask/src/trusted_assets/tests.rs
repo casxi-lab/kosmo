@@ -127,11 +127,11 @@ fn specs_are_sorted_unique_and_partitioned_18_custom_plus_9_text() {
 
 #[test]
 fn valid_trusted_assets_pass_and_tampering_is_reported() {
-    let tree = valid_tree();
-    assert_eq!(problems(&tree), (Vec::new(), 27));
+    let base = valid_tree();
+    assert_eq!(problems(&base), (Vec::new(), 27));
 
     // Flip one pixel byte in a text-rendered label asset (caught by MANIFEST SHA-256).
-    let mut tampered = valid_tree();
+    let mut tampered = base.clone();
     let target = format!("{DIR}/status-unknown.px");
     let Entry::File(mut bytes) = tampered.entry(&target).unwrap().clone() else {
         panic!("expected file");
@@ -147,7 +147,7 @@ fn valid_trusted_assets_pass_and_tampering_is_reported() {
     );
 
     // Forge both a custom bitmap and its MANIFEST SHA-256 together: in-memory generator check catches it.
-    let mut forged_custom = valid_tree();
+    let mut forged_custom = base.clone();
     let glyph_target = format!("{DIR}/glyph-0.px");
     let Entry::File(mut glyph_bytes) = forged_custom.entry(&glyph_target).unwrap().clone() else {
         panic!("expected file");
@@ -170,7 +170,7 @@ fn valid_trusted_assets_pass_and_tampering_is_reported() {
     );
 
     // Extra untracked/unlisted file in trusted asset directory.
-    let mut with_extra = valid_tree();
+    let mut with_extra = base.clone();
     with_extra.insert(&format!("{DIR}/extra.px"), Entry::File(vec![0; 16]));
     let (found, _) = problems(&with_extra);
     assert_eq!(found.len(), 1, "{found:?}");
@@ -180,7 +180,7 @@ fn valid_trusted_assets_pass_and_tampering_is_reported() {
     );
 
     // LICENSE drift vs repository root LICENSE.
-    let mut bad_license = valid_tree();
+    let mut bad_license = base;
     let changed = b"Different license\n".to_vec();
     bad_license.insert(LICENSE_PATH, Entry::File(changed));
     let (found, _) = problems(&bad_license);

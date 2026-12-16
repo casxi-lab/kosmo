@@ -171,8 +171,11 @@ covered by `FEATURE_PASSES` in `xtask/src/check.rs` and restricted by
      `kosmo-indicator` after every capture mutation and session close; capture
      start and readback require a configured reserved area (`NoReservedArea`
      otherwise) and a quiescent committed scanout that has already presented
-     `CaptureActive` (`NoCommittedFrame` while in-flight, dirty, or pending
-     recomposition after surface destruction/movement).
+     `CaptureActive` (`NoCommittedFrame` while in-flight, dirty, pending
+     recomposition after surface destruction/movement, or while display holder
+     status is lost via `HolderLost`, `NotHolder`, or `StaleHandle`, which
+     resets the output capture latches until `EpochChanged` recomposites and
+     presents a fresh frame).
   3. Strict target isolation: `AllOutputs` and `Output` read the quiescent
      committed output framebuffer and overwrite every placed uncapturable
      surface rectangle with uniform `[0x30, 0x38, 0x44, 0xFF]`
@@ -284,7 +287,7 @@ cargo test --locked --manifest-path desktop/Cargo.toml -p kosmo --features call-
    substitution (`[0x30, 0x38, 0x44, 0xFF]`) and fail-closed `UncapturableFull`,
    same-origin ownership and scope checks, and level-synced indicator
    transitions. Tests:
-   `display/server/tests/release_capture_zero.rs`:
+   `display/server/tests/trusted_presentation.rs` (`release_capture_zero`):
    `release_profile_exposes_zero_grantable_capture_roles_and_rejects_bind_17`;
    `xtask/src/layout/tests.rs`:
    `test_capture_stays_off_by_default_and_never_enabled_by_product_crates`;
@@ -292,6 +295,7 @@ cargo test --locked --manifest-path desktop/Cargo.toml -p kosmo --features call-
    `capture_denied_for_no_role_revoked_expired_and_regressed_time`,
    `capture_masks_uncapturable_surface_matches_golden_and_fails_closed_on_overflow`,
    `capture_enforces_same_origin_ownership_scope_and_bind_17_unsupported`,
+   `capture_enforces_cross_output_scope_mismatch_on_dual_output_server`,
    `capture_indicator_level_syncs_across_start_stop_expiry_and_session_close`.
 8. **Fixed-seed random-sequence pixel invariance:** across four output/reserved
    geometries (`64` seeds × `200` steps = `12,800` steps:
@@ -300,7 +304,8 @@ cargo test --locked --manifest-path desktop/Cargo.toml -p kosmo --features call-
    (`48x20 / (4,4,64,24)`, `16` seeds × `200` steps), every step matches an
    independent per-pixel pull reference blitter pixel for pixel inside
    `reserved_rect ∩ output` and writes zero pixels outside `reserved_rect`.
-   Tests: `display/server/tests/trusted_presentation_prop.rs`:
+   Tests: `display/server/tests/trusted_presentation.rs`
+   (`trusted_presentation_prop`):
    `random_sequence_standard_output_reserved_strip`,
    `random_sequence_narrow_clipped_reserved_strip`,
    `random_sequence_nonzero_origin_reserved_rect`,

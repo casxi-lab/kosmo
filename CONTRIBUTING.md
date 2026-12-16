@@ -65,9 +65,11 @@ order and stops at the first one that fails:
    entrypoints, and `#![cfg(feature = ...)]` tests compile empty), and this
    pass builds and runs those tests without call probes (linting all targets in
    `clippy`, while narrowing the `test` step targets listed in
-   `FEATURE_TEST_TARGETS` so `kosmo-server` under `test-capture` runs its unit,
-   capture-harness, release-guard, and golden tests without repeating heavy
-   property binaries). Last, `clippy` and `test` cover each workspace that
+   `FEATURE_TEST_TARGETS` so `kosmo-server` under `test-capture` runs its
+   capture-harness and golden tests without the library unit tests (none is
+   gated on `test-capture`; they run without the feature in the default
+   `display` pass) or heavy property binaries already exercised by the default
+   `display` pass). Last, `clippy` and `test` cover each workspace that
    `PROBE_PASSES` lists once more with its call probes on: `display` with
    `kosmo-compositor/call-probes`, `kosmo-server/call-probes`, and
    `kosmo-server-headless/call-probes`; `framework` with
@@ -124,7 +126,10 @@ boundary crates (`kosmo-client` and `kosmo-server-headless`), which set
 of stalling CI, and the `layout` step verifies that every tracked integration
 test under `tests/**/*.rs` gated by an inner `#![cfg(feature = ...)]` attribute
 is covered by `FEATURE_PASSES` (and listed in `FEATURE_TEST_TARGETS` when that
-pass narrows its test targets) or by `PROBE_PASSES`. The root
+pass narrows its test targets) or by `PROBE_PASSES`, and rejects any `[[test]]`
+`required-features` outside the layout allowlist (currently permitting only
+`kosmo-text/trusted_assets` with `required-features = ["trusted-asset-gen"]`).
+The root
 `clippy.toml` lets tests unwrap, expect and panic: code in `#[cfg(test)]`
 modules and in `#[test]` functions. `todo!()` is rejected in tests too. A
 helper function in `tests/` outside a `#[test]` function returns a `Result`
