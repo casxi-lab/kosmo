@@ -275,7 +275,7 @@ pub enum DeliveryPath {
 /// An `(interface, version)` pair offered in `Session.Welcome`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct InterfaceOffer {
-    /// Offered interface identifier (core `1..=6`, or `0x0100` for shell sessions).
+    /// Offered interface identifier (core `1..=6`, v2 core `12..=16` on `Session` v2+, or `0x0100` for shell sessions).
     pub interface: InterfaceId,
     /// Highest version supported by the server for this session (`>= 1`).
     pub version: u32,

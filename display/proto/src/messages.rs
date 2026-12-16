@@ -754,6 +754,9 @@ pub struct DecodedEvent {
     pub event: Event,
 }
 
+const _: () = assert!(core::mem::size_of::<Request>() <= 5_120);
+const _: () = assert!(core::mem::size_of::<Event>() <= 4_352);
+
 /// Highest valid `NamedKey` number for a `Keyboard` object at `version`.
 pub const fn max_named_key_for_version(version: u32) -> u16 {
     if version >= 2 {

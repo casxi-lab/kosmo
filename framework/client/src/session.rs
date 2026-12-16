@@ -869,7 +869,10 @@ impl<T: ClientTransport> ClientSession<T> {
                                     height,
                                 }
                             }
-                            _ => {
+                            ShellEvent::ViewReady { .. }
+                            | ShellEvent::ViewUnresponsive { .. }
+                            | ShellEvent::ViewRecovered { .. }
+                            | ShellEvent::AppDialogRequested { .. } => {
                                 if self.extension_hook.is_some() {
                                     self.forward_extension_event(wire)?;
                                 }
@@ -981,7 +984,25 @@ impl<T: ClientTransport> ClientSession<T> {
                 }))
             }
             Event::KeyboardOverflow => Ok(Some(ClientEvent::KeyboardOverflow)),
-            _ => Ok(None),
+            Event::Welcome { .. }
+            | Event::Reply { .. }
+            | Event::SessionLost { .. }
+            | Event::AppViewConfigureV2 { .. }
+            | Event::SeatCapabilities { .. }
+            | Event::KeyboardKeyV2 { .. }
+            | Event::PopupConfigure { .. }
+            | Event::PopupDismissed
+            | Event::ClipboardOfferAvailable { .. }
+            | Event::ClipboardSnapshotData { .. }
+            | Event::OutputGeometry { .. }
+            | Event::OutputModeChanged { .. }
+            | Event::OutputRemoved { .. }
+            | Event::OutputDone { .. }
+            | Event::FrameCredit { .. }
+            | Event::PresentationPresented { .. }
+            | Event::PresentationDiscarded { .. }
+            | Event::Shell(_)
+            | Event::Reserved(_) => Ok(None),
         }
     }
 

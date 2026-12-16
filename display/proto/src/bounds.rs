@@ -111,3 +111,28 @@ const _: () = assert!(
         <= MAX_FRAME_V2
 );
 const _: () = assert!(C_E > 0 && C_R > 0);
+
+/// Maximum wire frame byte length permitted for a session negotiated at `session_version`.
+///
+/// `Session` version 1 enforces [`MAX_FRAME`] (`512` B); `Session` version 2 and above
+/// permit up to [`MAX_FRAME_V2`] (`8_192` B) to carry inline `Clipboard` snapshots.
+pub(crate) const fn frame_limit(session_version: u32) -> usize {
+    if session_version >= 2 {
+        MAX_FRAME_V2
+    } else {
+        MAX_FRAME
+    }
+}
+
+/// Minimum session version required by the stateless encoder for `interface`.
+///
+/// Only `Clipboard` frames can exceed [`MAX_FRAME`] (`512` B), and `Clipboard` is only
+/// bindable on `Session` version 2+, so mapping `Clipboard` to `2` and other interfaces
+/// to `1` keeps stateless encoding aligned with [`frame_limit`].
+pub(crate) const fn encode_session_version(interface: crate::types::InterfaceId) -> u32 {
+    if matches!(interface, crate::types::InterfaceId::Clipboard) {
+        2
+    } else {
+        1
+    }
+}

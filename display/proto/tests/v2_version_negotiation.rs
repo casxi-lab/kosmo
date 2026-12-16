@@ -109,13 +109,41 @@ fn v1_client_against_v2_server_negotiates_v1_session_and_core_objects() {
     assert_eq!(neg.object_table().session_version(), 1);
     assert_eq!(neg.object_table().max_frame_size(), MAX_FRAME);
 
-    // v2 server advertises 1..=6 and 12..=16 (never 7..=11 or 17); v1 client ignores 12..=16.
-    assert_eq!(interfaces.len(), 11);
-    for iface in InterfaceId::ACTIVE_CORE_V2 {
+    // v2 server restricts v1 sessions to baseline core interfaces 1..=6 (never 12..=16 or reserved).
+    assert_eq!(interfaces.len(), 6);
+    assert_eq!(interfaces.version_of(InterfaceId::Session), Some(1));
+    let v1_allowed_raw = |raw: u16| (1..=6).contains(&raw) || raw == 0x0100 || raw == 0x0101;
+    for iface in InterfaceId::ALL {
         assert!(interfaces.version_of(iface).is_some());
+    }
+    for offer in interfaces.as_slice() {
+        assert!(
+            v1_allowed_raw(offer.interface.number()),
+            "unexpected v1 Welcome offer {:?}",
+            offer.interface
+        );
+    }
+    for v2_only in InterfaceId::V2_NEW_CORE {
+        assert_eq!(interfaces.version_of(v2_only), None);
     }
     for reserved in InterfaceId::RESERVED_CORE {
         assert_eq!(interfaces.version_of(reserved), None);
+    }
+
+    // Wire-level check: every encoded interface ID in Welcome belongs to the v1 set.
+    let mut wbuf = [0u8; MAX_FRAME];
+    let wlen = encode_event(ObjectId::SESSION, &welcome, &mut wbuf).unwrap();
+    let count = u32::from_le_bytes([wbuf[32], wbuf[33], wbuf[34], wbuf[35]]) as usize;
+    assert_eq!(count, 6);
+    assert_eq!(wlen, 36 + count * 8);
+    for idx in 0..count {
+        let off = 36 + idx * 8;
+        let raw_word = u32::from_le_bytes([wbuf[off], wbuf[off + 1], wbuf[off + 2], wbuf[off + 3]]);
+        let raw_iface = u16::try_from(raw_word).unwrap();
+        assert!(
+            v1_allowed_raw(raw_iface),
+            "wire Welcome leaked non-v1 interface {raw_iface}"
+        );
     }
 
     // Create all baseline core objects pinned at version 1.
@@ -201,6 +229,49 @@ fn v1_client_against_v2_server_negotiates_v1_session_and_core_objects() {
 }
 
 #[test]
+fn v1_session_against_v2_server_rejects_v2_core_binds_with_unsupported() {
+    let cfg = ServerConfig::v0_v2(Epoch::new(7));
+    let (mut neg, _) = establish(cfg, SessionRole::APPLICATION, 1);
+    let before_last = neg.object_table().last_client_id();
+
+    for iface in InterfaceId::V2_NEW_CORE {
+        assert_reply_err(
+            neg.handle_request(
+                ObjectId::SESSION,
+                Request::Bind {
+                    queued_before: 0,
+                    interface: iface.number(),
+                    version: 1,
+                    new_id: oid(2),
+                },
+                0,
+                0,
+            ),
+            CallError::Unsupported,
+            u32::from(iface.number()),
+        );
+        assert_eq!(neg.object_table().last_client_id(), before_last);
+        assert_eq!(neg.object_table().get(oid(2)), None);
+        assert_eq!(neg.phase(), SessionPhase::Established);
+    }
+
+    // Subsequent baseline Bind(Seat) still succeeds with object ID 2.
+    assert_reply_ok(neg.handle_request(
+        ObjectId::SESSION,
+        Request::Bind {
+            queued_before: 0,
+            interface: InterfaceId::Seat.number(),
+            version: 1,
+            new_id: oid(2),
+        },
+        0,
+        0,
+    ));
+    assert_eq!(neg.object_table().last_client_id(), 2);
+    assert_eq!(neg.phase(), SessionPhase::Established);
+}
+
+#[test]
 fn v1_session_enforces_512_byte_limit_rejecting_516_byte_frame() {
     let cfg = ServerConfig::v0_v2(Epoch::new(7));
     let (mut neg, _) = establish(cfg, SessionRole::APPLICATION, 1);
@@ -229,20 +300,45 @@ fn v1_session_enforces_512_byte_limit_rejecting_516_byte_frame() {
     );
     assert_eq!(neg.phase(), SessionPhase::Established);
 
-    // 516 B frame on negotiated Session v1 triggers Violation(TooLong(65)) and closes session.
+    // 516 B frame with unknown opcode on negotiated Session v1 triggers Violation(TooLong(65))
+    // before opcode dispatch and closes session; on Session v2 the same frame passes the frame
+    // limit and reaches opcode dispatch as Violation(UnknownOperation(67)).
+    const UNKNOWN_OP: u16 = 0x00FF;
     let mut over_516 = vec![0u8; MAX_FRAME + 4];
     over_516[0..4].copy_from_slice(&1u32.to_le_bytes());
-    over_516[4..6].copy_from_slice(&session_req::PONG.to_le_bytes());
+    over_516[4..6].copy_from_slice(&UNKNOWN_OP.to_le_bytes());
     over_516[6..8].copy_from_slice(&((MAX_FRAME + 4) as u16).to_le_bytes());
+    assert_eq!(
+        kosmo_proto::FrameHeader::parse_with_limit(&over_516, neg.object_table().max_frame_size()),
+        Err(ViolationReason::TooLong)
+    );
     assert_eq!(
         neg.handle_raw_request(&over_516, 0, 0),
         DispatchOutcome::Violation(Event::Violation {
             reason: ViolationReason::TooLong,
-            opcode: session_req::PONG,
+            opcode: UNKNOWN_OP,
             object: ObjectId::SESSION.get(),
         })
     );
     assert_eq!(neg.phase(), SessionPhase::Closed);
+
+    let (mut v2_neg, _) = establish(cfg, SessionRole::APPLICATION, 2);
+    assert!(
+        kosmo_proto::FrameHeader::parse_with_limit(
+            &over_516,
+            v2_neg.object_table().max_frame_size()
+        )
+        .is_ok()
+    );
+    assert_eq!(
+        v2_neg.handle_raw_request(&over_516, 0, 0),
+        DispatchOutcome::Violation(Event::Violation {
+            reason: ViolationReason::UnknownOperation,
+            opcode: UNKNOWN_OP,
+            object: ObjectId::SESSION.get(),
+        })
+    );
+    assert_eq!(v2_neg.phase(), SessionPhase::Closed);
 }
 
 #[test]
@@ -627,7 +723,20 @@ fn v1_keyboard_keeps_64_byte_key_and_rejects_v2_named_keys_and_trace() {
 #[test]
 fn v1_shell_extension_keeps_v1_layout_and_rejects_v2_shell_opcodes() {
     let cfg = ServerConfig::v0_v2(Epoch::new(7));
-    let (mut neg, _) = establish(cfg, SessionRole::SHELL, 1);
+    let (mut neg, welcome) = establish(cfg, SessionRole::SHELL, 1);
+
+    let Event::Welcome { interfaces, .. } = welcome else {
+        panic!("expected Welcome");
+    };
+    assert_eq!(interfaces.len(), 7);
+    assert_eq!(interfaces.version_of(InterfaceId::Session), Some(1));
+    assert_eq!(interfaces.version_of(InterfaceId::ShellManager), Some(2));
+    for v2_only in InterfaceId::V2_NEW_CORE {
+        assert_eq!(interfaces.version_of(v2_only), None);
+    }
+    for reserved in InterfaceId::RESERVED_CORE {
+        assert_eq!(interfaces.version_of(reserved), None);
+    }
 
     assert_reply_ok(neg.handle_request(
         ObjectId::SESSION,
@@ -1162,6 +1271,7 @@ fn v2_session_lifecycle_popup_dialog_clipboard_output_frame_credit_feedback_and_
         DispatchOutcome::Accepted
     );
     assert_eq!(neg.object_table().get(oid(7)), None);
+    // SessionNegotiator is Copy; snapshot it to exercise the closing violation path without closing `neg`.
     let mut reused = neg;
     assert_eq!(
         reused.handle_request(
@@ -1224,7 +1334,7 @@ fn v2_session_lifecycle_popup_dialog_clipboard_output_frame_credit_feedback_and_
         0,
     ));
 
-    // Large Clipboard.SetSnapshot frame (> 512 B, <= 8192 B) via handle_raw_request on Session v2!
+    // Large Clipboard.SetSnapshot frame (> 512 B, <= 8192 B) via handle_raw_request on Session v2.
     let mut mimes = ClipboardTypeList::new();
     mimes
         .push(ClipboardTypeTag::from_str_checked("text/plain").unwrap())
@@ -1351,15 +1461,22 @@ fn v2_session_lifecycle_popup_dialog_clipboard_output_frame_credit_feedback_and_
         0,
         0,
     ));
-    assert_reply_ok(shell.handle_request(
-        oid(4),
-        Request::Shell(ShellRequest::SetLayer {
-            queued_before: 0,
-            layer: ShellLayer::Shell,
-        }),
-        0,
-        0,
-    ));
+    for allowed_layer in [
+        ShellLayer::Background,
+        ShellLayer::Application,
+        ShellLayer::Shell,
+        ShellLayer::Overlay,
+    ] {
+        assert_reply_ok(shell.handle_request(
+            oid(4),
+            Request::Shell(ShellRequest::SetLayer {
+                queued_before: 0,
+                layer: allowed_layer,
+            }),
+            0,
+            0,
+        ));
+    }
     assert_reply_err(
         shell.handle_request(
             oid(4),
@@ -1373,20 +1490,46 @@ fn v2_session_lifecycle_popup_dialog_clipboard_output_frame_credit_feedback_and_
         CallError::PermissionDenied,
         u32::from(InterfaceId::ShellSurface.number()),
     );
-    assert_reply_ok(shell.handle_request(
-        oid(4),
-        Request::Shell(ShellRequest::SetPlacementV2 {
-            queued_before: 0,
-            layer: ShellLayer::Shell,
-            x: 0,
-            y: 0,
-            width: 800,
-            height: 24,
-            output_id: 1,
-        }),
-        0,
-        0,
-    ));
+    assert_eq!(shell.phase(), SessionPhase::Established);
+    for allowed_layer in [
+        ShellLayer::Application,
+        ShellLayer::Shell,
+        ShellLayer::Overlay,
+    ] {
+        assert_reply_ok(shell.handle_request(
+            oid(4),
+            Request::Shell(ShellRequest::SetPlacementV2 {
+                queued_before: 0,
+                layer: allowed_layer,
+                x: 0,
+                y: 0,
+                width: 800,
+                height: 24,
+                output_id: 1,
+            }),
+            0,
+            0,
+        ));
+    }
+    assert_reply_err(
+        shell.handle_request(
+            oid(4),
+            Request::Shell(ShellRequest::SetPlacementV2 {
+                queued_before: 0,
+                layer: ShellLayer::Trusted,
+                x: 0,
+                y: 0,
+                width: 800,
+                height: 24,
+                output_id: 1,
+            }),
+            0,
+            0,
+        ),
+        CallError::PermissionDenied,
+        u32::from(InterfaceId::ShellSurface.number()),
+    );
+    assert_eq!(shell.phase(), SessionPhase::Established);
     assert_reply_ok(shell.handle_request(
         oid(2),
         Request::Shell(ShellRequest::FocusView {

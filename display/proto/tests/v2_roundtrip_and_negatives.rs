@@ -990,24 +990,42 @@ fn all_68_v2_messages_reject_oversized_truncated_and_unknown_opcode() {
             case.name
         );
 
-        // 1c. Exceeding interface frame bound -> TooLong(65).
-        let limit = if case.interface == InterfaceId::Clipboard
-            || (case.interface == InterfaceId::Session && case.version >= 2)
-        {
-            MAX_FRAME_V2
-        } else {
-            MAX_FRAME
-        };
-        let mut over_limit = vec![0u8; limit + 4];
-        over_limit[0..4].copy_from_slice(&case.object.get().to_le_bytes());
-        over_limit[4..6].copy_from_slice(&case.message.opcode().to_le_bytes());
-        over_limit[6..8].copy_from_slice(&((limit + 4) as u16).to_le_bytes());
+        // 1c. Exceeding session-v2 frame bound (8196 B > MAX_FRAME_V2) -> TooLong(65),
+        // and for non-Clipboard messages exceeding session-v1 frame bound (516 B > MAX_FRAME) -> TooLong(65).
+        let mut over_v2 = vec![0u8; MAX_FRAME_V2 + 4];
+        over_v2[0..4].copy_from_slice(&case.object.get().to_le_bytes());
+        over_v2[4..6].copy_from_slice(&case.message.opcode().to_le_bytes());
+        over_v2[6..8].copy_from_slice(&((MAX_FRAME_V2 + 4) as u16).to_le_bytes());
         assert_eq!(
-            decode_with_interface(&over_limit, case.interface, case.version, dir),
+            decode_with_interface_and_limit(
+                &over_v2,
+                case.interface,
+                case.version,
+                dir,
+                MAX_FRAME_V2
+            ),
             Err(ViolationReason::TooLong),
-            "{}: frame exceeding bound {limit}",
+            "{}: frame exceeding v2 bound {MAX_FRAME_V2}",
             case.name
         );
+        if case.interface != InterfaceId::Clipboard {
+            let mut over_v1 = vec![0u8; MAX_FRAME + 4];
+            over_v1[0..4].copy_from_slice(&case.object.get().to_le_bytes());
+            over_v1[4..6].copy_from_slice(&case.message.opcode().to_le_bytes());
+            over_v1[6..8].copy_from_slice(&((MAX_FRAME + 4) as u16).to_le_bytes());
+            assert_eq!(
+                decode_with_interface_and_limit(
+                    &over_v1,
+                    case.interface,
+                    case.version,
+                    dir,
+                    MAX_FRAME
+                ),
+                Err(ViolationReason::TooLong),
+                "{}: frame exceeding v1 bound {MAX_FRAME}",
+                case.name
+            );
+        }
 
         // 2a. Truncated buffer (missing trailing byte and short header) -> Truncated(64).
         for cut in [0usize, 4, 7, len - 1] {
@@ -1261,6 +1279,117 @@ fn clipboard_bounds_padding_utf8_and_max_size_frames() {
         decode_with_interface(&empty_snap_tag, InterfaceId::Clipboard, 1, Direction::Event),
         Err(ViolationReason::OutOfRange)
     );
+
+    // Per-message Clipboard negative matrix: type > 64 B, payload > 4096 B, NUL/UTF-8, and padding.
+    // SetSnapshot: type_over_64 -> TooLong, payload_over_4096 -> TooLong, nul/utf8/pad -> OutOfRange.
+    let set_type_over_64: Vec<u32> = [0, 0, 3, 1, 0, 1, 65]
+        .into_iter()
+        .chain(core::iter::repeat_n(0x6161_6161u32, 17))
+        .chain([0])
+        .collect();
+    assert_eq!(
+        decode_with_interface(
+            &raw_frame_words(13, clipboard_req::SET_SNAPSHOT, &set_type_over_64),
+            InterfaceId::Clipboard,
+            1,
+            Direction::Request,
+        ),
+        Err(ViolationReason::TooLong)
+    );
+    let mut set_payload_over_4096 = vec![0u32, 0, 3, 1, 0, 1, 1, 0x0000_0061, 4_097];
+    set_payload_over_4096.resize(9 + 1025, 0);
+    assert_eq!(
+        decode_with_interface(
+            &raw_frame_words(13, clipboard_req::SET_SNAPSHOT, &set_payload_over_4096),
+            InterfaceId::Clipboard,
+            1,
+            Direction::Request,
+        ),
+        Err(ViolationReason::TooLong)
+    );
+    for bad_set_words in [
+        // NUL inside MIME type tag ("a\0")
+        vec![0u32, 0, 3, 1, 0, 1, 2, 0x0000_0061, 0],
+        // Invalid UTF-8 byte in MIME type tag
+        vec![0u32, 0, 3, 1, 0, 1, 1, 0x0000_00FF, 0],
+        // Non-zero padding byte in MIME type tag
+        vec![0u32, 0, 3, 1, 0, 1, 1, 0x0100_0061, 0],
+        // Non-zero padding byte in SetSnapshot payload (1-byte payload, non-zero pad byte)
+        vec![0u32, 0, 3, 1, 0, 1, 1, 0x0000_0061, 1, 0x0100_0042],
+    ] {
+        assert_eq!(
+            decode_with_interface(
+                &raw_frame_words(13, clipboard_req::SET_SNAPSHOT, &bad_set_words),
+                InterfaceId::Clipboard,
+                1,
+                Direction::Request,
+            ),
+            Err(ViolationReason::OutOfRange)
+        );
+    }
+
+    // ReadSnapshot: wanted_type > 64 B -> TooLong.
+    let read_type_over_64: Vec<u32> = [0, 0, 3, 1, 0, 1, 0, 65]
+        .into_iter()
+        .chain(core::iter::repeat_n(0x6161_6161u32, 17))
+        .collect();
+    assert_eq!(
+        decode_with_interface(
+            &raw_frame_words(13, clipboard_req::READ_SNAPSHOT, &read_type_over_64),
+            InterfaceId::Clipboard,
+            1,
+            Direction::Request,
+        ),
+        Err(ViolationReason::TooLong)
+    );
+
+    // OfferAvailable: NUL, invalid UTF-8, and non-zero padding in MIME tag -> OutOfRange.
+    for bad_offer_words in [
+        vec![1u32, 0, 1, 2, 0x0000_0061],
+        vec![1u32, 0, 1, 1, 0x0000_00FF],
+        vec![1u32, 0, 1, 1, 0x0100_0061],
+    ] {
+        assert_eq!(
+            decode_with_interface(
+                &raw_frame_words(13, clipboard_evt::OFFER_AVAILABLE, &bad_offer_words),
+                InterfaceId::Clipboard,
+                1,
+                Direction::Event,
+            ),
+            Err(ViolationReason::OutOfRange)
+        );
+    }
+
+    // SnapshotData: type_tag > 64 B -> TooLong; NUL / invalid UTF-8 / non-zero pad -> OutOfRange.
+    let snap_type_over_64: Vec<u32> = [1, 0, 65]
+        .into_iter()
+        .chain(core::iter::repeat_n(0x6161_6161u32, 17))
+        .chain([0])
+        .collect();
+    assert_eq!(
+        decode_with_interface(
+            &raw_frame_words(13, clipboard_evt::SNAPSHOT_DATA, &snap_type_over_64),
+            InterfaceId::Clipboard,
+            1,
+            Direction::Event,
+        ),
+        Err(ViolationReason::TooLong)
+    );
+    for bad_snap_words in [
+        vec![1u32, 0, 2, 0x0000_0061, 0],
+        vec![1u32, 0, 1, 0x0000_00FF, 0],
+        vec![1u32, 0, 1, 0x0100_0061, 0],
+    ] {
+        assert_eq!(
+            decode_with_interface(
+                &raw_frame_words(13, clipboard_evt::SNAPSHOT_DATA, &bad_snap_words),
+                InterfaceId::Clipboard,
+                1,
+                Direction::Event,
+            ),
+            Err(ViolationReason::OutOfRange)
+        );
+    }
 }
 
 #[test]
@@ -1704,6 +1833,66 @@ fn field_level_out_of_range_and_v2_length_mismatch_negatives() {
         Err(ViolationReason::OutOfRange)
     );
 
+    // Table-driven string negatives across SetSurroundingText, TextInput.Preedit,
+    // ImeSession.Preedit (string + 2 trailing u32 words), and ImeSession.Commit (string only).
+    let mut over256_plus2 = over256.clone();
+    over256_plus2.extend_from_slice(&[0, 0]);
+    for (obj, iface, dir, opcode, has_cursor_words) in [
+        (
+            10u32,
+            InterfaceId::TextInput,
+            Direction::Request,
+            text_input_req::SET_SURROUNDING_TEXT,
+            true,
+        ),
+        (
+            10u32,
+            InterfaceId::TextInput,
+            Direction::Event,
+            text_input_evt::PREEDIT,
+            true,
+        ),
+        (
+            11u32,
+            InterfaceId::ImeSession,
+            Direction::Request,
+            ime_session_req::PREEDIT,
+            true,
+        ),
+        (
+            11u32,
+            InterfaceId::ImeSession,
+            Direction::Request,
+            ime_session_req::COMMIT,
+            false,
+        ),
+    ] {
+        let over_words = if has_cursor_words {
+            &over256_plus2
+        } else {
+            &over256
+        };
+        assert_eq!(
+            decode_with_interface(&raw_frame_words(obj, opcode, over_words), iface, 1, dir),
+            Err(ViolationReason::TooLong),
+            "{iface:?} op {opcode}: string > 256 B"
+        );
+        for mut bad in [
+            vec![2u32, 0x0000_0061], // interior NUL
+            vec![1u32, 0x0000_00FF], // invalid UTF-8
+            vec![1u32, 0x0100_0061], // non-zero padding byte
+        ] {
+            if has_cursor_words {
+                bad.extend_from_slice(&[0, 0]);
+            }
+            assert_eq!(
+                decode_with_interface(&raw_frame_words(obj, opcode, &bad), iface, 1, dir),
+                Err(ViolationReason::OutOfRange),
+                "{iface:?} op {opcode}: bad string {bad:?}"
+            );
+        }
+    }
+
     // 11. Welcome must reject reserved core slots 7..=11 and 17 on both encode and decode.
     for reserved in InterfaceId::RESERVED_CORE {
         let mut ifaces = InterfaceList::new();
@@ -1843,6 +2032,22 @@ fn field_level_out_of_range_and_v2_length_mismatch_negatives() {
         FrameHeader::parse_with_limit(&hdr_buf, 8),
         Err(ViolationReason::TooLong)
     );
+    assert_eq!(
+        FrameHeader::parse_with_limit(&hdr_buf, MAX_FRAME_V2 + 4),
+        Err(ViolationReason::TooLong)
+    );
+    let mut unaligned_buf = [0u8; 10];
+    FrameHeader {
+        object: 1,
+        opcode: 0,
+        length: 10,
+    }
+    .write(&mut unaligned_buf)
+    .unwrap();
+    assert_eq!(
+        FrameHeader::parse_with_limit(&unaligned_buf, MAX_FRAME),
+        Err(ViolationReason::OutOfRange)
+    );
 
     let mut wbuf = [0u8; 64];
     assert_eq!(
@@ -1925,6 +2130,63 @@ fn field_level_out_of_range_and_v2_length_mismatch_negatives() {
     over_516_evt[6..8].copy_from_slice(&((MAX_FRAME + 4) as u16).to_le_bytes());
     assert_eq!(
         decode_event(&over_516_evt, &v1_table),
+        Err(ViolationReason::TooLong)
+    );
+
+    // Table-path checks on Session v2 ObjectTable:
+    // (a) Non-Clipboard object (Surface v2) with 516 B frame passes the v2 header cap and fails
+    //     at body/opcode validation (TooLong for trailing body words on Destroy, UnknownOperation on 0x00FF).
+    let mut v2_table = ObjectTable::with_session(2).unwrap();
+    v2_table
+        .insert_client(oid(3), InterfaceId::Surface, 2)
+        .unwrap();
+    assert_eq!(v2_table.max_frame_size(), MAX_FRAME_V2);
+
+    let mut surf_516_destroy = vec![0u8; MAX_FRAME + 4];
+    surf_516_destroy[0..4].copy_from_slice(&3u32.to_le_bytes());
+    surf_516_destroy[4..6].copy_from_slice(&surface_req::DESTROY.to_le_bytes());
+    surf_516_destroy[6..8].copy_from_slice(&((MAX_FRAME + 4) as u16).to_le_bytes());
+    assert_eq!(
+        decode_request(&surf_516_destroy, &v2_table),
+        Err(ViolationReason::TooLong)
+    );
+    let mut surf_516_unknown = surf_516_destroy;
+    surf_516_unknown[4..6].copy_from_slice(&0x00FFu16.to_le_bytes());
+    assert_eq!(
+        decode_request(&surf_516_unknown, &v2_table),
+        Err(ViolationReason::UnknownOperation)
+    );
+
+    // (b) Session v2 ObjectTable accepts 8192 B headers (reaches UnknownOperation) and rejects
+    //     8196 B frames before opcode dispatch as TooLong(65).
+    let mut exact_8192 = vec![0u8; MAX_FRAME_V2];
+    exact_8192[0..4].copy_from_slice(&1u32.to_le_bytes());
+    exact_8192[4..6].copy_from_slice(&0x00FFu16.to_le_bytes());
+    exact_8192[6..8].copy_from_slice(&(MAX_FRAME_V2 as u16).to_le_bytes());
+    assert!(FrameHeader::parse_with_limit(&exact_8192, v2_table.max_frame_size()).is_ok());
+    assert_eq!(
+        decode_request(&exact_8192, &v2_table),
+        Err(ViolationReason::UnknownOperation)
+    );
+    assert_eq!(
+        decode_event(&exact_8192, &v2_table),
+        Err(ViolationReason::UnknownOperation)
+    );
+
+    let mut over_8196 = vec![0u8; MAX_FRAME_V2 + 4];
+    over_8196[0..4].copy_from_slice(&1u32.to_le_bytes());
+    over_8196[4..6].copy_from_slice(&0x00FFu16.to_le_bytes());
+    over_8196[6..8].copy_from_slice(&((MAX_FRAME_V2 + 4) as u16).to_le_bytes());
+    assert_eq!(
+        FrameHeader::parse_with_limit(&over_8196, v2_table.max_frame_size()),
+        Err(ViolationReason::TooLong)
+    );
+    assert_eq!(
+        decode_request(&over_8196, &v2_table),
+        Err(ViolationReason::TooLong)
+    );
+    assert_eq!(
+        decode_event(&over_8196, &v2_table),
         Err(ViolationReason::TooLong)
     );
 }

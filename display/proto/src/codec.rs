@@ -5,7 +5,7 @@ use kosmo_types::{BufferDesc, Epoch, FocusGen, KeyMeaning};
 
 use crate::bounds::{
     HEADER_LEN, MAX_CLIPBOARD_BYTES, MAX_CLIPBOARD_TYPE_LEN, MAX_CLIPBOARD_TYPES, MAX_DAMAGE,
-    MAX_FRAME, MAX_FRAME_V2, MAX_INTERFACES,
+    MAX_INTERFACES, encode_session_version, frame_limit,
 };
 use crate::error::{EncodeError, ReplyStatus, ViolationReason};
 use crate::messages::{
@@ -30,14 +30,6 @@ use crate::types::{
     SeatCapabilities, key_action_to_wire, pixel_format_from_wire, pixel_format_to_wire,
 };
 use crate::wire::{FrameHeader, WireReader, WireWriter};
-
-const fn encode_limit_for_interface(interface: InterfaceId) -> usize {
-    if matches!(interface, InterfaceId::Clipboard) {
-        MAX_FRAME_V2
-    } else {
-        MAX_FRAME
-    }
-}
 
 fn write_create_header(
     writer: &mut WireWriter<'_>,
@@ -98,8 +90,10 @@ pub fn encode_request(
     request: &Request,
     dst: &mut [u8],
 ) -> Result<usize, EncodeError> {
-    let mut writer =
-        WireWriter::new_frame_with_limit(dst, encode_limit_for_interface(request.interface()))?;
+    let mut writer = WireWriter::new_frame_with_limit(
+        dst,
+        frame_limit(encode_session_version(request.interface())),
+    )?;
     match *request {
         Request::Hello {
             queued_before,
@@ -316,8 +310,10 @@ pub fn encode_request(
 
 /// Encodes a server-to-client [`Event`] into `dst`, returning the total frame byte length.
 pub fn encode_event(object: ObjectId, event: &Event, dst: &mut [u8]) -> Result<usize, EncodeError> {
-    let mut writer =
-        WireWriter::new_frame_with_limit(dst, encode_limit_for_interface(event.interface()))?;
+    let mut writer = WireWriter::new_frame_with_limit(
+        dst,
+        frame_limit(encode_session_version(event.interface())),
+    )?;
     match *event {
         Event::Welcome {
             epoch,
@@ -597,21 +593,32 @@ pub fn decode_event(bytes: &[u8], table: &ObjectTable) -> Result<DecodedEvent, V
     })
 }
 
-/// Decodes a frame directly for a known `(interface, version, direction)` without an object table.
+/// Stateless frame decoder for a known `(interface, version, direction)` without an
+/// [`ObjectTable`].
+///
+/// Because no session table is present, this helper derives its frame bound via
+/// [`frame_limit`] from `(interface, version)` alone (`MAX_FRAME_V2` for `Clipboard` or
+/// `Session` v2+, `MAX_FRAME` otherwise). Production server and client paths must use
+/// [`decode_request`] or [`decode_event`] with a live [`ObjectTable`] so the negotiated
+/// `Session` version governs the wire frame limit.
 pub fn decode_with_interface(
     bytes: &[u8],
     interface: InterfaceId,
     version: u32,
     direction: Direction,
 ) -> Result<(ObjectId, Message), ViolationReason> {
-    let max_frame = if interface == InterfaceId::Clipboard
-        || (interface == InterfaceId::Session && version >= 2)
-    {
-        MAX_FRAME_V2
+    let session_ver = if interface == InterfaceId::Session {
+        version
     } else {
-        MAX_FRAME
+        encode_session_version(interface)
     };
-    decode_with_interface_and_limit(bytes, interface, version, direction, max_frame)
+    decode_with_interface_and_limit(
+        bytes,
+        interface,
+        version,
+        direction,
+        frame_limit(session_ver),
+    )
 }
 
 /// Decodes a frame for a known `(interface, version, direction)` under an explicit `max_frame` cap.

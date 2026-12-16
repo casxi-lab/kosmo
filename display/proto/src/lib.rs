@@ -95,8 +95,9 @@ pub fn encode_message_vec(
     object: ObjectId,
     message: &Message,
 ) -> Result<alloc::vec::Vec<u8>, EncodeError> {
-    if matches!(message.interface(), InterfaceId::Clipboard) {
-        let mut scratch = alloc::vec![0u8; MAX_FRAME_V2];
+    let limit = bounds::frame_limit(bounds::encode_session_version(message.interface()));
+    if limit > MAX_FRAME {
+        let mut scratch = alloc::vec![0u8; limit];
         let len = encode_message(object, message, &mut scratch)?;
         scratch.truncate(len);
         Ok(scratch)

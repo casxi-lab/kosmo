@@ -7,7 +7,7 @@
 
 use kosmo_types::{BufferDesc, Epoch};
 
-use crate::bounds::{MAX_FRAME, MAX_FRAME_V2, MAX_SESSION_OBJECTS, PROTOCOL_MAJOR};
+use crate::bounds::{MAX_SESSION_OBJECTS, PROTOCOL_MAJOR, frame_limit};
 use crate::codec::validate_create_buffer_desc;
 use crate::error::{CallError, QuotaKind, ReplyStatus, ViolationReason};
 use crate::messages::{Event, Request};
@@ -170,11 +170,7 @@ impl ObjectTable {
 
     /// Effective wire frame byte limit for this session (`MAX_FRAME` on v1, `MAX_FRAME_V2` on v2+).
     pub fn max_frame_size(&self) -> usize {
-        if self.session_version() >= 2 {
-            MAX_FRAME_V2
-        } else {
-            MAX_FRAME
-        }
+        frame_limit(self.session_version())
     }
 }
 
@@ -355,13 +351,27 @@ impl ServerConfig {
         }
     }
 
-    /// Builds the core `Welcome.interfaces` list offered for this configuration.
+    /// Builds the core `Welcome.interfaces` list offered for `session_version`.
     ///
-    /// Reserved slots (`7..=11` and `17`) and extension ranges never appear here.
-    pub fn welcome_interfaces(&self) -> Result<InterfaceList, ViolationReason> {
+    /// Sessions negotiated below version 2 emit only baseline core interfaces `1..=6`
+    /// (with `Session` capped at `session_version`) so v1 peers never see unknown
+    /// interface IDs `12..=16`. Reserved slots (`7..=11` and `17`) and extension
+    /// ranges never appear here.
+    pub fn welcome_interfaces(
+        &self,
+        session_version: u32,
+    ) -> Result<InterfaceList, ViolationReason> {
         let mut list = InterfaceList::new();
-        for iface in InterfaceId::ACTIVE_CORE_V2 {
-            let ver = self.max_version(iface);
+        let core: &[InterfaceId] = if session_version < 2 {
+            &InterfaceId::ALL
+        } else {
+            &InterfaceId::ACTIVE_CORE_V2
+        };
+        for &iface in core {
+            let mut ver = self.max_version(iface);
+            if session_version < 2 && iface == InterfaceId::Session {
+                ver = ver.min(session_version);
+            }
             if ver > 0 {
                 list.push(InterfaceOffer::new(iface, ver)?)?;
             }
@@ -369,15 +379,16 @@ impl ServerConfig {
         Ok(list)
     }
 
-    /// Builds the `Welcome.interfaces` list filtered for `role`.
+    /// Builds the `Welcome.interfaces` list filtered for `role` and `session_version`.
     ///
     /// Sessions carrying `role.shell == true` also receive `ShellManager` (`0x0100`)
     /// when `self.supports_shell_extension` is enabled.
     pub fn welcome_interfaces_for(
         &self,
         role: SessionRole,
+        session_version: u32,
     ) -> Result<InterfaceList, ViolationReason> {
-        let mut list = self.welcome_interfaces()?;
+        let mut list = self.welcome_interfaces(session_version)?;
         if self.supports_shell_extension && role.shell && self.max_shell_manager_version > 0 {
             list.push(InterfaceOffer::new(
                 InterfaceId::ShellManager,
@@ -611,7 +622,8 @@ impl SessionNegotiator {
                 else {
                     return self.violation(ViolationReason::OutOfRange, opcode, target.get());
                 };
-                let Ok(interfaces) = self.config.welcome_interfaces_for(self.role) else {
+                let Ok(interfaces) = self.config.welcome_interfaces_for(self.role, negotiated)
+                else {
                     return self.violation(ViolationReason::StateViolation, opcode, target.get());
                 };
                 if self.table.set_session_version(negotiated).is_err() {
@@ -993,6 +1005,9 @@ impl SessionNegotiator {
             return self.reply_err(CallError::Unsupported, u32::from(raw_interface), false);
         };
         if iface.is_reserved() {
+            return self.reply_err(CallError::Unsupported, u32::from(raw_interface), false);
+        }
+        if InterfaceId::V2_NEW_CORE.contains(&iface) && self.table.session_version() < 2 {
             return self.reply_err(CallError::Unsupported, u32::from(raw_interface), false);
         }
         let max = self.config.max_version(iface);
@@ -1735,7 +1750,12 @@ impl SessionNegotiator {
                 {
                     return out;
                 }
-                if layer != ShellLayer::Shell {
+                let layer_denied = if matches!(request, ShellRequest::SetPlacementV2 { .. }) {
+                    layer == ShellLayer::Trusted
+                } else {
+                    layer != ShellLayer::Shell
+                };
+                if layer_denied {
                     return self.reply_err(
                         CallError::PermissionDenied,
                         u32::from(InterfaceId::ShellSurface.number()),
@@ -1768,7 +1788,7 @@ impl SessionNegotiator {
                 {
                     return out;
                 }
-                if layer != ShellLayer::Shell {
+                if layer == ShellLayer::Trusted {
                     return self.reply_err(
                         CallError::PermissionDenied,
                         u32::from(InterfaceId::ShellSurface.number()),

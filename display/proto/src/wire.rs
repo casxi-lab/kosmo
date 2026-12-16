@@ -28,11 +28,15 @@ impl FrameHeader {
         Self::parse_with_limit(bytes, MAX_FRAME)
     }
 
-    /// Parses and validates a frame header against `bytes` using an explicit `max_frame` limit.
+    /// Parses and validates a frame header against `bytes` using an explicit `max_frame` limit
+    /// (`<= MAX_FRAME_V2`).
     pub fn parse_with_limit(
         bytes: &[u8],
         max_frame: usize,
     ) -> Result<FrameHeader, ViolationReason> {
+        if max_frame > MAX_FRAME_V2 {
+            return Err(ViolationReason::TooLong);
+        }
         let head = bytes.get(..HEADER_LEN).ok_or(ViolationReason::Truncated)?;
         let object = u32::from_le_bytes([head[0], head[1], head[2], head[3]]);
         let opcode = u16::from_le_bytes([head[4], head[5]]);

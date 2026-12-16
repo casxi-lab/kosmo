@@ -3,11 +3,13 @@
 use kosmo_proto::{
     ClipboardPayload, ClipboardTypeList, ClipboardTypeTag, DECODE_MAX_HEAP_ALLOC, DamageRectList,
     DecodedEvent, DecodedRequest, Direction, Event, FUZZ_MUTATED_FRAMES, FUZZ_RANDOM_BYTES,
-    FormatSet, InterfaceId, InterfaceList, InterfaceOffer, MAX_FRAME, MAX_FRAME_V2, Message,
-    ObjectId, ObjectTable, OutputTransform, PointerAxis, RawDamageRect, ReplyStatus, Request,
-    ReservedEvent, ReservedRequest, SeatCapabilities, SessionNegotiator, ShellEvent, ShellLayer,
-    ShellRequest, ShellStopOutcome, ShellStopScope, ShellSurfaceRole, ShellViewRole, TextInputText,
-    ViolationReason, decode_event, decode_request, decode_with_interface, encode_message,
+    FormatSet, HEADER_LEN, InterfaceId, InterfaceList, InterfaceOffer, MAX_CLIPBOARD_BYTES,
+    MAX_CLIPBOARD_TYPE_LEN, MAX_CLIPBOARD_TYPES, MAX_FRAME, MAX_FRAME_V2, Message, ObjectId,
+    ObjectTable, OutputTransform, PointerAxis, RawDamageRect, ReplyStatus, Request, ReservedEvent,
+    ReservedRequest, SeatCapabilities, SessionNegotiator, ShellEvent, ShellLayer, ShellRequest,
+    ShellStopOutcome, ShellStopScope, ShellSurfaceRole, ShellViewRole, TextInputText,
+    ViolationReason, decode_event, decode_request, decode_with_interface,
+    decode_with_interface_and_limit, encode_message,
 };
 use kosmo_types::{
     Epoch, FocusGen, HidUsage, KeyAction, KeyEvent, KeyMeaning, ModSet, MonoTime, NamedKey,
@@ -292,17 +294,24 @@ fn decoded_types_and_state_are_stack_only_copy_with_zero_alloc_contract() {
 #[test]
 fn deterministic_fuzz_10000_random_bytes_never_panics() {
     let table = full_table();
+    let v2_table = v2_fuzz_table();
+    let v2_live_ids: [u32; 13] = [1, 2, 3, 4, 5, 6, 12, 13, 14, 15, 16, 20, 21];
     let mut rng = Xorshift64::new(0x4B4F_534D_4F5F_3031);
     let mut buf = [0u8; MAX_FRAME + 32];
+    let mut v2_buf = vec![0u8; MAX_FRAME_V2 + 32];
 
     for case in 0..FUZZ_RANDOM_BYTES {
-        let len = rng.next_usize(buf.len() + 1);
+        let mut len = rng.next_usize(buf.len() + 1);
         rng.fill_bytes(&mut buf[..len]);
-        // Seed a subset of cases with live header object IDs (1..=6) so decode_request
-        // and decode_event also exercise body decoding end-to-end.
-        if case % 4 == 0 && len >= 4 {
+        // Patch a subset of cases with a structurally valid header (live object, small opcode,
+        // matching 4-byte-aligned length) so body decoders are exercised end-to-end.
+        if case % 4 == 0 && len >= HEADER_LEN {
+            len = (len & !3).min(MAX_FRAME);
             let live_id = ((case / 4) % 6 + 1) as u32;
+            let small_op = ((case / 4) % 12) as u16;
             buf[0..4].copy_from_slice(&live_id.to_le_bytes());
+            buf[4..6].copy_from_slice(&small_op.to_le_bytes());
+            buf[6..8].copy_from_slice(&(len as u16).to_le_bytes());
         }
         let input = &buf[..len];
 
@@ -316,6 +325,25 @@ fn deterministic_fuzz_10000_random_bytes_never_panics() {
             Direction::Event
         };
         let _ = decode_with_interface(input, iface, ver, dir);
+
+        // Exercise Session v2 frames spanning 513..=MAX_FRAME_V2+32 bytes against v2_fuzz_table.
+        if case % 5 == 0 {
+            let span = v2_buf.len() - MAX_FRAME;
+            let mut v2_len = MAX_FRAME + 1 + rng.next_usize(span);
+            rng.fill_bytes(&mut v2_buf[..v2_len]);
+            if case % 10 == 0 {
+                v2_len = (v2_len & !3).min(MAX_FRAME_V2);
+                let live_id = v2_live_ids[(case / 10) % v2_live_ids.len()];
+                let small_op = ((case / 10) % 12) as u16;
+                v2_buf[0..4].copy_from_slice(&live_id.to_le_bytes());
+                v2_buf[4..6].copy_from_slice(&small_op.to_le_bytes());
+                v2_buf[6..8].copy_from_slice(&(v2_len as u16).to_le_bytes());
+            }
+            let v2_input = &v2_buf[..v2_len];
+            let _ = decode_request(v2_input, &v2_table);
+            let _ = decode_event(v2_input, &v2_table);
+            let _ = decode_with_interface_and_limit(v2_input, iface, ver, dir, MAX_FRAME_V2);
+        }
     }
 }
 
@@ -652,9 +680,15 @@ fn v2_68_seed_frames() -> Vec<V2Seed> {
     let mut damage = DamageRectList::new();
     damage.push(RawDamageRect::new(0, 0, 16, 16)).unwrap();
 
-    let mut mimes = ClipboardTypeList::new();
-    mimes.push(tag("text/plain")).unwrap();
-    let clip_payload = ClipboardPayload::from_slice(b"seed clipboard data").unwrap();
+    let mut full_mimes = ClipboardTypeList::new();
+    for i in 0..MAX_CLIPBOARD_TYPES {
+        let mut s = format!("application/x-kosmo-seed-{i}-");
+        while s.len() < MAX_CLIPBOARD_TYPE_LEN {
+            s.push('a');
+        }
+        full_mimes.push(tag(&s)).unwrap();
+    }
+    let full_clip_payload = ClipboardPayload::from_slice(&[0x5Au8; MAX_CLIPBOARD_BYTES]).unwrap();
 
     let items: Vec<(InterfaceId, u32, ObjectId, Message)> = vec![
         // Session v2 (3)
@@ -735,7 +769,7 @@ fn v2_68_seed_frames() -> Vec<V2Seed> {
             oid(12),
             Message::Event(Event::PopupDismissed),
         ),
-        // Clipboard v1 (6)
+        // Clipboard v1 (6) — full-capacity frames exercise 513..=8192 B mutation paths.
         (
             InterfaceId::Clipboard,
             1,
@@ -744,8 +778,8 @@ fn v2_68_seed_frames() -> Vec<V2Seed> {
                 queued_before: 1,
                 focus_surface: oid(3),
                 input_serial: 9,
-                types: mimes,
-                payload: clip_payload,
+                types: full_mimes,
+                payload: full_clip_payload,
             }),
         ),
         (
@@ -757,7 +791,7 @@ fn v2_68_seed_frames() -> Vec<V2Seed> {
                 focus_surface: oid(3),
                 input_serial: 9,
                 expected_version: 1,
-                wanted_type: tag("text/plain"),
+                wanted_type: full_mimes.as_slice()[0],
             }),
         ),
         (
@@ -778,7 +812,7 @@ fn v2_68_seed_frames() -> Vec<V2Seed> {
             oid(13),
             Message::Event(Event::ClipboardOfferAvailable {
                 version: 1,
-                types: mimes,
+                types: full_mimes,
             }),
         ),
         (
@@ -787,8 +821,8 @@ fn v2_68_seed_frames() -> Vec<V2Seed> {
             oid(13),
             Message::Event(Event::ClipboardSnapshotData {
                 version: 1,
-                type_tag: tag("text/plain"),
-                payload: clip_payload,
+                type_tag: full_mimes.as_slice()[0],
+                payload: full_clip_payload,
             }),
         ),
         // Output v1 (5)
@@ -1303,7 +1337,7 @@ fn v2_68_seed_frames() -> Vec<V2Seed> {
 
     assert_eq!(items.len(), 68);
     let mut scratch = vec![0u8; MAX_FRAME_V2];
-    items
+    let seeds: Vec<V2Seed> = items
         .into_iter()
         .map(|(interface, version, obj, msg)| {
             let len = encode_message(obj, &msg, &mut scratch).unwrap();
@@ -1314,7 +1348,12 @@ fn v2_68_seed_frames() -> Vec<V2Seed> {
                 direction: msg.direction(),
             }
         })
-        .collect()
+        .collect();
+    // Clipboard full-capacity seeds: SetSnapshot (4676 B), OfferAvailable (564 B), SnapshotData (4184 B).
+    assert_eq!(seeds[7].bytes.len(), 4_676);
+    assert_eq!(seeds[11].bytes.len(), 564);
+    assert_eq!(seeds[12].bytes.len(), 4_184);
+    seeds
 }
 
 #[test]
