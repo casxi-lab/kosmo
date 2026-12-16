@@ -1,0 +1,219 @@
+checkpoint 1 at 1000000
+view 8
+stack 1:main:0,0,128x96
+focus 1:e1:h1:rg1:k2
+layouts 1
+dropped epoch=0 gen=0 region-gen=0 no-focus=0
+app inputs=[] dismiss=0 cancel=0
+a11y-full 1:1
+full-redraws 1:3
+created 1 main 0 0 128x96
+display 1 27
+push-clip 0,0 8192x6144 offset 0,0
+push-clip 0,0 2048x512 offset 0,0
+push-clip 0,0 512x512 offset 0,0
+fill-rect #595959ff 0,0 512x512
+pop-clip
+push-clip 512,0 512x512 offset 512,0
+fill-rect #1f5fbfff 0,0 512x512
+pop-clip
+push-clip 1024,0 512x512 offset 1024,0
+fill-rect #595959ff 0,0 512x512
+pop-clip
+push-clip 1536,0 512x512 offset 1536,0
+fill-rect #595959ff 0,0 512x512
+pop-clip
+pop-clip
+push-clip 0,512 1536x512 offset 0,512
+push-clip 0,0 512x512 offset 0,0
+fill-rect #595959ff 0,0 512x512
+pop-clip
+push-clip 512,0 512x512 offset 512,0
+fill-rect #595959ff 0,0 512x512
+pop-clip
+push-clip 1024,0 512x512 offset 1024,0
+fill-rect #595959ff 0,0 512x512
+pop-clip
+pop-clip
+pop-clip
+pixels 1 128x96 stride=512 rgba8-premul sha256=4518db8c64618513f977dff1992c242c7229e8d45127cc557ed2bebb218cba2d
+checkpoint 2 at 2100000
+view 9
+stack 1:main:0,0,128x96 2:popup:96,56,32x24
+focus 1:e1:h0:rg1:k2 2:e1:h1:rg0:k4
+layouts 1,2
+dropped epoch=0 gen=0 region-gen=0 no-focus=1
+app inputs=[] dismiss=0 cancel=0
+a11y-full 1:1 2:1
+full-redraws 1:5 2:2
+created 1 main 0 0 128x96
+created 2 popup 96 56 32x24
+display 1 27
+push-clip 0,0 8192x6144 offset 0,0
+push-clip 0,0 2048x512 offset 0,0
+push-clip 0,0 512x512 offset 0,0
+fill-rect #595959ff 0,0 512x512
+pop-clip
+push-clip 512,0 512x512 offset 512,0
+fill-rect #1f5fbfff 0,0 512x512
+pop-clip
+push-clip 1024,0 512x512 offset 1024,0
+fill-rect #595959ff 0,0 512x512
+pop-clip
+push-clip 1536,0 512x512 offset 1536,0
+fill-rect #1f5fbfff 0,0 512x512
+pop-clip
+pop-clip
+push-clip 0,512 1536x512 offset 0,512
+push-clip 0,0 512x512 offset 0,0
+fill-rect #595959ff 0,0 512x512
+pop-clip
+push-clip 512,0 512x512 offset 512,0
+fill-rect #595959ff 0,0 512x512
+pop-clip
+push-clip 1024,0 512x512 offset 1024,0
+fill-rect #595959ff 0,0 512x512
+pop-clip
+pop-clip
+pop-clip
+display 2 27
+push-clip 0,0 2048x1536 offset 0,0
+push-clip 0,0 2048x512 offset 0,0
+push-clip 0,0 512x512 offset 0,0
+fill-rect #595959ff 0,0 512x512
+pop-clip
+push-clip 512,0 512x512 offset 512,0
+fill-rect #1f5fbfff 0,0 512x512
+pop-clip
+push-clip 1024,0 512x512 offset 1024,0
+fill-rect #595959ff 0,0 512x512
+pop-clip
+push-clip 1536,0 512x512 offset 1536,0
+fill-rect #1f5fbfff 0,0 512x512
+pop-clip
+pop-clip
+push-clip 0,512 1536x512 offset 0,512
+push-clip 0,0 512x512 offset 0,0
+fill-rect #595959ff 0,0 512x512
+pop-clip
+push-clip 512,0 512x512 offset 512,0
+fill-rect #595959ff 0,0 512x512
+pop-clip
+push-clip 1024,0 512x512 offset 1024,0
+fill-rect #595959ff 0,0 512x512
+pop-clip
+pop-clip
+pop-clip
+pixels 1 128x96 stride=512 rgba8-premul sha256=d26889668d631af5b9a595d43873b79b38dddd135bcd98ad3018634d8ae554e4
+pixels 2 32x24 stride=128 rgba8-premul sha256=a8ed5c2cc2b4dcfd0af0f8dce2b5a6927dc21f4532071460cef207ad69117ece
+checkpoint 3 at 4000000
+view 10
+stack 1:main:0,0,128x96
+focus 1:e1:h1:rg2:k2 2:e0:h0:rg0:none
+layouts 1
+dropped epoch=0 gen=0 region-gen=0 no-focus=2
+app inputs=[] dismiss=1 cancel=0
+a11y-full 1:1 2:1
+full-redraws 1:6 2:2
+created 1 main 0 0 128x96
+created 2 popup 96 56 32x24
+closed 2
+display 1 27
+push-clip 0,0 8192x6144 offset 0,0
+push-clip 0,0 2048x512 offset 0,0
+push-clip 0,0 512x512 offset 0,0
+fill-rect #595959ff 0,0 512x512
+pop-clip
+push-clip 512,0 512x512 offset 512,0
+fill-rect #1f5fbfff 0,0 512x512
+pop-clip
+push-clip 1024,0 512x512 offset 1024,0
+fill-rect #595959ff 0,0 512x512
+pop-clip
+push-clip 1536,0 512x512 offset 1536,0
+fill-rect #1f5fbfff 0,0 512x512
+pop-clip
+pop-clip
+push-clip 0,512 1536x512 offset 0,512
+push-clip 0,0 512x512 offset 0,0
+fill-rect #595959ff 0,0 512x512
+pop-clip
+push-clip 512,0 512x512 offset 512,0
+fill-rect #595959ff 0,0 512x512
+pop-clip
+push-clip 1024,0 512x512 offset 1024,0
+fill-rect #595959ff 0,0 512x512
+pop-clip
+pop-clip
+pop-clip
+display 2 27
+push-clip 0,0 2048x1536 offset 0,0
+push-clip 0,0 2048x512 offset 0,0
+push-clip 0,0 512x512 offset 0,0
+fill-rect #595959ff 0,0 512x512
+pop-clip
+push-clip 512,0 512x512 offset 512,0
+fill-rect #1f5fbfff 0,0 512x512
+pop-clip
+push-clip 1024,0 512x512 offset 1024,0
+fill-rect #595959ff 0,0 512x512
+pop-clip
+push-clip 1536,0 512x512 offset 1536,0
+fill-rect #1f5fbfff 0,0 512x512
+pop-clip
+pop-clip
+push-clip 0,512 1536x512 offset 0,512
+push-clip 0,0 512x512 offset 0,0
+fill-rect #595959ff 0,0 512x512
+pop-clip
+push-clip 512,0 512x512 offset 512,0
+fill-rect #595959ff 0,0 512x512
+pop-clip
+push-clip 1024,0 512x512 offset 1024,0
+fill-rect #595959ff 0,0 512x512
+pop-clip
+pop-clip
+pop-clip
+pixels 1 128x96 stride=512 rgba8-premul sha256=d26889668d631af5b9a595d43873b79b38dddd135bcd98ad3018634d8ae554e4
+pixels 2 32x24 stride=128 rgba8-premul sha256=a8ed5c2cc2b4dcfd0af0f8dce2b5a6927dc21f4532071460cef207ad69117ece
+checkpoint 4 at 5000000
+view 10
+stack 1:main:0,0,128x96
+focus 1:e1:h1:rg2:k2 2:e0:h0:rg0:none
+layouts 1
+dropped epoch=0 gen=0 region-gen=0 no-focus=2
+app inputs=[k2:c] dismiss=1 cancel=0
+a11y-full 1:1 2:1
+full-redraws 1:7 2:2
+created 1 main 0 0 128x96
+created 2 popup 96 56 32x24
+closed 2
+display 1 27
+push-clip 0,0 8192x6144 offset 0,0
+push-clip 0,0 2048x512 offset 0,0
+push-clip 0,0 512x512 offset 0,0
+fill-rect #1a1a1aff 0,0 512x512
+pop-clip
+push-clip 512,0 512x512 offset 512,0
+fill-rect #1f5fbfff 0,0 512x512
+pop-clip
+push-clip 1024,0 512x512 offset 1024,0
+fill-rect #1a1a1aff 0,0 512x512
+pop-clip
+push-clip 1536,0 512x512 offset 1536,0
+fill-rect #1f5fbfff 0,0 512x512
+pop-clip
+pop-clip
+push-clip 0,512 1536x512 offset 0,512
+push-clip 0,0 512x512 offset 0,0
+fill-rect #1a1a1aff 0,0 512x512
+pop-clip
+push-clip 512,0 512x512 offset 512,0
+fill-rect #1a1a1aff 0,0 512x512
+pop-clip
+push-clip 1024,0 512x512 offset 1024,0
+fill-rect #1a1a1aff 0,0 512x512
+pop-clip
+pop-clip
+pop-clip
+pixels 1 128x96 stride=512 rgba8-premul sha256=b0bb0b6578fbbe83586c8210d573b3ac31b0b5694b0fc5c4032fa131e388cd88

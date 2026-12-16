@@ -93,16 +93,25 @@ pub enum ScopeWrap {
 }
 
 /// Navigation policy configured on a focus scope.
+///
+/// Both [`NavPolicy::TabOrder`] and [`NavPolicy::Spatial`] allow framework
+/// Tab-order and spatial navigation commands (distinguishing the scope's
+/// primary navigation mode). Only [`NavPolicy::Custom`] declines default
+/// framework navigation so navigation commands bubble outward to controls and
+/// the application.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub enum NavPolicy {
-    /// Deterministic Tab-order traversal (`tab_index` then preorder).
+    /// Deterministic Tab-order primary traversal (`tab_index` then preorder);
+    /// four-way spatial navigation also remains available.
     #[default]
     TabOrder,
-    /// Four-way geometric spatial navigation over [`LayoutResult`].
+    /// Four-way geometric spatial primary navigation over [`LayoutResult`];
+    /// Tab-order traversal also remains available.
     Spatial,
     /// Custom application-defined navigation policy (default framework
-    /// navigation declines and bubbles to controls/application).
+    /// Tab-order and spatial navigation decline and bubble to controls and the
+    /// application).
     Custom,
 }
 
@@ -149,17 +158,19 @@ impl std::error::Error for FocusError {}
 
 /// Focus metadata for one control node in a [`FocusTree`].
 ///
-/// The tree preorder rank is managed privately by [`FocusTree::push`] so
-/// callers cannot forge or mutate preorder invariants.
+/// Structural identity (`widget`, `parent`, and `preorder`) is immutable once
+/// inserted so mutable lookups via [`FocusTree::get_mut`] cannot corrupt
+/// indices, parent links, or preorder invariants.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FocusNode {
-    /// Control identity.
-    pub widget: WidgetId,
+    /// Control identity (immutable after construction).
+    widget: WidgetId,
     /// Stable view key used to restore focus across page switches and view
     /// rebuilds.
     pub key: Key,
-    /// Parent control identity, or `None` for the root.
-    pub parent: Option<WidgetId>,
+    /// Parent control identity, or `None` for the root (immutable after
+    /// construction).
+    parent: Option<WidgetId>,
     /// Enclosing page.
     pub page: PageId,
     /// Enclosing region.
@@ -205,6 +216,16 @@ impl FocusNode {
         }
     }
 
+    /// Returns the immutable control identity.
+    pub const fn widget(&self) -> WidgetId {
+        self.widget
+    }
+
+    /// Returns the immutable parent control identity, or `None` for a root.
+    pub const fn parent(&self) -> Option<WidgetId> {
+        self.parent
+    }
+
     /// Sets whether this control can accept focus.
     pub const fn with_focusable(mut self, focusable: bool) -> FocusNode {
         self.focusable = focusable;
@@ -246,6 +267,7 @@ impl FocusNode {
 pub struct FocusTree {
     nodes: Vec<FocusNode>,
     index_by_widget: BTreeMap<WidgetId, usize>,
+    rightmost_path: Vec<WidgetId>,
     next_preorder: usize,
 }
 
@@ -255,19 +277,28 @@ impl FocusTree {
         FocusTree::default()
     }
 
-    /// Appends `node` in preorder, validating that `node.widget` is not
-    /// already present and that any named `node.parent` was already pushed
-    /// earlier.
+    /// Appends `node` in true tree preorder, validating that `node.widget` is
+    /// not already present and that any named `node.parent` lies on the
+    /// current rightmost path (so children of an earlier closed sibling cannot
+    /// be appended out of preorder).
     ///
     /// Assigns a strictly increasing internal preorder rank to `node`.
     pub fn push(&mut self, mut node: FocusNode) -> Result<(), FocusError> {
         if self.index_by_widget.contains_key(&node.widget) {
             return Err(FocusError::InvalidTreeOrder);
         }
-        if let Some(parent) = node.parent
-            && !self.index_by_widget.contains_key(&parent)
-        {
-            return Err(FocusError::InvalidTreeOrder);
+        match node.parent {
+            Some(parent) => {
+                let Some(pos) = self.rightmost_path.iter().rposition(|&id| id == parent) else {
+                    return Err(FocusError::InvalidTreeOrder);
+                };
+                self.rightmost_path.truncate(pos + 1);
+                self.rightmost_path.push(node.widget);
+            }
+            None => {
+                self.rightmost_path.clear();
+                self.rightmost_path.push(node.widget);
+            }
         }
         let rank = self.next_preorder;
         self.next_preorder = self.next_preorder.saturating_add(1);
@@ -302,7 +333,26 @@ impl FocusTree {
         for (idx, node) in self.nodes.iter().enumerate() {
             self.index_by_widget.insert(node.widget, idx);
         }
+        self.rebuild_rightmost_path();
         true
+    }
+
+    fn rebuild_rightmost_path(&mut self) {
+        self.rightmost_path.clear();
+        let Some(last) = self.nodes.last().map(|node| node.widget) else {
+            return;
+        };
+        let mut cursor = Some(last);
+        let mut steps = 0_usize;
+        while let Some(id) = cursor {
+            if steps >= MAX_DEPTH {
+                break;
+            }
+            steps += 1;
+            self.rightmost_path.push(id);
+            cursor = self.get(id).and_then(|node| node.parent);
+        }
+        self.rightmost_path.reverse();
     }
 
     /// Returns all nodes in preorder.

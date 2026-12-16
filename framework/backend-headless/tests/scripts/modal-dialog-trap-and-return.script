@@ -1,0 +1,18 @@
+kosmo-script 1 surface 128x96 rgba8-premul
+focus in 1 stamp=1/1
+at 1000000 press 7:30 char:] mods=0001 surface=1
+checkpoint
+surface dialog 48x32 rgba8-premul parent=1 modal
+focus in 2 stamp=1/2
+at 2000000 press 7:4 char:a mods=0000 surface=1
+at 2100000 press 7:30 char:] mods=0001 surface=2
+at 2200000 press 7:30 char:] mods=0001 surface=2
+at 2300000 press 7:4f named:right mods=0004 surface=2
+checkpoint
+at 3000000 press 7:29 named:cancel mods=0000 surface=2
+surface close 2
+at 4000000 press 7:5 char:b mods=0000 surface=2
+checkpoint
+surface destroy 2
+at 5000000 press 7:6 char:c mods=0000 surface=1
+checkpoint
