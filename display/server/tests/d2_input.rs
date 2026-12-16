@@ -561,7 +561,7 @@ fn key_events(actions: &[PipelineAction]) -> Vec<KeyEvent> {
     actions
         .iter()
         .filter_map(|a| match *a {
-            PipelineAction::KeyEvent(ev) => Some(ev),
+            PipelineAction::KeyEvent { event: ev, .. } => Some(ev),
             PipelineAction::ReservedRecord { .. } => None,
         })
         .collect()
@@ -1248,11 +1248,14 @@ fn i08_multi_instance_priority_order_packet_isolation_and_seat_dedup() {
     ));
     assert!(matches!(
         out[1],
-        PipelineAction::KeyEvent(KeyEvent {
-            meaning: KeyMeaning::Char('b'),
-            action: KeyAction::Press,
+        PipelineAction::KeyEvent {
+            event: KeyEvent {
+                meaning: KeyMeaning::Char('b'),
+                action: KeyAction::Press,
+                ..
+            },
             ..
-        })
+        }
     ));
 
     // Now finish instance 0 packet AND press 'a' on instance 1 simultaneously

@@ -4,6 +4,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod frame_schedule;
 pub mod input;
 pub mod keymap;
 pub mod port_conformance;
@@ -15,6 +16,13 @@ pub mod trusted_presentation;
 #[cfg(feature = "call-probes")]
 pub use kosmo_compositor::{probe, probes};
 
+pub use frame_schedule::{
+    DEFAULT_COMP_ESTIMATE_NS, DEFAULT_HOST_PRESENTATION_CAPACITY, DEFAULT_SAFETY_MARGIN_NS,
+    DEFAULT_TE_TRANSFER_WINDOW_NS, DEFAULT_TRACE_CAPACITY, HostFeedbackError,
+    HostPresentationRecord, HostPresentationRing, MAX_FRAME_CREDITS, MAX_IN_FLIGHT_PER_OUTPUT,
+    OutputScheduleState, PresentationHardwareFlags, SERVER_TRACE_POINTS, SyncSourceKind,
+    TraceOutcome, TracePointDescriptor, TracePointKind, TraceRecord, TraceRing,
+};
 pub use input::{InputPipeline, PipelineAction};
 pub use keymap::{
     DEFAULT_CHECK_KEY, DEFAULT_LONG_PRESS_THRESHOLD_NS, DEFAULT_REPEAT_DELAY_NS,
