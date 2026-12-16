@@ -39,6 +39,30 @@ fn interface_doc_name(iface: InterfaceId) -> &'static str {
     }
 }
 
+fn expected_wayland(iface: InterfaceId) -> &'static str {
+    match iface {
+        InterfaceId::Session => "`wl_display` and `wl_registry`, with security-context",
+        InterfaceId::Buffer => "`wl_buffer`, through `wl_shm` or dma-buf",
+        InterfaceId::Surface => "`wl_surface`",
+        InterfaceId::AppView => "`xdg_toplevel`",
+        InterfaceId::Seat => "`wl_seat`",
+        InterfaceId::Keyboard => "`wl_keyboard`",
+        InterfaceId::EmbeddedView => "None",
+        InterfaceId::Pointer => "`wl_pointer`",
+        InterfaceId::Touch => "`wl_touch`",
+        InterfaceId::TextInput => "`zwp_text_input_v3`",
+        InterfaceId::ImeSession => "`zwp_input_method_v2`",
+        InterfaceId::Popup => "`xdg_popup`",
+        InterfaceId::Clipboard => "`wl_data_device` and `wl_data_offer`",
+        InterfaceId::Output => "`wl_output`",
+        InterfaceId::FrameCredit => "`wl_callback`",
+        InterfaceId::PresentationFeedback => "`wp_presentation_feedback`",
+        InterfaceId::Capture => "`ext_image_copy_capture_manager_v1`",
+        InterfaceId::ShellManager => "`zwlr_layer_shell_v1` and `ext-foreign-toplevel-list-v1`",
+        InterfaceId::ShellSurface => "`zwlr_layer_surface_v1`",
+    }
+}
+
 fn parse_extension_number(cell: &str) -> Option<(u16, u16)> {
     let (hex_part, rest) = cell.split_once(" (")?;
     let dec_part = rest.strip_suffix(')')?;
@@ -217,7 +241,11 @@ fn wayland_comparison_table_matches_v0_interfaces_one_to_one() {
             "shell extension v0 (provisional)"
         };
         assert_eq!(status, expected_status);
-        assert!(!wayland.is_empty(), "empty Wayland column for {object}");
+        assert_eq!(
+            wayland,
+            expected_wayland(*iface),
+            "Wayland counterpart mismatch for {object}"
+        );
         assert!(
             !difference.is_empty(),
             "empty Difference column for {object}"

@@ -171,12 +171,22 @@ pub trait ClientConformance: Sized {
 /// Extended v2 server-side conformance hooks tested by `run_v2_server_conformance`.
 pub trait ServerConformanceV2: ServerConformance {
     /// Emits a reserved `Session.Lost` event (`epoch != 0` on `Session` v2+).
+    ///
+    /// Returns `false` (emitting nothing) when the session is closed, when the
+    /// negotiated `Session` version is `< 2`, or when `epoch.get() == 0`.
     fn emit_session_lost(&mut self, epoch: Epoch) -> bool;
 
     /// Emits `Popup.Dismissed` for a live popup.
+    ///
+    /// Returns `false` (emitting nothing) when the session is closed, `popup` is
+    /// not a live `Popup`, or the ordinary event queue is full/in overflow.
     fn emit_popup_dismissed(&mut self, popup: ObjectId) -> bool;
 
     /// Emits `Output.Geometry` for a live output.
+    ///
+    /// Returns `false` (emitting nothing) when the session is closed, `output` is
+    /// not a live `Output`, `scale_num == 0 || scale_den == 0`, or the ordinary
+    /// event queue is full/in overflow.
     #[allow(
         clippy::too_many_arguments,
         reason = "mirrors Output.Geometry wire fields"
@@ -195,6 +205,9 @@ pub trait ServerConformanceV2: ServerConformance {
     ) -> bool;
 
     /// Emits `Output.ModeChanged` for a live output.
+    ///
+    /// Returns `false` (emitting nothing) when the session is closed, `output` is
+    /// not a live `Output`, or the ordinary event queue is full/in overflow.
     fn emit_output_mode_changed(
         &mut self,
         output: ObjectId,
@@ -205,15 +218,30 @@ pub trait ServerConformanceV2: ServerConformance {
     ) -> bool;
 
     /// Emits `Output.Removed` for a live output.
+    ///
+    /// Returns `false` (emitting nothing) when the session is closed, `output` is
+    /// not a live `Output`, or the ordinary event queue is full/in overflow.
     fn emit_output_removed(&mut self, output: ObjectId, output_id: u32) -> bool;
 
     /// Emits `Output.Done` for a live output.
+    ///
+    /// Returns `false` (emitting nothing) when the session is closed, `output` is
+    /// not a live `Output`, or the ordinary event queue is full/in overflow.
     fn emit_output_done(&mut self, output: ObjectId, output_id: u32) -> bool;
 
     /// Emits `FrameCredit.Credit` for a live frame-credit object.
+    ///
+    /// Returns `false` (emitting nothing) when the session is closed, `credit` is
+    /// not a live `FrameCredit`, `target_time` is not strictly greater than the
+    /// last emitted `target_time` for `credit`, or the ordinary event queue is
+    /// full/in overflow.
     fn emit_frame_credit(&mut self, credit: ObjectId, target_time: u64, interval_ns: u64) -> bool;
 
     /// Completes a live one-shot `PresentationFeedback` with `Presented` and retires it.
+    ///
+    /// Returns `false` (emitting nothing) when the session is closed, `feedback`
+    /// is not a live pending `PresentationFeedback` (e.g. already completed or
+    /// destroyed), or the ordinary event queue is full/in overflow.
     fn emit_presentation_presented(
         &mut self,
         feedback: ObjectId,
@@ -223,6 +251,10 @@ pub trait ServerConformanceV2: ServerConformance {
     ) -> bool;
 
     /// Completes a live one-shot `PresentationFeedback` with `Discarded` and retires it.
+    ///
+    /// Returns `false` (emitting nothing) when the session is closed, `feedback`
+    /// is not a live pending `PresentationFeedback` (e.g. already completed or
+    /// destroyed), or the ordinary event queue is full/in overflow.
     fn emit_presentation_discarded(
         &mut self,
         feedback: ObjectId,
@@ -232,9 +264,16 @@ pub trait ServerConformanceV2: ServerConformance {
 
     /// Delivers `Keyboard.Key` v2 (with `trace`) on v2 keyboards, or degrades
     /// `NamedKey 10..=13` into a 64-byte `Keyboard.Key` v1 frame on v1 keyboards.
+    ///
+    /// Returns `false` (emitting nothing) when the session is closed, no live
+    /// `Keyboard` or focused view exists, or the ordinary event queue is full/in
+    /// overflow.
     fn send_key_traced(&mut self, key: KeyEvent, trace: u64) -> bool;
 
     /// Emits a privileged shell-extension event on a live `ShellManager` or `ShellSurface`.
+    ///
+    /// Returns `false` (emitting nothing) when the session is closed or `object`
+    /// is not a live shell object matching `event.interface()`.
     fn emit_shell_event(&mut self, object: ObjectId, event: ShellEvent) -> bool;
 
     /// Last `trace` received on `Surface.Commit` v2 for `surface`, if any.

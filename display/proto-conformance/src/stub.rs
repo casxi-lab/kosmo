@@ -453,7 +453,23 @@ impl LoopbackServer {
                 Ok(InterfaceId::ShellManager) => {
                     self.shell_manager = Some(new_id);
                 }
-                _ => {}
+                Ok(
+                    InterfaceId::Session
+                    | InterfaceId::Buffer
+                    | InterfaceId::Surface
+                    | InterfaceId::AppView
+                    | InterfaceId::Keyboard
+                    | InterfaceId::EmbeddedView
+                    | InterfaceId::Pointer
+                    | InterfaceId::Touch
+                    | InterfaceId::TextInput
+                    | InterfaceId::ImeSession
+                    | InterfaceId::Popup
+                    | InterfaceId::PresentationFeedback
+                    | InterfaceId::Capture
+                    | InterfaceId::ShellSurface,
+                )
+                | Err(_) => {}
             },
             Request::CreateBuffer {
                 new_id,
@@ -1346,7 +1362,23 @@ impl ServerConformanceV2 for LoopbackServer {
         let valid_target = match event.interface() {
             InterfaceId::ShellManager => self.shell_manager == Some(object),
             InterfaceId::ShellSurface => self.shell_surfaces.contains(&object),
-            _ => false,
+            InterfaceId::Session
+            | InterfaceId::Buffer
+            | InterfaceId::Surface
+            | InterfaceId::AppView
+            | InterfaceId::Seat
+            | InterfaceId::Keyboard
+            | InterfaceId::EmbeddedView
+            | InterfaceId::Pointer
+            | InterfaceId::Touch
+            | InterfaceId::TextInput
+            | InterfaceId::ImeSession
+            | InterfaceId::Popup
+            | InterfaceId::Clipboard
+            | InterfaceId::Output
+            | InterfaceId::FrameCredit
+            | InterfaceId::PresentationFeedback
+            | InterfaceId::Capture => false,
         };
         if !valid_target {
             return false;

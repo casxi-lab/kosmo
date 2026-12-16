@@ -2,13 +2,13 @@
 //! shell extension v2 (requirements `19..=30`).
 
 use kosmo_proto::{
-    CallError, ClipboardPayload, ClipboardTypeList, ClipboardTypeTag, DamageRectList, Direction,
-    Event, InterfaceId, MAX_CLIPBOARD_BYTES, MAX_CLIPBOARD_TYPE_LEN, MAX_CLIPBOARD_TYPES,
-    MAX_FRAME, MAX_FRAME_V2, Message, ObjectId, ObjectTable, OutputTransform, PROTOCOL_MAJOR,
-    ReplyStatus, Request, SEAT_CAP_KEYBOARD, SeatCapabilities, ServerConfig, SessionRole,
-    ShellEvent, ShellLayer, ShellRequest, ShellSurfaceRole, ViolationReason, decode_event,
-    decode_with_interface, decode_with_interface_and_limit, keyboard_evt, output_evt, seat_evt,
-    session_evt, shell_manager_evt, shell_manager_req,
+    C_E, CallError, ClipboardPayload, ClipboardTypeList, ClipboardTypeTag, DamageRectList,
+    Direction, Event, InterfaceId, MAX_CLIPBOARD_BYTES, MAX_CLIPBOARD_TYPE_LEN,
+    MAX_CLIPBOARD_TYPES, MAX_FRAME, MAX_FRAME_V2, Message, ObjectId, ObjectTable, OutputTransform,
+    PROTOCOL_MAJOR, ReplyStatus, Request, SEAT_CAP_KEYBOARD, SeatCapabilities, ServerConfig,
+    SessionRole, ShellEvent, ShellLayer, ShellRequest, ShellSurfaceRole, ViolationReason,
+    decode_event, decode_with_interface, decode_with_interface_and_limit, keyboard_evt, output_evt,
+    seat_evt, session_evt, shell_manager_evt, shell_manager_req,
 };
 use kosmo_types::{
     BufferDesc, Epoch, FocusGen, HidUsage, KeyAction, KeyEvent, KeyMeaning, ModSet, MonoTime,
@@ -208,34 +208,65 @@ pub fn check_server_r19<S: ServerConformanceV2>() -> Result<(), String> {
         "decode Session.Lost(epoch=0)",
     )?;
 
-    // Positive: reserved Session.Lost(epoch = 7) emitted and decoded on Session v2.
-    check_true(srv.emit_session_lost(Epoch::new(7)), "emit Session.Lost")?;
-    let ev = srv
-        .pop_event()
-        .ok_or_else(|| "missing Session.Lost event".to_string())?;
-    let (_obj, decoded) = decode_iface_event_ver(&ev, InterfaceId::Session, 2)?;
-    check_eq(
-        decoded,
-        Event::SessionLost {
-            epoch: Epoch::new(7),
-        },
-        "Session.Lost payload",
+    // Positive: reserved Session.Lost(epoch = 7) still delivers when all C_E = 64 ordinary slots
+    // are full (overflow entered).
+    let out = bind_iface_ver(&mut srv, InterfaceId::Output, 4, 1)?;
+    for idx in 0..C_E {
+        check_true(
+            srv.emit_output_done(out, (idx as u32) + 1),
+            "fill ordinary queue slot before Session.Lost",
+        )?;
+    }
+    check_true(
+        !srv.emit_output_done(out, 999),
+        "65th ordinary event enters overflow",
     )?;
+    check_true(
+        srv.emit_session_lost(Epoch::new(7)),
+        "emit reserved Session.Lost during overflow",
+    )?;
+    let mut saw_lost = false;
+    while let Some(ev) = srv.pop_event() {
+        if let Ok((_obj, Event::SessionLost { epoch })) =
+            decode_iface_event_ver(&ev, InterfaceId::Session, 2)
+        {
+            check_eq(epoch, Epoch::new(7), "Session.Lost payload")?;
+            saw_lost = true;
+        }
+    }
+    check_true(saw_lost, "reserved Session.Lost delivered during overflow")?;
 
-    // Negative: v2 frame > 8_192 B triggers TooLong(65) and closes session.
-    let too_big_v2 = raw_frame_large(ObjectId::SESSION.get(), 5, MAX_FRAME_V2 + 4);
+    // Positive/Negative frame-limit boundaries using unknown opcode 0xFFFF (isolating frame-limit
+    // enforcement from message-body length checks):
+    // - v2 session: MAX_FRAME + 4 and exact MAX_FRAME_V2 pass the frame limit -> UnknownOperation(67)
+    // - v2 session: MAX_FRAME_V2 + 4 exceeds the frame limit -> TooLong(65)
+    let over_v1_on_v2 = raw_frame_large(ObjectId::SESSION.get(), 0xFFFF, MAX_FRAME + 4);
     expect_violation(
         &mut srv,
+        &over_v1_on_v2,
+        ViolationReason::UnknownOperation,
+        "v2 session accepts MAX_FRAME+4 frame length (reaches opcode dispatch)",
+    )?;
+    let mut srv_v2_max = establish_v2_server::<S>(SessionRole::APPLICATION)?;
+    let exact_v2_max = raw_frame_large(ObjectId::SESSION.get(), 0xFFFF, MAX_FRAME_V2);
+    expect_violation(
+        &mut srv_v2_max,
+        &exact_v2_max,
+        ViolationReason::UnknownOperation,
+        "v2 session accepts exact MAX_FRAME_V2 length (reaches opcode dispatch)",
+    )?;
+    let mut srv_v2_over = establish_v2_server::<S>(SessionRole::APPLICATION)?;
+    let too_big_v2 = raw_frame_large(ObjectId::SESSION.get(), 0xFFFF, MAX_FRAME_V2 + 4);
+    expect_violation(
+        &mut srv_v2_over,
         &too_big_v2,
         ViolationReason::TooLong,
         "v2 frame > MAX_FRAME_V2",
     )?;
 
-    // Negative: v1 session rejects frame > 512 B with TooLong(65), and rejects Session.Lost.
-    let mut srv_v1 = establish_server::<S>(
-        ServerConfig::v0_default(Epoch::new(7)),
-        SessionRole::APPLICATION,
-    )?;
+    // Negative: v1 session (negotiated against v2-capable server) rejects Session.Lost and
+    // rejects MAX_FRAME + 4 with TooLong(65) even for unknown opcode 0xFFFF.
+    let mut srv_v1 = establish_v1_on_v2_server::<S>(SessionRole::APPLICATION)?;
     check_true(
         !srv_v1.emit_session_lost(Epoch::new(7)),
         "Session.Lost rejected on v1 session",
@@ -251,7 +282,7 @@ pub fn check_server_r19<S: ServerConformanceV2>() -> Result<(), String> {
         Err(ViolationReason::UnknownOperation),
         "Session.Lost on Session v1",
     )?;
-    let too_big_v1 = raw_frame_large(ObjectId::SESSION.get(), 5, MAX_FRAME + 4);
+    let too_big_v1 = raw_frame_large(ObjectId::SESSION.get(), 0xFFFF, MAX_FRAME + 4);
     expect_violation(
         &mut srv_v1,
         &too_big_v1,
@@ -560,6 +591,24 @@ pub fn check_server_r21<S: ServerConformanceV2>() -> Result<(), String> {
         "repositioned Popup.Configure",
     )?;
 
+    // Positive: committing to the live Popup surface succeeds before Popup.Destroy.
+    let popup_buf = create_buffer(&mut srv, 5, 4, 4, PixelFormat::Rgba8Premul)?;
+    let commit_live = encode(
+        surf,
+        Message::Request(Request::SurfaceCommitV2 {
+            seq: 1,
+            buffer: popup_buf,
+            damage: DamageRectList::new(),
+            trace: 1,
+        }),
+    )?;
+    check_true(
+        !srv.send_request(&commit_live, 0, 0).closed,
+        "Commit on live Popup surface",
+    )?;
+    check_true(srv.latch_and_complete(surf), "latch Popup commit")?;
+    let _ = drain_events(&mut srv);
+
     // Positive: Popup.Dismissed and Popup.Destroy -> RoleLost.
     check_true(srv.emit_popup_dismissed(popup), "emit Popup.Dismissed")?;
     let dis_ev = srv
@@ -577,15 +626,62 @@ pub fn check_server_r21<S: ServerConformanceV2>() -> Result<(), String> {
         "no Popup.Dismissed after Destroy",
     )?;
 
+    // Negative: Commit on RoleLost surface after Popup.Destroy -> StateViolation(71).
+    let commit_lost = encode(
+        surf,
+        Message::Request(Request::SurfaceCommitV2 {
+            seq: 2,
+            buffer: popup_buf,
+            damage: DamageRectList::new(),
+            trace: 2,
+        }),
+    )?;
+    expect_violation(
+        &mut srv,
+        &commit_lost,
+        ViolationReason::StateViolation,
+        "Commit on RoleLost Popup surface",
+    )?;
+
     // Negative: reusing RoleLost surface for a new Popup triggers StateViolation(71).
+    let mut srv_reuse = establish_v2_server::<S>(SessionRole::APPLICATION)?;
+    let p_r = create_surface_ver(&mut srv_reuse, 2, 2)?;
+    let s_r = create_surface_ver(&mut srv_reuse, 3, 2)?;
+    let pop_r = id(4)?;
+    let create_r = encode(
+        ObjectId::SESSION,
+        Message::Request(Request::CreatePopup {
+            queued_before: 0,
+            new_id: pop_r,
+            version: 1,
+            surface: s_r,
+            parent: p_r,
+            anchor_x: 1,
+            anchor_y: 1,
+            anchor_width: 10,
+            anchor_height: 10,
+            width: 50,
+            height: 50,
+        }),
+    )?;
+    expect_reply_ok(
+        srv_reuse.send_request(&create_r, 0, 0),
+        "CreatePopup for reuse test",
+    )?;
+    let _ = drain_events(&mut srv_reuse);
+    let dest_r = encode(pop_r, Message::Request(Request::PopupDestroy))?;
+    check_true(
+        !srv_reuse.send_request(&dest_r, 0, 0).closed,
+        "Popup.Destroy for reuse",
+    )?;
     let reuse = encode(
         ObjectId::SESSION,
         Message::Request(Request::CreatePopup {
-            queued_before: srv.queued_request_count(),
+            queued_before: srv_reuse.queued_request_count(),
             new_id: id(5)?,
             version: 1,
-            surface: surf,
-            parent,
+            surface: s_r,
+            parent: p_r,
             anchor_x: 1,
             anchor_y: 1,
             anchor_width: 10,
@@ -595,10 +691,39 @@ pub fn check_server_r21<S: ServerConformanceV2>() -> Result<(), String> {
         }),
     )?;
     expect_violation(
-        &mut srv,
+        &mut srv_reuse,
         &reuse,
         ViolationReason::StateViolation,
         "CreatePopup on RoleLost surface",
+    )?;
+
+    // Negative: CreatePopup on surface that already has an active AppView role -> StateViolation(71).
+    let mut srv_roled = establish_v2_server::<S>(SessionRole::APPLICATION)?;
+    let p_a = create_surface_ver(&mut srv_roled, 2, 2)?;
+    let s_a = create_surface_ver(&mut srv_roled, 3, 2)?;
+    let _av = create_app_view(&mut srv_roled, 4, s_a)?;
+    let _ = drain_events(&mut srv_roled);
+    let pop_on_av = encode(
+        ObjectId::SESSION,
+        Message::Request(Request::CreatePopup {
+            queued_before: 0,
+            new_id: id(5)?,
+            version: 1,
+            surface: s_a,
+            parent: p_a,
+            anchor_x: 1,
+            anchor_y: 1,
+            anchor_width: 10,
+            anchor_height: 10,
+            width: 50,
+            height: 50,
+        }),
+    )?;
+    expect_violation(
+        &mut srv_roled,
+        &pop_on_av,
+        ViolationReason::StateViolation,
+        "CreatePopup on surface already holding AppView role",
     )?;
 
     // Negative: unknown parent -> UnknownObject(68); non-surface parent -> WrongKind(69).
@@ -735,18 +860,34 @@ pub fn check_client_r21<S: ServerConformanceV2, C: ClientConformanceV2>() -> Res
         .ok_or_else(|| "destroy popup".to_string())?;
     client_drive_call(&mut srv, &mut client, destroy, 0, 0)?;
 
-    // Negative: late event for destroyed Popup is Dropped; unknown opcode closes client.
+    // Negative: late event for destroyed Popup is Dropped; v1 session refuses build_create_popup.
     check_eq(
         client.receive_event(&dis),
         ClientOutcome::Dropped,
         "late Popup.Dismissed dropped",
     )?;
     check_true(client.is_open(), "client open after late Popup event")?;
-    let bad_ev = raw_frame(id(99)?.get(), 0, &[]);
-    check_eq(
-        client.receive_event(&bad_ev),
-        ClientOutcome::Closed,
-        "unknown Popup object closes client",
+    let mut srv_v1 = S::new_session(
+        ServerConfig::v0_default(Epoch::new(7)),
+        SessionRole::APPLICATION,
+    );
+    let mut client_v1 = new_v2_client_full::<C>(false);
+    client_establish(&mut srv_v1, &mut client_v1, PROTOCOL_MAJOR, 1)?;
+    let p1 = id(2)?;
+    let s1 = id(3)?;
+    let req_p1 = client_v1
+        .build_create_surface(p1)
+        .ok_or_else(|| "v1 parent surface".to_string())?;
+    client_drive_call(&mut srv_v1, &mut client_v1, req_p1, 0, 0)?;
+    let req_s1 = client_v1
+        .build_create_surface(s1)
+        .ok_or_else(|| "v1 popup surface".to_string())?;
+    client_drive_call(&mut srv_v1, &mut client_v1, req_s1, 0, 0)?;
+    check_true(
+        client_v1
+            .build_create_popup(id(4)?, s1, p1, 0, 0, 10, 10, 50, 50)
+            .is_none(),
+        "v1 session client refuses CreatePopup when Popup unoffered",
     )?;
     Ok(())
 }
@@ -1008,12 +1149,14 @@ pub fn check_client_r22<S: ServerConformanceV2, C: ClientConformanceV2>() -> Res
         ClipboardTypeTag::from_str_checked("text/plain").map_err(|e| format!("mime tag: {e:?}"))?;
     let mut types = ClipboardTypeList::new();
     types.push(tag).map_err(|e| format!("push tag: {e:?}"))?;
-    let payload =
-        ClipboardPayload::from_slice(b"hello clipboard").map_err(|e| format!("payload: {e:?}"))?;
+    // Max-size 4096-byte payload produces > 512 B SetSnapshot and > 512 B SnapshotData frames.
+    let payload = ClipboardPayload::from_slice(&[0x5Au8; MAX_CLIPBOARD_BYTES])
+        .map_err(|e| format!("payload: {e:?}"))?;
 
     let req_set = client
         .build_clipboard_set_snapshot(clip, surf, 10, types, payload)
         .ok_or_else(|| "build SetSnapshot".to_string())?;
+    check_true(req_set.len() > MAX_FRAME, "SetSnapshot frame > 512 B")?;
     client_drive_call(&mut srv, &mut client, req_set, 0, 0)?;
 
     let req_read = client
@@ -1023,10 +1166,14 @@ pub fn check_client_r22<S: ServerConformanceV2, C: ClientConformanceV2>() -> Res
     let snap = srv
         .pop_event()
         .ok_or_else(|| "missing SnapshotData before Reply".to_string())?;
+    check_true(
+        snap.len() > MAX_FRAME && snap.len() <= MAX_FRAME_V2,
+        "SnapshotData frame exceeds 512 B and stays within 8192 B",
+    )?;
     check_eq(
         client.receive_event(&snap),
         ClientOutcome::Accepted,
-        "client accepts SnapshotData",
+        "client accepts 4096 B SnapshotData",
     )?;
     check_eq(
         client.last_accepted_event(),
@@ -1166,7 +1313,17 @@ pub fn check_server_r23<S: ServerConformanceV2>() -> Result<(), String> {
         "Output.Done decoded",
     )?;
 
-    // Negative: bad transform (>= 4) or zero scale ratio rejected.
+    // Positive raw-frame control (same template with valid transform=3 and scale 1/1).
+    let ok_geom = raw_frame(
+        out.get(),
+        output_evt::GEOMETRY,
+        &[1, 0, 0, 800, 480, 3, 1, 1],
+    );
+    check_true(
+        decode_with_interface(&ok_geom, InterfaceId::Output, 1, Direction::Event).is_ok(),
+        "valid raw Output.Geometry control decodes cleanly",
+    )?;
+    // Negative: bad transform (>= 4) or zero scale_num / scale_den rejected.
     check_true(
         !srv.emit_output_geometry(out, 1, 0, 0, 800, 480, OutputTransform::Normal, 0, 1),
         "zero scale_num rejected",
@@ -1185,15 +1342,25 @@ pub fn check_server_r23<S: ServerConformanceV2>() -> Result<(), String> {
         Err(ViolationReason::OutOfRange),
         "Output.Geometry transform >= 4",
     )?;
-    let bad_scale = raw_frame(
+    let bad_scale_num = raw_frame(
         out.get(),
         output_evt::GEOMETRY,
         &[1, 0, 0, 800, 480, 0, 0, 1],
     );
     check_eq(
-        decode_with_interface(&bad_scale, InterfaceId::Output, 1, Direction::Event),
+        decode_with_interface(&bad_scale_num, InterfaceId::Output, 1, Direction::Event),
         Err(ViolationReason::OutOfRange),
         "Output.Geometry zero scale_num",
+    )?;
+    let bad_scale_den = raw_frame(
+        out.get(),
+        output_evt::GEOMETRY,
+        &[1, 0, 0, 800, 480, 0, 1, 0],
+    );
+    check_eq(
+        decode_with_interface(&bad_scale_den, InterfaceId::Output, 1, Direction::Event),
+        Err(ViolationReason::OutOfRange),
+        "Output.Geometry zero scale_den",
     )?;
 
     // Positive + Negative: Output.Destroy stops events; messaging destroyed Output -> UnknownObject(68).
@@ -1295,12 +1462,16 @@ pub fn check_server_r24<S: ServerConformanceV2>() -> Result<(), String> {
     expect_reply_ok(srv.send_request(&req_fc1, 0, 0), "Surface.RequestFrame")?;
     let fc2 = bind_iface_ver(&mut srv, InterfaceId::FrameCredit, 6, 1)?;
 
-    // Positive: monotonic Credit; non-monotonic rejected.
+    // Positive: monotonic Credit; equal and regressive target_time rejected.
     check_true(srv.emit_frame_credit(fc1, 10_000, 16_666_667), "Credit 1")?;
     check_true(srv.emit_frame_credit(fc1, 26_666, 16_666_667), "Credit 2")?;
     check_true(
         !srv.emit_frame_credit(fc1, 26_666, 16_666_667),
-        "non-monotonic Credit rejected",
+        "equal target_time Credit rejected",
+    )?;
+    check_true(
+        !srv.emit_frame_credit(fc1, 20_000, 16_666_667),
+        "regressive target_time Credit rejected",
     )?;
     check_true(
         srv.emit_frame_credit(fc2, 50_000, 16_666_667),
@@ -1486,12 +1657,24 @@ pub fn check_client_r24<S: ServerConformanceV2, C: ClientConformanceV2>() -> Res
         "late Credit dropped after Destroy",
     )?;
 
-    // Negative: truncated Credit closes client.
+    // Negative: truncated Credit closes client; Surface v1 on v2 session refuses build_request_frame.
     let trunc = raw_frame(fc2.get(), 0, &[1]);
     check_eq(
         client.receive_event(&trunc),
         ClientOutcome::Closed,
         "truncated Credit closes client",
+    )?;
+    let mut srv_s1 = S::new_session(v2_config(), SessionRole::APPLICATION);
+    let mut cli_s1 = C::new_v2_client(2, [2, 1, 1, 2, 2, 2], [1; 5], [0, 0]);
+    client_establish(&mut srv_s1, &mut cli_s1, PROTOCOL_MAJOR, 2)?;
+    let s1 = id(2)?;
+    let r_s1 = cli_s1
+        .build_create_surface(s1)
+        .ok_or_else(|| "s1 surface".to_string())?;
+    client_drive_call(&mut srv_s1, &mut cli_s1, r_s1, 0, 0)?;
+    check_true(
+        cli_s1.build_request_frame(s1, id(3)?).is_none(),
+        "Surface v1 client refuses build_request_frame",
     )?;
     Ok(())
 }
@@ -1520,7 +1703,7 @@ pub fn check_server_r25<S: ServerConformanceV2>() -> Result<(), String> {
         expect_reply_ok(srv.send_request(&req, 0, 0), "Surface.RequestFeedback")?;
     }
 
-    // Positive: Presented delivers once and retires object (second emit rejected).
+    // Positive: Presented delivers once and retires object (second Presented or Discarded rejected).
     check_true(
         srv.emit_presentation_presented(fb_pres, 1, 9_999, 0x1111),
         "emit Presented",
@@ -1528,6 +1711,10 @@ pub fn check_server_r25<S: ServerConformanceV2>() -> Result<(), String> {
     check_true(
         !srv.emit_presentation_presented(fb_pres, 1, 10_000, 0x1111),
         "second Presented rejected",
+    )?;
+    check_true(
+        !srv.emit_presentation_discarded(fb_pres, 1, 0x1111),
+        "Discarded after Presented rejected",
     )?;
     let ev_p = srv
         .pop_event()
@@ -1720,12 +1907,25 @@ pub fn check_client_r25<S: ServerConformanceV2, C: ClientConformanceV2>() -> Res
         .ok_or_else(|| "destroy fb3".to_string())?;
     client_drive_call(&mut srv, &mut client, dest3, 0, 0)?;
 
-    // Negative: malformed event for never-created object closes client.
-    let bad = raw_frame(id(99)?.get(), 0, &[1, 0, 2, 0, 3, 0]);
+    // Negative: duplicate Discarded on already-retired feedback is Dropped; Surface v1 on v2
+    // session refuses build_request_feedback.
     check_eq(
-        client.receive_event(&bad),
-        ClientOutcome::Closed,
-        "unknown PresentationFeedback closes client",
+        client.receive_event(&ev2),
+        ClientOutcome::Dropped,
+        "duplicate Discarded dropped after one-shot retirement",
+    )?;
+    check_true(client.is_open(), "client open after duplicate Discarded")?;
+    let mut srv_s1 = S::new_session(v2_config(), SessionRole::APPLICATION);
+    let mut cli_s1 = C::new_v2_client(2, [2, 1, 1, 2, 2, 2], [1; 5], [0, 0]);
+    client_establish(&mut srv_s1, &mut cli_s1, PROTOCOL_MAJOR, 2)?;
+    let s1 = id(2)?;
+    let r_s1 = cli_s1
+        .build_create_surface(s1)
+        .ok_or_else(|| "s1 surface".to_string())?;
+    client_drive_call(&mut srv_s1, &mut cli_s1, r_s1, 0, 0)?;
+    check_true(
+        cli_s1.build_request_feedback(s1, id(3)?, 1).is_none(),
+        "Surface v1 client refuses build_request_feedback",
     )?;
     Ok(())
 }
@@ -1931,6 +2131,15 @@ pub fn check_client_r26<S: ServerConformanceV2, C: ClientConformanceV2>() -> Res
         .build_create_app_view(v1, s1)
         .ok_or_else(|| "v1".to_string())?;
     client_drive_call(&mut srv_v1, &mut client_v1, req_v1, 0, 0)?;
+    // Negative: v1 client refuses build_create_dialog and build_ack_configure on AppView v1.
+    check_true(
+        client_v1.build_create_dialog(id(4)?, s1, 0, true).is_none(),
+        "v1 client refuses build_create_dialog",
+    )?;
+    check_true(
+        client_v1.build_ack_configure(v1, 1).is_none(),
+        "AppView v1 client refuses build_ack_configure",
+    )?;
     let cfg_v2 = encode(
         v1,
         Message::Event(Event::AppViewConfigureV2 {
@@ -2019,16 +2228,29 @@ pub fn check_server_r27<S: ServerConformanceV2>() -> Result<(), String> {
         "v1 Commit len on Surface v2",
     )?;
 
-    // Negative: v2 Commit sent to Surface v1 -> TooLong(65).
+    // Positive + Negative on Surface v1: v1 Commit succeeds, v2 Commit length triggers TooLong(65).
     let mut srv_s1 = establish_v2_server::<S>(SessionRole::APPLICATION)?;
     let s_v1 = create_surface_ver(&mut srv_s1, 2, 1)?;
     let _v1 = create_app_view(&mut srv_s1, 3, s_v1)?;
     let buf1 = create_buffer(&mut srv_s1, 4, 4, 4, PixelFormat::Rgba8Premul)?;
+    let buf2 = create_buffer(&mut srv_s1, 5, 4, 4, PixelFormat::Rgba8Premul)?;
+    let commit_v1_ok = encode(
+        s_v1,
+        Message::Request(Request::SurfaceCommit {
+            seq: 1,
+            buffer: buf1,
+            damage: DamageRectList::new(),
+        }),
+    )?;
+    check_true(
+        !srv_s1.send_request(&commit_v1_ok, 0, 0).closed,
+        "Surface v1 accepts v1 Commit",
+    )?;
     let commit_v2_to_v1 = encode(
         s_v1,
         Message::Request(Request::SurfaceCommitV2 {
-            seq: 1,
-            buffer: buf1,
+            seq: 2,
+            buffer: buf2,
             damage: DamageRectList::new(),
             trace: 99,
         }),
@@ -2141,6 +2363,23 @@ pub fn check_client_r27<S: ServerConformanceV2, C: ClientConformanceV2>() -> Res
         ClientOutcome::Accepted,
         "client accepts Key v2",
     )?;
+    // Negative: stale-epoch KeyboardKeyV2 is Dropped while keeping client open.
+    let stale_key_v2 = encode(
+        kb,
+        Message::Event(Event::KeyboardKeyV2 {
+            surface: surf,
+            epoch: Epoch::new(999),
+            focus_gen: FocusGen::new(1),
+            event: sample_key(KeyMeaning::Char('z'), 0x1D),
+            trace: 0x7778,
+        }),
+    )?;
+    check_eq(
+        client.receive_event(&stale_key_v2),
+        ClientOutcome::Dropped,
+        "stale-epoch Key v2 dropped",
+    )?;
+    check_true(client.is_open(), "client open after stale-epoch Key v2")?;
 
     // Negative: 64-byte Key v1 closes Keyboard v2 client.
     let key_v1 = encode(
@@ -2158,27 +2397,59 @@ pub fn check_client_r27<S: ServerConformanceV2, C: ClientConformanceV2>() -> Res
         "Keyboard v2 client rejects 64-byte Key v1",
     )?;
 
-    // Negative: 72-byte Key v2 closes Keyboard v1 client.
+    // Negative: v1 client refuses build_commit_v2 on Surface v1, and 72-byte Key v2 closes Keyboard v1 client.
     let mut srv_v1 = S::new_session(
         ServerConfig::v0_default(Epoch::new(7)),
         SessionRole::APPLICATION,
     );
     let mut client_v1 = C::new_client(1, [1; 6]);
     client_establish(&mut srv_v1, &mut client_v1, PROTOCOL_MAJOR, 1)?;
-    let seat1 = id(2)?;
-    let kb1 = id(3)?;
-    let r_s = client_v1
-        .build_bind(InterfaceId::Seat.number(), seat1)
-        .ok_or_else(|| "seat1".to_string())?;
-    client_drive_call(&mut srv_v1, &mut client_v1, r_s, 0, 0)?;
-    let r_k = client_v1
-        .build_get_keyboard(seat1, kb1)
-        .ok_or_else(|| "kb1".to_string())?;
-    client_drive_call(&mut srv_v1, &mut client_v1, r_k, 0, 0)?;
+    let s1 = id(2)?;
+    let b1 = id(3)?;
+    let seat1 = id(4)?;
+    let kb1 = id(5)?;
+    for (req, att, bytes) in [
+        (
+            client_v1
+                .build_create_surface(s1)
+                .ok_or_else(|| "s1".to_string())?,
+            0,
+            0,
+        ),
+        (
+            client_v1
+                .build_create_buffer(b1, desc)
+                .ok_or_else(|| "b1".to_string())?,
+            1,
+            64,
+        ),
+        (
+            client_v1
+                .build_bind(InterfaceId::Seat.number(), seat1)
+                .ok_or_else(|| "seat1".to_string())?,
+            0,
+            0,
+        ),
+        (
+            client_v1
+                .build_get_keyboard(seat1, kb1)
+                .ok_or_else(|| "kb1".to_string())?,
+            0,
+            0,
+        ),
+    ] {
+        client_drive_call(&mut srv_v1, &mut client_v1, req, att, bytes)?;
+    }
+    check_true(
+        client_v1
+            .build_commit_v2(s1, 1, b1, DamageRectList::new(), 1)
+            .is_none(),
+        "Surface v1 client refuses build_commit_v2",
+    )?;
     let key_v2_on_v1 = encode(
         kb1,
         Message::Event(Event::KeyboardKeyV2 {
-            surface: id(10)?,
+            surface: s1,
             epoch: Epoch::new(7),
             focus_gen: FocusGen::new(1),
             event: sample_key(KeyMeaning::Char('z'), 0x1D),
@@ -2367,6 +2638,43 @@ pub fn check_server_r29<S: ServerConformanceV2>() -> Result<(), String> {
             other => return Err(format!("expected degraded KeyboardKey, got {other:?}")),
         }
     }
+
+    // Positive raw-frame controls (same template with valid max NamedKey: 9 on v1, 13 on v2).
+    let ok_v1 = raw_frame(
+        kb1.get(),
+        keyboard_evt::KEY,
+        &[s1.get(), 7, 0, 1, 0, 0x07, 0x52, 2, 9, 0, 0, 0, 1000, 0],
+    );
+    check_true(
+        decode_with_interface(&ok_v1, InterfaceId::Keyboard, 1, Direction::Event).is_ok(),
+        "raw NamedKey 9 control decodes on Keyboard v1",
+    )?;
+    let ok_v2 = raw_frame(
+        kb2.get(),
+        keyboard_evt::KEY,
+        &[
+            s2.get(),
+            7,
+            0,
+            1,
+            0,
+            0x07,
+            0x52,
+            2,
+            13,
+            0,
+            0,
+            0,
+            1000,
+            0,
+            1,
+            0,
+        ],
+    );
+    check_true(
+        decode_with_interface(&ok_v2, InterfaceId::Keyboard, 2, Direction::Event).is_ok(),
+        "raw NamedKey 13 control decodes on Keyboard v2",
+    )?;
 
     // Negative: NamedKey 10..=13 on v1 wire -> OutOfRange(66); NamedKey 0 or 14 on v2 wire -> OutOfRange(66).
     for raw_nk in 10u32..=13 {
@@ -2739,9 +3047,45 @@ pub fn check_server_r30<S: ServerConformanceV2>() -> Result<(), String> {
         )?;
     }
 
+    // Positive: v2 shell event still delivers via reserved slot when all C_E = 64 ordinary slots
+    // are full (overflow entered).
+    let out_ov = bind_iface_ver(&mut srv, InterfaceId::Output, 5, 1)?;
+    for idx in 0..C_E {
+        check_true(
+            srv.emit_output_done(out_ov, (idx as u32) + 1),
+            "fill ordinary queue slot before shell v2 reserved event",
+        )?;
+    }
+    check_true(
+        !srv.emit_output_done(out_ov, 999),
+        "65th ordinary event enters overflow on shell session",
+    )?;
+    let ov_shell_evt = ShellEvent::ViewReady {
+        view_id: 77,
+        session_id: 2,
+    };
+    check_true(
+        srv.emit_shell_event(mgr, ov_shell_evt),
+        "emit reserved shell v2 event during overflow",
+    )?;
+    let mut saw_shell_reserved = false;
+    while let Some(raw) = srv.pop_event() {
+        if let Ok((obj, Event::Shell(ev))) =
+            decode_iface_event_ver(&raw, InterfaceId::ShellManager, 2)
+            && obj == mgr
+            && ev == ov_shell_evt
+        {
+            saw_shell_reserved = true;
+        }
+    }
+    check_true(
+        saw_shell_reserved,
+        "reserved shell v2 event delivered during overflow",
+    )?;
+
     // Positive + Negative: ShellSurface v1 keeps Shell-only SetPlacement and rejects v2 opcodes.
-    let surf_v1 = create_surface_ver(&mut srv, 5, 2)?;
-    let sh_v1 = id(6)?;
+    let surf_v1 = create_surface_ver(&mut srv, 6, 2)?;
+    let sh_v1 = id(7)?;
     let req_sh1 = encode(
         mgr,
         Message::Request(Request::Shell(ShellRequest::CreateShellSurface {
@@ -3010,6 +3354,24 @@ pub fn check_client_r30<S: ServerConformanceV2, C: ClientConformanceV2>() -> Res
         .build_bind(InterfaceId::ShellManager.number(), mgr1)
         .ok_or_else(|| "bind ShellManager v1".to_string())?;
     client_drive_call(&mut srv_v1, &mut client_v1, req_m1, 0, 0)?;
+    check_true(
+        client_v1
+            .build_shell_request(
+                mgr1,
+                ShellRequest::AddLogicalOutput {
+                    queued_before: client_v1.queued_sent(),
+                    x: 0,
+                    y: 0,
+                    width: 800,
+                    height: 480,
+                    transform: OutputTransform::Normal,
+                    scale_num: 1,
+                    scale_den: 1,
+                },
+            )
+            .is_none(),
+        "ShellManager v1 client refuses v2 AddLogicalOutput request",
+    )?;
     let v2_evt_on_v1 = encode(
         mgr1,
         Message::Event(Event::Shell(ShellEvent::ViewReady {

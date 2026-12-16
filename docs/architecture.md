@@ -2370,11 +2370,12 @@ Session:
   for `QuotaExceeded` (1 surfaces, 2 views, 3 buffers, 4 buffer bytes), and 0
   otherwise.
 - `Bind` creates the root object of an interface. In 0.1 (v1) only Seat can be
-  bound among core objects; release 0.2 (planned) adds `Clipboard` (13),
-  `Output` (14) and `FrameCredit` (15), while reserved interfaces (`7..=11` and
-  `17`) always reply `Unsupported`. The root objects of extensions are bound the
-  same way. Binding an offered interface that has no root object, such as
-  Buffer, gives `InvalidArgument`.
+  bound among core objects; `Session` v2 (`kosmo-proto`) adds `Clipboard` (13),
+  `Output` (14) and `FrameCredit` (15) (live server/client runtime handling
+  planned), while reserved interfaces (`7..=11` and `17`) always reply
+  `Unsupported`. The root objects of extensions are bound the same way. Binding
+  an offered interface that has no root object, such as Buffer, gives
+  `InvalidArgument`.
 - `Ping` serials strictly increase within a session, and a `Pong` must answer a
   serial that was sent and not yet answered, or it is a state violation. The
   protocol gives only this mechanism: when the server probes, how long it waits
@@ -2445,10 +2446,11 @@ AppView:
   the size changes. The size is a hint that the client commits to; a buffer of
   another size is composed as [private
   copies](#buffer-sealing-and-private-copies) describe and is no protocol error.
-  There is no acknowledgement in `AppView` v1; `AppView` v2 (planned for 0.2)
-  adds `Configure` v2 `serial` and `AckConfigure { serial }` together with
-  `Dialog` support. In the first release, whose
-  policy shows applications full screen, the size changes only with the output.
+  There is no acknowledgement in `AppView` v1; `AppView` v2 (`kosmo-proto` wire
+  format implemented, live runtime handling planned) adds `Configure` v2
+  `serial` and `AckConfigure { serial }` together with `Dialog` support. In the
+  first release, whose policy shows applications full screen, the size changes
+  only with the output.
 - When a view is destroyed, focus falls back as the window policy decides.
 
 Seat and Keyboard:
@@ -2458,8 +2460,9 @@ Seat and Keyboard:
   keyboard-like input device service that the server holds; the protocol shows
   no devices and no device identities. A Seat has at most one Keyboard, and a
   second `GetKeyboard` is a state violation; destroying the Seat destroys its
-  Keyboard. `Seat` v1 has no capability events; `Seat` v2 (planned for 0.2)
-  adds `Capabilities { caps: u32 }`.
+  Keyboard. `Seat` v1 has no capability events; `Seat` v2 (`kosmo-proto` wire
+  format implemented, live runtime handling planned) adds
+  `Capabilities { caps: u32 }`.
 - A Keyboard sends no events after its `Destroy` or the destruction of its Seat.
   If focus is on one of the session's views when the Keyboard is created, the
   server sends `Enter` at once.
@@ -2498,9 +2501,9 @@ Seat and Keyboard:
   text fields. Key maps for Linux programs are a task of the compatibility
   service.
 - `Keyboard` v1 and `Surface` v1 have no trace number in `Key` or `Commit`.
-  Release 0.2 (planned) appends `trace: u64` to `Keyboard.Key` v2 and
-  `Surface.Commit` v2 as a compatible revision, pairing with
-  `PresentationFeedback` (16).
+  `kosmo-proto` compatibly appends `trace: u64` to `Keyboard.Key` v2 and
+  `Surface.Commit` v2, pairing with `PresentationFeedback` (16) (live
+  server/client runtime wiring planned).
 - A client drops events whose epoch differs from `Welcome.epoch` and events of
   objects or surfaces that it has destroyed. After `Overflow` it treats every
   key as released and focus as left until the next `Enter`.
@@ -2582,9 +2585,10 @@ only from calls, and a client always learns them synchronously.
    level. Each count has a bound in the message definition, and the decoder
    compares the count with it before it computes the length, so the length
    cannot overflow. In 0.1 (v1), v0 has two segments, the damage of `Commit` and
-   the interface table of `Welcome`, and no byte strings or strings; release 0.2
-   (planned) adds bounded UTF-8 string and byte-string segments for `Clipboard`
-   (13).
+   the interface table of `Welcome`, and no byte strings or strings;
+   `kosmo-proto` adds bounded UTF-8 string and byte-string segments for
+   `Clipboard` (13) and the reserved text-input/IME wire skeletons (live
+   server/client runtime handling planned).
 4. **One encoding.** Reading every argument of the definition from the start
    must end exactly at the end of the frame: ending early is `Truncated`, bytes
    left over are `TooLong`, and so is a count above its bound. Padding and the
@@ -2629,8 +2633,9 @@ only from calls, and a client always learns them synchronously.
   session on any decoding failure. Extension messages decode by the same rules.
 - `kosmo-proto` depends only on `kosmo-types`, has no external dependency, is
   `no_std` with `alloc` and `#![forbid(unsafe_code)]`, and is fuzz tested. The
-  bounds of its contract are the length `MAX_FRAME`, the bound of each segment's
-  count and one level of nesting.
+  bounds of its contract are the frame length (`MAX_FRAME` on `Session` v1 and
+  `MAX_FRAME_V2` on `Session` v2+), the bound of each segment's count and one
+  level of nesting.
 
 #### Version negotiation
 
@@ -2700,10 +2705,14 @@ higher than `Welcome` lists, because the server checks it.
 6. **Event queue.** The event queue is a first-in, first-out ring of `C_E + R`
    frames. Ordinary events (`Enter`, `Leave`, `Key`, `Configure`, `Ping`) are
    put only while fewer than `C_E` are queued; events that must arrive
-   (`Released`, `Overflow`, `Violation`) may use all `C_E + R`. `R` is
-   `B_max + 2`: `B_max` is the session's quota of buffers, each with at most one
-   `Released` that the client has not taken, and 2 counts one `Overflow` and one
-   `Violation`. This needs the server to see the event queue's read position,
+   (`Released`, `Overflow`, `Violation`, plus `Session.Lost`,
+   `Clipboard.SnapshotData`, and—on privileged shell sessions—the 9
+   must-deliver shell-extension events) may use all `C_E + R`. Baseline `R` is
+   `B_max + 2` (`B_max` is the session's quota of buffers, each with at most
+   one untaken `Released`, and 2 counts one `Overflow` and one `Violation`),
+   extended for `Session` v2 (`Session.Lost`, `Clipboard.SnapshotData`) and
+   privileged shell sessions' must-deliver extension events. This needs the
+   server to see the event queue's read position,
    and a request that the client sends after taking an event must show that
    taking when the server reads the request.
 7. **Full request queue.** The request queue holds `C_R` frames. When it is
@@ -2841,7 +2850,7 @@ shell-extension rows (status "shell extension v0 (provisional)") are:
 | Buffer | 2 | `wl_buffer`, through `wl_shm` or dma-buf | Exactly one `Released` for each commit, while a Wayland compositor may read the pixels at any time after a commit until it releases the buffer; formats map to DRM fourcc codes | Medium |
 | Surface | 3 | `wl_surface` | Content and damage come in one `Commit` with a sequence number, where Wayland has separate attach, damage and commit requests | Low |
 | AppView | 4 | `xdg_toplevel` | Position and size come only from the window policy; no configuration acknowledgement in the first release | Low |
-| Seat | 5 | `wl_seat` | One logical seat per session; `Seat` v1 reports no capabilities (`Seat` v2, planned for 0.2, adds `Capabilities`) | Medium |
+| Seat | 5 | `wl_seat` | One logical seat per session; `Seat` v1 reports no capabilities while `Seat` v2 adds `Capabilities` (setting only the `KEYBOARD` bit in 0.2; live server/client runtime planned) | Medium |
 | Keyboard | 6 | `wl_keyboard` | The server delivers the physical usage and the key meaning and sends no key map, and it produces repeats itself; a compatibility service generates XKB key maps for Linux programs | Medium |
 | ShellManager | 0x0100 (256) | `zwlr_layer_shell_v1` and `ext-foreign-toplevel-list-v1` | Offered only to the singleton privileged shell session; combines shell-surface creation, view-lifecycle notifications, activation requests, and foreground stop forwarding over reserved event slots without exposing raw peer credentials | Medium |
 | ShellSurface | 0x0101 (257) | `zwlr_layer_surface_v1` | v1 `SetPlacement` permits `Shell` only, while v2 `SetLayer` and `SetPlacement` v2 permit `Background`, `Shell`, or `Overlay` and reject `Application` and `Trusted` with `PermissionDenied` without closing the session, alongside `SetVisible` and reserved `Configure` events | Low |
