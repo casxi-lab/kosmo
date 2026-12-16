@@ -258,6 +258,52 @@ The step-mode `kosmo-server-headless` binary accepts `--trusted-bar <h>` and
 plus test-only control commands `CMD_SET_POLICY` (`9`) and
 `CMD_READ_BACK_STRIP` (`10`) alongside `CMD_STEP`–`CMD_PING_SESSION`.
 
+## Frame scheduling and presentation feedback
+
+`kosmo-server` schedules per-output compositing from the server's injected
+monotonic clock (`ServerHost::now()`) across three synchronization-source modes:
+
+- **Vblank-paced:** aligns compositing to `DisplayEvent::Vblank` timestamps.
+- **Completion-paced:** triggers the next output budget after
+  `DisplayEvent::Completed` on panels without hardware vblank interrupts.
+- **Timer-paced:** falls back to deterministic deadline timers derived from
+  `OutputInfo::refresh_mhz` (or a configurable fallback interval) when neither
+  vblank nor completion pacing drives the output.
+
+Per-client pacing is bounded by `MAX_FRAME_CREDITS = 2` via the `FrameCredit`
+object: clients receive frame credits with target presentation hints,
+zero-credit backpressure rejects excess non-urgent commits cleanly with
+`BufferReleased` and `PresentationFeedback.Discarded` (after validating surface
+role, strictly increasing `commit_seq`, and buffer writability so protocol
+violations are never swallowed), and commits carrying a live routed-input
+`trace: u64` pass the urgent input-response lane without waiting for a spare
+credit.
+
+Every accepted commit resolves to exactly one `PresentationFeedback` outcome
+(`Presented` or `Discarded`) with the server's monotonic timestamp, `commit_seq`,
+`trace: u64`, and host-safe hardware flags (`0` on host backends where hardware
+vblank/scanout facts are unavailable). Unread superseded commits,
+output-unmapped commits, `HolderLost` / `NotHolder` / `StaleHandle` failures,
+and surface destruction resolve deterministically to `Discarded`; outbound
+queue overflow records `TraceOutcome::OverflowDropped` in the bounded trace
+ring without blocking the event loop.
+
+## Server trace points
+
+The server records a bounded ring of monotonic trace records (`SERVER_TRACE_POINTS`
+in `display/server/src/frame_schedule.rs`) at three stable trace points so
+input-to-photon latency can be correlated end to end across driver identifiers
+and the client's `trace: u64`:
+
+| Trace point | Clock | Correlation key | Stage / trace field |
+| --- | --- | --- | --- |
+| `server.input_route` | `ServerHost::now() (MonoTime; host virtual clock in tests, device monotonic clock on target)` | `input_device_index + InputRecord.time (driver input timestamp) + session_id + surface_id + focus_gen` | `Input routing and key delivery; allocates non-zero monotonic trace: u64 on Keyboard.Key v2` |
+| `server.composite_submit` | `ServerHost::now() (MonoTime)` | `display_index + OutputId + CommitId (returned by DisplayDevice::commit) + session_id + surface_id + commit_seq` | `Compositing latch and DisplayDevice::commit submission; carries trace: u64 from Surface.Commit v2 (0 when not input-triggered)` |
+| `server.presentation_feedback` | `DisplayEvent::Completed.time (MonoTime; software-origin only on host) or ServerHost::now() on Discarded` | `display_index + OutputId + CommitId (matched from DisplayEvent::Completed.commit, or None when discarded pre-commit) + session_id + surface_id + commit_seq` | `Presentation completion or discard feedback emission; emits same trace: u64 on PresentationFeedback.Presented or PresentationFeedback.Discarded` |
+
+`display/server/tests/d3_loop_and_handover.rs` (`server_trace_points_table_matches_docs_one_to_one`)
+parses the table above and verifies a 1-to-1 match against `SERVER_TRACE_POINTS`.
+
 ## Limits
 
 - The server end of the host Unix-socket and shared-memory transport and the
@@ -357,3 +403,19 @@ Tests live in `display/server/src/` (unit tests), `display/server/tests/`
    - Tests: `display/server-headless/tests/quota_and_flood.rs` and
      `display/server-headless/src/host_mmap.rs`:
      `killed_client_unmaps_shared_memory_and_closes_host_connection`.
+10. **Frame scheduling, presentation feedback, and server trace points:**
+    - Vblank-, completion-, and timer-paced output scheduling runs
+      deterministically on the injected server clock (byte-identical across
+      repeated runs), bounds per-client frame credits (`MAX_FRAME_CREDITS = 2`)
+      while preserving protocol-violation checks (`NoRole`, `seq <= last_seq`,
+      non-writable buffer) ahead of zero-credit backpressure, resolves every
+      commit to exactly one `Presented` or `Discarded` feedback with host-safe
+      hardware flags, propagates `trace: u64` losslessly across all three
+      trace points in order, and matches the [server trace points](#server-trace-points)
+      table 1-to-1 against `SERVER_TRACE_POINTS`. Tests:
+      `display/server-headless/tests/frame_scheduling_and_presentation.rs`
+      (`deterministic_dual_run_byte_identical_across_all_three_sync_sources`,
+      `frame_credit_bounds_saturate_at_cap_and_reject_zero_credit_backpressure`,
+      `trace_chain_lossless_ordered_correlated_and_default_off_bounded_ring`),
+      `display/server/src/session.rs` (`zero_credit_backpressure_does_not_swallow_seq_or_role_violations`),
+      `display/server/tests/d3_loop_and_handover.rs` (`server_trace_points_table_matches_docs_one_to_one`).

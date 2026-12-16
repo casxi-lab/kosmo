@@ -257,7 +257,12 @@ impl<A: App> Shell<A> {
     /// stale timestamp. Before the first round it is `MonoTime::ZERO`, so the
     /// first round runs at once and builds the view.
     pub fn next_deadline(&self) -> Option<MonoTime> {
-        self.next_deadline
+        match (self.next_deadline, self.frame_clock.next_deadline()) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        }
     }
 
     /// The size of the surface's latest `Configure`, or `None` before one.
@@ -468,6 +473,9 @@ impl<A: App> Shell<A> {
             on_frame_ticks(&mut self.app, &self.frame_ticks);
         }
         let mut round = self.runtime.round(&mut self.app, input);
+        if !self.frame_ticks.is_empty() {
+            round.mark_view_dirty();
+        }
         self.receipts = execute(&mut self.port, round.take_effects());
         // The fonts exist once `start` has returned.
         let output = match self.fonts.as_mut() {
@@ -492,12 +500,7 @@ impl<A: App> Shell<A> {
             Ok(0)
         };
         self.next_deadline = if self.receipts.is_empty() {
-            match (output.next_deadline, self.frame_clock.next_deadline()) {
-                (Some(a), Some(b)) => Some(a.min(b)),
-                (Some(a), None) => Some(a),
-                (None, Some(b)) => Some(b),
-                (None, None) => None,
-            }
+            output.next_deadline
         } else {
             Some(time)
         };
@@ -531,6 +534,8 @@ impl<A: App> Shell<A> {
         let mut requested = 0_usize;
         for surface in targets {
             if self.frame_clock.begin_frame_request(surface) {
+                #[cfg(feature = "call-probes")]
+                kosmo_testkit::probe!("kosmo-ui::request_frame");
                 match platform.request_frame(surface) {
                     Ok(()) => {
                         requested = requested.saturating_add(1);
@@ -783,6 +788,13 @@ pub struct ExitStatus {
     pub reason: ExitReason,
     /// What `shutdown` returned.
     pub shutdown: Result<(), PlatformError>,
+}
+
+impl ExitStatus {
+    /// Constructs an [`ExitStatus`] from its stop reason and platform shutdown result.
+    pub const fn new(reason: ExitReason, shutdown: Result<(), PlatformError>) -> Self {
+        Self { reason, shutdown }
+    }
 }
 
 /// Runs `app` with its execution port `port` on `platform`, creating its main

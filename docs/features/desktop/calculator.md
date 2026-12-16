@@ -138,6 +138,7 @@ of `kosmo-calc`:
 | The flex column, the window | `Role::Window` | `Calculator`, `WINDOW_NAME` | None |
 | The input line, a formula editing control | `Role::TextInput` | `Input`, `INPUT_NAME` | The line, with `□` for each hole |
 | The result view | `Role::Status` | `Result`, `RESULT_NAME` | The result that it shows; none when it is empty |
+| The running-job progress indicator (shown only when animated ticks run for an active job) | `Role::ProgressIndicator` | `Calculating`, `PROGRESS_NAME` | None |
 | The history scroll viewport | `Role::ScrollView` | `History scroll`, `HISTORY_SCROLL_NAME` | None |
 | The history grid | `Role::Grid` | `History`, `HISTORY_NAME` | None |
 | An entry of the history grid, a list item | `Role::ListItem` | Its text | None |
@@ -527,3 +528,15 @@ subprocess startup and shutdown timeouts.
     reaches all nine framework call probes including `kosmo-ui::grid`. Test:
     `tests/grid_call_relations.rs`:
     `calculator_history_grid_reaches_grid_probe_and_exposes_scrollable_grid`.
+18. Submitting a running job through `CalcProgressAnimation`,
+    `step_animated_round`, and `run_animated` (wired into `kosmo calc` and
+    `kosmo calc --display <path>` in `desktop/kosmo/src/calculator.rs`)
+    activates the framework `FrameClock`, renders
+    `ProgressIndicator::indeterminate` (`Role::ProgressIndicator`, named
+    `PROGRESS_NAME`), advances its phase deterministically on virtual-clock
+    frame hints, removes the indicator and returns `FrameClock` to zero-frame
+    idle immediately on job completion or cancellation, and reaches the
+    framework frame-scheduling call probes (`kosmo-ui::frame_clock` and
+    `kosmo-ui::request_frame`). Tests: `tests/frame_clock_call_relations.rs`:
+    `calculator_running_job_drives_progress_indicator_via_frame_clock_and_returns_idle`;
+    in `desktop/kosmo`, `calculator::tests::calculator_display_entrypoint_drives_progress_indicator_and_returns_idle`.

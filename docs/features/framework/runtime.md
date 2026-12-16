@@ -1481,3 +1481,22 @@ wall clock.
     `vm_surface_closed_focus_and_redraw_cleanup`,
     `app_dialog_never_stacks_above_system_overlay`,
     `destroy_surface_drives_runtime_cleanup_atomically_and_never_returns_focus_to_destroyed_parent`.
+31. Unified frame scheduling (`FrameClock`, `AnimationSpec`, `FrameTick`,
+    `FrameDecision`, and `Shell::step_frame_round`) produces zero
+    frame requests and zero frames when idle, advances animations strictly on
+    injected `MonoTime` (byte-identical across repeated runs), coalesces
+    multiple animations and pending frame requests on a surface into a single
+    `Presenter::request_frame` and a single `present` per tick, throttles by
+    skipping intermediate ticks on `PresentationOutcome::Discarded` or target
+    overruns and recovers after consecutive on-time frames, falls back cleanly
+    to unpaced virtual-clock deadlines when `Presenter::request_frame` returns
+    `PlatformError::Unsupported` (such as on v1 peers), preserves byte-identical
+    pixels (zero tolerance) between multi-step partial-damage retained redraws
+    and fresh full-frame redraws, and records `kosmo-ui::frame_clock` and
+    `kosmo-ui::request_frame` only when `call-probes` is enabled and animations
+    are active. Tests: `framework/ui/src/frame_clock.rs`,
+    `framework/ui/src/shell/tests.rs`,
+    `framework/backend-headless/tests/shell.rs`,
+    `framework/backend-display/tests/conformance.rs`,
+    `framework/sdk/tests/frame_clock_dual_backend.rs`, and
+    `framework/sdk/tests/client_frame_scheduling.rs`.
