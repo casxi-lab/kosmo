@@ -1,4 +1,5 @@
-//! The 18 numbered conformance requirements of display protocol v0.
+//! The 30 numbered conformance requirements of display protocol v0
+//! (`1..=18` baseline core v1 and `19..=30` compatible v2 and shell-v2 additions).
 
 use kosmo_proto::InterfaceId;
 
@@ -25,12 +26,12 @@ impl ConformanceSide {
     }
 }
 
-/// Metadata for a single numbered protocol conformance requirement (`1..=18`).
+/// Metadata for a single numbered protocol conformance requirement (`1..=30`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Requirement {
-    /// 1-based requirement number (`1..=18`).
+    /// 1-based requirement number (`1..=30`).
     pub number: u8,
-    /// Core protocol object interface that owns this requirement.
+    /// Protocol object interface that owns this requirement.
     pub object: InterfaceId,
     /// Which protocol peer(s) must pass this requirement.
     pub side: ConformanceSide,
@@ -38,11 +39,14 @@ pub struct Requirement {
     pub title: &'static str,
 }
 
-/// Total number of numbered conformance requirements in v0.
-pub const REQUIREMENT_COUNT: usize = 18;
+/// Number of baseline v1 conformance requirements (`1..=18`).
+pub const BASE_REQUIREMENT_COUNT: usize = 18;
 
-/// All 18 numbered conformance requirements grouped by the 6 core objects
-/// (`Session` 5, `Buffer` 3, `Surface` 3, `AppView` 2, `Seat` 2, `Keyboard` 3).
+/// Total number of numbered conformance requirements in v0 (`1..=30`).
+pub const REQUIREMENT_COUNT: usize = 30;
+
+/// All 30 numbered conformance requirements (`1..=18` baseline core v1 plus
+/// `19..=30` compatible v2 core and privileged shell-extension v2 requirements).
 pub const REQUIREMENTS: &[Requirement] = &[
     Requirement {
         number: 1,
@@ -152,9 +156,81 @@ pub const REQUIREMENTS: &[Requirement] = &[
         side: ConformanceSide::Both,
         title: "Ordinary event queue overflow (C_E = 64), reserved Overflow, and recovery",
     },
+    Requirement {
+        number: 19,
+        object: InterfaceId::Session,
+        side: ConformanceSide::Both,
+        title: "Session v2 frame limit (8192 B vs v1 512 B) and reserved Session.Lost",
+    },
+    Requirement {
+        number: 20,
+        object: InterfaceId::Session,
+        side: ConformanceSide::Server,
+        title: "Reserved slots (7..=11, 17) omitted from Welcome and rejected with Unsupported on Bind",
+    },
+    Requirement {
+        number: 21,
+        object: InterfaceId::Popup,
+        side: ConformanceSide::Both,
+        title: "Popup anchored creation, Reposition/Configure/Dismissed, and Destroy RoleLost",
+    },
+    Requirement {
+        number: 22,
+        object: InterfaceId::Clipboard,
+        side: ConformanceSide::Both,
+        title: "Clipboard singleton eager snapshot SetSnapshot, ReadSnapshot, OfferAvailable, and Clear",
+    },
+    Requirement {
+        number: 23,
+        object: InterfaceId::Output,
+        side: ConformanceSide::Both,
+        title: "Output logical Geometry, ModeChanged, Removed, Done, and post-Destroy silence",
+    },
+    Requirement {
+        number: 24,
+        object: InterfaceId::FrameCredit,
+        side: ConformanceSide::Both,
+        title: "FrameCredit creation via Surface.RequestFrame or Bind, monotonic Credit, and Destroy",
+    },
+    Requirement {
+        number: 25,
+        object: InterfaceId::PresentationFeedback,
+        side: ConformanceSide::Both,
+        title: "PresentationFeedback one-shot Presented/Discarded delivery and object retirement",
+    },
+    Requirement {
+        number: 26,
+        object: InterfaceId::AppView,
+        side: ConformanceSide::Both,
+        title: "Session.CreateDialog (AppView v2), 20-byte Configure v2 with serial, and AckConfigure",
+    },
+    Requirement {
+        number: 27,
+        object: InterfaceId::Surface,
+        side: ConformanceSide::Both,
+        title: "Surface.Commit v2 and Keyboard.Key v2 trace field with strict v1/v2 frame lengths",
+    },
+    Requirement {
+        number: 28,
+        object: InterfaceId::Seat,
+        side: ConformanceSide::Both,
+        title: "Seat v2 Capabilities delivery with reserved-bit rejection and absence on Seat v1",
+    },
+    Requirement {
+        number: 29,
+        object: InterfaceId::Keyboard,
+        side: ConformanceSide::Both,
+        title: "Keyboard v2 NamedKey 10..=13 and v1 degradation preserving HidUsage",
+    },
+    Requirement {
+        number: 30,
+        object: InterfaceId::ShellManager,
+        side: ConformanceSide::Both,
+        title: "Privileged shell extension v2 messages, singleton shell role, and v2 layer policy",
+    },
 ];
 
-/// Looks up a numbered requirement (`1..=18`).
+/// Looks up a numbered requirement (`1..=30`).
 pub fn requirement(number: u8) -> Option<&'static Requirement> {
     let idx = usize::from(number).checked_sub(1)?;
     REQUIREMENTS.get(idx)

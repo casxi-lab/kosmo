@@ -9,7 +9,7 @@ use crate::requirements::{ConformanceSide, requirement};
 /// A failed conformance check for a numbered requirement.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Failure {
-    /// 1-based requirement number (`1..=18`).
+    /// 1-based requirement number (`1..=30`).
     pub requirement: u8,
     /// Human-readable description of what differed from the protocol contract.
     pub reason: String,
@@ -29,9 +29,9 @@ impl fmt::Display for Failure {
 /// Outcome of checking one requirement on a conformance target.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RequirementReport {
-    /// 1-based requirement number (`1..=18`).
+    /// 1-based requirement number (`1..=30`).
     pub number: u8,
-    /// Owning core object interface.
+    /// Owning protocol object interface.
     pub object: InterfaceId,
     /// Peer side(s) covered by this requirement.
     pub side: ConformanceSide,

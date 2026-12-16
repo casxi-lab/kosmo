@@ -2234,26 +2234,32 @@ is an interface with a `u16` number:
 | 5 | Seat | The logical seat (extended in v2 with `Capabilities`) |
 | 6 | Keyboard | The key events of the seat (extended in v2 with `trace` and scroll `NamedKey` entries) |
 
-Release 0.2 adds six core interfaces compatibly (planned, assigned once from 12
-in order, with zero incompatible revisions to 0.1's `1..=6` wire format):
+Release 0.2 adds six core interfaces compatibly in `kosmo-proto` (assigned once
+from 12 in order, with zero incompatible revisions to 0.1's `1..=6` wire format;
+wire codec, session validator, fuzz coverage, and loopback conformance checks
+are implemented, while live `kosmo-server` and `kosmo-client` runtime semantics
+remain planned):
 
 | Number | Object | Status (0.2) | What it is |
 | --- | --- | --- | --- |
-| 12 | Popup | v0 (provisional, planned) | Anchored transient pop-up role bound to a parent surface |
-| 13 | Clipboard | v0 (provisional, planned) | Single-object eager immutable snapshot clipboard (no delayed-pull `DataSource`/`DataOffer` pair) |
-| 14 | Output | v0 (provisional, planned) | Logical output geometry and mode notifications (exposes no hardware DRM/HVS details) |
-| 15 | FrameCredit | v0 (provisional, planned) | Per-surface frame pacing credit object |
-| 16 | PresentationFeedback | v0 (provisional, planned) | Per-commit one-shot presentation outcome object |
-| 17 | Capture | reserved (planned) | Reserved capture slot: never listed in `Welcome` in 0.2, `Session.Bind(17)` always replies `Unsupported` while keeping the session alive, and release builds keep zero grantable capture roles and zero real capture entrypoints (real capture comes in 0.8) |
+| 12 | Popup | v0 (provisional; runtime planned) | Anchored transient pop-up role bound to a parent surface |
+| 13 | Clipboard | v0 (provisional; runtime planned) | Single-object eager immutable snapshot clipboard (no delayed-pull `DataSource`/`DataOffer` pair) |
+| 14 | Output | v0 (provisional; runtime planned) | Logical output geometry and mode notifications (exposes no hardware DRM/HVS details) |
+| 15 | FrameCredit | v0 (provisional; runtime planned) | Per-surface frame pacing credit object |
+| 16 | PresentationFeedback | v0 (provisional; runtime planned) | Per-commit one-shot presentation outcome object |
+| 17 | Capture | reserved | Reserved capture slot: never listed in `Welcome` in 0.2, `Session.Bind(17)` always replies `Unsupported` while keeping the session alive, and release builds keep zero grantable capture roles and zero real capture entrypoints (real capture comes in 0.8) |
 
 - Numbers 7 to 11 are reserved for `EmbeddedView`, `Pointer`, `Touch`,
-  `TextInput` and `ImeSession`. In 0.1 `kosmo-proto` defines no type or message
-  for them; release 0.2 (planned) adds their reserved message skeletons (with
-  codec and fuzz coverage) and their `"reserved"` rows in the
-  [Wayland table](#wayland-table), while keeping them out of `Welcome` and
-  returning `Unsupported` on `Bind` without closing the session. Seat gains
-  `Capabilities` in v2 (setting only the keyboard bit in 0.2; pointer and touch
-  activate in 0.8, text input and IME in 0.5).
+  `TextInput` and `ImeSession`. `kosmo-proto` defines their 28 reserved wire
+  skeleton messages (with codec and deterministic fuzz coverage) and
+  [the protocol specification](features/display/proto.md) lists their
+  `"reserved"` rows in the 19-row [Wayland table](#wayland-table)
+  (`InterfaceId::ALL_V0`, keeping `InterfaceId::ALL` at 6 baseline core
+  interfaces and `InterfaceId::ALL_DEFINED` at 8 baseline v1 interfaces), while
+  keeping them out of `Welcome` and returning `Unsupported` on `Bind` without
+  closing the session. Seat gains `Capabilities` in v2 (setting only the
+  keyboard bit in 0.2; pointer and touch activate in 0.8, text input and IME in
+  0.5).
 - Application dialogs (`Dialog`, with optional parent and modality) live on
   `AppView` v2 (interface 4) rather than occupying a separate interface number.
   Objects added after 0.2 take numbers from 18 in the order they are added.
@@ -2309,26 +2315,29 @@ may use the reserved part of the event queue.
 | Keyboard | `Overflow` | Server to client | Event, reserved | None |
 | Keyboard | `Destroy` | Client to server | Queued | None |
 
-Planned 0.2 compatible additions (zero incompatible revisions: `PROTOCOL_MAJOR`
-stays 0, every v1 message above, all 15 wire error codes, `Session` v1
-`MAX_FRAME = 512` and `Keyboard` v1 `MAX_KEYBOARD_V1_NAMED_KEY = 9` stay
-byte-for-byte unchanged so a 0.1 peer negotiates the 0.1 session shape; all 0.2
-wire definitions live in `kosmo-proto`, which stays provisional with zero
-external dependencies and unchanged bounded-decoding and fuzz limits):
+Compatible 0.2 wire additions (implemented in `kosmo-proto` and verified by
+loopback conformance in `kosmo-proto-conformance`, with live server/client
+runtime handling remaining planned; zero incompatible revisions:
+`PROTOCOL_MAJOR` stays 0, every v1 message above, all 15 wire error codes,
+`Session` v1 `MAX_FRAME = 512` and `Keyboard` v1 `MAX_KEYBOARD_V1_NAMED_KEY = 9`
+stay byte-for-byte unchanged so a 0.1 peer negotiates the 0.1 session shape;
+`kosmo-proto` stays provisional with zero external dependencies, unchanged
+bounded-decoding and fuzz limits, and bounded inline message sizes
+`Request <= 5_120` bytes and `Event <= 4_352` bytes):
 
 | Object | Version / status | Message | Direction | Path | Arguments / wire behavior |
 | --- | --- | --- | --- | --- | --- |
 | Session | v2 | `CreatePopup` | Client to server | Call | `new_id`, `version`, `surface`, `parent`, anchor rect and size |
-| Session | v2 | `CreateDialog` / `CreateAppView` v2 | Client to server | Call | Extends view creation with `Dialog` role parameters (`parent`, `modal`) on `AppView` v2 |
-| Session | v2 | `Lost` | Server to client | Event, reserved | `epoch: u64`; signals session loss/reconnection epoch (the server compares `epoch` by equality only, never `+1`); `Session` v2 also raises `MAX_FRAME_V2 = 8_192` bytes |
+| Session | v2 | `CreateDialog` | Client to server | Call | Creates `AppView` v2 (`version >= 2`) with `Dialog` role parameters (`parent`, `modal`) |
+| Session | v2 | `Lost` | Server to client | Event, reserved | `epoch: u64` (`!= 0`); signals session loss/reconnection epoch (the server compares `epoch` by equality only, never `+1`); `Session` v2 also raises `MAX_FRAME_V2 = 8_192` bytes |
 | Surface | v2 | `Commit` v2 | Client to server | Queued | Appends `trace: u64` to v1 arguments (`Surface` v1 omits `trace`) |
-| Surface | v2 | `RequestFrame` | Client to server | Call / Queued | Requests pacing through `FrameCredit` (15) / `PresentationFeedback` (16) |
-| AppView | v2 | `Configure` v2 | Server to client | Event | Appends `serial` to `width`, `height` |
+| Surface | v2 | `RequestFrame` / `RequestFeedback` | Client to server | Call | Creates `FrameCredit` (`15`) or one-shot `PresentationFeedback` (`16`) on a roled `Surface` v2 |
+| AppView | v2 | `Configure` v2 | Server to client | Event | Appends `serial` to `width`, `height` (20-byte frame) |
 | AppView | v2 | `AckConfigure` | Client to server | Queued | `serial` |
 | Seat | v2 | `Capabilities` | Server to client | Event | `caps: u32` (`KEYBOARD = 1`, `POINTER = 2`, `TOUCH = 4`; 0.2 sets only `KEYBOARD`) |
-| Keyboard | v2 | `Key` v2 | Server to client | Event | Appends `trace: u64` to v1 arguments (`Keyboard` v1 omits `trace`); `NamedKey` adds `UP = 10`, `DOWN = 11`, `PAGE_UP = 12`, `PAGE_DOWN = 13` (`MAX_KEYBOARD_V2_NAMED_KEY = 13`, degraded for v1 peers) |
+| Keyboard | v2 | `Key` v2 | Server to client | Event | Appends `trace: u64` to v1 arguments (`Keyboard` v1 omits `trace`, 64 B vs 72 B); `NamedKey` adds `UP = 10`, `DOWN = 11`, `PAGE_UP = 12`, `PAGE_DOWN = 13` (`MAX_KEYBOARD_V2_NAMED_KEY = 13`, degraded to `Char('\0')` preserving `HidUsage` for v1 peers) |
 | Popup (12) | v1 | `Reposition` / `Destroy` / `Configure` / `Dismissed` | Both | Call / Queued / Event | `Reposition` (Call), `Destroy` (Queued); events `Configure { x, y, width, height }` and `Dismissed` |
-| Clipboard (13) | v1 | `SetSnapshot` / `ReadSnapshot` / `Clear` / `Destroy` / `OfferAvailable` | Both | Call / Queued / Event | Bound via `Session.Bind(13)`; `SetSnapshot` (Call: `focus_surface`, `input_serial`, at most 8 MIME types of at most 64 bytes each, inline bounded payload segment up to `4_096` bytes), `ReadSnapshot` (Call: `focus_surface`, `input_serial`, `wanted_type`), `Clear` (Call), `Destroy` (Queued); event `OfferAvailable` (version and MIME-type list) |
+| Clipboard (13) | v1 | `SetSnapshot` / `ReadSnapshot` / `Clear` / `Destroy` / `OfferAvailable` / `SnapshotData` | Both | Call / Queued / Event | Bound via `Session.Bind(13)`; `SetSnapshot` (Call: `focus_surface`, `input_serial`, at most 8 MIME types of at most 64 bytes each, inline bounded payload segment up to `4_096` bytes), `ReadSnapshot` (Call: `focus_surface`, `input_serial`, `expected_version`, `wanted_type`; server enqueues reserved `SnapshotData` before `Reply(Ok)`), `Clear` (Call), `Destroy` (Queued); event `OfferAvailable` (version and MIME-type list) |
 | Output (14) | v1 | `Destroy` / `Geometry` / `ModeChanged` / `Removed` / `Done` | Both | Queued / Event | Bound via `Session.Bind(14)`; logical output updates only, no hardware DRM/HVS fields |
 | FrameCredit (15) | v1 | `Destroy` / `Credit` | Both | Queued / Event | Event `Credit { target_time, interval_ns }`; v1 peers receive no frame events |
 | PresentationFeedback (16) | v1 | `Destroy` / `Presented` / `Discarded` | Both | Queued / Event | One-shot per commit; events `Presented { commit_seq, time, trace }` and `Discarded { commit_seq, trace }` (no device-only hardware fields on hosts) |
@@ -2361,11 +2370,12 @@ Session:
   for `QuotaExceeded` (1 surfaces, 2 views, 3 buffers, 4 buffer bytes), and 0
   otherwise.
 - `Bind` creates the root object of an interface. In 0.1 (v1) only Seat can be
-  bound among core objects; release 0.2 (planned) adds `Clipboard` (13),
-  `Output` (14) and `FrameCredit` (15), while reserved interfaces (`7..=11` and
-  `17`) always reply `Unsupported`. The root objects of extensions are bound the
-  same way. Binding an offered interface that has no root object, such as
-  Buffer, gives `InvalidArgument`.
+  bound among core objects; `Session` v2 (`kosmo-proto`) adds `Clipboard` (13),
+  `Output` (14) and `FrameCredit` (15) (live server/client runtime handling
+  planned), while reserved interfaces (`7..=11` and `17`) always reply
+  `Unsupported`. The root objects of extensions are bound the same way. Binding
+  an offered interface that has no root object, such as Buffer, gives
+  `InvalidArgument`.
 - `Ping` serials strictly increase within a session, and a `Pong` must answer a
   serial that was sent and not yet answered, or it is a state violation. The
   protocol gives only this mechanism: when the server probes, how long it waits
@@ -2436,10 +2446,11 @@ AppView:
   the size changes. The size is a hint that the client commits to; a buffer of
   another size is composed as [private
   copies](#buffer-sealing-and-private-copies) describe and is no protocol error.
-  There is no acknowledgement in `AppView` v1; `AppView` v2 (planned for 0.2)
-  adds `Configure` v2 `serial` and `AckConfigure { serial }` together with
-  `Dialog` support. In the first release, whose
-  policy shows applications full screen, the size changes only with the output.
+  There is no acknowledgement in `AppView` v1; `AppView` v2 (`kosmo-proto` wire
+  format implemented, live runtime handling planned) adds `Configure` v2
+  `serial` and `AckConfigure { serial }` together with `Dialog` support. In the
+  first release, whose policy shows applications full screen, the size changes
+  only with the output.
 - When a view is destroyed, focus falls back as the window policy decides.
 
 Seat and Keyboard:
@@ -2449,8 +2460,9 @@ Seat and Keyboard:
   keyboard-like input device service that the server holds; the protocol shows
   no devices and no device identities. A Seat has at most one Keyboard, and a
   second `GetKeyboard` is a state violation; destroying the Seat destroys its
-  Keyboard. `Seat` v1 has no capability events; `Seat` v2 (planned for 0.2)
-  adds `Capabilities { caps: u32 }`.
+  Keyboard. `Seat` v1 has no capability events; `Seat` v2 (`kosmo-proto` wire
+  format implemented, live runtime handling planned) adds
+  `Capabilities { caps: u32 }`.
 - A Keyboard sends no events after its `Destroy` or the destruction of its Seat.
   If focus is on one of the session's views when the Keyboard is created, the
   server sends `Enter` at once.
@@ -2489,9 +2501,9 @@ Seat and Keyboard:
   text fields. Key maps for Linux programs are a task of the compatibility
   service.
 - `Keyboard` v1 and `Surface` v1 have no trace number in `Key` or `Commit`.
-  Release 0.2 (planned) appends `trace: u64` to `Keyboard.Key` v2 and
-  `Surface.Commit` v2 as a compatible revision, pairing with
-  `PresentationFeedback` (16).
+  `kosmo-proto` compatibly appends `trace: u64` to `Keyboard.Key` v2 and
+  `Surface.Commit` v2, pairing with `PresentationFeedback` (16) (live
+  server/client runtime wiring planned).
 - A client drops events whose epoch differs from `Welcome.epoch` and events of
   objects or surfaces that it has destroyed. After `Overflow` it treats every
   key as released and focus as left until the next `Enter`.
@@ -2573,9 +2585,10 @@ only from calls, and a client always learns them synchronously.
    level. Each count has a bound in the message definition, and the decoder
    compares the count with it before it computes the length, so the length
    cannot overflow. In 0.1 (v1), v0 has two segments, the damage of `Commit` and
-   the interface table of `Welcome`, and no byte strings or strings; release 0.2
-   (planned) adds bounded UTF-8 string and byte-string segments for `Clipboard`
-   (13).
+   the interface table of `Welcome`, and no byte strings or strings;
+   `kosmo-proto` adds bounded UTF-8 string and byte-string segments for
+   `Clipboard` (13) and the reserved text-input/IME wire skeletons (live
+   server/client runtime handling planned).
 4. **One encoding.** Reading every argument of the definition from the start
    must end exactly at the end of the frame: ending early is `Truncated`, bytes
    left over are `TooLong`, and so is a count above its bound. Padding and the
@@ -2592,17 +2605,20 @@ only from calls, and a client always learns them synchronously.
    length.
 6. **Capabilities outside frames.** Memory objects never enter frames; the
    transport attaches them to calls.
-7. **Constants.** `kosmo-proto` has `MAX_FRAME = 512`, `MAX_DAMAGE = 16` and
-   `MAX_INTERFACES = 32` for `Session` v1; changing one is a revision of the
-   protocol. The longest v0 v1 messages are a full `Welcome`, 292 bytes, and a
-   full `Commit`, 280 bytes. `MAX_FRAME` grows only with a new Session version,
-   and a session uses the value of its Session object's version. Release 0.2
-   (planned) introduces `Session` v2 with `MAX_FRAME_V2 = 8_192` bytes while
+7. **Constants.** `kosmo-proto` has `MAX_FRAME = 512`, `MAX_DAMAGE = 16`,
+   `MAX_INTERFACES = 32`, and `MAX_SESSION_OBJECTS = 128` for `Session` v1;
+   changing one is a revision of the protocol. The longest v0 v1 messages are a
+   full `Welcome`, 292 bytes, and a full `Commit`, 280 bytes. `MAX_FRAME` grows
+   only with a new Session version, and a session uses the value of its Session
+   object's version. `Session` v2 introduces `MAX_FRAME_V2 = 8_192` bytes while
    keeping `Session` v1 strictly at `MAX_FRAME = 512` bytes, allowing
    `Clipboard` (13) to carry eager immutable snapshots inline as bounded
-   segments up to `MAX_CLIPBOARD_BYTES = 4_096` bytes (plus at most 8 MIME
-   type tags of at most 64 bytes each) with zero heap allocation and no
-   shared-memory clipboard path.
+   segments up to `MAX_CLIPBOARD_BYTES = 4_096` bytes (plus at most
+   `MAX_CLIPBOARD_TYPES = 8` MIME type tags of at most
+   `MAX_CLIPBOARD_TYPE_LEN = 64` bytes each, and `MAX_TEXT_INPUT_BYTES = 256`
+   for reserved text-input/IME skeletons) with zero heap allocation, bounded
+   inline message sizes (`Request <= 5_120` bytes and `Event <= 4_352` bytes),
+   and no shared-memory clipboard path.
 
 - The decoder's input is one frame and the session's object table, which maps
   identifiers to an interface and a version. It looks up the header's `object`,
@@ -2617,8 +2633,9 @@ only from calls, and a client always learns them synchronously.
   session on any decoding failure. Extension messages decode by the same rules.
 - `kosmo-proto` depends only on `kosmo-types`, has no external dependency, is
   `no_std` with `alloc` and `#![forbid(unsafe_code)]`, and is fuzz tested. The
-  bounds of its contract are the length `MAX_FRAME`, the bound of each segment's
-  count and one level of nesting.
+  bounds of its contract are the frame length (`MAX_FRAME` on `Session` v1 and
+  `MAX_FRAME_V2` on `Session` v2+), the bound of each segment's count and one
+  level of nesting.
 
 #### Version negotiation
 
@@ -2688,10 +2705,14 @@ higher than `Welcome` lists, because the server checks it.
 6. **Event queue.** The event queue is a first-in, first-out ring of `C_E + R`
    frames. Ordinary events (`Enter`, `Leave`, `Key`, `Configure`, `Ping`) are
    put only while fewer than `C_E` are queued; events that must arrive
-   (`Released`, `Overflow`, `Violation`) may use all `C_E + R`. `R` is
-   `B_max + 2`: `B_max` is the session's quota of buffers, each with at most one
-   `Released` that the client has not taken, and 2 counts one `Overflow` and one
-   `Violation`. This needs the server to see the event queue's read position,
+   (`Released`, `Overflow`, `Violation`, plus `Session.Lost`,
+   `Clipboard.SnapshotData`, and—on privileged shell sessions—the 9
+   must-deliver shell-extension events) may use all `C_E + R`. Baseline `R` is
+   `B_max + 2` (`B_max` is the session's quota of buffers, each with at most
+   one untaken `Released`, and 2 counts one `Overflow` and one `Violation`),
+   extended for `Session` v2 (`Session.Lost`, `Clipboard.SnapshotData`) and
+   privileged shell sessions' must-deliver extension events. This needs the
+   server to see the event queue's read position,
    and a request that the client sends after taking an event must show that
    taking when the server reads the request.
 7. **Full request queue.** The request queue holds `C_R` frames. When it is
@@ -2783,15 +2804,19 @@ session gets.
    its policy in `kosmo-wm`, and its client interface in `kosmo-client`; the
    shell uses it through `kosmo-sdk`.
 8. Its objects and messages are not counted among the core objects of v0.
-   Release 0.2 (planned) extends the existing two shell-extension interfaces to
-   v2 without adding new interface numbers (v1 remains byte-for-byte unchanged,
-   and shell-extension messages remain restricted to the singleton shell
-   session):
+   `kosmo-proto` and `kosmo-proto-conformance` extend the existing two
+   shell-extension interfaces to v2 without adding new interface numbers (v1
+   remains byte-for-byte unchanged, shell-extension messages remain restricted
+   to the singleton shell session, and live `kosmo-server`/`kosmo-wm`/`kosmo-client`
+   runtime wiring remains planned):
    - `ShellSurface` (`0x0101`) v2 adds `SetVisible` and `SetLayer`/`SetPlacement`
-     v2 (continuing to reject `Layer::Trusted` with `PermissionDenied`);
+     v2; v1 `SetPlacement` permits `Shell` only, while v2 `SetLayer` and
+     `SetPlacement` v2 permit `Background`, `Shell`, and `Overlay` and reject
+     `Application` and `Trusted` with `PermissionDenied` (`detail = 0x0101`);
    - `ShellManager` (`0x0100`) v2 adds `FocusView`, logical output requests
-     (`AddLogicalOutput`, `RemoveLogicalOutput`) and lifecycle/dialog events
-     (`ViewReady`, `ViewUnresponsive`, `ViewRecovered`, `AppDialogRequested`).
+     (`AddLogicalOutput`, `RemoveLogicalOutput`) and reserved lifecycle/dialog
+     events (`ViewReady`, `ViewUnresponsive`, `ViewRecovered`,
+     `AppDialogRequested`).
 
 #### Wayland table
 
@@ -2825,15 +2850,17 @@ shell-extension rows (status "shell extension v0 (provisional)") are:
 | Buffer | 2 | `wl_buffer`, through `wl_shm` or dma-buf | Exactly one `Released` for each commit, while a Wayland compositor may read the pixels at any time after a commit until it releases the buffer; formats map to DRM fourcc codes | Medium |
 | Surface | 3 | `wl_surface` | Content and damage come in one `Commit` with a sequence number, where Wayland has separate attach, damage and commit requests | Low |
 | AppView | 4 | `xdg_toplevel` | Position and size come only from the window policy; no configuration acknowledgement in the first release | Low |
-| Seat | 5 | `wl_seat` | One logical seat per session; `Seat` v1 reports no capabilities (`Seat` v2, planned for 0.2, adds `Capabilities`) | Medium |
+| Seat | 5 | `wl_seat` | One logical seat per session; `Seat` v1 reports no capabilities while `Seat` v2 adds `Capabilities` (setting only the `KEYBOARD` bit in 0.2; live server/client runtime planned) | Medium |
 | Keyboard | 6 | `wl_keyboard` | The server delivers the physical usage and the key meaning and sends no key map, and it produces repeats itself; a compatibility service generates XKB key maps for Linux programs | Medium |
 | ShellManager | 0x0100 (256) | `zwlr_layer_shell_v1` and `ext-foreign-toplevel-list-v1` | Offered only to the singleton privileged shell session; combines shell-surface creation, view-lifecycle notifications, activation requests, and foreground stop forwarding over reserved event slots without exposing raw peer credentials | Medium |
-| ShellSurface | 0x0101 (257) | `zwlr_layer_surface_v1` | Restricted to the `Shell` layer (rejecting `Trusted` and non-shell layers with `PermissionDenied` without closing the session), with explicit pixel-coordinate placement and reserved `Configure` events | Low |
+| ShellSurface | 0x0101 (257) | `zwlr_layer_surface_v1` | v1 `SetPlacement` permits `Shell` only, while v2 `SetLayer` and `SetPlacement` v2 permit `Background`, `Shell`, or `Overlay` and reject `Application` and `Trusted` with `PermissionDenied` without closing the session, alongside `SetVisible` and reserved `Configure` events | Low |
 
-Release 0.2 adds 11 planned rows (5 reserved interfaces `7..=11`, 5 active
-provisional core interfaces `12..=16`, and 1 reserved core interface `17`),
-bringing the complete table to 19 rows when written into `kosmo-proto` and
-[the protocol specification](features/display/proto.md) in the same commit:
+Protocol v0 also defines the 11 additional rows (5 reserved interfaces
+`7..=11`, 5 active provisional core interfaces `12..=16`, and 1 reserved core
+interface `17`), bringing the complete table in `kosmo-proto`
+(`InterfaceId::ALL_V0`) and
+[the protocol specification](features/display/proto.md) to 19 rows verified
+one-to-one by `kosmo-proto-conformance`:
 
 | Object | Number | Status (0.2) | Wayland | Difference | Difficulty |
 | --- | --- | --- | --- | --- | --- |

@@ -1,4 +1,5 @@
-//! Conformance check suites grouped by the 6 core protocol objects.
+//! Conformance check suites covering the 18 baseline v1 requirements and
+//! the 12 compatible v2 and shell-extension v2 requirements (`1..=30`).
 
 pub mod app_view;
 pub mod buffer;
@@ -6,6 +7,7 @@ pub mod keyboard;
 pub mod seat;
 pub mod session;
 pub mod surface;
+pub mod v2;
 
 use kosmo_proto::{
     CallError, Event, InterfaceId, MAX_FRAME, Message, ObjectId, ObjectTable, PROTOCOL_MAJOR,
@@ -14,9 +16,12 @@ use kosmo_proto::{
 };
 use kosmo_types::{Epoch, PixelFormat};
 
-use crate::harness::{ClientConformance, ClientOutcome, ServerConformance, ServerStep};
+use crate::harness::{
+    ClientConformance, ClientConformanceV2, ClientOutcome, ServerConformance, ServerConformanceV2,
+    ServerStep,
+};
 use crate::report::{ConformanceReport, Failure, RequirementReport};
-use crate::requirements::{REQUIREMENTS, requirement};
+use crate::requirements::{BASE_REQUIREMENT_COUNT, REQUIREMENTS, requirement};
 
 pub(crate) fn check_eq<T: PartialEq + core::fmt::Debug>(
     actual: T,
@@ -319,10 +324,10 @@ pub(crate) fn client_drive_call<S: ServerConformance, C: ClientConformance>(
     Ok(())
 }
 
-/// Runs all 17 server-side conformance requirements (`1..=16`, `18`) against `S`.
+/// Runs all 17 baseline server-side conformance requirements (`1..=16`, `18`) against `S`.
 pub fn run_server_conformance<S: ServerConformance>() -> ConformanceReport {
     let mut reports = Vec::new();
-    for req in REQUIREMENTS {
+    for req in REQUIREMENTS.iter().take(BASE_REQUIREMENT_COUNT) {
         if !req.side.includes_server() {
             continue;
         }
@@ -340,11 +345,11 @@ pub fn run_server_conformance<S: ServerConformance>() -> ConformanceReport {
     ConformanceReport { reports }
 }
 
-/// Runs all 13 client-side conformance requirements (`1..=5`, `7`, `10`, `12..=14`, `16..=18`)
+/// Runs all 13 baseline client-side conformance requirements (`1..=5`, `7`, `10`, `12..=14`, `16..=18`)
 /// against `C`, paired with `S` as the protocol peer.
 pub fn run_client_conformance<S: ServerConformance, C: ClientConformance>() -> ConformanceReport {
     let mut reports = Vec::new();
-    for req in REQUIREMENTS {
+    for req in REQUIREMENTS.iter().take(BASE_REQUIREMENT_COUNT) {
         if !req.side.includes_client() {
             continue;
         }
@@ -360,6 +365,107 @@ pub fn run_client_conformance<S: ServerConformance, C: ClientConformance>() -> C
         });
     }
     ConformanceReport { reports }
+}
+
+/// Runs all 12 v2 server-side conformance requirements (`19..=30`) against `S`.
+pub fn run_v2_server_conformance<S: ServerConformanceV2>() -> ConformanceReport {
+    let mut reports = Vec::new();
+    for req in REQUIREMENTS.iter().skip(BASE_REQUIREMENT_COUNT) {
+        if !req.side.includes_server() {
+            continue;
+        }
+        let outcome = run_single_server_v2::<S>(req.number).map_err(|reason| Failure {
+            requirement: req.number,
+            reason,
+        });
+        reports.push(RequirementReport {
+            number: req.number,
+            object: req.object,
+            side: req.side,
+            outcome,
+        });
+    }
+    ConformanceReport { reports }
+}
+
+/// Runs all 11 v2 client-side conformance requirements (`19`, `21..=30`) against `C`,
+/// paired with `S` as the protocol peer.
+pub fn run_v2_client_conformance<S: ServerConformanceV2, C: ClientConformanceV2>()
+-> ConformanceReport {
+    let mut reports = Vec::new();
+    for req in REQUIREMENTS.iter().skip(BASE_REQUIREMENT_COUNT) {
+        if !req.side.includes_client() {
+            continue;
+        }
+        let outcome = run_single_client_v2::<S, C>(req.number).map_err(|reason| Failure {
+            requirement: req.number,
+            reason,
+        });
+        reports.push(RequirementReport {
+            number: req.number,
+            object: req.object,
+            side: req.side,
+            outcome,
+        });
+    }
+    ConformanceReport { reports }
+}
+
+/// Runs all 29 server-side conformance requirements (`1..=16`, `18..=30`) against `S`.
+pub fn run_full_server_conformance<S: ServerConformanceV2>() -> ConformanceReport {
+    let mut base = run_server_conformance::<S>();
+    let mut ext = run_v2_server_conformance::<S>();
+    base.reports.append(&mut ext.reports);
+    base
+}
+
+/// Runs all 24 client-side conformance requirements (`1..=5`, `7`, `10`, `12..=14`, `16..=19`,
+/// `21..=30`) against `C`, paired with `S` as the protocol peer.
+pub fn run_full_client_conformance<S: ServerConformanceV2, C: ClientConformanceV2>()
+-> ConformanceReport {
+    let mut base = run_client_conformance::<S, C>();
+    let mut ext = run_v2_client_conformance::<S, C>();
+    base.reports.append(&mut ext.reports);
+    base
+}
+
+fn run_single_server_v2<S: ServerConformanceV2>(number: u8) -> Result<(), String> {
+    let _ = requirement(number).ok_or_else(|| format!("unknown requirement {number}"))?;
+    match number {
+        19 => v2::check_server_r19::<S>(),
+        20 => v2::check_server_r20::<S>(),
+        21 => v2::check_server_r21::<S>(),
+        22 => v2::check_server_r22::<S>(),
+        23 => v2::check_server_r23::<S>(),
+        24 => v2::check_server_r24::<S>(),
+        25 => v2::check_server_r25::<S>(),
+        26 => v2::check_server_r26::<S>(),
+        27 => v2::check_server_r27::<S>(),
+        28 => v2::check_server_r28::<S>(),
+        29 => v2::check_server_r29::<S>(),
+        30 => v2::check_server_r30::<S>(),
+        other => Err(format!("requirement {other} has no v2 server-side check")),
+    }
+}
+
+fn run_single_client_v2<S: ServerConformanceV2, C: ClientConformanceV2>(
+    number: u8,
+) -> Result<(), String> {
+    let _ = requirement(number).ok_or_else(|| format!("unknown requirement {number}"))?;
+    match number {
+        19 => v2::check_client_r19::<S, C>(),
+        21 => v2::check_client_r21::<S, C>(),
+        22 => v2::check_client_r22::<S, C>(),
+        23 => v2::check_client_r23::<S, C>(),
+        24 => v2::check_client_r24::<S, C>(),
+        25 => v2::check_client_r25::<S, C>(),
+        26 => v2::check_client_r26::<S, C>(),
+        27 => v2::check_client_r27::<S, C>(),
+        28 => v2::check_client_r28::<S, C>(),
+        29 => v2::check_client_r29::<S, C>(),
+        30 => v2::check_client_r30::<S, C>(),
+        other => Err(format!("requirement {other} has no v2 client-side check")),
+    }
 }
 
 fn run_single_server<S: ServerConformance>(number: u8) -> Result<(), String> {

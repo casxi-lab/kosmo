@@ -1,10 +1,11 @@
 //! Conformance suite skeleton and Wayland table verification for display protocol v0.
 //!
-//! This crate defines the 18 numbered protocol requirements ([`REQUIREMENTS`]),
-//! server and client conformance traits ([`ServerConformance`] and
-//! [`ClientConformance`]), per-object check runners ([`run_server_conformance`]
-//! and [`run_client_conformance`]), and in-memory loopback stubs
-//! ([`LoopbackServer`] and [`LoopbackClient`]) that verify all 18 requirements.
+//! This crate defines the 30 numbered protocol requirements ([`REQUIREMENTS`]:
+//! `1..=18` baseline core v1 and `19..=30` compatible v2 and shell-v2 additions),
+//! server and client conformance traits ([`ServerConformance`], [`ClientConformance`],
+//! [`ServerConformanceV2`], and [`ClientConformanceV2`]), per-object check runners,
+//! and in-memory loopback stubs ([`LoopbackServer`] and [`LoopbackClient`]) that
+//! verify all 30 requirements.
 
 #![forbid(unsafe_code)]
 
@@ -14,10 +15,17 @@ pub mod report;
 pub mod requirements;
 pub mod stub;
 
-pub use checks::{run_client_conformance, run_server_conformance};
-pub use harness::{ClientConformance, ClientOutcome, ServerConformance, ServerStep};
+pub use checks::{
+    run_client_conformance, run_full_client_conformance, run_full_server_conformance,
+    run_server_conformance, run_v2_client_conformance, run_v2_server_conformance,
+};
+pub use harness::{
+    ClientConformance, ClientConformanceV2, ClientOutcome, ServerConformance, ServerConformanceV2,
+    ServerStep,
+};
 pub use report::{ConformanceReport, Failure, RequirementReport};
 pub use requirements::{
-    ConformanceSide, REQUIREMENT_COUNT, REQUIREMENTS, Requirement, requirement,
+    BASE_REQUIREMENT_COUNT, ConformanceSide, REQUIREMENT_COUNT, REQUIREMENTS, Requirement,
+    requirement,
 };
 pub use stub::{LoopbackClient, LoopbackServer};
