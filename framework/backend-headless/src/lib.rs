@@ -371,7 +371,7 @@ impl EventSource for HeadlessBackend {
             }
             match queued.event {
                 PlatformEvent::FocusIn { surface, stamp } => {
-                    if self.surfaces.contains_key(&surface) {
+                    if self.surfaces.contains_key(&surface) && stamp.epoch >= self.epoch {
                         self.focused = Some((surface, stamp));
                     }
                 }

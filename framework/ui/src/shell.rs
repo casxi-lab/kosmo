@@ -346,6 +346,7 @@ impl<A: App> Shell<A> {
                 }
                 PlatformEvent::SurfaceClosed { surface } => {
                     self.surfaces.remove(&surface);
+                    self.runtime.forget_surface(surface);
                 }
                 PlatformEvent::Frame { .. }
                 | PlatformEvent::PresentationFeedback { .. }

@@ -196,8 +196,9 @@ that only its driver gives it, the
 `kosmo-backend-display`, which implements all ten traits of the platform
 interface over `kosmo-client`, `kosmo-testkit`, test support with the
 26-requirement conformance suite of the platform interface (passed in full by
-the headless backend, with core requirements 1 to 16 passed by the display
-server backend), with the runner of
+the headless backend, with 19 requirements — 1 to 16, 23, 24 and 26 — passed by
+the display server backend via `check_with_support` and
+`run_subset_with_support`), with the runner of
 [event scripts](docs/features/framework/platform-interface.md#event-scripts),
 which drives the framework on the headless backend and writes view model
 records, display lists and pixel digests at each checkpoint, with the digests
@@ -274,8 +275,8 @@ of the math controls, with the event scripts and pixel goldens of the
 formula editing control and the pixel goldens of the result view,
 of the headless backend with its test hooks, the 26-requirement conformance
 suite, clipboard tests, the shell and the extended script runner, of the
-display server backend with its test hooks, the core conformance suite,
-unsupported-placeholder tests and cross-process step-mode tests, of the
+display server backend with its test hooks, its 19-requirement conformance
+subset, unsupported-placeholder tests and cross-process step-mode tests, of the
 event scripts, the pixel
 digests and the call probes of the test support, of the facade, of the
 display protocol codec, with its round-trip, negotiation, error-code,

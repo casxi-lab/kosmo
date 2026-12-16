@@ -458,18 +458,19 @@ that a later view creates is not told that its surface already holds focus.
 For each surface the runtime records the stamp, the epoch and focus
 generation, of its latest `Event::FocusIn`, whether it holds focus, and its
 monotonic, non-wrapping region focus generation `RegionGen` (starting at
-`RegionGen::INITIAL`, `0`). `EffectiveFocus` combines `(Epoch, FocusGen,
-RegionGen)`, `Event::FocusOut` with the current stamp ends the holding (a focus
+`RegionGen::INITIAL`, `0`). The effective triple returned by
+`Runtime::effective_focus` combines `(Epoch, FocusGen, RegionGen)`,
+`Event::FocusOut` with the current stamp ends the holding (a focus
 out with another stamp is ignored), and `Event::SurfaceLost { surface,
 new_epoch }` clears the surface's focus and records `new_epoch` so keys from
 older epochs are dropped. `Context::advance_region_focus()` increments the
-active surface's `RegionGen` by 1 (returning `false` at `u64::MAX` without
-wrapping or when no surface is active); every buffered key event taken at the
-start of a round carries the `RegionGen` current at round entry, so advancing
-region focus during a round causes all remaining buffered key events for that
-surface in the same round to be dropped as `Dropped::RegionGeneration`. A key
-event is checked once, in one place, before dispatch, and is dropped with its
-reason when:
+associated surface's `RegionGen` by 1 (returning `false` at `u64::MAX` without
+wrapping or when no associated surface exists); every buffered key event taken
+at the start of a round carries the `RegionGen` current at round entry, so
+advancing region focus during a round causes all remaining buffered key events
+for that surface in the same round to be dropped as
+`Dropped::RegionGeneration`. A key event is checked once, in one place, before
+dispatch, and is dropped with its reason when:
 
 | Reason in the record | When |
 | --- | --- |

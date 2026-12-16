@@ -98,6 +98,7 @@ pub struct PixelBufferMut<'a> {
 /// `PixelFormat` variant is ever added, this constant must be raised to match.
 const MAX_CAP_FORMATS_U8: u8 = 4;
 const MAX_CAP_FORMATS: usize = MAX_CAP_FORMATS_U8 as usize;
+const _: () = assert!(MAX_CAP_FORMATS == 4 && MAX_CAP_FORMATS == MAX_CAP_FORMATS_U8 as usize);
 
 /// What a backend supports: the accepted pixel formats, in the backend's order
 /// of preference, and the output size.
@@ -246,5 +247,21 @@ mod tests {
         assert_eq!(single.formats(), &[PixelFormat::Rgb565]);
         assert!(single.accepts(PixelFormat::Rgb565));
         assert!(!single.accepts(PixelFormat::Rgba8Premul));
+    }
+
+    #[test]
+    fn max_cap_formats_matches_all_known_pixel_formats() {
+        const ALL_FORMATS: [PixelFormat; 4] = [
+            PixelFormat::Rgba8Premul,
+            PixelFormat::Xrgb8888,
+            PixelFormat::Rgb565,
+            PixelFormat::Argb8888Premul,
+        ];
+        assert_eq!(MAX_CAP_FORMATS, ALL_FORMATS.len());
+        let caps = PlatformCaps::new(ALL_FORMATS.to_vec(), PixelSize::new(8, 8).unwrap());
+        assert_eq!(caps.formats().len(), MAX_CAP_FORMATS);
+        for fmt in ALL_FORMATS {
+            assert!(caps.accepts(fmt));
+        }
     }
 }

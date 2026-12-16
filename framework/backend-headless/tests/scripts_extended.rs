@@ -324,7 +324,14 @@ impl Presenter for ObservingBackend {
     }
 
     fn present(&mut self, s: SurfaceId, damage: &[DamageRect]) -> Result<(), PlatformError> {
-        self.inner.present(s, damage)
+        self.inner.present(s, damage)?;
+        let rects: Vec<String> = damage
+            .iter()
+            .map(|r| format!("{},{},{},{}", r.x(), r.y(), r.width(), r.height()))
+            .collect();
+        self.observed
+            .push(format!("present {} {}", s.get(), rects.join(";")));
+        Ok(())
     }
 
     fn request_frame(&mut self, s: SurfaceId) -> Result<(), PlatformError> {
@@ -579,22 +586,19 @@ fn script_surface_lost_and_caps_is_deterministic_and_rebuilds_under_new_epoch() 
 
     // Checkpoint 1: surface 1 rendered 'a'.
     assert!(sections[0].contains("text \"a\"\n"));
-    let px_before_loss = sections[0]
-        .lines()
-        .find(|line| line.starts_with("pixels 1 "))
-        .unwrap();
+    assert!(sections[0].contains("pixels 1 64x48 stride=256 rgba8-premul sha256="));
 
     // Checkpoint 2: SurfaceLost observed with epoch=2.
     assert!(sections[1].contains("surface-lost 1 epoch=2\n"));
 
-    // Checkpoint 3: surface 1 destroyed and rebuilt as surface 2 with full redraw and fresh focus.
+    // Checkpoint 3: surface 1 destroyed and rebuilt as surface 2 with a full-surface redraw.
     assert!(!sections[2].contains("pixels 1 "));
     assert!(sections[2].contains("focused yes\n"));
+    assert!(sections[2].contains("present 2 0,0,64,48\n"));
     let px_after_rebuild = sections[2]
         .lines()
         .find(|line| line.starts_with("pixels 2 64x48 stride=256 rgba8-premul sha256="))
         .unwrap();
-    assert_ne!(px_before_loss, px_after_rebuild);
 
     // Checkpoint 4: stale epoch=1 key dropped, live epoch=2 key 'b' accepted, CapsChanged applied.
     assert!(sections[3].contains("text \"ab\"\n"));
@@ -633,4 +637,67 @@ fn runner_rejects_extended_lines_referencing_unknown_surfaces() {
         let err = script.run(&mut backend, &mut driver).unwrap_err();
         assert_eq!(err.problem, Problem::NoSurface(missing), "{body}");
     }
+}
+
+#[test]
+fn surface_closed_clears_pushed_accessibility_state_in_runtime() {
+    let mut backend = ObservingBackend::new();
+    let main = backend
+        .create_surface(SurfaceRequest {
+            role: kosmo_platform::SurfaceRole::Main,
+            size: PixelSize::new(64, 48).unwrap(),
+            format: PixelFormat::Rgba8Premul,
+        })
+        .unwrap();
+    let popup = backend
+        .create_surface(SurfaceRequest {
+            role: kosmo_platform::SurfaceRole::Popup {
+                parent: main,
+                anchor: DamageRect::new(0, 0, 16, 16).unwrap(),
+            },
+            size: PixelSize::new(24, 16).unwrap(),
+            format: PixelFormat::Rgba8Premul,
+        })
+        .unwrap();
+
+    let mut shell = Shell::new(ScriptApp::default(), NoJobs);
+    // Round 1 lays out both main and popup and pushes their initial full a11y trees.
+    let end1 = shell
+        .run_round(&mut backend, shell.next_deadline())
+        .unwrap();
+    assert!(
+        end1.output
+            .accessibility
+            .iter()
+            .any(|(s, u)| *s == popup && u.tree.is_some()),
+        "initial configure must push full a11y tree for popup"
+    );
+
+    // Deliver SurfaceClosed for popup so Shell forgets its surface and pushed a11y state.
+    backend
+        .inject(PlatformEvent::SurfaceClosed { surface: popup })
+        .unwrap();
+    let end2 = shell
+        .run_round(&mut backend, shell.next_deadline())
+        .unwrap();
+    assert!(end2.output.accessibility.iter().all(|(s, _)| *s != popup));
+
+    // If popup receives a Configure again without any control-tree change, forgetting
+    // its prior pushed state guarantees a fresh full TreeUpdate (`tree.is_some()`).
+    backend
+        .inject(PlatformEvent::Configure {
+            surface: popup,
+            size: PixelSize::new(24, 16).unwrap(),
+        })
+        .unwrap();
+    let end3 = shell
+        .run_round(&mut backend, shell.next_deadline())
+        .unwrap();
+    assert!(
+        end3.output
+            .accessibility
+            .iter()
+            .any(|(s, u)| *s == popup && u.tree.is_some()),
+        "SurfaceClosed must clear Runtime::pushed so a later Configure emits a full tree update"
+    );
 }

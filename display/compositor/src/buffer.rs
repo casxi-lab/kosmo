@@ -293,6 +293,10 @@ impl PrivateCopies {
     /// opaque black (`[0, 0, 0, 255]`) for [`kosmo_scene::ViewKind::Application`]
     /// and fully transparent (`[0, 0, 0, 0]`) for
     /// [`kosmo_scene::ViewKind::Popup`] and [`kosmo_scene::ViewKind::Shell`].
+    ///
+    /// Translucent dialog surfaces backed by [`kosmo_scene::ViewKind::Application`]
+    /// must call [`PrivateCopies::allocate_transparent`] explicitly rather than
+    /// this helper.
     pub fn allocate_for_kind(
         &mut self,
         view: impl Into<ViewId>,
@@ -579,5 +583,60 @@ mod tests {
         assert_eq!(buf.pixel_or_black(2, 0), TRANSPARENT);
         assert_eq!(buf.pixel_or_black(0, 2), TRANSPARENT);
         assert_eq!(buf.pixel_or_black(3, 3), TRANSPARENT);
+    }
+
+    #[test]
+    fn transparent_allocation_validates_bounds_and_resets_existing_copy() {
+        assert_eq!(
+            FrameBuffer::new_transparent(0, 4),
+            Err(FrameError::InvalidBuffer(kosmo_types::BufferError::Empty))
+        );
+        assert_eq!(
+            FrameBuffer::new_transparent(4, 0),
+            Err(FrameError::InvalidBuffer(kosmo_types::BufferError::Empty))
+        );
+        assert_eq!(
+            FrameBuffer::new_transparent(u32::MAX, 1),
+            Err(FrameError::InvalidBuffer(
+                kosmo_types::BufferError::TooManyBytes
+            ))
+        );
+
+        let mut copies = PrivateCopies::new();
+        let popup = ViewId::new(9);
+        copies.allocate_transparent(popup, 4, 4).unwrap();
+        let src_desc = BufferDesc::new(4, 4, 16, PixelFormat::Rgba8Premul).unwrap();
+        let src = [80_u8, 120, 160, 200].repeat(16);
+        let mut damage = Damage::new(src_desc);
+        damage.add(0, 0, 4, 4);
+        copies.seal_commit(popup, src_desc, &src, &damage).unwrap();
+        assert_eq!(
+            copies.get(popup).unwrap().pixel_or_black(2, 2),
+            [80, 120, 160, 200]
+        );
+
+        // Failed transparent reallocations leave the existing copy untouched.
+        assert_eq!(
+            copies.allocate_transparent(popup, 0, 4),
+            Err(FrameError::InvalidBuffer(kosmo_types::BufferError::Empty))
+        );
+        assert_eq!(
+            copies.allocate_transparent(popup, u32::MAX, 1),
+            Err(FrameError::InvalidBuffer(
+                kosmo_types::BufferError::TooManyBytes
+            ))
+        );
+        assert_eq!(
+            copies.get(popup).unwrap().pixel_or_black(2, 2),
+            [80, 120, 160, 200]
+        );
+
+        // Successful reallocation resets every pixel back to transparent.
+        copies.allocate_transparent(popup, 4, 4).unwrap();
+        for y in 0..4 {
+            for x in 0..4 {
+                assert_eq!(copies.get(popup).unwrap().pixel_or_black(x, y), TRANSPARENT);
+            }
+        }
     }
 }

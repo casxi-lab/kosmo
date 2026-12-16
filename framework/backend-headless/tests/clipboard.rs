@@ -367,3 +367,160 @@ fn shutdown_clears_clipboard_and_returns_disconnected() {
     // Repeated shutdown remains idempotent.
     assert_eq!(backend.shutdown(), Ok(()));
 }
+
+#[test]
+fn surface_lost_on_focused_surface_revokes_focus_for_equal_and_older_epoch() {
+    let mut backend = new_backend();
+    let (main, stamp) = create_focused_main(&mut backend);
+    backend
+        .set_clipboard(
+            main,
+            ClipboardSnapshot::new(vec!["text/plain".to_owned()], b"pinned".to_vec()),
+        )
+        .unwrap();
+
+    // Equal epoch SurfaceLost on the focused surface itself revokes focus (`id == surface`).
+    backend
+        .inject(PlatformEvent::SurfaceLost {
+            surface: main,
+            new_epoch: HEADLESS_EPOCH,
+        })
+        .unwrap();
+    let mut drain = Vec::new();
+    backend.wait(None, &mut drain).unwrap();
+    assert_eq!(
+        backend.get_clipboard(main, "text/plain"),
+        Err(PlatformError::InvalidArgument)
+    );
+
+    // Re-focus main, then inject a strictly older epoch SurfaceLost on main itself.
+    let next_stamp = Stamp::new(HEADLESS_EPOCH, FocusGen::new(stamp.generation.get() + 1));
+    backend
+        .inject(PlatformEvent::FocusIn {
+            surface: main,
+            stamp: next_stamp,
+        })
+        .unwrap();
+    backend.wait(None, &mut drain).unwrap();
+    assert!(backend.get_clipboard(main, "text/plain").unwrap().is_some());
+
+    backend
+        .inject(PlatformEvent::SurfaceLost {
+            surface: main,
+            new_epoch: Epoch::new(0),
+        })
+        .unwrap();
+    backend.wait(None, &mut drain).unwrap();
+    assert_eq!(
+        backend.get_clipboard(main, "text/plain"),
+        Err(PlatformError::InvalidArgument)
+    );
+}
+
+#[test]
+fn surface_lost_on_other_surface_revokes_focus_only_on_strictly_greater_epoch() {
+    let mut backend = new_backend();
+    let (main, _) = create_focused_main(&mut backend);
+    let other = backend
+        .create_surface(SurfaceRequest {
+            role: SurfaceRole::Dialog {
+                parent: Some(main),
+                modal: false,
+            },
+            size: PixelSize::new(32, 24).unwrap(),
+            format: PixelFormat::Rgba8Premul,
+        })
+        .unwrap();
+    let mut drain = Vec::new();
+    backend.wait(None, &mut drain).unwrap();
+
+    backend
+        .set_clipboard(
+            main,
+            ClipboardSnapshot::new(vec!["text/plain".to_owned()], b"keep".to_vec()),
+        )
+        .unwrap();
+
+    // Equal epoch SurfaceLost on another surface leaves focused main intact (`<`, not `<=`).
+    backend
+        .inject(PlatformEvent::SurfaceLost {
+            surface: other,
+            new_epoch: HEADLESS_EPOCH,
+        })
+        .unwrap();
+    backend.wait(None, &mut drain).unwrap();
+    assert_eq!(
+        backend.get_clipboard(main, "text/plain"),
+        Ok(Some(ClipboardData::new(
+            "text/plain".to_owned(),
+            b"keep".to_vec(),
+        )))
+    );
+
+    // Strictly greater epoch SurfaceLost on another surface invalidates main's older epoch focus.
+    backend
+        .inject(PlatformEvent::SurfaceLost {
+            surface: other,
+            new_epoch: Epoch::new(HEADLESS_EPOCH.get() + 1),
+        })
+        .unwrap();
+    backend.wait(None, &mut drain).unwrap();
+    assert_eq!(
+        backend.get_clipboard(main, "text/plain"),
+        Err(PlatformError::InvalidArgument)
+    );
+}
+
+#[test]
+fn stale_epoch_focus_in_after_surface_lost_does_not_grant_clipboard_focus() {
+    let mut backend = new_backend();
+    let (main, stamp) = create_focused_main(&mut backend);
+    backend
+        .set_clipboard(
+            main,
+            ClipboardSnapshot::new(vec!["text/plain".to_owned()], b"guarded".to_vec()),
+        )
+        .unwrap();
+
+    let new_epoch = Epoch::new(HEADLESS_EPOCH.get() + 1);
+    backend
+        .inject(PlatformEvent::SurfaceLost {
+            surface: main,
+            new_epoch,
+        })
+        .unwrap();
+    let mut events = Vec::new();
+    backend.wait(None, &mut events).unwrap();
+
+    // Injecting FocusIn with a stale older epoch returns the event unchanged
+    // but must not re-grant clipboard focus under the newer backend epoch.
+    let stale_focus = PlatformEvent::FocusIn {
+        surface: main,
+        stamp: Stamp::new(HEADLESS_EPOCH, FocusGen::new(stamp.generation.get() + 1)),
+    };
+    backend.inject(stale_focus).unwrap();
+    events.clear();
+    backend.wait(None, &mut events).unwrap();
+    assert_eq!(events, vec![stale_focus]);
+    assert_eq!(
+        backend.get_clipboard(main, "text/plain"),
+        Err(PlatformError::InvalidArgument)
+    );
+
+    // FocusIn carrying the current epoch restores clipboard access.
+    backend
+        .inject(PlatformEvent::FocusIn {
+            surface: main,
+            stamp: Stamp::new(new_epoch, FocusGen::new(stamp.generation.get() + 2)),
+        })
+        .unwrap();
+    events.clear();
+    backend.wait(None, &mut events).unwrap();
+    assert_eq!(
+        backend.get_clipboard(main, "text/plain"),
+        Ok(Some(ClipboardData::new(
+            "text/plain".to_owned(),
+            b"guarded".to_vec(),
+        )))
+    );
+}

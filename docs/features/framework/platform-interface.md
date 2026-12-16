@@ -8,9 +8,11 @@ threads or a display, with a clock and input that only its driver gives it;
 the [display server backend](display-backend.md) `kosmo-backend-display`, also
 in layer F1, implements them over `kosmo-client`.
 `kosmo-testkit`, in layer F0, holds the conformance suite of the interface
-(26 requirements, passed in full by the headless backend, with core
-requirements 1 to 16 passed by the display server backend while extensions
-await protocol attachment), the script runner, which drives the
+(26 requirements, passed in full by the headless backend, with 19 requirements
+— 1 to 16, 23, 24 and 26 — passed by the display server backend via
+`check_with_support` and `run_subset_with_support` under `DISPLAY_SUPPORT`
+while staged extensions await protocol attachment), the script runner, which
+drives the
 framework on the headless backend from event scripts, the query that finds a
 node of an accessibility tree by role and name, and the call probes of
 tests of call relations. `kosmo-platform` depends only on `kosmo-types` and
@@ -213,16 +215,21 @@ The other value types:
 
 The module `conformance` of `kosmo-testkit`, in
 `framework/testkit/src/conformance.rs`, states 26 numbered requirements
-(`1..=16` core and `17..=26` extended platform capabilities) that backends keep
-and checks them through the test hooks, generic over `P: PlatformTestHooks`.
-`check(n, new)` checks requirement `n` on a new backend that `new` builds from
-the suite's `Setup`, and when the backend does not keep it, returns a `Failure`
-with the number and what the check observed; `run(new)` checks all 26
-requirements in order (`1..=26`, passed by `kosmo-backend-headless`), and
-`run_core(new)` checks the core subset (`1..=16`, passed by
-`kosmo-backend-display` while protocol bridges for extensions attach
-incrementally), each returning a `Report` whose `failing` lists the numbers of
-the requirements that failed. `Setup` holds the capabilities,
+(`1..=16` base, `BASE_REQUIREMENTS = 16`, and `17..=26` extended platform
+capabilities) that backends keep and checks them through the test hooks,
+generic over `P: PlatformTestHooks`. `BackendSupport` declares which optional
+staged capabilities (`overlay_role`, `request_frame`, `clipboard`) a backend
+implements (`BackendSupport::ALL` enables all three). `check(n, new)` and
+`check_with_support(n, support, new)` check requirement `n` on a new backend
+that `new` builds from the suite's `Setup`, and when the backend does not keep
+it, return a `Failure` with the number and what the check observed; `run(new)`
+checks all 26 requirements in order (`1..=26`, passed by
+`kosmo-backend-headless`), and `run_subset_with_support(requirements, support,
+new)` checks an explicit requirement slice under `support` (used by
+`kosmo-backend-display` under `DISPLAY_SUPPORT`, where all three flags are
+`false`, covering the 19 requirements `1..=16`, `23`, `24` and `26`), each
+returning a `Report` whose `failing` lists the numbers of the requirements that
+failed. `Setup` holds the capabilities,
 the formats `Rgba8Premul` and `Xrgb8888` on an output of 64 by 48 pixels,
 and a resource table of two resources; `TITLES` holds the title of each
 requirement. A requirement about a bound checks it exactly at the bound and
@@ -378,9 +385,12 @@ that both lists hold the requirements 1 to 26.
     Positive: `requirement_26_extended_fault_ports_fail_once_and_recover`;
     negative: `defect_26_ignores_new_fault_ports`.
 
-The [display server backend](display-backend.md) passes core requirements 1 to
-16 via `conformance::run_core` and tracks its unattached extensions in its
-unsupported-operations test suite until each protocol bridge replaces them.
+The [display server backend](display-backend.md) passes 19 requirements
+(`1..=16`, `23`, `24` and `26`) and 19 single-defect wrappers (`defect_01`–`16`,
+`23`, `24`, `26`) via `check_with_support` and `run_subset_with_support` under
+`DISPLAY_SUPPORT` (all three flags `false`), and tracks its unattached
+extensions in its unsupported-operations test suite until each protocol bridge
+replaces them.
 
 ## Bounds
 
@@ -545,7 +555,7 @@ checkpoint
 | Focus line | `focus in <surface> stamp=<epoch>/<generation>` or `focus out <surface> stamp=<epoch>/<generation>` | Injects `FocusIn` or `FocusOut` for the surface with the stamp |
 | Frame request line | `request-frame <surface>` | Calls `Presenter::request_frame` for a live surface |
 | Feedback line | `feedback presented <surface> seq=<u64> at=<time>` or `feedback discarded <surface> seq=<u64>` | Injects `PlatformEvent::PresentationFeedback` (`Presented` or `Discarded`) for a live surface |
-| Surface line | `surface main\|overlay <w>x<h> <fmt>`, `surface popup <parent> <w>x<h> <fmt> anchor=<x>,<y>,<w>,<h>`, `surface dialog <w>x<h> <fmt> [parent=<id>] [modal]`, `surface close\|destroy <id>`, or `surface lost <id> epoch=<u64>` | Creates or destroys a surface (updating the active main surface when creating `Main`), or injects `SurfaceClosed` or `SurfaceLost` |
+| Surface line | `surface main\|overlay <w>x<h> <fmt>`, `surface popup <parent> <w>x<h> <fmt> anchor=<x>,<y>,<w>,<h>`, `surface dialog <w>x<h> <fmt> [parent=<id>] [modal]`, `surface close\|destroy <id>`, or `surface lost <id> epoch=<u64>` | Creates or destroys a surface (updating the active main surface when creating `Main`), or injects `SurfaceClosed` or `SurfaceLost`; in scripts driving `Shell`, `surface destroy` must follow a settled `surface close` or `surface lost` so the shell drops the surface first |
 | Capabilities line | `caps <width>x<height> <format>[,<format>...]` | Injects `PlatformEvent::CapsChanged` with updated capabilities |
 | Checkpoint line | `checkpoint` | Runs the framework until it is idle and writes a record, as [the next section](#the-script-runner-and-its-records) describes |
 
@@ -928,9 +938,11 @@ and `a_missing_entry_is_listed`.
 ## Limits
 
 - The headless backend passes all 26 conformance requirements (`1..=26`),
-  while the [display server backend](display-backend.md) passes the 16 core
-  requirements (`1..=16`) and returns `PlatformError::Unsupported` for
-  extensions whose display protocol wire bridges are not yet attached.
+  while the [display server backend](display-backend.md) passes 19 requirements
+  (`1..=16`, `23`, `24` and `26`) via `check_with_support` and
+  `run_subset_with_support` under `DISPLAY_SUPPORT` (all three flags `false`)
+  and returns `PlatformError::Unsupported` for extensions whose display
+  protocol wire bridges are not yet attached.
 - Each surface of the headless backend has one buffer, so a driver waits for
   its release before it draws the next frame, and the backend keeps only
   the last presentation of each surface. No backend repaints by buffer age

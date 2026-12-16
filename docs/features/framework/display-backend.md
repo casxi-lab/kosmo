@@ -75,9 +75,11 @@ wire-protocol peer over `ChannelServerEnd`
 that decodes every `kosmo-proto` request, reads client memory snapshots, and
 encodes `Welcome`, `Reply`, `AppViewConfigure`, and `BufferReleased` frames.
 
-All 16 core platform conformance requirements (`1..=16`) pass via
-`kosmo_testkit::conformance::check` and `conformance::run_core`, and all 16
-single-defect negative wrappers (`defect_01`..`defect_16`) fail their target
+All 19 supported platform conformance requirements (`1..=16`, `23`, `24` and
+`26`) pass via `kosmo_testkit::conformance::check_with_support` and
+`conformance::run_subset_with_support` under `DISPLAY_SUPPORT` (`overlay_role:
+false`, `request_frame: false`, `clipboard: false`), and all 19 single-defect
+negative wrappers (`defect_01`–`16`, `23`, `24`, `26`) fail their target
 requirement alone — identical to `kosmo-backend-headless`.
 
 ### Unsupported-extension placeholders

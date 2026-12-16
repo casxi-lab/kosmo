@@ -1417,8 +1417,8 @@ it; their constructors and inherent methods are only for whoever builds them.
 | `EventSource` | `wait(&mut self, deadline: Option<MonoTime>, out: &mut Vec<PlatformEvent>) -> Result<WaitEnd, PlatformError>` | `run` and the single-round entry, once per round |
 | `Clock` | `now(&self) -> MonoTime` | `run` and the single-round entry, once per round |
 | `SurfacePort` | `create_surface(&mut self, req: SurfaceRequest) -> Result<SurfaceId, PlatformError>`; `destroy_surface(&mut self, s: SurfaceId) -> Result<(), PlatformError>` | The application skeleton, which creates main and auxiliary surfaces and destroys them before `shutdown` |
-| `Presenter` | `buffer(&mut self, s: SurfaceId) -> Result<PixelBufferMut<'_>, PlatformError>`; `present(&mut self, s: SurfaceId, damage: &[DamageRect]) -> Result<(), PlatformError>`; `request_frame(&mut self, s: SurfaceId) -> Result<(), PlatformError>` | `run`, for presentation and frame pacing |
-| `ClipboardPort` | `set_clipboard(&mut self, surface: SurfaceId, snapshot: ClipboardSnapshot) -> Result<(), PlatformError>`; `get_clipboard(&mut self, surface: SurfaceId, wanted_type: &str) -> Result<Option<ClipboardData>, PlatformError>` | `run` and applications, for eager-snapshot clipboard copy and paste |
+| `Presenter` | `buffer(&mut self, s: SurfaceId) -> Result<PixelBufferMut<'_>, PlatformError>`; `present(&mut self, s: SurfaceId, damage: &[DamageRect]) -> Result<(), PlatformError>`; `request_frame(&mut self, s: SurfaceId) -> Result<(), PlatformError>` | `run`, for presentation (frame pacing in `run` planned) |
+| `ClipboardPort` | `set_clipboard(&mut self, surface: SurfaceId, snapshot: ClipboardSnapshot) -> Result<(), PlatformError>`; `get_clipboard(&mut self, surface: SurfaceId, wanted_type: &str) -> Result<Option<ClipboardData>, PlatformError>` | `run` and applications, for eager-snapshot clipboard copy and paste (planned) |
 | `Capabilities` | `caps(&self) -> PlatformCaps`, which reports only the accepted pixel formats and the output size | The application skeleton, which chooses the buffer format and the initial size |
 | `ResourceProvider` | `resource(&self, id: ResourceId) -> Result<&[u8], PlatformError>` | `run`, which obtains the two fonts before the first round |
 | `AccessibilitySink` | `update(&mut self, surface: SurfaceId, update: TreeUpdate) -> Result<(), PlatformError>` | `run`, after the accessibility pass |
@@ -1510,13 +1510,16 @@ it; their constructors and inherent methods are only for whoever builds them.
   have `#![forbid(unsafe_code)]` and are not pure core. `kosmo-testkit` reads
   script files and is a boundary crate for files.
 - `kosmo-backend-headless` implements all ten traits and passes all 26
-  conformance requirements (`1..=26`), while `kosmo-backend-display` passes the
-  16 core requirements (`1..=16`) and returns `PlatformError::Unsupported`
-  without mutating state for extensions whose server protocol bridge is not yet
-  attached, tracking each placeholder until the corresponding vertical slice
-  replaces it and the list reaches zero entries. Text input, lifecycle and
-  memory pressure stay out of the 0.1 and 0.2 platform interface; adding a
-  trait, a method or an event kind is a design change.
+  conformance requirements (`1..=26`), while `kosmo-backend-display` passes 19
+  requirements (`1..=16`, `23`, `24` and `26`) and 19 single-defect wrappers
+  (`defect_01`–`16`, `23`, `24`, `26`) via `check_with_support` and
+  `run_subset_with_support` under `DISPLAY_SUPPORT` (all three capability flags
+  `false`), returning `PlatformError::Unsupported` without mutating state for
+  extensions whose server protocol bridge is not yet attached and tracking each
+  placeholder until the corresponding vertical slice replaces it and the list
+  reaches zero entries. Text input, lifecycle and memory pressure stay out of
+  the 0.1 and 0.2 platform interface; adding a trait, a method or an event kind
+  is a design change.
 
 ### Headless backend and scripts
 
@@ -3273,11 +3276,12 @@ Private copies:
    what lies beyond the view is clipped. Parts of the view that the buffer does
    not cover keep the private copy's previous pixels; an uncommitted `Main` or
    `AppView` private copy initializes to opaque black, `Rgba8Premul`
-   `(0, 0, 0, 255)`, whereas translucent roles (`Popup`, `Dialog`, `Overlay` and
-   `ShellSurface`, allocated via `PrivateCopies::allocate_transparent` and
-   `allocate_for_kind`) initialize to fully transparent
+   `(0, 0, 0, 255)`, whereas translucent roles initialize to fully transparent
    `(0, 0, 0, 0)` until their first commit so unpainted transparent margins
-   never appear as black blocks. This is no protocol error.
+   never appear as black blocks (`kosmo-compositor` provides
+   `PrivateCopies::allocate_transparent` and `allocate_for_kind`, while
+   `kosmo-server` integration for `ShellSurface` and future `Popup`, `Dialog`
+   and `Overlay` views remains planned). This is no protocol error.
 4. **Quota.** The bytes of a private copy count toward the session's quota of
    buffer bytes from `CreateAppView`, which otherwise fails with `QuotaExceeded`
    for buffer bytes, until the view is destroyed; `kosmo-surface` counts them.

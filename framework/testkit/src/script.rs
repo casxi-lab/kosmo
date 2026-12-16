@@ -53,7 +53,10 @@
 //!   `discarded`) for a live surface.
 //! - A `surface` line creates a surface (`main`, `overlay`, `popup` or
 //!   `dialog`), injects `SurfaceClosed` (`close`) or `SurfaceLost` (`lost`),
-//!   or calls `SurfacePort::destroy_surface` (`destroy`).
+//!   or calls `SurfacePort::destroy_surface` (`destroy`). In scripts driving
+//!   `Shell`, `surface destroy` should follow `surface close` or
+//!   `surface lost` (settled before destruction) so the shell removes the
+//!   surface from layout and presentation before further rounds run.
 //! - A `caps` line injects `CapsChanged` with updated output dimensions and
 //!   accepted pixel formats.
 //! - A checkpoint line runs the framework until it is idle and writes a

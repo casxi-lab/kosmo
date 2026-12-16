@@ -364,7 +364,7 @@ in `display/types`, and those of the checks in `xtask`.
    `alpha_translucent_layers_match_their_golden`,
    `alpha_to_xrgb8888_matches_its_golden`,
    `alpha_to_rgb565_matches_its_golden`,
-   `alpha_to_argb8888_premul_matches_its_golden`,
+   `alpha_to_argb8888_premul_matches_its_golden_and_roundtrips`,
    `opaque_to_rgba8_premul_matches_its_golden`,
    `the_encoding_is_the_description_and_the_bytes`.
 2. A drawing one byte off its golden, a golden file one byte off its drawing,

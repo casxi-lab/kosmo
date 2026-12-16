@@ -102,7 +102,9 @@ configured logical view size:
   let underlying layers show through without black artifacts.
   `PrivateCopies::allocate_for_kind` selects opaque black for
   `ViewKind::Application` and transparent initialization for
-  `ViewKind::Popup` and `ViewKind::Shell`.
+  `ViewKind::Popup` and `ViewKind::Shell` (translucent dialog views backed by
+  `ViewKind::Application` must call `PrivateCopies::allocate_transparent`
+  explicitly).
 - `PrivateCopies::seal_commit` calls `kosmo_surface::copy_rows` directly,
   aligning the client buffer at `(0, 0)`, clipping rectangles that
   extend beyond the private copy's dimensions, leaving uncovered pixels
@@ -248,8 +250,8 @@ Tests live in `display/compositor/src/` (unit tests) and
    `multi_damage_preserves_undamaged_pixels_and_matches_golden`,
    `overlap_occlusion_across_damage_boundary_matches_golden`,
    `boundary_edge_and_empty_damage_match_golden`,
-   `translucent_backdrop_matches_golden`,
-   `alpha_multi_role_matches_golden`.
+   `translucent_backdrop_preserves_transparent_margin_and_matches_golden`,
+   `alpha_multi_role_stack_matches_golden`.
 3. **Scan-out format conversion goldens:** converts the composed scene
    through `kosmo_types::convert` without dithering into all four
    `PixelFormat`s, verifies translucent `Rgba8Premul` round-trip conversions,
