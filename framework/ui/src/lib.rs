@@ -194,6 +194,7 @@ mod access;
 mod app;
 mod command;
 mod focus;
+mod frame_clock;
 mod hit;
 mod l10n;
 mod layout;
@@ -222,6 +223,11 @@ pub use command::{
     OVERLAY_BINDINGS, REDO, Trigger, UNDO, check_table, resolve,
 };
 pub use focus::{EffectiveGen, Event, FocusEvent, RegionGen, Stamp, SurfaceId};
+pub use frame_clock::{
+    AnimationId, AnimationSample, AnimationSpec, DEFAULT_FRAME_INTERVAL_NS, FrameClock,
+    FrameClockConfig, FrameClockError, FrameDecision, FrameMetrics, FrameTick, MAX_ANIMATIONS,
+    PROGRESS_COMPLETE_PPM,
+};
 pub use hit::{LayoutBox, LayoutError, LayoutResult, hit_test};
 pub use l10n::{
     Catalog, CompiledL10nSize, L10nError, Locale, LocaleData, MessageId, PluralCategory,

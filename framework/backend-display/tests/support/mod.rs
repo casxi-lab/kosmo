@@ -38,26 +38,34 @@ use kosmo_testkit::conformance::Setup;
 use kosmo_types::{BufferDesc, DamageRect, FocusGen};
 use kosmo_types::{Epoch, MonoTime};
 
+const MOCK_FRAME_INTERVAL_NS: u64 = 16_666_667;
+
 struct MockPeer {
     table: ObjectTable,
+    clock: Arc<AtomicU64>,
     formats: FormatSet,
     output_width: u32,
     output_height: u32,
     buffers: BTreeMap<ObjectId, (ChannelServerMemory, usize)>,
+    feedbacks: BTreeMap<(ObjectId, u64), ObjectId>,
+    last_frame_target: u64,
 }
 
 impl MockPeer {
-    fn new(caps: &PlatformCaps) -> Self {
+    fn new(caps: &PlatformCaps, clock: Arc<AtomicU64>) -> Self {
         let mut formats = FormatSet::EMPTY;
         for &fmt in caps.formats() {
             formats = formats.with(fmt);
         }
         Self {
             table: ObjectTable::with_session(1).expect("initial object table"),
+            clock,
             formats,
             output_width: caps.output().width(),
             output_height: caps.output().height(),
             buffers: BTreeMap::new(),
+            feedbacks: BTreeMap::new(),
+            last_frame_target: 0,
         }
     }
 
@@ -88,16 +96,56 @@ impl MockPeer {
                     }
                     Self::post_event(srv, buffer, &Event::BufferReleased { commit_seq: seq });
                 }
+                Request::SurfaceCommitV2 {
+                    seq, buffer, trace, ..
+                } => {
+                    if let Some((mem, byte_len)) = self.buffers.get(&buffer) {
+                        let mut scratch = vec![0_u8; *byte_len];
+                        srv.read_memory(mem, &mut scratch)
+                            .expect("read committed client memory");
+                    }
+                    Self::post_event(srv, buffer, &Event::BufferReleased { commit_seq: seq });
+                    if let Some(fb_id) = self.feedbacks.remove(&(decoded.object, seq)) {
+                        let _ = self.table.remove(fb_id);
+                        let now = self.clock.load(Ordering::Relaxed);
+                        Self::post_event(
+                            srv,
+                            fb_id,
+                            &Event::PresentationPresented {
+                                commit_seq: seq,
+                                time: now,
+                                trace,
+                            },
+                        );
+                    }
+                }
                 Request::BufferDestroy => {
                     let _ = self.table.remove(decoded.object);
                     if let Some((mem, _)) = self.buffers.remove(&decoded.object) {
                         srv.drop_memory(mem);
                     }
                 }
+                Request::SurfaceDestroy => {
+                    let _ = self.table.remove(decoded.object);
+                    let retired: Vec<((ObjectId, u64), ObjectId)> = self
+                        .feedbacks
+                        .iter()
+                        .filter(|((surf, _), _)| *surf == decoded.object)
+                        .map(|(&k, &v)| (k, v))
+                        .collect();
+                    for (key, fb_id) in retired {
+                        self.feedbacks.remove(&key);
+                        let _ = self.table.remove(fb_id);
+                    }
+                }
+                Request::PresentationFeedbackDestroy => {
+                    let _ = self.table.remove(decoded.object);
+                    self.feedbacks.retain(|_, &mut fb| fb != decoded.object);
+                }
                 Request::AppViewDestroy
-                | Request::SurfaceDestroy
                 | Request::KeyboardDestroy
-                | Request::SeatDestroy => {
+                | Request::SeatDestroy
+                | Request::FrameCreditDestroy => {
                     let _ = self.table.remove(decoded.object);
                 }
                 Request::Pong { .. } => {}
@@ -111,10 +159,13 @@ impl MockPeer {
                 Request::Hello {
                     session_version, ..
                 } => {
+                    let negotiated = session_version.min(2);
+                    self.table =
+                        ObjectTable::with_session(negotiated).expect("negotiated object table");
                     let mut interfaces = InterfaceList::new();
                     let _ = interfaces.push(InterfaceOffer {
                         interface: InterfaceId::Seat,
-                        version: 1,
+                        version: negotiated,
                     });
                     Self::send_reply(
                         srv,
@@ -124,7 +175,7 @@ impl MockPeer {
                             formats: self.formats,
                             output_width: self.output_width,
                             output_height: self.output_height,
-                            session_version: session_version.min(1),
+                            session_version: negotiated,
                             interfaces,
                         },
                     );
@@ -224,6 +275,53 @@ impl MockPeer {
                         },
                     );
                 }
+                Request::SurfaceRequestFrame {
+                    new_id, version, ..
+                } => {
+                    self.table
+                        .insert_client(new_id, InterfaceId::FrameCredit, version)
+                        .expect("insert frame credit");
+                    Self::send_reply(
+                        srv,
+                        ObjectId::SESSION,
+                        &Event::Reply {
+                            status: ReplyStatus::Ok,
+                            detail: 0,
+                        },
+                    );
+                    let now = self.clock.load(Ordering::Relaxed);
+                    let target_time = now
+                        .saturating_add(MOCK_FRAME_INTERVAL_NS)
+                        .max(self.last_frame_target);
+                    self.last_frame_target = target_time;
+                    Self::post_event(
+                        srv,
+                        new_id,
+                        &Event::FrameCredit {
+                            target_time,
+                            interval_ns: MOCK_FRAME_INTERVAL_NS,
+                        },
+                    );
+                }
+                Request::SurfaceRequestFeedback {
+                    new_id,
+                    version,
+                    commit_seq,
+                    ..
+                } => {
+                    self.table
+                        .insert_client(new_id, InterfaceId::PresentationFeedback, version)
+                        .expect("insert presentation feedback");
+                    self.feedbacks.insert((decoded.object, commit_seq), new_id);
+                    Self::send_reply(
+                        srv,
+                        ObjectId::SESSION,
+                        &Event::Reply {
+                            status: ReplyStatus::Ok,
+                            detail: 0,
+                        },
+                    );
+                }
                 other => panic!("unexpected call in conformance peer: {other:?}"),
             }
         }
@@ -242,7 +340,7 @@ pub fn connected_backend(
     let (mut transport, srv) = ChannelTransport::new_pair(move || {
         MonoTime::from_nanos(transport_clock.load(Ordering::Relaxed))
     });
-    let mut peer = MockPeer::new(&caps);
+    let mut peer = MockPeer::new(&caps, Arc::clone(&clock));
     transport.set_step_hook(move |srv| {
         peer.step(srv);
     });
@@ -273,6 +371,7 @@ mod defective {
         copies: BTreeMap<SurfaceId, (BufferDesc, Vec<u8>)>,
         trees: BTreeSet<SurfaceId>,
         overflow: VecDeque<PlatformEvent>,
+        frame_req_counts: BTreeMap<SurfaceId, usize>,
     }
 
     impl Defective {
@@ -286,6 +385,7 @@ mod defective {
                 copies: BTreeMap::new(),
                 trees: BTreeSet::new(),
                 overflow: VecDeque::new(),
+                frame_req_counts: BTreeMap::new(),
             }
         }
 
@@ -378,6 +478,31 @@ mod defective {
                         };
                         out.push(event);
                         end = WaitEnd::Events;
+                    }
+                    Ok(end)
+                }
+                17 => {
+                    let start = out.len();
+                    let end = self.inner.wait(deadline, out)?;
+                    let mut duplicates = Vec::new();
+                    for event in &out[start..] {
+                        if let PlatformEvent::Frame { surface, hint } = *event {
+                            let count = self.frame_req_counts.remove(&surface).unwrap_or(1);
+                            for _ in 1..count {
+                                duplicates.push(PlatformEvent::Frame { surface, hint });
+                            }
+                        }
+                    }
+                    out.extend(duplicates);
+                    Ok(end)
+                }
+                18 => {
+                    let start = out.len();
+                    let end = self.inner.wait(deadline, out)?;
+                    for event in &mut out[start..] {
+                        if let PlatformEvent::PresentationFeedback { commit_seq, .. } = event {
+                            *commit_seq = 1;
+                        }
                     }
                     Ok(end)
                 }
@@ -495,7 +620,11 @@ mod defective {
         }
 
         fn request_frame(&mut self, s: SurfaceId) -> Result<(), PlatformError> {
-            self.inner.request_frame(s)
+            let result = self.inner.request_frame(s);
+            if self.defect == 17 && result.is_ok() {
+                *self.frame_req_counts.entry(s).or_insert(0) += 1;
+            }
+            result
         }
     }
 

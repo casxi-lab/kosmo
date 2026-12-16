@@ -46,17 +46,17 @@ use kosmo_client::{
 use kosmo_platform::accesskit::TreeUpdate;
 use kosmo_platform::{
     AccessibilitySink, AccessibilityTree, Capabilities, ClipboardData, ClipboardPort,
-    ClipboardSnapshot, Clock, EventSource, MAX_EVENTS_PER_WAIT, MAX_RECTS_PER_PRESENT,
-    MAX_SURFACES, PixelBufferMut, Platform, PlatformCaps, PlatformError, PlatformEvent, Presenter,
-    ResourceId, ResourceProvider, Stamp, SurfaceId, SurfacePort, SurfaceRequest, SurfaceRole,
-    WaitEnd,
+    ClipboardSnapshot, Clock, EventSource, FrameHint, MAX_EVENTS_PER_WAIT, MAX_RECTS_PER_PRESENT,
+    MAX_SURFACES, PixelBufferMut, Platform, PlatformCaps, PlatformError, PlatformEvent,
+    PresentationOutcome, Presenter, ResourceId, ResourceProvider, Stamp, SurfaceId, SurfacePort,
+    SurfaceRequest, SurfaceRole, WaitEnd,
 };
 #[cfg(feature = "test-hooks")]
 use kosmo_platform::{FaultPort, MAX_INJECTED, PlatformTestHooks, ReadBack};
 use kosmo_proto::{CallError, DamageRectList, InterfaceId, ObjectId, RawDamageRect, ReplyStatus};
 use kosmo_types::{BufferDesc, DamageRect, MAX_BUFFER_BYTES, MonoTime, PixelFormat};
 
-const PROTOCOL_SESSION_VERSION: u32 = 1;
+const PROTOCOL_SESSION_VERSION: u32 = 2;
 
 const CANONICAL_FORMATS: [PixelFormat; 4] = [
     PixelFormat::Rgba8Premul,
@@ -101,6 +101,7 @@ enum Origin {
     Injected,
     Server(SurfaceId),
     Release(SurfaceId),
+    Frame(SurfaceId),
 }
 
 #[derive(Debug)]
@@ -117,6 +118,10 @@ struct DisplaySurface {
     in_flight: bool,
     view_destroyed: bool,
     surface_destroyed: bool,
+    frame_credit_obj: Option<ObjectId>,
+    frame_requested: bool,
+    last_frame_target: MonoTime,
+    last_input_trace: Option<u64>,
     tree: Option<AccessibilityTree>,
     #[cfg(feature = "test-hooks")]
     presented: Option<(Vec<u8>, Vec<DamageRect>)>,
@@ -134,6 +139,8 @@ pub struct DisplayBackend<T: ClientTransport> {
     surface_by_obj: BTreeMap<ObjectId, SurfaceId>,
     surface_by_view: BTreeMap<ObjectId, SurfaceId>,
     surface_by_buffer: BTreeMap<ObjectId, SurfaceId>,
+    surface_by_credit: BTreeMap<ObjectId, SurfaceId>,
+    surface_by_feedback: BTreeMap<ObjectId, SurfaceId>,
     retired_buffers: BTreeSet<ObjectId>,
     next_surface: u32,
     queue: VecDeque<Queued>,
@@ -202,6 +209,7 @@ impl<T: ClientTransport> DisplayBackend<T> {
             .collect();
         let caps = PlatformCaps::new(formats, output);
 
+        let seat_req_ver = if welcome.session_version >= 2 { 2 } else { 1 };
         let (seat, keyboard) = if welcome
             .interfaces
             .as_slice()
@@ -209,7 +217,7 @@ impl<T: ClientTransport> DisplayBackend<T> {
             .any(|offer| offer.interface == InterfaceId::Seat)
         {
             let seat_id = session
-                .bind_global(InterfaceId::Seat, 1, None)
+                .bind_global(InterfaceId::Seat, seat_req_ver, None)
                 .map_err(map_client_error)?;
             let kb_id = session
                 .get_keyboard(seat_id, None)
@@ -230,6 +238,8 @@ impl<T: ClientTransport> DisplayBackend<T> {
             surface_by_obj: BTreeMap::new(),
             surface_by_view: BTreeMap::new(),
             surface_by_buffer: BTreeMap::new(),
+            surface_by_credit: BTreeMap::new(),
+            surface_by_feedback: BTreeMap::new(),
             retired_buffers: BTreeSet::new(),
             next_surface: 1,
             queue: VecDeque::new(),
@@ -372,6 +382,95 @@ impl<T: ClientTransport> DisplayBackend<T> {
                         });
                     }
                 }
+                ClientEvent::KeyboardKeyV2 {
+                    surface,
+                    epoch,
+                    focus_gen,
+                    event,
+                    trace,
+                } => {
+                    if let Some(&sid) = self.surface_by_obj.get(&surface) {
+                        if trace != 0
+                            && let Some(entry) = self.surfaces.get_mut(&sid)
+                        {
+                            entry.last_input_trace = Some(trace);
+                        }
+                        self.queue.push_back(Queued {
+                            event: PlatformEvent::Key {
+                                surface: sid,
+                                stamp: Stamp::new(epoch, focus_gen),
+                                event,
+                            },
+                            origin: Origin::Server(sid),
+                        });
+                    }
+                }
+                ClientEvent::FrameCredit {
+                    credit,
+                    target_time,
+                    interval_ns,
+                } => {
+                    if let Some(&sid) = self.surface_by_credit.get(&credit)
+                        && let Some(surface) = self.surfaces.get_mut(&sid)
+                        && surface.frame_requested
+                    {
+                        let now = self.clock.now();
+                        let target = MonoTime::from_nanos(target_time)
+                            .max(now)
+                            .max(surface.last_frame_target);
+                        surface.last_frame_target = target;
+                        surface.frame_requested = false;
+                        self.queue.push_back(Queued {
+                            event: PlatformEvent::Frame {
+                                surface: sid,
+                                hint: FrameHint {
+                                    target_time: target,
+                                    interval_ns,
+                                },
+                            },
+                            origin: Origin::Frame(sid),
+                        });
+                    }
+                }
+                ClientEvent::PresentationPresented {
+                    feedback,
+                    commit_seq,
+                    time,
+                    ..
+                } => {
+                    if let Some(sid) = self.surface_by_feedback.remove(&feedback)
+                        && self.surfaces.contains_key(&sid)
+                    {
+                        self.queue.push_back(Queued {
+                            event: PlatformEvent::PresentationFeedback {
+                                surface: sid,
+                                commit_seq,
+                                outcome: PresentationOutcome::Presented {
+                                    time: MonoTime::from_nanos(time),
+                                },
+                            },
+                            origin: Origin::Server(sid),
+                        });
+                    }
+                }
+                ClientEvent::PresentationDiscarded {
+                    feedback,
+                    commit_seq,
+                    ..
+                } => {
+                    if let Some(sid) = self.surface_by_feedback.remove(&feedback)
+                        && self.surfaces.contains_key(&sid)
+                    {
+                        self.queue.push_back(Queued {
+                            event: PlatformEvent::PresentationFeedback {
+                                surface: sid,
+                                commit_seq,
+                                outcome: PresentationOutcome::Discarded,
+                            },
+                            origin: Origin::Server(sid),
+                        });
+                    }
+                }
                 ClientEvent::KeyboardOverflow => {}
                 _ => {}
             }
@@ -411,10 +510,14 @@ impl<T: ClientTransport> DisplayBackend<T> {
             self.surface_by_obj.remove(&surface.surface_obj);
             self.surface_by_view.remove(&surface.view_obj);
             self.surface_by_buffer.remove(&surface.buffer_obj);
+            if let Some(credit) = surface.frame_credit_obj {
+                self.surface_by_credit.remove(&credit);
+            }
+            self.surface_by_feedback.retain(|_, &mut sid| sid != s);
             self.queue.retain(|queued| match queued.origin {
                 #[cfg(feature = "test-hooks")]
                 Origin::Injected => true,
-                Origin::Server(of) | Origin::Release(of) => of != s,
+                Origin::Server(of) | Origin::Release(of) | Origin::Frame(of) => of != s,
             });
         }
     }
@@ -448,7 +551,7 @@ impl<T: ClientTransport> DisplayBackend<T> {
                 Origin::Injected => {
                     self.injected = self.injected.saturating_sub(1);
                 }
-                Origin::Server(_) => {}
+                Origin::Server(_) | Origin::Frame(_) => {}
                 Origin::Release(sid) => {
                     if let Some(surface) = self.surfaces.get_mut(&sid) {
                         surface.in_flight = false;
@@ -500,7 +603,7 @@ impl<T: ClientTransport> Platform for DisplayBackend<T> {
         self.fault(FaultPort::Shutdown)?;
 
         if !self.shut_down && !self.peer_closed {
-            let surfaces: Vec<(ObjectId, ObjectId, ObjectId, bool, bool)> = self
+            let surfaces: Vec<(ObjectId, ObjectId, ObjectId, Option<ObjectId>, bool, bool)> = self
                 .surfaces
                 .values()
                 .map(|s| {
@@ -508,12 +611,16 @@ impl<T: ClientTransport> Platform for DisplayBackend<T> {
                         s.view_obj,
                         s.surface_obj,
                         s.buffer_obj,
+                        s.frame_credit_obj,
                         s.view_destroyed,
                         s.surface_destroyed,
                     )
                 })
                 .collect();
-            for (view, surf, buf, view_destroyed, surface_destroyed) in surfaces {
+            for (view, surf, buf, credit, view_destroyed, surface_destroyed) in surfaces {
+                if let Some(credit_obj) = credit {
+                    let _ = self.session.destroy_frame_credit(credit_obj);
+                }
                 if !view_destroyed {
                     let _ = self.session.destroy_app_view(view);
                 }
@@ -542,6 +649,8 @@ impl<T: ClientTransport> Platform for DisplayBackend<T> {
         self.surface_by_obj.clear();
         self.surface_by_view.clear();
         self.surface_by_buffer.clear();
+        self.surface_by_credit.clear();
+        self.surface_by_feedback.clear();
         self.retired_buffers.clear();
         self.queue.clear();
         #[cfg(feature = "test-hooks")]
@@ -686,6 +795,10 @@ impl<T: ClientTransport> SurfacePort for DisplayBackend<T> {
                 in_flight: false,
                 view_destroyed: false,
                 surface_destroyed: false,
+                frame_credit_obj: None,
+                frame_requested: false,
+                last_frame_target: MonoTime::ZERO,
+                last_input_trace: None,
                 tree: None,
                 #[cfg(feature = "test-hooks")]
                 presented: None,
@@ -708,16 +821,27 @@ impl<T: ClientTransport> SurfacePort for DisplayBackend<T> {
         self.drain_wire_nonblocking()?;
         self.live()?;
 
-        let (view_obj, surface_obj, buffer_obj, view_destroyed, surface_destroyed) = {
+        let (view_obj, surface_obj, buffer_obj, credit_obj, view_destroyed, surface_destroyed) = {
             let surface = self.surfaces.get(&s).ok_or(PlatformError::StaleHandle)?;
             (
                 surface.view_obj,
                 surface.surface_obj,
                 surface.buffer_obj,
+                surface.frame_credit_obj,
                 surface.view_destroyed,
                 surface.surface_destroyed,
             )
         };
+
+        if let Some(credit) = credit_obj {
+            self.session
+                .destroy_frame_credit(credit)
+                .map_err(|err| self.handle_session_err(err))?;
+            self.surface_by_credit.remove(&credit);
+            if let Some(surface) = self.surfaces.get_mut(&s) {
+                surface.frame_credit_obj = None;
+            }
+        }
 
         if !view_destroyed {
             self.session
@@ -821,9 +945,31 @@ impl<T: ClientTransport> Presenter for DisplayBackend<T> {
             .map_err(map_client_error)?
             .to_vec();
 
-        self.session
-            .commit(surface_obj, buffer_obj, wire_damage)
-            .map_err(|err| self.handle_session_err(err))?;
+        if self.session.welcome().session_version >= 2 {
+            let next_seq = self.session.next_commit_seq();
+            let fb_obj = self
+                .session
+                .request_feedback(surface_obj, next_seq, None)
+                .map_err(|err| self.handle_session_err(err))?;
+            self.surface_by_feedback.insert(fb_obj, s);
+            let trace = self
+                .surfaces
+                .get_mut(&s)
+                .and_then(|surface| surface.last_input_trace.take())
+                .unwrap_or(0);
+            if let Err(err) = self
+                .session
+                .commit_v2(surface_obj, buffer_obj, wire_damage, trace)
+            {
+                self.surface_by_feedback.remove(&fb_obj);
+                let _ = self.session.destroy_feedback(fb_obj);
+                return Err(self.handle_session_err(err));
+            }
+        } else {
+            self.session
+                .commit(surface_obj, buffer_obj, wire_damage)
+                .map_err(|err| self.handle_session_err(err))?;
+        }
 
         if let Some(surface) = self.surfaces.get_mut(&s) {
             surface.in_flight = true;
@@ -835,11 +981,34 @@ impl<T: ClientTransport> Presenter for DisplayBackend<T> {
         Ok(())
     }
 
-    fn request_frame(&mut self, _s: SurfaceId) -> Result<(), PlatformError> {
+    fn request_frame(&mut self, s: SurfaceId) -> Result<(), PlatformError> {
         self.live()?;
         #[cfg(feature = "test-hooks")]
         self.fault(FaultPort::RequestFrame)?;
-        Err(PlatformError::Unsupported)
+        let (surface_obj, already_requested) = {
+            let surface = self.surfaces.get(&s).ok_or(PlatformError::StaleHandle)?;
+            (surface.surface_obj, surface.frame_requested)
+        };
+        if self.session.welcome().session_version < 2 {
+            return Err(PlatformError::Unsupported);
+        }
+        if already_requested {
+            return Ok(());
+        }
+        let new_credit = self
+            .session
+            .request_frame(surface_obj, None)
+            .map_err(|err| self.handle_session_err(err))?;
+        let old_credit = self.surfaces.get_mut(&s).and_then(|surface| {
+            surface.frame_requested = true;
+            surface.frame_credit_obj.replace(new_credit)
+        });
+        self.surface_by_credit.insert(new_credit, s);
+        if let Some(old) = old_credit {
+            self.surface_by_credit.remove(&old);
+            let _ = self.session.destroy_frame_credit(old);
+        }
+        Ok(())
     }
 }
 

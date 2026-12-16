@@ -51,5 +51,10 @@ kosmo-text.workspace = true
 kosmo-types.workspace = true
 kosmo-ui.workspace = true
 
+[dev-dependencies]
+kosmo-backend-display = { workspace = true, features = ["test-hooks"] }
+kosmo-backend-headless = { workspace = true, features = ["test-hooks"] }
+kosmo-proto.workspace = true
+
 [lints]
 workspace = true
