@@ -11,7 +11,7 @@ use kosmo_types::{HidUsage, MonoTime};
 
 pub mod fullscreen;
 
-pub use fullscreen::{DEFAULT_STATUS_BAR_HEIGHT, FullscreenPolicy};
+pub use fullscreen::{DEFAULT_STATUS_BAR_HEIGHT, DEFAULT_TRUSTED_BAR_HEIGHT, FullscreenPolicy};
 
 /// Policy-local session identifier decoupled from core keys and wire IDs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]

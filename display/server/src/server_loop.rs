@@ -3,24 +3,32 @@
 use std::collections::BTreeMap;
 
 use kosmo_compositor::{
-    BudgetError, FrameBuffer, FrameError, OutputFrameState, SLICE_PX, SliceOutcome, ViewId,
+    BudgetError, ComposeOptions, FrameBuffer, FrameError, OutputFrameState, SLICE_PX, SliceOutcome,
+    ViewId,
 };
 use kosmo_focus::ReservedKey;
+use kosmo_indicator::{OutputKey as IndicatorOutputKey, ShellHealth};
 use kosmo_proto::{MAX_FRAME, ServerConfig, ShellStopOutcome};
-use kosmo_scene::Size;
-use kosmo_types::{BufferDesc, Damage, DamageRect, Epoch, MonoTime, PixelFormat, convert};
+use kosmo_scene::{OutputConfig, Rect, Size};
+use kosmo_types::{
+    BufferDesc, Damage, DamageRect, Epoch, HidUsage, MonoTime, PixelFormat, convert,
+};
 use kosmo_wm::WindowPolicy;
 
 use crate::input::{InputPipeline, PipelineAction};
-use crate::keymap::{DEFAULT_STOP_KEY, InputSettings, Keymap, KeymapError, host_us_keymap};
+use crate::keymap::{
+    DEFAULT_CHECK_KEY, DEFAULT_STOP_KEY, DEFAULT_SWITCH_KEY, InputSettings, Keymap, KeymapError,
+    host_us_keymap,
+};
 use crate::ports::{
     CommitId, ConnId, CopySource, DeviceEpoch, DeviceError, DisplayCapabilities, DisplayDevice,
     DisplayEvent, InputDevice, MAX_COMMIT_RECTS, OutputId, PanelPower, PeerId, PixelFormatSet,
-    Scanout, ScanoutId, ScanoutRect, ServerHost, SessionTransport, StopError, StopPort, StopReport,
-    TransportError,
+    Scanout, ScanoutId, ScanoutRect, ServerHost, SessionTransport, StopError, StopId, StopPort,
+    StopReport, TransportError,
 };
 use crate::session::{
-    PolicyTable, ReservedRecordOutcome, ServerCore, ServerInitError, ServerSessionId,
+    DEFAULT_SHELL_UNRESPONSIVE_TIMEOUT_NS, PolicyTable, ReservedRecordOutcome, ServerCore,
+    ServerInitError, ServerSessionId,
 };
 
 /// Maximum Priority-2 request frames dispatched per connection in one event-loop round.
@@ -44,6 +52,34 @@ pub struct ServerLoopConfig {
     pub input_settings: InputSettings,
     /// Background clear color (`Rgba8Premul`).
     pub bg_color: [u8; 4],
+    /// Height in pixels of the server-reserved top trusted presentation bar (`0` disables).
+    pub trusted_bar_height: u32,
+    /// Physical HID usage routed as the server-reserved foreground verification key.
+    pub check_key: HidUsage,
+    /// Virtual-clock ping timeout for detecting an unresponsive graphical shell.
+    pub shell_unresponsive_timeout_ns: u64,
+}
+
+impl ServerLoopConfig {
+    /// Sets the height in pixels of the top trusted presentation bar reserved on
+    /// every output (`0` keeps trusted presentation disabled for compatibility).
+    pub const fn with_trusted_bar_height(mut self, height: u32) -> Self {
+        self.trusted_bar_height = height;
+        self
+    }
+
+    /// Sets the physical HID usage treated as the verification key.
+    pub const fn with_check_key(mut self, usage: HidUsage) -> Self {
+        self.check_key = usage;
+        self
+    }
+
+    /// Sets the virtual-clock timeout after which an unanswered shell ping marks
+    /// the graphical shell unresponsive.
+    pub const fn with_shell_unresponsive_timeout_ns(mut self, timeout_ns: u64) -> Self {
+        self.shell_unresponsive_timeout_ns = timeout_ns;
+        self
+    }
 }
 
 impl Default for ServerLoopConfig {
@@ -51,13 +87,26 @@ impl Default for ServerLoopConfig {
         Self {
             base_config: ServerConfig::v0_default(Epoch::new(1)),
             max_sessions: 16,
-            reserved_keys: vec![ReservedKey {
-                usage: DEFAULT_STOP_KEY,
-                kind: kosmo_focus::ReservedKind::Stop,
-            }],
+            reserved_keys: vec![
+                ReservedKey {
+                    usage: DEFAULT_STOP_KEY,
+                    kind: kosmo_focus::ReservedKind::Stop,
+                },
+                ReservedKey {
+                    usage: DEFAULT_CHECK_KEY,
+                    kind: kosmo_focus::ReservedKind::System,
+                },
+                ReservedKey {
+                    usage: DEFAULT_SWITCH_KEY,
+                    kind: kosmo_focus::ReservedKind::System,
+                },
+            ],
             keymap: host_us_keymap(),
             input_settings: InputSettings::default(),
             bg_color: DEFAULT_BG,
+            trusted_bar_height: 0,
+            check_key: DEFAULT_CHECK_KEY,
+            shell_unresponsive_timeout_ns: DEFAULT_SHELL_UNRESPONSIVE_TIMEOUT_NS,
         }
     }
 }
@@ -321,14 +370,33 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
             config.base_config.output_height = first.height;
         }
 
-        let core = ServerCore::new_with_outputs(
+        let mut output_configs = Vec::with_capacity(output_sizes.len());
+        for (idx, &size) in output_sizes.iter().enumerate() {
+            let reserved = if config.trusted_bar_height > 0 {
+                if config.trusted_bar_height >= size.height {
+                    return Err(ServerLoopError::ServerInit(ServerInitError::Scene(
+                        kosmo_scene::ConfigError::ReservedAreaOutsideOutput(
+                            kosmo_scene::OutputKey::new(idx as u64),
+                        ),
+                    )));
+                }
+                Some(Rect::new(0, 0, size.width, config.trusted_bar_height))
+            } else {
+                None
+            };
+            output_configs.push(OutputConfig::new(size, reserved));
+        }
+
+        let mut core = ServerCore::new_with_output_configs(
             config.base_config,
-            &output_sizes,
+            &output_configs,
             config.max_sessions,
             &merged_reserved,
             policy_table,
             policy,
         )?;
+        core.set_check_key(config.check_key);
+        core.set_shell_unresponsive_timeout_ns(config.shell_unresponsive_timeout_ns);
 
         Ok(Self {
             config,
@@ -464,7 +532,46 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
             false
         };
         let (pending_count, oldest_age_ns) = self.core.pending_ping_status(sess_id, now)?;
+        let _ = self.core.refresh_shell_health(now);
         Some((sent, pending_count, oldest_age_ns))
+    }
+
+    /// Triggers the server-side degraded stop control when the graphical shell
+    /// is unresponsive, submitting a Priority-0 [`StopRequest`](crate::StopRequest)
+    /// directly to [`StopPort`] for the active foreground application.
+    pub fn trigger_degraded_stop<H>(&mut self, host: &mut H) -> Result<Option<StopId>, StopError>
+    where
+        H: ServerHost<Transport: SessionTransport<Memory = M>>,
+    {
+        let Some(req) = self.core.trigger_degraded_stop() else {
+            return Ok(None);
+        };
+        match host.stop_port_mut().request(req) {
+            Ok(id) => Ok(Some(id)),
+            Err(StopError::Full) => {
+                self.stop_port_full_count = self.stop_port_full_count.saturating_add(1);
+                Err(StopError::Full)
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Triggers the server-side degraded application switch control when the
+    /// graphical shell is unresponsive, cycling focus and foreground via
+    /// [`WindowPolicy`] and flushing resulting keyboard focus events.
+    pub fn trigger_degraded_switch<H>(&mut self, host: &mut H) -> bool
+    where
+        H: ServerHost<Transport: SessionTransport<Memory = M>>,
+    {
+        let prev_gen = self.core.focus_generation();
+        let switched = self.core.trigger_degraded_switch(host.now());
+        if self.core.focus_generation() != prev_gen {
+            self.input.on_focus_changed();
+        }
+        if switched {
+            self.flush_all_outbound(host);
+        }
+        switched
     }
 
     /// Sets panel power on `output_index`, obeying `SB10` (`!panel_power` is a no-op).
@@ -540,6 +647,9 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
 
         // Priority 2: accept/end connections, flush outbound, round-robin client requests.
         self.run_priority_2(host, &mut report);
+
+        // Update graphical shell liveness against the virtual clock before compositing.
+        let _ = self.core.refresh_shell_health(host.now());
 
         // Priority 3: at most 1 copy slice OR 1 composite slice.
         self.run_priority_3(host, &mut report);
@@ -1040,6 +1150,24 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
             }
         }
 
+        // Drain trusted-indicator dirty outputs into their reserved rectangles.
+        let indicator_dirty = self.core.take_indicator_dirty_outputs();
+        for dirty_key in indicator_dirty {
+            let ind_key = IndicatorOutputKey::new(dirty_key.get());
+            let Some(reserved) = self.core.indicator().output_rect(ind_key) else {
+                continue;
+            };
+            for out in &mut self.outputs {
+                if out.scene_key == dirty_key
+                    && self.displays.get(out.display_idx).is_some_and(|d| d.held)
+                {
+                    let mut dmg = Damage::new(out.framebuffer.desc());
+                    dmg.add(reserved.x, reserved.y, reserved.width, reserved.height);
+                    let _ = out.frame_state.queue_damage(&dmg);
+                }
+            }
+        }
+
         if self.active_copy.is_none() {
             let targets = self.core.pending_commit_targets();
             if !targets.is_empty() {
@@ -1386,11 +1514,13 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
         }
 
         let scene: Vec<kosmo_scene::Placed> = self.core.scene().scene(out.scene_key).collect();
-        let Ok(outcome) = out.frame_state.step_slice(
+        let shell_degraded = self.core.shell_health() == ShellHealth::Unresponsive;
+        let Ok(outcome) = out.frame_state.step_slice_with_options(
             now,
             &scene,
             self.core.private_copies(),
             self.config.bg_color,
+            ComposeOptions { shell_degraded },
             &mut out.framebuffer,
         ) else {
             return;
@@ -1413,6 +1543,16 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
             }
             return;
         };
+
+        // Blit server-owned trusted presentation strictly inside the output's
+        // reserved area on the final frame right before scan-out writes.
+        let ind_key = IndicatorOutputKey::new(out.scene_key.get());
+        if let Some(plan) = self.core.indicator().draw_plan_for(ind_key) {
+            let _ = self
+                .core
+                .trusted_presentation()
+                .render_output(&plan, &mut out.framebuffer);
+        }
 
         let fb_desc = out.framebuffer.desc();
         let whole_damage = out.framebuffer.whole();

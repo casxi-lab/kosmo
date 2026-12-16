@@ -131,3 +131,121 @@ fn a_golden_one_byte_off_fails_at_the_first_differing_pixel() -> Checked {
     assert_eq!(golden::compare(name, &golden, &golden), Ok(()));
     Ok(())
 }
+
+#[test]
+fn shell_degraded_option_dims_shell_layer_only_without_affecting_default() -> Checked {
+    use kosmo_compositor::{
+        ComposeOptions, FrameBuffer, PrivateCopies, compose_tree_scene,
+        compose_tree_scene_with_options, dim_shell_pixel,
+    };
+    use kosmo_scene::{
+        Input, Layer, Limits, Outcome, OutputKey, Rect, SessionKey, Size, ViewKey, ViewKind,
+        ViewTree,
+    };
+    use kosmo_types::Damage;
+
+    let mut tree = ViewTree::new(
+        &[Size::new(32, 32)],
+        Limits {
+            views: 4,
+            views_per_session: 4,
+        },
+    )
+    .map_err(failed)?;
+    let (out, v_shell, v_app) = (OutputKey::new(0), ViewKey::new(1), ViewKey::new(2));
+    assert_eq!(
+        tree.step(Input::Register {
+            view: v_shell,
+            session: SessionKey::new(1),
+            kind: ViewKind::Shell,
+        }),
+        Outcome::Accepted
+    );
+    assert_eq!(
+        tree.step(Input::Place {
+            view: v_shell,
+            output: out,
+            layer: Layer::Shell,
+            rect: Rect::new(0, 0, 32, 16),
+        }),
+        Outcome::Accepted
+    );
+    assert_eq!(
+        tree.step(Input::Register {
+            view: v_app,
+            session: SessionKey::new(2),
+            kind: ViewKind::Application,
+        }),
+        Outcome::Accepted
+    );
+    assert_eq!(
+        tree.step(Input::Place {
+            view: v_app,
+            output: out,
+            layer: Layer::Application,
+            rect: Rect::new(0, 16, 32, 16),
+        }),
+        Outcome::Accepted
+    );
+
+    let mut copies = PrivateCopies::new();
+    copies.allocate(v_shell, 32, 16).map_err(failed)?;
+    copies.allocate(v_app, 32, 16).map_err(failed)?;
+    let desc = BufferDesc::new(32, 16, 32 * 4, PixelFormat::Rgba8Premul).map_err(failed)?;
+    let mut dmg = Damage::new(desc);
+    dmg.add(0, 0, 32, 16);
+    let shell_px = [204_u8, 212, 224, 255];
+    let app_px = [64_u8, 128, 192, 255];
+    copies
+        .seal_commit(v_shell, desc, &shell_px.repeat(32 * 16), &dmg)
+        .map_err(failed)?;
+    copies
+        .seal_commit(v_app, desc, &app_px.repeat(32 * 16), &dmg)
+        .map_err(failed)?;
+
+    let mut normal = FrameBuffer::new_opaque_black(32, 32).map_err(failed)?;
+    let mut degraded = FrameBuffer::new_opaque_black(32, 32).map_err(failed)?;
+    let mut restored = FrameBuffer::new_opaque_black(32, 32).map_err(failed)?;
+    let whole = normal.whole();
+
+    compose_tree_scene(&tree, out, &copies, [0, 0, 0, 255], &whole, &mut normal).map_err(failed)?;
+    compose_tree_scene_with_options(
+        &tree,
+        out,
+        &copies,
+        [0, 0, 0, 255],
+        &whole,
+        ComposeOptions {
+            shell_degraded: true,
+        },
+        &mut degraded,
+    )
+    .map_err(failed)?;
+    compose_tree_scene_with_options(
+        &tree,
+        out,
+        &copies,
+        [0, 0, 0, 255],
+        &whole,
+        ComposeOptions {
+            shell_degraded: false,
+        },
+        &mut restored,
+    )
+    .map_err(failed)?;
+
+    assert_eq!(restored.bytes(), normal.bytes());
+    for y in 0..16 {
+        for x in 0..32 {
+            assert_eq!(normal.pixel_or_black(x, y), shell_px);
+            assert_eq!(degraded.pixel_or_black(x, y), dim_shell_pixel(shell_px));
+        }
+    }
+    for y in 16..32 {
+        for x in 0..32 {
+            assert_eq!(normal.pixel_or_black(x, y), app_px);
+            assert_eq!(degraded.pixel_or_black(x, y), app_px);
+        }
+    }
+    Ok(())
+}

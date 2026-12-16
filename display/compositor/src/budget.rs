@@ -4,7 +4,7 @@ use kosmo_scene::Placed;
 use kosmo_types::{Damage, MonoTime};
 
 use crate::buffer::{FrameBuffer, PrivateCopies, validate_damage};
-use crate::compose::{ComposeError, compose_resolved_pixel, resolve_scene};
+use crate::compose::{ComposeError, ComposeOptions, compose_resolved_pixel, resolve_scene};
 
 /// Maximum number of pixels processed in a single priority-3 copy or
 /// compositing slice.
@@ -200,13 +200,29 @@ impl OutputFrameState {
     }
 
     /// Advances the in-flight frame by at most [`SLICE_PX`] pixels at caller
-    /// time `now`, composing directly into `target` (Rule 3).
+    /// time `now`, composing directly into `target` (Rule 3) with default
+    /// [`ComposeOptions`].
     pub fn step_slice(
         &mut self,
         now: MonoTime,
         scene: &[Placed],
         copies: &PrivateCopies,
         bg: [u8; 4],
+        target: &mut FrameBuffer,
+    ) -> Result<SliceOutcome, ComposeError> {
+        self.step_slice_with_options(now, scene, copies, bg, ComposeOptions::default(), target)
+    }
+
+    /// Advances the in-flight frame by at most [`SLICE_PX`] pixels at caller
+    /// time `now`, composing directly into `target` with explicit
+    /// [`ComposeOptions`].
+    pub fn step_slice_with_options(
+        &mut self,
+        now: MonoTime,
+        scene: &[Placed],
+        copies: &PrivateCopies,
+        bg: [u8; 4],
+        options: ComposeOptions,
         target: &mut FrameBuffer,
     ) -> Result<SliceOutcome, ComposeError> {
         #[cfg(feature = "call-probes")]
@@ -228,7 +244,7 @@ impl OutputFrameState {
             frame.next_deadline = MonoTime::from_nanos(u64::try_from(next).unwrap_or(u64::MAX));
         }
 
-        let resolved = resolve_scene(scene, copies);
+        let resolved = resolve_scene(scene, copies, options);
         let rects = frame.damage.rects();
         let mut budget = SLICE_PX;
         let mut pixels_composed = 0_u32;

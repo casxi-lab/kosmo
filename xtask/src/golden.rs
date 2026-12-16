@@ -38,6 +38,7 @@ use sha2::{Digest, Sha256};
 use crate::assets::{self, Assets};
 use crate::check::{self, Cmd, Facts};
 use crate::repo::{self, Entry, Tree};
+use crate::trusted_assets;
 
 /// A crate whose tests compare drawings or layout trees with goldens.
 #[derive(Debug, Clone, Copy)]
@@ -51,7 +52,7 @@ pub struct Goldens {
 }
 
 /// The crates with goldens. A golden directory elsewhere fails the step.
-pub const SETS: [Goldens; 6] = [
+pub const SETS: [Goldens; 7] = [
     Goldens {
         workspace: "framework",
         package: "kosmo-render",
@@ -81,6 +82,11 @@ pub const SETS: [Goldens; 6] = [
         workspace: "display",
         package: "kosmo-compositor",
         dir: "display/compositor",
+    },
+    Goldens {
+        workspace: "display",
+        package: "kosmo-server",
+        dir: "display/server",
     },
 ];
 
@@ -453,21 +459,23 @@ fn check_set(tree: &Tree, set: &Goldens, problems: &mut Problems) -> usize {
     listed.len()
 }
 
-/// The goldens step on the tracked files: the goldens and the font assets
-/// of `kosmo-text`.
+/// The goldens step on the tracked files: the goldens, the font assets of
+/// `kosmo-text`, and the pre-generated trusted-presentation assets of
+/// `kosmo-server`.
 pub fn run(root: &Path, facts: &mut Facts) -> Result<(), String> {
-    report(&Tree::load(root)?, &SETS, Some(&assets::FONTS), facts)
+    report(&Tree::load(root)?, &SETS, Some(&assets::FONTS), true, facts)
 }
 
 /// The goldens step on `tree`: prints and records how many goldens the
-/// manifests of `sets` list and how many fonts the asset manifest of
-/// `fonts` lists, none without `fonts`, and fails with every problem of
-/// both. It takes one asset directory at most: a font outside the asset
-/// directory is a problem, so a second directory could not pass.
+/// manifests of `sets` list, how many fonts the asset manifest of `fonts`
+/// lists (none without `fonts`), and, when `check_trusted` is `true`, how many
+/// trusted-presentation assets `display/server/assets/trusted/MANIFEST.toml`
+/// lists, and fails with every problem of all checked sets.
 pub fn report(
     tree: &Tree,
     sets: &[Goldens],
     fonts: Option<&Assets>,
+    check_trusted: bool,
     facts: &mut Facts,
 ) -> Result<(), String> {
     let mut problems = Problems::default();
@@ -479,6 +487,14 @@ pub fn report(
     let dir = fonts.map_or("", |assets| assets.dir);
     println!("font assets: {count} fonts in {dir}");
     facts.push(("fonts".to_string(), count.to_string()));
+    if check_trusted {
+        let trusted_count = trusted_assets::check(tree, &mut problems);
+        println!(
+            "trusted assets: {trusted_count} assets in {}",
+            trusted_assets::DIR
+        );
+        facts.push(("trusted_assets".to_string(), trusted_count.to_string()));
+    }
     let lines = problems.lines();
     if lines.is_empty() {
         Ok(())

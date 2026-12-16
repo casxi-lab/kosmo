@@ -5656,3 +5656,65 @@ fn core_library_may_not_use_window_library_environment_or_child_processes() {
         ],
     );
 }
+
+#[test]
+fn display_crates_and_trusted_presentation_may_not_depend_on_text_or_render_crates() {
+    // Negative case 1: kosmo-server declares kosmo-render via display/Cargo.toml.
+    let server_render = problems_with(|files| {
+        declare(
+            files,
+            "display",
+            "kosmo-render = { path = \"../framework/render\", version = \"=0.1.0-dev.1\" }",
+        );
+        append(
+            files,
+            "display/server/Cargo.toml",
+            "kosmo-render.workspace = true\n",
+        );
+    });
+    assert_problems(
+        &server_render,
+        &[
+            "display/Cargo.toml: [workspace.dependencies] kosmo-render: declares the text or rendering crate kosmo-render, which no crate in workspace display may depend on; trusted presentation blits only pre-generated bitmaps",
+            "display/server/Cargo.toml: [dependencies] kosmo-render: crates of display may not depend on crates of framework",
+            "display/server/Cargo.toml: [dependencies] kosmo-render: declares the text or rendering crate kosmo-render, which no crate in workspace display may depend on; trusted presentation blits only pre-generated bitmaps",
+        ],
+    );
+
+    // Negative case 2: kosmo-server declares renamed kosmo-text and external parley/skrifa/vello_cpu.
+    let server_text_and_externals = problems_with(|files| {
+        declare(
+            files,
+            "display",
+            "txt = { package = \"kosmo-text\", path = \"../framework/text\", version = \"=0.1.0-dev.1\" }",
+        );
+        declare(files, "display", "parley = \"=0.13.0\"");
+        declare(
+            files,
+            "display",
+            "sk = { package = \"skrifa\", version = \"=0.49.0\" }",
+        );
+        declare(files, "display", "vello_cpu = \"=0.4.0\"");
+        append(
+            files,
+            "display/server/Cargo.toml",
+            "txt.workspace = true\nparley.workspace = true\n[dev-dependencies]\nsk.workspace = true\n[build-dependencies]\nvello_cpu.workspace = true\n",
+        );
+    });
+    assert_problems(
+        &server_text_and_externals,
+        &[
+            "display/Cargo.toml: [workspace.dependencies] parley: declares the text or rendering crate parley, which no crate in workspace display may depend on; trusted presentation blits only pre-generated bitmaps",
+            "display/Cargo.toml: [workspace.dependencies] sk: declares the text or rendering crate skrifa, which no crate in workspace display may depend on; trusted presentation blits only pre-generated bitmaps",
+            "display/Cargo.toml: [workspace.dependencies] sk: may not rename a dependency",
+            "display/Cargo.toml: [workspace.dependencies] txt: declares the text or rendering crate kosmo-text, which no crate in workspace display may depend on; trusted presentation blits only pre-generated bitmaps",
+            "display/Cargo.toml: [workspace.dependencies] txt: may not rename a dependency",
+            "display/Cargo.toml: [workspace.dependencies] txt: the path ../framework/text is not a crate of the layout table",
+            "display/Cargo.toml: [workspace.dependencies] vello_cpu: declares the text or rendering crate vello_cpu, which no crate in workspace display may depend on; trusted presentation blits only pre-generated bitmaps",
+            "display/server/Cargo.toml: [build-dependencies] vello_cpu: declares the text or rendering crate vello_cpu, which no crate in workspace display may depend on; trusted presentation blits only pre-generated bitmaps",
+            "display/server/Cargo.toml: [dependencies] parley: declares the text or rendering crate parley, which no crate in workspace display may depend on; trusted presentation blits only pre-generated bitmaps",
+            "display/server/Cargo.toml: [dependencies] txt: declares the text or rendering crate kosmo-text, which no crate in workspace display may depend on; trusted presentation blits only pre-generated bitmaps",
+            "display/server/Cargo.toml: [dev-dependencies] sk: declares the text or rendering crate skrifa, which no crate in workspace display may depend on; trusted presentation blits only pre-generated bitmaps",
+        ],
+    );
+}

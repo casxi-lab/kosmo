@@ -11,6 +11,12 @@
 framework/text/assets/fonts/MANIFEST.toml text eol=lf
 framework/text/assets/fonts/*/*.ttf binary
 framework/text/assets/fonts/*/OFL.txt binary
+# Pre-generated trusted-presentation bitmaps are compared with their asset
+# manifest by SHA-256, so the bitmaps and their MIT license copy are never
+# converted or merged as text, and the manifest keeps LF line ends.
+display/server/assets/trusted/MANIFEST.toml text eol=lf
+display/server/assets/trusted/*.px binary
+display/server/assets/trusted/LICENSE binary
 # The vectors of the display pure cores' exhaustive tests are compared
 # byte for byte with what the tests compute, so they are never converted
 # or merged as text, while their differences stay readable line by line.
