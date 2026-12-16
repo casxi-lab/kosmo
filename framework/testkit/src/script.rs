@@ -11,7 +11,7 @@
 //!
 //! ```text
 //! kosmo-script 1 surface <width>x<height> <format>
-//! at <time> <action> <page>:<id> <meaning> mods=<bits> [synthetic] [stamp=<epoch>/<generation>]
+//! at <time> <action> <page>:<id> <meaning> mods=<bits> [synthetic] [stamp=<epoch>/<generation>] [surface=<surface>]
 //! time <time>
 //! focus in <surface> stamp=<epoch>/<generation>
 //! focus out <surface> stamp=<epoch>/<generation>
@@ -33,7 +33,8 @@
 //!   of the main surface: the width and height in pixels, each 1 to
 //!   `MAX_BUFFER_SIDE` of `kosmo-types`, and `rgba8-premul`, `xrgb8888`,
 //!   `rgb565` or `argb8888-premul`.
-//! - A key line is a delivered key event for the main surface. The time is
+//! - A key line is a delivered key event for `surface=<surface>` (defaulting
+//!   to the main surface when omitted). The time is
 //!   in nanoseconds; the action is `press`, `release`, `repeat` or
 //!   `long-press`; the HID usage page and the usage on it are 1 to 4
 //!   lowercase hexadecimal digits each; the meaning is `char:<c>` with one
@@ -43,9 +44,11 @@
 //!   `mod-shift`, `mod-ctrl`, `mod-alt`, `mod-gui`, `up`, `down`,
 //!   `page-up` or `page-down`); the modifiers are
 //!   the 16 bits of `ModSet` in 4 lowercase hexadecimal digits. `synthetic`
-//!   marks a release that the display server made up, and the outer focus
+//!   marks a release that the display server made up, the outer focus
 //!   stamp, epoch and focus generation in decimal, overrides the stamp of
-//!   the surface's focus. Optional fields come in this order.
+//!   the target surface's focus, and the optional outer `surface=<surface>`
+//!   field targets an auxiliary surface by its decimal identifier (defaulting
+//!   to the main surface when omitted). Optional fields come in this order.
 //! - A time line advances the virtual clock to its time.
 //! - A focus line enters or leaves focus of a surface with its stamp.
 //! - A `request-frame` line calls `Presenter::request_frame` on a live surface.
@@ -152,13 +155,17 @@ pub struct Header {
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Line {
-    /// A key line: a delivered key event for the main surface, with the
-    /// outer focus stamp that the line states, if it states one.
+    /// A key line: a delivered key event for `surface` (or the main surface
+    /// when `None`), with the outer focus stamp that the line states, if it
+    /// states one.
     Key {
         /// The key event, whose time is the line's time.
         event: KeyEvent,
         /// The stamp that the line states.
         stamp: Option<Stamp>,
+        /// Optional outer target surface identifier (`None` targets the main
+        /// surface).
+        surface: Option<SurfaceId>,
     },
     /// A time line: the time to advance the virtual clock to.
     Time(MonoTime),
@@ -428,7 +435,7 @@ pub enum Problem {
     /// A line names this surface, which the script does not currently hold.
     NoSurface(u32),
     /// A key line states no stamp, and there is none to take: no focus line
-    /// entered the main surface, and the driver reports no focus of it.
+    /// entered its target surface, and the driver reports no focus of it.
     NoStamp,
     /// The framework did not become idle within
     /// [`MAX_ROUNDS_PER_LINE`] rounds.
@@ -597,6 +604,7 @@ fn parse_line(kind: &str, fields: &[&str]) -> Result<Line, Problem> {
             let mods = ModSet::from_bits(bits.ok_or_else(|| invalid("mods", mods))?);
             let synthetic = fields.word("synthetic");
             let stamp = fields.prefixed("stamp=").map(stamp).transpose()?;
+            let surface = fields.prefixed("surface=").map(surface_id).transpose()?;
             let event = KeyEvent {
                 usage,
                 meaning,
@@ -605,7 +613,11 @@ fn parse_line(kind: &str, fields: &[&str]) -> Result<Line, Problem> {
                 time,
                 synthetic,
             };
-            Line::Key { event, stamp }
+            Line::Key {
+                event,
+                stamp,
+                surface,
+            }
         }
         "time" => Line::Time(time(fields.next("time")?)?),
         "focus" => {

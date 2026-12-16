@@ -472,8 +472,8 @@ events. It has no threads, reads no files and reads no real clock:
 
 Its tests besides the suite are in `framework/backend-headless/tests/`;
 those of `headless.rs` and `clipboard.rs` use the inherent methods only, so
-they run with and without `test-hooks`, and those of `hooks.rs` and
-`scripts_extended.rs` need the hooks. The tests of `AccessibilityTree` and
+they run with and without `test-hooks`, and those of `hooks.rs`,
+`scripts_extended.rs` and `focus_nav_vm.rs` need the hooks. The tests of `AccessibilityTree` and
 `ClipboardSnapshot` are in `framework/platform`:
 
 1. A new main surface is configured and focused, and the next wait is idle.
@@ -550,7 +550,7 @@ checkpoint
 | Line | Form | What the runner does |
 | --- | --- | --- |
 | Header | `kosmo-script 1 surface <width>x<height> <format>` | Creates the main surface, of the role `Main`, with the size and pixel format; only the first line, and every script has one |
-| Key line | `at <time> <action> <page>:<id> <meaning> mods=<bits> [synthetic] [stamp=<epoch>/<generation>]` | Moves the clock to the time and injects the delivered key event `Key` for the main surface |
+| Key line | `at <time> <action> <page>:<id> <meaning> mods=<bits> [synthetic] [stamp=<epoch>/<generation>] [surface=<surface>]` | Moves the clock to the time and injects the delivered key event `Key` for `surface` (defaulting to the main surface when omitted) |
 | Time line | `time <time>` | Moves the clock to the time |
 | Focus line | `focus in <surface> stamp=<epoch>/<generation>` or `focus out <surface> stamp=<epoch>/<generation>` | Injects `FocusIn` or `FocusOut` for the surface with the stamp |
 | Frame request line | `request-frame <surface>` | Calls `Presenter::request_frame` for a live surface |
@@ -585,6 +585,9 @@ The fields:
 - `synthetic` marks a release that the display server made up;
 - the stamp is the epoch and the focus generation, the outer focus stamp of
   the event; on a key line it is optional;
+- `surface=<surface>` is an optional outer target-surface field on a key line
+  (for framework-only multi-surface scripts, without changing `KeyEvent`),
+  defaulting to the main surface when omitted;
 - a surface is the identity of a surface that the script created. The
   headless backend numbers its surfaces from 1, so on a new headless backend
   the main surface is surface 1.
@@ -593,8 +596,8 @@ The rules:
 
 - Fields are separated by one space. No line is empty, starts or ends with a
   space, or holds a control character, tabs and carriage returns included.
-  Optional fields come in the order of the table, `synthetic` before the
-  stamp.
+  Optional fields come in the order of the table: `synthetic`, then `stamp=`,
+  then `surface=`.
 - Times and the other decimal numbers have no sign and no leading zero and
   fit their types: `u64` for times, epochs and focus generations and `u32`
   for surfaces.
@@ -603,12 +606,12 @@ The rules:
   clock when the run starts. Lines of one time are injected one after the
   other, without a round between them.
 - A key line without a stamp carries the stamp of the latest focus line that
-  entered the main surface, or, before one, the stamp of the surface's focus
-  that the framework recorded: the focus that the headless backend gives a
-  new main surface, with the epoch `HEADLESS_EPOCH`, 1, and the focus
-  generation 1 on a new backend. So the example leaves that focus with
-  `stamp=1/1`, enters again with `stamp=1/2`, and its last key, with
-  `stamp=1/1`, is dropped.
+  entered its target surface, or, before one, the stamp of that surface's focus
+  that the framework recorded: for the main surface, the focus that the
+  headless backend gives a new main surface, with the epoch `HEADLESS_EPOCH`,
+  1, and the focus generation 1 on a new backend. So the example leaves that
+  focus with `stamp=1/1`, enters again with `stamp=1/2`, and its last key,
+  with `stamp=1/1`, is dropped.
 - Focus lines and the stamps of key lines, together with repeat and long
   press, are only for scripts run through the framework alone. A test that a
   key of an earlier focus generation never reaches the new view leaves
@@ -801,7 +804,7 @@ line that ran, 1 for the header:
 | `Platform` | A port or hook of the platform returned an error, such as one that `inject_fault` injected |
 | `BeforeClock` | The backend's clock is later than the time of a key line or time line |
 | `Driver` | A round of the driver failed |
-| `NoSurface` | A focus line names a surface that the script did not create |
+| `NoSurface` | A line (such as a focus, key `surface=`, or surface-lifecycle line) names a surface that the script does not currently hold |
 | `NoStamp` | A key line without a stamp, with no focus line and no recorded focus to take one from |
 | `NotIdle` | The framework did not become idle within 65,536 rounds of the line |
 | `View` | A view line holds a control character |

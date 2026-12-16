@@ -204,6 +204,7 @@ mod record;
 mod round;
 mod shell;
 mod slot;
+mod surfaces;
 mod timer;
 mod tokens;
 mod tree;
@@ -243,6 +244,9 @@ pub use record::Record;
 pub use round::{Counts, Input, LayoutInput, Output, Round, Runtime, ViewPass};
 pub use shell::{ExitReason, ExitStatus, RoundEnd, Shell, ShellError, run};
 pub use slot::{Delivered, ResultSlot, Shown, Tagged};
+pub use surfaces::{
+    ManagedSurface, SurfaceError, SurfaceManager, position_dialog, position_overlay, position_popup,
+};
 pub use timer::{TIMER_CAPACITY, TimerLabel};
 pub use tokens::{
     Appearance, ColorToken, ContrastMode, FontSize, FontTier, SizeToken, Space, TOKENS, Tokens,

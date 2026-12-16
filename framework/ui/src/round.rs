@@ -226,6 +226,8 @@ pub struct Runtime<A: App> {
     tree: Tree<A>,
     focus: FocusTable,
     nav: BTreeMap<SurfaceId, SurfaceNav>,
+    pending_synthetic_releases: Vec<(SurfaceId, HidUsage)>,
+    pending_closed: Vec<(SurfaceId, crate::focus::SurfaceClosedOutcome)>,
     timers: TimerTable,
     counts: Counts,
     rounds: u64,
@@ -248,6 +250,8 @@ impl<A: App> Default for Runtime<A> {
             tree: Tree::new(),
             focus: FocusTable::default(),
             nav: BTreeMap::new(),
+            pending_synthetic_releases: Vec::new(),
+            pending_closed: Vec::new(),
             timers: TimerTable::default(),
             counts: Counts::default(),
             rounds: 0,
@@ -532,11 +536,94 @@ impl<A: App> Runtime<A> {
         self.focus.held_keys(surface)
     }
 
+    /// The physical keys currently suppressed on `surface` after a synthetic
+    /// release on focus departure (blocking trailing repeats, long-presses, or
+    /// orphan releases until a fresh press arrives), in sorted order.
+    pub fn suppressed_keys(&self, surface: SurfaceId) -> Vec<HidUsage> {
+        self.focus.suppressed_keys(surface)
+    }
+
+    /// Closes `surface` in the runtime, immediately clearing its focus record,
+    /// held keys, attached navigation state, layout, drawn frame, and pushed
+    /// accessibility state and returning focus along any surviving parent
+    /// chain. Synthetic key releases, region `Control::focus(false/true)`
+    /// notifications, and `surface-closed`/`focus-returned` record entries are
+    /// finalized at the start of the next [`Runtime::round`] through the same
+    /// path as [`Event::SurfaceClosed`].
+    pub fn close_surface(&mut self, surface: SurfaceId) {
+        let outcome = self.close_surface_core(surface);
+        self.pending_closed.push((surface, outcome));
+        self.changed = true;
+    }
+
+    fn close_surface_core(&mut self, surface: SurfaceId) -> crate::focus::SurfaceClosedOutcome {
+        let outcome = self.focus.surface_closed(surface);
+        self.nav.remove(&surface);
+        self.forget_surface(surface);
+        if let Some(restored) = outcome.restored_surface
+            && let Some(next) = outcome.restored_region_gen
+            && let Some(nav) = self.nav.get_mut(&restored)
+        {
+            nav.manager.sync_region_gen(next);
+        }
+        outcome
+    }
+
     /// Records `parent` as the parent surface of `child` so closing `child`
     /// via [`Event::SurfaceClosed`] while focused returns focus along its
     /// surviving parent chain.
     pub fn register_surface_parent(&mut self, child: SurfaceId, parent: SurfaceId) {
         self.focus.register_parent(child, parent);
+    }
+
+    /// Seeds `surface`'s initial [`RegionGen`] when it has not yet advanced
+    /// past [`RegionGen::INITIAL`], keeping any attached [`FocusManager`]
+    /// synchronized. Calls on a surface whose [`RegionGen`] is already
+    /// non-zero have no effect so generation order remains monotonic.
+    pub fn seed_region_gen(&mut self, surface: SurfaceId, region: RegionGen) {
+        self.focus.seed_region_gen(surface, region);
+        let synced = self.focus.region_gen(surface);
+        if let Some(nav) = self.nav.get_mut(&surface) {
+            nav.manager.sync_region_gen(synced);
+        }
+    }
+
+    /// Checks whether a key event carrying an explicit [`EffectiveGen`] would
+    /// pass the two-level focus gate for `surface`, incrementing the matching
+    /// drop counter in [`Runtime::counts`] when dropped without mutating focus
+    /// or held-key state.
+    ///
+    /// Note: this helper has the side effect of incrementing [`Runtime::counts`]
+    /// on rejection; it is intended for verification harnesses exercising
+    /// explicit effective-generation triples outside [`Runtime::round`].
+    #[doc(hidden)]
+    pub fn check_effective_key(&mut self, surface: SurfaceId, effective: EffectiveGen) -> bool {
+        match self
+            .focus
+            .check(surface, effective.stamp(), effective.region)
+        {
+            Ok(()) => true,
+            Err(reason) => {
+                match reason {
+                    Dropped::Epoch => {
+                        self.counts.dropped_epoch = self.counts.dropped_epoch.saturating_add(1);
+                    }
+                    Dropped::Generation => {
+                        self.counts.dropped_generation =
+                            self.counts.dropped_generation.saturating_add(1);
+                    }
+                    Dropped::RegionGeneration => {
+                        self.counts.dropped_region_generation =
+                            self.counts.dropped_region_generation.saturating_add(1);
+                    }
+                    Dropped::NoFocus => {
+                        self.counts.dropped_no_focus =
+                            self.counts.dropped_no_focus.saturating_add(1);
+                    }
+                }
+                false
+            }
+        }
     }
 
     /// Attaches a [`FocusTree`] and [`FocusManager`] to `surface`, aligning
@@ -599,13 +686,21 @@ impl<A: App> Runtime<A> {
 
     /// Returns a mutable reference to the attached [`FocusManager`] of
     /// `surface`, if any.
+    ///
+    /// Intended for configuration such as [`FocusManager::set_region_default`]
+    /// and [`FocusManager::set_scope_policy`]. Focus transitions on a
+    /// runtime-attached manager should go through [`Runtime::switch_page`],
+    /// [`Runtime::request_focus`], or [`Runtime::reconcile_focus`] so
+    /// `FocusTable`'s [`RegionGen`] stays synchronized and released keys are
+    /// recorded.
     pub fn focus_manager_mut(&mut self, surface: SurfaceId) -> Option<&mut FocusManager> {
         self.nav.get_mut(&surface).map(|nav| &mut nav.manager)
     }
 
     /// Switches `surface`'s active page and focus scope, keeping
     /// [`FocusManager`] and the runtime's `FocusTable` [`RegionGen`]
-    /// synchronized and clearing held keys on departure.
+    /// synchronized and queueing any released keys for the next round's
+    /// record.
     pub fn switch_page(
         &mut self,
         surface: SurfaceId,
@@ -619,7 +714,11 @@ impl<A: App> Runtime<A> {
         nav.manager.sync_region_gen(current_gen);
         let transition = nav.manager.switch_page(&nav.tree, page, scope)?;
         if transition.region_changed {
-            let _ = self.focus.advance_region(surface);
+            if let Some((_, released)) = self.focus.advance_region(surface) {
+                for usage in released {
+                    self.pending_synthetic_releases.push((surface, usage));
+                }
+            }
             nav.manager.sync_region_gen(self.focus.region_gen(surface));
         }
         if transition.previous_widget != transition.current_widget || transition.region_changed {
@@ -630,7 +729,8 @@ impl<A: App> Runtime<A> {
 
     /// Requests a permission-checked focus transfer on `surface`, keeping
     /// [`FocusManager`] and the runtime's `FocusTable` [`RegionGen`]
-    /// synchronized.
+    /// synchronized and queueing any released keys for the next round's
+    /// record.
     pub fn request_focus(
         &mut self,
         surface: SurfaceId,
@@ -644,7 +744,11 @@ impl<A: App> Runtime<A> {
         nav.manager.sync_region_gen(current_gen);
         let transition = nav.manager.request_focus(&nav.tree, requester, target)?;
         if transition.region_changed {
-            let _ = self.focus.advance_region(surface);
+            if let Some((_, released)) = self.focus.advance_region(surface) {
+                for usage in released {
+                    self.pending_synthetic_releases.push((surface, usage));
+                }
+            }
             nav.manager.sync_region_gen(self.focus.region_gen(surface));
         }
         if transition.previous_widget != transition.current_widget || transition.region_changed {
@@ -654,7 +758,8 @@ impl<A: App> Runtime<A> {
     }
 
     /// Reconciles focus on `surface` after mutating its [`FocusTree`],
-    /// keeping `FocusTable` [`RegionGen`] synchronized when focus moves.
+    /// keeping `FocusTable` [`RegionGen`] synchronized and queueing any
+    /// released keys for the next round's record.
     pub fn reconcile_focus(
         &mut self,
         surface: SurfaceId,
@@ -668,7 +773,11 @@ impl<A: App> Runtime<A> {
             return Ok(None);
         };
         if transition.region_changed {
-            let _ = self.focus.advance_region(surface);
+            if let Some((_, released)) = self.focus.advance_region(surface) {
+                for usage in released {
+                    self.pending_synthetic_releases.push((surface, usage));
+                }
+            }
             nav.manager.sync_region_gen(self.focus.region_gen(surface));
         }
         if transition.previous_widget != transition.current_widget || transition.region_changed {
@@ -702,11 +811,23 @@ impl<A: App> Runtime<A> {
             self.rounds,
             input.time.as_nanos()
         ));
+        for (surface, usage) in self.pending_synthetic_releases.drain(..) {
+            record.push(format!(
+                "synthetic-release surface {} usage {:x}:{:x}",
+                surface.get(),
+                usage.page,
+                usage.id
+            ));
+        }
         let mut out = Out::new(input.time);
         let mut queue = Queue {
             first: Vec::new(),
             platform: Vec::new(),
         };
+        let pending_closed = std::mem::take(&mut self.pending_closed);
+        for (surface, outcome) in pending_closed {
+            self.finish_surface_closed(surface, outcome, &mut queue, &mut out, &mut record);
+        }
 
         for receipt in input.receipts {
             match receipt {
@@ -1123,57 +1244,61 @@ impl<A: App> Runtime<A> {
                 ));
             }
             Event::SurfaceClosed { surface } => {
-                let outcome = self.focus.surface_closed(surface);
-                self.nav.remove(&surface);
-                self.forget_surface(surface);
-                for usage in outcome.released_keys {
+                let outcome = self.close_surface_core(surface);
+                self.finish_surface_closed(surface, outcome, queue, out, record);
+            }
+        }
+    }
+
+    fn finish_surface_closed(
+        &mut self,
+        surface: SurfaceId,
+        outcome: crate::focus::SurfaceClosedOutcome,
+        queue: &mut Queue<A>,
+        out: &mut Out<A>,
+        record: &mut Record,
+    ) {
+        for usage in outcome.released_keys {
+            record.push(format!(
+                "synthetic-release surface {} usage {:x}:{:x}",
+                surface.get(),
+                usage.page,
+                usage.id
+            ));
+        }
+        if outcome.had_focus {
+            let _ = self.focus_to_region(surface, false, &mut queue.platform, out);
+        }
+        record.push(format!("surface-closed surface {}", surface.get()));
+        if let Some(restored) = outcome.restored_surface {
+            for usage in outcome.restored_released_keys {
+                record.push(format!(
+                    "synthetic-release surface {} usage {:x}:{:x}",
+                    restored.get(),
+                    usage.page,
+                    usage.id
+                ));
+            }
+            match outcome.restored_region_gen {
+                Some(next) => {
                     record.push(format!(
-                        "synthetic-release surface {} usage {:x}:{:x}",
-                        surface.get(),
-                        usage.page,
-                        usage.id
-                    ));
-                }
-                if outcome.had_focus {
-                    let _ = self.focus_to_region(surface, false, &mut queue.platform, out);
-                }
-                record.push(format!("surface-closed surface {}", surface.get()));
-                if let Some(restored) = outcome.restored_surface {
-                    for usage in outcome.restored_released_keys {
-                        record.push(format!(
-                            "synthetic-release surface {} usage {:x}:{:x}",
-                            restored.get(),
-                            usage.page,
-                            usage.id
-                        ));
-                    }
-                    match outcome.restored_region_gen {
-                        Some(next) => {
-                            if let Some(nav) = self.nav.get_mut(&restored) {
-                                nav.manager.sync_region_gen(next);
-                            }
-                            record.push(format!(
-                                "region-focus surface {} region-gen {}",
-                                restored.get(),
-                                next.get()
-                            ));
-                        }
-                        None => {
-                            record
-                                .push(format!("region-focus saturated surface {}", restored.get()));
-                        }
-                    }
-                    let (_, region_moved) =
-                        self.focus_to_region(restored, true, &mut queue.platform, out);
-                    record.push(format!(
-                        "focus-returned surface {} region-gen {}",
+                        "region-focus surface {} region-gen {}",
                         restored.get(),
-                        self.focus.region_gen(restored).get()
+                        next.get()
                     ));
-                    if region_moved {
-                        self.record_region_advance(restored, record);
-                    }
                 }
+                None => {
+                    record.push(format!("region-focus saturated surface {}", restored.get()));
+                }
+            }
+            let (_, region_moved) = self.focus_to_region(restored, true, &mut queue.platform, out);
+            record.push(format!(
+                "focus-returned surface {} region-gen {}",
+                restored.get(),
+                self.focus.region_gen(restored).get()
+            ));
+            if region_moved {
+                self.record_region_advance(restored, record);
             }
         }
     }

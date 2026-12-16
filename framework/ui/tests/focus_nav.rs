@@ -279,7 +279,7 @@ fn naive_valid_targets(tree: &FocusTree, page: PageId, scope: ScopeId) -> Vec<Wi
     tree.nodes()
         .iter()
         .filter(|n| n.page == page && n.scope == scope && n.focusable && n.visible && n.enabled)
-        .map(|n| n.widget)
+        .map(FocusNode::widget)
         .collect()
 }
 
@@ -650,14 +650,46 @@ fn runtime_integrated_focus_nav_moves_focus_bubbles_and_isolates_background_page
         page_a2_state_before
     );
 
-    // Switching back to Page A via Runtime::switch_page restores saved ids[1]
-    // and keeps FocusTable & FocusManager RegionGen equal (3 -> 4).
+    // Switching back to Page A via Runtime::switch_page restores saved ids[1],
+    // keeps FocusTable & FocusManager RegionGen equal (3 -> 4), clears any held
+    // keys, and drains queued synthetic-release lines into the next round record.
+    let mut press_in = Input::new(MonoTime::from_nanos(7));
+    press_in.events.push(Event::Key {
+        surface,
+        stamp: st,
+        event: make_key(KeyMeaning::Char('k'), 0, KeyAction::Press, 0x0e),
+    });
+    rt.round(&mut app, press_in).finish(&app);
+    assert_eq!(
+        rt.held_keys(surface),
+        vec![HidUsage::new(0x07, 0x0e), HidUsage::new(0x07, 0x1d)]
+    );
+
     let restored = rt.switch_page(surface, page_a, scope_a).unwrap().unwrap();
     assert_eq!(restored.current_widget, Some(ids[1]));
     assert_eq!(rt.region_gen(surface), RegionGen::new(4));
     assert_eq!(
         rt.focus_manager(surface).unwrap().region_gen(),
         rt.region_gen(surface)
+    );
+    assert!(rt.held_keys(surface).is_empty());
+
+    let out_after_switch = rt
+        .round(&mut app, Input::new(MonoTime::from_nanos(8)))
+        .finish(&app);
+    assert!(
+        out_after_switch
+            .record
+            .lines()
+            .iter()
+            .any(|l| l.contains("synthetic-release surface 1 usage 7:e"))
+    );
+    assert!(
+        out_after_switch
+            .record
+            .lines()
+            .iter()
+            .any(|l| l.contains("synthetic-release surface 1 usage 7:1d"))
     );
 }
 
@@ -865,6 +897,51 @@ fn focus_tree_enforces_preorder_and_tab_order_handles_ties_and_scope_policies() 
         Err(FocusError::InvalidTreeOrder)
     );
 
+    // True tree-preorder violation: adding a child of an earlier sibling after
+    // a later sibling has already been inserted must be rejected.
+    let mut preorder_check = FocusTree::new();
+    preorder_check
+        .push(FocusNode::new(
+            ids[0],
+            Key::new(0),
+            None,
+            page,
+            reg,
+            scope_main,
+        ))
+        .unwrap();
+    preorder_check
+        .push(FocusNode::new(
+            ids[1],
+            Key::new(1),
+            Some(ids[0]),
+            page,
+            reg,
+            scope_main,
+        ))
+        .unwrap();
+    preorder_check
+        .push(FocusNode::new(
+            ids[2],
+            Key::new(2),
+            Some(ids[0]),
+            page,
+            reg,
+            scope_main,
+        ))
+        .unwrap();
+    assert_eq!(
+        preorder_check.push(FocusNode::new(
+            ids[3],
+            Key::new(3),
+            Some(ids[1]),
+            page,
+            reg,
+            scope_main,
+        )),
+        Err(FocusError::InvalidTreeOrder)
+    );
+
     // Valid preorder insertions including tab_index = Some(0) and two equal
     // valid controls sharing tab_index = Some(1) to test preorder tie-break.
     tree.push(
@@ -977,8 +1054,8 @@ fn spatial_navigation_covers_scroll_overlap_partial_clip_tiebreak_zerosize_and_o
     //    ids[2]: content x=110..150 -> scrolled x=10..50   (visible origin)
     //    ids[3]: content x=170..210 -> scrolled x=70..110  (visible right neighbor)
     //    ids[4]: content x=280..340 -> scrolled x=180..240 -> partially clipped to x=180..200!
-    //    ids[5]: content x=130..170, y=50..80 -> primary-axis partial overlap with ids[2] on Right
-    //    ids[6]: zero-size box (0x30) at x=160, y=10 -> must be skipped
+    //    ids[5]: content x=130..170, y=10..40 -> primary-axis partial overlap with ids[2] on Right
+    //    ids[6]: zero-size box (0x30) at x=155, y=10 -> must be skipped
     //    ids[7], ids[8]: symmetric candidates below ids[2] (same gap, same perp dist) -> preorder wins (ids[7])
     let mut layout = LayoutResult::new();
     let root_idx = layout
@@ -1037,6 +1114,47 @@ fn spatial_navigation_covers_scroll_overlap_partial_clip_tiebreak_zerosize_and_o
     assert_eq!(
         spatial_navigate(&layout, &tree, page, scope, ids[1], NavDirection::Right).unwrap(),
         None
+    );
+
+    // Isolated zero-width candidate closer than ids[3] (without overlapping ids[5]):
+    // zero-width ids[6] at x=155..155 is strictly closer than ids[3] at x=170..210,
+    // yet must be skipped so navigation selects ids[3].
+    let mut zero_layout = LayoutResult::new();
+    let z_root = zero_layout
+        .push(LayoutBox {
+            widget: ids[0],
+            parent: None,
+            rect: rect_px(0, 0, 200, 200),
+            scroll: Point::new(px(100), px(0)),
+            draws: false,
+        })
+        .unwrap();
+    for (widget, rect) in [
+        (ids[2], rect_px(110, 10, 40, 30)),
+        (ids[6], rect_px(155, 10, 0, 30)),
+        (ids[3], rect_px(170, 10, 40, 30)),
+    ] {
+        zero_layout
+            .push(LayoutBox {
+                widget,
+                parent: Some(z_root),
+                rect,
+                scroll: Point::default(),
+                draws: true,
+            })
+            .unwrap();
+    }
+    assert_eq!(
+        spatial_navigate(
+            &zero_layout,
+            &tree,
+            page,
+            scope,
+            ids[2],
+            NavDirection::Right
+        )
+        .unwrap(),
+        Some(ids[3])
     );
 
     // 2. GenerationExhausted propagates cleanly from focus_spatial (consistent with focus_tab).
@@ -1152,7 +1270,9 @@ fn run_seeded_random_nav_bytes() -> Vec<u8> {
                 .unwrap();
         }
 
-        // Real Runtime exercises FocusTable FocusIn / FocusOut / held-key release.
+        // Real Runtime exercises FocusTable + attached FocusTree/FocusManager
+        // sharing a single RegionGen source of truth, plus held-key release on
+        // both window and region focus transitions.
         let mut app = NavApp::new(&[], false);
         let mut rt = Runtime::new();
         let mut fg = 1_u64;
@@ -1172,16 +1292,43 @@ fn run_seeded_random_nav_bytes() -> Vec<u8> {
         mgr.set_region_default(regions[0], Key::new(1));
         mgr.set_scope_wrap(scopes[0], ScopeWrap::Wrap);
         mgr.set_scope_wrap(scopes[1], ScopeWrap::Clamp);
-        mgr.reconcile(&tree).unwrap();
+        rt.attach_focus_nav(surface, tree, mgr);
+        rt.reconcile_focus(surface).unwrap();
 
         for step in 0..STEPS_PER_GROUP {
-            let prev_gen = mgr.region_gen();
+            let cur_st = Stamp::new(Epoch::new(1), FocusGen::new(fg));
             match rng.below(10) {
                 0 => {
-                    let _ = mgr.focus_tab(&tree, true);
+                    if surface_holds {
+                        let mut inp = Input::new(MonoTime::from_nanos((step as u64) * 2 + 1));
+                        inp.events.push(Event::Key {
+                            surface,
+                            stamp: cur_st,
+                            event: make_key(KeyMeaning::Char('a'), 0, KeyAction::Press, 0x04),
+                        });
+                        inp.events.push(Event::Key {
+                            surface,
+                            stamp: cur_st,
+                            event: make_key(KeyMeaning::Char(']'), 0x01, KeyAction::Press, 0x30),
+                        });
+                        rt.round(&mut app, inp).finish(&app);
+                    }
                 }
                 1 => {
-                    let _ = mgr.focus_tab(&tree, false);
+                    if surface_holds {
+                        let mut inp = Input::new(MonoTime::from_nanos((step as u64) * 2 + 1));
+                        inp.events.push(Event::Key {
+                            surface,
+                            stamp: cur_st,
+                            event: make_key(KeyMeaning::Char('a'), 0, KeyAction::Press, 0x04),
+                        });
+                        inp.events.push(Event::Key {
+                            surface,
+                            stamp: cur_st,
+                            event: make_key(KeyMeaning::Char('['), 0x01, KeyAction::Press, 0x2f),
+                        });
+                        rt.round(&mut app, inp).finish(&app);
+                    }
                 }
                 2 => {
                     let dir = [
@@ -1190,43 +1337,80 @@ fn run_seeded_random_nav_bytes() -> Vec<u8> {
                         NavDirection::Left,
                         NavDirection::Right,
                     ][rng.below(4)];
-                    let _ = mgr.focus_spatial(&layout, &tree, dir);
+                    // Query spatial target with the synthetic test layout and
+                    // apply via Runtime::request_focus so Runtime owns RegionGen
+                    // advancement and clears held keys when regions change.
+                    let candidate = {
+                        let mgr_ref = rt.focus_manager(surface).unwrap();
+                        let tree_ref = rt.focus_tree(surface).unwrap();
+                        mgr_ref.focused().and_then(|origin| {
+                            spatial_navigate(
+                                &layout,
+                                tree_ref,
+                                mgr_ref.active_page(),
+                                mgr_ref.active_scope(),
+                                origin,
+                                dir,
+                            )
+                            .ok()
+                            .flatten()
+                        })
+                    };
+                    if let Some(target) = candidate {
+                        let _ = rt.request_focus(surface, ids[0], target);
+                    }
                 }
                 3 => {
+                    if surface_holds {
+                        let mut press = Input::new(MonoTime::from_nanos((step as u64) * 2 + 1));
+                        press.events.push(Event::Key {
+                            surface,
+                            stamp: cur_st,
+                            event: make_key(KeyMeaning::Char('k'), 0, KeyAction::Press, 0x0e),
+                        });
+                        rt.round(&mut app, press).finish(&app);
+                    }
                     let next_p = rng.below(2);
-                    let _ = mgr.switch_page(&tree, pages[next_p], scopes[next_p]);
+                    let prev_rg = rt.region_gen(surface);
+                    let _ = rt.switch_page(surface, pages[next_p], scopes[next_p]);
+                    if rt.region_gen(surface) != prev_rg {
+                        assert!(rt.held_keys(surface).is_empty(), "group {group}");
+                    }
                 }
                 4 => {
                     let req = ids[rng.below(9)];
                     let tgt = ids[1 + rng.below(8)];
-                    let _ = mgr.request_focus(&tree, req, tgt);
+                    let prev_rg = rt.region_gen(surface);
+                    let _ = rt.request_focus(surface, req, tgt);
+                    if rt.region_gen(surface) != prev_rg {
+                        assert!(rt.held_keys(surface).is_empty(), "group {group}");
+                    }
                 }
                 5 => {
                     let idx = 1 + rng.below(8);
-                    if let Some(node) = tree.get_mut(ids[idx]) {
+                    if let Some(node) = rt.focus_tree_mut(surface).unwrap().get_mut(ids[idx]) {
                         node.visible = !node.visible;
                     }
-                    mgr.reconcile(&tree).unwrap();
+                    rt.reconcile_focus(surface).unwrap();
                 }
                 6 => {
                     let idx = 1 + rng.below(8);
-                    if let Some(node) = tree.get_mut(ids[idx]) {
+                    if let Some(node) = rt.focus_tree_mut(surface).unwrap().get_mut(ids[idx]) {
                         node.enabled = !node.enabled;
                     }
-                    mgr.reconcile(&tree).unwrap();
+                    rt.reconcile_focus(surface).unwrap();
                 }
                 7 => {
-                    // Remove a random non-root widget and reconcile!
+                    // Remove a random non-root widget and reconcile via Runtime!
                     let idx = 1 + rng.below(8);
-                    if tree.remove(ids[idx]) {
-                        mgr.reconcile(&tree).unwrap();
+                    if rt.focus_tree_mut(surface).unwrap().remove(ids[idx]) {
+                        rt.reconcile_focus(surface).unwrap();
                     }
                 }
                 8 => {
                     // Real FocusTable FocusOut / FocusIn with held key press ->
                     // leaving focus MUST clear held_keys (zero stuck keys).
-                    let mut inp = Input::new(MonoTime::from_nanos((step as u64) + 1));
-                    let cur_st = Stamp::new(Epoch::new(1), FocusGen::new(fg));
+                    let mut inp = Input::new(MonoTime::from_nanos((step as u64) * 2 + 1));
                     if surface_holds {
                         inp.events.push(Event::Key {
                             surface,
@@ -1245,7 +1429,6 @@ fn run_seeded_random_nav_bytes() -> Vec<u8> {
                             surface,
                             stamp: next_st,
                         });
-                        mgr.set_stamp(next_st);
                         surface_holds = true;
                     }
                     rt.round(&mut app, inp).finish(&app);
@@ -1254,46 +1437,65 @@ fn run_seeded_random_nav_bytes() -> Vec<u8> {
                     }
                 }
                 _ => {
-                    // Toggle active scope Wrap/Clamp dynamically.
-                    let cur_sc = mgr.active_scope();
-                    let next_wrap = if mgr.scope_wrap(cur_sc) == ScopeWrap::Wrap {
+                    // Toggle active scope Wrap/Clamp dynamically and invoke Ctrl+]/Ctrl+[.
+                    let mgr_mut = rt.focus_manager_mut(surface).unwrap();
+                    let cur_sc = mgr_mut.active_scope();
+                    let next_wrap = if mgr_mut.scope_wrap(cur_sc) == ScopeWrap::Wrap {
                         ScopeWrap::Clamp
                     } else {
                         ScopeWrap::Wrap
                     };
-                    mgr.set_scope_wrap(cur_sc, next_wrap);
-                    let _ = mgr.focus_tab(&tree, rng.below(2) == 0);
+                    mgr_mut.set_scope_wrap(cur_sc, next_wrap);
+                    if surface_holds {
+                        let ch = if rng.below(2) == 0 { ']' } else { '[' };
+                        let usage = if ch == ']' { 0x30 } else { 0x2f };
+                        let mut inp = Input::new(MonoTime::from_nanos((step as u64) * 2 + 1));
+                        inp.events.push(Event::Key {
+                            surface,
+                            stamp: cur_st,
+                            event: make_key(KeyMeaning::Char(ch), 0x01, KeyAction::Press, usage),
+                        });
+                        rt.round(&mut app, inp).finish(&app);
+                    }
                 }
             }
 
-            if mgr.region_gen() != prev_gen {
-                let mut reg_in = Input::new(MonoTime::from_nanos((step as u64) + 100));
-                reg_in.events.push(Event::RegionFocusChanged { surface });
-                rt.round(&mut app, reg_in).finish(&app);
-                assert!(rt.held_keys(surface).is_empty(), "group {group}");
-            }
+            // Single source of truth: FocusTable and FocusManager RegionGen must match.
+            let mgr_ref = rt.focus_manager(surface).unwrap();
+            let tree_ref = rt.focus_tree(surface).unwrap();
+            assert_eq!(
+                rt.region_gen(surface),
+                mgr_ref.region_gen(),
+                "group {group}"
+            );
 
             // Independent naive reference check (does NOT call tree.tab_order).
-            let valid_targets = naive_valid_targets(&tree, mgr.active_page(), mgr.active_scope());
+            let valid_targets =
+                naive_valid_targets(tree_ref, mgr_ref.active_page(), mgr_ref.active_scope());
             if valid_targets.is_empty() {
-                assert_eq!(mgr.focused(), None, "group {group}");
+                assert_eq!(mgr_ref.focused(), None, "group {group}");
             } else {
-                let focused = mgr.focused().expect("valid target must be focused");
-                let node = tree.get(focused).expect("focused widget must exist");
+                let focused = mgr_ref.focused().expect("valid target must be focused");
+                let node = tree_ref.get(focused).expect("focused widget must exist");
                 assert!(
                     node.focusable && node.visible && node.enabled,
                     "group {group}"
                 );
-                assert_eq!(node.page, mgr.active_page(), "group {group}");
-                assert_eq!(node.scope, mgr.active_scope(), "group {group}");
+                assert_eq!(node.page, mgr_ref.active_page(), "group {group}");
+                assert_eq!(node.scope, mgr_ref.active_scope(), "group {group}");
                 assert!(valid_targets.contains(&focused), "group {group}");
             }
 
             // Serialize exact step state verbatim for byte-for-byte determinism comparison.
-            trace.extend_from_slice(&mgr.focused().map_or(0_u64, WidgetId::to_bits).to_le_bytes());
-            trace.extend_from_slice(&mgr.active_page().get().to_le_bytes());
-            trace.extend_from_slice(&mgr.active_scope().get().to_le_bytes());
-            trace.extend_from_slice(&mgr.region_gen().get().to_le_bytes());
+            trace.extend_from_slice(
+                &mgr_ref
+                    .focused()
+                    .map_or(0_u64, WidgetId::to_bits)
+                    .to_le_bytes(),
+            );
+            trace.extend_from_slice(&mgr_ref.active_page().get().to_le_bytes());
+            trace.extend_from_slice(&mgr_ref.active_scope().get().to_le_bytes());
+            trace.extend_from_slice(&rt.region_gen(surface).get().to_le_bytes());
             trace.push(u8::from(surface_holds));
             trace.push(rt.held_keys(surface).len() as u8);
         }

@@ -1,0 +1,16 @@
+kosmo-script 1 surface 128x96 rgba8-premul
+focus in 1 stamp=1/1
+checkpoint
+surface popup 1 32x24 rgba8-premul anchor=16,12,16,8
+focus in 2 stamp=1/2
+surface popup 2 32x24 rgba8-premul anchor=8,8,12,8
+focus in 3 stamp=1/3
+checkpoint
+surface close 2
+at 1000000 press 7:4 char:a mods=0000 surface=2
+at 1000000 press 7:5 char:b mods=0000 surface=3
+checkpoint
+surface destroy 3
+surface destroy 2
+at 2000000 press 7:6 char:c mods=0000 surface=1
+checkpoint

@@ -1,0 +1,15 @@
+kosmo-script 1 surface 128x96 rgba8-premul
+focus in 1 stamp=1/1
+checkpoint
+surface overlay 128x20 rgba8-premul
+focus in 2 stamp=1/2
+checkpoint
+caps 96x64 rgba8-premul,xrgb8888
+checkpoint
+surface close 2
+at 1000000 press 7:4 char:a mods=0000 surface=2
+checkpoint
+surface destroy 2
+focus in 1 stamp=1/3
+at 2000000 press 7:5 char:b mods=0000 surface=1
+checkpoint

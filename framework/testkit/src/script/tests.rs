@@ -59,7 +59,8 @@ fn every_kind_of_line_is_read_with_its_fields() {
                 2,
                 Line::Key {
                     event: key(0, KeyAction::Press, (7, 4), KeyMeaning::Char('a'), 0, false),
-                    stamp: None
+                    stamp: None,
+                    surface: None,
                 }
             ),
             (
@@ -73,7 +74,8 @@ fn every_kind_of_line_is_read_with_its_fields() {
                         0x0102,
                         true
                     ),
-                    stamp: None
+                    stamp: None,
+                    surface: None,
                 }
             ),
             (
@@ -87,7 +89,8 @@ fn every_kind_of_line_is_read_with_its_fields() {
                         0xffff,
                         false
                     ),
-                    stamp: Some(stamp(1, 2))
+                    stamp: Some(stamp(1, 2)),
+                    surface: None,
                 }
             ),
             (
@@ -101,7 +104,8 @@ fn every_kind_of_line_is_read_with_its_fields() {
                         0,
                         true
                     ),
-                    stamp: Some(stamp(0, u64::MAX))
+                    stamp: Some(stamp(0, u64::MAX)),
+                    surface: None,
                 }
             ),
             (6, Line::Time(MonoTime::from_nanos(u64::MAX))),
@@ -144,6 +148,44 @@ fn every_kind_of_line_is_read_with_its_fields() {
             ..
         }
     ));
+
+    // Optional outer `surface=<id>` targets auxiliary surfaces with or without `stamp=`.
+    let targeted = format!(
+        "{HEADER}\
+         at 1 press 7:4 char:a mods=0000 surface=2\n\
+         at 2 press 7:5 char:b mods=0000 stamp=1/3 surface=2\n"
+    );
+    let parsed = Script::parse(targeted.as_bytes()).unwrap();
+    assert!(matches!(
+        parsed.lines()[0],
+        (
+            2,
+            Line::Key {
+                stamp: None,
+                surface: Some(s),
+                ..
+            }
+        ) if s == SurfaceId::new(2)
+    ));
+    assert!(matches!(
+        parsed.lines()[1],
+        (
+            3,
+            Line::Key {
+                stamp: Some(st),
+                surface: Some(s),
+                ..
+            }
+        ) if st == stamp(1, 3) && s == SurfaceId::new(2)
+    ));
+    let bad = format!("{HEADER}at 1 press 7:4 char:a mods=0000 surface=abc\n");
+    assert_eq!(
+        Script::parse(bad.as_bytes()).unwrap_err().problem,
+        Problem::Invalid {
+            field: "surface",
+            value: "abc".to_string()
+        }
+    );
 }
 
 #[test]

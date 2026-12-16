@@ -186,6 +186,12 @@ impl<A: App> Shell<A> {
         &self.runtime
     }
 
+    /// The runtime, mutably, for attaching per-surface navigation state or
+    /// querying runtime transitions in a shell driver.
+    pub fn runtime_mut(&mut self) -> &mut Runtime<A> {
+        &mut self.runtime
+    }
+
     /// Registers `parent` as the parent surface of auxiliary surface `child`
     /// so closing `child` returns focus along its surviving parent chain.
     pub fn register_surface_parent(&mut self, child: SurfaceId, parent: SurfaceId) {
