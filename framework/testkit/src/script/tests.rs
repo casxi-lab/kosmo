@@ -574,3 +574,259 @@ fn a_script_file_is_read_or_its_error_says_why_without_a_line() {
         "the script has 16842753 bytes, more than 16842752"
     );
 }
+
+#[test]
+fn extended_platform_lines_are_parsed_with_all_fields() {
+    let text = format!(
+        "{HEADER}\
+         request-frame 1\n\
+         feedback presented 1 seq=7 at=16666667\n\
+         feedback discarded 1 seq=8\n\
+         surface main 64x48 rgba8-premul\n\
+         surface overlay 64x16 rgba8-premul\n\
+         surface popup 1 24x16 rgba8-premul anchor=4,6,16,8\n\
+         surface dialog 32x24 rgba8-premul\n\
+         surface dialog 32x24 rgba8-premul parent=1\n\
+         surface dialog 32x24 rgba8-premul modal\n\
+         surface dialog 32x24 rgba8-premul parent=1 modal\n\
+         surface close 2\n\
+         surface destroy 2\n\
+         surface lost 1 epoch=3\n\
+         caps 128x96 rgba8-premul,xrgb8888\n"
+    );
+    let script = Script::parse(text.as_bytes()).unwrap();
+    assert_eq!(
+        script.lines(),
+        [
+            (
+                2,
+                Line::RequestFrame {
+                    surface: SurfaceId::new(1)
+                }
+            ),
+            (
+                3,
+                Line::PresentationFeedback {
+                    surface: SurfaceId::new(1),
+                    commit_seq: 7,
+                    outcome: PresentationOutcome::Presented {
+                        time: MonoTime::from_nanos(16_666_667)
+                    },
+                }
+            ),
+            (
+                4,
+                Line::PresentationFeedback {
+                    surface: SurfaceId::new(1),
+                    commit_seq: 8,
+                    outcome: PresentationOutcome::Discarded,
+                }
+            ),
+            (
+                5,
+                Line::CreateSurface {
+                    request: SurfaceRequest {
+                        role: SurfaceRole::Main,
+                        size: PixelSize::new(64, 48).unwrap(),
+                        format: PixelFormat::Rgba8Premul,
+                    }
+                }
+            ),
+            (
+                6,
+                Line::CreateSurface {
+                    request: SurfaceRequest {
+                        role: SurfaceRole::Overlay,
+                        size: PixelSize::new(64, 16).unwrap(),
+                        format: PixelFormat::Rgba8Premul,
+                    }
+                }
+            ),
+            (
+                7,
+                Line::CreateSurface {
+                    request: SurfaceRequest {
+                        role: SurfaceRole::Popup {
+                            parent: SurfaceId::new(1),
+                            anchor: DamageRect::new(4, 6, 16, 8).unwrap(),
+                        },
+                        size: PixelSize::new(24, 16).unwrap(),
+                        format: PixelFormat::Rgba8Premul,
+                    }
+                }
+            ),
+            (
+                8,
+                Line::CreateSurface {
+                    request: SurfaceRequest {
+                        role: SurfaceRole::Dialog {
+                            parent: None,
+                            modal: false
+                        },
+                        size: PixelSize::new(32, 24).unwrap(),
+                        format: PixelFormat::Rgba8Premul,
+                    }
+                }
+            ),
+            (
+                9,
+                Line::CreateSurface {
+                    request: SurfaceRequest {
+                        role: SurfaceRole::Dialog {
+                            parent: Some(SurfaceId::new(1)),
+                            modal: false
+                        },
+                        size: PixelSize::new(32, 24).unwrap(),
+                        format: PixelFormat::Rgba8Premul,
+                    }
+                }
+            ),
+            (
+                10,
+                Line::CreateSurface {
+                    request: SurfaceRequest {
+                        role: SurfaceRole::Dialog {
+                            parent: None,
+                            modal: true
+                        },
+                        size: PixelSize::new(32, 24).unwrap(),
+                        format: PixelFormat::Rgba8Premul,
+                    }
+                }
+            ),
+            (
+                11,
+                Line::CreateSurface {
+                    request: SurfaceRequest {
+                        role: SurfaceRole::Dialog {
+                            parent: Some(SurfaceId::new(1)),
+                            modal: true
+                        },
+                        size: PixelSize::new(32, 24).unwrap(),
+                        format: PixelFormat::Rgba8Premul,
+                    }
+                }
+            ),
+            (
+                12,
+                Line::SurfaceClosed {
+                    surface: SurfaceId::new(2)
+                }
+            ),
+            (
+                13,
+                Line::DestroySurface {
+                    surface: SurfaceId::new(2)
+                }
+            ),
+            (
+                14,
+                Line::SurfaceLost {
+                    surface: SurfaceId::new(1),
+                    new_epoch: Epoch::new(3),
+                }
+            ),
+            (
+                15,
+                Line::CapsChanged {
+                    caps: PlatformCaps::new(
+                        vec![PixelFormat::Rgba8Premul, PixelFormat::Xrgb8888],
+                        PixelSize::new(128, 96).unwrap(),
+                    )
+                }
+            ),
+        ]
+    );
+}
+
+#[test]
+fn extended_platform_lines_reject_missing_extra_and_invalid_fields() {
+    for (line, field) in [
+        ("request-frame", "surface"),
+        ("feedback", "outcome"),
+        ("feedback presented", "surface"),
+        ("feedback presented 1", "seq"),
+        ("feedback presented 1 seq=1", "time"),
+        ("feedback discarded 1", "seq"),
+        ("surface", "operation"),
+        ("surface main", "size"),
+        ("surface main 64x48", "format"),
+        ("surface overlay", "size"),
+        ("surface overlay 64x16", "format"),
+        ("surface popup", "parent"),
+        ("surface popup 1", "size"),
+        ("surface popup 1 24x16", "format"),
+        ("surface popup 1 24x16 rgba8-premul", "anchor"),
+        ("surface dialog", "size"),
+        ("surface dialog 32x24", "format"),
+        ("surface close", "surface"),
+        ("surface destroy", "surface"),
+        ("surface lost", "surface"),
+        ("surface lost 1", "epoch"),
+        ("caps", "size"),
+        ("caps 64x48", "formats"),
+    ] {
+        assert_eq!(after_header(line), Problem::Missing(field), "{line}");
+    }
+    for (line, extra) in [
+        ("request-frame 1 2", "2"),
+        ("feedback discarded 1 seq=2 at=10", "at=10"),
+        ("feedback presented 1 seq=2 at=10 extra", "extra"),
+        (
+            "surface dialog 32x24 rgba8-premul modal parent=1",
+            "parent=1",
+        ),
+        ("surface close 2 extra", "extra"),
+        ("surface destroy 2 extra", "extra"),
+        ("surface lost 1 epoch=2 extra", "extra"),
+        ("caps 64x48 rgba8-premul extra", "extra"),
+    ] {
+        assert_eq!(
+            after_header(line),
+            Problem::Extra(extra.to_string()),
+            "{line}"
+        );
+    }
+    for (line, field, value) in [
+        ("request-frame main", "surface", "main"),
+        ("feedback dropped 1 seq=1", "outcome", "dropped"),
+        ("feedback discarded 1 1", "seq", "1"),
+        ("feedback discarded 1 seq=01", "seq", "01"),
+        ("feedback presented 1 seq=1 10", "time", "10"),
+        ("feedback presented 1 seq=1 at=01", "time", "01"),
+        ("surface window 64x48 rgba8-premul", "operation", "window"),
+        ("surface main 0x48 rgba8-premul", "size", "0x48"),
+        ("surface main 64x48 rgb888", "format", "rgb888"),
+        (
+            "surface popup 1 24x16 rgba8-premul 1,2,3,4",
+            "anchor",
+            "1,2,3,4",
+        ),
+        (
+            "surface popup 1 24x16 rgba8-premul anchor=1,2,3",
+            "anchor",
+            "1,2,3",
+        ),
+        (
+            "surface popup 1 24x16 rgba8-premul anchor=1,2,0,4",
+            "anchor",
+            "1,2,0,4",
+        ),
+        (
+            "surface popup 1 24x16 rgba8-premul anchor=1,2,3,4,5",
+            "anchor",
+            "1,2,3,4,5",
+        ),
+        ("surface lost 1 2", "epoch", "2"),
+        ("surface lost 1 epoch=02", "epoch", "02"),
+        ("caps 0x48 rgba8-premul", "size", "0x48"),
+        (
+            "caps 64x48 rgba8-premul,unknown",
+            "formats",
+            "rgba8-premul,unknown",
+        ),
+        ("caps 64x48 rgba8-premul,", "formats", "rgba8-premul,"),
+    ] {
+        assert_eq!(after_header(line), invalid(field, value), "{line}");
+    }
+}

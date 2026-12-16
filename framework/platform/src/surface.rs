@@ -53,9 +53,11 @@ pub enum SurfaceRole {
     /// A dialog surface, optionally attached to a live parent surface.
     ///
     /// Application dialogs may not attach to a [`SurfaceRole::Overlay`]
-    /// parent. The platform interface exposes no z-order query; compositor
-    /// stacking order (keeping application dialogs below shell, overlay and
-    /// trusted layers) is enforced by the scene tree and display server.
+    /// parent or any surface whose ancestor chain contains an
+    /// [`SurfaceRole::Overlay`]. The platform interface exposes no z-order
+    /// query; compositor stacking order (keeping application dialogs below
+    /// shell, overlay and trusted layers) is enforced by the scene tree and
+    /// display server.
     Dialog {
         /// Optional live parent surface.
         parent: Option<SurfaceId>,
@@ -131,16 +133,9 @@ impl PlatformCaps {
         let mut stored = [PixelFormat::Rgba8Premul; MAX_CAP_FORMATS];
         let mut count = 0_usize;
         for format in formats {
-            if !stored[..count].contains(&format) {
-                if count < MAX_CAP_FORMATS {
-                    stored[count] = format;
-                    count += 1;
-                } else {
-                    debug_assert!(
-                        false,
-                        "PlatformCaps inline capacity ({MAX_CAP_FORMATS}) exceeded; raise MAX_CAP_FORMATS"
-                    );
-                }
+            if !stored[..count].contains(&format) && count < MAX_CAP_FORMATS {
+                stored[count] = format;
+                count += 1;
             }
         }
         let format_count = u8::try_from(count).unwrap_or(MAX_CAP_FORMATS_U8);

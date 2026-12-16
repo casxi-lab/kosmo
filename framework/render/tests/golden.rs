@@ -41,6 +41,75 @@ fn clip_groups_match_their_golden() -> Checked {
 }
 
 #[test]
+fn alpha_translucent_layers_match_their_golden() -> Checked {
+    matches_golden("alpha-translucent-layers")?;
+    let mut rasterizer = kosmo_render::VelloRasterizer::new();
+    let scene = support::scenes::alpha_translucent_layers(&mut rasterizer)?;
+    let target = scene.draw(&mut rasterizer)?;
+    let bytes = target.bytes();
+    let mut has_transparent_margin = false;
+    let mut has_translucent = false;
+    for &chunk in bytes.as_chunks::<4>().0 {
+        assert!(
+            chunk[0] <= chunk[3] && chunk[1] <= chunk[3] && chunk[2] <= chunk[3],
+            "non-premultiplied pixel: {chunk:?}"
+        );
+        if chunk == [0, 0, 0, 0] {
+            has_transparent_margin = true;
+        }
+        if chunk[3] > 0 && chunk[3] < 255 {
+            has_translucent = true;
+        }
+    }
+    assert!(has_transparent_margin, "expected A=0 transparent margin");
+    assert!(has_translucent, "expected 0<A<255 translucent pixels");
+    assert_eq!(&bytes[0..4], &[0, 0, 0, 0]);
+    Ok(())
+}
+
+#[test]
+fn alpha_to_xrgb8888_matches_its_golden() -> Checked {
+    matches_golden("alpha-to-xrgb8888")
+}
+
+#[test]
+fn alpha_to_rgb565_matches_its_golden() -> Checked {
+    matches_golden("alpha-to-rgb565")
+}
+
+#[test]
+fn alpha_to_argb8888_premul_matches_its_golden_and_roundtrips() -> Checked {
+    matches_golden("alpha-to-argb8888-premul")?;
+    let mut rasterizer = kosmo_render::VelloRasterizer::new();
+    let scene = support::scenes::alpha_translucent_layers(&mut rasterizer)?;
+    let target = scene.draw(&mut rasterizer)?;
+    let desc = target.desc();
+    let argb_desc = BufferDesc::new(
+        desc.width(),
+        desc.height(),
+        desc.width() * 4,
+        PixelFormat::Argb8888Premul,
+    )
+    .map_err(failed)?;
+    let mut argb_bytes = vec![0_u8; argb_desc.byte_len() as usize];
+    target
+        .convert_into(&target.whole(), argb_desc, &mut argb_bytes)
+        .map_err(failed)?;
+    let mut roundtrip = vec![0_u8; desc.byte_len() as usize];
+    let whole = kosmo_types::DamageRect::new(0, 0, desc.width(), desc.height())
+        .ok_or_else(|| failed("whole"))?;
+    kosmo_types::convert(argb_desc, &argb_bytes, whole, desc, &mut roundtrip, 0, 0)
+        .map_err(failed)?;
+    assert_eq!(roundtrip, target.bytes());
+    Ok(())
+}
+
+#[test]
+fn opaque_to_rgba8_premul_matches_its_golden() -> Checked {
+    matches_golden("opaque-to-rgba8-premul")
+}
+
+#[test]
 fn the_helper_of_the_comparisons_fails_without_a_scene() {
     // Not a string literal, so the goldens step does not count it as a
     // reference to a golden.

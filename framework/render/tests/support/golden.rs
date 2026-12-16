@@ -12,7 +12,7 @@
 use std::fs;
 
 use kosmo_render::{RenderTarget, VelloRasterizer};
-use kosmo_types::{BufferDesc, PixelFormat};
+use kosmo_types::{BufferDesc, DamageRect, PixelFormat, convert};
 
 use super::scenes;
 use super::{Checked, failed};
@@ -132,7 +132,90 @@ pub fn compare(name: &str, golden: &[u8], drawn: &[u8]) -> Checked {
     ))
 }
 
-/// The encodings of the scenes of one kind of command, by name, drawn by
+/// Builds the 64 by 48 `Rgba8Premul` golden widened from opaque `Xrgb8888`
+/// (left half) and `Rgb565` (right half) source buffers through
+/// [`kosmo_types::convert`].
+fn opaque_to_rgba8_premul_drawing() -> Checked<Vec<u8>> {
+    let (width, height, half) = (64_u32, 48_u32, 32_u32);
+    let xrgb_desc =
+        BufferDesc::new(half, height, half * 4, PixelFormat::Xrgb8888).map_err(failed)?;
+    let mut xrgb_bytes = vec![0_u8; xrgb_desc.byte_len() as usize];
+    for y in 0..height {
+        for x in 0..half {
+            let off = ((y * half + x) * 4) as usize;
+            let b = ((x * 255) / (half - 1)) as u8;
+            let g = ((y * 255) / (height - 1)) as u8;
+            let r = (((x + y) * 255) / (half + height - 2)) as u8;
+            xrgb_bytes[off..off + 4].copy_from_slice(&[b, g, r, 0xFF]);
+        }
+    }
+
+    let rgb565_desc =
+        BufferDesc::new(half, height, half * 2, PixelFormat::Rgb565).map_err(failed)?;
+    let mut rgb565_bytes = vec![0_u8; rgb565_desc.byte_len() as usize];
+    for y in 0..height {
+        for x in 0..half {
+            let off = ((y * half + x) * 2) as usize;
+            let r5 = ((x * 31) / (half - 1)) as u16;
+            let g6 = ((y * 63) / (height - 1)) as u16;
+            let b5 = (((half - 1 - x) * 31) / (half - 1)) as u16;
+            let packed = (r5 << 11) | (g6 << 5) | b5;
+            rgb565_bytes[off..off + 2].copy_from_slice(&packed.to_le_bytes());
+        }
+    }
+
+    let dst_desc =
+        BufferDesc::new(width, height, width * 4, PixelFormat::Rgba8Premul).map_err(failed)?;
+    let mut dst_bytes = vec![0_u8; dst_desc.byte_len() as usize];
+    let half_rect = DamageRect::new(0, 0, half, height).ok_or_else(|| failed("half rect"))?;
+    convert(
+        xrgb_desc,
+        &xrgb_bytes,
+        half_rect,
+        dst_desc,
+        &mut dst_bytes,
+        0,
+        0,
+    )
+    .map_err(failed)?;
+    convert(
+        rgb565_desc,
+        &rgb565_bytes,
+        half_rect,
+        dst_desc,
+        &mut dst_bytes,
+        half,
+        0,
+    )
+    .map_err(failed)?;
+
+    // Every widened opaque pixel must carry full alpha (255).
+    for (idx, chunk) in dst_bytes.as_chunks::<4>().0.iter().enumerate() {
+        if chunk[3] != 255 {
+            return Err(format!(
+                "opaque-to-rgba8-premul: pixel {idx} has alpha {}, want 255",
+                chunk[3]
+            ));
+        }
+    }
+    encode(dst_desc, &dst_bytes)
+}
+
+/// Converts `target` into `format` through [`RenderTarget::convert_into`] and
+/// encodes the resulting `.px` golden.
+fn converted_drawing(target: &RenderTarget, format: PixelFormat) -> Checked<Vec<u8>> {
+    let (width, height) = (target.desc().width(), target.desc().height());
+    let stride = width * format.bytes_per_pixel();
+    let dst_desc = BufferDesc::new(width, height, stride, format).map_err(failed)?;
+    let mut dst_bytes = vec![0_u8; dst_desc.byte_len() as usize];
+    let whole = target.whole();
+    target
+        .convert_into(&whole, dst_desc, &mut dst_bytes)
+        .map_err(failed)?;
+    encode(dst_desc, &dst_bytes)
+}
+
+/// The encodings of all pixel goldens of `kosmo-render`, by name, drawn by
 /// one new vello_cpu rasterizer, which also fills the glyph masks.
 pub fn drawings() -> Checked<Vec<(&'static str, Vec<u8>)>> {
     let mut rasterizer = VelloRasterizer::new();
@@ -141,6 +224,22 @@ pub fn drawings() -> Checked<Vec<(&'static str, Vec<u8>)>> {
     for scene in scenes {
         drawings.push((scene.name, encode_frame(&scene.draw(&mut rasterizer)?)?));
     }
+    let alpha_scene = scenes::alpha_translucent_layers(&mut rasterizer)?;
+    let alpha_target = alpha_scene.draw(&mut rasterizer)?;
+    drawings.push((alpha_scene.name, encode_frame(&alpha_target)?));
+    drawings.push((
+        "alpha-to-xrgb8888",
+        converted_drawing(&alpha_target, PixelFormat::Xrgb8888)?,
+    ));
+    drawings.push((
+        "alpha-to-rgb565",
+        converted_drawing(&alpha_target, PixelFormat::Rgb565)?,
+    ));
+    drawings.push((
+        "alpha-to-argb8888-premul",
+        converted_drawing(&alpha_target, PixelFormat::Argb8888Premul)?,
+    ));
+    drawings.push(("opaque-to-rgba8-premul", opaque_to_rgba8_premul_drawing()?));
     Ok(drawings)
 }
 
@@ -155,12 +254,11 @@ pub fn matches_golden(name: &str) -> Checked {
 /// also fills the glyph masks, matches the file `<dir>/<name>.px` byte for
 /// byte.
 pub fn matches_file_in(dir: &str, name: &str) -> Checked {
-    let mut rasterizer = VelloRasterizer::new();
-    let scene = scenes::primitives(&mut rasterizer)?
+    let drawn = drawings()?
         .into_iter()
-        .find(|scene| scene.name == name)
+        .find(|&(scene_name, _)| scene_name == name)
+        .map(|(_, bytes)| bytes)
         .ok_or_else(|| format!("no scene is named {name}"))?;
-    let drawn = encode_frame(&scene.draw(&mut rasterizer)?)?;
     let path = format!("{dir}/{name}.px");
     let golden = fs::read(&path).map_err(|error| format!("{path}: {error}"))?;
     compare(name, &golden, &drawn)

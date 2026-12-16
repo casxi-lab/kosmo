@@ -530,6 +530,7 @@ impl kosmo_ui::App for EpochCheckApp {
 #[test]
 fn dialog_cannot_parent_on_overlay() {
     let mut backend = backend();
+    let main = backend.create_surface(main_surface()).unwrap();
     let overlay = backend
         .create_surface(SurfaceRequest {
             role: SurfaceRole::Overlay,
@@ -537,17 +538,103 @@ fn dialog_cannot_parent_on_overlay() {
             format: PixelFormat::Rgba8Premul,
         })
         .unwrap();
-    for modal in [true, false] {
-        assert_eq!(
-            backend.create_surface(SurfaceRequest {
+    let anchor = DamageRect::new(0, 0, 4, 4).unwrap();
+    let popup_on_overlay = backend
+        .create_surface(SurfaceRequest {
+            role: SurfaceRole::Popup {
+                parent: overlay,
+                anchor,
+            },
+            size: size(),
+            format: PixelFormat::Rgba8Premul,
+        })
+        .unwrap();
+    let nested_popup_on_overlay = backend
+        .create_surface(SurfaceRequest {
+            role: SurfaceRole::Popup {
+                parent: popup_on_overlay,
+                anchor,
+            },
+            size: size(),
+            format: PixelFormat::Rgba8Premul,
+        })
+        .unwrap();
+    let popup_on_main = backend
+        .create_surface(SurfaceRequest {
+            role: SurfaceRole::Popup {
+                parent: main,
+                anchor,
+            },
+            size: size(),
+            format: PixelFormat::Rgba8Premul,
+        })
+        .unwrap();
+
+    for forbidden_parent in [overlay, popup_on_overlay, nested_popup_on_overlay] {
+        for modal in [true, false] {
+            assert_eq!(
+                backend.create_surface(SurfaceRequest {
+                    role: SurfaceRole::Dialog {
+                        parent: Some(forbidden_parent),
+                        modal,
+                    },
+                    size: size(),
+                    format: PixelFormat::Rgba8Premul,
+                }),
+                Err(PlatformError::InvalidArgument)
+            );
+        }
+    }
+
+    // A dialog attached to a popup whose ancestor chain terminates at Main is accepted.
+    assert!(
+        backend
+            .create_surface(SurfaceRequest {
                 role: SurfaceRole::Dialog {
-                    parent: Some(overlay),
-                    modal,
+                    parent: Some(popup_on_main),
+                    modal: true,
                 },
                 size: size(),
                 format: PixelFormat::Rgba8Premul,
-            }),
-            Err(PlatformError::InvalidArgument)
-        );
+            })
+            .is_ok()
+    );
+}
+
+#[test]
+fn surface_lost_ignores_regressive_epoch() {
+    let mut backend = backend();
+    let first = backend.create_surface(main_surface()).unwrap();
+    wait(&mut backend, None);
+
+    let higher = Epoch::new(5);
+    backend
+        .inject(PlatformEvent::SurfaceLost {
+            surface: first,
+            new_epoch: higher,
+        })
+        .unwrap();
+    wait(&mut backend, None);
+
+    // Injecting an older or equal epoch must not regress the backend epoch.
+    for (expected_gen, regressive) in
+        (2_u64..).zip([Epoch::new(3), HEADLESS_EPOCH, Epoch::new(0), higher])
+    {
+        backend
+            .inject(PlatformEvent::SurfaceLost {
+                surface: first,
+                new_epoch: regressive,
+            })
+            .unwrap();
+        wait(&mut backend, None);
+
+        let rebuilt = backend.create_surface(main_surface()).unwrap();
+        let (_, events) = wait(&mut backend, None);
+        assert!(events.contains(&PlatformEvent::FocusIn {
+            surface: rebuilt,
+            stamp: Stamp::new(higher, FocusGen::new(expected_gen)),
+        }));
+        backend.destroy_surface(rebuilt).unwrap();
     }
+    backend.destroy_surface(first).unwrap();
 }

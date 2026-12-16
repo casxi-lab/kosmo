@@ -67,10 +67,11 @@
 //!     and `MAX_CLIPBOARD_TYPE_LEN` (`Exhausted` on overflow without mutating
 //!     state) and gates access to the focused surface.
 //! 21. `create_surface` supports `Popup`, `Dialog` and `Overlay`, validates
-//!     parent liveness, rejects `Dialog` parented on `Overlay`, validates
-//!     anchor bounds, and enforces `MAX_SURFACES`. The platform interface
-//!     exposes no z-order query; dialog-over-parent stacking is enforced by
-//!     the scene tree and display server.
+//!     parent liveness, rejects `Dialog` whose parent or ancestor chain
+//!     contains an `Overlay`, validates anchor bounds, and enforces
+//!     `MAX_SURFACES`. The platform interface exposes no z-order query;
+//!     dialog-over-parent stacking is enforced by the scene tree and display
+//!     server.
 //! 22. `SurfaceClosed` is delivered for auxiliary surfaces in order, and
 //!     `destroy_surface` drops backend-queued `SurfaceClosed` events while
 //!     preserving driver-injected events.
@@ -1438,20 +1439,37 @@ fn surface_roles_validate_parent_anchor_and_bound<P: PlatformTestHooks>(p: &mut 
     )?;
     // The platform interface exposes no z-order query; dialog-over-parent
     // stacking is enforced by the scene tree and display server, while
-    // create_surface rejects dialogs parented on Overlay surfaces.
-    for modal in [true, false] {
-        same(
-            "Dialog with Overlay parent",
-            p.create_surface(request_with_role(
-                SurfaceRole::Dialog {
-                    parent: Some(overlay),
-                    modal,
-                },
-                Setup::FORMATS[0],
-            )?),
-            Err(PlatformError::InvalidArgument),
-        )?;
+    // create_surface rejects dialogs whose parent or ancestor chain contains
+    // an Overlay surface.
+    let overlay_popup = call(
+        "create Popup parented on Overlay",
+        p.create_surface(request_with_role(
+            SurfaceRole::Popup {
+                parent: overlay,
+                anchor,
+            },
+            Setup::FORMATS[0],
+        )?),
+    )?;
+    for forbidden_parent in [overlay, overlay_popup] {
+        for modal in [true, false] {
+            same(
+                "Dialog with Overlay ancestor",
+                p.create_surface(request_with_role(
+                    SurfaceRole::Dialog {
+                        parent: Some(forbidden_parent),
+                        modal,
+                    },
+                    Setup::FORMATS[0],
+                )?),
+                Err(PlatformError::InvalidArgument),
+            )?;
+        }
     }
+    call(
+        "destroy temporary overlay popup",
+        p.destroy_surface(overlay_popup),
+    )?;
     let outside_x = DamageRect::new(SURFACE.0 - 1, 0, 2, 1).ok_or("outside_x anchor")?;
     let outside_y = DamageRect::new(0, SURFACE.1 - 1, 1, 2).ok_or("outside_y anchor")?;
     same(

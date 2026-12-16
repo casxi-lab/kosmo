@@ -4,8 +4,10 @@
 //! included, at most [`MAX_LINES`] lines of at most [`MAX_LINE_BYTES`]
 //! bytes each, line feed not counted. Fields are separated by one space;
 //! no line is empty, starts or ends with a space or holds a control
-//! character. The first line is the header and the only one; each later
-//! line is a key line, a time line, a focus line or a checkpoint line:
+//! character. The first line is the header and the only one; each later line
+//! is a key line, a time line, a focus line, a frame request line, a
+//! presentation feedback line, a surface lifecycle line, a capabilities line
+//! or a checkpoint line:
 //!
 //! ```text
 //! kosmo-script 1 surface <width>x<height> <format>
@@ -13,6 +15,17 @@
 //! time <time>
 //! focus in <surface> stamp=<epoch>/<generation>
 //! focus out <surface> stamp=<epoch>/<generation>
+//! request-frame <surface>
+//! feedback presented <surface> seq=<commit_seq> at=<time>
+//! feedback discarded <surface> seq=<commit_seq>
+//! surface main <width>x<height> <format>
+//! surface overlay <width>x<height> <format>
+//! surface popup <parent> <width>x<height> <format> anchor=<x>,<y>,<w>,<h>
+//! surface dialog <width>x<height> <format> [parent=<surface>] [modal]
+//! surface close <surface>
+//! surface destroy <surface>
+//! surface lost <surface> epoch=<epoch>
+//! caps <width>x<height> <format>[,<format>...]
 //! checkpoint
 //! ```
 //!
@@ -35,6 +48,14 @@
 //!   the surface's focus. Optional fields come in this order.
 //! - A time line advances the virtual clock to its time.
 //! - A focus line enters or leaves focus of a surface with its stamp.
+//! - A `request-frame` line calls `Presenter::request_frame` on a live surface.
+//! - A `feedback` line injects a `PresentationFeedback` event (`presented` or
+//!   `discarded`) for a live surface.
+//! - A `surface` line creates a surface (`main`, `overlay`, `popup` or
+//!   `dialog`), injects `SurfaceClosed` (`close`) or `SurfaceLost` (`lost`),
+//!   or calls `SurfacePort::destroy_surface` (`destroy`).
+//! - A `caps` line injects `CapsChanged` with updated output dimensions and
+//!   accepted pixel formats.
 //! - A checkpoint line runs the framework until it is idle and writes a
 //!   record.
 //!
@@ -65,10 +86,13 @@
 use std::fmt;
 use std::path::Path;
 
-use kosmo_platform::{PixelSize, PlatformError, Stamp, SurfaceId};
+use kosmo_platform::{
+    PixelSize, PlatformCaps, PlatformError, PresentationOutcome, Stamp, SurfaceId, SurfaceRequest,
+    SurfaceRole,
+};
 use kosmo_types::{
-    Epoch, FocusGen, HidUsage, KeyAction, KeyEvent, KeyMeaning, ModSet, MonoTime, NamedKey,
-    PixelFormat,
+    DamageRect, Epoch, FocusGen, HidUsage, KeyAction, KeyEvent, KeyMeaning, ModSet, MonoTime,
+    NamedKey, PixelFormat,
 };
 
 use crate::pixels::format_named;
@@ -144,6 +168,47 @@ pub enum Line {
         surface: SurfaceId,
         /// The focus stamp.
         stamp: Stamp,
+    },
+    /// Requests a frame callback on `surface` via `Presenter::request_frame`.
+    RequestFrame {
+        /// The surface.
+        surface: SurfaceId,
+    },
+    /// Injects a `PresentationFeedback` event for `surface`.
+    PresentationFeedback {
+        /// The surface.
+        surface: SurfaceId,
+        /// Monotonic commit sequence number.
+        commit_seq: u64,
+        /// Reported presentation outcome.
+        outcome: PresentationOutcome,
+    },
+    /// Creates a surface via `SurfacePort::create_surface`.
+    CreateSurface {
+        /// The surface creation request.
+        request: SurfaceRequest,
+    },
+    /// Injects `PlatformEvent::SurfaceClosed` for `surface`.
+    SurfaceClosed {
+        /// The closed surface.
+        surface: SurfaceId,
+    },
+    /// Destroys `surface` via `SurfacePort::destroy_surface`.
+    DestroySurface {
+        /// The surface to destroy.
+        surface: SurfaceId,
+    },
+    /// Injects `PlatformEvent::SurfaceLost` for `surface` with `new_epoch`.
+    SurfaceLost {
+        /// The lost surface.
+        surface: SurfaceId,
+        /// The display server epoch after restart.
+        new_epoch: Epoch,
+    },
+    /// Injects `PlatformEvent::CapsChanged` with updated platform capabilities.
+    CapsChanged {
+        /// The updated capabilities.
+        caps: PlatformCaps,
     },
     /// A checkpoint line.
     Checkpoint,
@@ -357,7 +422,7 @@ pub enum Problem {
     Platform(PlatformError),
     /// A round of the driver failed with this error.
     Driver(String),
-    /// A focus line names this surface, which the script did not create.
+    /// A line names this surface, which the script does not currently hold.
     NoSurface(u32),
     /// A key line states no stamp, and there is none to take: no focus line
     /// entered the main surface, and the driver reports no focus of it.
@@ -499,16 +564,8 @@ fn parse_header(fields: &[&str]) -> Result<Header, Problem> {
     if keyword != "surface" {
         return Err(invalid("surface", keyword));
     }
-    let size = fields.next("size")?;
-    let parsed = size.split_once('x').and_then(|(width, height)| {
-        PixelSize::new(
-            decimal(width)?.try_into().ok()?,
-            decimal(height)?.try_into().ok()?,
-        )
-    });
-    let size = parsed.ok_or_else(|| invalid("size", size))?;
-    let format = fields.next("format")?;
-    let format = format_named(format).ok_or_else(|| invalid("format", format))?;
+    let size = pixel_size(fields.next("size")?)?;
+    let format = pixel_format(fields.next("format")?)?;
     fields.end()?;
     Ok(Header { size, format })
 }
@@ -555,9 +612,7 @@ fn parse_line(kind: &str, fields: &[&str]) -> Result<Line, Problem> {
                 "out" => false,
                 _ => return Err(invalid("direction", direction)),
             };
-            let surface = fields.next("surface")?;
-            let number = decimal(surface).and_then(|number| u32::try_from(number).ok());
-            let surface = SurfaceId::new(number.ok_or_else(|| invalid("surface", surface))?);
+            let surface = surface_id(fields.next("surface")?)?;
             let given = fields.next("stamp")?;
             let value = given
                 .strip_prefix("stamp=")
@@ -568,11 +623,176 @@ fn parse_line(kind: &str, fields: &[&str]) -> Result<Line, Problem> {
                 stamp: stamp(value)?,
             }
         }
+        "request-frame" => Line::RequestFrame {
+            surface: surface_id(fields.next("surface")?)?,
+        },
+        "feedback" => parse_feedback(&mut fields)?,
+        "surface" => parse_surface(&mut fields)?,
+        "caps" => parse_caps(&mut fields)?,
         "checkpoint" => Line::Checkpoint,
         _ => return Err(Problem::Unknown(kind.to_string())),
     };
     fields.end()?;
     Ok(line)
+}
+
+fn parse_feedback(fields: &mut Fields<'_>) -> Result<Line, Problem> {
+    let outcome_name = fields.next("outcome")?;
+    let presented = match outcome_name {
+        "presented" => true,
+        "discarded" => false,
+        _ => return Err(invalid("outcome", outcome_name)),
+    };
+    let surface = surface_id(fields.next("surface")?)?;
+    let seq_field = fields.next("seq")?;
+    let seq_value = seq_field
+        .strip_prefix("seq=")
+        .ok_or_else(|| invalid("seq", seq_field))?;
+    let commit_seq = decimal(seq_value).ok_or_else(|| invalid("seq", seq_value))?;
+    let outcome = if presented {
+        let at_field = fields.next("time")?;
+        let at_value = at_field
+            .strip_prefix("at=")
+            .ok_or_else(|| invalid("time", at_field))?;
+        PresentationOutcome::Presented {
+            time: time(at_value)?,
+        }
+    } else {
+        PresentationOutcome::Discarded
+    };
+    Ok(Line::PresentationFeedback {
+        surface,
+        commit_seq,
+        outcome,
+    })
+}
+
+fn parse_surface(fields: &mut Fields<'_>) -> Result<Line, Problem> {
+    let operation = fields.next("operation")?;
+    match operation {
+        "main" => {
+            let size = pixel_size(fields.next("size")?)?;
+            let format = pixel_format(fields.next("format")?)?;
+            Ok(Line::CreateSurface {
+                request: SurfaceRequest {
+                    role: SurfaceRole::Main,
+                    size,
+                    format,
+                },
+            })
+        }
+        "overlay" => {
+            let size = pixel_size(fields.next("size")?)?;
+            let format = pixel_format(fields.next("format")?)?;
+            Ok(Line::CreateSurface {
+                request: SurfaceRequest {
+                    role: SurfaceRole::Overlay,
+                    size,
+                    format,
+                },
+            })
+        }
+        "popup" => {
+            let parent = surface_id(fields.next("parent")?)?;
+            let size = pixel_size(fields.next("size")?)?;
+            let format = pixel_format(fields.next("format")?)?;
+            let given = fields.next("anchor")?;
+            let value = given
+                .strip_prefix("anchor=")
+                .ok_or_else(|| invalid("anchor", given))?;
+            let anchor = anchor_rect(value)?;
+            Ok(Line::CreateSurface {
+                request: SurfaceRequest {
+                    role: SurfaceRole::Popup { parent, anchor },
+                    size,
+                    format,
+                },
+            })
+        }
+        "dialog" => {
+            let size = pixel_size(fields.next("size")?)?;
+            let format = pixel_format(fields.next("format")?)?;
+            let parent = fields.prefixed("parent=").map(surface_id).transpose()?;
+            let modal = fields.word("modal");
+            Ok(Line::CreateSurface {
+                request: SurfaceRequest {
+                    role: SurfaceRole::Dialog { parent, modal },
+                    size,
+                    format,
+                },
+            })
+        }
+        "close" => Ok(Line::SurfaceClosed {
+            surface: surface_id(fields.next("surface")?)?,
+        }),
+        "destroy" => Ok(Line::DestroySurface {
+            surface: surface_id(fields.next("surface")?)?,
+        }),
+        "lost" => {
+            let surface = surface_id(fields.next("surface")?)?;
+            let given = fields.next("epoch")?;
+            let value = given
+                .strip_prefix("epoch=")
+                .ok_or_else(|| invalid("epoch", given))?;
+            let epoch = decimal(value).ok_or_else(|| invalid("epoch", value))?;
+            Ok(Line::SurfaceLost {
+                surface,
+                new_epoch: Epoch::new(epoch),
+            })
+        }
+        _ => Err(invalid("operation", operation)),
+    }
+}
+
+fn parse_caps(fields: &mut Fields<'_>) -> Result<Line, Problem> {
+    let output = pixel_size(fields.next("size")?)?;
+    let given = fields.next("formats")?;
+    let mut formats = Vec::new();
+    for part in given.split(',') {
+        let format = format_named(part).ok_or_else(|| invalid("formats", given))?;
+        formats.push(format);
+    }
+    Ok(Line::CapsChanged {
+        caps: PlatformCaps::new(formats, output),
+    })
+}
+
+fn pixel_size(text: &str) -> Result<PixelSize, Problem> {
+    text.split_once('x')
+        .and_then(|(width, height)| {
+            PixelSize::new(
+                decimal(width)?.try_into().ok()?,
+                decimal(height)?.try_into().ok()?,
+            )
+        })
+        .ok_or_else(|| invalid("size", text))
+}
+
+fn pixel_format(text: &str) -> Result<PixelFormat, Problem> {
+    format_named(text).ok_or_else(|| invalid("format", text))
+}
+
+fn surface_id(text: &str) -> Result<SurfaceId, Problem> {
+    decimal(text)
+        .and_then(|number| u32::try_from(number).ok())
+        .map(SurfaceId::new)
+        .ok_or_else(|| invalid("surface", text))
+}
+
+fn anchor_rect(text: &str) -> Result<DamageRect, Problem> {
+    let mut parts = text.split(',');
+    let mut next_u32 = || {
+        parts
+            .next()
+            .and_then(decimal)
+            .and_then(|value| u32::try_from(value).ok())
+    };
+    let (Some(x), Some(y), Some(width), Some(height), None) =
+        (next_u32(), next_u32(), next_u32(), next_u32(), parts.next())
+    else {
+        return Err(invalid("anchor", text));
+    };
+    DamageRect::new(x, y, width, height).ok_or_else(|| invalid("anchor", text))
 }
 
 /// A decimal number without sign and leading zeros that fits a `u64`.

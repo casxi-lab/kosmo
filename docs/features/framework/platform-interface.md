@@ -1,13 +1,16 @@
 # Platform interface
 
-The framework reaches surfaces, input, its clock, resources and the
-accessibility tree through the nine traits of `kosmo-platform`, in layer F0
+The framework reaches surfaces, input, the clipboard, its clock, resources and
+the accessibility tree through the ten traits of `kosmo-platform`, in layer F0
 of the `framework/` workspace. A backend implements them: the headless
 backend `kosmo-backend-headless`, in layer F1, implements them without
 threads or a display, with a clock and input that only its driver gives it;
-the display server backend `kosmo-backend-display` is planned.
-`kosmo-testkit`, in layer F0, holds the conformance suite of the interface,
-which the headless backend passes, the script runner, which drives the
+the [display server backend](display-backend.md) `kosmo-backend-display`, also
+in layer F1, implements them over `kosmo-client`.
+`kosmo-testkit`, in layer F0, holds the conformance suite of the interface
+(26 requirements, passed in full by the headless backend, with core
+requirements 1 to 16 passed by the display server backend while extensions
+await protocol attachment), the script runner, which drives the
 framework on the headless backend from event scripts, the query that finds a
 node of an accessibility tree by role and name, and the call probes of
 tests of call relations. `kosmo-platform` depends only on `kosmo-types` and
@@ -37,8 +40,8 @@ use std::collections::BTreeMap;
 
 use kosmo_backend_headless::HeadlessBackend;
 use kosmo_platform::{
-    EventSource, PixelSize, PlatformCaps, PlatformEvent, Presenter, SurfacePort,
-    SurfaceRequest, SurfaceRole, WaitEnd,
+    EventSource, PixelSize, PlatformCaps, PlatformEvent, PresentationOutcome, Presenter,
+    SurfacePort, SurfaceRequest, SurfaceRole, WaitEnd,
 };
 use kosmo_types::{DamageRect, MonoTime, PixelFormat};
 
@@ -57,25 +60,38 @@ backend.buffer(surface).unwrap().bytes.fill(0xFF);
 backend.present(surface, &[DamageRect::new(0, 0, 4, 2).unwrap()]).unwrap();
 events.clear();
 backend.wait(Some(MonoTime::ZERO), &mut events).unwrap();
-assert_eq!(events, [PlatformEvent::Released { surface }]);
+assert_eq!(
+    events,
+    [
+        PlatformEvent::Released { surface },
+        PlatformEvent::PresentationFeedback {
+            surface,
+            commit_seq: 1,
+            outcome: PresentationOutcome::Presented {
+                time: MonoTime::ZERO,
+            },
+        },
+    ]
+);
 assert_eq!(backend.wait(Some(MonoTime::ZERO), &mut events), Ok(WaitEnd::Deadline));
 ```
 
 ## The contract
 
-`kosmo-platform` declares the nine traits in `framework/platform/src/ports.rs`;
+`kosmo-platform` declares the ten traits in `framework/platform/src/ports.rs`;
 the last exists only with its feature `test-hooks`, which is off by default:
 
 | Trait | Methods |
 | --- | --- |
-| `Platform` | The supertraits `EventSource`, `Clock`, `SurfacePort`, `Presenter`, `Capabilities`, `ResourceProvider` and `AccessibilitySink`; `fn shutdown(&mut self) -> Result<(), PlatformError>` |
+| `Platform` | The supertraits `EventSource`, `Clock`, `SurfacePort`, `Presenter`, `Capabilities`, `ResourceProvider`, `AccessibilitySink` and `ClipboardPort`; `fn shutdown(&mut self) -> Result<(), PlatformError>` |
 | `EventSource` | `fn wait(&mut self, deadline: Option<MonoTime>, out: &mut Vec<PlatformEvent>) -> Result<WaitEnd, PlatformError>` |
 | `Clock` | `fn now(&self) -> MonoTime` |
 | `SurfacePort` | `fn create_surface(&mut self, req: SurfaceRequest) -> Result<SurfaceId, PlatformError>`; `fn destroy_surface(&mut self, s: SurfaceId) -> Result<(), PlatformError>` |
-| `Presenter` | `fn buffer(&mut self, s: SurfaceId) -> Result<PixelBufferMut<'_>, PlatformError>`; `fn present(&mut self, s: SurfaceId, damage: &[DamageRect]) -> Result<(), PlatformError>` |
+| `Presenter` | `fn buffer(&mut self, s: SurfaceId) -> Result<PixelBufferMut<'_>, PlatformError>`; `fn present(&mut self, s: SurfaceId, damage: &[DamageRect]) -> Result<(), PlatformError>`; `fn request_frame(&mut self, s: SurfaceId) -> Result<(), PlatformError>` |
 | `Capabilities` | `fn caps(&self) -> PlatformCaps` |
 | `ResourceProvider` | `fn resource(&self, id: ResourceId) -> Result<&[u8], PlatformError>` |
 | `AccessibilitySink` | `fn update(&mut self, surface: SurfaceId, update: TreeUpdate) -> Result<(), PlatformError>`, with AccessKit's `TreeUpdate` |
+| `ClipboardPort` | `fn set_clipboard(&mut self, surface: SurfaceId, snapshot: ClipboardSnapshot) -> Result<(), PlatformError>`; `fn get_clipboard(&mut self, surface: SurfaceId, wanted_type: &str) -> Result<Option<ClipboardData>, PlatformError>` |
 | `PlatformTestHooks` | The supertrait `Platform`; `fn inject(&mut self, e: PlatformEvent) -> Result<(), PlatformError>`; `fn advance_to(&mut self, time: MonoTime) -> Result<(), PlatformError>`; `fn read_back(&self, s: SurfaceId) -> Result<Option<ReadBack<'_>>, PlatformError>`; `fn inject_fault(&mut self, port: FaultPort, error: PlatformError) -> Result<(), PlatformError>`; `fn a11y_tree(&self, s: SurfaceId) -> Result<Option<&AccessibilityTree>, PlatformError>` |
 
 A backend is one value. The shell's `run` and its single-round entry
@@ -115,9 +131,8 @@ Every backend keeps these rules, which the crate documentation of
 A wait appends `PlatformEvent`s to `out` and ends with `WaitEnd::Events`
 when it returned at least one, `Deadline` when it returned none and the
 deadline is not later than the clock, and `Idle` when it returned none and
-has nothing to wait for. The event enum is `#[non_exhaustive]`; frame events
-and presentation feedback will be new kinds of it, and lifecycle,
-clipboard, memory pressure and pointer events are not returned:
+has nothing to wait for. The event enum is `#[non_exhaustive]`; lifecycle,
+text input, memory pressure and pointer events are not returned:
 
 | Event | Meaning |
 | --- | --- |
@@ -126,6 +141,11 @@ clipboard, memory pressure and pointer events are not returned:
 | `FocusOut { surface, stamp }` | The surface lost the focus that it gained with the stamp |
 | `Configure { surface, size }` | The surface has the size in pixels |
 | `Released { surface }` | The buffer that the surface presented last is given back, so `buffer` hands it out again |
+| `Frame { surface, hint }` | The backend is ready for the next frame on `surface`, carrying `FrameHint { target_time, interval_ns }` |
+| `PresentationFeedback { surface, commit_seq, outcome }` | Feedback for a committed frame on `surface` with monotonic `commit_seq` and `PresentationOutcome::Presented { time }` or `PresentationOutcome::Discarded` |
+| `SurfaceClosed { surface }` | An auxiliary surface was closed by the platform or its parent |
+| `SurfaceLost { surface, new_epoch }` | The surface was lost after a server restart or reconnection under `new_epoch`; the caller destroys it, recreates it and redraws whole |
+| `CapsChanged { caps }` | The backend's output size or accepted pixel formats changed to `caps` |
 
 A `Stamp` is the epoch of the display server and the focus generation of the
 surface. `PlatformError` is `#[non_exhaustive]`, and an operation that
@@ -145,13 +165,30 @@ returns one leaves the backend as it was:
 The other value types:
 
 - `SurfaceRequest { role, size, format }` asks for a surface of a
-  `SurfaceRole`, so far only `Main` in a `#[non_exhaustive]` enum, a
+  `SurfaceRole` (`Main`, `Popup { parent, anchor }`,
+  `Dialog { parent, modal }` or `Overlay` in a `#[non_exhaustive]` enum), a
   `PixelSize` of 1 to 8,192 pixels a side, `MAX_BUFFER_SIDE` of
   `kosmo-types`, and a pixel format of the capabilities. `SurfaceId` wraps
-  a `u32`, which a backend never gives two surfaces.
-- `PlatformCaps::new(formats, output)` holds the accepted pixel formats, in
-  the backend's order of preference with each format once, and the output
-  size; `accepts` tells whether a format is one of them.
+  a `u32`, which a backend never gives two surfaces. A `Popup` validates a
+  live `parent` (`StaleHandle`) and an `anchor` inside the parent's bounds
+  (`InvalidArgument`); a `Dialog` with `parent: Some(id)` validates a live
+  parent (`StaleHandle`) and rejects an `Overlay` parent or any surface whose
+  ancestor chain contains an `Overlay` (`InvalidArgument`).
+- `FrameHint { target_time, interval_ns }` (`Copy, Eq`) carries the nominal
+  target presentation time and refresh interval for `PlatformEvent::Frame`,
+  and `PresentationOutcome` (`#[non_exhaustive]`, `Copy, Eq`) reports
+  `Presented { time }` or `Discarded`.
+- `ClipboardSnapshot { types, bytes }` and `ClipboardData { media_type, bytes }`
+  model eager-snapshot clipboard copy and paste: `ClipboardSnapshot::validate`
+  and `validate_clipboard_type` enforce `MAX_CLIPBOARD_BYTES`,
+  `MAX_CLIPBOARD_TYPES`, `MAX_CLIPBOARD_TYPE_LEN` (`Exhausted` when exceeded)
+  and non-empty, unique, graphic-ASCII media type tags (`InvalidArgument`
+  otherwise).
+- `PlatformCaps::new(formats, output)` holds the accepted pixel formats inline
+  (up to four, matching `PixelFormat`, keeping `PlatformCaps` and
+  `PlatformEvent` `Copy`), in the backend's order of preference with each
+  format once, and the output size; `accepts` tells whether a format is one of
+  them.
 - `PixelBufferMut { desc, bytes }` borrows the backend until the caller
   presents, so nothing writes to the buffer after presentation; `desc` has
   the surface's size and format.
@@ -169,20 +206,23 @@ The other value types:
 - With `test-hooks`, `ReadBack { desc, bytes, damage }` is what a surface
   presented last, and `FaultPort` names the port method at which
   `inject_fault` makes the next call fail: `Wait`, `CreateSurface`,
-  `DestroySurface`, `Buffer`, `Present`, `Resource`, `Update` or
-  `Shutdown`.
+  `DestroySurface`, `Buffer`, `Present`, `RequestFrame`, `Resource`, `Update`,
+  `SetClipboard`, `GetClipboard` or `Shutdown`.
 
 ## Numbered requirements
 
 The module `conformance` of `kosmo-testkit`, in
-`framework/testkit/src/conformance.rs`, states 16 numbered requirements that
-every backend keeps and checks them through the test hooks, generic over
-`P: PlatformTestHooks`. `check(n, new)` checks requirement `n` on a new
-backend that `new` builds from the suite's `Setup`, and when the backend
-does not keep it, returns a `Failure` with the number and what the check
-observed; `run(new)` checks every requirement in
-order, each on a new backend, and returns a `Report`, whose `failing` lists
-the numbers of the requirements that failed. `Setup` holds the capabilities,
+`framework/testkit/src/conformance.rs`, states 26 numbered requirements
+(`1..=16` core and `17..=26` extended platform capabilities) that backends keep
+and checks them through the test hooks, generic over `P: PlatformTestHooks`.
+`check(n, new)` checks requirement `n` on a new backend that `new` builds from
+the suite's `Setup`, and when the backend does not keep it, returns a `Failure`
+with the number and what the check observed; `run(new)` checks all 26
+requirements in order (`1..=26`, passed by `kosmo-backend-headless`), and
+`run_core(new)` checks the core subset (`1..=16`, passed by
+`kosmo-backend-display` while protocol bridges for extensions attach
+incrementally), each returning a `Report` whose `failing` lists the numbers of
+the requirements that failed. `Setup` holds the capabilities,
 the formats `Rgba8Premul` and `Xrgb8888` on an output of 64 by 48 pixels,
 and a resource table of two resources; `TITLES` holds the title of each
 requirement. A requirement about a bound checks it exactly at the bound and
@@ -198,7 +238,7 @@ requirement alone, and checks that the report lists that requirement and no
 other. The defect wrappers are tests of the backend because `kosmo-testkit`,
 in layer F0, cannot depend on a backend of layer F1.
 `every_requirement_has_a_test` and `every_requirement_has_a_defect` check
-that both lists hold the requirements 1 to 16.
+that both lists hold the requirements 1 to 26.
 
 1. A wait returns injected events in the order they were injected, each
    once and as injected, whatever their focus stamps. Positive:
@@ -284,8 +324,63 @@ that both lists hold the requirements 1 to 16.
     `Disconnected`, and `shutdown` then returns `Ok` without panicking.
     Positive: `requirement_16_an_injected_disconnection_ends_the_wait`;
     negative: `defect_16_drops_an_injected_disconnection`.
+17. `Presenter::request_frame` rejects a destroyed surface with `StaleHandle`,
+    coalesces duplicate pending requests for the same surface into one
+    `PlatformEvent::Frame` with a monotonic `FrameHint`, and re-arms after
+    delivery. Positive:
+    `requirement_17_request_frame_coalesces_and_checks_liveness`; negative:
+    `defect_17_duplicate_or_stale_frame_request`.
+18. Presentations emit `PlatformEvent::PresentationFeedback` with strictly
+    increasing per-surface `commit_seq` and `PresentationOutcome::Presented`,
+    and injected `Discarded` feedback is delivered in order. Positive:
+    `requirement_18_presentation_feedback_monotonic_and_discarded`; negative:
+    `defect_18_drops_or_reuses_presentation_feedback`.
+19. `ClipboardPort` round-trips eager immutable snapshots, negotiates MIME
+    types (`Ok(None)` when empty or unmatched), and rejects empty/invalid or
+    duplicate MIME tags with `InvalidArgument` without altering prior state.
+    Positive: `requirement_19_clipboard_roundtrip_and_invalid_type_rejection`;
+    negative: `defect_19_corrupts_or_accepts_invalid_clipboard`.
+20. `ClipboardPort` enforces `MAX_CLIPBOARD_BYTES` (4,096),
+    `MAX_CLIPBOARD_TYPES` (8) and `MAX_CLIPBOARD_TYPE_LEN` (64) with
+    `Exhausted`, rejects unfocused surfaces with `InvalidArgument` and
+    destroyed surfaces with `StaleHandle`, and preserves prior state on
+    rejection. Positive: `requirement_20_clipboard_bounds_and_focus_gating`;
+    negative: `defect_20_accepts_over_bound_or_unfocused_clipboard`.
+21. `SurfacePort` supports `Popup`, `Dialog` and `Overlay` roles up to
+    `MAX_SURFACES` (8, rejecting the 9th with `Exhausted`), validates live
+    parents (`StaleHandle`) and popup anchor bounds (`InvalidArgument`), and
+    rejects `Dialog` parenting on an `Overlay` or any surface whose ancestor
+    chain contains an `Overlay` (`InvalidArgument`). Positive:
+    `requirement_21_surface_roles_and_max_surfaces_bound`; negative:
+    `defect_21_accepts_stale_parent_or_ninth_surface`.
+22. Destroying a parent surface queues `PlatformEvent::SurfaceClosed` for live
+    children, and injected `SurfaceClosed` is delivered cleanly while
+    `destroy_surface` drops pending backend-queued events for the destroyed
+    surface. Positive:
+    `requirement_22_surface_closed_delivery_and_destroy_cleanup`; negative:
+    `defect_22_drops_surface_closed`.
+23. Key and focus events across multiple surfaces preserve their exact
+    `SurfaceId` and `Stamp` without rewriting. Positive:
+    `requirement_23_multi_surface_stamp_preservation`; negative:
+    `defect_23_rewrites_multi_surface_stamp`.
+24. `PlatformEvent::SurfaceLost` delivers the lost surface and `new_epoch`,
+    advances the backend epoch monotonically for rebuilt surfaces, and
+    preserves full redraw after destroy/recreate. Positive:
+    `requirement_24_surface_lost_rebuild_and_epoch_preservation`; negative:
+    `defect_24_drops_surface_lost_or_rewrites_epoch`.
+25. `PlatformEvent::CapsChanged` delivers updated `PlatformCaps`, updates
+    subsequent `caps()` readings, and enforces the updated accepted formats on
+    surface creation. Positive:
+    `requirement_25_caps_changed_updates_caps_and_validation`; negative:
+    `defect_25_stale_caps_after_caps_changed`.
+26. One-shot fault injection on `FaultPort::{RequestFrame, SetClipboard,
+    GetClipboard}` fails the next call once and recovers on the following call.
+    Positive: `requirement_26_extended_fault_ports_fail_once_and_recover`;
+    negative: `defect_26_ignores_new_fault_ports`.
 
-The display server backend, when it exists, is to pass the same suite.
+The [display server backend](display-backend.md) passes core requirements 1 to
+16 via `conformance::run_core` and tracks its unattached extensions in its
+unsupported-operations test suite until each protocol bridge replaces them.
 
 ## Bounds
 
@@ -295,9 +390,12 @@ The bounds are constants of `kosmo-platform`:
 | --- | --- | --- |
 | `MAX_EVENTS_PER_WAIT` | 64 | The events that one wait returns; later events stay queued, in order, for the next wait |
 | `MAX_RECTS_PER_PRESENT` | 16, `MAX_DAMAGE_RECTS` of `kosmo-types` | The update rectangles of one presentation; more return `Exhausted` |
-| `MAX_SURFACES` | 4 | The surfaces that exist at once; one more returns `Exhausted` |
+| `MAX_SURFACES` | 8 | The surfaces that exist at once across `Main`, `Popup`, `Dialog` and `Overlay`; one more returns `Exhausted` |
 | `MAX_INJECTED` | 1,024 | The injected events that wait to be returned; one more returns `Exhausted` |
 | `MAX_A11Y_NODES` | 4,096 | The nodes of the accessibility tree of one surface, one for each control of the control tree, whose bound `MAX_WIDGETS` of `kosmo-ui` is the same; an update beyond it returns `Exhausted` and leaves the tree as it was |
+| `MAX_CLIPBOARD_BYTES` | 4,096 | The payload bytes of a `ClipboardSnapshot`; more return `Exhausted` |
+| `MAX_CLIPBOARD_TYPES` | 8 | The distinct media type tags in a `ClipboardSnapshot`; more return `Exhausted` |
+| `MAX_CLIPBOARD_TYPE_LEN` | 64 | The length in bytes of a single media type tag; more return `Exhausted` |
 
 A surface's buffer also keeps to the buffer limits of `kosmo-types`: the
 headless backend refuses a surface whose buffer would hold more than
@@ -320,37 +418,53 @@ events. It has no threads, reads no files and reads no real clock:
   stamp, and from the backend itself. So a driver of a build without
   `test-hooks` injects events and advances the clock as the hooks do.
 - It numbers its surfaces from 1 in the order it creates them and never
-  gives a number twice. Once a surface of the role `Main` exists, it queues
-  `Configure` with the surface's size and `FocusIn` with the epoch
-  `HEADLESS_EPOCH`, 1, and a focus generation that counts from 1, so a
-  script of key presses needs no focus line. Each main surface gets its own
-  `FocusIn`; the backend does not move focus between them. Destroying a
-  surface drops the events that the backend queued for it; injected events
-  stay.
+  gives a number twice. It supports `Main`, `Popup`, `Dialog` and `Overlay` up
+  to `MAX_SURFACES` (8), rejecting `Dialog` surfaces whose parent or any
+  ancestor is an `Overlay`. Once a surface of the role `Main` exists, it queues
+  `Configure` with the surface's size and `FocusIn` with the current epoch
+  (starting at `HEADLESS_EPOCH`, 1, and advancing monotonically whenever a
+  delivered `SurfaceLost` carries a strictly greater `new_epoch`, while
+  clearing focus on loss) and a focus generation that counts from 1, so a
+  script of key presses needs no focus line. Auxiliary roles receive
+  `Configure` without stealing focus. Destroying a surface drops the events
+  that the backend queued for it (injected events stay) and queues
+  `SurfaceClosed` for any live child surface whose parent it was.
 - Each surface has one buffer. `present` keeps a copy of the buffer's bytes
   and the update rectangles as what the surface presented, which
-  `read_back` returns, and queues `Released` behind the events already
-  queued. The buffer is given back when a wait returns that `Released`,
-  which is the next wait unless at least `MAX_EVENTS_PER_WAIT` events are
-  queued before it; until then `buffer` and `present` return `Busy`. A
-  presentation's rectangles lie inside the buffer, or `present` returns
-  `InvalidArgument`.
+  `read_back` returns, and queues `Released` followed by
+  `PresentationFeedback` (`Presented` at the current clock with a monotonic
+  per-surface `commit_seq`) behind the events already queued. The buffer is
+  given back when a wait returns that `Released`, which is the next wait
+  unless at least `MAX_EVENTS_PER_WAIT` events are queued before it; until
+  then `buffer` and `present` return `Busy`. A presentation's rectangles lie
+  inside the buffer, or `present` returns `InvalidArgument`.
+  `request_frame` checks surface liveness (`StaleHandle`), coalesces duplicate
+  pending requests per surface, and queues one `Frame` event with
+  `HEADLESS_FRAME_INTERVAL_NS` (16,666,667 ns).
+- `ClipboardPort` keeps one optional eager `ClipboardSnapshot`, gated on the
+  currently focused surface, enforcing `MAX_CLIPBOARD_BYTES`,
+  `MAX_CLIPBOARD_TYPES`, `MAX_CLIPBOARD_TYPE_LEN` and media-type syntax
+  without mutating prior state on rejection.
+- Delivering `CapsChanged` updates the capabilities that `caps()` returns and
+  that subsequent surface creations validate against.
 - It keeps the accessibility tree of each surface as an
   `AccessibilityTree`, built from the updates in order, which `a11y_tree`
   returns, and `resource` returns the bytes of the table given at
   construction.
-- After `shutdown`, every other port method that can fail returns
-  `Disconnected`, except `read_back` and `a11y_tree`, which find no surface
-  and return `StaleHandle`; `shutdown` itself returns `Ok` again.
+- After `shutdown`, surfaces, queued events, focus and clipboard state are
+  cleared, and every other port method that can fail returns `Disconnected`,
+  except `read_back` and `a11y_tree`, which find no surface and return
+  `StaleHandle`; `shutdown` itself returns `Ok` again.
 - With `test-hooks`, a fault injected at a port makes that port's next call
   return the error once, and a second fault at a port that has one waiting
   returns `Busy`. With the feature, the backend is not `Sync`: it keeps the
   fault of `resource`, which takes `&self`, in a `Cell`.
 
 Its tests besides the suite are in `framework/backend-headless/tests/`;
-those of `headless.rs` use the inherent methods only, so they run with and
-without `test-hooks`, and those of `hooks.rs` need the hooks. The tests of
-`AccessibilityTree` are in the module `a11y::tests` of `framework/platform`:
+those of `headless.rs` and `clipboard.rs` use the inherent methods only, so
+they run with and without `test-hooks`, and those of `hooks.rs` and
+`scripts_extended.rs` need the hooks. The tests of `AccessibilityTree` and
+`ClipboardSnapshot` are in `framework/platform`:
 
 1. A new main surface is configured and focused, and the next wait is idle.
    Test: `tests/headless.rs`: `a_main_surface_is_configured_and_focused`.
@@ -383,6 +497,19 @@ without `test-hooks`, and those of `hooks.rs` need the hooks. The tests of
    `the_focus_is_that_of_the_last_update`,
    `a_rejected_update_leaves_the_tree_as_it_was`,
    `a_tree_holds_at_most_the_bound_of_nodes`.
+8. `Dialog` rejects an `Overlay` parent and any multi-hop ancestor chain
+   containing an `Overlay`, `SurfaceLost` ignores regressive epochs while
+   adopting strictly greater epochs, and `ClipboardPort` round-trips snapshots,
+   enforces the 4,096-byte / 8-type / 64-byte bounds, rejects unfocused, stale
+   and invalid requests without mutation, and clears state on `shutdown`.
+   Tests: `tests/headless.rs`: `dialog_cannot_parent_on_overlay`,
+   `surface_lost_ignores_regressive_epoch`,
+   `surface_lost_adopts_new_epoch_for_subsequent_focus_stamps`;
+   `tests/clipboard.rs`: `clipboard_roundtrip_sealing_and_mime_negotiation`,
+   `clipboard_payload_byte_limit_accepts_max_and_rejects_one_over`,
+   `clipboard_type_count_and_tag_length_boundaries_preserve_state`,
+   `clipboard_rejects_unfocused_stale_and_invalid_requests_without_mutation`,
+   `shutdown_clears_clipboard_and_returns_disconnected`.
 
 The shell's tests on the headless backend, in `tests/shell.rs`, are among
 the [requirements](runtime.md#requirements) of the framework runtime, and
@@ -416,6 +543,10 @@ checkpoint
 | Key line | `at <time> <action> <page>:<id> <meaning> mods=<bits> [synthetic] [stamp=<epoch>/<generation>]` | Moves the clock to the time and injects the delivered key event `Key` for the main surface |
 | Time line | `time <time>` | Moves the clock to the time |
 | Focus line | `focus in <surface> stamp=<epoch>/<generation>` or `focus out <surface> stamp=<epoch>/<generation>` | Injects `FocusIn` or `FocusOut` for the surface with the stamp |
+| Frame request line | `request-frame <surface>` | Calls `Presenter::request_frame` for a live surface |
+| Feedback line | `feedback presented <surface> seq=<u64> at=<time>` or `feedback discarded <surface> seq=<u64>` | Injects `PlatformEvent::PresentationFeedback` (`Presented` or `Discarded`) for a live surface |
+| Surface line | `surface main\|overlay <w>x<h> <fmt>`, `surface popup <parent> <w>x<h> <fmt> anchor=<x>,<y>,<w>,<h>`, `surface dialog <w>x<h> <fmt> [parent=<id>] [modal]`, `surface close\|destroy <id>`, or `surface lost <id> epoch=<u64>` | Creates or destroys a surface (updating the active main surface when creating `Main`), or injects `SurfaceClosed` or `SurfaceLost` |
+| Capabilities line | `caps <width>x<height> <format>[,<format>...]` | Injects `PlatformEvent::CapsChanged` with updated capabilities |
 | Checkpoint line | `checkpoint` | Runs the framework until it is idle and writes a record, as [the next section](#the-script-runner-and-its-records) describes |
 
 The fields:
@@ -434,7 +565,8 @@ The fields:
   a code point in 4 to 6 uppercase hexadecimal digits, for characters such as
   a space that a field cannot hold, or `named:<name>` with a named key of
   `kosmo-types`: `left`, `right`, `delete`, `execute`, `cancel`,
-  `mod-shift`, `mod-ctrl`, `mod-alt` or `mod-gui`. The two forms of a
+  `mod-shift`, `mod-ctrl`, `mod-alt`, `mod-gui`, `up`, `down`, `page-up` or
+  `page-down`. The two forms of a
   character mean the same: `char:U+<code>` may spell any character, so
   `char:A`, `char:U+0041` and `char:U+00041` give the same meaning;
 - the modifiers are the 16 bits of `ModSet` in 4 lowercase hexadecimal
@@ -731,6 +863,18 @@ and the tests of digests in the module `pixels::tests` of
    no probe. Tests: `tests/call_relations.rs`:
    `a_script_run_reaches_the_runner_and_the_single_round_entry`;
    `tests/runner.rs`: `without_call_probes_a_run_records_no_probe`.
+8. Four extended deterministic scripts in `framework/backend-headless/tests/scripts/`
+   (`frame-and-feedback.script`, `surface-roles.script`, `region-gen.script`
+   and `surface-lost-and-caps.script`) each run twice on fresh backends and
+   drivers with byte-identical checkpoint records, covering frame pacing and
+   `Presented`/`Discarded` feedback, multi-role surfaces with `SurfaceClosed`,
+   same-round `RegionGen` tail-key dropping, and `SurfaceLost` rebuild with
+   `Dropped::Epoch` and `CapsChanged`. Tests: `tests/scripts_extended.rs`:
+   `script_frame_and_feedback_is_deterministic_and_covers_presented_and_discarded`,
+   `script_surface_roles_is_deterministic_and_handles_close_and_destroy`,
+   `script_region_gen_is_deterministic_and_drops_same_round_tail_keys`,
+   `script_surface_lost_and_caps_is_deterministic_and_rebuilds_under_new_epoch`,
+   `runner_rejects_extended_lines_referencing_unknown_surfaces`.
 
 ## Call probes
 
@@ -783,17 +927,18 @@ and `a_missing_entry_is_listed`.
 
 ## Limits
 
-- The display server backend is planned, so the suite runs on the headless
-  backend alone.
+- The headless backend passes all 26 conformance requirements (`1..=26`),
+  while the [display server backend](display-backend.md) passes the 16 core
+  requirements (`1..=16`) and returns `PlatformError::Unsupported` for
+  extensions whose display protocol wire bridges are not yet attached.
 - Each surface of the headless backend has one buffer, so a driver waits for
   its release before it draws the next frame, and the backend keeps only
   the last presentation of each surface. No backend repaints by buffer age
   until a backend has more than one buffer per surface.
 - The headless backend focuses each main surface when it creates it and
   never moves focus; later focus changes come only from injected events.
-- The interface has no pointer, clipboard, text input, lifecycle or memory
-  pressure events, and no frame events or presentation feedback other than
-  `Released`.
+- The interface has no pointer, text input, lifecycle or memory pressure
+  events.
 - The accessibility trees that a backend keeps are connected to no
   assistive technology, and there are no action requests; tests query a
   tree by role and name with the query of `kosmo-testkit`, as
@@ -836,11 +981,12 @@ The first runs the tests of every crate of `framework/` without features
 from the command line, among them the tests of `kosmo-platform` with its
 test hooks, which `kosmo-testkit` turns on, the tests of scripts, digests,
 probes and queries of `kosmo-testkit` and the example of its query, and
-`tests/headless.rs` of the headless backend without its test hooks. The
-second builds the headless backend with its test hooks and runs, without
-call probes, the suite in `tests/conformance.rs`, the runner's tests in
-`tests/runner.rs` and `tests/frozen.rs`, and the tests of `tests/hooks.rs`,
-`tests/shell.rs`, `tests/accessibility.rs` and `tests/headless.rs`. The
+`tests/headless.rs` and `tests/clipboard.rs` of the headless backend without
+its test hooks. The second builds the headless backend with its test hooks and
+runs, without call probes, the suite in `tests/conformance.rs`, the runner's
+tests in `tests/runner.rs`, `tests/frozen.rs` and `tests/scripts_extended.rs`,
+and the tests of `tests/hooks.rs`, `tests/shell.rs`, `tests/accessibility.rs`,
+`tests/clipboard.rs` and `tests/headless.rs`. The
 third, the probe pass, runs every test of `framework/` once more with every
 call probe on, the test of call
 relations in `tests/call_relations.rs` among them. The `clippy` step lints

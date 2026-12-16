@@ -8,157 +8,24 @@
     reason = "integration test harness and assertions"
 )]
 
+mod support;
+
 use std::collections::BTreeMap;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use kosmo_backend_display::DisplayBackend;
 use kosmo_client::{ChannelServerEnd, ChannelTransport};
 use kosmo_platform::{
-    ClipboardPort, ClipboardSnapshot, PixelSize, Platform, PlatformError, Presenter, SurfaceId,
-    SurfacePort, SurfaceRequest, SurfaceRole,
+    ClipboardPort, ClipboardSnapshot, PixelSize, Platform, PlatformCaps, PlatformError, Presenter,
+    SurfaceId, SurfacePort, SurfaceRequest, SurfaceRole,
 };
-use kosmo_proto::{
-    Event, FormatSet, InterfaceId, InterfaceList, InterfaceOffer, MAX_FRAME, ObjectId, ObjectTable,
-    ReplyStatus, Request, decode_request, encode_event,
-};
-use kosmo_types::{DamageRect, Epoch, MonoTime, PixelFormat};
+use kosmo_types::{DamageRect, PixelFormat};
 
 fn connected_backend() -> (DisplayBackend<ChannelTransport>, ChannelServerEnd) {
-    let clock = Arc::new(AtomicU64::new(0));
-    let transport_clock = Arc::clone(&clock);
-    let (mut transport, server) = ChannelTransport::new_pair(move || {
-        MonoTime::from_nanos(transport_clock.load(Ordering::Relaxed))
-    });
-    let mut table = ObjectTable::with_session(1).expect("initial object table");
-
-    transport.set_step_hook(move |srv| {
-        let mut frame = [0_u8; MAX_FRAME];
-        let mut reply = [0_u8; MAX_FRAME];
-        while let Some((len, _shm)) = srv.take_call(&mut frame) {
-            let decoded = decode_request(&frame[..len], &table).expect("decode call");
-            match decoded.request {
-                Request::Hello {
-                    session_version, ..
-                } => {
-                    let mut interfaces = InterfaceList::new();
-                    let _ = interfaces.push(InterfaceOffer {
-                        interface: InterfaceId::Seat,
-                        version: 1,
-                    });
-                    let n = encode_event(
-                        ObjectId::SESSION,
-                        &Event::Welcome {
-                            epoch: Epoch::new(1),
-                            formats: FormatSet::EMPTY.with(PixelFormat::Rgba8Premul),
-                            output_width: 64,
-                            output_height: 48,
-                            session_version: session_version.min(1),
-                            interfaces,
-                        },
-                        &mut reply,
-                    )
-                    .expect("encode Welcome");
-                    srv.reply(&reply[..n]).expect("send Welcome");
-                }
-                Request::Bind {
-                    interface,
-                    version,
-                    new_id,
-                    ..
-                } => {
-                    let iface = InterfaceId::from_raw(interface).expect("known interface");
-                    table
-                        .insert_client(new_id, iface, version)
-                        .expect("insert global");
-                    let n = encode_event(
-                        ObjectId::SESSION,
-                        &Event::Reply {
-                            status: ReplyStatus::Ok,
-                            detail: 0,
-                        },
-                        &mut reply,
-                    )
-                    .expect("encode Reply");
-                    srv.reply(&reply[..n]).expect("send Reply");
-                }
-                Request::SeatGetKeyboard {
-                    new_id, version, ..
-                } => {
-                    table
-                        .insert_client(new_id, InterfaceId::Keyboard, version)
-                        .expect("insert keyboard");
-                    let n = encode_event(
-                        ObjectId::SESSION,
-                        &Event::Reply {
-                            status: ReplyStatus::Ok,
-                            detail: 0,
-                        },
-                        &mut reply,
-                    )
-                    .expect("encode Reply");
-                    srv.reply(&reply[..n]).expect("send Reply");
-                }
-                Request::CreateBuffer {
-                    new_id, version, ..
-                } => {
-                    table
-                        .insert_client(new_id, InterfaceId::Buffer, version)
-                        .expect("insert buffer");
-                    let n = encode_event(
-                        ObjectId::SESSION,
-                        &Event::Reply {
-                            status: ReplyStatus::Ok,
-                            detail: 0,
-                        },
-                        &mut reply,
-                    )
-                    .expect("encode Reply");
-                    srv.reply(&reply[..n]).expect("send Reply");
-                }
-                Request::CreateSurface {
-                    new_id, version, ..
-                } => {
-                    table
-                        .insert_client(new_id, InterfaceId::Surface, version)
-                        .expect("insert surface");
-                    let n = encode_event(
-                        ObjectId::SESSION,
-                        &Event::Reply {
-                            status: ReplyStatus::Ok,
-                            detail: 0,
-                        },
-                        &mut reply,
-                    )
-                    .expect("encode Reply");
-                    srv.reply(&reply[..n]).expect("send Reply");
-                }
-                Request::CreateAppView {
-                    new_id, version, ..
-                } => {
-                    table
-                        .insert_client(new_id, InterfaceId::AppView, version)
-                        .expect("insert app view");
-                    let n = encode_event(
-                        ObjectId::SESSION,
-                        &Event::Reply {
-                            status: ReplyStatus::Ok,
-                            detail: 0,
-                        },
-                        &mut reply,
-                    )
-                    .expect("encode Reply");
-                    srv.reply(&reply[..n]).expect("send Reply");
-                }
-                other => panic!("unexpected call: {other:?}"),
-            }
-        }
-    });
-
-    let backend =
-        DisplayBackend::from_transport_with_virtual_clock(transport, clock, BTreeMap::new())
-            .expect("connect");
-    (backend, server)
+    let caps = PlatformCaps::new(
+        vec![PixelFormat::Rgba8Premul],
+        PixelSize::new(64, 48).unwrap(),
+    );
+    support::connected_backend(caps, BTreeMap::new())
 }
 
 fn create_main(backend: &mut DisplayBackend<ChannelTransport>) -> SurfaceId {

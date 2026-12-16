@@ -1,0 +1,12 @@
+kosmo-script 1 surface 64x48 rgba8-premul
+at 1000000 press 7:4 char:a mods=0000
+checkpoint
+surface lost 1 epoch=2
+checkpoint
+surface destroy 1
+surface main 64x48 rgba8-premul
+checkpoint
+at 2000000 press 7:5 char:x mods=0000 stamp=1/1
+at 3000000 press 7:6 char:b mods=0000
+caps 128x96 rgba8-premul,xrgb8888
+checkpoint

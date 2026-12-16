@@ -21,11 +21,15 @@
 //!   surface 1.
 //! - Once a surface of the role [`SurfaceRole::Main`] exists, the backend
 //!   queues [`PlatformEvent::Configure`] with its size and
-//!   [`PlatformEvent::FocusIn`] with the epoch [`HEADLESS_EPOCH`] and a
+//!   [`PlatformEvent::FocusIn`] with the backend's current epoch (initially
+//!   [`HEADLESS_EPOCH`], monotonically raised to `new_epoch` when a
+//!   [`PlatformEvent::SurfaceLost`] with a greater epoch is delivered) and a
 //!   focus generation that counts from 1, so input needs no focus of its
 //!   own. Auxiliary roles (`Popup`, `Dialog`, `Overlay`) queue
 //!   [`PlatformEvent::Configure`] without stealing focus; destroying a parent
 //!   surface queues [`PlatformEvent::SurfaceClosed`] for its child surfaces.
+//!   [`HeadlessBackend::close_surface`] rejects [`SurfaceRole::Main`] and
+//!   coalesces duplicate pending close notifications per auxiliary surface.
 //!   Destroying a surface drops the events that the backend queued for it;
 //!   injected events stay.
 //! - Each surface has one buffer. [`Presenter::present`] keeps a copy of
@@ -115,7 +119,8 @@ use kosmo_platform::{
 use kosmo_platform::{FaultPort, PlatformTestHooks, ReadBack};
 use kosmo_types::{BufferDesc, DamageRect, Epoch, FocusGen, MonoTime};
 
-/// The epoch of the focus stamps that the headless backend gives.
+/// The initial epoch of the focus stamps that the headless backend gives
+/// before any [`PlatformEvent::SurfaceLost`] raises it to a greater epoch.
 pub const HEADLESS_EPOCH: Epoch = Epoch::new(1);
 
 /// Default nominal refresh interval reported in [`FrameHint`] (60 Hz).
@@ -296,6 +301,25 @@ impl HeadlessBackend {
             Err(PlatformError::InvalidArgument)
         }
     }
+
+    /// Returns `true` if `start` or any ancestor along its parent chain has
+    /// [`SurfaceRole::Overlay`], bounded by [`MAX_SURFACES`] steps.
+    fn has_overlay_ancestor(&self, start: SurfaceId) -> bool {
+        let mut current = Some(start);
+        for _ in 0..=MAX_SURFACES {
+            let Some(id) = current else {
+                return false;
+            };
+            let Some(surface) = self.surfaces.get(&id) else {
+                return false;
+            };
+            if surface.role == SurfaceRole::Overlay {
+                return true;
+            }
+            current = surface.parent;
+        }
+        false
+    }
 }
 
 impl Platform for HeadlessBackend {
@@ -356,8 +380,16 @@ impl EventSource for HeadlessBackend {
                         self.focused = None;
                     }
                 }
-                PlatformEvent::SurfaceLost { new_epoch, .. } => {
-                    self.epoch = new_epoch;
+                PlatformEvent::SurfaceLost { surface, new_epoch } => {
+                    if new_epoch > self.epoch {
+                        self.epoch = new_epoch;
+                    }
+                    if self
+                        .focused
+                        .is_some_and(|(id, stamp)| id == surface || stamp.epoch < self.epoch)
+                    {
+                        self.focused = None;
+                    }
                 }
                 PlatformEvent::CapsChanged { caps } => {
                     self.caps = caps;
@@ -414,8 +446,10 @@ impl SurfacePort for HeadlessBackend {
             }
             SurfaceRole::Dialog { parent, .. } => {
                 if let Some(pid) = parent {
-                    let owner = self.surfaces.get(&pid).ok_or(PlatformError::StaleHandle)?;
-                    if owner.role == SurfaceRole::Overlay {
+                    if !self.surfaces.contains_key(&pid) {
+                        return Err(PlatformError::StaleHandle);
+                    }
+                    if self.has_overlay_ancestor(pid) {
                         return Err(PlatformError::InvalidArgument);
                     }
                 }

@@ -94,8 +94,15 @@ cargo test --locked --manifest-path display/Cargo.toml -p kosmo-compositor
 Each live view holds a private `Rgba8Premul` `FrameBuffer` sized to its
 configured logical view size:
 
-- `PrivateCopies::allocate` initializes every pixel of a new private
-  copy to opaque black (`[0, 0, 0, 255]`).
+- `PrivateCopies::allocate` initializes every pixel of a new opaque
+  application private copy to opaque black (`[0, 0, 0, 255]`).
+- `PrivateCopies::allocate_transparent` (backed by
+  `FrameBuffer::new_transparent`) initializes every pixel to fully
+  transparent (`[0, 0, 0, 0]`) so uncommitted margins on translucent views
+  let underlying layers show through without black artifacts.
+  `PrivateCopies::allocate_for_kind` selects opaque black for
+  `ViewKind::Application` and transparent initialization for
+  `ViewKind::Popup` and `ViewKind::Shell`.
 - `PrivateCopies::seal_commit` calls `kosmo_surface::copy_rows` directly,
   aligning the client buffer at `(0, 0)`, clipping rectangles that
   extend beyond the private copy's dimensions, leaving uncovered pixels
@@ -170,11 +177,11 @@ The state machine enforces four rules:
 
 ## Pixel goldens
 
-The ten pixel goldens of `kosmo-compositor` live in
+The thirteen pixel goldens of `kosmo-compositor` live in
 `display/compositor/tests/golden/`, each rendered on a 64 by 48 pixel
 surface:
 
-- Scene goldens (6): `compose-opaque-single` (single opaque view over
+- Scene goldens (8): `compose-opaque-single` (single opaque view over
   background clear), `compose-stacked-alpha` (stacked `Application` and
   `Shell` views with premultiplied translucent blending),
   `compose-clip-and-unaligned` (smaller buffer exposing opaque-black
@@ -182,13 +189,22 @@ surface:
   `copy_rows`), `compose-multi-damage` (two disjoint damage rectangles
   preserving a sentinel pre-fill outside damage),
   `compose-overlap-occlusion` (partial damage crossing an upper opaque
-  occluder), and `compose-boundary-edge` (flush right/bottom placement
-  plus empty damage no-op).
-- Format conversion goldens (4): `format-rgba8-premul` (code `1`),
+  occluder), `compose-boundary-edge` (flush right/bottom placement
+  plus empty damage no-op), `compose-translucent-backdrop` (translucent
+  popup view initialized via `allocate_for_kind` to `[0, 0, 0, 0]` with a
+  partial commit showing underlying pixels cleanly through uncommitted
+  margins), and `compose-alpha-multi-role` (multi-role stack of opaque
+  application, translucent dialog, translucent popup and translucent shell
+  overlay verifying exact integer source-over and partial-damage
+  equivalence).
+- Format conversion goldens (5): `format-rgba8-premul` (code `1`),
   `format-xrgb8888` (code `2`), `format-rgb565` (code `3`) and
   `format-argb8888-premul` (code `4`), all rendered from the same
   gradient, highlight and translucent-overlay scene through
-  `FrameBuffer::convert_into` (`kosmo_types::convert`, no dithering).
+  `FrameBuffer::convert_into` (`kosmo_types::convert`, no dithering), plus
+  `convert-rgba8-opaque-roundtrip` (translucent `Rgba8Premul` frame
+  round-tripped through `Argb8888Premul`, `Xrgb8888` and `Rgb565` back to
+  `Rgba8Premul`).
 
 Each golden file `<name>.px` holds the 16-byte little-endian `[width,
 height, stride, format_code]` header followed by the raw buffer bytes,
@@ -221,20 +237,27 @@ Tests live in `display/compositor/src/` (unit tests) and
    `src/compose.rs`: `blend_source_over_handles_opaque_transparent_and_translucent`,
    `compose_tree_scene_rejects_unknown_output_and_size_mismatch`,
    `unbacked_view_defaults_to_opaque_black`.
-2. **Scene pixel goldens:** matches all six scene goldens byte for byte
-   with zero tolerance. Tests: `tests/golden.rs`:
+2. **Scene pixel goldens:** matches all eight scene goldens byte for byte
+   with zero tolerance, and verifies transparent private-copy initialization
+   for translucent view kinds. Tests: `src/buffer.rs`:
+   `transparent_private_copy_preserves_transparent_uncommitted_margin`;
+   `tests/golden.rs`:
    `opaque_single_view_matches_golden`,
    `stacked_alpha_views_match_golden`,
    `clipped_and_unaligned_buffers_match_golden`,
    `multi_damage_preserves_undamaged_pixels_and_matches_golden`,
    `overlap_occlusion_across_damage_boundary_matches_golden`,
-   `boundary_edge_and_empty_damage_match_golden`.
+   `boundary_edge_and_empty_damage_match_golden`,
+   `translucent_backdrop_matches_golden`,
+   `alpha_multi_role_matches_golden`.
 3. **Scan-out format conversion goldens:** converts the composed scene
    through `kosmo_types::convert` without dithering into all four
-   `PixelFormat`s and matches each golden byte for byte. Tests:
+   `PixelFormat`s, verifies translucent `Rgba8Premul` round-trip conversions,
+   and matches each golden byte for byte. Tests:
    `tests/golden.rs`: `format_rgba8_premul_matches_golden`,
    `format_xrgb8888_matches_golden`, `format_rgb565_matches_golden`,
    `format_argb8888_premul_matches_golden`,
+   `rgba8_opaque_roundtrip_matches_golden`,
    `the_encoding_is_the_description_and_the_bytes`,
    `a_golden_one_byte_off_fails_at_the_first_differing_pixel`.
 4. **Damage-versus-full differential equivalence:** across 1,000

@@ -242,8 +242,11 @@ impl<A: App> Shell<A> {
     ///    drops a previous frame of another size and, when the size
     ///    changes or it drops the frame, makes the whole surface its
     ///    pending region, and
-    ///    `Released`, which makes the surface's buffer available again;
-    ///    kinds of events that later versions add are ignored;
+    ///    `Released`, which makes the surface's buffer available again,
+    ///    `SurfaceLost`, which drops the lost surface and forwards
+    ///    `Event::SurfaceLost`, and `SurfaceClosed`, which drops the closed
+    ///    surface from layout and presentation; other platform events are
+    ///    ignored;
     /// 5. hands the effects to the execution port, which keeps the
     ///    receipts for the next round;
     /// 6. runs the second step with the layout, drawing and accessibility
@@ -341,9 +344,11 @@ impl<A: App> Shell<A> {
                     self.surfaces.remove(&surface);
                     input.events.push(Event::SurfaceLost { surface, new_epoch });
                 }
+                PlatformEvent::SurfaceClosed { surface } => {
+                    self.surfaces.remove(&surface);
+                }
                 PlatformEvent::Frame { .. }
                 | PlatformEvent::PresentationFeedback { .. }
-                | PlatformEvent::SurfaceClosed { .. }
                 | PlatformEvent::CapsChanged { .. } => {}
                 _ => {}
             }
