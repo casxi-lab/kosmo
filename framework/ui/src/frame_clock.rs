@@ -14,13 +14,16 @@
 //!   intermediate draws while never skipping a completion frame, so throttled
 //!   and unthrottled runs converge on the exact same end state.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 use kosmo_platform::{FrameHint, PresentationOutcome, SurfaceId};
 use kosmo_types::MonoTime;
 
 /// Maximum number of concurrent animations tracked across all surfaces.
 pub const MAX_ANIMATIONS: usize = 64;
+
+/// Maximum in-flight draw target timestamps retained per surface for overrun matching.
+const MAX_PENDING_DRAWS: usize = 16;
 
 /// Full progress in parts-per-million (`100%`).
 pub const PROGRESS_COMPLETE_PPM: u32 = 1_000_000;
@@ -219,24 +222,26 @@ struct ActiveAnimation {
     spec: AnimationSpec,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct SurfaceSchedule {
     frame_requested: bool,
+    unpaced: bool,
+    unpaced_next_due: Option<MonoTime>,
     last_hint: Option<FrameHint>,
-    pending_target_time: Option<MonoTime>,
-    pending_interval_ns: u64,
+    pending_draws: VecDeque<(MonoTime, u64)>,
     throttle_stride: u32,
     ticks_until_draw: u32,
     on_time_streak: u32,
 }
 
 impl SurfaceSchedule {
-    const fn new(default_interval_ns: u64) -> Self {
+    fn new() -> Self {
         Self {
             frame_requested: false,
+            unpaced: false,
+            unpaced_next_due: None,
             last_hint: None,
-            pending_target_time: None,
-            pending_interval_ns: default_interval_ns,
+            pending_draws: VecDeque::new(),
             throttle_stride: 1,
             ticks_until_draw: 0,
             on_time_streak: 0,
@@ -315,7 +320,63 @@ impl FrameClock {
             .map_or(1, |sched| sched.throttle_stride)
     }
 
-    /// Returns the next scheduler wakeup deadline, or `None` when completely idle.
+    /// Returns `true` if `surface` fell back to unpaced virtual-clock scheduling
+    /// (for example on a v1 server where `request_frame` returns `Unsupported`).
+    pub fn is_unpaced(&self, surface: SurfaceId) -> bool {
+        self.surfaces.get(&surface).is_some_and(|s| s.unpaced)
+    }
+
+    /// Marks `surface` as unpaced so it advances via injected virtual-clock
+    /// deadlines rather than `Presenter::request_frame`.
+    pub fn mark_unpaced(&mut self, surface: SurfaceId, now: MonoTime) {
+        let sched = self
+            .surfaces
+            .entry(surface)
+            .or_insert_with(SurfaceSchedule::new);
+        sched.unpaced = true;
+        sched.frame_requested = false;
+        if sched.unpaced_next_due.is_none() {
+            sched.unpaced_next_due =
+                Some(now.saturating_add_nanos(self.config.default_interval_ns));
+        }
+    }
+
+    /// Returns unpaced surfaces whose synthetic tick deadline is due at or before `now`.
+    pub fn due_unpaced_surfaces(&self, now: MonoTime) -> Vec<SurfaceId> {
+        let mut out = Vec::new();
+        for (&surface, sched) in &self.surfaces {
+            if sched.unpaced
+                && self.has_active_on(surface)
+                && sched.unpaced_next_due.is_some_and(|due| due <= now)
+            {
+                out.push(surface);
+            }
+        }
+        out
+    }
+
+    /// Synthesizes a frame hint for an unpaced surface at `now` and schedules
+    /// its next virtual-clock deadline while animations remain active.
+    pub fn synthesize_unpaced_tick(&mut self, surface: SurfaceId, now: MonoTime) -> FrameDecision {
+        let interval_ns = self.config.default_interval_ns;
+        let hint = FrameHint {
+            target_time: now,
+            interval_ns,
+        };
+        let decision = self.on_frame_hint(surface, hint);
+        let still_active = self.has_active_on(surface);
+        if let Some(sched) = self.surfaces.get_mut(&surface) {
+            sched.unpaced_next_due = if still_active {
+                Some(now.saturating_add_nanos(interval_ns))
+            } else {
+                None
+            };
+        }
+        decision
+    }
+
+    /// Returns the next scheduler wakeup deadline, or `None` when completely idle
+    /// or when every active surface is frame-paced with a request already in flight.
     pub fn next_deadline(&self) -> Option<MonoTime> {
         if self.animations.is_empty() {
             return None;
@@ -325,22 +386,38 @@ impl FrameClock {
             if !self.has_active_on(surface) {
                 continue;
             }
-            let candidate = match sched.last_hint {
-                Some(hint) => {
-                    let interval = if hint.interval_ns > 0 {
-                        hint.interval_ns
-                    } else {
-                        self.config.default_interval_ns
-                    };
-                    hint.target_time.saturating_add_nanos(interval)
+            if !sched.unpaced && sched.frame_requested {
+                // Paced surface with an in-flight `request_frame`: wake on
+                // `PlatformEvent::Frame` rather than spinning on a stale deadline.
+                continue;
+            }
+            let candidate = if sched.unpaced {
+                sched.unpaced_next_due.unwrap_or_else(|| {
+                    self.animations
+                        .values()
+                        .filter(|a| a.surface == surface)
+                        .map(|a| a.spec.start)
+                        .min()
+                        .unwrap_or(MonoTime::ZERO)
+                })
+            } else {
+                match sched.last_hint {
+                    Some(hint) => {
+                        let interval = if hint.interval_ns > 0 {
+                            hint.interval_ns
+                        } else {
+                            self.config.default_interval_ns
+                        };
+                        hint.target_time.saturating_add_nanos(interval)
+                    }
+                    None => self
+                        .animations
+                        .values()
+                        .filter(|a| a.surface == surface)
+                        .map(|a| a.spec.start)
+                        .min()
+                        .unwrap_or(MonoTime::ZERO),
                 }
-                None => self
-                    .animations
-                    .values()
-                    .filter(|a| a.surface == surface)
-                    .map(|a| a.spec.start)
-                    .min()
-                    .unwrap_or(MonoTime::ZERO),
             };
             earliest = Some(match earliest {
                 Some(cur) => cur.min(candidate),
@@ -363,9 +440,16 @@ impl FrameClock {
         self.next_id = self.next_id.saturating_add(1);
         self.animations
             .insert(id, ActiveAnimation { surface, spec });
-        self.surfaces
+        let sched = self
+            .surfaces
             .entry(surface)
-            .or_insert_with(|| SurfaceSchedule::new(self.config.default_interval_ns));
+            .or_insert_with(SurfaceSchedule::new);
+        if sched.unpaced && sched.unpaced_next_due.is_none() {
+            sched.unpaced_next_due = Some(
+                spec.start
+                    .saturating_add_nanos(self.config.default_interval_ns),
+            );
+        }
         Ok(id)
     }
 
@@ -382,12 +466,13 @@ impl FrameClock {
 
     /// Returns surfaces that currently require a new `Presenter::request_frame` call.
     ///
-    /// A surface with multiple active animations appears at most once, and a
-    /// surface whose frame request is already in flight is omitted (coalesced).
+    /// A surface with multiple active animations appears at most once; surfaces
+    /// whose frame request is already in flight or that fell back to unpaced
+    /// virtual-clock mode are omitted.
     pub fn surfaces_needing_frame(&self) -> Vec<SurfaceId> {
         let mut out = Vec::new();
         for (&surface, sched) in &self.surfaces {
-            if self.has_active_on(surface) && !sched.frame_requested {
+            if self.has_active_on(surface) && !sched.unpaced && !sched.frame_requested {
                 out.push(surface);
             }
         }
@@ -397,7 +482,8 @@ impl FrameClock {
     /// Marks that a platform frame request is now in flight for `surface`.
     ///
     /// Returns `true` when the caller should issue `Presenter::request_frame(surface)`,
-    /// or `false` if a request was already in flight (coalesced) or `surface` is idle.
+    /// or `false` if a request was already in flight (coalesced), `surface` is unpaced,
+    /// or `surface` is idle.
     pub fn begin_frame_request(&mut self, surface: SurfaceId) -> bool {
         if !self.has_active_on(surface) {
             return false;
@@ -405,7 +491,10 @@ impl FrameClock {
         let sched = self
             .surfaces
             .entry(surface)
-            .or_insert_with(|| SurfaceSchedule::new(self.config.default_interval_ns));
+            .or_insert_with(SurfaceSchedule::new);
+        if sched.unpaced {
+            return false;
+        }
         if sched.frame_requested {
             self.metrics.frame_requests_coalesced =
                 self.metrics.frame_requests_coalesced.saturating_add(1);
@@ -439,7 +528,7 @@ impl FrameClock {
         let sched = self
             .surfaces
             .entry(surface)
-            .or_insert_with(|| SurfaceSchedule::new(self.config.default_interval_ns));
+            .or_insert_with(SurfaceSchedule::new);
         sched.frame_requested = false;
         sched.last_hint = Some(hint);
 
@@ -458,8 +547,12 @@ impl FrameClock {
         }
 
         sched.ticks_until_draw = sched.throttle_stride.saturating_sub(1);
-        sched.pending_target_time = Some(hint.target_time);
-        sched.pending_interval_ns = interval_ns;
+        if sched.pending_draws.len() >= MAX_PENDING_DRAWS {
+            let _ = sched.pending_draws.pop_front();
+        }
+        sched
+            .pending_draws
+            .push_back((hint.target_time, interval_ns));
 
         let mut samples = Vec::with_capacity(active_ids.len());
         let mut completed_ids = Vec::new();
@@ -483,7 +576,8 @@ impl FrameClock {
     }
 
     /// Processes an incoming `PlatformEvent::PresentationFeedback` for `surface`,
-    /// updating throttle stride on discards or frame-budget overruns.
+    /// matching pending animated draws in FIFO order and updating throttle stride
+    /// on discards or frame-budget overruns.
     pub fn on_presentation_feedback(
         &mut self,
         surface: SurfaceId,
@@ -493,7 +587,8 @@ impl FrameClock {
         let sched = self
             .surfaces
             .entry(surface)
-            .or_insert_with(|| SurfaceSchedule::new(self.config.default_interval_ns));
+            .or_insert_with(SurfaceSchedule::new);
+        let matched_draw = sched.pending_draws.pop_front();
         match outcome {
             PresentationOutcome::Discarded => {
                 self.metrics.discarded_frames = self.metrics.discarded_frames.saturating_add(1);
@@ -504,15 +599,14 @@ impl FrameClock {
                     .max(1);
                 sched.ticks_until_draw = sched.throttle_stride.saturating_sub(1);
                 sched.on_time_streak = 0;
-                sched.pending_target_time = None;
             }
             PresentationOutcome::Presented { time } => {
                 self.metrics.presented_frames = self.metrics.presented_frames.saturating_add(1);
-                let budget_limit = sched
-                    .pending_target_time
-                    .map(|target| target.as_nanos().saturating_add(sched.pending_interval_ns));
-                sched.pending_target_time = None;
-                if budget_limit.is_some_and(|limit| time.as_nanos() > limit) {
+                let Some((target, interval_ns)) = matched_draw else {
+                    return;
+                };
+                let budget_limit = target.as_nanos().saturating_add(interval_ns);
+                if time.as_nanos() > budget_limit {
                     self.metrics.overrun_frames = self.metrics.overrun_frames.saturating_add(1);
                     sched.throttle_stride = sched
                         .throttle_stride

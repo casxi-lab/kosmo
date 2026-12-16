@@ -10,9 +10,9 @@
     reason = "dual-backend integration test harness and assertions"
 )]
 
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use kosmo_proto::{
     Event, FormatSet, InterfaceId, InterfaceList, InterfaceOffer, MAX_FRAME_V2, ObjectId,
@@ -36,6 +36,7 @@ use kosmo_sdk::kosmo_ui::{
 const WIDTH: u32 = 64;
 const HEIGHT: u32 = 24;
 const FRAME_INTERVAL_NS: u64 = DEFAULT_FRAME_INTERVAL_NS;
+const SERVER_MAX_CREDITS: u32 = 2;
 
 fn font_resources() -> BTreeMap<ResourceId, Vec<u8>> {
     BTreeMap::from([
@@ -167,30 +168,51 @@ impl App for AnimatedApp {
     }
 }
 
-/// Minimal v2 in-process protocol peer driving `DisplayBackend<ChannelTransport>`
-/// with deterministic frame credits and presentation feedback on a shared virtual clock.
-struct MockV2Peer {
+/// Configurable in-process protocol peer modeling real server frame-credit and
+/// presentation-feedback semantics:
+/// - negotiates `max_session_version` (`1` or `2`);
+/// - initial per-surface credits = `0`, capped at `2`;
+/// - explicit `emit_vblank` grants at most 1 credit per surface up to `2`;
+/// - non-input commits (`trace == 0`) consume 1 credit, input commits (`trace != 0`) do not;
+/// - `SurfaceDestroy` emits `PresentationDiscarded` for pending feedbacks;
+/// - configurable commit discard set and presentation delay map emit real wire
+///   `PresentationDiscarded` and late `PresentationPresented` events.
+struct MockProtocolPeer {
+    max_session_version: u32,
     table: ObjectTable,
     clock: Arc<AtomicU64>,
     formats: FormatSet,
     buffers: BTreeMap<ObjectId, (ChannelServerMemory, usize)>,
+    frame_credits: BTreeMap<ObjectId, ObjectId>,
+    surface_credits: BTreeMap<ObjectId, u32>,
     feedbacks: BTreeMap<(ObjectId, u64), ObjectId>,
     last_frame_target: u64,
-    frame_requests: Arc<AtomicU64>,
-    commits: Arc<AtomicU64>,
+    discard_commits: BTreeSet<u64>,
+    late_commit_delays_ns: BTreeMap<u64, u64>,
+    frame_requests: u64,
+    credits_sent: u64,
+    commits: u64,
+    wire_discarded_sent: u64,
 }
 
-impl MockV2Peer {
-    fn new(clock: Arc<AtomicU64>, frame_requests: Arc<AtomicU64>, commits: Arc<AtomicU64>) -> Self {
+impl MockProtocolPeer {
+    fn new(max_session_version: u32, clock: Arc<AtomicU64>) -> Self {
         Self {
+            max_session_version,
             table: ObjectTable::with_session(1).expect("initial table"),
             clock,
             formats: FormatSet::EMPTY.with(PixelFormat::Rgba8Premul),
             buffers: BTreeMap::new(),
+            frame_credits: BTreeMap::new(),
+            surface_credits: BTreeMap::new(),
             feedbacks: BTreeMap::new(),
             last_frame_target: 0,
-            frame_requests,
-            commits,
+            discard_commits: BTreeSet::new(),
+            late_commit_delays_ns: BTreeMap::new(),
+            frame_requests: 0,
+            credits_sent: 0,
+            commits: 0,
+            wire_discarded_sent: 0,
         }
     }
 
@@ -206,32 +228,90 @@ impl MockV2Peer {
         srv.post(&ev[..n]).expect("post event");
     }
 
+    /// Fires one simulated vblank tick, granting 1 credit per paced surface up to `SERVER_MAX_CREDITS`.
+    fn emit_vblank(&mut self, srv: &mut ChannelServerEnd) -> u64 {
+        let now = self.clock.load(Ordering::Relaxed);
+        let mut emitted = 0_u64;
+        let credits: Vec<(ObjectId, ObjectId)> = self
+            .frame_credits
+            .iter()
+            .map(|(&credit_id, &surf_id)| (credit_id, surf_id))
+            .collect();
+        for (credit_id, surf_id) in credits {
+            let balance = self.surface_credits.entry(surf_id).or_insert(0);
+            if *balance < SERVER_MAX_CREDITS {
+                *balance += 1;
+                let target_time = now
+                    .saturating_add(FRAME_INTERVAL_NS)
+                    .max(self.last_frame_target);
+                self.last_frame_target = target_time;
+                Self::post_event(
+                    srv,
+                    credit_id,
+                    &Event::FrameCredit {
+                        target_time,
+                        interval_ns: FRAME_INTERVAL_NS,
+                    },
+                );
+                self.credits_sent += 1;
+                emitted += 1;
+            }
+        }
+        emitted
+    }
+
     fn step(&mut self, srv: &mut ChannelServerEnd) {
         let mut frame = [0_u8; MAX_FRAME_V2];
         while let Some(len) = srv.take_queued(&mut frame) {
             let decoded = decode_request(&frame[..len], &self.table).expect("decode queued");
             match decoded.request {
-                Request::SurfaceCommitV2 {
-                    seq, buffer, trace, ..
-                } => {
-                    self.commits.fetch_add(1, Ordering::Relaxed);
+                Request::SurfaceCommit { seq, buffer, .. } => {
+                    self.commits += 1;
                     if let Some((mem, byte_len)) = self.buffers.get(&buffer) {
                         let mut scratch = vec![0_u8; *byte_len];
                         srv.read_memory(mem, &mut scratch).expect("read shm");
                     }
                     Self::post_event(srv, buffer, &Event::BufferReleased { commit_seq: seq });
+                }
+                Request::SurfaceCommitV2 {
+                    seq, buffer, trace, ..
+                } => {
+                    self.commits += 1;
+                    if let Some((mem, byte_len)) = self.buffers.get(&buffer) {
+                        let mut scratch = vec![0_u8; *byte_len];
+                        srv.read_memory(mem, &mut scratch).expect("read shm");
+                    }
+                    if trace == 0
+                        && let Some(bal) = self.surface_credits.get_mut(&decoded.object)
+                    {
+                        *bal = bal.saturating_sub(1);
+                    }
+                    Self::post_event(srv, buffer, &Event::BufferReleased { commit_seq: seq });
                     if let Some(fb_id) = self.feedbacks.remove(&(decoded.object, seq)) {
                         let _ = self.table.remove(fb_id);
-                        let now = self.clock.load(Ordering::Relaxed);
-                        Self::post_event(
-                            srv,
-                            fb_id,
-                            &Event::PresentationPresented {
-                                commit_seq: seq,
-                                time: now,
-                                trace,
-                            },
-                        );
+                        if self.discard_commits.contains(&seq) {
+                            self.wire_discarded_sent += 1;
+                            Self::post_event(
+                                srv,
+                                fb_id,
+                                &Event::PresentationDiscarded {
+                                    commit_seq: seq,
+                                    trace,
+                                },
+                            );
+                        } else {
+                            let delay = self.late_commit_delays_ns.get(&seq).copied().unwrap_or(0);
+                            let time = self.clock.load(Ordering::Relaxed).saturating_add(delay);
+                            Self::post_event(
+                                srv,
+                                fb_id,
+                                &Event::PresentationPresented {
+                                    commit_seq: seq,
+                                    time,
+                                    trace,
+                                },
+                            );
+                        }
                     }
                 }
                 Request::BufferDestroy => {
@@ -242,23 +322,48 @@ impl MockV2Peer {
                 }
                 Request::SurfaceDestroy => {
                     let _ = self.table.remove(decoded.object);
-                    self.feedbacks.retain(|(surf, _), &mut fb| {
-                        if *surf == decoded.object {
-                            let _ = self.table.remove(fb);
+                    self.frame_credits.retain(|&fc, &mut surf| {
+                        if surf == decoded.object {
+                            let _ = self.table.remove(fc);
                             false
                         } else {
                             true
                         }
                     });
+                    self.surface_credits.remove(&decoded.object);
+                    let retired: Vec<((ObjectId, u64), ObjectId)> = self
+                        .feedbacks
+                        .iter()
+                        .filter(|((surf, _), _)| *surf == decoded.object)
+                        .map(|(&k, &v)| (k, v))
+                        .collect();
+                    for ((_, commit_seq), fb_id) in retired {
+                        self.feedbacks.remove(&(decoded.object, commit_seq));
+                        let _ = self.table.remove(fb_id);
+                        self.wire_discarded_sent += 1;
+                        Self::post_event(
+                            srv,
+                            fb_id,
+                            &Event::PresentationDiscarded {
+                                commit_seq,
+                                trace: 0,
+                            },
+                        );
+                    }
                 }
                 Request::PresentationFeedbackDestroy => {
                     let _ = self.table.remove(decoded.object);
                     self.feedbacks.retain(|_, &mut fb| fb != decoded.object);
                 }
-                Request::AppViewDestroy
-                | Request::KeyboardDestroy
-                | Request::SeatDestroy
-                | Request::FrameCreditDestroy => {
+                Request::FrameCreditDestroy => {
+                    let _ = self.table.remove(decoded.object);
+                    if let Some(surf) = self.frame_credits.remove(&decoded.object)
+                        && !self.frame_credits.values().any(|&s| s == surf)
+                    {
+                        self.surface_credits.remove(&surf);
+                    }
+                }
+                Request::AppViewDestroy | Request::KeyboardDestroy | Request::SeatDestroy => {
                     let _ = self.table.remove(decoded.object);
                 }
                 Request::Pong { .. } => {}
@@ -272,8 +377,8 @@ impl MockV2Peer {
                 Request::Hello {
                     session_version, ..
                 } => {
-                    let negotiated = session_version.min(2);
-                    self.table = ObjectTable::with_session(negotiated).expect("table v2");
+                    let negotiated = session_version.min(self.max_session_version);
+                    self.table = ObjectTable::with_session(negotiated).expect("table");
                     let mut interfaces = InterfaceList::new();
                     let _ = interfaces.push(InterfaceOffer {
                         interface: InterfaceId::Seat,
@@ -390,29 +495,18 @@ impl MockV2Peer {
                 Request::SurfaceRequestFrame {
                     new_id, version, ..
                 } => {
-                    self.frame_requests.fetch_add(1, Ordering::Relaxed);
+                    self.frame_requests += 1;
                     self.table
                         .insert_client(new_id, InterfaceId::FrameCredit, version)
                         .expect("insert frame credit");
+                    self.frame_credits.insert(new_id, decoded.object);
+                    self.surface_credits.entry(decoded.object).or_insert(0);
                     Self::send_reply(
                         srv,
                         ObjectId::SESSION,
                         &Event::Reply {
                             status: ReplyStatus::Ok,
                             detail: 0,
-                        },
-                    );
-                    let now = self.clock.load(Ordering::Relaxed);
-                    let target_time = now
-                        .saturating_add(FRAME_INTERVAL_NS)
-                        .max(self.last_frame_target);
-                    self.last_frame_target = target_time;
-                    Self::post_event(
-                        srv,
-                        new_id,
-                        &Event::FrameCredit {
-                            target_time,
-                            interval_ns: FRAME_INTERVAL_NS,
                         },
                     );
                 }
@@ -441,6 +535,57 @@ impl MockV2Peer {
     }
 }
 
+struct DisplayHarness {
+    backend: DisplayBackend<ChannelTransport>,
+    surface: SurfaceId,
+    srv: ChannelServerEnd,
+    peer: Arc<Mutex<MockProtocolPeer>>,
+}
+
+impl DisplayHarness {
+    fn new(
+        max_session_version: u32,
+        discard_commits: BTreeSet<u64>,
+        late_commit_delays_ns: BTreeMap<u64, u64>,
+    ) -> Self {
+        let clock = Arc::new(AtomicU64::new(0));
+        let transport_clock = Arc::clone(&clock);
+        let (mut transport, srv) = ChannelTransport::new_pair(move || {
+            MonoTime::from_nanos(transport_clock.load(Ordering::Relaxed))
+        });
+        let mut raw_peer = MockProtocolPeer::new(max_session_version, Arc::clone(&clock));
+        raw_peer.discard_commits = discard_commits;
+        raw_peer.late_commit_delays_ns = late_commit_delays_ns;
+        let peer = Arc::new(Mutex::new(raw_peer));
+        let peer_cb = Arc::clone(&peer);
+        transport.set_step_hook(move |srv| {
+            peer_cb.lock().unwrap().step(srv);
+        });
+        let mut backend =
+            DisplayBackend::from_transport_with_virtual_clock(transport, clock, font_resources())
+                .expect("display backend handshake");
+        let surface = backend
+            .create_surface(SurfaceRequest {
+                role: SurfaceRole::Main,
+                size: PixelSize::new(WIDTH, HEIGHT).unwrap(),
+                format: PixelFormat::Rgba8Premul,
+            })
+            .expect("display main surface");
+        Self {
+            backend,
+            surface,
+            srv,
+            peer,
+        }
+    }
+
+    fn emit_vblank(&mut self) -> u64 {
+        let mut peer = self.peer.lock().unwrap();
+        peer.step(&mut self.srv);
+        peer.emit_vblank(&mut self.srv)
+    }
+}
+
 fn new_headless() -> (HeadlessBackend, SurfaceId) {
     let caps = PlatformCaps::new(
         vec![PixelFormat::Rgba8Premul],
@@ -455,39 +600,6 @@ fn new_headless() -> (HeadlessBackend, SurfaceId) {
         })
         .expect("headless main surface");
     (backend, surface)
-}
-
-fn new_display() -> (
-    DisplayBackend<ChannelTransport>,
-    SurfaceId,
-    ChannelServerEnd,
-    Arc<AtomicU64>,
-    Arc<AtomicU64>,
-) {
-    let clock = Arc::new(AtomicU64::new(0));
-    let frame_requests = Arc::new(AtomicU64::new(0));
-    let commits = Arc::new(AtomicU64::new(0));
-    let transport_clock = Arc::clone(&clock);
-    let (mut transport, srv) = ChannelTransport::new_pair(move || {
-        MonoTime::from_nanos(transport_clock.load(Ordering::Relaxed))
-    });
-    let mut peer = MockV2Peer::new(
-        Arc::clone(&clock),
-        Arc::clone(&frame_requests),
-        Arc::clone(&commits),
-    );
-    transport.set_step_hook(move |srv| peer.step(srv));
-    let mut backend =
-        DisplayBackend::from_transport_with_virtual_clock(transport, clock, font_resources())
-            .expect("display backend handshake");
-    let surface = backend
-        .create_surface(SurfaceRequest {
-            role: SurfaceRole::Main,
-            size: PixelSize::new(WIDTH, HEIGHT).unwrap(),
-            format: PixelFormat::Rgba8Premul,
-        })
-        .expect("display main surface");
-    (backend, surface, srv, frame_requests, commits)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -505,7 +617,6 @@ fn run_idle_scenario<P: Platform + PlatformTestHooks>(
 ) -> (Vec<u8>, FrameMetrics, Option<MonoTime>, usize) {
     let mut shell = Shell::new(AnimatedApp::default(), NoopPort);
 
-    // Initial round processes Configure and draws the initial frame.
     let first = shell
         .step_frame_round(platform, Some(MonoTime::ZERO), |app, ticks| {
             app.apply_ticks(ticks);
@@ -519,8 +630,6 @@ fn run_idle_scenario<P: Platform + PlatformTestHooks>(
         .bytes
         .to_vec();
 
-    // Subsequent rounds with advancing virtual clock and zero animations must
-    // schedule zero frames, present zero frames, and leave next_deadline == None.
     let mut extra_presents = 0_usize;
     for step in 1..=8 {
         let now = MonoTime::from_nanos(step * FRAME_INTERVAL_NS);
@@ -548,35 +657,29 @@ fn run_idle_scenario<P: Platform + PlatformTestHooks>(
     )
 }
 
-fn run_animation_scenario<P: Platform + PlatformTestHooks>(
-    platform: &mut P,
+fn run_headless_animation(
+    platform: &mut HeadlessBackend,
     surface: SurfaceId,
     specs: &[AnimationSpec],
     inject_throttle: bool,
 ) -> RunCapture {
     let mut shell = Shell::new(AnimatedApp::default(), NoopPort);
 
-    // Round 0: Configure + initial static frame.
     let _ = shell
         .step_frame_round(platform, Some(MonoTime::ZERO), |app, ticks| {
             app.apply_ticks(ticks);
         })
         .expect("initial round");
-    // Drain Released + PresentationFeedback from initial frame.
     let _ = shell
         .step_frame_round(platform, None, |app, ticks| app.apply_ticks(ticks))
         .expect("settle initial frame");
 
-    // Register all animations on the same surface and issue the coalesced request.
     for &spec in specs {
         let id = shell.frame_clock_mut().start(surface, spec).unwrap();
         shell.app_mut().slots.push(id);
     }
     let initial_reqs = shell.schedule_frame_requests(platform).unwrap();
-    assert_eq!(
-        initial_reqs, 1,
-        "multiple animations on one surface must coalesce into 1 initial request_frame"
-    );
+    assert_eq!(initial_reqs, 1);
 
     let mut frames = Vec::new();
     let mut tick_idx = 0_u64;
@@ -595,7 +698,6 @@ fn run_animation_scenario<P: Platform + PlatformTestHooks>(
                 .unwrap();
         }
         if inject_throttle && tick_idx == 4 {
-            // Simulate a late presentation overrun (target + 3 * interval).
             platform
                 .inject(PlatformEvent::PresentationFeedback {
                     surface,
@@ -608,14 +710,12 @@ fn run_animation_scenario<P: Platform + PlatformTestHooks>(
         }
 
         let round = shell
-            .step_frame_round(platform, None, |app, ticks| app.apply_ticks(ticks))
+            .step_frame_round(platform, shell.next_deadline(), |app, ticks| {
+                app.apply_ticks(ticks);
+            })
             .expect("animated round");
         if !round.output.frames.is_empty() {
-            assert_eq!(
-                round.output.frames.len(),
-                1,
-                "coalesced animations must emit at most 1 frame per interval"
-            );
+            assert_eq!(round.output.frames.len(), 1);
             let pixels = platform
                 .read_back(surface)
                 .unwrap()
@@ -626,7 +726,6 @@ fn run_animation_scenario<P: Platform + PlatformTestHooks>(
         }
     }
 
-    // Drain any trailing release/feedback and verify clean idle state.
     let settle = shell
         .step_frame_round(platform, None, |app, ticks| app.apply_ticks(ticks))
         .expect("settle final frame");
@@ -648,6 +747,88 @@ fn run_animation_scenario<P: Platform + PlatformTestHooks>(
     }
 }
 
+fn run_display_animation(
+    harness: &mut DisplayHarness,
+    specs: &[AnimationSpec],
+) -> (RunCapture, usize) {
+    let surface = harness.surface;
+    let mut shell = Shell::new(AnimatedApp::default(), NoopPort);
+
+    let _ = shell
+        .step_frame_round(&mut harness.backend, Some(MonoTime::ZERO), |app, ticks| {
+            app.apply_ticks(ticks);
+        })
+        .expect("initial round");
+    let _ = shell
+        .step_frame_round(&mut harness.backend, None, |app, ticks| {
+            app.apply_ticks(ticks);
+        })
+        .expect("settle initial frame");
+
+    for &spec in specs {
+        let id = shell.frame_clock_mut().start(surface, spec).unwrap();
+        shell.app_mut().slots.push(id);
+    }
+    let initial_reqs = shell.schedule_frame_requests(&mut harness.backend).unwrap();
+    assert_eq!(initial_reqs, 1);
+
+    let mut frames = Vec::new();
+    let mut tick_idx = 0_u64;
+    while !shell.frame_clock().is_idle() && tick_idx < 32 {
+        // Explicit vblank fires at the start of the interval (matching HeadlessBackend
+        // target_time = tick_idx * FRAME_INTERVAL_NS + FRAME_INTERVAL_NS).
+        harness.emit_vblank();
+
+        let round = shell
+            .step_frame_round(&mut harness.backend, shell.next_deadline(), |app, ticks| {
+                app.apply_ticks(ticks);
+            })
+            .expect("animated round");
+        if !round.output.frames.is_empty() {
+            assert_eq!(round.output.frames.len(), 1);
+            let pixels = harness
+                .backend
+                .read_back(surface)
+                .unwrap()
+                .expect("presented frame")
+                .bytes
+                .to_vec();
+            frames.push(pixels);
+        }
+
+        tick_idx += 1;
+        let now = MonoTime::from_nanos(tick_idx * FRAME_INTERVAL_NS);
+        harness.backend.advance_to(now).unwrap();
+    }
+
+    let settle = shell
+        .step_frame_round(&mut harness.backend, None, |app, ticks| {
+            app.apply_ticks(ticks);
+        })
+        .expect("settle final frame");
+    assert!(settle.output.frames.is_empty());
+    assert!(shell.frame_clock().is_idle());
+
+    let end_pixels = harness
+        .backend
+        .read_back(surface)
+        .unwrap()
+        .expect("end pixels")
+        .bytes
+        .to_vec();
+    let pending_feedbacks = harness.backend.pending_feedback_count();
+    (
+        RunCapture {
+            frames,
+            end_pixels,
+            tick_log: shell.app().tick_log.clone(),
+            metrics: shell.frame_clock().metrics(),
+            final_deadline: shell.next_deadline(),
+        },
+        pending_feedbacks,
+    )
+}
+
 #[test]
 fn idle_zero_frame_holds_on_both_backends() {
     let (mut headless, hs) = new_headless();
@@ -658,16 +839,18 @@ fn idle_zero_frame_holds_on_both_backends() {
     assert_eq!(h_deadline, None);
     headless.shutdown().unwrap();
 
-    let (mut display, ds, _srv, wire_frame_reqs, wire_commits) = new_display();
-    let (d_pixels, d_metrics, d_deadline, d_extra) = run_idle_scenario(&mut display, ds);
+    let mut display = DisplayHarness::new(2, BTreeSet::new(), BTreeMap::new());
+    let (d_pixels, d_metrics, d_deadline, d_extra) =
+        run_idle_scenario(&mut display.backend, display.surface);
     assert_eq!(d_extra, 0);
     assert_eq!(d_metrics.frame_requests_sent, 0);
     assert_eq!(d_metrics.ticks_drawn, 0);
     assert_eq!(d_deadline, None);
-    assert_eq!(wire_frame_reqs.load(Ordering::Relaxed), 0);
-    assert_eq!(wire_commits.load(Ordering::Relaxed), 1);
+    assert_eq!(display.peer.lock().unwrap().frame_requests, 0);
+    assert_eq!(display.peer.lock().unwrap().commits, 1);
+    assert_eq!(display.backend.pending_feedback_count(), 0);
     assert_eq!(h_pixels, d_pixels);
-    display.shutdown().unwrap();
+    display.backend.shutdown().unwrap();
 }
 
 #[test]
@@ -675,20 +858,24 @@ fn virtual_clock_dual_run_is_byte_identical_across_runs_and_backends() {
     let specs = [AnimationSpec::once(MonoTime::ZERO, 6 * FRAME_INTERVAL_NS)];
 
     let (mut h1, hs1) = new_headless();
-    let cap_h1 = run_animation_scenario(&mut h1, hs1, &specs, false);
+    let cap_h1 = run_headless_animation(&mut h1, hs1, &specs, false);
     h1.shutdown().unwrap();
 
     let (mut h2, hs2) = new_headless();
-    let cap_h2 = run_animation_scenario(&mut h2, hs2, &specs, false);
+    let cap_h2 = run_headless_animation(&mut h2, hs2, &specs, false);
     h2.shutdown().unwrap();
 
-    let (mut d1, ds1, _srv1, _, _) = new_display();
-    let cap_d1 = run_animation_scenario(&mut d1, ds1, &specs, false);
-    d1.shutdown().unwrap();
+    let mut d1 = DisplayHarness::new(2, BTreeSet::new(), BTreeMap::new());
+    let (cap_d1, pending_d1) = run_display_animation(&mut d1, &specs);
+    assert_eq!(pending_d1, 0);
+    // Persistent single FrameCredit created once for the entire animation.
+    assert_eq!(d1.peer.lock().unwrap().frame_requests, 1);
+    d1.backend.shutdown().unwrap();
 
-    let (mut d2, ds2, _srv2, _, _) = new_display();
-    let cap_d2 = run_animation_scenario(&mut d2, ds2, &specs, false);
-    d2.shutdown().unwrap();
+    let mut d2 = DisplayHarness::new(2, BTreeSet::new(), BTreeMap::new());
+    let (cap_d2, pending_d2) = run_display_animation(&mut d2, &specs);
+    assert_eq!(pending_d2, 0);
+    d2.backend.shutdown().unwrap();
 
     assert_eq!(
         cap_h1, cap_h2,
@@ -717,23 +904,22 @@ fn multiple_animations_coalesce_to_one_frame_per_interval_on_both_backends() {
     ];
 
     let (mut headless, hs) = new_headless();
-    let cap_h = run_animation_scenario(&mut headless, hs, &specs, false);
+    let cap_h = run_headless_animation(&mut headless, hs, &specs, false);
     headless.shutdown().unwrap();
 
-    let (mut display, ds, _srv, wire_frame_reqs, _) = new_display();
-    let cap_d = run_animation_scenario(&mut display, ds, &specs, false);
-    display.shutdown().unwrap();
+    let mut display = DisplayHarness::new(2, BTreeSet::new(), BTreeMap::new());
+    let (cap_d, pending_d) = run_display_animation(&mut display, &specs);
+    assert_eq!(pending_d, 0);
+    // Only 1 wire Surface.RequestFrame created for the surface's lifetime.
+    assert_eq!(display.peer.lock().unwrap().frame_requests, 1);
+    display.backend.shutdown().unwrap();
 
-    // Each interval draws at most once; the first tick carries all 3 animations together.
     assert_eq!(cap_h.tick_log[0].1.len(), 3);
     assert_eq!(cap_d.tick_log[0].1.len(), 3);
     assert_eq!(cap_h.frames.len() as u64, cap_h.metrics.ticks_drawn);
     assert_eq!(cap_d.frames.len() as u64, cap_d.metrics.ticks_drawn);
     assert_eq!(cap_h.metrics.frame_requests_sent, cap_h.metrics.ticks_drawn);
-    assert_eq!(
-        wire_frame_reqs.load(Ordering::Relaxed),
-        cap_d.metrics.ticks_drawn
-    );
+    assert_eq!(cap_d.metrics.frame_requests_sent, cap_d.metrics.ticks_drawn);
     assert_eq!(cap_h.end_pixels, cap_d.end_pixels);
     assert_eq!(cap_h.final_deadline, None);
     assert_eq!(cap_d.final_deadline, None);
@@ -747,11 +933,11 @@ fn throttled_run_skips_frames_and_matches_unthrottled_end_state_pixels_on_both_b
     ];
 
     let (mut h_norm, hsn) = new_headless();
-    let cap_h_norm = run_animation_scenario(&mut h_norm, hsn, &specs, false);
+    let cap_h_norm = run_headless_animation(&mut h_norm, hsn, &specs, false);
     h_norm.shutdown().unwrap();
 
     let (mut h_throt, hst) = new_headless();
-    let cap_h_throt = run_animation_scenario(&mut h_throt, hst, &specs, true);
+    let cap_h_throt = run_headless_animation(&mut h_throt, hst, &specs, true);
     h_throt.shutdown().unwrap();
 
     assert!(cap_h_throt.metrics.ticks_skipped > 0);
@@ -761,14 +947,24 @@ fn throttled_run_skips_frames_and_matches_unthrottled_end_state_pixels_on_both_b
         "headless throttled run must reach byte-identical end-state pixels"
     );
 
-    let (mut d_norm, dsn, _srvn, _, _) = new_display();
-    let cap_d_norm = run_animation_scenario(&mut d_norm, dsn, &specs, false);
-    d_norm.shutdown().unwrap();
+    // Display backend: real wire PresentationDiscarded (commit #2) and late
+    // PresentationPresented overrun (commit #3) — no manual PlatformTestHooks::inject!
+    let mut d_norm = DisplayHarness::new(2, BTreeSet::new(), BTreeMap::new());
+    let (cap_d_norm, pending_norm) = run_display_animation(&mut d_norm, &specs);
+    assert_eq!(pending_norm, 0);
+    d_norm.backend.shutdown().unwrap();
 
-    let (mut d_throt, dst, _srvt, _, _) = new_display();
-    let cap_d_throt = run_animation_scenario(&mut d_throt, dst, &specs, true);
-    d_throt.shutdown().unwrap();
-
+    let discards = BTreeSet::from([2_u64]);
+    let delays = BTreeMap::from([(3_u64, 4 * FRAME_INTERVAL_NS)]);
+    let mut d_throt = DisplayHarness::new(2, discards, delays);
+    let (cap_d_throt, pending_throt) = run_display_animation(&mut d_throt, &specs);
+    assert_eq!(pending_throt, 0, "wire Discarded must reclaim feedback map");
+    assert_eq!(
+        d_throt.peer.lock().unwrap().wire_discarded_sent,
+        1,
+        "peer must have delivered real wire PresentationDiscarded"
+    );
+    assert_eq!(cap_d_throt.metrics.discarded_frames, 1);
     assert!(cap_d_throt.metrics.ticks_skipped > 0);
     assert!(cap_d_throt.frames.len() < cap_d_norm.frames.len());
     assert_eq!(
@@ -776,4 +972,128 @@ fn throttled_run_skips_frames_and_matches_unthrottled_end_state_pixels_on_both_b
         "display throttled run must reach byte-identical end-state pixels"
     );
     assert_eq!(cap_h_throt.end_pixels, cap_d_throt.end_pixels);
+    d_throt.backend.shutdown().unwrap();
+}
+
+#[test]
+fn delayed_credit_suppresses_stale_deadline_and_bounds_rounds() {
+    let mut harness = DisplayHarness::new(2, BTreeSet::new(), BTreeMap::new());
+    let surface = harness.surface;
+    let mut shell = Shell::new(AnimatedApp::default(), NoopPort);
+
+    let _ = shell
+        .step_frame_round(&mut harness.backend, Some(MonoTime::ZERO), |app, ticks| {
+            app.apply_ticks(ticks);
+        })
+        .expect("initial round");
+    let _ = shell
+        .step_frame_round(&mut harness.backend, None, |app, ticks| {
+            app.apply_ticks(ticks);
+        })
+        .expect("settle");
+
+    let id = shell
+        .frame_clock_mut()
+        .start(
+            surface,
+            AnimationSpec::once(MonoTime::ZERO, 2 * FRAME_INTERVAL_NS),
+        )
+        .unwrap();
+    shell.app_mut().slots.push(id);
+
+    // Run one round which issues request_frame; peer has NOT sent Credit yet.
+    let _ = shell
+        .step_frame_round(&mut harness.backend, shell.next_deadline(), |app, ticks| {
+            app.apply_ticks(ticks);
+        })
+        .expect("arm request_frame");
+    assert_eq!(
+        shell.next_deadline(),
+        None,
+        "in-flight paced frame_requested must not leave a stale past deadline"
+    );
+
+    // Advance virtual clock far past 1 interval while peer delays Credit:
+    // next_deadline remains None and wait ends Idle (no tight spin).
+    harness
+        .backend
+        .advance_to(MonoTime::from_nanos(5 * FRAME_INTERVAL_NS))
+        .unwrap();
+    let idle_round = shell
+        .step_frame_round(&mut harness.backend, shell.next_deadline(), |app, ticks| {
+            app.apply_ticks(ticks);
+        })
+        .expect("delayed credit wait");
+    assert!(idle_round.output.frames.is_empty());
+    assert_eq!(shell.next_deadline(), None);
+
+    // When the delayed Credit finally arrives, animation completes cleanly in 1 round.
+    harness.emit_vblank();
+    let final_round = shell
+        .step_frame_round(&mut harness.backend, shell.next_deadline(), |app, ticks| {
+            app.apply_ticks(ticks);
+        })
+        .expect("delayed credit delivered");
+    assert_eq!(final_round.output.frames.len(), 1);
+    assert!(shell.frame_clock().is_idle());
+    assert_eq!(shell.next_deadline(), None);
+    harness.backend.shutdown().unwrap();
+}
+
+#[test]
+fn v1_server_fallback_drives_animations_without_unsupported_error() {
+    let mut harness = DisplayHarness::new(1, BTreeSet::new(), BTreeMap::new());
+    let surface = harness.surface;
+    assert_eq!(harness.backend.welcome().session_version, 1);
+
+    let mut shell = Shell::new(AnimatedApp::default(), NoopPort);
+    let _ = shell
+        .step_frame_round(&mut harness.backend, Some(MonoTime::ZERO), |app, ticks| {
+            app.apply_ticks(ticks);
+        })
+        .expect("initial v1 round");
+    let _ = shell
+        .step_frame_round(&mut harness.backend, None, |app, ticks| {
+            app.apply_ticks(ticks);
+        })
+        .expect("settle v1 initial frame");
+
+    let id = shell
+        .frame_clock_mut()
+        .start(
+            surface,
+            AnimationSpec::once(MonoTime::ZERO, 3 * FRAME_INTERVAL_NS),
+        )
+        .unwrap();
+    shell.app_mut().slots.push(id);
+
+    // Trigger schedule_frame_requests via step_frame_round: request_frame returns
+    // Unsupported on v1, so Shell marks the surface unpaced instead of returning Err.
+    let arm = shell
+        .step_frame_round(&mut harness.backend, shell.next_deadline(), |app, ticks| {
+            app.apply_ticks(ticks);
+        })
+        .expect("v1 fallback must not fail with Unsupported");
+    assert!(arm.output.frames.is_empty());
+    assert!(shell.frame_clock().is_unpaced(surface));
+
+    let mut rounds = 0_usize;
+    while !shell.frame_clock().is_idle() && rounds < 16 {
+        let dl = shell
+            .next_deadline()
+            .expect("unpaced v1 animation must publish virtual-clock deadline");
+        harness.backend.advance_to(dl).unwrap();
+        let _ = shell
+            .step_frame_round(&mut harness.backend, Some(dl), |app, ticks| {
+                app.apply_ticks(ticks);
+            })
+            .expect("v1 unpaced animation round");
+        rounds += 1;
+    }
+
+    assert!(shell.frame_clock().is_idle());
+    assert_eq!(shell.next_deadline(), None);
+    assert_eq!(shell.app().bars_ppm[0], PROGRESS_COMPLETE_PPM);
+    assert_eq!(harness.peer.lock().unwrap().frame_requests, 0);
+    harness.backend.shutdown().unwrap();
 }

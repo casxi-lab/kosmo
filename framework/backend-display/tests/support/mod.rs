@@ -39,6 +39,7 @@ use kosmo_types::{BufferDesc, DamageRect, FocusGen};
 use kosmo_types::{Epoch, MonoTime};
 
 const MOCK_FRAME_INTERVAL_NS: u64 = 16_666_667;
+const MOCK_MAX_CREDITS: u32 = 2;
 
 struct MockPeer {
     table: ObjectTable,
@@ -47,6 +48,8 @@ struct MockPeer {
     output_width: u32,
     output_height: u32,
     buffers: BTreeMap<ObjectId, (ChannelServerMemory, usize)>,
+    frame_credits: BTreeMap<ObjectId, ObjectId>,
+    surface_credits: BTreeMap<ObjectId, u32>,
     feedbacks: BTreeMap<(ObjectId, u64), ObjectId>,
     last_frame_target: u64,
 }
@@ -64,8 +67,37 @@ impl MockPeer {
             output_width: caps.output().width(),
             output_height: caps.output().height(),
             buffers: BTreeMap::new(),
+            frame_credits: BTreeMap::new(),
+            surface_credits: BTreeMap::new(),
             feedbacks: BTreeMap::new(),
             last_frame_target: 0,
+        }
+    }
+
+    fn emit_vblank_for_starved(&mut self, srv: &mut ChannelServerEnd) {
+        let now = self.clock.load(Ordering::Relaxed);
+        let credits: Vec<(ObjectId, ObjectId)> = self
+            .frame_credits
+            .iter()
+            .map(|(&credit_id, &surf_id)| (credit_id, surf_id))
+            .collect();
+        for (credit_id, surf_id) in credits {
+            let balance = self.surface_credits.entry(surf_id).or_insert(0);
+            if *balance == 0 && *balance < MOCK_MAX_CREDITS {
+                *balance += 1;
+                let target_time = now
+                    .saturating_add(MOCK_FRAME_INTERVAL_NS)
+                    .max(self.last_frame_target);
+                self.last_frame_target = target_time;
+                Self::post_event(
+                    srv,
+                    credit_id,
+                    &Event::FrameCredit {
+                        target_time,
+                        interval_ns: MOCK_FRAME_INTERVAL_NS,
+                    },
+                );
+            }
         }
     }
 
@@ -104,6 +136,12 @@ impl MockPeer {
                         srv.read_memory(mem, &mut scratch)
                             .expect("read committed client memory");
                     }
+                    // Non-input paced commits consume one credit; input-traced commits do not.
+                    if trace == 0
+                        && let Some(bal) = self.surface_credits.get_mut(&decoded.object)
+                    {
+                        *bal = bal.saturating_sub(1);
+                    }
                     Self::post_event(srv, buffer, &Event::BufferReleased { commit_seq: seq });
                     if let Some(fb_id) = self.feedbacks.remove(&(decoded.object, seq)) {
                         let _ = self.table.remove(fb_id);
@@ -127,25 +165,47 @@ impl MockPeer {
                 }
                 Request::SurfaceDestroy => {
                     let _ = self.table.remove(decoded.object);
+                    self.frame_credits.retain(|&fc, &mut surf| {
+                        if surf == decoded.object {
+                            let _ = self.table.remove(fc);
+                            false
+                        } else {
+                            true
+                        }
+                    });
+                    self.surface_credits.remove(&decoded.object);
                     let retired: Vec<((ObjectId, u64), ObjectId)> = self
                         .feedbacks
                         .iter()
                         .filter(|((surf, _), _)| *surf == decoded.object)
                         .map(|(&k, &v)| (k, v))
                         .collect();
-                    for (key, fb_id) in retired {
-                        self.feedbacks.remove(&key);
+                    for ((_, commit_seq), fb_id) in retired {
+                        self.feedbacks.remove(&(decoded.object, commit_seq));
                         let _ = self.table.remove(fb_id);
+                        Self::post_event(
+                            srv,
+                            fb_id,
+                            &Event::PresentationDiscarded {
+                                commit_seq,
+                                trace: 0,
+                            },
+                        );
                     }
                 }
                 Request::PresentationFeedbackDestroy => {
                     let _ = self.table.remove(decoded.object);
                     self.feedbacks.retain(|_, &mut fb| fb != decoded.object);
                 }
-                Request::AppViewDestroy
-                | Request::KeyboardDestroy
-                | Request::SeatDestroy
-                | Request::FrameCreditDestroy => {
+                Request::FrameCreditDestroy => {
+                    let _ = self.table.remove(decoded.object);
+                    if let Some(surf) = self.frame_credits.remove(&decoded.object)
+                        && !self.frame_credits.values().any(|&s| s == surf)
+                    {
+                        self.surface_credits.remove(&surf);
+                    }
+                }
+                Request::AppViewDestroy | Request::KeyboardDestroy | Request::SeatDestroy => {
                     let _ = self.table.remove(decoded.object);
                 }
                 Request::Pong { .. } => {}
@@ -281,25 +341,14 @@ impl MockPeer {
                     self.table
                         .insert_client(new_id, InterfaceId::FrameCredit, version)
                         .expect("insert frame credit");
+                    self.frame_credits.insert(new_id, decoded.object);
+                    self.surface_credits.entry(decoded.object).or_insert(0);
                     Self::send_reply(
                         srv,
                         ObjectId::SESSION,
                         &Event::Reply {
                             status: ReplyStatus::Ok,
                             detail: 0,
-                        },
-                    );
-                    let now = self.clock.load(Ordering::Relaxed);
-                    let target_time = now
-                        .saturating_add(MOCK_FRAME_INTERVAL_NS)
-                        .max(self.last_frame_target);
-                    self.last_frame_target = target_time;
-                    Self::post_event(
-                        srv,
-                        new_id,
-                        &Event::FrameCredit {
-                            target_time,
-                            interval_ns: MOCK_FRAME_INTERVAL_NS,
                         },
                     );
                 }
@@ -325,6 +374,9 @@ impl MockPeer {
                 other => panic!("unexpected call in conformance peer: {other:?}"),
             }
         }
+
+        // Simulate a deterministic vblank grant for paced surfaces at 0 credits.
+        self.emit_vblank_for_starved(srv);
     }
 }
 

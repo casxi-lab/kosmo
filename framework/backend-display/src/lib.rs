@@ -57,6 +57,8 @@ use kosmo_proto::{CallError, DamageRectList, InterfaceId, ObjectId, RawDamageRec
 use kosmo_types::{BufferDesc, DamageRect, MAX_BUFFER_BYTES, MonoTime, PixelFormat};
 
 const PROTOCOL_SESSION_VERSION: u32 = 2;
+const MAX_LOCAL_FRAME_CREDITS: u32 = 2;
+const FALLBACK_FRAME_INTERVAL_NS: u64 = 16_666_667;
 
 const CANONICAL_FORMATS: [PixelFormat; 4] = [
     PixelFormat::Rgba8Premul,
@@ -119,9 +121,13 @@ struct DisplaySurface {
     view_destroyed: bool,
     surface_destroyed: bool,
     frame_credit_obj: Option<ObjectId>,
+    local_credits: u32,
+    last_credit_hint: Option<FrameHint>,
     frame_requested: bool,
+    frame_pending_in_queue: bool,
     last_frame_target: MonoTime,
     last_input_trace: Option<u64>,
+    pending_feedbacks: BTreeMap<u64, ObjectId>,
     tree: Option<AccessibilityTree>,
     #[cfg(feature = "test-hooks")]
     presented: Option<(Vec<u8>, Vec<DamageRect>)>,
@@ -140,7 +146,7 @@ pub struct DisplayBackend<T: ClientTransport> {
     surface_by_view: BTreeMap<ObjectId, SurfaceId>,
     surface_by_buffer: BTreeMap<ObjectId, SurfaceId>,
     surface_by_credit: BTreeMap<ObjectId, SurfaceId>,
-    surface_by_feedback: BTreeMap<ObjectId, SurfaceId>,
+    surface_by_feedback: BTreeMap<ObjectId, (SurfaceId, u64)>,
     retired_buffers: BTreeSet<ObjectId>,
     next_surface: u32,
     queue: VecDeque<Queued>,
@@ -262,6 +268,11 @@ impl<T: ClientTransport> DisplayBackend<T> {
     /// Returns negotiated [`WelcomeInfo`] from the server handshake.
     pub const fn welcome(&self) -> &WelcomeInfo {
         self.session.welcome()
+    }
+
+    /// Number of unretired `PresentationFeedback` objects currently tracked across surfaces.
+    pub fn pending_feedback_count(&self) -> usize {
+        self.surface_by_feedback.len()
     }
 
     /// Subscribes to dynamic logical output capability updates
@@ -412,24 +423,34 @@ impl<T: ClientTransport> DisplayBackend<T> {
                 } => {
                     if let Some(&sid) = self.surface_by_credit.get(&credit)
                         && let Some(surface) = self.surfaces.get_mut(&sid)
-                        && surface.frame_requested
                     {
-                        let now = self.clock.now();
-                        let target = MonoTime::from_nanos(target_time)
-                            .max(now)
-                            .max(surface.last_frame_target);
-                        surface.last_frame_target = target;
-                        surface.frame_requested = false;
-                        self.queue.push_back(Queued {
-                            event: PlatformEvent::Frame {
-                                surface: sid,
-                                hint: FrameHint {
-                                    target_time: target,
-                                    interval_ns,
-                                },
-                            },
-                            origin: Origin::Frame(sid),
+                        surface.local_credits = surface
+                            .local_credits
+                            .saturating_add(1)
+                            .min(MAX_LOCAL_FRAME_CREDITS);
+                        surface.last_credit_hint = Some(FrameHint {
+                            target_time: MonoTime::from_nanos(target_time),
+                            interval_ns,
                         });
+                        if surface.frame_requested && !surface.frame_pending_in_queue {
+                            let now = self.clock.now();
+                            let target = MonoTime::from_nanos(target_time)
+                                .max(now)
+                                .max(surface.last_frame_target);
+                            surface.last_frame_target = target;
+                            surface.frame_requested = false;
+                            surface.frame_pending_in_queue = true;
+                            self.queue.push_back(Queued {
+                                event: PlatformEvent::Frame {
+                                    surface: sid,
+                                    hint: FrameHint {
+                                        target_time: target,
+                                        interval_ns,
+                                    },
+                                },
+                                origin: Origin::Frame(sid),
+                            });
+                        }
                     }
                 }
                 ClientEvent::PresentationPresented {
@@ -438,19 +459,20 @@ impl<T: ClientTransport> DisplayBackend<T> {
                     time,
                     ..
                 } => {
-                    if let Some(sid) = self.surface_by_feedback.remove(&feedback)
-                        && self.surfaces.contains_key(&sid)
-                    {
-                        self.queue.push_back(Queued {
-                            event: PlatformEvent::PresentationFeedback {
-                                surface: sid,
-                                commit_seq,
-                                outcome: PresentationOutcome::Presented {
-                                    time: MonoTime::from_nanos(time),
+                    if let Some((sid, _)) = self.surface_by_feedback.remove(&feedback) {
+                        self.reclaim_older_feedbacks(sid, commit_seq);
+                        if self.surfaces.contains_key(&sid) {
+                            self.queue.push_back(Queued {
+                                event: PlatformEvent::PresentationFeedback {
+                                    surface: sid,
+                                    commit_seq,
+                                    outcome: PresentationOutcome::Presented {
+                                        time: MonoTime::from_nanos(time),
+                                    },
                                 },
-                            },
-                            origin: Origin::Server(sid),
-                        });
+                                origin: Origin::Server(sid),
+                            });
+                        }
                     }
                 }
                 ClientEvent::PresentationDiscarded {
@@ -458,17 +480,18 @@ impl<T: ClientTransport> DisplayBackend<T> {
                     commit_seq,
                     ..
                 } => {
-                    if let Some(sid) = self.surface_by_feedback.remove(&feedback)
-                        && self.surfaces.contains_key(&sid)
-                    {
-                        self.queue.push_back(Queued {
-                            event: PlatformEvent::PresentationFeedback {
-                                surface: sid,
-                                commit_seq,
-                                outcome: PresentationOutcome::Discarded,
-                            },
-                            origin: Origin::Server(sid),
-                        });
+                    if let Some((sid, _)) = self.surface_by_feedback.remove(&feedback) {
+                        self.reclaim_older_feedbacks(sid, commit_seq);
+                        if self.surfaces.contains_key(&sid) {
+                            self.queue.push_back(Queued {
+                                event: PlatformEvent::PresentationFeedback {
+                                    surface: sid,
+                                    commit_seq,
+                                    outcome: PresentationOutcome::Discarded,
+                                },
+                                origin: Origin::Server(sid),
+                            });
+                        }
                     }
                 }
                 ClientEvent::KeyboardOverflow => {}
@@ -505,6 +528,32 @@ impl<T: ClientTransport> DisplayBackend<T> {
         }
     }
 
+    fn reclaim_older_feedbacks(&mut self, sid: SurfaceId, delivered_seq: u64) {
+        let stale: Vec<ObjectId> = if let Some(surface) = self.surfaces.get_mut(&sid) {
+            surface.pending_feedbacks.remove(&delivered_seq);
+            let old_seqs: Vec<u64> = surface
+                .pending_feedbacks
+                .range(..delivered_seq)
+                .map(|(&seq, _)| seq)
+                .collect();
+            let mut objs = Vec::with_capacity(old_seqs.len());
+            for seq in old_seqs {
+                if let Some(fb) = surface.pending_feedbacks.remove(&seq) {
+                    objs.push(fb);
+                }
+            }
+            objs
+        } else {
+            Vec::new()
+        };
+        for fb in stale {
+            self.surface_by_feedback.remove(&fb);
+            if !self.peer_closed {
+                let _ = self.session.destroy_feedback(fb);
+            }
+        }
+    }
+
     fn remove_local_surface(&mut self, s: SurfaceId) {
         if let Some(surface) = self.surfaces.remove(&s) {
             self.surface_by_obj.remove(&surface.surface_obj);
@@ -513,7 +562,7 @@ impl<T: ClientTransport> DisplayBackend<T> {
             if let Some(credit) = surface.frame_credit_obj {
                 self.surface_by_credit.remove(&credit);
             }
-            self.surface_by_feedback.retain(|_, &mut sid| sid != s);
+            self.surface_by_feedback.retain(|_, &mut (sid, _)| sid != s);
             self.queue.retain(|queued| match queued.origin {
                 #[cfg(feature = "test-hooks")]
                 Origin::Injected => true,
@@ -551,7 +600,12 @@ impl<T: ClientTransport> DisplayBackend<T> {
                 Origin::Injected => {
                     self.injected = self.injected.saturating_sub(1);
                 }
-                Origin::Server(_) | Origin::Frame(_) => {}
+                Origin::Server(_) => {}
+                Origin::Frame(sid) => {
+                    if let Some(surface) = self.surfaces.get_mut(&sid) {
+                        surface.frame_pending_in_queue = false;
+                    }
+                }
                 Origin::Release(sid) => {
                     if let Some(surface) = self.surfaces.get_mut(&sid) {
                         surface.in_flight = false;
@@ -796,9 +850,13 @@ impl<T: ClientTransport> SurfacePort for DisplayBackend<T> {
                 view_destroyed: false,
                 surface_destroyed: false,
                 frame_credit_obj: None,
+                local_credits: 0,
+                last_credit_hint: None,
                 frame_requested: false,
+                frame_pending_in_queue: false,
                 last_frame_target: MonoTime::ZERO,
                 last_input_trace: None,
+                pending_feedbacks: BTreeMap::new(),
                 tree: None,
                 #[cfg(feature = "test-hooks")]
                 presented: None,
@@ -951,7 +1009,10 @@ impl<T: ClientTransport> Presenter for DisplayBackend<T> {
                 .session
                 .request_feedback(surface_obj, next_seq, None)
                 .map_err(|err| self.handle_session_err(err))?;
-            self.surface_by_feedback.insert(fb_obj, s);
+            self.surface_by_feedback.insert(fb_obj, (s, next_seq));
+            if let Some(surface) = self.surfaces.get_mut(&s) {
+                surface.pending_feedbacks.insert(next_seq, fb_obj);
+            }
             let trace = self
                 .surfaces
                 .get_mut(&s)
@@ -962,8 +1023,19 @@ impl<T: ClientTransport> Presenter for DisplayBackend<T> {
                 .commit_v2(surface_obj, buffer_obj, wire_damage, trace)
             {
                 self.surface_by_feedback.remove(&fb_obj);
+                if let Some(surface) = self.surfaces.get_mut(&s) {
+                    surface.pending_feedbacks.remove(&next_seq);
+                }
                 let _ = self.session.destroy_feedback(fb_obj);
                 return Err(self.handle_session_err(err));
+            }
+            // Mirror server per-surface credit consumption: non-input paced commits
+            // consume one credit while input-traced commits bypass credit consumption.
+            if trace == 0
+                && let Some(surface) = self.surfaces.get_mut(&s)
+                && surface.frame_credit_obj.is_some()
+            {
+                surface.local_credits = surface.local_credits.saturating_sub(1);
             }
         } else {
             self.session
@@ -985,28 +1057,68 @@ impl<T: ClientTransport> Presenter for DisplayBackend<T> {
         self.live()?;
         #[cfg(feature = "test-hooks")]
         self.fault(FaultPort::RequestFrame)?;
-        let (surface_obj, already_requested) = {
+        let (surface_obj, already_waiting, has_credit_obj) = {
             let surface = self.surfaces.get(&s).ok_or(PlatformError::StaleHandle)?;
-            (surface.surface_obj, surface.frame_requested)
+            (
+                surface.surface_obj,
+                surface.frame_requested || surface.frame_pending_in_queue,
+                surface.frame_credit_obj.is_some(),
+            )
         };
         if self.session.welcome().session_version < 2 {
             return Err(PlatformError::Unsupported);
         }
-        if already_requested {
+        if already_waiting {
             return Ok(());
         }
-        let new_credit = self
-            .session
-            .request_frame(surface_obj, None)
-            .map_err(|err| self.handle_session_err(err))?;
-        let old_credit = self.surfaces.get_mut(&s).and_then(|surface| {
-            surface.frame_requested = true;
-            surface.frame_credit_obj.replace(new_credit)
-        });
-        self.surface_by_credit.insert(new_credit, s);
-        if let Some(old) = old_credit {
-            self.surface_by_credit.remove(&old);
-            let _ = self.session.destroy_frame_credit(old);
+        // Drain any credits already sitting in the transport before deciding
+        // whether local balance is positive or we must wait for the next sync.
+        self.drain_wire_nonblocking()?;
+        self.live()?;
+
+        if !has_credit_obj {
+            let credit = self
+                .session
+                .request_frame(surface_obj, None)
+                .map_err(|err| self.handle_session_err(err))?;
+            if let Some(surface) = self.surfaces.get_mut(&s) {
+                surface.frame_credit_obj = Some(credit);
+            }
+            self.surface_by_credit.insert(credit, s);
+        }
+
+        let now = self.clock.now();
+        if let Some(surface) = self.surfaces.get_mut(&s) {
+            if surface.frame_requested || surface.frame_pending_in_queue {
+                return Ok(());
+            }
+            if surface.local_credits > 0 {
+                let interval_ns = surface
+                    .last_credit_hint
+                    .map_or(FALLBACK_FRAME_INTERVAL_NS, |h| h.interval_ns);
+                let next_from_last = if surface.last_frame_target > MonoTime::ZERO {
+                    surface.last_frame_target.saturating_add_nanos(interval_ns)
+                } else {
+                    surface
+                        .last_credit_hint
+                        .map_or(now.saturating_add_nanos(interval_ns), |h| h.target_time)
+                };
+                let target = next_from_last.max(now).max(surface.last_frame_target);
+                surface.last_frame_target = target;
+                surface.frame_pending_in_queue = true;
+                self.queue.push_back(Queued {
+                    event: PlatformEvent::Frame {
+                        surface: s,
+                        hint: FrameHint {
+                            target_time: target,
+                            interval_ns,
+                        },
+                    },
+                    origin: Origin::Frame(s),
+                });
+            } else {
+                surface.frame_requested = true;
+            }
         }
         Ok(())
     }
@@ -1301,5 +1413,505 @@ mod tests {
             backend.destroy_surface(surface),
             Err(PlatformError::Disconnected)
         );
+    }
+
+    #[test]
+    fn idle_credit_saturation_at_two_serves_second_animation_without_stall() {
+        use std::sync::Mutex;
+
+        use kosmo_proto::MAX_FRAME_V2;
+
+        #[derive(Default)]
+        struct PeerState {
+            table: Option<ObjectTable>,
+            credit_obj: Option<ObjectId>,
+            request_frame_calls: u32,
+            server_credits: u32,
+            feedbacks: BTreeMap<(ObjectId, u64), ObjectId>,
+        }
+
+        let clock = Arc::new(AtomicU64::new(0));
+        let transport_clock = Arc::clone(&clock);
+        let (mut transport, mut server) = ChannelTransport::new_pair(move || {
+            MonoTime::from_nanos(transport_clock.load(Ordering::Relaxed))
+        });
+        let peer = Arc::new(Mutex::new(PeerState {
+            table: Some(ObjectTable::with_session(1).expect("table")),
+            ..PeerState::default()
+        }));
+        let peer_cb = Arc::clone(&peer);
+
+        transport.set_step_hook(move |srv| {
+            let mut st = peer_cb.lock().expect("lock peer");
+            let mut buf = [0_u8; MAX_FRAME_V2];
+            let mut out = [0_u8; MAX_FRAME_V2];
+            while let Some(len) = srv.take_queued(&mut buf) {
+                let decoded = {
+                    let table = st.table.as_ref().expect("table");
+                    decode_request(&buf[..len], table).expect("decode queued")
+                };
+                match decoded.request {
+                    Request::SurfaceCommitV2 {
+                        seq, buffer, trace, ..
+                    } => {
+                        if trace == 0 {
+                            st.server_credits = st.server_credits.saturating_sub(1);
+                        }
+                        let n = encode_event(
+                            buffer,
+                            &Event::BufferReleased { commit_seq: seq },
+                            &mut out,
+                        )
+                        .expect("encode release");
+                        srv.post(&out[..n]).expect("post release");
+                        if let Some(fb) = st.feedbacks.remove(&(decoded.object, seq)) {
+                            let _ = st.table.as_mut().expect("table").remove(fb);
+                            let n = encode_event(
+                                fb,
+                                &Event::PresentationPresented {
+                                    commit_seq: seq,
+                                    time: 16_666_667,
+                                    trace,
+                                },
+                                &mut out,
+                            )
+                            .expect("encode presented");
+                            srv.post(&out[..n]).expect("post presented");
+                        }
+                    }
+                    Request::BufferDestroy
+                    | Request::AppViewDestroy
+                    | Request::SurfaceDestroy
+                    | Request::FrameCreditDestroy
+                    | Request::PresentationFeedbackDestroy => {
+                        let _ = st.table.as_mut().expect("table").remove(decoded.object);
+                    }
+                    _ => {}
+                }
+            }
+            while let Some((len, mem)) = srv.take_call(&mut buf) {
+                let decoded = {
+                    let table = st.table.as_ref().expect("table");
+                    decode_request(&buf[..len], table).expect("decode call")
+                };
+                if let Some(m) = mem {
+                    srv.drop_memory(m);
+                }
+                match decoded.request {
+                    Request::Hello {
+                        session_version, ..
+                    } => {
+                        let neg = session_version.min(2);
+                        st.table = Some(ObjectTable::with_session(neg).expect("v2 table"));
+                        let n = encode_event(
+                            ObjectId::SESSION,
+                            &Event::Welcome {
+                                epoch: Epoch::new(1),
+                                formats: FormatSet::EMPTY.with(PixelFormat::Rgba8Premul),
+                                output_width: 16,
+                                output_height: 16,
+                                session_version: neg,
+                                interfaces: InterfaceList::new(),
+                            },
+                            &mut out,
+                        )
+                        .expect("encode welcome");
+                        srv.reply(&out[..n]).expect("reply welcome");
+                    }
+                    Request::CreateBuffer {
+                        new_id, version, ..
+                    } => {
+                        st.table
+                            .as_mut()
+                            .expect("table")
+                            .insert_client(new_id, InterfaceId::Buffer, version)
+                            .expect("buf");
+                        let n = encode_event(
+                            ObjectId::SESSION,
+                            &Event::Reply {
+                                status: ReplyStatus::Ok,
+                                detail: 0,
+                            },
+                            &mut out,
+                        )
+                        .expect("reply");
+                        srv.reply(&out[..n]).expect("send");
+                    }
+                    Request::CreateSurface {
+                        new_id, version, ..
+                    } => {
+                        st.table
+                            .as_mut()
+                            .expect("table")
+                            .insert_client(new_id, InterfaceId::Surface, version)
+                            .expect("surf");
+                        let n = encode_event(
+                            ObjectId::SESSION,
+                            &Event::Reply {
+                                status: ReplyStatus::Ok,
+                                detail: 0,
+                            },
+                            &mut out,
+                        )
+                        .expect("reply");
+                        srv.reply(&out[..n]).expect("send");
+                    }
+                    Request::CreateAppView {
+                        new_id, version, ..
+                    } => {
+                        st.table
+                            .as_mut()
+                            .expect("table")
+                            .insert_client(new_id, InterfaceId::AppView, version)
+                            .expect("view");
+                        let n = encode_event(
+                            ObjectId::SESSION,
+                            &Event::Reply {
+                                status: ReplyStatus::Ok,
+                                detail: 0,
+                            },
+                            &mut out,
+                        )
+                        .expect("reply");
+                        srv.reply(&out[..n]).expect("send");
+                    }
+                    Request::SurfaceRequestFrame {
+                        new_id, version, ..
+                    } => {
+                        st.request_frame_calls += 1;
+                        st.credit_obj = Some(new_id);
+                        st.table
+                            .as_mut()
+                            .expect("table")
+                            .insert_client(new_id, InterfaceId::FrameCredit, version)
+                            .expect("fc");
+                        let n = encode_event(
+                            ObjectId::SESSION,
+                            &Event::Reply {
+                                status: ReplyStatus::Ok,
+                                detail: 0,
+                            },
+                            &mut out,
+                        )
+                        .expect("reply");
+                        srv.reply(&out[..n]).expect("send");
+                    }
+                    Request::SurfaceRequestFeedback {
+                        new_id,
+                        version,
+                        commit_seq,
+                        ..
+                    } => {
+                        st.table
+                            .as_mut()
+                            .expect("table")
+                            .insert_client(new_id, InterfaceId::PresentationFeedback, version)
+                            .expect("fb");
+                        st.feedbacks.insert((decoded.object, commit_seq), new_id);
+                        let n = encode_event(
+                            ObjectId::SESSION,
+                            &Event::Reply {
+                                status: ReplyStatus::Ok,
+                                detail: 0,
+                            },
+                            &mut out,
+                        )
+                        .expect("reply");
+                        srv.reply(&out[..n]).expect("send");
+                    }
+                    _ => {}
+                }
+            }
+        });
+
+        let post_credit = |srv: &mut kosmo_client::ChannelServerEnd,
+                           peer: &Arc<Mutex<PeerState>>,
+                           target_ns: u64| {
+            let mut st = peer.lock().expect("lock");
+            if st.server_credits < MAX_LOCAL_FRAME_CREDITS {
+                st.server_credits += 1;
+                let credit = st.credit_obj.expect("credit obj");
+                let mut ev = [0_u8; MAX_FRAME_V2];
+                let n = encode_event(
+                    credit,
+                    &Event::FrameCredit {
+                        target_time: target_ns,
+                        interval_ns: FALLBACK_FRAME_INTERVAL_NS,
+                    },
+                    &mut ev,
+                )
+                .expect("encode credit");
+                srv.post(&ev[..n]).expect("post credit");
+            }
+        };
+
+        let mut backend =
+            DisplayBackend::from_transport_with_virtual_clock(transport, clock, BTreeMap::new())
+                .expect("connect");
+        let s = backend
+            .create_surface(SurfaceRequest {
+                role: SurfaceRole::Main,
+                size: PixelSize::new(4, 4).unwrap(),
+                format: PixelFormat::Rgba8Premul,
+            })
+            .expect("create_surface");
+
+        // Animation 1: request_frame creates the single persistent FrameCredit.
+        backend.request_frame(s).expect("req 1");
+        post_credit(&mut server, &peer, 16_666_667);
+        let mut events = Vec::new();
+        assert_eq!(backend.wait(None, &mut events), Ok(WaitEnd::Events));
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, PlatformEvent::Frame { .. }))
+        );
+        backend
+            .present(s, &[DamageRect::new(0, 0, 4, 4).unwrap()])
+            .expect("present 1");
+        events.clear();
+        assert_eq!(backend.wait(None, &mut events), Ok(WaitEnd::Events));
+
+        // Surface is now idle. Two vblanks fire on server, saturating server credits at 2.
+        post_credit(&mut server, &peer, 33_333_334);
+        post_credit(&mut server, &peer, 50_000_001);
+        assert_eq!(peer.lock().expect("lock").server_credits, 2);
+        events.clear();
+        assert_eq!(backend.wait(None, &mut events), Ok(WaitEnd::Idle));
+        assert!(events.is_empty(), "idle surface must receive zero Frames");
+
+        // Animation 2 starts while server is saturated at 2 (cannot send a 3rd Credit):
+        // DisplayBackend serves Frame immediately from local mirrored credits without stall,
+        // and does NOT create a second FrameCredit object.
+        backend.request_frame(s).expect("req 2");
+        events.clear();
+        assert_eq!(backend.wait(None, &mut events), Ok(WaitEnd::Events));
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, PlatformEvent::Frame { surface, .. } if *surface == s)),
+            "second animation must receive Frame when server credits saturated at 2"
+        );
+        assert_eq!(peer.lock().expect("lock").request_frame_calls, 1);
+        backend.shutdown().expect("shutdown");
+    }
+
+    #[test]
+    fn overflow_dropped_older_feedback_is_reclaimed_when_newer_feedback_arrives() {
+        use std::sync::Mutex;
+
+        use kosmo_proto::MAX_FRAME_V2;
+
+        #[derive(Default)]
+        struct PeerState {
+            table: Option<ObjectTable>,
+            feedbacks: BTreeMap<(ObjectId, u64), ObjectId>,
+            destroyed_feedbacks: Vec<ObjectId>,
+        }
+
+        let clock = Arc::new(AtomicU64::new(0));
+        let transport_clock = Arc::clone(&clock);
+        let (mut transport, _server) = ChannelTransport::new_pair(move || {
+            MonoTime::from_nanos(transport_clock.load(Ordering::Relaxed))
+        });
+        let peer = Arc::new(Mutex::new(PeerState {
+            table: Some(ObjectTable::with_session(1).expect("table")),
+            ..PeerState::default()
+        }));
+        let peer_cb = Arc::clone(&peer);
+
+        transport.set_step_hook(move |srv| {
+            let mut st = peer_cb.lock().expect("lock peer");
+            let mut buf = [0_u8; MAX_FRAME_V2];
+            let mut out = [0_u8; MAX_FRAME_V2];
+            while let Some(len) = srv.take_queued(&mut buf) {
+                let decoded = {
+                    let table = st.table.as_ref().expect("table");
+                    decode_request(&buf[..len], table).expect("decode queued")
+                };
+                match decoded.request {
+                    Request::SurfaceCommitV2 {
+                        seq, buffer, trace, ..
+                    } => {
+                        let n = encode_event(
+                            buffer,
+                            &Event::BufferReleased { commit_seq: seq },
+                            &mut out,
+                        )
+                        .expect("release");
+                        srv.post(&out[..n]).expect("post release");
+                        // Simulate overflow dropping commit 1's feedback while delivering commit 2's.
+                        if seq == 2
+                            && let Some(fb) = st.feedbacks.remove(&(decoded.object, seq))
+                        {
+                            let _ = st.table.as_mut().expect("table").remove(fb);
+                            let n = encode_event(
+                                fb,
+                                &Event::PresentationPresented {
+                                    commit_seq: seq,
+                                    time: 33_333_334,
+                                    trace,
+                                },
+                                &mut out,
+                            )
+                            .expect("presented");
+                            srv.post(&out[..n]).expect("post presented");
+                        }
+                    }
+                    Request::PresentationFeedbackDestroy => {
+                        st.destroyed_feedbacks.push(decoded.object);
+                        let _ = st.table.as_mut().expect("table").remove(decoded.object);
+                    }
+                    Request::BufferDestroy | Request::AppViewDestroy | Request::SurfaceDestroy => {
+                        let _ = st.table.as_mut().expect("table").remove(decoded.object);
+                    }
+                    _ => {}
+                }
+            }
+            while let Some((len, mem)) = srv.take_call(&mut buf) {
+                let decoded = {
+                    let table = st.table.as_ref().expect("table");
+                    decode_request(&buf[..len], table).expect("decode call")
+                };
+                if let Some(m) = mem {
+                    srv.drop_memory(m);
+                }
+                match decoded.request {
+                    Request::Hello {
+                        session_version, ..
+                    } => {
+                        let neg = session_version.min(2);
+                        st.table = Some(ObjectTable::with_session(neg).expect("v2 table"));
+                        let n = encode_event(
+                            ObjectId::SESSION,
+                            &Event::Welcome {
+                                epoch: Epoch::new(1),
+                                formats: FormatSet::EMPTY.with(PixelFormat::Rgba8Premul),
+                                output_width: 16,
+                                output_height: 16,
+                                session_version: neg,
+                                interfaces: InterfaceList::new(),
+                            },
+                            &mut out,
+                        )
+                        .expect("welcome");
+                        srv.reply(&out[..n]).expect("reply");
+                    }
+                    Request::CreateBuffer {
+                        new_id, version, ..
+                    } => {
+                        st.table
+                            .as_mut()
+                            .expect("table")
+                            .insert_client(new_id, InterfaceId::Buffer, version)
+                            .expect("buf");
+                        let n = encode_event(
+                            ObjectId::SESSION,
+                            &Event::Reply {
+                                status: ReplyStatus::Ok,
+                                detail: 0,
+                            },
+                            &mut out,
+                        )
+                        .expect("reply");
+                        srv.reply(&out[..n]).expect("send");
+                    }
+                    Request::CreateSurface {
+                        new_id, version, ..
+                    } => {
+                        st.table
+                            .as_mut()
+                            .expect("table")
+                            .insert_client(new_id, InterfaceId::Surface, version)
+                            .expect("surf");
+                        let n = encode_event(
+                            ObjectId::SESSION,
+                            &Event::Reply {
+                                status: ReplyStatus::Ok,
+                                detail: 0,
+                            },
+                            &mut out,
+                        )
+                        .expect("reply");
+                        srv.reply(&out[..n]).expect("send");
+                    }
+                    Request::CreateAppView {
+                        new_id, version, ..
+                    } => {
+                        st.table
+                            .as_mut()
+                            .expect("table")
+                            .insert_client(new_id, InterfaceId::AppView, version)
+                            .expect("view");
+                        let n = encode_event(
+                            ObjectId::SESSION,
+                            &Event::Reply {
+                                status: ReplyStatus::Ok,
+                                detail: 0,
+                            },
+                            &mut out,
+                        )
+                        .expect("reply");
+                        srv.reply(&out[..n]).expect("send");
+                    }
+                    Request::SurfaceRequestFeedback {
+                        new_id,
+                        version,
+                        commit_seq,
+                        ..
+                    } => {
+                        st.table
+                            .as_mut()
+                            .expect("table")
+                            .insert_client(new_id, InterfaceId::PresentationFeedback, version)
+                            .expect("fb");
+                        st.feedbacks.insert((decoded.object, commit_seq), new_id);
+                        let n = encode_event(
+                            ObjectId::SESSION,
+                            &Event::Reply {
+                                status: ReplyStatus::Ok,
+                                detail: 0,
+                            },
+                            &mut out,
+                        )
+                        .expect("reply");
+                        srv.reply(&out[..n]).expect("send");
+                    }
+                    _ => {}
+                }
+            }
+        });
+
+        let mut backend =
+            DisplayBackend::from_transport_with_virtual_clock(transport, clock, BTreeMap::new())
+                .expect("connect");
+        let s = backend
+            .create_surface(SurfaceRequest {
+                role: SurfaceRole::Main,
+                size: PixelSize::new(4, 4).unwrap(),
+                format: PixelFormat::Rgba8Premul,
+            })
+            .expect("create_surface");
+        let dmg = [DamageRect::new(0, 0, 4, 4).unwrap()];
+
+        // Commit 1: released, but its feedback is dropped by simulated overflow.
+        backend.present(s, &dmg).expect("present 1");
+        let mut events = Vec::new();
+        assert_eq!(backend.wait(None, &mut events), Ok(WaitEnd::Events));
+        assert_eq!(backend.pending_feedback_count(), 1);
+
+        // Commit 2: its Presented feedback arrives and must reclaim commit 1's lost feedback.
+        backend.present(s, &dmg).expect("present 2");
+        events.clear();
+        assert_eq!(backend.wait(None, &mut events), Ok(WaitEnd::Events));
+        assert_eq!(backend.pending_feedback_count(), 0);
+        // Pump queued PresentationFeedback.Destroy to peer.
+        let _ = backend.wait(None, &mut events);
+        assert_eq!(
+            peer.lock().expect("lock").destroyed_feedbacks.len(),
+            1,
+            "lost older feedback must be explicitly destroyed on newer feedback delivery"
+        );
+        backend.shutdown().expect("shutdown");
     }
 }

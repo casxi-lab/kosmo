@@ -238,10 +238,12 @@ impl<A: App> Shell<A> {
     }
 
     /// The deadline for the next round's wait: the round's time while
-    /// receipts wait, so that the wait does not block; otherwise the next
-    /// deadline of the last round's output. Before the first round it is
-    /// `MonoTime::ZERO`, so the first round runs at once and builds the
-    /// view.
+    /// receipts wait, so that the wait does not block; otherwise the earliest
+    /// of the last round's timer/job deadline and [`FrameClock::next_deadline`].
+    /// Paced surfaces with an in-flight `request_frame` contribute no deadline
+    /// so the loop wakes on `PlatformEvent::Frame` rather than spinning on a
+    /// stale timestamp. Before the first round it is `MonoTime::ZERO`, so the
+    /// first round runs at once and builds the view.
     pub fn next_deadline(&self) -> Option<MonoTime> {
         self.next_deadline
     }
@@ -275,10 +277,15 @@ impl<A: App> Shell<A> {
     ///    pending region, and
     ///    `Released`, which makes the surface's buffer available again,
     ///    `SurfaceLost`, which drops the lost surface and forwards
-    ///    `Event::SurfaceLost`, and `SurfaceClosed`, which drops the closed
+    ///    `Event::SurfaceLost`, `SurfaceClosed`, which drops the closed
     ///    surface and forwards `Event::SurfaceClosed` so the runtime clears
-    ///    focus, layout, previous-frame and accessibility state; other
-    ///    platform events are ignored;
+    ///    focus, layout, previous-frame, frame-clock and accessibility state,
+    ///    `Frame`, which advances [`FrameClock`] and marks animated surfaces
+    ///    dirty on non-skipped ticks, and `PresentationFeedback`, which updates
+    ///    [`FrameClock`] throttling state; other platform events are ignored.
+    ///    Note: `run_round` discards the coalesced [`FrameTick`] slice passed
+    ///    to the application callback; applications driving animations should
+    ///    call [`Shell::step_frame_round`] instead;
     /// 5. hands the effects to the execution port, which keeps the
     ///    receipts for the next round;
     /// 6. runs the second step with the layout, drawing and accessibility
@@ -420,6 +427,19 @@ impl<A: App> Shell<A> {
                 _ => {}
             }
         }
+        for surface in self.frame_clock.due_unpaced_surfaces(time) {
+            if let FrameDecision::Draw(tick) =
+                self.frame_clock.synthesize_unpaced_tick(surface, time)
+            {
+                if let Some(known) = self.surfaces.get_mut(&surface)
+                    && let Some(size) = known.size
+                    && known.pending.is_none()
+                {
+                    known.pending = whole(size);
+                }
+                self.frame_ticks.push(tick);
+            }
+        }
         if !self.frame_ticks.is_empty() {
             on_frame_ticks(&mut self.app, &self.frame_ticks);
         }
@@ -441,6 +461,8 @@ impl<A: App> Shell<A> {
             }
             None => round.finish(&self.app),
         };
+        self.deliver(platform, &output)?;
+        self.schedule_frame_requests_at(platform, time)?;
         self.next_deadline = if self.receipts.is_empty() {
             match (output.next_deadline, self.frame_clock.next_deadline()) {
                 (Some(a), Some(b)) => Some(a.min(b)),
@@ -451,28 +473,46 @@ impl<A: App> Shell<A> {
         } else {
             Some(time)
         };
-        self.deliver(platform, &output)?;
-        self.schedule_frame_requests(platform)?;
         Ok(RoundEnd { wait, output })
     }
 
-    /// Issues coalesced `Presenter::request_frame` calls for every surface that
-    /// currently has active animations and no frame request in flight.
+    /// Issues coalesced `Presenter::request_frame` calls for every paced surface
+    /// that currently has active animations and no frame request in flight.
     ///
-    /// When the frame clock is idle, issues zero calls and returns `Ok(0)`.
-    pub fn schedule_frame_requests<P: Presenter>(
+    /// If `platform.request_frame(surface)` returns [`PlatformError::Unsupported`]
+    /// (for example against a v1 display server), the surface falls back to
+    /// unpaced virtual-clock scheduling via [`FrameClock::next_deadline`] instead
+    /// of failing the round. When the frame clock is idle, issues zero calls and
+    /// returns `Ok(0)`.
+    pub fn schedule_frame_requests<P: Platform>(
         &mut self,
         platform: &mut P,
+    ) -> Result<usize, ShellError> {
+        let now = platform.now();
+        self.schedule_frame_requests_at(platform, now)
+    }
+
+    fn schedule_frame_requests_at<P: Presenter>(
+        &mut self,
+        platform: &mut P,
+        now: MonoTime,
     ) -> Result<usize, ShellError> {
         let targets = self.frame_clock.surfaces_needing_frame();
         let mut requested = 0_usize;
         for surface in targets {
             if self.frame_clock.begin_frame_request(surface) {
-                if let Err(err) = platform.request_frame(surface) {
-                    self.frame_clock.abort_frame_request(surface);
-                    return Err(err.into());
+                match platform.request_frame(surface) {
+                    Ok(()) => {
+                        requested = requested.saturating_add(1);
+                    }
+                    Err(PlatformError::Unsupported) => {
+                        self.frame_clock.mark_unpaced(surface, now);
+                    }
+                    Err(err) => {
+                        self.frame_clock.abort_frame_request(surface);
+                        return Err(err.into());
+                    }
                 }
-                requested = requested.saturating_add(1);
             }
         }
         Ok(requested)

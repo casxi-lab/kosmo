@@ -1,6 +1,6 @@
 //! High-level stateful [`ClientSession`] over a [`ClientTransport`].
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use kosmo_proto::{
     CLIENT_ID_MAX, CLIENT_ID_MIN, DamageRectList, EncodeError, Event, FormatSet, FrameHeader,
@@ -240,6 +240,32 @@ impl From<ViolationReason> for ClientError {
     }
 }
 
+/// Maximum retired object IDs retained to drop late server events cleanly without `UnknownObject`.
+const MAX_RETIRED_OBJECTS: usize = 256;
+
+#[derive(Default)]
+struct RetiredObjects {
+    order: VecDeque<ObjectId>,
+    set: BTreeSet<ObjectId>,
+}
+
+impl RetiredObjects {
+    fn record(&mut self, id: ObjectId) {
+        if self.set.insert(id) {
+            self.order.push_back(id);
+            while self.order.len() > MAX_RETIRED_OBJECTS {
+                if let Some(evicted) = self.order.pop_front() {
+                    self.set.remove(&evicted);
+                }
+            }
+        }
+    }
+
+    fn contains(&self, id: ObjectId) -> bool {
+        self.set.contains(&id)
+    }
+}
+
 struct ClientBuffer<M> {
     mem: M,
     desc: BufferDesc,
@@ -266,6 +292,7 @@ pub struct ClientSession<T: ClientTransport> {
     shell_surfaces: BTreeMap<ObjectId, ObjectId>,
     frame_credits: BTreeMap<ObjectId, ObjectId>,
     feedbacks: BTreeMap<ObjectId, ObjectId>,
+    retired: RetiredObjects,
     events: VecDeque<ClientEvent>,
     shell_events: VecDeque<ShellExtensionEvent>,
     extension_hook: Option<ExtensionEventHook>,
@@ -324,6 +351,7 @@ impl<T: ClientTransport> ClientSession<T> {
                     shell_surfaces: BTreeMap::new(),
                     frame_credits: BTreeMap::new(),
                     feedbacks: BTreeMap::new(),
+                    retired: RetiredObjects::default(),
                     events: VecDeque::new(),
                     shell_events: VecDeque::new(),
                     extension_hook: None,
@@ -614,6 +642,7 @@ impl<T: ClientTransport> ClientSession<T> {
         }
         self.send_queued(shell_surface, &Request::Shell(ShellRequest::DestroySurface))?;
         let _ = self.table.remove(shell_surface);
+        self.retired.record(shell_surface);
         self.shell_surfaces.remove(&shell_surface);
         Ok(())
     }
@@ -629,6 +658,7 @@ impl<T: ClientTransport> ClientSession<T> {
         }
         self.send_queued(manager, &Request::Shell(ShellRequest::DestroyManager))?;
         let _ = self.table.remove(manager);
+        self.retired.record(manager);
         if self.shell_manager == Some(manager) {
             self.shell_manager = None;
         }
@@ -773,6 +803,7 @@ impl<T: ClientTransport> ClientSession<T> {
         }
         self.send_queued(credit, &Request::FrameCreditDestroy)?;
         let _ = self.table.remove(credit);
+        self.retired.record(credit);
         self.frame_credits.remove(&credit);
         Ok(())
     }
@@ -812,6 +843,7 @@ impl<T: ClientTransport> ClientSession<T> {
         }
         self.send_queued(feedback, &Request::PresentationFeedbackDestroy)?;
         let _ = self.table.remove(feedback);
+        self.retired.record(feedback);
         self.feedbacks.remove(&feedback);
         Ok(())
     }
@@ -906,6 +938,7 @@ impl<T: ClientTransport> ClientSession<T> {
         }
         self.send_queued(buffer, &Request::BufferDestroy)?;
         let _ = self.table.remove(buffer);
+        self.retired.record(buffer);
         self.buffers.remove(&buffer);
         Ok(())
     }
@@ -917,6 +950,7 @@ impl<T: ClientTransport> ClientSession<T> {
         }
         self.send_queued(view, &Request::AppViewDestroy)?;
         let _ = self.table.remove(view);
+        self.retired.record(view);
         self.views.remove(&view);
         Ok(())
     }
@@ -928,6 +962,7 @@ impl<T: ClientTransport> ClientSession<T> {
         }
         self.send_queued(surface, &Request::SurfaceDestroy)?;
         let _ = self.table.remove(surface);
+        self.retired.record(surface);
         self.surfaces.remove(&surface);
         let cascaded_shell: Vec<ObjectId> = self
             .shell_surfaces
@@ -937,6 +972,7 @@ impl<T: ClientTransport> ClientSession<T> {
         for ss_id in cascaded_shell {
             self.shell_surfaces.remove(&ss_id);
             let _ = self.table.remove(ss_id);
+            self.retired.record(ss_id);
         }
         let cascaded_credits: Vec<ObjectId> = self
             .frame_credits
@@ -946,16 +982,12 @@ impl<T: ClientTransport> ClientSession<T> {
         for fc_id in cascaded_credits {
             self.frame_credits.remove(&fc_id);
             let _ = self.table.remove(fc_id);
+            self.retired.record(fc_id);
         }
-        let cascaded_feedbacks: Vec<ObjectId> = self
-            .feedbacks
-            .iter()
-            .filter_map(|(&fb_id, &surf_id)| (surf_id == surface).then_some(fb_id))
-            .collect();
-        for fb_id in cascaded_feedbacks {
-            self.feedbacks.remove(&fb_id);
-            let _ = self.table.remove(fb_id);
-        }
+        // In-flight PresentationFeedback objects stay in `self.table` and
+        // `self.feedbacks` until the server delivers `Presented`/`Discarded`
+        // (e.g. `Discarded` triggered by `Surface.Destroy`) or the caller
+        // explicitly calls `destroy_feedback`.
         Ok(())
     }
 
@@ -963,6 +995,7 @@ impl<T: ClientTransport> ClientSession<T> {
     pub fn destroy_keyboard(&mut self, keyboard: ObjectId) -> Result<(), ClientError> {
         self.send_queued(keyboard, &Request::KeyboardDestroy)?;
         let _ = self.table.remove(keyboard);
+        self.retired.record(keyboard);
         if self.keyboard == Some(keyboard) {
             self.keyboard = None;
         }
@@ -973,6 +1006,7 @@ impl<T: ClientTransport> ClientSession<T> {
     pub fn destroy_seat(&mut self, seat: ObjectId) -> Result<(), ClientError> {
         self.send_queued(seat, &Request::SeatDestroy)?;
         let _ = self.table.remove(seat);
+        self.retired.record(seat);
         if self.seat == Some(seat) {
             self.seat = None;
         }
@@ -1003,6 +1037,13 @@ impl<T: ClientTransport> ClientSession<T> {
                 }
             };
             let wire = &frame[..len];
+            if let Ok(hdr) = FrameHeader::parse(wire)
+                && let Ok(obj) = ObjectId::new(hdr.object)
+                && self.table.get(obj).is_none()
+                && self.retired.contains(obj)
+            {
+                continue;
+            }
             match decode_event(wire, &self.table) {
                 Ok(decoded) => match decoded.event {
                     Event::Shell(shell_evt) => {
@@ -1191,6 +1232,7 @@ impl<T: ClientTransport> ClientSession<T> {
             } => {
                 self.feedbacks.remove(&object);
                 let _ = self.table.remove(object);
+                self.retired.record(object);
                 Ok(Some(ClientEvent::PresentationPresented {
                     feedback: object,
                     commit_seq,
@@ -1201,6 +1243,7 @@ impl<T: ClientTransport> ClientSession<T> {
             Event::PresentationDiscarded { commit_seq, trace } => {
                 self.feedbacks.remove(&object);
                 let _ = self.table.remove(object);
+                self.retired.record(object);
                 Ok(Some(ClientEvent::PresentationDiscarded {
                     feedback: object,
                     commit_seq,
@@ -1676,5 +1719,140 @@ mod tests {
         // One-shot feedback object was retired automatically upon delivery.
         assert_eq!(session.destroy_feedback(fb), Err(ClientError::InvalidState));
         session.destroy_frame_credit(credit).unwrap();
+    }
+
+    #[test]
+    fn late_discarded_after_destroy_surface_decodes_cleanly_without_unknown_object() {
+        let cfg = ServerConfig::v0_v2(Epoch::new(1));
+        let negotiator = Arc::new(Mutex::new(SessionNegotiator::new(
+            cfg,
+            SessionRole::APPLICATION,
+        )));
+        let neg_cb = Arc::clone(&negotiator);
+        let (mut transport, mut server) = ChannelTransport::new_pair(|| MonoTime::ZERO);
+        transport.set_step_hook(move |srv| {
+            let mut n = neg_cb.lock().unwrap();
+            let mut buf = [0_u8; MAX_FRAME_V2];
+            while let Some(len) = srv.take_queued(&mut buf) {
+                let _ = n.handle_raw_request(&buf[..len], 0, 0);
+            }
+            while let Some((len, mem)) = srv.take_call(&mut buf) {
+                let (objs, bytes) = match mem {
+                    Some(m) => {
+                        let byte_len = m.len();
+                        srv.drop_memory(m);
+                        (1, byte_len)
+                    }
+                    None => (0, 0),
+                };
+                match n.handle_raw_request(&buf[..len], objs, bytes) {
+                    DispatchOutcome::Welcome(ev)
+                    | DispatchOutcome::Reply {
+                        event: ev,
+                        close_connection: _,
+                    } => {
+                        let mut rep = [0_u8; MAX_FRAME_V2];
+                        let rlen = encode_event(ObjectId::SESSION, &ev, &mut rep).unwrap();
+                        srv.reply(&rep[..rlen]).unwrap();
+                    }
+                    other => panic!("unexpected call outcome: {other:?}"),
+                }
+            }
+        });
+
+        let mut session = ClientSession::connect(transport, 2, None).unwrap();
+        let surf = session.create_surface(None).unwrap();
+        let _view = session.create_app_view(surf, None).unwrap();
+        let fb = session.request_feedback(surf, 1, None).unwrap();
+
+        // Client destroys surface before server's `PresentationDiscarded` arrives.
+        session.destroy_surface(surf).unwrap();
+
+        let mut enc = [0_u8; MAX_FRAME_V2];
+        let n = encode_event(
+            fb,
+            &Event::PresentationDiscarded {
+                commit_seq: 1,
+                trace: 99,
+            },
+            &mut enc,
+        )
+        .unwrap();
+        server.post(&enc[..n]).unwrap();
+        // A second late event after one-shot retirement is silently dropped via retired set.
+        server.post(&enc[..n]).unwrap();
+
+        assert_eq!(session.drain_events().unwrap(), 1);
+        assert_eq!(
+            session.pop_event(),
+            Some(ClientEvent::PresentationDiscarded {
+                feedback: fb,
+                commit_seq: 1,
+                trace: 99,
+            })
+        );
+        assert_eq!(session.pop_event(), None);
+    }
+
+    #[test]
+    fn late_frame_credit_after_destroy_frame_credit_is_dropped_without_unknown_object() {
+        let cfg = ServerConfig::v0_v2(Epoch::new(1));
+        let negotiator = Arc::new(Mutex::new(SessionNegotiator::new(
+            cfg,
+            SessionRole::APPLICATION,
+        )));
+        let neg_cb = Arc::clone(&negotiator);
+        let (mut transport, mut server) = ChannelTransport::new_pair(|| MonoTime::ZERO);
+        transport.set_step_hook(move |srv| {
+            let mut n = neg_cb.lock().unwrap();
+            let mut buf = [0_u8; MAX_FRAME_V2];
+            while let Some(len) = srv.take_queued(&mut buf) {
+                let _ = n.handle_raw_request(&buf[..len], 0, 0);
+            }
+            while let Some((len, mem)) = srv.take_call(&mut buf) {
+                let (objs, bytes) = match mem {
+                    Some(m) => {
+                        let byte_len = m.len();
+                        srv.drop_memory(m);
+                        (1, byte_len)
+                    }
+                    None => (0, 0),
+                };
+                match n.handle_raw_request(&buf[..len], objs, bytes) {
+                    DispatchOutcome::Welcome(ev)
+                    | DispatchOutcome::Reply {
+                        event: ev,
+                        close_connection: _,
+                    } => {
+                        let mut rep = [0_u8; MAX_FRAME_V2];
+                        let rlen = encode_event(ObjectId::SESSION, &ev, &mut rep).unwrap();
+                        srv.reply(&rep[..rlen]).unwrap();
+                    }
+                    other => panic!("unexpected call outcome: {other:?}"),
+                }
+            }
+        });
+
+        let mut session = ClientSession::connect(transport, 2, None).unwrap();
+        let surf = session.create_surface(None).unwrap();
+        let _view = session.create_app_view(surf, None).unwrap();
+        let credit = session.request_frame(surf, None).unwrap();
+        session.destroy_frame_credit(credit).unwrap();
+
+        let mut enc = [0_u8; MAX_FRAME_V2];
+        let n = encode_event(
+            credit,
+            &Event::FrameCredit {
+                target_time: 16_666_667,
+                interval_ns: 16_666_667,
+            },
+            &mut enc,
+        )
+        .unwrap();
+        server.post(&enc[..n]).unwrap();
+
+        // Late FrameCredit for destroyed object is dropped cleanly (no UnknownObject error).
+        assert_eq!(session.drain_events().unwrap(), 0);
+        assert_eq!(session.pop_event(), None);
     }
 }

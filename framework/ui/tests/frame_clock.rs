@@ -155,7 +155,11 @@ fn discarded_and_overrun_feedback_throttle_and_recover_without_skipping_end_stat
     assert!(final_tick.samples[0].completed);
     assert!(clock.is_idle());
 
-    // Two consecutive on-time presentations step stride back down from 4 -> 2 -> 1.
+    // Two consecutive on-time animated presentations step stride back down from 4 -> 2 -> 1.
+    let rec = clock
+        .start(s, AnimationSpec::repeating(MonoTime::from_nanos(100), 100))
+        .unwrap();
+    // Draw at t=100 already has a pending draw; present it on-time (streak 1).
     clock.on_presentation_feedback(
         s,
         3,
@@ -164,29 +168,43 @@ fn discarded_and_overrun_feedback_throttle_and_recover_without_skipping_end_stat
         },
     );
     assert_eq!(clock.throttle_stride(s), 4);
+    let mut t = 100_u64;
+    let mut next_draw_t = |clock: &mut FrameClock| {
+        for _ in 0..8 {
+            t += 10;
+            if matches!(clock.on_frame_hint(s, hint(t, 10)), FrameDecision::Draw(_)) {
+                return t;
+            }
+        }
+        panic!("expected a Draw within stride bound");
+    };
+    let d1 = next_draw_t(&mut clock);
     clock.on_presentation_feedback(
         s,
         4,
         PresentationOutcome::Presented {
-            time: MonoTime::from_nanos(115),
+            time: MonoTime::from_nanos(d1 + 5),
         },
     );
     assert_eq!(clock.throttle_stride(s), 2);
+    let d2 = next_draw_t(&mut clock);
     clock.on_presentation_feedback(
         s,
         5,
         PresentationOutcome::Presented {
-            time: MonoTime::from_nanos(125),
+            time: MonoTime::from_nanos(d2 + 5),
         },
     );
+    let d3 = next_draw_t(&mut clock);
     clock.on_presentation_feedback(
         s,
         6,
         PresentationOutcome::Presented {
-            time: MonoTime::from_nanos(135),
+            time: MonoTime::from_nanos(d3 + 5),
         },
     );
     assert_eq!(clock.throttle_stride(s), 1);
+    assert!(clock.cancel(rec));
 }
 
 #[test]
@@ -210,4 +228,104 @@ fn capacity_limit_and_surface_removal_are_bounded() {
     assert!(!clock.has_active_on(s1));
     assert!(clock.has_active_on(s2));
     assert_eq!(clock.active_count(), MAX_ANIMATIONS / 2);
+}
+
+#[test]
+fn integer_boundary_and_zero_config_edge_cases() {
+    // All-zero config normalizes to safe non-zero defaults.
+    let mut clock = FrameClock::new(FrameClockConfig {
+        default_interval_ns: 0,
+        max_throttle_stride: 0,
+        recovery_frames: 0,
+    });
+    assert_eq!(
+        clock.config().default_interval_ns,
+        DEFAULT_FRAME_INTERVAL_NS
+    );
+    assert_eq!(clock.config().max_throttle_stride, 1);
+    assert_eq!(clock.config().recovery_frames, 1);
+
+    let s = SurfaceId::new(1);
+
+    // 1. target < start clamps elapsed and progress to 0 without underflow.
+    let future_anim = clock
+        .start(s, AnimationSpec::once(MonoTime::from_nanos(1_000), 500))
+        .unwrap();
+    let FrameDecision::Draw(tick_early) = clock.on_frame_hint(s, hint(200, 0)) else {
+        panic!("expected draw for early target");
+    };
+    assert_eq!(tick_early.samples[0].id, future_anim);
+    assert_eq!(tick_early.samples[0].elapsed_ns, 0);
+    assert_eq!(tick_early.samples[0].progress_ppm, 0);
+    assert!(!tick_early.samples[0].completed);
+
+    // 2. Presented.time < target is treated as on-time (no underflow or overrun).
+    clock.on_presentation_feedback(
+        s,
+        1,
+        PresentationOutcome::Presented {
+            time: MonoTime::from_nanos(50),
+        },
+    );
+    assert_eq!(clock.metrics().overrun_frames, 0);
+    assert_eq!(clock.throttle_stride(s), 1);
+
+    // 3. Feedback arriving with no matching pending draw ignores overrun judgement.
+    clock.on_presentation_feedback(
+        s,
+        2,
+        PresentationOutcome::Presented {
+            time: MonoTime::from_nanos(u64::MAX),
+        },
+    );
+    assert_eq!(clock.metrics().overrun_frames, 0);
+
+    // 4. Regressing target time does not underflow or panic.
+    let FrameDecision::Draw(tick_regressed) = clock.on_frame_hint(s, hint(100, 0)) else {
+        panic!("expected draw for regressed target");
+    };
+    assert_eq!(tick_regressed.samples[0].progress_ppm, 0);
+
+    // 5. duration_ns == 0 completes immediately (one-shot) or stays active (repeating).
+    assert!(clock.cancel(future_anim));
+    let instant_once = clock
+        .start(s, AnimationSpec::once(MonoTime::from_nanos(500), 0))
+        .unwrap();
+    let instant_rep = clock
+        .start(s, AnimationSpec::repeating(MonoTime::from_nanos(500), 0))
+        .unwrap();
+    let FrameDecision::Draw(tick_zero) = clock.on_frame_hint(s, hint(500, 10)) else {
+        panic!("expected draw for zero duration");
+    };
+    assert_eq!(tick_zero.samples.len(), 2);
+    assert_eq!(tick_zero.samples[0].id, instant_once);
+    assert_eq!(tick_zero.samples[0].progress_ppm, PROGRESS_COMPLETE_PPM);
+    assert!(tick_zero.samples[0].completed);
+    assert_eq!(tick_zero.samples[1].id, instant_rep);
+    assert_eq!(tick_zero.samples[1].progress_ppm, PROGRESS_COMPLETE_PPM);
+    assert!(!tick_zero.samples[1].completed);
+    assert!(clock.cancel(instant_rep));
+
+    // 6. u64::MAX saturation never overflows in start/target/interval/next_deadline.
+    let s_sat = SurfaceId::new(2);
+    let sat = clock
+        .start(
+            s_sat,
+            AnimationSpec::once(MonoTime::from_nanos(u64::MAX - 5), u64::MAX),
+        )
+        .unwrap();
+    assert_eq!(
+        clock.next_deadline(),
+        Some(MonoTime::from_nanos(u64::MAX - 5))
+    );
+    let FrameDecision::Draw(tick_sat) = clock.on_frame_hint(s_sat, hint(u64::MAX, u64::MAX)) else {
+        panic!("expected draw at u64::MAX");
+    };
+    assert_eq!(tick_sat.samples[0].id, sat);
+    assert!(!tick_sat.samples[0].completed);
+    assert_eq!(clock.next_deadline(), Some(MonoTime::from_nanos(u64::MAX)));
+
+    // 7. Paced surface with in-flight frame_requested suppresses stale next_deadline.
+    assert!(clock.begin_frame_request(s_sat));
+    assert_eq!(clock.next_deadline(), None);
 }
