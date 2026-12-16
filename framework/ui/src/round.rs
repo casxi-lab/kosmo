@@ -287,6 +287,12 @@ impl<A: App> Round<'_, A> {
         std::mem::take(&mut self.effects)
     }
 
+    /// Marks the round as requiring a view-pass rebuild (used by [`Shell`](crate::Shell)
+    /// when a coalesced frame-clock tick updates application animation state).
+    pub(crate) fn mark_view_dirty(&mut self) {
+        self.handled = true;
+    }
+
     /// The second step without a layout pass: calls `view` if the round
     /// handled a message, or if the tree has not been built yet, and
     /// rebuilds the tree from it; then gives the next deadline and the

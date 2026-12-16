@@ -527,8 +527,10 @@ pub struct TracePointDescriptor {
     pub name: &'static str,
     /// Clock domain recorded at this point.
     pub clock: &'static str,
-    /// Correlation keys linking driver identifiers and `trace: u64`.
+    /// Correlation keys linking driver and session identifiers.
     pub correlation_key: &'static str,
+    /// Pipeline stage and `trace: u64` wire field propagation.
+    pub stage_and_trace: &'static str,
 }
 
 /// Complete list of the three display-server trace points.
@@ -536,20 +538,23 @@ pub const SERVER_TRACE_POINTS: [TracePointDescriptor; 3] = [
     TracePointDescriptor {
         kind: TracePointKind::InputRoute,
         name: "server.input_route",
-        clock: "ServerHost::now() (MonoTime)",
-        correlation_key: "input_device_index + InputRecord.time + session_id + surface_id + focus_gen + trace: u64",
+        clock: "ServerHost::now() (MonoTime; host virtual clock in tests, device monotonic clock on target)",
+        correlation_key: "input_device_index + InputRecord.time (driver input timestamp) + session_id + surface_id + focus_gen",
+        stage_and_trace: "Input routing and key delivery; allocates non-zero monotonic trace: u64 on Keyboard.Key v2",
     },
     TracePointDescriptor {
         kind: TracePointKind::CompositeSubmit,
         name: "server.composite_submit",
         clock: "ServerHost::now() (MonoTime)",
-        correlation_key: "display_index + OutputId + CommitId + session_id + surface_id + commit_seq + trace: u64",
+        correlation_key: "display_index + OutputId + CommitId (returned by DisplayDevice::commit) + session_id + surface_id + commit_seq",
+        stage_and_trace: "Compositing latch and DisplayDevice::commit submission; carries trace: u64 from Surface.Commit v2 (0 when not input-triggered)",
     },
     TracePointDescriptor {
         kind: TracePointKind::PresentationFeedback,
         name: "server.presentation_feedback",
-        clock: "DisplayEvent::Completed.time (MonoTime) or ServerHost::now() on Discarded",
-        correlation_key: "display_index + OutputId + CommitId + session_id + surface_id + commit_seq + trace: u64",
+        clock: "DisplayEvent::Completed.time (MonoTime; software-origin only on host) or ServerHost::now() on Discarded",
+        correlation_key: "display_index + OutputId + CommitId (matched from DisplayEvent::Completed.commit, or None when discarded pre-commit) + session_id + surface_id + commit_seq",
+        stage_and_trace: "Presentation completion or discard feedback emission; emits same trace: u64 on PresentationFeedback.Presented or PresentationFeedback.Discarded",
     },
 ];
 

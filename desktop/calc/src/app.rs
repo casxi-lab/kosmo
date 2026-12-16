@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 use std::marker::PhantomData;
 
-use kosmo_sdk::kosmo_controls::{Flex, Grid, ListItem, ScrollView};
+use kosmo_sdk::kosmo_controls::{Flex, Grid, ListItem, ProgressIndicator, ScrollView};
 use kosmo_sdk::kosmo_jobs::{JobBackend, JobId, Limits, SessionId, Submission, Terminal};
 use kosmo_sdk::kosmo_math_controls::{Edit, Formula, ResultView};
 use kosmo_sdk::kosmo_math_model::display::DisplayItem;
@@ -18,7 +18,8 @@ use crate::entry::{shown_entries, shown_item};
 use crate::part::Part;
 use crate::port::Jobs;
 use crate::{
-    BINDINGS, HISTORY_NAME, HISTORY_SCROLL_NAME, INPUT_NAME, RESULT_NAME, SWITCH_OPERATION,
+    BINDINGS, HISTORY_NAME, HISTORY_SCROLL_NAME, INPUT_NAME, PROGRESS_NAME, RESULT_NAME,
+    SWITCH_OPERATION,
 };
 
 /// What Execute submits the line for.
@@ -114,6 +115,9 @@ pub struct Calculator<B> {
     /// The submissions handed to the execution port, oldest first, whose
     /// receipts have not come yet.
     pending: VecDeque<Pending>,
+    /// Current indeterminate progress bar phase (`0..=100`) driven by the
+    /// framework frame clock while a job runs, or `None` when idle or un-animated.
+    progress_phase: Option<u8>,
     backend: PhantomData<fn() -> B>,
 }
 
@@ -129,8 +133,29 @@ impl<B: JobBackend> Calculator<B> {
             operation: Operation::default(),
             session,
             pending: VecDeque::new(),
+            progress_phase: None,
             backend: PhantomData,
         }
+    }
+
+    /// Whether any accepted job is still awaiting its terminal outcome.
+    pub fn has_running_job(&self) -> bool {
+        self.pad
+            .history()
+            .iter()
+            .any(|entry| entry.outcome().is_none())
+    }
+
+    /// Current indeterminate progress indicator phase (`0..=100`) driven by
+    /// `FrameClock`, or `None` when idle or un-animated.
+    pub const fn progress_phase(&self) -> Option<u8> {
+        self.progress_phase
+    }
+
+    /// Updates the indeterminate progress indicator phase (`0..=100`) from a
+    /// `FrameClock` tick, or clears it with `None` when no job is running.
+    pub fn set_progress_phase(&mut self, phase: Option<u8>) {
+        self.progress_phase = phase.map(|p| p.min(100));
     }
 
     /// The Scratchpad, with the input line and the history.
@@ -237,6 +262,9 @@ impl<B: JobBackend> Calculator<B> {
         // The Scratchpad writes the outcome into the entry of the job, or
         // counts it toward the discard count.
         let _ = self.pad.deliver(terminal);
+        if !self.has_running_job() {
+            self.progress_phase = None;
+        }
         let Some(value) = self.pad.entry(id).and_then(shown_item) else {
             return;
         };
@@ -312,6 +340,23 @@ impl<B: JobBackend> App for Calculator<B> {
             Part::HistoryScroll(ScrollView::new(Axis::Y, HISTORY_SCROLL_NAME)),
         )
         .child(grid);
+        if self.has_running_job()
+            && let Some(phase) = self.progress_phase
+        {
+            let column = Flex::column()
+                .weights([0, 0, 0, 1])
+                .spacing(Space::S)
+                .padding(Space::M);
+            return View::new(Key::new(0), Part::Window(column))
+                .child(View::new(Key::new(0), Part::Input(self.input())).focused())
+                .child(View::new(Key::new(1), Part::Result(self.result())))
+                .child(View::new(
+                    Key::new(3),
+                    Part::Progress(ProgressIndicator::indeterminate(PROGRESS_NAME, phase)),
+                ))
+                .child(scroll)
+                .region();
+        }
         let column = Flex::column()
             .weights([0, 0, 1])
             .spacing(Space::S)

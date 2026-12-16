@@ -592,6 +592,8 @@ impl FrameClock {
         if active_ids.is_empty() {
             return FrameDecision::Idle;
         }
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-ui::frame_clock");
 
         let any_completing = active_ids
             .iter()

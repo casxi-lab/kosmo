@@ -57,9 +57,9 @@ behind the `test-hooks` feature, which is off by default):
 | `Clock` | `now` reads the injected monotonic clock (or shared virtual clock) without advancing it during waits or port calls |
 | `ResourceProvider` | `resource` serves read-only bytes from the `BTreeMap<ResourceId, Vec<u8>>` table given at construction, or returns `PlatformError::NotFound` |
 | `SurfacePort` | `create_surface` supports `SurfaceRole::Main` (validating format against `caps` (`Unsupported`), `MAX_SURFACES` (`Exhausted`), and `MAX_BUFFER_BYTES` (`InvalidArgument`), allocating shared memory and wire `Buffer`, `Surface`, and `AppView` objects, and assigning a monotonic `SurfaceId` from `1`), and returns `PlatformError::Unsupported` without mutating state for `Popup`, `Dialog`, and `Overlay` until their protocol bindings attach. `destroy_surface` removes the surface, drops server-queued events for it, destroys `AppView`/`Surface`, and destroys `Buffer` immediately (or defers destruction until `Buffer.Released` if still in flight) |
-| `Presenter` | `buffer` lends mutable access directly to the surface's shared-memory buffer while not in flight (`Busy` otherwise); `present` checks `MAX_RECTS_PER_PRESENT` (`Exhausted`) and rectangle bounds (`InvalidArgument`), sends `Surface.Commit`, and holds the buffer `Busy` until `wait` delivers `PlatformEvent::Released`; `request_frame` checks liveness/shutdown and returns `PlatformError::Unsupported` until server frame-credit pacing attaches |
+| `Presenter` | `buffer` lends mutable access directly to the surface's shared-memory buffer while not in flight (`Busy` otherwise); `present` checks `MAX_RECTS_PER_PRESENT` (`Exhausted`) and rectangle bounds (`InvalidArgument`), binds a fresh per-commit `PresentationFeedback` object when the server advertises it, sends `Surface.Commit` (propagating the latest active input `trace: u64` when present), and holds the buffer `Busy` until `wait` delivers `PlatformEvent::Released`; `request_frame` binds a persistent per-surface `FrameCredit` mirror on v2+ servers and sends `Surface.RequestFrame` (returning `PlatformError::Unsupported` cleanly on v1 peers that do not advertise `FrameCredit`) |
 | `ClipboardPort` | `set_clipboard` and `get_clipboard` check shutdown/fault injection and return `PlatformError::Unsupported` without mutating state until the protocol clipboard bridge attaches |
-| `EventSource` | `wait` drains and translates wire `Configure`, `Buffer.Released`, `Keyboard.Enter`, `Keyboard.Leave`, and `Keyboard.Key` events (carrying server `Epoch` and `FocusGen` as `Stamp`), caps each wait at `MAX_EVENTS_PER_WAIT`, and maps transport closure or server violations to `PlatformError::Disconnected` |
+| `EventSource` | `wait` drains and translates wire `Configure`, `Buffer.Released`, `FrameCredit.Grant` (`PlatformEvent::Frame` carrying `FrameHint`), `PresentationFeedback.Presented` / `Discarded` (`PlatformEvent::PresentationFeedback`), `Keyboard.Enter`, `Keyboard.Leave`, and `Keyboard.Key` events (carrying server `Epoch` and `FocusGen` as `Stamp`), caps each wait at `MAX_EVENTS_PER_WAIT`, and maps transport closure or server violations to `PlatformError::Disconnected` |
 | `AccessibilitySink` | `update` validates and applies AccessKit `TreeUpdate`s to each surface's local `AccessibilityTree`, enforcing the whole-first-update (`InvalidArgument`) and `MAX_A11Y_NODES` (`Exhausted`) contracts |
 | `PlatformTestHooks` (`test-hooks`) | Implements `inject` (`MAX_INJECTED`), `advance_to`, `read_back` (snapshot of the last presented buffer and damage rectangles), `inject_fault` (one-shot per `FaultPort`, including `RequestFrame`, `SetClipboard`, and `GetClipboard`, returning `Busy` if already armed), and `a11y_tree` |
 
@@ -75,23 +75,26 @@ wire-protocol peer over `ChannelServerEnd`
 that decodes every `kosmo-proto` request, reads client memory snapshots, and
 encodes `Welcome`, `Reply`, `AppViewConfigure`, and `BufferReleased` frames.
 
-All 19 supported platform conformance requirements (`1..=16`, `23`, `24` and
-`26`) pass via `kosmo_testkit::conformance::check_with_support` and
+All 21 supported platform conformance requirements (`1..=18`, `23`, `24` and
+`26`, including frame-request pacing and presentation feedback) pass via
+`kosmo_testkit::conformance::check_with_support` and
 `conformance::run_subset_with_support` under `DISPLAY_SUPPORT` (`overlay_role:
-false`, `request_frame: false`, `clipboard: false`), and all 19 single-defect
-negative wrappers (`defect_01`–`16`, `23`, `24`, `26`) fail their target
-requirement alone — identical to `kosmo-backend-headless`.
+false`, `request_frame: true`, `clipboard: false`), and all 21 single-defect
+negative wrappers (`defect_01`–`18`, `23`, `24`, `26`) fail their target
+requirement alone — matching `kosmo-backend-headless`.
 
 ### Unsupported-extension placeholders
 
 [`framework/backend-display/tests/unsupported.rs`](../../../framework/backend-display/tests/unsupported.rs)
 (reusing the shared wire-protocol peer helper in `tests/support/mod.rs`) verifies
-that every platform extension whose server protocol bridge is not yet attached
-returns `PlatformError::Unsupported` cleanly without mutating live surfaces or
-session state: `Presenter::request_frame`, `ClipboardPort::set_clipboard`,
+that every remaining platform extension whose server protocol bridge is not yet
+attached returns `PlatformError::Unsupported` cleanly without mutating live
+surfaces or session state: `ClipboardPort::set_clipboard`,
 `ClipboardPort::get_clipboard`, `SurfaceRole::Popup`, `SurfaceRole::Dialog`,
 `SurfaceRole::Overlay`, dynamic output-capability updates, and session
-reconnection. Each entry is tracked to be replaced incrementally as its server
+reconnection (plus v1-peer fallback where `Presenter::request_frame` returns
+`PlatformError::Unsupported` when the server does not advertise `FrameCredit`).
+Each remaining entry is tracked to be replaced incrementally as its server
 protocol slice lands.
 
 ### Cross-process step-mode tests
@@ -119,8 +122,5 @@ spawns the real step-mode `kosmo-server-headless` binary and drives
 
 - `DisplayBackend` does not reconnect automatically after a display server
   disconnect; crash recovery and reconnection remain `planned`.
-- `call-probes` instrumentation and live calculator end-to-end scenes over
-  `DisplayBackend` belong to downstream desktop integration and remain
-  `planned`.
 - Accessibility updates are tracked locally for conformance and test read-back;
   forwarding trees to assistive technology remains `planned`.
