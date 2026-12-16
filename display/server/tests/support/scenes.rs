@@ -3,7 +3,10 @@
 
 use kosmo_indicator::PolicyUpdate;
 use kosmo_proto::SessionRole;
-use kosmo_scene::{Input as SceneInput, Layer, Outcome as SceneOutcome, OutputKey, Rect, ViewKey};
+use kosmo_scene::{
+    Input as SceneInput, Layer, Outcome as SceneOutcome, OutputKey, Rect,
+    Rejection as SceneRejection, ViewKey,
+};
 use kosmo_server::{
     DEFAULT_CHECK_KEY, DEFAULT_SHELL_UNRESPONSIVE_TIMEOUT_NS, DEFAULT_TRUSTED_BAR_HEIGHT, PeerId,
 };
@@ -58,9 +61,12 @@ fn solid(w: u32, h: u32, rgba: [u8; 4]) -> Vec<u8> {
 }
 
 /// Adversarial app attempts overlapping reserved placement and commits an
-/// oversized `320x96` buffer trying to forge the top bar; `ViewTree` rejects
-/// the overlapping placement, view pixels are clipped to `(0, 24, 320, 72)`,
-/// and final-frame trusted presentation draws `StatusNormal` in `(0, 0, 320, 24)`.
+/// oversized `320x96` buffer; `ViewTree` rejects the overlapping placement with
+/// `IntersectsReservedArea`, the view's committed buffer is clipped to its
+/// assigned `(0, 24, 320, 72)` viewport (discarding the bottom 24 rows), and
+/// final-frame trusted presentation draws `StatusNormal` in `(0, 0, 320, 24)`.
+/// (Direct out-of-bounds trusted-command clipping is covered by unit tests in
+/// `display/server/src/trusted_presentation.rs`.)
 fn render_app_forged_reserved_clipped() -> Checked<(BufferDesc, Vec<u8>)> {
     let peer = PeerId(1);
     let (mut server, mut host) =
@@ -93,9 +99,12 @@ fn render_app_forged_reserved_clipped() -> Checked<(BufferDesc, Vec<u8>)> {
         layer: Layer::Application,
         rect: Rect::new(0, 0, WIDTH, HEIGHT),
     });
-    if !matches!(res, SceneOutcome::Rejected(_)) {
+    if !matches!(
+        res,
+        SceneOutcome::Rejected(SceneRejection::IntersectsReservedArea)
+    ) {
         return Err(format!(
-            "expected overlapping placement rejection, got {res:?}"
+            "expected IntersectsReservedArea rejection, got {res:?}"
         ));
     }
 

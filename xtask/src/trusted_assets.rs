@@ -1171,7 +1171,9 @@ pub fn check(tree: &Tree, problems: &mut Problems) -> usize {
         }
     }
 
-    // Check every tracked file under DIR.
+    // Check every tracked file under DIR, including exact in-memory comparison
+    // for the 18 pure-MIT custom bitmap assets.
+    let custom_expected = render_custom_assets();
     let license_path = format!("{DIR}/{LICENSE_FILE}");
     for (path, entry) in tree.entries() {
         let Some(file) = path
@@ -1255,6 +1257,17 @@ pub fn check(tree: &Tree, problems: &mut Problems) -> usize {
                     "is {} bytes; {MANIFEST} lists {}",
                     bytes.len(),
                     expected.bytes
+                ),
+            );
+        }
+        if let Some(expected_custom) = custom_expected.get(file)
+            && bytes != expected_custom
+        {
+            problems.add(
+                path,
+                0,
+                format!(
+                    "bytes differ from in-memory {GENERATOR_CUSTOM} generator; regenerate via cargo xtask trusted-assets"
                 ),
             );
         }

@@ -30,7 +30,10 @@ use crate::keymap::{DEFAULT_CHECK_KEY, DEFAULT_SWITCH_KEY};
 use crate::ports::{
     MAX_PRESSED, PeerId, StopProgress, StopRejected, StopReport, StopRequest, StopScope,
 };
-use crate::trusted_presentation::{TrustedAssetError, TrustedPresentation};
+use crate::trusted_presentation::{
+    FallbackAppIdRejected, TrustedAssetError, TrustedPresentation, fallback_app_id,
+    is_fallback_app_id,
+};
 
 /// Default virtual-clock ping timeout (`2 s`) after which an unresponsive
 /// graphical shell triggers server degradation controls and untrusted shell
@@ -126,23 +129,39 @@ impl PolicyTable {
 
     /// Associates a server-trusted [`AppId`] with `peer` for verification-key
     /// identity reveal.
-    pub fn set_peer_app_id(&mut self, peer: PeerId, app_id: AppId) {
+    ///
+    /// Rejects values carrying [`FALLBACK_APP_ID_TAG`](crate::FALLBACK_APP_ID_TAG)
+    /// so explicit identities stay strictly disjoint from fallback peer IDs.
+    pub fn set_peer_app_id(
+        &mut self,
+        peer: PeerId,
+        app_id: AppId,
+    ) -> Result<(), FallbackAppIdRejected> {
+        if is_fallback_app_id(app_id) {
+            return Err(FallbackAppIdRejected(app_id));
+        }
         self.app_ids.insert(peer, app_id);
+        Ok(())
     }
 
     /// Builder-style helper setting a server-trusted [`AppId`] for `peer`.
-    pub fn with_peer_app_id(mut self, peer: PeerId, app_id: AppId) -> Self {
-        self.set_peer_app_id(peer, app_id);
-        self
+    pub fn with_peer_app_id(
+        mut self,
+        peer: PeerId,
+        app_id: AppId,
+    ) -> Result<Self, FallbackAppIdRejected> {
+        self.set_peer_app_id(peer, app_id)?;
+        Ok(self)
     }
 
-    /// Resolves the server-trusted [`AppId`] for `peer`, defaulting to
-    /// `AppId::new(peer.0)` when no explicit override was registered.
+    /// Resolves the server-trusted [`AppId`] for `peer`, returning a namespaced
+    /// fallback ID carrying [`FALLBACK_APP_ID_TAG`](crate::FALLBACK_APP_ID_TAG)
+    /// when no explicit identity was registered.
     pub fn app_id_for(&self, peer: PeerId) -> AppId {
         self.app_ids
             .get(&peer)
             .copied()
-            .unwrap_or_else(|| AppId::new(peer.0))
+            .unwrap_or_else(|| fallback_app_id(peer))
     }
 
     /// Returns the default quotas of this table.
@@ -255,6 +274,7 @@ struct ViewRecord {
 struct PendingPing {
     serial: u32,
     sent_at: MonoTime,
+    timed: bool,
 }
 
 /// Per-session state held inside [`ServerCore`].
@@ -562,8 +582,6 @@ pub struct ServerCore<P: WindowPolicy> {
     surfaces: Surfaces,
     indicator: Indicator,
     trusted_presentation: TrustedPresentation,
-    check_key: HidUsage,
-    switch_key: HidUsage,
     shell_unresponsive_timeout_ns: u64,
     shell_ping_timed_out: bool,
     copies: PrivateCopies,
@@ -721,8 +739,6 @@ impl<P: WindowPolicy> ServerCore<P> {
             surfaces,
             indicator,
             trusted_presentation,
-            check_key: DEFAULT_CHECK_KEY,
-            switch_key: DEFAULT_SWITCH_KEY,
             shell_unresponsive_timeout_ns: DEFAULT_SHELL_UNRESPONSIVE_TIMEOUT_NS,
             shell_ping_timed_out: false,
             copies: PrivateCopies::new(),
@@ -847,22 +863,41 @@ impl<P: WindowPolicy> ServerCore<P> {
 
     /// Physical HID usage treated as the server-reserved foreground verification key.
     pub const fn check_key(&self) -> HidUsage {
-        self.check_key
-    }
-
-    /// Overrides the physical HID usage treated as the verification key.
-    pub const fn set_check_key(&mut self, usage: HidUsage) {
-        self.check_key = usage;
+        DEFAULT_CHECK_KEY
     }
 
     /// Physical HID usage used for degraded application switching.
     pub const fn switch_key(&self) -> HidUsage {
-        self.switch_key
+        DEFAULT_SWITCH_KEY
     }
 
-    /// Overrides the physical HID usage used for degraded application switching.
-    pub const fn set_switch_key(&mut self, usage: HidUsage) {
-        self.switch_key = usage;
+    /// Associates a server-trusted [`AppId`] with `peer` and synchronizes the
+    /// foreground indicator identity if `peer` is currently foreground.
+    pub fn set_peer_app_id(
+        &mut self,
+        peer: PeerId,
+        app_id: AppId,
+    ) -> Result<(), FallbackAppIdRejected> {
+        self.policy_table.set_peer_app_id(peer, app_id)?;
+        self.sync_indicator_foreground();
+        Ok(())
+    }
+
+    /// Whether `session` exists, is open, and has completed handshake.
+    pub fn is_session_established(&self, session: ServerSessionId) -> bool {
+        self.sessions.get(&session).is_some_and(|sess| {
+            !sess.closed && sess.negotiator.phase() == SessionPhase::Established
+        })
+    }
+
+    /// Send timestamp of the oldest unacknowledged timed `Session.Ping`
+    /// recorded via [`Self::send_ping_at`] on `session`.
+    pub fn oldest_timed_ping_sent_at(&self, session: ServerSessionId) -> Option<MonoTime> {
+        let sess = self.sessions.get(&session)?;
+        sess.pending_pings
+            .iter()
+            .find(|p| p.timed)
+            .map(|p| p.sent_at)
     }
 
     /// Virtual-clock ping timeout after which an unresponsive shell enters
@@ -902,6 +937,10 @@ impl<P: WindowPolicy> ServerCore<P> {
     }
 
     /// Applies a server-trusted policy status update to [`Indicator`].
+    ///
+    /// If the indicator core rejects the update, fails closed immediately to
+    /// [`PolicyState::Unknown`](kosmo_indicator::PolicyState::Unknown) and
+    /// marks all trusted indicator outputs dirty.
     pub fn update_policy(
         &mut self,
         update: PolicyUpdate,
@@ -917,7 +956,10 @@ impl<P: WindowPolicy> ServerCore<P> {
                 }
                 Ok(plan)
             }
-            kosmo_indicator::Outcome::Rejected(rej) => Err(rej),
+            kosmo_indicator::Outcome::Rejected(rej) => {
+                let _ = self.disconnect_policy();
+                Err(rej)
+            }
         }
     }
 
@@ -929,17 +971,6 @@ impl<P: WindowPolicy> ServerCore<P> {
             .indicator
             .step(kosmo_indicator::Input::PolicyDisconnected);
         if self.indicator.trusted_state().policy != prev {
-            self.mark_indicator_outputs_dirty();
-        }
-        self.indicator.draw_plan()
-    }
-
-    /// Updates the level-triggered active screen-capture indicator state.
-    pub fn set_capture_active(&mut self, active: bool) -> IndicatorDrawPlan {
-        if self.indicator.trusted_state().capture_active != active {
-            let _ = self
-                .indicator
-                .step(kosmo_indicator::Input::CaptureActiveChanged(active));
             self.mark_indicator_outputs_dirty();
         }
         self.indicator.draw_plan()
@@ -959,16 +990,22 @@ impl<P: WindowPolicy> ServerCore<P> {
         self.indicator.draw_plan()
     }
 
-    /// Evaluates the active graphical shell session's pending `Session.Ping`
-    /// age against [`Self::shell_unresponsive_timeout_ns`] at virtual time `now`
-    /// and transitions [`ShellHealth`] automatically between `Healthy` and
-    /// `Unresponsive`.
+    /// Evaluates the active graphical shell session's oldest timed
+    /// `Session.Ping` age against [`Self::shell_unresponsive_timeout_ns`] at
+    /// virtual time `now` and transitions [`ShellHealth`] automatically between
+    /// `Healthy` and `Unresponsive`.
+    ///
+    /// Untimed probes enqueued via legacy [`Self::send_ping`] are ignored so
+    /// they never trigger false-positive degradation.
     pub fn refresh_shell_health(&mut self, now: MonoTime) -> ShellHealth {
         let timed_out = self
             .policy_table
             .active_shell_session()
-            .and_then(|shell_sess| self.pending_ping_status(shell_sess, now))
-            .is_some_and(|(count, age)| count > 0 && age >= self.shell_unresponsive_timeout_ns);
+            .and_then(|shell_sess| self.oldest_timed_ping_sent_at(shell_sess))
+            .is_some_and(|sent_at| {
+                now.as_nanos().saturating_sub(sent_at.as_nanos())
+                    >= self.shell_unresponsive_timeout_ns
+            });
         if timed_out && !self.shell_ping_timed_out {
             self.shell_ping_timed_out = true;
             let _ = self.set_shell_health(ShellHealth::Unresponsive);
@@ -1036,7 +1073,7 @@ impl<P: WindowPolicy> ServerCore<P> {
         let mut decisions = Vec::new();
         self.policy.handle(
             PolicyEvent::GlobalKey {
-                usage: self.switch_key,
+                usage: DEFAULT_SWITCH_KEY,
                 kind: PolicyGlobalKey::Switch,
                 time: now,
             },
@@ -3214,17 +3251,23 @@ impl<P: WindowPolicy> ServerCore<P> {
         }
     }
 
-    /// Enqueues a `Session.Ping` on `session` stamped at [`MonoTime::ZERO`].
+    /// Enqueues an untimed legacy `Session.Ping` on `session` stamped at
+    /// [`MonoTime::ZERO`].
     pub fn send_ping(&mut self, session: ServerSessionId) -> bool {
-        self.send_ping_at(session, MonoTime::ZERO)
+        self.send_ping_inner(session, MonoTime::ZERO, false)
     }
 
-    /// Enqueues a `Session.Ping` on `session`, recording `now` as its send timestamp.
+    /// Enqueues a timed `Session.Ping` on `session`, recording `now` as its
+    /// send timestamp for liveness timeout evaluation.
     ///
     /// Returns `false` without advancing `next_ping_serial` or enqueuing an event
     /// when `session` is unknown, closed, not yet established, already holds `C_E`
     /// unacknowledged pings, or its ordinary outbound queue is full or in overflow.
     pub fn send_ping_at(&mut self, session: ServerSessionId, now: MonoTime) -> bool {
+        self.send_ping_inner(session, now, true)
+    }
+
+    fn send_ping_inner(&mut self, session: ServerSessionId, now: MonoTime, timed: bool) -> bool {
         let Some(sess) = self.sessions.get_mut(&session) else {
             return false;
         };
@@ -3240,6 +3283,7 @@ impl<P: WindowPolicy> ServerCore<P> {
             sess.pending_pings.push_back(PendingPing {
                 serial,
                 sent_at: now,
+                timed,
             });
             true
         } else {
@@ -3392,7 +3436,7 @@ impl<P: WindowPolicy> ServerCore<P> {
                     return ReservedRecordOutcome::Handled;
                 }
                 kosmo_focus::Output::GlobalKey { usage, state } => {
-                    if usage == self.check_key {
+                    if usage == DEFAULT_CHECK_KEY {
                         let held = state == KeyState::Press;
                         self.set_check_key_held(held);
                         return ReservedRecordOutcome::Handled;

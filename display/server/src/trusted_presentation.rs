@@ -17,6 +17,32 @@ use std::collections::BTreeMap;
 use kosmo_compositor::FrameBuffer;
 use kosmo_indicator::{AppId, AssetKey, GlyphKey, OutputDrawPlan, ReservedRect};
 
+use crate::ports::PeerId;
+
+/// High-bit namespace tag set on fallback [`AppId`]s synthesized from raw
+/// [`PeerId`] values when no explicit server-trusted `AppId` mapping exists.
+///
+/// Leaving the low 24 bits untouched preserves the 6-digit hexadecimal fallback
+/// presentation while guaranteeing fallback IDs can never collide with or look
+/// up explicitly registered bitmaps in [`AppBitmapRegistry`].
+pub const FALLBACK_APP_ID_TAG: u64 = 1 << 63;
+
+/// Error returned when an explicit registration attempts to use an [`AppId`]
+/// carrying [`FALLBACK_APP_ID_TAG`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FallbackAppIdRejected(pub AppId);
+
+/// Returns `true` when `app` carries [`FALLBACK_APP_ID_TAG`].
+pub const fn is_fallback_app_id(app: AppId) -> bool {
+    (app.get() & FALLBACK_APP_ID_TAG) != 0
+}
+
+/// Synthesizes a namespaced fallback [`AppId`] for `peer` that is disjoint
+/// from explicitly registered application identities.
+pub const fn fallback_app_id(peer: PeerId) -> AppId {
+    AppId::new(peer.0 | FALLBACK_APP_ID_TAG)
+}
+
 const PX_HEADER_BYTES: usize = 16;
 const FORMAT_RGBA8_PREMUL: u32 = 1;
 const FG_OWNER_PREFIX_WIDTH: u32 = 32;
@@ -229,8 +255,18 @@ impl AppBitmapRegistry {
     }
 
     /// Registers or replaces the server-trusted identity bitmap for `app`.
-    pub fn register(&mut self, app: AppId, bitmap: OwnedBitmap) -> Option<OwnedBitmap> {
-        self.bitmaps.insert(app, bitmap)
+    ///
+    /// Rejects values carrying [`FALLBACK_APP_ID_TAG`] so unmapped fallback
+    /// peer identities can never resolve to a registered stand-in bitmap.
+    pub fn register(
+        &mut self,
+        app: AppId,
+        bitmap: OwnedBitmap,
+    ) -> Result<Option<OwnedBitmap>, FallbackAppIdRejected> {
+        if is_fallback_app_id(app) {
+            return Err(FallbackAppIdRejected(app));
+        }
+        Ok(self.bitmaps.insert(app, bitmap))
     }
 
     /// Removes the registered bitmap for `app`, if present.
@@ -239,7 +275,13 @@ impl AppBitmapRegistry {
     }
 
     /// Looks up the registered bitmap for `app`, if any.
+    ///
+    /// Fallback IDs carrying [`FALLBACK_APP_ID_TAG`] never match registered
+    /// entries.
     pub fn get(&self, app: AppId) -> Option<BitmapRef<'_>> {
+        if is_fallback_app_id(app) {
+            return None;
+        }
         self.bitmaps.get(&app).map(OwnedBitmap::as_ref)
     }
 
@@ -476,11 +518,12 @@ fn tile_clipped_bitmap(
     if bitmap.width == 0 || bitmap.height == 0 {
         return 0;
     }
+    debug_assert!(clip.y0 >= origin_y && clip.x0 >= origin_x);
     let mut written = 0_usize;
     for y in clip.y0..clip.y1 {
-        let sy = (y - origin_y) % bitmap.height;
+        let sy = y.saturating_sub(origin_y) % bitmap.height;
         for x in clip.x0..clip.x1 {
-            let sx = (x - origin_x) % bitmap.width;
+            let sx = x.saturating_sub(origin_x) % bitmap.width;
             write_fb_pixel(target, x, y, bitmap.pixel(sx, sy));
             written = written.saturating_add(1);
         }
@@ -512,11 +555,12 @@ fn blit_clipped_bitmap(
     if x0 >= x1 || y0 >= y1 {
         return 0;
     }
+    debug_assert!(y0 >= origin_y && x0 >= origin_x);
     let mut written = 0_usize;
     for y in y0..y1 {
-        let sy = y - origin_y;
+        let sy = y.saturating_sub(origin_y);
         for x in x0..x1 {
-            let sx = x - origin_x;
+            let sx = x.saturating_sub(origin_x);
             write_fb_pixel(target, x, y, bitmap.pixel(sx, sy));
             written = written.saturating_add(1);
         }
@@ -830,10 +874,25 @@ mod tests {
             }
         }
 
+        // Fallback-tagged IDs are rejected from explicit registration and never resolve in registry.
+        let tagged = fallback_app_id(PeerId(app.get()));
+        let rejected_bmp =
+            OwnedBitmap::from_rgba(80, 24, [0x44_u8, 0x55, 0x66, 0xFF].repeat(80 * 24)).unwrap();
+        assert_eq!(
+            presentation
+                .app_bitmaps_mut()
+                .register(tagged, rejected_bmp),
+            Err(FallbackAppIdRejected(tagged))
+        );
+        assert!(presentation.app_bitmaps().get(tagged).is_none());
+
         // Register a server-trusted stand-in bitmap for `app` and confirm it overrides fallback.
         let custom_px = [0x11_u8, 0x88, 0xCC, 0xFF];
         let custom_bmp = OwnedBitmap::from_rgba(80, 24, custom_px.repeat(80 * 24)).unwrap();
-        presentation.app_bitmaps_mut().register(app, custom_bmp);
+        assert_eq!(
+            presentation.app_bitmaps_mut().register(app, custom_bmp),
+            Ok(None)
+        );
 
         let mut fb_custom = FrameBuffer::new_opaque_black(320, 48).unwrap();
         presentation.render_output(&plan, &mut fb_custom);

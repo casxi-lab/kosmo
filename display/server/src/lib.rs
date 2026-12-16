@@ -49,6 +49,7 @@ pub use session::{
     ServerSessionId, SessionState,
 };
 pub use trusted_presentation::{
-    AppBitmapRegistry, BitmapRef, BlitReport, OwnedBitmap, TrustedAssetError, TrustedAssets,
-    TrustedPresentation, blit_output_plan,
+    AppBitmapRegistry, BitmapRef, BlitReport, FALLBACK_APP_ID_TAG, FallbackAppIdRejected,
+    OwnedBitmap, TrustedAssetError, TrustedAssets, TrustedPresentation, blit_output_plan,
+    fallback_app_id, is_fallback_app_id,
 };

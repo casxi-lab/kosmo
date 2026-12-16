@@ -63,6 +63,7 @@ struct InFlightFrame {
     deadline: MonoTime,
     next_deadline: MonoTime,
     damage: Damage,
+    options: ComposeOptions,
     rect_idx: usize,
     y_off: u32,
     x_off: u32,
@@ -175,10 +176,17 @@ impl OutputFrameState {
         Ok(())
     }
 
-    /// Latches pending damage into an in-flight frame at `now` if pending
-    /// damage is non-empty, no frame is in progress and no device commit is
-    /// pending (Rules 1 and 2).
+    /// Latches pending damage into an in-flight frame at `now` with default
+    /// [`ComposeOptions`] if pending damage is non-empty, no frame is in
+    /// progress and no device commit is pending (Rules 1 and 2).
     pub fn latch(&mut self, now: MonoTime) -> bool {
+        self.latch_with_options(now, ComposeOptions::default())
+    }
+
+    /// Latches pending damage and frame-wide [`ComposeOptions`] into an
+    /// in-flight frame at `now` so every slice of the frame uses identical
+    /// composition options (Rules 1 and 2).
+    pub fn latch_with_options(&mut self, now: MonoTime, options: ComposeOptions) -> bool {
         if self.pending_damage.is_empty() || self.in_flight.is_some() || self.device_commit_pending
         {
             return false;
@@ -191,6 +199,7 @@ impl OutputFrameState {
             deadline,
             next_deadline: deadline,
             damage,
+            options,
             rect_idx: 0,
             y_off: 0,
             x_off: 0,
@@ -200,29 +209,14 @@ impl OutputFrameState {
     }
 
     /// Advances the in-flight frame by at most [`SLICE_PX`] pixels at caller
-    /// time `now`, composing directly into `target` (Rule 3) with default
-    /// [`ComposeOptions`].
+    /// time `now`, composing directly into `target` (Rule 3) using the
+    /// [`ComposeOptions`] sampled when the frame was latched.
     pub fn step_slice(
         &mut self,
         now: MonoTime,
         scene: &[Placed],
         copies: &PrivateCopies,
         bg: [u8; 4],
-        target: &mut FrameBuffer,
-    ) -> Result<SliceOutcome, ComposeError> {
-        self.step_slice_with_options(now, scene, copies, bg, ComposeOptions::default(), target)
-    }
-
-    /// Advances the in-flight frame by at most [`SLICE_PX`] pixels at caller
-    /// time `now`, composing directly into `target` with explicit
-    /// [`ComposeOptions`].
-    pub fn step_slice_with_options(
-        &mut self,
-        now: MonoTime,
-        scene: &[Placed],
-        copies: &PrivateCopies,
-        bg: [u8; 4],
-        options: ComposeOptions,
         target: &mut FrameBuffer,
     ) -> Result<SliceOutcome, ComposeError> {
         #[cfg(feature = "call-probes")]
@@ -244,7 +238,7 @@ impl OutputFrameState {
             frame.next_deadline = MonoTime::from_nanos(u64::try_from(next).unwrap_or(u64::MAX));
         }
 
-        let resolved = resolve_scene(scene, copies, options);
+        let resolved = resolve_scene(scene, copies, frame.options);
         let rects = frame.damage.rects();
         let mut budget = SLICE_PX;
         let mut pixels_composed = 0_u32;

@@ -28,8 +28,12 @@ fn valid_tree() -> Tree {
         golden::digest(&license)
     );
 
+    let custom = render_custom_assets();
     for (idx, spec) in SPECS.iter().enumerate() {
-        let bytes = fake_px(*spec, (idx as u8).wrapping_add(1));
+        let bytes = custom
+            .get(spec.file)
+            .cloned()
+            .unwrap_or_else(|| fake_px(*spec, (idx as u8).wrapping_add(1)));
         let sha = golden::digest(&bytes);
         manifest.push_str(&format!(
             "\n[[asset]]\n\
@@ -126,9 +130,9 @@ fn valid_trusted_assets_pass_and_tampering_is_reported() {
     let tree = valid_tree();
     assert_eq!(problems(&tree), (Vec::new(), 27));
 
-    // Flip one pixel byte in glyph-0.px.
+    // Flip one pixel byte in a text-rendered label asset (caught by MANIFEST SHA-256).
     let mut tampered = valid_tree();
-    let target = format!("{DIR}/glyph-0.px");
+    let target = format!("{DIR}/status-unknown.px");
     let Entry::File(mut bytes) = tampered.entry(&target).unwrap().clone() else {
         panic!("expected file");
     };
@@ -139,6 +143,29 @@ fn valid_trusted_assets_pass_and_tampering_is_reported() {
     assert_eq!(found.len(), 1, "{found:?}");
     assert!(
         found[0].starts_with(&format!("{target}: SHA-256 ")),
+        "{found:?}"
+    );
+
+    // Forge both a custom bitmap and its MANIFEST SHA-256 together: in-memory generator check catches it.
+    let mut forged_custom = valid_tree();
+    let glyph_target = format!("{DIR}/glyph-0.px");
+    let Entry::File(mut glyph_bytes) = forged_custom.entry(&glyph_target).unwrap().clone() else {
+        panic!("expected file");
+    };
+    let old_sha = golden::digest(&glyph_bytes);
+    glyph_bytes[PX_HEADER_BYTES] ^= 0xFF;
+    let new_sha = golden::digest(&glyph_bytes);
+    forged_custom.insert(&glyph_target, Entry::File(glyph_bytes));
+    let manifest_text = forged_custom
+        .text(MANIFEST_PATH)
+        .unwrap()
+        .replace(&old_sha, &new_sha);
+    forged_custom.insert(MANIFEST_PATH, Entry::File(manifest_text.into_bytes()));
+    let (found, count) = problems(&forged_custom);
+    assert_eq!(count, 27);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0].contains("bytes differ from in-memory"),
         "{found:?}"
     );
 

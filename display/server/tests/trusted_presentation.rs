@@ -4,17 +4,19 @@
 pub mod support;
 
 use kosmo_compositor::FrameBuffer;
+use kosmo_focus::{ReservedKey, ReservedKind};
 use kosmo_indicator::{
     AppId, AssetKey, OutputKey as IndicatorOutputKey, PolicyState, PolicyUpdate, ShellHealth,
 };
 use kosmo_proto::{
-    Direction, Event, InterfaceId, Message, ObjectId, ReplyStatus, Request, SessionRole,
+    CallError, Direction, Event, InterfaceId, Message, ObjectId, ReplyStatus, Request, SessionRole,
     ShellLayer, ShellRequest, decode_with_interface,
 };
 use kosmo_server::{
     DEFAULT_CHECK_KEY, DEFAULT_SHELL_UNRESPONSIVE_TIMEOUT_NS, DEFAULT_STOP_KEY, DEFAULT_SWITCH_KEY,
-    DEFAULT_TRUSTED_BAR_HEIGHT, OwnedBitmap, PeerId, PolicyDecision, PolicyEvent, PolicyTable,
-    ServerLoop, ServerLoopConfig, StopRequest, StopScope, WindowPolicy,
+    DEFAULT_TRUSTED_BAR_HEIGHT, FallbackAppIdRejected, OwnedBitmap, PeerId, PolicyDecision,
+    PolicyEvent, PolicyTable, ServerLoop, ServerLoopConfig, StopRequest, StopScope, WindowPolicy,
+    fallback_app_id,
 };
 use kosmo_types::{HidUsage, KeyState, MonoTime};
 use kosmo_wm::FullscreenPolicy;
@@ -86,9 +88,32 @@ fn collect_keyboard_keys(host: &mut MockHost, conn: kosmo_server::ConnId) -> Vec
 
 #[test]
 fn check_key_dispatches_only_to_indicator_without_policy_or_client_leak() {
+    let default_cfg = ServerLoopConfig::default();
+    assert!(
+        default_cfg.reserved_keys.contains(&ReservedKey {
+            usage: DEFAULT_STOP_KEY,
+            kind: ReservedKind::Stop,
+        }),
+        "default reserved keys must register Stop key (F12)"
+    );
+    assert!(
+        default_cfg.reserved_keys.contains(&ReservedKey {
+            usage: DEFAULT_CHECK_KEY,
+            kind: ReservedKind::System,
+        }),
+        "default reserved keys must register verification key (F11) as System"
+    );
+    assert!(
+        default_cfg.reserved_keys.contains(&ReservedKey {
+            usage: DEFAULT_SWITCH_KEY,
+            kind: ReservedKind::System,
+        }),
+        "default reserved keys must register switch key (F10) as System"
+    );
+
     let app_peer = PeerId(0x0012_34AB);
     let shell_peer = PeerId(2);
-    let mut cfg = ServerLoopConfig::default().with_trusted_bar_height(BAR_H);
+    let mut cfg = default_cfg.with_trusted_bar_height(BAR_H);
     cfg.base_config.output_width = WIDTH;
     cfg.base_config.output_height = HEIGHT;
     let pt = PolicyTable::new(cfg.base_config.quotas)
@@ -156,19 +181,22 @@ fn check_key_dispatches_only_to_indicator_without_policy_or_client_leak() {
     server.run_until_idle(&mut host, 256);
     let (shell_replies, _) = host.transport.drain_replies_and_events(shell_conn);
     assert_eq!(shell_replies.len(), 2);
-    for raw in shell_replies {
-        let ev = decode_evt(&raw, InterfaceId::Session);
-        assert!(
-            matches!(
-                ev,
-                Event::Reply {
-                    status: ReplyStatus::Error(_),
-                    ..
-                }
-            ),
-            "expected rejection for trusted/overlapping placement, got {ev:?}"
-        );
-    }
+    assert_eq!(
+        decode_evt(&shell_replies[0], InterfaceId::Session),
+        Event::Reply {
+            status: ReplyStatus::Error(CallError::PermissionDenied),
+            detail: u32::from(InterfaceId::ShellSurface.number()),
+        },
+        "ShellLayer::Trusted placement must fail with PermissionDenied"
+    );
+    assert_eq!(
+        decode_evt(&shell_replies[1], InterfaceId::Session),
+        Event::Reply {
+            status: ReplyStatus::Error(CallError::InvalidArgument),
+            detail: 0,
+        },
+        "overlapping reserved-strip placement must fail with InvalidArgument"
+    );
 
     let (_, before_px) = host.committed_pixels();
     let gen_before = server.core().focus_generation();
@@ -184,13 +212,21 @@ fn check_key_dispatches_only_to_indicator_without_policy_or_client_leak() {
     assert!(server.core().trusted_state().check_key_held);
     assert_eq!(
         server.core().trusted_state().foreground_app,
-        Some(AppId::new(0x0012_34AB))
+        Some(fallback_app_id(app_peer))
     );
     assert_eq!(server.core().policy().global_key_events.len(), 0);
     assert_eq!(server.core().focus_generation(), gen_before);
     assert_eq!(server.core().focus_holder(), holder_before);
     assert_eq!(server.core().focus().foreground(), fg_before);
     assert!(collect_keyboard_keys(&mut host, app_conn).is_empty());
+
+    // Positive control: a normal key injected right after F11 Press DOES reach app_conn.
+    let key_a = HidUsage::new(0x07, 0x04);
+    let t_key_a = MonoTime::from_nanos(t_press.as_nanos() + 1_000_000);
+    host.set_now(t_key_a);
+    host.inject_key(key_a, KeyState::Press, t_key_a);
+    server.run_until_idle(&mut host, 256);
+    assert_eq!(collect_keyboard_keys(&mut host, app_conn), vec![key_a]);
 
     let (_, revealed_px) = host.committed_pixels();
     assert_ne!(
@@ -199,16 +235,38 @@ fn check_key_dispatches_only_to_indicator_without_policy_or_client_leak() {
         "holding F11 must reveal foreground identity in the reserved bar"
     );
 
-    // Server-registered stand-in bitmap overrides the hex fallback when present.
+    // Namespace isolation negative case: fallback-tagged AppIds are rejected from explicit
+    // registration, and an unmapped peer whose PeerId.0 matches an explicitly registered AppId
+    // MUST still render the hex fallback rather than the registered stand-in bitmap.
+    let tagged_id = fallback_app_id(app_peer);
     let custom_color = [0x33_u8, 0x99, 0xCC, 0xFF];
+    let rejected_bmp = OwnedBitmap::from_rgba(80, 24, custom_color.repeat(80 * 24)).expect("bmp");
+    assert_eq!(
+        server
+            .core_mut()
+            .trusted_presentation_mut()
+            .app_bitmaps_mut()
+            .register(tagged_id, rejected_bmp),
+        Err(FallbackAppIdRejected(tagged_id))
+    );
+    assert_eq!(
+        server.core_mut().set_peer_app_id(app_peer, tagged_id),
+        Err(FallbackAppIdRejected(tagged_id))
+    );
+
+    let explicit_id = AppId::new(0x0012_34AB);
     let bmp = OwnedBitmap::from_rgba(80, 24, custom_color.repeat(80 * 24)).expect("bitmap");
-    server
-        .core_mut()
-        .trusted_presentation_mut()
-        .app_bitmaps_mut()
-        .register(AppId::new(0x0012_34AB), bmp);
-    // Trigger redraw by toggling release -> press.
-    let t_rel = MonoTime::from_nanos(t_press.as_nanos() + 5_000_000);
+    assert_eq!(
+        server
+            .core_mut()
+            .trusted_presentation_mut()
+            .app_bitmaps_mut()
+            .register(explicit_id, bmp),
+        Ok(None)
+    );
+
+    // Release F11 -> hides reveal, zero policy/client leaks; positive control key still reaches app.
+    let t_rel = MonoTime::from_nanos(t_key_a.as_nanos() + 5_000_000);
     host.set_now(t_rel);
     host.inject_key(DEFAULT_CHECK_KEY, KeyState::Release, t_rel);
     server.run_until_idle(&mut host, 256);
@@ -217,6 +275,13 @@ fn check_key_dispatches_only_to_indicator_without_policy_or_client_leak() {
     assert_eq!(server.core().focus_generation(), gen_before);
     assert!(collect_keyboard_keys(&mut host, app_conn).is_empty());
 
+    let key_b = HidUsage::new(0x07, 0x05);
+    let t_key_b = MonoTime::from_nanos(t_rel.as_nanos() + 1_000_000);
+    host.set_now(t_key_b);
+    host.inject_key(key_b, KeyState::Press, t_key_b);
+    server.run_until_idle(&mut host, 256);
+    assert_eq!(collect_keyboard_keys(&mut host, app_conn), vec![key_b]);
+
     let (_, hidden_px) = host.committed_pixels();
     assert_eq!(
         strip_bytes(&hidden_px, WIDTH, BAR_H),
@@ -224,9 +289,24 @@ fn check_key_dispatches_only_to_indicator_without_policy_or_client_leak() {
         "releasing F11 must hide foreground identity"
     );
 
-    let t_press2 = MonoTime::from_nanos(t_rel.as_nanos() + 5_000_000);
-    host.set_now(t_press2);
-    host.inject_key(DEFAULT_CHECK_KEY, KeyState::Press, t_press2);
+    // Re-press F11 while app_peer is STILL unmapped: must render hex fallback, NOT custom_color.
+    let t_unmapped_press = MonoTime::from_nanos(t_key_b.as_nanos() + 5_000_000);
+    host.set_now(t_unmapped_press);
+    host.inject_key(DEFAULT_CHECK_KEY, KeyState::Press, t_unmapped_press);
+    server.run_until_idle(&mut host, 256);
+    let (_, unmapped_reveal_px) = host.committed_pixels();
+    assert_eq!(
+        strip_bytes(&unmapped_reveal_px, WIDTH, BAR_H),
+        strip_bytes(&revealed_px, WIDTH, BAR_H),
+        "unmapped peer must render hex fallback even when an explicit AppId with matching low bits is registered"
+    );
+    assert_ne!(pixel_at(&unmapped_reveal_px, WIDTH, 240, 0), custom_color);
+
+    // Explicitly associate app_peer with explicit_id -> now stand-in bitmap overrides hex fallback.
+    server
+        .core_mut()
+        .set_peer_app_id(app_peer, explicit_id)
+        .expect("explicit app id");
     server.run_until_idle(&mut host, 256);
     let (_, custom_px) = host.committed_pixels();
     assert_eq!(pixel_at(&custom_px, WIDTH, 240, 0), custom_color);
@@ -334,6 +414,26 @@ fn policy_disconnect_from_normal_or_restricted_fails_closed_to_unknown() {
     let (_, disc_from_restricted_px) = host.committed_pixels();
     assert_eq!(
         strip_bytes(&disc_from_restricted_px, WIDTH, BAR_H),
+        strip_bytes(&initial_unknown_px, WIDTH, BAR_H)
+    );
+
+    // Rejected policy update while Normal must also fail closed to Unknown.
+    server
+        .core_mut()
+        .update_policy(PolicyUpdate::Normal)
+        .expect("Normal");
+    server.run_until_idle(&mut host, 256);
+    assert_eq!(server.core().trusted_state().policy, PolicyState::Normal);
+    let rejected = server.core_mut().update_policy(PolicyUpdate::Restricted {
+        short_code: b"bad!".to_vec(),
+        elapsed_s: 1,
+    });
+    assert!(rejected.is_err(), "invalid short_code must be rejected");
+    server.run_until_idle(&mut host, 256);
+    assert_eq!(server.core().trusted_state().policy, PolicyState::Unknown);
+    let (_, rejected_unknown_px) = host.committed_pixels();
+    assert_eq!(
+        strip_bytes(&rejected_unknown_px, WIDTH, BAR_H),
         strip_bytes(&initial_unknown_px, WIDTH, BAR_H)
     );
 }
@@ -456,10 +556,18 @@ fn stuck_shell_switch_via_f10_and_degraded_control_cycles_apps_and_routes_keys()
     let _ = host.transport.drain_replies_and_events(app1_conn);
     let _ = host.transport.drain_replies_and_events(app2_conn);
 
-    // App 2 is currently foreground.
+    // App 2 is currently foreground; while shell is healthy, degraded switch is rejected.
     assert_eq!(
         server.core().trusted_state().foreground_app,
-        Some(AppId::new(app2_peer.0))
+        Some(fallback_app_id(app2_peer))
+    );
+    let gen_healthy = server.core().focus_generation();
+    assert_eq!(server.core().shell_health(), ShellHealth::Healthy);
+    assert!(!server.trigger_degraded_switch(&mut host));
+    assert_eq!(server.core().focus_generation(), gen_healthy);
+    assert_eq!(
+        server.core().trusted_state().foreground_app,
+        Some(fallback_app_id(app2_peer))
     );
 
     // Freeze shell until ShellHealth::Unresponsive.
@@ -491,7 +599,7 @@ fn stuck_shell_switch_via_f10_and_degraded_control_cycles_apps_and_routes_keys()
     assert!(gen1 > gen0, "F10 switch must increment FocusGen");
     assert_eq!(
         server.core().trusted_state().foreground_app,
-        Some(AppId::new(app1_peer.0))
+        Some(fallback_app_id(app1_peer))
     );
     let _ = host.transport.drain_replies_and_events(app1_conn);
     let _ = host.transport.drain_replies_and_events(app2_conn);
@@ -512,7 +620,7 @@ fn stuck_shell_switch_via_f10_and_degraded_control_cycles_apps_and_routes_keys()
     assert!(gen2 > gen1, "degraded switch must increment FocusGen");
     assert_eq!(
         server.core().trusted_state().foreground_app,
-        Some(AppId::new(app2_peer.0))
+        Some(fallback_app_id(app2_peer))
     );
     let _ = host.transport.drain_replies_and_events(app1_conn);
     let _ = host.transport.drain_replies_and_events(app2_conn);
@@ -675,4 +783,157 @@ fn untrusted_shell_bar_dims_in_compositor_with_zero_trusted_writes_outside_reser
         recovered_px, healthy_px,
         "recovering shell health must restore both reserved bar and Layer::Shell byte-for-byte"
     );
+}
+
+#[test]
+fn legacy_untimed_send_ping_does_not_trigger_false_positive_shell_degradation() {
+    let shell_peer = PeerId(2);
+    let (mut server, mut host) =
+        make_server(WIDTH, HEIGHT, BAR_H, &[(shell_peer, SessionRole::SHELL)]);
+    let _shell = connect_shell(
+        &mut server,
+        &mut host,
+        shell_peer,
+        WIDTH,
+        BAR_H,
+        solid(WIDTH, BAR_H, [0xCC, 0xD4, 0xE0, 0xFF]),
+    );
+    let shell_sess = server
+        .core()
+        .active_shell_session()
+        .expect("active shell session");
+    assert!(server.core_mut().send_ping(shell_sess));
+
+    let far_future =
+        MonoTime::from_nanos(host.now.as_nanos() + DEFAULT_SHELL_UNRESPONSIVE_TIMEOUT_NS * 10);
+    host.set_now(far_future);
+    server.run_until_idle(&mut host, 256);
+    assert_eq!(server.core().shell_health(), ShellHealth::Healthy);
+}
+
+#[test]
+fn periodic_shell_ping_detects_stuck_shell_and_restores_without_manual_ping() {
+    let app_peer = PeerId(1);
+    let shell_peer = PeerId(2);
+    let shell_color = [0xCC_u8, 0xD4, 0xE0, 0xFF];
+    let app_color = [0x28_u8, 0x48, 0x68, 0xFF];
+    let ping_interval_ns = 1_000_000_000_u64;
+
+    let mut cfg = ServerLoopConfig::default()
+        .with_trusted_bar_height(BAR_H)
+        .with_shell_ping_interval_ns(ping_interval_ns);
+    cfg.base_config.output_width = WIDTH;
+    cfg.base_config.output_height = HEIGHT;
+    let pt = PolicyTable::new(cfg.base_config.quotas)
+        .with_peer(app_peer, SessionRole::APPLICATION, None)
+        .with_peer(shell_peer, SessionRole::SHELL, None);
+    let mut host = MockHost::new(WIDTH, HEIGHT);
+    let policy = FullscreenPolicy::new(WIDTH, HEIGHT).with_trusted_reserved_height(BAR_H);
+    let mut server = ServerLoop::new(cfg, pt, policy, &mut host).expect("ServerLoop::new");
+    server
+        .core_mut()
+        .update_policy(PolicyUpdate::Normal)
+        .expect("Normal");
+
+    let shell_conn = connect_shell(
+        &mut server,
+        &mut host,
+        shell_peer,
+        WIDTH,
+        BAR_H,
+        solid(WIDTH, BAR_H, shell_color),
+    );
+    let _app = connect_app(
+        &mut server,
+        &mut host,
+        app_peer,
+        WIDTH,
+        HEIGHT - BAR_H * 2,
+        solid(WIDTH, HEIGHT - BAR_H * 2, app_color),
+    );
+    let (_, healthy_px) = host.committed_pixels();
+    let _ = host.transport.drain_replies_and_events(shell_conn);
+
+    // Next deadline is scheduled for the first periodic liveness probe.
+    let first_due = server
+        .next_deadline(host.now)
+        .expect("scheduled periodic ping deadline");
+    assert_eq!(first_due.as_nanos(), host.now.as_nanos() + ping_interval_ns);
+
+    // Advance virtual clock by ping_interval_ns -> server automatically emits first Ping.
+    host.set_now(first_due);
+    server.run_until_idle(&mut host, 256);
+    let (_, events1) = host.transport.drain_replies_and_events(shell_conn);
+    let serial1 = events1
+        .iter()
+        .find_map(|raw| {
+            match decode_with_interface(raw, InterfaceId::Session, 1, Direction::Event).ok()? {
+                (_, Message::Event(Event::Ping { serial })) => Some(serial),
+                _ => None,
+            }
+        })
+        .expect("initial automatic periodic Ping");
+
+    // Healthy shell replies with Pong -> remains Healthy and schedules next periodic probe.
+    host.transport.send_queued(
+        shell_conn,
+        encode_req(ObjectId::SESSION, Request::Pong { serial: serial1 }),
+    );
+    server.run_until_idle(&mut host, 256);
+    assert_eq!(server.core().shell_health(), ShellHealth::Healthy);
+    assert!(server.next_deadline(host.now).is_some());
+
+    // Advance virtual clock by ping_interval_ns -> server automatically sends second Ping.
+    let t_second = MonoTime::from_nanos(host.now.as_nanos() + ping_interval_ns);
+    host.set_now(t_second);
+    server.run_until_idle(&mut host, 256);
+    let (_, events2) = host.transport.drain_replies_and_events(shell_conn);
+    let serial2 = events2
+        .iter()
+        .find_map(|raw| {
+            match decode_with_interface(raw, InterfaceId::Session, 1, Direction::Event).ok()? {
+                (_, Message::Event(Event::Ping { serial })) => Some(serial),
+                _ => None,
+            }
+        })
+        .expect("second automatic periodic Ping");
+    assert_ne!(serial2, serial1);
+
+    // Shell freezes (no Pong). Advance virtual clock past timeout -> automatic Unresponsive + Tier B dim.
+    let t_timeout =
+        MonoTime::from_nanos(t_second.as_nanos() + DEFAULT_SHELL_UNRESPONSIVE_TIMEOUT_NS);
+    host.set_now(t_timeout);
+    server.run_until_idle(&mut host, 256);
+    assert_eq!(server.core().shell_health(), ShellHealth::Unresponsive);
+    let (_, degraded_px) = host.committed_pixels();
+    assert_eq!(
+        pixel_at(&degraded_px, WIDTH, 10, BAR_H + 4),
+        [0x66, 0x6A, 0x70, 0xFF]
+    );
+    assert_eq!(pixel_at(&degraded_px, WIDTH, 10, BAR_H * 2 + 4), app_color);
+    let plan = server
+        .core()
+        .indicator()
+        .draw_plan_for(IndicatorOutputKey::new(0))
+        .expect("plan");
+    assert!(
+        plan.commands
+            .iter()
+            .any(|c| c.asset == AssetKey::DegradedStop)
+    );
+    assert!(
+        plan.commands
+            .iter()
+            .any(|c| c.asset == AssetKey::DegradedSwitch)
+    );
+
+    // Shell recovers via Pong -> restores Healthy and exact pixels.
+    host.transport.send_queued(
+        shell_conn,
+        encode_req(ObjectId::SESSION, Request::Pong { serial: serial2 }),
+    );
+    server.run_until_idle(&mut host, 256);
+    assert_eq!(server.core().shell_health(), ShellHealth::Healthy);
+    let (_, recovered_px) = host.committed_pixels();
+    assert_eq!(recovered_px, healthy_px);
 }

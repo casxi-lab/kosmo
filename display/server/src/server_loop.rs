@@ -10,9 +10,7 @@ use kosmo_focus::ReservedKey;
 use kosmo_indicator::{OutputKey as IndicatorOutputKey, ShellHealth};
 use kosmo_proto::{MAX_FRAME, ServerConfig, ShellStopOutcome};
 use kosmo_scene::{OutputConfig, Rect, Size};
-use kosmo_types::{
-    BufferDesc, Damage, DamageRect, Epoch, HidUsage, MonoTime, PixelFormat, convert,
-};
+use kosmo_types::{BufferDesc, Damage, DamageRect, Epoch, MonoTime, PixelFormat, convert};
 use kosmo_wm::WindowPolicy;
 
 use crate::input::{InputPipeline, PipelineAction};
@@ -54,10 +52,11 @@ pub struct ServerLoopConfig {
     pub bg_color: [u8; 4],
     /// Height in pixels of the server-reserved top trusted presentation bar (`0` disables).
     pub trusted_bar_height: u32,
-    /// Physical HID usage routed as the server-reserved foreground verification key.
-    pub check_key: HidUsage,
     /// Virtual-clock ping timeout for detecting an unresponsive graphical shell.
     pub shell_unresponsive_timeout_ns: u64,
+    /// Virtual-clock interval for periodic server `Session.Ping` liveness probes
+    /// sent to the active graphical shell (`0` disables automatic periodic pings).
+    pub shell_ping_interval_ns: u64,
 }
 
 impl ServerLoopConfig {
@@ -68,16 +67,17 @@ impl ServerLoopConfig {
         self
     }
 
-    /// Sets the physical HID usage treated as the verification key.
-    pub const fn with_check_key(mut self, usage: HidUsage) -> Self {
-        self.check_key = usage;
-        self
-    }
-
     /// Sets the virtual-clock timeout after which an unanswered shell ping marks
     /// the graphical shell unresponsive.
     pub const fn with_shell_unresponsive_timeout_ns(mut self, timeout_ns: u64) -> Self {
         self.shell_unresponsive_timeout_ns = timeout_ns;
+        self
+    }
+
+    /// Enables periodic server `Session.Ping` probes to the active graphical
+    /// shell every `interval_ns` nanoseconds (`0` disables automatic probing).
+    pub const fn with_shell_ping_interval_ns(mut self, interval_ns: u64) -> Self {
+        self.shell_ping_interval_ns = interval_ns;
         self
     }
 }
@@ -105,8 +105,8 @@ impl Default for ServerLoopConfig {
             input_settings: InputSettings::default(),
             bg_color: DEFAULT_BG,
             trusted_bar_height: 0,
-            check_key: DEFAULT_CHECK_KEY,
             shell_unresponsive_timeout_ns: DEFAULT_SHELL_UNRESPONSIVE_TIMEOUT_NS,
+            shell_ping_interval_ns: 0,
         }
     }
 }
@@ -259,6 +259,7 @@ pub struct ServerLoop<P: WindowPolicy, M> {
     output_rr_cursor: usize,
     active_copy: Option<LatchedCopyJob>,
     pending_reclaim: Vec<ServerSessionId>,
+    last_shell_ping_sent: Option<(ServerSessionId, MonoTime)>,
 }
 
 impl<P: WindowPolicy, M> ServerLoop<P, M> {
@@ -395,7 +396,6 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
             policy_table,
             policy,
         )?;
-        core.set_check_key(config.check_key);
         core.set_shell_unresponsive_timeout_ns(config.shell_unresponsive_timeout_ns);
 
         Ok(Self {
@@ -414,6 +414,7 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
             output_rr_cursor: 0,
             active_copy: None,
             pending_reclaim: Vec::new(),
+            last_shell_ping_sent: None,
         })
     }
 
@@ -596,7 +597,8 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
         dev.set_power(out.output_id, power)
     }
 
-    /// Earliest scheduled deadline across input timers and active `!vblank` frame budgets.
+    /// Earliest scheduled deadline across input timers, active `!vblank` frame
+    /// budgets, and configured periodic shell liveness probes.
     pub fn next_deadline(&self, now: MonoTime) -> Option<MonoTime> {
         let input_due = self.input.next_timer_deadline();
         let frame_due = self
@@ -612,12 +614,36 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
             })
             .filter_map(|o| o.next_frame_due.filter(|&due| due > now))
             .min();
-        match (input_due, frame_due) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (Some(a), None) => Some(a),
-            (None, Some(b)) => Some(b),
-            (None, None) => None,
-        }
+        let shell_ping_due = if self.config.shell_ping_interval_ns > 0 {
+            self.core
+                .active_shell_session()
+                .filter(|&sess| self.core.is_session_established(sess))
+                .and_then(|shell_sess| {
+                    if let Some(sent_at) = self.core.oldest_timed_ping_sent_at(shell_sess) {
+                        if self.core.shell_health() == ShellHealth::Healthy {
+                            let due = sent_at
+                                .saturating_add_nanos(self.core.shell_unresponsive_timeout_ns());
+                            (due > now).then_some(due)
+                        } else {
+                            None
+                        }
+                    } else {
+                        self.last_shell_ping_sent
+                            .filter(|&(sess, _)| sess == shell_sess)
+                            .and_then(|(_, last_at)| {
+                                let due = last_at
+                                    .saturating_add_nanos(self.config.shell_ping_interval_ns);
+                                (due > now).then_some(due)
+                            })
+                    }
+                })
+        } else {
+            None
+        };
+        [input_due, frame_due, shell_ping_due]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     /// Runs [`Self::step_round`] until a round reports `did_work == false` or `max_rounds` is reached.
@@ -648,7 +674,9 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
         // Priority 2: accept/end connections, flush outbound, round-robin client requests.
         self.run_priority_2(host, &mut report);
 
-        // Update graphical shell liveness against the virtual clock before compositing.
+        // Emit periodic liveness ping to the active graphical shell when configured,
+        // then evaluate shell health against the virtual clock before compositing.
+        self.maybe_send_periodic_shell_ping(host, &mut report);
         let _ = self.core.refresh_shell_health(host.now());
 
         // Priority 3: at most 1 copy slice OR 1 composite slice.
@@ -659,6 +687,63 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
         self.drop_pending_memories(host.transport_mut());
 
         report
+    }
+
+    fn maybe_send_periodic_shell_ping<H>(&mut self, host: &mut H, report: &mut RoundReport)
+    where
+        H: ServerHost<Transport: SessionTransport<Memory = M>>,
+    {
+        let interval = self.config.shell_ping_interval_ns;
+        if interval == 0 {
+            return;
+        }
+        let Some(shell_sess) = self.core.active_shell_session() else {
+            self.last_shell_ping_sent = None;
+            return;
+        };
+        if !self.core.is_session_established(shell_sess) {
+            return;
+        }
+        if self
+            .last_shell_ping_sent
+            .is_some_and(|(sess, _)| sess != shell_sess)
+        {
+            self.last_shell_ping_sent = None;
+        }
+        if self.core.oldest_timed_ping_sent_at(shell_sess).is_some() {
+            return;
+        }
+        let now = host.now();
+        let Some((_, last_at)) = self.last_shell_ping_sent else {
+            // Anchor the periodic probe clock when an established shell session is first observed.
+            self.last_shell_ping_sent = Some((shell_sess, now));
+            return;
+        };
+        if now.as_nanos().saturating_sub(last_at.as_nanos()) < interval {
+            return;
+        }
+        if !self.core.send_ping_at(shell_sess, now) {
+            return;
+        }
+        self.last_shell_ping_sent = Some((shell_sess, now));
+        report.did_work = true;
+        if let Some(&conn) = self.session_to_conn.get(&shell_sess) {
+            let prev_gen = self.core.focus_generation();
+            let dead = self.flush_session_outbound(shell_sess, conn, host.transport_mut());
+            if dead {
+                self.core.close_session(shell_sess);
+                self.abort_active_copy_for(shell_sess);
+                self.pending_reclaim.push(shell_sess);
+                host.transport_mut().close(conn);
+                self.connections.remove(&conn);
+                self.session_to_conn.remove(&shell_sess);
+                self.drop_pending_memories(host.transport_mut());
+                if self.core.focus_generation() != prev_gen {
+                    self.input.on_focus_changed();
+                }
+                self.last_shell_ping_sent = None;
+            }
+        }
     }
 
     fn drain_priority_0_and_1<H>(&mut self, host: &mut H, report: &mut RoundReport)
@@ -1505,7 +1590,11 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
             .is_some_and(|d| d.capabilities.vblank);
 
         if !out.frame_state.has_in_flight() {
-            if !out.frame_state.latch(now) {
+            let shell_degraded = self.core.shell_health() == ShellHealth::Unresponsive;
+            if !out
+                .frame_state
+                .latch_with_options(now, ComposeOptions { shell_degraded })
+            {
                 return;
             }
             if !vblank_supported {
@@ -1514,13 +1603,11 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
         }
 
         let scene: Vec<kosmo_scene::Placed> = self.core.scene().scene(out.scene_key).collect();
-        let shell_degraded = self.core.shell_health() == ShellHealth::Unresponsive;
-        let Ok(outcome) = out.frame_state.step_slice_with_options(
+        let Ok(outcome) = out.frame_state.step_slice(
             now,
             &scene,
             self.core.private_copies(),
             self.config.bg_color,
-            ComposeOptions { shell_degraded },
             &mut out.framebuffer,
         ) else {
             return;

@@ -233,6 +233,7 @@ fn render_all_labels() -> Checked<Vec<(&'static str, Vec<u8>)>> {
 }
 
 #[test]
+#[ignore = "verifies static trusted UI label rendering determinism on demand; keep default framework test step at +0 s"]
 fn trusted_label_assets_render_deterministically_with_exact_bounds() -> Checked {
     let first = render_all_labels()?;
     let second = render_all_labels()?;

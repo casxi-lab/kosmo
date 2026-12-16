@@ -5717,4 +5717,25 @@ fn display_crates_and_trusted_presentation_may_not_depend_on_text_or_render_crat
             "display/server/Cargo.toml: [dev-dependencies] sk: declares the text or rendering crate skrifa, which no crate in workspace display may depend on; trusted presentation blits only pre-generated bitmaps",
         ],
     );
+
+    // Negative case 3: target-specific dependencies and direct member path dependency.
+    let server_target_and_direct_path = problems_with(|files| {
+        append(
+            files,
+            "display/server/Cargo.toml",
+            "kosmo-render = { path = \"../../framework/render\", version = \"=0.1.0-dev.1\" }\n\
+             [target.'cfg(target_os = \"linux\")'.dependencies]\n\
+             parley = \"=0.13.0\"\n",
+        );
+    });
+    assert!(
+        server_target_and_direct_path.iter().any(|msg| msg
+            == "display/server/Cargo.toml: [dependencies] kosmo-render: declares the text or rendering crate kosmo-render, which no crate in workspace display may depend on; trusted presentation blits only pre-generated bitmaps"),
+        "{server_target_and_direct_path:?}"
+    );
+    assert!(
+        server_target_and_direct_path.iter().any(|msg| msg
+            == "display/server/Cargo.toml: [target.'cfg(target_os = \"linux\")'.dependencies] parley: declares the text or rendering crate parley, which no crate in workspace display may depend on; trusted presentation blits only pre-generated bitmaps"),
+        "{server_target_and_direct_path:?}"
+    );
 }

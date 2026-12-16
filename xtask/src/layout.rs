@@ -1405,6 +1405,11 @@ fn named_window_library<'a>(
     WINDOW_LIBRARIES.iter().copied().find(|&lib| lib == package)
 }
 
+/// Whether `workspace` is the display workspace where text/render crates are forbidden.
+fn is_display_workspace(workspace: &str) -> bool {
+    workspace == DISPLAY_WORKSPACE
+}
+
 /// The text-shaping or vector-rendering package forbidden in `display/` that a
 /// dependency entry names, if any.
 fn named_display_text_render<'a>(
@@ -1461,7 +1466,7 @@ fn declarations<'a>(
         .and_then(Value::as_table)
         .into_iter()
         .flatten();
-    let is_display = index.workspaces[workspace].0 == DISPLAY_WORKSPACE;
+    let is_display = is_display_workspace(index.workspaces[workspace].0);
     for (name, entry) in entries {
         check_entry(&manifest, kind, name, entry, problems);
         if is_krepi(name) {
@@ -1757,7 +1762,7 @@ fn check_crate<'a>(
                     "{manifest}: {kind} {dependency}: declares the window library {window_lib}, which only the nested backend {NESTED_BACKEND} may declare"
                 ));
             }
-            if repo::parent(&root.manifest) == DISPLAY_WORKSPACE
+            if is_display_workspace(repo::parent(&root.manifest))
                 && let Some(forbidden) = named_display_text_render(dependency, entry, declared)
             {
                 problems.insert(format!(
