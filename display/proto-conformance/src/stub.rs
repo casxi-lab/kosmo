@@ -900,7 +900,19 @@ impl LoopbackClient {
             InterfaceId::AppView => self.max_versions[3],
             InterfaceId::Seat => self.max_versions[4],
             InterfaceId::Keyboard => self.max_versions[5],
-            InterfaceId::ShellManager | InterfaceId::ShellSurface => 0,
+            InterfaceId::EmbeddedView
+            | InterfaceId::Pointer
+            | InterfaceId::Touch
+            | InterfaceId::TextInput
+            | InterfaceId::ImeSession
+            | InterfaceId::Popup
+            | InterfaceId::Clipboard
+            | InterfaceId::Output
+            | InterfaceId::FrameCredit
+            | InterfaceId::PresentationFeedback
+            | InterfaceId::Capture
+            | InterfaceId::ShellManager
+            | InterfaceId::ShellSurface => 0,
         }
     }
 
@@ -1156,7 +1168,18 @@ impl ClientConformance for LoopbackClient {
             }
             InterfaceId::ShellManager => Request::Shell(kosmo_proto::ShellRequest::DestroyManager),
             InterfaceId::ShellSurface => Request::Shell(kosmo_proto::ShellRequest::DestroySurface),
-            InterfaceId::Session => return None,
+            InterfaceId::Session
+            | InterfaceId::EmbeddedView
+            | InterfaceId::Pointer
+            | InterfaceId::Touch
+            | InterfaceId::TextInput
+            | InterfaceId::ImeSession
+            | InterfaceId::Popup
+            | InterfaceId::Clipboard
+            | InterfaceId::Output
+            | InterfaceId::FrameCredit
+            | InterfaceId::PresentationFeedback
+            | InterfaceId::Capture => return None,
         };
         self.mark_destroyed(object);
         self.queued_sent = self.queued_sent.saturating_add(1);
@@ -1300,7 +1323,25 @@ impl ClientConformance for LoopbackClient {
                 self.last_accepted_event = Some(decoded.event);
                 ClientOutcome::Accepted
             }
-            Event::Welcome { .. } | Event::Reply { .. } | Event::Shell(_) => ClientOutcome::Dropped,
+            Event::Welcome { .. }
+            | Event::Reply { .. }
+            | Event::SessionLost { .. }
+            | Event::AppViewConfigureV2 { .. }
+            | Event::SeatCapabilities { .. }
+            | Event::KeyboardKeyV2 { .. }
+            | Event::PopupConfigure { .. }
+            | Event::PopupDismissed
+            | Event::ClipboardOfferAvailable { .. }
+            | Event::ClipboardSnapshotData { .. }
+            | Event::OutputGeometry { .. }
+            | Event::OutputModeChanged { .. }
+            | Event::OutputRemoved { .. }
+            | Event::OutputDone { .. }
+            | Event::FrameCredit { .. }
+            | Event::PresentationPresented { .. }
+            | Event::PresentationDiscarded { .. }
+            | Event::Shell(_)
+            | Event::Reserved(_) => ClientOutcome::Dropped,
         }
     }
 

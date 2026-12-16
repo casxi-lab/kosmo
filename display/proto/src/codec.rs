@@ -1,14 +1,23 @@
-//! Zero-allocation canonical encoder and bounded decoder for the 23 core v0
-//! messages and the 11 privileged shell-extension messages.
+//! Zero-allocation canonical encoder and bounded decoder for all active core
+//! v0 messages, privileged shell-extension messages, and reserved slot skeletons.
 
 use kosmo_types::{BufferDesc, Epoch, FocusGen, KeyMeaning};
 
-use crate::bounds::{HEADER_LEN, MAX_DAMAGE, MAX_INTERFACES};
+use crate::bounds::{
+    HEADER_LEN, MAX_CLIPBOARD_BYTES, MAX_CLIPBOARD_TYPE_LEN, MAX_CLIPBOARD_TYPES, MAX_DAMAGE,
+    MAX_INTERFACES, encode_session_version, frame_limit,
+};
 use crate::error::{EncodeError, ReplyStatus, ViolationReason};
 use crate::messages::{
     DecodedEvent, DecodedRequest, Event, Message, Request, app_view_evt, app_view_req, buffer_evt,
-    buffer_req, build_key_event, keyboard_evt, keyboard_req, seat_req, session_evt, session_req,
-    surface_req, validate_key_event,
+    buffer_req, build_key_event, clipboard_evt, clipboard_req, frame_credit_evt, frame_credit_req,
+    keyboard_evt, keyboard_req, output_evt, output_req, popup_evt, popup_req,
+    presentation_feedback_evt, presentation_feedback_req, seat_evt, seat_req, session_evt,
+    session_req, surface_req, validate_key_event,
+};
+use crate::reserved::{
+    decode_reserved_event_body, decode_reserved_request_body, encode_reserved_event_body,
+    encode_reserved_request_body,
 };
 use crate::session::ObjectTable;
 use crate::shell_ext::{
@@ -16,10 +25,64 @@ use crate::shell_ext::{
     encode_shell_request_body,
 };
 use crate::types::{
-    DamageRectList, Direction, FormatSet, InterfaceId, InterfaceList, InterfaceOffer, ObjectId,
-    RawDamageRect, key_action_to_wire, pixel_format_from_wire, pixel_format_to_wire,
+    ClipboardPayload, ClipboardTypeList, ClipboardTypeTag, DamageRectList, Direction, FormatSet,
+    InterfaceId, InterfaceList, InterfaceOffer, ObjectId, OutputTransform, RawDamageRect,
+    SeatCapabilities, key_action_to_wire, pixel_format_from_wire, pixel_format_to_wire,
 };
 use crate::wire::{FrameHeader, WireReader, WireWriter};
+
+fn write_create_header(
+    writer: &mut WireWriter<'_>,
+    queued_before: u64,
+    new_id: ObjectId,
+    version: u32,
+) -> Result<(), EncodeError> {
+    if version == 0 {
+        return Err(EncodeError::InvalidField(ViolationReason::OutOfRange));
+    }
+    writer.write_u64(queued_before)?;
+    writer.write_u32(new_id.get())?;
+    writer.write_u32(version)
+}
+
+fn read_create_header(
+    reader: &mut WireReader<'_>,
+) -> Result<(u64, ObjectId, u32), ViolationReason> {
+    let queued_before = reader.read_u64()?;
+    let new_id = ObjectId::new(reader.read_u32()?)?;
+    let version = reader.read_u32()?;
+    if version == 0 {
+        return Err(ViolationReason::OutOfRange);
+    }
+    Ok((queued_before, new_id, version))
+}
+
+fn write_clipboard_tag(
+    writer: &mut WireWriter<'_>,
+    tag: &ClipboardTypeTag,
+) -> Result<(), EncodeError> {
+    if tag.is_empty() {
+        return Err(EncodeError::InvalidField(ViolationReason::OutOfRange));
+    }
+    writer.write_str(tag.as_str(), MAX_CLIPBOARD_TYPE_LEN)
+}
+
+fn read_clipboard_tag(reader: &mut WireReader<'_>) -> Result<ClipboardTypeTag, ViolationReason> {
+    let raw = reader.read_str(MAX_CLIPBOARD_TYPE_LEN)?;
+    if raw.is_empty() {
+        return Err(ViolationReason::OutOfRange);
+    }
+    ClipboardTypeTag::from_str_checked(raw)
+}
+
+fn write_damage(writer: &mut WireWriter<'_>, damage: &DamageRectList) -> Result<(), EncodeError> {
+    writer.write_array_with(damage.as_slice(), MAX_DAMAGE, |w, rect| {
+        w.write_u32(rect.x)?;
+        w.write_u32(rect.y)?;
+        w.write_u32(rect.width)?;
+        w.write_u32(rect.height)
+    })
+}
 
 /// Encodes a client-to-server [`Request`] into `dst`, returning the total frame byte length.
 pub fn encode_request(
@@ -27,7 +90,10 @@ pub fn encode_request(
     request: &Request,
     dst: &mut [u8],
 ) -> Result<usize, EncodeError> {
-    let mut writer = WireWriter::new_frame(dst)?;
+    let mut writer = WireWriter::new_frame_with_limit(
+        dst,
+        frame_limit(encode_session_version(request.interface())),
+    )?;
     match *request {
         Request::Hello {
             queued_before,
@@ -65,12 +131,10 @@ pub fn encode_request(
             format,
         } => {
             let format_code = pixel_format_to_wire(format);
-            if version == 0 || format_code == 0 {
+            if format_code == 0 {
                 return Err(EncodeError::InvalidField(ViolationReason::OutOfRange));
             }
-            writer.write_u64(queued_before)?;
-            writer.write_u32(new_id.get())?;
-            writer.write_u32(version)?;
+            write_create_header(&mut writer, queued_before, new_id, version)?;
             writer.write_u32(width)?;
             writer.write_u32(height)?;
             writer.write_u32(stride)?;
@@ -80,64 +144,165 @@ pub fn encode_request(
             queued_before,
             new_id,
             version,
-        } => {
-            if version == 0 {
-                return Err(EncodeError::InvalidField(ViolationReason::OutOfRange));
-            }
-            writer.write_u64(queued_before)?;
-            writer.write_u32(new_id.get())?;
-            writer.write_u32(version)?;
         }
+        | Request::SurfaceRequestFrame {
+            queued_before,
+            new_id,
+            version,
+        }
+        | Request::SeatGetKeyboard {
+            queued_before,
+            new_id,
+            version,
+        } => write_create_header(&mut writer, queued_before, new_id, version)?,
         Request::CreateAppView {
             queued_before,
             new_id,
             version,
             surface,
         } => {
-            if version == 0 {
-                return Err(EncodeError::InvalidField(ViolationReason::OutOfRange));
-            }
-            writer.write_u64(queued_before)?;
-            writer.write_u32(new_id.get())?;
-            writer.write_u32(version)?;
+            write_create_header(&mut writer, queued_before, new_id, version)?;
             writer.write_u32(surface.get())?;
         }
-        Request::Pong { serial } => {
+        Request::Pong { serial } | Request::AppViewAckConfigure { serial } => {
             writer.write_u32(serial)?;
+        }
+        Request::CreatePopup {
+            queued_before,
+            new_id,
+            version,
+            surface,
+            parent,
+            anchor_x,
+            anchor_y,
+            anchor_width,
+            anchor_height,
+            width,
+            height,
+        } => {
+            write_create_header(&mut writer, queued_before, new_id, version)?;
+            writer.write_u32(surface.get())?;
+            writer.write_u32(parent.get())?;
+            writer.write_u32(anchor_x)?;
+            writer.write_u32(anchor_y)?;
+            writer.write_u32(anchor_width)?;
+            writer.write_u32(anchor_height)?;
+            writer.write_u32(width)?;
+            writer.write_u32(height)?;
+        }
+        Request::CreateDialog {
+            queued_before,
+            new_id,
+            version,
+            surface,
+            parent,
+            modal,
+        } => {
+            write_create_header(&mut writer, queued_before, new_id, version)?;
+            writer.write_u32(surface.get())?;
+            writer.write_u32(parent)?;
+            writer.write_bool(modal)?;
         }
         Request::BufferDestroy
         | Request::SurfaceDestroy
         | Request::AppViewDestroy
         | Request::SeatDestroy
-        | Request::KeyboardDestroy => {}
+        | Request::KeyboardDestroy
+        | Request::PopupDestroy
+        | Request::ClipboardDestroy
+        | Request::OutputDestroy
+        | Request::FrameCreditDestroy
+        | Request::PresentationFeedbackDestroy => {}
         Request::SurfaceCommit {
             seq,
             buffer,
-            damage,
+            ref damage,
         } => {
             writer.write_u64(seq)?;
             writer.write_u32(buffer.get())?;
-            writer.write_array_with(damage.as_slice(), MAX_DAMAGE, |w, rect| {
-                w.write_u32(rect.x)?;
-                w.write_u32(rect.y)?;
-                w.write_u32(rect.width)?;
-                w.write_u32(rect.height)
-            })?;
+            write_damage(&mut writer, damage)?;
         }
-        Request::SeatGetKeyboard {
+        Request::SurfaceCommitV2 {
+            seq,
+            buffer,
+            ref damage,
+            trace,
+        } => {
+            writer.write_u64(seq)?;
+            writer.write_u32(buffer.get())?;
+            write_damage(&mut writer, damage)?;
+            writer.write_u64(trace)?;
+        }
+        Request::SurfaceRequestFeedback {
             queued_before,
             new_id,
             version,
+            commit_seq,
         } => {
-            if version == 0 {
+            write_create_header(&mut writer, queued_before, new_id, version)?;
+            writer.write_u64(commit_seq)?;
+        }
+        Request::PopupReposition {
+            queued_before,
+            anchor_x,
+            anchor_y,
+            anchor_width,
+            anchor_height,
+            width,
+            height,
+        } => {
+            writer.write_u64(queued_before)?;
+            writer.write_u32(anchor_x)?;
+            writer.write_u32(anchor_y)?;
+            writer.write_u32(anchor_width)?;
+            writer.write_u32(anchor_height)?;
+            writer.write_u32(width)?;
+            writer.write_u32(height)?;
+        }
+        Request::ClipboardSetSnapshot {
+            queued_before,
+            focus_surface,
+            input_serial,
+            ref types,
+            ref payload,
+        } => {
+            if types.is_empty() {
                 return Err(EncodeError::InvalidField(ViolationReason::OutOfRange));
             }
+            if types.len() > MAX_CLIPBOARD_TYPES {
+                return Err(EncodeError::TooLong);
+            }
             writer.write_u64(queued_before)?;
-            writer.write_u32(new_id.get())?;
-            writer.write_u32(version)?;
+            writer.write_u32(focus_surface.get())?;
+            writer.write_u64(input_serial)?;
+            let count = u32::try_from(types.len()).map_err(|_| EncodeError::TooLong)?;
+            writer.write_u32(count)?;
+            for tag in types.as_slice() {
+                write_clipboard_tag(&mut writer, tag)?;
+            }
+            writer.write_bytes(payload.as_slice(), MAX_CLIPBOARD_BYTES)?;
+        }
+        Request::ClipboardReadSnapshot {
+            queued_before,
+            focus_surface,
+            input_serial,
+            expected_version,
+            ref wanted_type,
+        } => {
+            writer.write_u64(queued_before)?;
+            writer.write_u32(focus_surface.get())?;
+            writer.write_u64(input_serial)?;
+            writer.write_u64(expected_version)?;
+            write_clipboard_tag(&mut writer, wanted_type)?;
+        }
+        Request::ClipboardClear { queued_before } => {
+            writer.write_u64(queued_before)?;
         }
         Request::Shell(ref shell_req) => {
             encode_shell_request_body(shell_req, &mut writer)?;
+        }
+        Request::Reserved(ref res_req) => {
+            encode_reserved_request_body(res_req, &mut writer)?;
         }
     }
     writer.finish_frame(object.get(), request.opcode())
@@ -145,7 +310,10 @@ pub fn encode_request(
 
 /// Encodes a server-to-client [`Event`] into `dst`, returning the total frame byte length.
 pub fn encode_event(object: ObjectId, event: &Event, dst: &mut [u8]) -> Result<usize, EncodeError> {
-    let mut writer = WireWriter::new_frame(dst)?;
+    let mut writer = WireWriter::new_frame_with_limit(
+        dst,
+        frame_limit(encode_session_version(event.interface())),
+    )?;
     match *event {
         Event::Welcome {
             epoch,
@@ -159,7 +327,7 @@ pub fn encode_event(object: ObjectId, event: &Event, dst: &mut [u8]) -> Result<u
                 return Err(EncodeError::InvalidField(ViolationReason::OutOfRange));
             }
             for offer in interfaces.as_slice() {
-                if offer.version == 0 {
+                if offer.version == 0 || offer.interface.is_reserved() {
                     return Err(EncodeError::InvalidField(ViolationReason::OutOfRange));
                 }
             }
@@ -189,12 +357,33 @@ pub fn encode_event(object: ObjectId, event: &Event, dst: &mut [u8]) -> Result<u
             writer.write_u16(opcode)?;
             writer.write_u32(offending_object)?;
         }
+        Event::SessionLost { epoch } => {
+            if epoch.get() == 0 {
+                return Err(EncodeError::InvalidField(ViolationReason::OutOfRange));
+            }
+            writer.write_u64(epoch.get())?;
+        }
         Event::BufferReleased { commit_seq } => {
             writer.write_u64(commit_seq)?;
         }
         Event::AppViewConfigure { width, height } => {
             writer.write_u32(width)?;
             writer.write_u32(height)?;
+        }
+        Event::AppViewConfigureV2 {
+            width,
+            height,
+            serial,
+        } => {
+            writer.write_u32(width)?;
+            writer.write_u32(height)?;
+            writer.write_u32(serial)?;
+        }
+        Event::SeatCapabilities { caps } => {
+            if SeatCapabilities::from_bits_checked(caps.bits()).is_err() {
+                return Err(EncodeError::InvalidField(ViolationReason::OutOfRange));
+            }
+            writer.write_u32(caps.bits())?;
         }
         Event::KeyboardEnter {
             surface,
@@ -216,33 +405,145 @@ pub fn encode_event(object: ObjectId, event: &Event, dst: &mut [u8]) -> Result<u
             focus_gen,
             event: key,
         } => {
-            validate_key_event(&key, 1).map_err(EncodeError::InvalidField)?;
-            let action_code = key_action_to_wire(key.action);
-            if action_code == u8::MAX {
+            encode_keyboard_key_fields(surface, epoch, focus_gen, &key, 1, &mut writer)?;
+        }
+        Event::KeyboardKeyV2 {
+            surface,
+            epoch,
+            focus_gen,
+            event: key,
+            trace,
+        } => {
+            encode_keyboard_key_fields(surface, epoch, focus_gen, &key, 2, &mut writer)?;
+            writer.write_u64(trace)?;
+        }
+        Event::KeyboardOverflow | Event::PopupDismissed => {}
+        Event::PopupConfigure {
+            x,
+            y,
+            width,
+            height,
+        } => {
+            writer.write_u32(x)?;
+            writer.write_u32(y)?;
+            writer.write_u32(width)?;
+            writer.write_u32(height)?;
+        }
+        Event::ClipboardOfferAvailable { version, ref types } => {
+            if types.len() > MAX_CLIPBOARD_TYPES {
+                return Err(EncodeError::TooLong);
+            }
+            writer.write_u64(version)?;
+            let count = u32::try_from(types.len()).map_err(|_| EncodeError::TooLong)?;
+            writer.write_u32(count)?;
+            for tag in types.as_slice() {
+                write_clipboard_tag(&mut writer, tag)?;
+            }
+        }
+        Event::ClipboardSnapshotData {
+            version,
+            ref type_tag,
+            ref payload,
+        } => {
+            writer.write_u64(version)?;
+            write_clipboard_tag(&mut writer, type_tag)?;
+            writer.write_bytes(payload.as_slice(), MAX_CLIPBOARD_BYTES)?;
+        }
+        Event::OutputGeometry {
+            output_id,
+            x,
+            y,
+            logical_width,
+            logical_height,
+            transform,
+            scale_num,
+            scale_den,
+        } => {
+            if scale_num == 0 || scale_den == 0 {
                 return Err(EncodeError::InvalidField(ViolationReason::OutOfRange));
             }
-            let (meaning_kind, meaning_value): (u16, u32) = match key.meaning {
-                KeyMeaning::Char(ch) => (1, u32::from(ch)),
-                KeyMeaning::Named(named) => (2, u32::from(named.number())),
-            };
-            writer.write_u32(surface.get())?;
-            writer.write_u64(epoch.get())?;
-            writer.write_u64(focus_gen.get())?;
-            writer.write_u16(key.usage.page)?;
-            writer.write_u16(key.usage.id)?;
-            writer.write_u16(meaning_kind)?;
-            writer.write_u32(meaning_value)?;
-            writer.write_u16(key.mods.bits())?;
-            writer.write_u8(action_code)?;
-            writer.write_bool(key.synthetic)?;
-            writer.write_u64(key.time.as_nanos())?;
+            writer.write_u32(output_id)?;
+            writer.write_u32(x)?;
+            writer.write_u32(y)?;
+            writer.write_u32(logical_width)?;
+            writer.write_u32(logical_height)?;
+            writer.write_u8(transform.to_wire())?;
+            writer.write_u32(scale_num)?;
+            writer.write_u32(scale_den)?;
         }
-        Event::KeyboardOverflow => {}
+        Event::OutputModeChanged {
+            output_id,
+            logical_width,
+            logical_height,
+            refresh_millihz,
+        } => {
+            writer.write_u32(output_id)?;
+            writer.write_u32(logical_width)?;
+            writer.write_u32(logical_height)?;
+            writer.write_u32(refresh_millihz)?;
+        }
+        Event::OutputRemoved { output_id } | Event::OutputDone { output_id } => {
+            writer.write_u32(output_id)?;
+        }
+        Event::FrameCredit {
+            target_time,
+            interval_ns,
+        } => {
+            writer.write_u64(target_time)?;
+            writer.write_u64(interval_ns)?;
+        }
+        Event::PresentationPresented {
+            commit_seq,
+            time,
+            trace,
+        } => {
+            writer.write_u64(commit_seq)?;
+            writer.write_u64(time)?;
+            writer.write_u64(trace)?;
+        }
+        Event::PresentationDiscarded { commit_seq, trace } => {
+            writer.write_u64(commit_seq)?;
+            writer.write_u64(trace)?;
+        }
         Event::Shell(ref shell_evt) => {
             encode_shell_event_body(shell_evt, &mut writer)?;
         }
+        Event::Reserved(ref res_evt) => {
+            encode_reserved_event_body(res_evt, &mut writer)?;
+        }
     }
     writer.finish_frame(object.get(), event.opcode())
+}
+
+fn encode_keyboard_key_fields(
+    surface: ObjectId,
+    epoch: Epoch,
+    focus_gen: FocusGen,
+    key: &kosmo_types::KeyEvent,
+    version: u32,
+    writer: &mut WireWriter<'_>,
+) -> Result<(), EncodeError> {
+    validate_key_event(key, version).map_err(EncodeError::InvalidField)?;
+    let action_code = key_action_to_wire(key.action);
+    if action_code == u8::MAX {
+        return Err(EncodeError::InvalidField(ViolationReason::OutOfRange));
+    }
+    let (meaning_kind, meaning_value): (u16, u32) = match key.meaning {
+        KeyMeaning::Char(ch) => (1, u32::from(ch)),
+        KeyMeaning::Named(named) => (2, u32::from(named.number())),
+    };
+    writer.write_u32(surface.get())?;
+    writer.write_u64(epoch.get())?;
+    writer.write_u64(focus_gen.get())?;
+    writer.write_u16(key.usage.page)?;
+    writer.write_u16(key.usage.id)?;
+    writer.write_u16(meaning_kind)?;
+    writer.write_u32(meaning_value)?;
+    writer.write_u16(key.mods.bits())?;
+    writer.write_u8(action_code)?;
+    writer.write_bool(key.synthetic)?;
+    writer.write_u64(key.time.as_nanos())?;
+    Ok(())
 }
 
 /// Encodes any [`Message`] into `dst`, returning the total frame byte length.
@@ -262,7 +563,7 @@ pub fn decode_request(
     bytes: &[u8],
     table: &ObjectTable,
 ) -> Result<DecodedRequest, ViolationReason> {
-    let header = FrameHeader::parse(bytes)?;
+    let header = FrameHeader::parse_with_limit(bytes, table.max_frame_size())?;
     let object = ObjectId::new(header.object).map_err(|_| ViolationReason::UnknownObject)?;
     let (interface, version) = table.get(object).ok_or(ViolationReason::UnknownObject)?;
     let body = bytes
@@ -278,7 +579,7 @@ pub fn decode_request(
 
 /// Decodes a server-to-client event frame against the live `table` without heap allocation.
 pub fn decode_event(bytes: &[u8], table: &ObjectTable) -> Result<DecodedEvent, ViolationReason> {
-    let header = FrameHeader::parse(bytes)?;
+    let header = FrameHeader::parse_with_limit(bytes, table.max_frame_size())?;
     let object = ObjectId::new(header.object).map_err(|_| ViolationReason::UnknownObject)?;
     let (interface, version) = table.get(object).ok_or(ViolationReason::UnknownObject)?;
     let body = bytes
@@ -292,17 +593,46 @@ pub fn decode_event(bytes: &[u8], table: &ObjectTable) -> Result<DecodedEvent, V
     })
 }
 
-/// Decodes a frame directly for a known `(interface, version, direction)` without an object table.
+/// Stateless frame decoder for a known `(interface, version, direction)` without an
+/// [`ObjectTable`].
+///
+/// Because no session table is present, this helper derives its frame bound via
+/// [`frame_limit`] from `(interface, version)` alone (`MAX_FRAME_V2` for `Clipboard` or
+/// `Session` v2+, `MAX_FRAME` otherwise). Production server and client paths must use
+/// [`decode_request`] or [`decode_event`] with a live [`ObjectTable`] so the negotiated
+/// `Session` version governs the wire frame limit.
 pub fn decode_with_interface(
     bytes: &[u8],
     interface: InterfaceId,
     version: u32,
     direction: Direction,
 ) -> Result<(ObjectId, Message), ViolationReason> {
+    let session_ver = if interface == InterfaceId::Session {
+        version
+    } else {
+        encode_session_version(interface)
+    };
+    decode_with_interface_and_limit(
+        bytes,
+        interface,
+        version,
+        direction,
+        frame_limit(session_ver),
+    )
+}
+
+/// Decodes a frame for a known `(interface, version, direction)` under an explicit `max_frame` cap.
+pub fn decode_with_interface_and_limit(
+    bytes: &[u8],
+    interface: InterfaceId,
+    version: u32,
+    direction: Direction,
+    max_frame: usize,
+) -> Result<(ObjectId, Message), ViolationReason> {
     if version == 0 {
         return Err(ViolationReason::OutOfRange);
     }
-    let header = FrameHeader::parse(bytes)?;
+    let header = FrameHeader::parse_with_limit(bytes, max_frame)?;
     let object = ObjectId::new(header.object).map_err(|_| ViolationReason::UnknownObject)?;
     let body = bytes
         .get(HEADER_LEN..header.length as usize)
@@ -319,6 +649,24 @@ pub fn decode_with_interface(
         }
     };
     Ok((object, message))
+}
+
+fn decode_clipboard_types(
+    reader: &mut WireReader<'_>,
+    allow_empty: bool,
+) -> Result<ClipboardTypeList, ViolationReason> {
+    let count = reader.read_u32()? as usize;
+    if count > MAX_CLIPBOARD_TYPES {
+        return Err(ViolationReason::TooLong);
+    }
+    if !allow_empty && count == 0 {
+        return Err(ViolationReason::OutOfRange);
+    }
+    let mut types = ClipboardTypeList::new();
+    for _ in 0..count {
+        types.push(read_clipboard_tag(reader)?)?;
+    }
+    Ok(types)
 }
 
 fn decode_request_body(
@@ -364,33 +712,19 @@ fn decode_request_body(
             }
         }
         (InterfaceId::Session, session_req::CREATE_BUFFER) => {
-            let queued_before = reader.read_u64()?;
-            let new_id = ObjectId::new(reader.read_u32()?)?;
-            let obj_version = reader.read_u32()?;
-            if obj_version == 0 {
-                return Err(ViolationReason::OutOfRange);
-            }
-            let width = reader.read_u32()?;
-            let height = reader.read_u32()?;
-            let stride = reader.read_u32()?;
-            let format = pixel_format_from_wire(reader.read_u16()?)?;
+            let (queued_before, new_id, obj_version) = read_create_header(&mut reader)?;
             Request::CreateBuffer {
                 queued_before,
                 new_id,
                 version: obj_version,
-                width,
-                height,
-                stride,
-                format,
+                width: reader.read_u32()?,
+                height: reader.read_u32()?,
+                stride: reader.read_u32()?,
+                format: pixel_format_from_wire(reader.read_u16()?)?,
             }
         }
         (InterfaceId::Session, session_req::CREATE_SURFACE) => {
-            let queued_before = reader.read_u64()?;
-            let new_id = ObjectId::new(reader.read_u32()?)?;
-            let obj_version = reader.read_u32()?;
-            if obj_version == 0 {
-                return Err(ViolationReason::OutOfRange);
-            }
+            let (queued_before, new_id, obj_version) = read_create_header(&mut reader)?;
             Request::CreateSurface {
                 queued_before,
                 new_id,
@@ -398,23 +732,43 @@ fn decode_request_body(
             }
         }
         (InterfaceId::Session, session_req::CREATE_APP_VIEW) => {
-            let queued_before = reader.read_u64()?;
-            let new_id = ObjectId::new(reader.read_u32()?)?;
-            let obj_version = reader.read_u32()?;
-            if obj_version == 0 {
-                return Err(ViolationReason::OutOfRange);
-            }
-            let surface = ObjectId::new(reader.read_u32()?)?;
+            let (queued_before, new_id, obj_version) = read_create_header(&mut reader)?;
             Request::CreateAppView {
                 queued_before,
                 new_id,
                 version: obj_version,
-                surface,
+                surface: ObjectId::new(reader.read_u32()?)?,
             }
         }
-        (InterfaceId::Session, session_req::PONG) => {
-            let serial = reader.read_u32()?;
-            Request::Pong { serial }
+        (InterfaceId::Session, session_req::PONG) => Request::Pong {
+            serial: reader.read_u32()?,
+        },
+        (InterfaceId::Session, session_req::CREATE_POPUP) if version >= 2 => {
+            let (queued_before, new_id, obj_version) = read_create_header(&mut reader)?;
+            Request::CreatePopup {
+                queued_before,
+                new_id,
+                version: obj_version,
+                surface: ObjectId::new(reader.read_u32()?)?,
+                parent: ObjectId::new(reader.read_u32()?)?,
+                anchor_x: reader.read_u32()?,
+                anchor_y: reader.read_u32()?,
+                anchor_width: reader.read_u32()?,
+                anchor_height: reader.read_u32()?,
+                width: reader.read_u32()?,
+                height: reader.read_u32()?,
+            }
+        }
+        (InterfaceId::Session, session_req::CREATE_DIALOG) if version >= 2 => {
+            let (queued_before, new_id, obj_version) = read_create_header(&mut reader)?;
+            Request::CreateDialog {
+                queued_before,
+                new_id,
+                version: obj_version,
+                surface: ObjectId::new(reader.read_u32()?)?,
+                parent: reader.read_u32()?,
+                modal: reader.read_bool()?,
+            }
         }
         (InterfaceId::Buffer, buffer_req::DESTROY) => Request::BufferDestroy,
         (InterfaceId::Surface, surface_req::COMMIT) => {
@@ -428,21 +782,47 @@ fn decode_request_body(
                 let height = sub.read_u32()?;
                 damage.push(RawDamageRect::new(x, y, width, height))
             })?;
-            Request::SurfaceCommit {
-                seq,
-                buffer,
-                damage,
+            if version >= 2 {
+                Request::SurfaceCommitV2 {
+                    seq,
+                    buffer,
+                    damage,
+                    trace: reader.read_u64()?,
+                }
+            } else {
+                Request::SurfaceCommit {
+                    seq,
+                    buffer,
+                    damage,
+                }
             }
         }
         (InterfaceId::Surface, surface_req::DESTROY) => Request::SurfaceDestroy,
-        (InterfaceId::AppView, app_view_req::DESTROY) => Request::AppViewDestroy,
-        (InterfaceId::Seat, seat_req::GET_KEYBOARD) => {
-            let queued_before = reader.read_u64()?;
-            let new_id = ObjectId::new(reader.read_u32()?)?;
-            let obj_version = reader.read_u32()?;
-            if obj_version == 0 {
-                return Err(ViolationReason::OutOfRange);
+        (InterfaceId::Surface, surface_req::REQUEST_FRAME) if version >= 2 => {
+            let (queued_before, new_id, obj_version) = read_create_header(&mut reader)?;
+            Request::SurfaceRequestFrame {
+                queued_before,
+                new_id,
+                version: obj_version,
             }
+        }
+        (InterfaceId::Surface, surface_req::REQUEST_FEEDBACK) if version >= 2 => {
+            let (queued_before, new_id, obj_version) = read_create_header(&mut reader)?;
+            Request::SurfaceRequestFeedback {
+                queued_before,
+                new_id,
+                version: obj_version,
+                commit_seq: reader.read_u64()?,
+            }
+        }
+        (InterfaceId::AppView, app_view_req::DESTROY) => Request::AppViewDestroy,
+        (InterfaceId::AppView, app_view_req::ACK_CONFIGURE) if version >= 2 => {
+            Request::AppViewAckConfigure {
+                serial: reader.read_u32()?,
+            }
+        }
+        (InterfaceId::Seat, seat_req::GET_KEYBOARD) => {
+            let (queued_before, new_id, obj_version) = read_create_header(&mut reader)?;
             Request::SeatGetKeyboard {
                 queued_before,
                 new_id,
@@ -451,9 +831,67 @@ fn decode_request_body(
         }
         (InterfaceId::Seat, seat_req::DESTROY) => Request::SeatDestroy,
         (InterfaceId::Keyboard, keyboard_req::DESTROY) => Request::KeyboardDestroy,
-        (InterfaceId::ShellManager | InterfaceId::ShellSurface, op) => {
-            Request::Shell(decode_shell_request_body(interface, op, &mut reader)?)
+        (InterfaceId::Popup, popup_req::REPOSITION) => {
+            let queued_before = reader.read_u64()?;
+            let anchor_x = reader.read_u32()?;
+            let anchor_y = reader.read_u32()?;
+            let anchor_width = reader.read_u32()?;
+            let anchor_height = reader.read_u32()?;
+            let width = reader.read_u32()?;
+            let height = reader.read_u32()?;
+            Request::PopupReposition {
+                queued_before,
+                anchor_x,
+                anchor_y,
+                anchor_width,
+                anchor_height,
+                width,
+                height,
+            }
         }
+        (InterfaceId::Popup, popup_req::DESTROY) => Request::PopupDestroy,
+        (InterfaceId::Clipboard, clipboard_req::SET_SNAPSHOT) => {
+            let queued_before = reader.read_u64()?;
+            let focus_surface = ObjectId::new(reader.read_u32()?)?;
+            let input_serial = reader.read_u64()?;
+            let types = decode_clipboard_types(&mut reader, false)?;
+            let payload = ClipboardPayload::from_slice(reader.read_bytes(MAX_CLIPBOARD_BYTES)?)?;
+            Request::ClipboardSetSnapshot {
+                queued_before,
+                focus_surface,
+                input_serial,
+                types,
+                payload,
+            }
+        }
+        (InterfaceId::Clipboard, clipboard_req::READ_SNAPSHOT) => Request::ClipboardReadSnapshot {
+            queued_before: reader.read_u64()?,
+            focus_surface: ObjectId::new(reader.read_u32()?)?,
+            input_serial: reader.read_u64()?,
+            expected_version: reader.read_u64()?,
+            wanted_type: read_clipboard_tag(&mut reader)?,
+        },
+        (InterfaceId::Clipboard, clipboard_req::CLEAR) => {
+            let queued_before = reader.read_u64()?;
+            Request::ClipboardClear { queued_before }
+        }
+        (InterfaceId::Clipboard, clipboard_req::DESTROY) => Request::ClipboardDestroy,
+        (InterfaceId::Output, output_req::DESTROY) => Request::OutputDestroy,
+        (InterfaceId::FrameCredit, frame_credit_req::DESTROY) => Request::FrameCreditDestroy,
+        (InterfaceId::PresentationFeedback, presentation_feedback_req::DESTROY) => {
+            Request::PresentationFeedbackDestroy
+        }
+        (InterfaceId::ShellManager | InterfaceId::ShellSurface, op) => Request::Shell(
+            decode_shell_request_body(interface, version, op, &mut reader)?,
+        ),
+        (
+            InterfaceId::EmbeddedView
+            | InterfaceId::Pointer
+            | InterfaceId::Touch
+            | InterfaceId::TextInput
+            | InterfaceId::ImeSession,
+            op,
+        ) => Request::Reserved(decode_reserved_request_body(interface, op, &mut reader)?),
         _ => return Err(ViolationReason::UnknownOperation),
     };
     reader.finish()?;
@@ -482,7 +920,7 @@ fn decode_event_body(
             }
             let mut interfaces = InterfaceList::new();
             reader.read_array_with(MAX_INTERFACES, 2, |sub| {
-                let iface = InterfaceId::from_raw(sub.read_u16()?)?;
+                let iface = InterfaceId::from_active_raw(sub.read_u16()?)?;
                 let ver = sub.read_u32()?;
                 let offer = InterfaceOffer::new(iface, ver)?;
                 interfaces.push(offer)
@@ -516,6 +954,15 @@ fn decode_event_body(
                 object: offending_object,
             }
         }
+        (InterfaceId::Session, session_evt::LOST) if version >= 2 => {
+            let epoch_raw = reader.read_u64()?;
+            if epoch_raw == 0 {
+                return Err(ViolationReason::OutOfRange);
+            }
+            Event::SessionLost {
+                epoch: Epoch::new(epoch_raw),
+            }
+        }
         (InterfaceId::Buffer, buffer_evt::RELEASED) => {
             let commit_seq = reader.read_u64()?;
             Event::BufferReleased { commit_seq }
@@ -523,7 +970,20 @@ fn decode_event_body(
         (InterfaceId::AppView, app_view_evt::CONFIGURE) => {
             let width = reader.read_u32()?;
             let height = reader.read_u32()?;
-            Event::AppViewConfigure { width, height }
+            if version >= 2 {
+                let serial = reader.read_u32()?;
+                Event::AppViewConfigureV2 {
+                    width,
+                    height,
+                    serial,
+                }
+            } else {
+                Event::AppViewConfigure { width, height }
+            }
+        }
+        (InterfaceId::Seat, seat_evt::CAPABILITIES) if version >= 2 => {
+            let caps = SeatCapabilities::from_bits_checked(reader.read_u32()?)?;
+            Event::SeatCapabilities { caps }
         }
         (InterfaceId::Keyboard, keyboard_evt::ENTER) => {
             let surface = ObjectId::new(reader.read_u32()?)?;
@@ -568,17 +1028,128 @@ fn decode_event_body(
                 time_nanos,
                 version,
             )?;
-            Event::KeyboardKey {
-                surface,
-                epoch,
-                focus_gen,
-                event,
+            if version >= 2 {
+                let trace = reader.read_u64()?;
+                Event::KeyboardKeyV2 {
+                    surface,
+                    epoch,
+                    focus_gen,
+                    event,
+                    trace,
+                }
+            } else {
+                Event::KeyboardKey {
+                    surface,
+                    epoch,
+                    focus_gen,
+                    event,
+                }
             }
         }
         (InterfaceId::Keyboard, keyboard_evt::OVERFLOW) => Event::KeyboardOverflow,
-        (InterfaceId::ShellManager | InterfaceId::ShellSurface, op) => {
-            Event::Shell(decode_shell_event_body(interface, op, &mut reader)?)
+        (InterfaceId::Popup, popup_evt::CONFIGURE) => {
+            let x = reader.read_u32()?;
+            let y = reader.read_u32()?;
+            let width = reader.read_u32()?;
+            let height = reader.read_u32()?;
+            Event::PopupConfigure {
+                x,
+                y,
+                width,
+                height,
+            }
         }
+        (InterfaceId::Popup, popup_evt::DISMISSED) => Event::PopupDismissed,
+        (InterfaceId::Clipboard, clipboard_evt::OFFER_AVAILABLE) => {
+            let clip_version = reader.read_u64()?;
+            let types = decode_clipboard_types(&mut reader, true)?;
+            Event::ClipboardOfferAvailable {
+                version: clip_version,
+                types,
+            }
+        }
+        (InterfaceId::Clipboard, clipboard_evt::SNAPSHOT_DATA) => Event::ClipboardSnapshotData {
+            version: reader.read_u64()?,
+            type_tag: read_clipboard_tag(&mut reader)?,
+            payload: ClipboardPayload::from_slice(reader.read_bytes(MAX_CLIPBOARD_BYTES)?)?,
+        },
+        (InterfaceId::Output, output_evt::GEOMETRY) => {
+            let output_id = reader.read_u32()?;
+            let x = reader.read_u32()?;
+            let y = reader.read_u32()?;
+            let logical_width = reader.read_u32()?;
+            let logical_height = reader.read_u32()?;
+            let transform = OutputTransform::from_wire(reader.read_u8()?)?;
+            let scale_num = reader.read_u32()?;
+            let scale_den = reader.read_u32()?;
+            if scale_num == 0 || scale_den == 0 {
+                return Err(ViolationReason::OutOfRange);
+            }
+            Event::OutputGeometry {
+                output_id,
+                x,
+                y,
+                logical_width,
+                logical_height,
+                transform,
+                scale_num,
+                scale_den,
+            }
+        }
+        (InterfaceId::Output, output_evt::MODE_CHANGED) => {
+            let output_id = reader.read_u32()?;
+            let logical_width = reader.read_u32()?;
+            let logical_height = reader.read_u32()?;
+            let refresh_millihz = reader.read_u32()?;
+            Event::OutputModeChanged {
+                output_id,
+                logical_width,
+                logical_height,
+                refresh_millihz,
+            }
+        }
+        (InterfaceId::Output, output_evt::REMOVED) => {
+            let output_id = reader.read_u32()?;
+            Event::OutputRemoved { output_id }
+        }
+        (InterfaceId::Output, output_evt::DONE) => {
+            let output_id = reader.read_u32()?;
+            Event::OutputDone { output_id }
+        }
+        (InterfaceId::FrameCredit, frame_credit_evt::CREDIT) => {
+            let target_time = reader.read_u64()?;
+            let interval_ns = reader.read_u64()?;
+            Event::FrameCredit {
+                target_time,
+                interval_ns,
+            }
+        }
+        (InterfaceId::PresentationFeedback, presentation_feedback_evt::PRESENTED) => {
+            let commit_seq = reader.read_u64()?;
+            let time = reader.read_u64()?;
+            let trace = reader.read_u64()?;
+            Event::PresentationPresented {
+                commit_seq,
+                time,
+                trace,
+            }
+        }
+        (InterfaceId::PresentationFeedback, presentation_feedback_evt::DISCARDED) => {
+            let commit_seq = reader.read_u64()?;
+            let trace = reader.read_u64()?;
+            Event::PresentationDiscarded { commit_seq, trace }
+        }
+        (InterfaceId::ShellManager | InterfaceId::ShellSurface, op) => Event::Shell(
+            decode_shell_event_body(interface, version, op, &mut reader)?,
+        ),
+        (
+            InterfaceId::EmbeddedView
+            | InterfaceId::Pointer
+            | InterfaceId::Touch
+            | InterfaceId::TextInput
+            | InterfaceId::ImeSession,
+            op,
+        ) => Event::Reserved(decode_reserved_event_body(interface, op, &mut reader)?),
         _ => return Err(ViolationReason::UnknownOperation),
     };
     reader.finish()?;
@@ -642,6 +1213,7 @@ mod tests {
             InterfaceId::Keyboard => ObjectId::new(6).unwrap(),
             InterfaceId::ShellManager => ObjectId::new(7).unwrap(),
             InterfaceId::ShellSurface => ObjectId::new(8).unwrap(),
+            _ => ObjectId::new(u32::from(iface.number())).unwrap(),
         }
     }
 
@@ -965,12 +1537,19 @@ mod tests {
         assert_eq!(FUZZ_MUTATED_FRAMES, 1_000);
 
         assert_eq!(InterfaceId::ALL.len(), 6);
-        for reserved in 7..=11 {
+        assert_eq!(InterfaceId::ALL_V0.len(), 19);
+        for reserved in [7u16, 8, 9, 10, 11, 17] {
             assert!(InterfaceId::is_reserved_core_slot(reserved));
+            let parsed = InterfaceId::from_raw(reserved).unwrap();
+            assert!(parsed.is_reserved());
             assert_eq!(
-                InterfaceId::from_raw(reserved),
+                InterfaceId::from_active_raw(reserved),
                 Err(ViolationReason::OutOfRange)
             );
+        }
+        for active_v2 in 12u16..=16 {
+            assert!(!InterfaceId::is_reserved_core_slot(active_v2));
+            assert!(InterfaceId::from_active_raw(active_v2).is_ok());
         }
         assert!(InterfaceId::is_shell_extension(0x0100));
         assert_eq!(InterfaceId::from_raw(0x0100), Ok(InterfaceId::ShellManager));

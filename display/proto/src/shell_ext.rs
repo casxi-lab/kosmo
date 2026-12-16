@@ -6,20 +6,29 @@
 //! core messages.
 
 use crate::error::{EncodeError, ViolationReason};
-use crate::types::{DeliveryPath, InterfaceId, ObjectId};
+use crate::types::{DeliveryPath, InterfaceId, ObjectId, OutputTransform};
 use crate::wire::{WireReader, WireWriter};
 
-/// Current version of [`InterfaceId::ShellManager`] (`0x0100`).
+/// Baseline v1 version of [`InterfaceId::ShellManager`] (`0x0100`).
 pub const SHELL_MANAGER_VERSION: u32 = 1;
 
-/// Current version of [`InterfaceId::ShellSurface`] (`0x0101`).
+/// Baseline v1 version of [`InterfaceId::ShellSurface`] (`0x0101`).
 pub const SHELL_SURFACE_VERSION: u32 = 1;
+
+/// Extended v2 version of [`InterfaceId::ShellManager`] (`0x0100`).
+pub const SHELL_MANAGER_V2_VERSION: u32 = 2;
+
+/// Extended v2 version of [`InterfaceId::ShellSurface`] (`0x0101`).
+pub const SHELL_SURFACE_V2_VERSION: u32 = 2;
 
 /// Number of defined privileged shell-extension object interfaces.
 pub const SHELL_EXTENSION_OBJECT_COUNT: usize = 2;
 
-/// Number of defined privileged shell-extension wire messages (6 requests + 5 events).
+/// Number of v1 privileged shell-extension wire messages (6 requests + 5 events).
 pub const SHELL_EXTENSION_MESSAGE_COUNT: usize = 11;
+
+/// Number of v2 privileged shell-extension distinct opcodes (11 requests + 9 events).
+pub const SHELL_EXTENSION_V2_MESSAGE_COUNT: usize = 20;
 
 /// Role assigned to a privileged [`InterfaceId::ShellSurface`] at creation time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -50,17 +59,17 @@ impl ShellSurfaceRole {
     }
 }
 
-/// Stacking layer requested by `ShellSurface.SetPlacement`.
+/// Stacking layer requested by `ShellSurface.SetPlacement` or `ShellSurface.SetLayer`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum ShellLayer {
-    /// Bottom background layer.
+    /// Bottom background layer (permitted on `ShellSurface` v2+; rejected on v1).
     Background = 0,
-    /// Application window layer.
+    /// Application window layer (rejected for shell surfaces on v1 and v2).
     Application = 1,
-    /// Shell chrome layer (the only layer permitted for shell surfaces).
+    /// Shell chrome layer (permitted on `ShellSurface` v1 and v2).
     Shell = 2,
-    /// Overlay layer above shell chrome.
+    /// Overlay layer above shell chrome (permitted on `ShellSurface` v2+; rejected on v1).
     Overlay = 3,
     /// Server-reserved trusted layer (never permitted for client sessions).
     Trusted = 4,
@@ -169,26 +178,35 @@ impl ShellStopOutcome {
     }
 }
 
-/// Request opcodes for [`InterfaceId::ShellManager`] (`0..=3`).
+/// Request opcodes for [`InterfaceId::ShellManager`] (`0..=3` in v1, `4..=6` in v2).
 pub mod shell_manager_req {
     pub const CREATE_SHELL_SURFACE: u16 = 0;
     pub const ACTIVATE_VIEW: u16 = 1;
     pub const REQUEST_STOP: u16 = 2;
     pub const DESTROY: u16 = 3;
+    pub const FOCUS_VIEW: u16 = 4;
+    pub const ADD_LOGICAL_OUTPUT: u16 = 5;
+    pub const REMOVE_LOGICAL_OUTPUT: u16 = 6;
 }
 
-/// Event opcodes for [`InterfaceId::ShellManager`] (`0..=3`).
+/// Event opcodes for [`InterfaceId::ShellManager`] (`0..=3` in v1, `4..=7` in v2).
 pub mod shell_manager_evt {
     pub const VIEW_APPEARED: u16 = 0;
     pub const VIEW_DISAPPEARED: u16 = 1;
     pub const ACTIVE_VIEW_CHANGED: u16 = 2;
     pub const STOP_REPORTED: u16 = 3;
+    pub const VIEW_READY: u16 = 4;
+    pub const VIEW_UNRESPONSIVE: u16 = 5;
+    pub const VIEW_RECOVERED: u16 = 6;
+    pub const APP_DIALOG_REQUESTED: u16 = 7;
 }
 
-/// Request opcodes for [`InterfaceId::ShellSurface`] (`0..=1`).
+/// Request opcodes for [`InterfaceId::ShellSurface`] (`0..=1` in v1, `2..=3` in v2).
 pub mod shell_surface_req {
     pub const SET_PLACEMENT: u16 = 0;
     pub const DESTROY: u16 = 1;
+    pub const SET_VISIBLE: u16 = 2;
+    pub const SET_LAYER: u16 = 3;
 }
 
 /// Event opcodes for [`InterfaceId::ShellSurface`] (`0`).
@@ -196,7 +214,7 @@ pub mod shell_surface_evt {
     pub const CONFIGURE: u16 = 0;
 }
 
-/// All 6 privileged shell-extension client-to-server requests.
+/// Privileged shell-extension client-to-server requests (6 v1 + 6 v2 forms).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShellRequest {
     /// `ShellManager.CreateShellSurface` (Call, opcode 0, 32-byte frame).
@@ -217,7 +235,22 @@ pub enum ShellRequest {
     },
     /// `ShellManager.Destroy` (Queued, opcode 3, 8-byte frame).
     DestroyManager,
-    /// `ShellSurface.SetPlacement` (Call, opcode 0, 36-byte frame).
+    /// `ShellManager.FocusView` (v2 Call, opcode 4, 24-byte frame; `view_id != 0`).
+    FocusView { queued_before: u64, view_id: u64 },
+    /// `ShellManager.AddLogicalOutput` (v2 Call, opcode 5, 44-byte frame).
+    AddLogicalOutput {
+        queued_before: u64,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+        transform: OutputTransform,
+        scale_num: u32,
+        scale_den: u32,
+    },
+    /// `ShellManager.RemoveLogicalOutput` (v2 Call, opcode 6, 20-byte frame; `output_id != 0`).
+    RemoveLogicalOutput { queued_before: u64, output_id: u32 },
+    /// `ShellSurface.SetPlacement` (v1 Call, opcode 0, 36-byte frame).
     SetPlacement {
         queued_before: u64,
         layer: ShellLayer,
@@ -226,8 +259,25 @@ pub enum ShellRequest {
         width: u32,
         height: u32,
     },
+    /// `ShellSurface.SetPlacement` (v2 Call, opcode 0, 40-byte frame with `output_id`).
+    SetPlacementV2 {
+        queued_before: u64,
+        layer: ShellLayer,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+        output_id: u32,
+    },
     /// `ShellSurface.Destroy` (Queued, opcode 1, 8-byte frame).
     DestroySurface,
+    /// `ShellSurface.SetVisible` (v2 Call, opcode 2, 20-byte frame).
+    SetVisible { queued_before: u64, visible: bool },
+    /// `ShellSurface.SetLayer` (v2 Call, opcode 3, 20-byte frame).
+    SetLayer {
+        queued_before: u64,
+        layer: ShellLayer,
+    },
 }
 
 impl ShellRequest {
@@ -237,10 +287,15 @@ impl ShellRequest {
             ShellRequest::CreateShellSurface { .. }
             | ShellRequest::ActivateView { .. }
             | ShellRequest::RequestStop { .. }
-            | ShellRequest::DestroyManager => InterfaceId::ShellManager,
-            ShellRequest::SetPlacement { .. } | ShellRequest::DestroySurface => {
-                InterfaceId::ShellSurface
-            }
+            | ShellRequest::DestroyManager
+            | ShellRequest::FocusView { .. }
+            | ShellRequest::AddLogicalOutput { .. }
+            | ShellRequest::RemoveLogicalOutput { .. } => InterfaceId::ShellManager,
+            ShellRequest::SetPlacement { .. }
+            | ShellRequest::SetPlacementV2 { .. }
+            | ShellRequest::DestroySurface
+            | ShellRequest::SetVisible { .. }
+            | ShellRequest::SetLayer { .. } => InterfaceId::ShellSurface,
         }
     }
 
@@ -251,24 +306,55 @@ impl ShellRequest {
             ShellRequest::ActivateView { .. } => shell_manager_req::ACTIVATE_VIEW,
             ShellRequest::RequestStop { .. } => shell_manager_req::REQUEST_STOP,
             ShellRequest::DestroyManager => shell_manager_req::DESTROY,
-            ShellRequest::SetPlacement { .. } => shell_surface_req::SET_PLACEMENT,
+            ShellRequest::FocusView { .. } => shell_manager_req::FOCUS_VIEW,
+            ShellRequest::AddLogicalOutput { .. } => shell_manager_req::ADD_LOGICAL_OUTPUT,
+            ShellRequest::RemoveLogicalOutput { .. } => shell_manager_req::REMOVE_LOGICAL_OUTPUT,
+            ShellRequest::SetPlacement { .. } | ShellRequest::SetPlacementV2 { .. } => {
+                shell_surface_req::SET_PLACEMENT
+            }
             ShellRequest::DestroySurface => shell_surface_req::DESTROY,
+            ShellRequest::SetVisible { .. } => shell_surface_req::SET_VISIBLE,
+            ShellRequest::SetLayer { .. } => shell_surface_req::SET_LAYER,
         }
     }
 
     /// Delivery path (`Call` or `Queued`).
     pub const fn path(&self) -> DeliveryPath {
         match self {
+            ShellRequest::DestroyManager | ShellRequest::DestroySurface => DeliveryPath::Queued,
             ShellRequest::CreateShellSurface { .. }
             | ShellRequest::ActivateView { .. }
             | ShellRequest::RequestStop { .. }
-            | ShellRequest::SetPlacement { .. } => DeliveryPath::Call,
-            ShellRequest::DestroyManager | ShellRequest::DestroySurface => DeliveryPath::Queued,
+            | ShellRequest::FocusView { .. }
+            | ShellRequest::AddLogicalOutput { .. }
+            | ShellRequest::RemoveLogicalOutput { .. }
+            | ShellRequest::SetPlacement { .. }
+            | ShellRequest::SetPlacementV2 { .. }
+            | ShellRequest::SetVisible { .. }
+            | ShellRequest::SetLayer { .. } => DeliveryPath::Call,
+        }
+    }
+
+    /// Minimum target object version required for this request.
+    pub const fn min_version(&self) -> u32 {
+        match self {
+            ShellRequest::FocusView { .. }
+            | ShellRequest::AddLogicalOutput { .. }
+            | ShellRequest::RemoveLogicalOutput { .. }
+            | ShellRequest::SetPlacementV2 { .. }
+            | ShellRequest::SetVisible { .. }
+            | ShellRequest::SetLayer { .. } => 2,
+            ShellRequest::CreateShellSurface { .. }
+            | ShellRequest::ActivateView { .. }
+            | ShellRequest::RequestStop { .. }
+            | ShellRequest::DestroyManager
+            | ShellRequest::SetPlacement { .. }
+            | ShellRequest::DestroySurface => 1,
         }
     }
 }
 
-/// All 5 privileged shell-extension must-deliver server-to-client events.
+/// Privileged shell-extension must-deliver server-to-client events (5 v1 + 4 v2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShellEvent {
     /// `ShellManager.ViewAppeared` (Reserved event, opcode 0, 28-byte frame).
@@ -290,6 +376,19 @@ pub enum ShellEvent {
         stop_id: u64,
         outcome: ShellStopOutcome,
     },
+    /// `ShellManager.ViewReady` (v2 Reserved event, opcode 4, 24-byte frame).
+    ViewReady { view_id: u64, session_id: u64 },
+    /// `ShellManager.ViewUnresponsive` (v2 Reserved event, opcode 5, 24-byte frame).
+    ViewUnresponsive { view_id: u64, session_id: u64 },
+    /// `ShellManager.ViewRecovered` (v2 Reserved event, opcode 6, 24-byte frame).
+    ViewRecovered { view_id: u64, session_id: u64 },
+    /// `ShellManager.AppDialogRequested` (v2 Reserved event, opcode 7, 36-byte frame).
+    AppDialogRequested {
+        view_id: u64,
+        session_id: u64,
+        parent_view_id: u64,
+        modal: bool,
+    },
     /// `ShellSurface.Configure` (Reserved event, opcode 0, 16-byte frame).
     Configure { width: u32, height: u32 },
 }
@@ -298,11 +397,15 @@ impl ShellEvent {
     /// Source shell-extension interface for this event.
     pub const fn interface(&self) -> InterfaceId {
         match self {
+            ShellEvent::Configure { .. } => InterfaceId::ShellSurface,
             ShellEvent::ViewAppeared { .. }
             | ShellEvent::ViewDisappeared { .. }
             | ShellEvent::ActiveViewChanged { .. }
-            | ShellEvent::StopReported { .. } => InterfaceId::ShellManager,
-            ShellEvent::Configure { .. } => InterfaceId::ShellSurface,
+            | ShellEvent::StopReported { .. }
+            | ShellEvent::ViewReady { .. }
+            | ShellEvent::ViewUnresponsive { .. }
+            | ShellEvent::ViewRecovered { .. }
+            | ShellEvent::AppDialogRequested { .. } => InterfaceId::ShellManager,
         }
     }
 
@@ -313,6 +416,10 @@ impl ShellEvent {
             ShellEvent::ViewDisappeared { .. } => shell_manager_evt::VIEW_DISAPPEARED,
             ShellEvent::ActiveViewChanged { .. } => shell_manager_evt::ACTIVE_VIEW_CHANGED,
             ShellEvent::StopReported { .. } => shell_manager_evt::STOP_REPORTED,
+            ShellEvent::ViewReady { .. } => shell_manager_evt::VIEW_READY,
+            ShellEvent::ViewUnresponsive { .. } => shell_manager_evt::VIEW_UNRESPONSIVE,
+            ShellEvent::ViewRecovered { .. } => shell_manager_evt::VIEW_RECOVERED,
+            ShellEvent::AppDialogRequested { .. } => shell_manager_evt::APP_DIALOG_REQUESTED,
             ShellEvent::Configure { .. } => shell_surface_evt::CONFIGURE,
         }
     }
@@ -347,6 +454,10 @@ pub(crate) fn encode_shell_request_body(
         ShellRequest::ActivateView {
             queued_before,
             view_id,
+        }
+        | ShellRequest::FocusView {
+            queued_before,
+            view_id,
         } => {
             if view_id == 0 {
                 return Err(EncodeError::InvalidField(ViolationReason::OutOfRange));
@@ -364,6 +475,38 @@ pub(crate) fn encode_shell_request_body(
             writer.write_u8(scope.to_wire())?;
         }
         ShellRequest::DestroyManager | ShellRequest::DestroySurface => {}
+        ShellRequest::AddLogicalOutput {
+            queued_before,
+            x,
+            y,
+            width,
+            height,
+            transform,
+            scale_num,
+            scale_den,
+        } => {
+            if scale_num == 0 || scale_den == 0 {
+                return Err(EncodeError::InvalidField(ViolationReason::OutOfRange));
+            }
+            writer.write_u64(queued_before)?;
+            writer.write_u32(x)?;
+            writer.write_u32(y)?;
+            writer.write_u32(width)?;
+            writer.write_u32(height)?;
+            writer.write_u8(transform.to_wire())?;
+            writer.write_u32(scale_num)?;
+            writer.write_u32(scale_den)?;
+        }
+        ShellRequest::RemoveLogicalOutput {
+            queued_before,
+            output_id,
+        } => {
+            if output_id == 0 {
+                return Err(EncodeError::InvalidField(ViolationReason::OutOfRange));
+            }
+            writer.write_u64(queued_before)?;
+            writer.write_u32(output_id)?;
+        }
         ShellRequest::SetPlacement {
             queued_before,
             layer,
@@ -378,6 +521,37 @@ pub(crate) fn encode_shell_request_body(
             writer.write_u32(y)?;
             writer.write_u32(width)?;
             writer.write_u32(height)?;
+        }
+        ShellRequest::SetPlacementV2 {
+            queued_before,
+            layer,
+            x,
+            y,
+            width,
+            height,
+            output_id,
+        } => {
+            writer.write_u64(queued_before)?;
+            writer.write_u8(layer.to_wire())?;
+            writer.write_u32(x)?;
+            writer.write_u32(y)?;
+            writer.write_u32(width)?;
+            writer.write_u32(height)?;
+            writer.write_u32(output_id)?;
+        }
+        ShellRequest::SetVisible {
+            queued_before,
+            visible,
+        } => {
+            writer.write_u64(queued_before)?;
+            writer.write_bool(visible)?;
+        }
+        ShellRequest::SetLayer {
+            queued_before,
+            layer,
+        } => {
+            writer.write_u64(queued_before)?;
+            writer.write_u8(layer.to_wire())?;
         }
     }
     Ok(())
@@ -403,12 +577,38 @@ pub(crate) fn encode_shell_event_body(
         ShellEvent::ViewDisappeared {
             view_id,
             session_id,
+        }
+        | ShellEvent::ViewReady {
+            view_id,
+            session_id,
+        }
+        | ShellEvent::ViewUnresponsive {
+            view_id,
+            session_id,
+        }
+        | ShellEvent::ViewRecovered {
+            view_id,
+            session_id,
         } => {
             if view_id == 0 || session_id == 0 {
                 return Err(EncodeError::InvalidField(ViolationReason::OutOfRange));
             }
             writer.write_u64(view_id)?;
             writer.write_u64(session_id)?;
+        }
+        ShellEvent::AppDialogRequested {
+            view_id,
+            session_id,
+            parent_view_id,
+            modal,
+        } => {
+            if view_id == 0 || session_id == 0 {
+                return Err(EncodeError::InvalidField(ViolationReason::OutOfRange));
+            }
+            writer.write_u64(view_id)?;
+            writer.write_u64(session_id)?;
+            writer.write_u64(parent_view_id)?;
+            writer.write_bool(modal)?;
         }
         ShellEvent::ActiveViewChanged {
             view_id,
@@ -436,6 +636,7 @@ pub(crate) fn encode_shell_event_body(
 
 pub(crate) fn decode_shell_request_body(
     interface: InterfaceId,
+    version: u32,
     opcode: u16,
     reader: &mut WireReader<'_>,
 ) -> Result<ShellRequest, ViolationReason> {
@@ -443,8 +644,8 @@ pub(crate) fn decode_shell_request_body(
         (InterfaceId::ShellManager, shell_manager_req::CREATE_SHELL_SURFACE) => {
             let queued_before = reader.read_u64()?;
             let new_id = ObjectId::new(reader.read_u32()?)?;
-            let version = reader.read_u32()?;
-            if version == 0 {
+            let obj_version = reader.read_u32()?;
+            if obj_version == 0 {
                 return Err(ViolationReason::OutOfRange);
             }
             let surface = ObjectId::new(reader.read_u32()?)?;
@@ -452,7 +653,7 @@ pub(crate) fn decode_shell_request_body(
             Ok(ShellRequest::CreateShellSurface {
                 queued_before,
                 new_id,
-                version,
+                version: obj_version,
                 surface,
                 role,
             })
@@ -479,6 +680,51 @@ pub(crate) fn decode_shell_request_body(
             })
         }
         (InterfaceId::ShellManager, shell_manager_req::DESTROY) => Ok(ShellRequest::DestroyManager),
+        (InterfaceId::ShellManager, shell_manager_req::FOCUS_VIEW) if version >= 2 => {
+            let queued_before = reader.read_u64()?;
+            let view_id = reader.read_u64()?;
+            if view_id == 0 {
+                return Err(ViolationReason::OutOfRange);
+            }
+            Ok(ShellRequest::FocusView {
+                queued_before,
+                view_id,
+            })
+        }
+        (InterfaceId::ShellManager, shell_manager_req::ADD_LOGICAL_OUTPUT) if version >= 2 => {
+            let queued_before = reader.read_u64()?;
+            let x = reader.read_u32()?;
+            let y = reader.read_u32()?;
+            let width = reader.read_u32()?;
+            let height = reader.read_u32()?;
+            let transform = OutputTransform::from_wire(reader.read_u8()?)?;
+            let scale_num = reader.read_u32()?;
+            let scale_den = reader.read_u32()?;
+            if scale_num == 0 || scale_den == 0 {
+                return Err(ViolationReason::OutOfRange);
+            }
+            Ok(ShellRequest::AddLogicalOutput {
+                queued_before,
+                x,
+                y,
+                width,
+                height,
+                transform,
+                scale_num,
+                scale_den,
+            })
+        }
+        (InterfaceId::ShellManager, shell_manager_req::REMOVE_LOGICAL_OUTPUT) if version >= 2 => {
+            let queued_before = reader.read_u64()?;
+            let output_id = reader.read_u32()?;
+            if output_id == 0 {
+                return Err(ViolationReason::OutOfRange);
+            }
+            Ok(ShellRequest::RemoveLogicalOutput {
+                queued_before,
+                output_id,
+            })
+        }
         (InterfaceId::ShellSurface, shell_surface_req::SET_PLACEMENT) => {
             let queued_before = reader.read_u64()?;
             let layer = ShellLayer::from_wire(reader.read_u8()?)?;
@@ -486,22 +732,52 @@ pub(crate) fn decode_shell_request_body(
             let y = reader.read_u32()?;
             let width = reader.read_u32()?;
             let height = reader.read_u32()?;
-            Ok(ShellRequest::SetPlacement {
-                queued_before,
-                layer,
-                x,
-                y,
-                width,
-                height,
-            })
+            if version >= 2 {
+                let output_id = reader.read_u32()?;
+                Ok(ShellRequest::SetPlacementV2 {
+                    queued_before,
+                    layer,
+                    x,
+                    y,
+                    width,
+                    height,
+                    output_id,
+                })
+            } else {
+                Ok(ShellRequest::SetPlacement {
+                    queued_before,
+                    layer,
+                    x,
+                    y,
+                    width,
+                    height,
+                })
+            }
         }
         (InterfaceId::ShellSurface, shell_surface_req::DESTROY) => Ok(ShellRequest::DestroySurface),
+        (InterfaceId::ShellSurface, shell_surface_req::SET_VISIBLE) if version >= 2 => {
+            let queued_before = reader.read_u64()?;
+            let visible = reader.read_bool()?;
+            Ok(ShellRequest::SetVisible {
+                queued_before,
+                visible,
+            })
+        }
+        (InterfaceId::ShellSurface, shell_surface_req::SET_LAYER) if version >= 2 => {
+            let queued_before = reader.read_u64()?;
+            let layer = ShellLayer::from_wire(reader.read_u8()?)?;
+            Ok(ShellRequest::SetLayer {
+                queued_before,
+                layer,
+            })
+        }
         _ => Err(ViolationReason::UnknownOperation),
     }
 }
 
 pub(crate) fn decode_shell_event_body(
     interface: InterfaceId,
+    version: u32,
     opcode: u16,
     reader: &mut WireReader<'_>,
 ) -> Result<ShellEvent, ViolationReason> {
@@ -547,6 +823,54 @@ pub(crate) fn decode_shell_event_body(
             let stop_id = reader.read_u64()?;
             let outcome = ShellStopOutcome::from_wire(reader.read_u8()?)?;
             Ok(ShellEvent::StopReported { stop_id, outcome })
+        }
+        (InterfaceId::ShellManager, shell_manager_evt::VIEW_READY) if version >= 2 => {
+            let view_id = reader.read_u64()?;
+            let session_id = reader.read_u64()?;
+            if view_id == 0 || session_id == 0 {
+                return Err(ViolationReason::OutOfRange);
+            }
+            Ok(ShellEvent::ViewReady {
+                view_id,
+                session_id,
+            })
+        }
+        (InterfaceId::ShellManager, shell_manager_evt::VIEW_UNRESPONSIVE) if version >= 2 => {
+            let view_id = reader.read_u64()?;
+            let session_id = reader.read_u64()?;
+            if view_id == 0 || session_id == 0 {
+                return Err(ViolationReason::OutOfRange);
+            }
+            Ok(ShellEvent::ViewUnresponsive {
+                view_id,
+                session_id,
+            })
+        }
+        (InterfaceId::ShellManager, shell_manager_evt::VIEW_RECOVERED) if version >= 2 => {
+            let view_id = reader.read_u64()?;
+            let session_id = reader.read_u64()?;
+            if view_id == 0 || session_id == 0 {
+                return Err(ViolationReason::OutOfRange);
+            }
+            Ok(ShellEvent::ViewRecovered {
+                view_id,
+                session_id,
+            })
+        }
+        (InterfaceId::ShellManager, shell_manager_evt::APP_DIALOG_REQUESTED) if version >= 2 => {
+            let view_id = reader.read_u64()?;
+            let session_id = reader.read_u64()?;
+            if view_id == 0 || session_id == 0 {
+                return Err(ViolationReason::OutOfRange);
+            }
+            let parent_view_id = reader.read_u64()?;
+            let modal = reader.read_bool()?;
+            Ok(ShellEvent::AppDialogRequested {
+                view_id,
+                session_id,
+                parent_view_id,
+                modal,
+            })
         }
         (InterfaceId::ShellSurface, shell_surface_evt::CONFIGURE) => {
             let width = reader.read_u32()?;

@@ -7,11 +7,14 @@
 
 use kosmo_types::{BufferDesc, Epoch};
 
-use crate::bounds::{MAX_SESSION_OBJECTS, PROTOCOL_MAJOR};
+use crate::bounds::{MAX_SESSION_OBJECTS, PROTOCOL_MAJOR, frame_limit};
 use crate::codec::validate_create_buffer_desc;
 use crate::error::{CallError, QuotaKind, ReplyStatus, ViolationReason};
 use crate::messages::{Event, Request};
-use crate::shell_ext::{SHELL_MANAGER_VERSION, SHELL_SURFACE_VERSION, ShellLayer, ShellRequest};
+use crate::shell_ext::{
+    SHELL_MANAGER_V2_VERSION, SHELL_MANAGER_VERSION, SHELL_SURFACE_V2_VERSION,
+    SHELL_SURFACE_VERSION, ShellLayer, ShellRequest,
+};
 use crate::types::{FormatSet, InterfaceId, InterfaceList, InterfaceOffer, ObjectId};
 
 /// An entry in a session's live object table.
@@ -159,6 +162,16 @@ impl ObjectTable {
     pub const fn last_client_id(&self) -> u32 {
         self.last_client_id
     }
+
+    /// Negotiated version of the `Session` object (`1` if absent).
+    pub fn session_version(&self) -> u32 {
+        self.get(ObjectId::SESSION).map_or(1, |(_, ver)| ver)
+    }
+
+    /// Effective wire frame byte limit for this session (`MAX_FRAME` on v1, `MAX_FRAME_V2` on v2+).
+    pub fn max_frame_size(&self) -> usize {
+        frame_limit(self.session_version())
+    }
 }
 
 /// Computes the client's chosen object version (`min(client_max, welcome_listed_max)`),
@@ -241,14 +254,21 @@ pub struct ServerConfig {
     pub max_session_version: u32,
     /// Highest version supported by the server for each core interface `1..=6`.
     pub max_versions: [u32; 6],
+    /// Highest version supported by the server for active v2 core interfaces `12..=16`
+    /// (`[Popup, Clipboard, Output, FrameCredit, PresentationFeedback]`; `0` means unoffered).
+    pub max_v2_versions: [u32; 5],
     /// Whether the server implements the shell extension (`0x0100..=0x01FF`) for shell roles.
     pub supports_shell_extension: bool,
+    /// Highest version of `ShellManager` (`0x0100`) offered when shell extensions are enabled.
+    pub max_shell_manager_version: u32,
+    /// Highest version of `ShellSurface` (`0x0101`) offered when shell extensions are enabled.
+    pub max_shell_surface_version: u32,
     /// Session quotas.
     pub quotas: SessionQuotas,
 }
 
 impl ServerConfig {
-    /// Default v0 server configuration (all 6 core interfaces at version 1).
+    /// Default v1 server configuration (core `1..=6` at version 1, `12..=16` unoffered).
     pub const fn v0_default(epoch: Epoch) -> ServerConfig {
         ServerConfig {
             epoch,
@@ -257,7 +277,10 @@ impl ServerConfig {
             output_height: 480,
             max_session_version: 1,
             max_versions: [1; 6],
+            max_v2_versions: [0; 5],
             supports_shell_extension: true,
+            max_shell_manager_version: SHELL_MANAGER_VERSION,
+            max_shell_surface_version: SHELL_SURFACE_VERSION,
             quotas: SessionQuotas {
                 max_surfaces: 16,
                 max_views: 8,
@@ -267,7 +290,31 @@ impl ServerConfig {
         }
     }
 
-    /// Maximum version for an interface (`1..=6`, or shell extension when enabled).
+    /// Extended v2 server configuration (`Session`/`Surface`/`AppView`/`Seat`/`Keyboard` at v2,
+    /// `Buffer` at v1, active core `12..=16` at v1, reserved `7..=11` and `17` unoffered,
+    /// shell extensions at v2).
+    pub const fn v0_v2(epoch: Epoch) -> ServerConfig {
+        ServerConfig {
+            epoch,
+            formats: FormatSet::ALL,
+            output_width: 800,
+            output_height: 480,
+            max_session_version: 2,
+            max_versions: [2, 1, 2, 2, 2, 2],
+            max_v2_versions: [1; 5],
+            supports_shell_extension: true,
+            max_shell_manager_version: SHELL_MANAGER_V2_VERSION,
+            max_shell_surface_version: SHELL_SURFACE_V2_VERSION,
+            quotas: SessionQuotas {
+                max_surfaces: 16,
+                max_views: 8,
+                max_buffers: 32,
+                max_buffer_bytes: 64 * 1024 * 1024,
+            },
+        }
+    }
+
+    /// Maximum version for any v0 interface (`0` when unoffered or reserved).
     pub const fn max_version(&self, interface: InterfaceId) -> u32 {
         match interface {
             InterfaceId::Session => self.max_session_version,
@@ -276,16 +323,27 @@ impl ServerConfig {
             InterfaceId::AppView => self.max_versions[3],
             InterfaceId::Seat => self.max_versions[4],
             InterfaceId::Keyboard => self.max_versions[5],
+            InterfaceId::Popup => self.max_v2_versions[0],
+            InterfaceId::Clipboard => self.max_v2_versions[1],
+            InterfaceId::Output => self.max_v2_versions[2],
+            InterfaceId::FrameCredit => self.max_v2_versions[3],
+            InterfaceId::PresentationFeedback => self.max_v2_versions[4],
+            InterfaceId::EmbeddedView
+            | InterfaceId::Pointer
+            | InterfaceId::Touch
+            | InterfaceId::TextInput
+            | InterfaceId::ImeSession
+            | InterfaceId::Capture => 0,
             InterfaceId::ShellManager => {
                 if self.supports_shell_extension {
-                    SHELL_MANAGER_VERSION
+                    self.max_shell_manager_version
                 } else {
                     0
                 }
             }
             InterfaceId::ShellSurface => {
                 if self.supports_shell_extension {
-                    SHELL_SURFACE_VERSION
+                    self.max_shell_surface_version
                 } else {
                     0
                 }
@@ -293,13 +351,27 @@ impl ServerConfig {
         }
     }
 
-    /// Builds the core `Welcome.interfaces` list offered for this configuration.
+    /// Builds the core `Welcome.interfaces` list offered for `session_version`.
     ///
-    /// Reserved `7..=11` and extension ranges never appear here.
-    pub fn welcome_interfaces(&self) -> Result<InterfaceList, ViolationReason> {
+    /// Sessions negotiated below version 2 emit only baseline core interfaces `1..=6`
+    /// (with `Session` capped at `session_version`) so v1 peers never see unknown
+    /// interface IDs `12..=16`. Reserved slots (`7..=11` and `17`) and extension
+    /// ranges never appear here.
+    pub fn welcome_interfaces(
+        &self,
+        session_version: u32,
+    ) -> Result<InterfaceList, ViolationReason> {
         let mut list = InterfaceList::new();
-        for iface in InterfaceId::ALL {
-            let ver = self.max_version(iface);
+        let core: &[InterfaceId] = if session_version < 2 {
+            &InterfaceId::ALL
+        } else {
+            &InterfaceId::ACTIVE_CORE_V2
+        };
+        for &iface in core {
+            let mut ver = self.max_version(iface);
+            if session_version < 2 && iface == InterfaceId::Session {
+                ver = ver.min(session_version);
+            }
             if ver > 0 {
                 list.push(InterfaceOffer::new(iface, ver)?)?;
             }
@@ -307,19 +379,20 @@ impl ServerConfig {
         Ok(list)
     }
 
-    /// Builds the `Welcome.interfaces` list filtered for `role`.
+    /// Builds the `Welcome.interfaces` list filtered for `role` and `session_version`.
     ///
     /// Sessions carrying `role.shell == true` also receive `ShellManager` (`0x0100`)
     /// when `self.supports_shell_extension` is enabled.
     pub fn welcome_interfaces_for(
         &self,
         role: SessionRole,
+        session_version: u32,
     ) -> Result<InterfaceList, ViolationReason> {
-        let mut list = self.welcome_interfaces()?;
-        if self.supports_shell_extension && role.shell {
+        let mut list = self.welcome_interfaces(session_version)?;
+        if self.supports_shell_extension && role.shell && self.max_shell_manager_version > 0 {
             list.push(InterfaceOffer::new(
                 InterfaceId::ShellManager,
-                SHELL_MANAGER_VERSION,
+                self.max_shell_manager_version,
             )?)?;
         }
         Ok(list)
@@ -358,6 +431,7 @@ enum SurfaceRoleState {
     NoRole,
     AppView(ObjectId),
     ShellSurface(ObjectId),
+    Popup(ObjectId),
     RoleLost,
 }
 
@@ -389,6 +463,7 @@ pub struct SessionNegotiator {
     queued_count: u64,
     seat: Option<ObjectId>,
     keyboard: Option<ObjectId>,
+    clipboard: Option<ObjectId>,
     shell_manager: Option<ObjectId>,
     surfaces: [Option<SurfaceTrack>; 32],
     buffers: [Option<BufferTrack>; 32],
@@ -409,6 +484,7 @@ impl SessionNegotiator {
             queued_count: 0,
             seat: None,
             keyboard: None,
+            clipboard: None,
             shell_manager: None,
             surfaces: [UNUSED_SURFACE; 32],
             buffers: [UNUSED_BUFFER; 32],
@@ -510,8 +586,12 @@ impl SessionNegotiator {
         if self.phase == SessionPhase::Closed {
             return self.violation(ViolationReason::StateViolation, opcode, target.get());
         }
-        if let Err(reason) = self.table.get_kind(target, request.interface()) {
-            return self.violation(reason, opcode, target.get());
+        let pinned_version = match self.table.get_kind(target, request.interface()) {
+            Ok(ver) => ver,
+            Err(reason) => return self.violation(reason, opcode, target.get()),
+        };
+        if pinned_version < request.min_version() {
+            return self.violation(ViolationReason::UnknownOperation, opcode, target.get());
         }
 
         match self.phase {
@@ -542,7 +622,8 @@ impl SessionNegotiator {
                 else {
                     return self.violation(ViolationReason::OutOfRange, opcode, target.get());
                 };
-                let Ok(interfaces) = self.config.welcome_interfaces_for(self.role) else {
+                let Ok(interfaces) = self.config.welcome_interfaces_for(self.role, negotiated)
+                else {
                     return self.violation(ViolationReason::StateViolation, opcode, target.get());
                 };
                 if self.table.set_session_version(negotiated).is_err() {
@@ -623,14 +704,84 @@ impl SessionNegotiator {
                         surface,
                     ),
                     Request::Pong { .. } => DispatchOutcome::Accepted,
+                    Request::CreatePopup {
+                        queued_before,
+                        new_id,
+                        version,
+                        surface,
+                        parent,
+                        anchor_width,
+                        anchor_height,
+                        width,
+                        height,
+                        ..
+                    } => self.handle_create_popup(
+                        target,
+                        opcode,
+                        queued_before,
+                        new_id,
+                        version,
+                        surface,
+                        parent,
+                        anchor_width,
+                        anchor_height,
+                        width,
+                        height,
+                    ),
+                    Request::CreateDialog {
+                        queued_before,
+                        new_id,
+                        version,
+                        surface,
+                        ..
+                    } => self.handle_create_dialog(
+                        target,
+                        opcode,
+                        queued_before,
+                        new_id,
+                        version,
+                        surface,
+                    ),
                     Request::BufferDestroy => self.handle_buffer_destroy(target, opcode),
                     Request::SurfaceCommit {
                         seq,
                         buffer,
                         damage: _,
+                    }
+                    | Request::SurfaceCommitV2 {
+                        seq,
+                        buffer,
+                        damage: _,
+                        trace: _,
                     } => self.handle_surface_commit(target, opcode, seq, buffer),
                     Request::SurfaceDestroy => self.handle_surface_destroy(target),
+                    Request::SurfaceRequestFrame {
+                        queued_before,
+                        new_id,
+                        version,
+                    } => self.handle_surface_create_child(
+                        target,
+                        opcode,
+                        queued_before,
+                        new_id,
+                        version,
+                        InterfaceId::FrameCredit,
+                    ),
+                    Request::SurfaceRequestFeedback {
+                        queued_before,
+                        new_id,
+                        version,
+                        ..
+                    } => self.handle_surface_create_child(
+                        target,
+                        opcode,
+                        queued_before,
+                        new_id,
+                        version,
+                        InterfaceId::PresentationFeedback,
+                    ),
                     Request::AppViewDestroy => self.handle_app_view_destroy(target),
+                    Request::AppViewAckConfigure { .. } => DispatchOutcome::Accepted,
                     Request::SeatGetKeyboard {
                         queued_before,
                         new_id,
@@ -649,8 +800,77 @@ impl SessionNegotiator {
                         self.table.remove(target);
                         DispatchOutcome::Accepted
                     }
+                    Request::PopupReposition {
+                        queued_before,
+                        anchor_width,
+                        anchor_height,
+                        width,
+                        height,
+                        ..
+                    } => {
+                        if queued_before != self.queued_count {
+                            return self.violation(
+                                ViolationReason::StateViolation,
+                                opcode,
+                                target.get(),
+                            );
+                        }
+                        if anchor_width == 0 || anchor_height == 0 || width == 0 || height == 0 {
+                            return self.reply_err(CallError::InvalidArgument, 0, false);
+                        }
+                        self.reply_ok()
+                    }
+                    Request::PopupDestroy => self.handle_popup_destroy(target),
+                    Request::ClipboardSetSnapshot {
+                        queued_before,
+                        focus_surface,
+                        ..
+                    }
+                    | Request::ClipboardReadSnapshot {
+                        queued_before,
+                        focus_surface,
+                        ..
+                    } => {
+                        if queued_before != self.queued_count {
+                            return self.violation(
+                                ViolationReason::StateViolation,
+                                opcode,
+                                target.get(),
+                            );
+                        }
+                        if let Err(reason) =
+                            self.table.get_kind(focus_surface, InterfaceId::Surface)
+                        {
+                            return self.violation(reason, opcode, target.get());
+                        }
+                        self.reply_ok()
+                    }
+                    Request::ClipboardClear { queued_before } => {
+                        if queued_before != self.queued_count {
+                            return self.violation(
+                                ViolationReason::StateViolation,
+                                opcode,
+                                target.get(),
+                            );
+                        }
+                        self.reply_ok()
+                    }
+                    Request::ClipboardDestroy => {
+                        self.clipboard = None;
+                        self.table.remove(target);
+                        DispatchOutcome::Accepted
+                    }
+                    Request::OutputDestroy
+                    | Request::FrameCreditDestroy
+                    | Request::PresentationFeedbackDestroy => {
+                        self.table.remove(target);
+                        DispatchOutcome::Accepted
+                    }
                     Request::Shell(shell_req) => {
                         self.handle_shell_request(target, opcode, shell_req)
+                    }
+                    Request::Reserved(_) => {
+                        self.violation(ViolationReason::UnknownOperation, opcode, target.get())
                     }
                 }
             }
@@ -676,6 +896,66 @@ impl SessionNegotiator {
             return Err(ViolationReason::BadNewId);
         }
         Ok(())
+    }
+
+    fn offered_version(&self, iface: InterfaceId) -> u32 {
+        if self.table.session_version() < 2 && InterfaceId::V2_NEW_CORE.contains(&iface) {
+            0
+        } else {
+            self.config.max_version(iface)
+        }
+    }
+
+    fn check_shell_call(
+        &mut self,
+        target: ObjectId,
+        opcode: u16,
+        queued_before: u64,
+        iface: InterfaceId,
+    ) -> Option<DispatchOutcome> {
+        if queued_before != self.queued_count {
+            return Some(self.violation(ViolationReason::StateViolation, opcode, target.get()));
+        }
+        if !self.role.shell || !self.config.supports_shell_extension {
+            return Some(self.reply_err(
+                CallError::PermissionDenied,
+                u32::from(iface.number()),
+                false,
+            ));
+        }
+        None
+    }
+
+    fn alloc_client_object(
+        &mut self,
+        target: ObjectId,
+        opcode: u16,
+        new_id: ObjectId,
+        iface: InterfaceId,
+        version: u32,
+    ) -> Option<DispatchOutcome> {
+        if self.force_oom {
+            return Some(self.reply_err(CallError::OutOfMemory, 0, false));
+        }
+        self.table
+            .insert_client(new_id, iface, version)
+            .err()
+            .map(|reason| self.violation(reason, opcode, target.get()))
+    }
+
+    fn bind_singleton(
+        &mut self,
+        target: ObjectId,
+        opcode: u16,
+        occupied: bool,
+        new_id: ObjectId,
+        iface: InterfaceId,
+        version: u32,
+    ) -> Option<DispatchOutcome> {
+        if occupied {
+            return Some(self.violation(ViolationReason::StateViolation, opcode, target.get()));
+        }
+        self.alloc_client_object(target, opcode, new_id, iface, version)
     }
 
     fn handle_bind(
@@ -732,24 +1012,46 @@ impl SessionNegotiator {
         let Ok(iface) = InterfaceId::from_raw(raw_interface) else {
             return self.reply_err(CallError::Unsupported, u32::from(raw_interface), false);
         };
-        let max = self.config.max_version(iface);
+        if iface.is_reserved() {
+            return self.reply_err(CallError::Unsupported, u32::from(raw_interface), false);
+        }
+        let max = self.offered_version(iface);
         if max == 0 || version > max {
             return self.reply_err(CallError::Unsupported, u32::from(raw_interface), false);
         }
-        if iface != InterfaceId::Seat {
-            return self.reply_err(CallError::InvalidArgument, 0, false);
+        match iface {
+            InterfaceId::Seat => {
+                if let Some(out) =
+                    self.bind_singleton(target, opcode, self.seat.is_some(), new_id, iface, version)
+                {
+                    return out;
+                }
+                self.seat = Some(new_id);
+                self.reply_ok()
+            }
+            InterfaceId::Clipboard => {
+                if let Some(out) = self.bind_singleton(
+                    target,
+                    opcode,
+                    self.clipboard.is_some(),
+                    new_id,
+                    iface,
+                    version,
+                ) {
+                    return out;
+                }
+                self.clipboard = Some(new_id);
+                self.reply_ok()
+            }
+            InterfaceId::Output | InterfaceId::FrameCredit => {
+                if let Some(out) = self.alloc_client_object(target, opcode, new_id, iface, version)
+                {
+                    return out;
+                }
+                self.reply_ok()
+            }
+            _ => self.reply_err(CallError::InvalidArgument, 0, false),
         }
-        if self.seat.is_some() {
-            return self.violation(ViolationReason::StateViolation, opcode, target.get());
-        }
-        if self.force_oom {
-            return self.reply_err(CallError::OutOfMemory, 0, false);
-        }
-        if let Err(reason) = self.table.insert_client(new_id, iface, version) {
-            return self.violation(reason, opcode, target.get());
-        }
-        self.seat = Some(new_id);
-        self.reply_ok()
     }
 
     #[allow(
@@ -986,7 +1288,9 @@ impl SessionNegotiator {
         };
         if !matches!(
             surface.role,
-            SurfaceRoleState::AppView(_) | SurfaceRoleState::ShellSurface(_)
+            SurfaceRoleState::AppView(_)
+                | SurfaceRoleState::ShellSurface(_)
+                | SurfaceRoleState::Popup(_)
         ) {
             return self.violation(ViolationReason::StateViolation, opcode, target.get());
         }
@@ -1066,12 +1370,24 @@ impl SessionNegotiator {
             .position(|slot| slot.is_some_and(|s| s.id == target))
         {
             if let Some(SurfaceTrack {
-                role: SurfaceRoleState::AppView(view_id) | SurfaceRoleState::ShellSurface(view_id),
+                role:
+                    SurfaceRoleState::AppView(view_id)
+                    | SurfaceRoleState::ShellSurface(view_id)
+                    | SurfaceRoleState::Popup(view_id),
                 ..
             }) = self.surfaces[idx]
             {
+                let counts_as_view = !matches!(
+                    self.surfaces[idx],
+                    Some(SurfaceTrack {
+                        role: SurfaceRoleState::Popup(_),
+                        ..
+                    })
+                );
                 self.table.remove(view_id);
-                self.views_count = self.views_count.saturating_sub(1);
+                if counts_as_view {
+                    self.views_count = self.views_count.saturating_sub(1);
+                }
             }
             self.surfaces[idx] = None;
         }
@@ -1090,6 +1406,193 @@ impl SessionNegotiator {
         self.views_count = self.views_count.saturating_sub(1);
         self.table.remove(target);
         DispatchOutcome::Accepted
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "mirrors the CreatePopup call wire arguments"
+    )]
+    fn handle_create_popup(
+        &mut self,
+        target: ObjectId,
+        opcode: u16,
+        queued_before: u64,
+        new_id: ObjectId,
+        version: u32,
+        surface_id: ObjectId,
+        parent_id: ObjectId,
+        anchor_width: u32,
+        anchor_height: u32,
+        width: u32,
+        height: u32,
+    ) -> DispatchOutcome {
+        if let Err(reason) = self.check_call_common(queued_before, new_id, version) {
+            return self.violation(reason, opcode, target.get());
+        }
+        if let Err(reason) = self.table.get_kind(surface_id, InterfaceId::Surface) {
+            return self.violation(reason, opcode, target.get());
+        }
+        if let Err(reason) = self.table.get_kind(parent_id, InterfaceId::Surface) {
+            return self.violation(reason, opcode, target.get());
+        }
+        let max = self.config.max_version(InterfaceId::Popup);
+        if max == 0 || version > max {
+            return self.reply_err(
+                CallError::Unsupported,
+                u32::from(InterfaceId::Popup.number()),
+                false,
+            );
+        }
+        if anchor_width == 0 || anchor_height == 0 || width == 0 || height == 0 {
+            return self.reply_err(CallError::InvalidArgument, 0, false);
+        }
+        let Some(surf_idx) = self
+            .surfaces
+            .iter()
+            .position(|slot| slot.is_some_and(|s| s.id == surface_id))
+        else {
+            return self.violation(ViolationReason::UnknownObject, opcode, target.get());
+        };
+        if let Some(surface) = self.surfaces[surf_idx]
+            && !matches!(surface.role, SurfaceRoleState::NoRole)
+        {
+            return self.violation(ViolationReason::StateViolation, opcode, target.get());
+        }
+        if self.force_oom {
+            return self.reply_err(CallError::OutOfMemory, 0, false);
+        }
+        if let Err(reason) = self
+            .table
+            .insert_client(new_id, InterfaceId::Popup, version)
+        {
+            return self.violation(reason, opcode, target.get());
+        }
+        if let Some(surface) = &mut self.surfaces[surf_idx] {
+            surface.role = SurfaceRoleState::Popup(new_id);
+        }
+        self.reply_ok()
+    }
+
+    fn handle_popup_destroy(&mut self, target: ObjectId) -> DispatchOutcome {
+        for slot in &mut self.surfaces {
+            if let Some(surface) = slot
+                && surface.role == SurfaceRoleState::Popup(target)
+            {
+                surface.role = SurfaceRoleState::RoleLost;
+            }
+        }
+        self.table.remove(target);
+        DispatchOutcome::Accepted
+    }
+
+    fn handle_create_dialog(
+        &mut self,
+        target: ObjectId,
+        opcode: u16,
+        queued_before: u64,
+        new_id: ObjectId,
+        version: u32,
+        surface_id: ObjectId,
+    ) -> DispatchOutcome {
+        if let Err(reason) = self.check_call_common(queued_before, new_id, version) {
+            return self.violation(reason, opcode, target.get());
+        }
+        if let Err(reason) = self.table.get_kind(surface_id, InterfaceId::Surface) {
+            return self.violation(reason, opcode, target.get());
+        }
+        if !self.role.application {
+            return self.reply_err(
+                CallError::PermissionDenied,
+                u32::from(InterfaceId::AppView.number()),
+                false,
+            );
+        }
+        if version < 2 {
+            return self.reply_err(CallError::InvalidArgument, 0, false);
+        }
+        let max = self.config.max_version(InterfaceId::AppView);
+        if max == 0 || version > max {
+            return self.reply_err(
+                CallError::Unsupported,
+                u32::from(InterfaceId::AppView.number()),
+                false,
+            );
+        }
+        if self.views_count >= self.config.quotas.max_views {
+            return self.reply_err(CallError::QuotaExceeded, QuotaKind::Views.code(), false);
+        }
+        let Some(surf_idx) = self
+            .surfaces
+            .iter()
+            .position(|slot| slot.is_some_and(|s| s.id == surface_id))
+        else {
+            return self.violation(ViolationReason::UnknownObject, opcode, target.get());
+        };
+        if let Some(surface) = self.surfaces[surf_idx]
+            && !matches!(surface.role, SurfaceRoleState::NoRole)
+        {
+            return self.violation(ViolationReason::StateViolation, opcode, target.get());
+        }
+        if self.force_oom {
+            return self.reply_err(CallError::OutOfMemory, 0, false);
+        }
+        if let Err(reason) = self
+            .table
+            .insert_client(new_id, InterfaceId::AppView, version)
+        {
+            return self.violation(reason, opcode, target.get());
+        }
+        if let Some(surface) = &mut self.surfaces[surf_idx] {
+            surface.role = SurfaceRoleState::AppView(new_id);
+        }
+        self.views_count = self.views_count.saturating_add(1);
+        self.reply_ok()
+    }
+
+    fn handle_surface_create_child(
+        &mut self,
+        target: ObjectId,
+        opcode: u16,
+        queued_before: u64,
+        new_id: ObjectId,
+        version: u32,
+        child_iface: InterfaceId,
+    ) -> DispatchOutcome {
+        if let Err(reason) = self.check_call_common(queued_before, new_id, version) {
+            return self.violation(reason, opcode, target.get());
+        }
+        let Some(surf_idx) = self
+            .surfaces
+            .iter()
+            .position(|slot| slot.is_some_and(|s| s.id == target))
+        else {
+            return self.violation(ViolationReason::UnknownObject, opcode, target.get());
+        };
+        if let Some(surface) = self.surfaces[surf_idx]
+            && !matches!(
+                surface.role,
+                SurfaceRoleState::AppView(_)
+                    | SurfaceRoleState::ShellSurface(_)
+                    | SurfaceRoleState::Popup(_)
+            )
+        {
+            return self.violation(ViolationReason::StateViolation, opcode, target.get());
+        }
+        let max = self.offered_version(child_iface);
+        if max == 0 || version > max {
+            return self.reply_err(
+                CallError::Unsupported,
+                u32::from(child_iface.number()),
+                false,
+            );
+        }
+        if self.force_oom {
+            return self.reply_err(CallError::OutOfMemory, 0, false);
+        }
+        if let Err(reason) = self.table.insert_client(new_id, child_iface, version) {
+            return self.violation(reason, opcode, target.get());
+        }
+        self.reply_ok()
     }
 
     fn handle_shell_request(
@@ -1164,32 +1667,64 @@ impl SessionNegotiator {
             ShellRequest::ActivateView {
                 queued_before,
                 view_id,
+            }
+            | ShellRequest::FocusView {
+                queued_before,
+                view_id,
             } => {
-                if queued_before != self.queued_count {
-                    return self.violation(ViolationReason::StateViolation, opcode, target.get());
+                if let Some(out) =
+                    self.check_shell_call(target, opcode, queued_before, InterfaceId::ShellManager)
+                {
+                    if queued_before == self.queued_count && view_id == 0 {
+                        return self.violation(ViolationReason::OutOfRange, opcode, target.get());
+                    }
+                    return out;
                 }
                 if view_id == 0 {
                     return self.violation(ViolationReason::OutOfRange, opcode, target.get());
                 }
-                if !self.role.shell || !self.config.supports_shell_extension {
-                    return self.reply_err(
-                        CallError::PermissionDenied,
-                        u32::from(InterfaceId::ShellManager.number()),
-                        false,
-                    );
+                self.reply_ok()
+            }
+            ShellRequest::AddLogicalOutput {
+                queued_before,
+                width,
+                height,
+                scale_num,
+                scale_den,
+                ..
+            } => {
+                if let Some(out) =
+                    self.check_shell_call(target, opcode, queued_before, InterfaceId::ShellManager)
+                {
+                    return out;
+                }
+                if width == 0 || height == 0 || scale_num == 0 || scale_den == 0 {
+                    return self.reply_err(CallError::InvalidArgument, 0, false);
+                }
+                self.reply_ok()
+            }
+            ShellRequest::RemoveLogicalOutput {
+                queued_before,
+                output_id,
+            } => {
+                if queued_before != self.queued_count {
+                    return self.violation(ViolationReason::StateViolation, opcode, target.get());
+                }
+                if output_id == 0 {
+                    return self.violation(ViolationReason::OutOfRange, opcode, target.get());
+                }
+                if let Some(out) =
+                    self.check_shell_call(target, opcode, queued_before, InterfaceId::ShellManager)
+                {
+                    return out;
                 }
                 self.reply_ok()
             }
             ShellRequest::RequestStop { queued_before, .. } => {
-                if queued_before != self.queued_count {
-                    return self.violation(ViolationReason::StateViolation, opcode, target.get());
-                }
-                if !self.role.shell || !self.config.supports_shell_extension {
-                    return self.reply_err(
-                        CallError::PermissionDenied,
-                        u32::from(InterfaceId::ShellManager.number()),
-                        false,
-                    );
+                if let Some(out) =
+                    self.check_shell_call(target, opcode, queued_before, InterfaceId::ShellManager)
+                {
+                    return out;
                 }
                 self.reply_ok()
             }
@@ -1205,18 +1740,30 @@ impl SessionNegotiator {
                 y,
                 width,
                 height,
+            }
+            | ShellRequest::SetPlacementV2 {
+                queued_before,
+                layer,
+                x,
+                y,
+                width,
+                height,
+                ..
             } => {
-                if queued_before != self.queued_count {
-                    return self.violation(ViolationReason::StateViolation, opcode, target.get());
+                if let Some(out) =
+                    self.check_shell_call(target, opcode, queued_before, InterfaceId::ShellSurface)
+                {
+                    return out;
                 }
-                if !self.role.shell || !self.config.supports_shell_extension {
-                    return self.reply_err(
-                        CallError::PermissionDenied,
-                        u32::from(InterfaceId::ShellSurface.number()),
-                        false,
-                    );
-                }
-                if layer != ShellLayer::Shell {
+                let layer_denied = if matches!(request, ShellRequest::SetPlacementV2 { .. }) {
+                    !matches!(
+                        layer,
+                        ShellLayer::Background | ShellLayer::Shell | ShellLayer::Overlay
+                    )
+                } else {
+                    layer != ShellLayer::Shell
+                };
+                if layer_denied {
                     return self.reply_err(
                         CallError::PermissionDenied,
                         u32::from(InterfaceId::ShellSurface.number()),
@@ -1229,6 +1776,35 @@ impl SessionNegotiator {
                     || y.checked_add(height).is_none()
                 {
                     return self.reply_err(CallError::InvalidArgument, 0, false);
+                }
+                self.reply_ok()
+            }
+            ShellRequest::SetVisible { queued_before, .. } => {
+                if let Some(out) =
+                    self.check_shell_call(target, opcode, queued_before, InterfaceId::ShellSurface)
+                {
+                    return out;
+                }
+                self.reply_ok()
+            }
+            ShellRequest::SetLayer {
+                queued_before,
+                layer,
+            } => {
+                if let Some(out) =
+                    self.check_shell_call(target, opcode, queued_before, InterfaceId::ShellSurface)
+                {
+                    return out;
+                }
+                if !matches!(
+                    layer,
+                    ShellLayer::Background | ShellLayer::Shell | ShellLayer::Overlay
+                ) {
+                    return self.reply_err(
+                        CallError::PermissionDenied,
+                        u32::from(InterfaceId::ShellSurface.number()),
+                        false,
+                    );
                 }
                 self.reply_ok()
             }

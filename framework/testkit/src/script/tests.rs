@@ -165,8 +165,8 @@ fn every_named_key_and_format_has_its_name() {
 
 #[test]
 fn the_names_cover_the_named_keys_of_kosmo_types() {
-    // The nine named keys of `kosmo-types`, `LEFT` to `MOD_GUI`, are the
-    // numbers 1 to 9, and the table names each of them once, by the name of
+    // The thirteen named keys of `kosmo-types`, `LEFT` to `PAGE_DOWN`, are the
+    // numbers 1 to 13, and the table names each of them once, by the name of
     // its constant. A key added there needs a name here.
     assert_eq!(
         NAMED_KEYS.map(|(name, key)| (name, key.number())),
@@ -180,6 +180,10 @@ fn the_names_cover_the_named_keys_of_kosmo_types() {
             ("mod-ctrl", 7),
             ("mod-alt", 8),
             ("mod-gui", 9),
+            ("up", 10),
+            ("down", 11),
+            ("page-up", 12),
+            ("page-down", 13),
         ]
     );
 }
