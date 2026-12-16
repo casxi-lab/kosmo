@@ -83,7 +83,7 @@ impl MockPeer {
             .collect();
         for (credit_id, surf_id) in credits {
             let balance = self.surface_credits.entry(surf_id).or_insert(0);
-            if *balance == 0 && *balance < MOCK_MAX_CREDITS {
+            if *balance < MOCK_MAX_CREDITS {
                 *balance += 1;
                 let target_time = now
                     .saturating_add(MOCK_FRAME_INTERVAL_NS)

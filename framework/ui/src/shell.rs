@@ -6,8 +6,8 @@ use std::error::Error;
 use std::fmt;
 
 use kosmo_platform::{
-    PixelSize, Platform, PlatformError, PlatformEvent, Presenter, ResourceId, SurfaceId,
-    SurfaceRequest, WaitEnd,
+    PixelSize, Platform, PlatformError, PlatformEvent, PresentationOutcome, Presenter, ResourceId,
+    SurfaceId, SurfaceRequest, WaitEnd,
 };
 use kosmo_render::{
     DisplayList, GlyphCoverage, ImageStore, NoGlyphs, Rasterizer, RenderError, RenderTarget,
@@ -77,6 +77,12 @@ struct Surface {
     /// surface after a new size or a dropped frame, which the next round
     /// in which its buffer is not presented draws again.
     pending: Option<Damage>,
+    /// Monotonic count of successful presentations on this surface (1-based
+    /// `commit_seq` matching backend presentation feedback).
+    present_seq: u64,
+    /// Scheduled `(target_time, interval_ns)` of an animated tick waiting to
+    /// be presented on this surface.
+    pending_animated_draw: Option<(MonoTime, u64)>,
 }
 
 /// How a round of [`Shell::run_round`] ended.
@@ -406,11 +412,14 @@ impl<A: App> Shell<A> {
                 PlatformEvent::Frame { surface, hint } => {
                     if let FrameDecision::Draw(tick) = self.frame_clock.on_frame_hint(surface, hint)
                     {
-                        if let Some(known) = self.surfaces.get_mut(&surface)
-                            && let Some(size) = known.size
-                            && known.pending.is_none()
-                        {
-                            known.pending = whole(size);
+                        if let Some(known) = self.surfaces.get_mut(&surface) {
+                            if let Some(size) = known.size
+                                && known.pending.is_none()
+                            {
+                                known.pending = whole(size);
+                            }
+                            known.pending_animated_draw =
+                                Some((tick.hint.target_time, tick.hint.interval_ns));
                         }
                         self.frame_ticks.push(tick);
                     }
@@ -422,6 +431,12 @@ impl<A: App> Shell<A> {
                 } => {
                     self.frame_clock
                         .on_presentation_feedback(surface, commit_seq, outcome);
+                    if matches!(outcome, PresentationOutcome::Discarded)
+                        && let Some(known) = self.surfaces.get_mut(&surface)
+                        && let Some(size) = known.size
+                    {
+                        known.pending = whole(size);
+                    }
                 }
                 PlatformEvent::CapsChanged { .. } => {}
                 _ => {}
@@ -431,11 +446,14 @@ impl<A: App> Shell<A> {
             if let FrameDecision::Draw(tick) =
                 self.frame_clock.synthesize_unpaced_tick(surface, time)
             {
-                if let Some(known) = self.surfaces.get_mut(&surface)
-                    && let Some(size) = known.size
-                    && known.pending.is_none()
-                {
-                    known.pending = whole(size);
+                if let Some(known) = self.surfaces.get_mut(&surface) {
+                    if let Some(size) = known.size
+                        && known.pending.is_none()
+                    {
+                        known.pending = whole(size);
+                    }
+                    known.pending_animated_draw =
+                        Some((tick.hint.target_time, tick.hint.interval_ns));
                 }
                 self.frame_ticks.push(tick);
             }
@@ -461,8 +479,12 @@ impl<A: App> Shell<A> {
             }
             None => round.finish(&self.app),
         };
-        self.deliver(platform, &output)?;
-        self.schedule_frame_requests_at(platform, time)?;
+        let deliver_res = self.deliver(platform, &output);
+        let sched_res = if deliver_res.is_ok() {
+            self.schedule_frame_requests_at(platform, time)
+        } else {
+            Ok(0)
+        };
         self.next_deadline = if self.receipts.is_empty() {
             match (output.next_deadline, self.frame_clock.next_deadline()) {
                 (Some(a), Some(b)) => Some(a.min(b)),
@@ -473,6 +495,8 @@ impl<A: App> Shell<A> {
         } else {
             Some(time)
         };
+        deliver_res?;
+        sched_res?;
         Ok(RoundEnd { wait, output })
     }
 
@@ -690,6 +714,12 @@ impl<A: App> Shell<A> {
         }
         platform.present(surface, damage.rects())?;
         known.presented = true;
+        known.present_seq = known.present_seq.saturating_add(1);
+        let commit_seq = known.present_seq;
+        if let Some((target_time, interval_ns)) = known.pending_animated_draw.take() {
+            self.frame_clock
+                .record_animated_commit(surface, commit_seq, target_time, interval_ns);
+        }
         Ok(work)
     }
 }

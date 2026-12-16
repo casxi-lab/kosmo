@@ -118,10 +118,12 @@ struct DisplaySurface {
     buffer_obj: ObjectId,
     desc: BufferDesc,
     in_flight: bool,
+    release_queued: bool,
     view_destroyed: bool,
     surface_destroyed: bool,
     frame_credit_obj: Option<ObjectId>,
     local_credits: u32,
+    local_emit_budget: u32,
     last_credit_hint: Option<FrameHint>,
     frame_requested: bool,
     frame_pending_in_queue: bool,
@@ -344,6 +346,43 @@ impl<T: ClientTransport> DisplayBackend<T> {
                             event: PlatformEvent::Released { surface },
                             origin: Origin::Release(surface),
                         });
+                        // If a paced frame request was deferred while `in_flight == true`
+                        // and local mirrored credits are positive, grant 1 local emit permit
+                        // and queue `Frame` strictly after `Released`.
+                        let now = self.clock.now();
+                        if let Some(entry) = self.surfaces.get_mut(&surface) {
+                            entry.release_queued = true;
+                            if entry.local_credits > 0 {
+                                entry.local_emit_budget = 1;
+                                if entry.frame_requested && !entry.frame_pending_in_queue {
+                                    let interval_ns = entry
+                                        .last_credit_hint
+                                        .map_or(FALLBACK_FRAME_INTERVAL_NS, |h| h.interval_ns);
+                                    let step_ns = if interval_ns > 0 {
+                                        interval_ns
+                                    } else {
+                                        FALLBACK_FRAME_INTERVAL_NS
+                                    };
+                                    let target = now
+                                        .saturating_add_nanos(step_ns)
+                                        .max(entry.last_frame_target);
+                                    entry.last_frame_target = target;
+                                    entry.frame_requested = false;
+                                    entry.frame_pending_in_queue = true;
+                                    entry.local_emit_budget = 0;
+                                    self.queue.push_back(Queued {
+                                        event: PlatformEvent::Frame {
+                                            surface,
+                                            hint: FrameHint {
+                                                target_time: target,
+                                                interval_ns,
+                                            },
+                                        },
+                                        origin: Origin::Frame(surface),
+                                    });
+                                }
+                            }
+                        }
                     }
                 }
                 ClientEvent::KeyboardEnter {
@@ -432,14 +471,26 @@ impl<T: ClientTransport> DisplayBackend<T> {
                             target_time: MonoTime::from_nanos(target_time),
                             interval_ns,
                         });
-                        if surface.frame_requested && !surface.frame_pending_in_queue {
+                        if surface.frame_requested
+                            && !surface.frame_pending_in_queue
+                            && (!surface.in_flight || surface.release_queued)
+                        {
                             let now = self.clock.now();
-                            let target = MonoTime::from_nanos(target_time)
-                                .max(now)
-                                .max(surface.last_frame_target);
+                            let step_ns = if interval_ns > 0 {
+                                interval_ns
+                            } else {
+                                FALLBACK_FRAME_INTERVAL_NS
+                            };
+                            let wire_target = MonoTime::from_nanos(target_time).max(now);
+                            let target = if surface.last_frame_target >= wire_target {
+                                surface.last_frame_target.saturating_add_nanos(step_ns)
+                            } else {
+                                wire_target
+                            };
                             surface.last_frame_target = target;
                             surface.frame_requested = false;
                             surface.frame_pending_in_queue = true;
+                            surface.local_emit_budget = 0;
                             self.queue.push_back(Queued {
                                 event: PlatformEvent::Frame {
                                     surface: sid,
@@ -450,6 +501,11 @@ impl<T: ClientTransport> DisplayBackend<T> {
                                 },
                                 origin: Origin::Frame(sid),
                             });
+                        } else {
+                            // Unconsumed wire credit grants at most 1 local fast-path emit
+                            // once the surface becomes ready (prevents idle-saturation stall
+                            // while bounding local emission to 1 frame per vblank).
+                            surface.local_emit_budget = 1;
                         }
                     }
                 }
@@ -481,8 +537,11 @@ impl<T: ClientTransport> DisplayBackend<T> {
                     ..
                 } => {
                     if let Some((sid, _)) = self.surface_by_feedback.remove(&feedback) {
-                        self.reclaim_older_feedbacks(sid, commit_seq);
-                        if self.surfaces.contains_key(&sid) {
+                        // Do NOT reclaim older feedbacks on `Discarded`: a zero-credit
+                        // backpressure discard for commit `N+1` may arrive before
+                        // `Presented` for an earlier latched commit `N`.
+                        if let Some(surface) = self.surfaces.get_mut(&sid) {
+                            surface.pending_feedbacks.remove(&commit_seq);
                             self.queue.push_back(Queued {
                                 event: PlatformEvent::PresentationFeedback {
                                     surface: sid,
@@ -609,6 +668,7 @@ impl<T: ClientTransport> DisplayBackend<T> {
                 Origin::Release(sid) => {
                     if let Some(surface) = self.surfaces.get_mut(&sid) {
                         surface.in_flight = false;
+                        surface.release_queued = false;
                     }
                 }
             }
@@ -847,10 +907,12 @@ impl<T: ClientTransport> SurfacePort for DisplayBackend<T> {
                 buffer_obj,
                 desc,
                 in_flight: false,
+                release_queued: false,
                 view_destroyed: false,
                 surface_destroyed: false,
                 frame_credit_obj: None,
                 local_credits: 0,
+                local_emit_budget: 0,
                 last_credit_hint: None,
                 frame_requested: false,
                 frame_pending_in_queue: false,
@@ -1092,20 +1154,31 @@ impl<T: ClientTransport> Presenter for DisplayBackend<T> {
             if surface.frame_requested || surface.frame_pending_in_queue {
                 return Ok(());
             }
-            if surface.local_credits > 0 {
+            // Never emit locally while a committed buffer is still in flight; wait
+            // until `Buffer.Released` or the next wire `Credit` arrives.
+            if surface.in_flight {
+                surface.frame_requested = true;
+                return Ok(());
+            }
+            let clock_reached_last_target =
+                surface.last_frame_target > MonoTime::ZERO && now >= surface.last_frame_target;
+            if surface.local_credits > 0
+                && (surface.local_emit_budget > 0 || clock_reached_last_target)
+            {
                 let interval_ns = surface
                     .last_credit_hint
                     .map_or(FALLBACK_FRAME_INTERVAL_NS, |h| h.interval_ns);
-                let next_from_last = if surface.last_frame_target > MonoTime::ZERO {
-                    surface.last_frame_target.saturating_add_nanos(interval_ns)
+                let step_ns = if interval_ns > 0 {
+                    interval_ns
                 } else {
-                    surface
-                        .last_credit_hint
-                        .map_or(now.saturating_add_nanos(interval_ns), |h| h.target_time)
+                    FALLBACK_FRAME_INTERVAL_NS
                 };
-                let target = next_from_last.max(now).max(surface.last_frame_target);
+                let target = now
+                    .saturating_add_nanos(step_ns)
+                    .max(surface.last_frame_target);
                 surface.last_frame_target = target;
                 surface.frame_pending_in_queue = true;
+                surface.local_emit_budget = surface.local_emit_budget.saturating_sub(1);
                 self.queue.push_back(Queued {
                     event: PlatformEvent::Frame {
                         surface: s,
@@ -1912,6 +1985,255 @@ mod tests {
             1,
             "lost older feedback must be explicitly destroyed on newer feedback delivery"
         );
+        backend.shutdown().expect("shutdown");
+    }
+
+    #[test]
+    fn discarded_newer_commit_does_not_reclaim_older_pending_feedback() {
+        use std::sync::Mutex;
+
+        use kosmo_proto::MAX_FRAME_V2;
+
+        #[derive(Default)]
+        struct PeerState {
+            table: Option<ObjectTable>,
+            feedbacks: BTreeMap<(ObjectId, u64), ObjectId>,
+            destroyed_feedbacks: Vec<ObjectId>,
+            commit1_fb: Option<ObjectId>,
+        }
+
+        let clock = Arc::new(AtomicU64::new(0));
+        let transport_clock = Arc::clone(&clock);
+        let (mut transport, mut server) = ChannelTransport::new_pair(move || {
+            MonoTime::from_nanos(transport_clock.load(Ordering::Relaxed))
+        });
+        let peer = Arc::new(Mutex::new(PeerState {
+            table: Some(ObjectTable::with_session(1).expect("table")),
+            ..PeerState::default()
+        }));
+        let peer_cb = Arc::clone(&peer);
+
+        transport.set_step_hook(move |srv| {
+            let mut st = peer_cb.lock().expect("lock peer");
+            let mut buf = [0_u8; MAX_FRAME_V2];
+            let mut out = [0_u8; MAX_FRAME_V2];
+            while let Some(len) = srv.take_queued(&mut buf) {
+                let decoded = {
+                    let table = st.table.as_ref().expect("table");
+                    decode_request(&buf[..len], table).expect("decode queued")
+                };
+                match decoded.request {
+                    Request::SurfaceCommitV2 {
+                        seq, buffer, trace, ..
+                    } => {
+                        let n = encode_event(
+                            buffer,
+                            &Event::BufferReleased { commit_seq: seq },
+                            &mut out,
+                        )
+                        .expect("release");
+                        srv.post(&out[..n]).expect("post release");
+                        // Commit 1 stays latched awaiting presentation; commit 2 is immediately
+                        // Discarded due to zero-credit backpressure BEFORE commit 1 presents.
+                        if seq == 1 {
+                            st.commit1_fb = st.feedbacks.remove(&(decoded.object, seq));
+                        } else if seq == 2
+                            && let Some(fb2) = st.feedbacks.remove(&(decoded.object, seq))
+                        {
+                            let _ = st.table.as_mut().expect("table").remove(fb2);
+                            let n = encode_event(
+                                fb2,
+                                &Event::PresentationDiscarded {
+                                    commit_seq: seq,
+                                    trace,
+                                },
+                                &mut out,
+                            )
+                            .expect("discarded");
+                            srv.post(&out[..n]).expect("post discarded");
+                        }
+                    }
+                    Request::PresentationFeedbackDestroy => {
+                        st.destroyed_feedbacks.push(decoded.object);
+                        let _ = st.table.as_mut().expect("table").remove(decoded.object);
+                    }
+                    Request::BufferDestroy | Request::AppViewDestroy | Request::SurfaceDestroy => {
+                        let _ = st.table.as_mut().expect("table").remove(decoded.object);
+                    }
+                    _ => {}
+                }
+            }
+            while let Some((len, mem)) = srv.take_call(&mut buf) {
+                let decoded = {
+                    let table = st.table.as_ref().expect("table");
+                    decode_request(&buf[..len], table).expect("decode call")
+                };
+                if let Some(m) = mem {
+                    srv.drop_memory(m);
+                }
+                match decoded.request {
+                    Request::Hello {
+                        session_version, ..
+                    } => {
+                        let neg = session_version.min(2);
+                        st.table = Some(ObjectTable::with_session(neg).expect("v2 table"));
+                        let n = encode_event(
+                            ObjectId::SESSION,
+                            &Event::Welcome {
+                                epoch: Epoch::new(1),
+                                formats: FormatSet::EMPTY.with(PixelFormat::Rgba8Premul),
+                                output_width: 16,
+                                output_height: 16,
+                                session_version: neg,
+                                interfaces: InterfaceList::new(),
+                            },
+                            &mut out,
+                        )
+                        .expect("welcome");
+                        srv.reply(&out[..n]).expect("reply");
+                    }
+                    Request::CreateBuffer {
+                        new_id, version, ..
+                    } => {
+                        st.table
+                            .as_mut()
+                            .expect("table")
+                            .insert_client(new_id, InterfaceId::Buffer, version)
+                            .expect("buf");
+                        let n = encode_event(
+                            ObjectId::SESSION,
+                            &Event::Reply {
+                                status: ReplyStatus::Ok,
+                                detail: 0,
+                            },
+                            &mut out,
+                        )
+                        .expect("reply");
+                        srv.reply(&out[..n]).expect("send");
+                    }
+                    Request::CreateSurface {
+                        new_id, version, ..
+                    } => {
+                        st.table
+                            .as_mut()
+                            .expect("table")
+                            .insert_client(new_id, InterfaceId::Surface, version)
+                            .expect("surf");
+                        let n = encode_event(
+                            ObjectId::SESSION,
+                            &Event::Reply {
+                                status: ReplyStatus::Ok,
+                                detail: 0,
+                            },
+                            &mut out,
+                        )
+                        .expect("reply");
+                        srv.reply(&out[..n]).expect("send");
+                    }
+                    Request::CreateAppView {
+                        new_id, version, ..
+                    } => {
+                        st.table
+                            .as_mut()
+                            .expect("table")
+                            .insert_client(new_id, InterfaceId::AppView, version)
+                            .expect("view");
+                        let n = encode_event(
+                            ObjectId::SESSION,
+                            &Event::Reply {
+                                status: ReplyStatus::Ok,
+                                detail: 0,
+                            },
+                            &mut out,
+                        )
+                        .expect("reply");
+                        srv.reply(&out[..n]).expect("send");
+                    }
+                    Request::SurfaceRequestFeedback {
+                        new_id,
+                        version,
+                        commit_seq,
+                        ..
+                    } => {
+                        st.table
+                            .as_mut()
+                            .expect("table")
+                            .insert_client(new_id, InterfaceId::PresentationFeedback, version)
+                            .expect("fb");
+                        st.feedbacks.insert((decoded.object, commit_seq), new_id);
+                        let n = encode_event(
+                            ObjectId::SESSION,
+                            &Event::Reply {
+                                status: ReplyStatus::Ok,
+                                detail: 0,
+                            },
+                            &mut out,
+                        )
+                        .expect("reply");
+                        srv.reply(&out[..n]).expect("send");
+                    }
+                    _ => {}
+                }
+            }
+        });
+
+        let mut backend =
+            DisplayBackend::from_transport_with_virtual_clock(transport, clock, BTreeMap::new())
+                .expect("connect");
+        let s = backend
+            .create_surface(SurfaceRequest {
+                role: SurfaceRole::Main,
+                size: PixelSize::new(4, 4).unwrap(),
+                format: PixelFormat::Rgba8Premul,
+            })
+            .expect("create_surface");
+        let dmg = [DamageRect::new(0, 0, 4, 4).unwrap()];
+
+        backend.present(s, &dmg).expect("present 1");
+        let mut events = Vec::new();
+        assert_eq!(backend.wait(None, &mut events), Ok(WaitEnd::Events));
+        assert_eq!(backend.pending_feedback_count(), 1);
+
+        // Commit 2 receives Discarded BEFORE commit 1 presents: commit 1's feedback must survive!
+        backend.present(s, &dmg).expect("present 2");
+        events.clear();
+        assert_eq!(backend.wait(None, &mut events), Ok(WaitEnd::Events));
+        assert!(events.contains(&PlatformEvent::PresentationFeedback {
+            surface: s,
+            commit_seq: 2,
+            outcome: PresentationOutcome::Discarded,
+        }));
+        assert_eq!(
+            backend.pending_feedback_count(),
+            1,
+            "Discarded(2) must not reclaim earlier latched commit 1's feedback"
+        );
+        assert!(peer.lock().expect("lock").destroyed_feedbacks.is_empty());
+
+        // Now server finishes presenting commit 1: client receives Presented(1) cleanly.
+        let fb1 = peer.lock().expect("lock").commit1_fb.expect("fb1");
+        let mut enc = [0_u8; MAX_FRAME_V2];
+        let n = encode_event(
+            fb1,
+            &Event::PresentationPresented {
+                commit_seq: 1,
+                time: 16_666_667,
+                trace: 0,
+            },
+            &mut enc,
+        )
+        .expect("presented 1");
+        server.post(&enc[..n]).expect("post presented 1");
+        events.clear();
+        assert_eq!(backend.wait(None, &mut events), Ok(WaitEnd::Events));
+        assert!(events.contains(&PlatformEvent::PresentationFeedback {
+            surface: s,
+            commit_seq: 1,
+            outcome: PresentationOutcome::Presented {
+                time: MonoTime::from_nanos(16_666_667),
+            },
+        }));
+        assert_eq!(backend.pending_feedback_count(), 0);
         backend.shutdown().expect("shutdown");
     }
 }

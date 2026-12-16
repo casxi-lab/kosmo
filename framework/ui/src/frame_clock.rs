@@ -228,7 +228,9 @@ struct SurfaceSchedule {
     unpaced: bool,
     unpaced_next_due: Option<MonoTime>,
     last_hint: Option<FrameHint>,
-    pending_draws: VecDeque<(MonoTime, u64)>,
+    uses_commit_seq: bool,
+    pending_draws: BTreeMap<u64, (MonoTime, u64)>,
+    untagged_draws: VecDeque<(MonoTime, u64)>,
     throttle_stride: u32,
     ticks_until_draw: u32,
     on_time_streak: u32,
@@ -241,7 +243,9 @@ impl SurfaceSchedule {
             unpaced: false,
             unpaced_next_due: None,
             last_hint: None,
-            pending_draws: VecDeque::new(),
+            uses_commit_seq: false,
+            pending_draws: BTreeMap::new(),
+            untagged_draws: VecDeque::new(),
             throttle_stride: 1,
             ticks_until_draw: 0,
             on_time_streak: 0,
@@ -328,13 +332,21 @@ impl FrameClock {
 
     /// Marks `surface` as unpaced so it advances via injected virtual-clock
     /// deadlines rather than `Presenter::request_frame`.
+    ///
+    /// If a paced request was speculatively counted via [`Self::begin_frame_request`]
+    /// immediately before `Presenter::request_frame` returned `Unsupported`, that
+    /// speculative increment is rolled back so `frame_requests_sent` counts only
+    /// accepted platform requests.
     pub fn mark_unpaced(&mut self, surface: SurfaceId, now: MonoTime) {
         let sched = self
             .surfaces
             .entry(surface)
             .or_insert_with(SurfaceSchedule::new);
+        if sched.frame_requested {
+            self.metrics.frame_requests_sent = self.metrics.frame_requests_sent.saturating_sub(1);
+            sched.frame_requested = false;
+        }
         sched.unpaced = true;
-        sched.frame_requested = false;
         if sched.unpaced_next_due.is_none() {
             sched.unpaced_next_due =
                 Some(now.saturating_add_nanos(self.config.default_interval_ns));
@@ -455,7 +467,15 @@ impl FrameClock {
 
     /// Cancels a previously registered animation, returning `true` if it was active.
     pub fn cancel(&mut self, id: AnimationId) -> bool {
-        self.animations.remove(&id).is_some()
+        let removed = self.animations.remove(&id);
+        if let Some(entry) = removed
+            && !self.has_active_on(entry.surface)
+            && let Some(sched) = self.surfaces.get_mut(&entry.surface)
+        {
+            sched.pending_draws.clear();
+            sched.untagged_draws.clear();
+        }
+        removed.is_some()
     }
 
     /// Removes all animations and scheduling state belonging to `surface`.
@@ -505,11 +525,48 @@ impl FrameClock {
         true
     }
 
-    /// Clears the in-flight frame-request flag if `Presenter::request_frame` failed.
+    /// Clears the in-flight frame-request flag and rolls back the speculative
+    /// `frame_requests_sent` increment if `Presenter::request_frame` failed.
     pub fn abort_frame_request(&mut self, surface: SurfaceId) {
-        if let Some(sched) = self.surfaces.get_mut(&surface) {
+        if let Some(sched) = self.surfaces.get_mut(&surface)
+            && sched.frame_requested
+        {
             sched.frame_requested = false;
+            self.metrics.frame_requests_sent = self.metrics.frame_requests_sent.saturating_sub(1);
         }
+    }
+
+    /// Associates a presented animated commit `commit_seq` on `surface` with its
+    /// scheduled target time and interval so presentation feedback matches by
+    /// `commit_seq` rather than drifting on non-animated commits.
+    pub fn record_animated_commit(
+        &mut self,
+        surface: SurfaceId,
+        commit_seq: u64,
+        target_time: MonoTime,
+        interval_ns: u64,
+    ) {
+        let sched = self
+            .surfaces
+            .entry(surface)
+            .or_insert_with(SurfaceSchedule::new);
+        sched.uses_commit_seq = true;
+        let _ = sched.untagged_draws.pop_front();
+        while sched.pending_draws.len() >= MAX_PENDING_DRAWS {
+            if let Some(&oldest) = sched.pending_draws.keys().next() {
+                sched.pending_draws.remove(&oldest);
+            } else {
+                break;
+            }
+        }
+        let step_ns = if interval_ns > 0 {
+            interval_ns
+        } else {
+            self.config.default_interval_ns
+        };
+        sched
+            .pending_draws
+            .insert(commit_seq, (target_time, step_ns));
     }
 
     /// Processes an incoming `PlatformEvent::Frame` hint for `surface`.
@@ -547,12 +604,14 @@ impl FrameClock {
         }
 
         sched.ticks_until_draw = sched.throttle_stride.saturating_sub(1);
-        if sched.pending_draws.len() >= MAX_PENDING_DRAWS {
-            let _ = sched.pending_draws.pop_front();
+        if !sched.uses_commit_seq {
+            if sched.untagged_draws.len() >= MAX_PENDING_DRAWS {
+                let _ = sched.untagged_draws.pop_front();
+            }
+            sched
+                .untagged_draws
+                .push_back((hint.target_time, interval_ns));
         }
-        sched
-            .pending_draws
-            .push_back((hint.target_time, interval_ns));
 
         let mut samples = Vec::with_capacity(active_ids.len());
         let mut completed_ids = Vec::new();
@@ -576,19 +635,24 @@ impl FrameClock {
     }
 
     /// Processes an incoming `PlatformEvent::PresentationFeedback` for `surface`,
-    /// matching pending animated draws in FIFO order and updating throttle stride
-    /// on discards or frame-budget overruns.
+    /// matching pending animated draws by `commit_seq` (or FIFO for untagged
+    /// standalone callers) and updating throttle stride on discards or overruns.
     pub fn on_presentation_feedback(
         &mut self,
         surface: SurfaceId,
-        _commit_seq: u64,
+        commit_seq: u64,
         outcome: PresentationOutcome,
     ) {
+        let still_active = self.has_active_on(surface);
         let sched = self
             .surfaces
             .entry(surface)
             .or_insert_with(SurfaceSchedule::new);
-        let matched_draw = sched.pending_draws.pop_front();
+        let matched_draw = if sched.uses_commit_seq {
+            sched.pending_draws.remove(&commit_seq)
+        } else {
+            sched.untagged_draws.pop_front()
+        };
         match outcome {
             PresentationOutcome::Discarded => {
                 self.metrics.discarded_frames = self.metrics.discarded_frames.saturating_add(1);
@@ -602,7 +666,14 @@ impl FrameClock {
             }
             PresentationOutcome::Presented { time } => {
                 self.metrics.presented_frames = self.metrics.presented_frames.saturating_add(1);
+                if sched.uses_commit_seq {
+                    sched.pending_draws.retain(|&seq, _| seq > commit_seq);
+                }
                 let Some((target, interval_ns)) = matched_draw else {
+                    if !still_active {
+                        sched.pending_draws.clear();
+                        sched.untagged_draws.clear();
+                    }
                     return;
                 };
                 let budget_limit = target.as_nanos().saturating_add(interval_ns);
@@ -626,6 +697,9 @@ impl FrameClock {
                 }
             }
             _ => {}
+        }
+        if !still_active && sched.pending_draws.is_empty() {
+            sched.untagged_draws.clear();
         }
     }
 }

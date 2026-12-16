@@ -189,6 +189,8 @@ struct MockProtocolPeer {
     last_frame_target: u64,
     discard_commits: BTreeSet<u64>,
     late_commit_delays_ns: BTreeMap<u64, u64>,
+    defer_release_until_vblank: bool,
+    deferred_releases: Vec<(ObjectId, u64)>,
     frame_requests: u64,
     credits_sent: u64,
     commits: u64,
@@ -209,6 +211,8 @@ impl MockProtocolPeer {
             last_frame_target: 0,
             discard_commits: BTreeSet::new(),
             late_commit_delays_ns: BTreeMap::new(),
+            defer_release_until_vblank: false,
+            deferred_releases: Vec::new(),
             frame_requests: 0,
             credits_sent: 0,
             commits: 0,
@@ -228,8 +232,13 @@ impl MockProtocolPeer {
         srv.post(&ev[..n]).expect("post event");
     }
 
-    /// Fires one simulated vblank tick, granting 1 credit per paced surface up to `SERVER_MAX_CREDITS`.
+    /// Fires one simulated vblank tick, flushing any deferred `Buffer.Released`
+    /// events and granting 1 credit per paced surface up to `SERVER_MAX_CREDITS`.
     fn emit_vblank(&mut self, srv: &mut ChannelServerEnd) -> u64 {
+        let releases = std::mem::take(&mut self.deferred_releases);
+        for (buffer, commit_seq) in releases {
+            Self::post_event(srv, buffer, &Event::BufferReleased { commit_seq });
+        }
         let now = self.clock.load(Ordering::Relaxed);
         let mut emitted = 0_u64;
         let credits: Vec<(ObjectId, ObjectId)> = self
@@ -271,7 +280,11 @@ impl MockProtocolPeer {
                         let mut scratch = vec![0_u8; *byte_len];
                         srv.read_memory(mem, &mut scratch).expect("read shm");
                     }
-                    Self::post_event(srv, buffer, &Event::BufferReleased { commit_seq: seq });
+                    if self.defer_release_until_vblank {
+                        self.deferred_releases.push((buffer, seq));
+                    } else {
+                        Self::post_event(srv, buffer, &Event::BufferReleased { commit_seq: seq });
+                    }
                 }
                 Request::SurfaceCommitV2 {
                     seq, buffer, trace, ..
@@ -286,7 +299,11 @@ impl MockProtocolPeer {
                     {
                         *bal = bal.saturating_sub(1);
                     }
-                    Self::post_event(srv, buffer, &Event::BufferReleased { commit_seq: seq });
+                    if self.defer_release_until_vblank {
+                        self.deferred_releases.push((buffer, seq));
+                    } else {
+                        Self::post_event(srv, buffer, &Event::BufferReleased { commit_seq: seq });
+                    }
                     if let Some(fb_id) = self.feedbacks.remove(&(decoded.object, seq)) {
                         let _ = self.table.remove(fb_id);
                         if self.discard_commits.contains(&seq) {
@@ -1095,5 +1112,146 @@ fn v1_server_fallback_drives_animations_without_unsupported_error() {
     assert_eq!(shell.next_deadline(), None);
     assert_eq!(shell.app().bars_ppm[0], PROGRESS_COMPLETE_PPM);
     assert_eq!(harness.peer.lock().unwrap().frame_requests, 0);
+    assert_eq!(
+        shell.frame_clock().metrics().frame_requests_sent,
+        0,
+        "v1 Unsupported rollback must leave frame_requests_sent at 0"
+    );
+    harness.backend.shutdown().unwrap();
+}
+
+#[test]
+fn delayed_release_and_throttled_skips_never_spin_or_fast_forward() {
+    let discards = BTreeSet::from([2_u64]);
+    let mut harness = DisplayHarness::new(2, discards, BTreeMap::new());
+    harness.peer.lock().unwrap().defer_release_until_vblank = true;
+    let surface = harness.surface;
+    let mut shell = Shell::new(AnimatedApp::default(), NoopPort);
+
+    // Initial Configure + initial static frame; release deferred until vblank.
+    let _ = shell
+        .step_frame_round(&mut harness.backend, Some(MonoTime::ZERO), |app, ticks| {
+            app.apply_ticks(ticks);
+        })
+        .expect("initial round");
+    harness.emit_vblank();
+    let _ = shell
+        .step_frame_round(&mut harness.backend, None, |app, ticks| {
+            app.apply_ticks(ticks);
+        })
+        .expect("settle initial release");
+
+    // Start animation 1 once to create the persistent FrameCredit, then cancel it
+    // and saturate server + client credits to 2 over two idle vblanks.
+    let primer = shell
+        .frame_clock_mut()
+        .start(
+            surface,
+            AnimationSpec::once(MonoTime::ZERO, FRAME_INTERVAL_NS),
+        )
+        .unwrap();
+    let _ = shell.schedule_frame_requests(&mut harness.backend).unwrap();
+    assert!(shell.frame_clock_mut().cancel(primer));
+    harness.emit_vblank();
+    harness.emit_vblank();
+    let _ = shell
+        .step_frame_round(&mut harness.backend, None, |app, ticks| {
+            app.apply_ticks(ticks);
+        })
+        .expect("drain idle credits to cap 2");
+
+    // Start real animation while local_credits == 2 and Buffer.Released is deferred
+    // until each vblank (plus commit #2 is Discarded to trigger throttled skips).
+    let anim = shell
+        .frame_clock_mut()
+        .start(
+            surface,
+            AnimationSpec::once(MonoTime::ZERO, 6 * FRAME_INTERVAL_NS),
+        )
+        .unwrap();
+    shell.app_mut().slots.push(anim);
+    let _ = shell.schedule_frame_requests(&mut harness.backend).unwrap();
+
+    let mut vblanks = 0_u64;
+    let mut total_rounds = 0_usize;
+    let mut max_target_minus_now = 0_u64;
+    while !shell.frame_clock().is_idle() && vblanks < 16 {
+        let now_ns = vblanks * FRAME_INTERVAL_NS;
+        harness
+            .backend
+            .advance_to(MonoTime::from_nanos(now_ns))
+            .unwrap();
+        // Run at most 2 rounds per vblank without emitting a new vblank:
+        // round 1 processes at most 1 Frame; round 2 must see 0 extra Frames (no spin!).
+        let mut frames_this_vblank = 0_usize;
+        for _ in 0..2 {
+            total_rounds += 1;
+            let ticks_before = shell.app().tick_log.len();
+            let round = shell
+                .step_frame_round(&mut harness.backend, shell.next_deadline(), |app, ticks| {
+                    app.apply_ticks(ticks);
+                })
+                .expect("bounded round");
+            if shell.app().tick_log.len() > ticks_before {
+                let (sample_t, _) = *shell.app().tick_log.last().unwrap();
+                max_target_minus_now = max_target_minus_now.max(sample_t.saturating_sub(now_ns));
+            }
+            frames_this_vblank += round.output.frames.len();
+        }
+        assert!(
+            frames_this_vblank <= 1,
+            "at most 1 frame may be delivered per vblank (got {frames_this_vblank})"
+        );
+        vblanks += 1;
+        harness.emit_vblank();
+    }
+
+    assert!(shell.frame_clock().is_idle());
+    assert!(shell.frame_clock().metrics().ticks_skipped > 0);
+    assert!(
+        max_target_minus_now <= FRAME_INTERVAL_NS,
+        "animation sample target must never fast-forward past now + interval (delta={max_target_minus_now})"
+    );
+    assert!(total_rounds <= 32, "round count must stay strictly bounded");
+    assert_eq!(shell.app().bars_ppm[0], PROGRESS_COMPLETE_PPM);
+    harness.backend.shutdown().unwrap();
+}
+
+#[test]
+fn discarded_non_animated_commit_re_dirties_and_redraws_next_round() {
+    // Discard commit #1 (the initial non-animated static frame).
+    let discards = BTreeSet::from([1_u64]);
+    let mut harness = DisplayHarness::new(2, discards, BTreeMap::new());
+    let mut shell = Shell::new(AnimatedApp::default(), NoopPort);
+
+    let first = shell
+        .step_frame_round(&mut harness.backend, Some(MonoTime::ZERO), |app, ticks| {
+            app.apply_ticks(ticks);
+        })
+        .expect("initial round");
+    assert_eq!(first.output.frames.len(), 1);
+
+    // Round 2 receives Released + wire PresentationDiscarded for commit #1;
+    // Shell must re-dirty the surface and immediately repaint commit #2 even with 0 animations.
+    let second = shell
+        .step_frame_round(&mut harness.backend, None, |app, ticks| {
+            app.apply_ticks(ticks);
+        })
+        .expect("discarded redraw round");
+    assert_eq!(
+        second.output.frames.len(),
+        1,
+        "Discarded feedback on non-animated surface must trigger a redraw"
+    );
+
+    // Round 3 processes commit #2, receives Released + PresentationPresented, and returns idle.
+    let third = shell
+        .step_frame_round(&mut harness.backend, None, |app, ticks| {
+            app.apply_ticks(ticks);
+        })
+        .expect("settled redraw round");
+    assert!(third.output.frames.is_empty());
+    assert_eq!(harness.peer.lock().unwrap().commits, 2);
+    assert_eq!(harness.backend.pending_feedback_count(), 0);
     harness.backend.shutdown().unwrap();
 }
