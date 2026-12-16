@@ -207,6 +207,8 @@ fn update_and_verify_roundtrip_and_detect_drift_on_disk() {
                 "framework/Cargo.toml",
                 "-p",
                 "kosmo-text",
+                "--features",
+                "trusted-asset-gen",
                 "--test",
                 "trusted_assets",
                 "--",
@@ -267,7 +269,7 @@ fn the_trusted_assets_of_this_repository_pass_and_keep_git_attributes() {
     assert_eq!(
         facts,
         [
-            ("goldens".to_string(), "102".to_string()),
+            ("goldens".to_string(), "103".to_string()),
             ("fonts".to_string(), "2".to_string()),
             ("trusted_assets".to_string(), "27".to_string()),
         ]

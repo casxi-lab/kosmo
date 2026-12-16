@@ -2902,7 +2902,7 @@ that drives core transitions, global-key wiring, and the copy entry for client
 buffers). Release 0.2 expands this trusted base to nine modules by adding three
 layer D1 pure cores (`kosmo-clipboard`, `kosmo-indicator`, and `kosmo-capture`)
 and listing `Trusted presentation` separately as a tier A outer module of
-`kosmo-server` (planned). The trusted base holds only these.
+`kosmo-server`. The trusted base holds only these.
 
 | Module | Tier | Crate |
 | --- | --- | --- |
@@ -2915,8 +2915,8 @@ and listing `Trusted presentation` separately as a tier A outer module of
 | Copy entry for client buffers: shared memory is read only through the copy function that it calls | A, outer layer | `kosmo-server`, calling the transport's copy function |
 | Clipboard mediation: eager immutable snapshot sealing, focus and fresh-serial gating, quota accounting, and restricted-mode clearing | A, pure core + outer mediator | `kosmo-clipboard` (layer D1 pure core) and `kosmo-server` (outer mediator planned for 0.2) |
 | Trusted indicator: pure logical state and deterministic draw plans for the reserved area | A, pure core | `kosmo-indicator` (layer D1) |
-| Screenshot authorization: role and expiry checks, uncapturable substitution, capture-indicator coupling, and release-build zero roles (test-build outer harness planned for 0.2) | A, pure core + test-build outer harness | `kosmo-capture` (layer D1) and `kosmo-server` (planned) |
-| Trusted presentation: last-pass software blitting of pre-generated checked-in bitmaps into the reserved area (planned for 0.2) | A, outer layer | A module of `kosmo-server` |
+| Screenshot authorization: role and expiry checks, uncapturable substitution, capture-indicator coupling, and release-build zero roles (`test-capture` test-build outer harness) | A, pure core + test-build outer harness | `kosmo-capture` (layer D1) and `kosmo-server` (`capture_gate`, default-off `test-capture`) |
+| Trusted presentation: last-pass software blitting of pre-generated checked-in bitmaps into the reserved area | A, outer layer | `kosmo-server` (`trusted_presentation`) |
 | Input pipeline: device records to key meanings, layers, and the timing of repeat and long press | B | A module of `kosmo-server` |
 | Software compositing, damage, format conversion, private copies and rotation | B | `kosmo-compositor` |
 | Wiring of the device ports, the headless and nested backends | B | `kosmo-server`, `kosmo-server-headless`, `kosmo-server-host` |
@@ -2941,10 +2941,9 @@ and listing `Trusted presentation` separately as a tier A outer module of
   views in `kosmo-scene`.
 - Release 0.2 adds three layer D1 tier A pure cores (`kosmo-clipboard`,
   `kosmo-indicator`, and `kosmo-capture`) and the separately listed
-  `kosmo-server` tier A outer `Trusted presentation` module (planned),
-  expanding the trusted module list from 0.1's five modules to nine; tier B
-  adds frame scheduling, presentation feedback, output management, and
-  reconnection.
+  `kosmo-server` tier A outer `Trusted presentation` module, expanding the
+  trusted module list from 0.1's five modules to nine; tier B adds frame
+  scheduling, presentation feedback, output management, and reconnection.
 
 The first release (0.1) has five trusted modules, which remain unchanged in 0.2:
 
@@ -3192,8 +3191,9 @@ The first policy shows applications full screen, one region per page.
 #### Trusted presentation
 
 The trusted indicator area and the stop and switch entries are drawn by the
-server itself from pre-rendered bitmaps. The first release has the rules only:
-the trusted layer exists in its code but stays empty.
+server itself from pre-rendered bitmaps. The implementation and its test-build
+capture harness live in `kosmo-server` and are documented in
+[trusted presentation](features/display/trusted-presentation.md).
 
 1. **Layer and area.** The trusted layer is above every other layer. Once a
    reserved area is configured, every other layer is clipped to leave it out.
@@ -3212,13 +3212,13 @@ the trusted layer exists in its code but stays empty.
    checked in as raw `Rgba8Premul` `.px` files alongside a `MANIFEST.toml`
    (listing filenames and SHA-256 digests) under `display/server/assets/trusted/`,
    embedded into `kosmo-server` via workspace-local `include_bytes!`; nothing is
-   generated at run time, and the repository keeps zero `build.rs` scripts. An
-   explicit repository task (`cargo xtask trusted-assets`, planned for 0.2)
-   regenerates the fixed label bitmaps outside the product workspaces using
-   `kosmo-text` and `kosmo-render` over the unmodified fonts in
-   `framework/text/assets/fonts/` and refreshes `MANIFEST.toml`, and
-   `cargo xtask check` verifies every asset against `MANIFEST.toml` with
-   zero-tolerance SHA-256 comparison. This keeps `display/` with zero cross-workspace
+   generated at run time, and the repository keeps zero `build.rs` scripts. The
+   repository task `cargo xtask trusted-assets` (`--verify` for read-only
+   verification) regenerates the fixed label bitmaps outside the product
+   workspaces using `kosmo-text` (`--features trusted-asset-gen`) and
+   `kosmo-render` over the unmodified fonts in `framework/text/assets/fonts/`
+   and refreshes `MANIFEST.toml`, and `cargo xtask check` verifies every asset
+   against `MANIFEST.toml` with zero-tolerance SHA-256 comparison. This keeps `display/` with zero cross-workspace
    dependencies (`uses = []`), avoids cross-workspace `include_bytes!`, and
    keeps `kosmo-server` under the MIT license. The bitmaps live in the server's
    own memory.
@@ -4604,8 +4604,9 @@ A component is a unit with its own role, contract and level.
 | Surface and buffer lifecycle | `kosmo-surface` | Trusted-core pure core | A1 | [Surface and buffer lifecycle](features/display/surface.md); the examples of the crate documentation in `display/surface/src/`, tests in `display/surface/tests/`, and the bounded exhaustive enumeration in `display/surface/tests/exhaustive/` with its frozen vectors in `display/surface/tests/vectors/` |
 | Clipboard mediation | `kosmo-clipboard` | Trusted-core pure core | A1 | [Clipboard mediation](features/display/clipboard.md); the examples of the crate documentation in `display/clipboard/src/`, tests in `display/clipboard/tests/`, and the bounded exhaustive enumeration in `display/clipboard/tests/exhaustive/` with its frozen vectors in `display/clipboard/tests/vectors/` |
 | Trusted indicator | `kosmo-indicator` | Trusted-core pure core | A1 | [Trusted indicator](features/display/indicator.md); the examples of the crate documentation in `display/indicator/src/`, positive and negative tests in `display/indicator/tests/`, and the bounded exhaustive enumeration in `display/indicator/tests/exhaustive/` with its frozen vectors in `display/indicator/tests/vectors/exhaustive.tsv` |
-| Screenshot authorization | `kosmo-capture` | Trusted-core pure core | A1 | [Screenshot authorization](features/display/capture.md); the examples of the crate documentation in `display/capture/src/`, positive and negative tests in `display/capture/tests/`, and the bounded exhaustive enumeration in `display/capture/tests/exhaustive/` with its frozen vectors in `display/capture/tests/vectors/exhaustive.tsv` |
-| Software compositing | `kosmo-compositor` | Presentation | A0 | [Software compositing](features/display/compositor.md); the example of the crate documentation in `display/compositor/src/lib.rs`, unit tests in `display/compositor/src/`, integration and differential tests in `display/compositor/tests/`, and the 10 pixel goldens in `display/compositor/tests/golden/` |
+| Screenshot authorization | `kosmo-capture`, `kosmo-server` (`capture_gate`, default-off `test-capture`) | Trusted-core pure core and test-build outer harness | A1 | [Screenshot authorization](features/display/capture.md) and [trusted presentation](features/display/trusted-presentation.md#test-build-capture-harness-test-capture); examples in `display/capture/src/`, tests and bounded exhaustive frozen vectors in `display/capture/tests/`, release zero-role test in `display/server/tests/release_capture_zero.rs`, test-build outer harness tests in `display/server/tests/capture_harness.rs`, golden `tp-capture-active-and-masked`, and layout negative check in `xtask/src/layout/tests.rs` |
+| Trusted presentation | `kosmo-server` (`trusted_presentation`) | Trusted-core outer module | A1 | [Trusted presentation](features/display/trusted-presentation.md); 27 pre-generated MIT `.px` bitmaps and `MANIFEST.toml` in `display/server/assets/trusted/` verified by `cargo xtask trusted-assets --verify` and `xtask/src/trusted_assets/`, final-frame blitter in `display/server/src/trusted_presentation.rs`, 6 pixel goldens in `display/server/tests/golden/`, integration tests in `display/server/tests/trusted_presentation.rs`, 64-seed × 200-step random-sequence property tests in `display/server/tests/trusted_presentation_prop.rs`, reproducible cross-process scripts in `desktop/kosmo/tests/trusted_presentation_vm.rs`, and `display/` text/render dependency prohibition in `xtask/src/layout/tests.rs` |
+| Software compositing | `kosmo-compositor` | Presentation | A0 | [Software compositing](features/display/compositor.md); the example of the crate documentation in `display/compositor/src/lib.rs`, unit tests in `display/compositor/src/` (including `dim_shell_pixel` and `ComposeOptions::shell_degraded`), integration and differential tests in `display/compositor/tests/`, and the 13 pixel goldens in `display/compositor/tests/golden/` |
 | Session and device ports | `kosmo-server` | Port | A1, with fuzz tests of inbound messages | [Display server](features/display/server.md); unit tests in `display/server/src/`, session, port conformance, loop and handover tests in `display/server/tests/` (`d1_sessions.rs`, `d3_port_conformance.rs`, `d3_loop_and_handover.rs`), and fixed-seed inbound fuzz tests in `display/server/tests/d3_inbound_fuzz.rs` |
 | Input pipeline and key maps | `kosmo-server` (module) | Server module | A0 | [Display server](features/display/server.md#input-pipeline-and-key-maps); unit tests in `display/server/src/keymap.rs` and input pipeline tests in `display/server/tests/d2_input.rs` |
 | Headless server backend, with the server end of the host transport, the headless server program and its step mode (unsafe code only in the read-only mapping and in `copy_rows`) | `kosmo-server-headless` | Backend | A0, passing the session and device port suite | [Display server](features/display/server.md#headless-backend-and-runner) and [display client and host transport](features/display/client.md#step-mode-headless-server-binary); unit tests in `display/server-headless/src/` (including shared-memory unmap cleanup in `host_mmap.rs`), port conformance, subset, handover, determinism, isolation, fairness, quota/flood/cleanup (`quota_and_flood.rs`), and `call-probes` step-mode query tests in `display/server-headless/tests/`, and cross-process step-mode tests in `framework/client/tests/d2_headless_server.rs`, `framework/backend-display/tests/d3_headless_server.rs`, `desktop/calc/tests/display_server_e2e.rs`, `desktop/calc/tests/display_call_relations.rs`, and `desktop/kosmo/tests/display_disconnect.rs` |
@@ -4613,5 +4614,5 @@ A component is a unit with its own role, contract and level.
 | Client library and client transport, with the client end of the host transport (hand-written system calls in one module, a platform boundary) | `kosmo-client` | Port | A1 | [Display client and host transport](features/display/client.md); `ClientTransport`, `ChannelTransport`, `HostClientTransport`, `ClientSession`, and 10-requirement conformance suite in `framework/client/src/`, conformance tests in `framework/client/tests/d1_transport_conformance.rs`, and cross-process step-mode and `call-probes` tests in `framework/client/tests/d2_headless_server.rs`, `desktop/calc/tests/display_server_e2e.rs`, and `desktop/calc/tests/display_call_relations.rs` |
 | Display server backend (through the client library and the client transport port) | `kosmo-backend-display` | Backend | A1 | [Display server backend](features/framework/display-backend.md); all nine `kosmo-platform` traits in `framework/backend-display/src/lib.rs`, platform conformance suite (positive and single-defect negative cases) in `framework/backend-display/tests/conformance.rs`, and cross-process step-mode, disconnect, and `call-probes` tests in `framework/backend-display/tests/d3_headless_server.rs`, `desktop/calc/tests/display_server_e2e.rs`, `desktop/calc/tests/display_call_relations.rs`, and `desktop/kosmo/tests/display_disconnect.rs` |
 | Window policy module | `kosmo-wm` | Policy | A0 | [Window policy](features/display/wm.md); `WindowPolicy`, `NoopPolicy`, and `FullscreenPolicy` in `display/wm/src/`, and stand-in replacement tests in `display/server-headless/tests/d2_wm_substitution.rs` |
-| Shell (skeleton, switch and stop entries, lifecycle presentation, status area, notifications) | `kosmo-shell` | Shell | A0 | [Graphical shell](features/desktop/shell.md); shell state, non-trusted switch/stop entry state machine, mock-backed status-area view model, bounded non-focus-stealing notification queue, status-bar rendering, `ShellClient`, and `call-probes` in `desktop/shell/src/`, cross-process headless script tests in `desktop/shell/tests/d3_shell_scripts.rs`, and end-to-end switching, stop, lifecycle fault-injection, `Layer::Trusted` denial, status/notification non-focus-stealing, and call-relation tests in `desktop/kosmo/tests/shell_switch_stop.rs`, `desktop/kosmo/tests/shell_lifecycle_trusted.rs`, `desktop/kosmo/tests/shell_status_notifications.rs`, and `desktop/kosmo/tests/desktop_call_relations.rs` (trusted presentation of switch and stop entries, live status-area data sources, notification protocol planned) |
+| Shell (skeleton, switch and stop entries, lifecycle presentation, status area, notifications) | `kosmo-shell` | Shell | A0 | [Graphical shell](features/desktop/shell.md); shell state, non-trusted switch/stop entry state machine, mock-backed status-area view model, bounded non-focus-stealing notification queue, status-bar rendering, `ShellClient`, and `call-probes` in `desktop/shell/src/`, cross-process headless script tests in `desktop/shell/tests/d3_shell_scripts.rs`, and end-to-end switching, stop, lifecycle fault-injection, `Layer::Trusted` denial, status/notification non-focus-stealing, reserved-area/stuck-shell scripts, and call-relation tests in `desktop/kosmo/tests/shell_switch_stop.rs`, `desktop/kosmo/tests/shell_lifecycle_trusted.rs`, `desktop/kosmo/tests/shell_status_notifications.rs`, `desktop/kosmo/tests/trusted_presentation_vm.rs`, and `desktop/kosmo/tests/desktop_call_relations.rs` (live status-area data sources and notification protocol planned) |
 | Privileged shell extension (wire definition and codec; role checks and dispatch; client interface) | `kosmo-proto`, `kosmo-server`, `kosmo-client` | Protocol extension | A1, with fuzz tests of extension message decoding | [Display protocol](features/display/proto.md), [display server](features/display/server.md), and [display client and host transport](features/display/client.md); wire codec in `display/proto/src/shell_ext.rs`, zero-allocation extension fuzz tests in `display/proto/tests/fuzz_zero_alloc.rs`, Wayland table check in `display/proto-conformance/tests/wayland_table.rs`, role and dispatch tests in `display/server/tests/d4_shell_extension.rs`, and cross-process client extension tests in `framework/client/tests/d3_shell_extension.rs` |

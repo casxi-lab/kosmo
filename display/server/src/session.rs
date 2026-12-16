@@ -3,6 +3,8 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+#[cfg(feature = "test-capture")]
+use kosmo_capture::{CaptureId, CaptureScope, CaptureTarget};
 use kosmo_compositor::{PrivateCopies, ViewId};
 use kosmo_focus::{Focus, ReservedKey};
 use kosmo_indicator::{
@@ -27,6 +29,9 @@ use kosmo_wm::{
     PolicyRect, PolicyRole, PolicySessionId, PolicyViewId, WindowPolicy,
 };
 
+#[cfg(feature = "test-capture")]
+use crate::capture_gate::CaptureError;
+use crate::capture_gate::CaptureGate;
 use crate::frame_schedule::{
     HostPresentationRecord, HostPresentationRing, MAX_FRAME_CREDITS, PresentationHardwareFlags,
     TraceOutcome, TracePointKind, TraceRecord, TraceRing,
@@ -64,6 +69,8 @@ pub enum ServerInitError {
     IndicatorRejection(kosmo_indicator::Rejection),
     /// Embedded trusted-presentation bitmap decoding failed.
     TrustedAssets(TrustedAssetError),
+    /// Screenshot-authorization core configuration failed.
+    Capture(kosmo_capture::ConfigError),
 }
 
 /// Error returned when opening a session on [`ServerCore`].
@@ -764,6 +771,27 @@ impl SessionState {
     }
 }
 
+/// Readback plan returned by [`ServerCore::authorize_capture_readback`].
+#[cfg(feature = "test-capture")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CaptureReadbackPlan {
+    /// Whole-output readback (`AllOutputs` or `Output`) with placed
+    /// uncapturable surface rectangles and the output's reserved strip.
+    Output {
+        mask_rects: Vec<Rect>,
+        reserved_rect: Rect,
+    },
+    /// Isolated single-surface readback (`CaptureTarget::Surface`): reads
+    /// solely from that surface's private copy clipped to `(width, height)`,
+    /// never exposing other sessions or shell surfaces.
+    Surface {
+        view_id: ViewId,
+        width: u32,
+        height: u32,
+        is_uncapturable: bool,
+    },
+}
+
 /// Result of dispatching one inbound client frame on [`ServerCore::send_request`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConformanceStep {
@@ -819,6 +847,7 @@ pub struct ServerCore<P: WindowPolicy> {
     surfaces: Surfaces,
     indicator: Indicator,
     trusted_presentation: TrustedPresentation,
+    capture: CaptureGate,
     shell_unresponsive_timeout_ns: u64,
     shell_ping_timed_out: bool,
     copies: PrivateCopies,
@@ -951,6 +980,7 @@ impl<P: WindowPolicy> ServerCore<P> {
         .map_err(ServerInitError::IndicatorConfig)?;
         let trusted_presentation =
             TrustedPresentation::new().map_err(ServerInitError::TrustedAssets)?;
+        let capture = CaptureGate::new().map_err(ServerInitError::Capture)?;
 
         let mut scene_dirty_outputs = BTreeSet::new();
         let mut indicator_dirty_outputs = BTreeSet::new();
@@ -983,6 +1013,7 @@ impl<P: WindowPolicy> ServerCore<P> {
             surfaces,
             indicator,
             trusted_presentation,
+            capture,
             shell_unresponsive_timeout_ns: DEFAULT_SHELL_UNRESPONSIVE_TIMEOUT_NS,
             shell_ping_timed_out: false,
             copies: PrivateCopies::new(),
@@ -1227,6 +1258,299 @@ impl<P: WindowPolicy> ServerCore<P> {
         self.indicator.draw_plan()
     }
 
+    /// Convenience helper transitioning trusted policy state to `Normal`
+    /// without requiring callers to import `kosmo-indicator` types directly.
+    pub fn set_policy_normal(&mut self) -> bool {
+        self.update_policy(PolicyUpdate::Normal).is_ok()
+    }
+
+    /// Number of screenshot-capture roles grantable in this build configuration.
+    ///
+    /// Always `0` in default and release builds (`cfg(not(feature = "test-capture"))`).
+    pub const fn capture_grantable_roles(&self) -> usize {
+        self.capture.grantable_roles()
+    }
+
+    /// Whether any screenshot capture is currently active (`false` in default
+    /// and release builds).
+    pub fn capture_active(&self) -> bool {
+        self.capture.capture_active()
+    }
+
+    #[cfg(feature = "test-capture")]
+    fn sync_indicator_capture_active(&mut self) {
+        let active = self.capture.capture_active();
+        if self.indicator.trusted_state().capture_active != active {
+            let _ = self
+                .indicator
+                .step(kosmo_indicator::Input::CaptureActiveChanged(active));
+            self.mark_indicator_outputs_dirty();
+        }
+    }
+
+    /// Replaces the test-build capture core with explicit capacity limits.
+    ///
+    /// Rejects replacement with [`CaptureError::LimitsLocked`] whenever any
+    /// grant, active capture, uncapturable mark, or fail-closed latch exists.
+    #[cfg(feature = "test-capture")]
+    pub fn set_capture_limits(
+        &mut self,
+        limits: kosmo_capture::Limits,
+    ) -> Result<(), CaptureError> {
+        if self.capture.has_state() {
+            return Err(CaptureError::LimitsLocked);
+        }
+        self.capture = CaptureGate::with_limits(limits).map_err(|_| CaptureError::InvalidLimits)?;
+        self.sync_indicator_capture_active();
+        Ok(())
+    }
+
+    /// Earliest future capture or grant expiry deadline strictly greater than `now`.
+    #[cfg(feature = "test-capture")]
+    pub fn next_capture_expiry(&self, now: MonoTime) -> Option<MonoTime> {
+        self.capture.earliest_expiry(now)
+    }
+
+    /// Whether `output_key` has pending scene dirtiness awaiting recomposition.
+    pub fn has_scene_dirty_output(&self, output_key: OutputKey) -> bool {
+        self.scene_dirty_outputs.contains(&output_key)
+    }
+
+    /// Whether `output_key` has pending trusted-indicator dirtiness awaiting redraw.
+    pub fn has_indicator_dirty_output(&self, output_key: OutputKey) -> bool {
+        self.indicator_dirty_outputs.contains(&output_key)
+    }
+
+    /// Whether the outer capture gate has latched fail-closed after `UncapturableFull`.
+    #[cfg(feature = "test-capture")]
+    pub const fn capture_is_fail_closed(&self) -> bool {
+        self.capture.is_fail_closed()
+    }
+
+    /// Resolves the internal surface key assigned to `(session, surface_obj)`.
+    #[cfg(feature = "test-capture")]
+    pub fn surface_key_for(&self, session: ServerSessionId, surface_obj: ObjectId) -> Option<u64> {
+        self.sessions
+            .get(&session)
+            .filter(|s| !s.closed)?
+            .surfaces
+            .get(&surface_obj)
+            .map(|k| k.get())
+    }
+
+    /// Grants or replaces a capture role for `session` (test-capture builds only).
+    #[cfg(feature = "test-capture")]
+    pub fn grant_capture_role(
+        &mut self,
+        session: ServerSessionId,
+        scope: CaptureScope,
+        expires_at: MonoTime,
+        now: MonoTime,
+    ) -> Result<(), CaptureError> {
+        if !self.sessions.get(&session).is_some_and(|s| !s.closed) {
+            return Err(CaptureError::Denied(kosmo_capture::DenyReason::NoRole));
+        }
+        let res = self.capture.grant_role(session.0, scope, expires_at, now);
+        self.sync_indicator_capture_active();
+        res
+    }
+
+    /// Revokes `session`'s capture role and terminates its active captures.
+    #[cfg(feature = "test-capture")]
+    pub fn revoke_capture_role(&mut self, session: ServerSessionId) {
+        self.capture.revoke_role(session.0);
+        self.sync_indicator_capture_active();
+    }
+
+    /// Marks or unmarks a client surface object as uncapturable.
+    #[cfg(feature = "test-capture")]
+    pub fn set_surface_uncapturable(
+        &mut self,
+        session: ServerSessionId,
+        surface_obj: ObjectId,
+        uncapturable: bool,
+    ) -> Result<(), CaptureError> {
+        let sk = self
+            .surface_key_for(session, surface_obj)
+            .ok_or(CaptureError::ScopeMismatch)?;
+        self.set_surface_key_uncapturable(sk, uncapturable)
+    }
+
+    /// Marks or unmarks an internal surface key as uncapturable, failing closed
+    /// on `UncapturableFull`, dirtying any output holding that surface, and
+    /// level-syncing `CaptureActiveChanged`.
+    #[cfg(feature = "test-capture")]
+    pub fn set_surface_key_uncapturable(
+        &mut self,
+        surface_key: u64,
+        uncapturable: bool,
+    ) -> Result<(), CaptureError> {
+        let res = self.capture.set_uncapturable(surface_key, uncapturable);
+        if let Some(out) = self.surface_placed_output(surface_key) {
+            self.scene_dirty_outputs.insert(out);
+        }
+        self.sync_indicator_capture_active();
+        res
+    }
+
+    /// Starts a screen capture for `session` at monotonic time `now` and level-syncs
+    /// `CaptureActiveChanged` to [`Indicator`].
+    ///
+    /// Rejects with [`CaptureError::NoReservedArea`] when the target output
+    /// (or all outputs for `AllOutputs`) lacks a configured reserved trusted
+    /// indicator area.
+    #[cfg(feature = "test-capture")]
+    pub fn start_capture(
+        &mut self,
+        session: ServerSessionId,
+        target: CaptureTarget,
+        now: MonoTime,
+    ) -> Result<CaptureId, CaptureError> {
+        let has_reserved = match target {
+            CaptureTarget::AllOutputs => self.indicator.output_count() > 0,
+            CaptureTarget::Output(out) => self
+                .indicator
+                .draw_plan_for(kosmo_indicator::OutputKey::new(out.get()))
+                .is_some(),
+            CaptureTarget::Surface(surf) => {
+                self.surface_placed_output(surf.get()).is_some_and(|out| {
+                    self.indicator
+                        .draw_plan_for(kosmo_indicator::OutputKey::new(out.get()))
+                        .is_some()
+                })
+            }
+        };
+        if !has_reserved {
+            return Err(CaptureError::NoReservedArea);
+        }
+        let res = self.capture.start_capture(session.0, target, now);
+        self.sync_indicator_capture_active();
+        res
+    }
+
+    /// Stops `capture_id` after verifying same-origin ownership by `caller`,
+    /// level-syncing `CaptureActiveChanged` to [`Indicator`].
+    #[cfg(feature = "test-capture")]
+    pub fn stop_capture(
+        &mut self,
+        caller: ServerSessionId,
+        capture_id: CaptureId,
+    ) -> Result<(), CaptureError> {
+        let res = self.capture.stop_capture(caller.0, capture_id);
+        self.sync_indicator_capture_active();
+        res
+    }
+
+    /// Advances monotonic time in `CaptureAuth` and level-syncs `CaptureActiveChanged`.
+    #[cfg(feature = "test-capture")]
+    pub fn tick_capture(&mut self, now: MonoTime) -> Result<(), CaptureError> {
+        let res = self.capture.tick(now);
+        self.sync_indicator_capture_active();
+        res
+    }
+
+    /// Runs read-only ownership pre-check, mandatory pre-readback `Tick`,
+    /// reserved-area verification, and target scope validation for `output_key`,
+    /// returning an isolated [`CaptureReadbackPlan`].
+    #[cfg(feature = "test-capture")]
+    pub fn authorize_capture_readback(
+        &mut self,
+        caller: ServerSessionId,
+        capture_id: CaptureId,
+        output_key: OutputKey,
+        now: MonoTime,
+    ) -> Result<CaptureReadbackPlan, CaptureError> {
+        let ind_key = kosmo_indicator::OutputKey::new(output_key.get());
+        let (Some(_), Some(reserved_rect)) = (
+            self.indicator.draw_plan_for(ind_key),
+            self.scene.reserved_area(output_key),
+        ) else {
+            return Err(CaptureError::NoReservedArea);
+        };
+
+        let auth_res = self.capture.authorize_readback(caller.0, capture_id, now);
+        self.sync_indicator_capture_active();
+        let (active, mask_surfaces) = auth_res?;
+
+        match active.target {
+            CaptureTarget::AllOutputs => {
+                let mut mask_rects = Vec::new();
+                for surf in mask_surfaces {
+                    if let Some(rect) = self.surface_placement_on_output(surf.get(), output_key) {
+                        mask_rects.push(rect);
+                    }
+                }
+                Ok(CaptureReadbackPlan::Output {
+                    mask_rects,
+                    reserved_rect,
+                })
+            }
+            CaptureTarget::Output(target_out) => {
+                if target_out.get() != output_key.get() {
+                    return Err(CaptureError::ScopeMismatch);
+                }
+                let mut mask_rects = Vec::new();
+                for surf in mask_surfaces {
+                    if let Some(rect) = self.surface_placement_on_output(surf.get(), output_key) {
+                        mask_rects.push(rect);
+                    }
+                }
+                Ok(CaptureReadbackPlan::Output {
+                    mask_rects,
+                    reserved_rect,
+                })
+            }
+            CaptureTarget::Surface(target_surf) => {
+                let (view_id, rect) = self
+                    .surface_view_and_placement_on_output(target_surf.get(), output_key)
+                    .ok_or(CaptureError::ScopeMismatch)?;
+                let is_uncapturable = mask_surfaces.contains(&target_surf);
+                Ok(CaptureReadbackPlan::Surface {
+                    view_id,
+                    width: rect.width,
+                    height: rect.height,
+                    is_uncapturable,
+                })
+            }
+        }
+    }
+
+    #[cfg(feature = "test-capture")]
+    fn surface_placed_output(&self, surface_key: u64) -> Option<OutputKey> {
+        let &(sess_id, surf_obj) = self.surface_to_session.get(&surface_key)?;
+        let sess = self.sessions.get(&sess_id)?;
+        let view_obj = sess.surface_views.get(&surf_obj)?;
+        let view_rec = sess.views.get(view_obj)?;
+        let placement = self
+            .scene
+            .view(kosmo_scene::ViewKey::new(view_rec.view_key))?
+            .placement?;
+        Some(placement.output)
+    }
+
+    #[cfg(feature = "test-capture")]
+    fn surface_view_and_placement_on_output(
+        &self,
+        surface_key: u64,
+        output_key: OutputKey,
+    ) -> Option<(ViewId, Rect)> {
+        let &(sess_id, surf_obj) = self.surface_to_session.get(&surface_key)?;
+        let sess = self.sessions.get(&sess_id)?;
+        let view_obj = sess.surface_views.get(&surf_obj)?;
+        let view_rec = sess.views.get(view_obj)?;
+        let placement = self
+            .scene
+            .view(kosmo_scene::ViewKey::new(view_rec.view_key))?
+            .placement?;
+        (placement.output == output_key).then_some((ViewId::new(view_rec.view_key), placement.rect))
+    }
+
+    #[cfg(feature = "test-capture")]
+    fn surface_placement_on_output(&self, surface_key: u64, output_key: OutputKey) -> Option<Rect> {
+        self.surface_view_and_placement_on_output(surface_key, output_key)
+            .map(|(_, rect)| rect)
+    }
+
     /// Explicitly updates graphical shell health (`Healthy` or `Unresponsive`),
     /// dirtying both trusted indicator strips and any output containing
     /// [`Layer::Shell`] views so Tier B dimming updates immediately.
@@ -1249,14 +1573,33 @@ impl<P: WindowPolicy> ServerCore<P> {
     /// Untimed probes enqueued via legacy [`Self::send_ping`] are ignored so
     /// they never trigger false-positive degradation.
     pub fn refresh_shell_health(&mut self, now: MonoTime) -> ShellHealth {
-        let timed_out = self
+        self.refresh_shell_health_with_blocked(now, None)
+    }
+
+    /// Evaluates shell liveness at `now` considering both the oldest timed
+    /// pending `Session.Ping` and an optional `probe_blocked_since` timestamp
+    /// recorded when the shell's ordinary outbound queue rejected periodic
+    /// liveness probes (full or overflow).
+    pub fn refresh_shell_health_with_blocked(
+        &mut self,
+        now: MonoTime,
+        probe_blocked_since: Option<MonoTime>,
+    ) -> ShellHealth {
+        let earliest = self
             .policy_table
             .active_shell_session()
-            .and_then(|shell_sess| self.oldest_timed_ping_sent_at(shell_sess))
-            .is_some_and(|sent_at| {
-                now.as_nanos().saturating_sub(sent_at.as_nanos())
-                    >= self.shell_unresponsive_timeout_ns
+            .and_then(|shell_sess| {
+                let ping_at = self.oldest_timed_ping_sent_at(shell_sess);
+                match (ping_at, probe_blocked_since) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (Some(a), None) => Some(a),
+                    (None, Some(b)) => Some(b),
+                    (None, None) => None,
+                }
             });
+        let timed_out = earliest.is_some_and(|sent_at| {
+            now.as_nanos().saturating_sub(sent_at.as_nanos()) >= self.shell_unresponsive_timeout_ns
+        });
         if timed_out && !self.shell_ping_timed_out {
             self.shell_ping_timed_out = true;
             let _ = self.set_shell_health(ShellHealth::Unresponsive);
@@ -3167,6 +3510,7 @@ impl<P: WindowPolicy> ServerCore<P> {
                 self.destroyed_surfaces.push((session, target));
                 if let Some(sk) = surf_key {
                     self.surface_to_session.remove(&sk.get());
+                    self.capture.on_surface_destroyed(sk.get());
                     let out = self.surfaces.step(kosmo_surface::Input::DestroySurface {
                         session: kosmo_surface::SessionKey::new(session.0),
                         surface: sk,
@@ -4675,6 +5019,9 @@ impl<P: WindowPolicy> ServerCore<P> {
         for sk in &surf_keys {
             self.surface_to_session.remove(sk);
         }
+        self.capture.on_session_closed(session.0, &surf_keys);
+        #[cfg(feature = "test-capture")]
+        self.sync_indicator_capture_active();
         for bk in &buf_keys {
             self.buffer_to_session.remove(bk);
             self.dropped_buffer_keys

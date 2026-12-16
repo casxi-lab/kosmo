@@ -58,11 +58,16 @@ order and stops at the first one that fails:
    this pass builds the other crates as ordinary builds do, without them,
    so that code outside tests cannot name them. `clippy` and `test` also
    build each package that `FEATURE_PASSES` lists once more with its
-   features on, `kosmo-backend-headless` and `kosmo-backend-display` with
-   `test-hooks`: the workspace's command builds them without them, which
-   compiles the test files that `#![cfg(feature = ...)]` gates on them
-   empty, and this pass builds the test hooks and runs those tests, without
-   call probes. Last, `clippy` and `test` cover each workspace that
+   features on: `kosmo-server` with `test-capture`, and
+   `kosmo-backend-headless` and `kosmo-backend-display` with `test-hooks`.
+   The workspace's command builds them without those features (so ordinary
+   and release builds of `kosmo-server` compile zero capture roles or
+   entrypoints, and `#![cfg(feature = ...)]` tests compile empty), and this
+   pass builds and runs those tests without call probes (linting all targets in
+   `clippy`, while narrowing the `test` step targets listed in
+   `FEATURE_TEST_TARGETS` so `kosmo-server` under `test-capture` runs its unit,
+   capture-harness, release-guard, and golden tests without repeating heavy
+   property binaries). Last, `clippy` and `test` cover each workspace that
    `PROBE_PASSES` lists once more with its call probes on: `display` with
    `kosmo-compositor/call-probes`, `kosmo-server/call-probes`, and
    `kosmo-server-headless/call-probes`; `framework` with
@@ -118,7 +123,8 @@ boundary crates (`kosmo-client` and `kosmo-server-headless`), which set
 (`COMMAND_TIMEOUT`) so a blocking wait is killed and reported cleanly instead
 of stalling CI, and the `layout` step verifies that every tracked integration
 test under `tests/**/*.rs` gated by an inner `#![cfg(feature = ...)]` attribute
-is covered by `FEATURE_PASSES` or `PROBE_PASSES`. The root
+is covered by `FEATURE_PASSES` (and listed in `FEATURE_TEST_TARGETS` when that
+pass narrows its test targets) or by `PROBE_PASSES`. The root
 `clippy.toml` lets tests unwrap, expect and panic: code in `#[cfg(test)]`
 modules and in `#[test]` functions. `todo!()` is rejected in tests too. A
 helper function in `tests/` outside a `#[test]` function returns a `Result`
@@ -566,8 +572,9 @@ The first crate of a workspace also adds the workspace's root manifest,
 ### The goldens step and `cargo xtask golden`
 
 A crate with goldens, so far `kosmo-render`, `kosmo-text`, `kosmo-ui`,
-`kosmo-controls`, `kosmo-math-controls` and `kosmo-compositor`, as `SETS` in
-`xtask/src/golden.rs` lists them, keeps them in its directory
+`kosmo-controls`, `kosmo-math-controls`, `kosmo-compositor`, and
+`kosmo-server`, as `SETS` in `xtask/src/golden.rs` lists them, keeps them in
+its directory
 `tests/golden/`: one file for each golden, `<name>.px` for a pixel golden,
 which holds a drawn buffer as the [digests
 rule](docs/architecture.md#determinism-rules) encodes it, or `<name>.tree`
@@ -598,9 +605,11 @@ the cursor between two items, which a round lays out and draws in the same
 way on a surface of 160 by 24 pixels, and the drawings, named
 `result-<case>`, of scenes of the result view over a current value, a
 current error and a stale value, on a surface of 440 by 24 pixels. Those of
-`kosmo-compositor` hold the pixel goldens of six software compositing scenes,
-named `compose-<case>`, and four scan-out format conversions, named
-`format-<format>`, on a surface of 64 by 48 pixels. A layout
+`kosmo-compositor` hold the pixel goldens of eight software compositing scenes,
+named `compose-<case>`, and five scan-out format conversions, named
+`format-<format>` and `convert-<case>`, on a surface of 64 by 48 pixels. Those
+of `kosmo-server` hold six `320x96` `Rgba8Premul` trusted-presentation and
+test-capture pixel goldens (`tp-*`). A layout
 tree is UTF-8 text as `LayoutTree::text` writes it: the line
 `layout-tree 1`, the format and its version, and then one line for each box
 in preorder, with its index, its parent's index, the kind and key of its
@@ -753,6 +762,32 @@ these.
 crate's directory, so a published package would carry the fonts, their
 license files and the manifest; before the crate is published for the first
 time, `cargo package --list` shows that they are in the package.
+
+### Trusted-presentation assets and `cargo xtask trusted-assets`
+
+`kosmo-server` embeds 27 pre-generated pure-MIT `Rgba8Premul` `.px` bitmaps
+from `display/server/assets/trusted/` alongside `MANIFEST.toml` and a copy of
+the repository MIT `LICENSE` (zero `build.rs`, zero text or rendering crates in
+`display/`, enforced by `xtask/src/layout/`). Eighteen bitmaps (the `16x24`
+background strip tile and 17 `8x12` glyphs) are drawn directly by `xtask`; nine
+static interface labels are rasterized offline by
+`framework/text/tests/trusted_assets.rs` behind the default-off `kosmo-text`
+feature `trusted-asset-gen` (keeping ordinary `framework/` clippy and test
+passes unaffected). Regenerate or verify all 27 bitmaps and `MANIFEST.toml`
+with:
+
+```sh
+cargo xtask trusted-assets
+cargo xtask trusted-assets --verify
+```
+
+The `goldens` step of `cargo xtask check` checks every tracked file in
+`display/server/assets/trusted/` against `MANIFEST.toml` (byte lengths,
+SHA-256 digests, `LICENSE` identity, and zero unmanifested files). In addition,
+the `layout` step rejects any `display/` dependency on `kosmo-text`,
+`kosmo-render`, `parley`, `skrifa`, or `vello_cpu`, and ensures only
+`kosmo-server` declares `test-capture` and neither `default` features nor any
+other crate enables `test-capture`.
 
 ### The fetch and deps steps
 

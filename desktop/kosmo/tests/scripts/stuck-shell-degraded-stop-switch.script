@@ -1,0 +1,22 @@
+# Cross-process stuck-shell periodic-ping degradation, F12 foreground cancellation, and F10 switch.
+output 480x200 xrgb8888 trusted_bar=24 shell_ping_interval_ns=1000000000
+connect_shell bar_y=24
+policy normal
+launch_calc_gated calc-1 value\t3\t0\t0\t3
+type_exec calc-1 1+2
+launch_calc_gated calc-2 value\t3\t0\t0\t12
+type_exec calc-2 3*4
+checkpoint both_jobs_running_shell_healthy
+freeze_shell
+advance_time 1000000000
+advance_time 3100000000
+checkpoint shell_unresponsive_degraded
+inject_f12
+checkpoint after_f12_stop
+inject_f10
+release_gates
+checkpoint gates_released
+type calc-1 5
+checkpoint after_f10_switch
+unfreeze_shell
+checkpoint after_shell_recovery

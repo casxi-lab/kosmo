@@ -68,9 +68,21 @@ pub struct ShellClient<T: ClientTransport> {
 
 impl<T: ClientTransport> ShellClient<T> {
     /// Connects to the display server over `transport`, binds `ShellManager`,
-    /// creates and places the status-bar `ShellSurface`, allocates a 2-buffer
-    /// `Rgba8Premul` pool, and commits the initial cold-start status bar frame.
+    /// creates and places the status-bar `ShellSurface` at `y = 0`, allocates a
+    /// 2-buffer `Rgba8Premul` pool, and commits the initial cold-start status
+    /// bar frame.
     pub fn connect(transport: T, deadline: Option<MonoTime>) -> Result<Self, ShellError> {
+        Self::connect_with_top_offset(transport, 0, deadline)
+    }
+
+    /// Connects to the display server and places the status-bar `ShellSurface`
+    /// starting at `y = bar_y` (for example directly below a server-reserved
+    /// trusted strip).
+    pub fn connect_with_top_offset(
+        transport: T,
+        bar_y: u32,
+        deadline: Option<MonoTime>,
+    ) -> Result<Self, ShellError> {
         #[cfg(feature = "call-probes")]
         kosmo_sdk::kosmo_testkit::probe!("kosmo-shell::connect");
         let mut session = ClientSession::connect(transport, 1, deadline)?;
@@ -102,7 +114,7 @@ impl<T: ClientTransport> ShellClient<T> {
             shell_surface,
             ShellLayer::Shell,
             0,
-            0,
+            bar_y,
             bar_w,
             bar_h,
             deadline,

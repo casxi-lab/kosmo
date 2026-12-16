@@ -94,6 +94,23 @@ impl MockDisplay {
         }
     }
 
+    pub fn inject_event(&mut self, event: DisplayEvent) {
+        self.events.push_back(event);
+    }
+
+    pub fn add_output(&mut self, id: OutputId, width: u32, height: u32) {
+        self.outputs.push(OutputInfo {
+            id,
+            mode: DisplayMode {
+                width,
+                height,
+                refresh_mhz: 60_000,
+            },
+            formats: PixelFormatSet::from_format(PixelFormat::Rgba8Premul),
+            transforms: TransformSet::IDENTITY,
+        });
+    }
+
     pub fn committed_buffer(&self, output: OutputId) -> Option<(BufferDesc, Vec<u8>)> {
         let id = self.committed.get(&output)?;
         let buf = self.scanouts.get(id)?;
@@ -278,6 +295,7 @@ struct MockConn {
     events: VecDeque<Vec<u8>>,
     events_taken: u64,
     closed: bool,
+    post_blocked: bool,
 }
 
 /// In-process [`SessionTransport`] for server integration and golden tests.
@@ -296,6 +314,19 @@ impl MockTransport {
         self.conns.insert(conn, MockConn::default());
         self.accepts.push_back(Accepted { conn, peer });
         conn
+    }
+
+    pub fn disconnect(&mut self, conn: ConnId) {
+        if let Some(c) = self.conns.get_mut(&conn) {
+            c.closed = true;
+        }
+        self.ended.push_back(conn);
+    }
+
+    pub fn set_post_blocked(&mut self, conn: ConnId, blocked: bool) {
+        if let Some(c) = self.conns.get_mut(&conn) {
+            c.post_blocked = blocked;
+        }
     }
 
     pub fn send_call(&mut self, conn: ConnId, frame: Vec<u8>, mem: Option<Vec<u8>>) {
@@ -374,6 +405,9 @@ impl SessionTransport for MockTransport {
             .ok_or(TransportError::UnknownConn)?;
         if c.closed {
             return Err(TransportError::Closed);
+        }
+        if c.post_blocked {
+            return Err(TransportError::QueueFull);
         }
         c.events.push_back(bytes.to_vec());
         Ok(())

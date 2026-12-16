@@ -195,6 +195,29 @@ where
         let (desc, bytes) = disp.committed_scanout_desc_and_bytes(output)?;
         PixelDigest::of(desc, bytes)
     }
+
+    /// Computes the canonical [`PixelDigest`] over the top `rows` scanlines of
+    /// `(display_idx, output)` (used by headless VM tests to verify the reserved
+    /// trusted presentation strip independently of application content).
+    pub fn strip_pixel_digest(
+        &self,
+        display_idx: usize,
+        output: OutputId,
+        rows: u32,
+    ) -> Option<PixelDigest> {
+        if rows == 0 {
+            return None;
+        }
+        let disp = self.host.displays().get(display_idx)?;
+        let (desc, bytes) = disp.committed_scanout_desc_and_bytes(output)?;
+        if rows > desc.height() {
+            return None;
+        }
+        let strip_desc =
+            kosmo_types::BufferDesc::new(desc.width(), rows, desc.stride(), desc.format()).ok()?;
+        let len = (rows as usize).checked_mul(desc.stride() as usize)?;
+        PixelDigest::of(strip_desc, bytes.get(..len)?)
+    }
 }
 
 #[cfg(test)]

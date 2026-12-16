@@ -4,6 +4,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod capture_gate;
 pub mod frame_schedule;
 pub mod input;
 pub mod keymap;
@@ -16,6 +17,9 @@ pub mod trusted_presentation;
 #[cfg(feature = "call-probes")]
 pub use kosmo_compositor::{probe, probes};
 
+pub use capture_gate::CaptureGate;
+#[cfg(feature = "test-capture")]
+pub use capture_gate::{CAPTURE_SUBSTITUTE_RGBA, CaptureError, apply_uncapturable_mask};
 pub use frame_schedule::{
     DEFAULT_COMP_ESTIMATE_NS, DEFAULT_HOST_PRESENTATION_CAPACITY, DEFAULT_SAFETY_MARGIN_NS,
     DEFAULT_TE_TRANSFER_WINDOW_NS, DEFAULT_TRACE_CAPACITY, HostFeedbackError,

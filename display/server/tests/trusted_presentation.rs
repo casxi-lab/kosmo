@@ -9,8 +9,8 @@ use kosmo_indicator::{
     AppId, AssetKey, OutputKey as IndicatorOutputKey, PolicyState, PolicyUpdate, ShellHealth,
 };
 use kosmo_proto::{
-    CallError, Direction, Event, InterfaceId, Message, ObjectId, ReplyStatus, Request, SessionRole,
-    ShellLayer, ShellRequest, decode_with_interface,
+    CallError, DamageRectList, Direction, Event, InterfaceId, Message, ObjectId, RawDamageRect,
+    ReplyStatus, Request, SessionRole, ShellLayer, ShellRequest, decode_with_interface,
 };
 use kosmo_server::{
     DEFAULT_CHECK_KEY, DEFAULT_SHELL_UNRESPONSIVE_TIMEOUT_NS, DEFAULT_STOP_KEY, DEFAULT_SWITCH_KEY,
@@ -18,7 +18,7 @@ use kosmo_server::{
     PolicyEvent, PolicyTable, ServerLoop, ServerLoopConfig, StopRequest, StopScope, WindowPolicy,
     fallback_app_id,
 };
-use kosmo_types::{HidUsage, KeyState, MonoTime};
+use kosmo_types::{HidUsage, KeyState, MonoTime, PixelFormat};
 use kosmo_wm::FullscreenPolicy;
 
 use support::harness::{
@@ -883,6 +883,20 @@ fn periodic_shell_ping_detects_stuck_shell_and_restores_without_manual_ping() {
     assert_eq!(server.core().shell_health(), ShellHealth::Healthy);
     assert!(server.next_deadline(host.now).is_some());
 
+    // Default config disables periodic shell pings (0) and schedules no shell deadline.
+    assert_eq!(ServerLoopConfig::default().shell_ping_interval_ns, 0);
+    let (mut default_server, mut default_host) =
+        make_server(WIDTH, HEIGHT, BAR_H, &[(shell_peer, SessionRole::SHELL)]);
+    let _def_shell = connect_shell(
+        &mut default_server,
+        &mut default_host,
+        shell_peer,
+        WIDTH,
+        BAR_H,
+        solid(WIDTH, BAR_H, shell_color),
+    );
+    assert_eq!(default_server.next_deadline(default_host.now), None);
+
     // Advance virtual clock by ping_interval_ns -> server automatically sends second Ping.
     let t_second = MonoTime::from_nanos(host.now.as_nanos() + ping_interval_ns);
     host.set_now(t_second);
@@ -899,10 +913,17 @@ fn periodic_shell_ping_detects_stuck_shell_and_restores_without_manual_ping() {
         .expect("second automatic periodic Ping");
     assert_ne!(serial2, serial1);
 
-    // Shell freezes (no Pong). Advance virtual clock past timeout -> automatic Unresponsive + Tier B dim.
-    let t_timeout =
-        MonoTime::from_nanos(t_second.as_nanos() + DEFAULT_SHELL_UNRESPONSIVE_TIMEOUT_NS);
-    host.set_now(t_timeout);
+    // Next deadline while timed Ping #2 is pending must equal t_second + timeout.
+    let timeout_due = server
+        .next_deadline(t_second)
+        .expect("scheduled timeout deadline for unanswered periodic Ping");
+    assert_eq!(
+        timeout_due.as_nanos(),
+        t_second.as_nanos() + DEFAULT_SHELL_UNRESPONSIVE_TIMEOUT_NS
+    );
+
+    // Shell freezes (no Pong). Advance virtual clock to scheduled timeout_due -> Unresponsive + Tier B dim.
+    host.set_now(timeout_due);
     server.run_until_idle(&mut host, 256);
     assert_eq!(server.core().shell_health(), ShellHealth::Unresponsive);
     let (_, degraded_px) = host.committed_pixels();
@@ -936,4 +957,349 @@ fn periodic_shell_ping_detects_stuck_shell_and_restores_without_manual_ping() {
     assert_eq!(server.core().shell_health(), ShellHealth::Healthy);
     let (_, recovered_px) = host.committed_pixels();
     assert_eq!(recovered_px, healthy_px);
+}
+
+#[test]
+fn periodic_shell_ping_detects_blocked_ordinary_queue_and_cleanly_resets_on_reconnect() {
+    let shell_peer = PeerId(2);
+    let shell_color = [0xCC_u8, 0xD4, 0xE0, 0xFF];
+    let ping_interval_ns = 1_000_000_000_u64;
+
+    let mut cfg = ServerLoopConfig::default()
+        .with_trusted_bar_height(BAR_H)
+        .with_shell_ping_interval_ns(ping_interval_ns);
+    cfg.base_config.output_width = WIDTH;
+    cfg.base_config.output_height = HEIGHT;
+    let pt = PolicyTable::new(cfg.base_config.quotas).with_peer(
+        shell_peer,
+        SessionRole {
+            application: true,
+            shell: true,
+        },
+        None,
+    );
+    let mut host = MockHost::new(WIDTH, HEIGHT);
+    let policy = FullscreenPolicy::new(WIDTH, HEIGHT).with_trusted_reserved_height(BAR_H);
+    let mut server = ServerLoop::new(cfg, pt, policy, &mut host).expect("ServerLoop::new");
+
+    let shell_conn = connect_shell(
+        &mut server,
+        &mut host,
+        shell_peer,
+        WIDTH,
+        BAR_H,
+        solid(WIDTH, BAR_H, shell_color),
+    );
+    let shell_sess = server
+        .core()
+        .active_shell_session()
+        .expect("active shell session");
+
+    // Fill the shell's ordinary outbound queue with C_E untimed pings so the next
+    // periodic timed ping is rejected (queue full).
+    for _ in 0..kosmo_proto::C_E {
+        assert!(server.core_mut().send_ping(shell_sess));
+    }
+
+    // Advance by ping_interval_ns: periodic probe is blocked, recording blocked_since and scheduling timeout.
+    let t_probe = MonoTime::from_nanos(host.now.as_nanos() + ping_interval_ns);
+    host.set_now(t_probe);
+    server.run_until_idle(&mut host, 256);
+    assert_eq!(server.core().shell_health(), ShellHealth::Healthy);
+    let blocked_timeout = server
+        .next_deadline(t_probe)
+        .expect("timeout deadline scheduled while periodic probe is blocked");
+    assert_eq!(
+        blocked_timeout.as_nanos(),
+        t_probe.as_nanos() + DEFAULT_SHELL_UNRESPONSIVE_TIMEOUT_NS
+    );
+
+    // Advance to blocked_timeout - 1 ns -> MUST still be Healthy (exact timeout boundary).
+    let before_timeout = MonoTime::from_nanos(blocked_timeout.as_nanos() - 1);
+    host.set_now(before_timeout);
+    server.run_until_idle(&mut host, 256);
+    assert_eq!(server.core().shell_health(), ShellHealth::Healthy);
+
+    // Advance to blocked_timeout -> shell becomes Unresponsive even though Ping could not enqueue.
+    host.set_now(blocked_timeout);
+    server.run_until_idle(&mut host, 256);
+    assert_eq!(server.core().shell_health(), ShellHealth::Unresponsive);
+
+    // Disconnect stuck shell while Unresponsive -> resets cleanly to Healthy; reconnecting a fresh
+    // shell anchors at reconnect time and waits one full interval before emitting its first Ping.
+    host.transport.disconnect(shell_conn);
+    server.run_until_idle(&mut host, 256);
+    assert_eq!(server.core().shell_health(), ShellHealth::Healthy);
+
+    let shell_conn2 = connect_shell(
+        &mut server,
+        &mut host,
+        shell_peer,
+        WIDTH,
+        BAR_H,
+        solid(WIDTH, BAR_H, shell_color),
+    );
+    let _ = host.transport.drain_replies_and_events(shell_conn2);
+    assert_eq!(server.core().shell_health(), ShellHealth::Healthy);
+    let next_due = server
+        .next_deadline(host.now)
+        .expect("fresh shell periodic ping deadline");
+    assert_eq!(next_due.as_nanos(), host.now.as_nanos() + ping_interval_ns);
+}
+
+#[test]
+fn periodic_shell_ping_detects_non_ping_ordinary_queue_overflow_and_recovers_on_drain() {
+    let shell_peer = PeerId(2);
+    let shell_color = [0xCC_u8, 0xD4, 0xE0, 0xFF];
+    let ping_interval_ns = 1_000_000_000_u64;
+
+    let mut cfg = ServerLoopConfig::default()
+        .with_trusted_bar_height(BAR_H)
+        .with_shell_ping_interval_ns(ping_interval_ns);
+    cfg.base_config.output_width = WIDTH;
+    cfg.base_config.output_height = HEIGHT;
+    let pt = PolicyTable::new(cfg.base_config.quotas).with_peer(
+        shell_peer,
+        SessionRole {
+            application: true,
+            shell: true,
+        },
+        None,
+    );
+    let mut host = MockHost::new(WIDTH, HEIGHT);
+    let policy = FullscreenPolicy::new(WIDTH, HEIGHT).with_trusted_reserved_height(BAR_H);
+    let mut server = ServerLoop::new(cfg, pt, policy, &mut host).expect("ServerLoop::new");
+
+    let shell_conn = connect_shell(
+        &mut server,
+        &mut host,
+        shell_peer,
+        WIDTH,
+        BAR_H,
+        solid(WIDTH, BAR_H, shell_color),
+    );
+    let shell_sess = server
+        .core()
+        .active_shell_session()
+        .expect("active shell session");
+
+    // Also attach a focused AppView and Keyboard on the shell session so ordinary
+    // Keyboard.Key events (not Pings) can fill the C_E = 64 ordinary outbound queue.
+    let _ = host.transport.drain_replies_and_events(shell_conn);
+    host.transport.send_call(
+        shell_conn,
+        encode_req(
+            ObjectId::SESSION,
+            Request::CreateSurface {
+                queued_before: 1,
+                new_id: oid(31),
+                version: 1,
+            },
+        ),
+        None,
+    );
+    host.transport.send_call(
+        shell_conn,
+        encode_req(
+            ObjectId::SESSION,
+            Request::CreateAppView {
+                queued_before: 1,
+                new_id: oid(32),
+                version: 1,
+                surface: oid(31),
+            },
+        ),
+        None,
+    );
+    host.transport.send_call(
+        shell_conn,
+        encode_req(
+            ObjectId::SESSION,
+            Request::Bind {
+                queued_before: 1,
+                interface: InterfaceId::Seat.number(),
+                new_id: oid(33),
+                version: 1,
+            },
+        ),
+        None,
+    );
+    host.transport.send_call(
+        shell_conn,
+        encode_req(
+            oid(33),
+            Request::SeatGetKeyboard {
+                queued_before: 1,
+                new_id: oid(34),
+                version: 1,
+            },
+        ),
+        None,
+    );
+    host.transport.send_call(
+        shell_conn,
+        encode_req(
+            ObjectId::SESSION,
+            Request::CreateBuffer {
+                queued_before: 1,
+                new_id: oid(35),
+                version: 1,
+                width: 4,
+                height: 4,
+                stride: 16,
+                format: PixelFormat::Rgba8Premul,
+            },
+        ),
+        Some(solid(4, 4, [0x10, 0x20, 0x30, 0xFF])),
+    );
+    server.run_until_idle(&mut host, 256);
+    let mut damage = DamageRectList::new();
+    let _ = damage.push(RawDamageRect {
+        x: 0,
+        y: 0,
+        width: 4,
+        height: 4,
+    });
+    host.transport.send_queued(
+        shell_conn,
+        encode_req(
+            oid(31),
+            Request::SurfaceCommit {
+                seq: 1,
+                buffer: oid(35),
+                damage,
+            },
+        ),
+    );
+    server.run_until_idle(&mut host, 256);
+    let (setup_replies, _) = host.transport.drain_replies_and_events(shell_conn);
+    assert_eq!(
+        setup_replies.len(),
+        5,
+        "expected 5 call replies for shell AppView+Keyboard setup"
+    );
+    for r in &setup_replies {
+        assert!(
+            matches!(
+                decode_evt(r, InterfaceId::Session),
+                Event::Reply {
+                    status: ReplyStatus::Ok,
+                    ..
+                }
+            ),
+            "unexpected setup reply: {:?}",
+            decode_evt(r, InterfaceId::Session)
+        );
+    }
+    assert!(
+        server.core().focus_holder().is_some(),
+        "shell AppView must hold keyboard focus to receive Keyboard.Key events"
+    );
+
+    // Block outbound transport posts so ordinary events accumulate inside ServerCore's
+    // per-session queue, then inject 33 non-reserved key press/release pairs (66 > C_E = 64
+    // ordinary Keyboard.Key events) with ZERO pending pings!
+    host.transport.set_post_blocked(shell_conn, true);
+    let mut t_key = host.now.as_nanos();
+    for _ in 0..33 {
+        t_key += 1_000;
+        let tp = MonoTime::from_nanos(t_key);
+        host.set_now(tp);
+        host.inject_key(HidUsage::new(0x07, 0x04), KeyState::Press, tp);
+        t_key += 1_000;
+        let tr = MonoTime::from_nanos(t_key);
+        host.set_now(tr);
+        host.inject_key(HidUsage::new(0x07, 0x04), KeyState::Release, tr);
+        server.run_until_idle(&mut host, 32);
+    }
+    assert_eq!(
+        server.core().pending_ping_status(shell_sess, host.now),
+        Some((0, 0)),
+        "ordinary queue must be filled exclusively by non-Ping events (0 pending pings)"
+    );
+
+    // Advance past ping_interval_ns: periodic Ping hits enqueue_ordinary == false with 0 pending pings.
+    let t_probe = MonoTime::from_nanos(host.now.as_nanos() + ping_interval_ns);
+    host.set_now(t_probe);
+    server.run_until_idle(&mut host, 256);
+    assert_eq!(
+        server.core().pending_ping_status(shell_sess, t_probe),
+        Some((0, 0))
+    );
+    assert_eq!(server.core().shell_health(), ShellHealth::Healthy);
+    let blocked_timeout = server
+        .next_deadline(t_probe)
+        .expect("timeout deadline scheduled on ordinary-queue overflow");
+    assert_eq!(
+        blocked_timeout.as_nanos(),
+        t_probe.as_nanos() + DEFAULT_SHELL_UNRESPONSIVE_TIMEOUT_NS
+    );
+
+    // Boundary check: 1 ns before timeout stays Healthy; at exact timeout transitions to Unresponsive.
+    host.set_now(MonoTime::from_nanos(blocked_timeout.as_nanos() - 1));
+    server.run_until_idle(&mut host, 256);
+    assert_eq!(server.core().shell_health(), ShellHealth::Healthy);
+
+    host.set_now(blocked_timeout);
+    server.run_until_idle(&mut host, 256);
+    assert_eq!(server.core().shell_health(), ShellHealth::Unresponsive);
+
+    // Queue-drain recovery: unblock transport so queued ordinary events flush to the shell
+    // and the shell drains them (advancing `events_taken` to clear `in_overflow`). Once clear,
+    // the periodic Ping enqueues stamped with `effective_sent = t_probe`; health MUST remain
+    // Unresponsive until the shell actually replies Pong!
+    host.transport.set_post_blocked(shell_conn, false);
+    server.run_until_idle(&mut host, 256);
+    assert_eq!(
+        server.core().shell_health(),
+        ShellHealth::Unresponsive,
+        "unblocking transport flush alone must not clear Unresponsive"
+    );
+    let (_, drained_ordinary) = host.transport.drain_replies_and_events(shell_conn);
+    assert!(
+        drained_ordinary.len() >= kosmo_proto::C_E,
+        "expected at least C_E drained non-Ping ordinary events, got {}",
+        drained_ordinary.len()
+    );
+
+    server.run_until_idle(&mut host, 256);
+    assert_eq!(
+        server.core().shell_health(),
+        ShellHealth::Unresponsive,
+        "draining outbound queue alone must not clear Unresponsive before Pong arrives"
+    );
+
+    let (_, ping_events) = host.transport.drain_replies_and_events(shell_conn);
+    let ping_serial = ping_events
+        .iter()
+        .find_map(|bytes| {
+            let (_, msg) = kosmo_proto::decode_with_interface(
+                bytes,
+                InterfaceId::Session,
+                1,
+                Direction::Event,
+            )
+            .ok()?;
+            match msg {
+                Message::Event(Event::Ping { serial }) => Some(serial),
+                _ => None,
+            }
+        })
+        .expect("server must emit Session.Ping once ordinary queue drains");
+
+    host.transport.send_queued(
+        shell_conn,
+        encode_req(
+            ObjectId::SESSION,
+            Request::Pong {
+                serial: ping_serial,
+            },
+        ),
+    );
+    server.run_until_idle(&mut host, 256);
+    assert_eq!(
+        server.core().shell_health(),
+        ShellHealth::Healthy,
+        "answering Pong after queue drain must restore Healthy"
+    );
 }

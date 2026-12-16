@@ -9,10 +9,11 @@ projects that state deterministically to an `IndicatorDrawPlan` of fixed asset
 keys and integer pixel rectangles inside each output's reserved area.
 
 The pure core holds no pixel buffers, bitmap bytes, font data, or rendering
-dependencies. In `kosmo-server`, the separate tier A outer trusted-presentation
-module (planned) will execute each returned `IndicatorDrawPlan` as a final
-software blit of pre-rendered bitmaps after tier B compositing. Unit,
-integration, and bounded exhaustive tests drive `kosmo-indicator` directly.
+dependencies. In `kosmo-server`, the separate tier A outer
+[trusted presentation](trusted-presentation.md) module executes each returned
+`IndicatorDrawPlan` as a final software blit of pre-rendered pure-MIT `.px`
+bitmaps after tier B compositing. Unit, integration, and bounded exhaustive
+tests drive `kosmo-indicator` directly.
 
 The crate is pure core: `#![no_std]` with `alloc`, `#![forbid(unsafe_code)]`,
 no build script, no interior mutability, and zero external dependencies. It

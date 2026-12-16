@@ -1,0 +1,47 @@
+checkpoint policy_normal
+shell surface 480x24
+shell active view=2 session=2 focus_gen=1
+shell status kosmo | calc-1 [running] view=2 gen=1
+shell apps 1
+shell app calc-1 state=running view=2 session=2
+calc calc-1 input 1+2 cursor 3 | result - | unfinished=0 cancelled=false
+checkpoint after_adversarial_commit
+shell surface 480x24
+shell active view=3 session=3 focus_gen=2
+shell status kosmo | adv-1 [running] view=3 gen=2
+shell apps 2
+shell app adv-1 state=running view=3 session=3
+shell app calc-1 state=running view=2 session=2
+calc calc-1 input 1+2 cursor 3 | result - | unfinished=0 cancelled=false
+checkpoint back_to_calc1
+shell surface 480x24
+shell active view=2 session=2 focus_gen=3
+shell status kosmo | calc-1 [running] view=2 gen=3
+shell apps 2
+shell app adv-1 state=running view=3 session=3
+shell app calc-1 state=running view=2 session=2
+calc calc-1 input 1+2 cursor 3 | result - | unfinished=0 cancelled=false
+checkpoint check_key_held
+shell surface 480x24
+shell active view=2 session=2 focus_gen=3
+shell status kosmo | calc-1 [running] view=2 gen=3
+shell apps 2
+shell app adv-1 state=running view=3 session=3
+shell app calc-1 state=running view=2 session=2
+calc calc-1 input 1+2 cursor 3 | result - | unfinished=0 cancelled=false
+checkpoint check_key_released
+shell surface 480x24
+shell active view=2 session=2 focus_gen=3
+shell status kosmo | calc-1 [running] view=2 gen=3
+shell apps 2
+shell app adv-1 state=running view=3 session=3
+shell app calc-1 state=running view=2 session=2
+calc calc-1 input 1+2 cursor 3 | result - | unfinished=0 cancelled=false
+checkpoint policy_disconnected
+shell surface 480x24
+shell active view=2 session=2 focus_gen=3
+shell status kosmo | calc-1 [running] view=2 gen=3
+shell apps 2
+shell app adv-1 state=running view=3 session=3
+shell app calc-1 state=running view=2 session=2
+calc calc-1 input 1+2 cursor 3 | result - | unfinished=0 cancelled=false

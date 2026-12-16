@@ -1,0 +1,19 @@
+# Cross-process reserved-area isolation, verification key, and fail-closed policy disconnect.
+output 480x200 xrgb8888 trusted_bar=24 shell_ping_interval_ns=0
+connect_shell bar_y=24
+policy normal
+launch_calc calc-1
+type calc-1 1+2
+checkpoint policy_normal
+try_shell_place trusted 0 0 480 24 expect_permission_denied
+try_shell_place shell 0 0 480 24 expect_invalid_argument
+connect_adversarial adv-1 480x200 forged_bar=24 bar_rgb=240,16,224 body_rgb=48,96,160
+checkpoint after_adversarial_commit
+switch_menu calc-1
+checkpoint back_to_calc1
+check_key press
+checkpoint check_key_held
+check_key release
+checkpoint check_key_released
+policy disconnect
+checkpoint policy_disconnected

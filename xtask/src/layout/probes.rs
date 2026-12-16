@@ -1,11 +1,13 @@
-//! Call probes and test hooks stay out of ordinary builds. A crate turns on
-//! its dependency on `kosmo-testkit` only through its own feature
-//! `call-probes`; no dependency declaration turns on the `call-probes` of a
-//! crate, and none but a dev-dependency, or the dependency of
-//! `kosmo-testkit` on `kosmo-platform`, turns on the `test-hooks` of a
-//! crate; the `test-hooks` of a crate turns on no call probes; and no
-//! feature of a crate but `call-probes` and `test-hooks`, its default
-//! features included, turns on either.
+//! Call probes, test hooks, and test-only capture stay out of ordinary builds.
+//! A crate turns on its dependency on `kosmo-testkit` only through its own
+//! feature `call-probes`; no dependency declaration turns on the `call-probes`
+//! of a crate, and none but a dev-dependency, or the dependency of
+//! `kosmo-testkit` on `kosmo-platform`, turns on the `test-hooks` of a crate;
+//! the `test-hooks` of a crate turns on no call probes; no feature of a crate
+//! but `call-probes` and `test-hooks`, its default features included, turns on
+//! either; and only `kosmo-server` may declare `test-capture`, which no
+//! dependency declaration, workspace dependency, or feature (including
+//! `default` and `call-probes`) may turn on.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -23,6 +25,13 @@ const PROBES: &str = "call-probes";
 /// platform interface and of the backends.
 const HOOKS: &str = "test-hooks";
 
+/// The test-only screen-capture authorization feature, which only
+/// `kosmo-server` may declare and only the command line may turn on.
+const CAPTURE: &str = "test-capture";
+
+/// The display server crate, the only crate allowed to declare `test-capture`.
+const SERVER: &str = "kosmo-server";
+
 /// The platform interface, whose test hooks `kosmo-testkit` turns on.
 const PLATFORM: &str = "kosmo-platform";
 
@@ -31,6 +40,9 @@ const OFF_BY_DEFAULT: &str = "call probes and test hooks stay off by default";
 
 /// What the other features may not turn on.
 const ONLY_THEIR_OWN: &str = "only call-probes and test-hooks turn them on";
+
+/// What the default or other features may not turn on for `test-capture`.
+const CAPTURE_CLI_ONLY: &str = "only the command line turns on test-capture";
 
 /// The dependency and the feature that a feature value names:
 /// `<dependency>/<feature>` and `<dependency>?/<feature>`, or a feature of
@@ -72,6 +84,11 @@ fn check_declaration(
         if feature == HOOKS && !dev && !(exempt && value == HOOKS) {
             problems.insert(format!(
                 "{manifest}: {kind} {dependency}: turns on {owner}/{HOOKS}; only dev-dependencies and the dependency of {TESTKIT} on {PLATFORM} turn on test hooks"
+            ));
+        }
+        if feature == CAPTURE {
+            problems.insert(format!(
+                "{manifest}: {kind} {dependency}: turns on {owner}/{CAPTURE}; {CAPTURE_CLI_ONLY}"
             ));
         }
     }
@@ -133,20 +150,24 @@ pub fn check_crate(manifest: &str, name: &str, table: &Table, problems: &mut Pro
             }
         }
     }
+    if features.contains_key(CAPTURE) && name != SERVER {
+        problems.insert(format!(
+            "{manifest}: the feature {CAPTURE} may be declared only by {SERVER}"
+        ));
+    }
     for start in features.keys() {
-        if *start != PROBES {
-            check_expansion(manifest, start, &features, problems);
-        }
+        check_expansion(manifest, start, &features, problems);
     }
 }
 
-/// The feature `start` of a crate, other than `call-probes`, expanded
-/// through its feature table `features`: it turns on neither its
-/// `call-probes` nor the `call-probes` of a dependency and, unless it is
-/// `test-hooks`, neither its `test-hooks` nor the `test-hooks` of a
-/// dependency; the default features do not turn on `kosmo-testkit` either.
-/// The dependency on `kosmo-testkit` reports the other features that turn
-/// it on.
+/// The feature `start` of a crate expanded through its feature table
+/// `features`: no feature (including `default` and `call-probes`) may turn on
+/// `test-capture` or `<dep>/test-capture`; and for every feature other than
+/// `call-probes`, it turns on neither its `call-probes` nor the `call-probes`
+/// of a dependency and, unless it is `test-hooks`, neither its `test-hooks`
+/// nor the `test-hooks` of a dependency; the default features do not turn on
+/// `kosmo-testkit` either. The dependency on `kosmo-testkit` reports the
+/// other features that turn it on.
 fn check_expansion(
     manifest: &str,
     start: &str,
@@ -154,7 +175,9 @@ fn check_expansion(
     problems: &mut Problems,
 ) {
     let default = start == "default";
+    let probes = start == PROBES;
     let hooks = start == HOOKS;
+    let capture = start == CAPTURE;
     let report = |value: &str, through: Option<&str>, problems: &mut Problems| {
         let through = through
             .map(|feature| format!(" through {feature}"))
@@ -163,8 +186,20 @@ fn check_expansion(
             format!("{manifest}: the default features turn on {value}{through}; {OFF_BY_DEFAULT}")
         } else if hooks {
             format!("{manifest}: the feature {HOOKS} turns on {value}{through}; only the command line turns on call probes")
+        } else if capture {
+            format!("{manifest}: the feature {CAPTURE} turns on {value}{through}; {ONLY_THEIR_OWN}")
         } else {
             format!("{manifest}: the feature {start} turns on {value}{through}; {ONLY_THEIR_OWN}")
+        });
+    };
+    let report_capture = |value: &str, through: Option<&str>, problems: &mut Problems| {
+        let through = through
+            .map(|feature| format!(" through {feature}"))
+            .unwrap_or_default();
+        problems.insert(if default {
+            format!("{manifest}: the default features turn on {value}{through}; {CAPTURE_CLI_ONLY}")
+        } else {
+            format!("{manifest}: the feature {start} turns on {value}{through}; {CAPTURE_CLI_ONLY}")
         });
     };
     let mut seen = BTreeSet::new();
@@ -173,7 +208,12 @@ fn check_expansion(
         if !seen.insert(feature) {
             continue;
         }
+        if feature != start && feature == CAPTURE {
+            report_capture(feature, through, problems);
+            continue;
+        }
         if feature != start
+            && !probes
             && (feature == PROBES || feature == HOOKS || (default && feature == TESTKIT))
         {
             report(feature, through, problems);
@@ -187,9 +227,12 @@ fn check_expansion(
                 }
             } else if let Some((dependency, feature)) = value.split_once('/') {
                 let dependency = dependency.trim_end_matches('?');
-                if (default && dependency == TESTKIT)
-                    || feature == PROBES
-                    || (feature == HOOKS && !hooks)
+                if feature == CAPTURE {
+                    report_capture(value, through, problems);
+                } else if !probes
+                    && ((default && dependency == TESTKIT)
+                        || feature == PROBES
+                        || (feature == HOOKS && !hooks))
                 {
                     report(value, through, problems);
                 }

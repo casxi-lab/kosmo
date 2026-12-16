@@ -147,6 +147,15 @@ target buffer (`Rgba8Premul`, `Xrgb8888`, `Rgb565` or `Argb8888Premul`)
 solely by calling `kosmo_types::convert`, with pure integer rounding and
 no dithering.
 
+`compose_scene_with_options` and `compose_tree_scene_with_options` accept
+`ComposeOptions { shell_degraded: bool }` (defaulting to `false` for
+`compose_scene` and `compose_tree_scene`). When `shell_degraded` is `true`,
+each `Layer::Shell` pixel passes through `dim_shell_pixel`, which halves each
+premultiplied RGB channel using pure integer right-shift (`c >> 1`) while
+preserving alpha, leaving all other layers untouched so tier B dims an
+unresponsive shell bar without tier A writing outside the reserved area
+(see [trusted presentation](trusted-presentation.md)).
+
 ## Frame budget and drop-frame state
 
 `OutputFrameState` implements the per-output frame budget and drop-frame
@@ -220,11 +229,12 @@ cargo xtask golden --verify
 
 ## Limits
 
-- No `kosmo-server` event loop uses `kosmo-compositor` yet; tests drive
-  `OutputFrameState`, `PrivateCopies` and `compose_tree_scene`
-  directly.
-- Output rotation during compositing, hardware cursor planes and trusted
-  indicator rendering are not implemented yet.
+- `kosmo-server` drives `OutputFrameState` (`latch_with_options`,
+  `ComposeOptions`, and `step_slice`) and `PrivateCopies` in its event loop,
+  followed by tier A [trusted presentation](trusted-presentation.md) inside
+  each output's reserved rectangle.
+- Output rotation during compositing and hardware cursor planes remain
+  `planned`.
 - Compositing runs on a single thread on the CPU without SIMD tiling.
 
 ## Requirements

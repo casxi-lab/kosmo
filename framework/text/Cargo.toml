@@ -14,6 +14,14 @@ publish = false
 # relations. Off by default; only the command line turns it on, as
 # `--features kosmo-text/call-probes`.
 call-probes = ["dep:kosmo-testkit"]
+# Offline generator for pre-generated trusted-presentation static UI label
+# bitmaps, enabled only by `cargo xtask trusted-assets [--verify]`.
+trusted-asset-gen = []
+
+[[test]]
+name = "trusted_assets"
+path = "tests/trusted_assets.rs"
+required-features = ["trusted-asset-gen"]
 
 [dependencies]
 kosmo-render.workspace = true
