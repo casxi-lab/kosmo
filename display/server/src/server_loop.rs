@@ -3,11 +3,13 @@
 use std::collections::BTreeMap;
 
 use kosmo_compositor::{
-    BudgetError, FrameBuffer, FrameError, OutputFrameState, SLICE_PX, SliceOutcome, ViewId,
+    BudgetError, ComposeOptions, FrameBuffer, FrameError, OutputFrameState, SLICE_PX, SliceOutcome,
+    ViewId,
 };
 use kosmo_focus::ReservedKey;
+use kosmo_indicator::{OutputKey as IndicatorOutputKey, ShellHealth};
 use kosmo_proto::{MAX_FRAME_V2, ObjectId, ServerConfig, ShellStopOutcome};
-use kosmo_scene::Size;
+use kosmo_scene::{OutputConfig, Rect, Size};
 use kosmo_types::{BufferDesc, Damage, DamageRect, Epoch, MonoTime, PixelFormat, convert};
 use kosmo_wm::WindowPolicy;
 
@@ -15,15 +17,19 @@ use crate::frame_schedule::{
     OutputScheduleState, SyncSourceKind, TraceOutcome, TracePointKind, TraceRecord, TraceRing,
 };
 use crate::input::{InputPipeline, PipelineAction};
-use crate::keymap::{DEFAULT_STOP_KEY, InputSettings, Keymap, KeymapError, host_us_keymap};
+use crate::keymap::{
+    DEFAULT_CHECK_KEY, DEFAULT_STOP_KEY, DEFAULT_SWITCH_KEY, InputSettings, Keymap, KeymapError,
+    host_us_keymap,
+};
 use crate::ports::{
     CommitId, ConnId, CopySource, DeviceEpoch, DeviceError, DisplayCapabilities, DisplayDevice,
     DisplayEvent, InputDevice, MAX_COMMIT_RECTS, OutputId, PanelPower, PeerId, PixelFormatSet,
-    Scanout, ScanoutId, ScanoutRect, ServerHost, SessionTransport, StopError, StopPort, StopReport,
-    TransportError,
+    Scanout, ScanoutId, ScanoutRect, ServerHost, SessionTransport, StopError, StopId, StopPort,
+    StopReport, TransportError,
 };
 use crate::session::{
-    PolicyTable, ReservedRecordOutcome, ServerCore, ServerInitError, ServerSessionId,
+    DEFAULT_SHELL_UNRESPONSIVE_TIMEOUT_NS, PolicyTable, ReservedRecordOutcome, ServerCore,
+    ServerInitError, ServerSessionId,
 };
 
 /// Maximum Priority-2 request frames dispatched per connection in one event-loop round.
@@ -53,6 +59,36 @@ pub struct ServerLoopConfig {
     /// When `true`, non-urgent commits pace strictly to each output's [`SyncSourceKind`].
     /// When `false` (default), idle damage latches immediately for baseline compatibility.
     pub sync_gated: bool,
+    /// Height in pixels of the server-reserved top trusted presentation bar (`0` disables).
+    pub trusted_bar_height: u32,
+    /// Virtual-clock ping timeout for detecting an unresponsive graphical shell.
+    pub shell_unresponsive_timeout_ns: u64,
+    /// Virtual-clock interval for periodic server `Session.Ping` liveness probes
+    /// sent to the active graphical shell (`0` disables automatic periodic pings).
+    pub shell_ping_interval_ns: u64,
+}
+
+impl ServerLoopConfig {
+    /// Sets the height in pixels of the top trusted presentation bar reserved on
+    /// every output (`0` keeps trusted presentation disabled for compatibility).
+    pub const fn with_trusted_bar_height(mut self, height: u32) -> Self {
+        self.trusted_bar_height = height;
+        self
+    }
+
+    /// Sets the virtual-clock timeout after which an unanswered shell ping marks
+    /// the graphical shell unresponsive.
+    pub const fn with_shell_unresponsive_timeout_ns(mut self, timeout_ns: u64) -> Self {
+        self.shell_unresponsive_timeout_ns = timeout_ns;
+        self
+    }
+
+    /// Enables periodic server `Session.Ping` probes to the active graphical
+    /// shell every `interval_ns` nanoseconds (`0` disables automatic probing).
+    pub const fn with_shell_ping_interval_ns(mut self, interval_ns: u64) -> Self {
+        self.shell_ping_interval_ns = interval_ns;
+        self
+    }
 }
 
 impl Default for ServerLoopConfig {
@@ -60,15 +96,28 @@ impl Default for ServerLoopConfig {
         Self {
             base_config: ServerConfig::v0_default(Epoch::new(1)),
             max_sessions: 16,
-            reserved_keys: vec![ReservedKey {
-                usage: DEFAULT_STOP_KEY,
-                kind: kosmo_focus::ReservedKind::Stop,
-            }],
+            reserved_keys: vec![
+                ReservedKey {
+                    usage: DEFAULT_STOP_KEY,
+                    kind: kosmo_focus::ReservedKind::Stop,
+                },
+                ReservedKey {
+                    usage: DEFAULT_CHECK_KEY,
+                    kind: kosmo_focus::ReservedKind::System,
+                },
+                ReservedKey {
+                    usage: DEFAULT_SWITCH_KEY,
+                    kind: kosmo_focus::ReservedKind::System,
+                },
+            ],
             keymap: host_us_keymap(),
             input_settings: InputSettings::default(),
             bg_color: DEFAULT_BG,
             output_sync_sources: Vec::new(),
             sync_gated: false,
+            trusted_bar_height: 0,
+            shell_unresponsive_timeout_ns: DEFAULT_SHELL_UNRESPONSIVE_TIMEOUT_NS,
+            shell_ping_interval_ns: 0,
         }
     }
 }
@@ -271,6 +320,7 @@ pub struct ServerLoop<P: WindowPolicy, M> {
     output_rr_cursor: usize,
     active_copy: Option<LatchedCopyJob>,
     pending_reclaim: Vec<ServerSessionId>,
+    last_shell_ping_sent: Option<(ServerSessionId, MonoTime)>,
 }
 
 impl<P: WindowPolicy, M> ServerLoop<P, M> {
@@ -394,14 +444,32 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
             config.base_config.output_height = first.height;
         }
 
-        let core = ServerCore::new_with_outputs(
+        let mut output_configs = Vec::with_capacity(output_sizes.len());
+        for (idx, &size) in output_sizes.iter().enumerate() {
+            let reserved = if config.trusted_bar_height > 0 {
+                if config.trusted_bar_height >= size.height {
+                    return Err(ServerLoopError::ServerInit(ServerInitError::Scene(
+                        kosmo_scene::ConfigError::ReservedAreaOutsideOutput(
+                            kosmo_scene::OutputKey::new(idx as u64),
+                        ),
+                    )));
+                }
+                Some(Rect::new(0, 0, size.width, config.trusted_bar_height))
+            } else {
+                None
+            };
+            output_configs.push(OutputConfig::new(size, reserved));
+        }
+
+        let mut core = ServerCore::new_with_output_configs(
             config.base_config,
-            &output_sizes,
+            &output_configs,
             config.max_sessions,
             &merged_reserved,
             policy_table,
             policy,
         )?;
+        core.set_shell_unresponsive_timeout_ns(config.shell_unresponsive_timeout_ns);
 
         Ok(Self {
             config,
@@ -419,6 +487,7 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
             output_rr_cursor: 0,
             active_copy: None,
             pending_reclaim: Vec::new(),
+            last_shell_ping_sent: None,
         })
     }
 
@@ -537,7 +606,46 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
             false
         };
         let (pending_count, oldest_age_ns) = self.core.pending_ping_status(sess_id, now)?;
+        let _ = self.core.refresh_shell_health(now);
         Some((sent, pending_count, oldest_age_ns))
+    }
+
+    /// Triggers the server-side degraded stop control when the graphical shell
+    /// is unresponsive, submitting a Priority-0 [`StopRequest`](crate::StopRequest)
+    /// directly to [`StopPort`] for the active foreground application.
+    pub fn trigger_degraded_stop<H>(&mut self, host: &mut H) -> Result<Option<StopId>, StopError>
+    where
+        H: ServerHost<Transport: SessionTransport<Memory = M>>,
+    {
+        let Some(req) = self.core.trigger_degraded_stop() else {
+            return Ok(None);
+        };
+        match host.stop_port_mut().request(req) {
+            Ok(id) => Ok(Some(id)),
+            Err(StopError::Full) => {
+                self.stop_port_full_count = self.stop_port_full_count.saturating_add(1);
+                Err(StopError::Full)
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Triggers the server-side degraded application switch control when the
+    /// graphical shell is unresponsive, cycling focus and foreground via
+    /// [`WindowPolicy`] and flushing resulting keyboard focus events.
+    pub fn trigger_degraded_switch<H>(&mut self, host: &mut H) -> bool
+    where
+        H: ServerHost<Transport: SessionTransport<Memory = M>>,
+    {
+        let prev_gen = self.core.focus_generation();
+        let switched = self.core.trigger_degraded_switch(host.now());
+        if self.core.focus_generation() != prev_gen {
+            self.input.on_focus_changed();
+        }
+        if switched {
+            self.flush_all_outbound(host);
+        }
+        switched
     }
 
     /// Sets panel power on `output_index`, obeying `SB10` (`!panel_power` is a no-op).
@@ -619,7 +727,8 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
         )
     }
 
-    /// Earliest scheduled deadline across input timers and active output schedules.
+    /// Earliest scheduled deadline across input timers, active output schedules,
+    /// active `!vblank` frame budgets, and configured periodic shell liveness probes.
     pub fn next_deadline(&self, now: MonoTime) -> Option<MonoTime> {
         let input_due = self.input.next_timer_deadline();
         let primary = self.primary_held_output_index();
@@ -655,12 +764,36 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
                 }
             })
             .min();
-        match (input_due, frame_due) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (Some(a), None) => Some(a),
-            (None, Some(b)) => Some(b),
-            (None, None) => None,
-        }
+        let shell_ping_due = if self.config.shell_ping_interval_ns > 0 {
+            self.core
+                .active_shell_session()
+                .filter(|&sess| self.core.is_session_established(sess))
+                .and_then(|shell_sess| {
+                    if let Some(sent_at) = self.core.oldest_timed_ping_sent_at(shell_sess) {
+                        if self.core.shell_health() == ShellHealth::Healthy {
+                            let due = sent_at
+                                .saturating_add_nanos(self.core.shell_unresponsive_timeout_ns());
+                            (due > now).then_some(due)
+                        } else {
+                            None
+                        }
+                    } else {
+                        self.last_shell_ping_sent
+                            .filter(|&(sess, _)| sess == shell_sess)
+                            .and_then(|(_, last_at)| {
+                                let due = last_at
+                                    .saturating_add_nanos(self.config.shell_ping_interval_ns);
+                                (due > now).then_some(due)
+                            })
+                    }
+                })
+        } else {
+            None
+        };
+        [input_due, frame_due, shell_ping_due]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     /// Runs [`Self::step_round`] until a round reports `did_work == false` or `max_rounds` is reached.
@@ -691,6 +824,11 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
         // Priority 2: accept/end connections, flush outbound, round-robin client requests.
         self.run_priority_2(host, &mut report);
 
+        // Emit periodic liveness ping to the active graphical shell when configured,
+        // then evaluate shell health against the virtual clock before compositing.
+        self.maybe_send_periodic_shell_ping(host, &mut report);
+        let _ = self.core.refresh_shell_health(host.now());
+
         // Priority 3: at most 1 copy slice OR 1 composite slice.
         self.run_priority_3(host, &mut report);
 
@@ -699,6 +837,63 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
         self.drop_pending_memories(host.transport_mut());
 
         report
+    }
+
+    fn maybe_send_periodic_shell_ping<H>(&mut self, host: &mut H, report: &mut RoundReport)
+    where
+        H: ServerHost<Transport: SessionTransport<Memory = M>>,
+    {
+        let interval = self.config.shell_ping_interval_ns;
+        if interval == 0 {
+            return;
+        }
+        let Some(shell_sess) = self.core.active_shell_session() else {
+            self.last_shell_ping_sent = None;
+            return;
+        };
+        if !self.core.is_session_established(shell_sess) {
+            return;
+        }
+        if self
+            .last_shell_ping_sent
+            .is_some_and(|(sess, _)| sess != shell_sess)
+        {
+            self.last_shell_ping_sent = None;
+        }
+        if self.core.oldest_timed_ping_sent_at(shell_sess).is_some() {
+            return;
+        }
+        let now = host.now();
+        let Some((_, last_at)) = self.last_shell_ping_sent else {
+            // Anchor the periodic probe clock when an established shell session is first observed.
+            self.last_shell_ping_sent = Some((shell_sess, now));
+            return;
+        };
+        if now.as_nanos().saturating_sub(last_at.as_nanos()) < interval {
+            return;
+        }
+        if !self.core.send_ping_at(shell_sess, now) {
+            return;
+        }
+        self.last_shell_ping_sent = Some((shell_sess, now));
+        report.did_work = true;
+        if let Some(&conn) = self.session_to_conn.get(&shell_sess) {
+            let prev_gen = self.core.focus_generation();
+            let dead = self.flush_session_outbound(shell_sess, conn, host.transport_mut());
+            if dead {
+                self.core.close_session(shell_sess);
+                self.abort_active_copy_for(shell_sess);
+                self.pending_reclaim.push(shell_sess);
+                host.transport_mut().close(conn);
+                self.connections.remove(&conn);
+                self.session_to_conn.remove(&shell_sess);
+                self.drop_pending_memories(host.transport_mut());
+                if self.core.focus_generation() != prev_gen {
+                    self.input.on_focus_changed();
+                }
+                self.last_shell_ping_sent = None;
+            }
+        }
     }
 
     fn drain_priority_0_and_1<H>(&mut self, host: &mut H, report: &mut RoundReport)
@@ -1321,6 +1516,24 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
             }
         }
 
+        // Drain trusted-indicator dirty outputs into their reserved rectangles.
+        let indicator_dirty = self.core.take_indicator_dirty_outputs();
+        for dirty_key in indicator_dirty {
+            let ind_key = IndicatorOutputKey::new(dirty_key.get());
+            let Some(reserved) = self.core.indicator().output_rect(ind_key) else {
+                continue;
+            };
+            for out in &mut self.outputs {
+                if out.scene_key == dirty_key
+                    && self.displays.get(out.display_idx).is_some_and(|d| d.held)
+                {
+                    let mut dmg = Damage::new(out.framebuffer.desc());
+                    dmg.add(reserved.x, reserved.y, reserved.width, reserved.height);
+                    let _ = out.frame_state.queue_damage(&dmg);
+                }
+            }
+        }
+
         if self.active_copy.is_none() {
             let targets = self.core.pending_commit_targets();
             if !targets.is_empty() {
@@ -1742,7 +1955,11 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
             .is_some_and(|d| d.capabilities.vblank);
 
         if !out.frame_state.has_in_flight() {
-            if !out.frame_state.latch(now) {
+            let shell_degraded = self.core.shell_health() == ShellHealth::Unresponsive;
+            if !out
+                .frame_state
+                .latch_with_options(now, ComposeOptions { shell_degraded })
+            {
                 return;
             }
             out.schedule.clear_input_urgent();
@@ -1781,6 +1998,16 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
             }
             return;
         };
+
+        // Blit server-owned trusted presentation strictly inside the output's
+        // reserved area on the final frame right before scan-out writes.
+        let ind_key = IndicatorOutputKey::new(out.scene_key.get());
+        if let Some(plan) = self.core.indicator().draw_plan_for(ind_key) {
+            let _ = self
+                .core
+                .trusted_presentation()
+                .render_output(&plan, &mut out.framebuffer);
+        }
 
         let fb_desc = out.framebuffer.desc();
         let whole_damage = out.framebuffer.whole();

@@ -9,6 +9,14 @@ use kosmo_types::{HidUsage, KeyMeaning, ModSet, NamedKey};
 /// Default reserved stop key on host backends (F12, `0x07:0x45`; absent from [`host_us_keymap`]).
 pub const DEFAULT_STOP_KEY: HidUsage = HidUsage::new(0x07, 0x45);
 
+/// Default reserved verification key for foreground identity reveal
+/// (F11, `0x07:0x44`; absent from [`host_us_keymap`]).
+pub const DEFAULT_CHECK_KEY: HidUsage = HidUsage::new(0x07, 0x44);
+
+/// Default reserved application-switch key on host backends
+/// (F10, `0x07:0x43`; absent from [`host_us_keymap`]).
+pub const DEFAULT_SWITCH_KEY: HidUsage = HidUsage::new(0x07, 0x43);
+
 /// Default key repeat initial delay in nanoseconds (`500 ms`).
 pub const DEFAULT_REPEAT_DELAY_NS: u64 = 500_000_000;
 
@@ -609,14 +617,26 @@ mod tests {
         let rebuilt = Keymap::new(vec![], km.entries().to_vec(), true).unwrap();
         assert_eq!(km, rebuilt);
         assert!(
-            km.validate_against_reserved(&[ReservedKey {
-                usage: DEFAULT_STOP_KEY,
-                kind: ReservedKind::Stop,
-            }])
+            km.validate_against_reserved(&[
+                ReservedKey {
+                    usage: DEFAULT_STOP_KEY,
+                    kind: ReservedKind::Stop,
+                },
+                ReservedKey {
+                    usage: DEFAULT_CHECK_KEY,
+                    kind: ReservedKind::System,
+                },
+                ReservedKey {
+                    usage: DEFAULT_SWITCH_KEY,
+                    kind: ReservedKind::System,
+                },
+            ])
             .is_ok()
         );
-        assert_eq!(km.lookup(DEFAULT_STOP_KEY, LayerMask::EMPTY, false), None);
-        assert_eq!(km.lookup(DEFAULT_STOP_KEY, LayerMask::EMPTY, true), None);
+        for usage in [DEFAULT_STOP_KEY, DEFAULT_CHECK_KEY, DEFAULT_SWITCH_KEY] {
+            assert_eq!(km.lookup(usage, LayerMask::EMPTY, false), None);
+            assert_eq!(km.lookup(usage, LayerMask::EMPTY, true), None);
+        }
     }
 
     #[test]

@@ -11,6 +11,7 @@ pub mod port_conformance;
 pub mod ports;
 pub mod server_loop;
 pub mod session;
+pub mod trusted_presentation;
 
 #[cfg(feature = "call-probes")]
 pub use kosmo_compositor::{probe, probes};
@@ -24,14 +25,15 @@ pub use frame_schedule::{
 };
 pub use input::{InputPipeline, PipelineAction};
 pub use keymap::{
-    DEFAULT_LONG_PRESS_THRESHOLD_NS, DEFAULT_REPEAT_DELAY_NS, DEFAULT_REPEAT_INTERVAL_NS,
-    DEFAULT_STOP_KEY, InputSettings, KeyEntry, Keymap, KeymapError, LayerKey, LayerKeyDef,
-    LayerMask, LayerMode, LongPressParams, RepeatParams, TimingKind, encode_mod_set,
-    host_us_keymap, pc_modifier_info,
+    DEFAULT_CHECK_KEY, DEFAULT_LONG_PRESS_THRESHOLD_NS, DEFAULT_REPEAT_DELAY_NS,
+    DEFAULT_REPEAT_INTERVAL_NS, DEFAULT_STOP_KEY, DEFAULT_SWITCH_KEY, InputSettings, KeyEntry,
+    Keymap, KeymapError, LayerKey, LayerKeyDef, LayerMask, LayerMode, LongPressParams,
+    RepeatParams, TimingKind, encode_mod_set, host_us_keymap, pc_modifier_info,
 };
 pub use kosmo_wm::{
-    NoopPolicy, PolicyDecision, PolicyEvent, PolicyGlobalKey, PolicyLayer, PolicyOutputId,
-    PolicyRect, PolicyRole, PolicySessionId, PolicyViewId, WindowPolicy,
+    DEFAULT_STATUS_BAR_HEIGHT, DEFAULT_TRUSTED_BAR_HEIGHT, NoopPolicy, PolicyDecision, PolicyEvent,
+    PolicyGlobalKey, PolicyLayer, PolicyOutputId, PolicyRect, PolicyRole, PolicySessionId,
+    PolicyViewId, WindowPolicy,
 };
 pub use port_conformance::{
     PORT_CHECK_COUNT, PortCheckId, PortCheckReport, PortConformanceDriver, PortConformanceReport,
@@ -50,6 +52,12 @@ pub use server_loop::{
     DEFAULT_BG, REQ_PER_ROUND, RoundReport, ServerLoop, ServerLoopConfig, ServerLoopError,
 };
 pub use session::{
-    ConformanceServer, ConformanceStep, LatchedSurfaceCopy, PeerPolicy, PolicyTable,
-    ReservedRecordOutcome, ServerCore, ServerError, ServerInitError, ServerSessionId, SessionState,
+    ConformanceServer, ConformanceStep, DEFAULT_SHELL_UNRESPONSIVE_TIMEOUT_NS, LatchedSurfaceCopy,
+    PeerPolicy, PolicyTable, ReservedRecordOutcome, ServerCore, ServerError, ServerInitError,
+    ServerSessionId, SessionState,
+};
+pub use trusted_presentation::{
+    AppBitmapRegistry, BitmapRef, BlitReport, FALLBACK_APP_ID_TAG, FallbackAppIdRejected,
+    OwnedBitmap, TrustedAssetError, TrustedAssets, TrustedPresentation, blit_output_plan,
+    fallback_app_id, is_fallback_app_id,
 };

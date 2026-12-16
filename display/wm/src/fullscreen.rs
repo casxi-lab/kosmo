@@ -8,13 +8,21 @@ use crate::{
 /// Default top status-bar height in pixels reserved when a shell view is present.
 pub const DEFAULT_STATUS_BAR_HEIGHT: u32 = 24;
 
+/// Default height in pixels of the server-owned top trusted indicator strip
+/// when enabled via [`FullscreenPolicy::with_trusted_reserved_height`].
+pub const DEFAULT_TRUSTED_BAR_HEIGHT: u32 = 24;
+
 /// Single-area fullscreen [`WindowPolicy`].
 ///
-/// When no shell views exist, application views occupy the entire output
-/// `(0, 0, width, height)`. When at least one shell view exists and the
-/// effective status-bar height is non-zero, shell views occupy the top strip
-/// `(0, 0, width, bar_h)` on [`PolicyLayer::Shell`] and application views
-/// occupy the non-overlapping remaining area `(0, bar_h, width, height - bar_h)`
+/// When `reserved_top` is non-zero, the server reserves `(0, 0, width, reserved_top)`
+/// for trusted presentation; shell and application placements start at `y = reserved_top`
+/// and never intersect the reserved area.
+///
+/// When no shell views exist, application views occupy the full remaining area
+/// `(0, reserved_top, width, height - reserved_top)`. When at least one shell
+/// view exists and the effective status-bar height is non-zero, shell views
+/// occupy `(0, reserved_top, width, bar_h)` on [`PolicyLayer::Shell`] and
+/// application views occupy `(0, reserved_top + bar_h, width, height - reserved_top - bar_h)`
 /// on [`PolicyLayer::Application`]. Shell views never steal keyboard focus or
 /// foreground session ownership.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -22,6 +30,7 @@ pub struct FullscreenPolicy {
     output: PolicyOutputId,
     width: u32,
     height: u32,
+    reserved_top: u32,
     status_bar_height: u32,
     app_views: Vec<(PolicyViewId, PolicySessionId)>,
     shell_views: Vec<(PolicyViewId, PolicySessionId)>,
@@ -32,18 +41,19 @@ pub struct FullscreenPolicy {
 
 impl FullscreenPolicy {
     /// Creates a [`FullscreenPolicy`] targeting output `0` at `width x height`
-    /// with [`DEFAULT_STATUS_BAR_HEIGHT`].
+    /// with [`DEFAULT_STATUS_BAR_HEIGHT`] and `reserved_top = 0`.
     pub const fn new(width: u32, height: u32) -> Self {
         Self::with_output(PolicyOutputId(0), width, height)
     }
 
     /// Creates a [`FullscreenPolicy`] targeting `output` at `width x height`
-    /// with [`DEFAULT_STATUS_BAR_HEIGHT`].
+    /// with [`DEFAULT_STATUS_BAR_HEIGHT`] and `reserved_top = 0`.
     pub const fn with_output(output: PolicyOutputId, width: u32, height: u32) -> Self {
         Self {
             output,
             width,
             height,
+            reserved_top: 0,
             status_bar_height: DEFAULT_STATUS_BAR_HEIGHT,
             app_views: Vec::new(),
             shell_views: Vec::new(),
@@ -56,6 +66,13 @@ impl FullscreenPolicy {
     /// Overrides the reserved top status-bar height used when shell views exist.
     pub const fn with_status_bar_height(mut self, height: u32) -> Self {
         self.status_bar_height = height;
+        self
+    }
+
+    /// Sets the top strip height reserved by the server for trusted
+    /// presentation so shell and application views are placed below it.
+    pub const fn with_trusted_reserved_height(mut self, height: u32) -> Self {
+        self.reserved_top = height;
         self
     }
 
@@ -74,6 +91,11 @@ impl FullscreenPolicy {
         self.status_bar_height
     }
 
+    /// Returns the configured server-reserved trusted-strip height.
+    pub const fn trusted_reserved_height(&self) -> u32 {
+        self.reserved_top
+    }
+
     /// Returns the current `(width, height)` of the tracked output.
     pub const fn output_size(&self) -> (u32, u32) {
         (self.width, self.height)
@@ -83,8 +105,21 @@ impl FullscreenPolicy {
         self.width > 0 && self.height > 0
     }
 
+    const fn clamped_reserved_top(&self) -> u32 {
+        let max_reserved = self.height.saturating_sub(1);
+        if self.reserved_top < max_reserved {
+            self.reserved_top
+        } else {
+            max_reserved
+        }
+    }
+
+    const fn available_height(&self) -> u32 {
+        self.height.saturating_sub(self.clamped_reserved_top())
+    }
+
     const fn clamped_bar_height(&self) -> u32 {
-        let max_bar = self.height.saturating_sub(1);
+        let max_bar = self.available_height().saturating_sub(1);
         if self.status_bar_height < max_bar {
             self.status_bar_height
         } else {
@@ -93,23 +128,27 @@ impl FullscreenPolicy {
     }
 
     const fn shell_rect(&self) -> PolicyRect {
+        let top = self.clamped_reserved_top();
+        let avail_h = self.height.saturating_sub(top);
         let bar_h = self.clamped_bar_height();
         if bar_h > 0 {
-            PolicyRect::new(0, 0, self.width, bar_h)
+            PolicyRect::new(0, top, self.width, bar_h)
         } else {
-            PolicyRect::new(0, 0, self.width, self.height)
+            PolicyRect::new(0, top, self.width, avail_h)
         }
     }
 
     fn app_rect(&self) -> PolicyRect {
+        let top = self.clamped_reserved_top();
+        let avail_h = self.height.saturating_sub(top);
         if self.shell_views.is_empty() {
-            return PolicyRect::new(0, 0, self.width, self.height);
+            return PolicyRect::new(0, top, self.width, avail_h);
         }
         let bar_h = self.clamped_bar_height();
         if bar_h > 0 {
-            PolicyRect::new(0, bar_h, self.width, self.height - bar_h)
+            PolicyRect::new(0, top + bar_h, self.width, avail_h - bar_h)
         } else {
-            PolicyRect::new(0, 0, self.width, self.height)
+            PolicyRect::new(0, top, self.width, avail_h)
         }
     }
 
@@ -1649,5 +1688,83 @@ mod tests {
             &mut out,
         );
         assert!(out.is_empty());
+    }
+
+    #[test]
+    fn trusted_reserved_height_places_shell_and_apps_below_trusted_bar() {
+        let mut policy =
+            FullscreenPolicy::new(320, 96).with_trusted_reserved_height(DEFAULT_TRUSTED_BAR_HEIGHT);
+        assert_eq!(policy.trusted_reserved_height(), DEFAULT_TRUSTED_BAR_HEIGHT);
+        assert_eq!(policy.status_bar_height(), DEFAULT_STATUS_BAR_HEIGHT);
+
+        let (s_app, s_shell) = (PolicySessionId(1), PolicySessionId(2));
+        let (v_app, v_shell) = (PolicyViewId(10), PolicyViewId(20));
+        let mut out = Vec::new();
+
+        // Without a shell view, the app occupies (0, 24, 320, 72).
+        policy.handle(
+            PolicyEvent::ViewCreated {
+                session: s_app,
+                view: v_app,
+                role: PolicyRole::Application,
+            },
+            &mut out,
+        );
+        assert_eq!(
+            out[0],
+            PolicyDecision::Place {
+                view: v_app,
+                output: PolicyOutputId(0),
+                layer: PolicyLayer::Application,
+                rect: PolicyRect::new(0, 24, 320, 72),
+            }
+        );
+
+        // Creating a shell view places it at (0, 24, 320, 24) and shrinks the app to (0, 48, 320, 48).
+        out.clear();
+        policy.handle(
+            PolicyEvent::ViewCreated {
+                session: s_shell,
+                view: v_shell,
+                role: PolicyRole::Shell,
+            },
+            &mut out,
+        );
+        assert_eq!(
+            out,
+            vec![
+                PolicyDecision::Place {
+                    view: v_shell,
+                    output: PolicyOutputId(0),
+                    layer: PolicyLayer::Shell,
+                    rect: PolicyRect::new(0, 24, 320, 24),
+                },
+                PolicyDecision::Place {
+                    view: v_app,
+                    output: PolicyOutputId(0),
+                    layer: PolicyLayer::Application,
+                    rect: PolicyRect::new(0, 48, 320, 48),
+                },
+            ]
+        );
+
+        // Removing the shell view restores the app to (0, 24, 320, 72), still clear of (0, 0, 320, 24).
+        out.clear();
+        policy.handle(
+            PolicyEvent::ViewDestroyed {
+                session: s_shell,
+                view: v_shell,
+            },
+            &mut out,
+        );
+        assert_eq!(
+            out,
+            vec![PolicyDecision::Place {
+                view: v_app,
+                output: PolicyOutputId(0),
+                layer: PolicyLayer::Application,
+                rect: PolicyRect::new(0, 24, 320, 72),
+            }]
+        );
     }
 }

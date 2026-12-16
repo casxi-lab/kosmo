@@ -158,7 +158,7 @@ fn this_repository_passes() {
         ("display_members", "14"),
         ("display_exports", "2"),
         ("display_crates_io", "81"),
-        ("display_internal_edges", "33"),
+        ("display_internal_edges", "34"),
         ("desktop_members", members.as_str()),
         ("desktop_exports", exports.as_str()),
         ("desktop_crates_io", packages.as_str()),

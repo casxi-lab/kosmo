@@ -5,6 +5,10 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use kosmo_compositor::{PrivateCopies, ViewId};
 use kosmo_focus::{Focus, ReservedKey};
+use kosmo_indicator::{
+    AppId, DEFAULT_MAX_SHORT_CODE_LEN, Indicator, IndicatorDrawPlan, PolicyUpdate, ReservedRect,
+    ShellHealth, TrustedState,
+};
 use kosmo_proto::{
     C_E, CallError, DamageRectList, DispatchOutcome, Event, FrameHeader, InterfaceId, MAX_FRAME,
     ObjectId, ObjectTable, QuotaKind, RawDamageRect, ReplyStatus, Request, ServerConfig,
@@ -12,7 +16,7 @@ use kosmo_proto::{
     ShellRequest, ShellStopOutcome, ShellStopScope, ShellViewRole, ViolationReason, decode_request,
     encode_event,
 };
-use kosmo_scene::{Layer, OutputKey, Rect, Size, ViewKind, ViewTree};
+use kosmo_scene::{Layer, OutputConfig, OutputKey, Rect, Size, ViewKind, ViewTree};
 use kosmo_surface::Surfaces;
 use kosmo_types::{
     BufferDesc, Damage, Epoch, FocusGen, HidUsage, InputRecord, KeyAction, KeyEvent, KeyMeaning,
@@ -27,9 +31,19 @@ use crate::frame_schedule::{
     HostPresentationRecord, HostPresentationRing, MAX_FRAME_CREDITS, PresentationHardwareFlags,
     TraceOutcome, TracePointKind, TraceRecord, TraceRing,
 };
+use crate::keymap::{DEFAULT_CHECK_KEY, DEFAULT_SWITCH_KEY};
 use crate::ports::{
     MAX_PRESSED, PeerId, StopProgress, StopRejected, StopReport, StopRequest, StopScope,
 };
+use crate::trusted_presentation::{
+    FallbackAppIdRejected, TrustedAssetError, TrustedPresentation, fallback_app_id,
+    is_fallback_app_id,
+};
+
+/// Default virtual-clock ping timeout (`2 s`) after which an unresponsive
+/// graphical shell triggers server degradation controls and untrusted shell
+/// bar dimming.
+pub const DEFAULT_SHELL_UNRESPONSIVE_TIMEOUT_NS: u64 = 2_000_000_000;
 
 /// Monotonic server-assigned session identifier within one server epoch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -44,6 +58,12 @@ pub enum ServerInitError {
     Focus(kosmo_focus::ConfigError),
     /// Surface-core configuration failed.
     Surfaces(kosmo_surface::ConfigError),
+    /// Indicator-core configuration failed.
+    IndicatorConfig(kosmo_indicator::ConfigError),
+    /// Indicator-core rejected an initial reserved area configuration.
+    IndicatorRejection(kosmo_indicator::Rejection),
+    /// Embedded trusted-presentation bitmap decoding failed.
+    TrustedAssets(TrustedAssetError),
 }
 
 /// Error returned when opening a session on [`ServerCore`].
@@ -75,6 +95,7 @@ pub struct PeerPolicy {
 pub struct PolicyTable {
     default_quotas: SessionQuotas,
     grants: BTreeMap<PeerId, PeerPolicy>,
+    app_ids: BTreeMap<PeerId, AppId>,
     active_shell: Option<ServerSessionId>,
 }
 
@@ -90,6 +111,7 @@ impl PolicyTable {
         Self {
             default_quotas,
             grants: BTreeMap::new(),
+            app_ids: BTreeMap::new(),
             active_shell: None,
         }
     }
@@ -108,6 +130,43 @@ impl PolicyTable {
     ) -> Self {
         self.insert(peer, role, quotas);
         self
+    }
+
+    /// Associates a server-trusted [`AppId`] with `peer` for verification-key
+    /// identity reveal.
+    ///
+    /// Rejects values carrying [`FALLBACK_APP_ID_TAG`](crate::FALLBACK_APP_ID_TAG)
+    /// so explicit identities stay strictly disjoint from fallback peer IDs.
+    pub fn set_peer_app_id(
+        &mut self,
+        peer: PeerId,
+        app_id: AppId,
+    ) -> Result<(), FallbackAppIdRejected> {
+        if is_fallback_app_id(app_id) {
+            return Err(FallbackAppIdRejected(app_id));
+        }
+        self.app_ids.insert(peer, app_id);
+        Ok(())
+    }
+
+    /// Builder-style helper setting a server-trusted [`AppId`] for `peer`.
+    pub fn with_peer_app_id(
+        mut self,
+        peer: PeerId,
+        app_id: AppId,
+    ) -> Result<Self, FallbackAppIdRejected> {
+        self.set_peer_app_id(peer, app_id)?;
+        Ok(self)
+    }
+
+    /// Resolves the server-trusted [`AppId`] for `peer`, returning a namespaced
+    /// fallback ID carrying [`FALLBACK_APP_ID_TAG`](crate::FALLBACK_APP_ID_TAG)
+    /// when no explicit identity was registered.
+    pub fn app_id_for(&self, peer: PeerId) -> AppId {
+        self.app_ids
+            .get(&peer)
+            .copied()
+            .unwrap_or_else(|| fallback_app_id(peer))
     }
 
     /// Returns the default quotas of this table.
@@ -220,6 +279,7 @@ struct ViewRecord {
 struct PendingPing {
     serial: u32,
     sent_at: MonoTime,
+    timed: bool,
 }
 
 /// Per-surface commit metadata awaiting latch/copy.
@@ -757,6 +817,10 @@ pub struct ServerCore<P: WindowPolicy> {
     scene: ViewTree,
     focus: Focus,
     surfaces: Surfaces,
+    indicator: Indicator,
+    trusted_presentation: TrustedPresentation,
+    shell_unresponsive_timeout_ns: u64,
+    shell_ping_timed_out: bool,
     copies: PrivateCopies,
     sessions: BTreeMap<ServerSessionId, SessionState>,
     view_to_session: BTreeMap<u64, (ServerSessionId, ObjectId, ObjectId)>,
@@ -771,6 +835,7 @@ pub struct ServerCore<P: WindowPolicy> {
     policy_rejections: u64,
     stop_no_foreground_count: u64,
     scene_dirty_outputs: BTreeSet<kosmo_scene::OutputKey>,
+    indicator_dirty_outputs: BTreeSet<kosmo_scene::OutputKey>,
     last_created_buffer: Option<(ServerSessionId, kosmo_surface::BufferKey)>,
     dropped_buffer_keys: Vec<kosmo_surface::BufferKey>,
     pending_shell_stops: VecDeque<StopRequest>,
@@ -784,7 +849,7 @@ pub struct ServerCore<P: WindowPolicy> {
 
 impl<P: WindowPolicy> ServerCore<P> {
     /// Builds a [`ServerCore`] with a single output sized from `base_config`
-    /// whose pure cores are bounded by `max_sessions` and [`PolicyTable::max_quotas`] (`UD-111`).
+    /// whose pure cores are bounded by `max_sessions` and [`PolicyTable::max_quotas`].
     pub fn new(
         base_config: ServerConfig,
         max_sessions: usize,
@@ -820,6 +885,32 @@ impl<P: WindowPolicy> ServerCore<P> {
         policy_table: PolicyTable,
         policy: P,
     ) -> Result<Self, ServerInitError> {
+        let configs: Vec<OutputConfig> = output_sizes
+            .iter()
+            .copied()
+            .map(OutputConfig::unreserved)
+            .collect();
+        Self::new_with_output_configs(
+            base_config,
+            &configs,
+            max_sessions,
+            reserved_keys,
+            policy_table,
+            policy,
+        )
+    }
+
+    /// Builds a [`ServerCore`] with explicit [`OutputConfig`] entries (including
+    /// optional per-output trusted reserved areas), initializing both
+    /// [`ViewTree`] and [`Indicator`] atomically.
+    pub fn new_with_output_configs(
+        base_config: ServerConfig,
+        output_configs: &[OutputConfig],
+        max_sessions: usize,
+        reserved_keys: &[ReservedKey],
+        policy_table: PolicyTable,
+        policy: P,
+    ) -> Result<Self, ServerInitError> {
         let ceiling = policy_table.max_quotas();
         let default_sq = to_surface_quotas(policy_table.default_quotas());
         let surfaces = Surfaces::new(kosmo_surface::Limits {
@@ -830,12 +921,14 @@ impl<P: WindowPolicy> ServerCore<P> {
         .map_err(ServerInitError::Surfaces)?;
 
         let total_views = max_sessions.saturating_mul(ceiling.views);
-        let scene = ViewTree::new(
-            output_sizes,
+        let max_outputs = output_configs.len().max(kosmo_scene::DEFAULT_MAX_OUTPUTS);
+        let scene = ViewTree::new_with_config(
+            output_configs,
             kosmo_scene::Limits {
                 views: total_views,
                 views_per_session: ceiling.views,
             },
+            max_outputs,
         )
         .map_err(ServerInitError::Scene)?;
 
@@ -851,6 +944,35 @@ impl<P: WindowPolicy> ServerCore<P> {
         )
         .map_err(ServerInitError::Focus)?;
 
+        let mut indicator = Indicator::new(kosmo_indicator::Limits {
+            outputs: max_outputs,
+            max_short_code_len: DEFAULT_MAX_SHORT_CODE_LEN,
+        })
+        .map_err(ServerInitError::IndicatorConfig)?;
+        let trusted_presentation =
+            TrustedPresentation::new().map_err(ServerInitError::TrustedAssets)?;
+
+        let mut scene_dirty_outputs = BTreeSet::new();
+        let mut indicator_dirty_outputs = BTreeSet::new();
+        for (idx, cfg) in output_configs.iter().enumerate() {
+            if let Some(res) = cfg.reserved {
+                let out_u64 = idx as u64;
+                let ind_out = kosmo_indicator::OutputKey::new(out_u64);
+                let rect = ReservedRect::new(res.x, res.y, res.width, res.height);
+                if let kosmo_indicator::Outcome::Rejected(rej) =
+                    indicator.step(kosmo_indicator::Input::OutputReservedConfigured {
+                        output: ind_out,
+                        rect,
+                    })
+                {
+                    return Err(ServerInitError::IndicatorRejection(rej));
+                }
+                let scene_out = kosmo_scene::OutputKey::new(out_u64);
+                scene_dirty_outputs.insert(scene_out);
+                indicator_dirty_outputs.insert(scene_out);
+            }
+        }
+
         let mut core = Self {
             base_config,
             max_sessions,
@@ -859,6 +981,10 @@ impl<P: WindowPolicy> ServerCore<P> {
             scene,
             focus,
             surfaces,
+            indicator,
+            trusted_presentation,
+            shell_unresponsive_timeout_ns: DEFAULT_SHELL_UNRESPONSIVE_TIMEOUT_NS,
+            shell_ping_timed_out: false,
             copies: PrivateCopies::new(),
             sessions: BTreeMap::new(),
             view_to_session: BTreeMap::new(),
@@ -872,7 +998,8 @@ impl<P: WindowPolicy> ServerCore<P> {
             next_trace_id: 1,
             policy_rejections: 0,
             stop_no_foreground_count: 0,
-            scene_dirty_outputs: BTreeSet::new(),
+            scene_dirty_outputs,
+            indicator_dirty_outputs,
             last_created_buffer: None,
             dropped_buffer_keys: Vec::new(),
             pending_shell_stops: VecDeque::new(),
@@ -885,14 +1012,14 @@ impl<P: WindowPolicy> ServerCore<P> {
         };
 
         let mut decisions = Vec::new();
-        for (idx, size) in output_sizes.iter().enumerate() {
+        for (idx, cfg) in output_configs.iter().enumerate() {
             let output_id = u32::try_from(idx)
                 .map_err(|_| ServerInitError::Scene(kosmo_scene::ConfigError::NoOutput))?;
             core.policy.handle(
                 PolicyEvent::OutputConfigured {
                     output: PolicyOutputId(output_id),
-                    width: size.width,
-                    height: size.height,
+                    width: cfg.size.width,
+                    height: cfg.size.height,
                 },
                 &mut decisions,
             );
@@ -961,6 +1088,258 @@ impl<P: WindowPolicy> ServerCore<P> {
     /// Read-only access to the [`Surfaces`] core.
     pub const fn surfaces(&self) -> &Surfaces {
         &self.surfaces
+    }
+
+    /// Read-only access to the trusted [`Indicator`] pure core.
+    pub const fn indicator(&self) -> &Indicator {
+        &self.indicator
+    }
+
+    /// Current logical [`TrustedState`] held by the trusted indicator core.
+    pub const fn trusted_state(&self) -> TrustedState {
+        self.indicator.trusted_state()
+    }
+
+    /// Read-only access to the outer [`TrustedPresentation`] blitter and
+    /// server-trusted [`AppBitmapRegistry`](crate::AppBitmapRegistry).
+    pub const fn trusted_presentation(&self) -> &TrustedPresentation {
+        &self.trusted_presentation
+    }
+
+    /// Mutable access to [`TrustedPresentation`] (e.g. to register server-approved
+    /// foreground application identity bitmaps).
+    pub const fn trusted_presentation_mut(&mut self) -> &mut TrustedPresentation {
+        &mut self.trusted_presentation
+    }
+
+    /// Physical HID usage treated as the server-reserved foreground verification key.
+    pub const fn check_key(&self) -> HidUsage {
+        DEFAULT_CHECK_KEY
+    }
+
+    /// Physical HID usage used for degraded application switching.
+    pub const fn switch_key(&self) -> HidUsage {
+        DEFAULT_SWITCH_KEY
+    }
+
+    /// Associates a server-trusted [`AppId`] with `peer` and synchronizes the
+    /// foreground indicator identity if `peer` is currently foreground.
+    pub fn set_peer_app_id(
+        &mut self,
+        peer: PeerId,
+        app_id: AppId,
+    ) -> Result<(), FallbackAppIdRejected> {
+        self.policy_table.set_peer_app_id(peer, app_id)?;
+        self.sync_indicator_foreground();
+        Ok(())
+    }
+
+    /// Whether `session` exists, is open, and has completed handshake.
+    pub fn is_session_established(&self, session: ServerSessionId) -> bool {
+        self.sessions.get(&session).is_some_and(|sess| {
+            !sess.closed && sess.negotiator.phase() == SessionPhase::Established
+        })
+    }
+
+    /// Send timestamp of the oldest unacknowledged timed `Session.Ping`
+    /// recorded via [`Self::send_ping_at`] on `session`.
+    pub fn oldest_timed_ping_sent_at(&self, session: ServerSessionId) -> Option<MonoTime> {
+        let sess = self.sessions.get(&session)?;
+        sess.pending_pings
+            .iter()
+            .find(|p| p.timed)
+            .map(|p| p.sent_at)
+    }
+
+    /// Virtual-clock ping timeout after which an unresponsive shell enters
+    /// [`ShellHealth::Unresponsive`].
+    pub const fn shell_unresponsive_timeout_ns(&self) -> u64 {
+        self.shell_unresponsive_timeout_ns
+    }
+
+    /// Sets the virtual-clock ping timeout for graphical shell liveness monitoring.
+    pub const fn set_shell_unresponsive_timeout_ns(&mut self, timeout_ns: u64) {
+        self.shell_unresponsive_timeout_ns = timeout_ns;
+    }
+
+    /// Current graphical shell health tracked by the trusted indicator core.
+    pub const fn shell_health(&self) -> ShellHealth {
+        self.indicator.trusted_state().shell_health
+    }
+
+    fn mark_indicator_outputs_dirty(&mut self) {
+        for &ind_key in self.indicator.outputs().keys() {
+            self.indicator_dirty_outputs
+                .insert(kosmo_scene::OutputKey::new(ind_key.get()));
+        }
+    }
+
+    fn mark_shell_outputs_dirty(&mut self) {
+        let outputs: Vec<kosmo_scene::OutputKey> = self.scene.outputs().collect();
+        for out in outputs {
+            if self
+                .scene
+                .stacking_order(out, Layer::Shell)
+                .is_some_and(|views| !views.is_empty())
+            {
+                self.scene_dirty_outputs.insert(out);
+            }
+        }
+    }
+
+    /// Applies a server-trusted policy status update to [`Indicator`].
+    ///
+    /// If the indicator core rejects the update, fails closed immediately to
+    /// [`PolicyState::Unknown`](kosmo_indicator::PolicyState::Unknown) and
+    /// marks all trusted indicator outputs dirty.
+    pub fn update_policy(
+        &mut self,
+        update: PolicyUpdate,
+    ) -> Result<IndicatorDrawPlan, kosmo_indicator::Rejection> {
+        let prev = self.indicator.trusted_state().policy;
+        match self
+            .indicator
+            .step(kosmo_indicator::Input::PolicyUpdated(update))
+        {
+            kosmo_indicator::Outcome::Accepted(plan) => {
+                if self.indicator.trusted_state().policy != prev {
+                    self.mark_indicator_outputs_dirty();
+                }
+                Ok(plan)
+            }
+            kosmo_indicator::Outcome::Rejected(rej) => {
+                let _ = self.disconnect_policy();
+                Err(rej)
+            }
+        }
+    }
+
+    /// Signals that the trusted policy channel disconnected, forcing fail-closed
+    /// [`PolicyState::Unknown`](kosmo_indicator::PolicyState::Unknown).
+    pub fn disconnect_policy(&mut self) -> IndicatorDrawPlan {
+        let prev = self.indicator.trusted_state().policy;
+        let _ = self
+            .indicator
+            .step(kosmo_indicator::Input::PolicyDisconnected);
+        if self.indicator.trusted_state().policy != prev {
+            self.mark_indicator_outputs_dirty();
+        }
+        self.indicator.draw_plan()
+    }
+
+    /// Explicitly updates graphical shell health (`Healthy` or `Unresponsive`),
+    /// dirtying both trusted indicator strips and any output containing
+    /// [`Layer::Shell`] views so Tier B dimming updates immediately.
+    pub fn set_shell_health(&mut self, health: ShellHealth) -> IndicatorDrawPlan {
+        if self.indicator.trusted_state().shell_health != health {
+            let _ = self
+                .indicator
+                .step(kosmo_indicator::Input::ShellHealthChanged(health));
+            self.mark_indicator_outputs_dirty();
+            self.mark_shell_outputs_dirty();
+        }
+        self.indicator.draw_plan()
+    }
+
+    /// Evaluates the active graphical shell session's oldest timed
+    /// `Session.Ping` age against [`Self::shell_unresponsive_timeout_ns`] at
+    /// virtual time `now` and transitions [`ShellHealth`] automatically between
+    /// `Healthy` and `Unresponsive`.
+    ///
+    /// Untimed probes enqueued via legacy [`Self::send_ping`] are ignored so
+    /// they never trigger false-positive degradation.
+    pub fn refresh_shell_health(&mut self, now: MonoTime) -> ShellHealth {
+        let timed_out = self
+            .policy_table
+            .active_shell_session()
+            .and_then(|shell_sess| self.oldest_timed_ping_sent_at(shell_sess))
+            .is_some_and(|sent_at| {
+                now.as_nanos().saturating_sub(sent_at.as_nanos())
+                    >= self.shell_unresponsive_timeout_ns
+            });
+        if timed_out && !self.shell_ping_timed_out {
+            self.shell_ping_timed_out = true;
+            let _ = self.set_shell_health(ShellHealth::Unresponsive);
+        } else if !timed_out && self.shell_ping_timed_out {
+            self.shell_ping_timed_out = false;
+            let _ = self.set_shell_health(ShellHealth::Healthy);
+        }
+        self.shell_health()
+    }
+
+    fn set_check_key_held(&mut self, held: bool) {
+        if self.indicator.trusted_state().check_key_held != held {
+            let _ = self
+                .indicator
+                .step(kosmo_indicator::Input::CheckKeyChanged(held));
+            self.mark_indicator_outputs_dirty();
+        }
+    }
+
+    fn sync_indicator_foreground(&mut self) {
+        let next_app = self.focus.foreground().and_then(|sess_key| {
+            let sess = self.sessions.get(&ServerSessionId(sess_key.get()))?;
+            if sess.closed {
+                None
+            } else {
+                Some(self.policy_table.app_id_for(sess.peer))
+            }
+        });
+        if self.indicator.trusted_state().foreground_app != next_app {
+            let _ = self
+                .indicator
+                .step(kosmo_indicator::Input::ForegroundAppChanged(next_app));
+            self.mark_indicator_outputs_dirty();
+        }
+    }
+
+    /// Triggers the server-side degraded stop control while the graphical shell
+    /// is [`ShellHealth::Unresponsive`], producing a Priority-0 [`StopRequest`]
+    /// targeting the active foreground application session without touching the
+    /// frozen shell.
+    pub fn trigger_degraded_stop(&mut self) -> Option<StopRequest> {
+        if self.shell_health() != ShellHealth::Unresponsive {
+            return None;
+        }
+        if let Some(fg_key) = self.focus.foreground()
+            && let Some(sess) = self.sessions.get(&ServerSessionId(fg_key.get()))
+            && !sess.closed
+        {
+            return Some(StopRequest {
+                peer: sess.peer,
+                scope: StopScope::FocusedJobs,
+            });
+        }
+        self.stop_no_foreground_count = self.stop_no_foreground_count.saturating_add(1);
+        None
+    }
+
+    /// Triggers the server-side degraded application switch control while the
+    /// graphical shell is [`ShellHealth::Unresponsive`], forwarding a
+    /// `PolicyEvent::GlobalKey(Switch)` decision through [`WindowPolicy`].
+    pub fn trigger_degraded_switch(&mut self, now: MonoTime) -> bool {
+        if self.shell_health() != ShellHealth::Unresponsive {
+            return false;
+        }
+        let mut decisions = Vec::new();
+        self.policy.handle(
+            PolicyEvent::GlobalKey {
+                usage: DEFAULT_SWITCH_KEY,
+                kind: PolicyGlobalKey::Switch,
+                time: now,
+            },
+            &mut decisions,
+        );
+        if decisions.is_empty() {
+            return false;
+        }
+        self.apply_policy_decisions(&decisions);
+        true
+    }
+
+    /// Drains outputs whose trusted indicator strip changed and requires redraw.
+    pub fn take_indicator_dirty_outputs(&mut self) -> BTreeSet<kosmo_scene::OutputKey> {
+        std::mem::take(&mut self.indicator_dirty_outputs)
     }
 
     /// Read-only access to the [`PrivateCopies`] store.
@@ -3153,7 +3532,9 @@ impl<P: WindowPolicy> ServerCore<P> {
                         .focus
                         .step(kosmo_focus::Input::ForegroundDecision { session: fs })
                     {
-                        kosmo_focus::Outcome::Accepted(_) => {}
+                        kosmo_focus::Outcome::Accepted(_) => {
+                            self.sync_indicator_foreground();
+                        }
                         kosmo_focus::Outcome::Rejected(_) | kosmo_focus::Outcome::Dropped(_) => {
                             self.policy_rejections = self.policy_rejections.saturating_add(1);
                         }
@@ -3378,17 +3759,23 @@ impl<P: WindowPolicy> ServerCore<P> {
         }
     }
 
-    /// Enqueues a `Session.Ping` on `session` stamped at [`MonoTime::ZERO`].
+    /// Enqueues an untimed legacy `Session.Ping` on `session` stamped at
+    /// [`MonoTime::ZERO`].
     pub fn send_ping(&mut self, session: ServerSessionId) -> bool {
-        self.send_ping_at(session, MonoTime::ZERO)
+        self.send_ping_inner(session, MonoTime::ZERO, false)
     }
 
-    /// Enqueues a `Session.Ping` on `session`, recording `now` as its send timestamp.
+    /// Enqueues a timed `Session.Ping` on `session`, recording `now` as its
+    /// send timestamp for liveness timeout evaluation.
     ///
     /// Returns `false` without advancing `next_ping_serial` or enqueuing an event
     /// when `session` is unknown, closed, not yet established, already holds `C_E`
     /// unacknowledged pings, or its ordinary outbound queue is full or in overflow.
     pub fn send_ping_at(&mut self, session: ServerSessionId, now: MonoTime) -> bool {
+        self.send_ping_inner(session, now, true)
+    }
+
+    fn send_ping_inner(&mut self, session: ServerSessionId, now: MonoTime, timed: bool) -> bool {
         let Some(sess) = self.sessions.get_mut(&session) else {
             return false;
         };
@@ -3404,6 +3791,7 @@ impl<P: WindowPolicy> ServerCore<P> {
             sess.pending_pings.push_back(PendingPing {
                 serial,
                 sent_at: now,
+                timed,
             });
             true
         } else {
@@ -3564,6 +3952,11 @@ impl<P: WindowPolicy> ServerCore<P> {
                     return ReservedRecordOutcome::Handled;
                 }
                 kosmo_focus::Output::GlobalKey { usage, state } => {
+                    if usage == DEFAULT_CHECK_KEY {
+                        let held = state == KeyState::Press;
+                        self.set_check_key_held(held);
+                        return ReservedRecordOutcome::Handled;
+                    }
                     if state == KeyState::Press {
                         let mut decisions = Vec::new();
                         self.policy.handle(
@@ -4264,6 +4657,10 @@ impl<P: WindowPolicy> ServerCore<P> {
         };
 
         self.policy_table.release_session(session);
+        if self.shell_ping_timed_out && self.policy_table.active_shell_session().is_none() {
+            self.shell_ping_timed_out = false;
+            let _ = self.set_shell_health(ShellHealth::Healthy);
+        }
         for vk in &view_keys {
             self.view_to_session.remove(vk);
             self.copies.remove(ViewId::new(*vk));
@@ -4334,6 +4731,7 @@ impl<P: WindowPolicy> ServerCore<P> {
                 .handle(PolicyEvent::FocusHolderLost { previous }, &mut decisions);
         }
         self.apply_policy_decisions(&decisions);
+        self.sync_indicator_foreground();
     }
 
     /// Number of views registered in `ViewTree` for `session`.

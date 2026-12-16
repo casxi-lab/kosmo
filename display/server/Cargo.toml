@@ -16,6 +16,7 @@ call-probes = ["kosmo-compositor/call-probes"]
 [dependencies]
 kosmo-compositor.workspace = true
 kosmo-focus.workspace = true
+kosmo-indicator.workspace = true
 kosmo-proto.workspace = true
 kosmo-scene.workspace = true
 kosmo-surface.workspace = true
