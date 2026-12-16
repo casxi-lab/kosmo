@@ -299,7 +299,7 @@ pub struct SessionState {
     feedbacks: BTreeMap<ObjectId, FeedbackEntry>,
     retired_feedbacks: VecDeque<ObjectId>,
     recent_discarded_commits: VecDeque<(ObjectId, u64, u64)>,
-    recent_presented_commits: VecDeque<(ObjectId, u64, u64)>,
+    recent_presented_commits: VecDeque<(ObjectId, u64, MonoTime, u64)>,
     routed_input_traces: VecDeque<u64>,
     rejected_zero_credit_commits: u64,
     pending_releases: usize,
@@ -522,21 +522,28 @@ impl SessionState {
     }
 
     /// Whether `credit_obj` can accept another credit grant without exceeding [`MAX_FRAME_CREDITS`].
+    ///
+    /// For session-wide `FrameCredit` (`None`), checks against the highest per-surface credit
+    /// balance in this session so `per_surface + session_credits <= MAX_FRAME_CREDITS` holds
+    /// for every surface when mixing surface-bound and session-wide `FrameCredit` objects.
     fn credit_target_needs_grant(&self, surface: Option<ObjectId>) -> bool {
         match surface {
             Some(surf) => self.surface_frame_credits(surf) < MAX_FRAME_CREDITS,
-            None => self.session_credits < MAX_FRAME_CREDITS,
+            None => {
+                let max_per_surface = self.surface_credits.values().copied().max().unwrap_or(0);
+                self.session_credits.saturating_add(max_per_surface) < MAX_FRAME_CREDITS
+            }
         }
     }
 
     fn grant_credit_for_target(&mut self, surface: Option<ObjectId>) {
+        if !self.credit_target_needs_grant(surface) {
+            return;
+        }
         match surface {
             Some(surf) => {
-                let effective = self.surface_frame_credits(surf);
-                if effective < MAX_FRAME_CREDITS {
-                    let slot = self.surface_credits.entry(surf).or_insert(0);
-                    *slot = (*slot).saturating_add(1).min(MAX_FRAME_CREDITS);
-                }
+                let slot = self.surface_credits.entry(surf).or_insert(0);
+                *slot = (*slot).saturating_add(1).min(MAX_FRAME_CREDITS);
             }
             None => {
                 self.session_credits = self
@@ -607,22 +614,32 @@ impl SessionState {
             .map(|(_, _, trace)| trace)
     }
 
-    fn record_recent_presented(&mut self, surface: ObjectId, commit_seq: u64, trace: u64) {
+    fn record_recent_presented(
+        &mut self,
+        surface: ObjectId,
+        commit_seq: u64,
+        time: MonoTime,
+        trace: u64,
+    ) {
         if self.recent_presented_commits.len() >= MAX_RECENT_RESOLVED {
             self.recent_presented_commits.pop_front();
         }
         self.recent_presented_commits
-            .push_back((surface, commit_seq, trace));
+            .push_back((surface, commit_seq, time, trace));
     }
 
-    fn take_recent_presented(&mut self, surface: ObjectId, commit_seq: u64) -> Option<u64> {
+    fn take_recent_presented(
+        &mut self,
+        surface: ObjectId,
+        commit_seq: u64,
+    ) -> Option<(MonoTime, u64)> {
         let pos = self
             .recent_presented_commits
             .iter()
-            .position(|&(s, seq, _)| s == surface && seq == commit_seq)?;
+            .position(|&(s, seq, _, _)| s == surface && seq == commit_seq)?;
         self.recent_presented_commits
             .remove(pos)
-            .map(|(_, _, trace)| trace)
+            .map(|(_, _, time, trace)| (time, trace))
     }
 
     fn enqueue_ordinary(
@@ -2495,7 +2512,7 @@ impl<P: WindowPolicy> ServerCore<P> {
             Request::SurfaceRequestFeedback {
                 new_id, commit_seq, ..
             } => {
-                let already_resolved = self.sessions.get_mut(&session).and_then(|sess| {
+                let late_event = self.sessions.get_mut(&session).and_then(|sess| {
                     sess.feedbacks.insert(
                         new_id,
                         FeedbackEntry {
@@ -2504,12 +2521,19 @@ impl<P: WindowPolicy> ServerCore<P> {
                             status: FeedbackStatus::Pending,
                         },
                     );
-                    sess.take_recent_discarded(target, commit_seq)
-                        .or_else(|| sess.take_recent_presented(target, commit_seq))
+                    if let Some((time, trace)) = sess.take_recent_presented(target, commit_seq) {
+                        Some(Event::PresentationPresented {
+                            commit_seq,
+                            time: time.as_nanos(),
+                            trace,
+                        })
+                    } else {
+                        sess.take_recent_discarded(target, commit_seq)
+                            .map(|trace| Event::PresentationDiscarded { commit_seq, trace })
+                    }
                 });
-                if let Some(trace) = already_resolved {
-                    let now = self.trace_now;
-                    self.resolve_commit_discarded(session, target, commit_seq, trace, now, 0, None);
+                if let Some(event) = late_event {
+                    self.replay_late_feedback(session, new_id, event);
                 }
             }
             Request::Bind {
@@ -3776,8 +3800,20 @@ impl<P: WindowPolicy> ServerCore<P> {
             .and_then(|v| v.placement.map(|p| p.output))
     }
 
+    /// Returns the deterministic primary output key hosting any placed surface of `sess_id`.
+    fn session_primary_output_key(&self, sess_id: ServerSessionId) -> Option<OutputKey> {
+        let sess = self.sessions.get(&sess_id)?;
+        for &surf in sess.surfaces.keys() {
+            if let Some(k) = self.surface_output_key(sess_id, surf) {
+                return Some(k);
+            }
+        }
+        None
+    }
+
     /// Whether any live session has a live `FrameCredit` on `output_key` whose credit balance
-    /// is still below [`MAX_FRAME_CREDITS`]. Unplaced surfaces attach only to `is_primary_output`.
+    /// is still below [`MAX_FRAME_CREDITS`]. Session-wide `FrameCredit` follows the session's
+    /// placed output and falls back to `is_primary_output` only when no surface is placed.
     pub fn has_unfilled_paced_clients_on_output(
         &self,
         output_key: OutputKey,
@@ -3789,7 +3825,10 @@ impl<P: WindowPolicy> ServerCore<P> {
             }
             for fc in sess.frame_credits.values() {
                 let matches_output = match fc.surface {
-                    None => is_primary_output,
+                    None => match self.session_primary_output_key(sess_id) {
+                        Some(k) => k == output_key,
+                        None => is_primary_output,
+                    },
                     Some(surf) => match self.surface_output_key(sess_id, surf) {
                         Some(k) => k == output_key,
                         None => is_primary_output,
@@ -3804,8 +3843,9 @@ impl<P: WindowPolicy> ServerCore<P> {
     }
 
     /// Emits `FrameCredit.Credit { target_time, interval_ns }` to live `FrameCredit` objects
-    /// on `output_key` whose target balance is below [`MAX_FRAME_CREDITS`]. Unplaced surfaces
-    /// and session-wide `FrameCredit` objects are served only on `is_primary_output`.
+    /// on `output_key` whose target balance is below [`MAX_FRAME_CREDITS`]. Session-wide
+    /// `FrameCredit` objects follow the session's placed output (falling back to
+    /// `is_primary_output` when unplaced) so they never double-credit across outputs.
     pub fn emit_frame_credits_for_output(
         &mut self,
         output_key: OutputKey,
@@ -3821,7 +3861,10 @@ impl<P: WindowPolicy> ServerCore<P> {
                 }
                 for (&fc_obj, fc) in &sess.frame_credits {
                     let matches_output = match fc.surface {
-                        None => is_primary_output,
+                        None => match self.session_primary_output_key(sess_id) {
+                            Some(k) => k == output_key,
+                            None => is_primary_output,
+                        },
                         Some(surf) => match self.surface_output_key(sess_id, surf) {
                             Some(k) => k == output_key,
                             None => is_primary_output,
@@ -3937,7 +3980,7 @@ impl<P: WindowPolicy> ServerCore<P> {
             && let Some(sess) = self.sessions.get_mut(&session)
             && !sess.closed
         {
-            sess.record_recent_presented(surface, commit_seq, trace);
+            sess.record_recent_presented(surface, commit_seq, time, trace);
         }
         self.trace_ring.record(TraceRecord {
             point: TracePointKind::PresentationFeedback,
@@ -4016,6 +4059,25 @@ impl<P: WindowPolicy> ServerCore<P> {
             focus_gen: 0,
             outcome,
         });
+    }
+
+    /// Replays a wire `Presented`/`Discarded` event for a late `RequestFeedback` targeting an
+    /// already-resolved commit without emitting duplicate `TraceRing` or `HostPresentationRing` entries.
+    fn replay_late_feedback(&mut self, session: ServerSessionId, fb_id: ObjectId, event: Event) {
+        let Some(sess) = self.sessions.get_mut(&session) else {
+            return;
+        };
+        if sess.closed {
+            return;
+        }
+        if sess.enqueue_ordinary(fb_id, event, None) {
+            sess.feedbacks.remove(&fb_id);
+            sess.negotiator
+                .retire_server_object(fb_id, InterfaceId::PresentationFeedback);
+            sess.record_retired_feedback(fb_id);
+        } else if let Some(entry) = sess.feedbacks.get_mut(&fb_id) {
+            entry.status = FeedbackStatus::OverflowDropped;
+        }
     }
 
     fn deliver_feedback_for_commit(

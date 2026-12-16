@@ -591,9 +591,17 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
             .is_some_and(|o| o.in_flight_commit.is_some())
     }
 
+    /// Returns the index of the first currently held output (dynamic primary output).
+    fn primary_held_output_index(&self) -> Option<usize> {
+        self.outputs
+            .iter()
+            .position(|o| self.displays.get(o.display_idx).is_some_and(|d| d.held))
+    }
+
     /// Delivers a simulated Tear-Effect (`TE`) pulse at `now` for command-mode `output_index`,
     /// opening its transfer window and emitting `FrameCredit.Credit` to paced clients on it.
     pub fn notify_te_pulse(&mut self, output_index: usize, now: MonoTime) -> usize {
+        let primary = self.primary_held_output_index();
         let Some((scene_key, target_time, interval_ns)) =
             self.outputs.get_mut(output_index).map(|out| {
                 out.schedule.on_te_pulse(now);
@@ -605,7 +613,7 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
         };
         self.core.emit_frame_credits_for_output(
             scene_key,
-            output_index == 0,
+            primary == Some(output_index),
             target_time,
             interval_ns,
         )
@@ -614,6 +622,7 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
     /// Earliest scheduled deadline across input timers and active output schedules.
     pub fn next_deadline(&self, now: MonoTime) -> Option<MonoTime> {
         let input_due = self.input.next_timer_deadline();
+        let primary = self.primary_held_output_index();
         let frame_due = self
             .outputs
             .iter()
@@ -625,7 +634,7 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
                     o.frame_state.has_pending_damage() || o.frame_state.has_in_flight();
                 let has_unfilled_paced = self
                     .core
-                    .has_unfilled_paced_clients_on_output(o.scene_key, out_idx == 0);
+                    .has_unfilled_paced_clients_on_output(o.scene_key, primary == Some(out_idx));
                 let sched_due =
                     o.schedule
                         .next_deadline(now, has_in_flight, has_damage, has_unfilled_paced);
@@ -765,12 +774,13 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
     }
 
     fn poll_software_sync_timers(&mut self, now: MonoTime, report: &mut RoundReport) {
+        let primary = self.primary_held_output_index();
         let mut fired_credits = Vec::new();
         for (out_idx, out) in self.outputs.iter_mut().enumerate() {
             if !self.displays.get(out.display_idx).is_some_and(|d| d.held) {
                 continue;
             }
-            let is_primary = out_idx == 0;
+            let is_primary = primary == Some(out_idx);
             let has_unfilled_paced = self
                 .core
                 .has_unfilled_paced_clients_on_output(out.scene_key, is_primary);
@@ -842,6 +852,7 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
         let Some(out_indices) = self.displays.get(d_idx).map(|d| d.outputs.clone()) else {
             return;
         };
+        let primary = self.primary_held_output_index();
         let mut to_emit = None;
         for out_idx in out_indices {
             if let Some(out) = self.outputs.get_mut(out_idx)
@@ -849,7 +860,12 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
             {
                 out.schedule.on_vblank(time);
                 let (target_time, interval_ns) = out.schedule.next_credit_hint(time);
-                to_emit = Some((out.scene_key, out_idx == 0, target_time, interval_ns));
+                to_emit = Some((
+                    out.scene_key,
+                    primary == Some(out_idx),
+                    target_time,
+                    interval_ns,
+                ));
                 break;
             }
         }
@@ -1309,46 +1325,38 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
             let targets = self.core.pending_commit_targets();
             if !targets.is_empty() {
                 let start = self.copy_rr_cursor % targets.len();
-                // Prioritize input-triggered urgent commits ahead of animation commits.
-                let mut selected = None;
-                for offset in 0..targets.len() {
-                    let idx = (start + offset) % targets.len();
-                    if let Some(&(sess, surf)) = targets.get(idx)
-                        && self.core.is_pending_commit_urgent(sess, surf)
-                    {
-                        selected = Some(idx);
-                        break;
-                    }
-                }
-                let scan_order: Vec<usize> = match selected {
-                    Some(urgent_idx) => std::iter::once(urgent_idx)
-                        .chain((0..targets.len()).filter(|&i| i != urgent_idx))
-                        .collect(),
-                    None => (0..targets.len())
-                        .map(|offset| (start + offset) % targets.len())
-                        .collect(),
-                };
-                for idx in scan_order {
-                    if let Some(&(sess, surf)) = targets.get(idx)
-                        && let Some(latched) = self.core.latch_surface_for_copy(sess, surf)
-                    {
-                        self.copy_rr_cursor = (idx + 1) % targets.len();
-                        self.active_copy = Some(LatchedCopyJob {
-                            session: latched.session,
-                            surface: latched.surface,
-                            view_key: latched.view_key,
-                            buf_key: latched.buffer,
-                            desc: latched.desc,
-                            damage: latched.damage,
-                            commit_seq: latched.commit_seq,
-                            trace: latched.trace,
-                            urgent: latched.urgent,
-                            rect_idx: 0,
-                            y_off: 0,
-                            x_off: 0,
-                            staging: Vec::new(),
-                        });
-                        break;
+                // Zero-allocation two-pass scan: pass 0 prioritizes input-urgent commits,
+                // pass 1 serves non-urgent commits in round-robin order.
+                'latch: for urgent_pass in [true, false] {
+                    for offset in 0..targets.len() {
+                        let idx = (start + offset) % targets.len();
+                        let Some(&(sess, surf)) = targets.get(idx) else {
+                            continue;
+                        };
+                        if self.core.is_pending_commit_urgent(sess, surf) != urgent_pass {
+                            continue;
+                        }
+                        if let Some(latched) = self.core.latch_surface_for_copy(sess, surf) {
+                            if !urgent_pass {
+                                self.copy_rr_cursor = (idx + 1) % targets.len();
+                            }
+                            self.active_copy = Some(LatchedCopyJob {
+                                session: latched.session,
+                                surface: latched.surface,
+                                view_key: latched.view_key,
+                                buf_key: latched.buffer,
+                                desc: latched.desc,
+                                damage: latched.damage,
+                                commit_seq: latched.commit_seq,
+                                trace: latched.trace,
+                                urgent: latched.urgent,
+                                rect_idx: 0,
+                                y_off: 0,
+                                x_off: 0,
+                                staging: Vec::new(),
+                            });
+                            break 'latch;
+                        }
                     }
                 }
             }

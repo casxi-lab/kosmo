@@ -68,6 +68,9 @@ fn merge_damage(old: &DamageRectList, new: &DamageRectList) -> DamageRectList {
     merged
 }
 
+/// Bounded history of retired one-shot `PresentationFeedback` IDs kept by [`LoopbackServer`].
+const MAX_RETIRED_FEEDBACKS: usize = 64;
+
 /// Reference in-memory server state machine built on `kosmo_proto::SessionNegotiator`.
 #[derive(Clone, Debug)]
 pub struct LoopbackServer {
@@ -1305,7 +1308,7 @@ impl ServerConformanceV2 for LoopbackServer {
         self.feedbacks.remove(&feedback);
         self.negotiator
             .retire_server_object(feedback, InterfaceId::PresentationFeedback);
-        if self.retired_feedbacks.len() >= 64 {
+        if self.retired_feedbacks.len() >= MAX_RETIRED_FEEDBACKS {
             self.retired_feedbacks.pop_front();
         }
         self.retired_feedbacks.push_back(feedback);
@@ -1331,7 +1334,7 @@ impl ServerConformanceV2 for LoopbackServer {
         self.feedbacks.remove(&feedback);
         self.negotiator
             .retire_server_object(feedback, InterfaceId::PresentationFeedback);
-        if self.retired_feedbacks.len() >= 64 {
+        if self.retired_feedbacks.len() >= MAX_RETIRED_FEEDBACKS {
             self.retired_feedbacks.pop_front();
         }
         self.retired_feedbacks.push_back(feedback);

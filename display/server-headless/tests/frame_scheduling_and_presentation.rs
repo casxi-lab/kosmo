@@ -955,7 +955,9 @@ fn frame_credit_bounds_saturate_at_cap_and_reject_zero_credit_backpressure() {
     );
 
     // Creating multiple FrameCredit objects on the same surface (plus session-wide Bind(15))
-    // must NOT multiply the per-surface ceiling beyond MAX_FRAME_CREDITS (2).
+    // must NOT multiply the per-surface ceiling beyond MAX_FRAME_CREDITS (2):
+    // per_surface + session_credits <= 2, wire Credit count <= 2, and 3rd trace==0 commit rejects.
+    let credits_before_mix = client.frame_credits().len();
     let fc_extra = client.request_frame(&mut host, &mut server, surf);
     let session_fc = client.bind_session_frame_credit(&mut host, &mut server);
     for i in 1..=6_u64 {
@@ -973,6 +975,42 @@ fn frame_credit_bounds_saturate_at_cap_and_reject_zero_credit_backpressure() {
         MAX_FRAME_CREDITS,
         "multiple FrameCredit objects on one surface must share MAX_FRAME_CREDITS cap"
     );
+    assert!(
+        server
+            .core()
+            .session(sess_id)
+            .unwrap()
+            .total_frame_credits()
+            <= MAX_FRAME_CREDITS,
+        "per_surface + session_credits must stay <= MAX_FRAME_CREDITS"
+    );
+    assert!(
+        client.frame_credits().len() - credits_before_mix <= MAX_FRAME_CREDITS as usize,
+        "wire FrameCredit events emitted while idle must not exceed MAX_FRAME_CREDITS"
+    );
+
+    // Exactly 2 trace==0 commits succeed, and the 3rd is rejected by zero-credit backpressure.
+    let commits_before_mix = host.displays()[0].commit_call_count();
+    let fb_m1 = client.request_feedback(&mut host, &mut server, surf, 5);
+    client.commit_v2(&mut host, surf, 5, buf1, 32, 24, 0);
+    server.run_until_idle(&mut host, 16);
+    let fb_m2 = client.request_feedback(&mut host, &mut server, surf, 6);
+    client.commit_v2(&mut host, surf, 6, buf2, 32, 24, 0);
+    server.run_until_idle(&mut host, 16);
+    let fb_m3 = client.request_feedback(&mut host, &mut server, surf, 7);
+    client.commit_v2(&mut host, surf, 7, buf3, 32, 24, 0);
+    server.run_until_idle(&mut host, 16);
+    client.drain_events(&mut host);
+    assert_eq!(
+        host.displays()[0].commit_call_count(),
+        commits_before_mix + 2
+    );
+    assert!(client.feedbacks().iter().any(|&(obj, ev)| obj == fb_m1
+        && matches!(ev, Event::PresentationPresented { commit_seq: 5, .. })));
+    assert!(client.feedbacks().iter().any(|&(obj, ev)| obj == fb_m2
+        && matches!(ev, Event::PresentationPresented { commit_seq: 6, .. })));
+    assert!(client.feedbacks().iter().any(|&(obj, ev)| obj == fb_m3
+        && matches!(ev, Event::PresentationDiscarded { commit_seq: 7, .. })));
 
     // Destroying all FrameCredit objects zeroes live count and credits cleanly.
     client.send_queued(&mut host, fc, Request::FrameCreditDestroy);
@@ -1006,9 +1044,12 @@ fn frame_credit_bounds_saturate_at_cap_and_reject_zero_credit_backpressure() {
             .surface_frame_credits(surf),
         0
     );
-    client.commit_v2(&mut host, surf, 5, buf3, 32, 24, 0);
+    client.commit_v2(&mut host, surf, 8, buf3, 32, 24, 0);
     server.run_until_idle(&mut host, 16);
-    assert_eq!(host.displays()[0].commit_call_count(), baseline_commits + 2);
+    assert_eq!(
+        host.displays()[0].commit_call_count(),
+        commits_before_mix + 2
+    );
 
     // Malformed commit (seq == 0) at 0 credits MUST still trigger a protocol violation rather
     // than being silently swallowed by zero-credit backpressure.
@@ -1357,6 +1398,81 @@ fn input_triggered_redraw_prioritized_and_unpaced_surfaces_keep_baseline() {
     let _ = server_te.notify_te_pulse(0, host_te.now());
     server_te.run_until_idle(&mut host_te, 16);
     assert_eq!(host_te.displays()[0].commit_call_count(), te_baseline + 1);
+
+    // Single-output priority subcase: on ONE output with both a pending trace==0 animation
+    // commit and a server-routed input commit queued before copy latch, the input-triggered
+    // commit is latched and copied FIRST ahead of the animation commit.
+    let cfg_one = DisplayDeviceConfig::new(32, 24).with_commit_timing(CommitTimingMode::Deferred);
+    let (mut host_one, mut server_one) = single_output_setup(cfg_one, SyncSourceKind::Vblank, true);
+    let mut anim_c = TestClient::connect(&mut host_one, &mut server_one, PeerId(1), 2);
+    let anim_s = anim_c.create_surface(&mut host_one, &mut server_one, 2);
+    let anim_b = anim_c.create_buffer(&mut host_one, &mut server_one, 32, 24, [1, 2, 3, 255]);
+    let _anim_v = anim_c.create_app_view(&mut host_one, &mut server_one, anim_s);
+    let mut inp_c = TestClient::connect(&mut host_one, &mut server_one, PeerId(2), 2);
+    let inp_s = inp_c.create_surface(&mut host_one, &mut server_one, 2);
+    let inp_b = inp_c.create_buffer(&mut host_one, &mut server_one, 32, 24, [9, 8, 7, 255]);
+    let _inp_v = inp_c.create_app_view(&mut host_one, &mut server_one, inp_s);
+    let _inp_kb = inp_c.bind_seat_and_keyboard(&mut host_one, &mut server_one, 2);
+    let _inp_fc = inp_c.request_frame(&mut host_one, &mut server_one, inp_s);
+    host_one.advance_now(MonoTime::from_nanos(3_000_000));
+    let kt1 = host_one.now();
+    host_one.inputs_mut()[0].inject_record(InputRecord {
+        time: kt1,
+        body: RecordBody::Key {
+            usage: HidUsage::new(0x07, 0x09),
+            state: KeyState::Press,
+        },
+    });
+    host_one.inputs_mut()[0].inject_record(InputRecord {
+        time: kt1,
+        body: RecordBody::PacketEnd,
+    });
+    server_one.run_until_idle(&mut host_one, 16);
+    inp_c.drain_events(&mut host_one);
+    let one_trace = inp_c
+        .events
+        .iter()
+        .find_map(|&(_, ev)| match ev {
+            Event::KeyboardKeyV2 { trace, .. } => Some(trace),
+            _ => None,
+        })
+        .expect("single-output routed input trace");
+
+    // Enqueue animation commit first, then input commit before stepping a single round.
+    let fb_anim = anim_c.request_feedback(&mut host_one, &mut server_one, anim_s, 1);
+    let fb_inp = inp_c.request_feedback(&mut host_one, &mut server_one, inp_s, 1);
+    anim_c.commit_v2(&mut host_one, anim_s, 1, anim_b, 32, 24, 0);
+    inp_c.commit_v2(&mut host_one, inp_s, 1, inp_b, 32, 24, one_trace);
+
+    // Step 1 round: Priority 2 accepts both commits; Priority 3 latches the input-urgent copy FIRST!
+    let _ = server_one.step_round(&mut host_one);
+    inp_c.drain_events(&mut host_one);
+    anim_c.drain_events(&mut host_one);
+    assert_eq!(
+        inp_c.released_seqs(),
+        vec![1],
+        "input-triggered commit must latch and finish copy before queued animation commit"
+    );
+    assert!(
+        anim_c.released_seqs().is_empty(),
+        "animation commit must wait behind input-triggered copy on single output"
+    );
+    // Input-urgent flag immediately commits on the single sync-gated output without waiting for vblank.
+    server_one.run_until_idle(&mut host_one, 16);
+    assert_eq!(host_one.displays()[0].commit_call_count(), 1);
+    let _ = host_one.displays_mut()[0].complete_commit(OutputId(0), None);
+    server_one.run_until_idle(&mut host_one, 16);
+    inp_c.drain_events(&mut host_one);
+    assert!(inp_c.feedbacks().iter().any(|&(obj, ev)| obj == fb_inp
+        && matches!(
+            ev,
+            Event::PresentationPresented {
+                commit_seq: 1,
+                trace,
+                ..
+            } if trace == one_trace
+        )));
+    let _ = fb_anim;
 }
 
 #[test]
@@ -1435,6 +1551,8 @@ fn deterministic_dual_run_byte_identical_across_all_three_sync_sources() {
 
         // Advance past TE transfer window (PERIOD_NS + 5 ms) BEFORE committing on client 1
         // so TE out-of-window wait is exercised deterministically.
+        let vb_before = host.displays()[0].commit_call_count();
+        let te_before = host.displays()[1].commit_call_count();
         host.advance_now(MonoTime::from_nanos(PERIOD_NS + 5_000_000));
         let _fb0 = clients[0].request_feedback(&mut host, &mut server, surfaces[0], 2);
         clients[0].commit_v2(&mut host, surfaces[0], 2, bufs_a[0], 32, 24, 0);
@@ -1443,16 +1561,23 @@ fn deterministic_dual_run_byte_identical_across_all_three_sync_sources() {
         let _fb2 = clients[2].request_feedback(&mut host, &mut server, surfaces[2], 1);
         clients[2].commit_v2(&mut host, surfaces[2], 1, bufs_a[2], 32, 24, 0);
         server.run_until_idle(&mut host, 32);
+        // Neither Vblank (before compose deadline) nor TE (outside transfer window) has committed yet.
+        assert_eq!(host.displays()[0].commit_call_count(), vb_before);
+        assert_eq!(host.displays()[1].commit_call_count(), te_before);
 
-        // Advance to Vblank compose deadline (2 * PERIOD_NS - 3 ms) -> client 0 commits on Vblank.
+        // Advance to Vblank compose deadline (2 * PERIOD_NS - 3 ms) -> client 0 commits on Vblank,
+        // while TE output still waits for the next TE pulse.
         host.advance_now(MonoTime::from_nanos(2 * PERIOD_NS - 3_000_000));
         server.run_until_idle(&mut host, 32);
+        assert_eq!(host.displays()[0].commit_call_count(), vb_before + 1);
+        assert_eq!(host.displays()[1].commit_call_count(), te_before);
 
         // Advance to 2 * PERIOD_NS -> next TE pulse pushes client 1; software timer pushes client 2.
         host.advance_now(MonoTime::from_nanos(2 * PERIOD_NS));
         host.displays_mut()[0].emit_vblank(OutputId(0));
         let _ = server.notify_te_pulse(1, host.now());
         server.run_until_idle(&mut host, 64);
+        assert_eq!(host.displays()[1].commit_call_count(), te_before + 1);
 
         // Round 2: Real input key routed to focused client 2 -> server-allocated trace != 0 commit.
         host.advance_now(MonoTime::from_nanos(2 * PERIOD_NS + 2_000_000));
@@ -2327,9 +2452,10 @@ fn long_sequence_presentation_feedback_retires_object_table_slots_and_bounds_rin
 }
 
 #[test]
-fn late_feedback_request_for_already_presented_commit_discards_immediately() {
+fn late_feedback_request_replays_wire_event_without_duplicate_records() {
     let cfg = DisplayDeviceConfig::new(32, 24).with_commit_timing(CommitTimingMode::Immediate);
     let (mut host, mut server) = single_output_setup(cfg, SyncSourceKind::Vblank, false);
+    server.set_trace_enabled(true);
 
     let mut client = TestClient::connect(&mut host, &mut server, PeerId(1), 2);
     let surf = client.create_surface(&mut host, &mut server, 2);
@@ -2343,8 +2469,23 @@ fn late_feedback_request_for_already_presented_commit_discards_immediately() {
     server.run_until_idle(&mut host, 16);
     client.drain_events(&mut host);
 
-    // Requesting feedback AFTER commit 1 already presented must immediately return Discarded
-    // and retire the feedback object rather than leaving it Pending forever.
+    let trace_fb_before = server
+        .trace_ring()
+        .snapshot()
+        .iter()
+        .filter(|r| r.point == TracePointKind::PresentationFeedback && r.commit_seq == 1)
+        .count();
+    let host_rec_before = server
+        .core()
+        .host_presentation_records()
+        .iter()
+        .filter(|r| r.commit_seq == 1)
+        .count();
+    assert_eq!(trace_fb_before, 1);
+    assert_eq!(host_rec_before, 1);
+
+    // Late RequestFeedback replays the wire PresentationPresented event and retires the object
+    // WITHOUT writing duplicate entries to TraceRing or HostPresentationRing.
     let fb_late = client.request_feedback(&mut host, &mut server, surf, 1);
     server.run_until_idle(&mut host, 16);
     client.drain_events(&mut host);
@@ -2352,8 +2493,9 @@ fn late_feedback_request_for_already_presented_commit_discards_immediately() {
         client.feedbacks(),
         vec![(
             fb_late,
-            Event::PresentationDiscarded {
+            Event::PresentationPresented {
                 commit_seq: 1,
+                time: 5_000_000,
                 trace: 777,
             }
         )]
@@ -2367,6 +2509,94 @@ fn late_feedback_request_for_already_presented_commit_discards_immediately() {
             .live_feedback_count(),
         0
     );
+    let trace_fb_after = server
+        .trace_ring()
+        .snapshot()
+        .iter()
+        .filter(|r| r.point == TracePointKind::PresentationFeedback && r.commit_seq == 1)
+        .count();
+    let host_rec_after = server
+        .core()
+        .host_presentation_records()
+        .iter()
+        .filter(|r| r.commit_seq == 1)
+        .count();
+    assert_eq!(
+        trace_fb_after, 1,
+        "late RequestFeedback must not duplicate presentation trace record"
+    );
+    assert_eq!(
+        host_rec_after, 1,
+        "late RequestFeedback must not duplicate HostPresentationRing record"
+    );
+}
+
+#[test]
+fn session_frame_credit_follows_placed_output_and_dynamic_primary_on_holder_lost() {
+    let mut host = three_output_host(CommitTimingMode::Immediate);
+    let mut cfg = ServerLoopConfig::default().with_output_sync_sources(
+        vec![
+            SyncSourceKind::Vblank,
+            SyncSourceKind::default_te(),
+            SyncSourceKind::SoftwareTimer,
+        ],
+        true,
+    );
+    cfg.base_config = ServerConfig::v0_v2(Epoch::new(1));
+    let mut server = ServerLoop::new(
+        cfg,
+        default_policy_table(),
+        MultiOutputPolicy::default(),
+        &mut host,
+    )
+    .unwrap();
+
+    // Client 0 occupies output 0; client 1 occupies output 1 (TeSignal) with session-wide Bind(15).
+    let mut c0 = TestClient::connect(&mut host, &mut server, PeerId(1), 2);
+    let s0 = c0.create_surface(&mut host, &mut server, 2);
+    let _v0 = c0.create_app_view(&mut host, &mut server, s0);
+
+    let mut c1 = TestClient::connect(&mut host, &mut server, PeerId(2), 2);
+    let s1 = c1.create_surface(&mut host, &mut server, 2);
+    let b1 = c1.create_buffer(&mut host, &mut server, 32, 24, [11, 88, 44, 255]);
+    let _v1 = c1.create_app_view(&mut host, &mut server, s1);
+    let _fc1 = c1.bind_session_frame_credit(&mut host, &mut server);
+
+    // Output 0 loses display holder (HolderLost).
+    host.displays_mut()[0].trigger_holder_lost();
+    server.run_until_idle(&mut host, 32);
+    c1.drain_events(&mut host);
+    assert_eq!(c1.frame_credits().len(), 0);
+
+    // Advance one period and pulse output 1 (TE) while output 2 (SoftwareTimer) also ticks:
+    // client 1's session-wide FrameCredit is placed on output 1, so it gets strictly 1 credit
+    // (NOT double-credited by output 2, and NOT starved by output 0 HolderLost).
+    host.advance_now(MonoTime::from_nanos(PERIOD_NS));
+    assert_eq!(server.notify_te_pulse(1, host.now()), 1);
+    server.run_until_idle(&mut host, 32);
+    c1.drain_events(&mut host);
+    assert_eq!(
+        c1.frame_credits().len(),
+        1,
+        "session-wide FrameCredit on output 1 must get strictly 1 credit per period"
+    );
+
+    // Credit-paced commit on output 1 succeeds and presents on the next TE pulse.
+    let fb1 = c1.request_feedback(&mut host, &mut server, s1, 1);
+    c1.commit_v2(&mut host, s1, 1, b1, 32, 24, 0);
+    host.advance_now(MonoTime::from_nanos(2 * PERIOD_NS));
+    let _ = server.notify_te_pulse(1, host.now());
+    server.run_until_idle(&mut host, 32);
+    c1.drain_events(&mut host);
+    assert!(c1.feedbacks().iter().any(|&(obj, ev)| obj == fb1
+        && matches!(
+            ev,
+            Event::PresentationPresented {
+                commit_seq: 1,
+                trace: 0,
+                ..
+            }
+        )));
 }
 
 #[test]
