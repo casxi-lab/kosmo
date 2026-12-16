@@ -247,6 +247,7 @@ struct LatchedCopyJob {
     damage: Damage,
     commit_seq: u64,
     trace: u64,
+    urgent: bool,
     rect_idx: usize,
     y_off: u32,
     x_off: u32,
@@ -602,8 +603,12 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
         else {
             return 0;
         };
-        self.core
-            .emit_frame_credits_for_output(scene_key, target_time, interval_ns)
+        self.core.emit_frame_credits_for_output(
+            scene_key,
+            output_index == 0,
+            target_time,
+            interval_ns,
+        )
     }
 
     /// Earliest scheduled deadline across input timers and active output schedules.
@@ -612,15 +617,18 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
         let frame_due = self
             .outputs
             .iter()
-            .filter_map(|o| {
+            .enumerate()
+            .filter_map(|(out_idx, o)| {
                 let has_in_flight =
                     o.in_flight_commit.is_some() || o.frame_state.is_device_commit_pending();
                 let has_damage =
                     o.frame_state.has_pending_damage() || o.frame_state.has_in_flight();
-                let has_paced = self.core.has_paced_clients_on_output(o.scene_key);
-                let sched_due = o
-                    .schedule
-                    .next_deadline(now, has_in_flight, has_damage, has_paced);
+                let has_unfilled_paced = self
+                    .core
+                    .has_unfilled_paced_clients_on_output(o.scene_key, out_idx == 0);
+                let sched_due =
+                    o.schedule
+                        .next_deadline(now, has_in_flight, has_damage, has_unfilled_paced);
                 let legacy_due = (!self
                     .displays
                     .get(o.display_idx)
@@ -715,9 +723,9 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
                         cur_focus_gen = next_gen;
                     }
                 }
-                PipelineAction::KeyEvent(ev) => {
+                PipelineAction::KeyEvent { instance, event } => {
                     report.priority1_events = report.priority1_events.saturating_add(1);
-                    let _ = self.core.send_key_traced(ev, now, 0);
+                    let _ = self.core.send_key_traced(event, now, instance);
                     let next_gen = self.core.focus_generation();
                     if next_gen != cur_focus_gen {
                         self.input.on_focus_changed();
@@ -742,9 +750,9 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
         self.input.tick_timers(now, &mut timer_actions);
         for action in timer_actions {
             report.did_work = true;
-            if let PipelineAction::KeyEvent(ev) = action {
+            if let PipelineAction::KeyEvent { instance, event } = action {
                 report.priority1_events = report.priority1_events.saturating_add(1);
-                let _ = self.core.send_key_traced(ev, now, 0);
+                let _ = self.core.send_key_traced(event, now, instance);
             }
         }
 
@@ -758,24 +766,34 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
 
     fn poll_software_sync_timers(&mut self, now: MonoTime, report: &mut RoundReport) {
         let mut fired_credits = Vec::new();
-        for out in &mut self.outputs {
+        for (out_idx, out) in self.outputs.iter_mut().enumerate() {
             if !self.displays.get(out.display_idx).is_some_and(|d| d.held) {
                 continue;
             }
-            let has_paced = self.core.has_paced_clients_on_output(out.scene_key);
+            let is_primary = out_idx == 0;
+            let has_unfilled_paced = self
+                .core
+                .has_unfilled_paced_clients_on_output(out.scene_key, is_primary);
             let has_damage = out.frame_state.has_pending_damage()
                 || out.frame_state.has_in_flight()
                 || out.frame_state.is_device_commit_pending()
                 || out.in_flight_commit.is_some();
-            if out.schedule.poll_software_timer(now, has_paced, has_damage) && has_paced {
+            if out
+                .schedule
+                .poll_software_timer(now, has_unfilled_paced, has_damage)
+                && has_unfilled_paced
+            {
                 let (target_time, interval_ns) = out.schedule.next_credit_hint(now);
-                fired_credits.push((out.scene_key, target_time, interval_ns));
+                fired_credits.push((out.scene_key, is_primary, target_time, interval_ns));
             }
         }
-        for (scene_key, target_time, interval_ns) in fired_credits {
-            let emitted =
-                self.core
-                    .emit_frame_credits_for_output(scene_key, target_time, interval_ns);
+        for (scene_key, is_primary, target_time, interval_ns) in fired_credits {
+            let emitted = self.core.emit_frame_credits_for_output(
+                scene_key,
+                is_primary,
+                target_time,
+                interval_ns,
+            );
             if emitted > 0 {
                 report.did_work = true;
             }
@@ -831,14 +849,17 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
             {
                 out.schedule.on_vblank(time);
                 let (target_time, interval_ns) = out.schedule.next_credit_hint(time);
-                to_emit = Some((out.scene_key, target_time, interval_ns));
+                to_emit = Some((out.scene_key, out_idx == 0, target_time, interval_ns));
                 break;
             }
         }
-        if let Some((scene_key, target_time, interval_ns)) = to_emit {
-            let _ = self
-                .core
-                .emit_frame_credits_for_output(scene_key, target_time, interval_ns);
+        if let Some((scene_key, is_primary, target_time, interval_ns)) = to_emit {
+            let _ = self.core.emit_frame_credits_for_output(
+                scene_key,
+                is_primary,
+                target_time,
+                interval_ns,
+            );
         }
     }
 
@@ -1288,8 +1309,26 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
             let targets = self.core.pending_commit_targets();
             if !targets.is_empty() {
                 let start = self.copy_rr_cursor % targets.len();
+                // Prioritize input-triggered urgent commits ahead of animation commits.
+                let mut selected = None;
                 for offset in 0..targets.len() {
                     let idx = (start + offset) % targets.len();
+                    if let Some(&(sess, surf)) = targets.get(idx)
+                        && self.core.is_pending_commit_urgent(sess, surf)
+                    {
+                        selected = Some(idx);
+                        break;
+                    }
+                }
+                let scan_order: Vec<usize> = match selected {
+                    Some(urgent_idx) => std::iter::once(urgent_idx)
+                        .chain((0..targets.len()).filter(|&i| i != urgent_idx))
+                        .collect(),
+                    None => (0..targets.len())
+                        .map(|offset| (start + offset) % targets.len())
+                        .collect(),
+                };
+                for idx in scan_order {
                     if let Some(&(sess, surf)) = targets.get(idx)
                         && let Some(latched) = self.core.latch_surface_for_copy(sess, surf)
                     {
@@ -1303,6 +1342,7 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
                             damage: latched.damage,
                             commit_seq: latched.commit_seq,
                             trace: latched.trace,
+                            urgent: latched.urgent,
                             rect_idx: 0,
                             y_off: 0,
                             x_off: 0,
@@ -1567,7 +1607,7 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
                             });
                             out.pending_commits = kept;
                         }
-                        if job.trace != 0 {
+                        if job.urgent {
                             out.schedule.mark_input_urgent();
                         }
                     }
@@ -1645,28 +1685,37 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
         let now = host.now();
         let start = self.output_rr_cursor % total;
 
+        // Prioritize any ready output carrying an input-triggered urgent redraw.
         let mut chosen = None;
-        for offset in 0..total {
-            let idx = (start + offset) % total;
-            let Some(out) = self.outputs.get(idx) else {
-                continue;
-            };
-            if !self.displays.get(out.display_idx).is_some_and(|d| d.held) {
-                continue;
+        for pass in 0..2 {
+            for offset in 0..total {
+                let idx = (start + offset) % total;
+                let Some(out) = self.outputs.get(idx) else {
+                    continue;
+                };
+                if !self.displays.get(out.display_idx).is_some_and(|d| d.held) {
+                    continue;
+                }
+                if pass == 0 && !out.schedule.is_input_urgent() {
+                    continue;
+                }
+                let has_in_flight_device =
+                    out.frame_state.is_device_commit_pending() || out.in_flight_commit.is_some();
+                let ready = out.frame_state.has_in_flight()
+                    || (out.frame_state.has_pending_damage()
+                        && !has_in_flight_device
+                        && out.schedule.can_latch_at(
+                            now,
+                            has_in_flight_device,
+                            out.frame_state.has_pending_damage(),
+                        )
+                        && find_free_scanout(out).is_some());
+                if ready {
+                    chosen = Some(idx);
+                    break;
+                }
             }
-            let has_in_flight_device =
-                out.frame_state.is_device_commit_pending() || out.in_flight_commit.is_some();
-            let ready = out.frame_state.has_in_flight()
-                || (out.frame_state.has_pending_damage()
-                    && !has_in_flight_device
-                    && out.schedule.can_latch_at(
-                        now,
-                        has_in_flight_device,
-                        out.frame_state.has_pending_damage(),
-                    )
-                    && find_free_scanout(out).is_some());
-            if ready {
-                chosen = Some(idx);
+            if chosen.is_some() {
                 break;
             }
         }
@@ -1852,6 +1901,7 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
                     self.core.record_trace(TraceRecord {
                         point: TracePointKind::CompositeSubmit,
                         time: now,
+                        driver_time: now,
                         trace: tc.trace,
                         session_id: tc.session.0,
                         surface_id: tc.surface.get(),

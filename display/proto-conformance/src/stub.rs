@@ -99,7 +99,7 @@ pub struct LoopbackServer {
     outputs: BTreeSet<ObjectId>,
     frame_credits: BTreeMap<ObjectId, u64>,
     feedbacks: BTreeSet<ObjectId>,
-    retired_feedbacks: BTreeSet<ObjectId>,
+    retired_feedbacks: VecDeque<ObjectId>,
     shell_manager: Option<ObjectId>,
     shell_surfaces: BTreeSet<ObjectId>,
     last_commit_trace: BTreeMap<ObjectId, u64>,
@@ -852,7 +852,7 @@ impl ServerConformance for LoopbackServer {
             outputs: BTreeSet::new(),
             frame_credits: BTreeMap::new(),
             feedbacks: BTreeSet::new(),
-            retired_feedbacks: BTreeSet::new(),
+            retired_feedbacks: VecDeque::new(),
             shell_manager: None,
             shell_surfaces: BTreeSet::new(),
             last_commit_trace: BTreeMap::new(),
@@ -1303,7 +1303,12 @@ impl ServerConformanceV2 for LoopbackServer {
             return false;
         }
         self.feedbacks.remove(&feedback);
-        self.retired_feedbacks.insert(feedback);
+        self.negotiator
+            .retire_server_object(feedback, InterfaceId::PresentationFeedback);
+        if self.retired_feedbacks.len() >= 64 {
+            self.retired_feedbacks.pop_front();
+        }
+        self.retired_feedbacks.push_back(feedback);
         true
     }
 
@@ -1324,7 +1329,12 @@ impl ServerConformanceV2 for LoopbackServer {
             return false;
         }
         self.feedbacks.remove(&feedback);
-        self.retired_feedbacks.insert(feedback);
+        self.negotiator
+            .retire_server_object(feedback, InterfaceId::PresentationFeedback);
+        if self.retired_feedbacks.len() >= 64 {
+            self.retired_feedbacks.pop_front();
+        }
+        self.retired_feedbacks.push_back(feedback);
         true
     }
 

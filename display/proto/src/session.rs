@@ -509,6 +509,16 @@ impl SessionNegotiator {
         &self.table
     }
 
+    /// Removes a server-retired one-shot object (such as a delivered `PresentationFeedback`)
+    /// from the live object table without altering wire semantics or `last_client_id`.
+    pub fn retire_server_object(&mut self, id: ObjectId, expected: InterfaceId) -> bool {
+        if self.table.get_kind(id, expected).is_ok() {
+            self.table.remove(id)
+        } else {
+            false
+        }
+    }
+
     /// Forces the next state-allocating call to return [`CallError::OutOfMemory`].
     pub fn set_force_oom(&mut self, force: bool) {
         self.force_oom = force;

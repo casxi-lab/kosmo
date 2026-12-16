@@ -25,6 +25,9 @@ pub const DEFAULT_TE_TRANSFER_WINDOW_NS: u64 = 4_000_000;
 /// Default ring capacity for [`TraceRing`].
 pub const DEFAULT_TRACE_CAPACITY: usize = 256;
 
+/// Default ring capacity for [`HostPresentationRing`].
+pub const DEFAULT_HOST_PRESENTATION_CAPACITY: usize = 256;
+
 /// Output synchronization source model for deterministic host frame scheduling.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SyncSourceKind {
@@ -60,6 +63,7 @@ pub struct OutputScheduleState {
     te_window_end: Option<MonoTime>,
     next_timer_due: Option<MonoTime>,
     timer_tick_open: bool,
+    vblank_slot_consumed: bool,
     last_credit_target: u64,
     input_urgent: bool,
 }
@@ -82,6 +86,7 @@ impl OutputScheduleState {
             te_window_end: None,
             next_timer_due: None,
             timer_tick_open: false,
+            vblank_slot_consumed: false,
             last_credit_target: 0,
             input_urgent: false,
         }
@@ -137,6 +142,7 @@ impl OutputScheduleState {
     /// Handles a `DisplayEvent::Vblank` notification at `time`.
     pub fn on_vblank(&mut self, time: MonoTime) {
         self.last_sync = Some(time);
+        self.vblank_slot_consumed = false;
         if let SyncSourceKind::TeSignal { transfer_window_ns } = self.sync_source {
             self.te_window_end = Some(time.saturating_add_nanos(transfer_window_ns));
         }
@@ -200,7 +206,9 @@ impl OutputScheduleState {
                     self.next_timer_due = Some(now.saturating_add_nanos(self.period_ns));
                 }
             }
-            SyncSourceKind::Vblank => {}
+            SyncSourceKind::Vblank => {
+                self.vblank_slot_consumed = true;
+            }
         }
     }
 
@@ -209,6 +217,7 @@ impl OutputScheduleState {
         self.te_window_end = None;
         self.next_timer_due = None;
         self.timer_tick_open = false;
+        self.vblank_slot_consumed = false;
         self.input_urgent = false;
     }
 
@@ -223,6 +232,9 @@ impl OutputScheduleState {
     }
 
     /// Whether the output is eligible to latch and composite pending damage at `now`.
+    ///
+    /// `input_urgent` bypasses vblank and software-timer pacing waits, while `TeSignal`
+    /// still enforces the panel's tear-effect transfer window to prevent mid-scanout tearing.
     pub fn can_latch_at(
         &self,
         now: MonoTime,
@@ -232,18 +244,26 @@ impl OutputScheduleState {
         if has_in_flight || !has_pending_damage {
             return false;
         }
-        if !self.sync_gated || self.input_urgent {
+        if !self.sync_gated {
             return true;
         }
         match self.sync_source {
-            SyncSourceKind::Vblank => match self.next_vblank_compose_deadline() {
-                Some(deadline) => now >= deadline,
-                None => false,
-            },
+            SyncSourceKind::Vblank => {
+                if self.input_urgent {
+                    true
+                } else if self.vblank_slot_consumed {
+                    false
+                } else {
+                    self.next_vblank_compose_deadline()
+                        .is_some_and(|deadline| now >= deadline)
+                }
+            }
             SyncSourceKind::TeSignal { .. } => self
                 .te_window_end
                 .is_some_and(|window_end| now <= window_end),
-            SyncSourceKind::SoftwareTimer => self.timer_tick_open || self.next_timer_due.is_none(),
+            SyncSourceKind::SoftwareTimer => {
+                self.input_urgent || self.timer_tick_open || self.next_timer_due.is_none()
+            }
         }
     }
 
@@ -255,21 +275,21 @@ impl OutputScheduleState {
         now: MonoTime,
         has_in_flight: bool,
         has_pending_damage: bool,
-        has_paced_clients: bool,
+        has_unfilled_paced_clients: bool,
     ) -> Option<MonoTime> {
         if has_in_flight {
             return None;
         }
         match self.sync_source {
             SyncSourceKind::Vblank => {
-                if !self.sync_gated || !has_pending_damage {
+                if !self.sync_gated || !has_pending_damage || self.vblank_slot_consumed {
                     return None;
                 }
                 self.next_vblank_compose_deadline().filter(|&d| d > now)
             }
             SyncSourceKind::TeSignal { .. } => None,
             SyncSourceKind::SoftwareTimer => {
-                if !has_pending_damage && !has_paced_clients {
+                if !has_pending_damage && !has_unfilled_paced_clients {
                     return None;
                 }
                 self.next_timer_due.filter(|&d| d > now)
@@ -386,6 +406,96 @@ impl HostPresentationRecord {
     }
 }
 
+/// Bounded pre-allocated ring buffer for validated [`HostPresentationRecord`] entries.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostPresentationRing {
+    capacity: usize,
+    entries: Vec<Option<HostPresentationRecord>>,
+    write_pos: usize,
+    len: usize,
+    dropped: u64,
+}
+
+impl HostPresentationRing {
+    /// Creates a pre-allocated ring with `capacity` slots (`>= 1`).
+    pub fn new(capacity: usize) -> Self {
+        let cap = capacity.max(1);
+        Self {
+            capacity: cap,
+            entries: vec![None; cap],
+            write_pos: 0,
+            len: 0,
+            dropped: 0,
+        }
+    }
+
+    /// Maximum number of retained records.
+    pub const fn capacity(&self) -> usize {
+        self.capacity
+    }
+
+    /// Number of currently stored records (`<= capacity`).
+    pub const fn len(&self) -> usize {
+        self.len
+    }
+
+    /// Whether the ring currently holds no records.
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Number of oldest records overwritten due to ring wrap-around.
+    pub const fn dropped_count(&self) -> u64 {
+        self.dropped
+    }
+
+    /// Appends `record` without heap allocation, overwriting the oldest entry when full.
+    #[inline]
+    pub fn push(&mut self, record: HostPresentationRecord) {
+        if let Some(slot) = self.entries.get_mut(self.write_pos) {
+            *slot = Some(record);
+        }
+        self.write_pos = (self.write_pos + 1) % self.capacity;
+        if self.len == self.capacity {
+            self.dropped = self.dropped.saturating_add(1);
+        } else {
+            self.len += 1;
+        }
+    }
+
+    /// Returns stored records in chronological (FIFO) order.
+    pub fn snapshot(&self) -> Vec<HostPresentationRecord> {
+        let mut out = Vec::with_capacity(self.len);
+        let start = if self.len == self.capacity {
+            self.write_pos
+        } else {
+            0
+        };
+        for offset in 0..self.len {
+            let idx = (start + offset) % self.capacity;
+            if let Some(Some(rec)) = self.entries.get(idx) {
+                out.push(*rec);
+            }
+        }
+        out
+    }
+
+    /// Drains all stored records in chronological order while retaining pre-allocated capacity.
+    pub fn drain(&mut self) -> Vec<HostPresentationRecord> {
+        let out = self.snapshot();
+        self.entries.fill(None);
+        self.write_pos = 0;
+        self.len = 0;
+        out
+    }
+}
+
+impl Default for HostPresentationRing {
+    fn default() -> Self {
+        Self::new(DEFAULT_HOST_PRESENTATION_CAPACITY)
+    }
+}
+
 /// Identifier of one of the three display-server trace points.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum TracePointKind {
@@ -459,8 +569,10 @@ pub enum TraceOutcome {
 pub struct TraceRecord {
     /// Server trace point kind.
     pub point: TracePointKind,
-    /// Monotonic timestamp recorded at the point.
+    /// Server monotonic timestamp recorded at the point.
     pub time: MonoTime,
+    /// Driver-origin timestamp (`InputRecord.time` for `InputRoute`; completion/commit time otherwise).
+    pub driver_time: MonoTime,
     /// Correlation trace identifier propagated across input, commit, and feedback.
     pub trace: u64,
     /// Owning server session identifier.

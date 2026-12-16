@@ -291,3 +291,110 @@ fn loopback_overflow_preserves_frame_credit_last_time_and_feedback_liveness() {
     );
     assert!(!commit_closed);
 }
+
+#[test]
+fn loopback_retires_presentation_feedback_without_leaking_object_table_slots() {
+    let mut server =
+        LoopbackServer::new_session(ServerConfig::v0_v2(Epoch::new(9)), SessionRole::APPLICATION);
+    let mut objects = ObjectTable::with_session(2).unwrap();
+
+    assert!(matches!(
+        call(
+            &mut server,
+            ObjectId::SESSION,
+            Request::Hello {
+                queued_before: 0,
+                major: PROTOCOL_MAJOR,
+                session_version: 2,
+            },
+            0,
+        ),
+        Event::Welcome { .. }
+    ));
+
+    let surf = ObjectId::new(2).unwrap();
+    let view = ObjectId::new(3).unwrap();
+    assert!(matches!(
+        call(
+            &mut server,
+            ObjectId::SESSION,
+            Request::CreateSurface {
+                queued_before: 0,
+                new_id: surf,
+                version: 2,
+            },
+            0,
+        ),
+        Event::Reply {
+            status: ReplyStatus::Ok,
+            ..
+        }
+    ));
+    assert!(matches!(
+        call(
+            &mut server,
+            ObjectId::SESSION,
+            Request::CreateAppView {
+                queued_before: 0,
+                new_id: view,
+                version: 1,
+                surface: surf,
+            },
+            0,
+        ),
+        Event::Reply {
+            status: ReplyStatus::Ok,
+            ..
+        }
+    ));
+    objects
+        .insert_client(surf, InterfaceId::Surface, 2)
+        .unwrap();
+    objects
+        .insert_client(view, InterfaceId::AppView, 1)
+        .unwrap();
+    while server.pop_event().is_some() {}
+
+    // Exceed MAX_SESSION_OBJECTS by a wide margin (140 consecutive feedback cycles).
+    let cycles = (kosmo_proto::MAX_SESSION_OBJECTS + 108).max(140) as u32;
+    for i in 0..cycles {
+        let fb_id = ObjectId::new(4 + i).unwrap();
+        let seq = u64::from(i) + 1;
+        assert!(matches!(
+            call(
+                &mut server,
+                surf,
+                Request::SurfaceRequestFeedback {
+                    queued_before: 0,
+                    new_id: fb_id,
+                    version: 1,
+                    commit_seq: seq,
+                },
+                0,
+            ),
+            Event::Reply {
+                status: ReplyStatus::Ok,
+                ..
+            }
+        ));
+        objects
+            .insert_client(fb_id, InterfaceId::PresentationFeedback, 1)
+            .unwrap();
+        assert!(server.emit_presentation_presented(fb_id, seq, seq * 1_000_000, seq));
+        let mut saw = false;
+        while let Some(raw) = server.pop_event() {
+            let dec = decode_event(&raw, &objects).expect("decode presented");
+            if dec.object == fb_id
+                && matches!(
+                    dec.event,
+                    Event::PresentationPresented { commit_seq, .. } if commit_seq == seq
+                )
+            {
+                saw = true;
+                objects.remove(fb_id);
+            }
+        }
+        assert!(saw, "cycle {seq} must receive Presented");
+        assert!(!server.is_closed());
+    }
+}
