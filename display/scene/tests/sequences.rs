@@ -87,13 +87,20 @@ impl Numbers {
         }
     }
 
-    /// A rectangle for `output`: mostly one inside it, sometimes one that
-    /// is empty or reaches beyond its edges.
+    /// A rectangle for `output`: mostly one inside it (often avoiding a top
+    /// reserved strip), sometimes one that is empty or reaches beyond its edges.
     fn rect(&mut self, tree: &ViewTree, output: OutputKey) -> Rect {
         match tree.output_size(output) {
-            Some(size) if self.chance(70) => {
+            Some(size) if self.chance(80) => {
                 let (width, height) = (u64::from(size.width), u64::from(size.height));
-                let (x, y) = (self.below(width), self.below(height));
+                let min_y = match tree.reserved_area(output) {
+                    Some(res) if res.y == 0 && res.bottom() < height && self.chance(65) => {
+                        res.bottom()
+                    }
+                    _ => 0,
+                };
+                let x = self.below(width);
+                let y = min_y + self.below(height - min_y);
                 let (w, h) = (1 + self.below(width - x), 1 + self.below(height - y));
                 Rect::new(x as u32, y as u32, w as u32, h as u32)
             }
@@ -107,15 +114,112 @@ impl Numbers {
     }
 }
 
-/// The next input for `tree`: covers every Input variant and reaches every
-/// Rejection variant.
+/// Returns live placed views that currently have at least one placed descendant popup.
+fn parents_with_placed_popups(tree: &ViewTree) -> Vec<ViewKey> {
+    let mut parents = Vec::new();
+    for output in tree.outputs() {
+        if let Some(overlay) = tree.stacking_order(output, Layer::Overlay) {
+            for &vk in overlay {
+                if let Some(parent) = tree.parent(vk)
+                    && !parents.contains(&parent)
+                {
+                    parents.push(parent);
+                }
+            }
+        }
+    }
+    parents
+}
+
+/// Generates a rect inside `bounds`.
+fn rect_inside(numbers: &mut Numbers, bounds: Rect) -> Rect {
+    let bw = u64::from(bounds.width);
+    let bh = u64::from(bounds.height);
+    let dx = numbers.below(bw) as u32;
+    let dy = numbers.below(bh) as u32;
+    let rw = (1 + numbers.below(bw - u64::from(dx))) as u32;
+    let rh = (1 + numbers.below(bh - u64::from(dy))) as u32;
+    Rect::new(bounds.x + dx, bounds.y + dy, rw, rh)
+}
+
+/// Generates a submenu rect targeting valid edge-touching inside `root`,
+/// touching `parent` while extending beyond `root`, or inside `root` while
+/// detached from `parent`.
+fn submenu_candidate(numbers: &mut Numbers, parent: Rect, root: Rect, out_size: Size) -> Rect {
+    match numbers.below(4) {
+        // Mode 0: valid submenu touching parent inside root (when space exists).
+        0 => {
+            if parent.right() < root.right() {
+                let max_w = (root.right() - parent.right()) as u32;
+                let w = (1 + numbers.below(u64::from(max_w))) as u32;
+                Rect::new(
+                    parent.right() as u32,
+                    parent.y,
+                    w,
+                    parent.height.clamp(1, 2),
+                )
+            } else if parent.x > root.x {
+                let max_w = parent.x - root.x;
+                let w = (1 + numbers.below(u64::from(max_w))) as u32;
+                Rect::new(parent.x - w, parent.y, w, parent.height.clamp(1, 2))
+            } else if parent.bottom() < root.bottom() {
+                let max_h = (root.bottom() - parent.bottom()) as u32;
+                let h = (1 + numbers.below(u64::from(max_h))) as u32;
+                Rect::new(
+                    parent.x,
+                    parent.bottom() as u32,
+                    parent.width.clamp(1, 2),
+                    h,
+                )
+            } else {
+                rect_inside(numbers, parent)
+            }
+        }
+        // Mode 1: touches parent AND fits output, but extends 1 px outside root
+        // (exercises the root-bounds half of submenu validation).
+        1 => {
+            if root.right() < u64::from(out_size.width) {
+                let x = (parent.right().saturating_sub(1)) as u32;
+                let w = ((root.right() + 1).saturating_sub(u64::from(x))).max(1) as u32;
+                Rect::new(x, parent.y, w, 1)
+            } else if root.bottom() < u64::from(out_size.height) {
+                let y = (parent.bottom().saturating_sub(1)) as u32;
+                let h = ((root.bottom() + 1).saturating_sub(u64::from(y))).max(1) as u32;
+                Rect::new(parent.x, y, 1, h)
+            } else {
+                Rect::new(parent.x, parent.y, 1, 1)
+            }
+        }
+        // Mode 2: lies strictly inside root, but detached from parent by >= 1 px
+        // (exercises the parent-touch half of submenu validation).
+        2 => {
+            let rx = (root.right() - 1) as u32;
+            let by = (root.bottom() - 1) as u32;
+            let corners = [
+                Rect::new(root.x, root.y, 1, 1),
+                Rect::new(rx, root.y, 1, 1),
+                Rect::new(root.x, by, 1, 1),
+                Rect::new(rx, by, 1, 1),
+            ];
+            corners
+                .into_iter()
+                .find(|cand| !cand.touches_or_intersects(parent))
+                .unwrap_or_else(|| rect_inside(numbers, root))
+        }
+        _ => rect_inside(numbers, parent),
+    }
+}
+
+/// The next input for `tree`: covers every Input variant, reaches every
+/// Rejection variant, and exercises parent-move/hide popup cascades and
+/// depth >= 2 submenu boundaries.
 fn input(
     numbers: &mut Numbers,
     tree: &ViewTree,
     next_key: &mut u64,
     next_output: &mut u64,
 ) -> Input {
-    match numbers.below(40) {
+    match numbers.below(42) {
         0..=5 => {
             let view = if numbers.chance(80) {
                 *next_key += 1;
@@ -141,9 +245,9 @@ fn input(
             } else {
                 numbers.view(*next_key)
             };
-            // Bias 45% toward the deepest live popup so generated sequences
-            // naturally exercise deep nesting and PopupDepthExceeded.
-            let deepest_popup = (0..=*next_key)
+            // Bias toward placed popups (for depth >= 2 chains & PopupDepthExceeded)
+            // and placed roots so nested popups are frequently reachable.
+            let deepest_popup = (1..=*next_key)
                 .filter_map(|raw| {
                     let vk = ViewKey::new(raw);
                     let v = tree.view(vk)?;
@@ -156,17 +260,35 @@ fn input(
                             d += 1;
                             cur = p;
                         }
-                        (d, vk)
+                        (d, usize::from(v.placement.is_some()), vk)
                     })
                 })
-                .max_by_key(|&(d, _)| d)
-                .map(|(_, vk)| vk);
+                .max_by_key(|&(d, placed, _)| (d, placed))
+                .map(|(_, _, vk)| vk);
+            let mut placed_roots = Vec::new();
+            for out in tree.outputs() {
+                for layer in [
+                    Layer::Background,
+                    Layer::Application,
+                    Layer::Shell,
+                    Layer::Overlay,
+                ] {
+                    if let Some(order) = tree.stacking_order(out, layer) {
+                        for &vk in order {
+                            if tree.parent(vk).is_none() {
+                                placed_roots.push(vk);
+                            }
+                        }
+                    }
+                }
+            }
             let parent = match deepest_popup {
-                Some(deep) if numbers.chance(45) => deep,
+                Some(deep) if numbers.chance(60) => deep,
+                _ if !placed_roots.is_empty() && numbers.chance(55) => numbers.pick(&placed_roots),
                 _ => numbers.view(*next_key),
             };
             let session = match tree.view(parent) {
-                Some(known) if numbers.chance(75) => known.session,
+                Some(known) if numbers.chance(80) => known.session,
                 _ => SessionKey::new(numbers.below(SESSIONS)),
             };
             Input::RegisterPopup {
@@ -175,15 +297,120 @@ fn input(
                 parent,
             }
         }
-        12..=22 => {
-            let view = numbers.view(*next_key);
+        12..=24 => {
+            // Bias 1: move, shrink, or switch output on a parent that currently
+            // has placed descendant popups to exercise Place cascade-unplace.
+            let active_parents = parents_with_placed_popups(tree);
+            if !active_parents.is_empty() && numbers.chance(25) {
+                let parent = numbers.pick(&active_parents);
+                if let Some(pv) = tree.view(parent)
+                    && let Some(pl) = pv.placement
+                {
+                    let live: Vec<OutputKey> = tree.outputs().collect();
+                    let (target_out, rect) = if live.len() > 1 && numbers.chance(35) {
+                        let other = live
+                            .iter()
+                            .copied()
+                            .find(|&o| o != pl.output)
+                            .unwrap_or(pl.output);
+                        let sz = tree.output_size(other).unwrap_or(Size::new(8, 6));
+                        let safe_y = tree.reserved_area(other).map_or(0, |r| {
+                            if r.y == 0 && r.bottom() < u64::from(sz.height) {
+                                r.bottom() as u32
+                            } else {
+                                0
+                            }
+                        });
+                        let h = sz.height.saturating_sub(safe_y).max(1);
+                        (
+                            other,
+                            Rect::new(0, safe_y, sz.width.clamp(1, 6), h.clamp(1, 4)),
+                        )
+                    } else {
+                        // Shrink to 1x1 so placed child popups become out-of-bounds.
+                        (pl.output, Rect::new(pl.rect.x, pl.rect.y, 1, 1))
+                    };
+                    return Input::Place {
+                        view: parent,
+                        output: target_out,
+                        layer: pl.layer,
+                        rect,
+                    };
+                }
+            }
+
+            // Bias 2: pick an unplaced popup whose parent is placed & visible
+            // so direct popups and depth >= 2 submenus are frequently placed
+            // and tested against both bounds clauses.
+            let scan_start = next_key.saturating_sub(24).max(1);
+            let ready_popups: Vec<ViewKey> = (scan_start..=*next_key)
+                .map(ViewKey::new)
+                .filter(|&vk| {
+                    tree.view(vk)
+                        .is_some_and(|v| v.kind == ViewKind::Popup && v.placement.is_none())
+                        && tree.parent(vk).is_some_and(|p| {
+                            tree.view(p).is_some_and(|pv| pv.placement.is_some())
+                                && tree.is_visible(p) == Some(true)
+                        })
+                })
+                .collect();
+            if !ready_popups.is_empty() && numbers.chance(40) {
+                let vk = numbers.pick(&ready_popups);
+                if let Some(parent) = tree.parent(vk)
+                    && let Some(ppl) = tree.view(parent).and_then(|v| v.placement)
+                {
+                    // Still exercise cross-output ParentOutputMismatch 15% of the time.
+                    if numbers.chance(15)
+                        && let Some(other_out) = tree.outputs().find(|&o| o != ppl.output)
+                    {
+                        return Input::Place {
+                            view: vk,
+                            output: other_out,
+                            layer: Layer::Overlay,
+                            rect: Rect::new(0, 2, 2, 2),
+                        };
+                    }
+                    let (depth, root) = popup_depth_and_root(tree, vk).unwrap_or((1, parent));
+                    let out_size = tree.output_size(ppl.output).unwrap_or(Size::new(16, 12));
+                    let rect = if depth >= 2
+                        && let Some(rpl) = tree.view(root).and_then(|v| v.placement)
+                    {
+                        submenu_candidate(numbers, ppl.rect, rpl.rect, out_size)
+                    } else if numbers.chance(75) {
+                        rect_inside(numbers, ppl.rect)
+                    } else {
+                        numbers.rect(tree, ppl.output)
+                    };
+                    return Input::Place {
+                        view: vk,
+                        output: ppl.output,
+                        layer: Layer::Overlay,
+                        rect,
+                    };
+                }
+            }
+
+            let view = if numbers.chance(55) {
+                let live_start = next_key.saturating_sub(24).max(1);
+                let live: Vec<ViewKey> = (live_start..=*next_key)
+                    .map(ViewKey::new)
+                    .filter(|&vk| tree.view(vk).is_some())
+                    .collect();
+                if live.is_empty() {
+                    numbers.view(*next_key)
+                } else {
+                    numbers.pick(&live)
+                }
+            } else {
+                numbers.view(*next_key)
+            };
             let known = tree.view(view);
             let output = match (known.and_then(|_| tree.parent(view)), numbers.below(10)) {
-                (Some(parent), 0..=4) => tree
+                (Some(parent), 0..=5) => tree
                     .view(parent)
                     .and_then(|v| v.placement.map(|p| p.output))
                     .unwrap_or_else(|| numbers.output(tree, *next_output)),
-                (Some(parent), 5..=6) => {
+                (Some(parent), 6..=7) => {
                     let parent_out = tree
                         .view(parent)
                         .and_then(|v| v.placement.map(|p| p.output));
@@ -194,7 +421,7 @@ fn input(
                 _ => numbers.output(tree, *next_output),
             };
             let layer = match known {
-                Some(v) if numbers.chance(75) => match v.kind {
+                Some(v) if numbers.chance(80) => match v.kind {
                     ViewKind::Application => Layer::Application,
                     ViewKind::Shell => {
                         numbers.pick(&[Layer::Background, Layer::Shell, Layer::Overlay])
@@ -210,19 +437,13 @@ fn input(
                             .view(parent)
                             .and_then(|p| p.placement.map(|pl| pl.output))
                             == Some(output)
-                        && numbers.chance(60) =>
+                        && numbers.chance(70) =>
                 {
                     if let Some(parent_rect) = tree
                         .view(parent)
                         .and_then(|p| p.placement.map(|pl| pl.rect))
                     {
-                        let pw = u64::from(parent_rect.width);
-                        let ph = u64::from(parent_rect.height);
-                        let dx = numbers.below(pw) as u32;
-                        let dy = numbers.below(ph) as u32;
-                        let rw = (1 + numbers.below(pw - u64::from(dx))) as u32;
-                        let rh = (1 + numbers.below(ph - u64::from(dy))) as u32;
-                        Rect::new(parent_rect.x + dx, parent_rect.y + dy, rw, rh)
+                        rect_inside(numbers, parent_rect)
                     } else {
                         numbers.rect(tree, output)
                     }
@@ -236,15 +457,76 @@ fn input(
                 rect,
             }
         }
-        23..=25 => Input::SetShellLayer {
-            view: numbers.view(*next_key),
-            layer: numbers.pick(&Layer::ALL),
-        },
-        26..=28 => Input::SetVisible {
-            view: numbers.view(*next_key),
-            visible: numbers.chance(50),
-        },
-        29..=31 => {
+        25..=27 => {
+            let mut placed_shells = Vec::new();
+            for out in tree.outputs() {
+                for layer in [Layer::Background, Layer::Shell, Layer::Overlay] {
+                    if let Some(order) = tree.stacking_order(out, layer) {
+                        for &vk in order {
+                            if tree.view(vk).is_some_and(|v| v.kind == ViewKind::Shell) {
+                                placed_shells.push(vk);
+                            }
+                        }
+                    }
+                }
+            }
+            if !placed_shells.is_empty() && numbers.chance(60) {
+                let layer = if numbers.chance(70) {
+                    numbers.pick(&[Layer::Background, Layer::Shell, Layer::Overlay])
+                } else {
+                    numbers.pick(&Layer::ALL)
+                };
+                Input::SetShellLayer {
+                    view: numbers.pick(&placed_shells),
+                    layer,
+                }
+            } else {
+                Input::SetShellLayer {
+                    view: numbers.view(*next_key),
+                    layer: numbers.pick(&Layer::ALL),
+                }
+            }
+        }
+        28..=30 => {
+            // Bias hiding a visible Shell view that currently has placed popups
+            // to exercise SetVisible(false) cascade-unplace.
+            let shell_parents: Vec<ViewKey> = parents_with_placed_popups(tree)
+                .into_iter()
+                .filter(|&vk| {
+                    tree.view(vk).is_some_and(|v| v.kind == ViewKind::Shell)
+                        && tree.is_visible(vk) == Some(true)
+                })
+                .collect();
+            if !shell_parents.is_empty() && numbers.chance(60) {
+                Input::SetVisible {
+                    view: numbers.pick(&shell_parents),
+                    visible: false,
+                }
+            } else {
+                let mut shells = Vec::new();
+                for out in tree.outputs() {
+                    for layer in [Layer::Background, Layer::Shell, Layer::Overlay] {
+                        if let Some(order) = tree.stacking_order(out, layer) {
+                            for &vk in order {
+                                if tree.view(vk).is_some_and(|v| v.kind == ViewKind::Shell) {
+                                    shells.push(vk);
+                                }
+                            }
+                        }
+                    }
+                }
+                let view = if !shells.is_empty() && numbers.chance(55) {
+                    numbers.pick(&shells)
+                } else {
+                    numbers.view(*next_key)
+                };
+                Input::SetVisible {
+                    view,
+                    visible: numbers.chance(50),
+                }
+            }
+        }
+        31..=33 => {
             let output = numbers.output(tree, *next_output);
             let layer = numbers.pick(&Layer::ALL);
             let mut order: Vec<ViewKey> = tree
@@ -269,7 +551,7 @@ fn input(
                 order,
             }
         }
-        32..=33 => {
+        34..=35 => {
             let output = numbers.output(tree, *next_output);
             let rect = if numbers.chance(20) {
                 None
@@ -278,7 +560,7 @@ fn input(
             };
             Input::SetReservedArea { output, rect }
         }
-        34..=35 => {
+        36..=37 => {
             let output = if numbers.chance(70) {
                 *next_output += 1;
                 OutputKey::new(*next_output)
@@ -306,7 +588,7 @@ fn input(
                 reserved,
             }
         }
-        36..=37 => {
+        38..=39 => {
             let output = numbers.output(tree, *next_output);
             let migrate_to = if numbers.chance(50) {
                 None
@@ -315,7 +597,7 @@ fn input(
             };
             Input::RemoveOutput { output, migrate_to }
         }
-        38 => Input::Destroy {
+        40 => Input::Destroy {
             view: numbers.view(*next_key),
         },
         _ => Input::CloseSession {
@@ -439,15 +721,22 @@ fn check_rules(tree: &ViewTree) -> Checked {
             let order = tree
                 .stacking_order(output, layer)
                 .ok_or_else(|| format!("missing order for {output:?} {layer:?}"))?;
-            let visible_in_order: Vec<ViewKey> = order
+            let visible_in_order: Vec<(ViewKey, Layer, Rect)> = order
                 .iter()
                 .copied()
                 .filter(|view| tree.is_visible(*view) == Some(true))
-                .collect();
-            let in_scene: Vec<ViewKey> = scene
+                .map(|view| {
+                    let placement = tree
+                        .view(view)
+                        .and_then(|v| v.placement)
+                        .ok_or_else(|| format!("visible view {view:?} missing placement"))?;
+                    Ok((view, placement.layer, placement.rect))
+                })
+                .collect::<Checked<_>>()?;
+            let in_scene: Vec<(ViewKey, Layer, Rect)> = scene
                 .iter()
                 .filter(|placed| placed.layer == layer)
-                .map(|placed| placed.view)
+                .map(|placed| (placed.view, placed.layer, placed.rect))
                 .collect();
             if visible_in_order != in_scene {
                 return Err(format!(
@@ -620,17 +909,76 @@ fn every_rejection_of_a_generated_sequence_leaves_the_tree_as_it_was() -> Checke
             Rejection::InvalidMigrationTarget,
         ])
     );
-    assert!(accepted > STEPS * SEEDS.count() / 5, "{accepted} accepted");
+    assert!(accepted > STEPS * SEEDS.count() / 3, "{accepted} accepted");
     Ok(())
+}
+
+fn count_placed_popups(tree: &ViewTree) -> usize {
+    tree.outputs()
+        .filter_map(|out| tree.stacking_order(out, Layer::Overlay))
+        .flat_map(|order| order.iter())
+        .filter(|&&vk| tree.parent(vk).is_some())
+        .count()
 }
 
 #[test]
 fn the_rules_of_the_tree_hold_after_every_step_of_a_generated_sequence() -> Checked {
-    let mut most = 0;
+    let mut most = 0_usize;
+    let mut accepted_popups = 0_usize;
+    let mut accepted_submenus = 0_usize;
+    let mut submenu_bounds_rejections_root_half = 0_usize;
+    let mut submenu_bounds_rejections_parent_half = 0_usize;
+    let mut parent_move_cascades = 0_usize;
+    let mut parent_hide_cascades = 0_usize;
     for seed in SEEDS {
-        run(seed, |_, input, outcome, after| {
+        run(seed, |before, input, outcome, after| {
             if let Err(broken) = check_rules(after) {
                 panic!("seed {seed}: after {input:?} gave {outcome:?}: {broken}");
+            }
+            let before_popups = count_placed_popups(before);
+            let after_popups = count_placed_popups(after);
+            match (input, outcome) {
+                (Input::Place { view, .. }, Outcome::Accepted) => {
+                    if before
+                        .view(*view)
+                        .is_some_and(|v| v.kind == ViewKind::Popup)
+                    {
+                        accepted_popups += 1;
+                        if popup_depth_and_root(after, *view).is_ok_and(|(d, _)| d >= 2) {
+                            accepted_submenus += 1;
+                        }
+                    } else if after_popups < before_popups {
+                        parent_move_cascades += 1;
+                    }
+                }
+                (
+                    Input::Place { view, rect, .. },
+                    Outcome::Rejected(Rejection::OutsideParentBounds),
+                ) => {
+                    if before
+                        .view(*view)
+                        .is_some_and(|v| v.kind == ViewKind::Popup)
+                        && let Ok((d, root_key)) = popup_depth_and_root(before, *view)
+                        && d >= 2
+                        && let Some(parent_key) = before.parent(*view)
+                        && let Some(ppl) = before.view(parent_key).and_then(|v| v.placement)
+                        && let Some(rpl) = before.view(root_key).and_then(|v| v.placement)
+                    {
+                        let inside_root = rect.lies_inside_rect(rpl.rect);
+                        let touches_parent = rect.touches_or_intersects(ppl.rect);
+                        if !inside_root && touches_parent {
+                            submenu_bounds_rejections_root_half += 1;
+                        } else if inside_root && !touches_parent {
+                            submenu_bounds_rejections_parent_half += 1;
+                        }
+                    }
+                }
+                (Input::SetVisible { visible: false, .. }, Outcome::Accepted)
+                    if after_popups < before_popups =>
+                {
+                    parent_hide_cascades += 1;
+                }
+                _ => {}
             }
             for output in after.outputs() {
                 most = most.max(after.scene(output).count());
@@ -638,6 +986,24 @@ fn the_rules_of_the_tree_hold_after_every_step_of_a_generated_sequence() -> Chec
         })?;
     }
     assert!(most >= 4, "at most {most} views in a scene");
+    assert!(accepted_popups > 0, "no accepted popup placements");
+    assert!(accepted_submenus > 0, "no accepted submenu placements");
+    assert!(
+        submenu_bounds_rejections_root_half > 0,
+        "no depth >= 2 submenu root-bounds half rejections"
+    );
+    assert!(
+        submenu_bounds_rejections_parent_half > 0,
+        "no depth >= 2 submenu parent-touch half rejections"
+    );
+    assert!(
+        parent_move_cascades > 0,
+        "no parent-move popup cascade unplaces"
+    );
+    assert!(
+        parent_hide_cascades > 0,
+        "no parent-hide popup cascade unplaces"
+    );
     Ok(())
 }
 

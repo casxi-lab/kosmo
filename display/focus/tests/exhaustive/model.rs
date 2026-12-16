@@ -3,14 +3,15 @@
 //! stack's architecture state, not from the core's code. The test steps it
 //! in lockstep with the core and compares what each step shows.
 //!
-//! The view `v<i>` belongs to the session `s<i>`. The model has no
-//! registration: the scope's sessions and views exist from the start, and
-//! sessions close and views go only through the actions.
+//! The view `v<i>` belongs to the session `s<i>`, and popup `p0` belongs
+//! to `s0` with parent `v0`. The model has no registration: the scope's
+//! sessions and views exist from the start, and sessions close and views go
+//! only through the actions.
 
 use std::collections::BTreeSet;
 
 use crate::record::{Act, Edge, Event, Observed, Seen, Stamped, Usage};
-use crate::{Action, Checked, Reserved, Root, SESSIONS, carried};
+use crate::{Action, Checked, POPUP_PARENT, POPUP_VIEW, Reserved, Root, SESSIONS, VIEWS, carried};
 
 /// Why the holder changes, which decides whether the change may use the
 /// generation `u64::MAX`.
@@ -18,7 +19,8 @@ use crate::{Action, Checked, Reserved, Root, SESSIONS, carried};
 enum Cause {
     /// The holder's view went or its session closed.
     Disappearance,
-    /// A decision of the window policy or a request.
+    /// A decision of the window policy, a request, or a privileged shell
+    /// transfer.
     Decision,
 }
 
@@ -33,8 +35,8 @@ pub struct Model {
     /// The indices of the ordinary keys that the holder has pressed. The
     /// keys' usages ascend with their indices.
     pressed: BTreeSet<usize>,
-    /// Whether each view is live.
-    live: [bool; SESSIONS],
+    /// Whether each view is live (`v0`, `v1`, `p0`).
+    live: [bool; VIEWS],
     /// Whether each session is open.
     open: [bool; SESSIONS],
     /// The index of the foreground session.
@@ -50,7 +52,7 @@ impl Model {
             holder: None,
             generation: root.generation,
             pressed: BTreeSet::new(),
-            live: [true; SESSIONS],
+            live: [true; VIEWS],
             open: [true; SESSIONS],
             foreground: None,
         }
@@ -75,7 +77,16 @@ impl Model {
 
     /// The session that owns the view `view`.
     fn owner(view: usize) -> usize {
-        view
+        if view == POPUP_VIEW {
+            POPUP_PARENT
+        } else {
+            view
+        }
+    }
+
+    /// The immediate parent of a popup view, or `None` for non-popup views.
+    fn parent(view: usize) -> Option<usize> {
+        (view == POPUP_VIEW).then_some(POPUP_PARENT)
     }
 
     /// Steps the model with `action` and gives what the step shows. An
@@ -126,18 +137,56 @@ impl Model {
                 }
                 self.change(Some(view), Cause::Decision)
             }
-            // A view that goes takes focus with it when it holds focus: the
-            // holder becomes none, which always takes place.
+            // A privileged shell transfer checks generation, target liveness
+            // and holder distinctness without requiring a focused requester.
+            Action::ShellTransfer { view, generation } => {
+                if carried(generation, self.generation) != self.generation {
+                    return Ok(Seen::Rejected("generation-not-current"));
+                }
+                if !self.live[view] {
+                    return Ok(Seen::Rejected("unknown-view"));
+                }
+                if self.holder == Some(view) {
+                    return Ok(Seen::Rejected("target-is-holder"));
+                }
+                self.change(Some(view), Cause::Decision)
+            }
+            // Destroying a view removes it and any descendant popup views.
+            // If the holder disappears and is a popup with a surviving
+            // ancestor, focus returns to that ancestor in the same step
+            // unless the new generation would reach `u64::MAX`.
             Action::Destroy(view) => {
                 if !self.live[view] {
                     return Ok(Seen::Rejected("unknown-view"));
                 }
-                let seen = if self.holder == Some(view) {
-                    self.change(None, Cause::Disappearance)?
+                let mut removed = [false; VIEWS];
+                removed[view] = true;
+                for candidate in 0..VIEWS {
+                    if self.live[candidate]
+                        && Model::parent(candidate).is_some_and(|parent| removed[parent])
+                    {
+                        removed[candidate] = true;
+                    }
+                }
+                let seen = if let Some(holder) = self.holder
+                    && removed[holder]
+                {
+                    let restored = Model::parent(holder)
+                        .filter(|parent| self.live[*parent] && !removed[*parent]);
+                    let target = if self.generation.checked_add(1) == Some(u64::MAX) {
+                        None
+                    } else {
+                        restored
+                    };
+                    self.change(target, Cause::Disappearance)?
                 } else {
                     Seen::Accepted(Vec::new())
                 };
-                self.live[view] = false;
+                for (index, gone) in removed.into_iter().enumerate() {
+                    if gone {
+                        self.live[index] = false;
+                    }
+                }
                 Ok(seen)
             }
             // A session that closes takes its view with it, and focus when
