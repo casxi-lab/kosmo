@@ -488,12 +488,9 @@ pub fn report(
     println!("font assets: {count} fonts in {dir}");
     facts.push(("fonts".to_string(), count.to_string()));
     if check_trusted {
-        let trusted_count = trusted_assets::check(tree, &mut problems);
-        println!(
-            "trusted assets: {trusted_count} assets in {}",
-            trusted_assets::DIR
-        );
-        facts.push(("trusted_assets".to_string(), trusted_count.to_string()));
+        let count = trusted_assets::check(tree, &mut problems);
+        println!("trusted assets: {count} assets in {}", trusted_assets::DIR);
+        facts.push(("trusted_assets".to_string(), count.to_string()));
     }
     let lines = problems.lines();
     if lines.is_empty() {
