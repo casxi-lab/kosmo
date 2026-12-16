@@ -448,44 +448,118 @@ requester.
 
 ## Focus
 
-Each surface has one region. The focused control that the view marks is the
-region's root or a control below it; a view that marks it outside the region
-is rejected with `RebuildError::FocusOutsideRegion`. The region's root learns
-of focus only from the focus changes that arrive while it exists: one before
-the first view tree has been applied reaches no control, and a region's root
-that a later view creates is not told that its surface already holds focus.
+Each surface maintains its own focus state in the runtime's `FocusTable` and
+may attach a `FocusTree` and `FocusManager` via `Runtime::attach_focus_nav`
+(while unattached surfaces keep the single-region view focus model where a
+view's `focused()` control must stay inside its `region()` or fail with
+`RebuildError::FocusOutsideRegion`).
 
-For each surface the runtime records the stamp, the epoch and focus
-generation, of its latest `Event::FocusIn`, whether it holds focus, and its
-monotonic, non-wrapping region focus generation `RegionGen` (starting at
-`RegionGen::INITIAL`, `0`). The effective triple returned by
-`Runtime::effective_focus` combines `(Epoch, FocusGen, RegionGen)`,
-`Event::FocusOut` with the current stamp ends the holding (a focus
-out with another stamp is ignored), and `Event::SurfaceLost { surface,
-new_epoch }` clears the surface's focus and records `new_epoch` so keys from
-older epochs are dropped. `Context::advance_region_focus()` increments the
-associated surface's `RegionGen` by 1 (returning `false` at `u64::MAX` without
-wrapping or when no associated surface exists); every buffered key event taken
-at the start of a round carries the `RegionGen` current at round entry, so
-advancing region focus during a round causes all remaining buffered key events
-for that surface in the same round to be dropped as
-`Dropped::RegionGeneration`. A key event is checked once, in one place, before
-dispatch, and is dropped with its reason when:
+For each surface the runtime records the window-level `Stamp` (`Epoch` and
+`FocusGen`) of its latest `Event::FocusIn`, whether it holds focus (enforcing
+single-focus-holder semantics across surfaces), its monotonic, non-wrapping
+intra-surface `RegionGen` (starting at `RegionGen::INITIAL`, `0`, refusing to
+wrap past `u64::MAX`), its optional parent surface for focus return, its
+currently held keys, and keys synthetically released on focus departure.
+`EffectiveGen` and `Runtime::effective_gen` / `Runtime::effective_focus`
+synthesize `(Epoch, FocusGen, RegionGen)` from window and region focus:
+
+- `Event::FocusIn` grants focus to the surface, revokes any previously focused
+  surface, and clears the departed surface's held keys via synthetic release
+  (recording them as suppressed until a fresh `Press` arrives so trailing
+  repeats, long-presses, or orphan releases are dropped).
+- `Event::FocusOut` with the current stamp ends the holding and clears held
+  keys; a focus out with another stamp is ignored.
+- `Event::SurfaceLost { surface, new_epoch }` clears the surface's focus, held
+  keys, layouts, drawn state, and pushed accessibility state while recording
+  `new_epoch` so keys from older epochs drop as `epoch`.
+- `Event::SurfaceClosed { surface }` clears the closed surface from the focus
+  table, held keys, attached navigation state, `layouts`, `drawn`, and `pushed`
+  accessibility state, reparents any children targeting it to its own parent,
+  and when it held focus returns focus to the nearest surviving ancestor
+  surface along the parent chain (advancing that ancestor's `RegionGen` and
+  clearing its held keys).
+- `Context::advance_region_focus()` and region-crossing navigation or page
+  switches increment the surface's `RegionGen` by 1 (returning `false` or
+  `FocusError::GenerationExhausted` at `u64::MAX` without wrapping) and clear
+  held keys. Every buffered key event taken at the start of a round carries the
+  `RegionGen` current at round entry, so advancing region focus during a round
+  drops all remaining buffered key events for that surface in the same round as
+  `region-generation`.
+
+A key event is checked once, in one place, before dispatch, and is dropped with
+its reason when:
 
 | Reason in the record | When |
 | --- | --- |
 | `epoch` | its epoch differs from the epoch of the surface's latest focus in or surface loss |
 | `generation` | its focus generation differs from that of the latest focus in |
-| `region-generation` | its region focus generation differs from the surface's current `RegionGen` |
-| `no-focus` | its surface does not hold focus |
+| `region-generation` | its region focus generation differs from the surface's current `RegionGen`, or the event is a suppressed trailing repeat/long-press/release after synthetic release |
+| `no-focus` | its surface does not hold focus (including after `SurfaceClosed`) |
 
-So a key of an earlier epoch, focus generation or region focus generation never
-reaches the new view or region. `Runtime::counts` gives the number of drops for
-each reason (`dropped_epoch`, `dropped_generation`,
-`dropped_region_generation`, `dropped_no_focus`), `Runtime::focus` gives the
-recorded stamp of a surface and whether it holds focus, and
-`Runtime::region_gen` and `Runtime::effective_focus` expose the current region
-generation and combined stamp.
+`Runtime::counts` gives the number of drops for each reason (`dropped_epoch`,
+`dropped_generation`, `dropped_region_generation`, `dropped_no_focus`),
+`Runtime::focus` gives the recorded stamp and hold state, `Runtime::region_gen`,
+`Runtime::effective_focus`, and `Runtime::effective_gen` expose the current
+effective generation, `Runtime::held_keys` lists the sorted held keys,
+`Runtime::suppressed_keys` lists the sorted keys currently suppressed after
+synthetic release, and `Runtime::close_surface` clears a closed surface from
+the runtime and queues its `surface-closed`/`focus-returned` record entries
+and region `Control::focus(false/true)` notifications for the next round
+through the same path as `Event::SurfaceClosed`.
+
+### Focus navigation, scopes, and multi-surface coordination
+
+When a `FocusTree` and `FocusManager` are attached to a surface through
+`Runtime::attach_focus_nav`, `Runtime` and `FocusManager` share the single
+`FocusTable` `RegionGen` source of truth:
+
+- **Tree preorder and Tab order**: `FocusTree` enforces true tree preorder on
+  `push` (rejecting out-of-preorder or duplicate widgets with
+  `FocusError::InvalidTreeOrder`) and exposes read-only node identities. Tab
+  traversal (`FocusTree::tab_order`, `tab_next`, `tab_prev`) visits focusable,
+  visible, enabled controls in the active `(PageId, ScopeId)`, ordering
+  explicit `tab_index` ascending (including `Some(0)`) before implicit preorder
+  and breaking ties by tree preorder with zero hash containers. Each scope
+  configures a `NavPolicy` (`TabOrder`, `Spatial`, or `Custom`) and a
+  `ScopeWrap` (`Wrap` for modal dialogs and popups, or `Clamp`).
+- **Four-way spatial navigation**: `spatial_navigate` computes `Up`, `Down`,
+  `Left`, and `Right` candidates on a `LayoutResult` using pure-integer `Fx` /
+  `i128` geometry (applying ancestor scroll offsets and viewport clipping,
+  skipping zero-area and scrolled-out candidates, preferring perpendicular-axis
+  overlap, then smallest primary-axis gap, then smallest perpendicular center
+  distance, then tree preorder). Unhandled `FOCUS_*` commands run default
+  framework navigation before bubbling to `App::command`, and bubble outward
+  when no candidate exists or the scope uses `NavPolicy::Custom`.
+- **Page focus restoration and permission-filtered focus chains**:
+  `FocusManager::switch_page` / `Runtime::switch_page` saves `(RegionId, Key)`
+  per `PageId`, restores the exact saved control when returning to a page, and
+  falls back deterministically to the region's default or first valid control
+  if the saved control was removed, hidden, or disabled. `check_focus_transfer`
+  enforces subtree authority (only the active requester's subtree, an ancestor
+  reclaiming focus, or the current holder handing off to a descendant or direct
+  ancestor may transfer focus; unauthorized transfers return
+  `FocusError::PermissionDenied` without changing focus or `RegionGen`).
+  `filter_focus_chain` restricts command dispatch to the active page, active
+  scope, and optional `permitted_root` so background pages never receive input.
+- **Multi-surface manager**: `SurfaceManager` coordinates `Main`, `Popup`,
+  `Dialog`, and `Overlay` surfaces in `kosmo-ui` (without adding methods to
+  `kosmo-platform`). It positions popups relative to parent anchor rectangles
+  (flipping above when overflowing below and clamping to output bounds),
+  centers dialogs, clamps overlays on open and on output resize, cascades
+  parent closure deepest-first to descendants (`SurfaceManager::destroy_surface(&mut platform, &mut runtime, id)`
+  destroys each surface on `platform` before removing it and calling
+  `Runtime::close_surface`), and exposes stacking-order
+  queries (`stacking_order`, `is_above`) guaranteeing that system `Overlay`
+  surfaces always stack above application `Dialog` surfaces and rejecting any
+  `Dialog` parented under an `Overlay` or its descendant with
+  `SurfaceError::DialogUnderOverlay`. Focus return on surface closure is
+  performed by the framework along the parent chain and does not currently
+  account for other open modal dialogs, which is left to subsequent window
+  policy work. While a modal dialog is open, the
+  framework does not add separate modal input interception for keys addressed to
+  a parent surface: single-focus-holder checking in `FocusTable` drops keys
+  addressed to any unfocused surface with `no-focus`, and modal focus-grant
+  policy belongs to the display server's window policy.
 
 ## Dispatch
 
@@ -529,6 +603,26 @@ of modifiers to two commands.
 | `Char('y')` | `Ctrl` | `REDO`, `kosmo.Redo` | No |
 | `Char('Z')` | `Ctrl+Shift` | `REDO`, `kosmo.Redo` | No |
 | Any character `c` | None | `INSERT_TEXT`, `kosmo.InsertText`, with `c` | Yes |
+
+`FOCUS_NAV_BINDINGS` adds six non-conflicting navigation bindings that combine
+cleanly with `MINIMAL_KEY_MAP` (`check_table` passes on their union):
+
+| Key meaning | Modifiers | Command | Repeats |
+| --- | --- | --- | --- |
+| `Char(']')` | `Ctrl` | `FOCUS_NEXT`, `kosmo.FocusNext` | Yes |
+| `Char('[')` | `Ctrl` | `FOCUS_PREV`, `kosmo.FocusPrev` | Yes |
+| `Named(NamedKey::UP)` | `Alt` | `FOCUS_UP`, `kosmo.FocusUp` | Yes |
+| `Named(NamedKey::DOWN)` | `Alt` | `FOCUS_DOWN`, `kosmo.FocusDown` | Yes |
+| `Named(NamedKey::LEFT)` | `Alt` | `FOCUS_LEFT`, `kosmo.FocusLeft` | Yes |
+| `Named(NamedKey::RIGHT)` | `Alt` | `FOCUS_RIGHT`, `kosmo.FocusRight` | Yes |
+
+`OVERLAY_BINDINGS` provides one overlay-scoped dismissal binding (intended for
+active popup/overlay controls, where it intentionally shadows `CANCEL_JOB` on
+`Named(NamedKey::CANCEL)`):
+
+| Key meaning | Modifiers | Command | Repeats |
+| --- | --- | --- | --- |
+| `Named(NamedKey::CANCEL)` | None | `DISMISS_OVERLAY`, `kosmo.DismissOverlay` | No |
 
 ## Local undo
 
@@ -661,7 +755,10 @@ fonts again. Then each round:
    which makes the surface's buffer available again, `SurfaceLost`, which drops
    the lost surface from layout/presentation and forwards `Event::SurfaceLost`
    to the runtime, and `SurfaceClosed`, which drops the closed surface from
-   layout and presentation; `Frame`, `PresentationFeedback`, `CapsChanged` and
+   layout and presentation and forwards `Event::SurfaceClosed` to the runtime
+   so focus, held keys, layouts, drawn frames, and pushed accessibility state
+   are cleared and focus returns along the parent chain; `Frame`,
+   `PresentationFeedback`, `CapsChanged` and
    other platform event variants are ignored;
 5. hands the effects to the execution port, which keeps the receipts for
    the next round;
@@ -786,6 +883,9 @@ of the surfaces, and the deadline line. The lines are of these kinds:
 | `focus-out surface <s> epoch <e> generation <g>` | A focus out, followed by `no-region` when no region's root received it; `focus-out ignored` for one with another stamp |
 | `region-focus surface <s> region-gen <r>` | A region focus advance, or `region-focus saturated surface <s>` when saturated at `u64::MAX` |
 | `surface-lost surface <s> epoch <e>` | A lost surface whose focus, layout and accessibility state were cleared under epoch `<e>` |
+| `surface-closed surface <s>` | A closed auxiliary surface whose focus, held keys, layout, drawn state, and pushed accessibility state were cleared, returning focus along any surviving parent chain |
+| `synthetic-release surface <s> usage <p>:<i>` | A key synthetically released when focus leaves a surface or region |
+| `focus-lost surface <s> widget <w>`, `focus-gained surface <s> widget <w>` | Intra-surface focus departure and arrival delivered to controls |
 | `report <report>` | A job report |
 | `timer due <requester> deadline <t> label <l>` | A due timer |
 | `timer dropped missing <requester> deadline <t> label <l>` | A due timer of a control that no longer exists |
@@ -922,14 +1022,14 @@ time; review checks these, as the
 - The previous frame is kept for repainting by buffer age, which no backend
   does yet: each presentation converts only its own damage region, except
   the first of a new previous frame, which converts the whole frame.
-- One region per surface, and the runtime has one control tree for all
-  surfaces; `RegionGen` and `Context::advance_region_focus()` enforce
-  monotonic region-level focus generation and same-round tail-key dropping,
-  while multi-region focus traversal remains planned.
-- The runtime keeps the focus stamp of every surface that ever gained focus,
-  and the region's root learns the focus changes of every surface without
-  telling them apart; several surfaces with regions of their own come with
-  two-level focus.
+- Each surface may attach a `FocusTree` and `FocusManager` via
+  `Runtime::attach_focus_nav` for multi-region, multi-page, and multi-scope
+  focus navigation (`TabOrder`, `Spatial`, and `Custom` policies) sharing the
+  runtime's single monotonic `RegionGen` source of truth, and `SurfaceManager`
+  coordinates `Main`, `Popup`, `Dialog`, and `Overlay` bounds, cascade closure,
+  and stacking order (`Overlay` strictly above application `Dialog`). Unattached
+  surfaces keep the single-region view focus model, and all surfaces still
+  share one control tree in `Runtime`.
 - A region's root is not told the focus that its surface held before it
   existed: a focus change before the first view tree has been applied
   reaches no control, and a region's root that a later view creates waits
@@ -1345,3 +1445,39 @@ wall clock.
     `fake_clock_time_window_groups_within_500ms_and_splits_above_500ms`,
     `default_depth_cap_keeps_100_groups_and_evicts_oldest_on_101st`,
     `out_and_context_expose_the_round_injected_clock`.
+28. Two-level focus (`EffectiveGen`), held-key synthetic release and
+    suppression, multi-page `(RegionId, Key)` restoration and fallback,
+    permission-filtered focus chains, `FocusTree` true preorder and Tab order
+    (`tab_index` with `Some(0)` and preorder tie-breaks, `ScopeWrap`,
+    `NavPolicy`), pure-integer `i128` four-way spatial navigation (scroll
+    offsets, overlap, partial clipping, symmetric ties, zero-size skipping,
+    overflow, and `GenerationExhausted`), 1,000 fixed-seed (`0x6b6f_736d_6f02_0302`)
+    64-step random navigation sequences via `Runtime::attach_focus_nav`, and
+    keyboard reachability of all 16 framework and calculator commands pass
+    deterministically. Tests: `tests/focus_nav.rs` and
+    `desktop/calc/tests/focus_nav.rs`.
+29. Bounded exhaustive interleaving of two-level focus generations across two
+    surfaces (`s0` with regions `r0`/`r1`, `s1` parent `s0` with `r2`), two
+    keys (`k0`/`k1`), 18 actions, up to 5 steps, and `MAX_EPOCH_BUMPS = 1`
+    from two roots (`epoch=1, fg=0, rg=0` and `epoch=2, fg=u64::MAX-2,
+    rg=u64::MAX-2`) explores all 1,683 reachable states and 11,466 transitions
+    against an independent reference model, asserting zero stale deliveries,
+    zero stuck keys, saturation safety, and byte-for-byte agreement with the
+    committed vector file `framework/ui/tests/vectors/two_level_focus_exhaustive.tsv`
+    (`<= 2,000,000` bytes). Test: `tests/two_level_focus_exhaustive.rs`:
+    `two_level_focus_exhaustive_matches_model_and_frozen_vectors`.
+30. Framework multi-surface orchestration (`SurfaceManager` positioning,
+    output clamping, nested popup cascade closure, modal dialog Tab/spatial
+    trapping and focus return, overlay resize clamping, `SurfaceClosed` cleanup
+    of `FocusTable`/`layouts`/`drawn`/`pushed` with full redraw and full
+    accessibility `TreeUpdate` on reconfigure, atomic `destroy_surface`
+    cleanup, and refusing application dialogs above or parented under system
+    overlays) passes across five deterministic headless event scripts (each
+    replayed twice byte-identically against committed `.expected` transcripts)
+    and standalone lifecycle/stacking tests. Tests:
+    `framework/backend-headless/tests/focus_nav_vm.rs`:
+    `vm_popup_open_position_dismiss`, `vm_nested_popup_cascade_close`,
+    `vm_modal_dialog_trap_and_return`, `vm_overlay_open_reposition_close`,
+    `vm_surface_closed_focus_and_redraw_cleanup`,
+    `app_dialog_never_stacks_above_system_overlay`,
+    `destroy_surface_drives_runtime_cleanup_atomically_and_never_returns_focus_to_destroyed_parent`.

@@ -1,7 +1,7 @@
 //! The conformance suite of the platform interface on [`DisplayBackend`]
 //! paired with an in-process protocol peer over [`ChannelTransport`]: each
-//! supported requirement (base 1..=16 plus 23, 24 and 26) holds, and each
-//! defective wrapper fails its target requirement alone.
+//! supported requirement (base 1..=16 plus 17, 18, 23, 24 and 26) holds, and
+//! each defective wrapper fails its target requirement alone.
 
 #![cfg(feature = "test-hooks")]
 
@@ -15,15 +15,16 @@ use support::{Defective, display_backend};
 /// support lands.
 const DISPLAY_SUPPORT: BackendSupport = BackendSupport {
     overlay_role: false,
-    request_frame: false,
+    request_frame: true,
     clipboard: false,
 };
 
 /// Requirements supported by [`DisplayBackend`]: all base requirements
-/// (`1..=16`) plus multi-surface stamp preservation (`23`), `SurfaceLost`
-/// rebuild/epoch preservation (`24`), and extended fault ports (`26`).
+/// (`1..=16`) plus frame pacing (`17`), presentation feedback (`18`),
+/// multi-surface stamp preservation (`23`), `SurfaceLost` rebuild/epoch
+/// preservation (`24`), and extended fault ports (`26`).
 const DISPLAY_REQUIREMENTS: &[usize] = &[
-    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 23, 24, 26,
+    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 23, 24, 26,
 ];
 
 macro_rules! holds {
@@ -93,6 +94,8 @@ holds! {
     requirement_14_at_most_the_bound_of_nodes = 14,
     requirement_15_at_most_the_bound_of_injected_events = 15,
     requirement_16_an_injected_disconnection_ends_the_wait = 16,
+    requirement_17_frame_request_validates_coalesces_and_is_monotonic = 17,
+    requirement_18_presentation_feedback_assigns_monotonic_seq_and_delivers_outcomes = 18,
     requirement_23_multi_surface_stamp_preservation = 23,
     requirement_24_surface_lost_rebuild_and_epoch_preservation = 24,
     requirement_26_extended_fault_ports_fail_once_and_recover = 26,
@@ -115,6 +118,8 @@ fails_alone! {
     defect_14_changes_the_tree_over_the_bound = 14,
     defect_15_queues_injected_events_over_the_bound = 15,
     defect_16_drops_an_injected_disconnection = 16,
+    defect_17_duplicates_coalesced_frame_requests = 17,
+    defect_18_repeats_presentation_commit_seq = 18,
     defect_23_rewrites_multi_surface_stamp = 23,
     defect_24_drops_surface_lost_or_rewrites_epoch = 24,
     defect_26_ignores_new_fault_ports = 26,

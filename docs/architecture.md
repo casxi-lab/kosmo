@@ -1312,21 +1312,27 @@ Timers:
 
 ### Focus
 
-- In the first release each surface has one region, and its application chooses
-  the focused control: in the calculator, the input line. There is no focus
-  movement inside a region; Tab and spatial navigation come with two-level
-  focus.
+- Each surface maintains window-level focus state in `FocusTable` and may
+  attach a `FocusTree` and `FocusManager` via `Runtime::attach_focus_nav` for
+  multi-region, multi-page, and multi-scope Tab and pure-integer four-way
+  spatial navigation (while unattached surfaces keep the single-region view
+  focus model).
 - Focus in and focus out are platform events that carry the epoch and the focus
-  generation. The framework updates its current values from them and hands them
-  to the region's root. The framework keeps no key state, so leaving focus
-  clears nothing; a later control that keeps key state treats every key as
-  released when focus leaves.
+  generation. The framework enforces single-focus-holder semantics across
+  surfaces, tracks held keys per surface, and synthetically releases held keys
+  whenever focus leaves a surface or region (suppressing trailing repeats,
+  long-presses, and orphan releases until a fresh press arrives).
+  `Event::SurfaceClosed` clears the closed surface from `FocusTable`,
+  `layouts`, `drawn`, and `pushed` accessibility state and returns focus along
+  its surviving parent chain while advancing the restored ancestor's
+  `RegionGen`.
 - The framework checks focus stamps in one place, after it takes platform events
   and before dispatch; controls and regions do not check them. For each surface
   it records the epoch and the focus generation of the latest focus in and
-  whether the surface holds focus. A key event whose epoch or focus generation
-  differs from them, or that arrives for a surface without focus, is dropped,
-  counted by that reason and written into the event handling record.
+  whether the surface holds focus. A key event whose epoch, focus generation,
+  or region generation differs from them, or that arrives for a surface without
+  focus, is dropped, counted by that reason and written into the event handling
+  record.
 - The focus generation and the epoch are each a `u64` newtype in the shared
   types crate, `Copy`, which the framework compares only for equality. How their
   values are produced and change, and what happens when they run out, is defined
@@ -1337,15 +1343,18 @@ Timers:
   `RegionGen(u64)` only increases and
   never wraps; a focus change that would pass `u64::MAX` is rejected.
   `kosmo-ui::focus::FocusTable` combines `(Epoch, FocusGen, RegionGen)` into the
-  effective focus stamp and counts region-generation drops under
-  `Dropped::RegionGeneration`: a key event is dispatched only when its epoch,
-  its surface's focus generation and its region's generation all equal the
-  current values, and a focus change within the framework or the destruction of
-  a region each increases `RegionGen` by 1. At the start of a round, every
-  buffered key event taken in that round receives the region generation current
-  at round entry; if an earlier key in the same round triggers a focus move that
-  increments `RegionGen`, all remaining buffered key events of that round are
-  dropped rather than re-stamped with the new generation.
+  effective focus stamp (`EffectiveGen`) and counts region-generation drops
+  under `Dropped::RegionGeneration`: a key event is dispatched only when its
+  epoch, its surface's focus generation and its region's generation all equal
+  the current values, and a focus change within the framework or the
+  destruction of a region each increases `RegionGen` by 1. At the start of a
+  round, every buffered key event taken in that round receives the region
+  generation current at round entry; if an earlier key in the same round
+  triggers a focus move that increments `RegionGen`, all remaining buffered key
+  events of that round are dropped rather than re-stamped with the new
+  generation. `SurfaceManager` coordinates framework-side `Popup`, `Dialog`,
+  and `Overlay` positioning, output clamping, cascade closure, and stacking
+  queries (`Overlay` strictly above application `Dialog`) inside `kosmo-ui`.
 
 ### Commands and key bindings
 
@@ -1396,6 +1405,11 @@ insertion binding:
 - `Cancel` is the application's cancel key, apart from the display server's part
   of the stop key. The host keys that produce these meanings are in the display
   server's [host key map](#host-key-map).
+- Beside `MINIMAL_KEY_MAP`, `kosmo-ui` provides `FOCUS_NAV_BINDINGS` (six
+  conflict-free bindings: `Ctrl+]`/`Ctrl+[` for `FocusNext`/`FocusPrev` and
+  `Alt+Up/Down/Left/Right` for four-way spatial navigation) and
+  `OVERLAY_BINDINGS` (`Cancel` for `DismissOverlay` inside active overlay
+  scopes).
 
 ### Platform interface
 
@@ -1593,7 +1607,8 @@ Scripts hold input only:
   too.
   A script run through the framework alone may write repeat lines.
 - A key line of a script run through the framework alone may state the outer
-  focus stamp, a part of the framework's format that does not change `KeyEvent`,
+  focus stamp (`stamp=`) and target surface (`surface=`), both outer fields of
+  the framework's script format that do not change `KeyEvent`,
   and `inject` accepts events with any stamp. A test that input of an earlier
   focus generation never reaches a new view thus leaves focus, enters again with
   a new generation and then delivers a key with the old one.

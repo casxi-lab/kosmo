@@ -6,8 +6,8 @@ use std::error::Error;
 use std::fmt;
 
 use kosmo_platform::{
-    PixelSize, Platform, PlatformError, PlatformEvent, Presenter, ResourceId, SurfaceId,
-    SurfaceRequest, WaitEnd,
+    PixelSize, Platform, PlatformError, PlatformEvent, PresentationOutcome, Presenter, ResourceId,
+    SurfaceId, SurfaceRequest, WaitEnd,
 };
 use kosmo_render::{
     DisplayList, GlyphCoverage, ImageStore, NoGlyphs, Rasterizer, RenderError, RenderTarget,
@@ -18,6 +18,7 @@ use kosmo_types::{BufferDesc, ConvertError, Damage, MonoTime, PixelFormat};
 
 use crate::app::App;
 use crate::focus::Event;
+use crate::frame_clock::{FrameClock, FrameDecision, FrameTick};
 use crate::port::{JobPort, Receipt, execute};
 use crate::round::{Input, LayoutInput, Output, Runtime};
 use crate::tokens::TOKENS;
@@ -56,6 +57,8 @@ pub struct Shell<A: App> {
     receipts: Vec<Receipt<A::Port>>,
     next_deadline: Option<MonoTime>,
     surfaces: BTreeMap<SurfaceId, Surface>,
+    frame_clock: FrameClock,
+    frame_ticks: Vec<FrameTick>,
     rasterizer: VelloRasterizer,
 }
 
@@ -74,6 +77,12 @@ struct Surface {
     /// surface after a new size or a dropped frame, which the next round
     /// in which its buffer is not presented draws again.
     pending: Option<Damage>,
+    /// Monotonic count of successful presentations on this surface (1-based
+    /// `commit_seq` matching backend presentation feedback).
+    present_seq: u64,
+    /// Scheduled `(target_time, interval_ns)` of an animated tick waiting to
+    /// be presented on this surface.
+    pending_animated_draw: Option<(MonoTime, u64)>,
 }
 
 /// How a round of [`Shell::run_round`] ended.
@@ -177,6 +186,8 @@ impl<A: App> Shell<A> {
             receipts: Vec::new(),
             next_deadline: Some(MonoTime::ZERO),
             surfaces: BTreeMap::new(),
+            frame_clock: FrameClock::default(),
+            frame_ticks: Vec::new(),
             rasterizer: VelloRasterizer::new(),
         }
     }
@@ -184,6 +195,12 @@ impl<A: App> Shell<A> {
     /// The runtime, with the control tree.
     pub fn runtime(&self) -> &Runtime<A> {
         &self.runtime
+    }
+
+    /// The runtime, mutably, for attaching per-surface navigation state or
+    /// querying runtime transitions in a shell driver.
+    pub fn runtime_mut(&mut self) -> &mut Runtime<A> {
+        &mut self.runtime
     }
 
     /// Registers `parent` as the parent surface of auxiliary surface `child`
@@ -195,6 +212,26 @@ impl<A: App> Shell<A> {
     /// The application.
     pub fn app(&self) -> &A {
         &self.app
+    }
+
+    /// Mutable reference to the application for frame-tick or driver updates.
+    pub fn app_mut(&mut self) -> &mut A {
+        &mut self.app
+    }
+
+    /// The unified frame clock and animation scheduler owned by this shell.
+    pub fn frame_clock(&self) -> &FrameClock {
+        &self.frame_clock
+    }
+
+    /// Mutable access to the unified frame clock and animation scheduler.
+    pub fn frame_clock_mut(&mut self) -> &mut FrameClock {
+        &mut self.frame_clock
+    }
+
+    /// Coalesced animation ticks produced during the most recent round.
+    pub fn frame_ticks(&self) -> &[FrameTick] {
+        &self.frame_ticks
     }
 
     /// The execution port.
@@ -213,10 +250,12 @@ impl<A: App> Shell<A> {
     }
 
     /// The deadline for the next round's wait: the round's time while
-    /// receipts wait, so that the wait does not block; otherwise the next
-    /// deadline of the last round's output. Before the first round it is
-    /// `MonoTime::ZERO`, so the first round runs at once and builds the
-    /// view.
+    /// receipts wait, so that the wait does not block; otherwise the earliest
+    /// of the last round's timer/job deadline and [`FrameClock::next_deadline`].
+    /// Paced surfaces with an in-flight `request_frame` contribute no deadline
+    /// so the loop wakes on `PlatformEvent::Frame` rather than spinning on a
+    /// stale timestamp. Before the first round it is `MonoTime::ZERO`, so the
+    /// first round runs at once and builds the view.
     pub fn next_deadline(&self) -> Option<MonoTime> {
         self.next_deadline
     }
@@ -250,10 +289,15 @@ impl<A: App> Shell<A> {
     ///    pending region, and
     ///    `Released`, which makes the surface's buffer available again,
     ///    `SurfaceLost`, which drops the lost surface and forwards
-    ///    `Event::SurfaceLost`, and `SurfaceClosed`, which drops the closed
+    ///    `Event::SurfaceLost`, `SurfaceClosed`, which drops the closed
     ///    surface and forwards `Event::SurfaceClosed` so the runtime clears
-    ///    focus, layout, previous-frame and accessibility state; other
-    ///    platform events are ignored;
+    ///    focus, layout, previous-frame, frame-clock and accessibility state,
+    ///    `Frame`, which advances [`FrameClock`] and marks animated surfaces
+    ///    dirty on non-skipped ticks, and `PresentationFeedback`, which updates
+    ///    [`FrameClock`] throttling state; other platform events are ignored.
+    ///    Note: `run_round` discards the coalesced [`FrameTick`] slice passed
+    ///    to the application callback; applications driving animations should
+    ///    call [`Shell::step_frame_round`] instead;
     /// 5. hands the effects to the execution port, which keeps the
     ///    receipts for the next round;
     /// 6. runs the second step with the layout, drawing and accessibility
@@ -299,9 +343,23 @@ impl<A: App> Shell<A> {
         platform: &mut P,
         deadline: Option<MonoTime>,
     ) -> Result<RoundEnd, ShellError> {
+        self.step_frame_round(platform, deadline, |_, _| {})
+    }
+
+    /// Runs one round through `platform`, invoking `on_frame_ticks` with any
+    /// coalesced [`FrameTick`]s produced by `PlatformEvent::Frame` before the
+    /// round's view, layout, and draw passes run, and issuing coalesced
+    /// `Presenter::request_frame` calls only for surfaces with active animations.
+    pub fn step_frame_round<P: Platform>(
+        &mut self,
+        platform: &mut P,
+        deadline: Option<MonoTime>,
+        mut on_frame_ticks: impl FnMut(&mut A, &[FrameTick]),
+    ) -> Result<RoundEnd, ShellError> {
         #[cfg(feature = "call-probes")]
         kosmo_testkit::probe!("kosmo-ui::run_round");
         self.start(platform)?;
+        self.frame_ticks.clear();
         let mut events = Vec::new();
         let wait = platform.wait(deadline, &mut events)?;
         let time = platform.now();
@@ -349,17 +407,65 @@ impl<A: App> Shell<A> {
                 }
                 PlatformEvent::SurfaceLost { surface, new_epoch } => {
                     self.surfaces.remove(&surface);
+                    self.frame_clock.remove_surface(surface);
                     input.events.push(Event::SurfaceLost { surface, new_epoch });
                 }
                 PlatformEvent::SurfaceClosed { surface } => {
                     self.surfaces.remove(&surface);
+                    self.frame_clock.remove_surface(surface);
                     input.events.push(Event::SurfaceClosed { surface });
                 }
-                PlatformEvent::Frame { .. }
-                | PlatformEvent::PresentationFeedback { .. }
-                | PlatformEvent::CapsChanged { .. } => {}
+                PlatformEvent::Frame { surface, hint } => {
+                    if let FrameDecision::Draw(tick) = self.frame_clock.on_frame_hint(surface, hint)
+                    {
+                        if let Some(known) = self.surfaces.get_mut(&surface) {
+                            if let Some(size) = known.size
+                                && known.pending.is_none()
+                            {
+                                known.pending = whole(size);
+                            }
+                            known.pending_animated_draw =
+                                Some((tick.hint.target_time, tick.hint.interval_ns));
+                        }
+                        self.frame_ticks.push(tick);
+                    }
+                }
+                PlatformEvent::PresentationFeedback {
+                    surface,
+                    commit_seq,
+                    outcome,
+                } => {
+                    self.frame_clock
+                        .on_presentation_feedback(surface, commit_seq, outcome);
+                    if matches!(outcome, PresentationOutcome::Discarded)
+                        && let Some(known) = self.surfaces.get_mut(&surface)
+                        && let Some(size) = known.size
+                    {
+                        known.pending = whole(size);
+                    }
+                }
+                PlatformEvent::CapsChanged { .. } => {}
                 _ => {}
             }
+        }
+        for surface in self.frame_clock.due_unpaced_surfaces(time) {
+            if let FrameDecision::Draw(tick) =
+                self.frame_clock.synthesize_unpaced_tick(surface, time)
+            {
+                if let Some(known) = self.surfaces.get_mut(&surface) {
+                    if let Some(size) = known.size
+                        && known.pending.is_none()
+                    {
+                        known.pending = whole(size);
+                    }
+                    known.pending_animated_draw =
+                        Some((tick.hint.target_time, tick.hint.interval_ns));
+                }
+                self.frame_ticks.push(tick);
+            }
+        }
+        if !self.frame_ticks.is_empty() {
+            on_frame_ticks(&mut self.app, &self.frame_ticks);
         }
         let mut round = self.runtime.round(&mut self.app, input);
         self.receipts = execute(&mut self.port, round.take_effects());
@@ -379,13 +485,67 @@ impl<A: App> Shell<A> {
             }
             None => round.finish(&self.app),
         };
+        let deliver_res = self.deliver(platform, &output);
+        let sched_res = if deliver_res.is_ok() {
+            self.schedule_frame_requests_at(platform, time)
+        } else {
+            Ok(0)
+        };
         self.next_deadline = if self.receipts.is_empty() {
-            output.next_deadline
+            match (output.next_deadline, self.frame_clock.next_deadline()) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (Some(a), None) => Some(a),
+                (None, Some(b)) => Some(b),
+                (None, None) => None,
+            }
         } else {
             Some(time)
         };
-        self.deliver(platform, &output)?;
+        deliver_res?;
+        sched_res?;
         Ok(RoundEnd { wait, output })
+    }
+
+    /// Issues coalesced `Presenter::request_frame` calls for every paced surface
+    /// that currently has active animations and no frame request in flight.
+    ///
+    /// If `platform.request_frame(surface)` returns [`PlatformError::Unsupported`]
+    /// (for example against a v1 display server), the surface falls back to
+    /// unpaced virtual-clock scheduling via [`FrameClock::next_deadline`] instead
+    /// of failing the round. When the frame clock is idle, issues zero calls and
+    /// returns `Ok(0)`.
+    pub fn schedule_frame_requests<P: Platform>(
+        &mut self,
+        platform: &mut P,
+    ) -> Result<usize, ShellError> {
+        let now = platform.now();
+        self.schedule_frame_requests_at(platform, now)
+    }
+
+    fn schedule_frame_requests_at<P: Presenter>(
+        &mut self,
+        platform: &mut P,
+        now: MonoTime,
+    ) -> Result<usize, ShellError> {
+        let targets = self.frame_clock.surfaces_needing_frame();
+        let mut requested = 0_usize;
+        for surface in targets {
+            if self.frame_clock.begin_frame_request(surface) {
+                match platform.request_frame(surface) {
+                    Ok(()) => {
+                        requested = requested.saturating_add(1);
+                    }
+                    Err(PlatformError::Unsupported) => {
+                        self.frame_clock.mark_unpaced(surface, now);
+                    }
+                    Err(err) => {
+                        self.frame_clock.abort_frame_request(surface);
+                        return Err(err.into());
+                    }
+                }
+            }
+        }
+        Ok(requested)
     }
 
     /// Fetches the fonts and builds the font set once, before the first
@@ -560,6 +720,12 @@ impl<A: App> Shell<A> {
         }
         platform.present(surface, damage.rects())?;
         known.presented = true;
+        known.present_seq = known.present_seq.saturating_add(1);
+        let commit_seq = known.present_seq;
+        if let Some((target_time, interval_ns)) = known.pending_animated_draw.take() {
+            self.frame_clock
+                .record_animated_commit(surface, commit_seq, target_time, interval_ns);
+        }
         Ok(work)
     }
 }

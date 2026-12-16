@@ -194,6 +194,7 @@ mod access;
 mod app;
 mod command;
 mod focus;
+mod frame_clock;
 mod hit;
 mod l10n;
 mod layout;
@@ -204,6 +205,7 @@ mod record;
 mod round;
 mod shell;
 mod slot;
+mod surfaces;
 mod timer;
 mod tokens;
 mod tree;
@@ -222,6 +224,11 @@ pub use command::{
     OVERLAY_BINDINGS, REDO, Trigger, UNDO, check_table, resolve,
 };
 pub use focus::{EffectiveGen, Event, FocusEvent, RegionGen, Stamp, SurfaceId};
+pub use frame_clock::{
+    AnimationId, AnimationSample, AnimationSpec, DEFAULT_FRAME_INTERVAL_NS, FrameClock,
+    FrameClockConfig, FrameClockError, FrameDecision, FrameMetrics, FrameTick, MAX_ANIMATIONS,
+    PROGRESS_COMPLETE_PPM,
+};
 pub use hit::{LayoutBox, LayoutError, LayoutResult, hit_test};
 pub use l10n::{
     Catalog, CompiledL10nSize, L10nError, Locale, LocaleData, MessageId, PluralCategory,
@@ -243,6 +250,9 @@ pub use record::Record;
 pub use round::{Counts, Input, LayoutInput, Output, Round, Runtime, ViewPass};
 pub use shell::{ExitReason, ExitStatus, RoundEnd, Shell, ShellError, run};
 pub use slot::{Delivered, ResultSlot, Shown, Tagged};
+pub use surfaces::{
+    ManagedSurface, SurfaceError, SurfaceManager, position_dialog, position_overlay, position_popup,
+};
 pub use timer::{TIMER_CAPACITY, TimerLabel};
 pub use tokens::{
     Appearance, ColorToken, ContrastMode, FontSize, FontTier, SizeToken, Space, TOKENS, Tokens,
