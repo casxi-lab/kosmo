@@ -27,7 +27,8 @@
 //!   character, `char:U+<code>` with its code point in 4 to 6 uppercase
 //!   hexadecimal digits, or `named:<name>` with the name of a named key of
 //!   `kosmo-types` (`left`, `right`, `delete`, `execute`, `cancel`,
-//!   `mod-shift`, `mod-ctrl`, `mod-alt` or `mod-gui`); the modifiers are
+//!   `mod-shift`, `mod-ctrl`, `mod-alt`, `mod-gui`, `up`, `down`,
+//!   `page-up` or `page-down`); the modifiers are
 //!   the 16 bits of `ModSet` in 4 lowercase hexadecimal digits. `synthetic`
 //!   marks a release that the display server made up, and the outer focus
 //!   stamp, epoch and focus generation in decimal, overrides the stamp of
@@ -94,7 +95,7 @@ const _: () = assert!(MAX_SCRIPT_BYTES == (MAX_LINES * (MAX_LINE_BYTES + 1)) as 
 
 /// The names of the named keys in scripts: one for each named key of
 /// `kosmo-types`, which a test checks.
-const NAMED_KEYS: [(&str, NamedKey); 9] = [
+const NAMED_KEYS: [(&str, NamedKey); 13] = [
     ("left", NamedKey::LEFT),
     ("right", NamedKey::RIGHT),
     ("delete", NamedKey::DELETE),
@@ -104,6 +105,10 @@ const NAMED_KEYS: [(&str, NamedKey); 9] = [
     ("mod-ctrl", NamedKey::MOD_CTRL),
     ("mod-alt", NamedKey::MOD_ALT),
     ("mod-gui", NamedKey::MOD_GUI),
+    ("up", NamedKey::UP),
+    ("down", NamedKey::DOWN),
+    ("page-up", NamedKey::PAGE_UP),
+    ("page-down", NamedKey::PAGE_DOWN),
 ];
 
 /// The header of a script: the size and the pixel format of the main

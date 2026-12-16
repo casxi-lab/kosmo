@@ -8,7 +8,7 @@
 
 use core::str;
 
-use crate::bounds::{HEADER_LEN, MAX_FRAME, MAX_NESTING};
+use crate::bounds::{HEADER_LEN, MAX_FRAME, MAX_FRAME_V2, MAX_NESTING};
 use crate::error::{EncodeError, ViolationReason};
 
 /// Parsed 8-byte little-endian frame header.
@@ -23,15 +23,27 @@ pub struct FrameHeader {
 }
 
 impl FrameHeader {
-    /// Parses and validates a frame header against `bytes`.
+    /// Parses and validates a frame header against `bytes` using the v1 frame bound ([`MAX_FRAME`]).
     pub fn parse(bytes: &[u8]) -> Result<FrameHeader, ViolationReason> {
+        Self::parse_with_limit(bytes, MAX_FRAME)
+    }
+
+    /// Parses and validates a frame header against `bytes` using an explicit `max_frame` limit
+    /// (`<= MAX_FRAME_V2`).
+    pub fn parse_with_limit(
+        bytes: &[u8],
+        max_frame: usize,
+    ) -> Result<FrameHeader, ViolationReason> {
+        if max_frame > MAX_FRAME_V2 {
+            return Err(ViolationReason::TooLong);
+        }
         let head = bytes.get(..HEADER_LEN).ok_or(ViolationReason::Truncated)?;
         let object = u32::from_le_bytes([head[0], head[1], head[2], head[3]]);
         let opcode = u16::from_le_bytes([head[4], head[5]]);
         let length = u16::from_le_bytes([head[6], head[7]]);
 
         let total = length as usize;
-        if total > MAX_FRAME {
+        if total > max_frame {
             return Err(ViolationReason::TooLong);
         }
         if total < HEADER_LEN {
@@ -101,6 +113,11 @@ impl<'a> WireReader<'a> {
             .ok_or(ViolationReason::Truncated)?;
         self.offset = next;
         Ok(u32::from_le_bytes([word[0], word[1], word[2], word[3]]))
+    }
+
+    /// Reads one 4-byte little-endian two's-complement `i32` word.
+    pub fn read_i32(&mut self) -> Result<i32, ViolationReason> {
+        self.read_u32().map(|word| word as i32)
     }
 
     /// Reads a `u64` encoded as two 32-bit words, low word first.
@@ -233,11 +250,23 @@ pub struct WireWriter<'a> {
     buf: &'a mut [u8],
     offset: usize,
     nesting: usize,
+    max_frame: usize,
 }
 
 impl<'a> WireWriter<'a> {
-    /// Starts writing a frame, reserving the 8-byte header.
+    /// Starts writing a frame bounded by [`MAX_FRAME`], reserving the 8-byte header.
     pub fn new_frame(buf: &'a mut [u8]) -> Result<WireWriter<'a>, EncodeError> {
+        Self::new_frame_with_limit(buf, MAX_FRAME)
+    }
+
+    /// Starts writing a frame bounded by `max_frame` (`HEADER_LEN..=MAX_FRAME_V2`).
+    pub fn new_frame_with_limit(
+        buf: &'a mut [u8],
+        max_frame: usize,
+    ) -> Result<WireWriter<'a>, EncodeError> {
+        if !(HEADER_LEN..=MAX_FRAME_V2).contains(&max_frame) {
+            return Err(EncodeError::TooLong);
+        }
         if buf.len() < HEADER_LEN {
             return Err(EncodeError::BufferTooSmall);
         }
@@ -245,13 +274,14 @@ impl<'a> WireWriter<'a> {
             buf,
             offset: HEADER_LEN,
             nesting: 0,
+            max_frame,
         })
     }
 
     /// Writes one 4-byte little-endian `u32` word.
     pub fn write_u32(&mut self, value: u32) -> Result<(), EncodeError> {
         let next = self.offset.checked_add(4).ok_or(EncodeError::TooLong)?;
-        if next > MAX_FRAME {
+        if next > self.max_frame {
             return Err(EncodeError::TooLong);
         }
         let slot = self
@@ -261,6 +291,11 @@ impl<'a> WireWriter<'a> {
         slot.copy_from_slice(&value.to_le_bytes());
         self.offset = next;
         Ok(())
+    }
+
+    /// Writes one 4-byte little-endian two's-complement `i32` word.
+    pub fn write_i32(&mut self, value: i32) -> Result<(), EncodeError> {
+        self.write_u32(value as u32)
     }
 
     /// Writes a `u64` as two 32-bit words, low word first.
@@ -297,7 +332,7 @@ impl<'a> WireWriter<'a> {
         let end = next_after_len
             .checked_add(padded)
             .ok_or(EncodeError::TooLong)?;
-        if end > MAX_FRAME {
+        if end > self.max_frame {
             return Err(EncodeError::TooLong);
         }
         if end > self.buf.len() {
