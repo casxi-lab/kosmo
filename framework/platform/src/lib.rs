@@ -1,19 +1,20 @@
-//! The platform interface of kosmo's framework: the nine traits through
-//! which the framework reaches surfaces, input, time, resources and the
-//! accessibility tree, with their value types and bounds. A backend
-//! implements them; the framework holds a backend as one value.
+//! The platform interface of kosmo's framework: the ten traits through
+//! which the framework reaches surfaces, input, time, resources, the
+//! accessibility tree and the clipboard, with their value types and bounds. A
+//! backend implements them; the framework holds a backend as one value.
 //!
 //! - [`Platform`], the root, has the other ports as supertraits and adds
 //!   only [`Platform::shutdown`].
 //! - [`EventSource`] waits with a deadline and returns [`PlatformEvent`]s
 //!   by value; [`Clock`] reads the framework clock as a `MonoTime`.
 //! - [`SurfacePort`] creates and destroys surfaces, [`Presenter`] hands out
-//!   a surface's buffer and presents it with its update regions, and
-//!   [`Capabilities`] reports the accepted pixel formats and the output
-//!   size.
+//!   a surface's buffer, presents it with its update regions and requests
+//!   frame callbacks, and [`Capabilities`] reports the accepted pixel formats
+//!   and the output size.
 //! - [`ResourceProvider`] returns the bytes of a resource from the table
-//!   that the backend was built with, and [`AccessibilitySink`] takes the
-//!   AccessKit tree updates of a surface.
+//!   that the backend was built with, [`AccessibilitySink`] takes the
+//!   AccessKit tree updates of a surface, and [`ClipboardPort`] seals and
+//!   reads bounded clipboard snapshots for the focused surface.
 //! - [`PlatformTestHooks`], only with the feature `test-hooks`, which is
 //!   off by default, injects events and failures, advances the clock and
 //!   reads back what a backend received.
@@ -63,6 +64,7 @@
 #![forbid(unsafe_code)]
 
 mod a11y;
+mod clipboard;
 mod error;
 mod event;
 #[cfg(feature = "test-hooks")]
@@ -73,15 +75,16 @@ mod surface;
 pub use accesskit;
 
 pub use a11y::AccessibilityTree;
+pub use clipboard::{ClipboardData, ClipboardSnapshot, validate_clipboard_type};
 pub use error::PlatformError;
-pub use event::{PlatformEvent, Stamp, SurfaceId, WaitEnd};
+pub use event::{FrameHint, PlatformEvent, PresentationOutcome, Stamp, SurfaceId, WaitEnd};
 #[cfg(feature = "test-hooks")]
 pub use hooks::{FaultPort, ReadBack};
 #[cfg(feature = "test-hooks")]
 pub use ports::PlatformTestHooks;
 pub use ports::{
-    AccessibilitySink, Capabilities, Clock, EventSource, Platform, Presenter, ResourceProvider,
-    SurfacePort,
+    AccessibilitySink, Capabilities, ClipboardPort, Clock, EventSource, Platform, Presenter,
+    ResourceProvider, SurfacePort,
 };
 pub use surface::{
     PixelBufferMut, PixelSize, PlatformCaps, ResourceId, SurfaceRequest, SurfaceRole,
@@ -95,8 +98,8 @@ pub const MAX_EVENTS_PER_WAIT: usize = 64;
 /// of a damage region of `kosmo-types`.
 pub const MAX_RECTS_PER_PRESENT: usize = kosmo_types::MAX_DAMAGE_RECTS;
 
-/// The most surfaces that exist at once: 4.
-pub const MAX_SURFACES: usize = 4;
+/// The most surfaces that exist at once: 8.
+pub const MAX_SURFACES: usize = 8;
 
 /// The most injected events that wait to be returned: 1,024.
 pub const MAX_INJECTED: usize = 1_024;
@@ -104,3 +107,12 @@ pub const MAX_INJECTED: usize = 1_024;
 /// The most accessibility nodes in the tree of one surface: 4,096, one for
 /// each control of the framework's control tree, whose bound is the same.
 pub const MAX_A11Y_NODES: usize = 4_096;
+
+/// The most bytes in a single sealed clipboard snapshot: 4,096 (4 KiB).
+pub const MAX_CLIPBOARD_BYTES: usize = 4_096;
+
+/// The most distinct media type tags in a single clipboard snapshot: 8.
+pub const MAX_CLIPBOARD_TYPES: usize = 8;
+
+/// The most bytes in a single clipboard media type tag: 64.
+pub const MAX_CLIPBOARD_TYPE_LEN: usize = 64;

@@ -36,4 +36,40 @@ pub enum FaultPort {
     Update,
     /// [`Platform::shutdown`](crate::Platform::shutdown).
     Shutdown,
+    /// [`Presenter::request_frame`](crate::Presenter::request_frame).
+    RequestFrame,
+    /// [`ClipboardPort::set_clipboard`](crate::ClipboardPort::set_clipboard).
+    SetClipboard,
+    /// [`ClipboardPort::get_clipboard`](crate::ClipboardPort::get_clipboard).
+    GetClipboard,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fault_port_ordering_preserves_base_variants_before_extensions() {
+        let ordered = [
+            FaultPort::Wait,
+            FaultPort::CreateSurface,
+            FaultPort::DestroySurface,
+            FaultPort::Buffer,
+            FaultPort::Present,
+            FaultPort::Resource,
+            FaultPort::Update,
+            FaultPort::Shutdown,
+            FaultPort::RequestFrame,
+            FaultPort::SetClipboard,
+            FaultPort::GetClipboard,
+        ];
+        for pair in ordered.windows(2) {
+            assert!(
+                pair[0] < pair[1],
+                "{:?} must precede {:?}",
+                pair[0],
+                pair[1]
+            );
+        }
+    }
 }

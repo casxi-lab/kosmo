@@ -219,7 +219,7 @@ pub use command::{
     INSERT_TEXT, MINIMAL_KEY_MAP, MOVE_LEFT, MOVE_RIGHT, Mods, REDO, Trigger, UNDO, check_table,
     resolve,
 };
-pub use focus::{Event, Stamp, SurfaceId};
+pub use focus::{Event, RegionGen, Stamp, SurfaceId};
 pub use hit::{LayoutBox, LayoutError, LayoutResult, hit_test};
 pub use l10n::{
     Catalog, CompiledL10nSize, L10nError, Locale, LocaleData, MessageId, PluralCategory,

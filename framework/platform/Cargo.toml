@@ -1,6 +1,6 @@
 [package]
 name = "kosmo-platform"
-description = "The platform interface of the framework: its nine traits, their value types and bounds, and AccessKit re-exported"
+description = "The platform interface of the framework: its ten traits, their value types and bounds, and AccessKit re-exported"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

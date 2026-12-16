@@ -13,7 +13,9 @@
 //!   from the backend itself.
 //! - It is built with its capabilities, the accepted pixel formats and the
 //!   output size, and with the table of its resources, whose bytes
-//!   [`ResourceProvider::resource`] returns.
+//!   [`ResourceProvider::resource`] returns. Delivering a
+//!   [`PlatformEvent::CapsChanged`] updates the capabilities returned by
+//!   [`Capabilities::caps`].
 //! - It numbers its surfaces from 1 in the order it creates them and never
 //!   gives a number twice, so the first surface of a new backend is
 //!   surface 1.
@@ -21,21 +23,30 @@
 //!   queues [`PlatformEvent::Configure`] with its size and
 //!   [`PlatformEvent::FocusIn`] with the epoch [`HEADLESS_EPOCH`] and a
 //!   focus generation that counts from 1, so input needs no focus of its
-//!   own. Each surface of the role `Main` gets its own `FocusIn`; the
-//!   backend does not move focus between them. Destroying a surface drops
-//!   the events that the backend queued for it; injected events stay.
+//!   own. Auxiliary roles (`Popup`, `Dialog`, `Overlay`) queue
+//!   [`PlatformEvent::Configure`] without stealing focus; destroying a parent
+//!   surface queues [`PlatformEvent::SurfaceClosed`] for its child surfaces.
+//!   Destroying a surface drops the events that the backend queued for it;
+//!   injected events stay.
 //! - Each surface has one buffer. [`Presenter::present`] keeps a copy of
 //!   the buffer's bytes and the update rectangles as what the surface
 //!   presented, which the test hooks read back, and queues
-//!   [`PlatformEvent::Released`]; until a wait returns it,
-//!   [`Presenter::buffer`] and [`Presenter::present`] return
-//!   [`PlatformError::Busy`].
+//!   [`PlatformEvent::Released`] followed by
+//!   [`PlatformEvent::PresentationFeedback`] with a strictly monotonic
+//!   `commit_seq`; until a wait returns `Released`, [`Presenter::buffer`] and
+//!   [`Presenter::present`] return [`PlatformError::Busy`].
+//!   [`Presenter::request_frame`] coalesces duplicate pending requests per
+//!   surface and queues [`PlatformEvent::Frame`] with monotonic
+//!   [`FrameHint`] values.
+//! - [`ClipboardPort`] seals immutable snapshots in memory for the currently
+//!   focused surface, enforcing the platform clipboard bounds.
 //! - It keeps the accessibility tree of each surface as an
 //!   [`AccessibilityTree`], built from the updates in order.
 //! - After [`Platform::shutdown`] every other port method that can fail
 //!   returns [`PlatformError::Disconnected`], except the test hooks'
 //!   `read_back` and `a11y_tree`, which find no surface and return
-//!   [`PlatformError::StaleHandle`]; `shutdown` itself returns `Ok` again.
+//!   [`PlatformError::StaleHandle`]; `shutdown` itself returns `Ok` again and
+//!   clears all surfaces, queued events and clipboard state.
 //!
 //! With the feature `test-hooks`, which only test builds turn on, it
 //! implements [`PlatformTestHooks`](kosmo_platform::PlatformTestHooks): a
@@ -50,8 +61,8 @@
 //!
 //! use kosmo_backend_headless::HeadlessBackend;
 //! use kosmo_platform::{
-//!     EventSource, PixelSize, PlatformCaps, PlatformEvent, Presenter, SurfacePort,
-//!     SurfaceRequest, SurfaceRole, WaitEnd,
+//!     EventSource, PixelSize, PlatformCaps, PlatformEvent, PresentationOutcome, Presenter,
+//!     SurfacePort, SurfaceRequest, SurfaceRole, WaitEnd,
 //! };
 //! use kosmo_types::{DamageRect, MonoTime, PixelFormat};
 //!
@@ -70,7 +81,19 @@
 //! backend.present(surface, &[DamageRect::new(0, 0, 4, 2).unwrap()]).unwrap();
 //! events.clear();
 //! backend.wait(Some(MonoTime::ZERO), &mut events).unwrap();
-//! assert_eq!(events, [PlatformEvent::Released { surface }]);
+//! assert_eq!(
+//!     events,
+//!     [
+//!         PlatformEvent::Released { surface },
+//!         PlatformEvent::PresentationFeedback {
+//!             surface,
+//!             commit_seq: 1,
+//!             outcome: PresentationOutcome::Presented {
+//!                 time: MonoTime::ZERO,
+//!             },
+//!         },
+//!     ]
+//! );
 //! assert_eq!(backend.wait(Some(MonoTime::ZERO), &mut events), Ok(WaitEnd::Deadline));
 //! ```
 
@@ -82,10 +105,11 @@ use std::collections::{BTreeMap, VecDeque};
 
 use kosmo_platform::accesskit::TreeUpdate;
 use kosmo_platform::{
-    AccessibilitySink, AccessibilityTree, Capabilities, Clock, EventSource, MAX_EVENTS_PER_WAIT,
-    MAX_INJECTED, MAX_RECTS_PER_PRESENT, MAX_SURFACES, PixelBufferMut, Platform, PlatformCaps,
-    PlatformError, PlatformEvent, Presenter, ResourceId, ResourceProvider, Stamp, SurfaceId,
-    SurfacePort, SurfaceRequest, SurfaceRole, WaitEnd,
+    AccessibilitySink, AccessibilityTree, Capabilities, ClipboardData, ClipboardPort,
+    ClipboardSnapshot, Clock, EventSource, FrameHint, MAX_EVENTS_PER_WAIT, MAX_INJECTED,
+    MAX_RECTS_PER_PRESENT, MAX_SURFACES, PixelBufferMut, Platform, PlatformCaps, PlatformError,
+    PlatformEvent, PresentationOutcome, Presenter, ResourceId, ResourceProvider, Stamp, SurfaceId,
+    SurfacePort, SurfaceRequest, SurfaceRole, WaitEnd, validate_clipboard_type,
 };
 #[cfg(feature = "test-hooks")]
 use kosmo_platform::{FaultPort, PlatformTestHooks, ReadBack};
@@ -93,6 +117,9 @@ use kosmo_types::{BufferDesc, DamageRect, Epoch, FocusGen, MonoTime};
 
 /// The epoch of the focus stamps that the headless backend gives.
 pub const HEADLESS_EPOCH: Epoch = Epoch::new(1);
+
+/// Default nominal refresh interval reported in [`FrameHint`] (60 Hz).
+pub const HEADLESS_FRAME_INTERVAL_NS: u64 = 16_666_667;
 
 /// The headless backend. See the [crate documentation](crate).
 #[derive(Debug)]
@@ -104,6 +131,9 @@ pub struct HeadlessBackend {
     /// The injected events in `queue`.
     injected: usize,
     surfaces: BTreeMap<SurfaceId, Surface>,
+    epoch: Epoch,
+    focused: Option<(SurfaceId, Stamp)>,
+    clipboard: Option<ClipboardSnapshot>,
     next_surface: u32,
     next_generation: u64,
     shut_down: bool,
@@ -130,10 +160,17 @@ enum Origin {
     /// The release of the surface's buffer, which frees the buffer when a
     /// wait returns it.
     Release(SurfaceId),
+    /// A coalesced frame callback queued by [`Presenter::request_frame`].
+    Frame(SurfaceId),
+    /// Presentation feedback queued by [`Presenter::present`].
+    Feedback(SurfaceId),
+    /// A backend-originated close notification for a surface.
+    SurfaceClosed(SurfaceId),
 }
 
 #[derive(Debug)]
 struct Surface {
+    role: SurfaceRole,
     desc: BufferDesc,
     buffer: Vec<u8>,
     /// The buffer's bytes and the update rectangles at the last
@@ -141,6 +178,15 @@ struct Surface {
     presented: Option<(Vec<u8>, Vec<DamageRect>)>,
     /// Presented and not released.
     in_flight: bool,
+    /// Parent surface for transient roles (`Popup` / `Dialog`), if any.
+    parent: Option<SurfaceId>,
+    /// Whether a frame callback is already queued for this surface.
+    frame_pending: bool,
+    /// Whether a backend-originated `SurfaceClosed` is already queued for
+    /// this surface.
+    close_pending: bool,
+    /// Next commit sequence number for [`PlatformEvent::PresentationFeedback`].
+    next_commit_seq: u64,
     tree: Option<AccessibilityTree>,
 }
 
@@ -155,6 +201,9 @@ impl HeadlessBackend {
             queue: VecDeque::new(),
             injected: 0,
             surfaces: BTreeMap::new(),
+            epoch: HEADLESS_EPOCH,
+            focused: None,
+            clipboard: None,
             next_surface: 1,
             next_generation: 1,
             shut_down: false,
@@ -195,6 +244,30 @@ impl HeadlessBackend {
         Ok(())
     }
 
+    /// Queues a backend-originated [`PlatformEvent::SurfaceClosed`] for a
+    /// live auxiliary surface `s`.
+    ///
+    /// Returns [`PlatformError::StaleHandle`] when `s` does not exist and
+    /// [`PlatformError::InvalidArgument`] when `s` has [`SurfaceRole::Main`].
+    /// Repeated calls while a close notification is already queued for `s`
+    /// are coalesced into a single event so the queue stays bounded.
+    pub fn close_surface(&mut self, s: SurfaceId) -> Result<(), PlatformError> {
+        self.live()?;
+        let surface = self.surface(s)?;
+        if surface.role == SurfaceRole::Main {
+            return Err(PlatformError::InvalidArgument);
+        }
+        if surface.close_pending {
+            return Ok(());
+        }
+        surface.close_pending = true;
+        self.queue.push_back(Queued {
+            event: PlatformEvent::SurfaceClosed { surface: s },
+            origin: Origin::SurfaceClosed(s),
+        });
+        Ok(())
+    }
+
     fn live(&self) -> Result<(), PlatformError> {
         if self.shut_down {
             Err(PlatformError::Disconnected)
@@ -212,6 +285,17 @@ impl HeadlessBackend {
     fn surface(&mut self, s: SurfaceId) -> Result<&mut Surface, PlatformError> {
         self.surfaces.get_mut(&s).ok_or(PlatformError::StaleHandle)
     }
+
+    fn require_focused(&self, surface: SurfaceId) -> Result<(), PlatformError> {
+        if !self.surfaces.contains_key(&surface) {
+            return Err(PlatformError::StaleHandle);
+        }
+        if self.focused.is_some_and(|(id, _)| id == surface) {
+            Ok(())
+        } else {
+            Err(PlatformError::InvalidArgument)
+        }
+    }
 }
 
 impl Platform for HeadlessBackend {
@@ -221,6 +305,8 @@ impl Platform for HeadlessBackend {
         self.surfaces.clear();
         self.queue.clear();
         self.injected = 0;
+        self.focused = None;
+        self.clipboard = None;
         self.shut_down = true;
         Ok(())
     }
@@ -242,12 +328,47 @@ impl EventSource for HeadlessBackend {
             };
             match queued.origin {
                 Origin::Injected => self.injected = self.injected.saturating_sub(1),
-                Origin::Created(_) => {}
+                Origin::Created(_) | Origin::Feedback(_) => {}
                 Origin::Release(s) => {
                     if let Some(surface) = self.surfaces.get_mut(&s) {
                         surface.in_flight = false;
                     }
                 }
+                Origin::Frame(s) => {
+                    if let Some(surface) = self.surfaces.get_mut(&s) {
+                        surface.frame_pending = false;
+                    }
+                }
+                Origin::SurfaceClosed(s) => {
+                    if let Some(surface) = self.surfaces.get_mut(&s) {
+                        surface.close_pending = false;
+                    }
+                }
+            }
+            match queued.event {
+                PlatformEvent::FocusIn { surface, stamp } => {
+                    if self.surfaces.contains_key(&surface) {
+                        self.focused = Some((surface, stamp));
+                    }
+                }
+                PlatformEvent::FocusOut { surface, stamp } => {
+                    if self.focused == Some((surface, stamp)) {
+                        self.focused = None;
+                    }
+                }
+                PlatformEvent::SurfaceLost { new_epoch, .. } => {
+                    self.epoch = new_epoch;
+                }
+                PlatformEvent::CapsChanged { caps } => {
+                    self.caps = caps;
+                }
+                PlatformEvent::Key { .. }
+                | PlatformEvent::Configure { .. }
+                | PlatformEvent::Released { .. }
+                | PlatformEvent::Frame { .. }
+                | PlatformEvent::PresentationFeedback { .. }
+                | PlatformEvent::SurfaceClosed { .. } => {}
+                _ => {}
             }
             out.push(queued.event);
             returned += 1;
@@ -276,6 +397,32 @@ impl SurfacePort for HeadlessBackend {
         if !self.caps.accepts(req.format) {
             return Err(PlatformError::Unsupported);
         }
+        let parent = match req.role {
+            SurfaceRole::Main | SurfaceRole::Overlay => None,
+            SurfaceRole::Popup { parent, anchor } => {
+                let owner = self
+                    .surfaces
+                    .get(&parent)
+                    .ok_or(PlatformError::StaleHandle)?;
+                let (pw, ph) = (owner.desc.width(), owner.desc.height());
+                if u64::from(anchor.x()) + u64::from(anchor.width()) > u64::from(pw)
+                    || u64::from(anchor.y()) + u64::from(anchor.height()) > u64::from(ph)
+                {
+                    return Err(PlatformError::InvalidArgument);
+                }
+                Some(parent)
+            }
+            SurfaceRole::Dialog { parent, .. } => {
+                if let Some(pid) = parent {
+                    let owner = self.surfaces.get(&pid).ok_or(PlatformError::StaleHandle)?;
+                    if owner.role == SurfaceRole::Overlay {
+                        return Err(PlatformError::InvalidArgument);
+                    }
+                }
+                parent
+            }
+            _ => return Err(PlatformError::Unsupported),
+        };
         if self.surfaces.len() >= MAX_SURFACES {
             return Err(PlatformError::Exhausted);
         }
@@ -295,31 +442,35 @@ impl SurfacePort for HeadlessBackend {
         self.surfaces.insert(
             id,
             Surface {
+                role: req.role,
                 desc,
                 buffer: vec![0; len],
                 presented: None,
                 in_flight: false,
+                parent,
+                frame_pending: false,
+                close_pending: false,
+                next_commit_seq: 1,
                 tree: None,
             },
         );
+        self.queue.push_back(Queued {
+            event: PlatformEvent::Configure {
+                surface: id,
+                size: req.size,
+            },
+            origin: Origin::Created(id),
+        });
         if req.role == SurfaceRole::Main {
             let generation = FocusGen::new(self.next_generation);
             self.next_generation = self.next_generation.saturating_add(1);
-            for event in [
-                PlatformEvent::Configure {
+            self.queue.push_back(Queued {
+                event: PlatformEvent::FocusIn {
                     surface: id,
-                    size: req.size,
+                    stamp: Stamp::new(self.epoch, generation),
                 },
-                PlatformEvent::FocusIn {
-                    surface: id,
-                    stamp: Stamp::new(HEADLESS_EPOCH, generation),
-                },
-            ] {
-                self.queue.push_back(Queued {
-                    event,
-                    origin: Origin::Created(id),
-                });
-            }
+                origin: Origin::Created(id),
+            });
         }
         Ok(id)
     }
@@ -329,10 +480,33 @@ impl SurfacePort for HeadlessBackend {
         #[cfg(feature = "test-hooks")]
         self.fault(FaultPort::DestroySurface)?;
         self.surfaces.remove(&s).ok_or(PlatformError::StaleHandle)?;
+        if self.focused.is_some_and(|(id, _)| id == s) {
+            self.focused = None;
+        }
         self.queue.retain(|queued| match queued.origin {
             Origin::Injected => true,
-            Origin::Created(of) | Origin::Release(of) => of != s,
+            Origin::Created(of)
+            | Origin::Release(of)
+            | Origin::Frame(of)
+            | Origin::Feedback(of)
+            | Origin::SurfaceClosed(of) => of != s,
         });
+        let mut closed_children = Vec::new();
+        for (&child_id, child) in &mut self.surfaces {
+            if child.parent == Some(s) {
+                child.parent = None;
+                if !child.close_pending {
+                    child.close_pending = true;
+                    closed_children.push(child_id);
+                }
+            }
+        }
+        for child_id in closed_children {
+            self.queue.push_back(Queued {
+                event: PlatformEvent::SurfaceClosed { surface: child_id },
+                origin: Origin::SurfaceClosed(child_id),
+            });
+        }
         Ok(())
     }
 }
@@ -356,6 +530,7 @@ impl Presenter for HeadlessBackend {
         self.live()?;
         #[cfg(feature = "test-hooks")]
         self.fault(FaultPort::Present)?;
+        let presented_at = self.clock;
         let surface = self.surface(s)?;
         if surface.in_flight {
             return Err(PlatformError::Busy);
@@ -371,11 +546,49 @@ impl Presenter for HeadlessBackend {
         if damage.iter().any(outside) {
             return Err(PlatformError::InvalidArgument);
         }
+        let next_seq = surface
+            .next_commit_seq
+            .checked_add(1)
+            .ok_or(PlatformError::Exhausted)?;
+        let commit_seq = surface.next_commit_seq;
+        surface.next_commit_seq = next_seq;
         surface.presented = Some((surface.buffer.clone(), damage.to_vec()));
         surface.in_flight = true;
         self.queue.push_back(Queued {
             event: PlatformEvent::Released { surface: s },
             origin: Origin::Release(s),
+        });
+        self.queue.push_back(Queued {
+            event: PlatformEvent::PresentationFeedback {
+                surface: s,
+                commit_seq,
+                outcome: PresentationOutcome::Presented { time: presented_at },
+            },
+            origin: Origin::Feedback(s),
+        });
+        Ok(())
+    }
+
+    fn request_frame(&mut self, s: SurfaceId) -> Result<(), PlatformError> {
+        self.live()?;
+        #[cfg(feature = "test-hooks")]
+        self.fault(FaultPort::RequestFrame)?;
+        let clock = self.clock;
+        let surface = self.surface(s)?;
+        if surface.frame_pending {
+            return Ok(());
+        }
+        let target_time = clock.saturating_add_nanos(HEADLESS_FRAME_INTERVAL_NS);
+        surface.frame_pending = true;
+        self.queue.push_back(Queued {
+            event: PlatformEvent::Frame {
+                surface: s,
+                hint: FrameHint {
+                    target_time,
+                    interval_ns: HEADLESS_FRAME_INTERVAL_NS,
+                },
+            },
+            origin: Origin::Frame(s),
         });
         Ok(())
     }
@@ -383,7 +596,7 @@ impl Presenter for HeadlessBackend {
 
 impl Capabilities for HeadlessBackend {
     fn caps(&self) -> PlatformCaps {
-        self.caps.clone()
+        self.caps
     }
 }
 
@@ -414,6 +627,41 @@ impl AccessibilitySink for HeadlessBackend {
                 Ok(())
             }
         }
+    }
+}
+
+impl ClipboardPort for HeadlessBackend {
+    fn set_clipboard(
+        &mut self,
+        surface: SurfaceId,
+        snapshot: ClipboardSnapshot,
+    ) -> Result<(), PlatformError> {
+        self.live()?;
+        #[cfg(feature = "test-hooks")]
+        self.fault(FaultPort::SetClipboard)?;
+        self.require_focused(surface)?;
+        snapshot.validate()?;
+        self.clipboard = Some(snapshot);
+        Ok(())
+    }
+
+    fn get_clipboard(
+        &mut self,
+        surface: SurfaceId,
+        wanted_type: &str,
+    ) -> Result<Option<ClipboardData>, PlatformError> {
+        self.live()?;
+        #[cfg(feature = "test-hooks")]
+        self.fault(FaultPort::GetClipboard)?;
+        self.require_focused(surface)?;
+        validate_clipboard_type(wanted_type)?;
+        Ok(self.clipboard.as_ref().and_then(|snapshot| {
+            snapshot
+                .types
+                .iter()
+                .any(|tag| tag == wanted_type)
+                .then(|| ClipboardData::new(wanted_type.to_owned(), snapshot.bytes.clone()))
+        }))
     }
 }
 
@@ -455,5 +703,96 @@ impl PlatformTestHooks for HeadlessBackend {
     fn a11y_tree(&self, s: SurfaceId) -> Result<Option<&AccessibilityTree>, PlatformError> {
         let surface = self.surfaces.get(&s).ok_or(PlatformError::StaleHandle)?;
         Ok(surface.tree.as_ref())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kosmo_platform::PixelSize;
+    use kosmo_types::PixelFormat;
+
+    use super::*;
+
+    #[test]
+    fn shutdown_clears_clipboard_and_focus_state() {
+        let size = PixelSize::new(8, 6).unwrap();
+        let caps = PlatformCaps::new(vec![PixelFormat::Rgba8Premul], size);
+        let mut backend = HeadlessBackend::new(caps, BTreeMap::new());
+        let s = backend
+            .create_surface(SurfaceRequest {
+                role: SurfaceRole::Main,
+                size,
+                format: PixelFormat::Rgba8Premul,
+            })
+            .unwrap();
+        let mut events = Vec::new();
+        backend.wait(None, &mut events).unwrap();
+        backend
+            .set_clipboard(
+                s,
+                ClipboardSnapshot::new(vec!["text/plain".into()], b"secret".to_vec()),
+            )
+            .unwrap();
+        assert!(backend.clipboard.is_some());
+        assert!(backend.focused.is_some());
+
+        backend.shutdown().unwrap();
+        assert!(backend.clipboard.is_none());
+        assert!(backend.focused.is_none());
+        assert!(backend.surfaces.is_empty());
+        assert!(backend.queue.is_empty());
+    }
+
+    #[test]
+    fn present_refuses_commit_seq_overflow_without_mutating_surface() {
+        let size = PixelSize::new(4, 4).unwrap();
+        let caps = PlatformCaps::new(vec![PixelFormat::Rgba8Premul], size);
+        let mut backend = HeadlessBackend::new(caps, BTreeMap::new());
+        let s = backend
+            .create_surface(SurfaceRequest {
+                role: SurfaceRole::Main,
+                size,
+                format: PixelFormat::Rgba8Premul,
+            })
+            .unwrap();
+        let mut events = Vec::new();
+        backend.wait(None, &mut events).unwrap();
+        backend.surfaces.get_mut(&s).unwrap().next_commit_seq = u64::MAX;
+
+        let whole = DamageRect::new(0, 0, 4, 4).unwrap();
+        assert_eq!(backend.present(s, &[whole]), Err(PlatformError::Exhausted));
+        assert!(!backend.surfaces[&s].in_flight);
+        assert!(backend.surfaces[&s].presented.is_none());
+    }
+
+    #[test]
+    fn destroy_parent_clears_child_parent_link() {
+        let size = PixelSize::new(8, 8).unwrap();
+        let caps = PlatformCaps::new(vec![PixelFormat::Rgba8Premul], size);
+        let mut backend = HeadlessBackend::new(caps, BTreeMap::new());
+        let main = backend
+            .create_surface(SurfaceRequest {
+                role: SurfaceRole::Main,
+                size,
+                format: PixelFormat::Rgba8Premul,
+            })
+            .unwrap();
+        let popup = backend
+            .create_surface(SurfaceRequest {
+                role: SurfaceRole::Popup {
+                    parent: main,
+                    anchor: DamageRect::new(0, 0, 4, 4).unwrap(),
+                },
+                size,
+                format: PixelFormat::Rgba8Premul,
+            })
+            .unwrap();
+        assert_eq!(backend.surfaces[&popup].parent, Some(main));
+        let mut events = Vec::new();
+        backend.wait(None, &mut events).unwrap();
+        assert!(backend.focused.is_some());
+        backend.destroy_surface(main).unwrap();
+        assert_eq!(backend.surfaces[&popup].parent, None);
+        assert!(backend.focused.is_none());
     }
 }

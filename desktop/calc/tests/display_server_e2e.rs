@@ -51,9 +51,10 @@ use kosmo_sdk::kosmo_jobs::controllable::{ControllableBackend, Gate, Plan, Relea
 use kosmo_sdk::kosmo_jobs::{JobClock, JobLayer, Report, StopReason};
 use kosmo_sdk::kosmo_platform::accesskit::{Role, TreeUpdate};
 use kosmo_sdk::kosmo_platform::{
-    AccessibilitySink, Capabilities, Clock, EventSource, PixelBufferMut, Platform, PlatformCaps,
-    PlatformError, PlatformEvent, PlatformTestHooks, Presenter, ResourceId, ResourceProvider,
-    Stamp, SurfaceId, SurfacePort, SurfaceRequest, WaitEnd,
+    AccessibilitySink, Capabilities, ClipboardData, ClipboardPort, ClipboardSnapshot, Clock,
+    EventSource, PixelBufferMut, Platform, PlatformCaps, PlatformError, PlatformEvent,
+    PlatformTestHooks, Presenter, ResourceId, ResourceProvider, Stamp, SurfaceId, SurfacePort,
+    SurfaceRequest, WaitEnd,
 };
 use kosmo_sdk::kosmo_testkit::query::find;
 use kosmo_sdk::kosmo_testkit::script::{Line, Script};
@@ -520,6 +521,28 @@ impl Presenter for ObservingPlatform<'_> {
 
     fn present(&mut self, s: SurfaceId, damage: &[DamageRect]) -> Result<(), PlatformError> {
         self.inner.present(s, damage)
+    }
+
+    fn request_frame(&mut self, s: SurfaceId) -> Result<(), PlatformError> {
+        self.inner.request_frame(s)
+    }
+}
+
+impl ClipboardPort for ObservingPlatform<'_> {
+    fn set_clipboard(
+        &mut self,
+        surface: SurfaceId,
+        snapshot: ClipboardSnapshot,
+    ) -> Result<(), PlatformError> {
+        self.inner.set_clipboard(surface, snapshot)
+    }
+
+    fn get_clipboard(
+        &mut self,
+        surface: SurfaceId,
+        wanted_type: &str,
+    ) -> Result<Option<ClipboardData>, PlatformError> {
+        self.inner.get_clipboard(surface, wanted_type)
     }
 }
 

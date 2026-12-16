@@ -1,28 +1,47 @@
 //! The conformance suite of the platform interface on [`DisplayBackend`]
 //! paired with an in-process protocol peer over [`ChannelTransport`]: each
-//! requirement (`1..=16`) holds, and each defective wrapper fails its target
-//! requirement alone.
+//! supported requirement (base 1..=16 plus 23, 24 and 26) holds, and each
+//! defective wrapper fails its target requirement alone.
 
 #![cfg(feature = "test-hooks")]
 
 mod support;
 
-use kosmo_testkit::conformance::{self, REQUIREMENTS};
+use kosmo_testkit::conformance::{self, BASE_REQUIREMENTS, BackendSupport};
 use support::{Defective, display_backend};
+
+/// Capabilities implemented by [`DisplayBackend`]; staged extensions return
+/// `PlatformError::Unsupported` until their corresponding display-protocol
+/// support lands.
+const DISPLAY_SUPPORT: BackendSupport = BackendSupport {
+    overlay_role: false,
+    request_frame: false,
+    clipboard: false,
+};
+
+/// Requirements supported by [`DisplayBackend`]: all base requirements
+/// (`1..=16`) plus multi-surface stamp preservation (`23`), `SurfaceLost`
+/// rebuild/epoch preservation (`24`), and extended fault ports (`26`).
+const DISPLAY_REQUIREMENTS: &[usize] = &[
+    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 23, 24, 26,
+];
 
 macro_rules! holds {
     ($($name:ident = $n:literal,)*) => {
         $(
             #[test]
             fn $name() {
-                if let Err(failure) = conformance::check($n, display_backend) {
+                if let Err(failure) =
+                    conformance::check_with_support($n, DISPLAY_SUPPORT, display_backend)
+                {
                     panic!("{failure}");
                 }
             }
         )*
         #[test]
-        fn every_requirement_has_a_test() {
-            assert_eq!(vec![$($n),*], (1..=REQUIREMENTS).collect::<Vec<usize>>());
+        fn every_display_requirement_has_a_test() {
+            assert_eq!(BASE_REQUIREMENTS, 16);
+            assert_eq!(vec![$($n),*], DISPLAY_REQUIREMENTS);
         }
     };
 }
@@ -32,20 +51,28 @@ macro_rules! fails_alone {
         $(
             #[test]
             fn $name() {
-                let report = conformance::run(|setup| Defective::new(display_backend(setup), $n));
+                let report = conformance::run_subset_with_support(
+                    DISPLAY_REQUIREMENTS,
+                    DISPLAY_SUPPORT,
+                    |setup| Defective::new(display_backend(setup), $n),
+                );
                 assert_eq!(report.failing(), [$n], "\n{report}");
             }
         )*
         #[test]
-        fn every_requirement_has_a_defect() {
-            assert_eq!(vec![$($n),*], (1..=REQUIREMENTS).collect::<Vec<usize>>());
+        fn every_display_requirement_has_a_defect() {
+            assert_eq!(vec![$($n),*], DISPLAY_REQUIREMENTS);
         }
     };
 }
 
 #[test]
 fn full_conformance_run_passes() {
-    let report = conformance::run(display_backend);
+    let report = conformance::run_subset_with_support(
+        DISPLAY_REQUIREMENTS,
+        DISPLAY_SUPPORT,
+        display_backend,
+    );
     assert!(report.failing().is_empty(), "\n{report}");
 }
 
@@ -66,6 +93,9 @@ holds! {
     requirement_14_at_most_the_bound_of_nodes = 14,
     requirement_15_at_most_the_bound_of_injected_events = 15,
     requirement_16_an_injected_disconnection_ends_the_wait = 16,
+    requirement_23_multi_surface_stamp_preservation = 23,
+    requirement_24_surface_lost_rebuild_and_epoch_preservation = 24,
+    requirement_26_extended_fault_ports_fail_once_and_recover = 26,
 }
 
 fails_alone! {
@@ -85,4 +115,7 @@ fails_alone! {
     defect_14_changes_the_tree_over_the_bound = 14,
     defect_15_queues_injected_events_over_the_bound = 15,
     defect_16_drops_an_injected_disconnection = 16,
+    defect_23_rewrites_multi_surface_stamp = 23,
+    defect_24_drops_surface_lost_or_rewrites_epoch = 24,
+    defect_26_ignores_new_fault_ports = 26,
 }

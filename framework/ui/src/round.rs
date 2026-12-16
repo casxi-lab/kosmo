@@ -9,14 +9,15 @@ use kosmo_render::DisplayList;
 use kosmo_render::ListError;
 use kosmo_text::FontSet;
 use kosmo_types::{
-    BufferDesc, Damage, Fx, KeyAction, KeyEvent, KeyMeaning, MonoTime, PixelFormat, Size,
+    BufferDesc, Damage, Epoch, FocusGen, Fx, KeyAction, KeyEvent, KeyMeaning, MonoTime,
+    PixelFormat, Size,
 };
 
 use crate::JOB_POLL_INTERVAL;
 use crate::access::{self, Pushed};
 use crate::app::{App, Context, Control, Handling, Message, Out, Phase};
 use crate::command::{MINIMAL_KEY_MAP, resolve};
-use crate::focus::{Dropped, Event, FocusTable, Stamp, SurfaceId};
+use crate::focus::{Dropped, Event, FocusTable, RegionGen, Stamp, SurfaceId};
 use crate::hit::LayoutError;
 use crate::layout::{Constraint, Kept, LayoutTree, relayout};
 use crate::paint::{PaintError, paint_tree};
@@ -162,6 +163,8 @@ pub struct Counts {
     pub dropped_epoch: u64,
     /// Key events dropped because their focus generation differed.
     pub dropped_generation: u64,
+    /// Key events dropped because their region focus generation differed.
+    pub dropped_region_generation: u64,
     /// Key events dropped because their surface did not hold focus.
     pub dropped_no_focus: u64,
     /// Due timers dropped because their control no longer existed.
@@ -451,6 +454,27 @@ impl<A: App> Runtime<A> {
         self.focus.get(surface)
     }
 
+    /// The current monotonic intra-surface [`RegionGen`] of `surface`.
+    pub fn region_gen(&self, surface: SurfaceId) -> RegionGen {
+        self.focus.region_gen(surface)
+    }
+
+    /// The effective focus triple `(Epoch, FocusGen, RegionGen)` of `surface`
+    /// and whether it currently holds focus; `None` before its first focus in.
+    pub fn effective_focus(
+        &self,
+        surface: SurfaceId,
+    ) -> Option<(Epoch, FocusGen, RegionGen, bool)> {
+        self.focus.effective(surface)
+    }
+
+    /// Advances `surface`'s intra-surface [`RegionGen`] by 1, returning `None`
+    /// without wrapping if it is already at `u64::MAX`.
+    #[cfg(test)]
+    pub(crate) fn advance_region_gen(&mut self, surface: SurfaceId) -> Option<RegionGen> {
+        self.focus.advance_region(surface)
+    }
+
     /// The first step of a round: the event pass and the update pass.
     ///
     /// The event pass queues the receipts, checks and dispatches the key
@@ -490,8 +514,19 @@ impl<A: App> Runtime<A> {
                 }
             }
         }
+        let mut round_start_regions: BTreeMap<SurfaceId, RegionGen> = BTreeMap::new();
+        for event in &input.events {
+            let surface = event.surface();
+            round_start_regions
+                .entry(surface)
+                .or_insert_with(|| self.focus.region_gen(surface));
+        }
         for event in input.events {
-            self.event(app, event, &mut queue, &mut out, &mut record);
+            let round_region = round_start_regions
+                .get(&event.surface())
+                .copied()
+                .unwrap_or(RegionGen::INITIAL);
+            self.event(app, event, round_region, &mut queue, &mut out, &mut record);
         }
         let mut messages = queue.first;
         messages.append(&mut queue.platform);
@@ -675,11 +710,13 @@ impl<A: App> Runtime<A> {
         updates
     }
 
-    /// Takes one platform event.
+    /// Takes one platform event, tagged with `round_region` captured at the
+    /// start of the round.
     fn event(
         &mut self,
         app: &A,
         event: Event,
+        round_region: RegionGen,
         queue: &mut Queue<A>,
         out: &mut Out<A>,
         record: &mut Record,
@@ -691,12 +728,19 @@ impl<A: App> Runtime<A> {
                 event,
             } => {
                 let line = describe(surface, stamp, &event);
-                let outcome = match self.focus.check(surface, stamp) {
-                    Ok(()) => self.dispatch(app, &event, &mut queue.first, out),
+                let mut region_moved = false;
+                let outcome = match self.focus.check(surface, stamp, round_region) {
+                    Ok(()) => {
+                        let (outcome, moved) =
+                            self.dispatch(app, surface, &event, &mut queue.first, out);
+                        region_moved = moved;
+                        outcome
+                    }
                     Err(reason) => {
                         let count = match reason {
                             Dropped::Epoch => &mut self.counts.dropped_epoch,
                             Dropped::Generation => &mut self.counts.dropped_generation,
+                            Dropped::RegionGeneration => &mut self.counts.dropped_region_generation,
                             Dropped::NoFocus => &mut self.counts.dropped_no_focus,
                         };
                         *count = count.saturating_add(1);
@@ -704,24 +748,35 @@ impl<A: App> Runtime<A> {
                     }
                 };
                 record.push(format!("{line} {outcome}"));
+                if region_moved {
+                    self.record_region_advance(surface, record);
+                }
             }
             Event::FocusIn { surface, stamp } => {
                 self.focus.enter(surface, stamp);
-                let reached = self.focus_to_region(true, &mut queue.platform, out);
+                let (reached, region_moved) =
+                    self.focus_to_region(surface, true, &mut queue.platform, out);
                 record.push(format!(
                     "focus-in {}{}",
                     describe_stamp(surface, stamp),
                     no_region(reached)
                 ));
+                if region_moved {
+                    self.record_region_advance(surface, record);
+                }
             }
             Event::FocusOut { surface, stamp } => {
                 if self.focus.leave(surface, stamp) {
-                    let reached = self.focus_to_region(false, &mut queue.platform, out);
+                    let (reached, region_moved) =
+                        self.focus_to_region(surface, false, &mut queue.platform, out);
                     record.push(format!(
                         "focus-out {}{}",
                         describe_stamp(surface, stamp),
                         no_region(reached)
                     ));
+                    if region_moved {
+                        self.record_region_advance(surface, record);
+                    }
                 } else {
                     record.push(format!(
                         "focus-out ignored {}",
@@ -729,18 +784,45 @@ impl<A: App> Runtime<A> {
                     ));
                 }
             }
+            Event::RegionFocusChanged { surface } => {
+                self.record_region_advance(surface, record);
+            }
+            Event::SurfaceLost { surface, new_epoch } => {
+                self.focus.surface_lost(surface, new_epoch);
+                self.layouts.remove(&surface);
+                self.drawn.remove(&surface);
+                self.pushed.remove(&surface);
+                record.push(format!(
+                    "surface-lost surface {} epoch {}",
+                    surface.get(),
+                    new_epoch.get()
+                ));
+            }
+        }
+    }
+
+    fn record_region_advance(&mut self, surface: SurfaceId, record: &mut Record) {
+        match self.focus.advance_region(surface) {
+            Some(next) => record.push(format!(
+                "region-focus surface {} region-gen {}",
+                surface.get(),
+                next.get()
+            )),
+            None => record.push(format!("region-focus saturated surface {}", surface.get())),
         }
     }
 
     /// Resolves a key event to a command along the focus chain and
-    /// dispatches it, and describes its outcome.
+    /// dispatches it, returning its outcome and whether any handler moved
+    /// intra-surface region focus.
     fn dispatch(
         &mut self,
         app: &A,
+        surface: SurfaceId,
         event: &KeyEvent,
         messages: &mut Vec<Message<A>>,
         out: &mut Out<A>,
-    ) -> String {
+    ) -> (String, bool) {
         let chain = self.chain();
         let tables = chain
             .iter()
@@ -748,27 +830,31 @@ impl<A: App> Runtime<A> {
             .map(|control| control.bindings())
             .chain([app.bindings(), MINIMAL_KEY_MAP]);
         let Some(command) = resolve(event, tables) else {
-            return "unhandled".to_string();
+            return ("unhandled".to_string(), false);
         };
+        let mut region_moved = false;
         for (index, &id) in chain.iter().enumerate() {
             let phase = if index == 0 {
                 Phase::Target
             } else {
                 Phase::Bubble
             };
-            let handled = self.with_control(id, messages, out, |control, cx| {
+            let handled = self.with_control(id, Some(surface), messages, out, |control, cx| {
                 control.handle(phase, &command, cx)
             });
-            if handled == Some(Handling::Handled) {
-                return format!("handled {command} by control {id}");
+            if let Some((handling, moved)) = handled {
+                region_moved |= moved;
+                if handling == Handling::Handled {
+                    return (format!("handled {command} by control {id}"), region_moved);
+                }
             }
         }
         match app.command(&command) {
             Some(message) => {
                 messages.push(Message::Own(message));
-                format!("handled {command} by app")
+                (format!("handled {command} by app"), region_moved)
             }
-            None => format!("unhandled {command}"),
+            None => (format!("unhandled {command}"), region_moved),
         }
     }
 
@@ -795,21 +881,25 @@ impl<A: App> Runtime<A> {
         Vec::new()
     }
 
-    /// Hands a focus change to the region's root, and says whether one
-    /// received it: before the first view has been applied, there is none.
+    /// Hands a focus change to the region's root, and returns whether one
+    /// received it and whether it advanced intra-surface region focus: before
+    /// the first view has been applied, there is none.
     fn focus_to_region(
         &mut self,
+        surface: SurfaceId,
         holds: bool,
         messages: &mut Vec<Message<A>>,
         out: &mut Out<A>,
-    ) -> bool {
+    ) -> (bool, bool) {
         let Some(region) = self.tree.region() else {
-            return false;
+            return (false, false);
         };
-        self.with_control(region, messages, out, |control, cx| {
+        match self.with_control(region, Some(surface), messages, out, |control, cx| {
             control.focus(holds, cx);
-        })
-        .is_some()
+        }) {
+            Some(((), moved)) => (true, moved),
+            None => (false, false),
+        }
     }
 
     /// Takes the due timers: the application's become messages, a
@@ -835,11 +925,15 @@ impl<A: App> Runtime<A> {
                     messages.push(Message::Timer(timer.label));
                 }
                 Requester::Control(id) => {
-                    let delivered = self.with_control(id, messages, out, |control, cx| {
+                    let active = self.focus.active_surface();
+                    let delivered = self.with_control(id, active, messages, out, |control, cx| {
                         control.timer(timer.label, cx);
                     });
-                    if delivered.is_some() {
+                    if let Some(((), region_moved)) = delivered {
                         record.push(format!("timer due {line}"));
+                        if let Some(surface) = active.filter(|_| region_moved) {
+                            self.record_region_advance(surface, record);
+                        }
                     } else {
                         self.counts.dropped_missing = self.counts.dropped_missing.saturating_add(1);
                         record.push(format!("timer dropped missing {line}"));
@@ -849,15 +943,19 @@ impl<A: App> Runtime<A> {
         }
     }
 
-    /// Runs `f` with the control `id` and its context, or returns `None`
-    /// when the control does not exist.
+    /// Runs `f` with the control `id` and its context, returning the result
+    /// and whether the handler advanced region focus, or `None` when the
+    /// control does not exist.
     fn with_control<R>(
         &mut self,
         id: WidgetId,
+        active_surface: Option<SurfaceId>,
         messages: &mut Vec<Message<A>>,
         out: &mut Out<A>,
         f: impl FnOnce(&A::Control, &mut Context<'_, A, crate::app::StateOf<A>>) -> R,
-    ) -> Option<R> {
+    ) -> Option<(R, bool)> {
+        let can_advance_region =
+            active_surface.is_some_and(|surface| self.focus.region_gen(surface).next().is_some());
         let node = self.tree.node_mut(id)?;
         let mut cx = Context {
             id,
@@ -865,13 +963,15 @@ impl<A: App> Runtime<A> {
             messages,
             out,
             state_taken: false,
+            can_advance_region,
+            region_focus_moved: false,
         };
         let result = f(&node.control, &mut cx);
         // Only a handler that took its presentation state mutably counts
         // as a change of it; one that only read it, or declined without
         // taking it, does not.
         self.changed |= cx.state_taken;
-        Some(result)
+        Some((result, cx.region_focus_moved))
     }
 }
 
