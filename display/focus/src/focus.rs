@@ -3,6 +3,7 @@
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec;
 use alloc::vec::Vec;
+use core::ops::Bound;
 
 use kosmo_types::{
     Epoch, FocusGen, HidUsage, InputRecord, KeyAction, KeyEvent, KeyState, RecordBody,
@@ -11,6 +12,14 @@ use kosmo_types::{
 use crate::keys::{SessionKey, ViewKey};
 use crate::reserved::{ReservedKey, ReservedKind};
 use crate::step::{DropReason, Input, Outcome, Output, Rejection, Stamp, StopDecision, StopScope};
+
+/// The maximum nesting depth of popup views accepted by
+/// [`Input::RegisterPopupView`].
+///
+/// A direct popup child of a non-popup view has depth 1; a chain of four
+/// nested popups has depth 4 and is accepted, while depth 5 is rejected with
+/// [`Rejection::PopupDepthExceeded`].
+pub const MAX_POPUP_DEPTH: usize = 4;
 
 /// The bounds of a focus core, given when it is built. Every collection of
 /// the core stays within them.
@@ -60,9 +69,9 @@ enum Cause {
 /// The epoch, the reserved key table and the limits are given when the
 /// core is built and never change. Besides them, the core keeps the
 /// holder, the generation, the pressed keys, the foreground session, the
-/// open sessions, the live views with their sessions, and the greatest
-/// session and view keys registered so far: no counters, no clock and no
-/// history. Its collections never grow beyond the limits and the table,
+/// open sessions, the live views with their sessions, the popup views'
+/// parents, and the greatest session and view keys registered so far: no
+/// counters, no clock and no history. Its collections never grow beyond the limits and the table,
 /// and the outputs of a step never number more than the limit of pressed
 /// keys and two.
 ///
@@ -71,9 +80,14 @@ enum Cause {
 /// - At the start no view holds focus, and the generation is the one the
 ///   core was built with: 0 for a server, another value in tests.
 /// - The holder changes only for an accepted [`Input::FocusDecision`], an
-///   accepted [`Input::FocusRequest`], or the disappearance of the holder,
-///   when its view is destroyed or its session closes, which makes the
-///   holder none.
+///   accepted [`Input::FocusRequest`], an accepted
+///   [`Input::ShellFocusTransfer`], or the disappearance of the holder,
+///   when its view (or an ancestor of a popup holder) is destroyed or its
+///   session closes. When a focused popup disappears on
+///   [`Input::DestroyView`] and an ancestor survives, focus returns to the
+///   nearest surviving ancestor in the same step unless the new generation
+///   would be `u64::MAX`, in which case the holder becomes none. Closing a
+///   session or destroying a non-popup holder makes the holder none.
 /// - Each change of holder, to none included, adds exactly 1 to the
 ///   generation; a decision that keeps the holder changes nothing. A
 ///   change by the holder's disappearance always takes place. Any other
@@ -125,8 +139,16 @@ enum Cause {
 ///   open ([`Rejection::UnknownSession`]); the core has fewer views than
 ///   its limit ([`Rejection::ViewsFull`]). A rejected registration does
 ///   not count as using its key.
+/// - [`Input::RegisterPopupView`]: the key is greater than every view key
+///   registered before ([`Rejection::ViewKeyNotGreater`]); the session is
+///   open ([`Rejection::UnknownSession`]); the parent view is registered
+///   ([`Rejection::UnknownParent`]) and belongs to the same session
+///   ([`Rejection::ParentSessionMismatch`]); the popup's depth is at most
+///   [`MAX_POPUP_DEPTH`] ([`Rejection::PopupDepthExceeded`]); the core has
+///   fewer views than its limit ([`Rejection::ViewsFull`]).
 /// - [`Input::DestroyView`]: the view is registered
-///   ([`Rejection::UnknownView`]).
+///   ([`Rejection::UnknownView`]). Destroying a view also removes all of
+///   its descendant popup views.
 /// - [`Input::CloseSession`]: the session is open
 ///   ([`Rejection::UnknownSession`]). Its views go too.
 /// - [`Input::FocusDecision`]: the view, when there is one, is registered
@@ -138,6 +160,11 @@ enum Cause {
 ///   the holder is a view of that session
 ///   ([`Rejection::RequesterNotFocused`]); the request carries the
 ///   current generation ([`Rejection::GenerationNotCurrent`]); the view is
+///   registered ([`Rejection::UnknownView`]) and does not hold focus
+///   already ([`Rejection::TargetIsHolder`]); the change keeps to the rule
+///   of the generation ([`Rejection::GenerationExhausted`]).
+/// - [`Input::ShellFocusTransfer`]: the transfer carries the current
+///   generation ([`Rejection::GenerationNotCurrent`]); the view is
 ///   registered ([`Rejection::UnknownView`]) and does not hold focus
 ///   already ([`Rejection::TargetIsHolder`]); the change keeps to the rule
 ///   of the generation ([`Rejection::GenerationExhausted`]).
@@ -192,6 +219,9 @@ pub struct Focus {
     /// The live views with the sessions that own them, each an open
     /// session.
     views: BTreeMap<ViewKey, SessionKey>,
+    /// The immediate parent of each live popup view, always a live view of
+    /// the same session with a strictly smaller key.
+    parents: BTreeMap<ViewKey, ViewKey>,
     /// The open sessions.
     sessions: BTreeSet<SessionKey>,
     /// The foreground session, an open session.
@@ -248,6 +278,7 @@ impl Focus {
             generation,
             pressed: BTreeSet::new(),
             views: BTreeMap::new(),
+            parents: BTreeMap::new(),
             sessions: BTreeSet::new(),
             foreground: None,
             last_session: None,
@@ -261,6 +292,11 @@ impl Focus {
         match input {
             Input::RegisterSession { session } => self.register_session(session),
             Input::RegisterView { view, session } => self.register_view(view, session),
+            Input::RegisterPopupView {
+                view,
+                session,
+                parent,
+            } => self.register_popup_view(view, session, parent),
             Input::DestroyView { view } => self.destroy_view(view),
             Input::CloseSession { session } => self.close_session(session),
             Input::FocusDecision { view } => self.focus_decision(view),
@@ -270,6 +306,9 @@ impl Focus {
                 view,
                 generation,
             } => self.focus_request(session, view, generation),
+            Input::ShellFocusTransfer { view, generation } => {
+                self.shell_focus_transfer(view, generation)
+            }
             Input::Key(event) => self.key(event),
             Input::Record(record) => Outcome::Accepted(self.record(record)),
         }
@@ -324,6 +363,12 @@ impl Focus {
     /// is not registered.
     pub fn view_session(&self, view: ViewKey) -> Option<SessionKey> {
         self.views.get(&view).copied()
+    }
+
+    /// The immediate parent of the registered popup view `view`, or `None`
+    /// when `view` is not registered or is not a popup view.
+    pub fn view_parent(&self, view: ViewKey) -> Option<ViewKey> {
+        self.parents.get(&view).copied()
     }
 
     /// The registered views with their sessions, in ascending order of
@@ -388,18 +433,70 @@ impl Focus {
         Outcome::Accepted(Vec::new())
     }
 
+    fn register_popup_view(
+        &mut self,
+        view: ViewKey,
+        session: SessionKey,
+        parent: ViewKey,
+    ) -> Outcome {
+        if self.last_view.is_some_and(|last| view <= last) {
+            return Outcome::Rejected(Rejection::ViewKeyNotGreater);
+        }
+        if !self.sessions.contains(&session) {
+            return Outcome::Rejected(Rejection::UnknownSession);
+        }
+        let Some(&parent_session) = self.views.get(&parent) else {
+            return Outcome::Rejected(Rejection::UnknownParent);
+        };
+        if parent_session != session {
+            return Outcome::Rejected(Rejection::ParentSessionMismatch);
+        }
+        if self.popup_depth(parent) >= MAX_POPUP_DEPTH {
+            return Outcome::Rejected(Rejection::PopupDepthExceeded);
+        }
+        if self.views.len() >= self.limits.views {
+            return Outcome::Rejected(Rejection::ViewsFull);
+        }
+        self.views.insert(view, session);
+        self.parents.insert(view, parent);
+        self.last_view = Some(view);
+        Outcome::Accepted(Vec::new())
+    }
+
     fn destroy_view(&mut self, view: ViewKey) -> Outcome {
         if !self.views.contains_key(&view) {
             return Outcome::Rejected(Rejection::UnknownView);
         }
+        let mut removed = BTreeSet::new();
+        removed.insert(view);
+        for (&candidate, &parent) in self
+            .parents
+            .range((Bound::Excluded(view), Bound::Unbounded))
+        {
+            if removed.contains(&parent) {
+                removed.insert(candidate);
+            }
+        }
         let mut outputs = Vec::new();
-        if self.holder == Some(view) {
+        if let Some(holder) = self.holder
+            && removed.contains(&holder)
+        {
             match self.next_generation(Cause::Disappearance) {
-                Ok(next) => outputs = self.change(None, next),
+                Ok(next) => {
+                    let target = if next.get() < u64::MAX {
+                        self.nearest_surviving_ancestor(holder, &removed)
+                    } else {
+                        None
+                    };
+                    outputs = self.change(target, next);
+                }
                 Err(rejection) => return Outcome::Rejected(rejection),
             }
         }
-        self.views.remove(&view);
+        for victim in removed {
+            self.views.remove(&victim);
+            self.parents.remove(&victim);
+        }
         Outcome::Accepted(outputs)
     }
 
@@ -415,6 +512,7 @@ impl Focus {
             }
         }
         self.views.retain(|_, owner| *owner != session);
+        self.parents.retain(|view, _| self.views.contains_key(view));
         self.sessions.remove(&session);
         if self.foreground == Some(session) {
             self.foreground = None;
@@ -465,6 +563,51 @@ impl Focus {
             Ok(next) => Outcome::Accepted(self.change(Some(view), next)),
             Err(rejection) => Outcome::Rejected(rejection),
         }
+    }
+
+    fn shell_focus_transfer(&mut self, view: ViewKey, generation: FocusGen) -> Outcome {
+        if generation != self.generation {
+            return Outcome::Rejected(Rejection::GenerationNotCurrent);
+        }
+        if !self.views.contains_key(&view) {
+            return Outcome::Rejected(Rejection::UnknownView);
+        }
+        if self.holder == Some(view) {
+            return Outcome::Rejected(Rejection::TargetIsHolder);
+        }
+        match self.next_generation(Cause::Decision) {
+            Ok(next) => Outcome::Accepted(self.change(Some(view), next)),
+            Err(rejection) => Outcome::Rejected(rejection),
+        }
+    }
+
+    /// The popup nesting depth of `view`: 0 for a non-popup view, 1 for a
+    /// direct child popup, bounded by `MAX_POPUP_DEPTH + 1` iterations.
+    fn popup_depth(&self, mut view: ViewKey) -> usize {
+        let mut depth = 0;
+        while depth <= MAX_POPUP_DEPTH
+            && let Some(&parent) = self.parents.get(&view)
+        {
+            depth += 1;
+            view = parent;
+        }
+        depth
+    }
+
+    /// The nearest ancestor of `view` that is live and not in `removed`.
+    fn nearest_surviving_ancestor(
+        &self,
+        mut view: ViewKey,
+        removed: &BTreeSet<ViewKey>,
+    ) -> Option<ViewKey> {
+        for _ in 0..=MAX_POPUP_DEPTH {
+            let parent = *self.parents.get(&view)?;
+            if !removed.contains(&parent) && self.views.contains_key(&parent) {
+                return Some(parent);
+            }
+            view = parent;
+        }
+        None
     }
 
     fn key(&mut self, event: KeyEvent) -> Outcome {

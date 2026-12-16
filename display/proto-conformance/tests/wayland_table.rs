@@ -1,6 +1,6 @@
 //! Verifies 1-to-1 correspondence between `docs/features/display/proto.md`
-//! (both the 8-row Wayland comparison table and the 18 numbered requirements)
-//! and `kosmo_proto::InterfaceId::ALL_DEFINED` / `kosmo_proto_conformance::REQUIREMENTS`.
+//! (both the 19-row Wayland comparison table and the 30 numbered requirements)
+//! and `kosmo_proto::InterfaceId::ALL_V0` / `kosmo_proto_conformance::REQUIREMENTS`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -36,6 +36,30 @@ fn interface_doc_name(iface: InterfaceId) -> &'static str {
         InterfaceId::Capture => "Capture",
         InterfaceId::ShellManager => "ShellManager",
         InterfaceId::ShellSurface => "ShellSurface",
+    }
+}
+
+fn expected_wayland(iface: InterfaceId) -> &'static str {
+    match iface {
+        InterfaceId::Session => "`wl_display` and `wl_registry`, with security-context",
+        InterfaceId::Buffer => "`wl_buffer`, through `wl_shm` or dma-buf",
+        InterfaceId::Surface => "`wl_surface`",
+        InterfaceId::AppView => "`xdg_toplevel`",
+        InterfaceId::Seat => "`wl_seat`",
+        InterfaceId::Keyboard => "`wl_keyboard`",
+        InterfaceId::EmbeddedView => "None",
+        InterfaceId::Pointer => "`wl_pointer`",
+        InterfaceId::Touch => "`wl_touch`",
+        InterfaceId::TextInput => "`zwp_text_input_v3`",
+        InterfaceId::ImeSession => "`zwp_input_method_v2`",
+        InterfaceId::Popup => "`xdg_popup`",
+        InterfaceId::Clipboard => "`wl_data_device` and `wl_data_offer`",
+        InterfaceId::Output => "`wl_output`",
+        InterfaceId::FrameCredit => "`wl_callback`",
+        InterfaceId::PresentationFeedback => "`wp_presentation_feedback`",
+        InterfaceId::Capture => "`ext_image_copy_capture_manager_v1`",
+        InterfaceId::ShellManager => "`zwlr_layer_shell_v1` and `ext-foreign-toplevel-list-v1`",
+        InterfaceId::ShellSurface => "`zwlr_layer_surface_v1`",
     }
 }
 
@@ -107,13 +131,23 @@ fn read_proto_doc() -> String {
 }
 
 #[test]
-fn wayland_comparison_table_matches_core_interfaces_one_to_one() {
+fn wayland_comparison_table_matches_v0_interfaces_one_to_one() {
     let doc = read_proto_doc();
 
     assert_eq!(
         InterfaceId::ALL.len(),
         6,
-        "core v0 interface list must remain exactly 6 entries"
+        "baseline v1 core interface list must remain exactly 6 entries"
+    );
+    assert_eq!(
+        InterfaceId::ALL_DEFINED.len(),
+        8,
+        "baseline v1 defined interface list must remain exactly 8 entries"
+    );
+    assert_eq!(
+        InterfaceId::ALL_V0.len(),
+        19,
+        "full v0 interface inventory must have exactly 19 entries"
     );
     assert!(
         doc.contains("v0 (provisional)"),
@@ -144,13 +178,13 @@ fn wayland_comparison_table_matches_core_interfaces_one_to_one() {
     );
     assert_eq!(
         rows.len(),
-        InterfaceId::ALL_DEFINED.len(),
+        InterfaceId::ALL_V0.len(),
         "Wayland comparison table must have exactly {} rows",
-        InterfaceId::ALL_DEFINED.len()
+        InterfaceId::ALL_V0.len()
     );
 
     let mut prev_num: Option<u16> = None;
-    for (row, iface) in rows.iter().zip(InterfaceId::ALL_DEFINED.iter()) {
+    for (row, iface) in rows.iter().zip(InterfaceId::ALL_V0.iter()) {
         assert_eq!(row.len(), 6, "unexpected column count in row: {row:?}");
         let object = &row[0];
         let number = if iface.is_core() {
@@ -199,13 +233,19 @@ fn wayland_comparison_table_matches_core_interfaces_one_to_one() {
 
         assert_eq!(object, interface_doc_name(*iface));
         assert_eq!(number, iface.number());
-        let expected_status = if iface.is_core() {
+        let expected_status = if iface.is_reserved() {
+            "reserved"
+        } else if iface.is_core() {
             "v0 (provisional)"
         } else {
             "shell extension v0 (provisional)"
         };
         assert_eq!(status, expected_status);
-        assert!(!wayland.is_empty(), "empty Wayland column for {object}");
+        assert_eq!(
+            wayland,
+            expected_wayland(*iface),
+            "Wayland counterpart mismatch for {object}"
+        );
         assert!(
             !difference.is_empty(),
             "empty Difference column for {object}"
@@ -261,6 +301,6 @@ fn numbered_requirements_match_conformance_inventory_one_to_one() {
     assert_eq!(doc_numbers.len(), REQUIREMENT_COUNT);
     assert_eq!(
         doc_numbers, expected,
-        "numbered requirements in docs/features/display/proto.md must match REQUIREMENTS 1..=18"
+        "numbered requirements in docs/features/display/proto.md must match REQUIREMENTS 1..=30"
     );
 }

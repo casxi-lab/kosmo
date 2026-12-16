@@ -14,8 +14,11 @@
 //! core only through queries of `&self`.
 //!
 //! - Focus: one view holds focus, or none. The holder changes only for a
-//!   decision of the window policy, a request that carries the current
-//!   generation, or the disappearance of the holder's view or session.
+//!   decision of the window policy, a request or privileged shell transfer
+//!   that carries the current generation, or the disappearance of the
+//!   holder's view or session (when a focused popup view is destroyed and
+//!   an ancestor survives below `u64::MAX`, focus returns to the nearest
+//!   surviving ancestor in the same step).
 //! - Generation: each change of holder adds 1 to the [`FocusGen`]; every
 //!   `Enter`, `Leave` and key that the core gives carries the
 //!   [`Epoch`] and the generation as a [`Stamp`]. The generation never
@@ -58,7 +61,7 @@ mod keys;
 mod reserved;
 mod step;
 
-pub use focus::{ConfigError, Focus, Limits};
+pub use focus::{ConfigError, Focus, Limits, MAX_POPUP_DEPTH};
 pub use keys::{SessionKey, ViewKey};
 pub use reserved::{ReservedKey, ReservedKind};
 pub use step::{DropReason, Input, Outcome, Output, Rejection, Stamp, StopDecision, StopScope};

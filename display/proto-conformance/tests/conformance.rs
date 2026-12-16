@@ -1,38 +1,48 @@
-//! Self-tests running all 18 conformance requirements against `LoopbackServer` and `LoopbackClient`.
+//! Self-tests running all 30 conformance requirements (`1..=18` baseline v1 and
+//! `19..=30` compatible v2 and shell-extension v2) against `LoopbackServer` and
+//! `LoopbackClient`.
 
 use std::collections::BTreeSet;
 
 use kosmo_proto::InterfaceId;
 use kosmo_proto_conformance::{
-    LoopbackClient, LoopbackServer, REQUIREMENT_COUNT, REQUIREMENTS, run_client_conformance,
-    run_server_conformance,
+    BASE_REQUIREMENT_COUNT, LoopbackClient, LoopbackServer, REQUIREMENT_COUNT, REQUIREMENTS,
+    run_client_conformance, run_full_client_conformance, run_full_server_conformance,
+    run_server_conformance, run_v2_client_conformance, run_v2_server_conformance,
 };
 
 #[test]
-fn requirements_inventory_matches_six_core_objects() {
+fn requirements_inventory_matches_v0_objects() {
     assert_eq!(REQUIREMENTS.len(), REQUIREMENT_COUNT);
-    assert_eq!(REQUIREMENT_COUNT, 18);
+    assert_eq!(BASE_REQUIREMENT_COUNT, 18);
+    assert_eq!(REQUIREMENT_COUNT, 30);
 
     let numbers: Vec<u8> = REQUIREMENTS.iter().map(|r| r.number).collect();
-    let expected: Vec<u8> = (1..=18).collect();
+    let expected: Vec<u8> = (1..=30).collect();
     assert_eq!(numbers, expected);
 
     let count_for = |iface: InterfaceId| REQUIREMENTS.iter().filter(|r| r.object == iface).count();
-    assert_eq!(count_for(InterfaceId::Session), 5);
+    assert_eq!(count_for(InterfaceId::Session), 7);
     assert_eq!(count_for(InterfaceId::Buffer), 3);
-    assert_eq!(count_for(InterfaceId::Surface), 3);
-    assert_eq!(count_for(InterfaceId::AppView), 2);
-    assert_eq!(count_for(InterfaceId::Seat), 2);
-    assert_eq!(count_for(InterfaceId::Keyboard), 3);
+    assert_eq!(count_for(InterfaceId::Surface), 4);
+    assert_eq!(count_for(InterfaceId::AppView), 3);
+    assert_eq!(count_for(InterfaceId::Seat), 3);
+    assert_eq!(count_for(InterfaceId::Keyboard), 4);
+    assert_eq!(count_for(InterfaceId::Popup), 1);
+    assert_eq!(count_for(InterfaceId::Clipboard), 1);
+    assert_eq!(count_for(InterfaceId::Output), 1);
+    assert_eq!(count_for(InterfaceId::FrameCredit), 1);
+    assert_eq!(count_for(InterfaceId::PresentationFeedback), 1);
+    assert_eq!(count_for(InterfaceId::ShellManager), 1);
 }
 
 #[test]
-fn server_conformance_passes_all_17_server_requirements() {
+fn server_conformance_passes_all_17_baseline_requirements() {
     let report = run_server_conformance::<LoopbackServer>();
     assert_eq!(report.len(), 17);
     assert!(
         report.all_passed(),
-        "server conformance failures: {:?}",
+        "baseline server conformance failures: {:?}",
         report
             .reports
             .iter()
@@ -42,12 +52,12 @@ fn server_conformance_passes_all_17_server_requirements() {
 }
 
 #[test]
-fn client_conformance_passes_all_13_client_requirements() {
+fn client_conformance_passes_all_13_baseline_requirements() {
     let report = run_client_conformance::<LoopbackServer, LoopbackClient>();
     assert_eq!(report.len(), 13);
     assert!(
         report.all_passed(),
-        "client conformance failures: {:?}",
+        "baseline client conformance failures: {:?}",
         report
             .reports
             .iter()
@@ -57,15 +67,52 @@ fn client_conformance_passes_all_13_client_requirements() {
 }
 
 #[test]
-fn server_and_client_suites_together_cover_all_18_requirements() {
-    let server = run_server_conformance::<LoopbackServer>();
-    let client = run_client_conformance::<LoopbackServer, LoopbackClient>();
+fn v2_server_conformance_passes_all_12_v2_requirements() {
+    let report = run_v2_server_conformance::<LoopbackServer>();
+    assert_eq!(report.len(), 12);
+    assert!(
+        report.all_passed(),
+        "v2 server conformance failures: {:?}",
+        report
+            .reports
+            .iter()
+            .filter_map(|r| r.outcome.as_ref().err().map(ToString::to_string))
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn v2_client_conformance_passes_all_11_v2_requirements() {
+    let report = run_v2_client_conformance::<LoopbackServer, LoopbackClient>();
+    assert_eq!(report.len(), 11);
+    assert!(
+        report.all_passed(),
+        "v2 client conformance failures: {:?}",
+        report
+            .reports
+            .iter()
+            .filter_map(|r| r.outcome.as_ref().err().map(ToString::to_string))
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn full_server_and_client_suites_cover_all_30_requirements() {
+    let server = run_full_server_conformance::<LoopbackServer>();
+    let client = run_full_client_conformance::<LoopbackServer, LoopbackClient>();
+    assert_eq!(server.len(), 29);
+    assert_eq!(client.len(), 24);
 
     let mut covered = BTreeSet::new();
     for r in server.reports.iter().chain(client.reports.iter()) {
-        assert!(r.outcome.is_ok(), "requirement {} failed", r.number);
+        assert!(
+            r.outcome.is_ok(),
+            "requirement {} failed: {:?}",
+            r.number,
+            r.outcome
+        );
         covered.insert(r.number);
     }
-    let expected: BTreeSet<u8> = (1..=18).collect();
+    let expected: BTreeSet<u8> = (1..=30).collect();
     assert_eq!(covered, expected);
 }

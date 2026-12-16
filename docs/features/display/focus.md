@@ -13,25 +13,24 @@ of the stop key at once as one short press, which gives a decision to stop
 the jobs of the foreground session.
 
 It decides neither which view holds focus nor which session is in the
-foreground: the window policy decides both (and a request that keeps to
-the rules below can also move focus), and the focus core carries out
-each decision or request that keeps to the rules of generations and
-releases and rejects the others, leaving its state unchanged. It does not resolve key
+foreground: the window policy decides both (and a request or a privileged
+shell transfer that keeps to the rules below can also move focus), and the
+focus core carries out each decision or request that keeps to the rules of
+generations and releases and rejects the others, leaving its state
+unchanged. It does not resolve key
 meanings, keep modifiers and layers or time repeats and long presses: the
 key map engine of the server does, and delivers its key events to the core.
 It sends no stop request and counts nothing: its stop decision is a plain
 value, and its rejections are values too.
 
-In the display server, which is planned, the outer layer of the trusted
-core will register each session and view as clients set them up, turn each
-decision of the window policy, each request, each delivered key event and
-each device record into an input of the focus core, and pass on the outputs
-that come back: events to the clients, stop decisions through the
-[stop-request port](../../architecture.md#stop-request-port), global key
-reports to the window policy and the records that miss the reserved key
-table to the key map engine. It will count the rejections, the dropped key
-events and the presses of the stop key without a foreground session. So far
-tests drive the library directly. The crate is pure core: `no_std` with
+In the display server, `kosmo-server` already drives `kosmo-focus` through
+the outer layer of the trusted core, registering sessions and views, passing
+decisions from `kosmo-wm`, key events from the key map engine, and device
+records into `Focus::step`, forwarding outputs and stop decisions through the
+[stop-request port](../../architecture.md#stop-request-port), and counting
+rejections, dropped key events, and `NoForeground` presses; outer server
+wiring for privileged shell focus transfers and popup views remains planned.
+The crate is pure core: `no_std` with
 `alloc`, without unsafe code, build script, interior mutability or external
 dependencies. It depends only on the shared types `kosmo-types`, for the
 epoch, the focus generation, HID usages, key events and device records, and
@@ -93,17 +92,19 @@ cargo test --locked --manifest-path display/Cargo.toml -p kosmo-focus
 
 ## Inputs and outputs
 
-An `Input` is one of nine plain values:
+An `Input` is one of eleven plain values:
 
 | Input | What it carries |
 | --- | --- |
 | `RegisterSession { session }` | A client session was set up |
 | `RegisterView { view, session }` | A client created a view in an open session |
-| `DestroyView { view }` | A client destroyed a view |
+| `RegisterPopupView { view, session, parent }` | A client created a popup view in an open session anchored to a live same-session parent (depth at most `MAX_POPUP_DEPTH = 4`) |
+| `DestroyView { view }` | A client destroyed a view (cascade-removing any descendant popup views and returning focus to the nearest surviving ancestor if a focused popup disappears below `u64::MAX`) |
 | `CloseSession { session }` | A session closed, with all its views |
 | `FocusDecision { view }` | The window policy's decision on the holder of focus: a view, or `None` for no view |
 | `ForegroundDecision { session }` | The window policy's decision on the foreground session: a session, or `None` for no session |
 | `FocusRequest { session, view, generation }` | A session's request to move focus to a view, carrying the input generation that it last saw |
+| `ShellFocusTransfer { view, generation }` | A privileged shell focus transfer to a live view, carrying the current focus generation (no focused requester session required) |
 | `Key(event)` | A key event that the key map engine delivers for the holder, with its physical usage and its meaning resolved |
 | `Record(record)` | A device record, which the core only looks up in the reserved key table |
 
@@ -157,7 +158,7 @@ epoch. A core built at `u64::MAX` never gives focus.
 
 ## Changes of focus
 
-Focus changes for four reasons, which reach the core as three kinds of
+Focus changes for five reasons, which reach the core as four kinds of
 input:
 
 1. User input: the server reports a global key to the window policy, which
@@ -167,16 +168,20 @@ input:
    the view that holds focus, or for none while no view holds it, is
    accepted without outputs and changes nothing. Any other decision is a
    change.
-3. The disappearance of the holder: `DestroyView` of the holder's view, or
-   `CloseSession` of its session, makes the holder none, with the releases
-   and `Leave` of a change. The step's releases and `Leave` are the core's
-   part; the outer layer then reports the disappearance to the window
-   policy, among the messages that the
-   [window policy module](../../architecture.md#window-policy-module)
-   lists, and the policy may name a new holder by a decision.
+3. The disappearance of the holder: `DestroyView` of the holder's view (or
+   of an ancestor of a popup holder), or `CloseSession` of its session,
+   releases held keys and leaves the holder. When `DestroyView` removes a
+   focused popup view and an ancestor survives, focus returns in the same
+   step to the nearest surviving ancestor (`SyntheticRelease`s + `Leave` +
+   `Enter`, generation + 1), unless the new generation would be `u64::MAX`,
+   in which case the holder falls back to none so `u64::MAX` always has no
+   holder. Closing a session or destroying a non-popup holder (or a popup
+   whose ancestors are all removed) makes the holder none, and the outer
+   layer reports the disappearance to the window policy as listed in
+   [window policy module](../../architecture.md#window-policy-module).
    Destroying another view or closing another session leaves focus as it
    is.
-4. A request that carries a recent input generation, `FocusRequest`. Its
+4. A session request carrying a recent input generation, `FocusRequest`. Its
    checks, in the order in which they give the reason of a rejection:
    1. the session that asks holds focus: the holder is one of its views
       (`RequesterNotFocused`);
@@ -186,10 +191,23 @@ input:
    5. the change keeps to the rule of the generation
       (`GenerationExhausted`).
 
-   The target may be a view of the same session or of another. Protocol v0
-   has no such request for applications; if the shell extension defines one,
-   it reaches the core as this input, under the same rules of generations
-   and releases.
+   The target may be a view of the same session or of another.
+5. A privileged shell focus transfer carrying the current generation,
+   `ShellFocusTransfer { view, generation }`. Unlike `FocusRequest`, it does
+   not require any requester session to hold focus (it may transfer focus
+   from none or from another session). Its checks, in order:
+   1. the transfer carries the current generation (`GenerationNotCurrent`);
+   2. the target view is registered (`UnknownView`);
+   3. the target is not the view that holds focus (`TargetIsHolder`);
+   4. the change keeps to the rule of the generation
+      (`GenerationExhausted`).
+
+   When accepted, it emits synthetic releases and `Leave` (if a view held
+   focus) at the old stamp, `Enter` for `view` at the new stamp, and adds 1
+   to the generation. The core does not authenticate callers: the outer
+   layer must translate only requests from the privileged shell extension
+   (`ShellManager`) into `ShellFocusTransfer`, while ordinary client
+   sessions continue to go through `FocusRequest`.
 
 No other input changes the holder.
 
@@ -328,14 +346,21 @@ rejection:
   registered before (`ViewKeyNotGreater`); the session is open
   (`UnknownSession`); the core has fewer views than `Limits::views`
   (`ViewsFull`).
-- `DestroyView { view }`: the view is registered (`UnknownView`).
+- `RegisterPopupView { view, session, parent }`: the key is greater than
+  every view key registered before (`ViewKeyNotGreater`); the session is
+  open (`UnknownSession`); `parent` is registered (`UnknownParent`) and
+  belongs to `session` (`ParentSessionMismatch`); the popup's depth is at
+  most `MAX_POPUP_DEPTH = 4` (`PopupDepthExceeded`); the core has fewer
+  views than `Limits::views` (`ViewsFull`).
+- `DestroyView { view }`: the view is registered (`UnknownView`). Destroying
+  a view also cascade-removes all of its descendant popup views.
 - `CloseSession { session }`: the session is open (`UnknownSession`). Its
-  views go with it, and the foreground session becomes none if it was this
-  one.
+  views (including any popups) go with it, and the foreground session
+  becomes none if it was this one.
 
 A destroyed view and a closed session free their room. `views`,
-`view_session`, `sessions` and `is_open` read the registered views with
-their sessions and the open sessions.
+`view_session`, `view_parent`, `sessions` and `is_open` read the registered
+views, popup parents, and open sessions.
 
 ## Rejections and dropped key events
 
@@ -352,15 +377,18 @@ gets back.
 | --- | --- | --- | --- |
 | `SessionKeyNotGreater` | Rejected | `RegisterSession` | The key is not greater than every session key registered before |
 | `SessionsFull` | Rejected | `RegisterSession` | The core already holds as many open sessions as its limit allows |
-| `ViewKeyNotGreater` | Rejected | `RegisterView` | The key is not greater than every view key registered before |
-| `ViewsFull` | Rejected | `RegisterView` | The core already holds as many views as its limit allows |
-| `UnknownSession` | Rejected | `RegisterView`, `CloseSession`, `ForegroundDecision` | The session is not open: it never registered, or it has closed |
-| `UnknownView` | Rejected | `DestroyView`, `FocusDecision`, `FocusRequest` | The view is not registered: it never was, or it has been destroyed or its session closed |
+| `ViewKeyNotGreater` | Rejected | `RegisterView`, `RegisterPopupView` | The key is not greater than every view key registered before |
+| `ViewsFull` | Rejected | `RegisterView`, `RegisterPopupView` | The core already holds as many views as its limit allows |
+| `UnknownSession` | Rejected | `RegisterView`, `RegisterPopupView`, `CloseSession`, `ForegroundDecision` | The session is not open: it never registered, or it has closed |
+| `UnknownView` | Rejected | `DestroyView`, `FocusDecision`, `FocusRequest`, `ShellFocusTransfer` | The view is not registered: it never was, or it has been destroyed or its session closed |
 | `RequesterNotFocused` | Rejected | `FocusRequest` | No view holds focus, or the holder belongs to another session |
-| `GenerationNotCurrent` | Rejected | `FocusRequest` | The generation of the request is not the current one |
-| `TargetIsHolder` | Rejected | `FocusRequest` | The request names the view that holds focus |
-| `GenerationExhausted` | Rejected | `FocusDecision`, `FocusRequest` | The change would make the generation `u64::MAX`, or the generation is `u64::MAX` already |
+| `GenerationNotCurrent` | Rejected | `FocusRequest`, `ShellFocusTransfer` | The generation carried by the request or transfer is not the current one |
+| `TargetIsHolder` | Rejected | `FocusRequest`, `ShellFocusTransfer` | The target view already holds focus |
+| `GenerationExhausted` | Rejected | `FocusDecision`, `FocusRequest`, `ShellFocusTransfer` | The change would make the generation `u64::MAX`, or the generation is `u64::MAX` already |
 | `PressedKeysFull` | Rejected | `Key` | A press of a new key while the holder has as many keys pressed as the limit allows |
+| `UnknownParent` | Rejected | `RegisterPopupView` | The parent view is not registered |
+| `ParentSessionMismatch` | Rejected | `RegisterPopupView` | The parent view belongs to another session |
+| `PopupDepthExceeded` | Rejected | `RegisterPopupView` | Registering the popup would exceed `MAX_POPUP_DEPTH` (4) |
 | `Reserved` | Dropped | `Key` | The usage is in the reserved key table |
 | `NoHolder` | Dropped | `Key` | No view holds focus |
 | `AlreadyPressed` | Dropped | `Key` | A press of a key that the holder has pressed already |
@@ -389,8 +417,8 @@ order:
 `epoch`, `limits` and `reserved_keys` read what the core was built with.
 Besides that, the core keeps the holder, the generation, the pressed keys,
 the foreground session, the open sessions, the registered views with their
-sessions, and the greatest session and view keys registered so far: no
-counters, no clock and no history. No collection grows beyond the limits
+sessions, the popup views' parents, and the greatest session and view keys
+registered so far: no counters, no clock and no history. No collection grows beyond the limits
 and the table, and the work of a step is bounded by them. Building a core
 reserves no room, so the largest limits, `usize::MAX`, are accepted. The
 same inputs always give the same outcomes and the same core, and no input
@@ -406,59 +434,63 @@ model. Its scope is in named constants of `tests/exhaustive/main.rs`:
 
 | Constant | Value | Meaning |
 | --- | --- | --- |
-| `SESSIONS` | 2 | The client sessions `s0` and `s1`, each with one application view, `v0` and `v1`; the view `v<i>` belongs to the session `s<i>`, and both have the key `i` |
+| `SESSIONS` | 2 | The client sessions `s0` and `s1`, each with one application view (`v0` of `s0`, `v1` of `s1`), plus one popup view `p0` of `s0` anchored to `v0` |
+| `VIEWS` | 3 | The views `v0` (`ViewKey(0)`), `v1` (`ViewKey(1)`), and popup `p0` (`ViewKey(2)`, parent `v0`) |
 | `KEYS` | 2 | The ordinary keys `k0`, the usage `0x07:0x04` (A), and `k1`, the usage `0x07:0x05` (B) |
 | `STEPS` | 6 | The length of the longest input sequence |
-| `ACTION_COUNT` | 30 | The number of actions: 2 × `SESSIONS`² + 4 × `SESSIONS` + 4 × `KEYS` + 6 |
+| `ACTION_COUNT` | 36 | The number of actions: 2 × `SESSIONS`² + 4 × `SESSIONS` + 2 × `VIEWS` + 4 × `KEYS` + 6 |
 | `STOP` | `0x07:0x45` (F12) | The stop key `stop` |
 | `SYSTEM` | `0x07:0x4a` (Home) | The system key `sys`, the other entry of the reserved key table |
-| `LIMITS` | 2 sessions, 2 views, 2 pressed keys | As many sessions and views as the scope has, and as many pressed keys as there are ordinary keys, so no action reaches a limit |
+| `LIMITS` | 2 sessions, 3 views, 2 pressed keys | As many sessions and views as the scope has, and as many pressed keys as there are ordinary keys, so no action reaches a limit |
 | `ROOTS` | A: epoch 1, generation 0; B: epoch 2, generation `u64::MAX - 2` | The two roots |
-| `STATES`, `ALL_STATES` | 394 and 103; 497 | The states reached from each root and from both, the roots included |
-| `TRANSITIONS`, `ALL_TRANSITIONS` | 9,090 and 3,090; 12,180 | The transitions walked from each root and from both |
-| `EQUIVALENT_SEQUENCES` | 1,458,000,000 | The sequences of six actions from both roots, 2 × 30⁶ |
+| `STATES`, `ALL_STATES` | 766 and 195; 961 | The states reached from each root and from both, the roots included |
+| `TRANSITIONS`, `ALL_TRANSITIONS` | 20,700 and 6,912; 27,612 | The transitions walked from each root and from both |
+| `EQUIVALENT_SEQUENCES` | 4,353,564,672 | The sequences of six actions from both roots, 2 × 36⁶ |
 
 Each root is reached through the public interface: `Focus::new` with the
 root's epoch and generation, the reserved key table of `stop` and `sys` and
-the limits, and then the registrations of `s0`, `s1`, `v0` of `s0` and `v1`
-of `s1`, which the core accepts without outputs. At both roots no view
-holds focus, there is no foreground session and no key is pressed. Root A
-is the start of a server. From root B a decision may still change the
-holder once, a second change by a decision is rejected, and the
-disappearance of the holder takes the generation to `u64::MAX`, after which
-focus never changes.
+the limits, and then the registrations of `s0`, `s1`, `v0` of `s0`, `v1` of
+`s1`, and popup `p0` of `s0` anchored to `v0`, which the core accepts without
+outputs. At both roots no view holds focus, there is no foreground session
+and no key is pressed. Root A is the start of a server. From root B a
+decision or shell transfer may still change the holder once, a second such
+change is rejected, and the disappearance of the holder (including destroying
+focused `p0` at `u64::MAX - 1`, which falls back to none rather than
+restoring `v0`) takes the generation to `u64::MAX`, after which focus never
+changes.
 
-The thirty actions, in their fixed order, with the tokens that the vectors
-use:
+The thirty-six actions, in their fixed order, with the tokens that the
+vectors use:
 
-1. the window policy's decision for `v0`, for `v1` and for none:
-   `focus:v0`, `focus:v1`, `focus:none`;
-2. its decision on the foreground session for `s0`, for `s1` and for none:
+1. the window policy's decision for `v0`, `v1`, `p0`, and none:
+   `focus:v0`, `focus:v1`, `focus:p0`, `focus:none`;
+2. its decision on the foreground session for `s0`, `s1`, and none:
    `foreground:s0`, `foreground:s1`, `foreground:none`;
-3. the request of each session for each view, carrying the current
-   generation or another one (the one before it, or 1 when the current
-   generation is 0, which no request reaches since no view holds focus at
-   generation 0): `request:s0:v0:current`,
-   `request:s0:v0:old`, `request:s0:v1:current`, `request:s0:v1:old`, and
-   the same four for `s1`;
-4. the destruction of each view: `destroy:v0`, `destroy:v1`;
-5. the close of each session: `close:s0`, `close:s1`;
-6. the delivered press, release, repeat and long press of each ordinary
+3. the request of each session for each application view, carrying the
+   current generation or an old one (the one before it, or 1 when the
+   current generation is 0): `request:s0:v0:current`, `request:s0:v0:old`,
+   `request:s0:v1:current`, `request:s0:v1:old`, and the same four for `s1`;
+4. privileged shell focus transfers for `v0` and `v1`, carrying the current
+   generation or an old one: `shell:v0:current`, `shell:v0:old`,
+   `shell:v1:current`, `shell:v1:old`;
+5. the destruction of each view: `destroy:v0`, `destroy:v1`, `destroy:p0`;
+6. the close of each session: `close:s0`, `close:s1`;
+7. the delivered press, release, repeat and long press of each ordinary
    key, with the character `a` or `b` as its meaning, no modifiers, the
    time 0 and not synthetic: `key:k0:press`, `key:k0:release`,
    `key:k0:repeat`, `key:k0:long-press`, and the same four for `k1`;
-7. the press and release records of the stop key, at the time 0:
+8. the press and release records of the stop key, at the time 0:
    `record:stop:press`, `record:stop:release`;
-8. the press and release records of the system key: `record:sys:press`,
+9. the press and release records of the system key: `record:sys:press`,
    `record:sys:release`.
 
 The exploration goes breadth first. Every state reached in fewer than six
-steps takes each of the thirty actions once, on a copy of the core, and a
+steps takes each of the thirty-six actions once, on a copy of the core, and a
 successor joins the next layer unless the core equals a state reached
 before; states are compared as whole values of the core, with its derived
 `Eq` and `Ord`, which is why the core keeps no counts. So the transitions
 walked are exactly those of every sequence of up to six actions from the
-two roots, of which there are 1,458,000,000 of six actions.
+two roots, of which there are 4,353,564,672 of six actions.
 
 At every step the test checks these rules, each a function of
 `tests/exhaustive/main.rs`:
@@ -467,9 +499,11 @@ At every step the test checks these rules, each a function of
   leaves the core as it was, and a step gives at most two outputs more than
   the limit of pressed keys;
 - `focus_changes_only_for_its_causes`: the holder changes only for an
-  accepted decision of the policy, an accepted request or the disappearance
-  of the holder, and when the holder's view goes or its session closes, the
-  holder becomes none;
+  accepted decision of the policy, an accepted request, an accepted
+  privileged shell transfer, or the disappearance of the holder; when
+  focused `p0` is destroyed while `v0` survives and the new generation is
+  below `u64::MAX`, focus returns to `v0`, and otherwise disappearance makes
+  the holder none;
 - `each_change_adds_one_to_the_generation`: the generation grows by
   exactly 1 when the holder changes and otherwise stays; only the
   disappearance of the holder uses `u64::MAX`, after which the holder is
@@ -504,28 +538,29 @@ violation fails with the path of actions that reaches it.
 
 | Root | States, the root included | Transitions | Violations |
 | --- | --- | --- | --- |
-| A | 394 | 9,090 | 0 |
-| B | 103 | 3,090 | 0 |
-| Both | 497 | 12,180 | 0 |
+| A | 766 | 20,700 | 0 |
+| B | 195 | 6,912 | 0 |
+| Both | 961 | 27,612 | 0 |
 
-From root A, 303 states are reached in fewer than six steps and take all
-thirty actions; from root B every state is reached within five steps, so
-every one takes them. The test uses no threads and no clock. Its other
-tests pin the scope and the order of the actions, replay the path of each
-state from a new root, explore each root twice and compare, check that the
-first transition that reaches a state ends its path, and compare the
-vectors with the file.
+From root A, 575 of 766 states are reached in fewer than six steps and take
+all thirty-six actions; from root B, 192 of 195 states are reached in fewer
+than six steps and take all thirty-six actions. The test uses no threads and
+no clock. Its other tests pin the scope and the order of the actions, replay
+the path of each state from a new root, explore each root twice and compare,
+check that the first transition that reaches a state ends its path, and
+compare the vectors with the file (also enforcing the 2,000,000-byte size
+bound).
 
 ### The frozen vectors
 
 `display/focus/tests/vectors/exhaustive.tsv` holds the vectors of the
 exhaustive run: one row for each transition, so that the run can be
-replayed and compared without the Rust code. The file has 12,181 lines, the
-header and 12,180 rows, 9,090 of root A and 3,090 of root B, and 854,977
-bytes. Its SHA-256 is:
+replayed and compared without the Rust code. The file has 27,613 lines, the
+header and 27,612 rows, 20,700 of root A and 6,912 of root B, and 1,990,176
+bytes (within the 2,000,000-byte bound). Its SHA-256 is:
 
 ```text
-301aebfd8681c1899950fb650602e07f1560656dc8884e929957d24bfce11d25
+a9dd09ea3d0701d88ada35c47319b36a0f23c76a3785f18988a6991161f95b54
 ```
 
 The file is UTF-8 text, so far all ASCII, with LF line ends and no
@@ -562,7 +597,8 @@ TAB        = %x09
 
 input      = "focus:" (view / "none")
            / "foreground:" (session / "none")
-           / "request:" session ":" view ":" ("current" / "old")
+           / "request:" session ":" app-view ":" ("current" / "old")
+           / "shell:" app-view ":" ("current" / "old")
            / "destroy:" view
            / "close:" session
            / "key:" ordinary ":" action
@@ -588,7 +624,8 @@ holder     = view / "none"
 pressed    = "none" / key *("+" key)         ; ascending order of usage
 foreground = session / "none"
 
-view       = "v0" / "v1"
+app-view   = "v0" / "v1"
+view       = app-view / "p0"
 session    = "s0" / "s1"
 ordinary   = "k0" / "k1"
 reserved   = "stop" / "sys"
@@ -600,17 +637,20 @@ rejection  = "session-key-not-greater" / "sessions-full"
            / "unknown-view" / "requester-not-focused"
            / "generation-not-current" / "target-is-holder"
            / "generation-exhausted" / "pressed-keys-full"
+           / "unknown-parent" / "parent-session-mismatch"
+           / "popup-depth-exceeded"
 drop       = "reserved" / "no-holder" / "already-pressed" / "not-pressed"
 ```
 
 The names mean:
 
-- `v<i>` is the view key `i` and `s<i>` the session key `i`; `k0`, `k1`,
-  `stop` and `sys` are the keys of the scope above.
-- The input tokens are the actions above. A request carries the
-  generation of the state it starts from, which the `observed` column of
-  the row that reaches that state gives, or for the root the generation of
-  `ROOTS`, or the old one derived from it.
+- `v0` (`ViewKey(0)`), `v1` (`ViewKey(1)`), and popup `p0` (`ViewKey(2)`,
+  parent `v0`) are the views, `s0` and `s1` are the sessions, and `k0`,
+  `k1`, `stop` and `sys` are the keys of the scope above.
+- The input tokens are the actions above. A `request:` or `shell:` action
+  carries the generation of the state it starts from, which the `observed`
+  column of the row that reaches that state gives, or for the root the
+  generation of `ROOTS`, or the old one derived from it.
 - The output tokens name the `Output` variants. A `key:` output is the
   delivered key event of the input, unchanged; its token gives only its
   usage and its action. A stamp is the epoch and the generation in
@@ -625,16 +665,17 @@ reaches it first, and following `from` back through such rows to 0 gives
 the path of actions that reaches the state. One file is enough to replay
 the run. The `observed` column is a projection: it does not show which
 views are live and which sessions open, so several states have the same
-`observed` value, 120 values for the 394 states of root A and 30 for the
-103 of root B, and a replay tells states apart by their numbers. Three
-rows as samples, the first a decision, the second a change with a
-synthetic release, the third a decision that would use the generation
-`u64::MAX`:
+`observed` value, 172 values for the 766 states of root A and 42 for the
+195 of root B, and a replay tells states apart by their numbers. Four rows
+as samples — a policy decision, a privileged shell transfer with a synthetic
+release, destroying focused `p0` returning focus to `v0`, and destroying
+focused `p0` at `u64::MAX - 1` falling back to none:
 
 ```text
 1	A	0	focus:v0	enter:v0:1/1	1	v0:1:none:none
-512	A	17	focus:v1	synthetic-release:v0:k0:1/1;leave:v0:1/1;enter:v1:1/2	9	v1:2:none:none
-9122	B	1	focus:v1	rejected:generation-exhausted	1	v0:18446744073709551614:none:none
+774	A	21	shell:v1:current	synthetic-release:v0:k0:1/1;leave:v0:1/1;enter:v1:1/2	11	v1:2:none:none
+1390	A	38	destroy:p0	synthetic-release:p0:k0:1/1;leave:p0:1/1;enter:v0:1/2	36	v0:2:none:none
+20830	B	3	destroy:p0	leave:p0:2/18446744073709551614	32	none:18446744073709551615:none:none
 ```
 
 Every run of the test computes the vectors again in memory and compares
@@ -658,28 +699,30 @@ line.
 
 ## Limits
 
-- No display server uses the core yet: the outer layer that registers
-  sessions and views, passes inputs on and counts, the window policy module
-  `kosmo-wm`, the key map engine and the stop-request port with its
-  stand-ins are planned.
-- The core serves one seat, as the first release has: one holder, one
-  generation and one set of pressed keys.
+- `kosmo-server` already drives `kosmo-focus` with decisions from
+  `kosmo-wm`, key events from the key map engine, and device records
+  (forwarding stop decisions through the stop-request port); outer server
+  wiring for privileged shell focus transfers and popup views remains
+  planned.
+- The core serves one seat: one holder, one generation and one set of
+  pressed keys.
 - A synthetic release carries only its usage; the outer layer completes it
   as a key event with its meaning, modifiers, time and `synthetic` flag.
-- Protocol v0 has no focus request for applications, and the shell
-  extension, which is planned, may define one; the rules of requests here
-  hold until then, and if it needs other rules, the core and its vectors
-  change with it.
+- Privileged shell focus transfers (`ShellFocusTransfer`) and one-step
+  popup-close focus restoration are implemented and covered by the
+  regenerated exhaustive vectors; outer protocol dispatch into those inputs
+  remains planned.
 - Once the generation is `u64::MAX`, focus never changes until the server
-  starts again with a new epoch; the first release has no reconnection, and
-  the core never changes its epoch.
+  starts again with a new epoch; the core never changes its epoch.
 - The core has no input for the state query after a loss of records; the
   key map engine will synthesize the releases that such a query shows.
-- The exhaustive test covers two sessions with one view each, two ordinary
-  keys and six steps. Registrations, the limits, delivered key events of
-  reserved usages, records that miss the table and the times of records
-  are not among its actions; the tests named in the requirements below and
-  those of `tests/registration.rs` check them.
+- The exhaustive test covers two sessions (`v0` of `s0`, `v1` of `s1`, and
+  popup `p0` of `s0` anchored to `v0`), two ordinary keys, 36 actions, and
+  six steps. Registrations, the limits, deeper popup chains (depth 2–4),
+  delivered key events of reserved usages, records that miss the table and
+  the times of records are not among its actions; the tests named in the
+  requirements below and those of `tests/registration.rs` and
+  `tests/shell_transfer_and_popups.rs` check them.
 
 ## Requirements
 
@@ -697,19 +740,25 @@ reference model, at every step of every sequence of up to six actions from
 both roots.
 
 1. The holder of focus changes only for an accepted decision of the window
-   policy, which is also how user input changes focus, an accepted request
-   that carries the current generation, and the disappearance of the
-   holder, when its view is destroyed or its session closes, which makes
-   the holder none. No other input changes it; a decision for a view that
-   is not registered is rejected and changes nothing, and destroying
-   another view or closing another session leaves focus as it is. Tests:
-   `tests/focus_changes.rs`: `a_decision_of_the_policy_gives_focus_to_a_view`,
+   policy (which is also how user input changes focus), an accepted
+   `FocusRequest` or privileged `ShellFocusTransfer` carrying the current
+   generation, or the disappearance of the holder when its view (or a popup
+   holder's ancestor) is destroyed or its session closes (returning focus to
+   the nearest surviving ancestor when a focused popup disappears on
+   `DestroyView` below `u64::MAX`, and otherwise making the holder none). No
+   other input changes it; a decision for a view that is not registered is
+   rejected and changes nothing, and destroying another view or closing
+   another session leaves focus as it is. Tests: `tests/focus_changes.rs`:
+   `a_decision_of_the_policy_gives_focus_to_a_view`,
    `a_decision_for_a_view_that_is_not_registered_is_rejected`,
    `inputs_other_than_the_three_causes_never_change_the_holder`,
    `destroying_the_holders_view_makes_the_holder_none_with_releases_and_leave`,
    `closing_the_holders_session_makes_the_holder_none_and_removes_its_views`,
-   `destroying_another_view_or_closing_another_session_keeps_focus`. The
-   exhaustive test checks it with the rule
+   `destroying_another_view_or_closing_another_session_keeps_focus`;
+   `tests/shell_transfer_and_popups.rs`:
+   `shell_focus_transfer_moves_focus_with_current_generation_and_releases_keys`,
+   `destroying_focused_popup_returns_focus_to_nearest_surviving_ancestor_with_releases`.
+   The exhaustive test checks it with the rule
    `focus_changes_only_for_its_causes`.
 2. A request moves focus only when the session that asks holds focus, the
    request carries the current generation and its target is another
@@ -874,6 +923,42 @@ both roots.
     `a_stop_key_press_without_a_foreground_session_gives_only_no_foreground`.
     The exhaustive test checks it with the rule
     `reserved_keys_never_reach_a_view`.
+14. A privileged `ShellFocusTransfer` moves focus to any other registered
+    view when it carries the current generation (even from no holder or
+    across sessions), emitting synthetic releases, `Leave`, and `Enter` and
+    incrementing the generation; stale generations (`GenerationNotCurrent`),
+    unknown views (`UnknownView`), the current holder (`TargetIsHolder`),
+    and generation exhaustion (`GenerationExhausted`) are rejected in that
+    order leaving the core unchanged. Positive:
+    `tests/shell_transfer_and_popups.rs`:
+    `shell_focus_transfer_moves_focus_with_current_generation_and_releases_keys`;
+    negative: `tests/shell_transfer_and_popups.rs`:
+    `shell_focus_transfer_rejects_stale_unknown_holder_and_exhausted_in_order`.
+    The exhaustive test steps `shell:v0:*` and `shell:v1:*` in every reached
+    state and compares with the reference model.
+15. `RegisterPopupView` registers a popup anchored to a live same-session
+    parent up to `MAX_POPUP_DEPTH = 4` within view limits, rejecting
+    non-monotonic keys, closed sessions, unknown parents, cross-session
+    parents, depth beyond 4, and full limits in order; destroying a parent or
+    closing its session cascade-removes all descendant popups. Positive:
+    `tests/shell_transfer_and_popups.rs`:
+    `register_popup_view_accepts_same_session_chain_up_to_max_depth`;
+    negative: `tests/shell_transfer_and_popups.rs`:
+    `register_popup_view_rejects_key_session_parent_mismatch_depth_and_limit_in_order`.
+    Further test: `tests/shell_transfer_and_popups.rs`:
+    `destroying_root_or_unfocused_popup_or_closing_session_cascades_cleanly`.
+16. Destroying a focused popup view (or an intermediate ancestor of a
+    focused popup) returns focus in the same step to the nearest surviving
+    ancestor after ascending synthetic releases and `Leave` (generation + 1);
+    when no ancestor survives or the next generation would be `u64::MAX`,
+    focus falls back to none preserving the invariant that `u64::MAX` always
+    has no holder. Positive: `tests/shell_transfer_and_popups.rs`:
+    `destroying_focused_popup_returns_focus_to_nearest_surviving_ancestor_with_releases`;
+    negative / boundary: `tests/shell_transfer_and_popups.rs`:
+    `destroying_root_or_unfocused_popup_or_closing_session_cascades_cleanly`,
+    `destroying_focused_popup_at_u64_max_minus_one_falls_back_to_none`. The
+    exhaustive test checks both ancestor return (root A) and `u64::MAX`
+    fallback (root B) on `destroy:p0` and `destroy:v0`.
 
 The tests in `tests/registration.rs` check that session and view keys only
 grow, the limits of sessions and views, and destroying views and closing

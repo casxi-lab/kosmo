@@ -45,7 +45,17 @@ pub enum Input {
         /// The registered session that owns the view.
         session: SessionKey,
     },
-    /// A client destroyed `view`.
+    /// A client created a popup view in `session`, anchored to `parent`.
+    RegisterPopupView {
+        /// The new popup view's key, greater than every view key registered
+        /// before in this core.
+        view: ViewKey,
+        /// The registered session that owns the popup view.
+        session: SessionKey,
+        /// The live registered parent view in the same session.
+        parent: ViewKey,
+    },
+    /// A client destroyed `view` and any descendant popup views.
     DestroyView {
         /// The destroyed view.
         view: ViewKey,
@@ -77,6 +87,19 @@ pub enum Input {
         /// The view that is to hold focus.
         view: ViewKey,
         /// The generation that the request carries.
+        generation: FocusGen,
+    },
+    /// A privileged shell transfer moves focus to `view`, carrying the
+    /// focus generation it last saw. Unlike [`FocusRequest`](Input::FocusRequest),
+    /// the transfer does not require a requester session to hold focus. The
+    /// core does not authenticate callers: the outer layer must translate only
+    /// requests from the privileged shell extension (`ShellManager`) into
+    /// `ShellFocusTransfer`, while ordinary client sessions continue to use
+    /// `FocusRequest`.
+    ShellFocusTransfer {
+        /// The view that is to hold focus.
+        view: ViewKey,
+        /// The generation that the transfer carries.
         generation: FocusGen,
     },
     /// A key event that the key map engine delivers for the holder of
@@ -231,4 +254,14 @@ pub enum Rejection {
     GenerationExhausted,
     /// The holder already has as many keys pressed as the limit allows.
     PressedKeysFull,
+    /// The parent view named by [`Input::RegisterPopupView`] is not
+    /// registered: it never was, or it has been destroyed or its session
+    /// closed.
+    UnknownParent,
+    /// The parent view named by [`Input::RegisterPopupView`] belongs to a
+    /// different session than the popup view.
+    ParentSessionMismatch,
+    /// Registering the popup view would exceed
+    /// [`MAX_POPUP_DEPTH`](crate::MAX_POPUP_DEPTH).
+    PopupDepthExceeded,
 }
