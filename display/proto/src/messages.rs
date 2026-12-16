@@ -421,7 +421,29 @@ impl Request {
             | Request::SurfaceRequestFeedback { .. }
             | Request::AppViewAckConfigure { .. } => 2,
             Request::Shell(req) => req.min_version(),
-            _ => 1,
+            Request::Hello { .. }
+            | Request::Bind { .. }
+            | Request::CreateBuffer { .. }
+            | Request::CreateSurface { .. }
+            | Request::CreateAppView { .. }
+            | Request::Pong { .. }
+            | Request::BufferDestroy
+            | Request::SurfaceCommit { .. }
+            | Request::SurfaceDestroy
+            | Request::AppViewDestroy
+            | Request::SeatGetKeyboard { .. }
+            | Request::SeatDestroy
+            | Request::KeyboardDestroy
+            | Request::PopupReposition { .. }
+            | Request::PopupDestroy
+            | Request::ClipboardSetSnapshot { .. }
+            | Request::ClipboardReadSnapshot { .. }
+            | Request::ClipboardClear { .. }
+            | Request::ClipboardDestroy
+            | Request::OutputDestroy
+            | Request::FrameCreditDestroy
+            | Request::PresentationFeedbackDestroy
+            | Request::Reserved(_) => 1,
         }
     }
 
@@ -680,7 +702,24 @@ impl Event {
             | Event::ClipboardSnapshotData { .. } => DeliveryPath::EventReserved,
             Event::Shell(evt) => evt.path(),
             Event::Reserved(evt) => evt.path(),
-            _ => DeliveryPath::Event,
+            Event::Ping { .. }
+            | Event::AppViewConfigure { .. }
+            | Event::AppViewConfigureV2 { .. }
+            | Event::SeatCapabilities { .. }
+            | Event::KeyboardEnter { .. }
+            | Event::KeyboardLeave { .. }
+            | Event::KeyboardKey { .. }
+            | Event::KeyboardKeyV2 { .. }
+            | Event::PopupConfigure { .. }
+            | Event::PopupDismissed
+            | Event::ClipboardOfferAvailable { .. }
+            | Event::OutputGeometry { .. }
+            | Event::OutputModeChanged { .. }
+            | Event::OutputRemoved { .. }
+            | Event::OutputDone { .. }
+            | Event::FrameCredit { .. }
+            | Event::PresentationPresented { .. }
+            | Event::PresentationDiscarded { .. } => DeliveryPath::Event,
         }
     }
 }

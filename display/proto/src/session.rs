@@ -898,6 +898,14 @@ impl SessionNegotiator {
         Ok(())
     }
 
+    fn offered_version(&self, iface: InterfaceId) -> u32 {
+        if self.table.session_version() < 2 && InterfaceId::V2_NEW_CORE.contains(&iface) {
+            0
+        } else {
+            self.config.max_version(iface)
+        }
+    }
+
     fn check_shell_call(
         &mut self,
         target: ObjectId,
@@ -1007,10 +1015,7 @@ impl SessionNegotiator {
         if iface.is_reserved() {
             return self.reply_err(CallError::Unsupported, u32::from(raw_interface), false);
         }
-        if InterfaceId::V2_NEW_CORE.contains(&iface) && self.table.session_version() < 2 {
-            return self.reply_err(CallError::Unsupported, u32::from(raw_interface), false);
-        }
-        let max = self.config.max_version(iface);
+        let max = self.offered_version(iface);
         if max == 0 || version > max {
             return self.reply_err(CallError::Unsupported, u32::from(raw_interface), false);
         }
@@ -1573,7 +1578,7 @@ impl SessionNegotiator {
         {
             return self.violation(ViolationReason::StateViolation, opcode, target.get());
         }
-        let max = self.config.max_version(child_iface);
+        let max = self.offered_version(child_iface);
         if max == 0 || version > max {
             return self.reply_err(
                 CallError::Unsupported,
@@ -1751,7 +1756,10 @@ impl SessionNegotiator {
                     return out;
                 }
                 let layer_denied = if matches!(request, ShellRequest::SetPlacementV2 { .. }) {
-                    layer == ShellLayer::Trusted
+                    !matches!(
+                        layer,
+                        ShellLayer::Background | ShellLayer::Shell | ShellLayer::Overlay
+                    )
                 } else {
                     layer != ShellLayer::Shell
                 };
@@ -1788,7 +1796,10 @@ impl SessionNegotiator {
                 {
                     return out;
                 }
-                if layer == ShellLayer::Trusted {
+                if !matches!(
+                    layer,
+                    ShellLayer::Background | ShellLayer::Shell | ShellLayer::Overlay
+                ) {
                     return self.reply_err(
                         CallError::PermissionDenied,
                         u32::from(InterfaceId::ShellSurface.number()),

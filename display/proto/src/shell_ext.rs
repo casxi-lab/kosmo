@@ -59,17 +59,17 @@ impl ShellSurfaceRole {
     }
 }
 
-/// Stacking layer requested by `ShellSurface.SetPlacement`.
+/// Stacking layer requested by `ShellSurface.SetPlacement` or `ShellSurface.SetLayer`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum ShellLayer {
-    /// Bottom background layer.
+    /// Bottom background layer (permitted on `ShellSurface` v2+; rejected on v1).
     Background = 0,
-    /// Application window layer.
+    /// Application window layer (rejected for shell surfaces on v1 and v2).
     Application = 1,
-    /// Shell chrome layer (the only layer permitted for shell surfaces).
+    /// Shell chrome layer (permitted on `ShellSurface` v1 and v2).
     Shell = 2,
-    /// Overlay layer above shell chrome.
+    /// Overlay layer above shell chrome (permitted on `ShellSurface` v2+; rejected on v1).
     Overlay = 3,
     /// Server-reserved trusted layer (never permitted for client sessions).
     Trusted = 4,
@@ -322,7 +322,16 @@ impl ShellRequest {
     pub const fn path(&self) -> DeliveryPath {
         match self {
             ShellRequest::DestroyManager | ShellRequest::DestroySurface => DeliveryPath::Queued,
-            _ => DeliveryPath::Call,
+            ShellRequest::CreateShellSurface { .. }
+            | ShellRequest::ActivateView { .. }
+            | ShellRequest::RequestStop { .. }
+            | ShellRequest::FocusView { .. }
+            | ShellRequest::AddLogicalOutput { .. }
+            | ShellRequest::RemoveLogicalOutput { .. }
+            | ShellRequest::SetPlacement { .. }
+            | ShellRequest::SetPlacementV2 { .. }
+            | ShellRequest::SetVisible { .. }
+            | ShellRequest::SetLayer { .. } => DeliveryPath::Call,
         }
     }
 
@@ -335,7 +344,12 @@ impl ShellRequest {
             | ShellRequest::SetPlacementV2 { .. }
             | ShellRequest::SetVisible { .. }
             | ShellRequest::SetLayer { .. } => 2,
-            _ => 1,
+            ShellRequest::CreateShellSurface { .. }
+            | ShellRequest::ActivateView { .. }
+            | ShellRequest::RequestStop { .. }
+            | ShellRequest::DestroyManager
+            | ShellRequest::SetPlacement { .. }
+            | ShellRequest::DestroySurface => 1,
         }
     }
 }
@@ -384,7 +398,14 @@ impl ShellEvent {
     pub const fn interface(&self) -> InterfaceId {
         match self {
             ShellEvent::Configure { .. } => InterfaceId::ShellSurface,
-            _ => InterfaceId::ShellManager,
+            ShellEvent::ViewAppeared { .. }
+            | ShellEvent::ViewDisappeared { .. }
+            | ShellEvent::ActiveViewChanged { .. }
+            | ShellEvent::StopReported { .. }
+            | ShellEvent::ViewReady { .. }
+            | ShellEvent::ViewUnresponsive { .. }
+            | ShellEvent::ViewRecovered { .. }
+            | ShellEvent::AppDialogRequested { .. } => InterfaceId::ShellManager,
         }
     }
 

@@ -226,17 +226,15 @@ fn v1_client_against_v2_server_negotiates_v1_session_and_core_objects() {
         Some((InterfaceId::Keyboard, 1))
     );
     assert_eq!(neg.phase(), SessionPhase::Established);
-}
 
-#[test]
-fn v1_session_against_v2_server_rejects_v2_core_binds_with_unsupported() {
-    let cfg = ServerConfig::v0_v2(Epoch::new(7));
-    let (mut neg, _) = establish(cfg, SessionRole::APPLICATION, 1);
-    let before_last = neg.object_table().last_client_id();
-
+    // On a v1 session against a v2 server, binding v2 core interfaces 12..=16 returns
+    // CallError::Unsupported without consuming client IDs, and even if a Surface is pinned at v2,
+    // Surface.RequestFrame (15) and Surface.RequestFeedback (16) return CallError::Unsupported.
+    let (mut v1_probe, _) = establish(cfg, SessionRole::APPLICATION, 1);
+    let before_last = v1_probe.object_table().last_client_id();
     for iface in InterfaceId::V2_NEW_CORE {
         assert_reply_err(
-            neg.handle_request(
+            v1_probe.handle_request(
                 ObjectId::SESSION,
                 Request::Bind {
                     queued_before: 0,
@@ -250,25 +248,69 @@ fn v1_session_against_v2_server_rejects_v2_core_binds_with_unsupported() {
             CallError::Unsupported,
             u32::from(iface.number()),
         );
-        assert_eq!(neg.object_table().last_client_id(), before_last);
-        assert_eq!(neg.object_table().get(oid(2)), None);
-        assert_eq!(neg.phase(), SessionPhase::Established);
+        assert_eq!(v1_probe.object_table().last_client_id(), before_last);
+        assert_eq!(v1_probe.object_table().get(oid(2)), None);
+        assert_eq!(v1_probe.phase(), SessionPhase::Established);
     }
 
-    // Subsequent baseline Bind(Seat) still succeeds with object ID 2.
-    assert_reply_ok(neg.handle_request(
+    assert_reply_ok(v1_probe.handle_request(
         ObjectId::SESSION,
-        Request::Bind {
+        Request::CreateSurface {
             queued_before: 0,
-            interface: InterfaceId::Seat.number(),
-            version: 1,
             new_id: oid(2),
+            version: 2,
         },
         0,
         0,
     ));
-    assert_eq!(neg.object_table().last_client_id(), 2);
-    assert_eq!(neg.phase(), SessionPhase::Established);
+    assert_reply_ok(v1_probe.handle_request(
+        ObjectId::SESSION,
+        Request::CreateAppView {
+            queued_before: 0,
+            new_id: oid(3),
+            version: 1,
+            surface: oid(2),
+        },
+        0,
+        0,
+    ));
+    let before_child_last = v1_probe.object_table().last_client_id();
+    assert_reply_err(
+        v1_probe.handle_request(
+            oid(2),
+            Request::SurfaceRequestFrame {
+                queued_before: 0,
+                new_id: oid(4),
+                version: 1,
+            },
+            0,
+            0,
+        ),
+        CallError::Unsupported,
+        u32::from(InterfaceId::FrameCredit.number()),
+    );
+    assert_eq!(v1_probe.object_table().last_client_id(), before_child_last);
+    assert_eq!(v1_probe.object_table().get(oid(4)), None);
+    assert_eq!(v1_probe.phase(), SessionPhase::Established);
+
+    assert_reply_err(
+        v1_probe.handle_request(
+            oid(2),
+            Request::SurfaceRequestFeedback {
+                queued_before: 0,
+                new_id: oid(4),
+                version: 1,
+                commit_seq: 1,
+            },
+            0,
+            0,
+        ),
+        CallError::Unsupported,
+        u32::from(InterfaceId::PresentationFeedback.number()),
+    );
+    assert_eq!(v1_probe.object_table().last_client_id(), before_child_last);
+    assert_eq!(v1_probe.object_table().get(oid(4)), None);
+    assert_eq!(v1_probe.phase(), SessionPhase::Established);
 }
 
 #[test]
@@ -772,7 +814,7 @@ fn v1_shell_extension_keeps_v1_layout_and_rejects_v2_shell_opcodes() {
         0,
     ));
 
-    // v1 SetPlacement (36 B) succeeds.
+    // v1 SetPlacement (36 B) permits only ShellLayer::Shell and rejects all other layers.
     let mut buf = [0u8; MAX_FRAME];
     let p1_len = encode_request(
         oid(4),
@@ -789,6 +831,31 @@ fn v1_shell_extension_keeps_v1_layout_and_rejects_v2_shell_opcodes() {
     .unwrap();
     assert_eq!(p1_len, 36);
     assert_reply_ok(neg.handle_raw_request(&buf[..p1_len], 0, 0));
+    for disallowed_v1_layer in [
+        ShellLayer::Background,
+        ShellLayer::Application,
+        ShellLayer::Overlay,
+        ShellLayer::Trusted,
+    ] {
+        assert_reply_err(
+            neg.handle_request(
+                oid(4),
+                Request::Shell(ShellRequest::SetPlacement {
+                    queued_before: 0,
+                    layer: disallowed_v1_layer,
+                    x: 0,
+                    y: 0,
+                    width: 800,
+                    height: 24,
+                }),
+                0,
+                0,
+            ),
+            CallError::PermissionDenied,
+            u32::from(InterfaceId::ShellSurface.number()),
+        );
+        assert_eq!(neg.phase(), SessionPhase::Established);
+    }
 
     // v2 SetPlacement (40 B with output_id) on ShellSurface v1 -> TooLong(65).
     let p2_len = encode_request(
@@ -1463,7 +1530,6 @@ fn v2_session_lifecycle_popup_dialog_clipboard_output_frame_credit_feedback_and_
     ));
     for allowed_layer in [
         ShellLayer::Background,
-        ShellLayer::Application,
         ShellLayer::Shell,
         ShellLayer::Overlay,
     ] {
@@ -1477,22 +1543,24 @@ fn v2_session_lifecycle_popup_dialog_clipboard_output_frame_credit_feedback_and_
             0,
         ));
     }
-    assert_reply_err(
-        shell.handle_request(
-            oid(4),
-            Request::Shell(ShellRequest::SetLayer {
-                queued_before: 0,
-                layer: ShellLayer::Trusted,
-            }),
-            0,
-            0,
-        ),
-        CallError::PermissionDenied,
-        u32::from(InterfaceId::ShellSurface.number()),
-    );
-    assert_eq!(shell.phase(), SessionPhase::Established);
+    for denied_layer in [ShellLayer::Application, ShellLayer::Trusted] {
+        assert_reply_err(
+            shell.handle_request(
+                oid(4),
+                Request::Shell(ShellRequest::SetLayer {
+                    queued_before: 0,
+                    layer: denied_layer,
+                }),
+                0,
+                0,
+            ),
+            CallError::PermissionDenied,
+            u32::from(InterfaceId::ShellSurface.number()),
+        );
+        assert_eq!(shell.phase(), SessionPhase::Established);
+    }
     for allowed_layer in [
-        ShellLayer::Application,
+        ShellLayer::Background,
         ShellLayer::Shell,
         ShellLayer::Overlay,
     ] {
@@ -1511,25 +1579,27 @@ fn v2_session_lifecycle_popup_dialog_clipboard_output_frame_credit_feedback_and_
             0,
         ));
     }
-    assert_reply_err(
-        shell.handle_request(
-            oid(4),
-            Request::Shell(ShellRequest::SetPlacementV2 {
-                queued_before: 0,
-                layer: ShellLayer::Trusted,
-                x: 0,
-                y: 0,
-                width: 800,
-                height: 24,
-                output_id: 1,
-            }),
-            0,
-            0,
-        ),
-        CallError::PermissionDenied,
-        u32::from(InterfaceId::ShellSurface.number()),
-    );
-    assert_eq!(shell.phase(), SessionPhase::Established);
+    for denied_layer in [ShellLayer::Application, ShellLayer::Trusted] {
+        assert_reply_err(
+            shell.handle_request(
+                oid(4),
+                Request::Shell(ShellRequest::SetPlacementV2 {
+                    queued_before: 0,
+                    layer: denied_layer,
+                    x: 0,
+                    y: 0,
+                    width: 800,
+                    height: 24,
+                    output_id: 1,
+                }),
+                0,
+                0,
+            ),
+            CallError::PermissionDenied,
+            u32::from(InterfaceId::ShellSurface.number()),
+        );
+        assert_eq!(shell.phase(), SessionPhase::Established);
+    }
     assert_reply_ok(shell.handle_request(
         oid(2),
         Request::Shell(ShellRequest::FocusView {
