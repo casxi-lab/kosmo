@@ -66,9 +66,10 @@ order and stops at the first one that fails:
    pass builds and runs those tests without call probes (linting all targets in
    `clippy`, while narrowing the `test` step targets listed in
    `FEATURE_TEST_TARGETS` so `kosmo-server` under `test-capture` runs its
-   capture-harness and golden tests without repeating unit tests or heavy
-   property binaries already exercised by the default `display` pass). Last,
-   `clippy` and `test` cover each workspace that
+   capture-harness and golden tests without the library unit tests (none is
+   gated on `test-capture`; they run without the feature in the default
+   `display` pass) or heavy property binaries already exercised by the default
+   `display` pass). Last, `clippy` and `test` cover each workspace that
    `PROBE_PASSES` lists once more with its call probes on: `display` with
    `kosmo-compositor/call-probes`, `kosmo-server/call-probes`, and
    `kosmo-server-headless/call-probes`; `framework` with

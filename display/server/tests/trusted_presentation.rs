@@ -1,5 +1,8 @@
 //! Integration tests for server-side trusted presentation, verification-key
-//! isolation, fail-closed policy transitions, and stuck-shell degradation.
+//! isolation, fail-closed policy transitions, stuck-shell degradation,
+//! release-build zero capture, and fixed-seed pixel invariance.
+
+#![forbid(unsafe_code)]
 
 pub mod support;
 
@@ -1540,6 +1543,32 @@ mod trusted_presentation_prop {
                 .join("assets")
                 .join("trusted");
             let load = |name: &str| RefBitmap::load(&dir.join(name));
+            let glyphs = [
+                load("glyph-0.px"),
+                load("glyph-1.px"),
+                load("glyph-2.px"),
+                load("glyph-3.px"),
+                load("glyph-4.px"),
+                load("glyph-5.px"),
+                load("glyph-6.px"),
+                load("glyph-7.px"),
+                load("glyph-8.px"),
+                load("glyph-9.px"),
+                load("glyph-a.px"),
+                load("glyph-b.px"),
+                load("glyph-c.px"),
+                load("glyph-d.px"),
+                load("glyph-e.px"),
+                load("glyph-f.px"),
+                load("glyph-colon.px"),
+            ];
+            for (idx, g) in glyphs.iter().enumerate() {
+                assert!(
+                    g.width <= HEX_GLYPH_ADVANCE,
+                    "glyph {idx} width {} exceeds HEX_GLYPH_ADVANCE ({HEX_GLYPH_ADVANCE})",
+                    g.width
+                );
+            }
             Self {
                 bg_strip: load("bg-strip.px"),
                 status_unknown: load("status-unknown.px"),
@@ -1551,25 +1580,7 @@ mod trusted_presentation_prop {
                 degraded_switch: load("degraded-switch.px"),
                 fg_none: load("fg-none.px"),
                 fg_owner_prefix: load("fg-owner-prefix.px"),
-                glyphs: [
-                    load("glyph-0.px"),
-                    load("glyph-1.px"),
-                    load("glyph-2.px"),
-                    load("glyph-3.px"),
-                    load("glyph-4.px"),
-                    load("glyph-5.px"),
-                    load("glyph-6.px"),
-                    load("glyph-7.px"),
-                    load("glyph-8.px"),
-                    load("glyph-9.px"),
-                    load("glyph-a.px"),
-                    load("glyph-b.px"),
-                    load("glyph-c.px"),
-                    load("glyph-d.px"),
-                    load("glyph-e.px"),
-                    load("glyph-f.px"),
-                    load("glyph-colon.px"),
-                ],
+                glyphs,
             }
         }
 
@@ -1762,7 +1773,14 @@ mod trusted_presentation_prop {
                             let gx0 = x0
                                 .saturating_add(FG_OWNER_PREFIX_WIDTH)
                                 .saturating_add(idx * HEX_GLYPH_ADVANCE);
-                            push_direct(&mut resolved, gx0, y0, x1, y1, &assets.glyphs[nibble]);
+                            push_direct(
+                                &mut resolved,
+                                gx0,
+                                y0,
+                                gx0.saturating_add(HEX_GLYPH_ADVANCE).min(x1),
+                                y1,
+                                &assets.glyphs[nibble],
+                            );
                         }
                         push_direct(
                             &mut resolved,
@@ -1987,9 +2005,9 @@ mod trusted_presentation_prop {
         let seed_start = (geom_idx as u64) * seeds_per_geom + 1;
         let seed_end = seed_start + seeds_per_geom - 1;
 
-        // Partition the 16 independent deterministic seeds across 4 scoped worker
-        // threads so the widest geometry (320x240) utilizes available CPU cores
-        // without changing any seed, step count, or pixel assertion.
+        // Partition the `SEEDS / GEOMETRIES.len()` independent deterministic seeds
+        // across 4 scoped worker threads for every geometry so available CPU cores
+        // are utilized without changing any seed, step count, or pixel assertion.
         let chunk = (seeds_per_geom / 4).max(1);
         let total_steps: usize = std::thread::scope(|scope| {
             let mut handles = Vec::new();
