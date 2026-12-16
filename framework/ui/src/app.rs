@@ -453,6 +453,9 @@ pub struct Context<'a, A: App, S> {
     /// Whether the handler took the presentation state through
     /// [`Context::state_mut`].
     pub(crate) state_taken: bool,
+    /// Whether the handler moved intra-surface region focus through
+    /// [`Context::advance_region_focus`].
+    pub(crate) region_focus_moved: bool,
 }
 
 impl<A: App, S> Context<'_, A, S> {
@@ -509,6 +512,16 @@ impl<A: App, S> Context<'_, A, S> {
             label,
             requester: Requester::Control(self.id),
         });
+    }
+
+    /// Marks that this handler moved focus to another region within the
+    /// surface.
+    ///
+    /// The runtime increments the surface's [`RegionGen`](crate::RegionGen)
+    /// once the current key event finishes and drops any remaining buffered
+    /// key events for that surface in the same round.
+    pub fn advance_region_focus(&mut self) {
+        self.region_focus_moved = true;
     }
 }
 

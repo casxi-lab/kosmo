@@ -1,7 +1,11 @@
 //! Surfaces, their buffers, the capabilities of a backend and resource
 //! identities.
 
-use kosmo_types::{BufferDesc, MAX_BUFFER_SIDE, PixelFormat};
+use std::fmt;
+
+use kosmo_types::{BufferDesc, DamageRect, MAX_BUFFER_SIDE, PixelFormat};
+
+use crate::event::SurfaceId;
 
 /// A size in whole pixels, each side 1 to `MAX_BUFFER_SIDE` of
 /// `kosmo-types`.
@@ -33,13 +37,28 @@ impl PixelSize {
     }
 }
 
-/// What a surface is for. The first release has only the main surface;
-/// pop-ups and dialogs will be new roles.
+/// What a surface is for.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SurfaceRole {
     /// The main surface of an application.
     Main,
+    /// A transient pop-up anchored to a rectangle of a live parent surface.
+    Popup {
+        /// The live parent surface.
+        parent: SurfaceId,
+        /// Anchor rectangle in parent surface pixel coordinates.
+        anchor: DamageRect,
+    },
+    /// A dialog surface, optionally attached to a live parent surface.
+    Dialog {
+        /// Optional live parent surface.
+        parent: Option<SurfaceId>,
+        /// Whether the dialog is modal to its parent or application.
+        modal: bool,
+    },
+    /// A shell overlay surface.
+    Overlay,
 }
 
 /// A request for a surface: its role, its size and the format of its
@@ -65,38 +84,54 @@ pub struct PixelBufferMut<'a> {
     pub bytes: &'a mut [u8],
 }
 
-/// What a backend supports: in the first release the accepted pixel
-/// formats, in the backend's order of preference, and the output size.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+/// Maximum number of distinct pixel formats held by [`PlatformCaps`].
+const MAX_CAP_FORMATS: usize = 4;
+
+/// What a backend supports: the accepted pixel formats, in the backend's order
+/// of preference, and the output size.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PlatformCaps {
-    formats: Vec<PixelFormat>,
+    formats: [PixelFormat; MAX_CAP_FORMATS],
+    format_count: u8,
     output: PixelSize,
+}
+
+impl fmt::Debug for PlatformCaps {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PlatformCaps")
+            .field("formats", &self.formats())
+            .field("output", &self.output)
+            .finish()
+    }
 }
 
 impl PlatformCaps {
     /// The capabilities of accepting `formats`, of which a repeated format
     /// counts once, on an output of `output`.
     pub fn new(formats: Vec<PixelFormat>, output: PixelSize) -> PlatformCaps {
-        let mut unique: Vec<PixelFormat> = Vec::with_capacity(formats.len());
+        let mut stored = [PixelFormat::Rgba8Premul; MAX_CAP_FORMATS];
+        let mut count = 0_usize;
         for format in formats {
-            if !unique.contains(&format) {
-                unique.push(format);
+            if !stored[..count].contains(&format) && count < MAX_CAP_FORMATS {
+                stored[count] = format;
+                count += 1;
             }
         }
         PlatformCaps {
-            formats: unique,
+            formats: stored,
+            format_count: count as u8,
             output,
         }
     }
 
     /// The accepted pixel formats, the preferred first.
     pub fn formats(&self) -> &[PixelFormat] {
-        &self.formats
+        &self.formats[..usize::from(self.format_count)]
     }
 
     /// Whether `format` is accepted.
     pub fn accepts(&self, format: PixelFormat) -> bool {
-        self.formats.contains(&format)
+        self.formats().contains(&format)
     }
 
     /// The size of the output in pixels.
@@ -120,5 +155,74 @@ impl ResourceId {
     /// The name of the resource.
     pub const fn name(self) -> &'static str {
         self.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `PlatformCaps` deduplicates all formats and supports empty capabilities.
+    #[test]
+    fn platform_caps_empty_and_debug_hide_unused_slots() {
+        let size = PixelSize::new(32, 16).unwrap();
+        let empty = PlatformCaps::new(vec![], size);
+        assert!(empty.formats().is_empty());
+        assert!(!empty.accepts(PixelFormat::Rgba8Premul));
+        assert!(!format!("{empty:?}").contains("Rgba8Premul"));
+
+        let a = PlatformCaps::new(
+            vec![
+                PixelFormat::Xrgb8888,
+                PixelFormat::Rgba8Premul,
+                PixelFormat::Xrgb8888,
+            ],
+            size,
+        );
+        let b = PlatformCaps::new(vec![PixelFormat::Xrgb8888, PixelFormat::Rgba8Premul], size);
+        assert_eq!(a, b);
+        assert_eq!(
+            a.formats(),
+            &[PixelFormat::Xrgb8888, PixelFormat::Rgba8Premul]
+        );
+    }
+
+    #[test]
+    fn platform_caps_deduplicates_all_four_formats_and_is_copy() {
+        let size = PixelSize::new(64, 48).unwrap();
+        let all = vec![
+            PixelFormat::Rgba8Premul,
+            PixelFormat::Xrgb8888,
+            PixelFormat::Rgba8Premul,
+            PixelFormat::Rgb565,
+            PixelFormat::Argb8888Premul,
+            PixelFormat::Rgb565,
+        ];
+        let caps = PlatformCaps::new(all, size);
+        let copied = caps;
+        assert_eq!(caps, copied);
+        assert_eq!(
+            caps.formats(),
+            &[
+                PixelFormat::Rgba8Premul,
+                PixelFormat::Xrgb8888,
+                PixelFormat::Rgb565,
+                PixelFormat::Argb8888Premul,
+            ]
+        );
+        assert_eq!(caps.output(), size);
+        for fmt in [
+            PixelFormat::Rgba8Premul,
+            PixelFormat::Xrgb8888,
+            PixelFormat::Rgb565,
+            PixelFormat::Argb8888Premul,
+        ] {
+            assert!(caps.accepts(fmt));
+        }
+
+        let single = PlatformCaps::new(vec![PixelFormat::Rgb565], size);
+        assert_eq!(single.formats(), &[PixelFormat::Rgb565]);
+        assert!(single.accepts(PixelFormat::Rgb565));
+        assert!(!single.accepts(PixelFormat::Rgba8Premul));
     }
 }

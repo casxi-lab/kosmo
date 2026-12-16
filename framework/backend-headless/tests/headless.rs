@@ -7,9 +7,9 @@ use std::collections::BTreeMap;
 use kosmo_backend_headless::{HEADLESS_EPOCH, HeadlessBackend};
 use kosmo_platform::accesskit::{NodeId, TreeId, TreeUpdate};
 use kosmo_platform::{
-    AccessibilitySink, Clock, EventSource, PixelSize, Platform, PlatformCaps, PlatformError,
-    PlatformEvent, Presenter, ResourceId, ResourceProvider, Stamp, SurfaceId, SurfacePort,
-    SurfaceRequest, SurfaceRole, WaitEnd,
+    AccessibilitySink, ClipboardPort, ClipboardSnapshot, Clock, EventSource, PixelSize, Platform,
+    PlatformCaps, PlatformError, PlatformEvent, PresentationOutcome, Presenter, ResourceId,
+    ResourceProvider, Stamp, SurfaceId, SurfacePort, SurfaceRequest, SurfaceRole, WaitEnd,
 };
 use kosmo_types::{
     DamageRect, Epoch, FocusGen, HidUsage, KeyAction, KeyEvent, KeyMeaning, ModSet, MonoTime,
@@ -161,6 +161,13 @@ fn a_release_comes_back_in_the_order_it_arose() {
             vec![
                 key(surface, stamp, 1),
                 PlatformEvent::Released { surface },
+                PlatformEvent::PresentationFeedback {
+                    surface,
+                    commit_seq: 1,
+                    outcome: PresentationOutcome::Presented {
+                        time: MonoTime::ZERO,
+                    },
+                },
                 key(surface, stamp, 2),
             ]
         )
@@ -245,5 +252,131 @@ fn after_shutdown_every_port_is_disconnected() {
         backend.advance_to(MonoTime::from_nanos(1)),
         Err(PlatformError::Disconnected)
     );
+    assert_eq!(
+        backend.request_frame(surface),
+        Err(PlatformError::Disconnected)
+    );
+    assert_eq!(
+        backend.set_clipboard(
+            surface,
+            ClipboardSnapshot::new(vec!["text/plain".into()], b"x".to_vec())
+        ),
+        Err(PlatformError::Disconnected)
+    );
+    assert_eq!(
+        backend.get_clipboard(surface, "text/plain"),
+        Err(PlatformError::Disconnected)
+    );
+    assert_eq!(
+        backend.close_surface(surface),
+        Err(PlatformError::Disconnected)
+    );
     assert_eq!(backend.shutdown(), Ok(()));
+}
+
+#[test]
+fn stale_focus_out_and_unfocused_destroy_preserve_clipboard_focus() {
+    let mut backend = backend();
+    let main = backend.create_surface(main_surface()).unwrap();
+    let overlay = backend
+        .create_surface(SurfaceRequest {
+            role: SurfaceRole::Overlay,
+            size: size(),
+            format: PixelFormat::Rgba8Premul,
+        })
+        .unwrap();
+    wait(&mut backend, None);
+
+    let snap = ClipboardSnapshot::new(vec!["text/plain".into()], b"keep".to_vec());
+    backend.set_clipboard(main, snap).unwrap();
+
+    // A FocusOut with a stale stamp does not revoke focus.
+    backend
+        .inject(PlatformEvent::FocusOut {
+            surface: main,
+            stamp: Stamp::new(HEADLESS_EPOCH, FocusGen::new(99)),
+        })
+        .unwrap();
+    wait(&mut backend, None);
+    assert_eq!(
+        backend
+            .get_clipboard(main, "text/plain")
+            .unwrap()
+            .unwrap()
+            .bytes,
+        b"keep"
+    );
+
+    // Destroying an unfocused auxiliary surface preserves main's focus.
+    backend.destroy_surface(overlay).unwrap();
+    assert_eq!(
+        backend
+            .get_clipboard(main, "text/plain")
+            .unwrap()
+            .unwrap()
+            .bytes,
+        b"keep"
+    );
+
+    // Destroying the focused surface clears focus; another surface cannot read
+    // until it receives FocusIn.
+    let other = backend
+        .create_surface(SurfaceRequest {
+            role: SurfaceRole::Overlay,
+            size: size(),
+            format: PixelFormat::Rgba8Premul,
+        })
+        .unwrap();
+    wait(&mut backend, None);
+    backend.destroy_surface(main).unwrap();
+    assert_eq!(
+        backend.get_clipboard(other, "text/plain"),
+        Err(PlatformError::InvalidArgument)
+    );
+}
+
+#[test]
+fn destroy_surface_drops_pending_frame_feedback_and_closes_dialog_children() {
+    let mut backend = backend();
+    let main = backend.create_surface(main_surface()).unwrap();
+    let dialog = backend
+        .create_surface(SurfaceRequest {
+            role: SurfaceRole::Dialog {
+                parent: Some(main),
+                modal: true,
+            },
+            size: size(),
+            format: PixelFormat::Rgba8Premul,
+        })
+        .unwrap();
+    wait(&mut backend, None);
+
+    // close_surface queues SurfaceClosed on live surface, returns StaleHandle on gone.
+    backend.close_surface(dialog).unwrap();
+    assert_eq!(
+        wait(&mut backend, None),
+        (
+            WaitEnd::Events,
+            vec![PlatformEvent::SurfaceClosed { surface: dialog }]
+        )
+    );
+
+    // Queue Frame + Released + PresentationFeedback on main, plus an injected key.
+    backend.request_frame(main).unwrap();
+    let whole = DamageRect::new(0, 0, 8, 6).unwrap();
+    backend.present(main, &[whole]).unwrap();
+    let injected = key(main, Stamp::new(HEADLESS_EPOCH, FocusGen::new(1)), 77);
+    backend.inject(injected).unwrap();
+
+    // Destroying main drops its Frame/Released/Feedback, keeps injected key,
+    // and queues SurfaceClosed for its parented Dialog child.
+    backend.destroy_surface(main).unwrap();
+    assert_eq!(backend.close_surface(main), Err(PlatformError::StaleHandle));
+    assert_eq!(
+        wait(&mut backend, None),
+        (
+            WaitEnd::Events,
+            vec![injected, PlatformEvent::SurfaceClosed { surface: dialog }]
+        )
+    );
 }

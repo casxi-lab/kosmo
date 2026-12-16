@@ -4,8 +4,9 @@ use std::rc::Rc;
 
 use kosmo_platform::accesskit::{Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate};
 use kosmo_platform::{
-    AccessibilitySink, Capabilities, Clock, EventSource, PixelBufferMut, PlatformCaps,
-    ResourceProvider, SurfacePort, SurfaceRequest, SurfaceRole,
+    AccessibilitySink, Capabilities, ClipboardData, ClipboardPort, ClipboardSnapshot, Clock,
+    EventSource, PixelBufferMut, PlatformCaps, ResourceProvider, SurfacePort, SurfaceRequest,
+    SurfaceRole,
 };
 use kosmo_render::{Color, Command, FontId, Glyph, GlyphId, ListBuilder, RenderError};
 use kosmo_text::{GlyphError, MONO, SANS};
@@ -137,6 +138,31 @@ impl Presenter for Fake {
         self.log(format!("present {} {}", s.get(), rects.join(" ")));
         self.in_flight = true;
         Ok(())
+    }
+
+    fn request_frame(&mut self, s: SurfaceId) -> Result<(), PlatformError> {
+        self.log(format!("request_frame {}", s.get()));
+        Ok(())
+    }
+}
+
+impl ClipboardPort for Fake {
+    fn set_clipboard(
+        &mut self,
+        surface: SurfaceId,
+        _snapshot: ClipboardSnapshot,
+    ) -> Result<(), PlatformError> {
+        self.log(format!("set_clipboard {}", surface.get()));
+        Err(PlatformError::Unsupported)
+    }
+
+    fn get_clipboard(
+        &mut self,
+        surface: SurfaceId,
+        _wanted_type: &str,
+    ) -> Result<Option<ClipboardData>, PlatformError> {
+        self.log(format!("get_clipboard {}", surface.get()));
+        Err(PlatformError::Unsupported)
     }
 }
 
@@ -1545,4 +1571,60 @@ fn rounds_lay_text_out_with_the_font_set_that_the_shell_fetched() {
     };
     assert_eq!(width, width_in(MONO_BYTES, SANS_BYTES));
     assert_ne!(width, width_in(SANS_BYTES, MONO_BYTES));
+}
+
+#[test]
+fn surface_lost_clears_shell_and_runtime_surface_state_and_forces_whole_redraw() {
+    let log = Log::default();
+    let mut fake = Fake::new(&log, 64, 8, PixelFormat::Rgba8Premul);
+    let size = PixelSize::new(64, 8).unwrap();
+    fake.batches.push_back(vec![
+        PlatformEvent::Configure {
+            surface: SURFACE,
+            size,
+        },
+        PlatformEvent::FocusIn {
+            surface: SURFACE,
+            stamp: stamp(1, 1),
+        },
+    ]);
+    let mut shell = Shell::new(Labels, TestPort::default());
+    let first = shell.run_round(&mut fake, None).unwrap();
+    assert_eq!(shell.size(SURFACE), Some(size));
+    assert!(shell.runtime().layout(SURFACE).is_some());
+    assert_eq!(first.output.frames.len(), 1);
+    assert_eq!(first.output.accessibility.len(), 1);
+    assert!(first.output.accessibility[0].1.tree.is_some());
+
+    // Deliver SurfaceLost under epoch 2 together with a stale epoch-1 key.
+    fake.in_flight = false;
+    fake.batches.push_back(vec![
+        PlatformEvent::SurfaceLost {
+            surface: SURFACE,
+            new_epoch: kosmo_types::Epoch::new(2),
+        },
+        PlatformEvent::Key {
+            surface: SURFACE,
+            stamp: stamp(1, 1),
+            event: key_event(KeyMeaning::Named(NamedKey::LEFT), KeyAction::Press),
+        },
+    ]);
+    let lost = shell.run_round(&mut fake, None).unwrap();
+    assert_eq!(shell.size(SURFACE), None);
+    assert!(shell.runtime().layout(SURFACE).is_none());
+    assert_eq!(shell.runtime().counts().dropped_epoch, 1);
+    assert!(lost.output.frames.is_empty());
+
+    // A subsequent Configure on the same surface identity redraws a whole
+    // frame and pushes a whole accessibility tree again.
+    fake.batches.push_back(vec![PlatformEvent::Configure {
+        surface: SURFACE,
+        size,
+    }]);
+    let rebuilt = shell.run_round(&mut fake, None).unwrap();
+    assert_eq!(shell.size(SURFACE), Some(size));
+    assert!(shell.runtime().layout(SURFACE).is_some());
+    assert_eq!(rebuilt.output.frames.len(), 1);
+    assert_eq!(rebuilt.output.accessibility.len(), 1);
+    assert!(rebuilt.output.accessibility[0].1.tree.is_some());
 }

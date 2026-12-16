@@ -30,6 +30,12 @@ pub enum FaultPort {
     Buffer,
     /// [`Presenter::present`](crate::Presenter::present).
     Present,
+    /// [`Presenter::request_frame`](crate::Presenter::request_frame).
+    RequestFrame,
+    /// [`ClipboardPort::set_clipboard`](crate::ClipboardPort::set_clipboard).
+    SetClipboard,
+    /// [`ClipboardPort::get_clipboard`](crate::ClipboardPort::get_clipboard).
+    GetClipboard,
     /// [`ResourceProvider::resource`](crate::ResourceProvider::resource).
     Resource,
     /// [`AccessibilitySink::update`](crate::AccessibilitySink::update).

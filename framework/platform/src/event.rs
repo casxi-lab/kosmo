@@ -1,8 +1,8 @@
 //! Surface identities, focus stamps and the events that a wait returns.
 
-use kosmo_types::{Epoch, FocusGen, KeyEvent};
+use kosmo_types::{Epoch, FocusGen, KeyEvent, MonoTime};
 
-use crate::surface::PixelSize;
+use crate::surface::{PixelSize, PlatformCaps};
 
 /// The identity of a surface. A backend gives each surface that it creates
 /// an identity that no other surface of the backend has had.
@@ -38,11 +38,32 @@ impl Stamp {
     }
 }
 
-/// An event that [`EventSource::wait`](crate::EventSource::wait) returns.
+/// Timing hint delivered with [`PlatformEvent::Frame`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct FrameHint {
+    /// Target presentation time on the framework clock.
+    pub target_time: MonoTime,
+    /// Nominal refresh interval in nanoseconds (`0` when unspecified).
+    pub interval_ns: u64,
+}
+
+/// Outcome reported in [`PlatformEvent::PresentationFeedback`].
 ///
-/// Frame events and presentation feedback will be new kinds. Lifecycle,
-/// clipboard, memory pressure and pointer events are not returned, and
-/// events carry no trace number.
+/// The host and device share this portable shape without hardware-specific
+/// scan-out fields.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PresentationOutcome {
+    /// The committed frame was presented at `time`.
+    Presented {
+        /// Presentation time on the framework clock.
+        time: MonoTime,
+    },
+    /// The committed frame was superseded or dropped before presentation.
+    Discarded,
+}
+
+/// An event that [`EventSource::wait`](crate::EventSource::wait) returns.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PlatformEvent {
@@ -81,6 +102,42 @@ pub enum PlatformEvent {
     Released {
         /// The surface.
         surface: SurfaceId,
+    },
+    /// The backend is ready for the next frame on `surface`.
+    Frame {
+        /// The surface.
+        surface: SurfaceId,
+        /// Timing hint for the frame.
+        hint: FrameHint,
+    },
+    /// Feedback for a completed or discarded presentation of `surface`.
+    PresentationFeedback {
+        /// The surface.
+        surface: SurfaceId,
+        /// Monotonic commit sequence assigned by the backend.
+        commit_seq: u64,
+        /// Whether the frame was presented or discarded.
+        outcome: PresentationOutcome,
+    },
+    /// An auxiliary surface was closed by the platform or its parent.
+    SurfaceClosed {
+        /// The closed surface.
+        surface: SurfaceId,
+    },
+    /// A surface was lost after a display server restart or reconnection under
+    /// `new_epoch`; the caller must destroy the stale handle, recreate the
+    /// surface and redraw a full frame.
+    SurfaceLost {
+        /// The lost surface.
+        surface: SurfaceId,
+        /// The epoch of the new display server instance.
+        new_epoch: Epoch,
+    },
+    /// The backend's capabilities (accepted pixel formats or output size)
+    /// changed.
+    CapsChanged {
+        /// The updated capabilities.
+        caps: PlatformCaps,
     },
 }
 

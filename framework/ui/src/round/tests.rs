@@ -390,3 +390,287 @@ fn the_runtime_reports_the_latest_focus_of_a_surface() {
     );
     assert_eq!(runtime.focus(SURFACE), Some((stamp(1, 2), false)));
 }
+
+#[test]
+fn advancing_region_focus_drops_remaining_buffered_keys_in_same_round() {
+    let mut app = TestApp {
+        view: Some(focused_view(Reply::MoveRegionFocus)),
+        ..TestApp::default()
+    };
+    let mut runtime = Runtime::new();
+    round(
+        &mut runtime,
+        &mut app,
+        0,
+        vec![Event::FocusIn {
+            surface: SURFACE,
+            stamp: stamp(1, 1),
+        }],
+    );
+    assert_eq!(runtime.region_gen(SURFACE), RegionGen::INITIAL);
+
+    // Three buffered keys arrive in the same round. The first handles the
+    // command and advances region focus; the trailing two must be dropped
+    // with Dropped::RegionGeneration rather than re-tagged to the new gen.
+    let output = round(
+        &mut runtime,
+        &mut app,
+        10,
+        vec![
+            press(NamedKey::LEFT, stamp(1, 1)),
+            press(NamedKey::LEFT, stamp(1, 1)),
+            press(NamedKey::LEFT, stamp(1, 1)),
+        ],
+    );
+    assert_eq!(runtime.region_gen(SURFACE), RegionGen::new(1));
+    assert_eq!(
+        runtime.effective_focus(SURFACE),
+        Some((Epoch::new(1), FocusGen::new(1), RegionGen::new(1), true))
+    );
+    assert_eq!(app.log, [Logged::Own(Note::Handled(MOVE_LEFT))]);
+    assert_eq!(runtime.counts().dropped_region_generation, 2);
+    assert!(
+        output
+            .record
+            .lines()
+            .contains(&"region-focus surface 1 region-gen 1".to_string())
+    );
+    let dropped_lines = output
+        .record
+        .lines()
+        .iter()
+        .filter(|line| line.ends_with("dropped region-generation"))
+        .count();
+    assert_eq!(dropped_lines, 2);
+
+    // A fresh key in the next round starts at RegionGen(1) and is delivered.
+    app.log.clear();
+    let next = round(
+        &mut runtime,
+        &mut app,
+        20,
+        vec![press(NamedKey::LEFT, stamp(1, 1))],
+    );
+    assert_eq!(app.log, [Logged::Own(Note::Handled(MOVE_LEFT))]);
+    assert_eq!(runtime.region_gen(SURFACE), RegionGen::new(2));
+    assert_eq!(runtime.counts().dropped_region_generation, 2);
+    assert!(
+        next.record
+            .lines()
+            .contains(&"region-focus surface 1 region-gen 2".to_string())
+    );
+}
+
+#[test]
+fn region_focus_event_drops_same_surface_tail_keys_but_not_other_surface() {
+    let mut app = TestApp {
+        view: Some(focused_view(Reply::Message)),
+        ..TestApp::default()
+    };
+    let mut runtime = Runtime::new();
+    let other = SurfaceId::new(2);
+    round(
+        &mut runtime,
+        &mut app,
+        0,
+        vec![
+            Event::FocusIn {
+                surface: SURFACE,
+                stamp: stamp(1, 1),
+            },
+            Event::FocusIn {
+                surface: other,
+                stamp: stamp(1, 2),
+            },
+        ],
+    );
+    let other_key = Event::Key {
+        surface: other,
+        stamp: stamp(1, 2),
+        event: crate::testing::key_event(
+            kosmo_types::KeyMeaning::Named(NamedKey::LEFT),
+            kosmo_types::KeyAction::Press,
+        ),
+    };
+    let output = round(
+        &mut runtime,
+        &mut app,
+        5,
+        vec![
+            press(NamedKey::LEFT, stamp(1, 1)),
+            Event::RegionFocusChanged { surface: SURFACE },
+            press(NamedKey::LEFT, stamp(1, 1)),
+            other_key,
+        ],
+    );
+    // First key on SURFACE and key on `other` are delivered; trailing key on
+    // SURFACE after RegionFocusChanged is dropped.
+    assert_eq!(
+        app.log,
+        [
+            Logged::Own(Note::Handled(MOVE_LEFT)),
+            Logged::Own(Note::Handled(MOVE_LEFT)),
+        ]
+    );
+    assert_eq!(runtime.counts().dropped_region_generation, 1);
+    assert_eq!(runtime.region_gen(SURFACE), RegionGen::new(1));
+    assert_eq!(runtime.region_gen(other), RegionGen::INITIAL);
+    assert!(
+        output
+            .record
+            .lines()
+            .iter()
+            .any(|line| line.ends_with("dropped region-generation"))
+    );
+}
+
+#[test]
+fn region_gen_saturation_at_u64_max_refuses_wrap_in_runtime() {
+    let mut app = TestApp {
+        view: Some(focused_view(Reply::MoveRegionFocus)),
+        ..TestApp::default()
+    };
+    let mut runtime = Runtime::new();
+    round(
+        &mut runtime,
+        &mut app,
+        0,
+        vec![Event::FocusIn {
+            surface: SURFACE,
+            stamp: stamp(1, 1),
+        }],
+    );
+    runtime
+        .focus
+        .set_region_gen(SURFACE, RegionGen::new(u64::MAX));
+    assert_eq!(runtime.advance_region_gen(SURFACE), None);
+    assert_eq!(runtime.region_gen(SURFACE), RegionGen::new(u64::MAX));
+
+    let output = round(
+        &mut runtime,
+        &mut app,
+        10,
+        vec![press(NamedKey::LEFT, stamp(1, 1))],
+    );
+    assert_eq!(runtime.region_gen(SURFACE), RegionGen::new(u64::MAX));
+    assert!(
+        output
+            .record
+            .lines()
+            .contains(&"region-focus saturated surface 1".to_string())
+    );
+}
+
+#[test]
+fn surface_lost_and_rebuild_drops_old_epoch_keys_and_delivers_new_epoch() {
+    let mut app = TestApp {
+        view: Some(focused_view(Reply::Message)),
+        ..TestApp::default()
+    };
+    let mut runtime = Runtime::new();
+    round(
+        &mut runtime,
+        &mut app,
+        0,
+        vec![Event::FocusIn {
+            surface: SURFACE,
+            stamp: stamp(1, 1),
+        }],
+    );
+
+    // Server restarts to epoch 2: SurfaceLost invalidates old surface under
+    // epoch 2, so an old-epoch key for it drops with Dropped::Epoch.
+    let lost = round(
+        &mut runtime,
+        &mut app,
+        10,
+        vec![
+            Event::SurfaceLost {
+                surface: SURFACE,
+                new_epoch: Epoch::new(2),
+            },
+            press(NamedKey::LEFT, stamp(1, 1)),
+        ],
+    );
+    assert_eq!(runtime.counts().dropped_epoch, 1);
+    assert!(app.log.is_empty());
+    assert!(
+        lost.record
+            .lines()
+            .contains(&"surface-lost surface 1 epoch 2".to_string())
+    );
+
+    // Rebuilt surface 2 receives FocusIn under epoch 2: stale epoch 1 key
+    // drops with Dropped::Epoch while epoch 2 key is delivered.
+    let rebuilt = SurfaceId::new(2);
+    let key_for = |surface, st| Event::Key {
+        surface,
+        stamp: st,
+        event: crate::testing::key_event(
+            kosmo_types::KeyMeaning::Named(NamedKey::LEFT),
+            kosmo_types::KeyAction::Press,
+        ),
+    };
+    round(
+        &mut runtime,
+        &mut app,
+        20,
+        vec![
+            Event::FocusIn {
+                surface: rebuilt,
+                stamp: stamp(2, 1),
+            },
+            key_for(rebuilt, stamp(1, 1)),
+            key_for(rebuilt, stamp(2, 1)),
+        ],
+    );
+    assert_eq!(runtime.counts().dropped_epoch, 2);
+    assert_eq!(app.log, [Logged::Own(Note::Handled(MOVE_LEFT))]);
+}
+
+#[test]
+fn surface_lost_clears_cached_layout_without_layout_pass_and_forces_redraw_same_round() {
+    let mut app = TestApp::default();
+    let mut runtime = Runtime::new();
+    let mut fonts = crate::testing::font_set();
+    let size = PixelSize::new(32, 16).unwrap();
+
+    // Round 1 lays out and draws SURFACE.
+    let first = runtime.round(&mut app, input(0)).finish_with(
+        &app,
+        LayoutInput::new(&mut fonts, 0, crate::TOKENS).surface(SURFACE, size),
+    );
+    assert!(runtime.layout(SURFACE).is_some());
+    assert_eq!(first.frames.len(), 1);
+
+    // Round 2 receives SurfaceLost and finishes WITHOUT a layout pass:
+    // cached layout must still be cleared immediately.
+    let mut lost_only = input(5);
+    lost_only.events = vec![Event::SurfaceLost {
+        surface: SURFACE,
+        new_epoch: Epoch::new(2),
+    }];
+    runtime.round(&mut app, lost_only).finish(&app);
+    assert!(runtime.layout(SURFACE).is_none());
+
+    // Round 3 lays out and draws SURFACE again, then Round 4 receives
+    // SurfaceLost in a round that STILL lays out SURFACE with unchanged view:
+    // clearing `drawn` must force a fresh whole-surface frame.
+    let r3 = runtime.round(&mut app, input(10)).finish_with(
+        &app,
+        LayoutInput::new(&mut fonts, 0, crate::TOKENS).surface(SURFACE, size),
+    );
+    assert_eq!(r3.frames.len(), 1);
+
+    let mut lost_and_redraw = input(15);
+    lost_and_redraw.events = vec![Event::SurfaceLost {
+        surface: SURFACE,
+        new_epoch: Epoch::new(3),
+    }];
+    let r4 = runtime.round(&mut app, lost_and_redraw).finish_with(
+        &app,
+        LayoutInput::new(&mut fonts, 0, crate::TOKENS).surface(SURFACE, size),
+    );
+    assert_eq!(r4.view, ViewPass::Skipped);
+    assert_eq!(r4.frames.len(), 1);
+}

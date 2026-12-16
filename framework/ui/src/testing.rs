@@ -33,6 +33,8 @@ pub(crate) enum Reply {
     StateOnly,
     /// It requests a timer at this time, with this time as its label.
     Timer(u64),
+    /// It outputs a message and advances intra-surface region focus.
+    MoveRegionFocus,
 }
 
 /// A widget of `kind` with `value` that handles no command.
@@ -103,6 +105,10 @@ impl Control<TestApp> for Widget {
                 Reply::Message => cx.message(Note::Handled(command.id)),
                 Reply::StateOnly => {}
                 Reply::Timer(at) => cx.timer(MonoTime::from_nanos(at), TimerLabel::new(at)),
+                Reply::MoveRegionFocus => {
+                    cx.message(Note::Handled(command.id));
+                    cx.advance_region_focus();
+                }
             }
             Handling::Handled
         } else {

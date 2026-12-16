@@ -1,10 +1,11 @@
-//! The nine traits of the platform interface.
+//! The ten traits of the platform interface.
 
 use accesskit::TreeUpdate;
 use kosmo_types::{DamageRect, MonoTime};
 
 #[cfg(feature = "test-hooks")]
 use crate::a11y::AccessibilityTree;
+use crate::clipboard::{ClipboardData, ClipboardSnapshot};
 use crate::error::PlatformError;
 use crate::event::{PlatformEvent, SurfaceId, WaitEnd};
 #[cfg(feature = "test-hooks")]
@@ -14,7 +15,14 @@ use crate::surface::{PixelBufferMut, PlatformCaps, ResourceId, SurfaceRequest};
 /// The root of the platform interface: a backend is one value with all the
 /// ports, and the framework's `run` is generic over it.
 pub trait Platform:
-    EventSource + Clock + SurfacePort + Presenter + Capabilities + ResourceProvider + AccessibilitySink
+    EventSource
+    + Clock
+    + SurfacePort
+    + Presenter
+    + Capabilities
+    + ResourceProvider
+    + AccessibilitySink
+    + ClipboardPort
 {
     /// Ends the connection to the platform and releases its surfaces.
     /// Called once after the last round, and after a wait returned
@@ -71,12 +79,20 @@ pub trait Presenter {
     /// of them and each inside the buffer. A later wait returns
     /// [`PlatformEvent::Released`] when the buffer is given back.
     fn present(&mut self, s: SurfaceId, damage: &[DamageRect]) -> Result<(), PlatformError>;
+
+    /// Requests a [`PlatformEvent::Frame`] pacing callback for `s`.
+    ///
+    /// Duplicate pending requests on the same surface are coalesced into one
+    /// `Frame` event. Returns [`PlatformError::StaleHandle`] when `s` does not
+    /// exist.
+    fn request_frame(&mut self, s: SurfaceId) -> Result<(), PlatformError>;
 }
 
 /// What the backend supports.
 pub trait Capabilities {
-    /// The accepted pixel formats and the output size; every reading is
-    /// the same.
+    /// The accepted pixel formats and the output size. Updates when a
+    /// [`PlatformEvent::CapsChanged`] event is delivered by
+    /// [`EventSource::wait`].
     fn caps(&self) -> PlatformCaps;
 }
 
@@ -93,6 +109,44 @@ pub trait AccessibilitySink {
     /// [`AccessibilityTree::apply`](crate::AccessibilityTree::apply)
     /// describes. The first update of a surface holds the whole tree.
     fn update(&mut self, surface: SurfaceId, update: TreeUpdate) -> Result<(), PlatformError>;
+}
+
+/// Eagerly sealed clipboard mediation on behalf of the currently focused
+/// surface.
+pub trait ClipboardPort {
+    /// Seals `snapshot` as the current immutable clipboard contents on behalf
+    /// of `surface`.
+    ///
+    /// Returns [`PlatformError::StaleHandle`] when `surface` does not exist,
+    /// [`PlatformError::Exhausted`] when payload bytes, type count or type tag
+    /// length exceed [`MAX_CLIPBOARD_BYTES`](crate::MAX_CLIPBOARD_BYTES),
+    /// [`MAX_CLIPBOARD_TYPES`](crate::MAX_CLIPBOARD_TYPES) or
+    /// [`MAX_CLIPBOARD_TYPE_LEN`](crate::MAX_CLIPBOARD_TYPE_LEN), and
+    /// [`PlatformError::InvalidArgument`] (or [`PlatformError::Backend`] when
+    /// denied by a display server) when `surface` does not hold focus or a
+    /// media type tag is empty, invalid or duplicated. Any error leaves the
+    /// clipboard unchanged.
+    fn set_clipboard(
+        &mut self,
+        surface: SurfaceId,
+        snapshot: ClipboardSnapshot,
+    ) -> Result<(), PlatformError>;
+
+    /// Reads the sealed clipboard payload for `wanted_type` on behalf of
+    /// `surface`, returning `Ok(None)` when the clipboard is empty or does not
+    /// offer `wanted_type`.
+    ///
+    /// Returns [`PlatformError::StaleHandle`] when `surface` does not exist,
+    /// [`PlatformError::Exhausted`] when `wanted_type` exceeds
+    /// [`MAX_CLIPBOARD_TYPE_LEN`](crate::MAX_CLIPBOARD_TYPE_LEN), and
+    /// [`PlatformError::InvalidArgument`] (or [`PlatformError::Backend`] when
+    /// denied by a display server) when `surface` does not hold focus or
+    /// `wanted_type` is empty or invalid.
+    fn get_clipboard(
+        &mut self,
+        surface: SurfaceId,
+        wanted_type: &str,
+    ) -> Result<Option<ClipboardData>, PlatformError>;
 }
 
 /// The test hooks: what a test drives and reads back. Only with the feature

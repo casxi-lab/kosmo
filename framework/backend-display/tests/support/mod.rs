@@ -1,6 +1,6 @@
 //! In-process protocol peer over [`ChannelServerEnd`] and defective backend
-//! wrappers for running the `kosmo-platform` conformance suite (`C01`–`C16`)
-//! against [`DisplayBackend<ChannelTransport>`].
+//! wrappers for running the `kosmo-platform` conformance suite (requirements
+//! 1 through 16, 23, 24, and 26) against [`DisplayBackend<ChannelTransport>`].
 
 #![allow(
     clippy::unwrap_used,
@@ -17,17 +17,18 @@ use kosmo_backend_display::DisplayBackend;
 use kosmo_client::{ChannelServerEnd, ChannelServerMemory, ChannelTransport};
 use kosmo_platform::accesskit::{NodeId, TreeId, TreeUpdate};
 use kosmo_platform::{
-    AccessibilitySink, AccessibilityTree, Capabilities, Clock, EventSource, FaultPort,
-    MAX_EVENTS_PER_WAIT, MAX_RECTS_PER_PRESENT, PixelBufferMut, Platform, PlatformCaps,
-    PlatformError, PlatformEvent, PlatformTestHooks, Presenter, ReadBack, ResourceId,
-    ResourceProvider, SurfaceId, SurfacePort, SurfaceRequest, WaitEnd,
+    AccessibilitySink, AccessibilityTree, Capabilities, ClipboardData, ClipboardPort,
+    ClipboardSnapshot, Clock, EventSource, FaultPort, MAX_EVENTS_PER_WAIT, MAX_RECTS_PER_PRESENT,
+    PixelBufferMut, Platform, PlatformCaps, PlatformError, PlatformEvent, PlatformTestHooks,
+    Presenter, ReadBack, ResourceId, ResourceProvider, SurfaceId, SurfacePort, SurfaceRequest,
+    WaitEnd,
 };
 use kosmo_proto::{
     Event, FormatSet, InterfaceId, InterfaceList, InterfaceOffer, MAX_FRAME, ObjectId, ObjectTable,
     ReplyStatus, Request, decode_request, encode_event,
 };
 use kosmo_testkit::conformance::Setup;
-use kosmo_types::{BufferDesc, DamageRect, Epoch, MonoTime};
+use kosmo_types::{BufferDesc, DamageRect, Epoch, FocusGen, MonoTime};
 
 struct MockPeer {
     table: ObjectTable,
@@ -238,7 +239,7 @@ pub fn display_backend(setup: &Setup) -> DisplayBackend<ChannelTransport> {
 }
 
 /// Wraps [`DisplayBackend<ChannelTransport>`] to inject a single defect
-/// breaking exactly requirement `defect` (`1..=16`).
+/// breaking exactly requirement `defect` (1 through 16, 23, 24, or 26).
 pub struct Defective {
     inner: DisplayBackend<ChannelTransport>,
     defect: usize,
@@ -356,6 +357,37 @@ impl EventSource for Defective {
                 }
                 Ok(end)
             }
+            23 => {
+                let start = out.len();
+                let end = self.inner.wait(deadline, out)?;
+                for event in &mut out[start..] {
+                    match event {
+                        PlatformEvent::Key { stamp, .. }
+                        | PlatformEvent::FocusIn { stamp, .. }
+                        | PlatformEvent::FocusOut { stamp, .. }
+                            if stamp.epoch == Epoch::new(3)
+                                && stamp.generation == FocusGen::new(11) =>
+                        {
+                            stamp.generation = FocusGen::new(0);
+                        }
+                        _ => {}
+                    }
+                }
+                Ok(end)
+            }
+            24 => {
+                let start = out.len();
+                let end = self.inner.wait(deadline, out)?;
+                let mut tail = out.split_off(start);
+                tail.retain(|e| !matches!(e, PlatformEvent::SurfaceLost { .. }));
+                let empty = tail.is_empty();
+                out.extend(tail);
+                Ok(if empty && end == WaitEnd::Events {
+                    WaitEnd::Idle
+                } else {
+                    end
+                })
+            }
             _ => self.inner.wait(deadline, out),
         }
     }
@@ -370,8 +402,12 @@ impl Clock for Defective {
 impl SurfacePort for Defective {
     fn create_surface(&mut self, req: SurfaceRequest) -> Result<SurfaceId, PlatformError> {
         match (self.defect, self.inner.create_surface(req)) {
-            (6, Err(PlatformError::Exhausted)) => Ok(SurfaceId::new(u32::MAX)),
-            (11, Err(PlatformError::Unsupported)) => {
+            (6, Err(PlatformError::Exhausted)) if req.role == kosmo_platform::SurfaceRole::Main => {
+                Ok(SurfaceId::new(u32::MAX))
+            }
+            (11, Err(PlatformError::Unsupported))
+                if req.format == kosmo_types::PixelFormat::Rgb565 =>
+            {
                 let caps = self.inner.caps();
                 let format = *caps.formats().first().ok_or(PlatformError::Unsupported)?;
                 self.inner.create_surface(SurfaceRequest { format, ..req })
@@ -431,6 +467,10 @@ impl Presenter for Defective {
             _ => self.inner.present(s, damage),
         }
     }
+
+    fn request_frame(&mut self, s: SurfaceId) -> Result<(), PlatformError> {
+        self.inner.request_frame(s)
+    }
 }
 
 impl Capabilities for Defective {
@@ -489,6 +529,24 @@ impl AccessibilitySink for Defective {
     }
 }
 
+impl ClipboardPort for Defective {
+    fn set_clipboard(
+        &mut self,
+        surface: SurfaceId,
+        snapshot: ClipboardSnapshot,
+    ) -> Result<(), PlatformError> {
+        self.inner.set_clipboard(surface, snapshot)
+    }
+
+    fn get_clipboard(
+        &mut self,
+        surface: SurfaceId,
+        wanted_type: &str,
+    ) -> Result<Option<ClipboardData>, PlatformError> {
+        self.inner.get_clipboard(surface, wanted_type)
+    }
+}
+
 impl PlatformTestHooks for Defective {
     fn inject(&mut self, e: PlatformEvent) -> Result<(), PlatformError> {
         match (self.defect, PlatformTestHooks::inject(&mut self.inner, e)) {
@@ -521,6 +579,14 @@ impl PlatformTestHooks for Defective {
 
     fn inject_fault(&mut self, port: FaultPort, error: PlatformError) -> Result<(), PlatformError> {
         if self.defect == 16 && port == FaultPort::Wait && error == PlatformError::Disconnected {
+            return Ok(());
+        }
+        if self.defect == 26
+            && matches!(
+                port,
+                FaultPort::RequestFrame | FaultPort::SetClipboard | FaultPort::GetClipboard
+            )
+        {
             return Ok(());
         }
         self.inner.inject_fault(port, error)
