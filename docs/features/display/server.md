@@ -1,18 +1,20 @@
 # Display server
 
 The libraries `kosmo-server` and `kosmo-server-headless` in the `display/`
-workspace assemble kosmo's display server above the three trusted-core pure
-cores (`kosmo-scene`, `kosmo-focus`, `kosmo-surface`), software compositor
-(`kosmo-compositor`), and replaceable [window policy](wm.md) (`kosmo-wm`).
-`kosmo-server` provides the authenticated session policy table, per-session
-resource quotas, privileged shell-extension dispatch (`ShellManager` `0x0100`,
-`ShellSurface` `0x0101`), `WindowPolicy` integration, device and transport port
-traits, input pipeline, key-map engine, 4-priority single-threaded event loop,
-and server-side port conformance suite. `kosmo-server-headless` provides
-deterministic in-process implementations of every server port, re-exports
-`FullscreenPolicy` from `kosmo-wm`, and provides canonical `PixelDigest`
-computation via pinned `sha2` (`=0.11.1`) and `ServerRunner` for virtual-clock
-verification.
+workspace assemble kosmo's display server above the tier A trusted-core pure
+cores (`kosmo-scene`, `kosmo-focus`, `kosmo-surface`, `kosmo-indicator`, and
+`kosmo-capture`), software compositor (`kosmo-compositor`), and replaceable
+[window policy](wm.md) (`kosmo-wm`). `kosmo-server` provides the authenticated
+session policy table, per-session resource quotas, privileged shell-extension
+dispatch (`ShellManager` `0x0100`, `ShellSurface` `0x0101`), `WindowPolicy`
+integration, tier A final-frame [trusted presentation](trusted-presentation.md)
+and default-off test-build capture harness (`test-capture`), device and
+transport port traits, input pipeline, key-map engine, 4-priority
+single-threaded event loop, and server-side port conformance suite.
+`kosmo-server-headless` provides deterministic in-process implementations of
+every server port, re-exports `FullscreenPolicy` from `kosmo-wm`, and provides
+canonical `PixelDigest` computation (whole frame and reserved strip) via pinned
+`sha2` (`=0.11.1`) and `ServerRunner` for virtual-clock verification.
 
 kosmo defines the server-side device, session transport, and stop-request port
 traits in `kosmo-server`, while krepi's integration entry point implements those
@@ -200,11 +202,18 @@ keys, clears its partial packet, and releases any `Fn` hold from that instance.
   no layer keys. Because host key codes map by physical position rather than the
   host OS layout's character, non-US keyboards produce US-ANSI characters on the
   host; this is a limit of the first release.
-- **Priority-0 stop and global keys:** `DEFAULT_STOP_KEY` (`F12`, `0x07:0x45`,
-  excluded from `HOST_US`) and any device-registered reserved keys are intercepted
-  by `kosmo-focus` before the key map. A `Press` on a stop key immediately emits
-  a Priority-0 `StopRequest` for the foreground session without waiting for
-  `PacketEnd` or timers; holding or releasing it produces no duplicate requests.
+- **Priority-0 stop, switch, and verification keys:** `DEFAULT_STOP_KEY`
+  (`F12`, `0x07:0x45`), `DEFAULT_SWITCH_KEY` (`F10`, `0x07:0x43`),
+  `DEFAULT_CHECK_KEY` (`F11`, `0x07:0x44`, all excluded from `HOST_US`), and
+  any device-registered reserved keys are intercepted by `kosmo-focus` before
+  the key map. A `Press` on a stop key immediately emits a Priority-0
+  `StopRequest` for the foreground session without waiting for `PacketEnd` or
+  timers; holding or releasing it produces no duplicate requests. `F11` toggles
+  `kosmo-indicator`'s foreground-owner verification reveal on press and release
+  without emitting `PolicyEvent::GlobalKey` or leaking key events to clients;
+  `F10` routes through `WindowPolicy` (`PolicyGlobalKey::Switch`) even while
+  the graphical shell is unresponsive. See
+  [trusted presentation](trusted-presentation.md).
 
 ## Event loop, fairness, and headless runner
 
@@ -234,10 +243,16 @@ virtual-clock commands:
    then runs to idle at `target`.
 3. `run_until_idle()`: runs `ServerLoop::step_round` until priorities `0..=3`
    are idle, no timer is expired at `now`, and no device commit is in flight.
-4. `pixel_digest(display_idx, output)`: computes `PixelDigest` from the
-   currently active committed scan-out buffer on `(display_idx, output)` using
-   `sha2::Sha256` over `[width, height, stride, format_code]` (little-endian
-   `u32`s) and raw pixels.
+4. `pixel_digest(display_idx, output)` (and `strip_pixel_digest` for the top
+   reserved strip): computes `PixelDigest` from the currently active committed
+   scan-out buffer on `(display_idx, output)` using `sha2::Sha256` over
+   `[width, height, stride, format_code]` (little-endian `u32`s) and raw
+   pixels.
+
+The step-mode `kosmo-server-headless` binary accepts `--trusted-bar <h>` and
+`--shell-ping-interval <ns>` for cross-process trusted-presentation testing,
+plus test-only control commands `CMD_SET_POLICY` (`9`) and
+`CMD_READ_BACK_STRIP` (`10`) alongside `CMD_STEP`–`CMD_PING_SESSION`.
 
 ## Limits
 
@@ -249,14 +264,19 @@ virtual-clock commands:
 - The nested host window backend (`kosmo-server-host`, see
   [nested host display backend](host-backend.md)) is delivered and scoped to
   development host preview rather than the target device's security boundary.
-- Non-identity software output rotation in `kosmo-compositor` and trusted
-  server-drawn indicator rendering remain `planned`.
+- Non-identity software output rotation in `kosmo-compositor` remains `planned`.
+  Final-frame trusted presentation, stuck-shell degradation controls, and the
+  test-build-only capture harness (`--features test-capture`, zero roles and
+  zero entrypoints in ordinary and release builds) are documented in
+  [trusted presentation](trusted-presentation.md).
 
 ## Requirements
 
 Tests live in `display/server/src/` (unit tests), `display/server/tests/`
 (`d1_sessions.rs`, `d2_input.rs`, `d3_port_conformance.rs`, `d3_inbound_fuzz.rs`,
-`d3_loop_and_handover.rs`, `d4_shell_extension.rs`),
+`d3_loop_and_handover.rs`, `d4_shell_extension.rs`, `golden.rs`,
+`trusted_presentation.rs`, `trusted_presentation_prop.rs`,
+`release_capture_zero.rs`, and `capture_harness.rs`),
 `display/server-headless/src/` (unit tests), and
 `display/server-headless/tests/` (`d2_wm_substitution.rs`,
 `d3_headless_conformance.rs`, `d4_headless_fairness.rs`,

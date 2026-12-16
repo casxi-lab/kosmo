@@ -27,7 +27,10 @@ the architecture.
   `ShellActivateView`) and `PolicyDecision` (`Place`, `SetFocus`,
   `SetForeground`, `Raise`);
 - The synchronous trait `WindowPolicy`, the stand-in `NoopPolicy`, and
-  `FullscreenPolicy` with `DEFAULT_STATUS_BAR_HEIGHT` (`24` pixels).
+  `FullscreenPolicy` with `DEFAULT_STATUS_BAR_HEIGHT` (`24` pixels) and
+  `FullscreenPolicy::with_trusted_reserved_height` for reserving a top strip
+  above the shell status bar for server-drawn
+  [trusted presentation](trusted-presentation.md).
 
 Run the unit tests and the server policy-substitution tests from the repository
 root with:
@@ -46,9 +49,13 @@ for the graphical [shell](../desktop/shell.md):
 - **No shell surface present:** application views are placed at the full output
   rectangle `(0, 0, width, height)` on `PolicyLayer::Application`.
 - **Shell surface present:** shell views are placed on the top strip
-  `(0, 0, width, bar_h)` on `PolicyLayer::Shell` (where `bar_h` defaults to
-  `24` pixels, clamped to `height - 1`), and application views occupy the
-  non-overlapping remaining area `(0, bar_h, width, height - bar_h)` on
+  `(0, reserved_top, width, bar_h)` on `PolicyLayer::Shell` (where `bar_h`
+  defaults to `24` pixels, clamped to `height - reserved_top - 1`, and
+  `reserved_top` defaults to `0` or matches a configured top
+  [trusted presentation](trusted-presentation.md) strip via
+  `with_trusted_reserved_height`), and application views occupy the
+  non-overlapping remaining area
+  `(0, reserved_top + bar_h, width, height - reserved_top - bar_h)` on
   `PolicyLayer::Application`. Creating or destroying a shell surface never
   steals keyboard focus or foreground session ownership.
 - **Activation, switching, and fallback:** a newly created application view

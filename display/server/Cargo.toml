@@ -12,8 +12,13 @@ publish = false
 # Off by default; only the command line turns it on, as
 # `--features kosmo-server/call-probes`.
 call-probes = ["kosmo-compositor/call-probes"]
+# Test-only screenshot and screen-capture authorization harness. Off by
+# default; only the command line turns it on, as
+# `--features kosmo-server/test-capture`.
+test-capture = []
 
 [dependencies]
+kosmo-capture.workspace = true
 kosmo-compositor.workspace = true
 kosmo-focus.workspace = true
 kosmo-indicator.workspace = true

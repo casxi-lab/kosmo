@@ -1119,6 +1119,7 @@ fn check_crates(tree: &Tree, index: &Index, covered: &[&str], problems: &mut Pro
         tree,
         index,
         &check::FEATURE_PASSES,
+        &check::FEATURE_TEST_TARGETS,
         &check::PROBE_PASSES,
         problems,
     );
@@ -1836,6 +1837,7 @@ fn check_crate<'a>(
     }
     check_feature_table(manifest, table, &externals, problems);
     probes::check_crate(manifest, name, table, problems);
+    check_test_targets(manifest, name, table, problems);
     check_build_scripts(tree, place, manifest, table, problems);
     if krate.pure_core {
         check_pure_sources(tree, place, repo::parent(&root.manifest), table, problems);
@@ -1886,6 +1888,43 @@ fn check_crate<'a>(
         problems.insert(format!(
             "{manifest}: publish may not be false; the layout table marks the crate publishable"
         ));
+    }
+}
+
+/// Explicit allowlist of `[[test]]` targets permitted to gate compilation
+/// behind `required-features`, as `(crate_name, test_name, required_features)`.
+/// Only the offline trusted-asset generator in `kosmo-text` is permitted so
+/// ordinary workspace tests never silently skip integration tests.
+const ALLOWED_TEST_REQUIRED_FEATURES: [(&str, &str, &[&str]); 1] =
+    [("kosmo-text", "trusted_assets", &["trusted-asset-gen"])];
+
+fn check_test_targets(manifest: &str, name: &str, table: &Table, problems: &mut Problems) {
+    let Some(tests) = table.get("test").and_then(Value::as_array) else {
+        return;
+    };
+    for entry in tests {
+        let Some(entry) = entry.as_table() else {
+            continue;
+        };
+        let Some(req) = entry.get("required-features").and_then(Value::as_array) else {
+            continue;
+        };
+        let test_name = entry
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("<unnamed>");
+        let features: Vec<&str> = req.iter().filter_map(Value::as_str).collect();
+        let allowed = ALLOWED_TEST_REQUIRED_FEATURES
+            .iter()
+            .any(|(krate, target, feats)| {
+                *krate == name && *target == test_name && features.as_slice() == *feats
+            });
+        if !allowed {
+            problems.insert(format!(
+                "{manifest}: [[test]] {test_name}: required-features ({}) is not on the layout allowlist",
+                features.join(", ")
+            ));
+        }
     }
 }
 
@@ -2900,14 +2939,29 @@ fn check_coverage(index: &Index, covered: &[&str], problems: &mut Problems) {
     }
 }
 
+/// Extracts the Cargo integration-test target name for a file below
+/// `<crate_path>/tests/` (`tests/<name>.rs` or `tests/<name>/main.rs`).
+fn integration_test_target<'a>(path: &'a str, tests_prefix: &str) -> Option<&'a str> {
+    let rel = path.strip_prefix(tests_prefix)?;
+    if let Some(stem) = rel.strip_suffix(".rs")
+        && !stem.contains('/')
+    {
+        return Some(stem);
+    }
+    let dir = rel.strip_suffix("/main.rs")?;
+    (!dir.contains('/')).then_some(dir)
+}
+
 /// Every tracked integration test file (`tests/**/*.rs`) gated by an inner
 /// `#![cfg(...)]` feature attribute that compiles empty under default features
-/// must be covered by a pass in `check::FEATURE_PASSES` or
-/// `check::PROBE_PASSES`.
+/// must be covered by a pass in `check::FEATURE_PASSES` (and listed in
+/// `check::FEATURE_TEST_TARGETS` when that pass narrows its test targets) or
+/// by `check::PROBE_PASSES`.
 fn check_feature_gated_tests(
     tree: &Tree,
     index: &Index,
     feature_passes: &[(&str, &str, &str)],
+    feature_test_targets: &[(&str, &str, &[&str])],
     probe_passes: &[(&str, &str)],
     problems: &mut Problems,
 ) {
@@ -2937,6 +2991,8 @@ fn check_feature_gated_tests(
                 continue;
             }
 
+            let target_name = integration_test_target(path, &prefix);
+            let mut matched_feature_pass_missing_target = false;
             let covered_by_feature_pass =
                 feature_passes.iter().any(|(pass_ws, pass_pkg, features)| {
                     if *pass_ws != workspace_dir || *pass_pkg != crate_name {
@@ -2949,7 +3005,21 @@ fn check_feature_gated_tests(
                         .filter(|feat| !feat.is_empty())
                         .map(|feat| feat.strip_prefix(&pkg_prefix).unwrap_or(feat))
                         .collect();
-                    gates.iter().all(|(_, expr)| expr.covered_by_pass(&enabled))
+                    if !gates.iter().all(|(_, expr)| expr.covered_by_pass(&enabled)) {
+                        return false;
+                    }
+                    if let Some((_, _, narrowed)) = feature_test_targets
+                        .iter()
+                        .find(|(pkg, feat, _)| pkg == pass_pkg && feat == features)
+                    {
+                        let listed = target_name
+                            .is_some_and(|name| narrowed.windows(2).any(|w| w == ["--test", name]));
+                        if !listed {
+                            matched_feature_pass_missing_target = true;
+                            return false;
+                        }
+                    }
+                    true
                 });
 
             let covered_by_probe_pass = probe_passes.iter().any(|(pass_ws, features)| {
@@ -2967,6 +3037,13 @@ fn check_feature_gated_tests(
 
             if !covered_by_feature_pass && !covered_by_probe_pass {
                 let first_line = gates.first().map_or(1, |(line, _)| *line);
+                if matched_feature_pass_missing_target {
+                    let target = target_name.unwrap_or(path);
+                    problems.insert(format!(
+                        "{path}:{first_line}: #![cfg(...)] feature-gated integration test {target} is not listed in check::FEATURE_TEST_TARGETS for {crate_name}"
+                    ));
+                    continue;
+                }
                 let mut names = BTreeSet::new();
                 for (_, expr) in &gates {
                     expr.collect_features(&mut names);

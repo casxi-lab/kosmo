@@ -647,6 +647,8 @@ pub fn text_writer_cmd() -> Cmd {
         "framework/Cargo.toml",
         "-p",
         "kosmo-text",
+        "--features",
+        "trusted-asset-gen",
         "--test",
         TEXT_TEST_TARGET,
         "--",

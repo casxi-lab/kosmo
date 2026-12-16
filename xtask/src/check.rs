@@ -19,17 +19,40 @@ pub const WORKSPACES: [&str; 4] = ["xtask", "display", "framework", "desktop"];
 
 /// The packages that the clippy and test steps build once more with
 /// features of their own turned on, as `(workspace, package, features)`,
-/// the features separated by commas: the headless and display server
-/// backends with their test hooks, which only tests turn on. The
-/// workspace's command builds each package without them, which compiles
-/// the test files that `#![cfg(feature = ...)]` gates on them empty; each
-/// pass, run after the workspace commands, builds the package with its
-/// features and runs the test files that they turn on, as ordinary test
-/// builds do, without call probes.
-pub const FEATURE_PASSES: [(&str, &str, &str); 2] = [
+/// the features separated by commas: `kosmo-server` with its test-only
+/// `test-capture` harness and the headless and display server backends with
+/// their `test-hooks`, which only tests turn on. The workspace's command
+/// builds each package without them, which compiles release/ordinary paths
+/// without test-only hooks or capture entrypoints and compiles
+/// `#![cfg(feature = ...)]` tests empty; each pass, run after the workspace
+/// commands, builds the package with its features (`clippy --all-targets`)
+/// and runs the feature-targeted test suite (narrowed via
+/// [`FEATURE_TEST_TARGETS`] where configured), without call probes.
+pub const FEATURE_PASSES: [(&str, &str, &str); 3] = [
+    ("display", "kosmo-server", "test-capture"),
     ("framework", "kosmo-backend-headless", "test-hooks"),
     ("framework", "kosmo-backend-display", "test-hooks"),
 ];
+
+/// Optional explicit Cargo test target arguments for entries of
+/// [`FEATURE_PASSES`] during the `test` step (`clippy` always checks
+/// `--all-targets`). Narrowing `kosmo-server` `test-capture` avoids re-running
+/// unrelated heavy property/fuzz binaries already exercised in the default
+/// `display` workspace test pass while still running unit tests, capture
+/// harness tests, release-guard tests, and pixel goldens under `test-capture`.
+pub const FEATURE_TEST_TARGETS: [(&str, &str, &[&str]); 1] = [(
+    "kosmo-server",
+    "test-capture",
+    &[
+        "--lib",
+        "--test",
+        "capture_harness",
+        "--test",
+        "release_capture_zero",
+        "--test",
+        "golden",
+    ],
+)];
 
 /// The workspaces that the clippy and test steps cover once more with call
 /// probes on, as `(workspace, features)`, the features separated by
@@ -222,6 +245,13 @@ fn feature_passes(args: &[&str], trailing: &[&str]) -> Vec<Cmd> {
                 "--manifest-path".to_string(),
                 format!("{workspace}/Cargo.toml"),
             ]);
+            if args.first().copied() == Some("test")
+                && let Some((_, _, targets)) = FEATURE_TEST_TARGETS
+                    .iter()
+                    .find(|(pkg, feat, _)| pkg == package && feat == feature)
+            {
+                all.extend(targets.iter().map(|arg| arg.to_string()));
+            }
             all.extend(trailing.iter().map(|arg| arg.to_string()));
             Cmd {
                 program: cargo(),
@@ -657,10 +687,11 @@ mod tests {
                 if step.name == "clippy" {
                     expected.push("framework/Cargo.toml");
                 }
-                // The test-hooks passes of the backends and the probe passes
-                // of the display, framework, and desktop workspaces.
+                // The test-hooks/test-capture passes and the probe passes of
+                // the display, framework, and desktop workspaces.
                 if step.name == "clippy" || step.name == "test" {
                     expected.extend([
+                        "display/Cargo.toml",
                         "framework/Cargo.toml",
                         "framework/Cargo.toml",
                         "display/Cargo.toml",
@@ -711,7 +742,7 @@ mod tests {
             let Action::Commands(commands) = step.action else {
                 panic!("the {} step runs Cargo", step.name);
             };
-            let (others, passes) = commands.split_at(commands.len() - 5);
+            let (others, passes) = commands.split_at(commands.len() - 6);
             // The workspace commands and the pass without the testkit turn
             // on no feature.
             for cmd in others {
@@ -721,28 +752,65 @@ mod tests {
                     cmd.shown()
                 );
             }
-            let [headless_hooks, display_hooks, display, framework, desktop] = passes else {
-                panic!("the {} step ends with five passes", step.name);
+            let [
+                server_capture,
+                headless_hooks,
+                display_hooks,
+                display,
+                framework,
+                desktop,
+            ] = passes
+            else {
+                panic!("the {} step ends with six passes", step.name);
             };
-            // The test hooks of the headless and display server backends,
-            // without call probes.
-            for (hooks, pkg) in [
-                (headless_hooks, "kosmo-backend-headless"),
-                (display_hooks, "kosmo-backend-display"),
+            // The test-only feature passes of kosmo-server (`test-capture`)
+            // and the headless/display backends (`test-hooks`), without probes.
+            for (pass, pkg, feature) in [
+                (server_capture, "kosmo-server", "test-capture"),
+                (headless_hooks, "kosmo-backend-headless", "test-hooks"),
+                (display_hooks, "kosmo-backend-display", "test-hooks"),
             ] {
-                let window = ["--package", pkg, "--features", "test-hooks"];
+                let window = ["--package", pkg, "--features", feature];
                 assert!(
-                    hooks.args.windows(4).any(|args| args == window),
+                    pass.args.windows(4).any(|args| args == window),
                     "{}",
-                    hooks.shown()
+                    pass.shown()
                 );
-                assert!(!hooks.args.iter().any(|arg| arg == "--workspace"));
+                assert!(!pass.args.iter().any(|arg| arg == "--workspace"));
                 assert!(
-                    !hooks.args.iter().any(|arg| arg.contains("call-probes")),
+                    !pass.args.iter().any(|arg| arg.contains("call-probes")),
                     "{}",
-                    hooks.shown()
+                    pass.shown()
                 );
-                assert_eq!(hooks.timing, format!("{pkg}_test-hooks_ms"));
+                assert_eq!(pass.timing, format!("{pkg}_{feature}_ms"));
+                let narrowed = FEATURE_TEST_TARGETS
+                    .iter()
+                    .find(|(p, f, _)| *p == pkg && *f == feature)
+                    .map(|(_, _, targets)| *targets);
+                if step.name == "clippy" {
+                    assert!(
+                        pass.args.iter().any(|arg| arg == "--all-targets"),
+                        "{}",
+                        pass.shown()
+                    );
+                    assert!(
+                        !pass.args.iter().any(|arg| arg == "--test"),
+                        "clippy feature pass must lint all targets, not narrowed --test args: {}",
+                        pass.shown()
+                    );
+                } else if let Some(targets) = narrowed {
+                    let tail: Vec<&str> = pass.args
+                        [pass.args.len().saturating_sub(targets.len())..]
+                        .iter()
+                        .map(String::as_str)
+                        .collect();
+                    assert_eq!(
+                        tail.as_slice(),
+                        targets,
+                        "test feature pass must carry FEATURE_TEST_TARGETS: {}",
+                        pass.shown()
+                    );
+                }
             }
             // The whole display, framework, and desktop workspaces with every
             // call probe and the test hooks needed by the tests of call

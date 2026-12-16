@@ -375,8 +375,9 @@ queries, numbered feature requirements, and bounded exhaustive frozen vectors
   logical trusted state and produces deterministic draw plans referencing fixed
   asset keys and coordinates inside each output's reserved area. It holds no
   pixel buffers or bitmaps. Pixel blitting is performed solely by
-  `kosmo-server`'s separately listed tier A outer `Trusted presentation`
-  module, as specified in
+  `kosmo-server`'s separately listed tier A outer
+  [trusted presentation](features/display/trusted-presentation.md) module
+  (`display/server/src/trusted_presentation.rs`), as specified in
   [Trusted presentation](architecture.md#trusted-presentation).
 - **State:** `TrustedState` holding `PolicyState` (`Normal`, `Restricted` with
   short code and elapsed seconds, or `Unknown`), `capture_active`, foreground
@@ -431,10 +432,12 @@ queries, numbered feature requirements, and bounded exhaustive frozen vectors
   Wayland mapping entry in the 0.2 protocol update) whose `Bind` request always
   returns `Unsupported` while keeping the session alive. Release builds
   always have zero grantable capture roles and zero real capture entrypoints.
-  In 0.2, `kosmo-capture` is exercised through direct pure-core tests and
-  bounded exhaustive frozen vectors, with a test-build-only server capture
-  harness planned; full capture requests, user consent dialogs, and portal
-  integration are deferred to 0.8.
+  In 0.2, `kosmo-capture` is verified through direct pure-core tests, bounded
+  exhaustive frozen vectors, and `kosmo-server`'s default-off `test-capture`
+  outer harness (`display/server/src/capture_gate.rs`, see
+  [trusted presentation](features/display/trusted-presentation.md#test-build-capture-harness-test-capture));
+  full capture requests, user consent dialogs, and portal integration are
+  deferred to 0.8.
 - **State:** `BuildProfile` (`Release` or `Test`), grant table (session key,
   scope, `MonoTime` expiry), active capture table (`ActiveCapture`), set of
   surfaces marked `uncapturable`, and constructor-supplied capacity bounds.

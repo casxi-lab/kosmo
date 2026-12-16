@@ -24,8 +24,10 @@ SDK facade and the framework's standard platform backend
 rendering, text, and controls pipeline:
 
 - [`ShellClient<T: ClientTransport>`](../../../desktop/shell/src/runtime.rs)
-  connects over any `ClientTransport`, verifies that `Session.Welcome`
-  advertises `ShellManager` (`0x0100`) — returning
+  connects over any `ClientTransport` (`connect` at `y = 0`, or
+  `connect_with_top_offset` directly below a server-reserved
+  [trusted presentation](../display/trusted-presentation.md) strip), verifies
+  that `Session.Welcome` advertises `ShellManager` (`0x0100`) — returning
   `ShellError::ExtensionUnavailable` on unprivileged sessions — binds
   `ShellManager`, creates a `Surface` and a `ShellSurface` (`0x0101`) with role
   `ShellSurfaceRole::StatusBar`, and places it on `ShellLayer::Shell` in the
@@ -124,11 +126,17 @@ pairs `ShellClient` with two real `kosmo-calc` clients against the step-mode
   key cancel the focused calculator's gated job without disturbing the
   unfocused calculator, delivering `StopReported` (`accepted`) to the shell
   status bar.
-- **Unresponsive-shell independence:** when the shell stops reading
-  `<sock>.shell` completely and the server's outbound ping queue toward the
-  shell saturates (`pending_count >= 64`), injecting `F12` still cancels the
-  focused calculator's pending job through the server's Priority-0 stop path
-  without blocking on the shell.
+- **Unresponsive-shell independence and server-drawn degradation:** when the
+  shell stops reading `<sock>.shell` completely and the server's outbound ping
+  queue toward the shell saturates (`pending_count >= 64`), injecting `F12`
+  still cancels the focused calculator's pending job through the server's
+  Priority-0 stop path without blocking on the shell. When the display server
+  runs with `--trusted-bar` and periodic shell liveness probing
+  (`--shell-ping-interval`), freezing the shell automatically illuminates the
+  server's reserved-area `DegradedStop`/`DegradedSwitch` controls, dims the
+  untrusted `Layer::Shell` bar in `kosmo-compositor`, and keeps hardware `F12`
+  stop and `F10` switch operational (`desktop/kosmo/tests/trusted_presentation_vm.rs`;
+  see [trusted presentation](../display/trusted-presentation.md)).
 
 ## Fault-injected lifecycle and `Layer::Trusted` boundary
 
@@ -287,6 +295,7 @@ cargo test --locked --manifest-path desktop/Cargo.toml -p kosmo \
   --test shell_switch_stop \
   --test shell_lifecycle_trusted \
   --test shell_status_notifications \
+  --test trusted_presentation_vm \
   --test desktop_call_relations
 ```
 
@@ -321,8 +330,9 @@ zero shell-extension events leaked into `ClientEvent`.
 
 ## Limits
 
-- The home screen, application launcher, trusted presentation of switch and
-  stop entries (drawn by the display server in the reserved trusted layer),
-  live status-area data sources, the application notification protocol, system
-  dialogs, explicit unsaved-content close handling, and device-side supervisor
-  lifecycle integration remain `planned`.
+- The home screen, application launcher, live status-area data sources, the
+  application notification protocol, system dialogs, explicit unsaved-content
+  close handling, and device-side supervisor lifecycle integration remain
+  `planned`. Server-drawn trusted presentation of reserved status and degraded
+  stop/switch controls is delivered in
+  [trusted presentation](../display/trusted-presentation.md).

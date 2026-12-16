@@ -36,6 +36,11 @@ fn check_key_foreground_reveal_matches_golden() -> Checked {
 }
 
 #[test]
+fn capture_active_and_masked_matches_golden() -> Checked {
+    matches_golden("tp-capture-active-and-masked")
+}
+
+#[test]
 fn the_helper_fails_without_a_named_scene() {
     let name = String::from("nowhere");
     assert_eq!(

@@ -1,7 +1,12 @@
 //! Step-mode headless display server binary (`kosmo-server-headless`).
 //!
 //! CLI:
-//!   `kosmo-server-headless --socket <path> --control <path> [--width <u32>] [--height <u32>] [--epoch <u64>] [--format <fmt>] [--trusted-bar <u32>]`
+//!   `kosmo-server-headless --socket <path> --control <path> [--width <u32>] [--height <u32>] [--epoch <u64>] [--format <fmt>] [--trusted-bar <u32>] [--shell-ping-interval <u64>]`
+//!
+//! Test-only control commands on `--control`: `CMD_STEP` (1),
+//! `CMD_ADVANCE_TIME` (2), `CMD_INJECT_INPUT` (3), `CMD_READ_BACK` (4),
+//! `CMD_STOP` (5), `CMD_QUERY_SESSION` (6), `CMD_GET_PROBES` (7),
+//! `CMD_PING_SESSION` (8), `CMD_SET_POLICY` (9), `CMD_READ_BACK_STRIP` (10).
 
 #![forbid(unsafe_code)]
 
@@ -27,6 +32,8 @@ const CMD_STOP: u8 = 5;
 const CMD_QUERY_SESSION: u8 = 6;
 const CMD_GET_PROBES: u8 = 7;
 const CMD_PING_SESSION: u8 = 8;
+const CMD_SET_POLICY: u8 = 9;
+const CMD_READ_BACK_STRIP: u8 = 10;
 
 struct CliConfig {
     socket: String,
@@ -36,6 +43,7 @@ struct CliConfig {
     epoch: u64,
     format: Option<PixelFormat>,
     trusted_bar: u32,
+    shell_ping_interval_ns: u64,
 }
 
 fn parse_args() -> Option<CliConfig> {
@@ -47,6 +55,7 @@ fn parse_args() -> Option<CliConfig> {
     let mut epoch: u64 = 1;
     let mut format: Option<PixelFormat> = None;
     let mut trusted_bar: u32 = 0;
+    let mut shell_ping_interval_ns: u64 = 0;
 
     while let Some(flag) = args.next() {
         match flag.as_str() {
@@ -60,6 +69,7 @@ fn parse_args() -> Option<CliConfig> {
                 format = Some(format_named(&raw)?);
             }
             "--trusted-bar" => trusted_bar = args.next()?.parse::<u32>().ok()?,
+            "--shell-ping-interval" => shell_ping_interval_ns = args.next()?.parse::<u64>().ok()?,
             _ => return None,
         }
     }
@@ -77,6 +87,7 @@ fn parse_args() -> Option<CliConfig> {
         epoch,
         format,
         trusted_bar,
+        shell_ping_interval_ns,
     })
 }
 
@@ -122,7 +133,9 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     };
 
-    let mut cfg = ServerLoopConfig::default().with_trusted_bar_height(cli.trusted_bar);
+    let mut cfg = ServerLoopConfig::default()
+        .with_trusted_bar_height(cli.trusted_bar)
+        .with_shell_ping_interval_ns(cli.shell_ping_interval_ns);
     cfg.base_config.epoch = Epoch::new(cli.epoch);
     cfg.base_config.output_width = cli.width;
     cfg.base_config.output_height = cli.height;
@@ -402,6 +415,53 @@ fn main() -> ExitCode {
                 reply[2..6].copy_from_slice(&pending_count.to_le_bytes());
                 reply[6..14].copy_from_slice(&oldest_age_ns.to_le_bytes());
                 if !write_all_retry(&mut ctrl_stream, &reply) {
+                    return ExitCode::FAILURE;
+                }
+            }
+            CMD_SET_POLICY => {
+                let mut arg = [0_u8; 1];
+                if read_exact_or_eof(&mut ctrl_stream, &mut arg) != Some(true) {
+                    return ExitCode::FAILURE;
+                }
+                match arg[0] {
+                    0 => {
+                        let _ = runner.server_loop_mut().core_mut().disconnect_policy();
+                    }
+                    1 => {
+                        let _ = runner.server_loop_mut().core_mut().set_policy_normal();
+                    }
+                    _ => return ExitCode::FAILURE,
+                }
+                let _ = runner.run_until_idle();
+                runner.host_mut().transport_mut().flush_all();
+                if !write_all_retry(&mut ctrl_stream, &[0_u8]) {
+                    return ExitCode::FAILURE;
+                }
+            }
+            CMD_READ_BACK_STRIP => {
+                let mut arg = [0_u8; 12];
+                if read_exact_or_eof(&mut ctrl_stream, &mut arg) != Some(true) {
+                    return ExitCode::FAILURE;
+                }
+                let display_idx = u32::from_le_bytes([arg[0], arg[1], arg[2], arg[3]]) as usize;
+                let output_id = u32::from_le_bytes([arg[4], arg[5], arg[6], arg[7]]);
+                let rows = u32::from_le_bytes([arg[8], arg[9], arg[10], arg[11]]);
+                if let Some(digest) =
+                    runner.strip_pixel_digest(display_idx, OutputId(output_id), rows)
+                {
+                    let desc = digest.desc();
+                    let code = format_code(desc.format()).unwrap_or(0);
+                    let mut reply = [0_u8; 49];
+                    reply[0] = 1;
+                    reply[1..5].copy_from_slice(&desc.width().to_le_bytes());
+                    reply[5..9].copy_from_slice(&desc.height().to_le_bytes());
+                    reply[9..13].copy_from_slice(&desc.stride().to_le_bytes());
+                    reply[13..17].copy_from_slice(&code.to_le_bytes());
+                    reply[17..49].copy_from_slice(&digest.sha256());
+                    if !write_all_retry(&mut ctrl_stream, &reply) {
+                        return ExitCode::FAILURE;
+                    }
+                } else if !write_all_retry(&mut ctrl_stream, &[0_u8]) {
                     return ExitCode::FAILURE;
                 }
             }

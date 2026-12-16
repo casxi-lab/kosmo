@@ -542,6 +542,7 @@ version = "0.2.0"
 name = "kosmo-server"
 version = "0.2.0"
 dependencies = [
+ "kosmo-capture",
  "kosmo-compositor",
  "kosmo-focus",
  "kosmo-indicator",

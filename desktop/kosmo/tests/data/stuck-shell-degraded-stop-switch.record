@@ -1,0 +1,35 @@
+checkpoint both_jobs_running_shell_healthy
+shell surface 480x24
+shell active view=3 session=3 focus_gen=2
+shell status kosmo | calc-2 [running] view=3 gen=2
+shell apps 2
+shell app calc-1 state=running view=2 session=2
+shell app calc-2 state=running view=3 session=3
+calc calc-1 input 1+2 cursor 3 | result - | unfinished=1 cancelled=false
+calc calc-2 input 3*4 cursor 3 | result - | unfinished=1 cancelled=false
+checkpoint shell_unresponsive_degraded
+shell frozen
+calc calc-1 input 1+2 cursor 3 | result - | unfinished=1 cancelled=false
+calc calc-2 input 3*4 cursor 3 | result - | unfinished=1 cancelled=false
+checkpoint after_f12_stop
+shell frozen
+calc calc-1 input 1+2 cursor 3 | result - | unfinished=1 cancelled=false
+calc calc-2 input 3*4 cursor 3 | result - | unfinished=1 cancelled=true
+checkpoint gates_released
+shell frozen
+calc calc-1 input 1+2 cursor 3 | result value (source 3, settings 0): 3 | unfinished=0 cancelled=false
+calc calc-2 input 3*4 cursor 3 | result - | unfinished=0 cancelled=true
+checkpoint after_f10_switch
+shell frozen
+calc calc-1 input 1+25 cursor 4 | result value (source 3, settings 0, stale): 3 | unfinished=0 cancelled=false
+calc calc-2 input 3*4 cursor 3 | result - | unfinished=0 cancelled=true
+checkpoint after_shell_recovery
+shell surface 480x24
+shell active view=2 session=2 focus_gen=3
+shell status kosmo | calc-1 [running] view=2 gen=3 | stop#1=accepted
+shell stop id=1 outcome=accepted
+shell apps 2
+shell app calc-1 state=running view=2 session=2
+shell app calc-2 state=running view=3 session=3
+calc calc-1 input 1+25 cursor 4 | result value (source 3, settings 0, stale): 3 | unfinished=0 cancelled=false
+calc calc-2 input 3*4 cursor 3 | result - | unfinished=0 cancelled=true

@@ -53,6 +53,10 @@ pub fn all() -> Vec<Scene> {
             name: "tp-check-key-foreground-reveal",
             render_fn: render_check_key_foreground_reveal,
         },
+        Scene {
+            name: "tp-capture-active-and-masked",
+            render_fn: render_capture_active_and_masked,
+        },
     ]
 }
 
@@ -239,4 +243,142 @@ fn render_check_key_foreground_reveal() -> Checked<(BufferDesc, Vec<u8>)> {
     host.inject_key(DEFAULT_CHECK_KEY, KeyState::Press, press_time);
     server.run_until_idle(&mut host, 256);
     Ok(host.committed_pixels())
+}
+
+/// Authorized screen capture with a sensitive uncapturable application surface:
+/// the reserved bar `(0, 0, 320, 24)` renders `StatusNormal` + `CaptureActive`,
+/// the capturable shell bar `(0, 24, 320, 24)` keeps its real pixels, and the
+/// uncapturable application surface `(0, 48, 320, 48)` is uniformly overwritten
+/// with the substitute color `[0x30, 0x38, 0x44, 0xFF]`.
+fn render_capture_active_and_masked() -> Checked<(BufferDesc, Vec<u8>)> {
+    let app_peer = PeerId(1);
+    let shell_peer = PeerId(2);
+    let shell_color = [0x40_u8, 0x60, 0x80, 0xFF];
+    let app_color = [0xE0_u8, 0x30, 0x90, 0xFF];
+
+    let (mut server, mut host) = make_server(
+        WIDTH,
+        HEIGHT,
+        BAR_H,
+        &[
+            (app_peer, SessionRole::APPLICATION),
+            (shell_peer, SessionRole::SHELL),
+        ],
+    );
+    server
+        .core_mut()
+        .update_policy(PolicyUpdate::Normal)
+        .map_err(|e| format!("update_policy failed: {e:?}"))?;
+    let _shell = connect_shell(
+        &mut server,
+        &mut host,
+        shell_peer,
+        WIDTH,
+        BAR_H,
+        solid(WIDTH, BAR_H, shell_color),
+    );
+    let _app = connect_app(
+        &mut server,
+        &mut host,
+        app_peer,
+        WIDTH,
+        HEIGHT - BAR_H * 2,
+        solid(WIDTH, HEIGHT - BAR_H * 2, app_color),
+    );
+
+    #[cfg(feature = "test-capture")]
+    {
+        use super::harness::oid;
+        use kosmo_capture::{CaptureScope, CaptureTarget};
+
+        let app_sess = server
+            .core()
+            .session_by_peer(app_peer)
+            .ok_or("missing app session")?
+            .id();
+        let shell_sess = server
+            .core()
+            .session_by_peer(shell_peer)
+            .ok_or("missing shell session")?
+            .id();
+        let t0 = MonoTime::from_nanos(10_000_000);
+        let exp = MonoTime::from_nanos(100_000_000);
+        host.set_now(t0);
+        server
+            .core_mut()
+            .grant_capture_role(shell_sess, CaptureScope::AllOutputs, exp, t0)
+            .map_err(|e| format!("grant_capture_role failed: {e:?}"))?;
+        server
+            .core_mut()
+            .set_surface_uncapturable(app_sess, oid(4), true)
+            .map_err(|e| format!("set_surface_uncapturable failed: {e:?}"))?;
+        let cap_id = server
+            .core_mut()
+            .start_capture(shell_sess, CaptureTarget::AllOutputs, t0)
+            .map_err(|e| format!("start_capture failed: {e:?}"))?;
+        server.run_until_idle(&mut host, 256);
+        server
+            .read_back_capture(shell_sess, cap_id, 0, t0)
+            .map_err(|e| format!("read_back_capture failed: {e:?}"))
+    }
+
+    #[cfg(not(feature = "test-capture"))]
+    {
+        use kosmo_capture::{
+            BuildProfile, CaptureAuth, CaptureScope, CaptureTarget, Input as CaptureInput, Limits,
+            SessionKey as CaptureSessionKey, SurfaceKey as CaptureSurfaceKey,
+        };
+        use kosmo_compositor::FrameBuffer;
+        use kosmo_indicator::{Input as IndicatorInput, OutputKey as IndicatorOutputKey};
+
+        const SUBSTITUTE_RGBA: [u8; 4] = [0x30, 0x38, 0x44, 0xFF];
+
+        server.run_until_idle(&mut host, 256);
+        let (desc, pixels) = host.committed_pixels();
+        let mut fb = FrameBuffer::new_opaque_black(desc.width(), desc.height())
+            .map_err(|e| format!("FrameBuffer::new failed: {e:?}"))?;
+        fb.bytes_mut().copy_from_slice(&pixels);
+
+        let mut auth = CaptureAuth::new(BuildProfile::Test, Limits::DEFAULT)
+            .map_err(|e| format!("CaptureAuth::new failed: {e:?}"))?;
+        let t0 = MonoTime::from_nanos(10_000_000);
+        let exp = MonoTime::from_nanos(100_000_000);
+        let shell_key = CaptureSessionKey::new(1);
+        let app_surf = CaptureSurfaceKey::new(2);
+        let _ = auth.step(CaptureInput::SetUncapturable {
+            surface: app_surf,
+            uncapturable: true,
+        });
+        let _ = auth.step(CaptureInput::GrantRole {
+            session: shell_key,
+            scope: CaptureScope::AllOutputs,
+            expires_at: exp,
+            now: t0,
+        });
+        let _ = auth.step(CaptureInput::StartCapture {
+            session: shell_key,
+            target: CaptureTarget::AllOutputs,
+            now: t0,
+        });
+
+        let mut indicator = server.core().indicator().clone();
+        let _ = indicator.step(IndicatorInput::CaptureActiveChanged(auth.capture_active()));
+        let plan = indicator
+            .draw_plan_for(IndicatorOutputKey::new(0))
+            .ok_or("missing indicator draw plan")?;
+        let _ = server
+            .core()
+            .trusted_presentation()
+            .render_output(&plan, &mut fb);
+
+        let mut out = fb.bytes().to_vec();
+        let stride = desc.stride() as usize;
+        for y in (BAR_H * 2)..HEIGHT {
+            for x in 0..WIDTH {
+                let off = (y as usize) * stride + (x as usize) * 4;
+                out[off..off + 4].copy_from_slice(&SUBSTITUTE_RGBA);
+            }
+        }
+        Ok((desc, out))
+    }
 }

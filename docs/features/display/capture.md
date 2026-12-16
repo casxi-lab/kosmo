@@ -9,10 +9,13 @@ for uncapturable surfaces, exact active-capture indicator coupling, session
 teardown cleanup, and strictly monotonic capture identifiers.
 
 The pure core reads no clocks and touches no pixel buffers. In `kosmo-server`,
-a test-build-only outer capture harness (planned) will drive `CaptureAuth::step`,
-substitute uniform pixels for every surface in `mask_surfaces`, and forward
-`Output::IndicatorCaptureActive` signals to `kosmo-indicator`. Under release
-builds, no capture role can be granted and capture stays disabled.
+the test-build-only outer capture harness (`--features test-capture`, documented
+in [trusted presentation](trusted-presentation.md#test-build-capture-harness-test-capture))
+drives `CaptureAuth::step`, substitutes uniform `[0x30, 0x38, 0x44, 0xFF]`
+pixels for every surface in `mask_surfaces`, and synchronizes level-triggered
+`CaptureActiveChanged` state into `kosmo-indicator`. Under ordinary and release
+builds, no capture role can be granted, no capture entrypoints are compiled,
+and capture stays disabled.
 
 The crate is pure core: `#![no_std]` with `alloc`, `#![forbid(unsafe_code)]`,
 no build script, no interior mutability, and zero external dependencies. It

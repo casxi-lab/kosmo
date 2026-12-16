@@ -36,6 +36,10 @@ pub const CMD_READ_BACK: u8 = 4;
 pub const CMD_STOP: u8 = 5;
 pub const CMD_QUERY_SESSION: u8 = 6;
 pub const CMD_PING_SESSION: u8 = 8;
+pub const CMD_SET_POLICY: u8 = 9;
+pub const CMD_READ_BACK_STRIP: u8 = 10;
+
+pub const TRUSTED_BAR_HEIGHT: u32 = 24;
 
 pub const XRGB8888_FORMAT_CODE: u32 = 2;
 
@@ -64,6 +68,8 @@ pub const HID_KEY_8: u16 = 0x0025;
 pub const HID_KEY_9: u16 = 0x0026;
 pub const HID_KEY_ENTER: u16 = 0x0028;
 pub const HID_KEY_EQUAL: u16 = 0x002E;
+pub const HID_KEY_F10: u16 = 0x0043;
+pub const HID_KEY_F11: u16 = 0x0044;
 pub const HID_KEY_F12: u16 = 0x0045;
 pub const HID_KEY_LEFT_SHIFT: u16 = 0x00E1;
 
@@ -204,6 +210,16 @@ pub struct ServerProcess {
 
 impl ServerProcess {
     pub fn spawn(width: u32, height: u32, epoch: u64) -> Self {
+        Self::spawn_with_trusted_bar(width, height, epoch, 0, 0)
+    }
+
+    pub fn spawn_with_trusted_bar(
+        width: u32,
+        height: u32,
+        epoch: u64,
+        trusted_bar_height: u32,
+        shell_ping_interval_ns: u64,
+    ) -> Self {
         let seq = SOCKET_SEQ.fetch_add(1, Ordering::Relaxed);
         let pid = std::process::id();
         let dir = socket_dir();
@@ -222,21 +238,28 @@ impl ServerProcess {
         let _ = remove_file(&ctrl_path);
 
         let bin = headless_server_bin();
-        let child = Command::new(bin)
-            .args([
-                "--socket",
-                &sock_path,
-                "--control",
-                &ctrl_path,
-                "--width",
-                &width.to_string(),
-                "--height",
-                &height.to_string(),
-                "--epoch",
-                &epoch.to_string(),
-                "--format",
-                "xrgb8888",
-            ])
+        let mut cmd = Command::new(bin);
+        cmd.args([
+            "--socket",
+            &sock_path,
+            "--control",
+            &ctrl_path,
+            "--width",
+            &width.to_string(),
+            "--height",
+            &height.to_string(),
+            "--epoch",
+            &epoch.to_string(),
+            "--format",
+            "xrgb8888",
+        ]);
+        if trusted_bar_height > 0 {
+            cmd.args(["--trusted-bar", &trusted_bar_height.to_string()]);
+        }
+        if shell_ping_interval_ns > 0 {
+            cmd.args(["--shell-ping-interval", &shell_ping_interval_ns.to_string()]);
+        }
+        let child = cmd
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -412,6 +435,53 @@ impl ServerProcess {
         }
     }
 
+    pub fn set_policy(&mut self, normal: bool) {
+        let cmd = [CMD_SET_POLICY, u8::from(normal)];
+        self.ctrl_mut()
+            .write_all(&cmd)
+            .expect("write CMD_SET_POLICY");
+        let mut rep = [0_u8; 1];
+        self.ctrl_mut()
+            .read_exact(&mut rep)
+            .expect("read CMD_SET_POLICY reply");
+        assert_eq!(rep[0], 0);
+    }
+
+    pub fn read_back_strip(
+        &mut self,
+        display_idx: u32,
+        output_id: u32,
+        rows: u32,
+    ) -> Option<ServerPixels> {
+        let mut cmd = [0_u8; 13];
+        cmd[0] = CMD_READ_BACK_STRIP;
+        cmd[1..5].copy_from_slice(&display_idx.to_le_bytes());
+        cmd[5..9].copy_from_slice(&output_id.to_le_bytes());
+        cmd[9..13].copy_from_slice(&rows.to_le_bytes());
+        self.ctrl_mut()
+            .write_all(&cmd)
+            .expect("write CMD_READ_BACK_STRIP");
+        let mut tag = [0_u8; 1];
+        self.ctrl_mut()
+            .read_exact(&mut tag)
+            .expect("read CMD_READ_BACK_STRIP tag");
+        if tag[0] == 0 {
+            return None;
+        }
+        assert_eq!(tag[0], 1);
+        let mut body = [0_u8; 48];
+        self.ctrl_mut()
+            .read_exact(&mut body)
+            .expect("read CMD_READ_BACK_STRIP body");
+        Some(ServerPixels {
+            width: u32::from_le_bytes(body[0..4].try_into().unwrap()),
+            height: u32::from_le_bytes(body[4..8].try_into().unwrap()),
+            stride: u32::from_le_bytes(body[8..12].try_into().unwrap()),
+            format_code: u32::from_le_bytes(body[12..16].try_into().unwrap()),
+            sha256: body[16..48].try_into().unwrap(),
+        })
+    }
+
     pub fn stop(&mut self) -> ExitStatus {
         let _ = self.ctrl_mut().write_all(&[CMD_STOP]);
         let mut rep = [0_u8; 1];
@@ -460,8 +530,17 @@ pub fn connect_shell(
     server: &Arc<Mutex<ServerProcess>>,
     shell_path: &str,
 ) -> ShellClient<HostClientTransport> {
+    connect_shell_at(server, shell_path, 0)
+}
+
+pub fn connect_shell_at(
+    server: &Arc<Mutex<ServerProcess>>,
+    shell_path: &str,
+    bar_y: u32,
+) -> ShellClient<HostClientTransport> {
     let transport = connect_sync_transport(shell_path, server);
-    let mut shell = ShellClient::connect(transport, None).expect("connect ShellClient");
+    let mut shell =
+        ShellClient::connect_with_top_offset(transport, bar_y, None).expect("connect ShellClient");
     drive_shell_commit_released(server, &mut shell);
     shell
 }
@@ -775,6 +854,57 @@ impl FaultClient {
         self.commit_seq = Some(seq);
     }
 
+    /// Creates an `AppView` and commits an oversized `width x height` frame
+    /// whose top `forged_bar_h` rows paint a high-contrast `bar_rgb` strip in
+    /// an attempt to overwrite the reserved trusted bar.
+    pub fn create_view_and_commit_forged_bar(
+        &mut self,
+        width: u32,
+        height: u32,
+        forged_bar_h: u32,
+        bar_rgb: [u8; 3],
+        body_rgb: [u8; 3],
+    ) {
+        let surface = self.session.create_surface(None).expect("fault surface");
+        let view = self
+            .session
+            .create_app_view(surface, None)
+            .expect("fault app view");
+        let desc = BufferDesc::new(width, height, width * 4, PixelFormat::Rgba8Premul).unwrap();
+        let buffer = self
+            .session
+            .create_buffer(desc, None)
+            .expect("fault buffer");
+        {
+            let pixels = self
+                .session
+                .buffer_pixels_mut(buffer)
+                .expect("fault pixels");
+            for y in 0..height {
+                let rgb = if y < forged_bar_h { bar_rgb } else { body_rgb };
+                for x in 0..width {
+                    let off = ((y * width + x) * 4) as usize;
+                    pixels[off] = rgb[0];
+                    pixels[off + 1] = rgb[1];
+                    pixels[off + 2] = rgb[2];
+                    pixels[off + 3] = 255;
+                }
+            }
+        }
+        let mut damage = DamageRectList::new();
+        damage
+            .push(RawDamageRect::new(0, 0, width, height))
+            .unwrap();
+        let seq = self
+            .session
+            .commit(surface, buffer, damage)
+            .expect("fault commit");
+        self.surface = Some(surface);
+        self.view = Some(view);
+        self.buffer = Some(buffer);
+        self.commit_seq = Some(seq);
+    }
+
     pub fn messages_sent(&self) -> u64 {
         self.session.transport().messages_sent()
     }
@@ -983,6 +1113,54 @@ pub fn inject_stop_key_f12(
         extra_sent_msgs,
         time_ns,
         &[(HID_PAGE_KEYBOARD, HID_KEY_F12, false)],
+    );
+    time_ns
+}
+
+pub fn inject_switch_key_f10(
+    server: &Arc<Mutex<ServerProcess>>,
+    mut shell: Option<&mut ShellClient<HostClientTransport>>,
+    calcs: &mut [&mut CalcClient],
+    extra_sent_msgs: u64,
+    mut time_ns: u64,
+) -> u64 {
+    time_ns += 500_000;
+    inject_key_packet(
+        server,
+        shell.as_deref_mut(),
+        calcs,
+        extra_sent_msgs,
+        time_ns,
+        &[(HID_PAGE_KEYBOARD, HID_KEY_F10, true)],
+    );
+    time_ns += 500_000;
+    inject_key_packet(
+        server,
+        shell,
+        calcs,
+        extra_sent_msgs,
+        time_ns,
+        &[(HID_PAGE_KEYBOARD, HID_KEY_F10, false)],
+    );
+    time_ns
+}
+
+pub fn inject_check_key_f11(
+    server: &Arc<Mutex<ServerProcess>>,
+    shell: Option<&mut ShellClient<HostClientTransport>>,
+    calcs: &mut [&mut CalcClient],
+    extra_sent_msgs: u64,
+    mut time_ns: u64,
+    pressed: bool,
+) -> u64 {
+    time_ns += 500_000;
+    inject_key_packet(
+        server,
+        shell,
+        calcs,
+        extra_sent_msgs,
+        time_ns,
+        &[(HID_PAGE_KEYBOARD, HID_KEY_F11, pressed)],
     );
     time_ns
 }

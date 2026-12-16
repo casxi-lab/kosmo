@@ -284,6 +284,10 @@ struct OutputRuntime {
     last_committed_scanout: Option<usize>,
     next_scanout_cursor: usize,
     next_frame_due: Option<MonoTime>,
+    #[cfg(feature = "test-capture")]
+    in_flight_capture_active: bool,
+    #[cfg(feature = "test-capture")]
+    committed_capture_active: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -321,6 +325,8 @@ pub struct ServerLoop<P: WindowPolicy, M> {
     active_copy: Option<LatchedCopyJob>,
     pending_reclaim: Vec<ServerSessionId>,
     last_shell_ping_sent: Option<(ServerSessionId, MonoTime)>,
+    shell_probe_blocked_since: Option<(ServerSessionId, MonoTime)>,
+    last_loop_time: MonoTime,
 }
 
 impl<P: WindowPolicy, M> ServerLoop<P, M> {
@@ -424,6 +430,10 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
                     last_committed_scanout: None,
                     next_scanout_cursor: 0,
                     next_frame_due: None,
+                    #[cfg(feature = "test-capture")]
+                    in_flight_capture_active: false,
+                    #[cfg(feature = "test-capture")]
+                    committed_capture_active: false,
                 });
                 disp_out_indices.push(out_idx);
             }
@@ -488,6 +498,8 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
             active_copy: None,
             pending_reclaim: Vec::new(),
             last_shell_ping_sent: None,
+            shell_probe_blocked_since: None,
+            last_loop_time: host.now(),
         })
     }
 
@@ -727,6 +739,119 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
         )
     }
 
+    /// Reads back pixels for an authorized test-only capture session on
+    /// `output_idx`.
+    ///
+    /// Enforces monotonic host clock parity (`now >= last_loop_time`),
+    /// ownership verification before mandatory `Tick`, a quiescent committed
+    /// scanout frame that has already presented `CaptureActive` inside the
+    /// output's reserved trusted strip, and strict target isolation:
+    /// - `AllOutputs` / `Output` reads the committed output framebuffer and
+    ///   overwrites every placed uncapturable surface rectangle with
+    ///   [`CAPTURE_SUBSTITUTE_RGBA`](crate::CAPTURE_SUBSTITUTE_RGBA) while
+    ///   leaving the reserved strip untouched;
+    /// - `Surface` reads solely from that target surface's sealed private copy
+    ///   clipped to its placed dimensions (replacing all pixels with
+    ///   `CAPTURE_SUBSTITUTE_RGBA` if marked uncapturable), never disclosing
+    ///   other sessions or shell pixels.
+    #[cfg(feature = "test-capture")]
+    pub fn read_back_capture(
+        &mut self,
+        caller: ServerSessionId,
+        capture_id: kosmo_capture::CaptureId,
+        output_idx: usize,
+        now: MonoTime,
+    ) -> Result<(BufferDesc, Vec<u8>), crate::CaptureError> {
+        let scene_key = self
+            .outputs
+            .get(output_idx)
+            .ok_or(crate::CaptureError::OutputNotFound)?
+            .scene_key;
+        if now < self.last_loop_time {
+            return Err(crate::CaptureError::TimeRegressed);
+        }
+        let plan = self
+            .core
+            .authorize_capture_readback(caller, capture_id, scene_key, now)?;
+        let out = self
+            .outputs
+            .get(output_idx)
+            .ok_or(crate::CaptureError::OutputNotFound)?;
+        let disp_held = self.displays.get(out.display_idx).is_some_and(|d| d.held);
+        let output_dirty = self.active_copy.is_some()
+            || !self.core.pending_commit_targets().is_empty()
+            || out.frame_state.has_in_flight()
+            || out.frame_state.has_pending_damage()
+            || out.in_flight_commit.is_some()
+            || self.core.has_scene_dirty_output(scene_key)
+            || self.core.has_indicator_dirty_output(scene_key);
+        if output_dirty || !disp_held || !out.committed_capture_active {
+            return Err(crate::CaptureError::NoCommittedFrame);
+        }
+
+        match plan {
+            crate::session::CaptureReadbackPlan::Output {
+                mask_rects,
+                reserved_rect,
+            } => {
+                let desc = out.framebuffer.desc();
+                let mut bytes = out.framebuffer.bytes().to_vec();
+                crate::capture_gate::apply_uncapturable_mask(
+                    desc,
+                    &mut bytes,
+                    &mask_rects,
+                    Some(reserved_rect),
+                );
+                Ok((desc, bytes))
+            }
+            crate::session::CaptureReadbackPlan::Surface {
+                view_id,
+                width,
+                height,
+                is_uncapturable,
+            } => {
+                let copy = self
+                    .core
+                    .private_copies()
+                    .get(view_id)
+                    .ok_or(crate::CaptureError::NoCommittedFrame)?;
+                let copy_desc = copy.desc();
+                let out_w = width.min(copy_desc.width());
+                let out_h = height.min(copy_desc.height());
+                let stride = out_w
+                    .checked_mul(4)
+                    .ok_or(crate::CaptureError::NoCommittedFrame)?;
+                let desc = BufferDesc::new(out_w, out_h, stride, PixelFormat::Rgba8Premul)
+                    .map_err(|_| crate::CaptureError::NoCommittedFrame)?;
+                let total_bytes = (stride as usize)
+                    .checked_mul(out_h as usize)
+                    .ok_or(crate::CaptureError::NoCommittedFrame)?;
+                let mut bytes = vec![0_u8; total_bytes];
+                if is_uncapturable {
+                    for px in bytes.as_chunks_mut::<4>().0 {
+                        *px = crate::CAPTURE_SUBSTITUTE_RGBA;
+                    }
+                } else {
+                    let src = copy.bytes();
+                    let src_stride = copy_desc.stride() as usize;
+                    let dst_stride = stride as usize;
+                    for y in 0..(out_h as usize) {
+                        let s0 = y.saturating_mul(src_stride);
+                        let d0 = y.saturating_mul(dst_stride);
+                        if let (Some(src_row), Some(dst_row)) = (
+                            s0.checked_add(dst_stride).and_then(|s1| src.get(s0..s1)),
+                            d0.checked_add(dst_stride)
+                                .and_then(|d1| bytes.get_mut(d0..d1)),
+                        ) {
+                            dst_row.copy_from_slice(src_row);
+                        }
+                    }
+                }
+                Ok((desc, bytes))
+            }
+        }
+    }
+
     /// Earliest scheduled deadline across input timers, active output schedules,
     /// active `!vblank` frame budgets, and configured periodic shell liveness probes.
     pub fn next_deadline(&self, now: MonoTime) -> Option<MonoTime> {
@@ -769,7 +894,18 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
                 .active_shell_session()
                 .filter(|&sess| self.core.is_session_established(sess))
                 .and_then(|shell_sess| {
-                    if let Some(sent_at) = self.core.oldest_timed_ping_sent_at(shell_sess) {
+                    let blocked_at = self
+                        .shell_probe_blocked_since
+                        .filter(|&(sess, _)| sess == shell_sess)
+                        .map(|(_, at)| at);
+                    let earliest_probe =
+                        match (self.core.oldest_timed_ping_sent_at(shell_sess), blocked_at) {
+                            (Some(a), Some(b)) => Some(a.min(b)),
+                            (Some(a), None) => Some(a),
+                            (None, Some(b)) => Some(b),
+                            (None, None) => None,
+                        };
+                    if let Some(sent_at) = earliest_probe {
                         if self.core.shell_health() == ShellHealth::Healthy {
                             let due = sent_at
                                 .saturating_add_nanos(self.core.shell_unresponsive_timeout_ns());
@@ -790,7 +926,11 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
         } else {
             None
         };
-        [input_due, frame_due, shell_ping_due]
+        #[cfg(feature = "test-capture")]
+        let capture_due = self.core.next_capture_expiry(now);
+        #[cfg(not(feature = "test-capture"))]
+        let capture_due: Option<MonoTime> = None;
+        [input_due, frame_due, shell_ping_due, capture_due]
             .into_iter()
             .flatten()
             .min()
@@ -817,6 +957,14 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
         H: ServerHost<Transport: SessionTransport<Memory = M>>,
     {
         let mut report = RoundReport::default();
+        let loop_now = host.now();
+        if loop_now > self.last_loop_time {
+            self.last_loop_time = loop_now;
+        }
+        #[cfg(feature = "test-capture")]
+        {
+            let _ = self.core.tick_capture(loop_now);
+        }
 
         // Priority 0 & 1 drain at start of round.
         self.drain_priority_0_and_1(host, &mut report);
@@ -827,7 +975,12 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
         // Emit periodic liveness ping to the active graphical shell when configured,
         // then evaluate shell health against the virtual clock before compositing.
         self.maybe_send_periodic_shell_ping(host, &mut report);
-        let _ = self.core.refresh_shell_health(host.now());
+        let blocked_since = self
+            .shell_probe_blocked_since
+            .and_then(|(sess, at)| (self.core.active_shell_session() == Some(sess)).then_some(at));
+        let _ = self
+            .core
+            .refresh_shell_health_with_blocked(host.now(), blocked_since);
 
         // Priority 3: at most 1 copy slice OR 1 composite slice.
         self.run_priority_3(host, &mut report);
@@ -849,6 +1002,7 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
         }
         let Some(shell_sess) = self.core.active_shell_session() else {
             self.last_shell_ping_sent = None;
+            self.shell_probe_blocked_since = None;
             return;
         };
         if !self.core.is_session_established(shell_sess) {
@@ -859,6 +1013,12 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
             .is_some_and(|(sess, _)| sess != shell_sess)
         {
             self.last_shell_ping_sent = None;
+        }
+        if self
+            .shell_probe_blocked_since
+            .is_some_and(|(sess, _)| sess != shell_sess)
+        {
+            self.shell_probe_blocked_since = None;
         }
         if self.core.oldest_timed_ping_sent_at(shell_sess).is_some() {
             return;
@@ -872,9 +1032,18 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
         if now.as_nanos().saturating_sub(last_at.as_nanos()) < interval {
             return;
         }
-        if !self.core.send_ping_at(shell_sess, now) {
+        let effective_sent = self
+            .shell_probe_blocked_since
+            .filter(|&(sess, _)| sess == shell_sess)
+            .map_or(now, |(_, at)| at);
+        if !self.core.send_ping_at(shell_sess, effective_sent) {
+            // Record the earliest blocked probe timestamp so a frozen shell
+            // whose ordinary queue is full or overflowed still times out cleanly.
+            self.shell_probe_blocked_since
+                .get_or_insert((shell_sess, now));
             return;
         }
+        self.shell_probe_blocked_since = None;
         self.last_shell_ping_sent = Some((shell_sess, now));
         report.did_work = true;
         if let Some(&conn) = self.session_to_conn.get(&shell_sess) {
@@ -892,6 +1061,7 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
                     self.input.on_focus_changed();
                 }
                 self.last_shell_ping_sent = None;
+                self.shell_probe_blocked_since = None;
             }
         }
     }
@@ -1115,6 +1285,10 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
                 };
             }
             out.last_committed_scanout = Some(slot_idx);
+            #[cfg(feature = "test-capture")]
+            {
+                out.committed_capture_active = out.in_flight_capture_active;
+            }
 
             if !released_supported
                 && let Some(prev_idx) = prev_scanning
@@ -1171,6 +1345,11 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
                 let commit_id = out.in_flight_commit.map(|(cid, _)| cid.0);
                 let out_id = out.output_id.0;
                 out.in_flight_commit = None;
+                #[cfg(feature = "test-capture")]
+                {
+                    out.in_flight_capture_active = false;
+                    out.committed_capture_active = false;
+                }
                 out.frame_state.complete_device_commit();
                 out.schedule.reset_transient();
                 out.next_frame_due = None;
@@ -1303,6 +1482,11 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
                 out.last_committed_scanout = None;
                 out.next_scanout_cursor = 0;
                 out.next_frame_due = None;
+                #[cfg(feature = "test-capture")]
+                {
+                    out.in_flight_capture_active = false;
+                    out.committed_capture_active = false;
+                }
             }
         }
         if let Some(disp) = self.displays.get_mut(d_idx) {
@@ -1324,6 +1508,11 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
                 out.next_scanout_cursor = 0;
                 out.frame_state.complete_device_commit();
                 out.next_frame_due = None;
+                #[cfg(feature = "test-capture")]
+                {
+                    out.in_flight_capture_active = false;
+                    out.committed_capture_active = false;
+                }
             }
         }
     }
@@ -2101,10 +2290,29 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
             out.frame_state.complete_device_commit();
             out.next_frame_due = None;
             let failed_commits = std::mem::take(&mut out.compositing_commits);
-            if matches!(err, DeviceError::NotHolder | DeviceError::StaleHandle)
-                && let Some(disp) = self.displays.get_mut(out.display_idx)
-            {
-                disp.held = false;
+            let lost_display = matches!(err, DeviceError::NotHolder | DeviceError::StaleHandle)
+                .then_some(out.display_idx);
+            if let Some(d_idx) = lost_display {
+                #[cfg(feature = "test-capture")]
+                {
+                    out.in_flight_capture_active = false;
+                    out.committed_capture_active = false;
+                }
+                let out_indices = if let Some(disp) = self.displays.get_mut(d_idx) {
+                    disp.held = false;
+                    disp.outputs.clone()
+                } else {
+                    Vec::new()
+                };
+                #[cfg(feature = "test-capture")]
+                for other_idx in out_indices {
+                    if let Some(other) = self.outputs.get_mut(other_idx) {
+                        other.in_flight_capture_active = false;
+                        other.committed_capture_active = false;
+                    }
+                }
+                #[cfg(not(feature = "test-capture"))]
+                let _ = out_indices;
             }
             for tc in failed_commits {
                 self.core.resolve_commit_discarded(
@@ -2127,6 +2335,11 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
                     slot_mut.dirty = Damage::new(fb_desc);
                 }
                 out.in_flight_commit = Some((commit_id, slot_idx));
+                #[cfg(feature = "test-capture")]
+                {
+                    out.in_flight_capture_active =
+                        self.core.indicator().trusted_state().capture_active;
+                }
                 out.schedule.consume_sync_slot(now);
                 let submitted_commits = std::mem::take(&mut out.compositing_commits);
                 out.in_flight_commits = submitted_commits.clone();
@@ -2152,9 +2365,27 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
                 out.frame_state.complete_device_commit();
                 out.next_frame_due = None;
                 let failed_commits = std::mem::take(&mut out.compositing_commits);
-                if let Some(disp) = self.displays.get_mut(out.display_idx) {
-                    disp.held = false;
+                let d_idx = out.display_idx;
+                #[cfg(feature = "test-capture")]
+                {
+                    out.in_flight_capture_active = false;
+                    out.committed_capture_active = false;
                 }
+                let out_indices = if let Some(disp) = self.displays.get_mut(d_idx) {
+                    disp.held = false;
+                    disp.outputs.clone()
+                } else {
+                    Vec::new()
+                };
+                #[cfg(feature = "test-capture")]
+                for other_idx in out_indices {
+                    if let Some(other) = self.outputs.get_mut(other_idx) {
+                        other.in_flight_capture_active = false;
+                        other.committed_capture_active = false;
+                    }
+                }
+                #[cfg(not(feature = "test-capture"))]
+                let _ = out_indices;
                 for tc in failed_commits {
                     self.core.resolve_commit_discarded(
                         tc.session,

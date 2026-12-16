@@ -494,20 +494,6 @@ impl ClipBox {
     }
 }
 
-#[inline]
-fn write_fb_pixel(target: &mut FrameBuffer, x: u32, y: u32, rgba: [u8; 4]) {
-    let desc = target.desc();
-    if x >= desc.width() || y >= desc.height() {
-        return;
-    }
-    let offset = (y as usize)
-        .saturating_mul(desc.stride() as usize)
-        .saturating_add((x as usize).saturating_mul(4));
-    if let Some(dst) = target.bytes_mut().get_mut(offset..offset + 4) {
-        dst.copy_from_slice(&rgba);
-    }
-}
-
 fn tile_clipped_bitmap(
     bitmap: BitmapRef<'_>,
     origin_x: u32,
@@ -519,13 +505,31 @@ fn tile_clipped_bitmap(
         return 0;
     }
     debug_assert!(clip.y0 >= origin_y && clip.x0 >= origin_x);
+    let dst_stride = target.desc().stride() as usize;
+    let src_stride = bitmap.stride as usize;
+    let dst_bytes = target.bytes_mut();
     let mut written = 0_usize;
     for y in clip.y0..clip.y1 {
-        let sy = y.saturating_sub(origin_y) % bitmap.height;
-        for x in clip.x0..clip.x1 {
+        let sy = (y.saturating_sub(origin_y) % bitmap.height) as usize;
+        let src_row_off = sy.saturating_mul(src_stride);
+        let dst_row_off = (y as usize).saturating_mul(dst_stride);
+        let mut x = clip.x0;
+        while x < clip.x1 {
             let sx = x.saturating_sub(origin_x) % bitmap.width;
-            write_fb_pixel(target, x, y, bitmap.pixel(sx, sy));
-            written = written.saturating_add(1);
+            let span_px = (bitmap.width - sx).min(clip.x1 - x);
+            let span_bytes = (span_px as usize).saturating_mul(4);
+            let s0 = src_row_off.saturating_add((sx as usize).saturating_mul(4));
+            let d0 = dst_row_off.saturating_add((x as usize).saturating_mul(4));
+            if let (Some(src), Some(dst)) = (
+                s0.checked_add(span_bytes)
+                    .and_then(|s1| bitmap.pixels.get(s0..s1)),
+                d0.checked_add(span_bytes)
+                    .and_then(|d1| dst_bytes.get_mut(d0..d1)),
+            ) {
+                dst.copy_from_slice(src);
+                written = written.saturating_add(span_px as usize);
+            }
+            x = x.saturating_add(span_px);
         }
     }
     written
@@ -556,13 +560,28 @@ fn blit_clipped_bitmap(
         return 0;
     }
     debug_assert!(y0 >= origin_y && x0 >= origin_x);
+    let dst_stride = target.desc().stride() as usize;
+    let src_stride = bitmap.stride as usize;
+    let dst_bytes = target.bytes_mut();
+    let span_px = (x1 - x0) as usize;
+    let span_bytes = span_px.saturating_mul(4);
+    let sx_bytes = (x0.saturating_sub(origin_x) as usize).saturating_mul(4);
+    let dx_bytes = (x0 as usize).saturating_mul(4);
     let mut written = 0_usize;
     for y in y0..y1 {
-        let sy = y.saturating_sub(origin_y);
-        for x in x0..x1 {
-            let sx = x.saturating_sub(origin_x);
-            write_fb_pixel(target, x, y, bitmap.pixel(sx, sy));
-            written = written.saturating_add(1);
+        let sy = y.saturating_sub(origin_y) as usize;
+        let s0 = sy.saturating_mul(src_stride).saturating_add(sx_bytes);
+        let d0 = (y as usize)
+            .saturating_mul(dst_stride)
+            .saturating_add(dx_bytes);
+        if let (Some(src), Some(dst)) = (
+            s0.checked_add(span_bytes)
+                .and_then(|s1| bitmap.pixels.get(s0..s1)),
+            d0.checked_add(span_bytes)
+                .and_then(|d1| dst_bytes.get_mut(d0..d1)),
+        ) {
+            dst.copy_from_slice(src);
+            written = written.saturating_add(span_px);
         }
     }
     written
@@ -781,10 +800,8 @@ mod tests {
         let presentation = TrustedPresentation::new().unwrap();
         let sentinel = [0xAA_u8, 0x55, 0x33, 0xFF];
         let mut fb = FrameBuffer::new_opaque_black(120, 64).unwrap();
-        for y in 0..64 {
-            for x in 0..120 {
-                write_fb_pixel(&mut fb, x, y, sentinel);
-            }
+        for px in fb.bytes_mut().as_chunks_mut::<4>().0 {
+            *px = sentinel;
         }
 
         let reserved = ReservedRect::new(8, 8, 96, 16);
