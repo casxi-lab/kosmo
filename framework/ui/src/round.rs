@@ -9,7 +9,7 @@ use kosmo_render::DisplayList;
 use kosmo_render::ListError;
 use kosmo_text::FontSet;
 use kosmo_types::{
-    BufferDesc, Damage, Epoch, FocusGen, Fx, KeyAction, KeyEvent, KeyMeaning, MonoTime,
+    BufferDesc, Damage, Epoch, FocusGen, Fx, HidUsage, KeyAction, KeyEvent, KeyMeaning, MonoTime,
     PixelFormat, Size,
 };
 
@@ -17,7 +17,7 @@ use crate::JOB_POLL_INTERVAL;
 use crate::access::{self, Pushed};
 use crate::app::{App, Context, Control, Handling, Message, Out, Phase};
 use crate::command::{MINIMAL_KEY_MAP, resolve};
-use crate::focus::{Dropped, Event, FocusTable, RegionGen, Stamp, SurfaceId};
+use crate::focus::{Dropped, EffectiveGen, Event, FocusTable, RegionGen, Stamp, SurfaceId};
 use crate::hit::LayoutError;
 use crate::layout::{Constraint, Kept, LayoutTree, relayout};
 use crate::paint::{PaintError, paint_tree};
@@ -476,11 +476,30 @@ impl<A: App> Runtime<A> {
         self.focus.effective(surface)
     }
 
+    /// The synthesized [`EffectiveGen`] of `surface` and whether it currently
+    /// holds focus; `None` before its first focus in.
+    pub fn effective_gen(&self, surface: SurfaceId) -> Option<(EffectiveGen, bool)> {
+        self.focus.effective_gen(surface)
+    }
+
+    /// The physical keys currently tracked as held on `surface`, in sorted
+    /// order. Leaving focus clears held keys so no key stays stuck.
+    pub fn held_keys(&self, surface: SurfaceId) -> Vec<HidUsage> {
+        self.focus.held_keys(surface)
+    }
+
+    /// Records `parent` as the parent surface of `child` so closing `child`
+    /// via [`Event::SurfaceClosed`] while focused returns focus along its
+    /// surviving parent chain.
+    pub fn register_surface_parent(&mut self, child: SurfaceId, parent: SurfaceId) {
+        self.focus.register_parent(child, parent);
+    }
+
     /// Advances `surface`'s intra-surface [`RegionGen`] by 1, returning `None`
     /// without wrapping if it is already at `u64::MAX`.
     #[cfg(test)]
     pub(crate) fn advance_region_gen(&mut self, surface: SurfaceId) -> Option<RegionGen> {
-        self.focus.advance_region(surface)
+        self.focus.advance_region(surface).map(|(next, _)| next)
     }
 
     /// The first step of a round: the event pass and the update pass.
@@ -739,6 +758,15 @@ impl<A: App> Runtime<A> {
                 let mut region_moved = false;
                 let outcome = match self.focus.check(surface, stamp, round_region) {
                     Ok(()) => {
+                        match event.action {
+                            KeyAction::Press => {
+                                self.focus.record_key_press(surface, event.usage);
+                            }
+                            KeyAction::Release => {
+                                self.focus.record_key_release(surface, event.usage);
+                            }
+                            _ => {}
+                        }
                         let (outcome, moved) =
                             self.dispatch(app, surface, &event, &mut queue.first, out);
                         region_moved = moved;
@@ -761,7 +789,15 @@ impl<A: App> Runtime<A> {
                 }
             }
             Event::FocusIn { surface, stamp } => {
-                self.focus.enter(surface, stamp);
+                let released = self.focus.enter(surface, stamp);
+                for (prev, usage) in released {
+                    record.push(format!(
+                        "synthetic-release surface {} usage {:x}:{:x}",
+                        prev.get(),
+                        usage.page,
+                        usage.id
+                    ));
+                }
                 let (reached, region_moved) =
                     self.focus_to_region(surface, true, &mut queue.platform, out);
                 record.push(format!(
@@ -774,7 +810,16 @@ impl<A: App> Runtime<A> {
                 }
             }
             Event::FocusOut { surface, stamp } => {
-                if self.focus.leave(surface, stamp) {
+                let (applied, released) = self.focus.leave(surface, stamp);
+                if applied {
+                    for usage in released {
+                        record.push(format!(
+                            "synthetic-release surface {} usage {:x}:{:x}",
+                            surface.get(),
+                            usage.page,
+                            usage.id
+                        ));
+                    }
                     let (reached, region_moved) =
                         self.focus_to_region(surface, false, &mut queue.platform, out);
                     record.push(format!(
@@ -796,26 +841,66 @@ impl<A: App> Runtime<A> {
                 self.record_region_advance(surface, record);
             }
             Event::SurfaceLost { surface, new_epoch } => {
-                self.focus.surface_lost(surface, new_epoch);
-                self.layouts.remove(&surface);
-                self.drawn.remove(&surface);
-                self.pushed.remove(&surface);
+                let released = self.focus.surface_lost(surface, new_epoch);
+                for usage in released {
+                    record.push(format!(
+                        "synthetic-release surface {} usage {:x}:{:x}",
+                        surface.get(),
+                        usage.page,
+                        usage.id
+                    ));
+                }
+                self.forget_surface(surface);
                 record.push(format!(
                     "surface-lost surface {} epoch {}",
                     surface.get(),
                     new_epoch.get()
                 ));
             }
+            Event::SurfaceClosed { surface } => {
+                let outcome = self.focus.surface_closed(surface);
+                self.forget_surface(surface);
+                for usage in outcome.released_keys {
+                    record.push(format!(
+                        "synthetic-release surface {} usage {:x}:{:x}",
+                        surface.get(),
+                        usage.page,
+                        usage.id
+                    ));
+                }
+                if outcome.had_focus {
+                    let _ = self.focus_to_region(surface, false, &mut queue.platform, out);
+                }
+                record.push(format!("surface-closed surface {}", surface.get()));
+                if let Some(restored) = outcome.restored_surface {
+                    let _ = self.focus_to_region(restored, true, &mut queue.platform, out);
+                    record.push(format!(
+                        "focus-returned surface {} region-gen {}",
+                        restored.get(),
+                        self.focus.region_gen(restored).get()
+                    ));
+                }
+            }
         }
     }
 
     fn record_region_advance(&mut self, surface: SurfaceId, record: &mut Record) {
         match self.focus.advance_region(surface) {
-            Some(next) => record.push(format!(
-                "region-focus surface {} region-gen {}",
-                surface.get(),
-                next.get()
-            )),
+            Some((next, released)) => {
+                for usage in released {
+                    record.push(format!(
+                        "synthetic-release surface {} usage {:x}:{:x}",
+                        surface.get(),
+                        usage.page,
+                        usage.id
+                    ));
+                }
+                record.push(format!(
+                    "region-focus surface {} region-gen {}",
+                    surface.get(),
+                    next.get()
+                ));
+            }
             None => record.push(format!("region-focus saturated surface {}", surface.get())),
         }
     }

@@ -873,3 +873,110 @@ fn surface_lost_clears_cached_layout_without_layout_pass_and_forces_redraw_same_
     assert_eq!(r4.view, ViewPass::Skipped);
     assert_eq!(r4.frames.len(), 1);
 }
+
+#[test]
+fn surface_closed_clears_focus_layout_drawn_pushed_and_returns_focus() {
+    let mut app = TestApp {
+        view: Some(focused_view(Reply::Message)),
+        ..TestApp::default()
+    };
+    let mut runtime = Runtime::new();
+    let mut fonts = crate::testing::font_set();
+    let size = PixelSize::new(32, 16).unwrap();
+    let popup = SurfaceId::new(2);
+
+    runtime.register_surface_parent(popup, SURFACE);
+
+    // Round 1: main gains focus, then popup gains focus; both are laid out,
+    // drawn, and push full accessibility trees.
+    let mut r1_in = input(0);
+    r1_in.events = vec![
+        Event::FocusIn {
+            surface: SURFACE,
+            stamp: stamp(1, 1),
+        },
+        Event::FocusIn {
+            surface: popup,
+            stamp: stamp(1, 2),
+        },
+        Event::Key {
+            surface: popup,
+            stamp: stamp(1, 2),
+            event: crate::testing::key_event(
+                kosmo_types::KeyMeaning::Named(NamedKey::LEFT),
+                kosmo_types::KeyAction::Press,
+            ),
+        },
+    ];
+    let r1 = runtime.round(&mut app, r1_in).finish_with(
+        &app,
+        LayoutInput::new(&mut fonts, 0, crate::TOKENS)
+            .surface(SURFACE, size)
+            .surface(popup, size),
+    );
+    assert!(runtime.layout(popup).is_some());
+    assert_eq!(r1.frames.len(), 2);
+    assert!(
+        r1.accessibility
+            .iter()
+            .any(|(s, u)| *s == popup && u.tree.is_some())
+    );
+    assert_eq!(runtime.held_keys(popup).len(), 1);
+
+    // Round 2: SurfaceClosed arrives for popup followed by a key for popup,
+    // finishing WITHOUT a layout pass. Focus, held keys, and cached layout must
+    // clear immediately, the trailing key drops with Dropped::NoFocus, and
+    // focus returns to parent SURFACE with RegionGen advanced.
+    let mut r2_in = input(5);
+    r2_in.events = vec![
+        Event::SurfaceClosed { surface: popup },
+        Event::Key {
+            surface: popup,
+            stamp: stamp(1, 2),
+            event: crate::testing::key_event(
+                kosmo_types::KeyMeaning::Named(NamedKey::RIGHT),
+                kosmo_types::KeyAction::Press,
+            ),
+        },
+    ];
+    let r2 = runtime.round(&mut app, r2_in).finish(&app);
+    assert!(runtime.layout(popup).is_none());
+    assert!(runtime.focus(popup).is_none());
+    assert!(runtime.held_keys(popup).is_empty());
+    assert_eq!(runtime.counts().dropped_no_focus, 1);
+    assert_eq!(runtime.focus(SURFACE), Some((stamp(1, 1), true)));
+    assert_eq!(runtime.region_gen(SURFACE), crate::RegionGen::new(1));
+    assert!(
+        r2.record
+            .lines()
+            .iter()
+            .any(|l| l.starts_with("synthetic-release surface 2 "))
+    );
+    assert!(
+        r2.record
+            .lines()
+            .contains(&"surface-closed surface 2".to_string())
+    );
+    assert!(
+        r2.record
+            .lines()
+            .contains(&"focus-returned surface 1 region-gen 1".to_string())
+    );
+
+    // Round 3: re-laying out popup with an unchanged view (`ViewPass::Skipped`)
+    // must draw a fresh frame (proving `drawn.remove`) and emit a full
+    // accessibility TreeUpdate (proving `pushed.remove`).
+    let r3 = runtime.round(&mut app, input(10)).finish_with(
+        &app,
+        LayoutInput::new(&mut fonts, 0, crate::TOKENS)
+            .surface(SURFACE, size)
+            .surface(popup, size),
+    );
+    assert_eq!(r3.view, ViewPass::Skipped);
+    assert!(r3.frames.iter().any(|(s, _, _)| *s == popup));
+    assert!(
+        r3.accessibility
+            .iter()
+            .any(|(s, u)| *s == popup && u.tree.is_some())
+    );
+}

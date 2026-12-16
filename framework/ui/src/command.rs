@@ -65,6 +65,20 @@ pub const INSERT_TEXT: CommandId = CommandId::new("kosmo", "InsertText", true);
 pub const UNDO: CommandId = CommandId::new("kosmo", "Undo", false);
 /// Redo the last undone local edit.
 pub const REDO: CommandId = CommandId::new("kosmo", "Redo", false);
+/// Move focus to the next focusable control in Tab order.
+pub const FOCUS_NEXT: CommandId = CommandId::new("kosmo", "FocusNext", true);
+/// Move focus to the previous focusable control in Tab order.
+pub const FOCUS_PREV: CommandId = CommandId::new("kosmo", "FocusPrev", true);
+/// Move focus spatially upward.
+pub const FOCUS_UP: CommandId = CommandId::new("kosmo", "FocusUp", true);
+/// Move focus spatially downward.
+pub const FOCUS_DOWN: CommandId = CommandId::new("kosmo", "FocusDown", true);
+/// Move focus spatially leftward.
+pub const FOCUS_LEFT: CommandId = CommandId::new("kosmo", "FocusLeft", true);
+/// Move focus spatially rightward.
+pub const FOCUS_RIGHT: CommandId = CommandId::new("kosmo", "FocusRight", true);
+/// Dismiss the currently active popup, dialog, or overlay layer.
+pub const DISMISS_OVERLAY: CommandId = CommandId::new("kosmo", "DismissOverlay", false);
 
 /// A command: its identity and its parameter, the character of a binding
 /// for any character.
@@ -236,6 +250,52 @@ pub const MINIMAL_KEY_MAP: &[Binding] = &[
     },
 ];
 
+/// Framework focus navigation bindings: Tab-order traversal (`Ctrl+]` /
+/// `Ctrl+[`) and cardinal spatial navigation (`Alt` + arrow keys).
+///
+/// This table is conflict-free both on its own and when combined with
+/// [`MINIMAL_KEY_MAP`].
+pub const FOCUS_NAV_BINDINGS: &[Binding] = &[
+    Binding {
+        trigger: Trigger::Char(']'),
+        mods: Mods::CTRL,
+        command: FOCUS_NEXT,
+    },
+    Binding {
+        trigger: Trigger::Char('['),
+        mods: Mods::CTRL,
+        command: FOCUS_PREV,
+    },
+    Binding {
+        trigger: Trigger::Named(NamedKey::UP),
+        mods: Mods::ALT,
+        command: FOCUS_UP,
+    },
+    Binding {
+        trigger: Trigger::Named(NamedKey::DOWN),
+        mods: Mods::ALT,
+        command: FOCUS_DOWN,
+    },
+    Binding {
+        trigger: Trigger::Named(NamedKey::LEFT),
+        mods: Mods::ALT,
+        command: FOCUS_LEFT,
+    },
+    Binding {
+        trigger: Trigger::Named(NamedKey::RIGHT),
+        mods: Mods::ALT,
+        command: FOCUS_RIGHT,
+    },
+];
+
+/// Inner-scope binding table active when a transient popup, dialog, or
+/// overlay holds focus, shadowing `Cancel` to dismiss the overlay layer.
+pub const OVERLAY_BINDINGS: &[Binding] = &[Binding {
+    trigger: Trigger::Named(NamedKey::CANCEL),
+    mods: Mods::NONE,
+    command: DISMISS_OVERLAY,
+}];
+
 /// Resolves a key event to a command with the binding tables of `tables`,
 /// from the innermost to the outermost.
 ///
@@ -313,6 +373,11 @@ mod tests {
     #[test]
     fn the_minimal_key_map_has_no_conflict() {
         assert_eq!(check_table(MINIMAL_KEY_MAP), Ok(()));
+        assert_eq!(check_table(FOCUS_NAV_BINDINGS), Ok(()));
+        assert_eq!(check_table(OVERLAY_BINDINGS), Ok(()));
+        let mut combined = MINIMAL_KEY_MAP.to_vec();
+        combined.extend_from_slice(FOCUS_NAV_BINDINGS);
+        assert_eq!(check_table(&combined), Ok(()));
     }
 
     #[test]

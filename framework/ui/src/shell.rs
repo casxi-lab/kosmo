@@ -186,6 +186,12 @@ impl<A: App> Shell<A> {
         &self.runtime
     }
 
+    /// Registers `parent` as the parent surface of auxiliary surface `child`
+    /// so closing `child` returns focus along its surviving parent chain.
+    pub fn register_surface_parent(&mut self, child: SurfaceId, parent: SurfaceId) {
+        self.runtime.register_surface_parent(child, parent);
+    }
+
     /// The application.
     pub fn app(&self) -> &A {
         &self.app
@@ -245,8 +251,9 @@ impl<A: App> Shell<A> {
     ///    `Released`, which makes the surface's buffer available again,
     ///    `SurfaceLost`, which drops the lost surface and forwards
     ///    `Event::SurfaceLost`, and `SurfaceClosed`, which drops the closed
-    ///    surface from layout and presentation; other platform events are
-    ///    ignored;
+    ///    surface and forwards `Event::SurfaceClosed` so the runtime clears
+    ///    focus, layout, previous-frame and accessibility state; other
+    ///    platform events are ignored;
     /// 5. hands the effects to the execution port, which keeps the
     ///    receipts for the next round;
     /// 6. runs the second step with the layout, drawing and accessibility
@@ -346,7 +353,7 @@ impl<A: App> Shell<A> {
                 }
                 PlatformEvent::SurfaceClosed { surface } => {
                     self.surfaces.remove(&surface);
-                    self.runtime.forget_surface(surface);
+                    input.events.push(Event::SurfaceClosed { surface });
                 }
                 PlatformEvent::Frame { .. }
                 | PlatformEvent::PresentationFeedback { .. }
