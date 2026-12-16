@@ -715,9 +715,31 @@ impl CfgFeatureExpr {
 /// least one `feature = "..."` predicate, returning `(line, expr)` pairs.
 /// Fails closed if any `#![cfg(...)]` attribute cannot be parsed.
 pub fn inner_cfg_feature_gates(text: &str) -> Result<Vec<(usize, CfgFeatureExpr)>, String> {
-    let file = syn::parse_file(text).map_err(|error| error.to_string())?;
+    if !text.contains("#!") {
+        return Ok(Vec::new());
+    }
+    struct InnerAttrsOnly(Vec<syn::Attribute>);
+    impl syn::parse::Parse for InnerAttrsOnly {
+        fn parse(input: syn::parse::ParseStream<'_>) -> syn::Result<Self> {
+            let attrs = input.call(syn::Attribute::parse_inner)?;
+            // Skip remaining top-level token trees (groups skipped in O(1)) instead of
+            // building a full AST for every function body in every integration test file.
+            input.step(|cursor| {
+                let mut cur = *cursor;
+                while let Some((_, next)) = cur.token_tree() {
+                    cur = next;
+                }
+                Ok(((), cur))
+            })?;
+            Ok(Self(attrs))
+        }
+    }
+
+    let attrs = syn::parse_str::<InnerAttrsOnly>(text)
+        .map_err(|error| error.to_string())?
+        .0;
     let mut gates = Vec::new();
-    for attr in &file.attrs {
+    for attr in &attrs {
         if !matches!(attr.style, syn::AttrStyle::Inner(_)) || !attr.path().is_ident("cfg") {
             continue;
         }

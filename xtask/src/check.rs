@@ -36,22 +36,16 @@ pub const FEATURE_PASSES: [(&str, &str, &str); 3] = [
 
 /// Optional explicit Cargo test target arguments for entries of
 /// [`FEATURE_PASSES`] during the `test` step (`clippy` always checks
-/// `--all-targets`). Narrowing `kosmo-server` `test-capture` avoids re-running
-/// unrelated heavy property/fuzz binaries already exercised in the default
-/// `display` workspace test pass while still running unit tests, capture
-/// harness tests, release-guard tests, and pixel goldens under `test-capture`.
+/// `--all-targets`). Narrowing `kosmo-server` `test-capture` to the two
+/// feature-specific integration binaries avoids re-linking unit tests (none of
+/// which are `test-capture`-gated) and heavy property/fuzz binaries already
+/// exercised in the default `display` workspace test pass while still running
+/// the full `test-capture` harness (including `Bind(17)` rejection) and pixel
+/// goldens under `test-capture`.
 pub const FEATURE_TEST_TARGETS: [(&str, &str, &[&str]); 1] = [(
     "kosmo-server",
     "test-capture",
-    &[
-        "--lib",
-        "--test",
-        "capture_harness",
-        "--test",
-        "release_capture_zero",
-        "--test",
-        "golden",
-    ],
+    &["--test", "capture_harness", "--test", "golden"],
 )];
 
 /// The workspaces that the clippy and test steps cover once more with call

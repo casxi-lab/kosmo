@@ -5659,30 +5659,15 @@ fn core_library_may_not_use_window_library_environment_or_child_processes() {
 
 #[test]
 fn display_crates_and_trusted_presentation_may_not_depend_on_text_or_render_crates() {
-    // Negative case 1: kosmo-server declares kosmo-render via display/Cargo.toml.
-    let server_render = problems_with(|files| {
+    // Combined negative check covering workspace, renamed, dev, build, direct-path,
+    // and target-specific dependencies on kosmo-render, kosmo-text, parley, skrifa,
+    // and vello_cpu inside workspace display in a single layout pass.
+    let found = problems_with(|files| {
         declare(
             files,
             "display",
             "kosmo-render = { path = \"../framework/render\", version = \"=0.1.0-dev.1\" }",
         );
-        append(
-            files,
-            "display/server/Cargo.toml",
-            "kosmo-render.workspace = true\n",
-        );
-    });
-    assert_problems(
-        &server_render,
-        &[
-            "display/Cargo.toml: [workspace.dependencies] kosmo-render: declares the text or rendering crate kosmo-render, which no crate in workspace display may depend on; trusted presentation blits only pre-generated bitmaps",
-            "display/server/Cargo.toml: [dependencies] kosmo-render: crates of display may not depend on crates of framework",
-            "display/server/Cargo.toml: [dependencies] kosmo-render: declares the text or rendering crate kosmo-render, which no crate in workspace display may depend on; trusted presentation blits only pre-generated bitmaps",
-        ],
-    );
-
-    // Negative case 2: kosmo-server declares renamed kosmo-text and external parley/skrifa/vello_cpu.
-    let server_text_and_externals = problems_with(|files| {
         declare(
             files,
             "display",
@@ -5697,73 +5682,55 @@ fn display_crates_and_trusted_presentation_may_not_depend_on_text_or_render_crat
         declare(files, "display", "vello_cpu = \"=0.4.0\"");
         append(
             files,
-            "display/server/Cargo.toml",
-            "txt.workspace = true\nparley.workspace = true\n[dev-dependencies]\nsk.workspace = true\n[build-dependencies]\nvello_cpu.workspace = true\n",
+            "display/scene/Cargo.toml",
+            "kosmo-render.workspace = true\n",
         );
-    });
-    assert_problems(
-        &server_text_and_externals,
-        &[
-            "display/Cargo.toml: [workspace.dependencies] parley: declares the text or rendering crate parley, which no crate in workspace display may depend on; trusted presentation blits only pre-generated bitmaps",
-            "display/Cargo.toml: [workspace.dependencies] sk: declares the text or rendering crate skrifa, which no crate in workspace display may depend on; trusted presentation blits only pre-generated bitmaps",
-            "display/Cargo.toml: [workspace.dependencies] sk: may not rename a dependency",
-            "display/Cargo.toml: [workspace.dependencies] txt: declares the text or rendering crate kosmo-text, which no crate in workspace display may depend on; trusted presentation blits only pre-generated bitmaps",
-            "display/Cargo.toml: [workspace.dependencies] txt: may not rename a dependency",
-            "display/Cargo.toml: [workspace.dependencies] txt: the path ../framework/text is not a crate of the layout table",
-            "display/Cargo.toml: [workspace.dependencies] vello_cpu: declares the text or rendering crate vello_cpu, which no crate in workspace display may depend on; trusted presentation blits only pre-generated bitmaps",
-            "display/server/Cargo.toml: [build-dependencies] vello_cpu: declares the text or rendering crate vello_cpu, which no crate in workspace display may depend on; trusted presentation blits only pre-generated bitmaps",
-            "display/server/Cargo.toml: [dependencies] parley: declares the text or rendering crate parley, which no crate in workspace display may depend on; trusted presentation blits only pre-generated bitmaps",
-            "display/server/Cargo.toml: [dependencies] txt: declares the text or rendering crate kosmo-text, which no crate in workspace display may depend on; trusted presentation blits only pre-generated bitmaps",
-            "display/server/Cargo.toml: [dev-dependencies] sk: declares the text or rendering crate skrifa, which no crate in workspace display may depend on; trusted presentation blits only pre-generated bitmaps",
-        ],
-    );
-
-    // Negative case 3: target-specific dependencies and direct member path dependency.
-    let server_target_and_direct_path = problems_with(|files| {
         append(
             files,
             "display/server/Cargo.toml",
             "kosmo-render = { path = \"../../framework/render\", version = \"=0.1.0-dev.1\" }\n\
+             txt.workspace = true\n\
+             parley.workspace = true\n\
+             [dev-dependencies]\n\
+             sk.workspace = true\n\
+             [build-dependencies]\n\
+             vello_cpu.workspace = true\n\
              [target.'cfg(target_os = \"linux\")'.dependencies]\n\
              parley = \"=0.13.0\"\n",
         );
     });
-    assert!(
-        server_target_and_direct_path.iter().any(|msg| msg
-            == "display/server/Cargo.toml: [dependencies] kosmo-render: declares the text or rendering crate kosmo-render, which no crate in workspace display may depend on; trusted presentation blits only pre-generated bitmaps"),
-        "{server_target_and_direct_path:?}"
-    );
-    assert!(
-        server_target_and_direct_path.iter().any(|msg| msg
-            == "display/server/Cargo.toml: [target.'cfg(target_os = \"linux\")'.dependencies] parley: declares the text or rendering crate parley, which no crate in workspace display may depend on; trusted presentation blits only pre-generated bitmaps"),
-        "{server_target_and_direct_path:?}"
-    );
+    for expected in [
+        "display/Cargo.toml: [workspace.dependencies] kosmo-render: declares the text or rendering crate kosmo-render, which no crate in workspace display may depend on; trusted presentation blits only pre-generated bitmaps",
+        "display/Cargo.toml: [workspace.dependencies] parley: declares the text or rendering crate parley, which no crate in workspace display may depend on; trusted presentation blits only pre-generated bitmaps",
+        "display/Cargo.toml: [workspace.dependencies] sk: declares the text or rendering crate skrifa, which no crate in workspace display may depend on; trusted presentation blits only pre-generated bitmaps",
+        "display/Cargo.toml: [workspace.dependencies] sk: may not rename a dependency",
+        "display/Cargo.toml: [workspace.dependencies] txt: declares the text or rendering crate kosmo-text, which no crate in workspace display may depend on; trusted presentation blits only pre-generated bitmaps",
+        "display/Cargo.toml: [workspace.dependencies] txt: may not rename a dependency",
+        "display/Cargo.toml: [workspace.dependencies] txt: the path ../framework/text is not a crate of the layout table",
+        "display/Cargo.toml: [workspace.dependencies] vello_cpu: declares the text or rendering crate vello_cpu, which no crate in workspace display may depend on; trusted presentation blits only pre-generated bitmaps",
+        "display/scene/Cargo.toml: [dependencies] kosmo-render: crates of display may not depend on crates of framework",
+        "display/scene/Cargo.toml: [dependencies] kosmo-render: declares the text or rendering crate kosmo-render, which no crate in workspace display may depend on; trusted presentation blits only pre-generated bitmaps",
+        "display/server/Cargo.toml: [dependencies] kosmo-render: declares the text or rendering crate kosmo-render, which no crate in workspace display may depend on; trusted presentation blits only pre-generated bitmaps",
+        "display/server/Cargo.toml: [dependencies] parley: declares the text or rendering crate parley, which no crate in workspace display may depend on; trusted presentation blits only pre-generated bitmaps",
+        "display/server/Cargo.toml: [dependencies] txt: declares the text or rendering crate kosmo-text, which no crate in workspace display may depend on; trusted presentation blits only pre-generated bitmaps",
+        "display/server/Cargo.toml: [dev-dependencies] sk: declares the text or rendering crate skrifa, which no crate in workspace display may depend on; trusted presentation blits only pre-generated bitmaps",
+        "display/server/Cargo.toml: [build-dependencies] vello_cpu: declares the text or rendering crate vello_cpu, which no crate in workspace display may depend on; trusted presentation blits only pre-generated bitmaps",
+        "display/server/Cargo.toml: [target.'cfg(target_os = \"linux\")'.dependencies] parley: declares the text or rendering crate parley, which no crate in workspace display may depend on; trusted presentation blits only pre-generated bitmaps",
+    ] {
+        assert!(
+            found.iter().any(|msg| msg == expected),
+            "missing expected diagnostic `{expected}` in {found:?}"
+        );
+    }
 }
 
 #[test]
 fn test_capture_stays_off_by_default_and_never_enabled_by_product_crates() {
-    // Negative case 1: kosmo-server enables test-capture via default or another feature.
-    let server_default = problems_with(|files| {
-        append(
-            files,
-            "display/server/Cargo.toml",
-            "\n[features]\ndefault = [\"test-capture\"]\nextra = [\"test-capture\"]\ntest-capture = []\n",
-        );
-    });
-    assert!(
-        server_default.iter().any(|msg| msg
-            == "display/server/Cargo.toml: the default features turn on test-capture; only the command line turns on test-capture"),
-        "{server_default:?}"
-    );
-    assert!(
-        server_default.iter().any(|msg| msg
-            == "display/server/Cargo.toml: the feature extra turns on test-capture; only the command line turns on test-capture"),
-        "{server_default:?}"
-    );
-
-    // Negative case 2: another crate declares test-capture, enables kosmo-server/test-capture
-    // via dependency or feature (including call-probes), or [workspace.dependencies] enables it.
-    let product_enables = problems_with(|files| {
+    // Combined negative check covering default/extra/call-probes features on kosmo-server,
+    // workspace/dev-dependency/feature enabling from other crates, unauthorized [[test]]
+    // required-features, and unlisted #![cfg(feature = "test-capture")] integration tests
+    // in a single layout pass.
+    let found = problems_with(|files| {
         declare(
             files,
             "display",
@@ -5772,70 +5739,33 @@ fn test_capture_stays_off_by_default_and_never_enabled_by_product_crates() {
         append(
             files,
             "display/server/Cargo.toml",
-            "\n[features]\ncall-probes = [\"test-capture\"]\ntest-capture = []\n",
+            "\n[features]\ndefault = [\"test-capture\"]\nextra = [\"test-capture\"]\ncall-probes = [\"test-capture\"]\ntest-capture = []\n\n[[test]]\nname = \"hidden\"\npath = \"tests/hidden.rs\"\nrequired-features = [\"test-capture\"]\n",
         );
         append(
             files,
             "display/scene/Cargo.toml",
             "\n[features]\ntest-capture = []\nextra = [\"kosmo-server/test-capture\"]\ncall-probes = [\"kosmo-server/test-capture\"]\n\n[dev-dependencies]\nkosmo-server = { workspace = true, features = [\"test-capture\"] }\n",
         );
-    });
-    assert!(
-        product_enables.iter().any(|msg| msg
-            == "display/Cargo.toml: [workspace.dependencies] kosmo-server: turns on kosmo-server/test-capture; only the command line turns on test-capture"),
-        "{product_enables:?}"
-    );
-    assert!(
-        product_enables.iter().any(|msg| msg
-            == "display/server/Cargo.toml: the feature call-probes turns on test-capture; only the command line turns on test-capture"),
-        "{product_enables:?}"
-    );
-    assert!(
-        product_enables.iter().any(|msg| msg
-            == "display/scene/Cargo.toml: the feature test-capture may be declared only by kosmo-server"),
-        "{product_enables:?}"
-    );
-    assert!(
-        product_enables.iter().any(|msg| msg
-            == "display/scene/Cargo.toml: the feature extra turns on kosmo-server/test-capture; only the command line turns on test-capture"),
-        "{product_enables:?}"
-    );
-    assert!(
-        product_enables.iter().any(|msg| msg
-            == "display/scene/Cargo.toml: the feature call-probes turns on kosmo-server/test-capture; only the command line turns on test-capture"),
-        "{product_enables:?}"
-    );
-    assert!(
-        product_enables.iter().any(|msg| msg
-            == "display/scene/Cargo.toml: [dev-dependencies] kosmo-server: turns on kosmo-server/test-capture; only the command line turns on test-capture"),
-        "{product_enables:?}"
-    );
-
-    // Negative case 3: unauthorized [[test]] required-features is rejected by the allowlist.
-    let gated_test = problems_with(|files| {
-        append(
-            files,
-            "display/server/Cargo.toml",
-            "\n[[test]]\nname = \"hidden\"\npath = \"tests/hidden.rs\"\nrequired-features = [\"test-capture\"]\n",
-        );
-    });
-    assert!(
-        gated_test.iter().any(|msg| msg
-            == "display/server/Cargo.toml: [[test]] hidden: required-features (test-capture) is not on the layout allowlist"),
-        "{gated_test:?}"
-    );
-
-    // Negative case 4: a #![cfg(feature = "test-capture")] integration test omitted from
-    // check::FEATURE_TEST_TARGETS is rejected so narrowed test passes cannot silently drop tests.
-    let unlisted_capture_test = problems_with(|files| {
         files.insert(
             "display/server/tests/extra_capture.rs".to_string(),
             "#![cfg(feature = \"test-capture\")]\n#[test]\nfn placeholder() {}\n".to_string(),
         );
     });
-    assert!(
-        unlisted_capture_test.iter().any(|msg| msg
-            == "display/server/tests/extra_capture.rs:1: #![cfg(...)] feature-gated integration test extra_capture is not listed in check::FEATURE_TEST_TARGETS for kosmo-server"),
-        "{unlisted_capture_test:?}"
-    );
+    for expected in [
+        "display/server/Cargo.toml: the default features turn on test-capture; only the command line turns on test-capture",
+        "display/server/Cargo.toml: the feature extra turns on test-capture; only the command line turns on test-capture",
+        "display/server/Cargo.toml: the feature call-probes turns on test-capture; only the command line turns on test-capture",
+        "display/Cargo.toml: [workspace.dependencies] kosmo-server: turns on kosmo-server/test-capture; only the command line turns on test-capture",
+        "display/scene/Cargo.toml: the feature test-capture may be declared only by kosmo-server",
+        "display/scene/Cargo.toml: the feature extra turns on kosmo-server/test-capture; only the command line turns on test-capture",
+        "display/scene/Cargo.toml: the feature call-probes turns on kosmo-server/test-capture; only the command line turns on test-capture",
+        "display/scene/Cargo.toml: [dev-dependencies] kosmo-server: turns on kosmo-server/test-capture; only the command line turns on test-capture",
+        "display/server/Cargo.toml: [[test]] hidden: required-features (test-capture) is not on the layout allowlist",
+        "display/server/tests/extra_capture.rs:1: #![cfg(...)] feature-gated integration test extra_capture is not listed in check::FEATURE_TEST_TARGETS for kosmo-server",
+    ] {
+        assert!(
+            found.iter().any(|msg| msg == expected),
+            "missing expected diagnostic `{expected}` in {found:?}"
+        );
+    }
 }
