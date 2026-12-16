@@ -6,11 +6,14 @@ use kosmo_compositor::{
     BudgetError, FrameBuffer, FrameError, OutputFrameState, SLICE_PX, SliceOutcome, ViewId,
 };
 use kosmo_focus::ReservedKey;
-use kosmo_proto::{MAX_FRAME, ServerConfig, ShellStopOutcome};
+use kosmo_proto::{MAX_FRAME_V2, ObjectId, ServerConfig, ShellStopOutcome};
 use kosmo_scene::Size;
 use kosmo_types::{BufferDesc, Damage, DamageRect, Epoch, MonoTime, PixelFormat, convert};
 use kosmo_wm::WindowPolicy;
 
+use crate::frame_schedule::{
+    OutputScheduleState, SyncSourceKind, TraceOutcome, TracePointKind, TraceRecord, TraceRing,
+};
 use crate::input::{InputPipeline, PipelineAction};
 use crate::keymap::{DEFAULT_STOP_KEY, InputSettings, Keymap, KeymapError, host_us_keymap};
 use crate::ports::{
@@ -44,6 +47,12 @@ pub struct ServerLoopConfig {
     pub input_settings: InputSettings,
     /// Background clear color (`Rgba8Premul`).
     pub bg_color: [u8; 4],
+    /// Optional per-output synchronization source overrides (`index == output_idx`).
+    /// When empty, outputs infer `Vblank` vs `SoftwareTimer` from `DisplayCapabilities`.
+    pub output_sync_sources: Vec<SyncSourceKind>,
+    /// When `true`, non-urgent commits pace strictly to each output's [`SyncSourceKind`].
+    /// When `false` (default), idle damage latches immediately for baseline compatibility.
+    pub sync_gated: bool,
 }
 
 impl Default for ServerLoopConfig {
@@ -58,7 +67,43 @@ impl Default for ServerLoopConfig {
             keymap: host_us_keymap(),
             input_settings: InputSettings::default(),
             bg_color: DEFAULT_BG,
+            output_sync_sources: Vec::new(),
+            sync_gated: false,
         }
+    }
+}
+
+impl ServerLoopConfig {
+    /// Enables protocol v2 frame scheduling, presentation feedback, and traced keys/commits
+    /// (`Session` v2, `Surface` v2, `Keyboard` v2, `FrameCredit` v1, `PresentationFeedback` v1)
+    /// alongside the given synchronization source configuration.
+    pub fn with_frame_scheduling(mut self, sync_source: SyncSourceKind, sync_gated: bool) -> Self {
+        self.base_config.max_session_version = self.base_config.max_session_version.max(2);
+        self.base_config.max_versions[0] = self.base_config.max_versions[0].max(2);
+        self.base_config.max_versions[2] = self.base_config.max_versions[2].max(2);
+        self.base_config.max_versions[5] = self.base_config.max_versions[5].max(2);
+        self.base_config.max_v2_versions[3] = self.base_config.max_v2_versions[3].max(1);
+        self.base_config.max_v2_versions[4] = self.base_config.max_v2_versions[4].max(1);
+        self.output_sync_sources = vec![sync_source];
+        self.sync_gated = sync_gated;
+        self
+    }
+
+    /// Configures per-output synchronization sources and enables v2 frame/feedback interfaces.
+    pub fn with_output_sync_sources(
+        mut self,
+        sources: Vec<SyncSourceKind>,
+        sync_gated: bool,
+    ) -> Self {
+        self.base_config.max_session_version = self.base_config.max_session_version.max(2);
+        self.base_config.max_versions[0] = self.base_config.max_versions[0].max(2);
+        self.base_config.max_versions[2] = self.base_config.max_versions[2].max(2);
+        self.base_config.max_versions[5] = self.base_config.max_versions[5].max(2);
+        self.base_config.max_v2_versions[3] = self.base_config.max_v2_versions[3].max(1);
+        self.base_config.max_v2_versions[4] = self.base_config.max_v2_versions[4].max(1);
+        self.output_sync_sources = sources;
+        self.sync_gated = sync_gated;
+        self
     }
 }
 
@@ -165,6 +210,14 @@ struct DisplayRuntime {
     outputs: Vec<usize>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TrackedCommit {
+    session: ServerSessionId,
+    surface: ObjectId,
+    commit_seq: u64,
+    trace: u64,
+}
+
 #[derive(Clone, Debug)]
 struct OutputRuntime {
     display_idx: usize,
@@ -173,8 +226,12 @@ struct OutputRuntime {
     scanout_format: PixelFormat,
     scanouts: Vec<ScanoutSlot>,
     frame_state: OutputFrameState,
+    schedule: OutputScheduleState,
     framebuffer: FrameBuffer,
     in_flight_commit: Option<(CommitId, usize)>,
+    pending_commits: Vec<TrackedCommit>,
+    compositing_commits: Vec<TrackedCommit>,
+    in_flight_commits: Vec<TrackedCommit>,
     last_committed_scanout: Option<usize>,
     next_scanout_cursor: usize,
     next_frame_due: Option<MonoTime>,
@@ -183,10 +240,13 @@ struct OutputRuntime {
 #[derive(Clone, Debug)]
 struct LatchedCopyJob {
     session: ServerSessionId,
+    surface: ObjectId,
     view_key: u64,
     buf_key: kosmo_surface::BufferKey,
     desc: BufferDesc,
     damage: Damage,
+    commit_seq: u64,
+    trace: u64,
     rect_idx: usize,
     y_off: u32,
     x_off: u32,
@@ -288,6 +348,14 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
                     framebuffer.desc(),
                 )?;
                 let frame_state = OutputFrameState::new(framebuffer.desc(), period_ns)?;
+                let sync_source = config.output_sync_sources.get(out_idx).copied().unwrap_or(
+                    if info.capabilities.vblank {
+                        SyncSourceKind::Vblank
+                    } else {
+                        SyncSourceKind::SoftwareTimer
+                    },
+                );
+                let schedule = OutputScheduleState::new(sync_source, period_ns, config.sync_gated);
                 output_sizes.push(Size::new(out_info.mode.width, out_info.mode.height));
                 outputs_rt.push(OutputRuntime {
                     display_idx: d_idx,
@@ -296,8 +364,12 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
                     scanout_format,
                     scanouts,
                     frame_state,
+                    schedule,
                     framebuffer,
                     in_flight_commit: None,
+                    pending_commits: Vec::new(),
+                    compositing_commits: Vec::new(),
+                    in_flight_commits: Vec::new(),
                     last_committed_scanout: None,
                     next_scanout_cursor: 0,
                     next_frame_due: None,
@@ -489,21 +561,82 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
         dev.set_power(out.output_id, power)
     }
 
-    /// Earliest scheduled deadline across input timers and active `!vblank` frame budgets.
+    /// Enables or disables recording into the bounded server [`TraceRing`].
+    pub fn set_trace_enabled(&mut self, enabled: bool) {
+        self.core.set_trace_enabled(enabled);
+    }
+
+    /// Read-only view of the bounded server [`TraceRing`].
+    pub const fn trace_ring(&self) -> &TraceRing {
+        self.core.trace_ring()
+    }
+
+    /// Mutable access to the bounded server [`TraceRing`].
+    pub fn trace_ring_mut(&mut self) -> &mut TraceRing {
+        self.core.trace_ring_mut()
+    }
+
+    /// Configured [`SyncSourceKind`] for `output_index`, if valid.
+    pub fn output_sync_source(&self, output_index: usize) -> Option<SyncSourceKind> {
+        self.outputs
+            .get(output_index)
+            .map(|o| o.schedule.sync_source())
+    }
+
+    /// Whether `output_index` currently has an in-flight `DisplayDevice::commit`.
+    pub fn output_has_in_flight_commit(&self, output_index: usize) -> bool {
+        self.outputs
+            .get(output_index)
+            .is_some_and(|o| o.in_flight_commit.is_some())
+    }
+
+    /// Delivers a simulated Tear-Effect (`TE`) pulse at `now` for command-mode `output_index`,
+    /// opening its transfer window and emitting `FrameCredit.Credit` to paced clients on it.
+    pub fn notify_te_pulse(&mut self, output_index: usize, now: MonoTime) -> usize {
+        let Some((scene_key, target_time, interval_ns)) =
+            self.outputs.get_mut(output_index).map(|out| {
+                out.schedule.on_te_pulse(now);
+                let (t, interval) = out.schedule.next_credit_hint(now);
+                (out.scene_key, t, interval)
+            })
+        else {
+            return 0;
+        };
+        self.core
+            .emit_frame_credits_for_output(scene_key, target_time, interval_ns)
+    }
+
+    /// Earliest scheduled deadline across input timers and active output schedules.
     pub fn next_deadline(&self, now: MonoTime) -> Option<MonoTime> {
         let input_due = self.input.next_timer_deadline();
         let frame_due = self
             .outputs
             .iter()
-            .filter(|o| {
-                !self
+            .filter_map(|o| {
+                let has_in_flight =
+                    o.in_flight_commit.is_some() || o.frame_state.is_device_commit_pending();
+                let has_damage =
+                    o.frame_state.has_pending_damage() || o.frame_state.has_in_flight();
+                let has_paced = self.core.has_paced_clients_on_output(o.scene_key);
+                let sched_due = o
+                    .schedule
+                    .next_deadline(now, has_in_flight, has_damage, has_paced);
+                let legacy_due = (!self
                     .displays
                     .get(o.display_idx)
                     .is_some_and(|d| d.capabilities.vblank)
                     && o.in_flight_commit.is_none()
-                    && (o.frame_state.has_pending_damage() || o.frame_state.has_in_flight())
+                    && has_damage)
+                    .then_some(o.next_frame_due)
+                    .flatten()
+                    .filter(|&due| due > now);
+                match (sched_due, legacy_due) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (Some(a), None) => Some(a),
+                    (None, Some(b)) => Some(b),
+                    (None, None) => None,
+                }
             })
-            .filter_map(|o| o.next_frame_due.filter(|&due| due > now))
             .min();
         match (input_due, frame_due) {
             (Some(a), Some(b)) => Some(a.min(b)),
@@ -556,6 +689,7 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
         H: ServerHost<Transport: SessionTransport<Memory = M>>,
     {
         let now = host.now();
+        self.core.set_trace_now(now);
         let mut cur_focus_gen = self.core.focus_generation();
         let parts = host.parts_mut();
 
@@ -583,7 +717,7 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
                 }
                 PipelineAction::KeyEvent(ev) => {
                     report.priority1_events = report.priority1_events.saturating_add(1);
-                    self.core.send_key(ev);
+                    let _ = self.core.send_key_traced(ev, now, 0);
                     let next_gen = self.core.focus_generation();
                     if next_gen != cur_focus_gen {
                         self.input.on_focus_changed();
@@ -610,20 +744,48 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
             report.did_work = true;
             if let PipelineAction::KeyEvent(ev) = action {
                 report.priority1_events = report.priority1_events.saturating_add(1);
-                self.core.send_key(ev);
+                let _ = self.core.send_key_traced(ev, now, 0);
             }
         }
 
-        self.drain_display_events(parts.displays, report);
+        self.drain_display_events(parts.displays, now, report);
+        self.poll_software_sync_timers(now, report);
 
         if self.core.focus_generation() != cur_focus_gen {
             self.input.on_focus_changed();
         }
     }
 
+    fn poll_software_sync_timers(&mut self, now: MonoTime, report: &mut RoundReport) {
+        let mut fired_credits = Vec::new();
+        for out in &mut self.outputs {
+            if !self.displays.get(out.display_idx).is_some_and(|d| d.held) {
+                continue;
+            }
+            let has_paced = self.core.has_paced_clients_on_output(out.scene_key);
+            let has_damage = out.frame_state.has_pending_damage()
+                || out.frame_state.has_in_flight()
+                || out.frame_state.is_device_commit_pending()
+                || out.in_flight_commit.is_some();
+            if out.schedule.poll_software_timer(now, has_paced, has_damage) && has_paced {
+                let (target_time, interval_ns) = out.schedule.next_credit_hint(now);
+                fired_credits.push((out.scene_key, target_time, interval_ns));
+            }
+        }
+        for (scene_key, target_time, interval_ns) in fired_credits {
+            let emitted =
+                self.core
+                    .emit_frame_credits_for_output(scene_key, target_time, interval_ns);
+            if emitted > 0 {
+                report.did_work = true;
+            }
+        }
+    }
+
     fn drain_display_events<D: DisplayDevice>(
         &mut self,
         displays: &mut [D],
+        now: MonoTime,
         report: &mut RoundReport,
     ) {
         let mut events = Vec::new();
@@ -641,18 +803,42 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
                     DisplayEvent::Completed { commit, time } => {
                         self.handle_display_completed(d_idx, commit, time);
                     }
-                    DisplayEvent::Vblank { .. } => {}
+                    DisplayEvent::Vblank { output, time } => {
+                        self.handle_display_vblank(d_idx, output, time);
+                    }
                     DisplayEvent::Released { scanout } => {
                         self.handle_display_released(d_idx, scanout);
                     }
                     DisplayEvent::HolderLost => {
-                        self.handle_display_holder_lost(d_idx);
+                        self.handle_display_holder_lost(d_idx, now);
                     }
                     DisplayEvent::EpochChanged { epoch } => {
                         self.handle_display_epoch_changed(d_idx, dev, epoch);
                     }
                 }
             }
+        }
+    }
+
+    fn handle_display_vblank(&mut self, d_idx: usize, output: OutputId, time: MonoTime) {
+        let Some(out_indices) = self.displays.get(d_idx).map(|d| d.outputs.clone()) else {
+            return;
+        };
+        let mut to_emit = None;
+        for out_idx in out_indices {
+            if let Some(out) = self.outputs.get_mut(out_idx)
+                && out.output_id == output
+            {
+                out.schedule.on_vblank(time);
+                let (target_time, interval_ns) = out.schedule.next_credit_hint(time);
+                to_emit = Some((out.scene_key, target_time, interval_ns));
+                break;
+            }
+        }
+        if let Some((scene_key, target_time, interval_ns)) = to_emit {
+            let _ = self
+                .core
+                .emit_frame_credits_for_output(scene_key, target_time, interval_ns);
         }
     }
 
@@ -663,6 +849,8 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
         let vblank_supported = disp.capabilities.vblank;
         let released_supported = disp.capabilities.released;
         let out_indices = disp.outputs.clone();
+        let mut presented = Vec::new();
+        let mut presented_output_id = 0_u32;
 
         for out_idx in out_indices {
             let Some(out) = self.outputs.get_mut(out_idx) else {
@@ -675,6 +863,8 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
                 continue;
             }
             out.in_flight_commit = None;
+            presented = std::mem::take(&mut out.in_flight_commits);
+            presented_output_id = out.output_id.0;
             out.frame_state.complete_device_commit();
             out.next_frame_due = if !vblank_supported && out.frame_state.has_pending_damage() {
                 Some(time.saturating_add_nanos(out.frame_state.period_ns()))
@@ -704,6 +894,18 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
             }
             break;
         }
+
+        for tc in presented {
+            self.core.resolve_commit_presented(
+                tc.session,
+                tc.surface,
+                tc.commit_seq,
+                tc.trace,
+                time,
+                presented_output_id,
+                commit.0,
+            );
+        }
     }
 
     fn handle_display_released(&mut self, d_idx: usize, scanout_id: ScanoutId) {
@@ -725,18 +927,42 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
         }
     }
 
-    fn handle_display_holder_lost(&mut self, d_idx: usize) {
+    fn handle_display_holder_lost(&mut self, d_idx: usize, now: MonoTime) {
         let Some(disp) = self.displays.get_mut(d_idx) else {
             return;
         };
         disp.held = false;
         let out_indices = disp.outputs.clone();
+        let mut discarded = Vec::new();
         for out_idx in out_indices {
             if let Some(out) = self.outputs.get_mut(out_idx) {
+                let commit_id = out.in_flight_commit.map(|(cid, _)| cid.0);
+                let out_id = out.output_id.0;
                 out.in_flight_commit = None;
                 out.frame_state.complete_device_commit();
+                out.schedule.reset_transient();
                 out.next_frame_due = None;
+                for tc in std::mem::take(&mut out.in_flight_commits) {
+                    discarded.push((tc, out_id, commit_id));
+                }
+                for tc in std::mem::take(&mut out.compositing_commits) {
+                    discarded.push((tc, out_id, None));
+                }
+                for tc in std::mem::take(&mut out.pending_commits) {
+                    discarded.push((tc, out_id, None));
+                }
             }
+        }
+        for (tc, out_id, commit_id) in discarded {
+            self.core.resolve_commit_discarded(
+                tc.session,
+                tc.surface,
+                tc.commit_seq,
+                tc.trace,
+                now,
+                out_id,
+                commit_id,
+            );
         }
     }
 
@@ -925,7 +1151,7 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
 
         let ordered_conns = self.round_robin_conn_order();
         self.rr_cursor = ordered_conns.first().copied();
-        let mut scratch = [0_u8; MAX_FRAME];
+        let mut scratch = [0_u8; MAX_FRAME_V2];
 
         for conn in ordered_conns {
             let Some(&sess_id) = self.connections.get(&conn) else {
@@ -964,9 +1190,27 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
                 let frame_slice = scratch.get(..safe_len).unwrap_or(&[]);
 
                 let prev_gen = self.core.focus_generation();
+                self.core.set_trace_now(host.now());
                 let step =
                     self.core
                         .send_request(sess_id, frame_slice, attached_objects, attached_bytes);
+
+                let destroyed = self.core.drain_destroyed_surfaces();
+                if !destroyed.is_empty() {
+                    let now = host.now();
+                    for (ds_sess, ds_surf) in destroyed {
+                        self.discard_commits_for_surface(ds_sess, ds_surf, now);
+                    }
+                }
+                for (u_sess, u_surf) in self.core.drain_urgent_commit_surfaces() {
+                    if let Some(out_key) = self.core.surface_output_key(u_sess, u_surf) {
+                        for out in &mut self.outputs {
+                            if out.scene_key == out_key {
+                                out.schedule.mark_input_urgent();
+                            }
+                        }
+                    }
+                }
 
                 let pending_stops = self.core.drain_pending_stop_requests();
                 for req in pending_stops {
@@ -1052,10 +1296,13 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
                         self.copy_rr_cursor = (idx + 1) % targets.len();
                         self.active_copy = Some(LatchedCopyJob {
                             session: latched.session,
+                            surface: latched.surface,
                             view_key: latched.view_key,
                             buf_key: latched.buffer,
                             desc: latched.desc,
                             damage: latched.damage,
+                            commit_seq: latched.commit_seq,
+                            trace: latched.trace,
                             rect_idx: 0,
                             y_off: 0,
                             x_off: 0,
@@ -1263,6 +1510,15 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
         }
 
         if copy_fault {
+            self.core.resolve_commit_discarded(
+                job.session,
+                job.surface,
+                job.commit_seq,
+                job.trace,
+                host.now(),
+                0,
+                None,
+            );
             self.finish_copy_and_flush(job.session, job.buf_key, true, host);
             return;
         }
@@ -1271,11 +1527,14 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
             let _ = self
                 .core
                 .finish_latched_copy(job.session, job.buf_key, false);
+            let mut superseded = Vec::new();
+            let mut placed_on_output = false;
             if let Some((out_key, view_rect)) = self.core.view_output_rect(job.view_key) {
                 for out in &mut self.outputs {
                     if out.scene_key == out_key
                         && self.displays.get(out.display_idx).is_some_and(|d| d.held)
                     {
+                        placed_on_output = true;
                         let mut out_dmg = Damage::new(out.framebuffer.desc());
                         for &r in job.damage.rects() {
                             if r.x() >= view_rect.width || r.y() >= view_rect.height {
@@ -1291,8 +1550,51 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
                             );
                         }
                         let _ = out.frame_state.queue_damage(&out_dmg);
+                        if job.commit_seq != 0 {
+                            let mut kept = Vec::with_capacity(out.pending_commits.len() + 1);
+                            for prev in out.pending_commits.drain(..) {
+                                if prev.session == job.session && prev.surface == job.surface {
+                                    superseded.push((prev, out.output_id.0));
+                                } else {
+                                    kept.push(prev);
+                                }
+                            }
+                            kept.push(TrackedCommit {
+                                session: job.session,
+                                surface: job.surface,
+                                commit_seq: job.commit_seq,
+                                trace: job.trace,
+                            });
+                            out.pending_commits = kept;
+                        }
+                        if job.trace != 0 {
+                            out.schedule.mark_input_urgent();
+                        }
                     }
                 }
+            }
+            let now = host.now();
+            for (old, out_id) in superseded {
+                self.core.resolve_commit_discarded(
+                    old.session,
+                    old.surface,
+                    old.commit_seq,
+                    old.trace,
+                    now,
+                    out_id,
+                    None,
+                );
+            }
+            if !placed_on_output && job.commit_seq != 0 {
+                self.core.resolve_commit_discarded(
+                    job.session,
+                    job.surface,
+                    job.commit_seq,
+                    job.trace,
+                    now,
+                    0,
+                    None,
+                );
             }
         } else {
             self.active_copy = Some(job);
@@ -1352,10 +1654,16 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
             if !self.displays.get(out.display_idx).is_some_and(|d| d.held) {
                 continue;
             }
+            let has_in_flight_device =
+                out.frame_state.is_device_commit_pending() || out.in_flight_commit.is_some();
             let ready = out.frame_state.has_in_flight()
                 || (out.frame_state.has_pending_damage()
-                    && !out.frame_state.is_device_commit_pending()
-                    && out.in_flight_commit.is_none()
+                    && !has_in_flight_device
+                    && out.schedule.can_latch_at(
+                        now,
+                        has_in_flight_device,
+                        out.frame_state.has_pending_damage(),
+                    )
                     && find_free_scanout(out).is_some());
             if ready {
                 chosen = Some(idx);
@@ -1380,6 +1688,9 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
             if !out.frame_state.latch(now) {
                 return;
             }
+            out.schedule.clear_input_urgent();
+            let latched_commits = std::mem::take(&mut out.pending_commits);
+            out.compositing_commits.extend(latched_commits);
             if !vblank_supported {
                 out.next_frame_due = out.frame_state.in_flight_deadline();
             }
@@ -1501,13 +1812,26 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
             commit_rects.push(srect);
         }
 
+        let out_id = out.output_id.0;
         if let Some(err) = write_err {
             out.frame_state.complete_device_commit();
             out.next_frame_due = None;
+            let failed_commits = std::mem::take(&mut out.compositing_commits);
             if matches!(err, DeviceError::NotHolder | DeviceError::StaleHandle)
                 && let Some(disp) = self.displays.get_mut(out.display_idx)
             {
                 disp.held = false;
+            }
+            for tc in failed_commits {
+                self.core.resolve_commit_discarded(
+                    tc.session,
+                    tc.surface,
+                    tc.commit_seq,
+                    tc.trace,
+                    now,
+                    out_id,
+                    None,
+                );
             }
             return;
         }
@@ -1519,20 +1843,135 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
                     slot_mut.dirty = Damage::new(fb_desc);
                 }
                 out.in_flight_commit = Some((commit_id, slot_idx));
+                out.schedule.consume_sync_slot(now);
+                let submitted_commits = std::mem::take(&mut out.compositing_commits);
+                out.in_flight_commits = submitted_commits.clone();
                 out.next_scanout_cursor = (slot_idx + 1) % out.scanouts.len().max(1);
                 out.next_frame_due = None;
+                for tc in submitted_commits {
+                    self.core.record_trace(TraceRecord {
+                        point: TracePointKind::CompositeSubmit,
+                        time: now,
+                        trace: tc.trace,
+                        session_id: tc.session.0,
+                        surface_id: tc.surface.get(),
+                        commit_seq: tc.commit_seq,
+                        driver_id: commit_id.0,
+                        output_id: out_id,
+                        focus_gen: 0,
+                        outcome: TraceOutcome::Normal,
+                    });
+                }
             }
             Err(DeviceError::NotHolder | DeviceError::StaleHandle) => {
                 out.frame_state.complete_device_commit();
                 out.next_frame_due = None;
+                let failed_commits = std::mem::take(&mut out.compositing_commits);
                 if let Some(disp) = self.displays.get_mut(out.display_idx) {
                     disp.held = false;
+                }
+                for tc in failed_commits {
+                    self.core.resolve_commit_discarded(
+                        tc.session,
+                        tc.surface,
+                        tc.commit_seq,
+                        tc.trace,
+                        now,
+                        out_id,
+                        None,
+                    );
                 }
             }
             Err(_) => {
                 out.frame_state.complete_device_commit();
                 out.next_frame_due = None;
+                let failed_commits = std::mem::take(&mut out.compositing_commits);
+                for tc in failed_commits {
+                    self.core.resolve_commit_discarded(
+                        tc.session,
+                        tc.surface,
+                        tc.commit_seq,
+                        tc.trace,
+                        now,
+                        out_id,
+                        None,
+                    );
+                }
             }
+        }
+    }
+
+    fn discard_commits_for_surface(
+        &mut self,
+        session: ServerSessionId,
+        surface: ObjectId,
+        now: MonoTime,
+    ) {
+        let mut to_discard = Vec::new();
+        if let Some(job) = self.active_copy.as_ref()
+            && job.session == session
+            && job.surface == surface
+        {
+            let job = self.active_copy.take();
+            if let Some(j) = job {
+                let _ = self.core.finish_latched_copy(j.session, j.buf_key, false);
+                if j.commit_seq != 0 {
+                    to_discard.push((
+                        TrackedCommit {
+                            session: j.session,
+                            surface: j.surface,
+                            commit_seq: j.commit_seq,
+                            trace: j.trace,
+                        },
+                        0_u32,
+                        None,
+                    ));
+                }
+            }
+        }
+        for out in &mut self.outputs {
+            let out_id = out.output_id.0;
+            let in_flight_id = out.in_flight_commit.map(|(cid, _)| cid.0);
+            let mut keep_pending = Vec::with_capacity(out.pending_commits.len());
+            for tc in out.pending_commits.drain(..) {
+                if tc.session == session && tc.surface == surface {
+                    to_discard.push((tc, out_id, None));
+                } else {
+                    keep_pending.push(tc);
+                }
+            }
+            out.pending_commits = keep_pending;
+
+            let mut keep_comp = Vec::with_capacity(out.compositing_commits.len());
+            for tc in out.compositing_commits.drain(..) {
+                if tc.session == session && tc.surface == surface {
+                    to_discard.push((tc, out_id, None));
+                } else {
+                    keep_comp.push(tc);
+                }
+            }
+            out.compositing_commits = keep_comp;
+
+            let mut keep_flight = Vec::with_capacity(out.in_flight_commits.len());
+            for tc in out.in_flight_commits.drain(..) {
+                if tc.session == session && tc.surface == surface {
+                    to_discard.push((tc, out_id, in_flight_id));
+                } else {
+                    keep_flight.push(tc);
+                }
+            }
+            out.in_flight_commits = keep_flight;
+        }
+        for (tc, out_id, commit_id) in to_discard {
+            self.core.resolve_commit_discarded(
+                tc.session,
+                tc.surface,
+                tc.commit_seq,
+                tc.trace,
+                now,
+                out_id,
+                commit_id,
+            );
         }
     }
 

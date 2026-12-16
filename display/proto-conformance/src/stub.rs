@@ -1259,21 +1259,26 @@ impl ServerConformanceV2 for LoopbackServer {
         if self.closed {
             return false;
         }
-        let Some(last_time) = self.frame_credits.get_mut(&credit) else {
+        let Some(&last_time) = self.frame_credits.get(&credit) else {
             return false;
         };
-        if target_time <= *last_time {
+        if target_time <= last_time {
             return false;
         }
-        *last_time = target_time;
-        self.enqueue_ordinary(
+        if !self.enqueue_ordinary(
             credit,
             Event::FrameCredit {
                 target_time,
                 interval_ns,
             },
             None,
-        )
+        ) {
+            return false;
+        }
+        if let Some(slot) = self.frame_credits.get_mut(&credit) {
+            *slot = target_time;
+        }
+        true
     }
 
     fn emit_presentation_presented(
@@ -1283,11 +1288,10 @@ impl ServerConformanceV2 for LoopbackServer {
         time: u64,
         trace: u64,
     ) -> bool {
-        if self.closed || !self.feedbacks.remove(&feedback) {
+        if self.closed || !self.feedbacks.contains(&feedback) {
             return false;
         }
-        self.retired_feedbacks.insert(feedback);
-        self.enqueue_ordinary(
+        if !self.enqueue_ordinary(
             feedback,
             Event::PresentationPresented {
                 commit_seq,
@@ -1295,7 +1299,12 @@ impl ServerConformanceV2 for LoopbackServer {
                 trace,
             },
             None,
-        )
+        ) {
+            return false;
+        }
+        self.feedbacks.remove(&feedback);
+        self.retired_feedbacks.insert(feedback);
+        true
     }
 
     fn emit_presentation_discarded(
@@ -1304,15 +1313,19 @@ impl ServerConformanceV2 for LoopbackServer {
         commit_seq: u64,
         trace: u64,
     ) -> bool {
-        if self.closed || !self.feedbacks.remove(&feedback) {
+        if self.closed || !self.feedbacks.contains(&feedback) {
             return false;
         }
-        self.retired_feedbacks.insert(feedback);
-        self.enqueue_ordinary(
+        if !self.enqueue_ordinary(
             feedback,
             Event::PresentationDiscarded { commit_seq, trace },
             None,
-        )
+        ) {
+            return false;
+        }
+        self.feedbacks.remove(&feedback);
+        self.retired_feedbacks.insert(feedback);
+        true
     }
 
     fn send_key_traced(&mut self, key: KeyEvent, trace: u64) -> bool {
