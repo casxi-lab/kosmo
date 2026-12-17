@@ -11,24 +11,31 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
+use kosmo_compositor::ViewId;
 use kosmo_proto::{
-    C_E, CallError, DamageRectList, Direction, Event, InterfaceId, MAX_FRAME, Message, ObjectId,
-    PROTOCOL_MAJOR, RawDamageRect, ReplyStatus, Request, ServerConfig, SessionRole, ShellEvent,
-    ShellLayer, ShellRequest, ShellStopOutcome, ShellStopScope, ShellSurfaceRole, ShellViewRole,
-    ViolationReason, decode_event, decode_with_interface, encode_message,
+    C_E, CallError, DamageRectList, Direction, Event, InterfaceId, MAX_FRAME, MAX_FRAME_V2,
+    Message, ObjectId, OutputTransform, PROTOCOL_MAJOR, QuotaKind, RawDamageRect, ReplyStatus,
+    Request, ServerConfig, SessionQuotas, SessionRole, ShellEvent, ShellLayer, ShellRequest,
+    ShellStopOutcome, ShellStopScope, ShellSurfaceRole, ShellViewRole, ViolationReason,
+    decode_event, decode_with_interface, encode_message,
 };
-use kosmo_scene::{Layer, OutputKey, Rect};
+use kosmo_scene::{Layer, OutputConfig, OutputKey, Point, Rect, Size};
 use kosmo_server::{
-    Accepted, Call, CommitId, ConnId, CopyFault, CopySource, DeviceEpoch, DeviceError,
-    DisplayCapabilities, DisplayDevice, DisplayEvent, DisplayInfo, DisplayMode, HostPartsMut,
-    InputDevice, InputDeviceInfo, InputEvent, InputKind, LayoutHint, NoopPolicy, OutputId,
-    OutputInfo, PanelPower, PeerId, PixelFormatSet, PolicyDecision, PolicyEvent, PolicyLayer,
+    Accepted, ActivationError, ActivationOutcome, Call, CommitId, ConnId, CopyFault, CopySource,
+    DeviceEpoch, DeviceError, DisplayCapabilities, DisplayDevice, DisplayEvent, DisplayInfo,
+    DisplayMode, HostPartsMut, InputDevice, InputDeviceInfo, InputEvent, InputKind, LayoutHint,
+    MAX_RESERVED_SHELL_EVENTS, NavigationAction, NoopPolicy, OutputId, OutputInfo, PanelPower,
+    PeerId, PixelFormatSet, PolicyDecision, PolicyEvent, PolicyGlobalKey, PolicyLayer,
     PolicyOutputId, PolicyRect, PolicyRole, PolicySessionId, PolicyTable, PolicyViewId, Scanout,
     ScanoutId, ScanoutRect, ServerCore, ServerHost, ServerLoop, ServerLoopConfig, ServerSessionId,
     ServerWaitEnd, SessionTransport, StopError, StopId, StopPort, StopProgress, StopRejected,
     StopReport, StopRequest, StopScope, TransformSet, TransportError, WindowPolicy,
 };
-use kosmo_types::{Epoch, HidUsage, InputRecord, MonoTime, PixelFormat};
+use kosmo_types::{
+    Epoch, FocusGen, HidUsage, InputRecord, KeyAction, KeyEvent, KeyMeaning, ModSet, MonoTime,
+    PixelFormat,
+};
+use kosmo_wm::{FullscreenPolicy, PageLayoutSpec, PageSplit};
 
 fn oid(raw: u32) -> ObjectId {
     ObjectId::new(raw).unwrap()
@@ -1867,4 +1874,5488 @@ fn shell_surface_destroy_surface_cascade_and_manager_rebind_snapshot() {
             ..
         }
     ));
+}
+
+fn establish_version<P: WindowPolicy>(
+    core: &mut ServerCore<P>,
+    sess: ServerSessionId,
+    session_version: u32,
+) -> Event {
+    let hello = encode_req(
+        ObjectId::SESSION,
+        Request::Hello {
+            queued_before: 0,
+            major: PROTOCOL_MAJOR,
+            session_version,
+        },
+    );
+    let step = core.send_request(sess, &hello, 0, 0);
+    assert!(!step.closed);
+    decode_session_evt(&step.reply.expect("Welcome reply"))
+}
+
+fn send_expect_violation<P: WindowPolicy>(
+    core: &mut ServerCore<P>,
+    sess: ServerSessionId,
+    frame: &[u8],
+    expected: ViolationReason,
+    label: &str,
+) {
+    let step = core.send_request(sess, frame, 0, 0);
+    assert!(step.closed, "{label}: session must close on violation");
+    let mut found = None;
+    while let Some(ev_frame) = core.pop_event(sess) {
+        if let Ok((_, Message::Event(Event::Violation { reason, .. }))) =
+            decode_with_interface(&ev_frame, InterfaceId::Session, 2, Direction::Event)
+        {
+            found = Some(reason);
+        }
+    }
+    assert_eq!(
+        found,
+        Some(expected),
+        "{label}: expected Violation({expected:?}), got {found:?}"
+    );
+}
+
+fn raw_wire_frame(object: u32, opcode: u16, words: &[u32]) -> Vec<u8> {
+    let total_len = 8 + words.len() * 4;
+    let mut out = Vec::with_capacity(total_len);
+    out.extend_from_slice(&object.to_le_bytes());
+    out.extend_from_slice(&opcode.to_le_bytes());
+    out.extend_from_slice(&u16::try_from(total_len).unwrap().to_le_bytes());
+    for &w in words {
+        out.extend_from_slice(&w.to_le_bytes());
+    }
+    out
+}
+
+fn v2_server_with_reserved(
+    reserved_h: u32,
+) -> (
+    ServerCore<FullscreenPolicy>,
+    ServerSessionId,
+    ServerSessionId,
+    ServerSessionId,
+) {
+    let mut cfg = ServerConfig::v0_v2(Epoch::new(1));
+    cfg.output_width = 800;
+    cfg.output_height = 480;
+    let pt = PolicyTable::new(cfg.quotas)
+        .with_peer(PeerId(1), SessionRole::APPLICATION, None)
+        .with_peer(PeerId(2), SessionRole::APPLICATION, None)
+        .with_peer(PeerId(3), SessionRole::SHELL, None);
+    let out_cfg = if reserved_h > 0 {
+        OutputConfig::new(Size::new(800, 480), Some(Rect::new(0, 0, 800, reserved_h)))
+    } else {
+        OutputConfig::unreserved(Size::new(800, 480))
+    };
+    let policy = FullscreenPolicy::new(800, 480).with_trusted_reserved_height(reserved_h);
+    let mut core =
+        ServerCore::new_with_output_configs(cfg, &[out_cfg], 8, &[], pt, policy).unwrap();
+    let app1 = core.open_session(PeerId(1)).unwrap();
+    let app2 = core.open_session(PeerId(2)).unwrap();
+    let shell = core.open_session(PeerId(3)).unwrap();
+    let _ = establish_version(&mut core, app1, 2);
+    let _ = establish_version(&mut core, app2, 2);
+    let _ = establish_version(&mut core, shell, 2);
+    (core, app1, app2, shell)
+}
+
+#[test]
+fn shell_v2_visibility_toggle_hides_and_restores() {
+    let (mut core, app1, _app2, shell) = v2_server_with_reserved(24);
+    send_call_ok(
+        &mut core,
+        app1,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(2),
+            version: 2,
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        app1,
+        ObjectId::SESSION,
+        Request::CreateAppView {
+            queued_before: 0,
+            new_id: oid(3),
+            version: 2,
+            surface: oid(2),
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        shell,
+        ObjectId::SESSION,
+        Request::Bind {
+            queued_before: 0,
+            interface: InterfaceId::ShellManager.number(),
+            version: 2,
+            new_id: oid(2),
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        shell,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(3),
+            version: 2,
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(2),
+        Request::Shell(ShellRequest::CreateShellSurface {
+            queued_before: 0,
+            new_id: oid(4),
+            version: 2,
+            surface: oid(3),
+            role: ShellSurfaceRole::Overlay,
+        }),
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(4),
+        Request::Shell(ShellRequest::SetPlacementV2 {
+            queued_before: 0,
+            layer: ShellLayer::Overlay,
+            x: 100,
+            y: 40,
+            width: 200,
+            height: 120,
+            output_id: 0,
+        }),
+        0,
+        0,
+    );
+    let _ = core.take_scene_dirty_outputs();
+    let overlay_vk = kosmo_scene::ViewKey::new(2);
+    let app_vk = kosmo_scene::ViewKey::new(1);
+    assert_eq!(core.scene().is_visible(overlay_vk), Some(true));
+    assert_eq!(
+        core.scene()
+            .hit_test(OutputKey::new(0), Point::new(150, 80)),
+        Some(overlay_vk)
+    );
+
+    // Hide overlay: removed from scene & hit tests, placement and stacking slot preserved, output dirtied.
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(4),
+        Request::Shell(ShellRequest::SetVisible {
+            queued_before: 0,
+            visible: false,
+        }),
+        0,
+        0,
+    );
+    assert_eq!(core.scene().is_visible(overlay_vk), Some(false));
+    assert!(core.scene().view(overlay_vk).unwrap().placement.is_some());
+    assert_eq!(
+        core.scene()
+            .stacking_order(OutputKey::new(0), Layer::Overlay),
+        Some(&[overlay_vk][..])
+    );
+    assert!(
+        !core
+            .scene()
+            .scene(OutputKey::new(0))
+            .any(|p| p.view == overlay_vk)
+    );
+    assert_eq!(
+        core.scene()
+            .hit_test(OutputKey::new(0), Point::new(150, 80)),
+        Some(app_vk)
+    );
+    assert!(core.take_scene_dirty_outputs().contains(&OutputKey::new(0)));
+
+    // Restore visibility: returns to scene & hit test without re-placing.
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(4),
+        Request::Shell(ShellRequest::SetVisible {
+            queued_before: 0,
+            visible: true,
+        }),
+        0,
+        0,
+    );
+    assert_eq!(core.scene().is_visible(overlay_vk), Some(true));
+    assert!(
+        core.scene()
+            .scene(OutputKey::new(0))
+            .any(|p| p.view == overlay_vk)
+    );
+    assert_eq!(
+        core.scene()
+            .hit_test(OutputKey::new(0), Point::new(150, 80)),
+        Some(overlay_vk)
+    );
+    assert!(core.take_scene_dirty_outputs().contains(&OutputKey::new(0)));
+}
+
+#[test]
+fn shell_v2_visibility_negatives() {
+    // 1. ShellSurface v1 sending SetVisible -> UnknownOperation + close.
+    let (mut core, _app1, _app2, shell) = v2_server_with_reserved(0);
+    send_call_ok(
+        &mut core,
+        shell,
+        ObjectId::SESSION,
+        Request::Bind {
+            queued_before: 0,
+            interface: InterfaceId::ShellManager.number(),
+            version: 2,
+            new_id: oid(2),
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        shell,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(3),
+            version: 2,
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(2),
+        Request::Shell(ShellRequest::CreateShellSurface {
+            queued_before: 0,
+            new_id: oid(4),
+            version: 1,
+            surface: oid(3),
+            role: ShellSurfaceRole::StatusBar,
+        }),
+        0,
+        0,
+    );
+    let set_vis_v1 = encode_req(
+        oid(4),
+        Request::Shell(ShellRequest::SetVisible {
+            queued_before: 0,
+            visible: false,
+        }),
+    );
+    send_expect_violation(
+        &mut core,
+        shell,
+        &set_vis_v1,
+        ViolationReason::UnknownOperation,
+        "SetVisible on ShellSurface v1",
+    );
+
+    // 2. Non-shell target (Surface / Buffer) -> protocol violation + close;
+    //    wrong object kind argument to CreateShellSurface -> WrongKind;
+    //    destroyed ShellSurface -> UnknownObject.
+    let (mut core2, _a1, _a2, shell2) = v2_server_with_reserved(0);
+    send_call_ok(
+        &mut core2,
+        shell2,
+        ObjectId::SESSION,
+        Request::Bind {
+            queued_before: 0,
+            interface: InterfaceId::ShellManager.number(),
+            version: 2,
+            new_id: oid(2),
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core2,
+        shell2,
+        ObjectId::SESSION,
+        Request::CreateBuffer {
+            queued_before: 0,
+            new_id: oid(3),
+            version: 1,
+            width: 8,
+            height: 8,
+            stride: 32,
+            format: PixelFormat::Rgba8Premul,
+        },
+        1,
+        256,
+    );
+    let set_vis_on_buf = encode_req(
+        oid(3),
+        Request::Shell(ShellRequest::SetVisible {
+            queued_before: 0,
+            visible: false,
+        }),
+    );
+    send_expect_violation(
+        &mut core2,
+        shell2,
+        &set_vis_on_buf,
+        ViolationReason::UnknownOperation,
+        "SetVisible sent to Buffer object",
+    );
+
+    let (mut core2b, _a1b, _a2b, shell2b) = v2_server_with_reserved(0);
+    send_call_ok(
+        &mut core2b,
+        shell2b,
+        ObjectId::SESSION,
+        Request::Bind {
+            queued_before: 0,
+            interface: InterfaceId::ShellManager.number(),
+            version: 2,
+            new_id: oid(2),
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core2b,
+        shell2b,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(3),
+            version: 2,
+        },
+        0,
+        0,
+    );
+    // Surface has opcode 3 (CommitV2) with incompatible payload -> protocol violation + close.
+    let set_vis_on_surf = encode_req(
+        oid(3),
+        Request::Shell(ShellRequest::SetVisible {
+            queued_before: 0,
+            visible: false,
+        }),
+    );
+    send_expect_violation(
+        &mut core2b,
+        shell2b,
+        &set_vis_on_surf,
+        ViolationReason::OutOfRange,
+        "SetVisible wire frame sent to Surface object",
+    );
+
+    let (mut core2c, _a1c, _a2c, shell2c) = v2_server_with_reserved(0);
+    send_call_ok(
+        &mut core2c,
+        shell2c,
+        ObjectId::SESSION,
+        Request::Bind {
+            queued_before: 0,
+            interface: InterfaceId::ShellManager.number(),
+            version: 2,
+            new_id: oid(2),
+        },
+        0,
+        0,
+    );
+    let wrong_surface_arg = encode_req(
+        oid(2),
+        Request::Shell(ShellRequest::CreateShellSurface {
+            queued_before: 0,
+            new_id: oid(3),
+            version: 2,
+            surface: oid(2),
+            role: ShellSurfaceRole::Overlay,
+        }),
+    );
+    send_expect_violation(
+        &mut core2c,
+        shell2c,
+        &wrong_surface_arg,
+        ViolationReason::WrongKind,
+        "CreateShellSurface with ShellManager as surface argument",
+    );
+
+    let (mut core3, app3, _a2, shell3) = v2_server_with_reserved(0);
+    send_call_ok(
+        &mut core3,
+        app3,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(2),
+            version: 2,
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core3,
+        app3,
+        ObjectId::SESSION,
+        Request::CreateAppView {
+            queued_before: 0,
+            new_id: oid(3),
+            version: 2,
+            surface: oid(2),
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core3,
+        shell3,
+        ObjectId::SESSION,
+        Request::Bind {
+            queued_before: 0,
+            interface: InterfaceId::ShellManager.number(),
+            version: 2,
+            new_id: oid(2),
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core3,
+        shell3,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(3),
+            version: 2,
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core3,
+        shell3,
+        oid(2),
+        Request::Shell(ShellRequest::CreateShellSurface {
+            queued_before: 0,
+            new_id: oid(4),
+            version: 2,
+            surface: oid(3),
+            role: ShellSurfaceRole::Overlay,
+        }),
+        0,
+        0,
+    );
+    // Focus shell overlay, then hide it -> focus returns to app3 and hidden shell cannot be re-focused.
+    send_call_ok(
+        &mut core3,
+        shell3,
+        oid(2),
+        Request::Shell(ShellRequest::FocusView {
+            queued_before: 0,
+            view_id: 2,
+        }),
+        0,
+        0,
+    );
+    assert_eq!(core3.focus_holder(), Some(kosmo_focus::ViewKey::new(2)));
+    send_call_ok(
+        &mut core3,
+        shell3,
+        oid(4),
+        Request::Shell(ShellRequest::SetVisible {
+            queued_before: 0,
+            visible: false,
+        }),
+        0,
+        0,
+    );
+    assert_eq!(core3.focus_holder(), Some(kosmo_focus::ViewKey::new(1)));
+    send_call_err(
+        &mut core3,
+        shell3,
+        oid(2),
+        Request::Shell(ShellRequest::FocusView {
+            queued_before: 0,
+            view_id: 2,
+        }),
+        0,
+        0,
+        CallError::InvalidArgument,
+        0,
+    );
+    // Destroy ShellSurface then send SetVisible -> UnknownObject.
+    send_queued(
+        &mut core3,
+        shell3,
+        oid(4),
+        Request::Shell(ShellRequest::DestroySurface),
+    );
+    let set_vis_dead = encode_req(
+        oid(4),
+        Request::Shell(ShellRequest::SetVisible {
+            queued_before: 1,
+            visible: true,
+        }),
+    );
+    send_expect_violation(
+        &mut core3,
+        shell3,
+        &set_vis_dead,
+        ViolationReason::UnknownObject,
+        "SetVisible on destroyed ShellSurface",
+    );
+}
+
+#[test]
+fn shell_v2_layer_placement_and_switch() {
+    let (mut core, _app1, _app2, shell) = v2_server_with_reserved(24);
+    send_call_ok(
+        &mut core,
+        shell,
+        ObjectId::SESSION,
+        Request::Bind {
+            queued_before: 0,
+            interface: InterfaceId::ShellManager.number(),
+            version: 2,
+            new_id: oid(2),
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        shell,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(3),
+            version: 2,
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(2),
+        Request::Shell(ShellRequest::CreateShellSurface {
+            queued_before: 0,
+            new_id: oid(4),
+            version: 2,
+            surface: oid(3),
+            role: ShellSurfaceRole::Overlay,
+        }),
+        0,
+        0,
+    );
+    let _ = drain_decoded_events(&mut core, shell);
+
+    // Overlay private copy starts fully transparent ([0, 0, 0, 0]).
+    let ov_copy = core
+        .private_copies()
+        .get(kosmo_compositor::ViewId::new(1))
+        .expect("overlay private copy");
+    assert_eq!(&ov_copy.bytes()[..4], &[0, 0, 0, 0]);
+
+    let vk = kosmo_scene::ViewKey::new(1);
+    for (shell_layer, scene_layer, y, h) in [
+        (ShellLayer::Background, Layer::Background, 24_u32, 456_u32),
+        (ShellLayer::Shell, Layer::Shell, 24_u32, 32_u32),
+        (ShellLayer::Overlay, Layer::Overlay, 60_u32, 100_u32),
+    ] {
+        let _ = core.take_scene_dirty_outputs();
+        send_call_ok(
+            &mut core,
+            shell,
+            oid(4),
+            Request::Shell(ShellRequest::SetPlacementV2 {
+                queued_before: 0,
+                layer: shell_layer,
+                x: 0,
+                y,
+                width: 800,
+                height: h,
+                output_id: 0,
+            }),
+            0,
+            0,
+        );
+        let placed = core.scene().view(vk).unwrap().placement.unwrap();
+        assert_eq!(placed.layer, scene_layer);
+        assert_eq!(placed.rect, Rect::new(0, y, 800, h));
+        assert!(core.take_scene_dirty_outputs().contains(&OutputKey::new(0)));
+        let evts = drain_decoded_events(&mut core, shell);
+        assert_eq!(
+            evts,
+            vec![(
+                oid(4),
+                Event::Shell(ShellEvent::Configure {
+                    width: 800,
+                    height: h,
+                })
+            )]
+        );
+    }
+
+    // Switch layers in-place using SetLayer across Background -> Shell -> Overlay.
+    for (shell_layer, scene_layer) in [
+        (ShellLayer::Background, Layer::Background),
+        (ShellLayer::Shell, Layer::Shell),
+        (ShellLayer::Overlay, Layer::Overlay),
+    ] {
+        let _ = core.take_scene_dirty_outputs();
+        send_call_ok(
+            &mut core,
+            shell,
+            oid(4),
+            Request::Shell(ShellRequest::SetLayer {
+                queued_before: 0,
+                layer: shell_layer,
+            }),
+            0,
+            0,
+        );
+        assert_eq!(
+            core.scene().view(vk).unwrap().placement.unwrap().layer,
+            scene_layer
+        );
+        assert!(core.take_scene_dirty_outputs().contains(&OutputKey::new(0)));
+    }
+
+    // Logical output requests from shell v2 return CallError::Unsupported without closing session.
+    send_call_err(
+        &mut core,
+        shell,
+        oid(2),
+        Request::Shell(ShellRequest::AddLogicalOutput {
+            queued_before: 0,
+            x: 800,
+            y: 0,
+            width: 800,
+            height: 480,
+            transform: OutputTransform::Normal,
+            scale_num: 1,
+            scale_den: 1,
+        }),
+        0,
+        0,
+        CallError::Unsupported,
+        u32::from(InterfaceId::ShellManager.number()),
+    );
+    send_call_err(
+        &mut core,
+        shell,
+        oid(2),
+        Request::Shell(ShellRequest::RemoveLogicalOutput {
+            queued_before: 0,
+            output_id: 1,
+        }),
+        0,
+        0,
+        CallError::Unsupported,
+        u32::from(InterfaceId::ShellManager.number()),
+    );
+    assert!(!core.session_is_closed(shell));
+}
+
+#[test]
+fn shell_v2_layer_and_placement_negatives() {
+    let mut cfg = ServerConfig::v0_v2(Epoch::new(1));
+    cfg.output_width = 800;
+    cfg.output_height = 480;
+    let pt = PolicyTable::new(cfg.quotas).with_peer(PeerId(3), SessionRole::SHELL, None);
+    let out_cfg = OutputConfig::new(Size::new(800, 480), Some(Rect::new(0, 0, 800, 24)));
+    // Use NoopPolicy so newly created ShellSurface starts unplaced for SetLayer-unplaced check.
+    let mut core =
+        ServerCore::new_with_output_configs(cfg, &[out_cfg], 4, &[], pt, NoopPolicy).unwrap();
+    let shell = core.open_session(PeerId(3)).unwrap();
+    let _ = establish_version(&mut core, shell, 2);
+    send_call_ok(
+        &mut core,
+        shell,
+        ObjectId::SESSION,
+        Request::Bind {
+            queued_before: 0,
+            interface: InterfaceId::ShellManager.number(),
+            version: 2,
+            new_id: oid(2),
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        shell,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(3),
+            version: 2,
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(2),
+        Request::Shell(ShellRequest::CreateShellSurface {
+            queued_before: 0,
+            new_id: oid(4),
+            version: 2,
+            surface: oid(3),
+            role: ShellSurfaceRole::Overlay,
+        }),
+        0,
+        0,
+    );
+
+    // Unplaced SetLayer returns InvalidArgument without closing session.
+    send_call_err(
+        &mut core,
+        shell,
+        oid(4),
+        Request::Shell(ShellRequest::SetLayer {
+            queued_before: 0,
+            layer: ShellLayer::Overlay,
+        }),
+        0,
+        0,
+        CallError::InvalidArgument,
+        0,
+    );
+
+    // Place cleanly first.
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(4),
+        Request::Shell(ShellRequest::SetPlacementV2 {
+            queued_before: 0,
+            layer: ShellLayer::Overlay,
+            x: 0,
+            y: 24,
+            width: 800,
+            height: 40,
+            output_id: 0,
+        }),
+        0,
+        0,
+    );
+
+    // Application and Trusted denied on both SetPlacementV2 and SetLayer.
+    for forbidden in [ShellLayer::Application, ShellLayer::Trusted] {
+        send_call_err(
+            &mut core,
+            shell,
+            oid(4),
+            Request::Shell(ShellRequest::SetPlacementV2 {
+                queued_before: 0,
+                layer: forbidden,
+                x: 0,
+                y: 24,
+                width: 800,
+                height: 40,
+                output_id: 0,
+            }),
+            0,
+            0,
+            CallError::PermissionDenied,
+            u32::from(InterfaceId::ShellSurface.number()),
+        );
+        send_call_err(
+            &mut core,
+            shell,
+            oid(4),
+            Request::Shell(ShellRequest::SetLayer {
+                queued_before: 0,
+                layer: forbidden,
+            }),
+            0,
+            0,
+            CallError::PermissionDenied,
+            u32::from(InterfaceId::ShellSurface.number()),
+        );
+    }
+
+    // Reserved area overlap and unknown output_id rejected with InvalidArgument.
+    send_call_err(
+        &mut core,
+        shell,
+        oid(4),
+        Request::Shell(ShellRequest::SetPlacementV2 {
+            queued_before: 0,
+            layer: ShellLayer::Overlay,
+            x: 0,
+            y: 0,
+            width: 800,
+            height: 40,
+            output_id: 0,
+        }),
+        0,
+        0,
+        CallError::InvalidArgument,
+        0,
+    );
+    send_call_err(
+        &mut core,
+        shell,
+        oid(4),
+        Request::Shell(ShellRequest::SetPlacementV2 {
+            queued_before: 0,
+            layer: ShellLayer::Overlay,
+            x: 0,
+            y: 24,
+            width: 800,
+            height: 40,
+            output_id: 7,
+        }),
+        0,
+        0,
+        CallError::InvalidArgument,
+        0,
+    );
+
+    // ShellSurface v1 still rejects Overlay / Background with PermissionDenied.
+    send_call_ok(
+        &mut core,
+        shell,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(5),
+            version: 2,
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(2),
+        Request::Shell(ShellRequest::CreateShellSurface {
+            queued_before: 0,
+            new_id: oid(6),
+            version: 1,
+            surface: oid(5),
+            role: ShellSurfaceRole::StatusBar,
+        }),
+        0,
+        0,
+    );
+    for denied_v1 in [ShellLayer::Overlay, ShellLayer::Background] {
+        send_call_err(
+            &mut core,
+            shell,
+            oid(6),
+            Request::Shell(ShellRequest::SetPlacement {
+                queued_before: 0,
+                layer: denied_v1,
+                x: 0,
+                y: 24,
+                width: 800,
+                height: 24,
+            }),
+            0,
+            0,
+            CallError::PermissionDenied,
+            u32::from(InterfaceId::ShellSurface.number()),
+        );
+    }
+    assert!(!core.session_is_closed(shell));
+}
+
+#[test]
+fn shell_v2_focus_view_transfers_focus() {
+    let (mut core, app1, app2, shell) = v2_server_with_reserved(0);
+    for sess in [app1, app2] {
+        send_call_ok(
+            &mut core,
+            sess,
+            ObjectId::SESSION,
+            Request::Bind {
+                queued_before: 0,
+                interface: InterfaceId::Seat.number(),
+                version: 2,
+                new_id: oid(2),
+            },
+            0,
+            0,
+        );
+        send_call_ok(
+            &mut core,
+            sess,
+            oid(2),
+            Request::SeatGetKeyboard {
+                queued_before: 0,
+                new_id: oid(3),
+                version: 2,
+            },
+            0,
+            0,
+        );
+        send_call_ok(
+            &mut core,
+            sess,
+            ObjectId::SESSION,
+            Request::CreateSurface {
+                queued_before: 0,
+                new_id: oid(4),
+                version: 2,
+            },
+            0,
+            0,
+        );
+        send_call_ok(
+            &mut core,
+            sess,
+            ObjectId::SESSION,
+            Request::CreateAppView {
+                queued_before: 0,
+                new_id: oid(5),
+                version: 2,
+                surface: oid(4),
+            },
+            0,
+            0,
+        );
+    }
+    send_call_ok(
+        &mut core,
+        shell,
+        ObjectId::SESSION,
+        Request::Bind {
+            queued_before: 0,
+            interface: InterfaceId::ShellManager.number(),
+            version: 2,
+            new_id: oid(2),
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        shell,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(3),
+            version: 2,
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(2),
+        Request::Shell(ShellRequest::CreateShellSurface {
+            queued_before: 0,
+            new_id: oid(4),
+            version: 2,
+            surface: oid(3),
+            role: ShellSurfaceRole::Overlay,
+        }),
+        0,
+        0,
+    );
+    let _ = drain_decoded_events(&mut core, app1);
+    let _ = drain_decoded_events(&mut core, app2);
+    let _ = drain_decoded_events(&mut core, shell);
+
+    // Hold a key on currently focused app2 (view 2) before shell transfers focus to app1 (view 1).
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(2)));
+    let press_a = KeyEvent {
+        usage: HidUsage::new(0x07, 0x04),
+        meaning: KeyMeaning::Char('a'),
+        mods: ModSet::EMPTY,
+        action: KeyAction::Press,
+        time: MonoTime::from_nanos(10_000),
+        synthetic: false,
+    };
+    core.send_key(press_a);
+    let _ = drain_decoded_events(&mut core, app2);
+
+    let gen_before = core.focus_generation().get();
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(2),
+        Request::Shell(ShellRequest::FocusView {
+            queued_before: 0,
+            view_id: 1,
+        }),
+        0,
+        0,
+    );
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(1)));
+    assert!(core.focus_generation().get() > gen_before);
+    assert_eq!(
+        core.focus().foreground(),
+        Some(kosmo_focus::SessionKey::new(app1.0))
+    );
+
+    let app2_evts = drain_decoded_events(&mut core, app2);
+    assert!(app2_evts.iter().any(|(_, e)| matches!(
+        e,
+        Event::KeyboardKeyV2 {
+            event: KeyEvent {
+                action: KeyAction::Release,
+                synthetic: true,
+                ..
+            },
+            ..
+        }
+    )));
+    assert!(
+        app2_evts
+            .iter()
+            .any(|(_, e)| matches!(e, Event::KeyboardLeave { .. }))
+    );
+
+    let app1_evts = drain_decoded_events(&mut core, app1);
+    assert!(
+        app1_evts
+            .iter()
+            .any(|(_, e)| matches!(e, Event::KeyboardEnter { .. }))
+    );
+
+    let shell_evts = drain_decoded_events(&mut core, shell);
+    assert!(shell_evts.iter().any(|(_, e)| matches!(
+        e,
+        Event::Shell(ShellEvent::ActiveViewChanged {
+            view_id: 1,
+            session_id,
+            ..
+        }) if *session_id == app1.0
+    )));
+
+    // Shell can also transfer focus to its own visible Overlay (view 3) without overwriting foreground app.
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(2),
+        Request::Shell(ShellRequest::FocusView {
+            queued_before: 0,
+            view_id: 3,
+        }),
+        0,
+        0,
+    );
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(3)));
+    assert_eq!(
+        core.focus().foreground(),
+        Some(kosmo_focus::SessionKey::new(app1.0))
+    );
+
+    // ServerCore activation token wiring: focus back to app1, issue token for app2, consume fresh vs stale.
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(2),
+        Request::Shell(ShellRequest::FocusView {
+            queued_before: 0,
+            view_id: 1,
+        }),
+        0,
+        0,
+    );
+    let tok = core
+        .issue_activation_token(app1, 2, MonoTime::from_nanos(20_000))
+        .expect("focused app1 issues activation token for view 2");
+    let stale_tok = core
+        .issue_activation_token(app1, 2, MonoTime::from_nanos(20_000))
+        .expect("second token for stale check");
+    assert_eq!(
+        core.consume_activation_token(tok, 2, MonoTime::from_nanos(30_000)),
+        ActivationOutcome::FocusGranted {
+            target_view: 2,
+            target_session: app2,
+        }
+    );
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(2)));
+    assert_eq!(
+        core.consume_activation_token(stale_tok, 2, MonoTime::from_nanos(35_000)),
+        ActivationOutcome::HighlightOnly(ActivationError::StaleGeneration)
+    );
+
+    // ServerCore activation TTL expiry + explicit revocation checks.
+    core.set_activation_ttl_ns(500);
+    let exp_tok = core
+        .issue_activation_token(app2, 1, MonoTime::from_nanos(40_000))
+        .expect("focused app2 issues short-TTL token");
+    assert_eq!(core.activation_tracker().live_count(), 1);
+    assert_eq!(
+        core.consume_activation_token(exp_tok, 1, MonoTime::from_nanos(40_501)),
+        ActivationOutcome::HighlightOnly(ActivationError::Expired)
+    );
+    assert_eq!(core.activation_tracker().live_count(), 0);
+    let rev_tok = core
+        .issue_activation_token(app2, 1, MonoTime::from_nanos(50_000))
+        .expect("focused app2 issues revocable token");
+    assert!(core.revoke_activation_token(rev_tok));
+    assert!(!core.revoke_activation_token(rev_tok));
+    assert_eq!(
+        core.consume_activation_token(rev_tok, 1, MonoTime::from_nanos(50_100)),
+        ActivationOutcome::HighlightOnly(ActivationError::AlreadyUsed)
+    );
+
+    // Demoting a focused shell overlay to Background or closing the shell session restores focus to app2.
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(2),
+        Request::Shell(ShellRequest::FocusView {
+            queued_before: 0,
+            view_id: 3,
+        }),
+        0,
+        0,
+    );
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(3)));
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(4),
+        Request::Shell(ShellRequest::SetLayer {
+            queued_before: 0,
+            layer: ShellLayer::Background,
+        }),
+        0,
+        0,
+    );
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(2)));
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(4),
+        Request::Shell(ShellRequest::SetLayer {
+            queued_before: 0,
+            layer: ShellLayer::Overlay,
+        }),
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(2),
+        Request::Shell(ShellRequest::FocusView {
+            queued_before: 0,
+            view_id: 3,
+        }),
+        0,
+        0,
+    );
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(3)));
+    core.close_session(shell);
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(2)));
+    assert!(!core.session_is_closed(app1));
+    assert!(!core.session_is_closed(app2));
+}
+
+#[test]
+fn shell_v2_focus_view_negatives() {
+    let (mut core, app1, _app2, shell) = v2_server_with_reserved(0);
+    send_call_ok(
+        &mut core,
+        app1,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(2),
+            version: 2,
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        app1,
+        ObjectId::SESSION,
+        Request::CreateAppView {
+            queued_before: 0,
+            new_id: oid(3),
+            version: 2,
+            surface: oid(2),
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        shell,
+        ObjectId::SESSION,
+        Request::Bind {
+            queued_before: 0,
+            interface: InterfaceId::ShellManager.number(),
+            version: 2,
+            new_id: oid(2),
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        shell,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(3),
+            version: 2,
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(2),
+        Request::Shell(ShellRequest::CreateShellSurface {
+            queued_before: 0,
+            new_id: oid(4),
+            version: 2,
+            surface: oid(3),
+            role: ShellSurfaceRole::Overlay,
+        }),
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(4),
+        Request::Shell(ShellRequest::SetVisible {
+            queued_before: 0,
+            visible: false,
+        }),
+        0,
+        0,
+    );
+
+    // Unknown view and hidden shell view -> InvalidArgument without closing session.
+    send_call_err(
+        &mut core,
+        shell,
+        oid(2),
+        Request::Shell(ShellRequest::FocusView {
+            queued_before: 0,
+            view_id: 9999,
+        }),
+        0,
+        0,
+        CallError::InvalidArgument,
+        0,
+    );
+    send_call_err(
+        &mut core,
+        shell,
+        oid(2),
+        Request::Shell(ShellRequest::FocusView {
+            queued_before: 0,
+            view_id: 2,
+        }),
+        0,
+        0,
+        CallError::InvalidArgument,
+        0,
+    );
+
+    // Background-role shell surface and Overlay demoted to Background layer cannot receive focus.
+    send_call_ok(
+        &mut core,
+        shell,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(5),
+            version: 2,
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(2),
+        Request::Shell(ShellRequest::CreateShellSurface {
+            queued_before: 0,
+            new_id: oid(6),
+            version: 2,
+            surface: oid(5),
+            role: ShellSurfaceRole::Background,
+        }),
+        0,
+        0,
+    );
+    send_call_err(
+        &mut core,
+        shell,
+        oid(2),
+        Request::Shell(ShellRequest::FocusView {
+            queued_before: 0,
+            view_id: 3,
+        }),
+        0,
+        0,
+        CallError::InvalidArgument,
+        0,
+    );
+
+    // Stale FocusGen rejected directly by kosmo_focus::Input::ShellFocusTransfer.
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(4),
+        Request::Shell(ShellRequest::SetVisible {
+            queued_before: 0,
+            visible: true,
+        }),
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(4),
+        Request::Shell(ShellRequest::SetLayer {
+            queued_before: 0,
+            layer: ShellLayer::Background,
+        }),
+        0,
+        0,
+    );
+    send_call_err(
+        &mut core,
+        shell,
+        oid(2),
+        Request::Shell(ShellRequest::FocusView {
+            queued_before: 0,
+            view_id: 2,
+        }),
+        0,
+        0,
+        CallError::InvalidArgument,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(4),
+        Request::Shell(ShellRequest::SetLayer {
+            queued_before: 0,
+            layer: ShellLayer::Overlay,
+        }),
+        0,
+        0,
+    );
+    let stale_gen = FocusGen::new(core.focus_generation().get().saturating_sub(1));
+    assert_eq!(
+        core.transfer_focus_from_shell(2, stale_gen),
+        Err(kosmo_focus::Rejection::GenerationNotCurrent)
+    );
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(1)));
+
+    // view_id == 0 triggers OutOfRange violation and closes session.
+    let zero_view = raw_wire_frame(oid(2).get(), 4, &[0, 0, 0, 0]);
+    send_expect_violation(
+        &mut core,
+        shell,
+        &zero_view,
+        ViolationReason::OutOfRange,
+        "FocusView view_id == 0",
+    );
+
+    // v1 ShellManager sending FocusView triggers UnknownOperation violation.
+    let (mut core_v1, _a1, _a2, shell_v1) = v2_server_with_reserved(0);
+    send_call_ok(
+        &mut core_v1,
+        shell_v1,
+        ObjectId::SESSION,
+        Request::Bind {
+            queued_before: 0,
+            interface: InterfaceId::ShellManager.number(),
+            version: 1,
+            new_id: oid(2),
+        },
+        0,
+        0,
+    );
+    let focus_on_v1 = encode_req(
+        oid(2),
+        Request::Shell(ShellRequest::FocusView {
+            queued_before: 0,
+            view_id: 1,
+        }),
+    );
+    send_expect_violation(
+        &mut core_v1,
+        shell_v1,
+        &focus_on_v1,
+        ViolationReason::UnknownOperation,
+        "FocusView on ShellManager v1",
+    );
+}
+
+#[test]
+fn shell_v2_reports_lifecycle_dialog_and_overflow() {
+    let (mut core, app1, _app2, shell) = v2_server_with_reserved(0);
+    core.set_view_unresponsive_timeout_ns(1_000_000);
+    send_call_ok(
+        &mut core,
+        shell,
+        ObjectId::SESSION,
+        Request::Bind {
+            queued_before: 0,
+            interface: InterfaceId::ShellManager.number(),
+            version: 2,
+            new_id: oid(2),
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        app1,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(2),
+            version: 2,
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        app1,
+        ObjectId::SESSION,
+        Request::CreateAppView {
+            queued_before: 0,
+            new_id: oid(3),
+            version: 2,
+            surface: oid(2),
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        app1,
+        ObjectId::SESSION,
+        Request::CreateBuffer {
+            queued_before: 0,
+            new_id: oid(4),
+            version: 1,
+            width: 8,
+            height: 8,
+            stride: 32,
+            format: PixelFormat::Rgba8Premul,
+        },
+        1,
+        256,
+    );
+    send_call_ok(
+        &mut core,
+        shell,
+        ObjectId::SESSION,
+        Request::Bind {
+            queued_before: 0,
+            interface: InterfaceId::Seat.number(),
+            version: 1,
+            new_id: oid(3),
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(3),
+        Request::SeatGetKeyboard {
+            queued_before: 0,
+            new_id: oid(4),
+            version: 1,
+        },
+        0,
+        0,
+    );
+    let _ = drain_decoded_events(&mut core, shell);
+
+    // Fill shell ordinary queue (C_E = 64), acknowledge one ping so the pending-ping cap
+    // does not short-circuit before `enqueue_ordinary`, then push the 65th ping to enter
+    // true outbound ordinary-queue overflow before triggering all 4 v2 shell reports.
+    for _ in 0..C_E {
+        assert!(core.send_ping(shell));
+    }
+    send_queued(
+        &mut core,
+        shell,
+        ObjectId::SESSION,
+        Request::Pong { serial: 1 },
+    );
+    assert!(!core.send_ping(shell));
+    assert!(core.is_session_in_overflow(shell));
+
+    // 1. ViewReady on first latched commit.
+    send_queued(
+        &mut core,
+        app1,
+        oid(2),
+        Request::SurfaceCommitV2 {
+            seq: 1,
+            buffer: oid(4),
+            damage: DamageRectList::new(),
+            trace: 0,
+        },
+    );
+    assert!(core.latch_and_complete(app1, oid(2)));
+
+    // 2. ViewUnresponsive on timed ping timeout.
+    assert!(core.send_ping_at(app1, MonoTime::from_nanos(100_000)));
+    let app_evts = drain_decoded_events(&mut core, app1);
+    let ping_serial = app_evts
+        .iter()
+        .find_map(|(_, e)| match *e {
+            Event::Ping { serial } => Some(serial),
+            _ => None,
+        })
+        .expect("app Ping serial");
+    assert_eq!(
+        core.refresh_view_liveness(MonoTime::from_nanos(2_000_000)),
+        1
+    );
+
+    // 3. ViewRecovered on valid Pong.
+    send_queued(
+        &mut core,
+        app1,
+        ObjectId::SESSION,
+        Request::Pong {
+            serial: ping_serial,
+        },
+    );
+
+    // 4. AppDialogRequested on CreateDialog (queued_before = 2: Commit + Pong).
+    send_call_ok(
+        &mut core,
+        app1,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 2,
+            new_id: oid(5),
+            version: 2,
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        app1,
+        ObjectId::SESSION,
+        Request::CreateDialog {
+            queued_before: 2,
+            new_id: oid(6),
+            version: 2,
+            surface: oid(5),
+            parent: oid(3).get(),
+            modal: true,
+        },
+        0,
+        0,
+    );
+
+    let shell_evts = drain_decoded_events(&mut core, shell);
+    assert!(shell_evts.contains(&(oid(4), Event::KeyboardOverflow)));
+    assert!(shell_evts.contains(&(
+        oid(2),
+        Event::Shell(ShellEvent::ViewReady {
+            view_id: 1,
+            session_id: app1.0,
+        })
+    )));
+    assert!(shell_evts.contains(&(
+        oid(2),
+        Event::Shell(ShellEvent::ViewUnresponsive {
+            view_id: 1,
+            session_id: app1.0,
+        })
+    )));
+    assert!(shell_evts.contains(&(
+        oid(2),
+        Event::Shell(ShellEvent::ViewRecovered {
+            view_id: 1,
+            session_id: app1.0,
+        })
+    )));
+    assert!(shell_evts.contains(&(
+        oid(2),
+        Event::Shell(ShellEvent::AppDialogRequested {
+            view_id: 2,
+            session_id: app1.0,
+            parent_view_id: 1,
+            modal: true,
+        })
+    )));
+}
+
+#[test]
+fn shell_v2_reports_v1_compat_and_dedup_negatives() {
+    // Part A: ShellManager v1 receives ZERO v2-only reports across full lifecycle.
+    let (mut core, app1, app2, shell) = v2_server_with_reserved(0);
+    core.set_view_unresponsive_timeout_ns(1_000_000);
+    send_call_ok(
+        &mut core,
+        shell,
+        ObjectId::SESSION,
+        Request::Bind {
+            queued_before: 0,
+            interface: InterfaceId::ShellManager.number(),
+            version: 1,
+            new_id: oid(2),
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        app1,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(2),
+            version: 2,
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        app1,
+        ObjectId::SESSION,
+        Request::CreateAppView {
+            queued_before: 0,
+            new_id: oid(3),
+            version: 2,
+            surface: oid(2),
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        app1,
+        ObjectId::SESSION,
+        Request::CreateBuffer {
+            queued_before: 0,
+            new_id: oid(4),
+            version: 1,
+            width: 8,
+            height: 8,
+            stride: 32,
+            format: PixelFormat::Rgba8Premul,
+        },
+        1,
+        256,
+    );
+    let _ = drain_decoded_events(&mut core, shell);
+
+    send_queued(
+        &mut core,
+        app1,
+        oid(2),
+        Request::SurfaceCommitV2 {
+            seq: 1,
+            buffer: oid(4),
+            damage: DamageRectList::new(),
+            trace: 0,
+        },
+    );
+    assert!(core.latch_and_complete(app1, oid(2)));
+    assert!(core.send_ping_at(app1, MonoTime::from_nanos(100_000)));
+    let app_evts = drain_decoded_events(&mut core, app1);
+    let serial = app_evts
+        .iter()
+        .find_map(|(_, e)| match *e {
+            Event::Ping { serial } => Some(serial),
+            _ => None,
+        })
+        .unwrap();
+    let _ = core.refresh_view_liveness(MonoTime::from_nanos(2_000_000));
+    send_queued(&mut core, app1, ObjectId::SESSION, Request::Pong { serial });
+    send_call_ok(
+        &mut core,
+        app1,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 2,
+            new_id: oid(5),
+            version: 2,
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        app1,
+        ObjectId::SESSION,
+        Request::CreateDialog {
+            queued_before: 2,
+            new_id: oid(6),
+            version: 2,
+            surface: oid(5),
+            parent: oid(3).get(),
+            modal: false,
+        },
+        0,
+        0,
+    );
+
+    let v1_shell_evts = drain_decoded_events(&mut core, shell);
+    assert!(
+        !v1_shell_evts.iter().any(|(_, e)| matches!(
+            e,
+            Event::Shell(
+                ShellEvent::ViewReady { .. }
+                    | ShellEvent::ViewUnresponsive { .. }
+                    | ShellEvent::ViewRecovered { .. }
+                    | ShellEvent::AppDialogRequested { .. }
+            )
+        )),
+        "v1 ShellManager must never receive v2-only reports: {v1_shell_evts:?}"
+    );
+    // Non-shell app2 receives zero ShellEvents.
+    let app2_evts = drain_decoded_events(&mut core, app2);
+    assert!(!app2_evts.iter().any(|(_, e)| matches!(e, Event::Shell(_))));
+
+    // Part B: ViewReady is emitted at most once per view (second commit emits 0 duplicates).
+    let (mut core2, a1, _a2, sh2) = v2_server_with_reserved(0);
+    send_call_ok(
+        &mut core2,
+        sh2,
+        ObjectId::SESSION,
+        Request::Bind {
+            queued_before: 0,
+            interface: InterfaceId::ShellManager.number(),
+            version: 2,
+            new_id: oid(2),
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core2,
+        a1,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(2),
+            version: 2,
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core2,
+        a1,
+        ObjectId::SESSION,
+        Request::CreateAppView {
+            queued_before: 0,
+            new_id: oid(3),
+            version: 2,
+            surface: oid(2),
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core2,
+        a1,
+        ObjectId::SESSION,
+        Request::CreateBuffer {
+            queued_before: 0,
+            new_id: oid(4),
+            version: 1,
+            width: 8,
+            height: 8,
+            stride: 32,
+            format: PixelFormat::Rgba8Premul,
+        },
+        1,
+        256,
+    );
+    let _ = drain_decoded_events(&mut core2, sh2);
+    send_queued(
+        &mut core2,
+        a1,
+        oid(2),
+        Request::SurfaceCommitV2 {
+            seq: 1,
+            buffer: oid(4),
+            damage: DamageRectList::new(),
+            trace: 0,
+        },
+    );
+    assert!(core2.latch_and_complete(a1, oid(2)));
+    let _ = drain_decoded_events(&mut core2, a1);
+    let first_evts = drain_decoded_events(&mut core2, sh2);
+    assert_eq!(
+        first_evts
+            .iter()
+            .filter(|(_, e)| matches!(e, Event::Shell(ShellEvent::ViewReady { view_id: 1, .. })))
+            .count(),
+        1
+    );
+    send_queued(
+        &mut core2,
+        a1,
+        oid(2),
+        Request::SurfaceCommitV2 {
+            seq: 2,
+            buffer: oid(4),
+            damage: DamageRectList::new(),
+            trace: 0,
+        },
+    );
+    assert!(core2.latch_and_complete(a1, oid(2)));
+    let second_evts = drain_decoded_events(&mut core2, sh2);
+    assert_eq!(
+        second_evts
+            .iter()
+            .filter(|(_, e)| matches!(e, Event::Shell(ShellEvent::ViewReady { .. })))
+            .count(),
+        0
+    );
+}
+
+#[test]
+fn app_session_rejected_for_all_12_shell_requests() {
+    let all_12: [(&str, ShellRequest); 12] = [
+        (
+            "CreateShellSurface",
+            ShellRequest::CreateShellSurface {
+                queued_before: 0,
+                new_id: oid(10),
+                version: 2,
+                surface: oid(2),
+                role: ShellSurfaceRole::Overlay,
+            },
+        ),
+        (
+            "ActivateView",
+            ShellRequest::ActivateView {
+                queued_before: 0,
+                view_id: 1,
+            },
+        ),
+        (
+            "RequestStop",
+            ShellRequest::RequestStop {
+                queued_before: 0,
+                session_id: 0,
+                scope: ShellStopScope::FocusedJobs,
+            },
+        ),
+        ("DestroyManager", ShellRequest::DestroyManager),
+        (
+            "FocusView",
+            ShellRequest::FocusView {
+                queued_before: 0,
+                view_id: 1,
+            },
+        ),
+        (
+            "AddLogicalOutput",
+            ShellRequest::AddLogicalOutput {
+                queued_before: 0,
+                x: 800,
+                y: 0,
+                width: 800,
+                height: 480,
+                transform: OutputTransform::Normal,
+                scale_num: 1,
+                scale_den: 1,
+            },
+        ),
+        (
+            "RemoveLogicalOutput",
+            ShellRequest::RemoveLogicalOutput {
+                queued_before: 0,
+                output_id: 1,
+            },
+        ),
+        (
+            "SetPlacement",
+            ShellRequest::SetPlacement {
+                queued_before: 0,
+                layer: ShellLayer::Shell,
+                x: 0,
+                y: 0,
+                width: 800,
+                height: 24,
+            },
+        ),
+        (
+            "SetPlacementV2",
+            ShellRequest::SetPlacementV2 {
+                queued_before: 0,
+                layer: ShellLayer::Overlay,
+                x: 0,
+                y: 24,
+                width: 800,
+                height: 40,
+                output_id: 0,
+            },
+        ),
+        ("DestroySurface", ShellRequest::DestroySurface),
+        (
+            "SetVisible",
+            ShellRequest::SetVisible {
+                queued_before: 0,
+                visible: false,
+            },
+        ),
+        (
+            "SetLayer",
+            ShellRequest::SetLayer {
+                queued_before: 0,
+                layer: ShellLayer::Overlay,
+            },
+        ),
+    ];
+
+    for (label, shell_req) in all_12 {
+        // Exercise three distinct forged target classes per shell request:
+        // (a) app's own live Buffer (oid(4), colliding with shell's ShellSurface ID) -> decode violation + close,
+        // (b) app's own live AppView (oid(3), colliding with shell's ShellManager ID) -> decode violation + close,
+        // (c) shell's live ShellSurface ID not in app's table (oid(22)) -> UnknownObject + close.
+        for target_kind in [
+            "own_buffer_same_id",
+            "own_app_view_same_id",
+            "shell_handle_cross_session",
+        ] {
+            let (mut core, app1, _app2, shell) = v2_server_with_reserved(24);
+            // Privileged shell binds ShellManager at oid(3) and ShellSurface at oid(4)
+            // (same numeric IDs as app1's AppView and Buffer), plus a second pair at oid(21)/oid(22).
+            send_call_ok(
+                &mut core,
+                shell,
+                ObjectId::SESSION,
+                Request::CreateSurface {
+                    queued_before: 0,
+                    new_id: oid(2),
+                    version: 2,
+                },
+                0,
+                0,
+            );
+            send_call_ok(
+                &mut core,
+                shell,
+                ObjectId::SESSION,
+                Request::Bind {
+                    queued_before: 0,
+                    interface: InterfaceId::ShellManager.number(),
+                    version: 2,
+                    new_id: oid(3),
+                },
+                0,
+                0,
+            );
+            send_call_ok(
+                &mut core,
+                shell,
+                oid(3),
+                Request::Shell(ShellRequest::CreateShellSurface {
+                    queued_before: 0,
+                    new_id: oid(4),
+                    version: 2,
+                    surface: oid(2),
+                    role: ShellSurfaceRole::Overlay,
+                }),
+                0,
+                0,
+            );
+            send_call_ok(
+                &mut core,
+                shell,
+                ObjectId::SESSION,
+                Request::CreateSurface {
+                    queued_before: 0,
+                    new_id: oid(21),
+                    version: 2,
+                },
+                0,
+                0,
+            );
+            send_call_ok(
+                &mut core,
+                shell,
+                oid(3),
+                Request::Shell(ShellRequest::CreateShellSurface {
+                    queued_before: 0,
+                    new_id: oid(22),
+                    version: 2,
+                    surface: oid(21),
+                    role: ShellSurfaceRole::StatusBar,
+                }),
+                0,
+                0,
+            );
+
+            // App session fails Bind(0x0100) v1/v2 AND Bind(0x0101) v1/v2 with PermissionDenied while staying alive.
+            for iface in [
+                InterfaceId::ShellManager.number(),
+                InterfaceId::ShellSurface.number(),
+            ] {
+                for ver in [1_u32, 2_u32] {
+                    send_call_err(
+                        &mut core,
+                        app1,
+                        ObjectId::SESSION,
+                        Request::Bind {
+                            queued_before: 0,
+                            interface: iface,
+                            version: ver,
+                            new_id: oid(2),
+                        },
+                        0,
+                        0,
+                        CallError::PermissionDenied,
+                        u32::from(iface),
+                    );
+                }
+            }
+            // Give app1 live objects at oid(2) (Surface), oid(3) (AppView), and oid(4) (Buffer)
+            // colliding numerically with shell's live ShellManager / ShellSurface IDs.
+            send_call_ok(
+                &mut core,
+                app1,
+                ObjectId::SESSION,
+                Request::CreateSurface {
+                    queued_before: 0,
+                    new_id: oid(2),
+                    version: 2,
+                },
+                0,
+                0,
+            );
+            send_call_ok(
+                &mut core,
+                app1,
+                ObjectId::SESSION,
+                Request::CreateAppView {
+                    queued_before: 0,
+                    new_id: oid(3),
+                    version: 2,
+                    surface: oid(2),
+                },
+                0,
+                0,
+            );
+            send_call_ok(
+                &mut core,
+                app1,
+                ObjectId::SESSION,
+                Request::CreateBuffer {
+                    queued_before: 0,
+                    new_id: oid(4),
+                    version: 1,
+                    width: 8,
+                    height: 8,
+                    stride: 32,
+                    format: PixelFormat::Rgba8Premul,
+                },
+                1,
+                256,
+            );
+
+            let views_before = core.scene().view_count();
+            let outputs_before = core.scene().output_count();
+            let shell_overlay_vis_before = core.scene().is_visible(kosmo_scene::ViewKey::new(1));
+            let shell_bar_vis_before = core.scene().is_visible(kosmo_scene::ViewKey::new(2));
+
+            let target_oid = match target_kind {
+                "own_buffer_same_id" => oid(4),
+                "own_app_view_same_id" => oid(3),
+                "shell_handle_cross_session" => oid(22),
+                _ => unreachable!(),
+            };
+            let forged = encode_req(target_oid, Request::Shell(shell_req));
+            let step = core.send_request(app1, &forged, 0, 0);
+            assert!(
+                step.closed,
+                "{label} ({target_kind}): forged shell request must close app session"
+            );
+            assert!(step.reply.is_none());
+            let mut saw_violation = None;
+            while let Some(evt_bytes) = core.pop_event(app1) {
+                if let Ok((_, Message::Event(Event::Violation { reason, .. }))) =
+                    decode_with_interface(&evt_bytes, InterfaceId::Session, 2, Direction::Event)
+                {
+                    saw_violation = Some(reason);
+                }
+            }
+            let reason = saw_violation.expect("expected Violation event on forged shell request");
+            if target_kind == "shell_handle_cross_session" {
+                assert_eq!(reason, ViolationReason::UnknownObject, "{label}");
+            } else {
+                assert_ne!(
+                    reason,
+                    ViolationReason::UnknownObject,
+                    "{label} ({target_kind}): must decode against live app object, not UnknownObject"
+                );
+            }
+            // App's own view was torn down on close, while both shell views and shell session remain intact.
+            assert_eq!(
+                core.scene().view_count(),
+                views_before - 1,
+                "{label} ({target_kind}): shell views untouched"
+            );
+            assert_eq!(
+                core.scene().output_count(),
+                outputs_before,
+                "{label} ({target_kind}): outputs untouched"
+            );
+            assert_eq!(
+                core.scene().is_visible(kosmo_scene::ViewKey::new(1)),
+                shell_overlay_vis_before
+            );
+            assert_eq!(
+                core.scene().is_visible(kosmo_scene::ViewKey::new(2)),
+                shell_bar_vis_before
+            );
+            assert!(
+                !core.session_is_closed(shell),
+                "{label} ({target_kind}): shell session stays alive"
+            );
+            assert!(
+                core.drain_pending_stop_requests().is_empty(),
+                "{label} ({target_kind}): no stop queued"
+            );
+            assert_eq!(
+                core.active_shell_session(),
+                Some(shell),
+                "{label} ({target_kind}): shell slot intact"
+            );
+        }
+    }
+}
+
+#[test]
+fn desktop_protocol_contract_negatives_suite() {
+    // Hello major version mismatch -> VersionMismatch + immediate close.
+    {
+        let cfg = ServerConfig::v0_v2(Epoch::new(1));
+        let pt = PolicyTable::new(cfg.quotas).with_peer(PeerId(1), SessionRole::APPLICATION, None);
+        let mut core = ServerCore::new(cfg, 4, &[], pt, NoopPolicy).unwrap();
+        let s = core.open_session(PeerId(1)).unwrap();
+        let bad_hello = encode_req(
+            ObjectId::SESSION,
+            Request::Hello {
+                queued_before: 0,
+                major: PROTOCOL_MAJOR.wrapping_add(1),
+                session_version: 2,
+            },
+        );
+        let step = core.send_request(s, &bad_hello, 0, 0);
+        assert!(step.closed);
+        assert_eq!(
+            decode_session_evt(&step.reply.expect("VersionMismatch reply")),
+            Event::Reply {
+                status: ReplyStatus::Error(CallError::VersionMismatch),
+                detail: u32::from(PROTOCOL_MAJOR),
+            }
+        );
+    }
+
+    // v1-negotiated session sending v2-only requests -> protocol violation + close
+    // (UnknownOperation for v2 opcodes; TooLong for 40-byte SetPlacementV2 on v1 ShellSurface).
+    for case in [
+        "CreatePopup",
+        "CreateDialog",
+        "FocusView",
+        "SetVisible",
+        "SetLayer",
+        "SetPlacementV2",
+    ] {
+        let cfg = ServerConfig::v0_v2(Epoch::new(1));
+        let role = if matches!(case, "CreatePopup" | "CreateDialog") {
+            SessionRole::APPLICATION
+        } else {
+            SessionRole::SHELL
+        };
+        let pt = PolicyTable::new(cfg.quotas).with_peer(PeerId(1), role, None);
+        let mut core = ServerCore::new(cfg, 4, &[], pt, NoopPolicy).unwrap();
+        let s = core.open_session(PeerId(1)).unwrap();
+        let _ = establish_version(&mut core, s, 1);
+        send_call_ok(
+            &mut core,
+            s,
+            ObjectId::SESSION,
+            Request::CreateSurface {
+                queued_before: 0,
+                new_id: oid(2),
+                version: 1,
+            },
+            0,
+            0,
+        );
+        let frame = match case {
+            "CreatePopup" => {
+                send_call_ok(
+                    &mut core,
+                    s,
+                    ObjectId::SESSION,
+                    Request::CreateSurface {
+                        queued_before: 0,
+                        new_id: oid(3),
+                        version: 1,
+                    },
+                    0,
+                    0,
+                );
+                encode_req(
+                    ObjectId::SESSION,
+                    Request::CreatePopup {
+                        queued_before: 0,
+                        new_id: oid(4),
+                        version: 1,
+                        surface: oid(3),
+                        parent: oid(2),
+                        anchor_x: 0,
+                        anchor_y: 0,
+                        anchor_width: 10,
+                        anchor_height: 10,
+                        width: 40,
+                        height: 20,
+                    },
+                )
+            }
+            "CreateDialog" => encode_req(
+                ObjectId::SESSION,
+                Request::CreateDialog {
+                    queued_before: 0,
+                    new_id: oid(3),
+                    version: 2,
+                    surface: oid(2),
+                    parent: 0,
+                    modal: true,
+                },
+            ),
+            "FocusView" => {
+                send_call_ok(
+                    &mut core,
+                    s,
+                    ObjectId::SESSION,
+                    Request::Bind {
+                        queued_before: 0,
+                        interface: InterfaceId::ShellManager.number(),
+                        version: 1,
+                        new_id: oid(3),
+                    },
+                    0,
+                    0,
+                );
+                encode_req(
+                    oid(3),
+                    Request::Shell(ShellRequest::FocusView {
+                        queued_before: 0,
+                        view_id: 1,
+                    }),
+                )
+            }
+            "SetVisible" | "SetLayer" | "SetPlacementV2" => {
+                send_call_ok(
+                    &mut core,
+                    s,
+                    ObjectId::SESSION,
+                    Request::Bind {
+                        queued_before: 0,
+                        interface: InterfaceId::ShellManager.number(),
+                        version: 1,
+                        new_id: oid(3),
+                    },
+                    0,
+                    0,
+                );
+                send_call_ok(
+                    &mut core,
+                    s,
+                    oid(3),
+                    Request::Shell(ShellRequest::CreateShellSurface {
+                        queued_before: 0,
+                        new_id: oid(4),
+                        version: 1,
+                        surface: oid(2),
+                        role: ShellSurfaceRole::StatusBar,
+                    }),
+                    0,
+                    0,
+                );
+                if case == "SetVisible" {
+                    encode_req(
+                        oid(4),
+                        Request::Shell(ShellRequest::SetVisible {
+                            queued_before: 0,
+                            visible: false,
+                        }),
+                    )
+                } else if case == "SetLayer" {
+                    encode_req(
+                        oid(4),
+                        Request::Shell(ShellRequest::SetLayer {
+                            queued_before: 0,
+                            layer: ShellLayer::Overlay,
+                        }),
+                    )
+                } else {
+                    encode_req(
+                        oid(4),
+                        Request::Shell(ShellRequest::SetPlacementV2 {
+                            queued_before: 0,
+                            layer: ShellLayer::Overlay,
+                            x: 0,
+                            y: 24,
+                            width: 800,
+                            height: 40,
+                            output_id: 0,
+                        }),
+                    )
+                }
+            }
+            _ => unreachable!(),
+        };
+        let expected_reason = if case == "SetPlacementV2" {
+            ViolationReason::TooLong
+        } else {
+            ViolationReason::UnknownOperation
+        };
+        send_expect_violation(&mut core, s, &frame, expected_reason, case);
+    }
+
+    // UnknownObject (including cross-session parent ID) and WrongKind object arguments.
+    {
+        let (mut core, app1, app2, _shell) = v2_server_with_reserved(0);
+        send_call_ok(
+            &mut core,
+            app2,
+            ObjectId::SESSION,
+            Request::CreateSurface {
+                queued_before: 0,
+                new_id: oid(50),
+                version: 2,
+            },
+            0,
+            0,
+        );
+        send_call_ok(
+            &mut core,
+            app1,
+            ObjectId::SESSION,
+            Request::CreateSurface {
+                queued_before: 0,
+                new_id: oid(2),
+                version: 2,
+            },
+            0,
+            0,
+        );
+        let cross_sess_popup = encode_req(
+            ObjectId::SESSION,
+            Request::CreatePopup {
+                queued_before: 0,
+                new_id: oid(3),
+                version: 1,
+                surface: oid(2),
+                parent: oid(50),
+                anchor_x: 0,
+                anchor_y: 0,
+                anchor_width: 10,
+                anchor_height: 10,
+                width: 40,
+                height: 20,
+            },
+        );
+        send_expect_violation(
+            &mut core,
+            app1,
+            &cross_sess_popup,
+            ViolationReason::UnknownObject,
+            "cross-session CreatePopup parent",
+        );
+
+        // WrongKind(69): passing a Buffer where CreateAppView expects a Surface.
+        send_call_ok(
+            &mut core,
+            app2,
+            ObjectId::SESSION,
+            Request::CreateBuffer {
+                queued_before: 0,
+                new_id: oid(51),
+                version: 1,
+                width: 8,
+                height: 8,
+                stride: 32,
+                format: PixelFormat::Rgba8Premul,
+            },
+            1,
+            256,
+        );
+        let wrong_kind = encode_req(
+            ObjectId::SESSION,
+            Request::CreateAppView {
+                queued_before: 0,
+                new_id: oid(52),
+                version: 2,
+                surface: oid(51),
+            },
+        );
+        send_expect_violation(
+            &mut core,
+            app2,
+            &wrong_kind,
+            ViolationReason::WrongKind,
+            "CreateAppView with Buffer as surface",
+        );
+
+        // Also check CreatePopup parent argument WrongKind(69).
+        let (mut core_wk, app_wk, _a2_wk, _sh_wk) = v2_server_with_reserved(0);
+        send_call_ok(
+            &mut core_wk,
+            app_wk,
+            ObjectId::SESSION,
+            Request::CreateSurface {
+                queued_before: 0,
+                new_id: oid(2),
+                version: 2,
+            },
+            0,
+            0,
+        );
+        send_call_ok(
+            &mut core_wk,
+            app_wk,
+            ObjectId::SESSION,
+            Request::CreateBuffer {
+                queued_before: 0,
+                new_id: oid(3),
+                version: 1,
+                width: 8,
+                height: 8,
+                stride: 32,
+                format: PixelFormat::Rgba8Premul,
+            },
+            1,
+            256,
+        );
+        let wrong_popup_parent = encode_req(
+            ObjectId::SESSION,
+            Request::CreatePopup {
+                queued_before: 0,
+                new_id: oid(4),
+                version: 1,
+                surface: oid(2),
+                parent: oid(3),
+                anchor_x: 0,
+                anchor_y: 0,
+                anchor_width: 10,
+                anchor_height: 10,
+                width: 40,
+                height: 20,
+            },
+        );
+        send_expect_violation(
+            &mut core_wk,
+            app_wk,
+            &wrong_popup_parent,
+            ViolationReason::WrongKind,
+            "CreatePopup with Buffer as parent",
+        );
+    }
+
+    // Oversized frame (> MAX_FRAME on v1, > MAX_FRAME_V2 on v2) -> TooLong + close.
+    for (sess_ver, limit) in [(1_u32, MAX_FRAME), (2_u32, MAX_FRAME_V2)] {
+        let cfg = ServerConfig::v0_v2(Epoch::new(1));
+        let pt = PolicyTable::new(cfg.quotas).with_peer(PeerId(1), SessionRole::APPLICATION, None);
+        let mut core = ServerCore::new(cfg, 4, &[], pt, NoopPolicy).unwrap();
+        let s = core.open_session(PeerId(1)).unwrap();
+        let _ = establish_version(&mut core, s, sess_ver);
+        let oversized_len = limit + 4;
+        let mut frame = vec![0_u8; oversized_len];
+        frame[0..4].copy_from_slice(&ObjectId::SESSION.get().to_le_bytes());
+        frame[4..6].copy_from_slice(&5_u16.to_le_bytes());
+        frame[6..8].copy_from_slice(&u16::try_from(oversized_len).unwrap().to_le_bytes());
+        send_expect_violation(
+            &mut core,
+            s,
+            &frame,
+            ViolationReason::TooLong,
+            "oversized frame",
+        );
+    }
+
+    // Surface role conflict: second role attachment on active OR RoleLost surface -> StateViolation.
+    {
+        let (mut core, app1, _app2, _shell) = v2_server_with_reserved(0);
+        send_call_ok(
+            &mut core,
+            app1,
+            ObjectId::SESSION,
+            Request::CreateSurface {
+                queued_before: 0,
+                new_id: oid(2),
+                version: 2,
+            },
+            0,
+            0,
+        );
+        send_call_ok(
+            &mut core,
+            app1,
+            ObjectId::SESSION,
+            Request::CreateAppView {
+                queued_before: 0,
+                new_id: oid(3),
+                version: 2,
+                surface: oid(2),
+            },
+            0,
+            0,
+        );
+        let dup_role = encode_req(
+            ObjectId::SESSION,
+            Request::CreateDialog {
+                queued_before: 0,
+                new_id: oid(4),
+                version: 2,
+                surface: oid(2),
+                parent: 0,
+                modal: false,
+            },
+        );
+        send_expect_violation(
+            &mut core,
+            app1,
+            &dup_role,
+            ViolationReason::StateViolation,
+            "CreateDialog on already-roled Surface",
+        );
+
+        // Destroy AppView so Surface enters RoleLost, then attempt a second role attachment.
+        let (mut core_rl, app_rl, _a2_rl, _sh_rl) = v2_server_with_reserved(0);
+        send_call_ok(
+            &mut core_rl,
+            app_rl,
+            ObjectId::SESSION,
+            Request::CreateSurface {
+                queued_before: 0,
+                new_id: oid(2),
+                version: 2,
+            },
+            0,
+            0,
+        );
+        send_call_ok(
+            &mut core_rl,
+            app_rl,
+            ObjectId::SESSION,
+            Request::CreateAppView {
+                queued_before: 0,
+                new_id: oid(3),
+                version: 2,
+                surface: oid(2),
+            },
+            0,
+            0,
+        );
+        send_queued(&mut core_rl, app_rl, oid(3), Request::AppViewDestroy);
+        let rebind_after_loss = encode_req(
+            ObjectId::SESSION,
+            Request::CreateDialog {
+                queued_before: 1,
+                new_id: oid(4),
+                version: 2,
+                surface: oid(2),
+                parent: 0,
+                modal: false,
+            },
+        );
+        send_expect_violation(
+            &mut core_rl,
+            app_rl,
+            &rebind_after_loss,
+            ViolationReason::StateViolation,
+            "CreateDialog on RoleLost Surface",
+        );
+    }
+
+    // Restricted and Application sessions calling Bind(0x0100) v1/v2 -> PermissionDenied, stay alive.
+    {
+        let cfg = ServerConfig::v0_v2(Epoch::new(1));
+        let pt = PolicyTable::new(cfg.quotas).with_peer(PeerId(1), SessionRole::APPLICATION, None);
+        let mut core = ServerCore::new(cfg, 4, &[], pt, NoopPolicy).unwrap();
+        for peer in [PeerId(1), PeerId(999)] {
+            let s = core.open_session(peer).unwrap();
+            let _ = establish_version(&mut core, s, 2);
+            send_call_err(
+                &mut core,
+                s,
+                ObjectId::SESSION,
+                Request::Bind {
+                    queued_before: 0,
+                    interface: InterfaceId::ShellManager.number(),
+                    version: 2,
+                    new_id: oid(2),
+                },
+                0,
+                0,
+                CallError::PermissionDenied,
+                u32::from(InterfaceId::ShellManager.number()),
+            );
+            assert!(!core.session_is_closed(s));
+        }
+    }
+
+    // Forbidden layer, reserved strip overlap, invalid output_id, and out-of-bounds placement.
+    {
+        let (mut core, _app1, _app2, shell) = v2_server_with_reserved(24);
+        send_call_ok(
+            &mut core,
+            shell,
+            ObjectId::SESSION,
+            Request::Bind {
+                queued_before: 0,
+                interface: InterfaceId::ShellManager.number(),
+                version: 2,
+                new_id: oid(2),
+            },
+            0,
+            0,
+        );
+        send_call_ok(
+            &mut core,
+            shell,
+            ObjectId::SESSION,
+            Request::CreateSurface {
+                queued_before: 0,
+                new_id: oid(3),
+                version: 2,
+            },
+            0,
+            0,
+        );
+        send_call_ok(
+            &mut core,
+            shell,
+            oid(2),
+            Request::Shell(ShellRequest::CreateShellSurface {
+                queued_before: 0,
+                new_id: oid(4),
+                version: 2,
+                surface: oid(3),
+                role: ShellSurfaceRole::Overlay,
+            }),
+            0,
+            0,
+        );
+        let before_rect = core.view_output_rect(1);
+        send_call_err(
+            &mut core,
+            shell,
+            oid(4),
+            Request::Shell(ShellRequest::SetPlacementV2 {
+                queued_before: 0,
+                layer: ShellLayer::Trusted,
+                x: 0,
+                y: 24,
+                width: 100,
+                height: 40,
+                output_id: 0,
+            }),
+            0,
+            0,
+            CallError::PermissionDenied,
+            u32::from(InterfaceId::ShellSurface.number()),
+        );
+        send_call_err(
+            &mut core,
+            shell,
+            oid(4),
+            Request::Shell(ShellRequest::SetPlacementV2 {
+                queued_before: 0,
+                layer: ShellLayer::Overlay,
+                x: 0,
+                y: 8,
+                width: 100,
+                height: 40,
+                output_id: 0,
+            }),
+            0,
+            0,
+            CallError::InvalidArgument,
+            0,
+        );
+        send_call_err(
+            &mut core,
+            shell,
+            oid(4),
+            Request::Shell(ShellRequest::SetPlacementV2 {
+                queued_before: 0,
+                layer: ShellLayer::Overlay,
+                x: 0,
+                y: 24,
+                width: 100,
+                height: 40,
+                output_id: 5,
+            }),
+            0,
+            0,
+            CallError::InvalidArgument,
+            0,
+        );
+        send_call_err(
+            &mut core,
+            shell,
+            oid(4),
+            Request::Shell(ShellRequest::SetPlacementV2 {
+                queued_before: 0,
+                layer: ShellLayer::Overlay,
+                x: 750,
+                y: 24,
+                width: 100,
+                height: 40,
+                output_id: 0,
+            }),
+            0,
+            0,
+            CallError::InvalidArgument,
+            0,
+        );
+        assert_eq!(core.view_output_rect(1), before_rect);
+    }
+
+    // Invalid Popup/Dialog cases (zero leaks) and stale/zero AckConfigure silence.
+    {
+        let mut cfg = ServerConfig::v0_v2(Epoch::new(1));
+        cfg.output_width = 800;
+        cfg.output_height = 480;
+        cfg.quotas.max_surfaces = 16;
+        cfg.quotas.max_views = 12;
+        let dual_role = SessionRole {
+            application: true,
+            shell: true,
+        };
+        let pt = PolicyTable::new(cfg.quotas).with_peer(PeerId(1), dual_role, None);
+        let mut core = ServerCore::new(cfg, 4, &[], pt, FullscreenPolicy::new(800, 480)).unwrap();
+        let s = core.open_session(PeerId(1)).unwrap();
+        let _ = establish_version(&mut core, s, 2);
+
+        // Unplaced surface (no view role) as popup parent -> InvalidArgument, 0 leaked views/copies.
+        send_call_ok(
+            &mut core,
+            s,
+            ObjectId::SESSION,
+            Request::CreateSurface {
+                queued_before: 0,
+                new_id: oid(2),
+                version: 2,
+            },
+            0,
+            0,
+        );
+        send_call_ok(
+            &mut core,
+            s,
+            ObjectId::SESSION,
+            Request::CreateSurface {
+                queued_before: 0,
+                new_id: oid(3),
+                version: 2,
+            },
+            0,
+            0,
+        );
+        let views_0 = core.scene().view_count();
+        let bytes_0 = core.private_copy_bytes();
+        send_call_err(
+            &mut core,
+            s,
+            ObjectId::SESSION,
+            Request::CreatePopup {
+                queued_before: 0,
+                new_id: oid(4),
+                version: 1,
+                surface: oid(3),
+                parent: oid(2),
+                anchor_x: 0,
+                anchor_y: 0,
+                anchor_width: 10,
+                anchor_height: 10,
+                width: 40,
+                height: 20,
+            },
+            0,
+            0,
+            CallError::InvalidArgument,
+            0,
+        );
+        assert_eq!(core.scene().view_count(), views_0);
+        assert_eq!(core.private_copy_bytes(), bytes_0);
+
+        // Attach AppView v2 to oid(2) -> now placed 800x480; also tests AppView.AckConfigure.
+        send_call_ok(
+            &mut core,
+            s,
+            ObjectId::SESSION,
+            Request::CreateAppView {
+                queued_before: 0,
+                new_id: oid(4),
+                version: 2,
+                surface: oid(2),
+            },
+            0,
+            0,
+        );
+        let app_evts = drain_decoded_events(&mut core, s);
+        let issued_serial = app_evts
+            .iter()
+            .find_map(|(obj, e)| match (*obj, *e) {
+                (o, Event::AppViewConfigureV2 { serial, .. }) if o == oid(4) => Some(serial),
+                _ => None,
+            })
+            .expect("AppView v2 Configure serial");
+        assert_eq!(core.last_acked_configure_serial(s, oid(4)), None);
+        assert_eq!(core.pending_configure_serial_count(s, oid(4)), 1);
+
+        // serial == 0 and unissued serial 999 are silently ignored without closing session.
+        send_queued(
+            &mut core,
+            s,
+            oid(4),
+            Request::AppViewAckConfigure { serial: 0 },
+        );
+        send_queued(
+            &mut core,
+            s,
+            oid(4),
+            Request::AppViewAckConfigure { serial: 999 },
+        );
+        assert_eq!(core.last_acked_configure_serial(s, oid(4)), None);
+        assert_eq!(core.pending_configure_serial_count(s, oid(4)), 1);
+
+        // Valid serial advances acked_serial and drains pending; replaying stale serial is ignored.
+        send_queued(
+            &mut core,
+            s,
+            oid(4),
+            Request::AppViewAckConfigure {
+                serial: issued_serial,
+            },
+        );
+        assert_eq!(
+            core.last_acked_configure_serial(s, oid(4)),
+            Some(issued_serial)
+        );
+        assert_eq!(core.pending_configure_serial_count(s, oid(4)), 0);
+        send_queued(
+            &mut core,
+            s,
+            oid(4),
+            Request::AppViewAckConfigure {
+                serial: issued_serial,
+            },
+        );
+        assert_eq!(
+            core.last_acked_configure_serial(s, oid(4)),
+            Some(issued_serial)
+        );
+        let qb = 4_u64;
+
+        // Zero anchor, zero popup width/height, and out-of-parent anchor -> InvalidArgument, 0 leaks.
+        let views_1 = core.scene().view_count();
+        let bytes_1 = core.private_copy_bytes();
+        for (ax, ay, aw, ah, pw, ph) in [
+            (0_u32, 0_u32, 0_u32, 10_u32, 40_u32, 20_u32),
+            (0, 0, 10, 0, 40, 20),
+            (0, 0, 10, 10, 0, 20),
+            (0, 0, 10, 10, 40, 0),
+            (790, 0, 20, 10, 40, 20),
+        ] {
+            send_call_err(
+                &mut core,
+                s,
+                ObjectId::SESSION,
+                Request::CreatePopup {
+                    queued_before: qb,
+                    new_id: oid(5),
+                    version: 1,
+                    surface: oid(3),
+                    parent: oid(2),
+                    anchor_x: ax,
+                    anchor_y: ay,
+                    anchor_width: aw,
+                    anchor_height: ah,
+                    width: pw,
+                    height: ph,
+                },
+                0,
+                0,
+                CallError::InvalidArgument,
+                0,
+            );
+        }
+        assert_eq!(core.scene().view_count(), views_1);
+        assert_eq!(core.private_copy_bytes(), bytes_1);
+
+        // Nested popups up to MAX_POPUP_DEPTH (4) succeed; depth 5 fails with InvalidArgument and 0 leaks.
+        let mut parent_surf = oid(2);
+        let mut next_id = 5_u32;
+        for depth in 1..=4_u32 {
+            let pop_surf = if depth == 1 {
+                oid(3)
+            } else {
+                let id = oid(next_id);
+                next_id += 1;
+                send_call_ok(
+                    &mut core,
+                    s,
+                    ObjectId::SESSION,
+                    Request::CreateSurface {
+                        queued_before: qb,
+                        new_id: id,
+                        version: 2,
+                    },
+                    0,
+                    0,
+                );
+                id
+            };
+            let pop_obj = oid(next_id);
+            next_id += 1;
+            send_call_ok(
+                &mut core,
+                s,
+                ObjectId::SESSION,
+                Request::CreatePopup {
+                    queued_before: qb,
+                    new_id: pop_obj,
+                    version: 1,
+                    surface: pop_surf,
+                    parent: parent_surf,
+                    anchor_x: 0,
+                    anchor_y: 0,
+                    anchor_width: 20,
+                    anchor_height: 20,
+                    width: 60,
+                    height: 40,
+                },
+                0,
+                0,
+            );
+            parent_surf = pop_surf;
+        }
+        let s_d5 = oid(next_id);
+        next_id += 1;
+        send_call_ok(
+            &mut core,
+            s,
+            ObjectId::SESSION,
+            Request::CreateSurface {
+                queued_before: qb,
+                new_id: s_d5,
+                version: 2,
+            },
+            0,
+            0,
+        );
+        let views_d4 = core.scene().view_count();
+        let bytes_d4 = core.private_copy_bytes();
+        send_call_err(
+            &mut core,
+            s,
+            ObjectId::SESSION,
+            Request::CreatePopup {
+                queued_before: qb,
+                new_id: oid(next_id),
+                version: 1,
+                surface: s_d5,
+                parent: parent_surf,
+                anchor_x: 0,
+                anchor_y: 0,
+                anchor_width: 10,
+                anchor_height: 10,
+                width: 40,
+                height: 20,
+            },
+            0,
+            0,
+            CallError::InvalidArgument,
+            0,
+        );
+        assert_eq!(core.scene().view_count(), views_d4);
+        assert_eq!(core.private_copy_bytes(), bytes_d4);
+
+        // CreateDialog with ShellSurface Overlay parent -> InvalidArgument, 0 leaks.
+        let mgr_id = oid(next_id);
+        next_id += 1;
+        send_call_ok(
+            &mut core,
+            s,
+            ObjectId::SESSION,
+            Request::Bind {
+                queued_before: qb,
+                interface: InterfaceId::ShellManager.number(),
+                version: 2,
+                new_id: mgr_id,
+            },
+            0,
+            0,
+        );
+        let ov_surf = oid(next_id);
+        next_id += 1;
+        send_call_ok(
+            &mut core,
+            s,
+            ObjectId::SESSION,
+            Request::CreateSurface {
+                queued_before: qb,
+                new_id: ov_surf,
+                version: 2,
+            },
+            0,
+            0,
+        );
+        let ov_obj = oid(next_id);
+        next_id += 1;
+        send_call_ok(
+            &mut core,
+            s,
+            mgr_id,
+            Request::Shell(ShellRequest::CreateShellSurface {
+                queued_before: qb,
+                new_id: ov_obj,
+                version: 2,
+                surface: ov_surf,
+                role: ShellSurfaceRole::Overlay,
+            }),
+            0,
+            0,
+        );
+        let views_ov = core.scene().view_count();
+        let bytes_ov = core.private_copy_bytes();
+        send_call_err(
+            &mut core,
+            s,
+            ObjectId::SESSION,
+            Request::CreateDialog {
+                queued_before: qb,
+                new_id: oid(next_id),
+                version: 2,
+                surface: s_d5,
+                parent: ov_obj.get(),
+                modal: true,
+            },
+            0,
+            0,
+            CallError::InvalidArgument,
+            0,
+        );
+        assert_eq!(core.scene().view_count(), views_ov);
+        assert_eq!(core.private_copy_bytes(), bytes_ov);
+
+        // ServerCore itself rejects ShellSurface parents under NoopPolicy (independent of WindowPolicy).
+        {
+            let cfg_np = ServerConfig::v0_v2(Epoch::new(1));
+            let dual = SessionRole {
+                application: true,
+                shell: true,
+            };
+            let pt_np = PolicyTable::new(cfg_np.quotas).with_peer(PeerId(1), dual, None);
+            let mut core_np = ServerCore::new(cfg_np, 4, &[], pt_np, NoopPolicy).unwrap();
+            let s_np = core_np.open_session(PeerId(1)).unwrap();
+            let _ = establish_version(&mut core_np, s_np, 2);
+            send_call_ok(
+                &mut core_np,
+                s_np,
+                ObjectId::SESSION,
+                Request::Bind {
+                    queued_before: 0,
+                    interface: InterfaceId::ShellManager.number(),
+                    version: 2,
+                    new_id: oid(2),
+                },
+                0,
+                0,
+            );
+            send_call_ok(
+                &mut core_np,
+                s_np,
+                ObjectId::SESSION,
+                Request::CreateSurface {
+                    queued_before: 0,
+                    new_id: oid(3),
+                    version: 2,
+                },
+                0,
+                0,
+            );
+            send_call_ok(
+                &mut core_np,
+                s_np,
+                oid(2),
+                Request::Shell(ShellRequest::CreateShellSurface {
+                    queued_before: 0,
+                    new_id: oid(4),
+                    version: 2,
+                    surface: oid(3),
+                    role: ShellSurfaceRole::Overlay,
+                }),
+                0,
+                0,
+            );
+            send_call_ok(
+                &mut core_np,
+                s_np,
+                ObjectId::SESSION,
+                Request::CreateSurface {
+                    queued_before: 0,
+                    new_id: oid(5),
+                    version: 2,
+                },
+                0,
+                0,
+            );
+            let np_views = core_np.scene().view_count();
+            send_call_err(
+                &mut core_np,
+                s_np,
+                ObjectId::SESSION,
+                Request::CreateDialog {
+                    queued_before: 0,
+                    new_id: oid(6),
+                    version: 2,
+                    surface: oid(5),
+                    parent: oid(4).get(),
+                    modal: true,
+                },
+                0,
+                0,
+                CallError::InvalidArgument,
+                0,
+            );
+            assert_eq!(core_np.scene().view_count(), np_views);
+        }
+
+        // Modal dialogs up to MAX_MODAL_DEPTH (2) succeed; 3rd modal returns QuotaExceeded with 0 leaks.
+        let dlg1_obj = oid(next_id);
+        next_id += 1;
+        send_call_ok(
+            &mut core,
+            s,
+            ObjectId::SESSION,
+            Request::CreateDialog {
+                queued_before: qb,
+                new_id: dlg1_obj,
+                version: 2,
+                surface: s_d5,
+                parent: oid(4).get(),
+                modal: true,
+            },
+            0,
+            0,
+        );
+        let s_m2 = oid(next_id);
+        next_id += 1;
+        send_call_ok(
+            &mut core,
+            s,
+            ObjectId::SESSION,
+            Request::CreateSurface {
+                queued_before: qb,
+                new_id: s_m2,
+                version: 2,
+            },
+            0,
+            0,
+        );
+        let dlg2_obj = oid(next_id);
+        next_id += 1;
+        send_call_ok(
+            &mut core,
+            s,
+            ObjectId::SESSION,
+            Request::CreateDialog {
+                queued_before: qb,
+                new_id: dlg2_obj,
+                version: 2,
+                surface: s_m2,
+                parent: dlg1_obj.get(),
+                modal: true,
+            },
+            0,
+            0,
+        );
+        let s_m3 = oid(next_id);
+        next_id += 1;
+        send_call_ok(
+            &mut core,
+            s,
+            ObjectId::SESSION,
+            Request::CreateSurface {
+                queued_before: qb,
+                new_id: s_m3,
+                version: 2,
+            },
+            0,
+            0,
+        );
+        let views_m2 = core.scene().view_count();
+        let bytes_m2 = core.private_copy_bytes();
+        send_call_err(
+            &mut core,
+            s,
+            ObjectId::SESSION,
+            Request::CreateDialog {
+                queued_before: qb,
+                new_id: oid(next_id),
+                version: 2,
+                surface: s_m3,
+                parent: dlg2_obj.get(),
+                modal: true,
+            },
+            0,
+            0,
+            CallError::QuotaExceeded,
+            kosmo_proto::QuotaKind::Views.code(),
+        );
+        assert_eq!(core.scene().view_count(), views_m2);
+        assert_eq!(core.private_copy_bytes(), bytes_m2);
+    }
+}
+
+#[test]
+fn shell_role_unique_for_session_lifetime() {
+    let cfg = ServerConfig::v0_v2(Epoch::new(1));
+    let p_app = PeerId(1);
+    let p_shell1 = PeerId(2);
+    let p_shell2 = PeerId(3);
+    let pt = PolicyTable::new(cfg.quotas)
+        .with_peer(p_app, SessionRole::APPLICATION, None)
+        .with_peer(p_shell1, SessionRole::SHELL, None)
+        .with_peer(p_shell2, SessionRole::SHELL, None);
+    let mut core = ServerCore::new(cfg, 8, &[], pt, NoopPolicy).unwrap();
+
+    let app = core.open_session(p_app).unwrap();
+    let shell1 = core.open_session(p_shell1).unwrap();
+    let shell2 = core.open_session(p_shell2).unwrap();
+    assert_eq!(core.active_shell_session(), Some(shell1));
+
+    let w_app = establish_version(&mut core, app, 2);
+    let w_s1 = establish_version(&mut core, shell1, 2);
+    let w_s2 = establish_version(&mut core, shell2, 2);
+
+    if let Event::Welcome { interfaces, .. } = w_s1 {
+        assert_eq!(interfaces.version_of(InterfaceId::ShellManager), Some(2));
+    } else {
+        panic!("expected Welcome for shell1");
+    }
+    for (label, w) in [("app", w_app), ("shell2", w_s2)] {
+        if let Event::Welcome { interfaces, .. } = w {
+            assert_eq!(
+                interfaces.version_of(InterfaceId::ShellManager),
+                None,
+                "{label} must not be offered ShellManager"
+            );
+        } else {
+            panic!("expected Welcome for {label}");
+        }
+    }
+
+    // Mutate PolicyTable mid-session: elevate p_app to SHELL and downgrade p_shell1 to RESTRICTED.
+    // Neither change may elevate existing non-shell sessions nor revoke existing shell1's pinned role.
+    core.update_peer_policy(p_app, SessionRole::SHELL, None);
+    core.update_peer_policy(p_shell1, SessionRole::RESTRICTED, None);
+    assert!(core.session(shell1).unwrap().role().shell);
+    assert!(!core.session(app).unwrap().role().shell);
+    assert!(!core.session(shell2).unwrap().role().shell);
+
+    send_call_ok(
+        &mut core,
+        shell1,
+        ObjectId::SESSION,
+        Request::Bind {
+            queued_before: 0,
+            interface: InterfaceId::ShellManager.number(),
+            version: 2,
+            new_id: oid(2),
+        },
+        0,
+        0,
+    );
+    for denied_sess in [app, shell2] {
+        send_call_err(
+            &mut core,
+            denied_sess,
+            ObjectId::SESSION,
+            Request::Bind {
+                queued_before: 0,
+                interface: InterfaceId::ShellManager.number(),
+                version: 2,
+                new_id: oid(2),
+            },
+            0,
+            0,
+            CallError::PermissionDenied,
+            u32::from(InterfaceId::ShellManager.number()),
+        );
+    }
+
+    // Closing shell1 frees the singleton slot ONLY for newly opened sessions;
+    // already-open shell2 and app remain permanently non-shell for their lifetime.
+    core.close_session(shell1);
+    assert_eq!(core.active_shell_session(), None);
+    for still_denied in [app, shell2] {
+        assert!(!core.session(still_denied).unwrap().role().shell);
+        send_call_err(
+            &mut core,
+            still_denied,
+            ObjectId::SESSION,
+            Request::Bind {
+                queued_before: 0,
+                interface: InterfaceId::ShellManager.number(),
+                version: 2,
+                new_id: oid(2),
+            },
+            0,
+            0,
+            CallError::PermissionDenied,
+            u32::from(InterfaceId::ShellManager.number()),
+        );
+    }
+
+    // A brand-new session for p_shell2 acquires the now-free singleton shell slot.
+    let shell3 = core.open_session(p_shell2).unwrap();
+    assert_eq!(core.active_shell_session(), Some(shell3));
+    let _ = establish_version(&mut core, shell3, 2);
+    send_call_ok(
+        &mut core,
+        shell3,
+        ObjectId::SESSION,
+        Request::Bind {
+            queued_before: 0,
+            interface: InterfaceId::ShellManager.number(),
+            version: 2,
+            new_id: oid(2),
+        },
+        0,
+        0,
+    );
+}
+
+#[test]
+fn app_dialog_forwarded_with_authenticated_session_id() {
+    // Stagger PeerIds (101..=103) well away from ServerSessionIds (1..=3) so tests
+    // strictly distinguish authenticated ServerSessionId from PeerId.
+    let mut cfg = ServerConfig::v0_v2(Epoch::new(1));
+    cfg.output_width = 800;
+    cfg.output_height = 480;
+    let pt = PolicyTable::new(cfg.quotas)
+        .with_peer(PeerId(101), SessionRole::APPLICATION, None)
+        .with_peer(PeerId(102), SessionRole::APPLICATION, None)
+        .with_peer(PeerId(103), SessionRole::SHELL, None);
+    let mut core = ServerCore::new(cfg, 8, &[], pt, FullscreenPolicy::new(800, 480)).unwrap();
+    let app1 = core.open_session(PeerId(101)).unwrap();
+    let app2 = core.open_session(PeerId(102)).unwrap();
+    let shell = core.open_session(PeerId(103)).unwrap();
+    assert_ne!(app2.0, 102);
+    let _ = establish_version(&mut core, app1, 2);
+    let _ = establish_version(&mut core, app2, 2);
+    let _ = establish_version(&mut core, shell, 2);
+    send_call_ok(
+        &mut core,
+        shell,
+        ObjectId::SESSION,
+        Request::Bind {
+            queued_before: 0,
+            interface: InterfaceId::ShellManager.number(),
+            version: 2,
+            new_id: oid(2),
+        },
+        0,
+        0,
+    );
+
+    // Self-stop on shell returns PermissionDenied(0x0100) without closing session.
+    send_call_err(
+        &mut core,
+        shell,
+        oid(2),
+        Request::Shell(ShellRequest::RequestStop {
+            queued_before: 0,
+            session_id: shell.0,
+            scope: ShellStopScope::FocusedJobs,
+        }),
+        0,
+        0,
+        CallError::PermissionDenied,
+        u32::from(InterfaceId::ShellManager.number()),
+    );
+    assert!(!core.session_is_closed(shell));
+
+    // App1 creates parent view (view 1), App2 creates parent view (view 2) + modal dialog (view 3).
+    send_call_ok(
+        &mut core,
+        app1,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(2),
+            version: 2,
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        app1,
+        ObjectId::SESSION,
+        Request::CreateAppView {
+            queued_before: 0,
+            new_id: oid(3),
+            version: 2,
+            surface: oid(2),
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        app2,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(2),
+            version: 2,
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        app2,
+        ObjectId::SESSION,
+        Request::CreateAppView {
+            queued_before: 0,
+            new_id: oid(3),
+            version: 2,
+            surface: oid(2),
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        app2,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(4),
+            version: 2,
+        },
+        0,
+        0,
+    );
+    let _ = drain_decoded_events(&mut core, shell);
+
+    // App2 trying to parent a dialog on an unknown/foreign ObjectId (oid(99)) fails without forwarding.
+    send_call_err(
+        &mut core,
+        app2,
+        ObjectId::SESSION,
+        Request::CreateDialog {
+            queued_before: 0,
+            new_id: oid(5),
+            version: 2,
+            surface: oid(4),
+            parent: 99,
+            modal: true,
+        },
+        0,
+        0,
+        CallError::InvalidArgument,
+        0,
+    );
+    assert!(drain_decoded_events(&mut core, shell).is_empty());
+
+    // Valid CreateDialog from app2 forwards AppDialogRequested stamped with app2's authenticated ServerSessionId.
+    send_call_ok(
+        &mut core,
+        app2,
+        ObjectId::SESSION,
+        Request::CreateDialog {
+            queued_before: 0,
+            new_id: oid(5),
+            version: 2,
+            surface: oid(4),
+            parent: oid(3).get(),
+            modal: true,
+        },
+        0,
+        0,
+    );
+    let evts = drain_decoded_events(&mut core, shell);
+    assert!(evts.contains(&(
+        oid(2),
+        Event::Shell(ShellEvent::AppDialogRequested {
+            view_id: 3,
+            session_id: app2.0,
+            parent_view_id: 2,
+            modal: true,
+        })
+    )));
+    assert!(!evts.iter().any(|(_, e)| matches!(
+        e,
+        Event::Shell(ShellEvent::AppDialogRequested { session_id, .. }) if *session_id != app2.0
+    )));
+}
+
+#[test]
+fn server_core_activation_wiring_and_eligibility_negatives() {
+    let (mut core, app1, app2, shell) = v2_server_with_reserved(0);
+    for app in [app1, app2] {
+        send_call_ok(
+            &mut core,
+            app,
+            ObjectId::SESSION,
+            Request::Bind {
+                queued_before: 0,
+                interface: InterfaceId::Seat.number(),
+                version: 1,
+                new_id: oid(2),
+            },
+            0,
+            0,
+        );
+        send_call_ok(
+            &mut core,
+            app,
+            oid(2),
+            Request::SeatGetKeyboard {
+                queued_before: 0,
+                new_id: oid(3),
+                version: 2,
+            },
+            0,
+            0,
+        );
+        send_call_ok(
+            &mut core,
+            app,
+            ObjectId::SESSION,
+            Request::CreateSurface {
+                queued_before: 0,
+                new_id: oid(4),
+                version: 2,
+            },
+            0,
+            0,
+        );
+        send_call_ok(
+            &mut core,
+            app,
+            ObjectId::SESSION,
+            Request::CreateAppView {
+                queued_before: 0,
+                new_id: oid(5),
+                version: 2,
+                surface: oid(4),
+            },
+            0,
+            0,
+        );
+    }
+    send_call_ok(
+        &mut core,
+        shell,
+        ObjectId::SESSION,
+        Request::Bind {
+            queued_before: 0,
+            interface: InterfaceId::ShellManager.number(),
+            version: 2,
+            new_id: oid(2),
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        shell,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(3),
+            version: 2,
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(2),
+        Request::Shell(ShellRequest::CreateShellSurface {
+            queued_before: 0,
+            new_id: oid(4),
+            version: 2,
+            surface: oid(3),
+            role: ShellSurfaceRole::Overlay,
+        }),
+        0,
+        0,
+    );
+
+    // Focused is app2 (view 2). Unfocused app1 cannot issue a token.
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(2)));
+    assert_eq!(
+        core.issue_activation_token(app1, 2, MonoTime::from_nanos(1_000)),
+        Err(ActivationError::RequesterNotFocused)
+    );
+
+    // 1. TargetMismatch on ServerCore consume leaves focus unchanged.
+    let tok_mismatch = core
+        .issue_activation_token(app2, 1, MonoTime::from_nanos(2_000))
+        .expect("focused app2 issues token for view 1");
+    assert_eq!(
+        core.consume_activation_token(tok_mismatch, 2, MonoTime::from_nanos(2_100)),
+        ActivationOutcome::HighlightOnly(ActivationError::TargetMismatch)
+    );
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(2)));
+
+    // 2. StaleInputSerial via real key dispatch through ServerCore::send_key.
+    let tok_serial = core
+        .issue_activation_token(app2, 1, MonoTime::from_nanos(3_000))
+        .expect("focused app2 issues token before key press");
+    let serial_before = core.latest_input_serial();
+    core.send_key(KeyEvent {
+        usage: HidUsage::new(0x07, 0x04),
+        meaning: KeyMeaning::Char('a'),
+        mods: ModSet::EMPTY,
+        action: KeyAction::Press,
+        time: MonoTime::from_nanos(3_500),
+        synthetic: false,
+    });
+    assert!(core.latest_input_serial() > serial_before);
+    assert_eq!(
+        core.consume_activation_token(tok_serial, 1, MonoTime::from_nanos(3_600)),
+        ActivationOutcome::HighlightOnly(ActivationError::StaleInputSerial)
+    );
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(2)));
+
+    // 3. Hidden shell overlay (view 3) fails eligibility WITHOUT burning the live token;
+    //    restoring visibility allows the exact same token to succeed cleanly.
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(4),
+        Request::Shell(ShellRequest::SetVisible {
+            queued_before: 0,
+            visible: false,
+        }),
+        0,
+        0,
+    );
+    let tok_hidden = core
+        .issue_activation_token(app2, 3, MonoTime::from_nanos(4_000))
+        .expect("focused app2 issues token for hidden shell overlay");
+    assert_eq!(
+        core.consume_activation_token(tok_hidden, 3, MonoTime::from_nanos(4_100)),
+        ActivationOutcome::HighlightOnly(ActivationError::TargetMismatch)
+    );
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(2)));
+    assert!(core.activation_tracker().is_live(tok_hidden));
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(4),
+        Request::Shell(ShellRequest::SetVisible {
+            queued_before: 0,
+            visible: true,
+        }),
+        0,
+        0,
+    );
+    assert_eq!(
+        core.consume_activation_token(tok_hidden, 3, MonoTime::from_nanos(4_200)),
+        ActivationOutcome::FocusGranted {
+            target_view: 3,
+            target_session: shell,
+        }
+    );
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(3)));
+    // Hide shell overlay -> focus returns to app2 via pre_shell_focus.
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(4),
+        Request::Shell(ShellRequest::SetVisible {
+            queued_before: 0,
+            visible: false,
+        }),
+        0,
+        0,
+    );
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(2)));
+
+    // 4. Stale FocusGen on transfer_focus_from_shell fails cleanly without mutating pre_shell_focus.
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(4),
+        Request::Shell(ShellRequest::SetVisible {
+            queued_before: 0,
+            visible: true,
+        }),
+        0,
+        0,
+    );
+    let stale_gen = FocusGen::new(core.focus_generation().get().saturating_sub(1));
+    assert_eq!(
+        core.transfer_focus_from_shell(3, stale_gen),
+        Err(kosmo_focus::Rejection::GenerationNotCurrent)
+    );
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(2)));
+
+    // 5. Destroying target view retires live token via on_view_destroyed -> SessionClosed.
+    let tok_view_dead = core
+        .issue_activation_token(app2, 1, MonoTime::from_nanos(5_000))
+        .expect("token for app1 view 1");
+    send_queued(&mut core, app1, oid(5), Request::AppViewDestroy);
+    assert_eq!(
+        core.consume_activation_token(tok_view_dead, 1, MonoTime::from_nanos(5_100)),
+        ActivationOutcome::HighlightOnly(ActivationError::SessionClosed)
+    );
+
+    // 6. Closing issuer session retires live token via on_session_closed -> SessionClosed.
+    send_call_ok(
+        &mut core,
+        app1,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 1,
+            new_id: oid(6),
+            version: 2,
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        app1,
+        ObjectId::SESSION,
+        Request::CreateAppView {
+            queued_before: 1,
+            new_id: oid(7),
+            version: 2,
+            surface: oid(6),
+        },
+        0,
+        0,
+    );
+    // Focus moved to app1's new view (view 4). Issue token targeting app2 (view 2), then close app1.
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(4)));
+    let tok_sess_dead = core
+        .issue_activation_token(app1, 2, MonoTime::from_nanos(6_000))
+        .expect("token issued by app1 for app2");
+    core.close_session(app1);
+    assert_eq!(
+        core.consume_activation_token(tok_sess_dead, 2, MonoTime::from_nanos(6_100)),
+        ActivationOutcome::HighlightOnly(ActivationError::SessionClosed)
+    );
+}
+
+#[test]
+fn near_quota_popup_and_dialog_rejection_keeps_wm_and_server_in_sync() {
+    // Tight buffer-byte quota: fits 1 main AppView (320x240 = 307,200 B) + 1 small 40x40 popup (6,400 B),
+    // leaving insufficient headroom for a second 40x40 popup or a full-output dialog.
+    let mut cfg = ServerConfig::v0_v2(Epoch::new(1));
+    cfg.output_width = 320;
+    cfg.output_height = 240;
+    let tight = SessionQuotas {
+        max_surfaces: 16,
+        max_views: 8,
+        max_buffers: 8,
+        max_buffer_bytes: 320 * 240 * 4 + 40 * 40 * 4 + 4_000,
+    };
+    let pt =
+        PolicyTable::new(cfg.quotas).with_peer(PeerId(1), SessionRole::APPLICATION, Some(tight));
+    let mut core = ServerCore::new(cfg, 4, &[], pt, FullscreenPolicy::new(320, 240)).unwrap();
+    let app = core.open_session(PeerId(1)).unwrap();
+    let _ = establish_version(&mut core, app, 2);
+
+    send_call_ok(
+        &mut core,
+        app,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(2),
+            version: 2,
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        app,
+        ObjectId::SESSION,
+        Request::CreateAppView {
+            queued_before: 0,
+            new_id: oid(3),
+            version: 2,
+            surface: oid(2),
+        },
+        0,
+        0,
+    );
+    // Create live popup p1 (40x40 = 6,400 B) -> succeeds and takes focus (view 2).
+    send_call_ok(
+        &mut core,
+        app,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(4),
+            version: 2,
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        app,
+        ObjectId::SESSION,
+        Request::CreatePopup {
+            queued_before: 0,
+            new_id: oid(5),
+            version: 1,
+            surface: oid(4),
+            parent: oid(2),
+            anchor_x: 10,
+            anchor_y: 10,
+            anchor_width: 20,
+            anchor_height: 20,
+            width: 40,
+            height: 40,
+        },
+        0,
+        0,
+    );
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(2)));
+    let p1_rect_before = core
+        .scene()
+        .view(kosmo_scene::ViewKey::new(2))
+        .and_then(|v| v.placement)
+        .map(|p| p.rect);
+
+    // Attempting to enlarge p1 via Popup.Reposition past accounted creation bytes (80x80 > 40x40)
+    // is rejected with QuotaExceeded(BufferBytes) without mutating WM or scene.
+    send_call_err(
+        &mut core,
+        app,
+        oid(5),
+        Request::PopupReposition {
+            queued_before: 0,
+            anchor_x: 20,
+            anchor_y: 20,
+            anchor_width: 20,
+            anchor_height: 20,
+            width: 80,
+            height: 80,
+        },
+        0,
+        0,
+        CallError::QuotaExceeded,
+        QuotaKind::BufferBytes.code(),
+    );
+    assert_eq!(
+        core.scene()
+            .view(kosmo_scene::ViewKey::new(2))
+            .and_then(|v| v.placement)
+            .map(|p| p.rect),
+        p1_rect_before
+    );
+
+    // Attempting a second 40x40 sibling popup OR a Dialog exceeds remaining quota BEFORE WM
+    // runs, so existing popup p1 stays live and synchronized in BOTH ServerCore and FullscreenPolicy.
+    send_call_ok(
+        &mut core,
+        app,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(6),
+            version: 2,
+        },
+        0,
+        0,
+    );
+    send_call_err(
+        &mut core,
+        app,
+        ObjectId::SESSION,
+        Request::CreatePopup {
+            queued_before: 0,
+            new_id: oid(7),
+            version: 1,
+            surface: oid(6),
+            parent: oid(2),
+            anchor_x: 40,
+            anchor_y: 40,
+            anchor_width: 20,
+            anchor_height: 20,
+            width: 40,
+            height: 40,
+        },
+        0,
+        0,
+        CallError::QuotaExceeded,
+        QuotaKind::BufferBytes.code(),
+    );
+    send_call_err(
+        &mut core,
+        app,
+        ObjectId::SESSION,
+        Request::CreateDialog {
+            queued_before: 0,
+            new_id: oid(7),
+            version: 2,
+            surface: oid(6),
+            parent: oid(3).get(),
+            modal: true,
+        },
+        0,
+        0,
+        CallError::QuotaExceeded,
+        QuotaKind::BufferBytes.code(),
+    );
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(2)));
+    assert_eq!(core.scene().view_count(), 2);
+
+    // Prove FullscreenPolicy still tracks p1 cleanly: Back dismisses p1 and restores focus to app (view 1) with 0 rejections.
+    core.trigger_policy_global_key(
+        HidUsage::new(0x07, 0x29),
+        PolicyGlobalKey::Back,
+        MonoTime::from_nanos(10_000),
+    );
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(1)));
+    assert_eq!(core.scene().view_count(), 1);
+    assert_eq!(core.policy_rejections(), 0);
+}
+
+#[test]
+fn shell_owned_popup_never_becomes_foreground_or_stop_target() {
+    let (mut core, app1, _app2, shell) = v2_server_with_reserved(24);
+    send_call_ok(
+        &mut core,
+        app1,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(2),
+            version: 2,
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        app1,
+        ObjectId::SESSION,
+        Request::CreateAppView {
+            queued_before: 0,
+            new_id: oid(3),
+            version: 2,
+            surface: oid(2),
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        shell,
+        ObjectId::SESSION,
+        Request::Bind {
+            queued_before: 0,
+            interface: InterfaceId::ShellManager.number(),
+            version: 2,
+            new_id: oid(2),
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        shell,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(3),
+            version: 2,
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(2),
+        Request::Shell(ShellRequest::CreateShellSurface {
+            queued_before: 0,
+            new_id: oid(4),
+            version: 2,
+            surface: oid(3),
+            role: ShellSurfaceRole::StatusBar,
+        }),
+        0,
+        0,
+    );
+    let _ = drain_decoded_events(&mut core, shell);
+
+    // Shell creates a popup (view 3) anchored on its own StatusBar surface (oid(3)).
+    send_call_ok(
+        &mut core,
+        shell,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(5),
+            version: 2,
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        shell,
+        ObjectId::SESSION,
+        Request::CreatePopup {
+            queued_before: 0,
+            new_id: oid(6),
+            version: 1,
+            surface: oid(5),
+            parent: oid(3),
+            anchor_x: 10,
+            anchor_y: 4,
+            anchor_width: 40,
+            anchor_height: 16,
+            width: 80,
+            height: 40,
+        },
+        0,
+        0,
+    );
+
+    // Live ViewAppeared reports ShellViewRole::Shell, and foreground stays app1 (NEVER shell).
+    let live_evts = drain_decoded_events(&mut core, shell);
+    assert!(live_evts.contains(&(
+        oid(2),
+        Event::Shell(ShellEvent::ViewAppeared {
+            view_id: 3,
+            session_id: shell.0,
+            role: ShellViewRole::Shell,
+        })
+    )));
+    assert_eq!(
+        core.focus().foreground(),
+        Some(kosmo_focus::SessionKey::new(app1.0))
+    );
+
+    // FocusView on shell's own popup moves keyboard focus to view 3 while keeping foreground on app1.
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(2),
+        Request::Shell(ShellRequest::FocusView {
+            queued_before: 0,
+            view_id: 3,
+        }),
+        0,
+        0,
+    );
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(3)));
+    assert_eq!(
+        core.focus().foreground(),
+        Some(kosmo_focus::SessionKey::new(app1.0))
+    );
+    // ActivateView rejects shell-owned popup with InvalidArgument.
+    send_call_err(
+        &mut core,
+        shell,
+        oid(2),
+        Request::Shell(ShellRequest::ActivateView {
+            queued_before: 0,
+            view_id: 3,
+        }),
+        0,
+        0,
+        CallError::InvalidArgument,
+        0,
+    );
+    // RequestStop(session_id=0) targets foreground app1 (PeerId(1)), never shell (PeerId(3)).
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(2),
+        Request::Shell(ShellRequest::RequestStop {
+            queued_before: 0,
+            session_id: 0,
+            scope: ShellStopScope::FocusedJobs,
+        }),
+        0,
+        0,
+    );
+    let stops = core.drain_pending_stop_requests();
+    assert_eq!(stops.len(), 1);
+    assert_eq!(stops[0].peer, PeerId(1));
+
+    // Rebinding ShellManager reports the exact same ShellViewRole::Shell in its snapshot.
+    send_queued(
+        &mut core,
+        shell,
+        oid(2),
+        Request::Shell(ShellRequest::DestroyManager),
+    );
+    let _ = drain_decoded_events(&mut core, shell);
+    send_call_ok(
+        &mut core,
+        shell,
+        ObjectId::SESSION,
+        Request::Bind {
+            queued_before: 1,
+            interface: InterfaceId::ShellManager.number(),
+            version: 2,
+            new_id: oid(7),
+        },
+        0,
+        0,
+    );
+    let snap_evts = drain_decoded_events(&mut core, shell);
+    assert!(snap_evts.contains(&(
+        oid(7),
+        Event::Shell(ShellEvent::ViewAppeared {
+            view_id: 3,
+            session_id: shell.0,
+            role: ShellViewRole::Shell,
+        })
+    )));
+}
+
+#[test]
+fn focus_view_on_modal_blocked_parent_redirects_to_topmost_modal() {
+    let (mut core, app1, app2, shell) = v2_server_with_reserved(0);
+    for app in [app1, app2] {
+        send_call_ok(
+            &mut core,
+            app,
+            ObjectId::SESSION,
+            Request::CreateSurface {
+                queued_before: 0,
+                new_id: oid(2),
+                version: 2,
+            },
+            0,
+            0,
+        );
+        send_call_ok(
+            &mut core,
+            app,
+            ObjectId::SESSION,
+            Request::CreateAppView {
+                queued_before: 0,
+                new_id: oid(3),
+                version: 2,
+                surface: oid(2),
+            },
+            0,
+            0,
+        );
+    }
+    send_call_ok(
+        &mut core,
+        shell,
+        ObjectId::SESSION,
+        Request::Bind {
+            queued_before: 0,
+            interface: InterfaceId::ShellManager.number(),
+            version: 2,
+            new_id: oid(2),
+        },
+        0,
+        0,
+    );
+    // Activate app1 (view 1) and open a TaskModal dialog (view 3) parented to app1.
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(2),
+        Request::Shell(ShellRequest::ActivateView {
+            queued_before: 0,
+            view_id: 1,
+        }),
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        app1,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(4),
+            version: 2,
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        app1,
+        ObjectId::SESSION,
+        Request::CreateDialog {
+            queued_before: 0,
+            new_id: oid(5),
+            version: 2,
+            surface: oid(4),
+            parent: oid(3).get(),
+            modal: true,
+        },
+        0,
+        0,
+    );
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(3)));
+
+    // Case A: Modal dialog (view 3) ALREADY holds focus -> FocusView(1) and
+    // transfer_focus_from_shell(1, gen) must keep focus on modal dialog 3 even
+    // though FullscreenPolicy emits no SetFocus when self.focused == Some(3).
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(2),
+        Request::Shell(ShellRequest::FocusView {
+            queued_before: 0,
+            view_id: 1,
+        }),
+        0,
+        0,
+    );
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(3)));
+    let cur_gen = core.focus().generation();
+    // Redirects view 1 -> modal dialog 3, which is already the focus holder.
+    assert_eq!(
+        core.transfer_focus_from_shell(1, cur_gen),
+        Err(kosmo_focus::Rejection::TargetIsHolder)
+    );
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(3)));
+
+    // Case B: Shell focuses its own StatusBar (view 4) while WM's internal
+    // self.focused stays on modal dialog 3; subsequent FocusView(1) targeting
+    // the modal-blocked parent MUST redirect to modal dialog 3, never view 1.
+    send_call_ok(
+        &mut core,
+        shell,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(3),
+            version: 2,
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(2),
+        Request::Shell(ShellRequest::CreateShellSurface {
+            queued_before: 0,
+            new_id: oid(4),
+            version: 2,
+            surface: oid(3),
+            role: ShellSurfaceRole::StatusBar,
+        }),
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(2),
+        Request::Shell(ShellRequest::FocusView {
+            queued_before: 0,
+            view_id: 4,
+        }),
+        0,
+        0,
+    );
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(4)));
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(2),
+        Request::Shell(ShellRequest::FocusView {
+            queued_before: 0,
+            view_id: 1,
+        }),
+        0,
+        0,
+    );
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(3)));
+    assert_eq!(
+        core.focus().foreground(),
+        Some(kosmo_focus::SessionKey::new(app1.0))
+    );
+
+    // Case C: Activation token issued while StatusBar holds focus targeting
+    // modal-blocked parent 1 must also redirect to topmost modal dialog 3.
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(2),
+        Request::Shell(ShellRequest::FocusView {
+            queued_before: 0,
+            view_id: 4,
+        }),
+        0,
+        0,
+    );
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(4)));
+    let tok = core
+        .issue_activation_token(shell, 1, MonoTime::from_nanos(50_000))
+        .expect("focused shell issues activation token for app1 view 1");
+    assert_eq!(
+        core.consume_activation_token(tok, 1, MonoTime::from_nanos(50_000)),
+        ActivationOutcome::FocusGranted {
+            target_view: 3,
+            target_session: app1,
+        }
+    );
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(3)));
+
+    // Switch away to app2 (view 2), then call FocusView targeting modal-blocked parent app1 (view 1).
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(2),
+        Request::Shell(ShellRequest::FocusView {
+            queued_before: 0,
+            view_id: 2,
+        }),
+        0,
+        0,
+    );
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(2)));
+
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(2),
+        Request::Shell(ShellRequest::FocusView {
+            queued_before: 0,
+            view_id: 1,
+        }),
+        0,
+        0,
+    );
+    // Focus MUST resolve to topmost TaskModal dialog (view 3), never the modal-blocked parent view 1.
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(3)));
+    assert_eq!(
+        core.focus().foreground(),
+        Some(kosmo_focus::SessionKey::new(app1.0))
+    );
+
+    // Case D: A live popup parented to modal dialog 3 remains directly focusable
+    // and is NOT redirected back down to dialog 3.
+    send_call_ok(
+        &mut core,
+        app1,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(6),
+            version: 2,
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        app1,
+        ObjectId::SESSION,
+        Request::CreatePopup {
+            queued_before: 0,
+            new_id: oid(7),
+            version: 1,
+            surface: oid(6),
+            parent: oid(4),
+            anchor_x: 10,
+            anchor_y: 10,
+            anchor_width: 20,
+            anchor_height: 20,
+            width: 40,
+            height: 30,
+        },
+        0,
+        0,
+    );
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(5)));
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(2),
+        Request::Shell(ShellRequest::FocusView {
+            queued_before: 0,
+            view_id: 5,
+        }),
+        0,
+        0,
+    );
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(5)));
+    assert_eq!(core.policy_rejections(), 0);
+
+    // Case E: Hiding focused StatusBar (view 4) falls back via
+    // restore_fallback_focus_after_shell to topmost modal dialog 3, never blocked parent 1.
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(2),
+        Request::Shell(ShellRequest::FocusView {
+            queued_before: 0,
+            view_id: 4,
+        }),
+        0,
+        0,
+    );
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(4)));
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(4),
+        Request::Shell(ShellRequest::SetVisible {
+            queued_before: 0,
+            visible: false,
+        }),
+        0,
+        0,
+    );
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(3)));
+    assert_eq!(core.policy_rejections(), 0);
+}
+
+#[test]
+fn destroying_parent_app_view_reroots_surviving_dialogs_independently() {
+    // app1 creates AppView(1), modeless Dialog(3) and TaskModal Dialog(4) both parented to 1.
+    // Destroying AppView(1) re-roots 3 and 4 into independent standalone tasks matching WM, so:
+    //  1. FocusView(3) focuses 3 (no longer blocked by modal 4).
+    //  2. Opening TaskModal Dialog(5) under 3 redirects FocusView(3) -> 5 while FocusView(4) stays on 4.
+    let (mut core, app1, _app2, shell) = v2_server_with_reserved(0);
+    send_call_ok(
+        &mut core,
+        app1,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(2),
+            version: 2,
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        app1,
+        ObjectId::SESSION,
+        Request::CreateAppView {
+            queued_before: 0,
+            new_id: oid(3),
+            version: 2,
+            surface: oid(2),
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        shell,
+        ObjectId::SESSION,
+        Request::Bind {
+            queued_before: 0,
+            interface: InterfaceId::ShellManager.number(),
+            version: 2,
+            new_id: oid(2),
+        },
+        0,
+        0,
+    );
+    // Modeless dialog (view 2) parented to AppView(1).
+    send_call_ok(
+        &mut core,
+        app1,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(4),
+            version: 2,
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        app1,
+        ObjectId::SESSION,
+        Request::CreateDialog {
+            queued_before: 0,
+            new_id: oid(5),
+            version: 2,
+            surface: oid(4),
+            parent: oid(3).get(),
+            modal: false,
+        },
+        0,
+        0,
+    );
+    // TaskModal dialog (view 3) also parented to AppView(1).
+    send_call_ok(
+        &mut core,
+        app1,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(6),
+            version: 2,
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        app1,
+        ObjectId::SESSION,
+        Request::CreateDialog {
+            queued_before: 0,
+            new_id: oid(7),
+            version: 2,
+            surface: oid(6),
+            parent: oid(3).get(),
+            modal: true,
+        },
+        0,
+        0,
+    );
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(3)));
+
+    // Before destroying parent AppView(1), FocusView(modeless 2) redirects to modal 3.
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(2),
+        Request::Shell(ShellRequest::FocusView {
+            queued_before: 0,
+            view_id: 2,
+        }),
+        0,
+        0,
+    );
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(3)));
+
+    // Destroy parent AppView(1) -> modeless 2 and modal 3 become independent root tasks.
+    send_queued(&mut core, app1, oid(3), Request::AppViewDestroy);
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(2),
+        Request::Shell(ShellRequest::FocusView {
+            queued_before: 0,
+            view_id: 2,
+        }),
+        0,
+        0,
+    );
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(2)));
+
+    // Open TaskModal dialog (view 4) parented to now-standalone modeless dialog 2.
+    send_call_ok(
+        &mut core,
+        app1,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 1,
+            new_id: oid(8),
+            version: 2,
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        app1,
+        ObjectId::SESSION,
+        Request::CreateDialog {
+            queued_before: 1,
+            new_id: oid(9),
+            version: 2,
+            surface: oid(8),
+            parent: oid(5).get(),
+            modal: true,
+        },
+        0,
+        0,
+    );
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(4)));
+
+    // FocusView(2) redirects to its new modal child 4, while FocusView(3) focuses independent modal 3.
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(2),
+        Request::Shell(ShellRequest::FocusView {
+            queued_before: 0,
+            view_id: 2,
+        }),
+        0,
+        0,
+    );
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(4)));
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(2),
+        Request::Shell(ShellRequest::FocusView {
+            queued_before: 0,
+            view_id: 3,
+        }),
+        0,
+        0,
+    );
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(3)));
+    assert_eq!(core.policy_rejections(), 0);
+}
+
+#[test]
+fn hiding_or_demoting_parent_syncs_dismissed_popups_with_policy() {
+    for mode in ["hide", "demote_layer", "demote_placement"] {
+        let (mut core, app1, _app2, shell) = v2_server_with_reserved(0);
+        send_call_ok(
+            &mut core,
+            app1,
+            ObjectId::SESSION,
+            Request::CreateSurface {
+                queued_before: 0,
+                new_id: oid(2),
+                version: 2,
+            },
+            0,
+            0,
+        );
+        send_call_ok(
+            &mut core,
+            app1,
+            ObjectId::SESSION,
+            Request::CreateAppView {
+                queued_before: 0,
+                new_id: oid(3),
+                version: 2,
+                surface: oid(2),
+            },
+            0,
+            0,
+        );
+        send_call_ok(
+            &mut core,
+            shell,
+            ObjectId::SESSION,
+            Request::Bind {
+                queued_before: 0,
+                interface: InterfaceId::ShellManager.number(),
+                version: 2,
+                new_id: oid(2),
+            },
+            0,
+            0,
+        );
+        send_call_ok(
+            &mut core,
+            shell,
+            ObjectId::SESSION,
+            Request::CreateSurface {
+                queued_before: 0,
+                new_id: oid(3),
+                version: 2,
+            },
+            0,
+            0,
+        );
+        send_call_ok(
+            &mut core,
+            shell,
+            oid(2),
+            Request::Shell(ShellRequest::CreateShellSurface {
+                queued_before: 0,
+                new_id: oid(4),
+                version: 2,
+                surface: oid(3),
+                role: ShellSurfaceRole::Overlay,
+            }),
+            0,
+            0,
+        );
+        send_call_ok(
+            &mut core,
+            shell,
+            ObjectId::SESSION,
+            Request::CreateSurface {
+                queued_before: 0,
+                new_id: oid(5),
+                version: 2,
+            },
+            0,
+            0,
+        );
+        send_call_ok(
+            &mut core,
+            shell,
+            ObjectId::SESSION,
+            Request::CreatePopup {
+                queued_before: 0,
+                new_id: oid(6),
+                version: 1,
+                surface: oid(5),
+                parent: oid(3),
+                anchor_x: 10,
+                anchor_y: 10,
+                anchor_width: 40,
+                anchor_height: 20,
+                width: 80,
+                height: 40,
+            },
+            0,
+            0,
+        );
+        assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(3)));
+
+        match mode {
+            "hide" => send_call_ok(
+                &mut core,
+                shell,
+                oid(4),
+                Request::Shell(ShellRequest::SetVisible {
+                    queued_before: 0,
+                    visible: false,
+                }),
+                0,
+                0,
+            ),
+            "demote_layer" => send_call_ok(
+                &mut core,
+                shell,
+                oid(4),
+                Request::Shell(ShellRequest::SetLayer {
+                    queued_before: 0,
+                    layer: ShellLayer::Background,
+                }),
+                0,
+                0,
+            ),
+            "demote_placement" => send_call_ok(
+                &mut core,
+                shell,
+                oid(4),
+                Request::Shell(ShellRequest::SetPlacementV2 {
+                    queued_before: 0,
+                    layer: ShellLayer::Background,
+                    x: 0,
+                    y: 0,
+                    width: 800,
+                    height: 480,
+                    output_id: 0,
+                }),
+                0,
+                0,
+            ),
+            _ => unreachable!(),
+        }
+
+        // Popup was dismissed in BOTH ServerCore and FullscreenPolicy: subsequent Back must NOT
+        // be eaten by a ghost popup and must emit ReturnHome directly with 0 policy rejections.
+        assert_eq!(
+            core.scene().view(kosmo_scene::ViewKey::new(3)),
+            None,
+            "{mode}"
+        );
+        core.trigger_policy_global_key(
+            HidUsage::new(0x07, 0x29),
+            PolicyGlobalKey::Back,
+            MonoTime::from_nanos(20_000),
+        );
+        assert_eq!(
+            core.drain_navigation_actions(),
+            vec![NavigationAction::ReturnHome],
+            "{mode}: ghost popup must not swallow Back"
+        );
+        assert_eq!(core.policy_rejections(), 0, "{mode}");
+    }
+}
+
+#[test]
+fn shell_surface_v1_preserves_opaque_copy_and_legacy_role_dispatch() {
+    let mut cfg = ServerConfig::v0_v2(Epoch::new(1));
+    cfg.output_width = 320;
+    cfg.output_height = 240;
+    let pt = PolicyTable::new(cfg.quotas).with_peer(PeerId(1), SessionRole::SHELL, None);
+    let mut core = ServerCore::new(cfg, 4, &[], pt, FullscreenPolicy::new(320, 240)).unwrap();
+    let shell = core.open_session(PeerId(1)).unwrap();
+    let _ = establish_version(&mut core, shell, 2);
+    send_call_ok(
+        &mut core,
+        shell,
+        ObjectId::SESSION,
+        Request::Bind {
+            queued_before: 0,
+            interface: InterfaceId::ShellManager.number(),
+            version: 2,
+            new_id: oid(2),
+        },
+        0,
+        0,
+    );
+
+    // v1 ShellSurface with Overlay and Background roles keeps 0.1 ViewCreated(Shell) -> Layer::Shell.
+    for (idx, role) in [ShellSurfaceRole::Overlay, ShellSurfaceRole::Background]
+        .into_iter()
+        .enumerate()
+    {
+        let base = u32::try_from(idx * 2 + 3).unwrap();
+        send_call_ok(
+            &mut core,
+            shell,
+            ObjectId::SESSION,
+            Request::CreateSurface {
+                queued_before: 0,
+                new_id: oid(base),
+                version: 1,
+            },
+            0,
+            0,
+        );
+        send_call_ok(
+            &mut core,
+            shell,
+            oid(2),
+            Request::Shell(ShellRequest::CreateShellSurface {
+                queued_before: 0,
+                new_id: oid(base + 1),
+                version: 1,
+                surface: oid(base),
+                role,
+            }),
+            0,
+            0,
+        );
+        let vk = kosmo_scene::ViewKey::new(u64::try_from(idx + 1).unwrap());
+        let placement = core
+            .scene()
+            .view(vk)
+            .and_then(|v| v.placement)
+            .expect("v1 shell surface placed");
+        assert_eq!(placement.layer, Layer::Shell);
+        let copy = core
+            .private_copies()
+            .get(ViewId::new(vk.get()))
+            .expect("v1 shell surface private copy allocated");
+        assert_eq!(&copy.bytes()[..4], &[0, 0, 0, 255]);
+    }
+
+    // v2 ShellSurface with Overlay/Background dispatches v2 Overlay / Background layers.
+    send_call_ok(
+        &mut core,
+        shell,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(10),
+            version: 2,
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(2),
+        Request::Shell(ShellRequest::CreateShellSurface {
+            queued_before: 0,
+            new_id: oid(11),
+            version: 2,
+            surface: oid(10),
+            role: ShellSurfaceRole::Overlay,
+        }),
+        0,
+        0,
+    );
+    assert_eq!(
+        core.scene()
+            .view(kosmo_scene::ViewKey::new(3))
+            .and_then(|v| v.placement)
+            .map(|p| p.layer),
+        Some(Layer::Overlay)
+    );
+    let v2_copy = core
+        .private_copies()
+        .get(ViewId::new(3))
+        .expect("v2 overlay private copy allocated");
+    assert_eq!(&v2_copy.bytes()[..4], &[0, 0, 0, 0]);
+}
+
+#[test]
+fn stalled_shell_reserved_queue_stays_bounded_and_pong_respects_overdue_pings() {
+    let (mut core, app1, _app2, shell) = v2_server_with_reserved(0);
+    core.set_view_unresponsive_timeout_ns(1_000_000);
+    send_call_ok(
+        &mut core,
+        shell,
+        ObjectId::SESSION,
+        Request::Bind {
+            queued_before: 0,
+            interface: InterfaceId::ShellManager.number(),
+            version: 2,
+            new_id: oid(2),
+        },
+        0,
+        0,
+    );
+    let _ = drain_decoded_events(&mut core, shell);
+
+    // 1. Stalled shell stops reading while app1 repeatedly creates and destroys 100 dialogs.
+    //    Reserved shell event queue stays strictly bounded (<= MAX_RESERVED_SHELL_EVENTS) and flags overflow.
+    let mut next_id = 2_u32;
+    let mut qb = 0_u64;
+    for _ in 0..100 {
+        let s_id = oid(next_id);
+        let d_id = oid(next_id + 1);
+        next_id += 2;
+        send_call_ok(
+            &mut core,
+            app1,
+            ObjectId::SESSION,
+            Request::CreateSurface {
+                queued_before: qb,
+                new_id: s_id,
+                version: 2,
+            },
+            0,
+            0,
+        );
+        send_call_ok(
+            &mut core,
+            app1,
+            ObjectId::SESSION,
+            Request::CreateDialog {
+                queued_before: qb,
+                new_id: d_id,
+                version: 2,
+                surface: s_id,
+                parent: 0,
+                modal: false,
+            },
+            0,
+            0,
+        );
+        let _ = drain_decoded_events(&mut core, app1);
+        send_queued(&mut core, app1, d_id, Request::AppViewDestroy);
+        send_queued(&mut core, app1, s_id, Request::SurfaceDestroy);
+        qb += 2;
+    }
+    assert!(core.shell_events_overflowed(shell));
+    assert!(
+        core.queued_event_count(shell) <= MAX_RESERVED_SHELL_EVENTS,
+        "reserved shell queue exceeded hard bound: {}",
+        core.queued_event_count(shell)
+    );
+    // Drain stalled shell and rebind ShellManager -> overflow flag clears cleanly.
+    let _ = drain_decoded_events(&mut core, shell);
+    send_queued(
+        &mut core,
+        shell,
+        oid(2),
+        Request::Shell(ShellRequest::DestroyManager),
+    );
+    send_call_ok(
+        &mut core,
+        shell,
+        ObjectId::SESSION,
+        Request::Bind {
+            queued_before: 1,
+            interface: InterfaceId::ShellManager.number(),
+            version: 2,
+            new_id: oid(3),
+        },
+        0,
+        0,
+    );
+    assert!(!core.shell_events_overflowed(shell));
+    let _ = drain_decoded_events(&mut core, shell);
+
+    // 2. Pong for a newer ping must NOT clear unresponsive while an older ping is still overdue.
+    let s_live = oid(next_id);
+    let v_live = oid(next_id + 1);
+    send_call_ok(
+        &mut core,
+        app1,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: qb,
+            new_id: s_live,
+            version: 2,
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        app1,
+        ObjectId::SESSION,
+        Request::CreateAppView {
+            queued_before: qb,
+            new_id: v_live,
+            version: 2,
+            surface: s_live,
+        },
+        0,
+        0,
+    );
+    let _ = drain_decoded_events(&mut core, shell);
+    assert!(core.send_ping_at(app1, MonoTime::from_nanos(100)));
+    assert!(core.send_ping_at(app1, MonoTime::from_nanos(1_500_000)));
+    let app_evts = drain_decoded_events(&mut core, app1);
+    let pings: Vec<u32> = app_evts
+        .iter()
+        .filter_map(|(_, e)| match *e {
+            Event::Ping { serial } => Some(serial),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(pings.len(), 2);
+    assert_eq!(
+        core.refresh_view_liveness(MonoTime::from_nanos(1_600_000)),
+        1
+    );
+    let _ = drain_decoded_events(&mut core, shell);
+
+    // Acking only the newer ping (pings[1]) leaves overdue pings[0] pending -> NO ViewRecovered yet.
+    send_queued(
+        &mut core,
+        app1,
+        ObjectId::SESSION,
+        Request::Pong { serial: pings[1] },
+    );
+    assert!(
+        !drain_decoded_events(&mut core, shell)
+            .iter()
+            .any(|(_, e)| matches!(e, Event::Shell(ShellEvent::ViewRecovered { .. })))
+    );
+    // Acking overdue pings[0] now emits ViewRecovered once.
+    send_queued(
+        &mut core,
+        app1,
+        ObjectId::SESSION,
+        Request::Pong { serial: pings[0] },
+    );
+    assert!(
+        drain_decoded_events(&mut core, shell)
+            .iter()
+            .any(|(_, e)| matches!(e, Event::Shell(ShellEvent::ViewRecovered { .. })))
+    );
+
+    // 3. update_peer_policy clamps oversized quotas to core_max_quotas so open_session never hits CoreRejected.
+    let huge = SessionQuotas {
+        max_surfaces: 999_999,
+        max_views: 999_999,
+        max_buffers: 999_999,
+        max_buffer_bytes: u64::MAX,
+    };
+    core.update_peer_policy(PeerId(77), SessionRole::APPLICATION, Some(huge));
+    let opened = core
+        .open_session(PeerId(77))
+        .expect("clamped quotas must open cleanly");
+    assert!(core.session(opened).is_some());
+}
+
+#[test]
+fn dialog_and_clamped_popup_enlargement_within_upper_bound_keeps_policy_synced() {
+    // 1. Dialog created under a horizontal 50/50 split + 24px StatusBar starts smaller than
+    //    full-output, then legitimately enlarges twice: first when the page split is cleared,
+    //    and again when the StatusBar is destroyed. Both enlargements stay inside the full-output
+    //    upper bound reserved at CreateDialog time -> 0 policy rejections, scene & PrivateCopies match.
+    let (mut core, app1, app2, shell) = v2_server_with_reserved(0);
+    for app in [app1, app2] {
+        send_call_ok(
+            &mut core,
+            app,
+            ObjectId::SESSION,
+            Request::CreateSurface {
+                queued_before: 0,
+                new_id: oid(2),
+                version: 2,
+            },
+            0,
+            0,
+        );
+        send_call_ok(
+            &mut core,
+            app,
+            ObjectId::SESSION,
+            Request::CreateAppView {
+                queued_before: 0,
+                new_id: oid(3),
+                version: 2,
+                surface: oid(2),
+            },
+            0,
+            0,
+        );
+    }
+    send_call_ok(
+        &mut core,
+        shell,
+        ObjectId::SESSION,
+        Request::Bind {
+            queued_before: 0,
+            interface: InterfaceId::ShellManager.number(),
+            version: 2,
+            new_id: oid(2),
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        shell,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(3),
+            version: 2,
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(2),
+        Request::Shell(ShellRequest::CreateShellSurface {
+            queued_before: 0,
+            new_id: oid(4),
+            version: 2,
+            surface: oid(3),
+            role: ShellSurfaceRole::StatusBar,
+        }),
+        0,
+        0,
+    );
+    // 50/50 split on 800x456 app area (24px top status bar): slot 0 = (0, 24, 400, 456).
+    let layout = PageLayoutSpec::new(
+        PageSplit::Horizontal {
+            left_weight: 1,
+            right_weight: 1,
+        },
+        [Some(PolicyViewId(1)), Some(PolicyViewId(2)), None, None],
+    );
+    core.set_page_layout(Some(layout)).unwrap();
+    send_call_ok(
+        &mut core,
+        app1,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(4),
+            version: 2,
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        app1,
+        ObjectId::SESSION,
+        Request::CreateDialog {
+            queued_before: 0,
+            new_id: oid(5),
+            version: 2,
+            surface: oid(4),
+            parent: oid(3).get(),
+            modal: true,
+        },
+        0,
+        0,
+    );
+    // Initial dialog (view 4) centered in 400x456 at y=24: w=300, h=273, x=50, y=115.
+    let dlg_vk = kosmo_scene::ViewKey::new(4);
+    assert_eq!(
+        core.scene()
+            .view(dlg_vk)
+            .and_then(|v| v.placement)
+            .map(|p| p.rect),
+        Some(Rect::new(50, 115, 300, 273))
+    );
+    assert_eq!(
+        core.private_copies()
+            .get(ViewId::new(4))
+            .map(|fb| (fb.desc().width(), fb.desc().height())),
+        Some((300, 273))
+    );
+
+    // Clear split -> dialog enlarges to centered in 800x456 at y=24: w=600, h=273, x=100, y=115.
+    core.set_page_layout(None).unwrap();
+    assert_eq!(core.policy_rejections(), 0);
+    assert_eq!(
+        core.scene()
+            .view(dlg_vk)
+            .and_then(|v| v.placement)
+            .map(|p| p.rect),
+        Some(Rect::new(100, 115, 600, 273))
+    );
+    assert_eq!(
+        core.private_copies()
+            .get(ViewId::new(4))
+            .map(|fb| (fb.desc().width(), fb.desc().height())),
+        Some((600, 273))
+    );
+
+    // Destroy StatusBar -> dialog enlarges again to centered in 800x480: w=600, h=288, x=100, y=96.
+    send_queued(
+        &mut core,
+        shell,
+        oid(4),
+        Request::Shell(ShellRequest::DestroySurface),
+    );
+    assert_eq!(core.policy_rejections(), 0);
+    assert_eq!(
+        core.scene()
+            .view(dlg_vk)
+            .and_then(|v| v.placement)
+            .map(|p| p.rect),
+        Some(Rect::new(100, 96, 600, 288))
+    );
+    assert_eq!(
+        core.private_copies()
+            .get(ViewId::new(4))
+            .map(|fb| (fb.desc().width(), fb.desc().height())),
+        Some((600, 288))
+    );
+
+    // 2. Clamped popup: on a 160x100 output with a 24px StatusBar (app area 160x76), a popup
+    //    requesting 80x90 is initially clamped to 80x76 while accounting 80x90 in Surfaces.
+    //    Destroying the StatusBar lets WM re-place it at its requested 80x90 with 0 rejections,
+    //    and PopupReposition to 80x90 succeeds while enlarging past 80x90 (80x92) still fails
+    //    with QuotaExceeded(BufferBytes).
+    let mut small_cfg = ServerConfig::v0_v2(Epoch::new(1));
+    small_cfg.output_width = 160;
+    small_cfg.output_height = 100;
+    let small_pt = PolicyTable::new(small_cfg.quotas)
+        .with_peer(PeerId(1), SessionRole::APPLICATION, None)
+        .with_peer(PeerId(2), SessionRole::SHELL, None);
+    let mut small_core =
+        ServerCore::new(small_cfg, 4, &[], small_pt, FullscreenPolicy::new(160, 100)).unwrap();
+    let s_app = small_core.open_session(PeerId(1)).unwrap();
+    let s_shell = small_core.open_session(PeerId(2)).unwrap();
+    let _ = establish_version(&mut small_core, s_app, 2);
+    let _ = establish_version(&mut small_core, s_shell, 2);
+    send_call_ok(
+        &mut small_core,
+        s_app,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(2),
+            version: 2,
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut small_core,
+        s_app,
+        ObjectId::SESSION,
+        Request::CreateAppView {
+            queued_before: 0,
+            new_id: oid(3),
+            version: 2,
+            surface: oid(2),
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut small_core,
+        s_shell,
+        ObjectId::SESSION,
+        Request::Bind {
+            queued_before: 0,
+            interface: InterfaceId::ShellManager.number(),
+            version: 2,
+            new_id: oid(2),
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut small_core,
+        s_shell,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(3),
+            version: 2,
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut small_core,
+        s_shell,
+        oid(2),
+        Request::Shell(ShellRequest::CreateShellSurface {
+            queued_before: 0,
+            new_id: oid(4),
+            version: 2,
+            surface: oid(3),
+            role: ShellSurfaceRole::StatusBar,
+        }),
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut small_core,
+        s_app,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(4),
+            version: 2,
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut small_core,
+        s_app,
+        ObjectId::SESSION,
+        Request::CreatePopup {
+            queued_before: 0,
+            new_id: oid(5),
+            version: 1,
+            surface: oid(4),
+            parent: oid(2),
+            anchor_x: 10,
+            anchor_y: 10,
+            anchor_width: 20,
+            anchor_height: 10,
+            width: 80,
+            height: 90,
+        },
+        0,
+        0,
+    );
+    let pop_vk = kosmo_scene::ViewKey::new(3);
+    assert_eq!(
+        small_core
+            .scene()
+            .view(pop_vk)
+            .and_then(|v| v.placement)
+            .map(|p| (p.rect.width, p.rect.height)),
+        Some((80, 76))
+    );
+    assert_eq!(
+        small_core
+            .private_copies()
+            .get(ViewId::new(3))
+            .map(|fb| (fb.desc().width(), fb.desc().height())),
+        Some((80, 76))
+    );
+
+    // Destroy StatusBar -> app area grows to 160x100; popup enlarges to full requested 80x90.
+    send_queued(
+        &mut small_core,
+        s_shell,
+        oid(4),
+        Request::Shell(ShellRequest::DestroySurface),
+    );
+    assert_eq!(small_core.policy_rejections(), 0);
+    assert_eq!(
+        small_core
+            .scene()
+            .view(pop_vk)
+            .and_then(|v| v.placement)
+            .map(|p| (p.rect.width, p.rect.height)),
+        Some((80, 90))
+    );
+    assert_eq!(
+        small_core
+            .private_copies()
+            .get(ViewId::new(3))
+            .map(|fb| (fb.desc().width(), fb.desc().height())),
+        Some((80, 90))
+    );
+
+    // Repositioning at original requested 80x90 succeeds, while 80x92 still fails QuotaExceeded.
+    send_call_ok(
+        &mut small_core,
+        s_app,
+        oid(5),
+        Request::PopupReposition {
+            queued_before: 0,
+            anchor_x: 20,
+            anchor_y: 4,
+            anchor_width: 10,
+            anchor_height: 6,
+            width: 80,
+            height: 90,
+        },
+        0,
+        0,
+    );
+    assert_eq!(small_core.policy_rejections(), 0);
+    send_call_err(
+        &mut small_core,
+        s_app,
+        oid(5),
+        Request::PopupReposition {
+            queued_before: 0,
+            anchor_x: 20,
+            anchor_y: 4,
+            anchor_width: 10,
+            anchor_height: 6,
+            width: 80,
+            height: 92,
+        },
+        0,
+        0,
+        CallError::QuotaExceeded,
+        QuotaKind::BufferBytes.code(),
+    );
 }

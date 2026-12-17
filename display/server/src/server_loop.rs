@@ -123,6 +123,22 @@ impl Default for ServerLoopConfig {
 }
 
 impl ServerLoopConfig {
+    /// Enables protocol v2 core (`Session`, `Surface`, `AppView`, `Seat`, `Keyboard`,
+    /// `Popup`, `Clipboard`, `Output`, `FrameCredit`, `PresentationFeedback`) and
+    /// privileged shell extension v2 (`ShellManager` v2, `ShellSurface` v2) negotiation
+    /// while remaining compatible with v1 clients.
+    pub fn with_protocol_v2(mut self) -> Self {
+        let prev = self.base_config;
+        let mut cfg = ServerConfig::v0_v2(prev.epoch);
+        cfg.formats = prev.formats;
+        cfg.output_width = prev.output_width;
+        cfg.output_height = prev.output_height;
+        cfg.supports_shell_extension = prev.supports_shell_extension;
+        cfg.quotas = prev.quotas;
+        self.base_config = cfg;
+        self
+    }
+
     /// Enables protocol v2 frame scheduling, presentation feedback, and traced keys/commits
     /// (`Session` v2, `Surface` v2, `Keyboard` v2, `FrameCredit` v1, `PresentationFeedback` v1)
     /// alongside the given synchronization source configuration.
@@ -1025,6 +1041,7 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
         let _ = self
             .core
             .refresh_shell_health_with_blocked(host.now(), blocked_since);
+        let _ = self.core.refresh_view_liveness(host.now());
 
         // Priority 3: at most 1 copy slice OR 1 composite slice.
         self.run_priority_3(host, &mut report);

@@ -15,8 +15,8 @@ use kosmo_proto::{
     C_E, CallError, DamageRectList, DispatchOutcome, Event, FrameHeader, InterfaceId, MAX_FRAME,
     ObjectId, ObjectTable, QuotaKind, RawDamageRect, ReplyStatus, Request, ServerConfig,
     SessionNegotiator, SessionPhase, SessionQuotas, SessionRole, ShellEvent, ShellLayer,
-    ShellRequest, ShellStopOutcome, ShellStopScope, ShellViewRole, ViolationReason, decode_request,
-    encode_event,
+    ShellRequest, ShellStopOutcome, ShellStopScope, ShellSurfaceRole, ShellViewRole,
+    ViolationReason, decode_request, encode_event,
 };
 use kosmo_scene::{Layer, OutputConfig, OutputKey, Rect, Size, ViewKind, ViewTree};
 use kosmo_surface::Surfaces;
@@ -25,8 +25,13 @@ use kosmo_types::{
     KeyState, ModSet, MonoTime,
 };
 use kosmo_wm::{
-    NoopPolicy, PolicyDecision, PolicyEvent, PolicyGlobalKey, PolicyLayer, PolicyOutputId,
-    PolicyRect, PolicyRole, PolicySessionId, PolicyViewId, WindowPolicy,
+    DialogModality, NavigationAction, NoopPolicy, PageLayoutSpec, PolicyDecision, PolicyEvent,
+    PolicyGlobalKey, PolicyLayer, PolicyOutputId, PolicyRect, PolicyRejectionReason, PolicyRole,
+    PolicySessionId, PolicyViewId, PopupAnchor, RegionTarget, WindowPolicy,
+};
+
+use crate::activation::{
+    ActivationError, ActivationOutcome, ActivationTokenId, ActivationTokenStatus, ActivationTracker,
 };
 
 #[cfg(feature = "test-capture")]
@@ -259,6 +264,15 @@ const fn to_scene_layer(layer: PolicyLayer) -> Layer {
     }
 }
 
+const fn to_scene_shell_layer(layer: ShellLayer) -> Option<Layer> {
+    match layer {
+        ShellLayer::Background => Some(Layer::Background),
+        ShellLayer::Shell => Some(Layer::Shell),
+        ShellLayer::Overlay => Some(Layer::Overlay),
+        ShellLayer::Application | ShellLayer::Trusted => None,
+    }
+}
+
 const fn to_scene_rect(rect: PolicyRect) -> Rect {
     Rect::new(rect.x, rect.y, rect.width, rect.height)
 }
@@ -272,6 +286,24 @@ struct QueuedEvent {
     is_overflow: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ServerViewKind {
+    AppView,
+    Dialog {
+        parent_view_key: Option<u64>,
+        root_task_view_key: u64,
+        modal: bool,
+    },
+    Popup {
+        parent_view_key: u64,
+    },
+    Shell(ShellSurfaceRole),
+}
+
+/// Maximum number of queued reserved shell-extension events retained per session
+/// in [`ServerCore`] so a stalled shell cannot accumulate unbounded notifications.
+pub const MAX_RESERVED_SHELL_EVENTS: usize = 64;
+
 #[derive(Clone, Copy, Debug)]
 struct ViewRecord {
     surface_obj: ObjectId,
@@ -279,7 +311,53 @@ struct ViewRecord {
     view_key: u64,
     width: u32,
     height: u32,
-    is_shell: bool,
+    accounted_copy_bytes: u64,
+    kind: ServerViewKind,
+    is_shell_owned: bool,
+    version: u32,
+    ready_emitted: bool,
+    dismissed: bool,
+    last_configure_serial: u32,
+    acked_configure_serial: u32,
+}
+
+impl ViewRecord {
+    const fn is_shell(self) -> bool {
+        matches!(self.kind, ServerViewKind::Shell(_))
+    }
+
+    const fn is_popup(self) -> bool {
+        matches!(self.kind, ServerViewKind::Popup { .. })
+    }
+
+    const fn is_dialog(self) -> bool {
+        matches!(self.kind, ServerViewKind::Dialog { .. })
+    }
+
+    const fn dialog_parent_root(self) -> Option<u64> {
+        match self.kind {
+            ServerViewKind::AppView => Some(self.view_key),
+            ServerViewKind::Dialog {
+                root_task_view_key, ..
+            } => Some(root_task_view_key),
+            ServerViewKind::Popup { .. } | ServerViewKind::Shell(_) => None,
+        }
+    }
+
+    const fn uses_transparent_copy(self) -> bool {
+        match self.kind {
+            ServerViewKind::AppView => false,
+            ServerViewKind::Dialog { .. } | ServerViewKind::Popup { .. } => true,
+            ServerViewKind::Shell(_) => self.version >= 2,
+        }
+    }
+
+    const fn popup_parent(self) -> Option<u64> {
+        match self.kind {
+            ServerViewKind::Popup { parent_view_key } => Some(parent_view_key),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -348,6 +426,8 @@ pub struct SessionState {
     next_ping_serial: u32,
     pending_pings: VecDeque<PendingPing>,
     events: VecDeque<QueuedEvent>,
+    queued_shell_events: usize,
+    shell_events_overflowed: bool,
     in_overflow: bool,
     lost_sent: bool,
     overflow_lost_configures: BTreeSet<ObjectId>,
@@ -361,6 +441,10 @@ pub struct SessionState {
     seat: Option<ObjectId>,
     keyboard: Option<ObjectId>,
     shell_manager: Option<ObjectId>,
+    shell_manager_version: u32,
+    unresponsive: bool,
+    next_configure_serial: u32,
+    pending_configure_serials: BTreeMap<ObjectId, VecDeque<u32>>,
     frame_credits: BTreeMap<ObjectId, FrameCreditEntry>,
     surface_credits: BTreeMap<ObjectId, u32>,
     session_credits: u32,
@@ -401,6 +485,8 @@ impl SessionState {
             next_ping_serial: 1,
             pending_pings: VecDeque::new(),
             events: VecDeque::new(),
+            queued_shell_events: 0,
+            shell_events_overflowed: false,
             in_overflow: false,
             lost_sent: false,
             overflow_lost_configures: BTreeSet::new(),
@@ -414,6 +500,10 @@ impl SessionState {
             seat: None,
             keyboard: None,
             shell_manager: None,
+            shell_manager_version: 0,
+            unresponsive: false,
+            next_configure_serial: 1,
+            pending_configure_serials: BTreeMap::new(),
             frame_credits: BTreeMap::new(),
             surface_credits: BTreeMap::new(),
             session_credits: 0,
@@ -697,6 +787,43 @@ impl SessionState {
             .push_back((surface, commit_seq, time, trace));
     }
 
+    fn alloc_configure_serial(&mut self, view: ObjectId) -> u32 {
+        let serial = self.next_configure_serial;
+        self.next_configure_serial = self.next_configure_serial.wrapping_add(1).max(1);
+        let queue = self.pending_configure_serials.entry(view).or_default();
+        if queue.len() >= MAX_RETIRED_FEEDBACKS {
+            queue.pop_front();
+        }
+        queue.push_back(serial);
+        serial
+    }
+
+    fn ack_configure_serial(&mut self, view: ObjectId, serial: u32) -> bool {
+        if serial == 0 {
+            return false;
+        }
+        let Some(rec) = self.views.get_mut(&view) else {
+            return false;
+        };
+        if rec.is_shell() || rec.is_popup() || rec.version < 2 {
+            return false;
+        }
+        if serial <= rec.acked_configure_serial {
+            return false;
+        }
+        let Some(queue) = self.pending_configure_serials.get_mut(&view) else {
+            return false;
+        };
+        let Some(pos) = queue.iter().position(|&s| s == serial) else {
+            return false;
+        };
+        for _ in 0..=pos {
+            queue.pop_front();
+        }
+        rec.acked_configure_serial = serial;
+        true
+    }
+
     fn take_recent_presented(
         &mut self,
         surface: ObjectId,
@@ -760,6 +887,26 @@ impl SessionState {
         event: Event,
         release_buffer: Option<ObjectId>,
     ) {
+        if let Event::Shell(ref shell_evt) = event {
+            if self.queued_shell_events >= MAX_RESERVED_SHELL_EVENTS {
+                self.shell_events_overflowed = true;
+                if matches!(shell_evt, ShellEvent::Configure { .. }) {
+                    // Preserve ShellSurface.Configure by evicting the oldest non-Configure
+                    // shell notification so the queue stays strictly bounded.
+                    if let Some(pos) = self.events.iter().position(|q| {
+                        matches!(q.event, Event::Shell(ref se) if !matches!(se, ShellEvent::Configure { .. }))
+                    }) {
+                        self.events.remove(pos);
+                        self.queued_shell_events = self.queued_shell_events.saturating_sub(1);
+                    } else {
+                        return;
+                    }
+                } else {
+                    return;
+                }
+            }
+            self.queued_shell_events = self.queued_shell_events.saturating_add(1);
+        }
         if release_buffer.is_some() {
             self.pending_releases = self.pending_releases.saturating_add(1);
         }
@@ -842,6 +989,7 @@ pub struct LatchedSurfaceCopy {
 pub struct ServerCore<P: WindowPolicy> {
     base_config: ServerConfig,
     max_sessions: usize,
+    core_max_quotas: kosmo_surface::SessionQuotas,
     policy_table: PolicyTable,
     policy: P,
     scene: ViewTree,
@@ -851,7 +999,14 @@ pub struct ServerCore<P: WindowPolicy> {
     trusted_presentation: TrustedPresentation,
     capture: CaptureGate,
     shell_unresponsive_timeout_ns: u64,
+    view_unresponsive_timeout_ns: u64,
+    last_liveness_now: MonoTime,
     shell_ping_timed_out: bool,
+    activation: ActivationTracker,
+    latest_input_serial: u64,
+    pre_shell_focus: Option<u64>,
+    navigation_actions: VecDeque<NavigationAction>,
+    cascade_dismissed_popups: BTreeSet<u64>,
     copies: PrivateCopies,
     sessions: BTreeMap<ServerSessionId, SessionState>,
     view_to_session: BTreeMap<u64, (ServerSessionId, ObjectId, ObjectId)>,
@@ -1008,6 +1163,7 @@ impl<P: WindowPolicy> ServerCore<P> {
         let mut core = Self {
             base_config,
             max_sessions,
+            core_max_quotas: ceiling,
             policy_table,
             policy,
             scene,
@@ -1017,7 +1173,14 @@ impl<P: WindowPolicy> ServerCore<P> {
             trusted_presentation,
             capture,
             shell_unresponsive_timeout_ns: DEFAULT_SHELL_UNRESPONSIVE_TIMEOUT_NS,
+            view_unresponsive_timeout_ns: DEFAULT_SHELL_UNRESPONSIVE_TIMEOUT_NS,
+            last_liveness_now: MonoTime::ZERO,
             shell_ping_timed_out: false,
+            activation: ActivationTracker::default(),
+            latest_input_serial: 0,
+            pre_shell_focus: None,
+            navigation_actions: VecDeque::new(),
+            cascade_dismissed_popups: BTreeSet::new(),
             copies: PrivateCopies::new(),
             sessions: BTreeMap::new(),
             view_to_session: BTreeMap::new(),
@@ -1764,6 +1927,520 @@ impl<P: WindowPolicy> ServerCore<P> {
         }
     }
 
+    fn emit_shell_manager_v2_event(&mut self, event: ShellEvent) {
+        let Some(shell_sess_id) = self.policy_table.active_shell_session() else {
+            return;
+        };
+        if let Some(sess) = self.sessions.get_mut(&shell_sess_id)
+            && !sess.closed
+            && sess.shell_manager_version >= 2
+            && let Some(mgr_id) = sess.shell_manager
+        {
+            sess.enqueue_reserved(mgr_id, Event::Shell(event), None);
+        }
+    }
+
+    fn maybe_emit_view_ready(&mut self, session: ServerSessionId, surface: ObjectId) {
+        let ready_view_key = self.sessions.get_mut(&session).and_then(|sess| {
+            if sess.closed {
+                return None;
+            }
+            let &view_obj = sess.surface_views.get(&surface)?;
+            let rec = sess.views.get_mut(&view_obj)?;
+            if rec.dismissed || rec.ready_emitted {
+                return None;
+            }
+            rec.ready_emitted = true;
+            Some(rec.view_key)
+        });
+        if let Some(view_id) = ready_view_key {
+            self.emit_shell_manager_v2_event(ShellEvent::ViewReady {
+                view_id,
+                session_id: session.0,
+            });
+        }
+    }
+
+    /// Sets the virtual-clock timeout for non-shell view liveness reporting
+    /// (`ShellManager.ViewUnresponsive`).
+    pub const fn set_view_unresponsive_timeout_ns(&mut self, timeout_ns: u64) {
+        self.view_unresponsive_timeout_ns = timeout_ns;
+    }
+
+    /// Evaluates timed `Session.Ping` probes across live non-shell sessions at
+    /// monotonic time `now`, emitting reserved `ShellManager.ViewUnresponsive`
+    /// events to any live v2 shell when a session exceeds its liveness timeout.
+    pub fn refresh_view_liveness(&mut self, now: MonoTime) -> usize {
+        self.last_liveness_now = now;
+        let timeout = self.view_unresponsive_timeout_ns;
+        let mut newly_unresponsive: Vec<(ServerSessionId, Vec<u64>)> = Vec::new();
+        for (&sess_id, sess) in &mut self.sessions {
+            if sess.closed || sess.role.shell || sess.unresponsive {
+                continue;
+            }
+            let oldest_timed = sess
+                .pending_pings
+                .iter()
+                .find(|p| p.timed)
+                .map(|p| p.sent_at);
+            if let Some(sent_at) = oldest_timed
+                && now.as_nanos().saturating_sub(sent_at.as_nanos()) >= timeout
+            {
+                sess.unresponsive = true;
+                let mut view_ids: Vec<u64> = sess
+                    .views
+                    .values()
+                    .filter(|v| !v.dismissed && !v.is_shell())
+                    .map(|v| v.view_key)
+                    .collect();
+                view_ids.sort_unstable();
+                newly_unresponsive.push((sess_id, view_ids));
+            }
+        }
+        let mut emitted = 0_usize;
+        for (sess_id, view_ids) in newly_unresponsive {
+            for view_id in view_ids {
+                self.emit_shell_manager_v2_event(ShellEvent::ViewUnresponsive {
+                    view_id,
+                    session_id: sess_id.0,
+                });
+                emitted = emitted.saturating_add(1);
+            }
+        }
+        emitted
+    }
+
+    /// Updates [`PolicyTable`] grants for future sessions of `peer` without
+    /// altering the pinned role of any already-open session or the active
+    /// singleton shell slot.
+    ///
+    /// Any custom `quotas` are clamped to the core-initialization ceiling
+    /// (`max_quotas`) so subsequent [`Self::open_session`] calls remain bounded
+    /// within the allocated `Surfaces` and `ViewTree` capacities.
+    pub fn update_peer_policy(
+        &mut self,
+        peer: PeerId,
+        role: SessionRole,
+        quotas: Option<SessionQuotas>,
+    ) {
+        let clamped = quotas.map(|q| SessionQuotas {
+            max_surfaces: q
+                .max_surfaces
+                .min(u32::try_from(self.core_max_quotas.surfaces).unwrap_or(u32::MAX)),
+            max_views: q
+                .max_views
+                .min(u32::try_from(self.core_max_quotas.views).unwrap_or(u32::MAX)),
+            max_buffers: q
+                .max_buffers
+                .min(u32::try_from(self.core_max_quotas.buffers).unwrap_or(u32::MAX)),
+            max_buffer_bytes: q.max_buffer_bytes.min(self.core_max_quotas.buffer_bytes),
+        });
+        self.policy_table.insert(peer, role, clamped);
+    }
+
+    /// Read-only access to the bounded [`ActivationTracker`].
+    pub const fn activation_tracker(&self) -> &ActivationTracker {
+        &self.activation
+    }
+
+    /// Configures the time-to-live (in nanoseconds) for activation credentials.
+    pub const fn set_activation_ttl_ns(&mut self, ttl_ns: u64) {
+        self.activation.set_ttl_ticks(ttl_ns);
+    }
+
+    /// Latest monotonic user-input serial tracked for activation freshness.
+    pub const fn latest_input_serial(&self) -> u64 {
+        self.latest_input_serial
+    }
+
+    /// Issues a one-shot activation credential from `requester` targeting
+    /// `target_view` stamped at monotonic time `now`.
+    pub fn issue_activation_token(
+        &mut self,
+        requester: ServerSessionId,
+        target_view: u64,
+        now: MonoTime,
+    ) -> Result<ActivationTokenId, ActivationError> {
+        let focused_session = self
+            .focus
+            .holder_session()
+            .map(|sk| ServerSessionId(sk.get()));
+        let (target_session, target_open) = match self.view_to_session.get(&target_view) {
+            Some(&(owner, _, _)) => (owner, self.sessions.get(&owner).is_some_and(|s| !s.closed)),
+            None => (ServerSessionId(0), false),
+        };
+        self.activation.issue_token(
+            requester,
+            focused_session,
+            target_session,
+            target_open,
+            target_view,
+            self.focus.generation(),
+            self.latest_input_serial,
+            now.as_nanos(),
+        )
+    }
+
+    fn set_foreground_if_app(&mut self, session: ServerSessionId) {
+        let is_app_session = self
+            .sessions
+            .get(&session)
+            .is_some_and(|s| !s.closed && s.role.application);
+        if !is_app_session {
+            return;
+        }
+        let _ = self.focus.step(kosmo_focus::Input::ForegroundDecision {
+            session: Some(kosmo_focus::SessionKey::new(session.0)),
+        });
+        self.sync_indicator_foreground();
+    }
+
+    /// Consumes `token` targeting `target_view` at monotonic time `now`.
+    ///
+    /// When fresh, valid, and targeting an eligible visible view, transfers
+    /// keyboard focus via [`kosmo_focus::Input::ShellFocusTransfer`] and returns
+    /// [`ActivationOutcome::FocusGranted`]. Otherwise leaves focus unchanged
+    /// and returns [`ActivationOutcome::HighlightOnly`].
+    pub fn consume_activation_token(
+        &mut self,
+        token: ActivationTokenId,
+        target_view: u64,
+        now: MonoTime,
+    ) -> ActivationOutcome {
+        // Verify view focus eligibility BEFORE burning a live credential.
+        let Some((target_owner, target_is_shell)) = self.eligible_focus_view_info(target_view)
+        else {
+            return match self.activation.token_status(token) {
+                ActivationTokenStatus::Retired(reason) => ActivationOutcome::HighlightOnly(reason),
+                ActivationTokenStatus::Unknown => {
+                    ActivationOutcome::HighlightOnly(ActivationError::AlreadyUsed)
+                }
+                ActivationTokenStatus::Live(_) => {
+                    ActivationOutcome::HighlightOnly(ActivationError::TargetMismatch)
+                }
+            };
+        };
+
+        let outcome = self.activation.consume_token(
+            token,
+            target_view,
+            self.focus.generation(),
+            self.latest_input_serial,
+            now.as_nanos(),
+        );
+        let ActivationOutcome::FocusGranted {
+            target_view: granted_view,
+            target_session,
+        } = outcome
+        else {
+            return outcome;
+        };
+
+        let (effective_view, effective_owner, effective_is_shell, extra_decisions) =
+            self.resolve_policy_focus_target(granted_view, target_owner, target_is_shell);
+        let focus_view = kosmo_focus::ViewKey::new(effective_view);
+        if self.focus.holder() != Some(focus_view) {
+            let prev_holder = self.focus.holder();
+            #[cfg(feature = "call-probes")]
+            crate::probe!("kosmo-focus::step");
+            match self.focus.step(kosmo_focus::Input::ShellFocusTransfer {
+                view: focus_view,
+                generation: self.focus.generation(),
+            }) {
+                kosmo_focus::Outcome::Accepted(outputs) => {
+                    if effective_is_shell {
+                        if let Some(prev) = prev_holder
+                            && self
+                                .eligible_focus_view_info(prev.get())
+                                .is_some_and(|(_, prev_is_shell)| !prev_is_shell)
+                        {
+                            self.pre_shell_focus = Some(prev.get());
+                        }
+                    } else {
+                        self.pre_shell_focus = None;
+                    }
+                    self.dispatch_focus_outputs(&outputs);
+                    self.maybe_emit_active_view_changed(prev_holder);
+                }
+                kosmo_focus::Outcome::Rejected(_) | kosmo_focus::Outcome::Dropped(_) => {
+                    return ActivationOutcome::HighlightOnly(ActivationError::SessionClosed);
+                }
+            }
+        }
+        if !effective_is_shell {
+            self.set_foreground_if_app(effective_owner);
+        }
+        if !extra_decisions.is_empty() {
+            self.apply_policy_decisions(&extra_decisions);
+        }
+        ActivationOutcome::FocusGranted {
+            target_view: effective_view,
+            target_session: if effective_view == granted_view {
+                target_session
+            } else {
+                effective_owner
+            },
+        }
+    }
+
+    /// Explicitly revokes an activation credential.
+    pub fn revoke_activation_token(&mut self, token: ActivationTokenId) -> bool {
+        self.activation.revoke_token(token)
+    }
+
+    fn topmost_modal_for_view(
+        &self,
+        owner_sess: ServerSessionId,
+        requested_view: u64,
+    ) -> Option<u64> {
+        let &(_, view_obj, _) = self.view_to_session.get(&requested_view)?;
+        let sess = self.sessions.get(&owner_sess)?;
+        let rec = sess.views.get(&view_obj)?;
+        let root_task = rec.dialog_parent_root()?;
+        sess.views
+            .values()
+            .filter(|r| {
+                !r.dismissed
+                    && matches!(
+                        r.kind,
+                        ServerViewKind::Dialog {
+                            root_task_view_key,
+                            modal: true,
+                            ..
+                        } if root_task_view_key == root_task
+                    )
+                    && self.eligible_focus_view_info(r.view_key).is_some()
+            })
+            .map(|r| r.view_key)
+            .max()
+    }
+
+    fn resolve_policy_focus_target(
+        &mut self,
+        requested_view: u64,
+        owner_sess: ServerSessionId,
+        is_shell: bool,
+    ) -> (u64, ServerSessionId, bool, Vec<PolicyDecision>) {
+        let mut decisions = Vec::new();
+        self.policy.handle(
+            PolicyEvent::FocusTransferred {
+                view: Some(PolicyViewId(requested_view)),
+            },
+            &mut decisions,
+        );
+        if is_shell {
+            let dismiss_only: Vec<PolicyDecision> = decisions
+                .into_iter()
+                .filter(|d| matches!(d, PolicyDecision::Dismiss { .. }))
+                .collect();
+            return (requested_view, owner_sess, true, dismiss_only);
+        }
+        let mut effective_view = requested_view;
+        let mut effective_owner = owner_sess;
+        let mut effective_is_shell = false;
+        if let Some(modal_vk) = self.topmost_modal_for_view(owner_sess, requested_view)
+            && modal_vk != requested_view
+            && let Some((modal_owner, modal_is_shell)) = self.eligible_focus_view_info(modal_vk)
+        {
+            effective_view = modal_vk;
+            effective_owner = modal_owner;
+            effective_is_shell = modal_is_shell;
+        } else if let Some(redirected) = decisions.iter().rev().find_map(|d| match *d {
+            PolicyDecision::SetFocus { view: Some(v) } => Some(v.0),
+            _ => None,
+        }) && redirected != requested_view
+            && let Some((redir_owner, redir_is_shell)) = self.eligible_focus_view_info(redirected)
+        {
+            effective_view = redirected;
+            effective_owner = redir_owner;
+            effective_is_shell = redir_is_shell;
+        }
+        let non_focus_override: Vec<PolicyDecision> = decisions
+            .into_iter()
+            .filter(|d| {
+                !matches!(
+                    d,
+                    PolicyDecision::SetFocus { .. } | PolicyDecision::SetForeground { .. }
+                )
+            })
+            .collect();
+        (
+            effective_view,
+            effective_owner,
+            effective_is_shell,
+            non_focus_override,
+        )
+    }
+
+    /// Executes a privileged shell focus transfer to `view_id` checked against
+    /// `expected_generation` through [`kosmo_focus::Input::ShellFocusTransfer`].
+    pub fn transfer_focus_from_shell(
+        &mut self,
+        view_id: u64,
+        expected_generation: FocusGen,
+    ) -> Result<(), kosmo_focus::Rejection> {
+        let Some((owner_sess, is_shell)) = self.eligible_focus_view_info(view_id) else {
+            return Err(kosmo_focus::Rejection::UnknownView);
+        };
+        // Reject stale generation before consulting policy or mutating pre_shell_focus.
+        if expected_generation != self.focus.generation() {
+            return Err(kosmo_focus::Rejection::GenerationNotCurrent);
+        }
+        let (effective_view, effective_owner, effective_is_shell, extra_decisions) =
+            self.resolve_policy_focus_target(view_id, owner_sess, is_shell);
+        if effective_is_shell && !extra_decisions.is_empty() {
+            self.apply_policy_decisions(&extra_decisions);
+        }
+        let focus_view = kosmo_focus::ViewKey::new(effective_view);
+        let prev_holder = self.focus.holder();
+        match self.focus.step(kosmo_focus::Input::ShellFocusTransfer {
+            view: focus_view,
+            generation: expected_generation,
+        }) {
+            kosmo_focus::Outcome::Accepted(outputs) => {
+                if effective_is_shell {
+                    if let Some(prev) = prev_holder
+                        && self
+                            .eligible_focus_view_info(prev.get())
+                            .is_some_and(|(_, prev_is_shell)| !prev_is_shell)
+                    {
+                        self.pre_shell_focus = Some(prev.get());
+                    }
+                } else {
+                    self.pre_shell_focus = None;
+                }
+                self.dispatch_focus_outputs(&outputs);
+                self.maybe_emit_active_view_changed(prev_holder);
+                if !effective_is_shell {
+                    self.set_foreground_if_app(effective_owner);
+                    if !extra_decisions.is_empty() {
+                        self.apply_policy_decisions(&extra_decisions);
+                    }
+                }
+                Ok(())
+            }
+            kosmo_focus::Outcome::Rejected(rej) => Err(rej),
+            kosmo_focus::Outcome::Dropped(_) => Err(kosmo_focus::Rejection::UnknownView),
+        }
+    }
+
+    /// Last acknowledged `AppView.Configure` v2 serial for `(session, view)`,
+    /// or `None` if no valid serial has been acknowledged.
+    pub fn last_acked_configure_serial(
+        &self,
+        session: ServerSessionId,
+        view: ObjectId,
+    ) -> Option<u32> {
+        let rec = self.sessions.get(&session)?.views.get(&view)?;
+        (rec.acked_configure_serial != 0).then_some(rec.acked_configure_serial)
+    }
+
+    /// Number of unacknowledged `AppView.Configure` v2 serials pending for `(session, view)`.
+    pub fn pending_configure_serial_count(
+        &self,
+        session: ServerSessionId,
+        view: ObjectId,
+    ) -> usize {
+        self.sessions
+            .get(&session)
+            .and_then(|s| s.pending_configure_serials.get(&view))
+            .map_or(0, VecDeque::len)
+    }
+
+    /// Sets or clears (`None`) the document-declared page layout via [`WindowPolicy`].
+    pub fn set_page_layout(
+        &mut self,
+        layout: Option<PageLayoutSpec>,
+    ) -> Result<(), PolicyRejectionReason> {
+        let mut decisions = Vec::new();
+        self.policy
+            .handle(PolicyEvent::PageLayoutSet { layout }, &mut decisions);
+        if let Some(reason) = decisions.iter().find_map(|d| match *d {
+            PolicyDecision::Reject { reason, .. } => Some(reason),
+            _ => None,
+        }) {
+            return Err(reason);
+        }
+        self.apply_policy_decisions(&decisions);
+        Ok(())
+    }
+
+    /// Switches keyboard focus among document-declared page slots via [`WindowPolicy`].
+    pub fn switch_region(&mut self, target: RegionTarget) {
+        let mut decisions = Vec::new();
+        self.policy
+            .handle(PolicyEvent::SwitchRegion { target }, &mut decisions);
+        self.apply_policy_decisions(&decisions);
+    }
+
+    /// Updates the in-view navigation depth reported for `view_key`.
+    pub fn set_navigation_depth(&mut self, view_key: u64, depth: u32) {
+        let mut decisions = Vec::new();
+        self.policy.handle(
+            PolicyEvent::NavigationDepthSet {
+                view: PolicyViewId(view_key),
+                depth,
+            },
+            &mut decisions,
+        );
+        self.apply_policy_decisions(&decisions);
+    }
+
+    /// Dispatches a reserved global key classification through [`WindowPolicy`]
+    /// and applies its resulting decisions.
+    pub fn trigger_policy_global_key(
+        &mut self,
+        usage: HidUsage,
+        kind: PolicyGlobalKey,
+        now: MonoTime,
+    ) {
+        let mut decisions = Vec::new();
+        self.policy.handle(
+            PolicyEvent::GlobalKey {
+                usage,
+                kind,
+                time: now,
+            },
+            &mut decisions,
+        );
+        self.apply_policy_decisions(&decisions);
+    }
+
+    /// Drains semantic [`NavigationAction`] decisions emitted by [`WindowPolicy`].
+    pub fn drain_navigation_actions(&mut self) -> Vec<NavigationAction> {
+        self.navigation_actions.drain(..).collect()
+    }
+
+    fn eligible_focus_view_info(&self, view_id: u64) -> Option<(ServerSessionId, bool)> {
+        let &(owner_sess, view_obj, _) = self.view_to_session.get(&view_id)?;
+        let sess = self.sessions.get(&owner_sess)?;
+        if sess.closed {
+            return None;
+        }
+        let rec = sess.views.get(&view_obj)?;
+        if rec.dismissed
+            || matches!(
+                rec.kind,
+                ServerViewKind::Shell(ShellSurfaceRole::Background)
+            )
+        {
+            return None;
+        }
+        let scene_view = kosmo_scene::ViewKey::new(view_id);
+        if self.scene.is_visible(scene_view) != Some(true) {
+            return None;
+        }
+        if self
+            .scene
+            .view(scene_view)
+            .and_then(|v| v.placement)
+            .is_some_and(|p| p.layer == Layer::Background)
+        {
+            return None;
+        }
+        Some((owner_sess, rec.is_shell_owned))
+    }
+
     fn maybe_emit_active_view_changed(&mut self, prev_holder: Option<kosmo_focus::ViewKey>) {
         let cur_holder = self.focus.holder();
         if cur_holder == prev_holder {
@@ -2058,6 +2735,27 @@ impl<P: WindowPolicy> ServerCore<P> {
                 attached_memory_objects,
                 attached_memory_bytes,
             ),
+            Request::CreatePopup { .. } => self.handle_create_popup(
+                session,
+                target,
+                request,
+                attached_memory_objects,
+                attached_memory_bytes,
+            ),
+            Request::PopupReposition { .. } => self.handle_popup_reposition(
+                session,
+                target,
+                request,
+                attached_memory_objects,
+                attached_memory_bytes,
+            ),
+            Request::CreateDialog { .. } => self.handle_create_dialog(
+                session,
+                target,
+                request,
+                attached_memory_objects,
+                attached_memory_bytes,
+            ),
             Request::Shell(ShellRequest::CreateShellSurface { .. }) => self
                 .handle_create_shell_surface(
                     session,
@@ -2066,7 +2764,23 @@ impl<P: WindowPolicy> ServerCore<P> {
                     attached_memory_objects,
                     attached_memory_bytes,
                 ),
-            Request::Shell(ShellRequest::SetPlacement { .. }) => self.handle_set_placement(
+            Request::Shell(
+                ShellRequest::SetPlacement { .. } | ShellRequest::SetPlacementV2 { .. },
+            ) => self.handle_set_placement(
+                session,
+                target,
+                request,
+                attached_memory_objects,
+                attached_memory_bytes,
+            ),
+            Request::Shell(ShellRequest::SetVisible { .. }) => self.handle_set_visible(
+                session,
+                target,
+                request,
+                attached_memory_objects,
+                attached_memory_bytes,
+            ),
+            Request::Shell(ShellRequest::SetLayer { .. }) => self.handle_set_layer(
                 session,
                 target,
                 request,
@@ -2080,12 +2794,25 @@ impl<P: WindowPolicy> ServerCore<P> {
                 attached_memory_objects,
                 attached_memory_bytes,
             ),
+            Request::Shell(ShellRequest::FocusView { .. }) => self.handle_focus_view(
+                session,
+                target,
+                request,
+                attached_memory_objects,
+                attached_memory_bytes,
+            ),
             Request::Shell(ShellRequest::RequestStop { .. }) => self.handle_request_stop(
                 session,
                 target,
                 request,
                 attached_memory_objects,
                 attached_memory_bytes,
+            ),
+            Request::Shell(
+                ShellRequest::AddLogicalOutput { .. } | ShellRequest::RemoveLogicalOutput { .. },
+            ) => self.reply_error(
+                CallError::Unsupported,
+                u32::from(InterfaceId::ShellManager.number()),
             ),
             // `Surfaces::commit` requires `seq > last_seq` (initially `0`, so first `seq >= 1`).
             // Reject `seq == 0` as `StateViolation` before mutating `SessionNegotiator`.
@@ -2114,12 +2841,12 @@ impl<P: WindowPolicy> ServerCore<P> {
         serial: u32,
         attached_memory_objects: usize,
     ) -> ConformanceStep {
-        let valid = if let Some(sess) = self.sessions.get_mut(&session) {
+        let (valid, recovered_views) = if let Some(sess) = self.sessions.get_mut(&session) {
             if sess.negotiator.phase() != SessionPhase::Established
                 || target != ObjectId::SESSION
                 || attached_memory_objects != 0
             {
-                false
+                (false, Vec::new())
             } else if let Some(pos) = sess.pending_pings.iter().position(|p| p.serial == serial) {
                 sess.pending_pings.remove(pos);
                 sess.queued_count = sess.queued_count.saturating_add(1);
@@ -2129,9 +2856,30 @@ impl<P: WindowPolicy> ServerCore<P> {
                     attached_memory_objects,
                     0,
                 );
-                true
+                let has_overdue_ping = sess.pending_pings.iter().any(|p| {
+                    p.timed
+                        && self
+                            .last_liveness_now
+                            .as_nanos()
+                            .saturating_sub(p.sent_at.as_nanos())
+                            >= self.view_unresponsive_timeout_ns
+                });
+                let recovered = if sess.unresponsive && !has_overdue_ping {
+                    sess.unresponsive = false;
+                    let mut ids: Vec<u64> = sess
+                        .views
+                        .values()
+                        .filter(|v| !v.dismissed && !v.is_shell_owned)
+                        .map(|v| v.view_key)
+                        .collect();
+                    ids.sort_unstable();
+                    ids
+                } else {
+                    Vec::new()
+                };
+                (true, recovered)
             } else {
-                false
+                (false, Vec::new())
             }
         } else {
             return ConformanceStep {
@@ -2148,6 +2896,12 @@ impl<P: WindowPolicy> ServerCore<P> {
                 target.get(),
             )
         } else {
+            for view_id in recovered_views {
+                self.emit_shell_manager_v2_event(ShellEvent::ViewRecovered {
+                    view_id,
+                    session_id: session.0,
+                });
+            }
             ConformanceStep {
                 reply: None,
                 closed: false,
@@ -2328,6 +3082,7 @@ impl<P: WindowPolicy> ServerCore<P> {
     ) -> ConformanceStep {
         let Request::CreateAppView {
             new_id,
+            version,
             surface: surface_obj,
             ..
         } = request
@@ -2516,6 +3271,11 @@ impl<P: WindowPolicy> ServerCore<P> {
                     },
                 ..
             } => {
+                let initial_serial = if version >= 2 {
+                    sess.alloc_configure_serial(new_id)
+                } else {
+                    0
+                };
                 sess.views.insert(
                     new_id,
                     ViewRecord {
@@ -2524,18 +3284,30 @@ impl<P: WindowPolicy> ServerCore<P> {
                         view_key: view_key_raw,
                         width,
                         height,
-                        is_shell: false,
+                        accounted_copy_bytes: private_copy_bytes,
+                        kind: ServerViewKind::AppView,
+                        is_shell_owned: !sess.role.application,
+                        version,
+                        ready_emitted: false,
+                        dismissed: false,
+                        last_configure_serial: initial_serial,
+                        acked_configure_serial: 0,
                     },
                 );
                 sess.surface_views.insert(surface_obj, new_id);
                 self.view_to_session
                     .insert(view_key_raw, (session, new_id, surface_obj));
-                // Enqueue initial AppView.Configure BEFORE delivering Reply.
-                let _ = sess.enqueue_ordinary(
-                    new_id,
-                    Event::AppViewConfigure { width, height },
-                    Some(new_id),
-                );
+                // Enqueue initial AppView.Configure (v1 or v2) BEFORE delivering Reply.
+                let cfg_event = if version >= 2 {
+                    Event::AppViewConfigureV2 {
+                        width,
+                        height,
+                        serial: initial_serial,
+                    }
+                } else {
+                    Event::AppViewConfigure { width, height }
+                };
+                let _ = sess.enqueue_ordinary(new_id, cfg_event, Some(new_id));
                 // Emit ViewAppeared before policy decisions so it strictly precedes ActiveViewChanged.
                 self.emit_shell_manager_event(ShellEvent::ViewAppeared {
                     view_id: view_key_raw,
@@ -2579,7 +3351,7 @@ impl<P: WindowPolicy> ServerCore<P> {
         }
     }
 
-    fn handle_create_shell_surface(
+    fn handle_create_popup(
         &mut self,
         session: ServerSessionId,
         target: ObjectId,
@@ -2587,15 +3359,26 @@ impl<P: WindowPolicy> ServerCore<P> {
         attached_memory_objects: usize,
         attached_memory_bytes: usize,
     ) -> ConformanceStep {
-        let Request::Shell(ShellRequest::CreateShellSurface {
+        let Request::CreatePopup {
             new_id,
+            version,
             surface: surface_obj,
+            parent: parent_surface_obj,
+            anchor_x,
+            anchor_y,
+            anchor_width,
+            anchor_height,
+            width,
+            height,
             ..
-        }) = request
+        } = request
         else {
             return self.reply_error(CallError::InvalidArgument, 0);
         };
-        let (surf_key, quotas) = {
+        if anchor_width == 0 || anchor_height == 0 || width == 0 || height == 0 {
+            return self.reply_error(CallError::InvalidArgument, 0);
+        }
+        let (surf_key, parent_rec, quotas, is_shell_sess) = {
             let Some(sess) = self.sessions.get(&session) else {
                 return ConformanceStep {
                     reply: None,
@@ -2610,7 +3393,941 @@ impl<P: WindowPolicy> ServerCore<P> {
                     target.get(),
                 );
             };
-            (sk, sess.quotas)
+            let Some(&parent_view_obj) = sess.surface_views.get(&parent_surface_obj) else {
+                return self.reply_error(CallError::InvalidArgument, 0);
+            };
+            let Some(&p_rec) = sess.views.get(&parent_view_obj) else {
+                return self.reply_error(CallError::InvalidArgument, 0);
+            };
+            if p_rec.dismissed {
+                return self.reply_error(CallError::InvalidArgument, 0);
+            }
+            let popup_is_shell_owned = p_rec.is_shell_owned || !sess.role.application;
+            (sk, p_rec, sess.quotas, popup_is_shell_owned)
+        };
+
+        let parent_scene_view = kosmo_scene::ViewKey::new(parent_rec.view_key);
+        let Some(parent_placement) = self.scene.view(parent_scene_view).and_then(|v| v.placement)
+        else {
+            return self.reply_error(CallError::InvalidArgument, 0);
+        };
+        if self.scene.is_visible(parent_scene_view) != Some(true) {
+            return self.reply_error(CallError::InvalidArgument, 0);
+        }
+        if anchor_x
+            .checked_add(anchor_width)
+            .is_none_or(|r| r > parent_placement.rect.width)
+            || anchor_y
+                .checked_add(anchor_height)
+                .is_none_or(|b| b > parent_placement.rect.height)
+        {
+            return self.reply_error(CallError::InvalidArgument, 0);
+        }
+
+        let scene_sess = kosmo_scene::SessionKey::new(session.0);
+        if self.scene.session_view_count(scene_sess) >= quotas.max_views as usize {
+            return self.reply_error(CallError::QuotaExceeded, QuotaKind::Views.code());
+        }
+
+        let surf_sess = kosmo_surface::SessionKey::new(session.0);
+        let Some(surf_info) = self.surfaces.surface(surf_key) else {
+            return self.reply_error(CallError::OutOfMemory, 0);
+        };
+        match surf_info.role {
+            kosmo_surface::SurfaceRoleKind::NoRole => {}
+            kosmo_surface::SurfaceRoleKind::AppView { .. }
+            | kosmo_surface::SurfaceRoleKind::RoleLost => {
+                return self.emit_violation(
+                    session,
+                    ViolationReason::StateViolation,
+                    request.opcode(),
+                    target.get(),
+                );
+            }
+        }
+
+        let view_key_raw = self.next_view_key;
+        let scene_view = kosmo_scene::ViewKey::new(view_key_raw);
+        // Pre-validate conservative upper-bound view/byte quotas BEFORE consulting WindowPolicy
+        // so quota/OOM failures can never roll back after WM has dismissed sibling popups.
+        let Some(req_stride) = width.checked_mul(4) else {
+            return self.reply_error(CallError::OutOfMemory, 0);
+        };
+        let Ok(req_desc) = BufferDesc::new(
+            width,
+            height,
+            req_stride,
+            kosmo_types::PixelFormat::Rgba8Premul,
+        ) else {
+            return self.reply_error(CallError::OutOfMemory, 0);
+        };
+        let req_copy_bytes = u64::from(req_desc.byte_len());
+        let Some(surf_usage) = self.surfaces.session_usage(surf_sess) else {
+            return self.reply_error(CallError::OutOfMemory, 0);
+        };
+        if surf_usage.views >= surf_usage.quotas.views {
+            return self.reply_error(CallError::QuotaExceeded, QuotaKind::Views.code());
+        }
+        if surf_usage
+            .buffer_bytes
+            .checked_add(req_copy_bytes)
+            .is_none_or(|bytes| bytes > surf_usage.quotas.buffer_bytes)
+        {
+            return self.reply_error(CallError::QuotaExceeded, QuotaKind::BufferBytes.code());
+        }
+
+        #[cfg(feature = "call-probes")]
+        crate::probe!("kosmo-scene::step");
+        match self.scene.step(kosmo_scene::Input::RegisterPopup {
+            view: scene_view,
+            session: scene_sess,
+            parent: parent_scene_view,
+        }) {
+            kosmo_scene::Outcome::Accepted => {
+                self.next_view_key = self.next_view_key.saturating_add(1);
+            }
+            kosmo_scene::Outcome::Rejected(
+                kosmo_scene::Rejection::SessionQuotaFull | kosmo_scene::Rejection::TreeFull,
+            ) => {
+                return self.reply_error(CallError::QuotaExceeded, QuotaKind::Views.code());
+            }
+            kosmo_scene::Outcome::Rejected(_) => {
+                return self.reply_error(CallError::InvalidArgument, 0);
+            }
+        }
+
+        let focus_sess = kosmo_focus::SessionKey::new(session.0);
+        let focus_view = kosmo_focus::ViewKey::new(view_key_raw);
+        let parent_focus_view = kosmo_focus::ViewKey::new(parent_rec.view_key);
+        #[cfg(feature = "call-probes")]
+        crate::probe!("kosmo-focus::step");
+        if !matches!(
+            self.focus.step(kosmo_focus::Input::RegisterPopupView {
+                view: focus_view,
+                session: focus_sess,
+                parent: parent_focus_view,
+            }),
+            kosmo_focus::Outcome::Accepted(_)
+        ) {
+            let _ = self
+                .scene
+                .step(kosmo_scene::Input::Destroy { view: scene_view });
+            return self.reply_error(CallError::InvalidArgument, 0);
+        }
+
+        // Consult WindowPolicy BEFORE attaching surface role or committing SessionNegotiator
+        // so policy rejections leave surface NoRole and client object IDs completely untouched.
+        let anchor = PopupAnchor {
+            anchor: PolicyRect::new(anchor_x, anchor_y, anchor_width, anchor_height),
+            width,
+            height,
+        };
+        let mut decisions = Vec::new();
+        self.policy.handle(
+            PolicyEvent::PopupCreated {
+                session: PolicySessionId(session.0),
+                view: PolicyViewId(view_key_raw),
+                parent: PolicyViewId(parent_rec.view_key),
+                anchor,
+            },
+            &mut decisions,
+        );
+        if decisions
+            .iter()
+            .any(|d| matches!(d, PolicyDecision::Reject { .. }))
+        {
+            let _ = self
+                .focus
+                .step(kosmo_focus::Input::DestroyView { view: focus_view });
+            let _ = self
+                .scene
+                .step(kosmo_scene::Input::Destroy { view: scene_view });
+            return self.reply_error(CallError::InvalidArgument, 0);
+        }
+
+        let placed_from_policy = decisions.iter().rev().find_map(|d| match *d {
+            PolicyDecision::Place { view, rect, .. } if view.0 == view_key_raw => Some(rect),
+            _ => None,
+        });
+        let final_w = placed_from_policy.map_or(width, |r| r.width);
+        let final_h = placed_from_policy.map_or(height, |r| r.height);
+
+        let Some(view_stride) = final_w.checked_mul(4) else {
+            self.rollback_popup_policy_and_cores(session, view_key_raw);
+            return self.reply_error(CallError::OutOfMemory, 0);
+        };
+        let Ok(view_desc) = BufferDesc::new(
+            final_w,
+            final_h,
+            view_stride,
+            kosmo_types::PixelFormat::Rgba8Premul,
+        ) else {
+            self.rollback_popup_policy_and_cores(session, view_key_raw);
+            return self.reply_error(CallError::OutOfMemory, 0);
+        };
+        let final_copy_bytes = u64::from(view_desc.byte_len());
+        let (attach_w, attach_h, accounted_copy_bytes) = if final_copy_bytes > req_copy_bytes {
+            (final_w, final_h, final_copy_bytes)
+        } else {
+            (width, height, req_copy_bytes)
+        };
+        let Some(surf_usage) = self.surfaces.session_usage(surf_sess) else {
+            self.rollback_popup_policy_and_cores(session, view_key_raw);
+            return self.reply_error(CallError::OutOfMemory, 0);
+        };
+        if surf_usage.views >= surf_usage.quotas.views {
+            self.rollback_popup_policy_and_cores(session, view_key_raw);
+            return self.reply_error(CallError::QuotaExceeded, QuotaKind::Views.code());
+        }
+        if surf_usage
+            .buffer_bytes
+            .checked_add(accounted_copy_bytes)
+            .is_none_or(|bytes| bytes > surf_usage.quotas.buffer_bytes)
+        {
+            self.rollback_popup_policy_and_cores(session, view_key_raw);
+            return self.reply_error(CallError::QuotaExceeded, QuotaKind::BufferBytes.code());
+        }
+
+        if self
+            .copies
+            .allocate_transparent(ViewId::new(view_key_raw), final_w, final_h)
+            .is_err()
+        {
+            self.rollback_popup_policy_and_cores(session, view_key_raw);
+            return self.reply_error(CallError::OutOfMemory, 0);
+        }
+
+        let surf_view = kosmo_surface::ViewKey::new(view_key_raw);
+        match self.surfaces.step(kosmo_surface::Input::AttachAppView {
+            session: surf_sess,
+            surface: surf_key,
+            view: surf_view,
+            width: attach_w,
+            height: attach_h,
+        }) {
+            kosmo_surface::Outcome::Accepted(_) => {}
+            kosmo_surface::Outcome::Rejected(kosmo_surface::Rejection::QuotaExceeded(kind)) => {
+                self.copies.remove(ViewId::new(view_key_raw));
+                self.rollback_popup_policy_and_cores(session, view_key_raw);
+                return self.reply_error(CallError::QuotaExceeded, kind.code());
+            }
+            kosmo_surface::Outcome::Rejected(
+                kosmo_surface::Rejection::SurfaceAlreadyHasRole
+                | kosmo_surface::Rejection::SurfaceRoleLost,
+            ) => {
+                self.copies.remove(ViewId::new(view_key_raw));
+                self.rollback_popup_policy_and_cores(session, view_key_raw);
+                return self.emit_violation(
+                    session,
+                    ViolationReason::StateViolation,
+                    request.opcode(),
+                    target.get(),
+                );
+            }
+            kosmo_surface::Outcome::Rejected(_) => {
+                self.copies.remove(ViewId::new(view_key_raw));
+                self.rollback_popup_policy_and_cores(session, view_key_raw);
+                return self.reply_error(CallError::OutOfMemory, 0);
+            }
+        }
+
+        let Some(sess) = self.sessions.get_mut(&session) else {
+            return ConformanceStep {
+                reply: None,
+                closed: true,
+            };
+        };
+        let outcome = sess.negotiator.handle_request(
+            target,
+            request,
+            attached_memory_objects,
+            attached_memory_bytes,
+        );
+        match outcome {
+            DispatchOutcome::Reply {
+                event:
+                    Event::Reply {
+                        status: ReplyStatus::Ok,
+                        ..
+                    },
+                ..
+            } => {
+                sess.views.insert(
+                    new_id,
+                    ViewRecord {
+                        surface_obj,
+                        surface_key: surf_key,
+                        view_key: view_key_raw,
+                        width: final_w,
+                        height: final_h,
+                        accounted_copy_bytes,
+                        kind: ServerViewKind::Popup {
+                            parent_view_key: parent_rec.view_key,
+                        },
+                        is_shell_owned: is_shell_sess,
+                        version,
+                        ready_emitted: false,
+                        dismissed: false,
+                        last_configure_serial: 0,
+                        acked_configure_serial: 0,
+                    },
+                );
+                sess.surface_views.insert(surface_obj, new_id);
+                self.view_to_session
+                    .insert(view_key_raw, (session, new_id, surface_obj));
+
+                self.emit_shell_manager_event(ShellEvent::ViewAppeared {
+                    view_id: view_key_raw,
+                    session_id: session.0,
+                    role: if is_shell_sess {
+                        ShellViewRole::Shell
+                    } else {
+                        ShellViewRole::Application
+                    },
+                });
+                self.apply_policy_decisions(&decisions);
+
+                let (cfg_x, cfg_y, cfg_w, cfg_h) = self
+                    .scene
+                    .view(scene_view)
+                    .and_then(|v| v.placement)
+                    .map_or((anchor_x, anchor_y, final_w, final_h), |p| {
+                        (p.rect.x, p.rect.y, p.rect.width, p.rect.height)
+                    });
+                if let Some(sess_mut) = self.sessions.get_mut(&session) {
+                    if let Some(rec) = sess_mut.views.get_mut(&new_id) {
+                        rec.width = cfg_w;
+                        rec.height = cfg_h;
+                    }
+                    let _ = sess_mut.enqueue_ordinary(
+                        new_id,
+                        Event::PopupConfigure {
+                            x: cfg_x,
+                            y: cfg_y,
+                            width: cfg_w,
+                            height: cfg_h,
+                        },
+                        None,
+                    );
+                }
+
+                let reply = Event::Reply {
+                    status: ReplyStatus::Ok,
+                    detail: 0,
+                };
+                ConformanceStep {
+                    reply: Some(encode_event_frame(ObjectId::SESSION, &reply)),
+                    closed: false,
+                }
+            }
+            other => {
+                self.copies.remove(ViewId::new(view_key_raw));
+                let _ = self.surfaces.step(kosmo_surface::Input::DetachAppView {
+                    session: surf_sess,
+                    surface: surf_key,
+                });
+                self.rollback_popup_policy_and_cores(session, view_key_raw);
+                self.finish_raw_outcome(session, other)
+            }
+        }
+    }
+
+    fn rollback_popup_policy_and_cores(&mut self, session: ServerSessionId, view_key: u64) {
+        let mut ignored = Vec::new();
+        self.policy.handle(
+            PolicyEvent::ViewDestroyed {
+                session: PolicySessionId(session.0),
+                view: PolicyViewId(view_key),
+            },
+            &mut ignored,
+        );
+        let _ = self.focus.step(kosmo_focus::Input::DestroyView {
+            view: kosmo_focus::ViewKey::new(view_key),
+        });
+        let _ = self.scene.step(kosmo_scene::Input::Destroy {
+            view: kosmo_scene::ViewKey::new(view_key),
+        });
+    }
+
+    fn handle_popup_reposition(
+        &mut self,
+        session: ServerSessionId,
+        target: ObjectId,
+        request: Request,
+        attached_memory_objects: usize,
+        attached_memory_bytes: usize,
+    ) -> ConformanceStep {
+        let Request::PopupReposition {
+            anchor_x,
+            anchor_y,
+            anchor_width,
+            anchor_height,
+            width,
+            height,
+            ..
+        } = request
+        else {
+            return self.reply_error(CallError::InvalidArgument, 0);
+        };
+        if anchor_width == 0 || anchor_height == 0 || width == 0 || height == 0 {
+            return self.reply_error(CallError::InvalidArgument, 0);
+        }
+        // Verify ownership through both session ObjectTable / views and server view_to_session.
+        let Some(rec) = self
+            .sessions
+            .get(&session)
+            .filter(|s| {
+                s.negotiator
+                    .object_table()
+                    .get_kind(target, InterfaceId::Popup)
+                    .is_ok()
+            })
+            .and_then(|s| s.views.get(&target).copied())
+        else {
+            return self.reply_error(CallError::InvalidArgument, 0);
+        };
+        let Some(parent_view_key) = rec.popup_parent() else {
+            return self.reply_error(CallError::InvalidArgument, 0);
+        };
+        if rec.dismissed
+            || !self
+                .view_to_session
+                .get(&rec.view_key)
+                .is_some_and(|&(owner, obj, _)| owner == session && obj == target)
+        {
+            return self.reply_error(CallError::InvalidArgument, 0);
+        }
+        let parent_scene_view = kosmo_scene::ViewKey::new(parent_view_key);
+        let Some(parent_placement) = self.scene.view(parent_scene_view).and_then(|v| v.placement)
+        else {
+            return self.reply_error(CallError::InvalidArgument, 0);
+        };
+        if self.scene.is_visible(parent_scene_view) != Some(true) {
+            return self.reply_error(CallError::InvalidArgument, 0);
+        }
+        if anchor_x
+            .checked_add(anchor_width)
+            .is_none_or(|r| r > parent_placement.rect.width)
+            || anchor_y
+                .checked_add(anchor_height)
+                .is_none_or(|b| b > parent_placement.rect.height)
+        {
+            return self.reply_error(CallError::InvalidArgument, 0);
+        }
+
+        // Enforce private-copy byte quota BEFORE consulting WindowPolicy so enlargement
+        // past the accounted creation budget fails cleanly without mutating WM or scene.
+        let Some(req_stride) = width.checked_mul(4) else {
+            return self.reply_error(CallError::OutOfMemory, 0);
+        };
+        let Ok(req_desc) = BufferDesc::new(
+            width,
+            height,
+            req_stride,
+            kosmo_types::PixelFormat::Rgba8Premul,
+        ) else {
+            return self.reply_error(CallError::OutOfMemory, 0);
+        };
+        if u64::from(req_desc.byte_len()) > rec.accounted_copy_bytes {
+            return self.reply_error(CallError::QuotaExceeded, QuotaKind::BufferBytes.code());
+        }
+
+        let anchor = PopupAnchor {
+            anchor: PolicyRect::new(anchor_x, anchor_y, anchor_width, anchor_height),
+            width,
+            height,
+        };
+        let mut decisions = Vec::new();
+        self.policy.handle(
+            PolicyEvent::PopupRepositioned {
+                view: PolicyViewId(rec.view_key),
+                anchor,
+            },
+            &mut decisions,
+        );
+        if decisions
+            .iter()
+            .any(|d| matches!(d, PolicyDecision::Reject { .. }))
+        {
+            return self.reply_error(CallError::InvalidArgument, 0);
+        }
+
+        let outcome = {
+            let Some(sess) = self.sessions.get_mut(&session) else {
+                return ConformanceStep {
+                    reply: None,
+                    closed: true,
+                };
+            };
+            sess.negotiator.handle_request(
+                target,
+                request,
+                attached_memory_objects,
+                attached_memory_bytes,
+            )
+        };
+        match outcome {
+            DispatchOutcome::Reply {
+                event:
+                    Event::Reply {
+                        status: ReplyStatus::Ok,
+                        ..
+                    },
+                ..
+            } => {
+                self.apply_policy_decisions(&decisions);
+                let scene_view = kosmo_scene::ViewKey::new(rec.view_key);
+                let (cfg_x, cfg_y, cfg_w, cfg_h) = self
+                    .scene
+                    .view(scene_view)
+                    .and_then(|v| v.placement)
+                    .map_or((anchor_x, anchor_y, width, height), |p| {
+                        (p.rect.x, p.rect.y, p.rect.width, p.rect.height)
+                    });
+                if let Some(sess_mut) = self.sessions.get_mut(&session) {
+                    if let Some(view_mut) = sess_mut.views.get_mut(&target) {
+                        view_mut.width = cfg_w;
+                        view_mut.height = cfg_h;
+                    }
+                    let _ = sess_mut.enqueue_ordinary(
+                        target,
+                        Event::PopupConfigure {
+                            x: cfg_x,
+                            y: cfg_y,
+                            width: cfg_w,
+                            height: cfg_h,
+                        },
+                        None,
+                    );
+                }
+                // Notify any repositioned child popups of their updated geometry.
+                for decision in &decisions {
+                    if let PolicyDecision::Place { view, rect, .. } = *decision
+                        && view.0 != rec.view_key
+                        && let Some(&(child_sess, child_obj, _)) = self.view_to_session.get(&view.0)
+                        && let Some(sess_mut) = self.sessions.get_mut(&child_sess)
+                        && sess_mut
+                            .views
+                            .get(&child_obj)
+                            .is_some_and(|v| v.is_popup() && !v.dismissed)
+                    {
+                        let _ = sess_mut.enqueue_ordinary(
+                            child_obj,
+                            Event::PopupConfigure {
+                                x: rect.x,
+                                y: rect.y,
+                                width: rect.width,
+                                height: rect.height,
+                            },
+                            None,
+                        );
+                    }
+                }
+                let reply = Event::Reply {
+                    status: ReplyStatus::Ok,
+                    detail: 0,
+                };
+                ConformanceStep {
+                    reply: Some(encode_event_frame(ObjectId::SESSION, &reply)),
+                    closed: false,
+                }
+            }
+            other => self.finish_raw_outcome(session, other),
+        }
+    }
+
+    fn handle_create_dialog(
+        &mut self,
+        session: ServerSessionId,
+        target: ObjectId,
+        request: Request,
+        attached_memory_objects: usize,
+        attached_memory_bytes: usize,
+    ) -> ConformanceStep {
+        let Request::CreateDialog {
+            new_id,
+            version,
+            surface: surface_obj,
+            parent: parent_raw,
+            modal,
+            ..
+        } = request
+        else {
+            return self.reply_error(CallError::InvalidArgument, 0);
+        };
+        let (surf_key, parent_view_key, parent_root_task, quotas, dialog_is_shell_owned) = {
+            let Some(sess) = self.sessions.get(&session) else {
+                return ConformanceStep {
+                    reply: None,
+                    closed: true,
+                };
+            };
+            let Some(&sk) = sess.surfaces.get(&surface_obj) else {
+                return self.emit_violation(
+                    session,
+                    ViolationReason::UnknownObject,
+                    request.opcode(),
+                    target.get(),
+                );
+            };
+            let (parent_vk, root_vk) = if parent_raw == 0 {
+                (None, None)
+            } else {
+                let Ok(parent_obj) = ObjectId::new(parent_raw) else {
+                    return self.reply_error(CallError::InvalidArgument, 0);
+                };
+                let Some(&p_rec) = sess.views.get(&parent_obj) else {
+                    return self.reply_error(CallError::InvalidArgument, 0);
+                };
+                if p_rec.dismissed {
+                    return self.reply_error(CallError::InvalidArgument, 0);
+                }
+                let Some(root) = p_rec.dialog_parent_root() else {
+                    return self.reply_error(CallError::InvalidArgument, 0);
+                };
+                (Some(p_rec.view_key), Some(root))
+            };
+            (sk, parent_vk, root_vk, sess.quotas, !sess.role.application)
+        };
+
+        let scene_sess = kosmo_scene::SessionKey::new(session.0);
+        if self.scene.session_view_count(scene_sess) >= quotas.max_views as usize {
+            return self.reply_error(CallError::QuotaExceeded, QuotaKind::Views.code());
+        }
+
+        let surf_sess = kosmo_surface::SessionKey::new(session.0);
+        let Some(surf_info) = self.surfaces.surface(surf_key) else {
+            return self.reply_error(CallError::OutOfMemory, 0);
+        };
+        match surf_info.role {
+            kosmo_surface::SurfaceRoleKind::NoRole => {}
+            kosmo_surface::SurfaceRoleKind::AppView { .. }
+            | kosmo_surface::SurfaceRoleKind::RoleLost => {
+                return self.emit_violation(
+                    session,
+                    ViolationReason::StateViolation,
+                    request.opcode(),
+                    target.get(),
+                );
+            }
+        }
+
+        // Pre-validate conservative upper-bound view/byte quotas (output size) BEFORE
+        // consulting WindowPolicy so quota/OOM failures never roll back WM state.
+        let Some(max_stride) = self.base_config.output_width.checked_mul(4) else {
+            return self.reply_error(CallError::OutOfMemory, 0);
+        };
+        let Ok(max_desc) = BufferDesc::new(
+            self.base_config.output_width,
+            self.base_config.output_height,
+            max_stride,
+            kosmo_types::PixelFormat::Rgba8Premul,
+        ) else {
+            return self.reply_error(CallError::OutOfMemory, 0);
+        };
+        let max_copy_bytes = u64::from(max_desc.byte_len());
+        let Some(surf_usage) = self.surfaces.session_usage(surf_sess) else {
+            return self.reply_error(CallError::OutOfMemory, 0);
+        };
+        if surf_usage.views >= surf_usage.quotas.views {
+            return self.reply_error(CallError::QuotaExceeded, QuotaKind::Views.code());
+        }
+        if surf_usage
+            .buffer_bytes
+            .checked_add(max_copy_bytes)
+            .is_none_or(|bytes| bytes > surf_usage.quotas.buffer_bytes)
+        {
+            return self.reply_error(CallError::QuotaExceeded, QuotaKind::BufferBytes.code());
+        }
+
+        let view_key_raw = self.next_view_key;
+        let scene_view = kosmo_scene::ViewKey::new(view_key_raw);
+        #[cfg(feature = "call-probes")]
+        crate::probe!("kosmo-scene::step");
+        if self.scene.step(kosmo_scene::Input::Register {
+            view: scene_view,
+            session: scene_sess,
+            kind: ViewKind::Application,
+        }) != kosmo_scene::Outcome::Accepted
+        {
+            return self.reply_error(CallError::QuotaExceeded, QuotaKind::Views.code());
+        }
+        self.next_view_key = self.next_view_key.saturating_add(1);
+
+        let focus_sess = kosmo_focus::SessionKey::new(session.0);
+        let focus_view = kosmo_focus::ViewKey::new(view_key_raw);
+        #[cfg(feature = "call-probes")]
+        crate::probe!("kosmo-focus::step");
+        if !matches!(
+            self.focus.step(kosmo_focus::Input::RegisterView {
+                view: focus_view,
+                session: focus_sess,
+            }),
+            kosmo_focus::Outcome::Accepted(_)
+        ) {
+            let _ = self
+                .scene
+                .step(kosmo_scene::Input::Destroy { view: scene_view });
+            return self.reply_error(CallError::OutOfMemory, 0);
+        }
+
+        let modality = if modal {
+            DialogModality::TaskModal
+        } else {
+            DialogModality::Modeless
+        };
+        let mut decisions = Vec::new();
+        self.policy.handle(
+            PolicyEvent::DialogCreated {
+                session: PolicySessionId(session.0),
+                view: PolicyViewId(view_key_raw),
+                parent: parent_view_key.map(PolicyViewId),
+                modality,
+                requested_size: None,
+            },
+            &mut decisions,
+        );
+        if let Some(reason) = decisions.iter().find_map(|d| match *d {
+            PolicyDecision::Reject { reason, .. } => Some(reason),
+            _ => None,
+        }) {
+            let _ = self
+                .focus
+                .step(kosmo_focus::Input::DestroyView { view: focus_view });
+            let _ = self
+                .scene
+                .step(kosmo_scene::Input::Destroy { view: scene_view });
+            return match reason {
+                PolicyRejectionReason::ModalDepthExceeded => {
+                    self.reply_error(CallError::QuotaExceeded, QuotaKind::Views.code())
+                }
+                _ => self.reply_error(CallError::InvalidArgument, 0),
+            };
+        }
+
+        let placed_from_policy = decisions.iter().rev().find_map(|d| match *d {
+            PolicyDecision::Place { view, rect, .. } if view.0 == view_key_raw => Some(rect),
+            _ => None,
+        });
+        let width = placed_from_policy.map_or(self.base_config.output_width, |r| r.width);
+        let height = placed_from_policy.map_or(self.base_config.output_height, |r| r.height);
+
+        let Some(view_stride) = width.checked_mul(4) else {
+            self.rollback_popup_policy_and_cores(session, view_key_raw);
+            return self.reply_error(CallError::OutOfMemory, 0);
+        };
+        let Ok(view_desc) = BufferDesc::new(
+            width,
+            height,
+            view_stride,
+            kosmo_types::PixelFormat::Rgba8Premul,
+        ) else {
+            self.rollback_popup_policy_and_cores(session, view_key_raw);
+            return self.reply_error(CallError::OutOfMemory, 0);
+        };
+        let placed_copy_bytes = u64::from(view_desc.byte_len());
+        let (attach_w, attach_h, accounted_copy_bytes) = if placed_copy_bytes > max_copy_bytes {
+            (width, height, placed_copy_bytes)
+        } else {
+            (
+                self.base_config.output_width,
+                self.base_config.output_height,
+                max_copy_bytes,
+            )
+        };
+        let Some(surf_usage) = self.surfaces.session_usage(surf_sess) else {
+            self.rollback_popup_policy_and_cores(session, view_key_raw);
+            return self.reply_error(CallError::OutOfMemory, 0);
+        };
+        if surf_usage.views >= surf_usage.quotas.views {
+            self.rollback_popup_policy_and_cores(session, view_key_raw);
+            return self.reply_error(CallError::QuotaExceeded, QuotaKind::Views.code());
+        }
+        if surf_usage
+            .buffer_bytes
+            .checked_add(accounted_copy_bytes)
+            .is_none_or(|bytes| bytes > surf_usage.quotas.buffer_bytes)
+        {
+            self.rollback_popup_policy_and_cores(session, view_key_raw);
+            return self.reply_error(CallError::QuotaExceeded, QuotaKind::BufferBytes.code());
+        }
+
+        if self
+            .copies
+            .allocate_transparent(ViewId::new(view_key_raw), width, height)
+            .is_err()
+        {
+            self.rollback_popup_policy_and_cores(session, view_key_raw);
+            return self.reply_error(CallError::OutOfMemory, 0);
+        }
+
+        let surf_view = kosmo_surface::ViewKey::new(view_key_raw);
+        match self.surfaces.step(kosmo_surface::Input::AttachAppView {
+            session: surf_sess,
+            surface: surf_key,
+            view: surf_view,
+            width: attach_w,
+            height: attach_h,
+        }) {
+            kosmo_surface::Outcome::Accepted(_) => {}
+            kosmo_surface::Outcome::Rejected(kosmo_surface::Rejection::QuotaExceeded(kind)) => {
+                self.copies.remove(ViewId::new(view_key_raw));
+                self.rollback_popup_policy_and_cores(session, view_key_raw);
+                return self.reply_error(CallError::QuotaExceeded, kind.code());
+            }
+            kosmo_surface::Outcome::Rejected(
+                kosmo_surface::Rejection::SurfaceAlreadyHasRole
+                | kosmo_surface::Rejection::SurfaceRoleLost,
+            ) => {
+                self.copies.remove(ViewId::new(view_key_raw));
+                self.rollback_popup_policy_and_cores(session, view_key_raw);
+                return self.emit_violation(
+                    session,
+                    ViolationReason::StateViolation,
+                    request.opcode(),
+                    target.get(),
+                );
+            }
+            kosmo_surface::Outcome::Rejected(_) => {
+                self.copies.remove(ViewId::new(view_key_raw));
+                self.rollback_popup_policy_and_cores(session, view_key_raw);
+                return self.reply_error(CallError::OutOfMemory, 0);
+            }
+        }
+
+        let Some(sess) = self.sessions.get_mut(&session) else {
+            return ConformanceStep {
+                reply: None,
+                closed: true,
+            };
+        };
+        let outcome = sess.negotiator.handle_request(
+            target,
+            request,
+            attached_memory_objects,
+            attached_memory_bytes,
+        );
+        match outcome {
+            DispatchOutcome::Reply {
+                event:
+                    Event::Reply {
+                        status: ReplyStatus::Ok,
+                        ..
+                    },
+                ..
+            } => {
+                let serial = sess.alloc_configure_serial(new_id);
+                let root_task_view_key = parent_root_task.unwrap_or(view_key_raw);
+                sess.views.insert(
+                    new_id,
+                    ViewRecord {
+                        surface_obj,
+                        surface_key: surf_key,
+                        view_key: view_key_raw,
+                        width,
+                        height,
+                        accounted_copy_bytes,
+                        kind: ServerViewKind::Dialog {
+                            parent_view_key,
+                            root_task_view_key,
+                            modal,
+                        },
+                        is_shell_owned: dialog_is_shell_owned,
+                        version,
+                        ready_emitted: false,
+                        dismissed: false,
+                        last_configure_serial: serial,
+                        acked_configure_serial: 0,
+                    },
+                );
+                sess.surface_views.insert(surface_obj, new_id);
+                self.view_to_session
+                    .insert(view_key_raw, (session, new_id, surface_obj));
+                // Enqueue initial 20-byte AppView.Configure v2 with serial BEFORE Reply.
+                let _ = sess.enqueue_ordinary(
+                    new_id,
+                    Event::AppViewConfigureV2 {
+                        width,
+                        height,
+                        serial,
+                    },
+                    Some(new_id),
+                );
+                self.emit_shell_manager_event(ShellEvent::ViewAppeared {
+                    view_id: view_key_raw,
+                    session_id: session.0,
+                    role: ShellViewRole::Application,
+                });
+                // Stamp authenticated ServerSessionId when notifying privileged shell v2.
+                self.emit_shell_manager_v2_event(ShellEvent::AppDialogRequested {
+                    view_id: view_key_raw,
+                    session_id: session.0,
+                    parent_view_id: parent_view_key.unwrap_or(0),
+                    modal,
+                });
+                self.apply_policy_decisions(&decisions);
+
+                let reply = Event::Reply {
+                    status: ReplyStatus::Ok,
+                    detail: 0,
+                };
+                ConformanceStep {
+                    reply: Some(encode_event_frame(ObjectId::SESSION, &reply)),
+                    closed: false,
+                }
+            }
+            other => {
+                self.copies.remove(ViewId::new(view_key_raw));
+                let _ = self.surfaces.step(kosmo_surface::Input::DetachAppView {
+                    session: surf_sess,
+                    surface: surf_key,
+                });
+                self.rollback_popup_policy_and_cores(session, view_key_raw);
+                self.finish_raw_outcome(session, other)
+            }
+        }
+    }
+
+    fn handle_create_shell_surface(
+        &mut self,
+        session: ServerSessionId,
+        target: ObjectId,
+        request: Request,
+        attached_memory_objects: usize,
+        attached_memory_bytes: usize,
+    ) -> ConformanceStep {
+        let Request::Shell(ShellRequest::CreateShellSurface {
+            new_id,
+            version,
+            surface: surface_obj,
+            role,
+            ..
+        }) = request
+        else {
+            return self.reply_error(CallError::InvalidArgument, 0);
+        };
+        let (surf_key, quotas, is_shell_sess) = {
+            let Some(sess) = self.sessions.get(&session) else {
+                return ConformanceStep {
+                    reply: None,
+                    closed: true,
+                };
+            };
+            if !sess.role.shell {
+                return self.reply_error(
+                    CallError::PermissionDenied,
+                    u32::from(InterfaceId::ShellSurface.number()),
+                );
+            }
+            let Some(&sk) = sess.surfaces.get(&surface_obj) else {
+                return self.emit_violation(
+                    session,
+                    ViolationReason::UnknownObject,
+                    request.opcode(),
+                    target.get(),
+                );
+            };
+            (sk, sess.quotas, sess.role.shell)
         };
 
         let scene_sess = kosmo_scene::SessionKey::new(session.0);
@@ -2663,11 +4380,15 @@ impl<P: WindowPolicy> ServerCore<P> {
         }
 
         let view_key_raw = self.next_view_key;
-        if self
-            .copies
-            .allocate(ViewId::new(view_key_raw), width, height)
-            .is_err()
-        {
+        let use_transparent = version >= 2;
+        let alloc_res = if use_transparent {
+            self.copies
+                .allocate_transparent(ViewId::new(view_key_raw), width, height)
+        } else {
+            self.copies
+                .allocate(ViewId::new(view_key_raw), width, height)
+        };
+        if alloc_res.is_err() {
             return self.reply_error(CallError::OutOfMemory, 0);
         }
 
@@ -2781,7 +4502,14 @@ impl<P: WindowPolicy> ServerCore<P> {
                         view_key: view_key_raw,
                         width,
                         height,
-                        is_shell: true,
+                        accounted_copy_bytes: private_copy_bytes,
+                        kind: ServerViewKind::Shell(role),
+                        is_shell_owned: true,
+                        version,
+                        ready_emitted: false,
+                        dismissed: false,
+                        last_configure_serial: 0,
+                        acked_configure_serial: 0,
                     },
                 );
                 sess.surface_views.insert(surface_obj, new_id);
@@ -2798,16 +4526,71 @@ impl<P: WindowPolicy> ServerCore<P> {
                     session_id: session.0,
                     role: ShellViewRole::Shell,
                 });
-                let mut decisions = Vec::new();
-                self.policy.handle(
-                    PolicyEvent::ViewCreated {
-                        session: PolicySessionId(session.0),
-                        view: PolicyViewId(view_key_raw),
-                        role: PolicyRole::Shell,
-                    },
-                    &mut decisions,
-                );
-                self.apply_policy_decisions(&decisions);
+                // Gate v2 Overlay/Background auto-placement strictly on ShellSurface v2+;
+                // v1 ShellSurface preserves 0.1 ViewCreated(Shell) semantics for all roles.
+                if version < 2 {
+                    let mut decisions = Vec::new();
+                    self.policy.handle(
+                        PolicyEvent::ViewCreated {
+                            session: PolicySessionId(session.0),
+                            view: PolicyViewId(view_key_raw),
+                            role: PolicyRole::Shell,
+                        },
+                        &mut decisions,
+                    );
+                    self.apply_policy_decisions(&decisions);
+                } else {
+                    match role {
+                        ShellSurfaceRole::StatusBar => {
+                            let mut decisions = Vec::new();
+                            self.policy.handle(
+                                PolicyEvent::ViewCreated {
+                                    session: PolicySessionId(session.0),
+                                    view: PolicyViewId(view_key_raw),
+                                    role: PolicyRole::Shell,
+                                },
+                                &mut decisions,
+                            );
+                            self.apply_policy_decisions(&decisions);
+                        }
+                        ShellSurfaceRole::Overlay if is_shell_sess => {
+                            let mut decisions = Vec::new();
+                            self.policy.handle(
+                                PolicyEvent::ShellOverlayCreated {
+                                    session: PolicySessionId(session.0),
+                                    view: PolicyViewId(view_key_raw),
+                                    rect: None,
+                                },
+                                &mut decisions,
+                            );
+                            self.apply_policy_decisions(&decisions);
+                        }
+                        ShellSurfaceRole::Overlay | ShellSurfaceRole::Background => {
+                            let output = OutputKey::new(0);
+                            if let Some(out_size) = self.scene.output_size(output) {
+                                let reserved_bottom = self
+                                    .scene
+                                    .reserved_area(output)
+                                    .map_or(0, |r| r.y.saturating_add(r.height))
+                                    .min(out_size.height);
+                                let avail_h = out_size.height.saturating_sub(reserved_bottom);
+                                if out_size.width > 0 && avail_h > 0 {
+                                    let rect =
+                                        Rect::new(0, reserved_bottom, out_size.width, avail_h);
+                                    if self.scene.step(kosmo_scene::Input::Place {
+                                        view: scene_view,
+                                        output,
+                                        layer: Layer::Background,
+                                        rect,
+                                    }) == kosmo_scene::Outcome::Accepted
+                                    {
+                                        self.scene_dirty_outputs.insert(output);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
 
                 let reply = Event::Reply {
                     status: ReplyStatus::Ok,
@@ -2843,37 +4626,59 @@ impl<P: WindowPolicy> ServerCore<P> {
         attached_memory_objects: usize,
         attached_memory_bytes: usize,
     ) -> ConformanceStep {
-        let Request::Shell(ShellRequest::SetPlacement {
-            layer,
-            x,
-            y,
-            width,
-            height,
-            ..
-        }) = request
-        else {
-            return self.reply_error(CallError::InvalidArgument, 0);
+        let (is_v2, layer, x, y, width, height, output_id) = match request {
+            Request::Shell(ShellRequest::SetPlacement {
+                layer,
+                x,
+                y,
+                width,
+                height,
+                ..
+            }) => (false, layer, x, y, width, height, 0_u32),
+            Request::Shell(ShellRequest::SetPlacementV2 {
+                layer,
+                x,
+                y,
+                width,
+                height,
+                output_id,
+                ..
+            }) => (true, layer, x, y, width, height, output_id),
+            _ => return self.reply_error(CallError::InvalidArgument, 0),
         };
-        let Some(rec) = self
+        let Some((is_shell_sess, rec)) = self
             .sessions
             .get(&session)
-            .and_then(|s| s.views.get(&target).copied())
+            .and_then(|s| s.views.get(&target).copied().map(|r| (s.role.shell, r)))
         else {
             return self.reply_error(CallError::InvalidArgument, 0);
         };
-        if !rec.is_shell {
-            return self.reply_error(CallError::InvalidArgument, 0);
-        }
-        if layer != ShellLayer::Shell {
+        if !is_shell_sess || !rec.is_shell() || rec.dismissed {
             return self.reply_error(
                 CallError::PermissionDenied,
                 u32::from(InterfaceId::ShellSurface.number()),
             );
         }
+        let scene_layer = if is_v2 {
+            let Some(l) = to_scene_shell_layer(layer) else {
+                return self.reply_error(
+                    CallError::PermissionDenied,
+                    u32::from(InterfaceId::ShellSurface.number()),
+                );
+            };
+            l
+        } else if layer == ShellLayer::Shell {
+            Layer::Shell
+        } else {
+            return self.reply_error(
+                CallError::PermissionDenied,
+                u32::from(InterfaceId::ShellSurface.number()),
+            );
+        };
         if width == 0 || height == 0 {
             return self.reply_error(CallError::InvalidArgument, 0);
         }
-        let output = OutputKey::new(0);
+        let output = OutputKey::new(u64::from(output_id));
         let Some(out_size) = self.scene.output_size(output) else {
             return self.reply_error(CallError::InvalidArgument, 0);
         };
@@ -2885,7 +4690,12 @@ impl<P: WindowPolicy> ServerCore<P> {
 
         let resized = width != rec.width || height != rec.height;
         let pending_copy = if resized {
-            match kosmo_compositor::FrameBuffer::new_opaque_black(width, height) {
+            let fb_res = if rec.uses_transparent_copy() {
+                kosmo_compositor::FrameBuffer::new_transparent(width, height)
+            } else {
+                kosmo_compositor::FrameBuffer::new_opaque_black(width, height)
+            };
+            match fb_res {
                 Ok(copy) => Some(copy),
                 Err(_) => return self.reply_error(CallError::OutOfMemory, 0),
             }
@@ -2904,7 +4714,7 @@ impl<P: WindowPolicy> ServerCore<P> {
         match self.scene.step(kosmo_scene::Input::Place {
             view: scene_view,
             output,
-            layer: Layer::Shell,
+            layer: scene_layer,
             rect,
         }) {
             kosmo_scene::Outcome::Accepted => {
@@ -2951,12 +4761,376 @@ impl<P: WindowPolicy> ServerCore<P> {
                 if let Some(view_mut) = sess.views.get_mut(&target) {
                     view_mut.width = width;
                     view_mut.height = height;
+                    view_mut.accounted_copy_bytes = u64::from(width)
+                        .saturating_mul(u64::from(height))
+                        .saturating_mul(4);
                 }
                 sess.enqueue_reserved(
                     target,
                     Event::Shell(ShellEvent::Configure { width, height }),
                     None,
                 );
+                if scene_layer == Layer::Background {
+                    self.dismiss_descendant_popups_with_policy(session, rec.view_key);
+                    self.drop_focus_from_shell_view(rec.view_key);
+                }
+                let reply = Event::Reply {
+                    status: ReplyStatus::Ok,
+                    detail: 0,
+                };
+                ConformanceStep {
+                    reply: Some(encode_event_frame(ObjectId::SESSION, &reply)),
+                    closed: false,
+                }
+            }
+            other => self.finish_raw_outcome(session, other),
+        }
+    }
+
+    fn handle_set_visible(
+        &mut self,
+        session: ServerSessionId,
+        target: ObjectId,
+        request: Request,
+        attached_memory_objects: usize,
+        attached_memory_bytes: usize,
+    ) -> ConformanceStep {
+        let Request::Shell(ShellRequest::SetVisible { visible, .. }) = request else {
+            return self.reply_error(CallError::InvalidArgument, 0);
+        };
+        let Some((is_shell_sess, rec)) = self
+            .sessions
+            .get(&session)
+            .and_then(|s| s.views.get(&target).copied().map(|r| (s.role.shell, r)))
+        else {
+            return self.reply_error(CallError::InvalidArgument, 0);
+        };
+        if !is_shell_sess || !rec.is_shell() || rec.dismissed {
+            return self.reply_error(
+                CallError::PermissionDenied,
+                u32::from(InterfaceId::ShellSurface.number()),
+            );
+        }
+        let scene_view = kosmo_scene::ViewKey::new(rec.view_key);
+        let placed_output = self
+            .scene
+            .view(scene_view)
+            .and_then(|v| v.placement.map(|p| p.output));
+        #[cfg(feature = "call-probes")]
+        crate::probe!("kosmo-scene::step");
+        if self.scene.step(kosmo_scene::Input::SetVisible {
+            view: scene_view,
+            visible,
+        }) != kosmo_scene::Outcome::Accepted
+        {
+            return self.reply_error(CallError::InvalidArgument, 0);
+        }
+
+        let outcome = {
+            let Some(sess) = self.sessions.get_mut(&session) else {
+                return ConformanceStep {
+                    reply: None,
+                    closed: true,
+                };
+            };
+            sess.negotiator.handle_request(
+                target,
+                request,
+                attached_memory_objects,
+                attached_memory_bytes,
+            )
+        };
+        match outcome {
+            DispatchOutcome::Reply {
+                event:
+                    Event::Reply {
+                        status: ReplyStatus::Ok,
+                        ..
+                    },
+                ..
+            } => {
+                if let Some(out) = placed_output {
+                    self.scene_dirty_outputs.insert(out);
+                }
+                if !visible {
+                    self.dismiss_descendant_popups_with_policy(session, rec.view_key);
+                    self.drop_focus_from_shell_view(rec.view_key);
+                }
+                let reply = Event::Reply {
+                    status: ReplyStatus::Ok,
+                    detail: 0,
+                };
+                ConformanceStep {
+                    reply: Some(encode_event_frame(ObjectId::SESSION, &reply)),
+                    closed: false,
+                }
+            }
+            other => self.finish_raw_outcome(session, other),
+        }
+    }
+
+    fn handle_set_layer(
+        &mut self,
+        session: ServerSessionId,
+        target: ObjectId,
+        request: Request,
+        attached_memory_objects: usize,
+        attached_memory_bytes: usize,
+    ) -> ConformanceStep {
+        let Request::Shell(ShellRequest::SetLayer { layer, .. }) = request else {
+            return self.reply_error(CallError::InvalidArgument, 0);
+        };
+        let Some((is_shell_sess, rec)) = self
+            .sessions
+            .get(&session)
+            .and_then(|s| s.views.get(&target).copied().map(|r| (s.role.shell, r)))
+        else {
+            return self.reply_error(CallError::InvalidArgument, 0);
+        };
+        if !is_shell_sess || !rec.is_shell() || rec.dismissed {
+            return self.reply_error(
+                CallError::PermissionDenied,
+                u32::from(InterfaceId::ShellSurface.number()),
+            );
+        }
+        let Some(scene_layer) = to_scene_shell_layer(layer) else {
+            return self.reply_error(
+                CallError::PermissionDenied,
+                u32::from(InterfaceId::ShellSurface.number()),
+            );
+        };
+        let scene_view = kosmo_scene::ViewKey::new(rec.view_key);
+        let placed_output = self
+            .scene
+            .view(scene_view)
+            .and_then(|v| v.placement.map(|p| p.output));
+        #[cfg(feature = "call-probes")]
+        crate::probe!("kosmo-scene::step");
+        match self.scene.step(kosmo_scene::Input::SetShellLayer {
+            view: scene_view,
+            layer: scene_layer,
+        }) {
+            kosmo_scene::Outcome::Accepted => {
+                if let Some(out) = placed_output {
+                    self.scene_dirty_outputs.insert(out);
+                }
+            }
+            kosmo_scene::Outcome::Rejected(kosmo_scene::Rejection::LayerNotAllowed) => {
+                return self.reply_error(
+                    CallError::PermissionDenied,
+                    u32::from(InterfaceId::ShellSurface.number()),
+                );
+            }
+            kosmo_scene::Outcome::Rejected(_) => {
+                return self.reply_error(CallError::InvalidArgument, 0);
+            }
+        }
+
+        let outcome = {
+            let Some(sess) = self.sessions.get_mut(&session) else {
+                return ConformanceStep {
+                    reply: None,
+                    closed: true,
+                };
+            };
+            sess.negotiator.handle_request(
+                target,
+                request,
+                attached_memory_objects,
+                attached_memory_bytes,
+            )
+        };
+        match outcome {
+            DispatchOutcome::Reply {
+                event:
+                    Event::Reply {
+                        status: ReplyStatus::Ok,
+                        ..
+                    },
+                ..
+            } => {
+                if scene_layer == Layer::Background {
+                    self.dismiss_descendant_popups_with_policy(session, rec.view_key);
+                    self.drop_focus_from_shell_view(rec.view_key);
+                }
+                let reply = Event::Reply {
+                    status: ReplyStatus::Ok,
+                    detail: 0,
+                };
+                ConformanceStep {
+                    reply: Some(encode_event_frame(ObjectId::SESSION, &reply)),
+                    closed: false,
+                }
+            }
+            other => self.finish_raw_outcome(session, other),
+        }
+    }
+
+    fn restore_fallback_focus_after_shell(&mut self, dropped_view: u64) {
+        if self.focus.holder().is_some() {
+            return;
+        }
+        let candidate = self
+            .pre_shell_focus
+            .take()
+            .filter(|&v| {
+                v != dropped_view
+                    && self
+                        .eligible_focus_view_info(v)
+                        .is_some_and(|(_, is_sh)| !is_sh)
+            })
+            .or_else(|| {
+                self.scene
+                    .stacking_order(OutputKey::new(0), Layer::Application)
+                    .and_then(|order| {
+                        order.iter().rev().map(|vk| vk.get()).find(|&v| {
+                            v != dropped_view
+                                && self
+                                    .eligible_focus_view_info(v)
+                                    .is_some_and(|(_, is_sh)| !is_sh)
+                        })
+                    })
+            })
+            .or_else(|| {
+                self.view_to_session.keys().rev().copied().find(|&v| {
+                    v != dropped_view
+                        && self
+                            .eligible_focus_view_info(v)
+                            .is_some_and(|(_, is_sh)| !is_sh)
+                })
+            });
+        if let Some(fallback) = candidate
+            && let Some(&(owner_sess, _, _)) = self.view_to_session.get(&fallback)
+        {
+            let fallback = self
+                .topmost_modal_for_view(owner_sess, fallback)
+                .unwrap_or(fallback);
+            #[cfg(feature = "call-probes")]
+            crate::probe!("kosmo-focus::step");
+            if let kosmo_focus::Outcome::Accepted(outputs) =
+                self.focus.step(kosmo_focus::Input::FocusDecision {
+                    view: Some(kosmo_focus::ViewKey::new(fallback)),
+                })
+            {
+                self.dispatch_focus_outputs(&outputs);
+                self.maybe_emit_active_view_changed(None);
+            }
+            self.set_foreground_if_app(owner_sess);
+        }
+    }
+
+    fn drop_focus_from_shell_view(&mut self, view_key: u64) {
+        let focus_view = kosmo_focus::ViewKey::new(view_key);
+        if self.focus.holder() != Some(focus_view) {
+            return;
+        }
+        let prev_holder = self.focus.holder();
+        #[cfg(feature = "call-probes")]
+        crate::probe!("kosmo-focus::step");
+        if let kosmo_focus::Outcome::Accepted(outputs) = self
+            .focus
+            .step(kosmo_focus::Input::FocusDecision { view: None })
+        {
+            self.dispatch_focus_outputs(&outputs);
+            self.maybe_emit_active_view_changed(prev_holder);
+        }
+        let mut decisions = Vec::new();
+        self.policy.handle(
+            PolicyEvent::FocusHolderLost {
+                previous: PolicyViewId(view_key),
+            },
+            &mut decisions,
+        );
+        self.apply_policy_decisions(&decisions);
+        self.restore_fallback_focus_after_shell(view_key);
+    }
+
+    fn handle_focus_view(
+        &mut self,
+        session: ServerSessionId,
+        target: ObjectId,
+        request: Request,
+        attached_memory_objects: usize,
+        attached_memory_bytes: usize,
+    ) -> ConformanceStep {
+        let Request::Shell(ShellRequest::FocusView { view_id, .. }) = request else {
+            return self.reply_error(CallError::InvalidArgument, 0);
+        };
+        let is_shell_sess = self
+            .sessions
+            .get(&session)
+            .is_some_and(|s| !s.closed && s.role.shell);
+        if !is_shell_sess {
+            return self.reply_error(
+                CallError::PermissionDenied,
+                u32::from(InterfaceId::ShellManager.number()),
+            );
+        }
+        let Some((owner_sess, target_is_shell)) = self.eligible_focus_view_info(view_id) else {
+            return self.reply_error(CallError::InvalidArgument, 0);
+        };
+
+        let outcome = {
+            let Some(sess) = self.sessions.get_mut(&session) else {
+                return ConformanceStep {
+                    reply: None,
+                    closed: true,
+                };
+            };
+            sess.negotiator.handle_request(
+                target,
+                request,
+                attached_memory_objects,
+                attached_memory_bytes,
+            )
+        };
+        match outcome {
+            DispatchOutcome::Reply {
+                event:
+                    Event::Reply {
+                        status: ReplyStatus::Ok,
+                        ..
+                    },
+                ..
+            } => {
+                let (effective_view, effective_owner, effective_is_shell, extra_decisions) =
+                    self.resolve_policy_focus_target(view_id, owner_sess, target_is_shell);
+                if effective_is_shell && !extra_decisions.is_empty() {
+                    self.apply_policy_decisions(&extra_decisions);
+                }
+                let focus_view = kosmo_focus::ViewKey::new(effective_view);
+                if self.focus.holder() != Some(focus_view) {
+                    let prev_holder = self.focus.holder();
+                    #[cfg(feature = "call-probes")]
+                    crate::probe!("kosmo-focus::step");
+                    if let kosmo_focus::Outcome::Accepted(outputs) =
+                        self.focus.step(kosmo_focus::Input::ShellFocusTransfer {
+                            view: focus_view,
+                            generation: self.focus.generation(),
+                        })
+                    {
+                        if effective_is_shell {
+                            if let Some(prev) = prev_holder
+                                && self
+                                    .eligible_focus_view_info(prev.get())
+                                    .is_some_and(|(_, prev_is_shell)| !prev_is_shell)
+                            {
+                                self.pre_shell_focus = Some(prev.get());
+                            }
+                        } else {
+                            self.pre_shell_focus = None;
+                        }
+                        self.dispatch_focus_outputs(&outputs);
+                        self.maybe_emit_active_view_changed(prev_holder);
+                    }
+                }
+                if !effective_is_shell {
+                    self.set_foreground_if_app(effective_owner);
+                    if !extra_decisions.is_empty() {
+                        self.apply_policy_decisions(&extra_decisions);
+                    }
+                }
+
                 let reply = Event::Reply {
                     status: ReplyStatus::Ok,
                     detail: 0,
@@ -2990,7 +5164,7 @@ impl<P: WindowPolicy> ServerCore<P> {
                     .filter(|s| !s.closed)
                     .and_then(|s| s.views.get(&view_obj))
             })
-            .is_some_and(|rec| !rec.is_shell);
+            .is_some_and(|rec| !rec.is_shell_owned && !rec.dismissed);
         if !is_live_non_shell {
             return self.reply_error(CallError::InvalidArgument, 0);
         }
@@ -3068,7 +5242,9 @@ impl<P: WindowPolicy> ServerCore<P> {
             if target_sess.closed {
                 return self.reply_error(CallError::InvalidArgument, 0);
             }
-            if target_sess.role.shell && !target_sess.role.application {
+            if target_sess_id == session
+                || (target_sess.role.shell && !target_sess.role.application)
+            {
                 return self.reply_error(
                     CallError::PermissionDenied,
                     u32::from(InterfaceId::ShellManager.number()),
@@ -3261,10 +5437,15 @@ impl<P: WindowPolicy> ServerCore<P> {
                 }
             }
             Request::Bind {
-                interface, new_id, ..
+                interface,
+                version,
+                new_id,
+                ..
             } if interface == InterfaceId::ShellManager.number() => {
                 if let Some(sess) = self.sessions.get_mut(&session) {
                     sess.shell_manager = Some(new_id);
+                    sess.shell_manager_version = version;
+                    sess.shell_events_overflowed = false;
                 }
                 let snapshot: Vec<(u64, u64, ShellViewRole)> = self
                     .view_to_session
@@ -3274,7 +5455,7 @@ impl<P: WindowPolicy> ServerCore<P> {
                             .sessions
                             .get(&owner_sess)
                             .and_then(|s| s.views.get(&view_obj))
-                            .is_some_and(|rec| rec.is_shell);
+                            .is_some_and(|rec| rec.is_shell_owned);
                         let role = if is_shell {
                             ShellViewRole::Shell
                         } else {
@@ -3525,6 +5706,9 @@ impl<P: WindowPolicy> ServerCore<P> {
                         .retain(|_, fc| fc.surface != Some(target));
                     sess.surface_credits.remove(&target);
                     let vo = sess.surface_views.remove(&target);
+                    if let Some(v) = vo {
+                        sess.pending_configure_serials.remove(&v);
+                    }
                     let vr = vo.and_then(|v| sess.views.remove(&v));
                     (sk, vo, vr, pm)
                 };
@@ -3546,15 +5730,20 @@ impl<P: WindowPolicy> ServerCore<P> {
                         self.dispatch_surface_outputs(outputs);
                     }
                 }
-                if let (Some(_), Some(vr)) = (view_obj, view_record) {
-                    self.teardown_view(session, vr.view_key);
+                if let (Some(_), Some(vr)) = (view_obj, view_record)
+                    && !vr.dismissed
+                {
+                    self.teardown_view(session, vr);
                 }
             }
-            Request::AppViewDestroy | Request::Shell(ShellRequest::DestroySurface) => {
+            Request::AppViewDestroy
+            | Request::PopupDestroy
+            | Request::Shell(ShellRequest::DestroySurface) => {
                 let view_record = {
                     let Some(sess) = self.sessions.get_mut(&session) else {
                         return true;
                     };
+                    sess.pending_configure_serials.remove(&target);
                     let vr = sess.views.remove(&target);
                     if let Some(rec) = vr {
                         sess.surface_views.remove(&rec.surface_obj);
@@ -3570,12 +5759,20 @@ impl<P: WindowPolicy> ServerCore<P> {
                     if let kosmo_surface::Outcome::Accepted(outputs) = out {
                         self.dispatch_surface_outputs(outputs);
                     }
-                    self.teardown_view(session, vr.view_key);
+                    if !vr.dismissed {
+                        self.teardown_view(session, vr);
+                    }
+                }
+            }
+            Request::AppViewAckConfigure { serial } => {
+                if let Some(sess) = self.sessions.get_mut(&session) {
+                    let _ = sess.ack_configure_serial(target, serial);
                 }
             }
             Request::Shell(ShellRequest::DestroyManager) => {
                 if let Some(sess) = self.sessions.get_mut(&session) {
                     sess.shell_manager = None;
+                    sess.shell_manager_version = 0;
                 }
             }
             Request::SeatDestroy => {
@@ -3621,8 +5818,141 @@ impl<P: WindowPolicy> ServerCore<P> {
         false
     }
 
-    fn teardown_view(&mut self, session: ServerSessionId, view_key: u64) {
+    fn collect_descendant_popups(
+        &self,
+        session: ServerSessionId,
+        root_view_key: u64,
+    ) -> Vec<(ObjectId, u64)> {
+        let Some(sess) = self.sessions.get(&session) else {
+            return Vec::new();
+        };
+        let mut by_key: BTreeMap<u64, (ObjectId, Option<u64>)> = BTreeMap::new();
+        for (&obj, rec) in &sess.views {
+            if !rec.dismissed {
+                by_key.insert(rec.view_key, (obj, rec.popup_parent()));
+            }
+        }
+        let mut descendants: Vec<(usize, ObjectId, u64)> = Vec::new();
+        for (&vk, &(obj, parent_opt)) in &by_key {
+            let Some(mut cur) = parent_opt else {
+                continue;
+            };
+            let mut depth = 1_usize;
+            for _ in 0..=kosmo_wm::MAX_POPUP_DEPTH {
+                if cur == root_view_key {
+                    descendants.push((depth, obj, vk));
+                    break;
+                }
+                if let Some(&(_, Some(next))) = by_key.get(&cur) {
+                    cur = next;
+                    depth = depth.saturating_add(1);
+                } else {
+                    break;
+                }
+            }
+        }
+        // Deepest-first, then newest-first.
+        descendants.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.2.cmp(&a.2)));
+        descendants
+            .into_iter()
+            .map(|(_, obj, vk)| (obj, vk))
+            .collect()
+    }
+
+    fn dismiss_descendant_popups(
+        &mut self,
+        session: ServerSessionId,
+        root_view_key: u64,
+    ) -> Vec<u64> {
+        let victims = self.collect_descendant_popups(session, root_view_key);
+        let mut dismissed_keys = Vec::with_capacity(victims.len());
+        for (obj, vk) in victims {
+            if let Some(sess) = self.sessions.get_mut(&session) {
+                if let Some(rec) = sess.views.get_mut(&obj) {
+                    rec.dismissed = true;
+                }
+                if !sess.closed {
+                    let _ = sess.enqueue_ordinary(obj, Event::PopupDismissed, None);
+                }
+            }
+            self.copies.remove(ViewId::new(vk));
+            self.view_to_session.remove(&vk);
+            self.activation.on_view_destroyed(vk);
+            let scene_view = kosmo_scene::ViewKey::new(vk);
+            if let Some(placement) = self.scene.view(scene_view).and_then(|v| v.placement) {
+                self.scene_dirty_outputs.insert(placement.output);
+            }
+            let _ = self
+                .scene
+                .step(kosmo_scene::Input::Destroy { view: scene_view });
+            let focus_view = kosmo_focus::ViewKey::new(vk);
+            let prev_holder = self.focus.holder();
+            if let kosmo_focus::Outcome::Accepted(outputs) = self
+                .focus
+                .step(kosmo_focus::Input::DestroyView { view: focus_view })
+            {
+                self.dispatch_focus_outputs(&outputs);
+            }
+            self.emit_shell_manager_event(ShellEvent::ViewDisappeared {
+                view_id: vk,
+                session_id: session.0,
+            });
+            self.maybe_emit_active_view_changed(prev_holder);
+            dismissed_keys.push(vk);
+        }
+        dismissed_keys
+    }
+
+    fn dismiss_descendant_popups_with_policy(
+        &mut self,
+        session: ServerSessionId,
+        root_view_key: u64,
+    ) {
+        let victims = self.dismiss_descendant_popups(session, root_view_key);
+        if victims.is_empty() {
+            return;
+        }
+        self.cascade_dismissed_popups
+            .extend(victims.iter().copied());
+        let mut decisions = Vec::new();
+        for vk in victims {
+            self.policy.handle(
+                PolicyEvent::ViewDestroyed {
+                    session: PolicySessionId(session.0),
+                    view: PolicyViewId(vk),
+                },
+                &mut decisions,
+            );
+        }
+        self.apply_policy_decisions(&decisions);
+        self.cascade_dismissed_popups.clear();
+    }
+
+    fn dismiss_popup_view(&mut self, view_key: u64) -> bool {
+        let Some(&(owner_sess, view_obj, _)) = self.view_to_session.get(&view_key) else {
+            return self.cascade_dismissed_popups.remove(&view_key);
+        };
+        let is_live_popup = self
+            .sessions
+            .get(&owner_sess)
+            .and_then(|s| s.views.get(&view_obj))
+            .is_some_and(|rec| rec.is_popup() && !rec.dismissed);
+        if !is_live_popup {
+            return false;
+        }
+        // Cascade-dismiss any nested child popups first.
+        let _ = self.dismiss_descendant_popups(owner_sess, view_key);
+        if let Some(sess) = self.sessions.get_mut(&owner_sess) {
+            if let Some(rec) = sess.views.get_mut(&view_obj) {
+                rec.dismissed = true;
+            }
+            if !sess.closed {
+                let _ = sess.enqueue_ordinary(view_obj, Event::PopupDismissed, None);
+            }
+        }
         self.copies.remove(ViewId::new(view_key));
+        self.view_to_session.remove(&view_key);
+        self.activation.on_view_destroyed(view_key);
         let scene_view = kosmo_scene::ViewKey::new(view_key);
         if let Some(placement) = self.scene.view(scene_view).and_then(|v| v.placement) {
             self.scene_dirty_outputs.insert(placement.output);
@@ -3632,7 +5962,94 @@ impl<P: WindowPolicy> ServerCore<P> {
             .step(kosmo_scene::Input::Destroy { view: scene_view });
         let focus_view = kosmo_focus::ViewKey::new(view_key);
         let prev_holder = self.focus.holder();
-        let was_holder = prev_holder == Some(focus_view);
+        if let kosmo_focus::Outcome::Accepted(outputs) = self
+            .focus
+            .step(kosmo_focus::Input::DestroyView { view: focus_view })
+        {
+            self.dispatch_focus_outputs(&outputs);
+        }
+        self.emit_shell_manager_event(ShellEvent::ViewDisappeared {
+            view_id: view_key,
+            session_id: owner_sess.0,
+        });
+        self.maybe_emit_active_view_changed(prev_holder);
+        true
+    }
+
+    fn teardown_view(&mut self, session: ServerSessionId, destroyed: ViewRecord) {
+        let view_key = destroyed.view_key;
+        // Verify session ownership before mutating cores or forwarding ViewDestroyed to WindowPolicy.
+        let Some(&(owner, _, _)) = self.view_to_session.get(&view_key) else {
+            return;
+        };
+        if owner != session {
+            return;
+        }
+        let was_shell_view = destroyed.is_shell_owned;
+        let reparent_to = match destroyed.kind {
+            ServerViewKind::Dialog {
+                parent_view_key, ..
+            } => parent_view_key,
+            _ => None,
+        };
+        if let Some(sess) = self.sessions.get_mut(&session) {
+            for rec in sess.views.values_mut() {
+                if let ServerViewKind::Dialog {
+                    parent_view_key, ..
+                } = &mut rec.kind
+                    && *parent_view_key == Some(view_key)
+                {
+                    *parent_view_key = reparent_to;
+                }
+            }
+            let dialog_parents: Vec<(u64, Option<u64>)> = sess
+                .views
+                .values()
+                .filter_map(|r| match r.kind {
+                    ServerViewKind::Dialog {
+                        parent_view_key, ..
+                    } => Some((r.view_key, parent_view_key)),
+                    _ => None,
+                })
+                .collect();
+            let len = dialog_parents.len();
+            for rec in sess.views.values_mut() {
+                if let ServerViewKind::Dialog {
+                    root_task_view_key, ..
+                } = &mut rec.kind
+                {
+                    let mut cur = rec.view_key;
+                    for _ in 0..=len {
+                        if let Some(&(_, Some(p))) =
+                            dialog_parents.iter().find(|&&(vk, _)| vk == cur)
+                        {
+                            cur = p;
+                            continue;
+                        }
+                        break;
+                    }
+                    *root_task_view_key = cur;
+                }
+            }
+        }
+        if self.pre_shell_focus == Some(view_key) {
+            self.pre_shell_focus = None;
+        }
+        let prev_holder = self.focus.holder();
+        let cascade_victims = self.dismiss_descendant_popups(session, view_key);
+        let focus_was_descendant = prev_holder.is_some_and(|h| cascade_victims.contains(&h.get()));
+        self.copies.remove(ViewId::new(view_key));
+        self.activation.on_view_destroyed(view_key);
+        let scene_view = kosmo_scene::ViewKey::new(view_key);
+        if let Some(placement) = self.scene.view(scene_view).and_then(|v| v.placement) {
+            self.scene_dirty_outputs.insert(placement.output);
+        }
+        let _ = self
+            .scene
+            .step(kosmo_scene::Input::Destroy { view: scene_view });
+        let focus_view = kosmo_focus::ViewKey::new(view_key);
+        let holder_before_self = self.focus.holder();
+        let was_holder = holder_before_self == Some(focus_view) || focus_was_descendant;
         if let kosmo_focus::Outcome::Accepted(outputs) = self
             .focus
             .step(kosmo_focus::Input::DestroyView { view: focus_view })
@@ -3644,7 +6061,8 @@ impl<P: WindowPolicy> ServerCore<P> {
             view_id: view_key,
             session_id: session.0,
         });
-        self.maybe_emit_active_view_changed(prev_holder);
+        self.maybe_emit_active_view_changed(holder_before_self);
+        self.cascade_dismissed_popups.extend(cascade_victims);
         let mut decisions = Vec::new();
         self.policy.handle(
             PolicyEvent::ViewDestroyed {
@@ -3662,6 +6080,10 @@ impl<P: WindowPolicy> ServerCore<P> {
             );
         }
         self.apply_policy_decisions(&decisions);
+        if was_holder && was_shell_view {
+            self.restore_fallback_focus_after_shell(view_key);
+        }
+        self.cascade_dismissed_popups.clear();
     }
 
     fn dispatch_surface_outputs(&mut self, outputs: Vec<kosmo_surface::Output>) {
@@ -3856,6 +6278,41 @@ impl<P: WindowPolicy> ServerCore<P> {
                     layer,
                     rect,
                 } => {
+                    // For Dialog/Popup resizes, pre-validate against accounted copy bytes and
+                    // allocate the new FrameBuffer BEFORE mutating ViewTree so quota/OOM errors
+                    // never leave ViewTree and PrivateCopies out of sync.
+                    let resized_copy = if let Some(&(owner_sess, view_obj, _)) =
+                        self.view_to_session.get(&view.0)
+                        && let Some(rec) = self
+                            .sessions
+                            .get(&owner_sess)
+                            .and_then(|s| s.views.get(&view_obj))
+                            .copied()
+                        && (rec.is_dialog() || rec.is_popup())
+                        && (rec.width != rect.width || rec.height != rect.height)
+                    {
+                        let Some(new_bytes) = u64::from(rect.width)
+                            .checked_mul(u64::from(rect.height))
+                            .and_then(|px| px.checked_mul(4))
+                        else {
+                            self.policy_rejections = self.policy_rejections.saturating_add(1);
+                            continue;
+                        };
+                        if new_bytes > rec.accounted_copy_bytes {
+                            self.policy_rejections = self.policy_rejections.saturating_add(1);
+                            continue;
+                        }
+                        let Ok(copy) =
+                            kosmo_compositor::FrameBuffer::new_transparent(rect.width, rect.height)
+                        else {
+                            self.policy_rejections = self.policy_rejections.saturating_add(1);
+                            continue;
+                        };
+                        Some((owner_sess, view_obj, copy))
+                    } else {
+                        None
+                    };
+
                     let scene_view = kosmo_scene::ViewKey::new(view.0);
                     let prev_output = self
                         .scene
@@ -3877,9 +6334,24 @@ impl<P: WindowPolicy> ServerCore<P> {
                             self.scene_dirty_outputs.insert(prev);
                         }
                         self.scene_dirty_outputs.insert(target_output);
+                        if let Some((owner_sess, view_obj, copy)) = resized_copy {
+                            self.copies.insert(ViewId::new(view.0), copy);
+                            if let Some(sess) = self.sessions.get_mut(&owner_sess)
+                                && let Some(rec) = sess.views.get_mut(&view_obj)
+                            {
+                                rec.width = rect.width;
+                                rec.height = rect.height;
+                            }
+                        }
                     }
                 }
                 PolicyDecision::SetFocus { view } => {
+                    if let Some(v) = view
+                        && self.eligible_focus_view_info(v.0).is_none()
+                    {
+                        self.policy_rejections = self.policy_rejections.saturating_add(1);
+                        continue;
+                    }
                     let fk = view.map(|v| kosmo_focus::ViewKey::new(v.0));
                     let prev_holder = self.focus.holder();
                     #[cfg(feature = "call-probes")]
@@ -3898,6 +6370,15 @@ impl<P: WindowPolicy> ServerCore<P> {
                     }
                 }
                 PolicyDecision::SetForeground { session } => {
+                    if let Some(s) = session
+                        && !self
+                            .sessions
+                            .get(&ServerSessionId(s.0))
+                            .is_some_and(|st| !st.closed && st.role.application)
+                    {
+                        self.policy_rejections = self.policy_rejections.saturating_add(1);
+                        continue;
+                    }
                     let fs = session.map(|s| kosmo_focus::SessionKey::new(s.0));
                     match self
                         .focus
@@ -3944,6 +6425,18 @@ impl<P: WindowPolicy> ServerCore<P> {
                         self.scene_dirty_outputs.insert(placement.output);
                     }
                 }
+                PolicyDecision::Dismiss { view } => {
+                    if !self.dismiss_popup_view(view.0) {
+                        self.policy_rejections = self.policy_rejections.saturating_add(1);
+                    }
+                }
+                PolicyDecision::Navigate { action } => {
+                    if self.navigation_actions.len() >= MAX_RETIRED_FEEDBACKS {
+                        self.navigation_actions.pop_front();
+                    }
+                    self.navigation_actions.push_back(action);
+                }
+                PolicyDecision::Reject { .. } => {}
                 _ => {
                     self.policy_rejections = self.policy_rejections.saturating_add(1);
                 }
@@ -3992,6 +6485,9 @@ impl<P: WindowPolicy> ServerCore<P> {
         let queued = {
             let sess = self.sessions.get_mut(&session)?;
             let queued = sess.events.pop_front()?;
+            if matches!(queued.event, Event::Shell(_)) {
+                sess.queued_shell_events = sess.queued_shell_events.saturating_sub(1);
+            }
             if let Some(buf_id) = queued.release_buffer {
                 let _ = sess.negotiator.release_buffer(buf_id);
                 sess.pending_releases = sess.pending_releases.saturating_sub(1);
@@ -4012,7 +6508,10 @@ impl<P: WindowPolicy> ServerCore<P> {
             sess.overflow_lost_configures.clear();
             for view_id in &lost {
                 if let Some(view) = sess.views.get(view_id).copied() {
-                    if view.is_shell {
+                    if view.dismissed || view.is_popup() {
+                        continue;
+                    }
+                    if view.is_shell() {
                         sess.enqueue_reserved(
                             *view_id,
                             Event::Shell(ShellEvent::Configure {
@@ -4020,6 +6519,20 @@ impl<P: WindowPolicy> ServerCore<P> {
                                 height: view.height,
                             }),
                             None,
+                        );
+                    } else if view.version >= 2 {
+                        let serial = sess.alloc_configure_serial(*view_id);
+                        if let Some(v_mut) = sess.views.get_mut(view_id) {
+                            v_mut.last_configure_serial = serial;
+                        }
+                        let _ = sess.enqueue_ordinary(
+                            *view_id,
+                            Event::AppViewConfigureV2 {
+                                width: view.width,
+                                height: view.height,
+                                serial,
+                            },
+                            Some(*view_id),
                         );
                     } else {
                         let _ = sess.enqueue_ordinary(
@@ -4072,6 +6585,9 @@ impl<P: WindowPolicy> ServerCore<P> {
         let Some(queued) = sess.events.pop_front() else {
             return;
         };
+        if matches!(queued.event, Event::Shell(_)) {
+            sess.queued_shell_events = sess.queued_shell_events.saturating_sub(1);
+        }
         sess.transport_posted_total = sess.transport_posted_total.saturating_add(1);
         let seq = sess.transport_posted_total;
         if !queued.reserved {
@@ -4314,6 +6830,7 @@ impl<P: WindowPolicy> ServerCore<P> {
             self.dispatch_surface_outputs(other_outputs);
         }
         let (view, buffer, desc, damage) = task?;
+        self.maybe_emit_view_ready(session, surface);
         let (commit_seq, trace, urgent) =
             pending_meta.map_or((0, 0, false), |m| (m.seq, m.trace, m.urgent));
         Some(LatchedSurfaceCopy {
@@ -4368,6 +6885,7 @@ impl<P: WindowPolicy> ServerCore<P> {
             match out {
                 kosmo_focus::Output::NotReserved => return ReservedRecordOutcome::NotReserved,
                 kosmo_focus::Output::Stop(dec) => {
+                    self.latest_input_serial = self.latest_input_serial.saturating_add(1);
                     let target_sess = ServerSessionId(dec.session.get());
                     if let Some(sess) = self.sessions.get(&target_sess)
                         && !sess.closed
@@ -4391,6 +6909,7 @@ impl<P: WindowPolicy> ServerCore<P> {
                         return ReservedRecordOutcome::Handled;
                     }
                     if state == KeyState::Press {
+                        self.latest_input_serial = self.latest_input_serial.saturating_add(1);
                         let mut decisions = Vec::new();
                         self.policy.handle(
                             PolicyEvent::GlobalKey {
@@ -4436,6 +6955,9 @@ impl<P: WindowPolicy> ServerCore<P> {
             if let Some(bk) = buf_key {
                 sess.reading_buffers.insert(bk);
             }
+        }
+        if buf_key.is_some() {
+            self.maybe_emit_view_ready(session, surface);
         }
         buf_key
     }
@@ -4518,6 +7040,9 @@ impl<P: WindowPolicy> ServerCore<P> {
         {
             match key.action {
                 KeyAction::Press => {
+                    if !key.synthetic {
+                        self.latest_input_serial = self.latest_input_serial.saturating_add(1);
+                    }
                     self.pressed_key_details.insert(key.usage, key);
                 }
                 KeyAction::Release => {
@@ -4979,13 +7504,35 @@ impl<P: WindowPolicy> ServerCore<P> {
         let Some(rec) = sess.views.get_mut(&view) else {
             return false;
         };
+        if rec.dismissed || rec.is_popup() {
+            return false;
+        }
+        let view_key = rec.view_key;
+        let is_shell = rec.is_shell();
+        let version = rec.version;
+        let transparent = rec.uses_transparent_copy();
+        if width > 0 && height > 0 {
+            let Some(new_bytes) = u64::from(width)
+                .checked_mul(u64::from(height))
+                .and_then(|px| px.checked_mul(4))
+            else {
+                return false;
+            };
+            let copy = if transparent {
+                kosmo_compositor::FrameBuffer::new_transparent(width, height)
+            } else {
+                kosmo_compositor::FrameBuffer::new_opaque_black(width, height)
+            };
+            let Ok(copy) = copy else {
+                return false;
+            };
+            self.copies.insert(ViewId::new(view_key), copy);
+            if !rec.is_dialog() {
+                rec.accounted_copy_bytes = new_bytes;
+            }
+        }
         rec.width = width;
         rec.height = height;
-        let view_key = rec.view_key;
-        let is_shell = rec.is_shell;
-        if width > 0 && height > 0 {
-            let _ = self.copies.allocate(ViewId::new(view_key), width, height);
-        }
         if is_shell {
             sess.enqueue_reserved(
                 view,
@@ -4993,6 +7540,20 @@ impl<P: WindowPolicy> ServerCore<P> {
                 None,
             );
             true
+        } else if version >= 2 {
+            let serial = sess.alloc_configure_serial(view);
+            if let Some(v_mut) = sess.views.get_mut(&view) {
+                v_mut.last_configure_serial = serial;
+            }
+            sess.enqueue_ordinary(
+                view,
+                Event::AppViewConfigureV2 {
+                    width,
+                    height,
+                    serial,
+                },
+                Some(view),
+            )
         } else {
             sess.enqueue_ordinary(view, Event::AppViewConfigure { width, height }, Some(view))
         }
@@ -5036,25 +7597,57 @@ impl<P: WindowPolicy> ServerCore<P> {
             .is_some_and(|s| !s.closed && s.in_overflow)
     }
 
+    /// Whether the bounded reserved shell-event queue for `session` dropped or
+    /// coalesced notifications because the shell stopped draining events.
+    pub fn shell_events_overflowed(&self, session: ServerSessionId) -> bool {
+        self.sessions
+            .get(&session)
+            .is_some_and(|s| !s.closed && s.shell_events_overflowed)
+    }
+
+    /// Number of queued outbound events currently buffered for `session`.
+    pub fn queued_event_count(&self, session: ServerSessionId) -> usize {
+        self.sessions.get(&session).map_or(0, |s| s.events.len())
+    }
+
     /// Active singleton privileged shell session, if one is open.
     pub const fn active_shell_session(&self) -> Option<ServerSessionId> {
         self.policy_table.active_shell_session()
     }
 
     fn close_session_internal(&mut self, session: ServerSessionId, clear_outbound_events: bool) {
-        let (view_keys, surf_keys, buf_keys) = {
+        let (view_keys, popup_view_keys, shell_view_keys, surf_keys, buf_keys) = {
             let Some(sess) = self.sessions.get_mut(&session) else {
                 return;
             };
             if sess.closed {
                 if clear_outbound_events {
                     sess.events = VecDeque::new();
+                    sess.queued_shell_events = 0;
+                    sess.shell_events_overflowed = false;
                 }
                 return;
             }
             sess.closed = true;
-            let mut vk: Vec<u64> = sess.views.values().map(|v| v.view_key).collect();
+            let mut vk: Vec<u64> = sess
+                .views
+                .values()
+                .filter(|v| !v.dismissed)
+                .map(|v| v.view_key)
+                .collect();
             vk.sort_unstable();
+            let popup_vks: Vec<u64> = sess
+                .views
+                .values()
+                .filter(|v| v.is_popup())
+                .map(|v| v.view_key)
+                .collect();
+            let shell_vks: Vec<u64> = sess
+                .views
+                .values()
+                .filter(|v| v.is_shell_owned)
+                .map(|v| v.view_key)
+                .collect();
             let sk: Vec<u64> = sess.surfaces.values().map(|s| s.get()).collect();
             let bk: Vec<u64> = sess.buffers.values().map(|b| b.get()).collect();
             sess.surfaces = BTreeMap::new();
@@ -5067,6 +7660,9 @@ impl<P: WindowPolicy> ServerCore<P> {
             sess.seat = None;
             sess.keyboard = None;
             sess.shell_manager = None;
+            sess.shell_manager_version = 0;
+            sess.unresponsive = false;
+            sess.pending_configure_serials = BTreeMap::new();
             sess.frame_credits = BTreeMap::new();
             sess.surface_credits = BTreeMap::new();
             sess.session_credits = 0;
@@ -5085,11 +7681,20 @@ impl<P: WindowPolicy> ServerCore<P> {
             sess.transport_overflow_seq = None;
             if clear_outbound_events {
                 sess.events = VecDeque::new();
+                sess.queued_shell_events = 0;
+                sess.shell_events_overflowed = false;
             }
-            (vk, sk, bk)
+            (vk, popup_vks, shell_vks, sk, bk)
         };
 
+        if let Some(saved) = self.pre_shell_focus
+            && view_keys.contains(&saved)
+        {
+            self.pre_shell_focus = None;
+        }
+
         self.policy_table.release_session(session);
+        let _ = self.activation.on_session_closed(session);
         if self.shell_ping_timed_out && self.policy_table.active_shell_session().is_none() {
             self.shell_ping_timed_out = false;
             let _ = self.set_shell_health(ShellHealth::Healthy);
@@ -5155,6 +7760,7 @@ impl<P: WindowPolicy> ServerCore<P> {
         }
         self.maybe_emit_active_view_changed(prev_holder);
 
+        self.cascade_dismissed_popups.extend(popup_view_keys);
         let mut decisions = Vec::new();
         self.policy.handle(
             PolicyEvent::SessionClosed {
@@ -5167,6 +7773,12 @@ impl<P: WindowPolicy> ServerCore<P> {
                 .handle(PolicyEvent::FocusHolderLost { previous }, &mut decisions);
         }
         self.apply_policy_decisions(&decisions);
+        if let Some(previous) = lost_holder
+            && shell_view_keys.contains(&previous.0)
+        {
+            self.restore_fallback_focus_after_shell(previous.0);
+        }
+        self.cascade_dismissed_popups.clear();
         self.sync_indicator_foreground();
     }
 
