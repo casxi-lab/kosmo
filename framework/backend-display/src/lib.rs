@@ -42,7 +42,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use kosmo_client::{
     ClientError, ClientEvent, ClientSession, ClientTransport, ReconnectLoop, ReconnectOutcome,
-    ReconnectPolicy, TransportError, WaitEnd as ClientWaitEnd, WelcomeInfo,
+    ReconnectPolicy, ShellExtensionEvent, TransportError, WaitEnd as ClientWaitEnd, WelcomeInfo,
 };
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use kosmo_client::{HostClientTransport, host_backoff_wait};
@@ -56,7 +56,10 @@ use kosmo_platform::{
 };
 #[cfg(feature = "test-hooks")]
 use kosmo_platform::{FaultPort, MAX_INJECTED, PlatformTestHooks, ReadBack};
-use kosmo_proto::{CallError, DamageRectList, InterfaceId, ObjectId, RawDamageRect, ReplyStatus};
+use kosmo_proto::{
+    CallError, DamageRectList, InterfaceId, ObjectId, RawDamageRect, ReplyStatus, ShellLayer,
+    ShellSurfaceRole,
+};
 use kosmo_types::{BufferDesc, DamageRect, Epoch, MAX_BUFFER_BYTES, MonoTime, PixelFormat};
 
 const PROTOCOL_SESSION_VERSION: u32 = 2;
@@ -119,13 +122,23 @@ struct Queued {
     origin: Origin,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WireViewKind {
+    AppView(ObjectId),
+    Popup(ObjectId),
+    ShellOverlay(ObjectId),
+}
+
 struct DisplaySurface {
     surface_obj: ObjectId,
-    view_obj: ObjectId,
+    view_kind: WireViewKind,
+    role: SurfaceRole,
+    parent: Option<SurfaceId>,
     buffer_obj: ObjectId,
     desc: BufferDesc,
     in_flight: bool,
     release_queued: bool,
+    close_queued: bool,
     view_destroyed: bool,
     surface_destroyed: bool,
     frame_credit_obj: Option<ObjectId>,
@@ -153,10 +166,13 @@ pub struct DisplayBackend<T: ClientTransport> {
     clock: ClockSource,
     seat: Option<ObjectId>,
     keyboard: Option<ObjectId>,
+    shell_manager: Option<ObjectId>,
     surfaces: BTreeMap<SurfaceId, DisplaySurface>,
     lost_surfaces: BTreeSet<SurfaceId>,
     surface_by_obj: BTreeMap<ObjectId, SurfaceId>,
     surface_by_view: BTreeMap<ObjectId, SurfaceId>,
+    surface_by_popup: BTreeMap<ObjectId, SurfaceId>,
+    surface_by_shell_surface: BTreeMap<ObjectId, SurfaceId>,
     surface_by_buffer: BTreeMap<ObjectId, SurfaceId>,
     surface_by_credit: BTreeMap<ObjectId, SurfaceId>,
     surface_by_feedback: BTreeMap<ObjectId, (SurfaceId, u64)>,
@@ -293,7 +309,7 @@ impl<T: ClientTransport> DisplayBackend<T> {
     ) -> Result<Self, PlatformError> {
         let mut session = ClientSession::connect(transport, PROTOCOL_SESSION_VERSION, None)
             .map_err(map_client_error)?;
-        let (caps, seat, keyboard) = setup_session_globals(&mut session)?;
+        let (caps, seat, keyboard, shell_manager) = setup_session_globals(&mut session)?;
         let reconnect_loop = ReconnectLoop::from_session(&session, policy);
 
         Ok(Self {
@@ -306,10 +322,13 @@ impl<T: ClientTransport> DisplayBackend<T> {
             clock,
             seat,
             keyboard,
+            shell_manager,
             surfaces: BTreeMap::new(),
             lost_surfaces: BTreeSet::new(),
             surface_by_obj: BTreeMap::new(),
             surface_by_view: BTreeMap::new(),
+            surface_by_popup: BTreeMap::new(),
+            surface_by_shell_surface: BTreeMap::new(),
             surface_by_buffer: BTreeMap::new(),
             surface_by_credit: BTreeMap::new(),
             surface_by_feedback: BTreeMap::new(),
@@ -438,14 +457,15 @@ impl<T: ClientTransport> DisplayBackend<T> {
             ..
         } = outcome;
 
-        let (new_caps, new_seat, new_keyboard) = match setup_session_globals(&mut new_session) {
-            Ok(setup) => setup,
-            Err(err) => {
-                self.reconnect_loop.sync_from_session(&new_session);
-                self.peer_closed = true;
-                return Err(err);
-            }
-        };
+        let (new_caps, new_seat, new_keyboard, new_shell_manager) =
+            match setup_session_globals(&mut new_session) {
+                Ok(setup) => setup,
+                Err(err) => {
+                    self.reconnect_loop.sync_from_session(&new_session);
+                    self.peer_closed = true;
+                    return Err(err);
+                }
+            };
         self.reconnect_loop.sync_from_session(&new_session);
 
         // Preserve both currently live surfaces AND any still-undelivered
@@ -464,9 +484,12 @@ impl<T: ClientTransport> DisplayBackend<T> {
         self.caps = new_caps;
         self.seat = new_seat;
         self.keyboard = new_keyboard;
+        self.shell_manager = new_shell_manager;
         self.surfaces.clear();
         self.surface_by_obj.clear();
         self.surface_by_view.clear();
+        self.surface_by_popup.clear();
+        self.surface_by_shell_surface.clear();
         self.surface_by_buffer.clear();
         self.surface_by_credit.clear();
         self.surface_by_feedback.clear();
@@ -513,6 +536,35 @@ impl<T: ClientTransport> DisplayBackend<T> {
         mapped
     }
 
+    fn collect_descendant_popups(&self, ancestor: SurfaceId) -> Vec<SurfaceId> {
+        let mut children: Vec<(usize, SurfaceId)> = Vec::new();
+        for (&sid, entry) in &self.surfaces {
+            if !matches!(entry.role, SurfaceRole::Popup { .. }) {
+                continue;
+            }
+            let mut cur = entry.parent;
+            for depth in 1..=MAX_SURFACES {
+                let Some(parent_id) = cur else {
+                    break;
+                };
+                if parent_id == ancestor {
+                    children.push((depth, sid));
+                    break;
+                }
+                let Some(parent_entry) = self.surfaces.get(&parent_id) else {
+                    break;
+                };
+                if !matches!(parent_entry.role, SurfaceRole::Popup { .. }) {
+                    break;
+                }
+                cur = parent_entry.parent;
+            }
+        }
+        // Deepest descendants first, deterministic SurfaceId tie-break.
+        children.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        children.into_iter().map(|(_, sid)| sid).collect()
+    }
+
     fn translate_session_events(&mut self) {
         while let Some(ev) = self.session.pop_event() {
             match ev {
@@ -521,11 +573,43 @@ impl<T: ClientTransport> DisplayBackend<T> {
                     width,
                     height,
                 } => {
+                    while let Some(serial) = self.session.take_configure_serial(view) {
+                        if !self.peer_closed {
+                            let _ = self.session.ack_configure(view, serial);
+                        }
+                    }
                     if let Some(&surface) = self.surface_by_view.get(&view)
                         && let Some(size) = kosmo_platform::PixelSize::new(width, height)
                     {
                         self.queue.push_back(Queued {
                             event: PlatformEvent::Configure { surface, size },
+                            origin: Origin::Server(surface),
+                        });
+                    }
+                }
+                ClientEvent::PopupConfigure {
+                    popup,
+                    width,
+                    height,
+                    ..
+                } => {
+                    if let Some(&surface) = self.surface_by_popup.get(&popup)
+                        && let Some(size) = kosmo_platform::PixelSize::new(width, height)
+                    {
+                        self.queue.push_back(Queued {
+                            event: PlatformEvent::Configure { surface, size },
+                            origin: Origin::Server(surface),
+                        });
+                    }
+                }
+                ClientEvent::PopupDismissed { popup } => {
+                    if let Some(&surface) = self.surface_by_popup.get(&popup)
+                        && let Some(entry) = self.surfaces.get_mut(&surface)
+                        && !entry.close_queued
+                    {
+                        entry.close_queued = true;
+                        self.queue.push_back(Queued {
+                            event: PlatformEvent::SurfaceClosed { surface },
                             origin: Origin::Server(surface),
                         });
                     }
@@ -753,6 +837,21 @@ impl<T: ClientTransport> DisplayBackend<T> {
                 _ => {}
             }
         }
+        while let Some(sev) = self.session.pop_shell_event() {
+            if let ShellExtensionEvent::Configure {
+                shell_surface,
+                width,
+                height,
+            } = sev
+                && let Some(&surface) = self.surface_by_shell_surface.get(&shell_surface)
+                && let Some(size) = kosmo_platform::PixelSize::new(width, height)
+            {
+                self.queue.push_back(Queued {
+                    event: PlatformEvent::Configure { surface, size },
+                    origin: Origin::Server(surface),
+                });
+            }
+        }
         self.flush_retired_buffers();
     }
 
@@ -812,7 +911,17 @@ impl<T: ClientTransport> DisplayBackend<T> {
     fn remove_local_surface(&mut self, s: SurfaceId) {
         if let Some(surface) = self.surfaces.remove(&s) {
             self.surface_by_obj.remove(&surface.surface_obj);
-            self.surface_by_view.remove(&surface.view_obj);
+            match surface.view_kind {
+                WireViewKind::AppView(view_obj) => {
+                    self.surface_by_view.remove(&view_obj);
+                }
+                WireViewKind::Popup(popup_obj) => {
+                    self.surface_by_popup.remove(&popup_obj);
+                }
+                WireViewKind::ShellOverlay(shell_surface_obj) => {
+                    self.surface_by_shell_surface.remove(&shell_surface_obj);
+                }
+            }
             self.surface_by_buffer.remove(&surface.buffer_obj);
             if let Some(credit) = surface.frame_credit_obj {
                 self.surface_by_credit.remove(&credit);
@@ -826,6 +935,11 @@ impl<T: ClientTransport> DisplayBackend<T> {
                 | Origin::Frame(of)
                 | Origin::SurfaceLost(of) => of != s,
             });
+            for entry in self.surfaces.values_mut() {
+                if entry.parent == Some(s) && matches!(entry.role, SurfaceRole::Dialog { .. }) {
+                    entry.parent = None;
+                }
+            }
         }
     }
 
@@ -889,9 +1003,16 @@ impl<T: ClientTransport> DisplayBackend<T> {
     }
 }
 
+type SessionGlobals = (
+    PlatformCaps,
+    Option<ObjectId>,
+    Option<ObjectId>,
+    Option<ObjectId>,
+);
+
 fn setup_session_globals<T: ClientTransport>(
     session: &mut ClientSession<T>,
-) -> Result<(PlatformCaps, Option<ObjectId>, Option<ObjectId>), PlatformError> {
+) -> Result<SessionGlobals, PlatformError> {
     let welcome = session.welcome().clone();
     let output = kosmo_platform::PixelSize::new(welcome.output_width, welcome.output_height)
         .ok_or(PlatformError::Backend)?;
@@ -918,7 +1039,18 @@ fn setup_session_globals<T: ClientTransport>(
     } else {
         (None, None)
     };
-    Ok((caps, seat, keyboard))
+    let shell_manager = if welcome.session_version >= 2
+        && welcome.has_shell_manager().is_some_and(|ver| ver >= 2)
+    {
+        Some(
+            session
+                .bind_shell_manager(2, None)
+                .map_err(map_client_error)?,
+        )
+    } else {
+        None
+    };
+    Ok((caps, seat, keyboard, shell_manager))
 }
 
 fn map_client_error(err: ClientError) -> PlatformError {
@@ -959,12 +1091,19 @@ impl<T: ClientTransport> Platform for DisplayBackend<T> {
         self.fault(FaultPort::Shutdown)?;
 
         if !self.shut_down && !self.peer_closed {
-            let surfaces: Vec<(ObjectId, ObjectId, ObjectId, Option<ObjectId>, bool, bool)> = self
+            let surfaces: Vec<(
+                WireViewKind,
+                ObjectId,
+                ObjectId,
+                Option<ObjectId>,
+                bool,
+                bool,
+            )> = self
                 .surfaces
                 .values()
                 .map(|s| {
                     (
-                        s.view_obj,
+                        s.view_kind,
                         s.surface_obj,
                         s.buffer_obj,
                         s.frame_credit_obj,
@@ -973,12 +1112,22 @@ impl<T: ClientTransport> Platform for DisplayBackend<T> {
                     )
                 })
                 .collect();
-            for (view, surf, buf, credit, view_destroyed, surface_destroyed) in surfaces {
+            for (view_kind, surf, buf, credit, view_destroyed, surface_destroyed) in surfaces {
                 if let Some(credit_obj) = credit {
                     let _ = self.session.destroy_frame_credit(credit_obj);
                 }
                 if !view_destroyed {
-                    let _ = self.session.destroy_app_view(view);
+                    match view_kind {
+                        WireViewKind::AppView(view) => {
+                            let _ = self.session.destroy_app_view(view);
+                        }
+                        WireViewKind::Popup(popup) => {
+                            let _ = self.session.destroy_popup(popup);
+                        }
+                        WireViewKind::ShellOverlay(ss) => {
+                            let _ = self.session.destroy_shell_surface(ss);
+                        }
+                    }
                 }
                 if !surface_destroyed {
                     let _ = self.session.destroy_surface(surf);
@@ -993,6 +1142,9 @@ impl<T: ClientTransport> Platform for DisplayBackend<T> {
                     let _ = self.session.destroy_buffer(buf);
                 }
             }
+            if let Some(mgr) = self.shell_manager.take() {
+                let _ = self.session.destroy_shell_manager(mgr);
+            }
             if let Some(kb) = self.keyboard.take() {
                 let _ = self.session.destroy_keyboard(kb);
             }
@@ -1005,6 +1157,8 @@ impl<T: ClientTransport> Platform for DisplayBackend<T> {
         self.lost_surfaces.clear();
         self.surface_by_obj.clear();
         self.surface_by_view.clear();
+        self.surface_by_popup.clear();
+        self.surface_by_shell_surface.clear();
         self.surface_by_buffer.clear();
         self.surface_by_credit.clear();
         self.surface_by_feedback.clear();
@@ -1055,7 +1209,12 @@ impl<T: ClientTransport> EventSource for DisplayBackend<T> {
         }
 
         loop {
-            let end = match self.session.wait_events(deadline) {
+            let wait_res = if self.shell_manager.is_some() {
+                self.session.wait_any_events(deadline)
+            } else {
+                self.session.wait_events(deadline)
+            };
+            let end = match wait_res {
                 Ok(end) => end,
                 Err(err) => {
                     self.translate_session_events();
@@ -1116,18 +1275,29 @@ impl<T: ClientTransport> Clock for DisplayBackend<T> {
     }
 }
 
+enum ValidatedRole {
+    Main,
+    Popup {
+        parent_id: SurfaceId,
+        parent_surface_obj: ObjectId,
+        anchor: DamageRect,
+    },
+    Dialog {
+        parent_id: Option<SurfaceId>,
+        parent_view_obj: Option<ObjectId>,
+        modal: bool,
+    },
+    Overlay {
+        shell_manager: ObjectId,
+    },
+}
+
 impl<T: ClientTransport> SurfacePort for DisplayBackend<T> {
     fn create_surface(&mut self, req: SurfaceRequest) -> Result<SurfaceId, PlatformError> {
         self.live()?;
         #[cfg(feature = "test-hooks")]
         self.fault(FaultPort::CreateSurface)?;
-        match req.role {
-            SurfaceRole::Main => {}
-            SurfaceRole::Popup { .. } | SurfaceRole::Dialog { .. } | SurfaceRole::Overlay => {
-                return Err(PlatformError::Unsupported);
-            }
-            _ => return Err(PlatformError::Unsupported),
-        }
+        let validated = self.validate_surface_role(&req)?;
         if !self.caps.accepts(req.format) {
             return Err(PlatformError::Unsupported);
         }
@@ -1149,20 +1319,22 @@ impl<T: ClientTransport> SurfacePort for DisplayBackend<T> {
             .checked_add(1)
             .ok_or(PlatformError::Exhausted)?;
 
-        let (buffer_obj, surface_obj, view_obj) = match self.create_surface_objects(desc) {
-            Ok(objs) => objs,
-            Err(PlatformError::Disconnected) if self.connector.is_some() => {
-                self.reconnect()?;
-                if !self.caps.accepts(req.format) {
-                    return Err(PlatformError::Unsupported);
+        let (buffer_obj, surface_obj, view_kind, parent) =
+            match self.create_surface_objects(desc, validated) {
+                Ok(objs) => objs,
+                Err(PlatformError::Disconnected) if self.connector.is_some() => {
+                    self.reconnect()?;
+                    if !self.caps.accepts(req.format) {
+                        return Err(PlatformError::Unsupported);
+                    }
+                    if self.surfaces.len() >= MAX_SURFACES {
+                        return Err(PlatformError::Exhausted);
+                    }
+                    let revalidated = self.validate_surface_role(&req)?;
+                    self.create_surface_objects(desc, revalidated)?
                 }
-                if self.surfaces.len() >= MAX_SURFACES {
-                    return Err(PlatformError::Exhausted);
-                }
-                self.create_surface_objects(desc)?
-            }
-            Err(err) => return Err(err),
-        };
+                Err(err) => return Err(err),
+            };
 
         let id = SurfaceId::new(self.next_surface);
         self.next_surface = next;
@@ -1170,11 +1342,14 @@ impl<T: ClientTransport> SurfacePort for DisplayBackend<T> {
             id,
             DisplaySurface {
                 surface_obj,
-                view_obj,
+                view_kind,
+                role: req.role,
+                parent,
                 buffer_obj,
                 desc,
                 in_flight: false,
                 release_queued: false,
+                close_queued: false,
                 view_destroyed: false,
                 surface_destroyed: false,
                 frame_credit_obj: None,
@@ -1192,7 +1367,17 @@ impl<T: ClientTransport> SurfacePort for DisplayBackend<T> {
             },
         );
         self.surface_by_obj.insert(surface_obj, id);
-        self.surface_by_view.insert(view_obj, id);
+        match view_kind {
+            WireViewKind::AppView(view_obj) => {
+                self.surface_by_view.insert(view_obj, id);
+            }
+            WireViewKind::Popup(popup_obj) => {
+                self.surface_by_popup.insert(popup_obj, id);
+            }
+            WireViewKind::ShellOverlay(shell_surface_obj) => {
+                self.surface_by_shell_surface.insert(shell_surface_obj, id);
+            }
+        }
         self.surface_by_buffer.insert(buffer_obj, id);
         Ok(id)
     }
@@ -1224,10 +1409,10 @@ impl<T: ClientTransport> SurfacePort for DisplayBackend<T> {
         }
         self.live()?;
 
-        let (view_obj, surface_obj, buffer_obj, credit_obj, view_destroyed, surface_destroyed) = {
+        let (view_kind, surface_obj, buffer_obj, credit_obj, view_destroyed, surface_destroyed) = {
             let surface = self.surfaces.get(&s).ok_or(PlatformError::StaleHandle)?;
             (
-                surface.view_obj,
+                surface.view_kind,
                 surface.surface_obj,
                 surface.buffer_obj,
                 surface.frame_credit_obj,
@@ -1255,7 +1440,12 @@ impl<T: ClientTransport> SurfacePort for DisplayBackend<T> {
         }
 
         if !view_destroyed {
-            if let Err(err) = self.session.destroy_app_view(view_obj) {
+            let res = match view_kind {
+                WireViewKind::AppView(view_obj) => self.session.destroy_app_view(view_obj),
+                WireViewKind::Popup(popup_obj) => self.session.destroy_popup(popup_obj),
+                WireViewKind::ShellOverlay(ss_obj) => self.session.destroy_shell_surface(ss_obj),
+            };
+            if let Err(err) = res {
                 let mapped = self.handle_session_err(err);
                 if mapped == PlatformError::Disconnected && self.connector.is_some() {
                     self.reconnect()?;
@@ -1287,6 +1477,7 @@ impl<T: ClientTransport> SurfacePort for DisplayBackend<T> {
             }
         }
 
+        let descendant_popups = self.collect_descendant_popups(s);
         if self.session.is_buffer_busy(buffer_obj) {
             self.retired_buffers.insert(buffer_obj);
         } else {
@@ -1313,15 +1504,93 @@ impl<T: ClientTransport> SurfacePort for DisplayBackend<T> {
         }
 
         self.remove_local_surface(s);
+        for child in descendant_popups {
+            if let Some(entry) = self.surfaces.get_mut(&child)
+                && !entry.close_queued
+            {
+                entry.close_queued = true;
+                self.queue.push_back(Queued {
+                    event: PlatformEvent::SurfaceClosed { surface: child },
+                    origin: Origin::Server(child),
+                });
+            }
+        }
         Ok(())
     }
 }
 
 impl<T: ClientTransport> DisplayBackend<T> {
+    fn validate_surface_role(&self, req: &SurfaceRequest) -> Result<ValidatedRole, PlatformError> {
+        match req.role {
+            SurfaceRole::Main => Ok(ValidatedRole::Main),
+            SurfaceRole::Popup { parent, anchor } => {
+                if self.session.welcome().session_version < 2 {
+                    return Err(PlatformError::Unsupported);
+                }
+                let parent_entry = self
+                    .surfaces
+                    .get(&parent)
+                    .ok_or(PlatformError::StaleHandle)?;
+                let anchor_fits = u64::from(anchor.x()) + u64::from(anchor.width())
+                    <= u64::from(parent_entry.desc.width())
+                    && u64::from(anchor.y()) + u64::from(anchor.height())
+                        <= u64::from(parent_entry.desc.height());
+                if !anchor_fits {
+                    return Err(PlatformError::InvalidArgument);
+                }
+                Ok(ValidatedRole::Popup {
+                    parent_id: parent,
+                    parent_surface_obj: parent_entry.surface_obj,
+                    anchor,
+                })
+            }
+            SurfaceRole::Dialog { parent, modal } => {
+                if self.session.welcome().session_version < 2 {
+                    return Err(PlatformError::Unsupported);
+                }
+                let parent_view_obj = if let Some(parent_id) = parent {
+                    let parent_entry = self
+                        .surfaces
+                        .get(&parent_id)
+                        .ok_or(PlatformError::StaleHandle)?;
+                    // Only Main and Dialog surfaces hold AppView roles; rejecting
+                    // Popup and ShellOverlay parents inductively prevents any Dialog
+                    // from having an Overlay or Popup ancestor.
+                    let WireViewKind::AppView(view_obj) = parent_entry.view_kind else {
+                        return Err(PlatformError::InvalidArgument);
+                    };
+                    Some(view_obj)
+                } else {
+                    None
+                };
+                Ok(ValidatedRole::Dialog {
+                    parent_id: parent,
+                    parent_view_obj,
+                    modal,
+                })
+            }
+            SurfaceRole::Overlay => {
+                if self.session.welcome().session_version < 2 {
+                    return Err(PlatformError::Unsupported);
+                }
+                if let Some(shell_manager) = self.shell_manager {
+                    Ok(ValidatedRole::Overlay { shell_manager })
+                } else if self.session.welcome().has_shell_manager().is_some() {
+                    // Server advertised only ShellManager v1 on a v2 session.
+                    Err(PlatformError::Unsupported)
+                } else {
+                    Err(PlatformError::Backend)
+                }
+            }
+            _ => Err(PlatformError::Unsupported),
+        }
+    }
+
     fn create_surface_objects(
         &mut self,
         desc: BufferDesc,
-    ) -> Result<(ObjectId, ObjectId, ObjectId), PlatformError> {
+        validated: ValidatedRole,
+    ) -> Result<(ObjectId, ObjectId, WireViewKind, Option<SurfaceId>), PlatformError> {
         let buffer_obj = self
             .session
             .create_buffer(desc, None)
@@ -1333,15 +1602,113 @@ impl<T: ClientTransport> DisplayBackend<T> {
                 return Err(self.handle_session_err(err));
             }
         };
-        let view_obj = match self.session.create_app_view(surface_obj, None) {
-            Ok(id) => id,
-            Err(err) => {
-                let _ = self.session.destroy_surface(surface_obj);
-                let _ = self.session.destroy_buffer(buffer_obj);
-                return Err(self.handle_session_err(err));
+        let (width, height) = (desc.width(), desc.height());
+        let (view_kind, parent) = match validated {
+            ValidatedRole::Main => match self.session.create_app_view(surface_obj, None) {
+                Ok(view_obj) => (WireViewKind::AppView(view_obj), None),
+                Err(err) => {
+                    let _ = self.session.destroy_surface(surface_obj);
+                    let _ = self.session.destroy_buffer(buffer_obj);
+                    return Err(self.handle_session_err(err));
+                }
+            },
+            ValidatedRole::Popup {
+                parent_id,
+                parent_surface_obj,
+                anchor,
+            } => match self.session.create_popup(
+                surface_obj,
+                parent_surface_obj,
+                anchor.x(),
+                anchor.y(),
+                anchor.width(),
+                anchor.height(),
+                width,
+                height,
+                None,
+            ) {
+                Ok(popup_obj) => (WireViewKind::Popup(popup_obj), Some(parent_id)),
+                Err(err) => {
+                    let _ = self.session.destroy_surface(surface_obj);
+                    let _ = self.session.destroy_buffer(buffer_obj);
+                    return Err(self.handle_session_err(err));
+                }
+            },
+            ValidatedRole::Dialog {
+                parent_id,
+                parent_view_obj,
+                modal,
+            } => match self
+                .session
+                .create_dialog(surface_obj, parent_view_obj, modal, None)
+            {
+                Ok(dialog_obj) => (WireViewKind::AppView(dialog_obj), parent_id),
+                Err(err) => {
+                    let _ = self.session.destroy_surface(surface_obj);
+                    let _ = self.session.destroy_buffer(buffer_obj);
+                    return Err(self.handle_session_err(err));
+                }
+            },
+            ValidatedRole::Overlay { shell_manager } => {
+                let ss_obj = match self.session.create_shell_surface(
+                    shell_manager,
+                    surface_obj,
+                    ShellSurfaceRole::Overlay,
+                    None,
+                ) {
+                    Ok(id) => id,
+                    Err(err) => {
+                        let _ = self.session.destroy_surface(surface_obj);
+                        let _ = self.session.destroy_buffer(buffer_obj);
+                        return Err(self.handle_session_err(err));
+                    }
+                };
+                let place_w = width.min(self.caps.output().width());
+                let place_h = height.min(self.caps.output().height());
+                let place_res = self.session.set_shell_surface_placement_v2(
+                    ss_obj,
+                    ShellLayer::Overlay,
+                    0,
+                    0,
+                    place_w,
+                    place_h,
+                    0,
+                    None,
+                );
+                if let Err(err) = place_res {
+                    let retry_y = self.caps.output().height().saturating_sub(place_h);
+                    let is_invalid = matches!(
+                        err,
+                        ClientError::CallRejected {
+                            status: ReplyStatus::Error(CallError::InvalidArgument),
+                            ..
+                        }
+                    );
+                    let final_res = if is_invalid && retry_y > 0 {
+                        self.session.set_shell_surface_placement_v2(
+                            ss_obj,
+                            ShellLayer::Overlay,
+                            0,
+                            retry_y,
+                            place_w,
+                            place_h,
+                            0,
+                            None,
+                        )
+                    } else {
+                        Err(err)
+                    };
+                    if let Err(final_err) = final_res {
+                        let _ = self.session.destroy_shell_surface(ss_obj);
+                        let _ = self.session.destroy_surface(surface_obj);
+                        let _ = self.session.destroy_buffer(buffer_obj);
+                        return Err(self.handle_session_err(final_err));
+                    }
+                }
+                (WireViewKind::ShellOverlay(ss_obj), None)
             }
         };
-        Ok((buffer_obj, surface_obj, view_obj))
+        Ok((buffer_obj, surface_obj, view_kind, parent))
     }
 }
 
@@ -3002,5 +3369,518 @@ mod tests {
             "Released must precede Frame in event order"
         );
         backend.shutdown().expect("shutdown");
+    }
+
+    #[test]
+    fn non_shell_v2_overlay_returns_backend_and_dialog_auto_acks_configure_serial() {
+        use std::sync::Mutex;
+
+        use kosmo_proto::MAX_FRAME_V2;
+
+        #[derive(Default)]
+        struct PeerState {
+            table: Option<ObjectTable>,
+            acked_serials: Vec<(ObjectId, u32)>,
+        }
+
+        let clock = Arc::new(AtomicU64::new(0));
+        let t_clock = Arc::clone(&clock);
+        let (mut transport, _srv) = ChannelTransport::new_pair(move || {
+            MonoTime::from_nanos(t_clock.load(Ordering::Relaxed))
+        });
+        let peer = Arc::new(Mutex::new(PeerState {
+            table: Some(ObjectTable::with_session(1).expect("table")),
+            acked_serials: Vec::new(),
+        }));
+        let peer_cb = Arc::clone(&peer);
+
+        transport.set_step_hook(move |srv| {
+            let mut st = peer_cb.lock().expect("lock peer");
+            let mut buf = [0_u8; MAX_FRAME_V2];
+            let mut out = [0_u8; MAX_FRAME_V2];
+            while let Some(len) = srv.take_queued(&mut buf) {
+                let dec =
+                    decode_request(&buf[..len], st.table.as_ref().expect("table")).expect("decode");
+                match dec.request {
+                    Request::AppViewAckConfigure { serial } => {
+                        st.acked_serials.push((dec.object, serial));
+                    }
+                    Request::AppViewDestroy
+                    | Request::SurfaceDestroy
+                    | Request::BufferDestroy
+                    | Request::PopupDestroy => {
+                        let _ = st.table.as_mut().expect("table").remove(dec.object);
+                    }
+                    _ => {}
+                }
+            }
+            while let Some((len, mem)) = srv.take_call(&mut buf) {
+                let dec =
+                    decode_request(&buf[..len], st.table.as_ref().expect("table")).expect("decode");
+                if let Some(m) = mem {
+                    srv.drop_memory(m);
+                }
+                match dec.request {
+                    Request::Hello {
+                        session_version, ..
+                    } => {
+                        let neg = session_version.min(2);
+                        st.table = Some(ObjectTable::with_session(neg).expect("v2 table"));
+                        // Ordinary app session: Welcome intentionally omits ShellManager.
+                        let n = encode_event(
+                            ObjectId::SESSION,
+                            &Event::Welcome {
+                                epoch: Epoch::new(1),
+                                formats: FormatSet::EMPTY.with(PixelFormat::Rgba8Premul),
+                                output_width: 64,
+                                output_height: 48,
+                                session_version: neg,
+                                interfaces: InterfaceList::new(),
+                            },
+                            &mut out,
+                        )
+                        .expect("welcome");
+                        srv.reply(&out[..n]).expect("reply");
+                    }
+                    Request::CreateBuffer {
+                        new_id, version, ..
+                    } => {
+                        st.table
+                            .as_mut()
+                            .expect("table")
+                            .insert_client(new_id, InterfaceId::Buffer, version)
+                            .expect("buf");
+                        let n = encode_event(
+                            ObjectId::SESSION,
+                            &Event::Reply {
+                                status: ReplyStatus::Ok,
+                                detail: 0,
+                            },
+                            &mut out,
+                        )
+                        .expect("reply");
+                        srv.reply(&out[..n]).expect("reply");
+                    }
+                    Request::CreateSurface {
+                        new_id, version, ..
+                    } => {
+                        st.table
+                            .as_mut()
+                            .expect("table")
+                            .insert_client(new_id, InterfaceId::Surface, version)
+                            .expect("surf");
+                        let n = encode_event(
+                            ObjectId::SESSION,
+                            &Event::Reply {
+                                status: ReplyStatus::Ok,
+                                detail: 0,
+                            },
+                            &mut out,
+                        )
+                        .expect("reply");
+                        srv.reply(&out[..n]).expect("reply");
+                    }
+                    Request::CreateDialog {
+                        new_id, version, ..
+                    } => {
+                        st.table
+                            .as_mut()
+                            .expect("table")
+                            .insert_client(new_id, InterfaceId::AppView, version)
+                            .expect("dlg");
+                        let n = encode_event(
+                            ObjectId::SESSION,
+                            &Event::Reply {
+                                status: ReplyStatus::Ok,
+                                detail: 0,
+                            },
+                            &mut out,
+                        )
+                        .expect("reply");
+                        srv.reply(&out[..n]).expect("reply");
+                        let cfg = encode_event(
+                            new_id,
+                            &Event::AppViewConfigureV2 {
+                                width: 48,
+                                height: 32,
+                                serial: 42,
+                            },
+                            &mut out,
+                        )
+                        .expect("cfg v2");
+                        srv.post(&out[..cfg]).expect("post cfg v2");
+                    }
+                    other => panic!("unexpected call: {other:?}"),
+                }
+            }
+        });
+
+        let mut backend =
+            DisplayBackend::from_transport_with_virtual_clock(transport, clock, BTreeMap::new())
+                .expect("connect");
+
+        // Ordinary app session requesting Overlay gets PlatformError::Backend (never Unsupported).
+        assert_eq!(
+            backend.create_surface(SurfaceRequest {
+                role: SurfaceRole::Overlay,
+                size: PixelSize::new(16, 16).unwrap(),
+                format: PixelFormat::Rgba8Premul,
+            }),
+            Err(PlatformError::Backend)
+        );
+
+        // Session stays healthy: Dialog succeeds and automatically acks v2 Configure serial 42.
+        let dlg = backend
+            .create_surface(SurfaceRequest {
+                role: SurfaceRole::Dialog {
+                    parent: None,
+                    modal: true,
+                },
+                size: PixelSize::new(48, 32).unwrap(),
+                format: PixelFormat::Rgba8Premul,
+            })
+            .expect("create Dialog");
+        let mut events = Vec::new();
+        assert_eq!(backend.wait(None, &mut events), Ok(WaitEnd::Events));
+        assert_eq!(
+            events,
+            vec![PlatformEvent::Configure {
+                surface: dlg,
+                size: PixelSize::new(48, 32).unwrap(),
+            }]
+        );
+        // Pump the peer step hook via a zero-deadline wait so queued AppViewAckConfigure(42) is decoded.
+        events.clear();
+        let _ = backend.wait(Some(MonoTime::ZERO), &mut events);
+        let acked = peer.lock().expect("lock").acked_serials.clone();
+        assert_eq!(acked.len(), 1);
+        assert_eq!(acked[0].1, 42);
+        backend.destroy_surface(dlg).expect("destroy Dialog");
+        backend.shutdown().expect("shutdown");
+    }
+
+    #[test]
+    fn v2_shell_v1_unsupported_overlay_placement_cleanup_and_dialog_popup_cascade() {
+        use std::sync::Mutex;
+
+        use kosmo_proto::{InterfaceOffer, MAX_FRAME_V2, ShellRequest};
+
+        // Part 1: v2 session advertising ShellManager v1 only -> Overlay returns Unsupported.
+        {
+            let clock = Arc::new(AtomicU64::new(0));
+            let t_clock = Arc::clone(&clock);
+            let (mut transport, _srv) = ChannelTransport::new_pair(move || {
+                MonoTime::from_nanos(t_clock.load(Ordering::Relaxed))
+            });
+            let table = Arc::new(Mutex::new(ObjectTable::with_session(1).expect("table")));
+            let table_cb = Arc::clone(&table);
+            transport.set_step_hook(move |srv| {
+                let mut tbl = table_cb.lock().expect("lock");
+                let mut buf = [0_u8; MAX_FRAME_V2];
+                let mut out = [0_u8; MAX_FRAME_V2];
+                while let Some((len, mem)) = srv.take_call(&mut buf) {
+                    let dec = decode_request(&buf[..len], &tbl).expect("decode");
+                    if let Some(m) = mem {
+                        srv.drop_memory(m);
+                    }
+                    if let Request::Hello {
+                        session_version, ..
+                    } = dec.request
+                    {
+                        let neg = session_version.min(2);
+                        *tbl = ObjectTable::with_session(neg).expect("v2 table");
+                        let mut ifaces = InterfaceList::new();
+                        ifaces
+                            .push(InterfaceOffer {
+                                interface: InterfaceId::ShellManager,
+                                version: 1,
+                            })
+                            .expect("push");
+                        let n = encode_event(
+                            ObjectId::SESSION,
+                            &Event::Welcome {
+                                epoch: Epoch::new(1),
+                                formats: FormatSet::EMPTY.with(PixelFormat::Rgba8Premul),
+                                output_width: 64,
+                                output_height: 48,
+                                session_version: neg,
+                                interfaces: ifaces,
+                            },
+                            &mut out,
+                        )
+                        .expect("welcome");
+                        srv.reply(&out[..n]).expect("reply");
+                    }
+                }
+            });
+            let mut backend = DisplayBackend::from_transport_with_virtual_clock(
+                transport,
+                clock,
+                BTreeMap::new(),
+            )
+            .expect("connect v1 shell manager");
+            assert_eq!(
+                backend.create_surface(SurfaceRequest {
+                    role: SurfaceRole::Overlay,
+                    size: PixelSize::new(16, 16).unwrap(),
+                    format: PixelFormat::Rgba8Premul,
+                }),
+                Err(PlatformError::Unsupported)
+            );
+            backend.shutdown().expect("shutdown");
+        }
+
+        // Part 2: Overlay placement rejection cleans up all wire objects & returns InvalidArgument,
+        // and destroying Main does not cascade-close a Popup whose parent is a surviving Dialog.
+        {
+            struct State {
+                table: ObjectTable,
+                destroyed_shell_surfaces: u32,
+                destroyed_surfaces: u32,
+                destroyed_buffers: u32,
+            }
+            let clock = Arc::new(AtomicU64::new(0));
+            let t_clock = Arc::clone(&clock);
+            let (mut transport, _srv) = ChannelTransport::new_pair(move || {
+                MonoTime::from_nanos(t_clock.load(Ordering::Relaxed))
+            });
+            let state = Arc::new(Mutex::new(State {
+                table: ObjectTable::with_session(1).expect("table"),
+                destroyed_shell_surfaces: 0,
+                destroyed_surfaces: 0,
+                destroyed_buffers: 0,
+            }));
+            let st_cb = Arc::clone(&state);
+            transport.set_step_hook(move |srv| {
+                let mut st = st_cb.lock().expect("lock");
+                let mut buf = [0_u8; MAX_FRAME_V2];
+                let mut out = [0_u8; MAX_FRAME_V2];
+                let ok_reply = |srv: &mut kosmo_client::ChannelServerEnd,
+                                out: &mut [u8; MAX_FRAME_V2]| {
+                    let n = encode_event(
+                        ObjectId::SESSION,
+                        &Event::Reply {
+                            status: ReplyStatus::Ok,
+                            detail: 0,
+                        },
+                        out,
+                    )
+                    .expect("reply");
+                    srv.reply(&out[..n]).expect("reply");
+                };
+                while let Some(len) = srv.take_queued(&mut buf) {
+                    let dec = decode_request(&buf[..len], &st.table).expect("decode queued");
+                    match dec.request {
+                        Request::SurfaceDestroy => {
+                            st.destroyed_surfaces += 1;
+                            let _ = st.table.remove(dec.object);
+                        }
+                        Request::BufferDestroy => {
+                            st.destroyed_buffers += 1;
+                            let _ = st.table.remove(dec.object);
+                        }
+                        Request::Shell(ShellRequest::DestroySurface) => {
+                            st.destroyed_shell_surfaces += 1;
+                            let _ = st.table.remove(dec.object);
+                        }
+                        Request::AppViewDestroy
+                        | Request::PopupDestroy
+                        | Request::Shell(ShellRequest::DestroyManager) => {
+                            let _ = st.table.remove(dec.object);
+                        }
+                        _ => {}
+                    }
+                }
+                while let Some((len, mem)) = srv.take_call(&mut buf) {
+                    if let Some(m) = mem {
+                        srv.drop_memory(m);
+                    }
+                    let dec = decode_request(&buf[..len], &st.table).expect("decode call");
+                    match dec.request {
+                        Request::Hello {
+                            session_version, ..
+                        } => {
+                            let neg = session_version.min(2);
+                            st.table = ObjectTable::with_session(neg).expect("v2 table");
+                            let mut ifaces = InterfaceList::new();
+                            ifaces
+                                .push(InterfaceOffer {
+                                    interface: InterfaceId::ShellManager,
+                                    version: 2,
+                                })
+                                .expect("push");
+                            let n = encode_event(
+                                ObjectId::SESSION,
+                                &Event::Welcome {
+                                    epoch: Epoch::new(1),
+                                    formats: FormatSet::EMPTY.with(PixelFormat::Rgba8Premul),
+                                    output_width: 64,
+                                    output_height: 48,
+                                    session_version: neg,
+                                    interfaces: ifaces,
+                                },
+                                &mut out,
+                            )
+                            .expect("welcome");
+                            srv.reply(&out[..n]).expect("reply");
+                        }
+                        Request::Bind {
+                            version, new_id, ..
+                        } => {
+                            st.table
+                                .insert_client(new_id, InterfaceId::ShellManager, version)
+                                .expect("bind");
+                            ok_reply(srv, &mut out);
+                        }
+                        Request::CreateBuffer {
+                            new_id, version, ..
+                        } => {
+                            st.table
+                                .insert_client(new_id, InterfaceId::Buffer, version)
+                                .expect("buf");
+                            ok_reply(srv, &mut out);
+                        }
+                        Request::CreateSurface {
+                            new_id, version, ..
+                        } => {
+                            st.table
+                                .insert_client(new_id, InterfaceId::Surface, version)
+                                .expect("surf");
+                            ok_reply(srv, &mut out);
+                        }
+                        Request::CreateAppView {
+                            new_id, version, ..
+                        }
+                        | Request::CreateDialog {
+                            new_id, version, ..
+                        } => {
+                            st.table
+                                .insert_client(new_id, InterfaceId::AppView, version)
+                                .expect("view");
+                            ok_reply(srv, &mut out);
+                        }
+                        Request::CreatePopup {
+                            new_id, version, ..
+                        } => {
+                            st.table
+                                .insert_client(new_id, InterfaceId::Popup, version)
+                                .expect("popup");
+                            ok_reply(srv, &mut out);
+                        }
+                        Request::Shell(ShellRequest::CreateShellSurface {
+                            new_id,
+                            version,
+                            ..
+                        }) => {
+                            st.table
+                                .insert_client(new_id, InterfaceId::ShellSurface, version)
+                                .expect("shell surface");
+                            ok_reply(srv, &mut out);
+                        }
+                        Request::Shell(ShellRequest::SetPlacementV2 { .. }) => {
+                            // Simulate a server rejecting placement (e.g. encroaches reserved strip).
+                            let n = encode_event(
+                                ObjectId::SESSION,
+                                &Event::Reply {
+                                    status: ReplyStatus::Error(CallError::InvalidArgument),
+                                    detail: 0,
+                                },
+                                &mut out,
+                            )
+                            .expect("reject");
+                            srv.reply(&out[..n]).expect("reply");
+                        }
+                        other => panic!("unexpected call: {other:?}"),
+                    }
+                }
+            });
+            let mut backend = DisplayBackend::from_transport_with_virtual_clock(
+                transport,
+                clock,
+                BTreeMap::new(),
+            )
+            .expect("connect");
+
+            // Both full-height (retry_y == 0) and partial-height (retry rejected) must fail cleanly.
+            assert_eq!(
+                backend.create_surface(SurfaceRequest {
+                    role: SurfaceRole::Overlay,
+                    size: PixelSize::new(64, 48).unwrap(),
+                    format: PixelFormat::Rgba8Premul,
+                }),
+                Err(PlatformError::InvalidArgument)
+            );
+            assert_eq!(
+                backend.create_surface(SurfaceRequest {
+                    role: SurfaceRole::Overlay,
+                    size: PixelSize::new(64, 40).unwrap(),
+                    format: PixelFormat::Rgba8Premul,
+                }),
+                Err(PlatformError::InvalidArgument)
+            );
+            assert_eq!(backend.live_surface_count(), 0);
+            assert_eq!(backend.live_buffer_count(), 0);
+            // Pump queued destroy requests and confirm both failed overlays cleaned up wire objects.
+            let mut evs = Vec::new();
+            let _ = backend.wait(Some(MonoTime::ZERO), &mut evs);
+            {
+                let st = state.lock().expect("lock");
+                assert_eq!(st.destroyed_shell_surfaces, 2);
+                assert_eq!(st.destroyed_surfaces, 2);
+                assert_eq!(st.destroyed_buffers, 2);
+            }
+
+            // Main -> Dialog -> Popup: destroying Main must NOT locally cascade-close Popup,
+            // while destroying Dialog MUST locally cascade-close Popup.
+            let main_s = backend
+                .create_surface(SurfaceRequest {
+                    role: SurfaceRole::Main,
+                    size: PixelSize::new(64, 48).unwrap(),
+                    format: PixelFormat::Rgba8Premul,
+                })
+                .expect("main");
+            let dlg_s = backend
+                .create_surface(SurfaceRequest {
+                    role: SurfaceRole::Dialog {
+                        parent: Some(main_s),
+                        modal: true,
+                    },
+                    size: PixelSize::new(48, 32).unwrap(),
+                    format: PixelFormat::Rgba8Premul,
+                })
+                .expect("dialog");
+            let pop_s = backend
+                .create_surface(SurfaceRequest {
+                    role: SurfaceRole::Popup {
+                        parent: dlg_s,
+                        anchor: DamageRect::new(4, 4, 8, 8).unwrap(),
+                    },
+                    size: PixelSize::new(16, 12).unwrap(),
+                    format: PixelFormat::Rgba8Premul,
+                })
+                .expect("popup");
+
+            backend.destroy_surface(main_s).expect("destroy main");
+            evs.clear();
+            let _ = backend.wait(Some(MonoTime::ZERO), &mut evs);
+            assert!(
+                !evs.iter().any(
+                    |e| matches!(*e, PlatformEvent::SurfaceClosed { surface } if surface == pop_s)
+                ),
+                "destroying Main must not cascade-close Popup parented to surviving Dialog"
+            );
+
+            backend.destroy_surface(dlg_s).expect("destroy dialog");
+            evs.clear();
+            let _ = backend.wait(Some(MonoTime::ZERO), &mut evs);
+            assert!(
+                evs.iter().any(
+                    |e| matches!(*e, PlatformEvent::SurfaceClosed { surface } if surface == pop_s)
+                ),
+                "destroying Dialog must cascade-close its direct child Popup"
+            );
+            backend.destroy_surface(pop_s).expect("destroy popup");
+            backend.shutdown().expect("shutdown");
+        }
     }
 }

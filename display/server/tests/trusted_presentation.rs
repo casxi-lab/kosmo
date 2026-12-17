@@ -1307,6 +1307,139 @@ fn periodic_shell_ping_detects_non_ping_ordinary_queue_overflow_and_recovers_on_
     );
 }
 
+#[test]
+fn hard_killing_shell_in_server_loop_preserves_app_session_views_pixels_and_input() {
+    let app_peer = PeerId(1);
+    let shell_peer = PeerId(2);
+    let shell_color = [0xCC_u8, 0xD4, 0xE0, 0xFF];
+    let app_color_1 = [0x28_u8, 0x48, 0x68, 0xFF];
+    let app_color_2 = [0x14_u8, 0x84, 0x3C, 0xFF];
+
+    let (mut server, mut host) = make_server(
+        WIDTH,
+        HEIGHT,
+        BAR_H,
+        &[
+            (app_peer, SessionRole::APPLICATION),
+            (shell_peer, SessionRole::SHELL),
+        ],
+    );
+    server
+        .core_mut()
+        .update_policy(PolicyUpdate::Normal)
+        .expect("Normal");
+
+    let shell_conn = connect_shell(
+        &mut server,
+        &mut host,
+        shell_peer,
+        WIDTH,
+        BAR_H,
+        solid(WIDTH, BAR_H, shell_color),
+    );
+    let app_conn = connect_app(
+        &mut server,
+        &mut host,
+        app_peer,
+        WIDTH,
+        HEIGHT - BAR_H,
+        solid(WIDTH, HEIGHT - BAR_H, app_color_1),
+    );
+    assert!(server.core().active_shell_session().is_some());
+    let (_, before_kill_px) = host.committed_pixels();
+    assert_eq!(pixel_at(&before_kill_px, WIDTH, 10, BAR_H + 4), shell_color);
+    assert_eq!(
+        pixel_at(&before_kill_px, WIDTH, 10, BAR_H * 2 + 4),
+        app_color_1
+    );
+
+    // Hard-kill shell connection without sending any graceful Destroy requests.
+    host.transport.disconnect(shell_conn);
+    server.run_until_idle(&mut host, 256);
+
+    // Singleton shell slot returns to None, shell views/copies are reclaimed, and app survives
+    // re-placed across the full application area below the reserved strip with pixels intact.
+    assert_eq!(server.core().active_shell_session(), None);
+    assert_eq!(
+        server.core().scene().view(kosmo_scene::ViewKey::new(1)),
+        None,
+        "killed shell view must be removed from ViewTree"
+    );
+    let app_place = server
+        .core()
+        .scene()
+        .view(kosmo_scene::ViewKey::new(2))
+        .and_then(|v| v.placement)
+        .expect("surviving app view remains placed");
+    assert_eq!(
+        app_place.rect,
+        kosmo_scene::Rect::new(0, BAR_H, WIDTH, HEIGHT - BAR_H)
+    );
+    let (_, after_kill_px) = host.committed_pixels();
+    assert_eq!(
+        pixel_at(&after_kill_px, WIDTH, 10, BAR_H + 4),
+        app_color_1,
+        "surviving app view must fill former status-bar region with intact committed pixels"
+    );
+
+    // App session remains open for new buffer commits and keyboard input routing.
+    let _ = host.transport.drain_replies_and_events(app_conn);
+    host.transport.send_call(
+        app_conn,
+        encode_req(
+            ObjectId::SESSION,
+            Request::CreateBuffer {
+                queued_before: 1,
+                new_id: oid(7),
+                version: 1,
+                width: WIDTH,
+                height: HEIGHT - BAR_H,
+                stride: WIDTH * 4,
+                format: PixelFormat::Rgba8Premul,
+            },
+        ),
+        Some(solid(WIDTH, HEIGHT - BAR_H, app_color_2)),
+    );
+    server.run_until_idle(&mut host, 256);
+    let mut damage = DamageRectList::new();
+    let _ = damage.push(RawDamageRect {
+        x: 0,
+        y: 0,
+        width: WIDTH,
+        height: HEIGHT - BAR_H,
+    });
+    host.transport.send_queued(
+        app_conn,
+        encode_req(
+            oid(4),
+            Request::SurfaceCommit {
+                seq: 2,
+                buffer: oid(7),
+                damage,
+            },
+        ),
+    );
+    server.run_until_idle(&mut host, 256);
+    let (_, after_commit_px) = host.committed_pixels();
+    assert_eq!(
+        pixel_at(&after_commit_px, WIDTH, 10, BAR_H + 4),
+        app_color_2
+    );
+
+    let key_time = MonoTime::from_nanos(host.now.as_nanos() + 10_000);
+    host.set_now(key_time);
+    host.inject_key(HidUsage::new(0x07, 0x04), KeyState::Press, key_time);
+    server.run_until_idle(&mut host, 256);
+    let (_, app_evts) = host.transport.drain_replies_and_events(app_conn);
+    assert!(
+        app_evts.iter().any(|raw| matches!(
+            decode_with_interface(raw, InterfaceId::Keyboard, 1, Direction::Event),
+            Ok((_, Message::Event(Event::KeyboardKey { .. })))
+        )),
+        "keyboard press must route to surviving foreground app after shell kill"
+    );
+}
+
 /// Integration tests verifying that default and release builds of `kosmo-server`
 /// expose zero grantable screenshot-capture roles and reject protocol `Bind(17)`.
 mod release_capture_zero {

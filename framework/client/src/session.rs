@@ -5,9 +5,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use kosmo_proto::{
     CLIENT_ID_MAX, CLIENT_ID_MIN, DamageRectList, EncodeError, Event, FormatSet, FrameHeader,
     HEADER_LEN, InterfaceId, InterfaceList, MAX_FRAME_V2, ObjectId, ObjectTable, PROTOCOL_MAJOR,
-    ReplyStatus, Request, SHELL_SURFACE_VERSION, ShellEvent, ShellLayer, ShellRequest,
-    ShellStopOutcome, ShellStopScope, ShellSurfaceRole, ShellViewRole, ViolationReason,
-    decode_event, encode_request, session_evt,
+    ReplyStatus, Request, ShellEvent, ShellLayer, ShellRequest, ShellStopOutcome, ShellStopScope,
+    ShellSurfaceRole, ShellViewRole, ViolationReason, decode_event, encode_request, session_evt,
 };
 use kosmo_types::{BufferDesc, Epoch, FocusGen, KeyEvent, MonoTime};
 
@@ -84,6 +83,38 @@ pub enum ShellExtensionEvent {
         width: u32,
         /// Configured height in pixels.
         height: u32,
+    },
+    /// A view latched its first committed frame (`ShellManager` v2).
+    ViewReady {
+        /// Server-assigned view identifier.
+        view_id: u64,
+        /// Owning server session identifier.
+        session_id: u64,
+    },
+    /// A view's owning session exceeded the server liveness ping timeout (`ShellManager` v2).
+    ViewUnresponsive {
+        /// Server-assigned view identifier.
+        view_id: u64,
+        /// Owning server session identifier.
+        session_id: u64,
+    },
+    /// A previously unresponsive view's owning session acknowledged all overdue pings (`ShellManager` v2).
+    ViewRecovered {
+        /// Server-assigned view identifier.
+        view_id: u64,
+        /// Owning server session identifier.
+        session_id: u64,
+    },
+    /// An application session created a dialog view (`ShellManager` v2).
+    AppDialogRequested {
+        /// Server-assigned dialog view identifier.
+        view_id: u64,
+        /// Server-authenticated owning session identifier.
+        session_id: u64,
+        /// Parent view identifier, or `0` for a standalone dialog.
+        parent_view_id: u64,
+        /// Whether the dialog is task-modal.
+        modal: bool,
     },
 }
 
@@ -180,6 +211,24 @@ pub enum ClientEvent {
         commit_seq: u64,
         /// End-to-end latency correlation token carried by the commit.
         trace: u64,
+    },
+    /// Server configured a `Popup` surface geometry (`Popup` v1 on `Session` v2+).
+    PopupConfigure {
+        /// Target `Popup` object id.
+        popup: ObjectId,
+        /// Configured x position in output pixels.
+        x: u32,
+        /// Configured y position in output pixels.
+        y: u32,
+        /// Configured width in pixels.
+        width: u32,
+        /// Configured height in pixels.
+        height: u32,
+    },
+    /// Server dismissed a `Popup` surface (`Popup` v1 on `Session` v2+).
+    PopupDismissed {
+        /// Dismissed `Popup` object id.
+        popup: ObjectId,
     },
     /// Server emitted a reserved `Session.Lost(epoch)` notice on `Session` v2+;
     /// the session is now closed and the caller should reconnect on a strictly newer epoch.
@@ -292,6 +341,8 @@ pub struct ClientSession<T: ClientTransport> {
     buffers: BTreeMap<ObjectId, ClientBuffer<T::Memory>>,
     surfaces: BTreeMap<ObjectId, bool>,
     views: BTreeMap<ObjectId, ObjectId>,
+    popups: BTreeMap<ObjectId, ObjectId>,
+    pending_configure_serials: BTreeMap<ObjectId, VecDeque<u32>>,
     seat: Option<ObjectId>,
     keyboard: Option<ObjectId>,
     shell_manager: Option<ObjectId>,
@@ -388,6 +439,8 @@ impl<T: ClientTransport> ClientSession<T> {
                     buffers: BTreeMap::new(),
                     surfaces: BTreeMap::new(),
                     views: BTreeMap::new(),
+                    popups: BTreeMap::new(),
+                    pending_configure_serials: BTreeMap::new(),
                     seat: None,
                     keyboard: None,
                     shell_manager: None,
@@ -594,7 +647,8 @@ impl<T: ClientTransport> ClientSession<T> {
         self.bind_global(InterfaceId::ShellManager, version, deadline)
     }
 
-    /// Creates a `ShellSurface` role object bound to `surface` via `manager`.
+    /// Creates a `ShellSurface` role object bound to `surface` via `manager`
+    /// (negotiating `ShellSurface` v2 when `manager` is bound at v2+, else v1).
     pub fn create_shell_surface(
         &mut self,
         manager: ObjectId,
@@ -605,27 +659,51 @@ impl<T: ClientTransport> ClientSession<T> {
         if self.closed {
             return Err(ClientError::Closed);
         }
-        if self
+        let mgr_ver = self
             .table
             .get_kind(manager, InterfaceId::ShellManager)
-            .is_err()
-            || !self.surfaces.contains_key(&surface)
-        {
+            .map_err(|_| ClientError::InvalidState)?;
+        if !self.surfaces.contains_key(&surface) {
             return Err(ClientError::InvalidState);
         }
+        let version = mgr_ver.min(2);
         let new_id = self.alloc_id()?;
         let req = Request::Shell(ShellRequest::CreateShellSurface {
             queued_before: self.queued_sent,
             new_id,
-            version: SHELL_SURFACE_VERSION,
+            version,
             surface,
             role,
         });
         self.call_expect_ok(manager, &req, None, deadline)?;
         self.table
-            .insert_client(new_id, InterfaceId::ShellSurface, SHELL_SURFACE_VERSION)?;
+            .insert_client(new_id, InterfaceId::ShellSurface, version)?;
         self.shell_surfaces.insert(new_id, surface);
         Ok(new_id)
+    }
+
+    /// Requests privileged keyboard focus transfer to `view_id` (`ShellManager` v2).
+    pub fn focus_view(
+        &mut self,
+        manager: ObjectId,
+        view_id: u64,
+        deadline: Option<MonoTime>,
+    ) -> Result<(), ClientError> {
+        if self.closed {
+            return Err(ClientError::Closed);
+        }
+        let mgr_ver = self
+            .table
+            .get_kind(manager, InterfaceId::ShellManager)
+            .map_err(|_| ClientError::InvalidState)?;
+        if mgr_ver < 2 {
+            return Err(ClientError::UnsupportedInterface);
+        }
+        let req = Request::Shell(ShellRequest::FocusView {
+            queued_before: self.queued_sent,
+            view_id,
+        });
+        self.call_expect_ok(manager, &req, None, deadline)
     }
 
     /// Requests that the window policy activate and focus `view_id`.
@@ -699,13 +777,115 @@ impl<T: ClientTransport> ClientSession<T> {
         if !self.shell_surfaces.contains_key(&shell_surface) {
             return Err(ClientError::InvalidState);
         }
-        let req = Request::Shell(ShellRequest::SetPlacement {
+        let ver = self
+            .table
+            .get_kind(shell_surface, InterfaceId::ShellSurface)
+            .map_err(|_| ClientError::InvalidState)?;
+        let req = if ver >= 2 {
+            Request::Shell(ShellRequest::SetPlacementV2 {
+                queued_before: self.queued_sent,
+                layer,
+                x,
+                y,
+                width,
+                height,
+                output_id: 0,
+            })
+        } else {
+            Request::Shell(ShellRequest::SetPlacement {
+                queued_before: self.queued_sent,
+                layer,
+                x,
+                y,
+                width,
+                height,
+            })
+        };
+        self.call_expect_ok(shell_surface, &req, None, deadline)
+    }
+
+    /// Requests placing `shell_surface` in `layer` on `output_id` at `(x, y, width, height)` (`ShellSurface` v2).
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "mirrors ShellSurface.SetPlacementV2 wire arguments directly"
+    )]
+    pub fn set_shell_surface_placement_v2(
+        &mut self,
+        shell_surface: ObjectId,
+        layer: ShellLayer,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+        output_id: u32,
+        deadline: Option<MonoTime>,
+    ) -> Result<(), ClientError> {
+        if self.closed {
+            return Err(ClientError::Closed);
+        }
+        let ver = self
+            .table
+            .get_kind(shell_surface, InterfaceId::ShellSurface)
+            .map_err(|_| ClientError::InvalidState)?;
+        if ver < 2 {
+            return Err(ClientError::UnsupportedInterface);
+        }
+        let req = Request::Shell(ShellRequest::SetPlacementV2 {
             queued_before: self.queued_sent,
             layer,
             x,
             y,
             width,
             height,
+            output_id,
+        });
+        self.call_expect_ok(shell_surface, &req, None, deadline)
+    }
+
+    /// Toggles visibility of `shell_surface` (`ShellSurface` v2).
+    pub fn set_shell_surface_visible(
+        &mut self,
+        shell_surface: ObjectId,
+        visible: bool,
+        deadline: Option<MonoTime>,
+    ) -> Result<(), ClientError> {
+        if self.closed {
+            return Err(ClientError::Closed);
+        }
+        let ver = self
+            .table
+            .get_kind(shell_surface, InterfaceId::ShellSurface)
+            .map_err(|_| ClientError::InvalidState)?;
+        if ver < 2 {
+            return Err(ClientError::UnsupportedInterface);
+        }
+        let req = Request::Shell(ShellRequest::SetVisible {
+            queued_before: self.queued_sent,
+            visible,
+        });
+        self.call_expect_ok(shell_surface, &req, None, deadline)
+    }
+
+    /// Switches stacking layer of `shell_surface` (`ShellSurface` v2).
+    pub fn set_shell_surface_layer(
+        &mut self,
+        shell_surface: ObjectId,
+        layer: ShellLayer,
+        deadline: Option<MonoTime>,
+    ) -> Result<(), ClientError> {
+        if self.closed {
+            return Err(ClientError::Closed);
+        }
+        let ver = self
+            .table
+            .get_kind(shell_surface, InterfaceId::ShellSurface)
+            .map_err(|_| ClientError::InvalidState)?;
+        if ver < 2 {
+            return Err(ClientError::UnsupportedInterface);
+        }
+        let req = Request::Shell(ShellRequest::SetLayer {
+            queued_before: self.queued_sent,
+            layer,
         });
         self.call_expect_ok(shell_surface, &req, None, deadline)
     }
@@ -979,6 +1159,194 @@ impl<T: ClientTransport> ClientSession<T> {
         Ok(new_id)
     }
 
+    /// Creates a v2 `AppView` role object bound to `surface` (`Session` v2+).
+    pub fn create_app_view_v2(
+        &mut self,
+        surface: ObjectId,
+        deadline: Option<MonoTime>,
+    ) -> Result<ObjectId, ClientError> {
+        if self.closed {
+            return Err(ClientError::Closed);
+        }
+        if self.welcome.session_version < 2 {
+            return Err(ClientError::UnsupportedInterface);
+        }
+        if !self.surfaces.contains_key(&surface) {
+            return Err(ClientError::InvalidState);
+        }
+        let new_id = self.alloc_id()?;
+        let req = Request::CreateAppView {
+            queued_before: self.queued_sent,
+            new_id,
+            version: 2,
+            surface,
+        };
+        self.call_expect_ok(ObjectId::SESSION, &req, None, deadline)?;
+        self.table.insert_client(new_id, InterfaceId::AppView, 2)?;
+        self.views.insert(new_id, surface);
+        Ok(new_id)
+    }
+
+    /// Creates a `Dialog` role (`AppView` v2) bound to `surface` (`Session` v2+).
+    pub fn create_dialog(
+        &mut self,
+        surface: ObjectId,
+        parent: Option<ObjectId>,
+        modal: bool,
+        deadline: Option<MonoTime>,
+    ) -> Result<ObjectId, ClientError> {
+        if self.closed {
+            return Err(ClientError::Closed);
+        }
+        if self.welcome.session_version < 2 {
+            return Err(ClientError::UnsupportedInterface);
+        }
+        if !self.surfaces.contains_key(&surface) {
+            return Err(ClientError::InvalidState);
+        }
+        if let Some(parent_view) = parent
+            && !self.views.contains_key(&parent_view)
+        {
+            return Err(ClientError::InvalidState);
+        }
+        let new_id = self.alloc_id()?;
+        let req = Request::CreateDialog {
+            queued_before: self.queued_sent,
+            new_id,
+            version: 2,
+            surface,
+            parent: parent.map_or(0, ObjectId::get),
+            modal,
+        };
+        self.call_expect_ok(ObjectId::SESSION, &req, None, deadline)?;
+        self.table.insert_client(new_id, InterfaceId::AppView, 2)?;
+        self.views.insert(new_id, surface);
+        Ok(new_id)
+    }
+
+    /// Queues `AppView.AckConfigure(serial)` for a v2 `AppView` or `Dialog`.
+    pub fn ack_configure(&mut self, view: ObjectId, serial: u32) -> Result<(), ClientError> {
+        if self.closed {
+            return Err(ClientError::Closed);
+        }
+        let ver = self
+            .table
+            .get_kind(view, InterfaceId::AppView)
+            .map_err(|_| ClientError::InvalidState)?;
+        if ver < 2 {
+            return Err(ClientError::UnsupportedInterface);
+        }
+        if serial == 0 {
+            return Err(ClientError::InvalidState);
+        }
+        self.send_queued(view, &Request::AppViewAckConfigure { serial })
+    }
+
+    /// Pops the oldest pending `AppView.Configure` v2 serial received for `view`.
+    pub fn take_configure_serial(&mut self, view: ObjectId) -> Option<u32> {
+        let q = self.pending_configure_serials.get_mut(&view)?;
+        let serial = q.pop_front();
+        if q.is_empty() {
+            self.pending_configure_serials.remove(&view);
+        }
+        serial
+    }
+
+    /// Creates a `Popup` role object anchored on `parent` surface (`Session` v2+).
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "mirrors Session.CreatePopup wire arguments directly"
+    )]
+    pub fn create_popup(
+        &mut self,
+        surface: ObjectId,
+        parent: ObjectId,
+        anchor_x: u32,
+        anchor_y: u32,
+        anchor_width: u32,
+        anchor_height: u32,
+        width: u32,
+        height: u32,
+        deadline: Option<MonoTime>,
+    ) -> Result<ObjectId, ClientError> {
+        if self.closed {
+            return Err(ClientError::Closed);
+        }
+        if self.welcome.session_version < 2 {
+            return Err(ClientError::UnsupportedInterface);
+        }
+        if !self.surfaces.contains_key(&surface) || !self.surfaces.contains_key(&parent) {
+            return Err(ClientError::InvalidState);
+        }
+        let new_id = self.alloc_id()?;
+        let req = Request::CreatePopup {
+            queued_before: self.queued_sent,
+            new_id,
+            version: 1,
+            surface,
+            parent,
+            anchor_x,
+            anchor_y,
+            anchor_width,
+            anchor_height,
+            width,
+            height,
+        };
+        self.call_expect_ok(ObjectId::SESSION, &req, None, deadline)?;
+        self.table.insert_client(new_id, InterfaceId::Popup, 1)?;
+        self.popups.insert(new_id, surface);
+        Ok(new_id)
+    }
+
+    /// Repositions a live `Popup` object (`Popup.Reposition`).
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "mirrors Popup.Reposition wire arguments directly"
+    )]
+    pub fn reposition_popup(
+        &mut self,
+        popup: ObjectId,
+        anchor_x: u32,
+        anchor_y: u32,
+        anchor_width: u32,
+        anchor_height: u32,
+        width: u32,
+        height: u32,
+        deadline: Option<MonoTime>,
+    ) -> Result<(), ClientError> {
+        if self.closed {
+            return Err(ClientError::Closed);
+        }
+        if !self.popups.contains_key(&popup) {
+            return Err(ClientError::InvalidState);
+        }
+        let req = Request::PopupReposition {
+            queued_before: self.queued_sent,
+            anchor_x,
+            anchor_y,
+            anchor_width,
+            anchor_height,
+            width,
+            height,
+        };
+        self.call_expect_ok(popup, &req, None, deadline)
+    }
+
+    /// Queues `Popup.Destroy`.
+    pub fn destroy_popup(&mut self, popup: ObjectId) -> Result<(), ClientError> {
+        if self.closed {
+            return Err(ClientError::Closed);
+        }
+        if !self.popups.contains_key(&popup) {
+            return Err(ClientError::InvalidState);
+        }
+        self.send_queued(popup, &Request::PopupDestroy)?;
+        let _ = self.table.remove(popup);
+        self.retired.record(popup);
+        self.popups.remove(&popup);
+        Ok(())
+    }
+
     /// Queues an atomic `Surface.Commit` referencing `buffer` and `damage`, returning the commit sequence number.
     pub fn commit(
         &mut self,
@@ -1070,6 +1438,7 @@ impl<T: ClientTransport> ClientSession<T> {
         let _ = self.table.remove(view);
         self.retired.record(view);
         self.views.remove(&view);
+        self.pending_configure_serials.remove(&view);
         Ok(())
     }
 
@@ -1094,6 +1463,16 @@ impl<T: ClientTransport> ClientSession<T> {
             self.shell_surfaces.remove(&ss_id);
             let _ = self.table.remove(ss_id);
             self.retired.record(ss_id);
+        }
+        let cascaded_popups: Vec<ObjectId> = self
+            .popups
+            .iter()
+            .filter_map(|(&pop_id, &surf_id)| (surf_id == surface).then_some(pop_id))
+            .collect();
+        for pop_id in cascaded_popups {
+            self.popups.remove(&pop_id);
+            let _ = self.table.remove(pop_id);
+            self.retired.record(pop_id);
         }
         let cascaded_credits: Vec<ObjectId> = self
             .frame_credits
@@ -1220,15 +1599,38 @@ impl<T: ClientTransport> ClientSession<T> {
                                     height,
                                 }
                             }
-                            ShellEvent::ViewReady { .. }
-                            | ShellEvent::ViewUnresponsive { .. }
-                            | ShellEvent::ViewRecovered { .. }
-                            | ShellEvent::AppDialogRequested { .. } => {
-                                if self.extension_hook.is_some() {
-                                    self.forward_extension_event(wire)?;
-                                }
-                                continue;
-                            }
+                            ShellEvent::ViewReady {
+                                view_id,
+                                session_id,
+                            } => ShellExtensionEvent::ViewReady {
+                                view_id,
+                                session_id,
+                            },
+                            ShellEvent::ViewUnresponsive {
+                                view_id,
+                                session_id,
+                            } => ShellExtensionEvent::ViewUnresponsive {
+                                view_id,
+                                session_id,
+                            },
+                            ShellEvent::ViewRecovered {
+                                view_id,
+                                session_id,
+                            } => ShellExtensionEvent::ViewRecovered {
+                                view_id,
+                                session_id,
+                            },
+                            ShellEvent::AppDialogRequested {
+                                view_id,
+                                session_id,
+                                parent_view_id,
+                                modal,
+                            } => ShellExtensionEvent::AppDialogRequested {
+                                view_id,
+                                session_id,
+                                parent_view_id,
+                                modal,
+                            },
                         };
                         self.shell_events.push_back(mapped);
                         if self.extension_hook.is_some() {
@@ -1298,12 +1700,29 @@ impl<T: ClientTransport> ClientSession<T> {
                     commit_seq,
                 }))
             }
-            Event::AppViewConfigure { width, height }
-            | Event::AppViewConfigureV2 { width, height, .. } => Ok(Some(ClientEvent::Configure {
+            Event::AppViewConfigure { width, height } => Ok(Some(ClientEvent::Configure {
                 view: object,
                 width,
                 height,
             })),
+            Event::AppViewConfigureV2 {
+                width,
+                height,
+                serial,
+            } => {
+                if serial != 0 {
+                    let q = self.pending_configure_serials.entry(object).or_default();
+                    if q.len() >= 64 {
+                        q.pop_front();
+                    }
+                    q.push_back(serial);
+                }
+                Ok(Some(ClientEvent::Configure {
+                    view: object,
+                    width,
+                    height,
+                }))
+            }
             Event::KeyboardEnter {
                 surface,
                 epoch,
@@ -1416,11 +1835,22 @@ impl<T: ClientTransport> ClientSession<T> {
                 self.closed = true;
                 Ok(Some(ClientEvent::SessionLost { epoch }))
             }
+            Event::PopupConfigure {
+                x,
+                y,
+                width,
+                height,
+            } => Ok(Some(ClientEvent::PopupConfigure {
+                popup: object,
+                x,
+                y,
+                width,
+                height,
+            })),
+            Event::PopupDismissed => Ok(Some(ClientEvent::PopupDismissed { popup: object })),
             Event::Welcome { .. }
             | Event::Reply { .. }
             | Event::SeatCapabilities { .. }
-            | Event::PopupConfigure { .. }
-            | Event::PopupDismissed
             | Event::ClipboardOfferAvailable { .. }
             | Event::ClipboardSnapshotData { .. }
             | Event::OutputGeometry { .. }
@@ -2019,5 +2449,192 @@ mod tests {
         // Late FrameCredit for destroyed object is dropped cleanly (no UnknownObject error).
         assert_eq!(session.drain_events().unwrap(), 0);
         assert_eq!(session.pop_event(), None);
+    }
+
+    #[test]
+    fn v2_popup_dialog_ack_configure_and_shell_v2_roundtrip() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        use kosmo_proto::decode_request;
+
+        let clock = Arc::new(AtomicU64::new(0));
+        let (mut transport, mut server) =
+            ChannelTransport::new_pair(move || MonoTime::from_nanos(clock.load(Ordering::Relaxed)));
+        let mut cfg = ServerConfig::v0_v2(Epoch::new(1));
+        cfg.output_width = 160;
+        cfg.output_height = 120;
+        let mut neg = SessionNegotiator::new(
+            cfg,
+            SessionRole {
+                application: true,
+                shell: true,
+            },
+        );
+        transport.set_step_hook(move |srv| {
+            let mut buf = [0_u8; MAX_FRAME_V2];
+            while let Some(len) = srv.take_queued(&mut buf) {
+                let dec = decode_request(&buf[..len], neg.object_table()).unwrap();
+                let _ = neg.handle_request(dec.object, dec.request, 0, 0);
+            }
+            while let Some((len, mem)) = srv.take_call(&mut buf) {
+                let dec = decode_request(&buf[..len], neg.object_table()).unwrap();
+                if let Some(m) = mem {
+                    srv.drop_memory(m);
+                }
+                match neg.handle_request(dec.object, dec.request, 0, 0) {
+                    DispatchOutcome::Welcome(ev) | DispatchOutcome::Reply { event: ev, .. } => {
+                        let mut rep = [0_u8; MAX_FRAME_V2];
+                        let rlen = encode_event(ObjectId::SESSION, &ev, &mut rep).unwrap();
+                        srv.reply(&rep[..rlen]).unwrap();
+                    }
+                    other => panic!("unexpected call outcome: {other:?}"),
+                }
+            }
+        });
+
+        let mut session = ClientSession::connect(transport, 2, None).unwrap();
+        let mgr = session.bind_shell_manager(2, None).unwrap();
+        let main_s = session.create_surface(None).unwrap();
+        let main_v = session.create_app_view_v2(main_s, None).unwrap();
+        let dlg_s = session.create_surface(None).unwrap();
+        let dlg_v = session
+            .create_dialog(dlg_s, Some(main_v), true, None)
+            .unwrap();
+        let pop_s = session.create_surface(None).unwrap();
+        let pop = session
+            .create_popup(pop_s, main_s, 4, 4, 10, 10, 40, 30, None)
+            .unwrap();
+        session
+            .reposition_popup(pop, 8, 8, 10, 10, 40, 30, None)
+            .unwrap();
+
+        let ov_s = session.create_surface(None).unwrap();
+        let ov_ss = session
+            .create_shell_surface(mgr, ov_s, ShellSurfaceRole::Overlay, None)
+            .unwrap();
+        session
+            .set_shell_surface_placement_v2(ov_ss, ShellLayer::Overlay, 0, 0, 160, 40, 0, None)
+            .unwrap();
+        session
+            .set_shell_surface_visible(ov_ss, false, None)
+            .unwrap();
+        session
+            .set_shell_surface_layer(ov_ss, ShellLayer::Background, None)
+            .unwrap();
+        session.focus_view(mgr, 1, None).unwrap();
+
+        let mut enc = [0_u8; MAX_FRAME_V2];
+        for (obj, ev) in [
+            (
+                dlg_v,
+                Event::AppViewConfigureV2 {
+                    width: 120,
+                    height: 72,
+                    serial: 7,
+                },
+            ),
+            (
+                pop,
+                Event::PopupConfigure {
+                    x: 8,
+                    y: 18,
+                    width: 40,
+                    height: 30,
+                },
+            ),
+            (pop, Event::PopupDismissed),
+            (
+                mgr,
+                Event::Shell(ShellEvent::ViewReady {
+                    view_id: 1,
+                    session_id: 2,
+                }),
+            ),
+            (
+                mgr,
+                Event::Shell(ShellEvent::ViewUnresponsive {
+                    view_id: 1,
+                    session_id: 2,
+                }),
+            ),
+            (
+                mgr,
+                Event::Shell(ShellEvent::ViewRecovered {
+                    view_id: 1,
+                    session_id: 2,
+                }),
+            ),
+            (
+                mgr,
+                Event::Shell(ShellEvent::AppDialogRequested {
+                    view_id: 2,
+                    session_id: 2,
+                    parent_view_id: 1,
+                    modal: true,
+                }),
+            ),
+        ] {
+            let n = encode_event(obj, &ev, &mut enc).unwrap();
+            server.post(&enc[..n]).unwrap();
+        }
+
+        assert_eq!(session.drain_events().unwrap(), 3);
+        assert_eq!(
+            session.pop_event(),
+            Some(ClientEvent::Configure {
+                view: dlg_v,
+                width: 120,
+                height: 72,
+            })
+        );
+        assert_eq!(session.take_configure_serial(dlg_v), Some(7));
+        session.ack_configure(dlg_v, 7).unwrap();
+        assert_eq!(
+            session.pop_event(),
+            Some(ClientEvent::PopupConfigure {
+                popup: pop,
+                x: 8,
+                y: 18,
+                width: 40,
+                height: 30,
+            })
+        );
+        assert_eq!(
+            session.pop_event(),
+            Some(ClientEvent::PopupDismissed { popup: pop })
+        );
+        assert_eq!(
+            session.pop_shell_event(),
+            Some(ShellExtensionEvent::ViewReady {
+                view_id: 1,
+                session_id: 2,
+            })
+        );
+        assert_eq!(
+            session.pop_shell_event(),
+            Some(ShellExtensionEvent::ViewUnresponsive {
+                view_id: 1,
+                session_id: 2,
+            })
+        );
+        assert_eq!(
+            session.pop_shell_event(),
+            Some(ShellExtensionEvent::ViewRecovered {
+                view_id: 1,
+                session_id: 2,
+            })
+        );
+        assert_eq!(
+            session.pop_shell_event(),
+            Some(ShellExtensionEvent::AppDialogRequested {
+                view_id: 2,
+                session_id: 2,
+                parent_view_id: 1,
+                modal: true,
+            })
+        );
+        session.destroy_popup(pop).unwrap();
+        session.destroy_app_view(dlg_v).unwrap();
+        session.destroy_shell_surface(ov_ss).unwrap();
     }
 }

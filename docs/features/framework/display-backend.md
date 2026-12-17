@@ -75,14 +75,14 @@ behind the `test-hooks` feature, which is off by default):
 
 | Trait | Behavior on `DisplayBackend<T>` |
 | --- | --- |
-| `Platform` | `shutdown` best-effort queues `Destroy` for live `AppView`, `Surface`, non-busy `Buffer`, `Keyboard`, and `Seat` objects, clears local surface/event state, marks the backend shut down, and returns `Ok(())` even after `Disconnected` or repeated calls |
+| `Platform` | `shutdown` best-effort queues `Destroy` for live `AppView`, `Popup`, `ShellSurface`, `Surface`, non-busy `Buffer`, `ShellManager`, `Keyboard`, and `Seat` objects, clears local surface/event state, marks the backend shut down, and returns `Ok(())` even after `Disconnected` or repeated calls |
 | `Capabilities` | `caps` returns the `PlatformCaps` built from `Welcome`'s output dimensions and accepted `FormatSet` in canonical pixel-format order |
 | `Clock` | `now` reads the injected monotonic clock (or shared virtual clock) without advancing it during waits or port calls |
 | `ResourceProvider` | `resource` serves read-only bytes from the `BTreeMap<ResourceId, Vec<u8>>` table given at construction, or returns `PlatformError::NotFound` |
-| `SurfacePort` | `create_surface` supports `SurfaceRole::Main` (validating format against `caps` (`Unsupported`), `MAX_SURFACES` (`Exhausted`), and `MAX_BUFFER_BYTES` (`InvalidArgument`), allocating shared memory and wire `Buffer`, `Surface`, and `AppView` objects, and assigning a monotonic `SurfaceId` from `1`; if transport closure occurs on a reconnecting backend during creation, it runs `reconnect()` and retries once on the new epoch), and returns `PlatformError::Unsupported` without mutating state for `Popup`, `Dialog`, and `Overlay` until their protocol bindings attach. `destroy_surface` removes the surface, drops server-queued events for it, and for live surfaces destroys `AppView`/`Surface` and `Buffer` (or defers buffer destruction until `Buffer.Released` if still in flight, reconnecting and cleaning up locally if transport closes mid-destroy); for surfaces invalidated by a server reconnect (`SurfaceLost`), `destroy_surface` reclaims local metadata with zero wire frames once and returns `StaleHandle` if repeated |
+| `SurfacePort` | `create_surface` supports `SurfaceRole::Main`, `SurfaceRole::Popup` (on `Session` v2+, validating parent liveness and anchor bounds within the parent buffer and wiring `Popup`), `SurfaceRole::Dialog` (on `Session` v2+, rejecting `Overlay` or popup parents and wiring `AppView` v2 with automatic `AppView.AckConfigure`), and `SurfaceRole::Overlay` on privileged shell sessions whose `Welcome` advertises `ShellManager` v2 (binding `ShellManager` v2 and creating a `ShellSurface` v2 `Overlay` with `SetPlacementV2(ShellLayer::Overlay)` at `(0, 0)`, retrying once at bottom `y = output_height - height` when `InvalidArgument` is returned for a top reserved trusted strip and `retry_y > 0`, and destroying all allocated wire objects while returning `Err` if placement still fails; non-shell v2 application sessions receive `PlatformError::Backend` without closing the session, while v1 peers or v2 sessions offering only `ShellManager` v1 receive `PlatformError::Unsupported`). If transport closure occurs on a reconnecting backend during creation, it runs `reconnect()` and retries once on the new epoch (re-validating format, limits, and parent liveness). `destroy_surface` removes the surface, drops backend-queued events for it, destroys its wire role/`Surface`/`Buffer` (deferring busy buffers until `Buffer.Released` and reconnecting/cleaning up locally if transport closes mid-destroy), and queues `PlatformEvent::SurfaceClosed` for any live descendant popups along popup-only parent links; for surfaces invalidated by a server reconnect (`SurfaceLost`), `destroy_surface` reclaims local metadata with zero wire frames once and returns `StaleHandle` if repeated |
 | `Presenter` | `buffer` lends mutable access directly to the surface's shared-memory buffer while not in flight (`Busy` otherwise, including for surfaces lost mid-round before `destroy_surface` — single-surface rounds do not re-enter `buffer` after a mid-round `present` reconnect, whereas multi-surface callers drawing another lost surface in that round receive `Busy`); `present` checks `MAX_RECTS_PER_PRESENT` (`Exhausted`) and rectangle bounds (`InvalidArgument`), binds a fresh per-commit `PresentationFeedback` object when the server advertises it, sends `Surface.Commit` (propagating the latest active input `trace: u64` when present), and holds the buffer `Busy` until `wait` delivers `PlatformEvent::Released`; `request_frame` binds a persistent per-surface `FrameCredit` mirror on v2+ servers and sends `Surface.RequestFrame` (returning `PlatformError::Unsupported` cleanly on v1 peers that do not advertise `FrameCredit`). If transport closure occurs on a reconnecting backend during `present` or `request_frame`, `DisplayBackend` runs `reconnect()`, queues `PlatformEvent::SurfaceLost` for the next `wait()`, and returns `Ok(())`; until `destroy_surface` reclaims the lost `SurfaceId`, `present`, `request_frame`, and `AccessibilitySink::update` treat it as inert (`Ok(())`, zero wire frames) so the current round finishes cleanly |
 | `ClipboardPort` | `set_clipboard` and `get_clipboard` check shutdown/fault injection and return `PlatformError::Unsupported` without mutating state until the protocol clipboard bridge attaches |
-| `EventSource` | `wait` drains and translates wire `Configure`, `Buffer.Released`, `FrameCredit.Grant` (`PlatformEvent::Frame` carrying `FrameHint`), `PresentationFeedback.Presented` / `Discarded` (`PlatformEvent::PresentationFeedback`), `Keyboard.Enter`, `Keyboard.Leave`, and `Keyboard.Key` events (carrying server `Epoch` and `FocusGen` as `Stamp`), caps each wait at `MAX_EVENTS_PER_WAIT`, and on `Session.Lost` or transport closure runs `reconnect()` when a connector is attached (queuing `PlatformEvent::SurfaceLost` for each live surface) or returns `PlatformError::Disconnected` when reconnect is unconfigured or exhausted |
+| `EventSource` | `wait` drains and translates wire `AppView.Configure` (v1/v2, automatically acknowledging v2 configure serials), `Popup.Configure`, `Popup.Dismissed` (`PlatformEvent::SurfaceClosed`), `ShellSurface.Configure` (for privileged shell `Overlay` surfaces), `Buffer.Released`, `FrameCredit.Grant` (`PlatformEvent::Frame` carrying `FrameHint`), `PresentationFeedback.Presented` / `Discarded` (`PlatformEvent::PresentationFeedback`), `Keyboard.Enter`, `Keyboard.Leave`, and `Keyboard.Key` events (carrying server `Epoch` and `FocusGen` as `Stamp`), caps each wait at `MAX_EVENTS_PER_WAIT`, and on `Session.Lost` or transport closure runs `reconnect()` when a connector is attached (queuing `PlatformEvent::SurfaceLost` for each live surface) or returns `PlatformError::Disconnected` when reconnect is unconfigured or exhausted |
 | `AccessibilitySink` | `update` validates and applies AccessKit `TreeUpdate`s to each surface's local `AccessibilityTree`, enforcing the whole-first-update (`InvalidArgument`) and `MAX_A11Y_NODES` (`Exhausted`) contracts |
 | `PlatformTestHooks` (`test-hooks`) | Implements `inject` (`MAX_INJECTED`), `advance_to`, `read_back` (snapshot of the last presented buffer and damage rectangles), `inject_fault` (one-shot per `FaultPort`, including `RequestFrame`, `SetClipboard`, and `GetClipboard`, returning `Busy` if already armed), and `a11y_tree` |
 
@@ -98,12 +98,13 @@ wire-protocol peer over `ChannelServerEnd`
 that decodes every `kosmo-proto` request, reads client memory snapshots, and
 encodes `Welcome`, `Reply`, `AppViewConfigure`, and `BufferReleased` frames.
 
-All 21 supported platform conformance requirements (`1..=18`, `23`, `24` and
-`26`, including frame-request pacing and presentation feedback) pass via
+All 23 supported platform conformance requirements (`1..=18`, `21..=24` and
+`26`, including frame-request pacing, presentation feedback, auxiliary surface
+roles, and `SurfaceClosed` delivery/cleanup) pass via
 `kosmo_testkit::conformance::check_with_support` and
 `conformance::run_subset_with_support` under `DISPLAY_SUPPORT` (`overlay_role:
-false`, `request_frame: true`, `clipboard: false`), and all 21 single-defect
-negative wrappers (`defect_01`–`18`, `23`, `24`, `26`) fail their target
+true`, `request_frame: true`, `clipboard: false`), and all 23 single-defect
+negative wrappers (`defect_01`–`18`, `21`–`24`, `26`) fail their target
 requirement alone — matching `kosmo-backend-headless`.
 
 ### Unsupported-extension placeholders
@@ -113,11 +114,11 @@ requirement alone — matching `kosmo-backend-headless`.
 that every remaining platform extension whose server protocol bridge is not yet
 attached returns `PlatformError::Unsupported` cleanly without mutating live
 surfaces or session state: `ClipboardPort::set_clipboard`,
-`ClipboardPort::get_clipboard`, `SurfaceRole::Popup`, `SurfaceRole::Dialog`,
-`SurfaceRole::Overlay`, and dynamic output-capability updates (plus v1-peer
-fallback where `Presenter::request_frame` returns `PlatformError::Unsupported`
-when the server does not advertise `FrameCredit`). Each remaining entry is
-tracked to be replaced incrementally as its server protocol slice lands.
+`ClipboardPort::get_clipboard`, and dynamic output-capability updates (plus
+v1-peer fallback where `Presenter::request_frame` returns
+`PlatformError::Unsupported` when the server does not advertise `FrameCredit`).
+Each remaining entry is tracked to be replaced incrementally as its server
+protocol slice lands.
 
 ### Cross-process step-mode tests
 
@@ -160,6 +161,23 @@ traits:
    `present`, `update`, and `buffer` (`Busy`, zero wire frames), preserves the
    undelivered `SurfaceLost` across a second server kill before `wait()` with
    the newest epoch, and retries `create_surface` cleanly after another kill.
+7. **v2 `Popup`, `Dialog`, privileged `Overlay`, and hard-killed shell survival (`db07_v2_popup_dialog_shell_overlay_and_shell_kill_survival`):**
+   spawns `kosmo-server-headless --v2`, verifies an unprivileged application
+   session requesting `SurfaceRole::Overlay` receives `PlatformError::Backend`
+   without breaking the session, presents `Main`, task-modal `Dialog` (proving
+   visible scanout change and automatic `AppView.AckConfigure`), and `Popup`
+   end to end, connects a privileged shell session over `<sock>.shell`
+   presenting `SurfaceRole::Overlay` via `ShellSurface` v2, hard-kills the
+   shell without graceful teardown, and verifies byte-identical restoration of
+   the surviving application's scanout, subsequent buffer commits, and keyboard
+   input delivery specifically to the surviving `Dialog`.
+8. **Trusted-bar shell `Overlay` bottom fallback and oversized rejection (`db08_trusted_bar_shell_overlay_fallback_and_oversized_rejection`):**
+   spawns `kosmo-server-headless --v2 --trusted-bar 24`, verifies a fitting
+   shell `Overlay` falls back cleanly to the bottom strip with zero intrusion
+   into the top 24 trusted-bar rows (`CMD_READ_BACK_STRIP`), while oversized
+   overlays (both encroaching on retry and full-height) fail with
+   `PlatformError::InvalidArgument`, reclaim all wire objects and buffers, and
+   leave the shell session healthy.
 
 ## Limits
 
