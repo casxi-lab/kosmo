@@ -20,13 +20,14 @@
 //! the buffer in 16 bytes, its width, height, stride and format code 1 as
 //! little-endian `u32`s, followed by the bytes of the buffer.
 
-use kosmo_platform::PixelSize;
+use kosmo_platform::{PixelSize, Stamp};
 use kosmo_render::{Command, ImageStore, ListBuilder, Rasterizer, RenderTarget, VelloRasterizer};
 use kosmo_text::FontSet;
-use kosmo_types::{BufferDesc, Fx, MonoTime, PixelFormat, Point, Rect, Size};
+use kosmo_types::{BufferDesc, Epoch, FocusGen, Fx, MonoTime, PixelFormat, Point, Rect, Size};
 use kosmo_ui::{
-    App, ColorToken, Column, Control, DrawContext, Font, FontSize, Input, Key, Kind, LayoutInput,
-    LayoutTree, Message, Node, Out, Row, RowAlign, Runtime, Space, SurfaceId, Text, Tokens, View,
+    App, ColorToken, Column, Control, DrawContext, Event, Font, FontSize, Input, Key, Kind,
+    LayoutInput, LayoutTree, Message, Node, Out, Row, RowAlign, Runtime, Space, SurfaceId, Text,
+    Tokens, View,
 };
 
 use super::layout::{Checked, NoJobs, failed};
@@ -48,6 +49,9 @@ pub const DOUBLE_TREE: &str = "layout-tokens-double";
 
 /// The name of the double font-tier pixel golden of the scene.
 pub const DOUBLE_PIXELS: &str = "tokens-double";
+
+/// The name of the `SurfaceLost` full-frame rebuild pixel golden.
+pub const SURFACE_LOST_REBUILD: &str = "surface-lost-rebuild";
 
 /// The width of the surface, in pixels.
 pub const WIDTH: u32 = 240;
@@ -251,6 +255,117 @@ pub fn scene_sized(
         )
         .map_err(failed)?;
     Ok((laid, encode(target.desc(), target.bytes())))
+}
+
+/// Renders the token scene on surface `1` (epoch `1`), delivers
+/// `Event::SurfaceLost` transitioning to epoch `2` (invoking
+/// `Runtime::forget_surface`), and triggers a full-frame redraw on rebuilt
+/// surface `2` with the unchanged view model. Returns `(pre_bytes, post_bytes)`.
+pub fn surface_lost_rebuild_scene(
+    tokens: Tokens,
+    fonts: &mut FontSet,
+) -> Checked<(Vec<u8>, Vec<u8>)> {
+    let mut app = Scene;
+    let mut runtime = Runtime::new();
+    let size = PixelSize::new(WIDTH, HEIGHT).ok_or("no surface size")?;
+    let s1 = SurfaceId::new(1);
+    let s2 = SurfaceId::new(2);
+
+    let rasterize_frame =
+        |frame: &kosmo_render::DisplayList, fonts: &mut FontSet| -> Checked<Vec<u8>> {
+            let canvas = Rect::new(
+                Point::default(),
+                Size::new(in_units(WIDTH)?, in_units(HEIGHT)?).ok_or("no canvas size")?,
+            );
+            let mut list = ListBuilder::new();
+            list.push(Command::FillRect {
+                rect: canvas,
+                color: tokens.color(ColorToken::Background),
+            })
+            .map_err(failed)?;
+            for command in frame.commands() {
+                list.push(command.clone()).map_err(failed)?;
+            }
+            let list = list.finish().map_err(failed)?;
+            let mut rasterizer = VelloRasterizer::new();
+            fonts.prepare(&list, &mut rasterizer).map_err(failed)?;
+            let desc = BufferDesc::new(WIDTH, HEIGHT, WIDTH * 4, PixelFormat::Rgba8Premul)
+                .map_err(failed)?;
+            let mut target = RenderTarget::new(desc).ok_or("no canvas")?;
+            let whole = target.whole();
+            rasterizer
+                .render(
+                    &list,
+                    &whole,
+                    fonts.glyphs(),
+                    &ImageStore::EMPTY,
+                    &mut target,
+                )
+                .map_err(failed)?;
+            Ok(encode(target.desc(), target.bytes()))
+        };
+
+    // Round 1: pre-restart initial full frame on surface 1 (epoch 1).
+    let mut r1_in = Input::new(MonoTime::ZERO);
+    r1_in.events.push(Event::FocusIn {
+        surface: s1,
+        stamp: Stamp::new(Epoch::new(1), FocusGen::new(1)),
+    });
+    let r1_out = runtime
+        .round(&mut app, r1_in)
+        .finish_with(&app, LayoutInput::new(fonts, 0, tokens).surface(s1, size));
+    let [(_, pre_frame, _)] = r1_out.frames.as_slice() else {
+        return Err(format!(
+            "pre-restart round did not produce one frame: {:?}",
+            r1_out.record.lines()
+        ));
+    };
+    let pre_bytes = rasterize_frame(pre_frame, fonts)?;
+
+    // Round 2: SurfaceLost forgets surface 1 under epoch 2 without mutating app state.
+    let mut r2_in = Input::new(MonoTime::from_nanos(1));
+    r2_in.events.push(Event::SurfaceLost {
+        surface: s1,
+        new_epoch: Epoch::new(2),
+    });
+    let r2_out = runtime.round(&mut app, r2_in).finish(&app);
+    if !r2_out
+        .record
+        .lines()
+        .iter()
+        .any(|line| line == "surface-lost surface 1 epoch 2")
+    {
+        return Err(format!(
+            "SurfaceLost was not recorded: {:?}",
+            r2_out.record.lines()
+        ));
+    }
+
+    // Round 3: rebuilt surface 2 receives FocusIn (epoch 2) and redraws full frame.
+    let mut r3_in = Input::new(MonoTime::from_nanos(2));
+    r3_in.events.push(Event::FocusIn {
+        surface: s2,
+        stamp: Stamp::new(Epoch::new(2), FocusGen::new(1)),
+    });
+    let r3_out = runtime
+        .round(&mut app, r3_in)
+        .finish_with(&app, LayoutInput::new(fonts, 0, tokens).surface(s2, size));
+    let [(drawn_sid, post_frame, post_damage)] = r3_out.frames.as_slice() else {
+        return Err(format!(
+            "post-rebuild round did not produce one frame: {:?}",
+            r3_out.record.lines()
+        ));
+    };
+    let whole = kosmo_types::DamageRect::new(0, 0, size.width(), size.height())
+        .ok_or_else(|| "invalid whole-surface damage rect".to_owned())?;
+    if *drawn_sid != s2 || post_damage.rects() != [whole] {
+        return Err(format!(
+            "rebuilt surface {drawn_sid:?} must redraw whole surface ({whole:?}), got {:?}",
+            post_damage.rects()
+        ));
+    }
+    let post_bytes = rasterize_frame(post_frame, fonts)?;
+    Ok((pre_bytes, post_bytes))
 }
 
 /// `pixels` as an `Fx`.

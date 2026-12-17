@@ -41,6 +41,7 @@ struct Fake {
     updates: Vec<(SurfaceId, TreeUpdate)>,
     refuse_updates: bool,
     refuse_surface: Option<SurfaceId>,
+    next_surface_id: Option<u32>,
     create_surface_error: Option<PlatformError>,
 }
 
@@ -65,6 +66,7 @@ impl Fake {
             updates: Vec::new(),
             refuse_updates: false,
             refuse_surface: None,
+            next_surface_id: None,
             create_surface_error: None,
         }
     }
@@ -108,6 +110,12 @@ impl SurfacePort for Fake {
         self.log("create_surface".to_string());
         if let Some(error) = self.create_surface_error {
             return Err(error);
+        }
+        if let Some(next) = self.next_surface_id.as_mut() {
+            let id = SurfaceId::new(*next);
+            *next = next.saturating_add(1);
+            self.in_flight = false;
+            return Ok(id);
         }
         Ok(SURFACE)
     }
@@ -1714,4 +1722,66 @@ fn surface_closed_routes_through_round_clears_focus_and_forces_whole_redraw() {
             .iter()
             .any(|(s, u)| *s == popup && u.tree.is_some())
     );
+}
+
+#[test]
+fn run_rebuilds_main_surface_on_surface_lost_and_redraws_whole_frame() {
+    let log = Log::default();
+    let mut fake = Fake::new(&log, 64, 8, PixelFormat::Rgba8Premul);
+    fake.next_surface_id = Some(1);
+    let size = PixelSize::new(64, 8).unwrap();
+    let s1 = SurfaceId::new(1);
+    let s2 = SurfaceId::new(2);
+
+    fake.batches.push_back(vec![
+        PlatformEvent::Configure { surface: s1, size },
+        PlatformEvent::FocusIn {
+            surface: s1,
+            stamp: stamp(1, 1),
+        },
+    ]);
+    fake.batches.push_back(vec![PlatformEvent::SurfaceLost {
+        surface: s1,
+        new_epoch: kosmo_types::Epoch::new(2),
+    }]);
+    fake.batches.push_back(vec![
+        PlatformEvent::Configure { surface: s2, size },
+        PlatformEvent::FocusIn {
+            surface: s2,
+            stamp: stamp(2, 1),
+        },
+    ]);
+    fake.disconnect = true;
+
+    let req = SurfaceRequest {
+        role: SurfaceRole::Main,
+        size,
+        format: PixelFormat::Rgba8Premul,
+    };
+    let status = run(&mut fake, Labels, TestPort::default(), req);
+    assert_eq!(status.reason, ExitReason::Disconnected);
+    assert_eq!(status.shutdown, Ok(()));
+
+    let calls = log.take();
+    let create_count = calls
+        .iter()
+        .filter(|c| c.as_str() == "create_surface")
+        .count();
+    assert_eq!(
+        create_count, 2,
+        "run must recreate main surface after SurfaceLost: {calls:?}"
+    );
+    let d1 = calls
+        .iter()
+        .position(|c| c == "destroy_surface 1")
+        .expect("old lost surface destroyed");
+    let p2 = calls
+        .iter()
+        .position(|c| c.starts_with("present 2 "))
+        .expect("rebuilt surface 2 presented");
+    let d2 = calls
+        .iter()
+        .position(|c| c == "destroy_surface 2")
+        .expect("rebuilt surface 2 destroyed on exit");
+    assert!(d1 < p2 && p2 < d2, "unexpected rebuild order: {calls:?}");
 }

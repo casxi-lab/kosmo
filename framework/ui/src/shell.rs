@@ -14,7 +14,7 @@ use kosmo_render::{
     VelloRasterizer, WorkCount,
 };
 use kosmo_text::{FontSet, FontSetError, GlyphError, MONO_FILE, SANS_FILE};
-use kosmo_types::{BufferDesc, ConvertError, Damage, MonoTime, PixelFormat};
+use kosmo_types::{BufferDesc, ConvertError, Damage, Epoch, MonoTime, PixelFormat};
 
 use crate::app::App;
 use crate::focus::Event;
@@ -93,6 +93,8 @@ pub struct RoundEnd {
     pub wait: WaitEnd,
     /// The output of the round's second step.
     pub output: Output,
+    /// Surfaces lost during this round together with the server's new display epoch.
+    pub lost_surfaces: Vec<(SurfaceId, Epoch)>,
 }
 
 /// Why the shell stopped.
@@ -371,6 +373,7 @@ impl<A: App> Shell<A> {
         let mut input = Input::new(time);
         input.unfinished_jobs = self.port.take_reports(&mut input.reports);
         input.receipts = std::mem::take(&mut self.receipts);
+        let mut lost_surfaces = Vec::new();
         for event in events {
             match event {
                 PlatformEvent::Key {
@@ -413,6 +416,7 @@ impl<A: App> Shell<A> {
                 PlatformEvent::SurfaceLost { surface, new_epoch } => {
                     self.surfaces.remove(&surface);
                     self.frame_clock.remove_surface(surface);
+                    lost_surfaces.push((surface, new_epoch));
                     input.events.push(Event::SurfaceLost { surface, new_epoch });
                 }
                 PlatformEvent::SurfaceClosed { surface } => {
@@ -506,7 +510,11 @@ impl<A: App> Shell<A> {
         };
         deliver_res?;
         sched_res?;
-        Ok(RoundEnd { wait, output })
+        Ok(RoundEnd {
+            wait,
+            output,
+            lost_surfaces,
+        })
     }
 
     /// Issues coalesced `Presenter::request_frame` calls for every paced surface
@@ -829,7 +837,7 @@ pub fn run<P: Platform, A: App>(
     port: A::Port,
     main: SurfaceRequest,
 ) -> ExitStatus {
-    let surface = match platform.create_surface(main) {
+    let mut surface = match platform.create_surface(main) {
         Ok(surface) => surface,
         Err(PlatformError::Disconnected) => {
             return ExitStatus {
@@ -848,7 +856,22 @@ pub fn run<P: Platform, A: App>(
     let reason = loop {
         let deadline = shell.next_deadline();
         match shell.run_round(platform, deadline) {
-            Ok(_) => {}
+            Ok(end) => {
+                if end.lost_surfaces.iter().any(|&(lost, _)| lost == surface) {
+                    let _ = platform.destroy_surface(surface);
+                    match platform.create_surface(main) {
+                        Ok(rebuilt) => {
+                            surface = rebuilt;
+                        }
+                        Err(PlatformError::Disconnected) => {
+                            break ExitReason::Disconnected;
+                        }
+                        Err(error) => {
+                            break ExitReason::Failed(ShellError::Platform(error));
+                        }
+                    }
+                }
+            }
             Err(ShellError::Platform(PlatformError::Disconnected)) => {
                 break ExitReason::Disconnected;
             }

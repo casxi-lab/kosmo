@@ -788,8 +788,11 @@ fonts again. Then each round:
    that the next round draws them again.
 
 `run_round` returns a `RoundEnd` with how the wait ended, `WaitEnd::Events`,
-`Deadline` or `Idle`, and the round's `Output`, whose `frames` are those
-that the round drew, presented or waiting. `Shell::next_deadline` is the
+`Deadline` or `Idle`, the round's `Output`, whose `frames` are those
+that the round drew, presented or waiting, and `lost_surfaces`, the list of
+`(SurfaceId, Epoch)` pairs invalidated by `PlatformEvent::SurfaceLost` during
+the round so drivers can destroy, recreate, and redraw lost surfaces.
+`Shell::next_deadline` is the
 deadline for the next wait: the round's time while receipts wait,
 `Shell::has_receipts`, so that the wait does not block, and otherwise the
 round's `next_deadline`; before the first round it is 0, so the first round

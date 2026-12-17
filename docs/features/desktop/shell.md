@@ -26,8 +26,10 @@ rendering, text, and controls pipeline:
 - [`ShellClient<T: ClientTransport>`](../../../desktop/shell/src/runtime.rs)
   connects over any `ClientTransport` (`connect` at `y = 0`, or
   `connect_with_top_offset` directly below a server-reserved
-  [trusted presentation](../display/trusted-presentation.md) strip), verifies
-  that `Session.Welcome` advertises `ShellManager` (`0x0100`) — returning
+  [trusted presentation](../display/trusted-presentation.md) strip), negotiates
+  `Session` v2 so the server can deliver reserved `Session.Lost` notifications
+  over the privileged shell connection, verifies that `Session.Welcome`
+  advertises `ShellManager` (`0x0100`) — returning
   `ShellError::ExtensionUnavailable` on unprivileged sessions — binds
   `ShellManager`, creates a `Surface` and a `ShellSurface` (`0x0101`) with role
   `ShellSurfaceRole::StatusBar`, and places it on `ShellLayer::Shell` in the
@@ -243,6 +245,43 @@ requiring zero changes to `display/` or `kosmo-wm`):
   composited status-bar pixels while preserving the calculator's focus `Stamp`,
   `focus_gen`, and subsequent `CMD_INJECT_INPUT` key routing.
 
+## Display-server crash recovery
+
+[`ShellClient::reconnect`](../../../desktop/shell/src/runtime.rs) recovers the
+privileged shell session after a display-server crash and respawn using
+`kosmo-client`'s `ReconnectLoop`:
+
+- Reconnects over the privileged shell endpoint with a strictly newer server
+  `Welcome.epoch`, carrying forward a non-regressing `next_id`, returning
+  `ShellError::ExtensionUnavailable` if the restarted endpoint omits
+  `ShellManager`, re-binding `ShellManager`, recreating the status-bar
+  `Surface` and `ShellSurface`, restoring placement at the preserved `bar_y`
+  offset (for example `y = 24` directly below the server-reserved trusted
+  strip), allocating a fresh two-buffer `Rgba8Premul` pool (unmapping the
+  previous epoch's SHM pool), and immediately rendering and committing the
+  status bar.
+- [`ShellState::on_server_reconnected`](../../../desktop/shell/src/model.rs)
+  preserves tracked application keys, `status_area`, `notifications`,
+  `panel_mode`, and dimensions while clearing stale previous-epoch `view_id`,
+  `session_id`, and `focus_gen` and returning non-`Exited` entries to
+  `Starting` until rebuilt views re-appear on the new epoch.
+- The cross-process scripted suite
+  [`desktop/kosmo/tests/reconnect_vm.rs`](../../../desktop/kosmo/tests/reconnect_vm.rs)
+  executes two scripts under `desktop/kosmo/tests/scripts/` twice each across
+  independent server process lineages against committed `.record` and `.pixels`
+  fixtures (`desktop/kosmo/tests/data/reconnect-*.{record,pixels}`):
+  1. `reconnect-calc-shell-recovery.script`: shell (`bar_y = 24`) plus two
+     calculators survive `SIGKILL` (epoch `1 -> 2`), verifying that the
+     server-owned reserved strip (`0..24`) restores fail-closed `StatusUnknown`
+     and then `StatusNormal` (matching the pure-state reference strip with zero
+     client connections and zero client pixels below `y = 24`) strictly before
+     any client reconnects, that the rebuilt full frame matches pre-kill pixels
+     byte for byte, and that menu switching and typing continue on epoch `2`.
+  2. `reconnect-mid-job-and-multi-kill.script`: shell plus a gated-job
+     calculator survive a mid-job `SIGKILL` (epoch `1 -> 2`), finish the
+     running job on epoch `2`, and survive a second `SIGKILL` (epoch `2 -> 3`)
+     with a byte-identical full-frame redraw.
+
 ## Call-relation probes and verification
 
 `kosmo-shell` defines a default-off feature
@@ -296,6 +335,7 @@ cargo test --locked --manifest-path desktop/Cargo.toml -p kosmo \
   --test shell_lifecycle_trusted \
   --test shell_status_notifications \
   --test trusted_presentation_vm \
+  --test reconnect_vm \
   --test desktop_call_relations
 ```
 

@@ -8,6 +8,7 @@
 
 #![forbid(unsafe_code)]
 
+use kosmo_proto::CLIENT_ID_MAX;
 use kosmo_proto::CLIENT_ID_MIN;
 use kosmo_types::{Epoch, MonoTime};
 
@@ -132,7 +133,7 @@ pub enum ReconnectAttemptError {
     NoAttemptsAllowed,
 }
 
-/// Terminal error returned when [`ReconnectLoop::reconnect`] gives up.
+/// Terminal error returned when [`ReconnectLoop::reconnect_from`] gives up.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReconnectError {
@@ -153,9 +154,16 @@ pub enum ReconnectError {
         /// Configured restart ceiling.
         max_restarts: u32,
     },
+    /// Client object identifier space (`CLIENT_ID_MIN..=CLIENT_ID_MAX`) is
+    /// exhausted; refusing further reconnects immediately without invoking the
+    /// connector factory or backoff wait.
+    IdSpaceExhausted {
+        /// Monotonic identifier watermark that exceeded `CLIENT_ID_MAX`.
+        next_id: u32,
+    },
 }
 
-/// Result returned when [`ReconnectLoop::reconnect`] establishes a fresh session
+/// Result returned when [`ReconnectLoop::reconnect_from`] establishes a fresh session
 /// on a strictly newer server epoch.
 pub struct ReconnectOutcome<T: ClientTransport> {
     /// Freshly connected [`ClientSession`] with reset `ObjectTable`, `queued_sent == 0`,
@@ -223,6 +231,12 @@ impl ReconnectLoop {
     /// Configured reconnect policy.
     pub const fn policy(&self) -> ReconnectPolicy {
         self.policy
+    }
+
+    /// Replaces the reconnect policy while preserving `current_epoch`,
+    /// `next_id` watermark, and cumulative `restart_count`.
+    pub fn set_policy(&mut self, policy: ReconnectPolicy) {
+        self.policy = policy;
     }
 
     /// Requested `Session` version carried into reconnect `Hello` handshakes.
@@ -307,6 +321,11 @@ impl ReconnectLoop {
             return Err(ReconnectError::RestartLimitExceeded {
                 restarts: self.restarts,
                 max_restarts: self.policy.max_restarts,
+            });
+        }
+        if self.next_id > CLIENT_ID_MAX {
+            return Err(ReconnectError::IdSpaceExhausted {
+                next_id: self.next_id,
             });
         }
         if self.policy.max_attempts == 0 {
@@ -922,11 +941,15 @@ mod tests {
             0,
             "exhausted min_next_id must fail before sending Session.Hello"
         );
-        let mut over_loop = ReconnectLoop::from_session(&s, policy);
+        let multi_attempt_policy = ReconnectPolicy::host_default();
+        let mut over_loop = ReconnectLoop::from_session(&s, multi_attempt_policy);
+        let mut connector_calls = 0_u32;
+        let mut wait_calls = 0_u32;
         let over_err = over_loop
             .reconnect_from(
                 &s,
                 || {
+                    connector_calls += 1;
                     let (t_next, _, _) = make_mock_transport(
                         ServerConfig::v0_v2(Epoch::new(7)),
                         SessionRole::APPLICATION,
@@ -935,17 +958,25 @@ mod tests {
                     Ok(t_next)
                 },
                 || MonoTime::from_nanos(clock.load(Ordering::Relaxed)),
-                |_| {},
+                |_| {
+                    wait_calls += 1;
+                },
             )
             .err()
             .expect("reconnect with exhausted next_id must fail");
         assert_eq!(
             over_err,
-            ReconnectError::AttemptsExhausted {
-                attempts: 1,
-                max_attempts: 1,
-                last_error: ReconnectAttemptError::Handshake(ClientError::InvalidState),
+            ReconnectError::IdSpaceExhausted {
+                next_id: s.next_id(),
             }
+        );
+        assert_eq!(
+            connector_calls, 0,
+            "exhausted next_id must not invoke connector even with multi-attempt policy"
+        );
+        assert_eq!(
+            wait_calls, 0,
+            "exhausted next_id must not invoke backoff wait"
         );
         assert_eq!(over_loop.restart_count(), 0);
     }

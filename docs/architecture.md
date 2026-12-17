@@ -1524,12 +1524,14 @@ it; their constructors and inherent methods are only for whoever builds them.
   have `#![forbid(unsafe_code)]` and are not pure core. `kosmo-testkit` reads
   script files and is a boundary crate for files.
 - `kosmo-backend-headless` implements all ten traits and passes all 26
-  conformance requirements (`1..=26`), while `kosmo-backend-display` passes 19
-  requirements (`1..=16`, `23`, `24` and `26`) and 19 single-defect wrappers
-  (`defect_01`–`16`, `23`, `24`, `26`) via `check_with_support` and
-  `run_subset_with_support` under `DISPLAY_SUPPORT` (all three capability flags
-  `false`), returning `PlatformError::Unsupported` without mutating state for
-  extensions whose server protocol bridge is not yet attached and tracking each
+  conformance requirements (`1..=26`), while `kosmo-backend-display` passes 21
+  requirements (`1..=18`, `23`, `24` and `26`, including `FrameCredit` pacing
+  and `PresentationFeedback`) and 21 single-defect wrappers
+  (`defect_01`–`18`, `23`, `24`, `26`) via `check_with_support` and
+  `run_subset_with_support` under `DISPLAY_SUPPORT` (`overlay_role: false`,
+  `request_frame: true`, `clipboard: false`), returning
+  `PlatformError::Unsupported` without mutating state for remaining extensions
+  whose server protocol bridge is not yet attached and tracking each
   placeholder until the corresponding vertical slice replaces it and the list
   reaches zero entries. Text input, lifecycle and memory pressure stay out of
   the 0.1 and 0.2 platform interface; adding a trait, a method or an event kind
@@ -1631,15 +1633,17 @@ Scripts hold input only:
   in-process channel.
 - It may depend on the provisional protocol crate and on `kosmo-client`, never
   on the server crates of `display/`.
-- Reconnection, frame events, clipboard, pop-ups, logical output updates,
-  lifecycle and a transport on krepi are not part of the first release.
-  `DisplayBackend` implements all ten traits of `kosmo-platform` and currently
-  returns `PlatformError::Unsupported` without mutating state for extensions
-  whose server protocol bridges (`FrameCredit`, `PresentationFeedback`,
-  `Clipboard`, `Popup`/`Dialog`/`Overlay` roles, dynamic `Output` updates and
-  `Session` reconnection) are wired incrementally in downstream slices. The
-  shell extension's events do not pass through this backend: `kosmo-client`
-  hands them to a receiver that the shell registers, as [shell
+- `DisplayBackend` implements all ten traits of `kosmo-platform`, wiring
+  `FrameCredit` pacing, `PresentationFeedback`, and automatic session
+  reconnection (`DisplayBackend::reconnect()`, `from_transport_with_reconnect`,
+  bounded `<= 400 ms` real-clock backoff in `connect()`, `SurfaceLost` emission
+  and 0-wire-frame `destroy_surface` cleanup, with the connector closure kept
+  outside the six-method `ClientTransport` trait). Remaining extensions whose
+  server protocol bridges are not yet attached (`Clipboard`,
+  `Popup`/`Dialog`/`Overlay` roles, and dynamic `Output` updates) return
+  `PlatformError::Unsupported` without mutating state until their vertical
+  slices land. The shell extension's events do not pass through this backend:
+  `kosmo-client` hands them to a dedicated shell event queue, as [shell
   extension](#shell-extension) describes.
 
 ### Accessibility
@@ -2255,17 +2259,19 @@ is an interface with a `u16` number:
 
 Release 0.2 adds six core interfaces compatibly in `kosmo-proto` (assigned once
 from 12 in order, with zero incompatible revisions to 0.1's `1..=6` wire format;
-wire codec, session validator, fuzz coverage, and loopback conformance checks
-are implemented, while live `kosmo-server` and `kosmo-client` runtime semantics
-remain planned):
+wire codec, session validator, fuzz coverage, and 36-requirement conformance
+checks are implemented, with live `kosmo-server` and `kosmo-client` runtime
+support wired for `Session.Lost` reconnection, `FrameCredit`,
+`PresentationFeedback`, and v2 `trace`, while live runtime handling for
+`Popup`, `Clipboard`, and `Output` remains planned):
 
 | Number | Object | Status (0.2) | What it is |
 | --- | --- | --- | --- |
 | 12 | Popup | v0 (provisional; runtime planned) | Anchored transient pop-up role bound to a parent surface |
 | 13 | Clipboard | v0 (provisional; runtime planned) | Single-object eager immutable snapshot clipboard (no delayed-pull `DataSource`/`DataOffer` pair) |
 | 14 | Output | v0 (provisional; runtime planned) | Logical output geometry and mode notifications (exposes no hardware DRM/HVS details) |
-| 15 | FrameCredit | v0 (provisional; runtime planned) | Per-surface frame pacing credit object |
-| 16 | PresentationFeedback | v0 (provisional; runtime planned) | Per-commit one-shot presentation outcome object |
+| 15 | FrameCredit | v0 (provisional) | Per-surface frame pacing credit object |
+| 16 | PresentationFeedback | v0 (provisional) | Per-commit one-shot presentation outcome object |
 | 17 | Capture | reserved | Reserved capture slot: never listed in `Welcome` in 0.2, `Session.Bind(17)` always replies `Unsupported` while keeping the session alive, and release builds keep zero grantable capture roles and zero real capture entrypoints (real capture comes in 0.8) |
 
 - Numbers 7 to 11 are reserved for `EmbeddedView`, `Pointer`, `Touch`,
@@ -2334,21 +2340,23 @@ may use the reserved part of the event queue.
 | Keyboard | `Overflow` | Server to client | Event, reserved | None |
 | Keyboard | `Destroy` | Client to server | Queued | None |
 
-Compatible 0.2 wire additions (implemented in `kosmo-proto` and verified by
-loopback conformance in `kosmo-proto-conformance`, with live server/client
-runtime handling remaining planned; zero incompatible revisions:
-`PROTOCOL_MAJOR` stays 0, every v1 message above, all 15 wire error codes,
-`Session` v1 `MAX_FRAME = 512` and `Keyboard` v1 `MAX_KEYBOARD_V1_NAMED_KEY = 9`
-stay byte-for-byte unchanged so a 0.1 peer negotiates the 0.1 session shape;
-`kosmo-proto` stays provisional with zero external dependencies, unchanged
-bounded-decoding and fuzz limits, and bounded inline message sizes
-`Request <= 5_120` bytes and `Event <= 4_352` bytes):
+Compatible 0.2 wire additions (implemented in `kosmo-proto` and verified by the
+36-requirement conformance suite in `kosmo-proto-conformance`, with live
+server/client runtime wired for `Session.Lost`, `FrameCredit`,
+`PresentationFeedback`, and v2 `trace`, while live runtime handling for
+`Popup`, `Clipboard`, `Output`, and `CreateDialog` remains planned; zero
+incompatible revisions: `PROTOCOL_MAJOR` stays 0, every v1 message above, all
+15 wire error codes, `Session` v1 `MAX_FRAME = 512` and `Keyboard` v1
+`MAX_KEYBOARD_V1_NAMED_KEY = 9` stay byte-for-byte unchanged so a 0.1 peer
+negotiates the 0.1 session shape; `kosmo-proto` stays provisional with zero
+external dependencies, unchanged bounded-decoding and fuzz limits, and bounded
+inline message sizes `Request <= 5_120` bytes and `Event <= 4_352` bytes):
 
 | Object | Version / status | Message | Direction | Path | Arguments / wire behavior |
 | --- | --- | --- | --- | --- | --- |
 | Session | v2 | `CreatePopup` | Client to server | Call | `new_id`, `version`, `surface`, `parent`, anchor rect and size |
 | Session | v2 | `CreateDialog` | Client to server | Call | Creates `AppView` v2 (`version >= 2`) with `Dialog` role parameters (`parent`, `modal`) |
-| Session | v2 | `Lost` | Server to client | Event, reserved | `epoch: u64` (`!= 0`); signals session loss/reconnection epoch (the server compares `epoch` by equality only, never `+1`); `Session` v2 also raises `MAX_FRAME_V2 = 8_192` bytes |
+| Session | v2 | `Lost` | Server to client | Event, reserved | `epoch: u64` (`!= 0`, matching the session's `Welcome.epoch`); enqueued at most once per open `Session` v2+ session to signal session loss before reconnecting to a strictly newer server epoch (the server compares `epoch` by equality only, never `+1`); `Session` v2 also raises `MAX_FRAME_V2 = 8_192` bytes |
 | Surface | v2 | `Commit` v2 | Client to server | Queued | Appends `trace: u64` to v1 arguments (`Surface` v1 omits `trace`) |
 | Surface | v2 | `RequestFrame` / `RequestFeedback` | Client to server | Call | Creates `FrameCredit` (`15`) or one-shot `PresentationFeedback` (`16`) on a roled `Surface` v2 |
 | AppView | v2 | `Configure` v2 | Server to client | Event | Appends `serial` to `width`, `height` (20-byte frame) |
@@ -3068,9 +3076,16 @@ The epoch identifies an instance of the display server:
 3. It is not the epoch of a device service, which changes when the device's
    holder changes; the server keeps its own epoch when a device service instance
    changes.
-4. The first release has no reconnection, so a client sees one epoch in a
-   session. `kosmo-client` drops events of another epoch; reconnection to a new
-   epoch comes later.
+4. Reconnection across a server restart pairs `Session.Lost(Welcome.epoch)` (at
+   most once per open `Session` v2+ session) or transport closure with
+   `kosmo-client`'s `ReconnectLoop` (outside the six-method `ClientTransport`
+   trait): clients require `new_epoch > prev_epoch`, reset session object and
+   sequence state while carrying forward a non-regressing `next_id` so
+   old-epoch handles fail locally with `InvalidState` (and `UnknownObject` on
+   the wire), drop stale-epoch keyboard events, and emit
+   `PlatformEvent::SurfaceLost` so applications and the shell rebuild surfaces
+   and redraw full frames on the new epoch. On restart, the server's reserved
+   trusted strip restores before any client connects or commits.
 
 The focus generation:
 
@@ -3667,7 +3682,9 @@ does is krepi's rule.
    neither implements nor calls the minimal recovery client and prepares no
    bitmaps for it; its bitmaps are prepared in the panel's native orientation.
 6. The holder of the input device services does not change during a handover.
-   Restarting the server and reconnecting clients come later.
+   Display-server restarts and client reconnection are separate from device
+   handover and advance the server epoch via `Session.Lost` and
+   [`ReconnectLoop`](features/display/client.md#reconnection).
 
 #### Input device port
 
@@ -4602,7 +4619,7 @@ A component is a unit with its own role, contract and level.
 | SDK facade (re-exports only, with the features `call-probes` and `test-hooks` for tests) | `kosmo-sdk` | Facade | A0 | [The SDK facade](features/desktop/line-mode-terminal.md#the-sdk-facade); the example of the crate documentation in `framework/sdk/src/lib.rs`, the layout and deps steps of `cargo xtask check`, the probe pass of the framework, which builds it with its call probes, and the probe pass of `desktop/`, whose tests of the calculator, its test of call relations among them, use both features, and review for holding only re-exports |
 | Shared types (geometry and the 26.6 fixed-point type, logical time, focus generation and epoch, event records, pixel formats, buffer descriptions and their conversion, damage regions) | `kosmo-types` | Shared types | A0 | [Rendering](features/framework/rendering.md#pixel-formats-buffers-and-damage-regions) for pixel formats, buffer descriptions, conversion and damage regions, and [Framework runtime](features/framework/runtime.md) for the other types; tests in `display/types/src/` and `display/types/tests/` |
 | Framework runtime (control tree and passes, event loop and clock, frame clock and animation scheduling, effects and the execution port, result slot, timers, dispatch, focus checks and key bindings) | `kosmo-ui` | Framework core | A0 | [Framework runtime](features/framework/runtime.md); tests in `framework/ui/src/`, `framework/ui/tests/`, `framework/sdk/tests/client_frame_scheduling.rs`, and, for the shell on the headless backend, `framework/backend-headless/tests/shell.rs` |
-| Layout (rows, columns, grids, flex, fixed-height, bands, frames and scrolling; hit testing; appearance design tokens and WCAG 2.2 contrast) | `kosmo-ui` | Framework core | A0 | [Layout](features/framework/layout.md); tests in `framework/ui/src/layout/`, `framework/ui/src/tokens.rs`, `framework/ui/src/app.rs`, `framework/ui/src/hit/`, `framework/ui/src/paint/`, `framework/ui/src/round/tests/layout.rs`, `framework/ui/tests/golden.rs` (27 goldens) and `framework/ui/tests/scroll.rs` |
+| Layout (rows, columns, grids, flex, fixed-height, bands, frames and scrolling; hit testing; appearance design tokens and WCAG 2.2 contrast) | `kosmo-ui` | Framework core | A0 | [Layout](features/framework/layout.md); tests in `framework/ui/src/layout/`, `framework/ui/src/tokens.rs`, `framework/ui/src/app.rs`, `framework/ui/src/hit/`, `framework/ui/src/paint/`, `framework/ui/src/round/tests/layout.rs`, `framework/ui/tests/golden.rs` (28 goldens, including `surface-lost-rebuild.px`) and `framework/ui/tests/scroll.rs` |
 | Static localization (compiled-in `.msg` catalogs, completeness validation, `qps-ploc` pseudo-localization, 5-key `LocaleData`, math non-localization) | `kosmo-ui` | Framework core | A0 | [Static localization](features/framework/localization.md); unit tests in `framework/ui/src/l10n.rs` and responsive pseudo-localized layout test in `framework/controls/tests/matrix.rs` |
 | Accessibility tree (AccessKit nodes and tree updates) and test queries | `kosmo-ui`, `kosmo-testkit` | Framework core | A0 | [Accessibility](features/framework/accessibility.md); tests in `framework/ui/src/access/` and `framework/ui/src/shell/tests.rs`, the unit test and the example of `find` in `framework/testkit/src/query.rs` and, on the headless backend, `framework/backend-headless/tests/accessibility.rs` |
 | Rendering (renderer interface, display lists, rasterization with vello_cpu, per-pixel reference implementation, wrapper of transcendental functions) | `kosmo-render` | Presentation | A0 | [Rendering](features/framework/rendering.md); tests in `framework/render/src/` and `framework/render/tests/` |
@@ -4612,8 +4629,8 @@ A component is a unit with its own role, contract and level.
 | Test support (script runner with checkpoint records, clock control, call probes, pixel digests) | `kosmo-testkit` | Tool | A0 | [Platform interface](features/framework/platform-interface.md) for the script runner, pixel digests and call probes, and [call probes](../CONTRIBUTING.md#call-probes) for their rules; tests in `framework/testkit/src/`, `framework/testkit/tests/` and, for the runner and call relations, `framework/backend-headless/tests/` |
 | Basic controls (12 controls including buttons, separators, group boxes, progress indicators, grids, flex and fixed-height boxes) | `kosmo-controls` | Controls | A0 | [Controls](features/framework/controls.md#basic-controls); 24 goldens, accessibility, appearance and responsive matrix tests in `framework/controls/tests/`, and zero-literal static check in `xtask/src/layout/tokens.rs` |
 | Math controls (one-line formula editing, result view) | `kosmo-math-controls` | Controls | A0 | [The formula editing control](features/framework/controls.md#the-formula-editing-control) and [the result view](features/framework/controls.md#the-result-view); tests in `framework/math-controls/src/` and `framework/math-controls/tests/` |
-| One-line calculator | `kosmo-calc` | Application | A0 | [One-line calculator](features/desktop/calculator.md); tests in `desktop/calc/src/`, `desktop/calc/tests/` (including `display_server_e2e.rs` with `desktop/calc/tests/data/{cancel,late,undo,undo-isolation}-server.pixels`, `call_relations.rs`, `undo_call_relations.rs`, `grid_call_relations.rs`, `frame_clock_call_relations.rs`, and `display_call_relations.rs` with `call-probes`), and, for `kosmo calc` and `kosmo calc --display <path>`, `desktop/kosmo/src/calculator.rs`, `desktop/kosmo/tests/calculator.rs`, and `desktop/kosmo/tests/display_disconnect.rs` |
-| Display protocol v0 (provisional) codec and conformance-suite skeleton | `kosmo-proto`, `kosmo-proto-conformance` | Parsing of untrusted input | A1, with fuzz tests | [Display protocol](features/display/proto.md); unit tests in `display/proto/src/`, deterministic zero-allocation fuzz tests in `display/proto/tests/fuzz_zero_alloc.rs`, and conformance self-tests and the Wayland table check in `display/proto-conformance/tests/` |
+| One-line calculator | `kosmo-calc` | Application | A0 | [One-line calculator](features/desktop/calculator.md); tests in `desktop/calc/src/`, `desktop/calc/tests/` (including `display_server_e2e.rs` with `desktop/calc/tests/data/{cancel,late,undo,undo-isolation}-server.pixels`, `reconnect_kill.rs`, `call_relations.rs`, `undo_call_relations.rs`, `grid_call_relations.rs`, `frame_clock_call_relations.rs`, `display_call_relations.rs`, and `reconnect_call_relations.rs` with `call-probes`), and, for `kosmo calc` and `kosmo calc --display <path>`, `desktop/kosmo/src/calculator.rs`, `desktop/kosmo/tests/calculator.rs`, and `desktop/kosmo/tests/display_disconnect.rs` |
+| Display protocol v0 (provisional) codec and conformance-suite skeleton | `kosmo-proto`, `kosmo-proto-conformance` | Parsing of untrusted input | A1, with fuzz tests | [Display protocol](features/display/proto.md); unit tests in `display/proto/src/`, deterministic zero-allocation fuzz tests in `display/proto/tests/fuzz_zero_alloc.rs`, and 36-requirement conformance self-tests (including reconnect and epoch checks `31..=36`) and the Wayland table check in `display/proto-conformance/tests/` |
 | View tree and stacking order | `kosmo-scene` | Trusted-core pure core | A1 | [View tree](features/display/view-tree.md); tests in `display/scene/src/` and `display/scene/tests/`; bounded exhaustive enumeration `planned` |
 | Focus routing and focus generation (with the server part of the stop key's short press) | `kosmo-focus` | Trusted-core pure core | A1 | [Focus routing](features/display/focus.md); the examples of the crate documentation in `display/focus/src/`, tests in `display/focus/tests/`, and the bounded exhaustive enumeration in `display/focus/tests/exhaustive/` with its frozen vectors in `display/focus/tests/vectors/` |
 | Surface and buffer lifecycle | `kosmo-surface` | Trusted-core pure core | A1 | [Surface and buffer lifecycle](features/display/surface.md); the examples of the crate documentation in `display/surface/src/`, tests in `display/surface/tests/`, and the bounded exhaustive enumeration in `display/surface/tests/exhaustive/` with its frozen vectors in `display/surface/tests/vectors/` |
@@ -4622,12 +4639,12 @@ A component is a unit with its own role, contract and level.
 | Screenshot authorization | `kosmo-capture`, `kosmo-server` (`capture_gate`, default-off `test-capture`) | Trusted-core pure core and test-build outer harness | A1 | [Screenshot authorization](features/display/capture.md) and [trusted presentation](features/display/trusted-presentation.md#test-build-capture-harness-test-capture); examples in `display/capture/src/`, tests and bounded exhaustive frozen vectors in `display/capture/tests/`, release zero-role test in `display/server/tests/trusted_presentation.rs` (`release_capture_zero`), test-build outer harness tests in `display/server/tests/capture_harness.rs`, golden `tp-capture-active-and-masked`, and layout negative check in `xtask/src/layout/tests.rs` |
 | Trusted presentation | `kosmo-server` (`trusted_presentation`) | Trusted-core outer module | A1 | [Trusted presentation](features/display/trusted-presentation.md); 27 pre-generated MIT `.px` bitmaps and `MANIFEST.toml` in `display/server/assets/trusted/` verified by `cargo xtask trusted-assets --verify` and `xtask/src/trusted_assets/`, final-frame blitter in `display/server/src/trusted_presentation.rs`, 6 pixel goldens in `display/server/tests/golden/`, integration, release-guard, and 64-seed × 200-step random-sequence property tests in `display/server/tests/trusted_presentation.rs`, reproducible cross-process scripts in `desktop/kosmo/tests/trusted_presentation_vm.rs`, and `display/` text/render dependency prohibition in `xtask/src/layout/tests.rs` |
 | Software compositing | `kosmo-compositor` | Presentation | A0 | [Software compositing](features/display/compositor.md); the example of the crate documentation in `display/compositor/src/lib.rs`, unit tests in `display/compositor/src/` (including `dim_shell_pixel` and `ComposeOptions::shell_degraded`), integration and differential tests in `display/compositor/tests/`, and the 13 pixel goldens in `display/compositor/tests/golden/` |
-| Session and device ports | `kosmo-server` | Port | A1, with fuzz tests of inbound messages | [Display server](features/display/server.md); unit tests in `display/server/src/` (including frame-credit scheduling, presentation feedback, and trace-point table verification), session, port conformance, loop and handover tests in `display/server/tests/` (`d1_sessions.rs`, `d3_port_conformance.rs`, `d3_loop_and_handover.rs`), and fixed-seed inbound fuzz tests in `display/server/tests/d3_inbound_fuzz.rs` |
+| Session and device ports | `kosmo-server` | Port | A1, with fuzz tests of inbound messages | [Display server](features/display/server.md); unit tests in `display/server/src/` (including frame-credit scheduling, presentation feedback, `emit_session_lost` / `broadcast_session_lost`, and trace-point table verification), session, port conformance, loop and handover tests in `display/server/tests/` (`d1_sessions.rs`, `d3_port_conformance.rs`, `d3_loop_and_handover.rs`), and fixed-seed inbound fuzz tests in `display/server/tests/d3_inbound_fuzz.rs` |
 | Input pipeline and key maps | `kosmo-server` (module) | Server module | A0 | [Display server](features/display/server.md#input-pipeline-and-key-maps); unit tests in `display/server/src/keymap.rs` and input pipeline tests in `display/server/tests/d2_input.rs` |
-| Headless server backend, with the server end of the host transport, the headless server program and its step mode (unsafe code only in the read-only mapping and in `copy_rows`) | `kosmo-server-headless` | Backend | A0, passing the session and device port suite | [Display server](features/display/server.md#headless-backend-and-runner) and [display client and host transport](features/display/client.md#step-mode-headless-server-binary); unit tests in `display/server-headless/src/` (including shared-memory unmap cleanup in `host_mmap.rs`), port conformance, subset, handover, determinism, isolation, fairness, quota/flood/cleanup (`quota_and_flood.rs`), frame scheduling and presentation feedback (`frame_scheduling_and_presentation.rs`), and `call-probes` step-mode query tests in `display/server-headless/tests/`, and cross-process step-mode tests in `framework/client/tests/d2_headless_server.rs`, `framework/backend-display/tests/d3_headless_server.rs`, `desktop/calc/tests/display_server_e2e.rs`, `desktop/calc/tests/display_call_relations.rs`, and `desktop/kosmo/tests/display_disconnect.rs` |
+| Headless server backend, with the server end of the host transport, the headless server program and its step mode (unsafe code only in the read-only mapping and in `copy_rows`) | `kosmo-server-headless` | Backend | A0, passing the session and device port suite | [Display server](features/display/server.md#headless-backend-and-runner) and [display client and host transport](features/display/client.md#step-mode-headless-server-binary); unit tests in `display/server-headless/src/` (including shared-memory unmap cleanup in `host_mmap.rs`), port conformance, subset, handover, determinism, isolation, fairness, quota/flood/cleanup (`quota_and_flood.rs`), frame scheduling and presentation feedback (`frame_scheduling_and_presentation.rs`), and `call-probes` step-mode query tests in `display/server-headless/tests/`, cross-process step-mode and `CMD_EMIT_LOST` reconnect tests in `framework/client/tests/d2_headless_server.rs`, and cross-process step-mode, disconnect, and reconnect tests in `framework/backend-display/tests/d3_headless_server.rs`, `desktop/calc/tests/display_server_e2e.rs`, `desktop/calc/tests/reconnect_kill.rs`, `desktop/calc/tests/display_call_relations.rs`, `desktop/calc/tests/reconnect_call_relations.rs`, `desktop/kosmo/tests/reconnect_vm.rs`, and `desktop/kosmo/tests/display_disconnect.rs` |
 | Nested backend | `kosmo-server-host` | Backend | A0 | [Nested host display backend](features/display/host-backend.md); unit tests in `display/server-host/src/`, port conformance and stand-in window tests in `display/server-host/tests/d2_nested_conformance.rs`, and Linux Xvfb presentation smoke test in `display/server-host/tests/d3_xvfb_smoke.rs` |
-| Client library and client transport, with the client end of the host transport (hand-written system calls in one module, a platform boundary) | `kosmo-client` | Port | A1 | [Display client and host transport](features/display/client.md); `ClientTransport`, `ChannelTransport`, `HostClientTransport`, `ClientSession`, and 10-requirement conformance suite in `framework/client/src/`, conformance tests in `framework/client/tests/d1_transport_conformance.rs`, and cross-process step-mode and `call-probes` tests in `framework/client/tests/d2_headless_server.rs`, `desktop/calc/tests/display_server_e2e.rs`, and `desktop/calc/tests/display_call_relations.rs` |
-| Display server backend (through the client library and the client transport port) | `kosmo-backend-display` | Backend | A1 | [Display server backend](features/framework/display-backend.md); all nine `kosmo-platform` traits (including `FrameCredit` pacing and `PresentationFeedback`) in `framework/backend-display/src/lib.rs`, platform conformance suite (21 positive and single-defect negative cases) in `framework/backend-display/tests/conformance.rs`, and cross-process step-mode, disconnect, and `call-probes` tests in `framework/backend-display/tests/d3_headless_server.rs`, `desktop/calc/tests/display_server_e2e.rs`, `desktop/calc/tests/display_call_relations.rs`, and `desktop/kosmo/tests/display_disconnect.rs` |
+| Client library and client transport, with the client end of the host transport (hand-written system calls in one module, a platform boundary) | `kosmo-client` | Port | A1 | [Display client and host transport](features/display/client.md); `ClientTransport`, `ChannelTransport`, `HostClientTransport`, `ClientSession`, `ReconnectPolicy` / `ReconnectLoop` (`reconnect.rs`), and 10-requirement conformance suite in `framework/client/src/`, conformance tests in `framework/client/tests/d1_transport_conformance.rs`, and cross-process step-mode, reconnect (`hr01`–`hr03`), and `call-probes` tests in `framework/client/tests/d2_headless_server.rs`, `desktop/calc/tests/display_server_e2e.rs`, `desktop/calc/tests/display_call_relations.rs`, and `desktop/calc/tests/reconnect_call_relations.rs` |
+| Display server backend (through the client library and the client transport port) | `kosmo-backend-display` | Backend | A1 | [Display server backend](features/framework/display-backend.md); all ten `kosmo-platform` traits (including `FrameCredit` pacing, `PresentationFeedback`, and `DisplayBackend::reconnect()` with `SurfaceLost` rebuild) in `framework/backend-display/src/lib.rs`, platform conformance suite (21 positive and single-defect negative cases) in `framework/backend-display/tests/conformance.rs`, and cross-process step-mode, reconnect, disconnect, and `call-probes` tests in `framework/backend-display/tests/d3_headless_server.rs`, `desktop/calc/tests/display_server_e2e.rs`, `desktop/calc/tests/reconnect_kill.rs`, `desktop/calc/tests/display_call_relations.rs`, `desktop/calc/tests/reconnect_call_relations.rs`, and `desktop/kosmo/tests/display_disconnect.rs` |
 | Window policy module | `kosmo-wm` | Policy | A0 | [Window policy](features/display/wm.md); `WindowPolicy`, `NoopPolicy`, and `FullscreenPolicy` in `display/wm/src/`, and stand-in replacement tests in `display/server-headless/tests/d2_wm_substitution.rs` |
-| Shell (skeleton, switch and stop entries, lifecycle presentation, status area, notifications) | `kosmo-shell` | Shell | A0 | [Graphical shell](features/desktop/shell.md); shell state, non-trusted switch/stop entry state machine, mock-backed status-area view model, bounded non-focus-stealing notification queue, status-bar rendering, `ShellClient`, and `call-probes` in `desktop/shell/src/`, cross-process headless script tests in `desktop/shell/tests/d3_shell_scripts.rs`, and end-to-end switching, stop, lifecycle fault-injection, `Layer::Trusted` denial, status/notification non-focus-stealing, reserved-area/stuck-shell scripts, and call-relation tests in `desktop/kosmo/tests/shell_switch_stop.rs`, `desktop/kosmo/tests/shell_lifecycle_trusted.rs`, `desktop/kosmo/tests/shell_status_notifications.rs`, `desktop/kosmo/tests/trusted_presentation_vm.rs`, and `desktop/kosmo/tests/desktop_call_relations.rs` (live status-area data sources and notification protocol planned) |
+| Shell (skeleton, switch and stop entries, lifecycle presentation, status area, notifications, crash recovery) | `kosmo-shell` | Shell | A0 | [Graphical shell](features/desktop/shell.md); shell state (`on_server_reconnected`), non-trusted switch/stop entry state machine, mock-backed status-area view model, bounded non-focus-stealing notification queue, status-bar rendering, `ShellClient` (including `ShellClient::reconnect`), and `call-probes` in `desktop/shell/src/`, cross-process headless script tests in `desktop/shell/tests/d3_shell_scripts.rs`, and end-to-end switching, stop, lifecycle fault-injection, `Layer::Trusted` denial, status/notification non-focus-stealing, reserved-area/stuck-shell scripts, crash-recovery scripts, and call-relation tests in `desktop/kosmo/tests/shell_switch_stop.rs`, `desktop/kosmo/tests/shell_lifecycle_trusted.rs`, `desktop/kosmo/tests/shell_status_notifications.rs`, `desktop/kosmo/tests/trusted_presentation_vm.rs`, `desktop/kosmo/tests/reconnect_vm.rs`, and `desktop/kosmo/tests/desktop_call_relations.rs` (live status-area data sources and notification protocol planned) |
 | Privileged shell extension (wire definition and codec; role checks and dispatch; client interface) | `kosmo-proto`, `kosmo-server`, `kosmo-client` | Protocol extension | A1, with fuzz tests of extension message decoding | [Display protocol](features/display/proto.md), [display server](features/display/server.md), and [display client and host transport](features/display/client.md); wire codec in `display/proto/src/shell_ext.rs`, zero-allocation extension fuzz tests in `display/proto/tests/fuzz_zero_alloc.rs`, Wayland table check in `display/proto-conformance/tests/wayland_table.rs`, role and dispatch tests in `display/server/tests/d4_shell_extension.rs`, and cross-process client extension tests in `framework/client/tests/d3_shell_extension.rs` |

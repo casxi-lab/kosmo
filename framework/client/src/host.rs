@@ -6,6 +6,8 @@ use std::io::{ErrorKind, Result as IoResult};
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Condvar, Mutex, PoisonError};
+use std::time::Duration;
 
 use kosmo_proto::{C_R, MAX_FRAME};
 use kosmo_types::{MAX_BUFFER_BYTES, MonoTime};
@@ -28,6 +30,25 @@ const KIND_CANCEL: u8 = 7;
 
 const FLAG_HAS_FD: u8 = 1;
 const DEFAULT_BLOCKING_SEND_TIMEOUT_MS: c_int = 5_000;
+
+/// Blocks the calling host thread for `delay_ns` nanoseconds using
+/// `Condvar::wait_timeout_while` so spurious wakeups cannot truncate the
+/// backoff interval.
+///
+/// Confined to `kosmo-client`'s host transport module as the single shared
+/// host-side reconnect backoff helper used by `DisplayBackend::connect` and
+/// `kosmo calc --display`, keeping core libraries free of direct host waits
+/// while tests inject deterministic virtual-clock callbacks.
+pub fn host_backoff_wait(delay_ns: u64) {
+    if delay_ns == 0 {
+        return;
+    }
+    let gate = (Mutex::new(()), Condvar::new());
+    let guard = gate.0.lock().unwrap_or_else(PoisonError::into_inner);
+    let _ = gate
+        .1
+        .wait_timeout_while(guard, Duration::from_nanos(delay_ns), |_| true);
+}
 
 static NEXT_HOST_TRANSPORT_ID: AtomicU64 = AtomicU64::new(1);
 

@@ -1,0 +1,22 @@
+# Cross-process mid-job server SIGKILL (epoch 1 -> 2) followed by job completion
+# and a second SIGKILL (epoch 2 -> 3), verifying view-model and pixel preservation.
+output 480x200 xrgb8888 trusted_bar=24 shell_ping_interval_ns=0
+connect_shell bar_y=24
+policy normal
+launch_calc_gated calc-1 value\t3\t0\t0\t3
+type_exec calc-1 1+2
+checkpoint mid_job_epoch1
+kill_and_respawn epoch=2
+checkpoint trusted_before_clients_epoch2
+policy normal
+reconnect_shell
+reconnect_calcs
+checkpoint post_kill1_job_running_epoch2
+release_gates
+checkpoint job_done_epoch2
+kill_and_respawn epoch=3
+checkpoint trusted_before_clients_epoch3
+policy normal
+reconnect_shell
+reconnect_calcs
+checkpoint post_kill2_epoch3

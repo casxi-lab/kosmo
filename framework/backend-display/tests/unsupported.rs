@@ -150,13 +150,3 @@ fn display_backend_output_updates_returns_unsupported() {
         Err(PlatformError::Disconnected)
     );
 }
-
-#[test]
-fn display_backend_reconnect_session_returns_unsupported() {
-    let (mut backend, mut server) = connected_backend();
-    assert_eq!(backend.reconnect(), Err(PlatformError::Unsupported));
-    server.close_server();
-    assert_eq!(backend.reconnect(), Err(PlatformError::Unsupported));
-    backend.shutdown().unwrap();
-    assert_eq!(backend.reconnect(), Err(PlatformError::Disconnected));
-}

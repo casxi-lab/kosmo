@@ -1,0 +1,44 @@
+checkpoint mid_job_epoch1
+server live_connections=2 buffer_memory_count=3
+shell reconnects=0 bar_y=24
+shell surface 480x24
+shell active view=2 session=2 focus_gen=1
+shell status kosmo | calc-1 [running] view=2 gen=1
+shell apps 1
+shell app calc-1 state=running view=2 session=2
+calc calc-1 epoch=1 reconnects=0 input 1+2 cursor 3 | result - | unfinished=1 cancelled=false
+checkpoint trusted_before_clients_epoch2
+server live_connections=0 buffer_memory_count=0
+shell disconnected
+calc calc-1 epoch=1 reconnects=0 input 1+2 cursor 3 | result - | unfinished=1 cancelled=false
+checkpoint post_kill1_job_running_epoch2
+server live_connections=2 buffer_memory_count=3
+shell reconnects=1 bar_y=24
+shell surface 480x24
+shell active view=2 session=2 focus_gen=1
+shell status kosmo | calc-1 [running] view=2 gen=1
+shell apps 1
+shell app calc-1 state=running view=2 session=2
+calc calc-1 epoch=2 reconnects=1 input 1+2 cursor 3 | result - | unfinished=1 cancelled=false
+checkpoint job_done_epoch2
+server live_connections=2 buffer_memory_count=3
+shell reconnects=1 bar_y=24
+shell surface 480x24
+shell active view=2 session=2 focus_gen=1
+shell status kosmo | calc-1 [running] view=2 gen=1
+shell apps 1
+shell app calc-1 state=running view=2 session=2
+calc calc-1 epoch=2 reconnects=1 input 1+2 cursor 3 | result value (source 3, settings 0): 3 | unfinished=0 cancelled=false
+checkpoint trusted_before_clients_epoch3
+server live_connections=0 buffer_memory_count=0
+shell disconnected
+calc calc-1 epoch=2 reconnects=1 input 1+2 cursor 3 | result value (source 3, settings 0): 3 | unfinished=0 cancelled=false
+checkpoint post_kill2_epoch3
+server live_connections=2 buffer_memory_count=3
+shell reconnects=2 bar_y=24
+shell surface 480x24
+shell active view=2 session=2 focus_gen=1
+shell status kosmo | calc-1 [running] view=2 gen=1
+shell apps 1
+shell app calc-1 state=running view=2 session=2
+calc calc-1 epoch=3 reconnects=2 input 1+2 cursor 3 | result value (source 3, settings 0): 3 | unfinished=0 cancelled=false

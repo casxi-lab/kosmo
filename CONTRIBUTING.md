@@ -83,8 +83,8 @@ order and stops at the first one that fails:
    This probe pass lints the probe code and runs every test of each
    workspace with the probes compiled in, among them the tests of call
    relations of the headless backend (`tests/call_relations.rs`), of the
-   calculator (`tests/call_relations.rs` and
-   `tests/display_call_relations.rs`), and of the desktop shell
+   calculator (`tests/call_relations.rs`, `tests/display_call_relations.rs`,
+   and `tests/reconnect_call_relations.rs`), and of the desktop shell
    (`tests/desktop_call_relations.rs` of `kosmo`), as
    [call probes](#call-probes) describes;
 5. `docs`: relative links and anchors in the Markdown files;
@@ -1532,8 +1532,9 @@ build turns them on. kosmo uses no coverage tools, neither
   binary, so a test of call relations is the only test in its file under
   `tests/`, and the file compiles empty without the features that it
   needs, as `tests/call_relations.rs` of `kosmo-backend-headless`,
-  `tests/call_relations.rs` and `tests/display_call_relations.rs` of
-  `kosmo-calc`, and `tests/desktop_call_relations.rs` of `kosmo` do with
+  `tests/call_relations.rs`, `tests/display_call_relations.rs`, and
+  `tests/reconnect_call_relations.rs` of `kosmo-calc`, and
+  `tests/desktop_call_relations.rs` of `kosmo` do with
   `#![cfg(all(feature = "test-hooks", feature = "call-probes"))]`; review
   checks this, the check does not.
 - Where probes go, by layer of the [source
@@ -1566,13 +1567,16 @@ build turns them on. kosmo uses no coverage tools, neither
 
   The directions of the layout step reject a dependency of a pure-core
   crate on `kosmo-testkit` and of `display/` on `framework/`. So far the
-  32 probes are these, each named after its crate and entry:
+  37 probes are these, each named after its crate and entry:
 
   | Probe | Entry |
   | --- | --- |
   | `kosmo-ui::run_round` | `Shell::run_round`, the single-round entry of the shell, which runs the passes of a round |
   | `kosmo-ui::deliver` | `ResultSlot::deliver`, the delivery of a result into a result slot |
   | `kosmo-ui::finish_with` | `Round::finish_with`, the second step of a round with its layout pass |
+  | `kosmo-ui::grid` | `layout::lay_grid` (via `Round::finish_with`), laying out grid containers |
+  | `kosmo-ui::frame_clock` | `FrameClock::on_frame_hint`, advancing active animations on a platform frame hint |
+  | `kosmo-ui::request_frame` | `Shell::schedule_frame_requests` (via internal `schedule_frame_requests_at`), requesting the next platform frame for active animations |
   | `kosmo-ui::undo` | `UndoStack::undo`, stepping back one local undo group |
   | `kosmo-ui::redo` | `UndoStack::redo`, reapplying one undone local edit group |
   | `kosmo-render::finish` | `ListBuilder::finish`, which ends a display list |
@@ -1581,7 +1585,9 @@ build turns them on. kosmo uses no coverage tools, neither
   | `kosmo-testkit::find` | `query::find`, the query of an accessibility tree by role and name |
   | `kosmo-testkit::run` | `Script::run`, the entry of the script runner |
   | `kosmo-client::call` | `HostClientTransport::call`, the client-side Unix-socket RPC call |
+  | `kosmo-client::reconnect` | `ReconnectLoop::reconnect_from` (via internal `reconnect`), reconnecting a display client session on a strictly newer epoch |
   | `kosmo-backend-display::present` | `DisplayBackend::present`, presenting a damaged surface buffer to the display server |
+  | `kosmo-backend-display::reconnect` | `DisplayBackend::reconnect`, reconnecting the display backend and emitting `SurfaceLost` for rebuild |
   | `kosmo-compositor::step_slice` | `OutputFrameState::step_slice`, advancing a budgeted compositing slice |
   | `kosmo-scene::step` | `ViewTree::step` (probed at `ServerCore` call sites for view registration and placement) |
   | `kosmo-focus::step` | `Focus::step` (probed at `ServerCore` call sites for view registration, focus decisions, and key delivery) |
