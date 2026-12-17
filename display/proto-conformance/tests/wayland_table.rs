@@ -301,6 +301,6 @@ fn numbered_requirements_match_conformance_inventory_one_to_one() {
     assert_eq!(doc_numbers.len(), REQUIREMENT_COUNT);
     assert_eq!(
         doc_numbers, expected,
-        "numbered requirements in docs/features/display/proto.md must match REQUIREMENTS 1..=30"
+        "numbered requirements in docs/features/display/proto.md must match REQUIREMENTS 1..=36"
     );
 }

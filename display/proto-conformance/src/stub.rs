@@ -92,6 +92,7 @@ pub struct LoopbackServer {
     focus_gen: FocusGen,
     pressed_keys: Vec<KeyEvent>,
     in_overflow: bool,
+    lost_sent: bool,
     overflow_lost_configures: BTreeSet<ObjectId>,
     next_configure_serial: u32,
     keyboard_version: u32,
@@ -825,7 +826,10 @@ impl LoopbackServer {
 }
 
 impl ServerConformance for LoopbackServer {
-    fn new_session(config: ServerConfig, role: SessionRole) -> Self {
+    fn new_session(mut config: ServerConfig, role: SessionRole) -> Self {
+        if config.epoch.get() == 0 {
+            config.epoch = Epoch::new(1);
+        }
         Self {
             config,
             negotiator: SessionNegotiator::new(config, role),
@@ -845,6 +849,7 @@ impl ServerConformance for LoopbackServer {
             focus_gen: FocusGen::new(0),
             pressed_keys: Vec::new(),
             in_overflow: false,
+            lost_sent: false,
             overflow_lost_configures: BTreeSet::new(),
             next_configure_serial: 1,
             keyboard_version: 1,
@@ -1032,16 +1037,23 @@ impl ServerConformance for LoopbackServer {
             for mut key in pressed {
                 key.action = KeyAction::Release;
                 key.synthetic = true;
-                let _ = self.enqueue_ordinary(
-                    kb,
+                let synth_evt = if self.keyboard_version >= 2 {
+                    Event::KeyboardKeyV2 {
+                        surface: old_view.surface,
+                        epoch: self.config.epoch,
+                        focus_gen: self.focus_gen,
+                        event: key,
+                        trace: 0,
+                    }
+                } else {
                     Event::KeyboardKey {
                         surface: old_view.surface,
                         epoch: self.config.epoch,
                         focus_gen: self.focus_gen,
                         event: key,
-                    },
-                    None,
-                );
+                    }
+                };
+                let _ = self.enqueue_ordinary(kb, synth_evt, None);
             }
             let _ = self.enqueue_ordinary(
                 kb,
@@ -1176,9 +1188,15 @@ impl ServerConformance for LoopbackServer {
 
 impl ServerConformanceV2 for LoopbackServer {
     fn emit_session_lost(&mut self, epoch: Epoch) -> bool {
-        if self.closed || self.negotiator.session_version().unwrap_or(1) < 2 || epoch.get() == 0 {
+        if self.closed
+            || self.lost_sent
+            || self.negotiator.session_version().unwrap_or(1) < 2
+            || epoch.get() == 0
+            || epoch != self.config.epoch
+        {
             return false;
         }
+        self.lost_sent = true;
         self.enqueue_reserved(ObjectId::SESSION, Event::SessionLost { epoch }, None);
         true
     }
@@ -1449,6 +1467,9 @@ pub struct LoopbackClient {
     last_accepted_event: Option<Event>,
     last_lost_epoch: Option<Epoch>,
     seat_capabilities: Option<SeatCapabilities>,
+    prev_epoch: Option<Epoch>,
+    min_next_id: u32,
+    max_allocated_id: u32,
 }
 
 impl LoopbackClient {
@@ -1486,8 +1507,14 @@ impl LoopbackClient {
     }
 
     fn record_pending_object(&mut self, new_id: ObjectId, iface: InterfaceId, ver: u32) -> bool {
+        if !self.open || new_id.get() < self.min_next_id {
+            return false;
+        }
         if self.table.insert_client(new_id, iface, ver).is_err() {
             return false;
+        }
+        if new_id.get() > self.max_allocated_id {
+            self.max_allocated_id = new_id.get();
         }
         self.pending_create = Some(new_id);
         true
@@ -1601,6 +1628,9 @@ impl ClientConformance for LoopbackClient {
     }
 
     fn build_create_app_view(&mut self, new_id: ObjectId, surface: ObjectId) -> Option<Vec<u8>> {
+        if !self.open || !self.live_surfaces.contains(&surface) {
+            return None;
+        }
         let ver = self.negotiated_version(InterfaceId::AppView)?;
         if !self.record_pending_object(new_id, InterfaceId::AppView, ver) {
             return None;
@@ -1618,6 +1648,9 @@ impl ClientConformance for LoopbackClient {
     }
 
     fn build_get_keyboard(&mut self, seat: ObjectId, new_id: ObjectId) -> Option<Vec<u8>> {
+        if !self.open || self.table.get_kind(seat, InterfaceId::Seat).is_err() {
+            return None;
+        }
         let ver = self.negotiated_version(InterfaceId::Keyboard)?;
         if !self.record_pending_object(new_id, InterfaceId::Keyboard, ver) {
             return None;
@@ -1640,6 +1673,9 @@ impl ClientConformance for LoopbackClient {
         buffer: ObjectId,
         damage: DamageRectList,
     ) -> Option<Vec<u8>> {
+        if !self.open {
+            return None;
+        }
         self.table.get_kind(surface, InterfaceId::Surface).ok()?;
         self.table.get_kind(buffer, InterfaceId::Buffer).ok()?;
         self.writable_buffers.insert(buffer, false);
@@ -1660,6 +1696,9 @@ impl ClientConformance for LoopbackClient {
     }
 
     fn build_destroy(&mut self, object: ObjectId) -> Option<Vec<u8>> {
+        if !self.open {
+            return None;
+        }
         let (iface, _) = self.table.get(object)?;
         let req = match iface {
             InterfaceId::Buffer => {
@@ -1743,7 +1782,18 @@ impl ClientConformance for LoopbackClient {
                 interfaces,
                 ..
             } => {
+                if epoch.get() == 0 {
+                    self.open = false;
+                    return ClientOutcome::Closed;
+                }
+                if let Some(prev) = self.prev_epoch
+                    && epoch.get() <= prev.get()
+                {
+                    self.open = false;
+                    return ClientOutcome::Closed;
+                }
                 self.welcome_epoch = Some(epoch);
+                self.prev_epoch = None;
                 self.session_version = Some(session_version);
                 self.offered_interfaces = interfaces;
                 let _ = self.table.set_session_version(session_version);
@@ -1868,8 +1918,12 @@ impl ClientConformance for LoopbackClient {
                 ClientOutcome::Accepted
             }
             Event::SessionLost { epoch } => {
+                if Some(epoch) != self.welcome_epoch {
+                    return ClientOutcome::Dropped;
+                }
                 self.last_lost_epoch = Some(epoch);
                 self.last_accepted_event = Some(decoded.event);
+                self.open = false;
                 ClientOutcome::Accepted
             }
             Event::AppViewConfigureV2 {
@@ -2008,6 +2062,9 @@ impl ClientConformanceV2 for LoopbackClient {
             last_accepted_event: None,
             last_lost_epoch: None,
             seat_capabilities: None,
+            prev_epoch: None,
+            min_next_id: kosmo_proto::CLIENT_ID_MIN,
+            max_allocated_id: 1,
         }
     }
 
@@ -2288,6 +2345,42 @@ impl ClientConformanceV2 for LoopbackClient {
 
     fn seat_capabilities(&self) -> Option<SeatCapabilities> {
         self.seat_capabilities
+    }
+
+    fn begin_reconnect(&mut self) {
+        if let Some(epoch) = self.welcome_epoch {
+            self.prev_epoch = Some(epoch);
+        }
+        let next_floor = self
+            .max_allocated_id
+            .saturating_add(1)
+            .max(kosmo_proto::CLIENT_ID_MIN);
+        if next_floor > self.min_next_id {
+            self.min_next_id = next_floor;
+        }
+        self.open = true;
+        self.session_version = None;
+        self.offered_interfaces = InterfaceList::new();
+        self.table = ObjectTable::new_connected();
+        self.destroyed_objects.clear();
+        self.queued_sent = 0;
+        self.pending_create = None;
+        self.writable_buffers.clear();
+        self.view_configs.clear();
+        self.view_configs_v2.clear();
+        self.view_surfaces.clear();
+        self.live_surfaces.clear();
+        self.live_keyboards.clear();
+        self.focused_surface = None;
+        self.pressed_keys.clear();
+        self.seat_capabilities = None;
+    }
+
+    fn next_id(&self) -> u32 {
+        self.max_allocated_id
+            .saturating_add(1)
+            .max(self.min_next_id)
+            .max(kosmo_proto::CLIENT_ID_MIN)
     }
 }
 

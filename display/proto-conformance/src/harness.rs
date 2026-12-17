@@ -407,4 +407,13 @@ pub trait ClientConformanceV2: ClientConformance {
 
     /// Last `Seat.Capabilities` observed by the client, if any.
     fn seat_capabilities(&self) -> Option<SeatCapabilities>;
+
+    /// Resets per-session object tables, `queued_sent`, and input state for a
+    /// reconnect handshake while preserving the previous epoch watermark and a
+    /// non-regressing `next_id` floor (`prev_last_id + 1`).
+    fn begin_reconnect(&mut self);
+
+    /// Minimum next client object identifier that will not regress below any
+    /// previously allocated handle ID across epochs (`>= CLIENT_ID_MIN`).
+    fn next_id(&self) -> u32;
 }

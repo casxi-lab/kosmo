@@ -1,5 +1,6 @@
-//! The 30 numbered conformance requirements of display protocol v0
-//! (`1..=18` baseline core v1 and `19..=30` compatible v2 and shell-v2 additions).
+//! The 36 numbered conformance requirements of display protocol v0
+//! (`1..=18` baseline core v1, `19..=30` compatible v2 and shell-v2 additions,
+//! and `31..=36` reconnect and epoch rules).
 
 use kosmo_proto::InterfaceId;
 
@@ -26,10 +27,10 @@ impl ConformanceSide {
     }
 }
 
-/// Metadata for a single numbered protocol conformance requirement (`1..=30`).
+/// Metadata for a single numbered protocol conformance requirement (`1..=36`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Requirement {
-    /// 1-based requirement number (`1..=30`).
+    /// 1-based requirement number (`1..=36`).
     pub number: u8,
     /// Protocol object interface that owns this requirement.
     pub object: InterfaceId,
@@ -42,11 +43,12 @@ pub struct Requirement {
 /// Number of baseline v1 conformance requirements (`1..=18`).
 pub const BASE_REQUIREMENT_COUNT: usize = 18;
 
-/// Total number of numbered conformance requirements in v0 (`1..=30`).
-pub const REQUIREMENT_COUNT: usize = 30;
+/// Total number of numbered conformance requirements in v0 (`1..=36`).
+pub const REQUIREMENT_COUNT: usize = 36;
 
-/// All 30 numbered conformance requirements (`1..=18` baseline core v1 plus
-/// `19..=30` compatible v2 core and privileged shell-extension v2 requirements).
+/// All 36 numbered conformance requirements (`1..=18` baseline core v1,
+/// `19..=30` compatible v2 core and privileged shell-extension v2, and
+/// `31..=36` reconnect and epoch requirements).
 pub const REQUIREMENTS: &[Requirement] = &[
     Requirement {
         number: 1,
@@ -228,9 +230,45 @@ pub const REQUIREMENTS: &[Requirement] = &[
         side: ConformanceSide::Both,
         title: "Privileged shell extension v2 messages, singleton shell role, and v2 layer policy",
     },
+    Requirement {
+        number: 31,
+        object: InterfaceId::Session,
+        side: ConformanceSide::Both,
+        title: "Multi-session Session.Lost broadcast and client lost/closed reconnect handoff",
+    },
+    Requirement {
+        number: 32,
+        object: InterfaceId::Session,
+        side: ConformanceSide::Both,
+        title: "Reconnect Hello/Welcome strictly advancing epoch and non-regressing client next_id",
+    },
+    Requirement {
+        number: 33,
+        object: InterfaceId::Session,
+        side: ConformanceSide::Both,
+        title: "Post-reconnect old-epoch object handle rejection on client and server",
+    },
+    Requirement {
+        number: 34,
+        object: InterfaceId::Keyboard,
+        side: ConformanceSide::Both,
+        title: "Post-reconnect old-epoch keyboard event filtering and restarted FocusGen delivery",
+    },
+    Requirement {
+        number: 35,
+        object: InterfaceId::Session,
+        side: ConformanceSide::Server,
+        title: "Server epoch equality adoption without self-incrementing and zero restart leaks",
+    },
+    Requirement {
+        number: 36,
+        object: InterfaceId::ShellManager,
+        side: ConformanceSide::Both,
+        title: "Privileged shell session reconnect re-authentication and non-shell denial",
+    },
 ];
 
-/// Looks up a numbered requirement (`1..=30`).
+/// Looks up a numbered requirement (`1..=36`).
 pub fn requirement(number: u8) -> Option<&'static Requirement> {
     let idx = usize::from(number).checked_sub(1)?;
     REQUIREMENTS.get(idx)

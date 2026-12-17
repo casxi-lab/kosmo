@@ -349,6 +349,7 @@ pub struct SessionState {
     pending_pings: VecDeque<PendingPing>,
     events: VecDeque<QueuedEvent>,
     in_overflow: bool,
+    lost_sent: bool,
     overflow_lost_configures: BTreeSet<ObjectId>,
     surfaces: BTreeMap<ObjectId, kosmo_surface::SurfaceKey>,
     surface_views: BTreeMap<ObjectId, ObjectId>,
@@ -401,6 +402,7 @@ impl SessionState {
             pending_pings: VecDeque::new(),
             events: VecDeque::new(),
             in_overflow: false,
+            lost_sent: false,
             overflow_lost_configures: BTreeSet::new(),
             surfaces: BTreeMap::new(),
             surface_views: BTreeMap::new(),
@@ -4186,6 +4188,68 @@ impl<P: WindowPolicy> ServerCore<P> {
             .front()
             .map_or(0, |p| now.as_nanos().saturating_sub(p.sent_at.as_nanos()));
         Some((count, oldest_age_ns))
+    }
+
+    /// Configured non-zero display epoch adopted by this server instance.
+    ///
+    /// The server compares epochs strictly by equality and never increments
+    /// the epoch itself; a restarted server instance receives its new epoch
+    /// from its launcher.
+    pub const fn epoch(&self) -> Epoch {
+        self.base_config.epoch
+    }
+
+    /// Enqueues a reserved `Session.Lost(epoch)` event on `session`.
+    ///
+    /// `Session.Lost` carries the server's current non-zero instance epoch
+    /// (`epoch == self.epoch()`) and is emitted at most once per session so the
+    /// reserved outbound slot budget stays bounded. Returns `false` without
+    /// enqueuing anything when `epoch.get() == 0`, when `epoch != self.epoch()`,
+    /// when `session` is unknown, closed, or already notified, or when its
+    /// negotiated `Session` version is `< 2` (including unestablished sessions).
+    pub fn emit_session_lost(&mut self, session: ServerSessionId, epoch: Epoch) -> bool {
+        if epoch.get() == 0 || epoch != self.epoch() {
+            return false;
+        }
+        let Some(sess) = self.sessions.get_mut(&session) else {
+            return false;
+        };
+        if sess.closed || sess.lost_sent || sess.negotiator.phase() != SessionPhase::Established {
+            return false;
+        }
+        if sess.negotiator.session_version().unwrap_or(1) < 2 {
+            return false;
+        }
+        sess.lost_sent = true;
+        sess.enqueue_reserved(ObjectId::SESSION, Event::SessionLost { epoch }, None);
+        true
+    }
+
+    /// Broadcasts a reserved `Session.Lost(epoch)` event to every open,
+    /// established, not-yet-notified `Session` v2+ session (skipping v1,
+    /// unestablished, closed, and already-notified sessions), returning the
+    /// number of sessions onto which `Session.Lost` was enqueued.
+    ///
+    /// `epoch` must be non-zero and equal to [`Self::epoch`]; otherwise returns
+    /// `0` without enqueuing anything.
+    pub fn broadcast_session_lost(&mut self, epoch: Epoch) -> usize {
+        if epoch.get() == 0 || epoch != self.epoch() {
+            return 0;
+        }
+        let mut notified = 0_usize;
+        for sess in self.sessions.values_mut() {
+            if sess.closed || sess.lost_sent || sess.negotiator.phase() != SessionPhase::Established
+            {
+                continue;
+            }
+            if sess.negotiator.session_version().unwrap_or(1) < 2 {
+                continue;
+            }
+            sess.lost_sent = true;
+            sess.enqueue_reserved(ObjectId::SESSION, Event::SessionLost { epoch }, None);
+            notified = notified.saturating_add(1);
+        }
+        notified
     }
 
     /// Returns `(session, surface)` pairs for live sessions with pending commits.
