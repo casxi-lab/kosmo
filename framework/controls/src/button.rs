@@ -4,8 +4,8 @@
 use kosmo_platform::accesskit::{self, Role};
 use kosmo_types::{Point, Rect};
 use kosmo_ui::{
-    App, ColorToken, Control, DrawContext, Font, FontSize, Frame, Kind, Node, SizeToken, Space,
-    Text,
+    App, ColorToken, Command, Context, Control, DIALOG_ACTIVATE, DrawContext, Font, FontSize,
+    Frame, Handling, Kind, Node, Phase, SizeToken, Space, Text,
 };
 
 use crate::State;
@@ -28,6 +28,12 @@ pub enum ButtonKind {
 /// All colours, corner radii, stroke widths and paddings are resolved from
 /// design tokens. Its accessibility node has `Role::Button`, named by its
 /// label, and sets the disabled flag when disabled.
+///
+/// Inside a modal [`Dialog`](crate::Dialog), activating an enabled
+/// [`ButtonKind::Standard`] or [`ButtonKind::Default`] button dispatches
+/// `DIALOG_ACTIVATE` to `App::command` (leaving confirmation and dismissal to
+/// the application), whereas activating an enabled [`ButtonKind::Cancel`]
+/// button exits the modal focus trap and delivers `DISMISS_OVERLAY`.
 ///
 /// ```
 /// use kosmo_controls::{Button, ButtonKind};
@@ -146,6 +152,19 @@ impl<A: App> Control<A> for Button {
 
     fn kind(&self) -> Kind {
         Kind::new("button")
+    }
+
+    fn handle(&self, phase: Phase, command: &Command, cx: &mut Context<'_, A, State>) -> Handling {
+        if phase == Phase::Target && command.id == DIALOG_ACTIVATE {
+            if self.disabled {
+                return Handling::Handled;
+            }
+            cx.state_mut().record_activation();
+            if matches!(self.kind, ButtonKind::Cancel) {
+                let _ = cx.dismiss_modal_dialog();
+            }
+        }
+        Handling::Unhandled
     }
 
     fn layout(&self, _: &State) -> Node<'_> {

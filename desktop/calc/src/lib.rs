@@ -142,10 +142,21 @@ pub const HISTORY_NAME: &str = "History";
 /// submits between evaluating the line and differentiating it with respect
 /// to `x`.
 pub const SWITCH_OPERATION: CommandId = CommandId::new("calc", "SwitchOperation", false);
+/// Clears the current input line.
+pub const CLEAR_LINE: CommandId = CommandId::new("calc", "ClearLine", false);
+/// Selects the `Eval` calculation operation.
+pub const OP_EVAL: CommandId = CommandId::new("calc", "OpEval", false);
+/// Selects the `Diff x` calculation operation.
+pub const OP_DIFF: CommandId = CommandId::new("calc", "OpDiff", false);
+/// Reuses the input expression of a history entry in the current line.
+pub const REUSE_INPUT: CommandId = CommandId::new("calc", "ReuseInput", false);
+/// Reuses the value result of a history entry when `kosmo-math-kalyx::read_back` accepts it.
+pub const REUSE_RESULT: CommandId = CommandId::new("calc", "ReuseResult", false);
 
 /// The calculator's binding table: `Ctrl+D` gives [`SWITCH_OPERATION`].
 /// The framework looks it up after the tables of the focused control and
-/// its ancestors, which have none, and before the minimal key map.
+/// its ancestors, and before the active profile key map
+/// ([`HOST_KEY_MAP`](kosmo_sdk::kosmo_ui::HOST_KEY_MAP) by default).
 pub const BINDINGS: &[Binding] = &[Binding {
     trigger: Trigger::Char('d'),
     mods: Mods::CTRL,

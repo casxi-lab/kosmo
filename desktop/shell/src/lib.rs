@@ -68,8 +68,9 @@ pub mod status_area;
 pub mod view;
 
 pub use model::{
-    AppEntry, AppLifecycleState, DEFAULT_STATUS_BAR_HEIGHT, ShellAction, ShellActionOutcome,
-    ShellPanelMode, ShellState, StatusPresentation, clamped_status_bar_height, stop_outcome_label,
+    AppEntry, AppLifecycleState, DEFAULT_STATUS_BAR_HEIGHT, OPEN_ABOUT_DIALOG, STOP_ACTIVE_APP,
+    SWITCH_APP, SWITCH_APP_CALC, SWITCH_APP_NOTES, ShellAction, ShellActionOutcome, ShellPanelMode,
+    ShellState, StatusPresentation, clamped_status_bar_height, stop_outcome_label,
 };
 pub use notifications::{
     MAX_NOTICE_BODY_BYTES, MAX_NOTICE_SOURCE_BYTES, MAX_NOTICE_TITLE_BYTES, MAX_NOTIFICATION_QUEUE,

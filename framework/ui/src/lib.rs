@@ -198,6 +198,7 @@ mod frame_clock;
 mod hit;
 mod l10n;
 mod layout;
+mod menu;
 mod nav;
 mod paint;
 mod port;
@@ -218,10 +219,14 @@ mod testing;
 
 pub use app::{App, Context, Control, DrawContext, Handling, Message, Out, Phase};
 pub use command::{
-    Binding, CANCEL_JOB, Command, CommandId, Conflict, DELETE_BACKWARD, DISMISS_OVERLAY,
-    EVALUATE_SELECTION, FOCUS_DOWN, FOCUS_LEFT, FOCUS_NAV_BINDINGS, FOCUS_NEXT, FOCUS_PREV,
-    FOCUS_RIGHT, FOCUS_UP, INSERT_TEXT, MINIMAL_KEY_MAP, MOVE_LEFT, MOVE_RIGHT, Mods,
-    OVERLAY_BINDINGS, REDO, Trigger, UNDO, check_table, resolve,
+    Binding, CANCEL_JOB, Command, CommandId, Conflict, DELETE_BACKWARD, DEVICE_FOCUS_NAV_BINDINGS,
+    DEVICE_KEY_MAP, DIALOG_ACTIVATE, DIALOG_BINDINGS, DISMISS_OVERLAY, EVALUATE_SELECTION,
+    FOCUS_DOWN, FOCUS_LEFT, FOCUS_NAV_BINDINGS, FOCUS_NEXT, FOCUS_PREV, FOCUS_RIGHT, FOCUS_UP,
+    HOST_KEY_MAP, INSERT_TEXT, KeyMapProfile, MENU_ACTIVATE, MENU_CLOSE_SUBMENU, MENU_NAV_BINDINGS,
+    MENU_NEXT, MENU_OPEN_SUBMENU, MENU_PREV, MINIMAL_KEY_MAP, MOVE_LEFT, MOVE_RIGHT, Mods,
+    OPEN_CONTEXT_MENU, OVERLAY_BINDINGS, REDO, SCROLL_BINDINGS, SCROLL_DOWN, SCROLL_PAGE_DOWN,
+    SCROLL_PAGE_UP, SCROLL_UP, Trigger, UNDO, check_table, format_binding, resolve, shortcut_for,
+    shortcut_for_profile,
 };
 pub use focus::{EffectiveGen, Event, FocusEvent, RegionGen, Stamp, SurfaceId};
 pub use frame_clock::{
@@ -239,9 +244,13 @@ pub use layout::{
     LaidText, LayoutTree, MAX_GRID_COLUMNS, MAX_LAYOUT_INPUT, Node, Overflow, Row, RowAlign,
     Scroll, Text, TreeBox, layout,
 };
+pub use menu::{
+    CommandState, MenuExecError, MenuItem, MenuModel, MenuModelError, MenuNavOutcome, MenuPath,
+    MenuTarget, OpenMenu,
+};
 pub use nav::{
-    FocusError, FocusManager, FocusNode, FocusTransition, FocusTree, NavDirection, NavPolicy,
-    PageId, RegionId, ScopeId, ScopeWrap, check_focus_transfer, filter_focus_chain,
+    FocusError, FocusManager, FocusNode, FocusTransition, FocusTree, ModalFocusTrap, NavDirection,
+    NavPolicy, PageId, RegionId, ScopeId, ScopeWrap, check_focus_transfer, filter_focus_chain,
     spatial_navigate, tab_next, tab_prev,
 };
 pub use paint::{PaintError, paint};
@@ -251,12 +260,13 @@ pub use round::{Counts, Input, LayoutInput, Output, Round, Runtime, ViewPass};
 pub use shell::{ExitReason, ExitStatus, RoundEnd, Shell, ShellError, run};
 pub use slot::{Delivered, ResultSlot, Shown, Tagged};
 pub use surfaces::{
-    ManagedSurface, SurfaceError, SurfaceManager, position_dialog, position_overlay, position_popup,
+    ManagedSurface, SurfaceError, SurfaceManager, SystemDialogCap, position_dialog,
+    position_overlay, position_popup,
 };
 pub use timer::{TIMER_CAPACITY, TimerLabel};
 pub use tokens::{
-    Appearance, ColorToken, ContrastMode, FontSize, FontTier, SizeToken, Space, TOKENS, Tokens,
-    contrast_ratio, relative_luminance,
+    Appearance, ColorToken, ContrastMode, DEFAULT_SCROLL_LINE_STEP, DEFAULT_SCROLL_PAGE_STEP,
+    FontSize, FontTier, SizeToken, Space, TOKENS, Tokens, contrast_ratio, relative_luminance,
 };
 pub use tree::{Key, Kind, MAX_DEPTH, MAX_WIDGETS, RebuildError, Tree, View, WidgetId};
 pub use undo::{

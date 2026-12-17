@@ -50,8 +50,9 @@ pub trait App: Sized {
     fn view(&self) -> View<Self::Control>;
 
     /// The application's binding table, constant data that the framework
-    /// looks up after the tables of the focus chain and before the minimal
-    /// key map. None by default.
+    /// looks up after the tables of the focus chain and before the active
+    /// profile key map ([`HOST_KEY_MAP`](crate::HOST_KEY_MAP) by default).
+    /// None by default.
     fn bindings(&self) -> &'static [Binding] {
         &[]
     }
@@ -344,6 +345,35 @@ pub trait Control<A: App>: Clone {
         let _ = (offset, state);
     }
 
+    /// Learns the clamped scroll `offset`, laid-out `viewport` main-axis
+    /// extent, and scroll `range` (`(content - viewport).max(0)`) produced by
+    /// the layout pass of a round.
+    ///
+    /// Defaults to forwarding `offset` to [`Control::scrolled`] so existing
+    /// control implementations remain source-compatible.
+    fn scrolled_metrics(&self, offset: Fx, viewport: Fx, range: Fx, state: &mut Self::State) {
+        let _ = (viewport, range);
+        self.scrolled(offset, state);
+    }
+
+    /// Optional surface identity this control is authorized to paint onto.
+    ///
+    /// Capability-gated controls such as system modal dialogs return
+    /// `Some(overlay_surface)` so [`Runtime`](crate::Runtime) refuses to draw
+    /// them onto an unauthorized surface (for example a `Main` window).
+    /// Returns `None` by default.
+    fn authorized_surface(&self) -> Option<kosmo_platform::SurfaceId> {
+        None
+    }
+
+    /// Whether this control isolates its focus chain from background
+    /// application and default key-map commands while active in the focus
+    /// chain (for example open menus, submenus, and modal dialogs).
+    /// Returns `false` by default.
+    fn isolates_background_commands(&self) -> bool {
+        false
+    }
+
     /// The control's accessibility node, from its value and its
     /// presentation state `state`. The accessibility pass of a round in
     /// which at least one surface has a layout calls it once for each
@@ -465,6 +495,9 @@ pub struct Context<'a, A: App, S> {
     pub(crate) region_focus_moved: bool,
     /// Optional page switch requested through [`Context::request_page_switch`].
     pub(crate) pending_page_switch: Option<(PageId, ScopeId)>,
+    /// Whether the handler requested closing the active modal focus trap via
+    /// [`Context::dismiss_modal_dialog`].
+    pub(crate) pending_modal_dismiss: bool,
 }
 
 impl<A: App, S> Context<'_, A, S> {
@@ -564,6 +597,21 @@ impl<A: App, S> Context<'_, A, S> {
             return false;
         }
         self.pending_page_switch = Some((page, scope));
+        true
+    }
+
+    /// Requests exiting the active modal dialog focus trap on the surface
+    /// receiving this key event, restoring focus to the pre-modal opener and
+    /// advancing [`RegionGen`](crate::RegionGen).
+    ///
+    /// Returns `true` when invoked from a key handler on a surface with an
+    /// attached [`FocusManager`](crate::FocusManager) whose
+    /// [`RegionGen`](crate::RegionGen) can still advance.
+    pub fn dismiss_modal_dialog(&mut self) -> bool {
+        if !self.can_advance_region || !self.can_switch_page {
+            return false;
+        }
+        self.pending_modal_dismiss = true;
         true
     }
 }

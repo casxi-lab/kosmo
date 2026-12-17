@@ -68,7 +68,7 @@ use std::io::{BufRead, Write};
 
 use kosmo_sdk::kosmo_scratchpad::Scratchpad;
 
-pub use enter::{NotEntered, enter};
+pub use enter::{NotEntered, enter, enter_with_keymap, line_to_key_events};
 pub use line::MAX_LINE_BYTES;
 pub use terminal::{Ended, Layer, job_layer, run};
 

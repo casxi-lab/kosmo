@@ -9,8 +9,10 @@ use kosmo_sdk::kosmo_math_model::display::Freshness;
 use kosmo_sdk::kosmo_math_model::version::Judgement;
 use kosmo_sdk::kosmo_scratchpad::Scratchpad;
 
+use kosmo_sdk::kosmo_ui::EVALUATE_SELECTION;
+
 use crate::command::{Command, parse};
-use crate::enter::enter;
+use crate::enter::enter_with_keymap;
 use crate::line::{MAX_LINE_BYTES, Read, read_line};
 use crate::output::{self, write_line};
 
@@ -58,7 +60,7 @@ impl Ended {
 /// It reads one whole line at a time, of at most [`MAX_LINE_BYTES`] bytes,
 /// and answers it before it reads the next. The line syntax gives what a
 /// line asks for: an expression is entered into the current line one
-/// character at a time through the insert operation, as [`enter`] does,
+/// character at a time through the insert operation, as [`enter`](crate::enter) does,
 /// prepared with the default limits and `time_limit`, in nanoseconds when
 /// it is given, submitted on `layer`, and waited for until its job reaches
 /// its terminal state, which is delivered to `pad` and written. So at most
@@ -155,16 +157,24 @@ impl<B: JobBackend> Terminal<'_, B> {
         Ok(Next::Read)
     }
 
-    /// Enters `expression`, submits it and writes its line, then clears the
-    /// current line.
+    /// Enters `expression` through [`line_to_key_events`] and `HOST_KEY_MAP`
+    /// resolution, submits it on [`EVALUATE_SELECTION`] and writes its line,
+    /// then clears the current line.
     fn submit(
         &mut self,
         operation: Operation,
         variable: &str,
         expression: &[u8],
     ) -> io::Result<()> {
-        let written = match enter(self.pad, expression) {
-            Ok(()) => self.compute(operation, variable),
+        let written = match enter_with_keymap(self.pad, expression) {
+            Ok(commands)
+                if commands
+                    .last()
+                    .is_some_and(|cmd| cmd.id == EVALUATE_SELECTION) =>
+            {
+                self.compute(operation, variable)
+            }
+            Ok(_) => "internal error: terminal line produced no execute command".to_string(),
             Err(not) => output::not_entered(not),
         };
         write_line(self.output, &written)?;

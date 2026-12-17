@@ -1,0 +1,8 @@
+layout-tree 1
+0 parent - kind "dialog" key 0 min 15360 9600 max 15360 9600 at 0 0 size 15360 9600 baseline 1469 scroll 0 0 overflow none draws yes
+1 parent 0 kind "group-box" key 0 min 0 0 max 14336 16777216 at 512 1997 size 10743 3431 baseline 1230 scroll 0 0 overflow none draws yes
+2 parent 1 kind "label" key 0 min 0 0 max 13312 16777216 at 512 1690 size 9719 1229 baseline 957 scroll 0 0 overflow none draws yes
+3 parent 0 kind "separator" key 1 min 0 0 max 14336 16777216 at 512 5684 size 14336 64 baseline - scroll 0 0 overflow none draws yes
+4 parent 0 kind "stack" key 2 min 0 0 max 14336 16777216 at 512 6004 size 7652 1741 baseline 1213 scroll 0 0 overflow none draws no
+5 parent 4 kind "button" key 0 min 0 0 max 16777216 16777216 at 0 0 size 3837 1741 baseline 1213 scroll 0 0 overflow none draws yes
+6 parent 4 kind "button" key 1 min 0 0 max 16777216 16777216 at 4093 0 size 3559 1741 baseline 1213 scroll 0 0 overflow none draws yes

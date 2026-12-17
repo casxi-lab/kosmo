@@ -269,7 +269,7 @@ fn the_trusted_assets_of_this_repository_pass_and_keep_git_attributes() {
     assert_eq!(
         facts,
         [
-            ("goldens".to_string(), "107".to_string()),
+            ("goldens".to_string(), "115".to_string()),
             ("fonts".to_string(), "2".to_string()),
             ("trusted_assets".to_string(), "27".to_string()),
         ]

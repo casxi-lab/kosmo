@@ -3,24 +3,29 @@
 use std::collections::VecDeque;
 use std::marker::PhantomData;
 
-use kosmo_sdk::kosmo_controls::{Flex, Grid, ListItem, ProgressIndicator, ScrollView};
+use kosmo_sdk::kosmo_controls::{Flex, Grid, ListItem, ProgressIndicator, ScrollStep, ScrollView};
 use kosmo_sdk::kosmo_jobs::{JobBackend, JobId, Limits, SessionId, Submission, Terminal};
 use kosmo_sdk::kosmo_math_controls::{Edit, Formula, ResultView};
-use kosmo_sdk::kosmo_math_model::display::DisplayItem;
+use kosmo_sdk::kosmo_math_kalyx::{convert, read_back};
+use kosmo_sdk::kosmo_math_model::display::{Content, DisplayItem};
 use kosmo_sdk::kosmo_scratchpad::{Pending, Scratchpad};
 use kosmo_sdk::kosmo_types::MonoTime;
 use kosmo_sdk::kosmo_ui::{
-    self, App, Axis, Binding, CANCEL_JOB, Command, EVALUATE_SELECTION, Key, Out, REDO, ResultSlot,
-    Space, Tagged, UNDO, View,
+    self, App, Axis, Binding, CANCEL_JOB, Command, CommandId, CommandState, EVALUATE_SELECTION,
+    Key, KeyMapProfile, MenuItem, MenuModel, OPEN_CONTEXT_MENU, Out, REDO, ResultSlot, SCROLL_DOWN,
+    SCROLL_PAGE_DOWN, SCROLL_PAGE_UP, SCROLL_UP, Space, Tagged, UNDO, View,
 };
 
 use crate::entry::{shown_entries, shown_item};
 use crate::part::Part;
 use crate::port::Jobs;
 use crate::{
-    BINDINGS, HISTORY_NAME, HISTORY_SCROLL_NAME, INPUT_NAME, PROGRESS_NAME, RESULT_NAME,
-    SWITCH_OPERATION,
+    BINDINGS, CLEAR_LINE, HISTORY_NAME, HISTORY_SCROLL_NAME, INPUT_NAME, OP_DIFF, OP_EVAL,
+    PROGRESS_NAME, RESULT_NAME, REUSE_INPUT, REUSE_RESULT, SWITCH_OPERATION,
 };
+
+/// Maximum queued relative scroll steps forwarded to the history [`ScrollView`].
+const MAX_PENDING_SCROLL_STEPS: usize = 32;
 
 /// What Execute submits the line for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -77,6 +82,14 @@ pub enum Action {
     Redo,
     /// Focus left the window: close the active undo grouping window.
     FocusLost,
+    /// Scroll the history viewport upward by one line step.
+    ScrollHistoryUp,
+    /// Scroll the history viewport downward by one line step.
+    ScrollHistoryDown,
+    /// Scroll the history viewport upward by one page step.
+    ScrollHistoryPageUp,
+    /// Scroll the history viewport downward by one page step.
+    ScrollHistoryPageDown,
 }
 
 /// The calculator: the Scratchpad, which holds the input line with its
@@ -118,6 +131,12 @@ pub struct Calculator<B> {
     /// Current indeterminate progress bar phase (`0..=100`) driven by the
     /// framework frame clock while a job runs, or `None` when idle or un-animated.
     progress_phase: Option<u8>,
+    /// Monotonic sequence number for relative history scroll steps forwarded
+    /// to the history [`ScrollView`].
+    history_scroll_seq: u64,
+    /// Bounded queue of relative history scroll steps applied by
+    /// [`ScrollView`] against its laid-out clamped offset and viewport extent.
+    history_scroll_steps: VecDeque<(u64, ScrollStep)>,
     backend: PhantomData<fn() -> B>,
 }
 
@@ -134,8 +153,186 @@ impl<B: JobBackend> Calculator<B> {
             session,
             pending: VecDeque::new(),
             progress_phase: None,
+            history_scroll_seq: 0,
+            history_scroll_steps: VecDeque::new(),
             backend: PhantomData,
         }
+    }
+
+    fn push_history_scroll_step(&mut self, step: ScrollStep) {
+        self.history_scroll_seq = self.history_scroll_seq.saturating_add(1);
+        if self.history_scroll_steps.len() >= MAX_PENDING_SCROLL_STEPS {
+            self.history_scroll_steps.pop_front();
+        }
+        self.history_scroll_steps
+            .push_back((self.history_scroll_seq, step));
+    }
+
+    /// Whether the current input line can be submitted for evaluation right now.
+    pub fn can_evaluate(&self) -> bool {
+        !self.has_running_job()
+            && !self.pad.line().items().is_empty()
+            && convert(&self.pad.line().snapshot()).is_ok()
+    }
+
+    /// Whether the input expression of history entry `id` is non-empty and reusable.
+    pub fn can_reuse_input(&self, id: JobId) -> bool {
+        self.pad
+            .entry(id)
+            .is_some_and(|entry| !entry.input().items().is_empty())
+    }
+
+    /// Whether the result of history entry `id` is a value that
+    /// [`kosmo_math_kalyx::read_back`](read_back) accepts for reuse.
+    pub fn can_reuse_result(&self, id: JobId) -> bool {
+        let Some(entry) = self.pad.entry(id) else {
+            return false;
+        };
+        let Some(item) = shown_item(entry) else {
+            return false;
+        };
+        match item.content {
+            Content::Value(ref text) => read_back(text).is_ok(),
+            _ => false,
+        }
+    }
+
+    /// Derives the live [`CommandState`] table of the calculator for `profile`
+    /// directly from the current Scratchpad, job, and operation state.
+    ///
+    /// This table is the single source of truth consumed by [`Self::menu_model`],
+    /// [`Self::edit_menu_model`], [`Self::operation_menu_model`], and the scroll
+    /// submenu of [`Self::history_entry_menu_model`].
+    pub fn command_states(&self, profile: KeyMapProfile) -> Vec<CommandState> {
+        let running = self.has_running_job();
+        let line_non_empty = !self.pad.line().items().is_empty();
+        let with_sc = |st: CommandState| st.with_profile_shortcut(profile, BINDINGS);
+        vec![
+            with_sc(CommandState::new(EVALUATE_SELECTION, "Evaluate").enabled(self.can_evaluate())),
+            with_sc(CommandState::new(CANCEL_JOB, "Cancel").enabled(running)),
+            with_sc(CommandState::new(UNDO, "Undo").enabled(!running && self.pad.can_undo())),
+            with_sc(CommandState::new(REDO, "Redo").enabled(!running && self.pad.can_redo())),
+            with_sc(CommandState::new(OPEN_CONTEXT_MENU, "Context Menu").enabled(!running)),
+            with_sc(CommandState::new(SWITCH_OPERATION, "Switch Operation").enabled(!running)),
+            with_sc(
+                CommandState::new(CLEAR_LINE, "Clear Line").enabled(!running && line_non_empty),
+            ),
+            with_sc(
+                CommandState::new(OP_EVAL, "Evaluate")
+                    .enabled(!running)
+                    .checked(self.operation == Operation::Eval),
+            ),
+            with_sc(
+                CommandState::new(OP_DIFF, "Differentiate x")
+                    .enabled(!running)
+                    .checked(self.operation == Operation::DiffX),
+            ),
+            with_sc(CommandState::new(SCROLL_UP, "Scroll Up").enabled(true)),
+            with_sc(CommandState::new(SCROLL_DOWN, "Scroll Down").enabled(true)),
+            with_sc(CommandState::new(SCROLL_PAGE_UP, "Page Up").enabled(true)),
+            with_sc(CommandState::new(SCROLL_PAGE_DOWN, "Page Down").enabled(true)),
+        ]
+    }
+
+    /// Builds the primary context [`MenuModel`] directly from
+    /// [`Self::command_states`] (idle or running job) for `profile`.
+    pub fn menu_model(&self, profile: KeyMapProfile) -> MenuModel {
+        let running = self.has_running_job();
+        let states = self.command_states(profile);
+        let act = |id: CommandId| MenuItem::action(take_command_state(&states, id));
+        let items = if running {
+            vec![
+                act(EVALUATE_SELECTION),
+                act(CANCEL_JOB),
+                act(UNDO),
+                act(REDO),
+                act(SWITCH_OPERATION),
+                MenuItem::Separator,
+                act(SCROLL_UP),
+                act(SCROLL_DOWN),
+            ]
+        } else {
+            vec![
+                act(EVALUATE_SELECTION),
+                act(CANCEL_JOB),
+                act(UNDO),
+                act(REDO),
+                act(OPEN_CONTEXT_MENU),
+                MenuItem::Separator,
+                MenuItem::submenu("Operation", true, vec![act(OP_EVAL), act(OP_DIFF)]),
+                MenuItem::Separator,
+                act(SCROLL_UP),
+                act(SCROLL_DOWN),
+            ]
+        };
+        MenuModel::new("Calculator", items).unwrap_or_else(|_| MenuModel::empty("Calculator"))
+    }
+
+    /// Builds the edit [`MenuModel`] (Evaluate, Cancel, Undo, Redo, Clear Line)
+    /// directly from [`Self::command_states`] for `profile`.
+    pub fn edit_menu_model(&self, profile: KeyMapProfile) -> MenuModel {
+        let states = self.command_states(profile);
+        let act = |id: CommandId| MenuItem::action(take_command_state(&states, id));
+        let items = vec![
+            act(EVALUATE_SELECTION),
+            act(CANCEL_JOB),
+            act(UNDO),
+            act(REDO),
+            act(CLEAR_LINE),
+        ];
+        MenuModel::new("Calculator", items).unwrap_or_else(|_| MenuModel::empty("Calculator"))
+    }
+
+    /// Builds the operation-selector [`MenuModel`] directly from
+    /// [`Self::command_states`] for `profile`.
+    pub fn operation_menu_model(&self, profile: KeyMapProfile) -> MenuModel {
+        let states = self.command_states(profile);
+        let act = |id: CommandId| MenuItem::action(take_command_state(&states, id));
+        let items = vec![
+            act(EVALUATE_SELECTION),
+            MenuItem::Separator,
+            MenuItem::submenu(
+                "Operation",
+                !self.has_running_job(),
+                vec![act(OP_EVAL), act(OP_DIFF)],
+            ),
+        ];
+        MenuModel::new("Calculator", items).unwrap_or_else(|_| MenuModel::empty("Calculator"))
+    }
+
+    /// Builds the history-entry context [`MenuModel`] for `entry_id`, deriving
+    /// `ReuseInput` and `ReuseResult` (via [`read_back`]) from the real history
+    /// entry alongside the `Scroll` submenu sourced from [`Self::command_states`].
+    pub fn history_entry_menu_model(&self, entry_id: JobId, profile: KeyMapProfile) -> MenuModel {
+        let states = self.command_states(profile);
+        let act = |id: CommandId| MenuItem::action(take_command_state(&states, id));
+        let entry_act = |id, label, enabled| {
+            MenuItem::action(
+                CommandState::new(id, label)
+                    .enabled(enabled)
+                    .with_profile_shortcut(profile, BINDINGS),
+            )
+        };
+        let items = vec![
+            entry_act(REUSE_INPUT, "Reuse Input", self.can_reuse_input(entry_id)),
+            entry_act(
+                REUSE_RESULT,
+                "Reuse Result",
+                self.can_reuse_result(entry_id),
+            ),
+            MenuItem::Separator,
+            MenuItem::submenu(
+                "Scroll",
+                true,
+                vec![
+                    act(SCROLL_UP),
+                    act(SCROLL_DOWN),
+                    act(SCROLL_PAGE_UP),
+                    act(SCROLL_PAGE_DOWN),
+                ],
+            ),
+        ];
+        MenuModel::new("History Entry", items).unwrap_or_else(|_| MenuModel::empty("History Entry"))
     }
 
     /// Whether any accepted job is still awaiting its terminal outcome.
@@ -311,6 +508,18 @@ impl<B: JobBackend> App for Calculator<B> {
             kosmo_ui::Message::Own(Action::FocusLost) => {
                 self.pad.close_undo_group();
             }
+            kosmo_ui::Message::Own(Action::ScrollHistoryUp) => {
+                self.push_history_scroll_step(ScrollStep::LineUp);
+            }
+            kosmo_ui::Message::Own(Action::ScrollHistoryDown) => {
+                self.push_history_scroll_step(ScrollStep::LineDown);
+            }
+            kosmo_ui::Message::Own(Action::ScrollHistoryPageUp) => {
+                self.push_history_scroll_step(ScrollStep::PageUp);
+            }
+            kosmo_ui::Message::Own(Action::ScrollHistoryPageDown) => {
+                self.push_history_scroll_step(ScrollStep::PageDown);
+            }
             kosmo_ui::Message::Accepted(id) => self.receipt(Ok(id)),
             kosmo_ui::Message::Rejected(rejected) => self.receipt(Err(rejected)),
             kosmo_ui::Message::Report(terminal) => self.deliver(&terminal),
@@ -337,7 +546,10 @@ impl<B: JobBackend> App for Calculator<B> {
         }
         let scroll = View::new(
             Key::new(2),
-            Part::HistoryScroll(ScrollView::new(Axis::Y, HISTORY_SCROLL_NAME)),
+            Part::HistoryScroll(
+                ScrollView::new(Axis::Y, HISTORY_SCROLL_NAME)
+                    .steps(self.history_scroll_steps.iter().copied()),
+            ),
         )
         .child(grid);
         if self.has_running_job()
@@ -379,9 +591,21 @@ impl<B: JobBackend> App for Calculator<B> {
             UNDO => Some(Action::Undo),
             REDO => Some(Action::Redo),
             SWITCH_OPERATION => Some(Action::SwitchOperation),
+            SCROLL_UP => Some(Action::ScrollHistoryUp),
+            SCROLL_DOWN => Some(Action::ScrollHistoryDown),
+            SCROLL_PAGE_UP => Some(Action::ScrollHistoryPageUp),
+            SCROLL_PAGE_DOWN => Some(Action::ScrollHistoryPageDown),
             _ => None,
         }
     }
+}
+
+fn take_command_state(states: &[CommandState], id: CommandId) -> CommandState {
+    states
+        .iter()
+        .find(|st| st.id == id)
+        .cloned()
+        .unwrap_or_else(|| CommandState::new(id, "").enabled(false))
 }
 
 #[cfg(test)]

@@ -26,6 +26,10 @@ pub enum PaintError {
     /// a colour token, or a glyph run at a size that is not the value of a
     /// font size token.
     Untokened(WidgetId),
+    /// A capability-gated control (such as a system modal dialog) was mounted
+    /// onto a surface other than the overlay surface authorized by its
+    /// capability.
+    UnauthorizedSurface(WidgetId),
 }
 
 impl From<ListError> for PaintError {

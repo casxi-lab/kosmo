@@ -32,6 +32,10 @@ pub enum SurfaceError {
     /// Operation is invalid for the surface's role (for example repositioning a
     /// non-overlay surface via `reposition_overlay`).
     WrongRole,
+    /// Caller lacks shell privilege to obtain a system-dialog capability (for
+    /// example requesting one from a `Main`, `Popup`, `Dialog`, or untracked
+    /// `Overlay` surface).
+    PrivilegeRequired,
     /// Underlying platform surface port returned an error.
     Platform(PlatformError),
 }
@@ -49,12 +53,37 @@ impl fmt::Display for SurfaceError {
             SurfaceError::DialogUnderOverlay => f.write_str("dialog-under-overlay"),
             SurfaceError::SurfaceNotFound => f.write_str("surface-not-found"),
             SurfaceError::WrongRole => f.write_str("wrong-role"),
+            SurfaceError::PrivilegeRequired => f.write_str("privilege-required"),
             SurfaceError::Platform(err) => write!(f, "platform-error:{err}"),
         }
     }
 }
 
 impl std::error::Error for SurfaceError {}
+
+/// Non-`Copy`, non-`Clone` capability binding a system modal dialog to one
+/// live [`SurfaceRole::Overlay`] surface grant opened through
+/// [`SurfaceManager::open_overlay`].
+///
+/// Trust boundary note: because `SurfacePort` is a public `kosmo-platform`
+/// trait, the real OS/IPC privilege boundary is enforced by the display server
+/// (which rejects unprivileged `Overlay` / `ShellManager` requests with
+/// `PermissionDenied`). Within `kosmo-ui` and `kosmo-controls`,
+/// `SystemDialogCap` prevents non-overlay API misuse, binds the system dialog
+/// to a single overlay surface, and invalidates stale capabilities once the
+/// backing overlay is closed, destroyed, lost, or cleared.
+#[derive(Debug, PartialEq, Eq)]
+pub struct SystemDialogCap {
+    surface: SurfaceId,
+    grant_id: u64,
+}
+
+impl SystemDialogCap {
+    /// The live privileged overlay surface that backed this capability.
+    pub const fn surface(&self) -> SurfaceId {
+        self.surface
+    }
+}
 
 /// Metadata tracked by [`SurfaceManager`] for one live framework surface.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -192,7 +221,9 @@ fn rect_of_size(size: PixelSize) -> DamageRect {
 pub struct SurfaceManager {
     output: PixelSize,
     surfaces: BTreeMap<SurfaceId, ManagedSurface>,
+    verified_overlays: BTreeMap<SurfaceId, u64>,
     next_rank: u64,
+    next_grant_id: u64,
 }
 
 impl SurfaceManager {
@@ -201,7 +232,9 @@ impl SurfaceManager {
         SurfaceManager {
             output,
             surfaces: BTreeMap::new(),
+            verified_overlays: BTreeMap::new(),
             next_rank: 1,
+            next_grant_id: 1,
         }
     }
 
@@ -360,6 +393,7 @@ impl SurfaceManager {
 
         let rank = self.next_rank;
         self.next_rank = self.next_rank.saturating_add(1);
+        self.verified_overlays.remove(&id);
         self.surfaces.insert(
             id,
             ManagedSurface {
@@ -456,7 +490,63 @@ impl SurfaceManager {
         };
         let id = platform.create_surface(request)?;
         self.track_created(id, request, Some(origin))?;
+        let grant_id = self.next_grant_id;
+        self.next_grant_id = self.next_grant_id.saturating_add(1);
+        self.verified_overlays.insert(id, grant_id);
         Ok(id)
+    }
+
+    /// Mints a non-`Copy` [`SystemDialogCap`] bound to the active overlay
+    /// grant of `id` opened via [`SurfaceManager::open_overlay`].
+    ///
+    /// Returns [`SurfaceError::SurfaceNotFound`] if `id` is not tracked, or
+    /// [`SurfaceError::PrivilegeRequired`] for any `Main`, `Popup`, `Dialog`,
+    /// or externally tracked surface not approved via `open_overlay`.
+    ///
+    /// Trust boundary note: the display server's `PermissionDenied` on
+    /// unprivileged overlay creation is the IPC privilege boundary; this
+    /// capability enforces overlay-only binding and lifecycle revocation inside
+    /// `kosmo-ui` and `kosmo-controls`.
+    pub fn request_system_dialog_cap(
+        &self,
+        id: SurfaceId,
+    ) -> Result<SystemDialogCap, SurfaceError> {
+        let entry = self
+            .surfaces
+            .get(&id)
+            .ok_or(SurfaceError::SurfaceNotFound)?;
+        let Some(&grant_id) = self.verified_overlays.get(&id) else {
+            return Err(SurfaceError::PrivilegeRequired);
+        };
+        if !matches!(entry.role, SurfaceRole::Overlay) {
+            return Err(SurfaceError::PrivilegeRequired);
+        }
+        Ok(SystemDialogCap {
+            surface: id,
+            grant_id,
+        })
+    }
+
+    /// Validates that `cap` still names a live, unrevoked `Overlay` surface
+    /// grant owned by this manager, returning its [`SurfaceId`].
+    ///
+    /// Returns [`SurfaceError::PrivilegeRequired`] if the overlay was closed,
+    /// destroyed, lost, cleared, replaced by a newer grant, or is not an
+    /// `Overlay`.
+    pub fn validate_system_dialog_cap(
+        &self,
+        cap: &SystemDialogCap,
+    ) -> Result<SurfaceId, SurfaceError> {
+        let Some(entry) = self.surfaces.get(&cap.surface) else {
+            return Err(SurfaceError::PrivilegeRequired);
+        };
+        if !matches!(entry.role, SurfaceRole::Overlay) {
+            return Err(SurfaceError::PrivilegeRequired);
+        }
+        match self.verified_overlays.get(&cap.surface) {
+            Some(&grant_id) if grant_id == cap.grant_id => Ok(cap.surface),
+            _ => Err(SurfaceError::PrivilegeRequired),
+        }
     }
 
     /// Deterministically repositions and resizes an `Overlay` surface,
@@ -519,14 +609,36 @@ impl SurfaceManager {
     }
 
     /// Removes `id` and every descendant surface whose parent chain passes
-    /// through `id` (cascade closure), returning all closed surfaces in
-    /// deterministic deepest-first order (`children` before `id`).
+    /// through `id` (cascade closure), revoking any overlay system-dialog
+    /// grants and returning all closed surfaces in deterministic deepest-first
+    /// order (`children` before `id`).
     pub fn close_surface(&mut self, id: SurfaceId) -> Vec<SurfaceId> {
         let result = self.descendants_deepest_first(id);
         for &s in &result {
             self.surfaces.remove(&s);
+            self.verified_overlays.remove(&s);
         }
         result
+    }
+
+    /// Handles a platform surface-closed notification for `id`, cascading
+    /// closure to descendants and revoking any overlay system-dialog grants.
+    pub fn on_surface_closed(&mut self, id: SurfaceId) -> Vec<SurfaceId> {
+        self.close_surface(id)
+    }
+
+    /// Handles a platform surface-lost notification for `id` (for example on
+    /// server disconnect/epoch change), cascading removal to descendants and
+    /// revoking any overlay system-dialog grants.
+    pub fn on_surface_lost(&mut self, id: SurfaceId) -> Vec<SurfaceId> {
+        self.close_surface(id)
+    }
+
+    /// Clears all tracked surfaces and revokes every outstanding overlay
+    /// system-dialog grant.
+    pub fn clear(&mut self) {
+        self.surfaces.clear();
+        self.verified_overlays.clear();
     }
 
     /// Destroys `id` and every descendant surface deepest-first on `platform`,
@@ -551,6 +663,7 @@ impl SurfaceManager {
         for s in order {
             platform.destroy_surface(s)?;
             self.surfaces.remove(&s);
+            self.verified_overlays.remove(&s);
             runtime.close_surface(s);
             destroyed.push(s);
         }

@@ -1,22 +1,22 @@
-//! The basic controls of kosmo's framework: [`Button`], [`FixedBox`],
-//! [`Flex`], [`Grid`], [`GroupBox`], [`Label`], [`List`] with its
-//! [`ListItem`]s, [`ProgressIndicator`], [`ScrollView`], [`Separator`] and
-//! [`Stack`].
+//! The basic controls of kosmo's framework: [`Button`], [`Dialog`],
+//! [`FixedBox`], [`Flex`], [`Grid`], [`GroupBox`], [`Label`], [`List`] with
+//! its [`ListItem`]s, [`Menu`], [`MenuRow`], [`ProgressIndicator`],
+//! [`ScrollView`], [`Separator`], [`Stack`], and [`Submenu`].
 //!
 //! Each control is a value that an application's view gives, built with a
 //! constructor and builder methods, and implements `kosmo_ui::Control` for
 //! every application. An application has one control type, so it puts
 //! these controls into its own control enum, whose presentation state is
 //! this crate's [`State`], and delegates the entries to them, as the
-//! example below does. The controls use only the layout, accessibility and
-//! drawing entries, and the scroll view also `Control::scrolled`: they
-//! handle no command, bind no key and request no timer, and their
-//! presentation state changes only when a round writes back the offset of
-//! a scroll view.
+//! example below does. [`Menu`], [`Submenu`], [`Dialog`], and [`ScrollView`]
+//! also expose binding tables (`MENU_NAV_BINDINGS`, `DIALOG_BINDINGS`, and
+//! `SCROLL_BINDINGS`), and [`ScrollView`] handles scroll commands and records
+//! clamped offsets through `Control::scrolled`.
 //!
 //! | Control | Kind | Layout node | Accessibility node |
 //! | --- | --- | --- | --- |
 //! | [`Button`] | `button` | A padded painted frame over its label | `Role::Button`, named by its label (with disabled state) |
+//! | [`Dialog`] | `dialog` | A titled, bordered modal frame (`Application` or capability-gated `System`) | `Role::Dialog` (`"application dialog"`) or `Role::AlertDialog` (`"system dialog"`), modal |
 //! | [`FixedBox`] | `fixed-box` | A token-derived fixed-height container over its first child | `Role::GenericContainer`, without a name |
 //! | [`Flex`] | `flex` | A main-axis flex container of fixed and weighted children | `Role::GenericContainer`, without a name |
 //! | [`Grid`] | `grid` | A weighted multi-column grid of its children | `Role::Grid`, optionally named |
@@ -24,10 +24,13 @@
 //! | [`Label`] | `label` | A text leaf | `Role::Label`, named by its text |
 //! | [`List`] | `list` | A column of its children | `Role::List`, named by its name |
 //! | [`ListItem`] | `list-item` | A text leaf in Fira Sans at `FontSize::Body` | `Role::ListItem`, named by its text |
+//! | [`Menu`] | `menu` | A titled, bordered menu panel | `Role::Menu`, named by its title |
+//! | [`MenuRow`] | `menu-row` | A padded painted menu-item frame with highlight chrome | `Role::MenuItem` or `Role::MenuItemCheckBox` (with disabled, toggled, popup, and shortcut state) |
 //! | [`ProgressIndicator`] | `progress-indicator` | A horizontal painted band sized by `SizeToken::ProgressHeight` | `Role::ProgressIndicator`, named (with numeric bounds when determinate) |
 //! | [`ScrollView`] | `scroll` | A scroll container over its first child | `Role::ScrollView`, named by its name |
 //! | [`Separator`] | `separator` | A painted band sized by `SizeToken::SeparatorThickness` | `Role::Splitter`, without a name |
 //! | [`Stack`] | `stack` | A row or a column of its children | `Role::GenericContainer`, without a name |
+//! | [`Submenu`] | `submenu` | A single-level cascading submenu panel | `Role::Menu`, named by its title |
 //!
 //! The roles of the label, the scroll view and the stack, and the names of
 //! the label and the list item, are the default that the accessibility
@@ -139,26 +142,30 @@
 #![forbid(unsafe_code)]
 
 mod button;
+mod dialog;
 mod fixed_box;
 mod flex;
 mod grid;
 mod group_box;
 mod label;
 mod list;
+mod menu;
 mod progress;
 mod scroll;
 mod separator;
 mod stack;
 
 pub use button::{Button, ButtonKind};
+pub use dialog::{Dialog, DialogKind};
 pub use fixed_box::FixedBox;
 pub use flex::Flex;
 pub use grid::Grid;
 pub use group_box::GroupBox;
 pub use label::Label;
 pub use list::{List, ListItem};
+pub use menu::{Menu, MenuRow, Submenu};
 pub use progress::{ProgressIndicator, ProgressValue};
-pub use scroll::ScrollView;
+pub use scroll::{ScrollStep, ScrollView};
 pub use separator::Separator;
 pub use stack::Stack;
 
@@ -176,6 +183,13 @@ use kosmo_ui::DrawContext;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct State {
     offset: Fx,
+    viewport: Fx,
+    range: Fx,
+    requested: Option<Fx>,
+    view_request: Fx,
+    applied_scroll_seq: Option<u64>,
+    activations: u32,
+    dismissals: u32,
 }
 
 impl State {
@@ -185,6 +199,68 @@ impl State {
     /// for the other controls.
     pub const fn offset(self) -> Fx {
         self.offset
+    }
+
+    /// The laid-out main-axis viewport extent of a scroll view, or zero before
+    /// the first layout pass and for other controls.
+    pub const fn viewport(self) -> Fx {
+        self.viewport
+    }
+
+    /// The laid-out maximum scroll offset `(content - viewport).max(0)` of a
+    /// scroll view, or zero before the first layout pass and for other
+    /// controls.
+    pub const fn range(self) -> Fx {
+        self.range
+    }
+
+    /// Number of keyboard activations recorded on a [`Button`] control.
+    pub const fn activations(self) -> u32 {
+        self.activations
+    }
+
+    /// Number of overlay/dialog dismissals recorded on a [`Dialog`] control.
+    pub const fn dismissals(self) -> u32 {
+        self.dismissals
+    }
+
+    /// Pending scroll request written by [`ScrollView`] command handling
+    /// before or after layout clamping, if any.
+    pub(crate) const fn requested(self) -> Option<Fx> {
+        self.requested
+    }
+
+    /// The view-provided scroll request observed when [`State::requested`] was
+    /// last written.
+    pub(crate) const fn view_request(self) -> Fx {
+        self.view_request
+    }
+
+    /// Last programmatic scroll step sequence adopted by [`ScrollView`], or
+    /// `None` before the first layout pass of this presentation state.
+    pub(crate) const fn applied_scroll_seq(self) -> Option<u64> {
+        self.applied_scroll_seq
+    }
+
+    /// Updates the pending scroll request and records `view_request`.
+    pub(crate) fn set_requested(&mut self, request: Option<Fx>, view_request: Fx) {
+        self.requested = request;
+        self.view_request = view_request;
+    }
+
+    /// Records the latest adopted programmatic scroll step sequence.
+    pub(crate) fn set_applied_scroll_seq(&mut self, seq: u64) {
+        self.applied_scroll_seq = Some(seq);
+    }
+
+    /// Increments the activation counter for a [`Button`].
+    pub(crate) fn record_activation(&mut self) {
+        self.activations = self.activations.saturating_add(1);
+    }
+
+    /// Increments the dismissal counter for a [`Dialog`].
+    pub(crate) fn record_dismissal(&mut self) {
+        self.dismissals = self.dismissals.saturating_add(1);
     }
 }
 

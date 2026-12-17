@@ -1,0 +1,6 @@
+menu "Calculator" profile=Host
+  action kosmo.EvaluateSelection "Evaluate" enabled=true checked=none shortcut=Enter
+  separator
+  submenu "Operation" enabled=true
+    action calc.OpEval "Evaluate" enabled=true checked=false shortcut=none
+    action calc.OpDiff "Differentiate x" enabled=true checked=true shortcut=none

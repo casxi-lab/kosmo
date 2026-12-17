@@ -1,0 +1,9 @@
+menu "History Entry" profile=Host
+  action calc.ReuseInput "Reuse Input" enabled=true checked=none shortcut=none
+  action calc.ReuseResult "Reuse Result" enabled=false checked=none shortcut=none
+  separator
+  submenu "Scroll" enabled=true
+    action kosmo.ScrollUp "Scroll Up" enabled=true checked=none shortcut=Up
+    action kosmo.ScrollDown "Scroll Down" enabled=true checked=none shortcut=Down
+    action kosmo.ScrollPageUp "Page Up" enabled=true checked=none shortcut=PageUp
+    action kosmo.ScrollPageDown "Page Down" enabled=true checked=none shortcut=PageDown

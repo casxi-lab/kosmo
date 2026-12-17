@@ -583,10 +583,14 @@ pub fn host_us_keymap() -> Keymap {
         );
     }
 
-    // Named keys (Return, KP Enter, Escape, Backspace, Right, Left)
-    const NAMED: [(u16, NamedKey, TimingKind); 6] = [
+    // Named keys (Return, KP Enter, Escape, Backspace, Left, Right, Up, Down, PageUp, PageDown)
+    const NAMED: [(u16, NamedKey, TimingKind); 10] = [
         (0x50, NamedKey::LEFT, TimingKind::Repeat),
         (0x4F, NamedKey::RIGHT, TimingKind::Repeat),
+        (0x52, NamedKey::UP, TimingKind::Repeat),
+        (0x51, NamedKey::DOWN, TimingKind::Repeat),
+        (0x4B, NamedKey::PAGE_UP, TimingKind::Repeat),
+        (0x4E, NamedKey::PAGE_DOWN, TimingKind::Repeat),
         (0x2A, NamedKey::DELETE, TimingKind::Repeat),
         (0x28, NamedKey::EXECUTE, TimingKind::None),
         (0x58, NamedKey::EXECUTE, TimingKind::None),
@@ -865,5 +869,32 @@ mod tests {
         // Shift=2 -> 0x0200, Alpha=3 -> 0x0C00, Fn=1 -> 0x1000 => 0x1E02
         assert_eq!(m.bits(), 0x1E02);
         assert_eq!(m.bits() & 0xC000, 0);
+    }
+
+    #[test]
+    fn host_us_keymap_maps_scroll_named_keys_with_repeat() {
+        let km = host_us_keymap();
+        let expected = [
+            (0x52_u16, NamedKey::UP, 10_u16),
+            (0x51_u16, NamedKey::DOWN, 11_u16),
+            (0x4B_u16, NamedKey::PAGE_UP, 12_u16),
+            (0x4E_u16, NamedKey::PAGE_DOWN, 13_u16),
+        ];
+        for (usage_id, named, number) in expected {
+            assert_eq!(named.number(), number);
+            let usage = HidUsage::new(0x07, usage_id);
+            for pc_shift in [false, true] {
+                let entry = km
+                    .lookup(usage, LayerMask::EMPTY, pc_shift)
+                    .expect("scroll key must be mapped in host US keymap");
+                assert_eq!(entry.meaning, Some(KeyMeaning::Named(named)));
+                assert_eq!(entry.timing, TimingKind::Repeat);
+            }
+        }
+        // Reserved keys remain excluded and layer table stays empty for host US.
+        assert!(km.layer_keys().is_empty());
+        for usage in [DEFAULT_STOP_KEY, DEFAULT_CHECK_KEY, DEFAULT_SWITCH_KEY] {
+            assert_eq!(km.lookup(usage, LayerMask::EMPTY, false), None);
+        }
     }
 }

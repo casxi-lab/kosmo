@@ -79,6 +79,28 @@ pub const FOCUS_LEFT: CommandId = CommandId::new("kosmo", "FocusLeft", true);
 pub const FOCUS_RIGHT: CommandId = CommandId::new("kosmo", "FocusRight", true);
 /// Dismiss the currently active popup, dialog, or overlay layer.
 pub const DISMISS_OVERLAY: CommandId = CommandId::new("kosmo", "DismissOverlay", false);
+/// Activate the focused primary button inside an active modal dialog.
+pub const DIALOG_ACTIVATE: CommandId = CommandId::new("kosmo", "DialogActivate", false);
+/// Scroll the active scroll viewport upward by one line step.
+pub const SCROLL_UP: CommandId = CommandId::new("kosmo", "ScrollUp", true);
+/// Scroll the active scroll viewport downward by one line step.
+pub const SCROLL_DOWN: CommandId = CommandId::new("kosmo", "ScrollDown", true);
+/// Scroll the active scroll viewport upward by one page step.
+pub const SCROLL_PAGE_UP: CommandId = CommandId::new("kosmo", "ScrollPageUp", true);
+/// Scroll the active scroll viewport downward by one page step.
+pub const SCROLL_PAGE_DOWN: CommandId = CommandId::new("kosmo", "ScrollPageDown", true);
+/// Open the context menu for the currently focused region or control.
+pub const OPEN_CONTEXT_MENU: CommandId = CommandId::new("kosmo", "OpenContextMenu", false);
+/// Move highlight to the previous entry inside an open menu or submenu.
+pub const MENU_PREV: CommandId = CommandId::new("kosmo", "MenuPrev", true);
+/// Move highlight to the next entry inside an open menu or submenu.
+pub const MENU_NEXT: CommandId = CommandId::new("kosmo", "MenuNext", true);
+/// Open the submenu attached to the highlighted menu trigger.
+pub const MENU_OPEN_SUBMENU: CommandId = CommandId::new("kosmo", "MenuOpenSubmenu", false);
+/// Close the open submenu and return highlight to its parent trigger.
+pub const MENU_CLOSE_SUBMENU: CommandId = CommandId::new("kosmo", "MenuCloseSubmenu", false);
+/// Activate the highlighted menu item.
+pub const MENU_ACTIVATE: CommandId = CommandId::new("kosmo", "MenuActivate", false);
 
 /// A command: its identity and its parameter, the character of a binding
 /// for any character.
@@ -200,8 +222,9 @@ impl Binding {
     }
 }
 
-/// The minimal key map: the outermost binding table, after the tables of
-/// the focus chain and of the application.
+/// The minimal core key map retained for reference and standalone
+/// compatibility. [`Runtime`](crate::Runtime) defaults to
+/// [`KeyMapProfile::Host`] ([`HOST_KEY_MAP`]) as its outermost binding table.
 pub const MINIMAL_KEY_MAP: &[Binding] = &[
     Binding {
         trigger: Trigger::Named(NamedKey::LEFT),
@@ -288,6 +311,42 @@ pub const FOCUS_NAV_BINDINGS: &[Binding] = &[
     },
 ];
 
+/// Device-profile focus navigation bindings (`Alt+]` / `Alt+[` cycle and
+/// `Alt+Arrow` directional movement), matching the `FOCUS_*` subset of
+/// [`DEVICE_KEY_MAP`].
+pub const DEVICE_FOCUS_NAV_BINDINGS: &[Binding] = &[
+    Binding {
+        trigger: Trigger::Char(']'),
+        mods: Mods::ALT,
+        command: FOCUS_NEXT,
+    },
+    Binding {
+        trigger: Trigger::Char('['),
+        mods: Mods::ALT,
+        command: FOCUS_PREV,
+    },
+    Binding {
+        trigger: Trigger::Named(NamedKey::UP),
+        mods: Mods::ALT,
+        command: FOCUS_UP,
+    },
+    Binding {
+        trigger: Trigger::Named(NamedKey::DOWN),
+        mods: Mods::ALT,
+        command: FOCUS_DOWN,
+    },
+    Binding {
+        trigger: Trigger::Named(NamedKey::LEFT),
+        mods: Mods::ALT,
+        command: FOCUS_LEFT,
+    },
+    Binding {
+        trigger: Trigger::Named(NamedKey::RIGHT),
+        mods: Mods::ALT,
+        command: FOCUS_RIGHT,
+    },
+];
+
 /// Inner-scope binding table active when a transient popup, dialog, or
 /// overlay holds focus, shadowing `Cancel` to dismiss the overlay layer.
 pub const OVERLAY_BINDINGS: &[Binding] = &[Binding {
@@ -295,6 +354,264 @@ pub const OVERLAY_BINDINGS: &[Binding] = &[Binding {
     mods: Mods::NONE,
     command: DISMISS_OVERLAY,
 }];
+
+/// Inner-scope binding table mounted by modal dialogs (`Enter` ->
+/// [`DIALOG_ACTIVATE`], `Esc` -> [`DISMISS_OVERLAY`]) so keyboard activation
+/// and dismissal stay scoped to the dialog instead of reaching background
+/// application commands.
+pub const DIALOG_BINDINGS: &[Binding] = &[
+    bind(
+        Trigger::Named(NamedKey::EXECUTE),
+        Mods::NONE,
+        DIALOG_ACTIVATE,
+    ),
+    bind(
+        Trigger::Named(NamedKey::CANCEL),
+        Mods::NONE,
+        DISMISS_OVERLAY,
+    ),
+];
+
+const fn bind(trigger: Trigger, mods: Mods, command: CommandId) -> Binding {
+    Binding {
+        trigger,
+        mods,
+        command,
+    }
+}
+
+/// Standard viewport scroll bindings (`Up`, `Down`, `PageUp`, `PageDown`
+/// without modifiers), conflict-free with [`MINIMAL_KEY_MAP`] and
+/// [`FOCUS_NAV_BINDINGS`].
+pub const SCROLL_BINDINGS: &[Binding] = &[
+    bind(Trigger::Named(NamedKey::UP), Mods::NONE, SCROLL_UP),
+    bind(Trigger::Named(NamedKey::DOWN), Mods::NONE, SCROLL_DOWN),
+    bind(
+        Trigger::Named(NamedKey::PAGE_UP),
+        Mods::NONE,
+        SCROLL_PAGE_UP,
+    ),
+    bind(
+        Trigger::Named(NamedKey::PAGE_DOWN),
+        Mods::NONE,
+        SCROLL_PAGE_DOWN,
+    ),
+];
+
+/// Inner-scope binding table active while a menu or submenu holds focus,
+/// shadowing arrow, Execute, and Cancel keys so navigation stays inside the
+/// open menu and never leaks to background controls.
+pub const MENU_NAV_BINDINGS: &[Binding] = &[
+    bind(Trigger::Named(NamedKey::UP), Mods::NONE, MENU_PREV),
+    bind(Trigger::Named(NamedKey::DOWN), Mods::NONE, MENU_NEXT),
+    bind(
+        Trigger::Named(NamedKey::RIGHT),
+        Mods::NONE,
+        MENU_OPEN_SUBMENU,
+    ),
+    bind(
+        Trigger::Named(NamedKey::LEFT),
+        Mods::NONE,
+        MENU_CLOSE_SUBMENU,
+    ),
+    bind(Trigger::Named(NamedKey::EXECUTE), Mods::NONE, MENU_ACTIVATE),
+    bind(
+        Trigger::Named(NamedKey::CANCEL),
+        Mods::NONE,
+        DISMISS_OVERLAY,
+    ),
+];
+
+/// Active key-map profile selecting between host desktop chords and handheld
+/// device chords over the same shared [`CommandId`] set.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum KeyMapProfile {
+    /// Host PC/desktop key bindings (`Ctrl` primary modifier).
+    #[default]
+    Host,
+    /// Handheld device key bindings (`Alt` chord shortcuts and `Shift`+Arrow
+    /// page scrolling alongside `PageUp`/`PageDown`).
+    Device,
+}
+
+impl KeyMapProfile {
+    /// Returns the outermost binding table for this profile.
+    pub const fn bindings(self) -> &'static [Binding] {
+        match self {
+            KeyMapProfile::Host => HOST_KEY_MAP,
+            KeyMapProfile::Device => DEVICE_KEY_MAP,
+        }
+    }
+
+    /// Returns the focus-navigation binding subset for this profile, used as
+    /// the modal-dialog fallback table so keyboard focus cycling follows the
+    /// active profile without leaking background bindings.
+    pub const fn focus_nav_bindings(self) -> &'static [Binding] {
+        match self {
+            KeyMapProfile::Host => FOCUS_NAV_BINDINGS,
+            KeyMapProfile::Device => DEVICE_FOCUS_NAV_BINDINGS,
+        }
+    }
+
+    /// Returns the stable human-readable profile name (`"Host"` or `"Device"`).
+    pub const fn name(self) -> &'static str {
+        match self {
+            KeyMapProfile::Host => "Host",
+            KeyMapProfile::Device => "Device",
+        }
+    }
+}
+
+/// Complete host-profile binding table sharing the exact [`CommandId`] set
+/// with [`DEVICE_KEY_MAP`].
+pub const HOST_KEY_MAP: &[Binding] = &[
+    bind(Trigger::Named(NamedKey::LEFT), Mods::NONE, MOVE_LEFT),
+    bind(Trigger::Named(NamedKey::RIGHT), Mods::NONE, MOVE_RIGHT),
+    bind(
+        Trigger::Named(NamedKey::DELETE),
+        Mods::NONE,
+        DELETE_BACKWARD,
+    ),
+    bind(
+        Trigger::Named(NamedKey::EXECUTE),
+        Mods::NONE,
+        EVALUATE_SELECTION,
+    ),
+    bind(Trigger::Named(NamedKey::CANCEL), Mods::NONE, CANCEL_JOB),
+    bind(Trigger::Char('z'), Mods::CTRL, UNDO),
+    bind(Trigger::Char('y'), Mods::CTRL, REDO),
+    bind(Trigger::Char('Z'), Mods::CTRL.union(Mods::SHIFT), REDO),
+    bind(Trigger::Char(']'), Mods::CTRL, FOCUS_NEXT),
+    bind(Trigger::Char('['), Mods::CTRL, FOCUS_PREV),
+    bind(Trigger::Named(NamedKey::UP), Mods::ALT, FOCUS_UP),
+    bind(Trigger::Named(NamedKey::DOWN), Mods::ALT, FOCUS_DOWN),
+    bind(Trigger::Named(NamedKey::LEFT), Mods::ALT, FOCUS_LEFT),
+    bind(Trigger::Named(NamedKey::RIGHT), Mods::ALT, FOCUS_RIGHT),
+    bind(Trigger::Named(NamedKey::UP), Mods::NONE, SCROLL_UP),
+    bind(Trigger::Named(NamedKey::DOWN), Mods::NONE, SCROLL_DOWN),
+    bind(
+        Trigger::Named(NamedKey::PAGE_UP),
+        Mods::NONE,
+        SCROLL_PAGE_UP,
+    ),
+    bind(
+        Trigger::Named(NamedKey::PAGE_DOWN),
+        Mods::NONE,
+        SCROLL_PAGE_DOWN,
+    ),
+    bind(Trigger::Char('m'), Mods::CTRL, OPEN_CONTEXT_MENU),
+    bind(Trigger::AnyChar, Mods::NONE, INSERT_TEXT),
+];
+
+/// Complete device-profile binding table sharing the exact [`CommandId`] set
+/// with [`HOST_KEY_MAP`] using device-friendly `Alt` chords and `Shift`+Arrow
+/// page-scroll bindings alongside `PageUp`/`PageDown`.
+pub const DEVICE_KEY_MAP: &[Binding] = &[
+    bind(Trigger::Named(NamedKey::LEFT), Mods::NONE, MOVE_LEFT),
+    bind(Trigger::Named(NamedKey::RIGHT), Mods::NONE, MOVE_RIGHT),
+    bind(
+        Trigger::Named(NamedKey::DELETE),
+        Mods::NONE,
+        DELETE_BACKWARD,
+    ),
+    bind(
+        Trigger::Named(NamedKey::EXECUTE),
+        Mods::NONE,
+        EVALUATE_SELECTION,
+    ),
+    bind(Trigger::Named(NamedKey::CANCEL), Mods::NONE, CANCEL_JOB),
+    bind(Trigger::Char('z'), Mods::ALT, UNDO),
+    bind(Trigger::Char('y'), Mods::ALT, REDO),
+    bind(Trigger::Char(']'), Mods::ALT, FOCUS_NEXT),
+    bind(Trigger::Char('['), Mods::ALT, FOCUS_PREV),
+    bind(Trigger::Named(NamedKey::UP), Mods::ALT, FOCUS_UP),
+    bind(Trigger::Named(NamedKey::DOWN), Mods::ALT, FOCUS_DOWN),
+    bind(Trigger::Named(NamedKey::LEFT), Mods::ALT, FOCUS_LEFT),
+    bind(Trigger::Named(NamedKey::RIGHT), Mods::ALT, FOCUS_RIGHT),
+    bind(Trigger::Named(NamedKey::UP), Mods::NONE, SCROLL_UP),
+    bind(Trigger::Named(NamedKey::DOWN), Mods::NONE, SCROLL_DOWN),
+    bind(
+        Trigger::Named(NamedKey::PAGE_UP),
+        Mods::NONE,
+        SCROLL_PAGE_UP,
+    ),
+    bind(
+        Trigger::Named(NamedKey::PAGE_DOWN),
+        Mods::NONE,
+        SCROLL_PAGE_DOWN,
+    ),
+    bind(Trigger::Named(NamedKey::UP), Mods::SHIFT, SCROLL_PAGE_UP),
+    bind(
+        Trigger::Named(NamedKey::DOWN),
+        Mods::SHIFT,
+        SCROLL_PAGE_DOWN,
+    ),
+    bind(Trigger::Char('m'), Mods::ALT, OPEN_CONTEXT_MENU),
+    bind(Trigger::AnyChar, Mods::NONE, INSERT_TEXT),
+];
+
+/// Formats a single [`Binding`] into a canonical human-readable shortcut
+/// label (for example `"Ctrl+Z"`, `"Alt+M"`, `"Enter"`, `"Esc"`, `"PageUp"`),
+/// returning `None` for [`Trigger::AnyChar`].
+pub fn format_binding(binding: &Binding) -> Option<String> {
+    let key = match binding.trigger {
+        Trigger::AnyChar => return None,
+        Trigger::Char(ch) if ch.is_ascii_lowercase() => ch.to_ascii_uppercase().to_string(),
+        Trigger::Char(ch) => ch.to_string(),
+        Trigger::Named(named) => match named {
+            NamedKey::EXECUTE => "Enter".to_string(),
+            NamedKey::CANCEL => "Esc".to_string(),
+            NamedKey::DELETE => "Backspace".to_string(),
+            NamedKey::LEFT => "Left".to_string(),
+            NamedKey::RIGHT => "Right".to_string(),
+            NamedKey::UP => "Up".to_string(),
+            NamedKey::DOWN => "Down".to_string(),
+            NamedKey::PAGE_UP => "PageUp".to_string(),
+            NamedKey::PAGE_DOWN => "PageDown".to_string(),
+            NamedKey::MOD_SHIFT => "Shift".to_string(),
+            NamedKey::MOD_CTRL => "Ctrl".to_string(),
+            NamedKey::MOD_ALT => "Alt".to_string(),
+            NamedKey::MOD_GUI => "Gui".to_string(),
+            other => format!("Key{}", other.number()),
+        },
+    };
+    let mut parts = Vec::new();
+    for (bit, label) in [
+        (Mods::CTRL.0, "Ctrl"),
+        (Mods::ALT.0, "Alt"),
+        (Mods::SHIFT.0, "Shift"),
+        (Mods::GUI.0, "Gui"),
+    ] {
+        if binding.mods.0 & bit != 0 {
+            parts.push(label);
+        }
+    }
+    if parts.is_empty() {
+        Some(key)
+    } else {
+        Some(format!("{}+{key}", parts.join("+")))
+    }
+}
+
+/// Derives the primary shortcut label for `command` from the first matching
+/// binding across `tables` in precedence order.
+pub fn shortcut_for(command: CommandId, tables: &[&[Binding]]) -> Option<String> {
+    tables
+        .iter()
+        .flat_map(|t| t.iter())
+        .find(|b| b.command == command)
+        .and_then(format_binding)
+}
+
+/// Derives the primary shortcut label for `command` under `profile` with
+/// optional higher-precedence `extra` (application or control) bindings.
+pub fn shortcut_for_profile(
+    command: CommandId,
+    profile: KeyMapProfile,
+    extra: &[Binding],
+) -> Option<String> {
+    shortcut_for(command, &[extra, profile.bindings()])
+}
 
 /// Resolves a key event to a command with the binding tables of `tables`,
 /// from the innermost to the outermost.

@@ -1,0 +1,7 @@
+menu "Shell" profile=Host
+  submenu "Switch App" enabled=true
+    action shell.SwitchAppCalc "Calculator" enabled=true checked=true shortcut=none
+    action shell.SwitchAppNotes "Notes" enabled=true checked=false shortcut=none
+  action shell.StopActiveApp "Stop Active App" enabled=true checked=none shortcut=none
+  separator
+  action shell.OpenAboutDialog "About..." enabled=true checked=none shortcut=none

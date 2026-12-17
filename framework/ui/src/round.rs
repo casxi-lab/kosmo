@@ -17,15 +17,15 @@ use crate::JOB_POLL_INTERVAL;
 use crate::access::{self, Pushed};
 use crate::app::{App, Context, Control, Handling, Message, Out, Phase};
 use crate::command::{
-    FOCUS_DOWN, FOCUS_LEFT, FOCUS_NAV_BINDINGS, FOCUS_NEXT, FOCUS_PREV, FOCUS_RIGHT, FOCUS_UP,
-    MINIMAL_KEY_MAP, resolve,
+    Command, DISMISS_OVERLAY, FOCUS_DOWN, FOCUS_LEFT, FOCUS_NEXT, FOCUS_PREV, FOCUS_RIGHT,
+    FOCUS_UP, KeyMapProfile, OVERLAY_BINDINGS, resolve,
 };
 use crate::focus::{Dropped, EffectiveGen, Event, FocusTable, RegionGen, Stamp, SurfaceId};
 use crate::hit::LayoutError;
 use crate::layout::{Constraint, Kept, LayoutTree, relayout};
 use crate::nav::{
-    FocusError, FocusManager, FocusTransition, FocusTree, NavDirection, PageId, ScopeId,
-    filter_focus_chain,
+    FocusError, FocusManager, FocusTransition, FocusTree, ModalFocusTrap, NavDirection, PageId,
+    ScopeId, filter_focus_chain,
 };
 use crate::paint::{PaintError, paint_tree};
 use crate::port::{Effect, JobPort, Receipt};
@@ -185,6 +185,7 @@ struct SurfaceNav {
     tree: FocusTree,
     manager: FocusManager,
     permitted_root: Option<WidgetId>,
+    modal_traps: Vec<ModalFocusTrap>,
 }
 
 /// Outcome returned by [`Runtime::with_control`].
@@ -192,6 +193,7 @@ struct ControlOutcome<R> {
     value: R,
     region_moved: bool,
     page_switch: Option<(PageId, ScopeId)>,
+    modal_dismiss: bool,
 }
 
 /// Outcome returned by [`Runtime::dispatch`].
@@ -199,6 +201,7 @@ struct DispatchOutcome {
     outcome: String,
     region_moved: bool,
     pending_page_switch: Option<(PageId, ScopeId)>,
+    pending_modal_dismiss: bool,
     nav_transition: Option<FocusTransition>,
     nav_refused: Option<FocusError>,
 }
@@ -209,6 +212,7 @@ impl DispatchOutcome {
             outcome: "unhandled".to_string(),
             region_moved: false,
             pending_page_switch: None,
+            pending_modal_dismiss: false,
             nav_transition: None,
             nav_refused: None,
         }
@@ -226,6 +230,7 @@ pub struct Runtime<A: App> {
     tree: Tree<A>,
     focus: FocusTable,
     nav: BTreeMap<SurfaceId, SurfaceNav>,
+    keymap_profile: KeyMapProfile,
     pending_synthetic_releases: Vec<(SurfaceId, HidUsage)>,
     pending_closed: Vec<(SurfaceId, crate::focus::SurfaceClosedOutcome)>,
     timers: TimerTable,
@@ -250,6 +255,7 @@ impl<A: App> Default for Runtime<A> {
             tree: Tree::new(),
             focus: FocusTable::default(),
             nav: BTreeMap::new(),
+            keymap_profile: KeyMapProfile::Host,
             pending_synthetic_releases: Vec::new(),
             pending_closed: Vec::new(),
             timers: TimerTable::default(),
@@ -474,6 +480,18 @@ impl<A: App> Runtime<A> {
         Runtime::default()
     }
 
+    /// The active outermost key-map profile ([`KeyMapProfile::Host`] by
+    /// default).
+    pub const fn keymap_profile(&self) -> KeyMapProfile {
+        self.keymap_profile
+    }
+
+    /// Selects the outermost key-map profile ([`KeyMapProfile::Host`] or
+    /// [`KeyMapProfile::Device`]) used by key dispatch.
+    pub fn set_keymap_profile(&mut self, profile: KeyMapProfile) {
+        self.keymap_profile = profile;
+    }
+
     /// The control tree.
     pub fn tree(&self) -> &Tree<A> {
         &self.tree
@@ -662,16 +680,81 @@ impl<A: App> Runtime<A> {
                 tree,
                 manager,
                 permitted_root: None,
+                modal_traps: Vec::new(),
             },
         );
     }
 
-    /// Configures an optional `permitted_root` for [`filter_focus_chain`] on
-    /// `surface`.
+    /// Configures an optional `permitted_root` for [`filter_focus_chain`] and
+    /// [`FocusManager`] on `surface`.
     pub fn set_permitted_root(&mut self, surface: SurfaceId, permitted_root: Option<WidgetId>) {
         if let Some(nav) = self.nav.get_mut(&surface) {
             nav.permitted_root = permitted_root;
+            nav.manager.set_permitted_root(permitted_root);
         }
+    }
+
+    /// Activates a modal dialog focus trap on `surface`, constraining Tab,
+    /// spatial navigation, focus transfer, and focus chains to `dialog_root`
+    /// inside `(dialog_page, dialog_scope)` with [`ScopeWrap::Wrap`](crate::ScopeWrap::Wrap)
+    /// and advancing [`RegionGen`].
+    pub fn enter_modal_dialog(
+        &mut self,
+        surface: SurfaceId,
+        dialog_page: PageId,
+        dialog_scope: ScopeId,
+        dialog_root: WidgetId,
+    ) -> Result<Option<(ModalFocusTrap, FocusTransition)>, FocusError> {
+        let current_gen = self.focus.region_gen(surface);
+        let Some(nav) = self.nav.get_mut(&surface) else {
+            return Ok(None);
+        };
+        nav.manager.sync_region_gen(current_gen);
+        let (trap, transition) =
+            nav.manager
+                .enter_modal_dialog(&nav.tree, dialog_page, dialog_scope, dialog_root)?;
+        nav.permitted_root = nav.manager.permitted_root();
+        nav.modal_traps.push(trap);
+        if transition.region_changed {
+            if let Some((_, released)) = self.focus.advance_region(surface) {
+                for usage in released {
+                    self.pending_synthetic_releases.push((surface, usage));
+                }
+            }
+            nav.manager.sync_region_gen(self.focus.region_gen(surface));
+        }
+        self.changed = true;
+        Ok(Some((trap, transition)))
+    }
+
+    /// Exits a modal dialog focus trap on `surface`, restoring the opener
+    /// page, scope, `permitted_root`, and focused control while advancing
+    /// [`RegionGen`].
+    pub fn exit_modal_dialog(
+        &mut self,
+        surface: SurfaceId,
+        trap: ModalFocusTrap,
+    ) -> Result<Option<FocusTransition>, FocusError> {
+        let current_gen = self.focus.region_gen(surface);
+        let Some(nav) = self.nav.get_mut(&surface) else {
+            return Ok(None);
+        };
+        nav.manager.sync_region_gen(current_gen);
+        let transition = nav.manager.exit_modal_dialog(&nav.tree, trap)?;
+        nav.permitted_root = nav.manager.permitted_root();
+        if nav.modal_traps.last() == Some(&trap) {
+            nav.modal_traps.pop();
+        }
+        if transition.region_changed {
+            if let Some((_, released)) = self.focus.advance_region(surface) {
+                for usage in released {
+                    self.pending_synthetic_releases.push((surface, usage));
+                }
+            }
+            nav.manager.sync_region_gen(self.focus.region_gen(surface));
+        }
+        self.changed = true;
+        Ok(Some(transition))
     }
 
     /// Returns the attached [`FocusTree`] of `surface`, if any.
@@ -954,19 +1037,26 @@ impl<A: App> Runtime<A> {
                 )),
             }
         }
-        let mut offsets: BTreeMap<WidgetId, Fx> = BTreeMap::new();
-        for (widget, offset) in self.layouts.values().flat_map(Kept::offsets) {
-            offsets
+        let mut metrics: BTreeMap<WidgetId, (Fx, Fx, Fx)> = BTreeMap::new();
+        for (widget, offset, viewport, range) in
+            self.layouts.values().flat_map(Kept::scroll_metrics)
+        {
+            metrics
                 .entry(widget)
-                .and_modify(|smallest| *smallest = (*smallest).min(offset))
-                .or_insert(offset);
+                .and_modify(|(min_off, min_vp, min_range)| {
+                    *min_off = (*min_off).min(offset);
+                    *min_vp = (*min_vp).min(viewport);
+                    *min_range = (*min_range).min(range);
+                })
+                .or_insert((offset, viewport, range));
         }
-        if offsets.is_empty() {
+        if metrics.is_empty() {
             return;
         }
-        for (widget, offset) in offsets {
+        for (widget, (offset, viewport, range)) in metrics {
             if let Some(node) = self.tree.node_mut(widget) {
-                node.control.scrolled(offset, &mut node.state);
+                node.control
+                    .scrolled_metrics(offset, viewport, range, &mut node.state);
             }
         }
         // A surface whose range was larger laid a container out with a
@@ -976,6 +1066,18 @@ impl<A: App> Runtime<A> {
         for kept in self.layouts.values_mut() {
             kept.follow_requests(&self.tree);
         }
+    }
+
+    /// Returns the first widget laid out on `surface` whose
+    /// [`Control::authorized_surface`] disagrees with `surface`, if any.
+    fn first_unauthorized_widget(&self, surface: SurfaceId, laid: &LayoutTree) -> Option<WidgetId> {
+        laid.boxes().iter().find_map(|laid_box| {
+            let control = self.tree.control(laid_box.widget)?;
+            control
+                .authorized_surface()
+                .is_some_and(|expected| expected != surface)
+                .then_some(laid_box.widget)
+        })
     }
 
     /// The drawing pass: draws each surface that has a layout, in the
@@ -1015,6 +1117,10 @@ impl<A: App> Runtime<A> {
                 }
                 continue;
             }
+            if let Some(bad_widget) = self.first_unauthorized_widget(surface, laid) {
+                drawn.push((surface, Err(PaintError::UnauthorizedSurface(bad_widget))));
+                continue;
+            }
             let frame = paint_tree(&self.tree, laid, &damage, tokens);
             if frame.is_ok() {
                 self.drawn.insert(surface, laid.clone());
@@ -1034,6 +1140,12 @@ impl<A: App> Runtime<A> {
         let controls = access::controls(&self.tree);
         let mut updates = Vec::new();
         for (&surface, kept) in &self.layouts {
+            if self
+                .first_unauthorized_widget(surface, kept.tree())
+                .is_some()
+            {
+                continue;
+            }
             let focused_override = self.nav.get(&surface).map(|nav| nav.manager.focused());
             let Some(built) =
                 access::surface_with_focus(&self.tree, &controls, kept.tree(), focused_override)
@@ -1069,6 +1181,7 @@ impl<A: App> Runtime<A> {
                 let line = describe(surface, stamp, &event);
                 let mut region_moved = false;
                 let mut pending_page_switch = None;
+                let mut pending_modal_dismiss = false;
                 let mut nav_transition = None;
                 let mut nav_refused = None;
                 let outcome = match self.focus.check(surface, stamp, round_region) {
@@ -1101,6 +1214,7 @@ impl<A: App> Runtime<A> {
                                 self.dispatch(app, surface, &event, &mut queue.first, out);
                             region_moved = dispatched.region_moved;
                             pending_page_switch = dispatched.pending_page_switch;
+                            pending_modal_dismiss = dispatched.pending_modal_dismiss;
                             nav_transition = dispatched.nav_transition;
                             nav_refused = dispatched.nav_refused;
                             dispatched.outcome
@@ -1166,6 +1280,50 @@ impl<A: App> Runtime<A> {
                                 ));
                             }
                         }
+                    }
+                }
+                if pending_modal_dismiss {
+                    let current_gen = self.focus.region_gen(surface);
+                    let dismissed = if let Some(nav) = self.nav.get_mut(&surface) {
+                        if let Some(trap) = nav.modal_traps.last().copied() {
+                            nav.manager.sync_region_gen(current_gen);
+                            match nav.manager.exit_modal_dialog(&nav.tree, trap) {
+                                Ok(transition) => {
+                                    nav.permitted_root = nav.manager.permitted_root();
+                                    nav.modal_traps.pop();
+                                    if transition.region_changed {
+                                        nav.manager.sync_region_gen(current_gen);
+                                        region_moved = true;
+                                    }
+                                    Some(Ok(transition))
+                                }
+                                Err(err) => Some(Err(err)),
+                            }
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    match dismissed {
+                        Some(Ok(transition)) => {
+                            record.push(format!("modal-dismiss surface {}", surface.get()));
+                            self.deliver_focus_transition(
+                                surface,
+                                &transition,
+                                &mut queue.platform,
+                                out,
+                                record,
+                            );
+                        }
+                        Some(Err(err)) => {
+                            record.push(format!(
+                                "modal-dismiss rejected surface {} {}",
+                                surface.get(),
+                                err
+                            ));
+                        }
+                        None => {}
                     }
                 }
                 if region_moved {
@@ -1385,21 +1543,48 @@ impl<A: App> Runtime<A> {
     ) -> DispatchOutcome {
         let has_nav = self.nav.contains_key(&surface);
         let chain = self.chain_for(surface);
-        let default_tables: [&[crate::command::Binding]; 3] = if has_nav {
-            [app.bindings(), FOCUS_NAV_BINDINGS, MINIMAL_KEY_MAP]
+        let modal_active = self
+            .nav
+            .get(&surface)
+            .is_some_and(|nav| nav.permitted_root.is_some());
+        let control_isolated = chain.iter().any(|&id| {
+            self.tree
+                .control(id)
+                .is_some_and(Control::isolates_background_commands)
+        });
+        let command = if modal_active {
+            let fallback: [&[crate::command::Binding]; 2] =
+                [self.keymap_profile.focus_nav_bindings(), OVERLAY_BINDINGS];
+            let tables = chain
+                .iter()
+                .filter_map(|&id| self.tree.control(id))
+                .map(|control| control.bindings())
+                .chain(fallback);
+            resolve(event, tables)
+        } else if control_isolated {
+            let fallback: [&[crate::command::Binding]; 1] = [OVERLAY_BINDINGS];
+            let tables = chain
+                .iter()
+                .filter_map(|&id| self.tree.control(id))
+                .map(|control| control.bindings())
+                .chain(fallback);
+            resolve(event, tables)
         } else {
-            [app.bindings(), &[], MINIMAL_KEY_MAP]
+            let default_tables: [&[crate::command::Binding]; 2] =
+                [app.bindings(), self.keymap_profile.bindings()];
+            let tables = chain
+                .iter()
+                .filter_map(|&id| self.tree.control(id))
+                .map(|control| control.bindings())
+                .chain(default_tables);
+            resolve(event, tables)
         };
-        let tables = chain
-            .iter()
-            .filter_map(|&id| self.tree.control(id))
-            .map(|control| control.bindings())
-            .chain(default_tables);
-        let Some(command) = resolve(event, tables) else {
+        let Some(command) = command else {
             return DispatchOutcome::unhandled();
         };
         let mut region_moved = false;
         let mut pending_page_switch = None;
+        let mut pending_modal_dismiss = false;
         for (index, &id) in chain.iter().enumerate() {
             let phase = if index == 0 {
                 Phase::Target
@@ -1414,17 +1599,20 @@ impl<A: App> Runtime<A> {
                 value: handling,
                 region_moved: moved,
                 page_switch,
+                modal_dismiss,
             }) = handled
             {
                 region_moved |= moved;
                 if page_switch.is_some() {
                     pending_page_switch = page_switch;
                 }
+                pending_modal_dismiss |= modal_dismiss;
                 if handling == Handling::Handled {
                     return DispatchOutcome {
                         outcome: format!("handled {command} by control {id}"),
                         region_moved,
                         pending_page_switch,
+                        pending_modal_dismiss,
                         nav_transition: None,
                         nav_refused: None,
                     };
@@ -1444,6 +1632,7 @@ impl<A: App> Runtime<A> {
                         outcome: format!("handled {command} by framework-nav"),
                         region_moved,
                         pending_page_switch,
+                        pending_modal_dismiss,
                         nav_transition: Some(transition),
                         nav_refused: None,
                     };
@@ -1454,21 +1643,39 @@ impl<A: App> Runtime<A> {
                 }
             }
         }
-        match app.command(&command) {
+        let app_command = if pending_modal_dismiss {
+            Command {
+                id: DISMISS_OVERLAY,
+                text: None,
+            }
+        } else {
+            command
+        };
+        match app.command(&app_command) {
             Some(message) => {
                 messages.push(Message::Own(message));
                 DispatchOutcome {
-                    outcome: format!("handled {command} by app"),
+                    outcome: format!("handled {app_command} by app"),
                     region_moved,
                     pending_page_switch,
+                    pending_modal_dismiss,
                     nav_transition: None,
                     nav_refused,
                 }
             }
-            None => DispatchOutcome {
-                outcome: format!("unhandled {command}"),
+            None if pending_modal_dismiss => DispatchOutcome {
+                outcome: format!("handled {app_command} by modal-dismiss"),
                 region_moved,
                 pending_page_switch,
+                pending_modal_dismiss,
+                nav_transition: None,
+                nav_refused,
+            },
+            None => DispatchOutcome {
+                outcome: format!("unhandled {app_command}"),
+                region_moved,
+                pending_page_switch,
+                pending_modal_dismiss,
                 nav_transition: None,
                 nav_refused,
             },
@@ -1655,6 +1862,7 @@ impl<A: App> Runtime<A> {
             can_switch_page,
             region_focus_moved: false,
             pending_page_switch: None,
+            pending_modal_dismiss: false,
         };
         let value = f(&node.control, &mut cx);
         // Only a handler that took its presentation state mutably counts
@@ -1665,6 +1873,7 @@ impl<A: App> Runtime<A> {
             value,
             region_moved: cx.region_focus_moved,
             page_switch: cx.pending_page_switch,
+            modal_dismiss: cx.pending_modal_dismiss,
         })
     }
 }
@@ -1739,6 +1948,7 @@ fn describe_paint_error(error: PaintError) -> String {
         PaintError::Layout(error) => describe_layout_error(error).to_string(),
         PaintError::MissingControl(id) => format!("missing-control {id}"),
         PaintError::Untokened(id) => format!("untokened control {id}"),
+        PaintError::UnauthorizedSurface(id) => format!("unauthorized-surface control {id}"),
     }
 }
 

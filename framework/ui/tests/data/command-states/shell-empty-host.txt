@@ -1,0 +1,5 @@
+menu "Shell" profile=Host
+  action shell.SwitchApp "Switch App" enabled=false checked=none shortcut=none
+  action shell.StopActiveApp "Stop Active App" enabled=false checked=none shortcut=none
+  separator
+  action shell.OpenAboutDialog "About..." enabled=true checked=none shortcut=none

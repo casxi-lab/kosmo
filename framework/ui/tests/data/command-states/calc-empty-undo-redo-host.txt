@@ -1,0 +1,6 @@
+menu "Calculator" profile=Host
+  action kosmo.EvaluateSelection "Evaluate" enabled=false checked=none shortcut=Enter
+  action kosmo.CancelJob "Cancel" enabled=false checked=none shortcut=Esc
+  action kosmo.Undo "Undo" enabled=true checked=none shortcut=Ctrl+Z
+  action kosmo.Redo "Redo" enabled=true checked=none shortcut=Ctrl+Y
+  action calc.ClearLine "Clear Line" enabled=false checked=none shortcut=none

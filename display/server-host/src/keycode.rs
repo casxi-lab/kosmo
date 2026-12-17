@@ -229,7 +229,9 @@ mod tests {
             (KeyCode::Comma, 0x36),
             (KeyCode::Period, 0x37),
             (KeyCode::Slash, 0x38),
-            // Arrows
+            // Navigation & arrows
+            (KeyCode::PageUp, 0x4B),
+            (KeyCode::PageDown, 0x4E),
             (KeyCode::ArrowRight, 0x4F),
             (KeyCode::ArrowLeft, 0x50),
             (KeyCode::ArrowDown, 0x51),
