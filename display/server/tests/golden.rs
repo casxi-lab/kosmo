@@ -41,6 +41,21 @@ fn capture_active_and_masked_matches_golden() -> Checked {
 }
 
 #[test]
+fn alpha_popup_over_app_matches_golden() -> Checked {
+    matches_golden("server-alpha-popup-over-app")
+}
+
+#[test]
+fn alpha_dialog_and_shell_overlay_matches_golden() -> Checked {
+    matches_golden("server-alpha-dialog-and-shell-overlay")
+}
+
+#[test]
+fn alpha_shell_overlay_clipped_below_trusted_matches_golden() -> Checked {
+    matches_golden("server-alpha-shell-overlay-clipped-below-trusted")
+}
+
+#[test]
 fn the_helper_fails_without_a_named_scene() {
     let name = String::from("nowhere");
     assert_eq!(

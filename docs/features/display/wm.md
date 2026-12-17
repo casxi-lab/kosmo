@@ -21,13 +21,20 @@ the architecture.
 
 - Value types decoupled from core keys and protocol wire IDs:
   `PolicySessionId`, `PolicyViewId`, `PolicyOutputId`, `PolicyRect`,
-  `PolicyLayer`, `PolicyRole`, and `PolicyGlobalKey`;
+  `PolicyLayer`, `PolicyRole`, `PolicyGlobalKey`, `DialogModality`,
+  `PopupAnchor`, `PageSplit`, `PageLayoutSpec`, `RegionTarget`,
+  `NavigationAction`, and `PolicyRejectionReason`;
 - Explicit message types: `PolicyEvent` (`OutputConfigured`, `ViewCreated`,
   `ViewDestroyed`, `SessionClosed`, `FocusHolderLost`, `GlobalKey`,
-  `ShellActivateView`) and `PolicyDecision` (`Place`, `SetFocus`,
-  `SetForeground`, `Raise`);
-- The synchronous trait `WindowPolicy`, the stand-in `NoopPolicy`, and
-  `FullscreenPolicy` with `DEFAULT_STATUS_BAR_HEIGHT` (`24` pixels) and
+  `ShellActivateView`, `PopupCreated`, `PopupRepositioned`, `DialogCreated`,
+  `ShellOverlayCreated`, `FocusTransferred`, `PageLayoutSet`, `SwitchRegion`,
+  `NavigationDepthSet`) and `PolicyDecision` (`Place`, `SetFocus`,
+  `SetForeground`, `Raise`, `Dismiss`, `Navigate`, `Reject`);
+- Pure integer geometry helpers (`place_popup`, `place_dialog`,
+  `compute_page_slots`, `clamp_to_bounds`, `MAX_POPUP_DEPTH = 4`,
+  `MAX_MODAL_DEPTH = 2`, `MAX_PAGE_SLOTS = 4`), the synchronous trait
+  `WindowPolicy`, the stand-in `NoopPolicy`, and `FullscreenPolicy` with
+  `DEFAULT_STATUS_BAR_HEIGHT` (`24` pixels) and
   `FullscreenPolicy::with_trusted_reserved_height` for reserving a top strip
   above the shell status bar for server-drawn
   [trusted presentation](trusted-presentation.md).
@@ -66,8 +73,32 @@ for the graphical [shell](../desktop/shell.md):
   decisions. When a view is destroyed, a session closes, or `FocusHolderLost`
   arrives, `FullscreenPolicy` falls back to the most recently used remaining
   application view, or clears focus and foreground ownership when none remain.
-- **Output resize:** `PolicyEvent::OutputConfigured` re-places all tracked
-  shell and application views to the new dimensions.
+- **Popups, dialogs, and modal depth:** `PopupCreated` and `PopupRepositioned`
+  anchor popups on `PolicyLayer::Overlay` clamped within output and reserved
+  bounds (`MAX_POPUP_DEPTH = 4`), take keyboard focus, emit
+  `PolicyDecision::Dismiss` on outside focus transfer, and cascade-dismiss with
+  nearest-surviving-ancestor focus restoration when their parent disappears.
+  `DialogCreated` places dialogs centered on `PolicyLayer::Application` above
+  their parent task and strictly below `Shell`, `Overlay`, and `Trusted`,
+  enforces `MAX_MODAL_DEPTH = 2` per task (rejecting depth 3 with
+  `ModalDepthExceeded` and rejecting any `Overlay` or popup ancestor), blocks
+  focus return to a modal-blocked parent while never blocking `GlobalKey::Switch`
+  to other top-level tasks, and reparents/re-roots surviving dialogs cleanly
+  when a parent view is destroyed.
+- **Navigation and document-declared page slots:** short-press
+  `PolicyGlobalKey::Back` dismisses the topmost open popup, otherwise pops the
+  active view's reported in-view navigation depth (`NavigationAction::NavigateBack { focused }`),
+  otherwise emits `NavigationAction::ReturnHome`. `PolicyEvent::PageLayoutSet`
+  and `SwitchRegion` partition the application area deterministically into up
+  to `MAX_PAGE_SLOTS = 4` non-overlapping document-declared slots without
+  inventing freeform tiling, degrading to single-area fullscreen whenever no
+  document layout is active.
+- **Output resize and matrix property tests:** `PolicyEvent::OutputConfigured`
+  re-places all tracked shell, application, dialog, and popup views to the new
+  dimensions. Fixed-seed property tests in `display/wm/tests/policy_matrix_and_standin.rs` sweep
+  a 13-screen × 4-font-scale (52-cell, 24,960-step) matrix verifying zero
+  out-of-bounds or empty placements, zero reserved-strip intrusion, pairwise
+  disjoint page slots, modal depth `<= 2`, and deterministic dual-run identity.
 
 ## Stand-in replacement and fault boundary
 
@@ -75,10 +106,16 @@ for the graphical [shell](../desktop/shell.md):
   [display server](server.md) are generic over `P: WindowPolicy`. The
   integration test
   [`display/server-headless/tests/d2_wm_substitution.rs`](../../../display/server-headless/tests/d2_wm_substitution.rs)
-  runs an independent `StandInFullscreenPolicy` implementing only `WindowPolicy`
-  side by side with `FullscreenPolicy` through the full multi-client server
-  lifecycle and verifies identical scene placements, focus transitions,
-  keyboard routing, shell notifications, and composited scanout pixel digests.
+  runs independent stand-in implementations of `WindowPolicy`
+  (`StandInFullscreenPolicy` for baseline single-area substitution and
+  `StandInDesktopPolicy` covering popups, dialogs, modal depth, `Back`, and
+  document page slots) side by side with `FullscreenPolicy` through the full
+  multi-client server lifecycle and verifies identical scene placements, focus
+  transitions, keyboard routing, shell notifications, and composited scanout
+  pixel digests, alongside an `OverprivilegedPolicy` negative test proving the
+  trusted cores (`kosmo-scene`, `kosmo-focus`) reject illegal layer, reserved-area,
+  non-application foreground, and non-popup dismiss decisions without corrupting
+  trusted state.
 - **Core enforcement and fault boundary:** every `PolicyDecision` emitted by a
   policy is validated by [view tree](view-tree.md) and [focus routing](focus.md);
   invalid placements or focus decisions are rejected and counted without
@@ -88,5 +125,6 @@ for the graphical [shell](../desktop/shell.md):
 
 ## Limits
 
-- Multi-region split layouts, floating windows, and moving window policy out of
-  the display server process into the shell remain `planned`.
+- Cross-process region-protocol layout exchange, document layout persistence,
+  and moving window policy out of the display server process into the shell
+  remain `planned`.

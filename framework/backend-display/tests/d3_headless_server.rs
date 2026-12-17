@@ -4,6 +4,7 @@
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
+    clippy::panic,
     reason = "integration test harness and assertions"
 )]
 
@@ -33,6 +34,9 @@ const CMD_STEP: u8 = 1;
 const CMD_INJECT_INPUT: u8 = 3;
 const CMD_READ_BACK: u8 = 4;
 const CMD_STOP: u8 = 5;
+const CMD_READ_BACK_STRIP: u8 = 10;
+
+const MAX_DRIVER_STEPS: u32 = 100_000;
 
 const KEY_A_PAGE: u16 = 0x07;
 const KEY_A_USAGE: u16 = 0x04;
@@ -127,12 +131,17 @@ fn socket_dir() -> PathBuf {
 
     let workspace_tmp = repo_root().join("framework").join("target").join("tmp");
     let _ = std::fs::create_dir_all(&workspace_tmp);
-    let secondary = shortest_for(workspace_tmp);
-    if secondary.to_str().is_some_and(|s| s.len() <= 64) {
-        return secondary;
+    let fallback = shortest_for(workspace_tmp);
+    if fallback.to_str().is_some_and(|s| s.len() <= 64) {
+        return fallback;
     }
-
-    std::env::temp_dir()
+    let sys_tmp = std::env::temp_dir();
+    if let Ok(canon) = std::fs::canonicalize(&sys_tmp)
+        && canon.to_str().is_some_and(|s| s.len() <= 64)
+    {
+        return canon;
+    }
+    sys_tmp
 }
 
 struct ServerProcess {
@@ -145,11 +154,15 @@ struct ServerProcess {
 
 impl ServerProcess {
     fn spawn(width: u32, height: u32, epoch: u64) -> Self {
-        Self::spawn_inner(width, height, epoch, false, None)
+        Self::spawn_inner(width, height, epoch, false, 0, None)
     }
 
     fn spawn_v2(width: u32, height: u32, epoch: u64) -> Self {
-        Self::spawn_inner(width, height, epoch, true, None)
+        Self::spawn_inner(width, height, epoch, true, 0, None)
+    }
+
+    fn spawn_v2_with_trusted_bar(width: u32, height: u32, epoch: u64, trusted_bar: u32) -> Self {
+        Self::spawn_inner(width, height, epoch, true, trusted_bar, None)
     }
 
     fn spawn_on_paths_v2(
@@ -159,7 +172,7 @@ impl ServerProcess {
         height: u32,
         epoch: u64,
     ) -> Self {
-        Self::spawn_inner(width, height, epoch, true, Some((sock_path, ctrl_path)))
+        Self::spawn_inner(width, height, epoch, true, 0, Some((sock_path, ctrl_path)))
     }
 
     fn spawn_inner(
@@ -167,6 +180,7 @@ impl ServerProcess {
         height: u32,
         epoch: u64,
         v2: bool,
+        trusted_bar: u32,
         reuse_paths: Option<(String, String)>,
     ) -> Self {
         let (sock_path, ctrl_path) = match reuse_paths {
@@ -209,6 +223,9 @@ impl ServerProcess {
         ]);
         if v2 {
             cmd.arg("--v2");
+        }
+        if trusted_bar > 0 {
+            cmd.args(["--trusted-bar", &trusted_bar.to_string()]);
         }
         let child = cmd
             .stdin(Stdio::null())
@@ -356,6 +373,57 @@ impl ServerProcess {
         let fmt = u32::from_le_bytes(body[12..16].try_into().unwrap());
         let sha: [u8; 32] = body[16..48].try_into().unwrap();
         Some((w, h, s, fmt, sha))
+    }
+
+    fn read_back_strip(
+        &mut self,
+        display_idx: u32,
+        output_id: u32,
+        rows: u32,
+    ) -> Option<(u32, u32, u32, u32, [u8; 32])> {
+        let mut cmd = [0_u8; 13];
+        cmd[0] = CMD_READ_BACK_STRIP;
+        cmd[1..5].copy_from_slice(&display_idx.to_le_bytes());
+        cmd[5..9].copy_from_slice(&output_id.to_le_bytes());
+        cmd[9..13].copy_from_slice(&rows.to_le_bytes());
+        self.ctrl_mut()
+            .write_all(&cmd)
+            .expect("write CMD_READ_BACK_STRIP");
+        let mut tag = [0_u8; 1];
+        self.ctrl_mut()
+            .read_exact(&mut tag)
+            .expect("read read_back_strip tag");
+        if tag[0] == 0 {
+            return None;
+        }
+        assert_eq!(tag[0], 1);
+        let mut body = [0_u8; 48];
+        self.ctrl_mut()
+            .read_exact(&mut body)
+            .expect("read read_back_strip body");
+        let w = u32::from_le_bytes(body[0..4].try_into().unwrap());
+        let h = u32::from_le_bytes(body[4..8].try_into().unwrap());
+        let s = u32::from_le_bytes(body[8..12].try_into().unwrap());
+        let fmt = u32::from_le_bytes(body[12..16].try_into().unwrap());
+        let sha: [u8; 32] = body[16..48].try_into().unwrap();
+        Some((w, h, s, fmt, sha))
+    }
+
+    fn step_until_recv(&mut self, rx: &std::sync::mpsc::Receiver<()>, label: &str) {
+        for _ in 0..MAX_DRIVER_STEPS {
+            self.step(0);
+            match rx.try_recv() {
+                Ok(()) => return,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.kill_now();
+                    panic!("worker thread terminated before {label}");
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+            std::thread::yield_now();
+        }
+        self.kill_now();
+        panic!("exceeded {MAX_DRIVER_STEPS} driver steps waiting for {label}");
     }
 
     fn kill_now(&mut self) {
@@ -1237,4 +1305,564 @@ fn db06_mid_round_present_reconnect_inert_handles_double_reconnect_and_create_re
 
     assert!(srv4.read_back(0, 0).is_some());
     assert!(srv4.stop().success());
+}
+
+#[test]
+fn db07_v2_popup_dialog_shell_overlay_and_shell_kill_survival() {
+    let mut srv = ServerProcess::spawn_v2(160, 120, 1);
+    let app_sock = srv.sock_path.clone();
+    let shell_sock = srv.shell_path.clone();
+
+    std::thread::scope(|scope| {
+        let (tx_main_only, rx_main_only) = std::sync::mpsc::channel::<()>();
+        let (tx_create_dlg, rx_create_dlg) = std::sync::mpsc::channel::<()>();
+        let (tx_app_ready, rx_app_ready) = std::sync::mpsc::channel::<()>();
+        let (tx_start_shell, rx_start_shell) = std::sync::mpsc::channel::<()>();
+        let (tx_shell_ready, rx_shell_ready) = std::sync::mpsc::channel::<()>();
+        let (tx_kill_shell, rx_kill_shell) = std::sync::mpsc::channel::<()>();
+        let (tx_shell_dead, rx_shell_dead) = std::sync::mpsc::channel::<()>();
+        let (tx_app_post_kill, rx_app_post_kill) = std::sync::mpsc::channel::<()>();
+        let (tx_keys_sent, rx_keys_sent) = std::sync::mpsc::channel::<()>();
+        let (tx_done, rx_done) = std::sync::mpsc::channel::<()>();
+
+        let app_handle = scope.spawn(move || {
+            let clock = Arc::new(AtomicU64::new(100));
+            let mut app = DisplayBackend::connect(
+                &app_sock,
+                move || MonoTime::from_nanos(clock.load(Ordering::Relaxed)),
+                BTreeMap::new(),
+            )
+            .expect("app DisplayBackend::connect");
+            assert_eq!(app.welcome().session_version, 2);
+
+            // Non-shell application session requesting Overlay is rejected by permission
+            // (PlatformError::Backend, never Unsupported) and keeps the session healthy.
+            assert_eq!(
+                app.create_surface(SurfaceRequest {
+                    role: SurfaceRole::Overlay,
+                    size: PixelSize::new(32, 24).unwrap(),
+                    format: PixelFormat::Rgba8Premul,
+                }),
+                Err(PlatformError::Backend)
+            );
+
+            // Present Main first so the driver captures a Main-only baseline digest.
+            let main_s = app
+                .create_surface(SurfaceRequest {
+                    role: SurfaceRole::Main,
+                    size: PixelSize::new(160, 120).unwrap(),
+                    format: PixelFormat::Rgba8Premul,
+                })
+                .expect("create Main");
+            {
+                let buf = app.buffer(main_s).unwrap();
+                for px in buf.bytes.as_chunks_mut::<4>().0 {
+                    *px = [0x20, 0x40, 0x80, 0xFF];
+                }
+            }
+            app.present(main_s, &[DamageRect::new(0, 0, 160, 120).unwrap()])
+                .expect("present Main");
+            let mut evs = Vec::new();
+            let mut main_rel = false;
+            for _ in 0..16 {
+                evs.clear();
+                let _ = app.wait(None, &mut evs).expect("wait Main release");
+                if evs
+                    .iter()
+                    .any(|e| matches!(*e, PlatformEvent::Released { surface } if surface == main_s))
+                {
+                    main_rel = true;
+                    break;
+                }
+            }
+            assert!(main_rel, "Main initial commit must release");
+            let _ = tx_main_only.send(());
+            if rx_create_dlg.recv().is_err() {
+                return;
+            }
+
+            // Create Dialog (120x72) and Popup (40x30) end-to-end.
+            let dlg_s = app
+                .create_surface(SurfaceRequest {
+                    role: SurfaceRole::Dialog {
+                        parent: Some(main_s),
+                        modal: true,
+                    },
+                    size: PixelSize::new(120, 72).unwrap(),
+                    format: PixelFormat::Rgba8Premul,
+                })
+                .expect("create Dialog");
+            {
+                let buf = app.buffer(dlg_s).unwrap();
+                for px in buf.bytes.as_chunks_mut::<4>().0 {
+                    *px = [0x00, 0x80, 0x40, 0xC0];
+                }
+            }
+            app.present(dlg_s, &[DamageRect::new(0, 0, 120, 72).unwrap()])
+                .expect("present Dialog");
+
+            let popup_s = app
+                .create_surface(SurfaceRequest {
+                    role: SurfaceRole::Popup {
+                        parent: dlg_s,
+                        anchor: DamageRect::new(8, 8, 16, 16).unwrap(),
+                    },
+                    size: PixelSize::new(40, 30).unwrap(),
+                    format: PixelFormat::Rgba8Premul,
+                })
+                .expect("create Popup");
+            {
+                let buf = app.buffer(popup_s).unwrap();
+                for px in buf.bytes.as_chunks_mut::<4>().0 {
+                    *px = [0x80, 0x20, 0x20, 0xC0];
+                }
+            }
+            app.present(popup_s, &[DamageRect::new(0, 0, 40, 30).unwrap()])
+                .expect("present Popup");
+
+            // Drain Configure + Released for Dialog and Popup (auto-acking Dialog v2 Configure).
+            let mut released = 0_usize;
+            let mut popup_cfg = false;
+            let mut dlg_cfg = false;
+            for _ in 0..32 {
+                evs.clear();
+                let _ = app.wait(None, &mut evs).expect("app wait dialog/popup");
+                for ev in &evs {
+                    match *ev {
+                        PlatformEvent::Released { .. } => released += 1,
+                        PlatformEvent::Configure { surface, .. } if surface == popup_s => {
+                            popup_cfg = true;
+                        }
+                        PlatformEvent::Configure { surface, .. } if surface == dlg_s => {
+                            dlg_cfg = true;
+                        }
+                        _ => {}
+                    }
+                }
+                if released >= 2 && popup_cfg && dlg_cfg {
+                    break;
+                }
+            }
+            assert!(released >= 2 && popup_cfg && dlg_cfg);
+
+            // Destroy Popup cleanly, then re-present Main once so PopupDestroy is guaranteed
+            // flushed and composited before capturing the pre-shell Main+Dialog baseline digest.
+            app.destroy_surface(popup_s).expect("destroy Popup");
+            app.present(main_s, &[DamageRect::new(0, 0, 1, 1).unwrap()])
+                .expect("sync flush after PopupDestroy");
+            for _ in 0..16 {
+                evs.clear();
+                let _ = app.wait(None, &mut evs).expect("wait sync release");
+                if evs
+                    .iter()
+                    .any(|e| matches!(*e, PlatformEvent::Released { surface } if surface == main_s))
+                {
+                    break;
+                }
+            }
+            let _ = tx_app_ready.send(());
+
+            // Wait for privileged shell to connect, present Overlay, and then be hard-killed.
+            if rx_shell_dead.recv().is_err() {
+                return;
+            }
+
+            // After shell hard-kill: app session & views stay alive; Main accepts a new commit.
+            {
+                let buf = app.buffer(main_s).unwrap();
+                for px in buf.bytes.as_chunks_mut::<4>().0 {
+                    *px = [0x10, 0x90, 0x30, 0xFF];
+                }
+            }
+            app.present(main_s, &[DamageRect::new(0, 0, 160, 120).unwrap()])
+                .expect("present Main after shell kill");
+            let mut saw_post_kill_release = false;
+            for _ in 0..16 {
+                evs.clear();
+                let _ = app.wait(None, &mut evs).expect("wait post-kill release");
+                if evs
+                    .iter()
+                    .any(|e| matches!(*e, PlatformEvent::Released { surface } if surface == main_s))
+                {
+                    saw_post_kill_release = true;
+                    break;
+                }
+            }
+            assert!(
+                saw_post_kill_release,
+                "Main commit after shell kill must release"
+            );
+            let _ = tx_app_post_kill.send(());
+
+            // Verify keyboard input routes specifically to the surviving task-modal Dialog.
+            if rx_keys_sent.recv().is_err() {
+                return;
+            }
+            let mut got_press_on_dialog = false;
+            for _ in 0..16 {
+                evs.clear();
+                let _ = app.wait(None, &mut evs).expect("wait post-kill key");
+                if evs.iter().any(|e| {
+                    matches!(
+                        *e,
+                        PlatformEvent::Key {
+                            surface,
+                            event,
+                            ..
+                        } if surface == dlg_s
+                            && event.usage == HidUsage::new(KEY_A_PAGE, KEY_A_USAGE)
+                            && event.action == KeyAction::Press
+                    )
+                }) {
+                    got_press_on_dialog = true;
+                    break;
+                }
+            }
+            assert!(
+                got_press_on_dialog,
+                "keyboard input must route specifically to surviving modal Dialog after shell kill"
+            );
+            app.destroy_surface(dlg_s).expect("destroy Dialog");
+            app.destroy_surface(main_s).expect("destroy Main");
+            app.shutdown().expect("app shutdown");
+            let _ = tx_done.send(());
+        });
+
+        let shell_handle = scope.spawn(move || {
+            if rx_start_shell.recv().is_err() {
+                return;
+            }
+            let clock = Arc::new(AtomicU64::new(200));
+            let mut shell = DisplayBackend::connect(
+                &shell_sock,
+                move || MonoTime::from_nanos(clock.load(Ordering::Relaxed)),
+                BTreeMap::new(),
+            )
+            .expect("shell DisplayBackend::connect");
+            assert_eq!(shell.welcome().session_version, 2);
+
+            // Privileged shell creates SurfaceRole::Overlay via 0x0101 ShellSurface v2.
+            let overlay = shell
+                .create_surface(SurfaceRequest {
+                    role: SurfaceRole::Overlay,
+                    size: PixelSize::new(160, 40).unwrap(),
+                    format: PixelFormat::Rgba8Premul,
+                })
+                .expect("shell create Overlay");
+            let mut evs = Vec::new();
+            let mut saw_cfg = false;
+            for _ in 0..16 {
+                evs.clear();
+                let _ = shell.wait(None, &mut evs).expect("shell wait configure");
+                if evs.iter().any(
+                    |e| matches!(*e, PlatformEvent::Configure { surface, .. } if surface == overlay),
+                ) {
+                    saw_cfg = true;
+                    break;
+                }
+            }
+            assert!(saw_cfg, "shell Overlay must receive Configure");
+            {
+                let buf = shell.buffer(overlay).unwrap();
+                for px in buf.bytes.as_chunks_mut::<4>().0 {
+                    *px = [0x80, 0x60, 0x00, 0x80];
+                }
+            }
+            shell
+                .present(overlay, &[DamageRect::new(0, 0, 160, 40).unwrap()])
+                .expect("present Overlay");
+
+            let mut saw_rel = false;
+            for _ in 0..16 {
+                evs.clear();
+                let _ = shell.wait(None, &mut evs).expect("shell wait release");
+                if evs.iter().any(
+                    |e| matches!(*e, PlatformEvent::Released { surface } if surface == overlay),
+                ) {
+                    saw_rel = true;
+                    break;
+                }
+            }
+            assert!(saw_rel, "shell Overlay must Release");
+            let _ = tx_shell_ready.send(());
+            let _ = rx_kill_shell.recv();
+            // Hard-kill shell WITHOUT calling shutdown() or destroy_surface().
+            drop(shell);
+        });
+
+        srv.step_until_recv(&rx_main_only, "Main-only commit");
+        let (_, _, _, _, digest_main_only) = srv.read_back(0, 0).expect("read_back with Main only");
+        tx_create_dlg.send(()).unwrap();
+
+        srv.step_until_recv(&rx_app_ready, "Dialog+Popup setup and Popup teardown");
+        let (_, _, _, _, digest_before_shell) = srv
+            .read_back(0, 0)
+            .expect("read_back before shell connects");
+        assert_ne!(
+            digest_before_shell, digest_main_only,
+            "Dialog must visibly change baseline scanout pixels relative to Main alone"
+        );
+        tx_start_shell.send(()).unwrap();
+
+        srv.step_until_recv(&rx_shell_ready, "shell Overlay present");
+        let (_, _, _, _, digest_with_overlay) =
+            srv.read_back(0, 0).expect("read_back with shell Overlay");
+        assert_ne!(
+            digest_with_overlay, digest_before_shell,
+            "translucent shell Overlay must change composited scanout"
+        );
+
+        // Hard-kill shell and pump server until shell socket EOF is processed and Overlay reclaimed.
+        tx_kill_shell.send(()).unwrap();
+        shell_handle.join().unwrap();
+        let mut digest_after_shell_kill = digest_with_overlay;
+        for _ in 0..256 {
+            srv.step(0);
+            if let Some((_, _, _, _, d)) = srv.read_back(0, 0) {
+                digest_after_shell_kill = d;
+                if d == digest_before_shell {
+                    break;
+                }
+            }
+            std::thread::yield_now();
+        }
+        assert_eq!(
+            digest_after_shell_kill, digest_before_shell,
+            "hard-killing shell must reclaim Overlay and restore app Main+Dialog pixels byte-for-byte"
+        );
+
+        tx_shell_dead.send(()).unwrap();
+        srv.step_until_recv(&rx_app_post_kill, "surviving app post-kill commit");
+        let (_, _, _, _, digest_after_app_commit) = srv
+            .read_back(0, 0)
+            .expect("read_back after surviving app commits new frame");
+        assert_ne!(
+            digest_after_app_commit, digest_after_shell_kill,
+            "surviving app commit after shell kill must update scanout"
+        );
+
+        // Inject key press/release and verify delivery to surviving modal Dialog.
+        srv.inject_key(0, 500, KEY_A_PAGE, KEY_A_USAGE, true);
+        srv.inject_packet_end(0, 500);
+        srv.inject_key(0, 600, KEY_A_PAGE, KEY_A_USAGE, false);
+        srv.inject_packet_end(0, 600);
+        tx_keys_sent.send(()).unwrap();
+        srv.step_until_recv(&rx_done, "post-kill key delivery to surviving Dialog");
+        app_handle.join().unwrap();
+    });
+
+    assert!(srv.stop().success());
+}
+
+#[test]
+fn db08_trusted_bar_shell_overlay_fallback_and_oversized_rejection() {
+    let mut srv = ServerProcess::spawn_v2_with_trusted_bar(160, 120, 1, 24);
+    let app_sock = srv.sock_path.clone();
+    let shell_sock = srv.shell_path.clone();
+
+    std::thread::scope(|scope| {
+        let (tx_app_ready, rx_app_ready) = std::sync::mpsc::channel::<()>();
+        let (tx_start_shell, rx_start_shell) = std::sync::mpsc::channel::<()>();
+        let (tx_overlay_shown, rx_overlay_shown) = std::sync::mpsc::channel::<()>();
+        let (tx_test_oversized, rx_test_oversized) = std::sync::mpsc::channel::<()>();
+        let (tx_overlay_gone, rx_overlay_gone) = std::sync::mpsc::channel::<()>();
+        let (tx_sync_app, rx_sync_app) = std::sync::mpsc::channel::<()>();
+        let (tx_app_synced, rx_app_synced) = std::sync::mpsc::channel::<()>();
+
+        let app_handle =
+            scope.spawn(move || {
+                let clock = Arc::new(AtomicU64::new(100));
+                let mut app = DisplayBackend::connect(
+                    &app_sock,
+                    move || MonoTime::from_nanos(clock.load(Ordering::Relaxed)),
+                    BTreeMap::new(),
+                )
+                .expect("app connect");
+                let main_s = app
+                    .create_surface(SurfaceRequest {
+                        role: SurfaceRole::Main,
+                        size: PixelSize::new(160, 96).unwrap(),
+                        format: PixelFormat::Rgba8Premul,
+                    })
+                    .expect("create Main");
+                {
+                    let buf = app.buffer(main_s).unwrap();
+                    for px in buf.bytes.as_chunks_mut::<4>().0 {
+                        *px = [0x20, 0x40, 0x80, 0xFF];
+                    }
+                }
+                app.present(main_s, &[DamageRect::new(0, 0, 160, 96).unwrap()])
+                    .expect("present Main");
+                let mut evs = Vec::new();
+                for _ in 0..16 {
+                    evs.clear();
+                    let _ = app.wait(None, &mut evs).expect("wait Main release");
+                    if evs.iter().any(
+                        |e| matches!(*e, PlatformEvent::Released { surface } if surface == main_s),
+                    ) {
+                        break;
+                    }
+                }
+                let _ = tx_app_ready.send(());
+
+                if rx_sync_app.recv().is_err() {
+                    return;
+                }
+                // Trigger one minimal present so the server composites the post-overlay-destroy frame.
+                app.present(main_s, &[DamageRect::new(0, 0, 1, 1).unwrap()])
+                    .expect("sync Main");
+                for _ in 0..16 {
+                    evs.clear();
+                    let _ = app.wait(None, &mut evs).expect("wait sync release");
+                    if evs.iter().any(
+                        |e| matches!(*e, PlatformEvent::Released { surface } if surface == main_s),
+                    ) {
+                        break;
+                    }
+                }
+                app.destroy_surface(main_s).expect("destroy Main");
+                app.shutdown().expect("app shutdown");
+                let _ = tx_app_synced.send(());
+            });
+
+        let shell_handle = scope.spawn(move || {
+            if rx_start_shell.recv().is_err() {
+                return;
+            }
+            let clock = Arc::new(AtomicU64::new(200));
+            let mut shell = DisplayBackend::connect(
+                &shell_sock,
+                move || MonoTime::from_nanos(clock.load(Ordering::Relaxed)),
+                BTreeMap::new(),
+            )
+            .expect("shell connect");
+            assert_eq!(shell.welcome().session_version, 2);
+
+            // (a) Fitting Overlay (160x40): initial (0,0) encroaches on 24 px trusted bar and is
+            // rejected by the server; DisplayBackend retries at bottom y = 120 - 40 = 80 and succeeds.
+            let overlay = shell
+                .create_surface(SurfaceRequest {
+                    role: SurfaceRole::Overlay,
+                    size: PixelSize::new(160, 40).unwrap(),
+                    format: PixelFormat::Rgba8Premul,
+                })
+                .expect("fitting shell Overlay must succeed via bottom fallback");
+            let mut evs = Vec::new();
+            let mut saw_cfg = false;
+            for _ in 0..16 {
+                evs.clear();
+                let _ = shell.wait(None, &mut evs).expect("shell wait configure");
+                if evs.iter().any(
+                    |e| matches!(*e, PlatformEvent::Configure { surface, .. } if surface == overlay),
+                ) {
+                    saw_cfg = true;
+                    break;
+                }
+            }
+            assert!(saw_cfg, "fallback shell Overlay must receive Configure");
+            {
+                let buf = shell.buffer(overlay).unwrap();
+                for px in buf.bytes.as_chunks_mut::<4>().0 {
+                    *px = [0x80, 0x60, 0x00, 0x80];
+                }
+            }
+            shell
+                .present(overlay, &[DamageRect::new(0, 0, 160, 40).unwrap()])
+                .expect("present fallback Overlay");
+            let mut saw_rel = false;
+            for _ in 0..16 {
+                evs.clear();
+                let _ = shell.wait(None, &mut evs).expect("shell wait release");
+                if evs.iter().any(
+                    |e| matches!(*e, PlatformEvent::Released { surface } if surface == overlay),
+                ) {
+                    saw_rel = true;
+                    break;
+                }
+            }
+            assert!(saw_rel, "fallback shell Overlay must Release");
+            let _ = tx_overlay_shown.send(());
+
+            if rx_test_oversized.recv().is_err() {
+                return;
+            }
+            // (b) Oversized Overlays: 160x100 (retry_y = 20 < 24 still encroaches on trusted bar)
+            // and full-height 160x120 (retry_y = 0) must both fail with InvalidArgument, clean up
+            // wire objects/buffers, and leave the shell session healthy.
+            assert_eq!(
+                shell.create_surface(SurfaceRequest {
+                    role: SurfaceRole::Overlay,
+                    size: PixelSize::new(160, 100).unwrap(),
+                    format: PixelFormat::Rgba8Premul,
+                }),
+                Err(PlatformError::InvalidArgument)
+            );
+            assert_eq!(
+                shell.create_surface(SurfaceRequest {
+                    role: SurfaceRole::Overlay,
+                    size: PixelSize::new(160, 120).unwrap(),
+                    format: PixelFormat::Rgba8Premul,
+                }),
+                Err(PlatformError::InvalidArgument)
+            );
+            assert_eq!(
+                shell.live_surface_count(),
+                1,
+                "failed oversized Overlays must not leak local surfaces"
+            );
+            assert_eq!(
+                shell.live_buffer_count(),
+                1,
+                "failed oversized Overlays must reclaim SHM buffers"
+            );
+
+            // Session remains completely healthy: destroy the live Overlay and shut down cleanly.
+            shell
+                .destroy_surface(overlay)
+                .expect("destroy live Overlay after oversized rejections");
+            assert_eq!(shell.live_surface_count(), 0);
+            shell.shutdown().expect("shell shutdown");
+            let _ = tx_overlay_gone.send(());
+        });
+
+        srv.step_until_recv(&rx_app_ready, "app Main under trusted bar");
+        let (_, _, _, _, strip_before) = srv
+            .read_back_strip(0, 0, 24)
+            .expect("strip read_back before Overlay");
+        let (_, _, _, _, frame_before) =
+            srv.read_back(0, 0).expect("frame read_back before Overlay");
+        tx_start_shell.send(()).unwrap();
+
+        srv.step_until_recv(&rx_overlay_shown, "fallback shell Overlay present");
+        let (_, _, _, _, strip_with_overlay) = srv
+            .read_back_strip(0, 0, 24)
+            .expect("strip read_back with Overlay");
+        let (_, _, _, _, frame_with_overlay) =
+            srv.read_back(0, 0).expect("frame read_back with Overlay");
+        assert_ne!(
+            frame_with_overlay, frame_before,
+            "bottom-fallback shell Overlay must visibly render below the trusted bar"
+        );
+        assert_eq!(
+            strip_with_overlay, strip_before,
+            "bottom-fallback shell Overlay must have zero intrusion into the top 24 px trusted bar"
+        );
+        tx_test_oversized.send(()).unwrap();
+
+        srv.step_until_recv(&rx_overlay_gone, "oversized rejections and clean teardown");
+        shell_handle.join().unwrap();
+        tx_sync_app.send(()).unwrap();
+        srv.step_until_recv(&rx_app_synced, "post-teardown sync frame");
+        app_handle.join().unwrap();
+        let (_, _, _, _, strip_after) = srv
+            .read_back_strip(0, 0, 24)
+            .expect("strip read_back after Overlay destroy");
+        let (_, _, _, _, frame_after) = srv
+            .read_back(0, 0)
+            .expect("frame read_back after Overlay destroy");
+        assert_eq!(strip_after, strip_before);
+        assert_eq!(frame_after, frame_before);
+    });
+
+    assert!(srv.stop().success());
 }

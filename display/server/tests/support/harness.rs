@@ -12,9 +12,9 @@ use std::collections::{BTreeMap, VecDeque};
 
 use kosmo_focus::ReservedKind;
 use kosmo_proto::{
-    DamageRectList, Direction, Event, InterfaceId, MAX_FRAME, Message, ObjectId, PROTOCOL_MAJOR,
-    RawDamageRect, ReplyStatus, Request, SessionRole, ShellRequest, ShellSurfaceRole,
-    decode_with_interface, encode_message,
+    DamageRectList, Direction, Event, InterfaceId, MAX_FRAME, MAX_FRAME_V2, Message, ObjectId,
+    PROTOCOL_MAJOR, RawDamageRect, ReplyStatus, Request, ServerConfig, SessionRole, ShellRequest,
+    ShellSurfaceRole, decode_with_interface, encode_message,
 };
 use kosmo_server::{
     Accepted, Call, CommitId, ConnId, CopyFault, CopySource, DEFAULT_CHECK_KEY, DEFAULT_STOP_KEY,
@@ -25,7 +25,9 @@ use kosmo_server::{
     ServerLoopConfig, ServerWaitEnd, SessionTransport, StopError, StopId, StopPort, StopProgress,
     StopReport, StopRequest, TransformSet, TransportError, WindowPolicy,
 };
-use kosmo_types::{BufferDesc, HidUsage, InputRecord, KeyState, MonoTime, PixelFormat, RecordBody};
+use kosmo_types::{
+    BufferDesc, Epoch, HidUsage, InputRecord, KeyState, MonoTime, PixelFormat, RecordBody,
+};
 use kosmo_wm::FullscreenPolicy;
 
 pub fn oid(raw: u32) -> ObjectId {
@@ -35,6 +37,12 @@ pub fn oid(raw: u32) -> ObjectId {
 pub fn encode_req(object: ObjectId, req: Request) -> Vec<u8> {
     let mut buf = [0_u8; MAX_FRAME];
     let len = encode_message(object, &Message::Request(req), &mut buf).expect("encode request");
+    buf[..len].to_vec()
+}
+
+pub fn encode_req_v2(object: ObjectId, req: Request) -> Vec<u8> {
+    let mut buf = [0_u8; MAX_FRAME_V2];
+    let len = encode_message(object, &Message::Request(req), &mut buf).expect("encode request v2");
     buf[..len].to_vec()
 }
 
@@ -602,6 +610,27 @@ pub fn make_server(
     let policy =
         FullscreenPolicy::new(width, height).with_trusted_reserved_height(trusted_bar_height);
     let server = ServerLoop::new(cfg, pt, policy, &mut host).expect("ServerLoop::new");
+    (server, host)
+}
+
+pub fn make_server_v2(
+    width: u32,
+    height: u32,
+    trusted_bar_height: u32,
+    peers: &[(PeerId, SessionRole)],
+) -> (ServerLoop<FullscreenPolicy, MockMemory>, MockHost) {
+    let mut cfg = ServerLoopConfig::default().with_trusted_bar_height(trusted_bar_height);
+    cfg.base_config = ServerConfig::v0_v2(Epoch::new(1));
+    cfg.base_config.output_width = width;
+    cfg.base_config.output_height = height;
+    let mut pt = PolicyTable::new(cfg.base_config.quotas);
+    for &(peer, role) in peers {
+        pt.insert(peer, role, None);
+    }
+    let mut host = MockHost::new(width, height);
+    let policy =
+        FullscreenPolicy::new(width, height).with_trusted_reserved_height(trusted_bar_height);
+    let server = ServerLoop::new(cfg, pt, policy, &mut host).expect("ServerLoop::new v2");
     (server, host)
 }
 

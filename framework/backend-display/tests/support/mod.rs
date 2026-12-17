@@ -30,7 +30,7 @@ use kosmo_platform::{
 use kosmo_platform::{PlatformCaps, ResourceId};
 use kosmo_proto::{
     Event, FormatSet, InterfaceId, InterfaceList, InterfaceOffer, MAX_FRAME, ObjectId, ObjectTable,
-    ReplyStatus, Request, decode_request, encode_event,
+    ReplyStatus, Request, ShellEvent, ShellRequest, decode_request, encode_event,
 };
 #[cfg(feature = "test-hooks")]
 use kosmo_testkit::conformance::Setup;
@@ -47,15 +47,18 @@ struct MockPeer {
     formats: FormatSet,
     output_width: u32,
     output_height: u32,
+    advertise_shell_manager: bool,
     buffers: BTreeMap<ObjectId, (ChannelServerMemory, usize)>,
     frame_credits: BTreeMap<ObjectId, ObjectId>,
     surface_credits: BTreeMap<ObjectId, u32>,
     feedbacks: BTreeMap<(ObjectId, u64), ObjectId>,
+    popups: BTreeMap<ObjectId, ObjectId>,
+    next_configure_serial: u32,
     last_frame_target: u64,
 }
 
 impl MockPeer {
-    fn new(caps: &PlatformCaps, clock: Arc<AtomicU64>) -> Self {
+    fn new(caps: &PlatformCaps, clock: Arc<AtomicU64>, advertise_shell_manager: bool) -> Self {
         let mut formats = FormatSet::EMPTY;
         for &fmt in caps.formats() {
             formats = formats.with(fmt);
@@ -66,10 +69,13 @@ impl MockPeer {
             formats,
             output_width: caps.output().width(),
             output_height: caps.output().height(),
+            advertise_shell_manager,
             buffers: BTreeMap::new(),
             frame_credits: BTreeMap::new(),
             surface_credits: BTreeMap::new(),
             feedbacks: BTreeMap::new(),
+            popups: BTreeMap::new(),
+            next_configure_serial: 1,
             last_frame_target: 0,
         }
     }
@@ -165,6 +171,14 @@ impl MockPeer {
                 }
                 Request::SurfaceDestroy => {
                     let _ = self.table.remove(decoded.object);
+                    let dismissed_popups: Vec<ObjectId> = self
+                        .popups
+                        .iter()
+                        .filter_map(|(&pop, &parent)| (parent == decoded.object).then_some(pop))
+                        .collect();
+                    for pop in dismissed_popups {
+                        Self::post_event(srv, pop, &Event::PopupDismissed);
+                    }
                     self.frame_credits.retain(|&fc, &mut surf| {
                         if surf == decoded.object {
                             let _ = self.table.remove(fc);
@@ -205,10 +219,17 @@ impl MockPeer {
                         self.surface_credits.remove(&surf);
                     }
                 }
-                Request::AppViewDestroy | Request::KeyboardDestroy | Request::SeatDestroy => {
+                Request::AppViewDestroy
+                | Request::KeyboardDestroy
+                | Request::SeatDestroy
+                | Request::Shell(ShellRequest::DestroySurface | ShellRequest::DestroyManager) => {
                     let _ = self.table.remove(decoded.object);
                 }
-                Request::Pong { .. } => {}
+                Request::PopupDestroy => {
+                    let _ = self.table.remove(decoded.object);
+                    self.popups.remove(&decoded.object);
+                }
+                Request::AppViewAckConfigure { .. } | Request::Pong { .. } => {}
                 other => panic!("unexpected queued request in conformance peer: {other:?}"),
             }
         }
@@ -227,6 +248,12 @@ impl MockPeer {
                         interface: InterfaceId::Seat,
                         version: negotiated,
                     });
+                    if negotiated >= 2 && self.advertise_shell_manager {
+                        let _ = interfaces.push(InterfaceOffer {
+                            interface: InterfaceId::ShellManager,
+                            version: 2,
+                        });
+                    }
                     Self::send_reply(
                         srv,
                         ObjectId::SESSION,
@@ -335,6 +362,132 @@ impl MockPeer {
                         },
                     );
                 }
+                Request::CreateDialog {
+                    new_id, version, ..
+                } => {
+                    self.table
+                        .insert_client(new_id, InterfaceId::AppView, version)
+                        .expect("insert dialog view");
+                    let serial = self.next_configure_serial;
+                    self.next_configure_serial = self.next_configure_serial.saturating_add(1);
+                    Self::send_reply(
+                        srv,
+                        ObjectId::SESSION,
+                        &Event::Reply {
+                            status: ReplyStatus::Ok,
+                            detail: 0,
+                        },
+                    );
+                    Self::post_event(
+                        srv,
+                        new_id,
+                        &Event::AppViewConfigureV2 {
+                            width: self.output_width,
+                            height: self.output_height,
+                            serial,
+                        },
+                    );
+                }
+                Request::CreatePopup {
+                    new_id,
+                    version,
+                    parent,
+                    anchor_x,
+                    anchor_y,
+                    width,
+                    height,
+                    ..
+                } => {
+                    self.table
+                        .insert_client(new_id, InterfaceId::Popup, version)
+                        .expect("insert popup");
+                    self.popups.insert(new_id, parent);
+                    Self::send_reply(
+                        srv,
+                        ObjectId::SESSION,
+                        &Event::Reply {
+                            status: ReplyStatus::Ok,
+                            detail: 0,
+                        },
+                    );
+                    Self::post_event(
+                        srv,
+                        new_id,
+                        &Event::PopupConfigure {
+                            x: anchor_x,
+                            y: anchor_y,
+                            width,
+                            height,
+                        },
+                    );
+                }
+                Request::PopupReposition {
+                    anchor_x,
+                    anchor_y,
+                    width,
+                    height,
+                    ..
+                } => {
+                    Self::send_reply(
+                        srv,
+                        ObjectId::SESSION,
+                        &Event::Reply {
+                            status: ReplyStatus::Ok,
+                            detail: 0,
+                        },
+                    );
+                    Self::post_event(
+                        srv,
+                        decoded.object,
+                        &Event::PopupConfigure {
+                            x: anchor_x,
+                            y: anchor_y,
+                            width,
+                            height,
+                        },
+                    );
+                }
+                Request::Shell(ShellRequest::CreateShellSurface {
+                    new_id, version, ..
+                }) => {
+                    self.table
+                        .insert_client(new_id, InterfaceId::ShellSurface, version)
+                        .expect("insert shell surface");
+                    Self::send_reply(
+                        srv,
+                        ObjectId::SESSION,
+                        &Event::Reply {
+                            status: ReplyStatus::Ok,
+                            detail: 0,
+                        },
+                    );
+                    Self::post_event(
+                        srv,
+                        new_id,
+                        &Event::Shell(ShellEvent::Configure {
+                            width: self.output_width,
+                            height: self.output_height,
+                        }),
+                    );
+                }
+                Request::Shell(
+                    ShellRequest::SetPlacement { .. }
+                    | ShellRequest::SetPlacementV2 { .. }
+                    | ShellRequest::SetVisible { .. }
+                    | ShellRequest::SetLayer { .. }
+                    | ShellRequest::ActivateView { .. }
+                    | ShellRequest::FocusView { .. }
+                    | ShellRequest::RequestStop { .. },
+                ) => {
+                    Self::send_reply(
+                        srv,
+                        ObjectId::SESSION,
+                        &Event::Reply {
+                            status: ReplyStatus::Ok,
+                            detail: 0,
+                        },
+                    );
+                }
                 Request::SurfaceRequestFrame {
                     new_id, version, ..
                 } => {
@@ -387,12 +540,20 @@ pub fn connected_backend(
     caps: PlatformCaps,
     resources: BTreeMap<ResourceId, Vec<u8>>,
 ) -> (DisplayBackend<ChannelTransport>, ChannelServerEnd) {
+    connected_backend_with_shell(caps, resources, true)
+}
+
+pub fn connected_backend_with_shell(
+    caps: PlatformCaps,
+    resources: BTreeMap<ResourceId, Vec<u8>>,
+    advertise_shell_manager: bool,
+) -> (DisplayBackend<ChannelTransport>, ChannelServerEnd) {
     let clock = Arc::new(AtomicU64::new(0));
     let transport_clock = Arc::clone(&clock);
     let (mut transport, srv) = ChannelTransport::new_pair(move || {
         MonoTime::from_nanos(transport_clock.load(Ordering::Relaxed))
     });
-    let mut peer = MockPeer::new(&caps, Arc::clone(&clock));
+    let mut peer = MockPeer::new(&caps, Arc::clone(&clock), advertise_shell_manager);
     transport.set_step_hook(move |srv| {
         peer.step(srv);
     });
@@ -558,6 +719,19 @@ mod defective {
                     }
                     Ok(end)
                 }
+                22 => {
+                    let start = out.len();
+                    let end = self.inner.wait(deadline, out)?;
+                    let mut tail = out.split_off(start);
+                    tail.retain(|e| !matches!(e, PlatformEvent::SurfaceClosed { .. }));
+                    let empty = tail.is_empty();
+                    out.extend(tail);
+                    Ok(if empty && end == WaitEnd::Events {
+                        WaitEnd::Idle
+                    } else {
+                        end
+                    })
+                }
                 23 => {
                     let start = out.len();
                     let end = self.inner.wait(deadline, out)?;
@@ -614,6 +788,21 @@ mod defective {
                     let caps = self.inner.caps();
                     let format = *caps.formats().first().ok_or(PlatformError::Unsupported)?;
                     self.inner.create_surface(SurfaceRequest { format, ..req })
+                }
+                (21, Err(PlatformError::InvalidArgument))
+                    if matches!(req.role, kosmo_platform::SurfaceRole::Popup { .. }) =>
+                {
+                    let kosmo_platform::SurfaceRole::Popup { parent, .. } = req.role else {
+                        unreachable!();
+                    };
+                    let safe_anchor = DamageRect::new(0, 0, 1, 1).expect("1x1 anchor");
+                    self.inner.create_surface(SurfaceRequest {
+                        role: kosmo_platform::SurfaceRole::Popup {
+                            parent,
+                            anchor: safe_anchor,
+                        },
+                        ..req
+                    })
                 }
                 (_, result) => result,
             }

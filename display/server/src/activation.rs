@@ -275,7 +275,7 @@ impl ActivationTracker {
     }
 
     /// Explicitly revokes a live credential so subsequent consumption attempts
-    /// degrade to [`ActivationOutcome::HighlightOnly(ActivationError::AlreadyUsed)`].
+    /// degrade to [`ActivationOutcome::HighlightOnly`] with [`ActivationError::AlreadyUsed`].
     pub fn revoke_token(&mut self, token: ActivationTokenId) -> bool {
         if self.live_tokens.remove(&token).is_some() {
             self.record_retired(token, ActivationError::AlreadyUsed);

@@ -2,7 +2,10 @@
 //! presentation golden suite.
 
 use kosmo_indicator::PolicyUpdate;
-use kosmo_proto::SessionRole;
+use kosmo_proto::{
+    DamageRectList, Event, InterfaceId, ObjectId, PROTOCOL_MAJOR, RawDamageRect, ReplyStatus,
+    Request, SessionRole, ShellLayer, ShellRequest, ShellSurfaceRole,
+};
 use kosmo_scene::{
     Input as SceneInput, Layer, Outcome as SceneOutcome, OutputKey, Rect,
     Rejection as SceneRejection, ViewKey,
@@ -10,10 +13,12 @@ use kosmo_scene::{
 use kosmo_server::{
     DEFAULT_CHECK_KEY, DEFAULT_SHELL_UNRESPONSIVE_TIMEOUT_NS, DEFAULT_TRUSTED_BAR_HEIGHT, PeerId,
 };
-use kosmo_types::{BufferDesc, KeyState, MonoTime};
+use kosmo_types::{BufferDesc, KeyState, MonoTime, PixelFormat};
 
 use super::Checked;
-use super::harness::{connect_app, connect_shell, make_server};
+use super::harness::{
+    connect_app, connect_shell, decode_evt, encode_req_v2, make_server, make_server_v2, oid,
+};
 
 const WIDTH: u32 = 320;
 const HEIGHT: u32 = 96;
@@ -56,6 +61,18 @@ pub fn all() -> Vec<Scene> {
         Scene {
             name: "tp-capture-active-and-masked",
             render_fn: render_capture_active_and_masked,
+        },
+        Scene {
+            name: "server-alpha-popup-over-app",
+            render_fn: render_alpha_popup_over_app,
+        },
+        Scene {
+            name: "server-alpha-dialog-and-shell-overlay",
+            render_fn: render_alpha_dialog_and_shell_overlay,
+        },
+        Scene {
+            name: "server-alpha-shell-overlay-clipped-below-trusted",
+            render_fn: render_alpha_shell_overlay_clipped_below_trusted,
         },
     ]
 }
@@ -381,4 +398,825 @@ fn render_capture_active_and_masked() -> Checked<(BufferDesc, Vec<u8>)> {
         }
         Ok((desc, out))
     }
+}
+
+fn striped_app_bg(w: u32, h: u32) -> Vec<u8> {
+    let mut out = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let px = if (40..120).contains(&x) {
+                [0xD0, 0xA0, 0x30, 0xFF]
+            } else if y % 16 < 8 {
+                [0x20, 0x38, 0x58, 0xFF]
+            } else {
+                [0x18, 0x2C, 0x48, 0xFF]
+            };
+            out.extend_from_slice(&px);
+        }
+    }
+    out
+}
+
+fn bordered_premul(w: u32, h: u32, fill: [u8; 4], border: [u8; 4]) -> Vec<u8> {
+    let mut out = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let is_edge = x == 0 || y == 0 || x + 1 == w || y + 1 == h;
+            out.extend_from_slice(if is_edge { &border } else { &fill });
+        }
+    }
+    out
+}
+
+fn full_damage(w: u32, h: u32) -> DamageRectList {
+    let mut damage = DamageRectList::new();
+    let _ = damage.push(RawDamageRect {
+        x: 0,
+        y: 0,
+        width: w,
+        height: h,
+    });
+    damage
+}
+
+fn assert_all_replies_ok(replies: &[Vec<u8>], skip_welcome: usize) -> Checked {
+    for r in replies.iter().skip(skip_welcome) {
+        let ev = decode_evt(r, InterfaceId::Session);
+        if !matches!(
+            ev,
+            Event::Reply {
+                status: ReplyStatus::Ok,
+                ..
+            }
+        ) {
+            return Err(format!("unexpected call reply: {ev:?}"));
+        }
+    }
+    Ok(())
+}
+
+/// Translucent `Rgba8Premul` `Popup` (with semi-transparent alpha fill and an
+/// uncommitted transparent margin) anchored over an opaque `AppView` through
+/// `ServerLoop`, `ViewTree`, `FullscreenPolicy`, and `kosmo-compositor`.
+fn render_alpha_popup_over_app() -> Checked<(BufferDesc, Vec<u8>)> {
+    let peer = PeerId(1);
+    let (mut server, mut host) =
+        make_server_v2(WIDTH, HEIGHT, 0, &[(peer, SessionRole::APPLICATION)]);
+    let conn = host.transport.connect(peer);
+
+    host.transport.send_call(
+        conn,
+        encode_req_v2(
+            ObjectId::SESSION,
+            Request::Hello {
+                queued_before: 0,
+                major: PROTOCOL_MAJOR,
+                session_version: 2,
+            },
+        ),
+        None,
+    );
+    host.transport.send_call(
+        conn,
+        encode_req_v2(
+            ObjectId::SESSION,
+            Request::CreateSurface {
+                queued_before: 0,
+                new_id: oid(2),
+                version: 2,
+            },
+        ),
+        None,
+    );
+    host.transport.send_call(
+        conn,
+        encode_req_v2(
+            ObjectId::SESSION,
+            Request::CreateAppView {
+                queued_before: 0,
+                new_id: oid(3),
+                version: 2,
+                surface: oid(2),
+            },
+        ),
+        None,
+    );
+    host.transport.send_call(
+        conn,
+        encode_req_v2(
+            ObjectId::SESSION,
+            Request::CreateBuffer {
+                queued_before: 0,
+                new_id: oid(4),
+                version: 1,
+                width: WIDTH,
+                height: HEIGHT,
+                stride: WIDTH * 4,
+                format: PixelFormat::Rgba8Premul,
+            },
+        ),
+        Some(striped_app_bg(WIDTH, HEIGHT)),
+    );
+    server.run_until_idle(&mut host, 256);
+    host.transport.send_queued(
+        conn,
+        encode_req_v2(
+            oid(2),
+            Request::SurfaceCommitV2 {
+                seq: 1,
+                buffer: oid(4),
+                damage: full_damage(WIDTH, HEIGHT),
+                trace: 0,
+            },
+        ),
+    );
+    server.run_until_idle(&mut host, 256);
+
+    // Popup (80x44) with a smaller 60x32 translucent committed buffer so the
+    // remaining 20px right / 12px bottom margin stays fully transparent.
+    host.transport.send_call(
+        conn,
+        encode_req_v2(
+            ObjectId::SESSION,
+            Request::CreateSurface {
+                queued_before: 1,
+                new_id: oid(5),
+                version: 2,
+            },
+        ),
+        None,
+    );
+    host.transport.send_call(
+        conn,
+        encode_req_v2(
+            ObjectId::SESSION,
+            Request::CreatePopup {
+                queued_before: 1,
+                new_id: oid(6),
+                version: 1,
+                surface: oid(5),
+                parent: oid(2),
+                anchor_x: 32,
+                anchor_y: 12,
+                anchor_width: 24,
+                anchor_height: 12,
+                width: 80,
+                height: 44,
+            },
+        ),
+        None,
+    );
+    host.transport.send_call(
+        conn,
+        encode_req_v2(
+            ObjectId::SESSION,
+            Request::CreateBuffer {
+                queued_before: 1,
+                new_id: oid(7),
+                version: 1,
+                width: 60,
+                height: 32,
+                stride: 60 * 4,
+                format: PixelFormat::Rgba8Premul,
+            },
+        ),
+        Some(bordered_premul(
+            60,
+            32,
+            [0x68, 0x18, 0x20, 0x80],
+            [0xE0, 0x40, 0x50, 0xFF],
+        )),
+    );
+    server.run_until_idle(&mut host, 256);
+    host.transport.send_queued(
+        conn,
+        encode_req_v2(
+            oid(5),
+            Request::SurfaceCommitV2 {
+                seq: 2,
+                buffer: oid(7),
+                damage: full_damage(60, 32),
+                trace: 0,
+            },
+        ),
+    );
+    server.run_until_idle(&mut host, 256);
+
+    let (replies, _) = host.transport.drain_replies_and_events(conn);
+    if replies.len() != 7 {
+        return Err(format!("expected 7 replies, got {}", replies.len()));
+    }
+    assert_all_replies_ok(&replies, 1)?;
+    Ok(host.committed_pixels())
+}
+
+/// Translucent task-modal `Dialog` on `Layer::Application` above parent
+/// `AppView`, composited beneath translucent `StatusBar` (`Layer::Shell`) and
+/// privileged `ShellSurface` v2 `Overlay` (`Layer::Overlay`).
+fn render_alpha_dialog_and_shell_overlay() -> Checked<(BufferDesc, Vec<u8>)> {
+    let app_peer = PeerId(1);
+    let shell_peer = PeerId(2);
+    let (mut server, mut host) = make_server_v2(
+        WIDTH,
+        HEIGHT,
+        0,
+        &[
+            (app_peer, SessionRole::APPLICATION),
+            (shell_peer, SessionRole::SHELL),
+        ],
+    );
+
+    // Shell session: v2 StatusBar (Layer::Shell, 320x24) + v2 Overlay (Layer::Overlay, 120x64).
+    let shell = host.transport.connect(shell_peer);
+    host.transport.send_call(
+        shell,
+        encode_req_v2(
+            ObjectId::SESSION,
+            Request::Hello {
+                queued_before: 0,
+                major: PROTOCOL_MAJOR,
+                session_version: 2,
+            },
+        ),
+        None,
+    );
+    host.transport.send_call(
+        shell,
+        encode_req_v2(
+            ObjectId::SESSION,
+            Request::Bind {
+                queued_before: 0,
+                interface: InterfaceId::ShellManager.number(),
+                new_id: oid(2),
+                version: 2,
+            },
+        ),
+        None,
+    );
+    host.transport.send_call(
+        shell,
+        encode_req_v2(
+            ObjectId::SESSION,
+            Request::CreateSurface {
+                queued_before: 0,
+                new_id: oid(3),
+                version: 2,
+            },
+        ),
+        None,
+    );
+    host.transport.send_call(
+        shell,
+        encode_req_v2(
+            oid(2),
+            Request::Shell(ShellRequest::CreateShellSurface {
+                queued_before: 0,
+                new_id: oid(4),
+                version: 2,
+                surface: oid(3),
+                role: ShellSurfaceRole::StatusBar,
+            }),
+        ),
+        None,
+    );
+    host.transport.send_call(
+        shell,
+        encode_req_v2(
+            ObjectId::SESSION,
+            Request::CreateBuffer {
+                queued_before: 0,
+                new_id: oid(5),
+                version: 1,
+                width: WIDTH,
+                height: BAR_H,
+                stride: WIDTH * 4,
+                format: PixelFormat::Rgba8Premul,
+            },
+        ),
+        Some(bordered_premul(
+            WIDTH,
+            BAR_H,
+            [0x18, 0x50, 0x58, 0xC0],
+            [0x30, 0x90, 0xA0, 0xFF],
+        )),
+    );
+    server.run_until_idle(&mut host, 256);
+    host.transport.send_queued(
+        shell,
+        encode_req_v2(
+            oid(3),
+            Request::SurfaceCommitV2 {
+                seq: 1,
+                buffer: oid(5),
+                damage: full_damage(WIDTH, BAR_H),
+                trace: 0,
+            },
+        ),
+    );
+    server.run_until_idle(&mut host, 256);
+
+    // App session: opaque AppView (320x72 below StatusBar) + translucent modal Dialog.
+    let app = host.transport.connect(app_peer);
+    host.transport.send_call(
+        app,
+        encode_req_v2(
+            ObjectId::SESSION,
+            Request::Hello {
+                queued_before: 0,
+                major: PROTOCOL_MAJOR,
+                session_version: 2,
+            },
+        ),
+        None,
+    );
+    host.transport.send_call(
+        app,
+        encode_req_v2(
+            ObjectId::SESSION,
+            Request::CreateSurface {
+                queued_before: 0,
+                new_id: oid(2),
+                version: 2,
+            },
+        ),
+        None,
+    );
+    host.transport.send_call(
+        app,
+        encode_req_v2(
+            ObjectId::SESSION,
+            Request::CreateAppView {
+                queued_before: 0,
+                new_id: oid(3),
+                version: 2,
+                surface: oid(2),
+            },
+        ),
+        None,
+    );
+    host.transport.send_call(
+        app,
+        encode_req_v2(
+            ObjectId::SESSION,
+            Request::CreateBuffer {
+                queued_before: 0,
+                new_id: oid(4),
+                version: 1,
+                width: WIDTH,
+                height: HEIGHT - BAR_H,
+                stride: WIDTH * 4,
+                format: PixelFormat::Rgba8Premul,
+            },
+        ),
+        Some(striped_app_bg(WIDTH, HEIGHT - BAR_H)),
+    );
+    server.run_until_idle(&mut host, 256);
+    host.transport.send_queued(
+        app,
+        encode_req_v2(
+            oid(2),
+            Request::SurfaceCommitV2 {
+                seq: 1,
+                buffer: oid(4),
+                damage: full_damage(WIDTH, HEIGHT - BAR_H),
+                trace: 0,
+            },
+        ),
+    );
+    server.run_until_idle(&mut host, 256);
+
+    host.transport.send_call(
+        app,
+        encode_req_v2(
+            ObjectId::SESSION,
+            Request::CreateSurface {
+                queued_before: 1,
+                new_id: oid(5),
+                version: 2,
+            },
+        ),
+        None,
+    );
+    host.transport.send_call(
+        app,
+        encode_req_v2(
+            ObjectId::SESSION,
+            Request::CreateDialog {
+                queued_before: 1,
+                new_id: oid(6),
+                version: 2,
+                surface: oid(5),
+                parent: oid(3).get(),
+                modal: true,
+            },
+        ),
+        None,
+    );
+    host.transport.send_call(
+        app,
+        encode_req_v2(
+            ObjectId::SESSION,
+            Request::CreateBuffer {
+                queued_before: 1,
+                new_id: oid(7),
+                version: 1,
+                width: 220,
+                height: 36,
+                stride: 220 * 4,
+                format: PixelFormat::Rgba8Premul,
+            },
+        ),
+        Some(bordered_premul(
+            220,
+            36,
+            [0x18, 0x70, 0x48, 0xC0],
+            [0x30, 0xD0, 0x80, 0xFF],
+        )),
+    );
+    server.run_until_idle(&mut host, 256);
+    host.transport.send_queued(
+        app,
+        encode_req_v2(
+            oid(5),
+            Request::SurfaceCommitV2 {
+                seq: 2,
+                buffer: oid(7),
+                damage: full_damage(220, 36),
+                trace: 0,
+            },
+        ),
+    );
+    server.run_until_idle(&mut host, 256);
+
+    // Shell v2 Overlay placed at (140, 12, 120, 64) spanning StatusBar + Dialog + AppView.
+    host.transport.send_call(
+        shell,
+        encode_req_v2(
+            ObjectId::SESSION,
+            Request::CreateSurface {
+                queued_before: 1,
+                new_id: oid(6),
+                version: 2,
+            },
+        ),
+        None,
+    );
+    host.transport.send_call(
+        shell,
+        encode_req_v2(
+            oid(2),
+            Request::Shell(ShellRequest::CreateShellSurface {
+                queued_before: 1,
+                new_id: oid(7),
+                version: 2,
+                surface: oid(6),
+                role: ShellSurfaceRole::Overlay,
+            }),
+        ),
+        None,
+    );
+    host.transport.send_call(
+        shell,
+        encode_req_v2(
+            oid(7),
+            Request::Shell(ShellRequest::SetPlacementV2 {
+                queued_before: 1,
+                layer: ShellLayer::Overlay,
+                x: 140,
+                y: 12,
+                width: 120,
+                height: 64,
+                output_id: 0,
+            }),
+        ),
+        None,
+    );
+    host.transport.send_call(
+        shell,
+        encode_req_v2(
+            ObjectId::SESSION,
+            Request::CreateBuffer {
+                queued_before: 1,
+                new_id: oid(8),
+                version: 1,
+                width: 120,
+                height: 64,
+                stride: 120 * 4,
+                format: PixelFormat::Rgba8Premul,
+            },
+        ),
+        Some(bordered_premul(
+            120,
+            64,
+            [0x78, 0x50, 0x10, 0x80],
+            [0xF0, 0xB0, 0x20, 0xFF],
+        )),
+    );
+    server.run_until_idle(&mut host, 256);
+    host.transport.send_queued(
+        shell,
+        encode_req_v2(
+            oid(6),
+            Request::SurfaceCommitV2 {
+                seq: 2,
+                buffer: oid(8),
+                damage: full_damage(120, 64),
+                trace: 0,
+            },
+        ),
+    );
+    server.run_until_idle(&mut host, 256);
+
+    let (shell_replies, _) = host.transport.drain_replies_and_events(shell);
+    let (app_replies, _) = host.transport.drain_replies_and_events(app);
+    assert_all_replies_ok(&shell_replies, 1)?;
+    assert_all_replies_ok(&app_replies, 1)?;
+    Ok(host.committed_pixels())
+}
+
+/// Translucent privileged `ShellSurface` v2 `Overlay` and application `Popup`
+/// placed strictly below the `24 px` server-owned `Layer::Trusted` reserved
+/// strip, verifying transparent blending and zero overlap into the trusted bar.
+fn render_alpha_shell_overlay_clipped_below_trusted() -> Checked<(BufferDesc, Vec<u8>)> {
+    let app_peer = PeerId(1);
+    let shell_peer = PeerId(2);
+    let (mut server, mut host) = make_server_v2(
+        WIDTH,
+        HEIGHT,
+        BAR_H,
+        &[
+            (app_peer, SessionRole::APPLICATION),
+            (shell_peer, SessionRole::SHELL),
+        ],
+    );
+    server
+        .core_mut()
+        .update_policy(PolicyUpdate::Normal)
+        .map_err(|e| format!("update_policy failed: {e:?}"))?;
+
+    let app = host.transport.connect(app_peer);
+    host.transport.send_call(
+        app,
+        encode_req_v2(
+            ObjectId::SESSION,
+            Request::Hello {
+                queued_before: 0,
+                major: PROTOCOL_MAJOR,
+                session_version: 2,
+            },
+        ),
+        None,
+    );
+    host.transport.send_call(
+        app,
+        encode_req_v2(
+            ObjectId::SESSION,
+            Request::CreateSurface {
+                queued_before: 0,
+                new_id: oid(2),
+                version: 2,
+            },
+        ),
+        None,
+    );
+    host.transport.send_call(
+        app,
+        encode_req_v2(
+            ObjectId::SESSION,
+            Request::CreateAppView {
+                queued_before: 0,
+                new_id: oid(3),
+                version: 2,
+                surface: oid(2),
+            },
+        ),
+        None,
+    );
+    host.transport.send_call(
+        app,
+        encode_req_v2(
+            ObjectId::SESSION,
+            Request::CreateBuffer {
+                queued_before: 0,
+                new_id: oid(4),
+                version: 1,
+                width: WIDTH,
+                height: HEIGHT - BAR_H,
+                stride: WIDTH * 4,
+                format: PixelFormat::Rgba8Premul,
+            },
+        ),
+        Some(striped_app_bg(WIDTH, HEIGHT - BAR_H)),
+    );
+    server.run_until_idle(&mut host, 256);
+    host.transport.send_queued(
+        app,
+        encode_req_v2(
+            oid(2),
+            Request::SurfaceCommitV2 {
+                seq: 1,
+                buffer: oid(4),
+                damage: full_damage(WIDTH, HEIGHT - BAR_H),
+                trace: 0,
+            },
+        ),
+    );
+    server.run_until_idle(&mut host, 256);
+
+    // Application Popup strictly below reserved strip.
+    host.transport.send_call(
+        app,
+        encode_req_v2(
+            ObjectId::SESSION,
+            Request::CreateSurface {
+                queued_before: 1,
+                new_id: oid(5),
+                version: 2,
+            },
+        ),
+        None,
+    );
+    host.transport.send_call(
+        app,
+        encode_req_v2(
+            ObjectId::SESSION,
+            Request::CreatePopup {
+                queued_before: 1,
+                new_id: oid(6),
+                version: 1,
+                surface: oid(5),
+                parent: oid(2),
+                anchor_x: 18,
+                anchor_y: 4,
+                anchor_width: 16,
+                anchor_height: 8,
+                width: 96,
+                height: 44,
+            },
+        ),
+        None,
+    );
+    host.transport.send_call(
+        app,
+        encode_req_v2(
+            ObjectId::SESSION,
+            Request::CreateBuffer {
+                queued_before: 1,
+                new_id: oid(7),
+                version: 1,
+                width: 96,
+                height: 44,
+                stride: 96 * 4,
+                format: PixelFormat::Rgba8Premul,
+            },
+        ),
+        Some(bordered_premul(
+            96,
+            44,
+            [0x18, 0x60, 0x78, 0x99],
+            [0x30, 0xC0, 0xE8, 0xFF],
+        )),
+    );
+    server.run_until_idle(&mut host, 256);
+    host.transport.send_queued(
+        app,
+        encode_req_v2(
+            oid(5),
+            Request::SurfaceCommitV2 {
+                seq: 2,
+                buffer: oid(7),
+                damage: full_damage(96, 44),
+                trace: 0,
+            },
+        ),
+    );
+    server.run_until_idle(&mut host, 256);
+
+    // Shell v2 Overlay placed strictly below y = BAR_H (24); verify reserved-strip intrusion is rejected.
+    let shell = host.transport.connect(shell_peer);
+    host.transport.send_call(
+        shell,
+        encode_req_v2(
+            ObjectId::SESSION,
+            Request::Hello {
+                queued_before: 0,
+                major: PROTOCOL_MAJOR,
+                session_version: 2,
+            },
+        ),
+        None,
+    );
+    host.transport.send_call(
+        shell,
+        encode_req_v2(
+            ObjectId::SESSION,
+            Request::Bind {
+                queued_before: 0,
+                interface: InterfaceId::ShellManager.number(),
+                new_id: oid(2),
+                version: 2,
+            },
+        ),
+        None,
+    );
+    host.transport.send_call(
+        shell,
+        encode_req_v2(
+            ObjectId::SESSION,
+            Request::CreateSurface {
+                queued_before: 0,
+                new_id: oid(3),
+                version: 2,
+            },
+        ),
+        None,
+    );
+    host.transport.send_call(
+        shell,
+        encode_req_v2(
+            oid(2),
+            Request::Shell(ShellRequest::CreateShellSurface {
+                queued_before: 0,
+                new_id: oid(4),
+                version: 2,
+                surface: oid(3),
+                role: ShellSurfaceRole::Overlay,
+            }),
+        ),
+        None,
+    );
+    host.transport.send_call(
+        shell,
+        encode_req_v2(
+            oid(4),
+            Request::Shell(ShellRequest::SetPlacementV2 {
+                queued_before: 0,
+                layer: ShellLayer::Overlay,
+                x: 150,
+                y: BAR_H,
+                width: 150,
+                height: 60,
+                output_id: 0,
+            }),
+        ),
+        None,
+    );
+    host.transport.send_call(
+        shell,
+        encode_req_v2(
+            ObjectId::SESSION,
+            Request::CreateBuffer {
+                queued_before: 0,
+                new_id: oid(5),
+                version: 1,
+                width: 150,
+                height: 60,
+                stride: 150 * 4,
+                format: PixelFormat::Rgba8Premul,
+            },
+        ),
+        Some(bordered_premul(
+            150,
+            60,
+            [0x70, 0x20, 0x58, 0x80],
+            [0xE0, 0x48, 0xB0, 0xFF],
+        )),
+    );
+    server.run_until_idle(&mut host, 256);
+    host.transport.send_queued(
+        shell,
+        encode_req_v2(
+            oid(3),
+            Request::SurfaceCommitV2 {
+                seq: 1,
+                buffer: oid(5),
+                damage: full_damage(150, 60),
+                trace: 0,
+            },
+        ),
+    );
+    server.run_until_idle(&mut host, 256);
+
+    // Confirm ViewTree rejects placing the Overlay overlapping the 24px reserved strip.
+    let mut scene_clone = server.core().scene().clone();
+    let res = scene_clone.step(SceneInput::Place {
+        view: ViewKey::new(3),
+        output: OutputKey::new(0),
+        layer: Layer::Overlay,
+        rect: Rect::new(150, 0, 150, 60),
+    });
+    if !matches!(
+        res,
+        SceneOutcome::Rejected(SceneRejection::IntersectsReservedArea)
+    ) {
+        return Err(format!(
+            "expected IntersectsReservedArea rejection for Overlay, got {res:?}"
+        ));
+    }
+
+    let (app_replies, _) = host.transport.drain_replies_and_events(app);
+    let (shell_replies, _) = host.transport.drain_replies_and_events(shell);
+    assert_all_replies_ok(&app_replies, 1)?;
+    assert_all_replies_ok(&shell_replies, 1)?;
+    Ok(host.committed_pixels())
 }

@@ -195,7 +195,7 @@ pub trait PortConformanceDriver {
     /// Pops the next event delivered to the client on `conn` (advancing `events_taken`).
     fn recv_client_event(&mut self, conn: ConnId) -> Option<Vec<u8>>;
 
-    /// Marks `mem` as faulted so subsequent `copy_rows` calls return [`CopyFault`](crate::ports::CopyFault).
+    /// Marks `mem` as faulted so subsequent `copy_rows` calls return [`CopyFault`].
     fn fault_memory(
         &mut self,
         mem: &<<Self::Host as ServerHost>::Transport as SessionTransport>::Memory,

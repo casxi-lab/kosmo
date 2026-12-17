@@ -253,8 +253,9 @@ virtual-clock commands:
    `[width, height, stride, format_code]` (little-endian `u32`s) and raw
    pixels.
 
-The step-mode `kosmo-server-headless` binary accepts `--v2`, `--trusted-bar <h>`,
-and `--shell-ping-interval <ns>` for cross-process protocol v2, reconnect, and
+The step-mode `kosmo-server-headless` binary accepts `--v2` (enabling `Session`
+v2 core and shell-extension v2 negotiation), `--trusted-bar <h>`, and
+`--shell-ping-interval <ns>` for cross-process protocol v2, reconnect, and
 trusted-presentation testing, plus test-only control commands `CMD_SET_POLICY`
 (`9`), `CMD_READ_BACK_STRIP` (`10`), and `CMD_EMIT_LOST` (`11`) alongside
 `CMD_STEP`–`CMD_PING_SESSION`.
@@ -323,6 +324,89 @@ and the client's `trace: u64`:
 `display/server/tests/d3_loop_and_handover.rs` (`server_trace_points_table_matches_docs_one_to_one`)
 parses the table above and verifies a 1-to-1 match against `SERVER_TRACE_POINTS`.
 
+## Privileged shell extension v2, popups, dialogs, and activation freshness
+
+When negotiated with `ServerConfig::v0_v2`, `ServerCore` serves `Session` v2
+core interfaces (`Popup` v1, `AppView` v2 with `AppView.AckConfigure`, and
+`Session.CreateDialog`) alongside `ShellManager` v2 and `ShellSurface` v2 while
+preserving full v1 client compatibility:
+
+- **Privileged shell controls and role exclusivity:** `PolicyTable::authorize`
+  pins each session's role at open time for its entire lifetime (mutating
+  `PolicyTable` mid-session or closing another shell session never promotes a
+  live application session or revokes a live shell session's role), while at
+  most one shell session may be active at a time. Every one of the 12 shell
+  extension request forms (`CreateShellSurface`, `ActivateView`, `RequestStop`,
+  `FocusView`, `AddLogicalOutput`, `RemoveLogicalOutput`, `SetPlacement`,
+  `SetPlacementV2`, `SetVisible`, `SetLayer`, `DestroySurface`, and
+  `DestroyManager`) plus `Bind(0x0100)` is rejected for non-shell application
+  sessions. On `ShellSurface` v2, `SetPlacementV2` and `SetLayer` allow
+  `Background`, `Shell`, and `Overlay` (rejecting `Application`, `Trusted`, and
+  reserved-strip intrusion), while v1 `ShellSurface` keeps legacy `Layer::Shell`
+  placement and opaque-black private copies. `FocusView` and
+  `transfer_focus_from_shell` reject hidden or `Background`-layer targets and
+  redirect modal-blocked parent views to the task's topmost live task-modal
+  dialog. Four v2 lifecycle reports (`ViewReady` once on first latched commit,
+  `ViewUnresponsive`, `ViewRecovered`, and `AppDialogRequested` stamped with
+  the server-authenticated `ServerSessionId`) are delivered via reserved slots
+  only to v2 `ShellManager` bindings; reserved shell-extension events are
+  bounded at `MAX_RESERVED_SHELL_EVENTS = 64` per session: once full, newly
+  arriving non-`Configure` notifications are dropped directly while an incoming
+  `ShellSurface.Configure` evicts the oldest non-`Configure` notification so
+  `Configure` is retained (or is itself dropped if all 64 slots already hold
+  `Configure` events), and overflow is recorded until `ShellManager` rebinds
+  without growing unboundedly or dropping `Session.Lost`.
+  `ServerCore::send_ping_at` and
+  `ServerCore::refresh_view_liveness` drive `ViewUnresponsive` and
+  `ViewRecovered`; periodic application-session ping scheduling in
+  `ServerLoopConfig` remains planned alongside supervisor lifecycle integration.
+- **Server-side popups, dialogs, transparent goldens, and shell-kill survival:**
+  `Popup`, `Dialog`, and `ShellSurface` v2 private copies are initialized fully
+  transparent (`[0, 0, 0, 0]`) via `PrivateCopies::allocate_transparent`.
+  `CreatePopup` and `CreateDialog` validate and reserve conservative upper-bound
+  byte quotas (`requested` size for popups, full output size for dialogs) in
+  `Surfaces::AttachAppView` so legitimate policy enlargements stay synchronized
+  with `ViewTree`, and `teardown_view` reparents surviving child dialogs and
+  recomputes task roots identically to `FullscreenPolicy`. Three `320x96`
+  `Rgba8Premul` compositing goldens (`server-alpha-popup-over-app`,
+  `server-alpha-dialog-and-shell-overlay`, and
+  `server-alpha-shell-overlay-clipped-below-trusted`) verify transparent
+  premultiplied Source-Over blending, transparent private-copy initialization,
+  Popup/Dialog/Shell/Overlay stacking, and a shell overlay placed directly below
+  the 24 px reserved trusted strip with zero intrusion in
+  `display/server/tests/golden/` (9 server goldens total, 107 repo-wide).
+  Hard-disconnecting the shell
+  reclaims its singleton slot, shell views, and private copies while keeping
+  surviving application sessions open, views re-placed across the full
+  application area with intact committed pixels, and subsequent commits and
+  keyboard input routed normally.
+- **Activation credential freshness (`ActivationTracker`):**
+  [`display/server/src/activation.rs`](../../../display/server/src/activation.rs)
+  implements a deterministic, `#![forbid(unsafe_code)]` activation token state
+  machine wired into `ServerCore::issue_activation_token`,
+  `ServerCore::consume_activation_token`, `ServerCore::revoke_activation_token`,
+  key dispatch (`latest_input_serial`), session teardown, and view teardown.
+  Rejected consumption returns `ActivationOutcome::HighlightOnly(ActivationError)`
+  without transferring focus. The bounded exhaustive check in
+  [`display/server/tests/activation_vectors.rs`](../../../display/server/tests/activation_vectors.rs)
+  explores `SESSIONS = 2`, `VIEWS = 2`, `MAX_TOKENS = 2`, `TTL_TICKS = 2`, and
+  `MAX_STEPS = 5` across 10 atomic actions (914 reachable states, 3,160
+  transitions, 0 violations) enforcing seven activation freshness invariants:
+  - One-shot consumption forbids replay (`AlreadyUsed`).
+  - Tokens past `TTL_TICKS` are rejected (`Expired`) and pruned.
+  - Focus-generation drift rejects stale tokens (`StaleGeneration`).
+  - Newer real user input (`latest_input_serial`) invalidates older tokens
+    (`StaleInputSerial`).
+  - Non-focused sessions cannot issue tokens (`RequesterNotFocused`).
+  - Target mismatches or closed/destroyed targets are rejected
+    (`TargetMismatch` / `SessionClosed`) and produce highlight-only signals
+    without stealing focus.
+  - Live tokens never exceed `MAX_TOKENS` (`TokenTableFull`) and independent
+    runs reproduce identical state/transition counts.
+  - Frozen vector table: `display/server/tests/vectors/activation_freshness_exhaustive.tsv`
+    (verified byte-for-byte in `activation_vectors.rs`; regenerate explicitly with
+    `cargo test --manifest-path display/Cargo.toml -p kosmo-server --test activation_vectors -- --ignored write_activation_vectors`).
+
 ## Limits
 
 - The server end of the host Unix-socket and shared-memory transport and the
@@ -385,13 +469,20 @@ Tests live in `display/server/src/` (unit tests), `display/server/tests/`
    `display/server-headless/tests/d4_headless_fairness.rs`:
    `hd01_deterministic_pixel_digest_across_independent_runs`,
    `nb01_slow_reader_non_blocking_isolation`, `fl01_flooding_fairness_p64_l1`.
-7. **Privileged shell extension dispatch:** shell-role gating on `Bind(0x0100)`,
-   singleton shell exclusivity, `ShellSurface` placement validation (rejecting
-   `ShellLayer::Trusted` and non-`Shell` layers with `PermissionDenied`),
-   `ActivateView` forwarding through `WindowPolicy`, `RequestStop` forwarding
-   through `StopPort`, and must-deliver `ViewAppeared` / `ViewDisappeared` /
-   `ActiveViewChanged` / `StopReported` / `Configure` events. Tests:
-   `display/server/tests/d4_shell_extension.rs`.
+7. **Privileged shell extension dispatch (v1 and v2):** shell-role gating on
+   `Bind(0x0100)` and all 12 shell request variants, singleton and lifetime-pinned
+   shell exclusivity, `ShellSurface` v1/v2 placement, layer, and visibility
+   validation (allowing `Background`/`Shell`/`Overlay` on v2 while rejecting
+   `Application`, `Trusted`, and reserved-strip intrusion), `ActivateView`,
+   `FocusView` (with modal redirection and hidden/`Background` rejection),
+   `RequestStop` forwarding through `StopPort`, bounded reserved delivery of all
+   v1/v2 shell events (`ViewAppeared`, `ViewDisappeared`, `ActiveViewChanged`,
+   `StopReported`, `Configure`, one-shot `ViewReady`, `ViewUnresponsive`,
+   `ViewRecovered`, and authenticated `AppDialogRequested`), server-side `Popup`
+   and `Dialog` lifecycle with `AppView.AckConfigure` serial checking, transparent
+   compositing goldens, and hard-killed shell survival. Tests:
+   `display/server/tests/d4_shell_extension.rs`, `display/server/tests/golden.rs`,
+   and `display/server/tests/trusted_presentation.rs`.
 8. **Window policy substitution:** replacing `kosmo_wm::FullscreenPolicy` with
    an independent `WindowPolicy` implementation preserves placements, focus
    transitions, keyboard routing, shell notifications, and composited scanout
@@ -450,3 +541,10 @@ Tests live in `display/server/src/` (unit tests), `display/server/tests/`
     `server_core_epoch_equality_zero_refusal_and_post_reconnect_old_handles_unknown`),
     `display/server/tests/d3_loop_and_handover.rs`
     (`server_loop_broadcast_session_lost_flushes_v2_skips_v1_and_reclaims_dead`).
+12. **Activation credential freshness (the seven activation invariants above):**
+    deterministic bounded exhaustive verification of `ActivationTracker` (914
+    states, 3,160 transitions, 0 violations) matched byte-for-byte against
+    `display/server/tests/vectors/activation_freshness_exhaustive.tsv`, plus
+    `ServerCore` wiring negatives. Tests:
+    `display/server/tests/activation_vectors.rs`,
+    `display/server/tests/d4_shell_extension.rs`.

@@ -283,11 +283,17 @@ Key shell-extension rules:
   `Reply(InvalidArgument, detail = 0)` without closing the session.
 - **Manager destruction**: `ShellManager.Destroy` releases the manager global
   while leaving existing `ShellSurface` objects alive and usable.
-- **Must-deliver event slots**: all 9 shell-extension events (`ViewAppeared`,
+- **Reserved shell-extension event slots**: all 9 shell-extension events (`ViewAppeared`,
   `ViewDisappeared`, `ActiveViewChanged`, `StopReported`, `ViewReady`,
   `ViewUnresponsive`, `ViewRecovered`, `AppDialogRequested`, and
-  `ShellSurface.Configure`) use reserved event slots (`R`) so ordinary event
-  queue overflow (`C_E = 64`) never drops shell control state.
+  `ShellSurface.Configure`) use a bounded 64-entry reserved shell-extension
+  queue (`MAX_RESERVED_SHELL_EVENTS = 64`) separate from ordinary event queue
+  slots (`C_E = 64`), so ordinary event overflow never drops shell control
+  state. Once the 64-entry shell-extension queue is full, newly arriving
+  non-`Configure` notifications are dropped directly while an incoming
+  `ShellSurface.Configure` evicts the oldest non-`Configure` notification so
+  `Configure` is retained (or is itself dropped if all 64 slots already hold
+  `Configure` events), and overflow is recorded until `ShellManager` rebinds.
 - **Deterministic zero-allocation fuzzing**: `kosmo-proto` tests run fixed-seed
   random (`FUZZ_RANDOM_BYTES = 10_000`) and mutated-frame
   (`FUZZ_MUTATED_FRAMES = 1_000`) wire fuzz sweeps across all baseline core,
@@ -392,7 +398,11 @@ bounded per-frame request/event queues (`C_R = 64` requests; `C_E = 64`
 ordinary events plus reserved slots `R`: baseline `B_max + 2` slots for
 `Buffer.Released`, `Keyboard.Overflow`, and `Session.Violation`, extended with
 reserved slots for `Session.Lost`, `Clipboard.SnapshotData`, and—on privileged
-shell sessions—all 9 must-deliver shell-extension events). The server never
+shell sessions—a bounded 64-entry reserved queue for the 9 shell-extension
+events where full-queue overflow drops newly arriving non-`Configure`
+notifications directly while letting incoming `ShellSurface.Configure` evict
+the oldest non-`Configure` entry, or dropping `Configure` if all 64 slots
+already hold `Configure`). The server never
 synchronously waits on clients when writing replies or events.
 
 ## Conformance requirements

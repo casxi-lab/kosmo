@@ -188,13 +188,22 @@ any `ClientTransport`:
   exception is an `UnknownOperation` frame other than `Session.Lost`, which is
   forwarded to the optional extension hook when installed), and maps transport
   closure or server `Violation` events to closed session errors.
-- Supports the privileged shell extension (`WelcomeInfo::has_shell_manager`,
-  `bind_shell_manager`, `create_shell_surface`, `activate_view`,
-  `request_stop`, `set_shell_surface_placement`, `destroy_shell_surface`,
-  `destroy_shell_manager`, `pop_shell_event`, `has_shell_events`, and
-  `wait_any_events`), routing all `ShellExtensionEvent`s to a dedicated queue
-  separate from `ClientEvent` so standard application event queues and
-  `kosmo-backend-display` never receive shell-extension frames.
+- Supports `Session` v2 core views and auxiliary surfaces (`create_app_view_v2`,
+  `create_dialog`, `ack_configure`, `take_configure_serial`, `create_popup`,
+  `reposition_popup`, `destroy_popup`, `ClientEvent::PopupConfigure`, and
+  `ClientEvent::PopupDismissed`) alongside v1 compatibility.
+- Supports the privileged shell extension v1 and v2
+  (`WelcomeInfo::has_shell_manager`, `bind_shell_manager`,
+  `create_shell_surface` negotiating v1/v2 from the bound `ShellManager`,
+  `activate_view`, `focus_view`, `request_stop`,
+  `set_shell_surface_placement`, `set_shell_surface_placement_v2`,
+  `set_shell_surface_visible`, `set_shell_surface_layer`,
+  `destroy_shell_surface`, `destroy_shell_manager`, `pop_shell_event`,
+  `has_shell_events`, and `wait_any_events`), routing all
+  `ShellExtensionEvent`s (including v2 `ViewReady`, `ViewUnresponsive`,
+  `ViewRecovered`, and `AppDialogRequested`) to a dedicated queue separate from
+  `ClientEvent` so standard application event queues never receive
+  shell-extension frames.
 
 ## Reconnection
 
