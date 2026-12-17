@@ -2512,3 +2512,119 @@ fn server_trace_points_table_matches_docs_one_to_one() {
         "all three trace point kinds must be present"
     );
 }
+
+#[test]
+fn server_loop_broadcast_session_lost_flushes_v2_skips_v1_and_reclaims_dead() {
+    let caps = DisplayCapabilities {
+        vblank: true,
+        released: true,
+        max_scanouts: 2,
+        panel_power: false,
+    };
+    let mut host = MockHost::new(
+        64,
+        48,
+        caps,
+        PixelFormatSet::from_format(PixelFormat::Rgba8Premul),
+    );
+    let cfg = ServerLoopConfig {
+        base_config: kosmo_proto::ServerConfig::v0_v2(kosmo_types::Epoch::new(4)),
+        ..ServerLoopConfig::default()
+    };
+    let p_v2_live = PeerId(41);
+    let p_v2_dead = PeerId(42);
+    let p_v1 = PeerId(43);
+    let pt = PolicyTable::new(cfg.base_config.quotas)
+        .with_peer(p_v2_live, SessionRole::APPLICATION, None)
+        .with_peer(p_v2_dead, SessionRole::SHELL, None)
+        .with_peer(p_v1, SessionRole::APPLICATION, None);
+    let mut loop_srv = ServerLoop::new(
+        cfg,
+        pt,
+        FullscreenPolicy {
+            width: 64,
+            height: 48,
+        },
+        &mut host,
+    )
+    .unwrap();
+
+    let c_live = host.transport.connect(p_v2_live);
+    let c_dead = host.transport.connect(p_v2_dead);
+    let c_v1 = host.transport.connect(p_v1);
+    let hello_v2 = encode_req(
+        ObjectId::SESSION,
+        Request::Hello {
+            queued_before: 0,
+            major: PROTOCOL_MAJOR,
+            session_version: 2,
+        },
+    );
+    let hello_v1 = encode_req(
+        ObjectId::SESSION,
+        Request::Hello {
+            queued_before: 0,
+            major: PROTOCOL_MAJOR,
+            session_version: 1,
+        },
+    );
+    host.transport.push_call(c_live, hello_v2.clone(), None);
+    host.transport.push_call(c_dead, hello_v2, None);
+    host.transport.push_call(c_v1, hello_v1, None);
+    let _ = loop_srv.run_until_idle(&mut host, 32);
+    assert_eq!(loop_srv.live_connection_count(), 3);
+
+    // Mark c_dead closed at the transport layer so broadcast flush detects and reclaims it.
+    host.transport.conns.get_mut(&c_dead).unwrap().closed = true;
+
+    // Epoch 0 and mismatched epochs enqueue 0 sessions.
+    assert_eq!(
+        loop_srv.broadcast_session_lost(kosmo_types::Epoch::new(0), &mut host),
+        0
+    );
+    assert_eq!(
+        loop_srv.broadcast_session_lost(kosmo_types::Epoch::new(5), &mut host),
+        0
+    );
+    // Matching current epoch enqueues on both open v2 sessions (c_live and c_dead), skips v1,
+    // flushes c_live, and cleanly closes/reclaims c_dead.
+    assert_eq!(
+        loop_srv.broadcast_session_lost(kosmo_types::Epoch::new(4), &mut host),
+        2
+    );
+    // Repeated broadcast on already-notified sessions is idempotent (0 enqueued).
+    assert_eq!(
+        loop_srv.broadcast_session_lost(kosmo_types::Epoch::new(4), &mut host),
+        0
+    );
+    assert_eq!(loop_srv.live_connection_count(), 2);
+    assert!(
+        loop_srv
+            .core()
+            .session_by_peer(p_v2_dead)
+            .unwrap()
+            .is_closed()
+    );
+
+    let live_events = &host.transport.conns.get(&c_live).unwrap().events;
+    let saw_lost = live_events.iter().any(|frame| {
+        matches!(
+            kosmo_proto::decode_with_interface(
+                frame,
+                InterfaceId::Session,
+                2,
+                kosmo_proto::Direction::Event,
+            ),
+            Ok((_, Message::Event(Event::SessionLost { epoch })))
+                if epoch == kosmo_types::Epoch::new(4)
+        )
+    });
+    assert!(
+        saw_lost,
+        "live v2 connection must receive flushed Session.Lost(4)"
+    );
+    assert!(
+        host.transport.conns.get(&c_v1).unwrap().events.is_empty(),
+        "v1 connection must receive no Session.Lost"
+    );
+}

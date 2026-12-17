@@ -9,7 +9,7 @@
 
 use std::fs::remove_file;
 use std::io::{Read, Write};
-use std::os::unix::net::UnixStream;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -18,8 +18,9 @@ use std::sync::{Arc, OnceLock};
 use kosmo_client::channel::ChannelTransport;
 use kosmo_client::conformance::HostPipeRig;
 use kosmo_client::host::HostClientTransport;
+use kosmo_client::reconnect::{ReconnectLoop, ReconnectPolicy};
 use kosmo_client::session::{ClientError, ClientEvent, ClientSession};
-use kosmo_client::transport::{ClientTransport, TransportError};
+use kosmo_client::transport::{ClientTransport, TransportError, WaitEnd};
 use kosmo_proto::{
     DamageRectList, Event, InterfaceId, MAX_FRAME, ObjectId, ObjectTable, RawDamageRect, Request,
     encode_event, encode_request,
@@ -34,6 +35,7 @@ const CMD_ADVANCE_TIME: u8 = 2;
 const CMD_INJECT_INPUT: u8 = 3;
 const CMD_READ_BACK: u8 = 4;
 const CMD_STOP: u8 = 5;
+const CMD_EMIT_LOST: u8 = 11;
 
 const KEY_A_PAGE: u16 = 0x07;
 const KEY_A_USAGE: u16 = 0x04;
@@ -80,6 +82,14 @@ fn headless_server_bin() -> &'static Path {
         .as_path()
 }
 
+struct DoneGuard(Arc<AtomicBool>);
+
+impl Drop for DoneGuard {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
 struct ServerProcess {
     child: Option<Child>,
     sock_path: String,
@@ -90,15 +100,33 @@ struct ServerProcess {
 
 impl ServerProcess {
     fn spawn(width: u32, height: u32, epoch: u64) -> Self {
+        Self::spawn_with_mode(width, height, epoch, false)
+    }
+
+    fn spawn_v2(width: u32, height: u32, epoch: u64) -> Self {
+        Self::spawn_with_mode(width, height, epoch, true)
+    }
+
+    fn spawn_with_mode(width: u32, height: u32, epoch: u64, v2: bool) -> Self {
         let seq = SOCKET_SEQ.fetch_add(1, Ordering::Relaxed);
         let pid = std::process::id();
         let dir = std::env::temp_dir();
         let sock = dir.join(format!("k-t04-{pid}-{seq}.sock"));
         let ctrl = dir.join(format!("k-t04-{pid}-{seq}.ctrl"));
         let sock_path = sock.to_str().expect("utf8 sock path").to_owned();
-        let shell_path = format!("{sock_path}.shell");
         let ctrl_path = ctrl.to_str().expect("utf8 ctrl path").to_owned();
+        Self::spawn_on_paths(sock_path, ctrl_path, width, height, epoch, v2)
+    }
 
+    fn spawn_on_paths(
+        sock_path: String,
+        ctrl_path: String,
+        width: u32,
+        height: u32,
+        epoch: u64,
+        v2: bool,
+    ) -> Self {
+        let shell_path = format!("{sock_path}.shell");
         assert!(
             sock_path.len() < 100 && shell_path.len() < 100 && ctrl_path.len() < 100,
             "Unix socket paths must stay below 100 bytes: {sock_path}, {shell_path}, {ctrl_path}"
@@ -108,24 +136,38 @@ impl ServerProcess {
         let _ = remove_file(&ctrl_path);
 
         let bin = headless_server_bin();
-        let mut child = Command::new(bin)
-            .args([
-                "--socket",
-                &sock_path,
-                "--control",
-                &ctrl_path,
-                "--width",
-                &width.to_string(),
-                "--height",
-                &height.to_string(),
-                "--epoch",
-                &epoch.to_string(),
-            ])
+        let mut cmd = Command::new(bin);
+        cmd.args([
+            "--socket",
+            &sock_path,
+            "--control",
+            &ctrl_path,
+            "--width",
+            &width.to_string(),
+            "--height",
+            &height.to_string(),
+            "--epoch",
+            &epoch.to_string(),
+        ]);
+        if v2 {
+            cmd.arg("--v2");
+        }
+        let child = cmd
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .expect("spawn kosmo-server-headless");
+
+        // Construct ServerProcess before connecting to the control socket so Drop
+        // kills/reaps the child and unlinks socket paths if connection fails or panics.
+        let mut proc = Self {
+            child: Some(child),
+            sock_path,
+            shell_path,
+            ctrl_path: ctrl_path.clone(),
+            ctrl: None,
+        };
 
         let mut ctrl_stream = None;
         for _ in 0..5_000_000 {
@@ -135,7 +177,9 @@ impl ServerProcess {
                     break;
                 }
                 Err(_) => {
-                    if let Ok(Some(status)) = child.try_wait() {
+                    if let Some(child) = proc.child.as_mut()
+                        && let Ok(Some(status)) = child.try_wait()
+                    {
                         assert!(
                             status.success(),
                             "kosmo-server-headless exited prematurely: {status}"
@@ -146,14 +190,8 @@ impl ServerProcess {
                 }
             }
         }
-        let ctrl_stream = ctrl_stream.expect("timed out connecting to server control socket");
-        Self {
-            child: Some(child),
-            sock_path,
-            shell_path,
-            ctrl_path,
-            ctrl: Some(ctrl_stream),
-        }
+        proc.ctrl = Some(ctrl_stream.expect("timed out connecting to server control socket"));
+        proc
     }
 
     fn ctrl_mut(&mut self) -> &mut UnixStream {
@@ -173,6 +211,34 @@ impl ServerProcess {
         let req_delta = u64::from_le_bytes(rep[1..9].try_into().unwrap());
         let evt_delta = u64::from_le_bytes(rep[9..17].try_into().unwrap());
         (req_delta, evt_delta)
+    }
+
+    fn step_until_done(&mut self, done: &AtomicBool) -> u64 {
+        let mut total_reqs = 0_u64;
+        while !done.load(Ordering::Acquire) {
+            let (reqs, evts) = self.step(0);
+            total_reqs = total_reqs.saturating_add(reqs);
+            if reqs == 0 && evts == 0 {
+                std::thread::yield_now();
+            }
+        }
+        let (tail_reqs, _) = self.step(0);
+        total_reqs.saturating_add(tail_reqs)
+    }
+
+    fn emit_lost(&mut self, epoch: u64) -> u32 {
+        let mut cmd = [0_u8; 9];
+        cmd[0] = CMD_EMIT_LOST;
+        cmd[1..9].copy_from_slice(&epoch.to_le_bytes());
+        self.ctrl_mut()
+            .write_all(&cmd)
+            .expect("write CMD_EMIT_LOST");
+        let mut rep = [0_u8; 5];
+        self.ctrl_mut()
+            .read_exact(&mut rep)
+            .expect("read CMD_EMIT_LOST reply");
+        assert_eq!(rep[0], 0);
+        u32::from_le_bytes(rep[1..5].try_into().unwrap())
     }
 
     fn advance_time(&mut self, target_ns: u64) {
@@ -756,6 +822,24 @@ fn hc04_busy_buffer_commit_rejected_without_corrupting_surface() {
     assert!(srv.stop().success());
 }
 
+fn drain_until<F>(
+    session: &mut ClientSession<HostClientTransport>,
+    collected: &mut Vec<ClientEvent>,
+    mut predicate: F,
+) where
+    F: FnMut(&[ClientEvent]) -> bool,
+{
+    while let Some(ev) = session.pop_event() {
+        collected.push(ev);
+    }
+    while !predicate(collected) {
+        session.wait_events(None).unwrap();
+        while let Some(ev) = session.pop_event() {
+            collected.push(ev);
+        }
+    }
+}
+
 #[test]
 fn hc05_input_inject_focus_in_key_stamp_and_focus_out() {
     let mut srv = ServerProcess::spawn(32, 32, 3);
@@ -765,11 +849,15 @@ fn hc05_input_inject_focus_in_key_stamp_and_focus_out() {
     let clock2 = Arc::new(AtomicU64::new(100));
 
     let (surf, evs) = std::thread::scope(|scope| {
-        let (tx_c1_committed, rx_c1_committed) = std::sync::mpsc::channel::<()>();
+        let (tx_c1_entered, rx_c1_entered) = std::sync::mpsc::channel::<()>();
         let (tx_keys_injected, rx_keys_injected) = std::sync::mpsc::channel::<()>();
+        let (tx_c1_keys_drained, rx_c1_keys_drained) = std::sync::mpsc::channel::<()>();
         let (tx_c2_focused, rx_c2_focused) = std::sync::mpsc::channel::<()>();
+        let c1_setup_done = Arc::new(AtomicBool::new(false));
+        let c1_setup_flag = Arc::clone(&c1_setup_done);
 
         let h1 = scope.spawn(move || {
+            let _setup_guard = DoneGuard(Arc::clone(&c1_setup_flag));
             let t = connect_host(&sock1, clock1);
             let mut session = ClientSession::connect(t, 1, None).unwrap();
             let seat = session.bind_global(InterfaceId::Seat, 1, None).unwrap();
@@ -782,36 +870,34 @@ fn hc05_input_inject_focus_in_key_stamp_and_focus_out() {
             let mut dmg = DamageRectList::new();
             let _ = dmg.push(RawDamageRect::new(0, 0, 32, 32));
             session.commit(surf, buf, dmg).unwrap();
+            c1_setup_flag.store(true, Ordering::Release);
 
             let mut collected = Vec::new();
-            session.wait_events(None).unwrap();
-            while let Some(ev) = session.pop_event() {
-                collected.push(ev);
-            }
-            tx_c1_committed.send(()).unwrap();
+            drain_until(&mut session, &mut collected, |evs| {
+                evs.iter()
+                    .any(|e| matches!(e, ClientEvent::KeyboardEnter { .. }))
+            });
+            tx_c1_entered.send(()).unwrap();
             rx_keys_injected.recv().unwrap();
 
-            session.wait_events(None).unwrap();
-            while let Some(ev) = session.pop_event() {
-                collected.push(ev);
-            }
+            drain_until(&mut session, &mut collected, |evs| {
+                evs.iter()
+                    .filter(|e| matches!(e, ClientEvent::KeyboardKey { .. }))
+                    .count()
+                    >= 2
+            });
+            tx_c1_keys_drained.send(()).unwrap();
             rx_c2_focused.recv().unwrap();
 
-            session.wait_events(None).unwrap();
-            while let Some(ev) = session.pop_event() {
-                collected.push(ev);
-            }
+            drain_until(&mut session, &mut collected, |evs| {
+                evs.iter()
+                    .any(|e| matches!(e, ClientEvent::KeyboardLeave { .. }))
+            });
             (surf, collected)
         });
 
-        srv.step(1); // Hello
-        srv.step(2); // Bind
-        srv.step(3); // GetKeyboard
-        srv.step(4); // CreateBuffer
-        srv.step(5); // CreateSurface
-        srv.step(6); // CreateAppView
-        srv.step(7); // Commit -> View mapped + KeyboardEnter
-        rx_c1_committed.recv().unwrap();
+        srv.step_until_done(&c1_setup_done);
+        rx_c1_entered.recv().unwrap();
 
         srv.advance_time(5_000_000);
         srv.inject_key(0, 5_000_000, KEY_A_PAGE, KEY_A_USAGE, true);
@@ -819,23 +905,33 @@ fn hc05_input_inject_focus_in_key_stamp_and_focus_out() {
         srv.advance_time(6_000_000);
         srv.inject_key(0, 6_000_000, KEY_A_PAGE, KEY_A_USAGE, false);
         srv.inject_packet_end(0, 6_000_000);
-        srv.step(7);
+        let _ = srv.step(0);
         tx_keys_injected.send(()).unwrap();
+        rx_c1_keys_drained.recv().unwrap();
 
         // Connect second client and create second AppView so FullscreenPolicy shifts focus out.
+        // Hold c2 open until c1 finishes observing KeyboardLeave so c2's disconnect does not
+        // return focus to c1 before assertions run.
+        let c2_done = Arc::new(AtomicBool::new(false));
+        let c2_done_flag = Arc::clone(&c2_done);
+        let (tx_c2_release, rx_c2_release) = std::sync::mpsc::channel::<()>();
         let h2 = scope.spawn(move || {
+            let _done_guard = DoneGuard(Arc::clone(&c2_done_flag));
             let t2 = connect_host(&sock2, clock2);
             let mut s2 = ClientSession::connect(t2, 1, None).unwrap();
             let surf2 = s2.create_surface(None).unwrap();
             let _view2 = s2.create_app_view(surf2, None).unwrap();
+            c2_done_flag.store(true, Ordering::Release);
+            let _ = rx_c2_release.recv();
+            drop(s2);
         });
-        srv.step(8); // c2 Hello
-        srv.step(9); // c2 CreateSurface
-        srv.step(10); // c2 CreateAppView -> KeyboardLeave on c1
-        h2.join().unwrap();
+        srv.step_until_done(&c2_done);
         tx_c2_focused.send(()).unwrap();
 
-        h1.join().unwrap()
+        let res = h1.join().unwrap();
+        let _ = tx_c2_release.send(());
+        h2.join().unwrap();
+        res
     });
 
     let kbd_evs: Vec<&ClientEvent> = evs
@@ -917,13 +1013,6 @@ fn hc05_input_inject_focus_in_key_stamp_and_focus_out() {
 
 #[test]
 fn hc06_reverse_destroy_and_clean_stop() {
-    struct DoneGuard(Arc<AtomicBool>);
-    impl Drop for DoneGuard {
-        fn drop(&mut self) {
-            self.0.store(true, Ordering::Release);
-        }
-    }
-
     let mut srv = ServerProcess::spawn(16, 16, 2);
     let sock = srv.sock_path.clone();
     let clock = Arc::new(AtomicU64::new(100));
@@ -1356,4 +1445,533 @@ fn extra_pipelined_queued_and_shm_call_cross_process() {
     });
 
     assert!(srv.stop().success());
+}
+
+#[test]
+fn hc05_coalesced_leave_and_concurrent_ack_regression() {
+    // Part A: deterministic zero-sleep channel-barrier reproducer forcing c1's
+    // second drain to execute strictly after the server has already flushed
+    // KeyboardLeave alongside Press and Release.
+    // Under the old fixed 3-round wait_events(None) sequence, the 2nd wait
+    // coalesces Press + Release + Leave so the 3rd wait_events(None) blocks
+    // forever; predicate-based drain_until completes cleanly without blocking.
+    let mut srv = ServerProcess::spawn(32, 32, 3);
+    let sock1 = srv.sock_path.clone();
+    let sock2 = srv.sock_path.clone();
+    let clock1 = Arc::new(AtomicU64::new(100));
+    let clock2 = Arc::new(AtomicU64::new(100));
+
+    let (coalesced_in_second_wait, third_wait_empty, kbd_count) = std::thread::scope(|scope| {
+        let (tx_c1_entered, rx_c1_entered) = std::sync::mpsc::channel::<()>();
+        let (tx_leave_flushed, rx_leave_flushed) = std::sync::mpsc::channel::<()>();
+        let c1_setup_done = Arc::new(AtomicBool::new(false));
+        let c1_setup_flag = Arc::clone(&c1_setup_done);
+        let clock1_h = Arc::clone(&clock1);
+
+        let h1 = scope.spawn(move || {
+            let _setup_guard = DoneGuard(Arc::clone(&c1_setup_flag));
+            let t = connect_host(&sock1, Arc::clone(&clock1_h));
+            let mut session = ClientSession::connect(t, 1, None).unwrap();
+            let seat = session.bind_global(InterfaceId::Seat, 1, None).unwrap();
+            let _kb = session.get_keyboard(seat, None).unwrap();
+            let desc = BufferDesc::new(32, 32, 128, PixelFormat::Xrgb8888).unwrap();
+            let buf = session.create_buffer(desc, None).unwrap();
+            let surf = session.create_surface(None).unwrap();
+            let _view = session.create_app_view(surf, None).unwrap();
+            session.buffer_pixels_mut(buf).unwrap().fill(0x20);
+            let mut dmg = DamageRectList::new();
+            let _ = dmg.push(RawDamageRect::new(0, 0, 32, 32));
+            session.commit(surf, buf, dmg).unwrap();
+            c1_setup_flag.store(true, Ordering::Release);
+
+            let mut collected = Vec::new();
+            drain_until(&mut session, &mut collected, |evs| {
+                evs.iter()
+                    .any(|e| matches!(e, ClientEvent::KeyboardEnter { .. }))
+            });
+            tx_c1_entered.send(()).unwrap();
+
+            // Barrier: wait until BOTH keys AND c2-triggered KeyboardLeave are flushed.
+            rx_leave_flushed.recv().unwrap();
+
+            // Observe the exact coalescing that deadlocked the old 3-round wait:
+            // a single wait_events(None) drains Press + Release + Leave together.
+            let before = collected.len();
+            session.wait_events(None).unwrap();
+            while let Some(ev) = session.pop_event() {
+                collected.push(ev);
+            }
+            let second_batch = &collected[before..];
+            let has_press = second_batch.iter().any(|e| {
+                matches!(
+                    e,
+                    ClientEvent::KeyboardKey { event, .. } if event.action == KeyAction::Press
+                )
+            });
+            let has_release = second_batch.iter().any(|e| {
+                matches!(
+                    e,
+                    ClientEvent::KeyboardKey { event, .. } if event.action == KeyAction::Release
+                )
+            });
+            let has_leave = second_batch
+                .iter()
+                .any(|e| matches!(e, ClientEvent::KeyboardLeave { .. }));
+            let coalesced = has_press && has_release && has_leave;
+
+            // A naive third wait_events(None) would block forever here; prove zero
+            // events remain by using an expired virtual deadline (0 ms wait, 0 sleep).
+            let third_end = session
+                .wait_events(Some(MonoTime::from_nanos(100)))
+                .unwrap();
+            let third_empty = third_end == WaitEnd::Deadline;
+
+            // Predicate-based drain_until sees KeyboardLeave already collected and returns immediately.
+            drain_until(&mut session, &mut collected, |evs| {
+                evs.iter()
+                    .any(|e| matches!(e, ClientEvent::KeyboardLeave { .. }))
+            });
+            let kbd_total = collected
+                .iter()
+                .filter(|e| {
+                    matches!(
+                        e,
+                        ClientEvent::KeyboardEnter { .. }
+                            | ClientEvent::KeyboardKey { .. }
+                            | ClientEvent::KeyboardLeave { .. }
+                    )
+                })
+                .count();
+            (coalesced, third_empty, kbd_total)
+        });
+
+        srv.step_until_done(&c1_setup_done);
+        rx_c1_entered.recv().unwrap();
+
+        // Inject Press + Release and flush, then immediately connect c2 so the server
+        // flushes KeyboardLeave into c1's socket BEFORE releasing rx_leave_flushed.
+        srv.advance_time(5_000_000);
+        srv.inject_key(0, 5_000_000, KEY_A_PAGE, KEY_A_USAGE, true);
+        srv.inject_packet_end(0, 5_000_000);
+        srv.advance_time(6_000_000);
+        srv.inject_key(0, 6_000_000, KEY_A_PAGE, KEY_A_USAGE, false);
+        srv.inject_packet_end(0, 6_000_000);
+        let _ = srv.step(0);
+
+        let c2_done = Arc::new(AtomicBool::new(false));
+        let c2_done_flag = Arc::clone(&c2_done);
+        let (tx_c2_release, rx_c2_release) = std::sync::mpsc::channel::<()>();
+        let h2 = scope.spawn(move || {
+            let _done_guard = DoneGuard(Arc::clone(&c2_done_flag));
+            let t2 = connect_host(&sock2, clock2);
+            let mut s2 = ClientSession::connect(t2, 1, None).unwrap();
+            let surf2 = s2.create_surface(None).unwrap();
+            let _view2 = s2.create_app_view(surf2, None).unwrap();
+            c2_done_flag.store(true, Ordering::Release);
+            let _ = rx_c2_release.recv();
+            drop(s2);
+        });
+        srv.step_until_done(&c2_done);
+        tx_leave_flushed.send(()).unwrap();
+
+        let res = h1.join().unwrap();
+        let _ = tx_c2_release.send(());
+        h2.join().unwrap();
+        res
+    });
+    assert!(
+        coalesced_in_second_wait,
+        "forced interleaving must coalesce Press, Release, and KeyboardLeave into one drain"
+    );
+    assert!(
+        third_wait_empty,
+        "confirming a naive third wait_events(None) would have blocked forever"
+    );
+    assert_eq!(kbd_count, 4);
+    assert!(srv.stop().success());
+
+    // Part B: concurrent KIND_CLIENT_ACK emission while a second client sets up
+    // never stalls demand-stepped server coordination.
+    let mut srv_ack = ServerProcess::spawn(32, 32, 4);
+    let sock_a = srv_ack.sock_path.clone();
+    let sock_b = srv_ack.sock_path.clone();
+    let clk_a = Arc::new(AtomicU64::new(200));
+    let clk_b = Arc::new(AtomicU64::new(200));
+
+    let leave_seen = std::thread::scope(|scope| {
+        let (tx_a_entered, rx_a_entered) = std::sync::mpsc::channel::<()>();
+        let (tx_send_ack_now, rx_send_ack_now) = std::sync::mpsc::channel::<()>();
+        let (tx_ack_sent, rx_ack_sent) = std::sync::mpsc::channel::<()>();
+        let (tx_b_done, rx_b_done) = std::sync::mpsc::channel::<()>();
+        let a_setup_done = Arc::new(AtomicBool::new(false));
+        let a_setup_flag = Arc::clone(&a_setup_done);
+        let clk_a_h = Arc::clone(&clk_a);
+
+        let h_a = scope.spawn(move || {
+            let _setup_guard = DoneGuard(Arc::clone(&a_setup_flag));
+            let t = connect_host(&sock_a, Arc::clone(&clk_a_h));
+            let mut session = ClientSession::connect(t, 1, None).unwrap();
+            let seat = session.bind_global(InterfaceId::Seat, 1, None).unwrap();
+            let _kb = session.get_keyboard(seat, None).unwrap();
+            let desc = BufferDesc::new(32, 32, 128, PixelFormat::Xrgb8888).unwrap();
+            let buf = session.create_buffer(desc, None).unwrap();
+            let surf = session.create_surface(None).unwrap();
+            let _view = session.create_app_view(surf, None).unwrap();
+            session.buffer_pixels_mut(buf).unwrap().fill(0x40);
+            let mut dmg = DamageRectList::new();
+            let _ = dmg.push(RawDamageRect::new(0, 0, 32, 32));
+            session.commit(surf, buf, dmg).unwrap();
+            a_setup_flag.store(true, Ordering::Release);
+
+            let mut collected = Vec::new();
+            drain_until(&mut session, &mut collected, |evs| {
+                evs.iter()
+                    .any(|e| matches!(e, ClientEvent::KeyboardEnter { .. }))
+            });
+            tx_a_entered.send(()).unwrap();
+            rx_send_ack_now.recv().unwrap();
+            // Drain all already-arrived events (e.g. BufferReleased from commit) so
+            // wait_events reaches transport.wait with an immediate virtual deadline and
+            // emits KIND_CLIENT_ACK for events_taken > last_acked_events_taken.
+            loop {
+                while let Some(ev) = session.pop_event() {
+                    collected.push(ev);
+                }
+                if session
+                    .wait_events(Some(MonoTime::from_nanos(200)))
+                    .unwrap()
+                    == WaitEnd::Deadline
+                {
+                    break;
+                }
+            }
+            tx_ack_sent.send(()).unwrap();
+            if rx_b_done.recv().is_err() {
+                return false;
+            }
+
+            drain_until(&mut session, &mut collected, |evs| {
+                evs.iter()
+                    .any(|e| matches!(e, ClientEvent::KeyboardLeave { .. }))
+            });
+            collected
+                .iter()
+                .any(|e| matches!(e, ClientEvent::KeyboardLeave { .. }))
+        });
+
+        let a_phase_reqs = srv_ack.step_until_done(&a_setup_done);
+        assert_eq!(
+            a_phase_reqs, 7,
+            "client A setup sends exactly 7 protocol requests (Hello..Commit)"
+        );
+        rx_a_entered.recv().unwrap();
+        let _ = srv_ack.step(0);
+        tx_send_ack_now.send(()).unwrap();
+        rx_ack_sent.recv().unwrap();
+        // Proves KIND_CLIENT_ACK genuinely reached the server and incremented
+        // total_inbound_msgs to 8 (7 requests + 1 ACK) while carrying 0 protocol requests:
+        // a hardcoded expected_msgs count would miscount this ACK as a client request.
+        let (ack_req_delta, _) = srv_ack.step(8);
+        assert_eq!(
+            ack_req_delta, 0,
+            "inbound message #8 must be client A's KIND_CLIENT_ACK (0 protocol requests)"
+        );
+
+        let b_done = Arc::new(AtomicBool::new(false));
+        let b_done_flag = Arc::clone(&b_done);
+        let h_b = scope.spawn(move || {
+            let _done_guard = DoneGuard(Arc::clone(&b_done_flag));
+            let tb = connect_host(&sock_b, clk_b);
+            let mut sb = ClientSession::connect(tb, 1, None).unwrap();
+            let surf_b = sb.create_surface(None).unwrap();
+            let _view_b = sb.create_app_view(surf_b, None).unwrap();
+            b_done_flag.store(true, Ordering::Release);
+        });
+        let b_phase_reqs = srv_ack.step_until_done(&b_done);
+        assert_eq!(
+            b_phase_reqs, 3,
+            "demand-stepped coordination must drive all 3 client B calls after client A's ACK"
+        );
+        h_b.join().unwrap();
+        let _ = tx_b_done.send(());
+
+        h_a.join().unwrap()
+    });
+    assert!(leave_seen);
+    assert!(srv_ack.stop().success());
+}
+
+#[test]
+fn hr01_cmd_emit_lost_and_client_reconnect_cross_process() {
+    let mut srv1 = ServerProcess::spawn_v2(32, 32, 1);
+    let sock_path = srv1.sock_path.clone();
+    let ctrl_path = srv1.ctrl_path.clone();
+    let clock_v2 = Arc::new(AtomicU64::new(100));
+    let clock_v1 = Arc::new(AtomicU64::new(100));
+
+    let (s_v2_lost, surf1, pre_sha, last_id_e1) = std::thread::scope(|scope| {
+        let v2_ready = Arc::new(AtomicBool::new(false));
+        let v1_ready = Arc::new(AtomicBool::new(false));
+        let (tx_lost_emitted, rx_lost_emitted) = std::sync::mpsc::channel::<()>();
+        let (tx_v1_checked, rx_v1_checked) = std::sync::mpsc::channel::<()>();
+
+        let v2_ready_f = Arc::clone(&v2_ready);
+        let sock_v2 = sock_path.clone();
+        let clk_v2 = Arc::clone(&clock_v2);
+        let h_v2 = scope.spawn(move || {
+            let _ready_guard = DoneGuard(Arc::clone(&v2_ready_f));
+            let t = connect_host(&sock_v2, clk_v2);
+            let mut s = ClientSession::connect(t, 2, None).unwrap();
+            assert_eq!(s.welcome().epoch, Epoch::new(1));
+            assert_eq!(s.welcome().session_version, 2);
+            let desc = BufferDesc::new(32, 32, 128, PixelFormat::Xrgb8888).unwrap();
+            let buf = s.create_buffer(desc, None).unwrap();
+            let surf = s.create_surface(None).unwrap();
+            let _view = s.create_app_view(surf, None).unwrap();
+            s.buffer_pixels_mut(buf).unwrap().fill(0x5A);
+            let mut dmg = DamageRectList::new();
+            let _ = dmg.push(RawDamageRect::new(0, 0, 32, 32));
+            let _ = s.commit_v2(surf, buf, dmg, 1).unwrap();
+            let mut init_evs = Vec::new();
+            drain_until(&mut s, &mut init_evs, |es| {
+                es.iter()
+                    .any(|e| matches!(e, ClientEvent::BufferReleased { commit_seq: 1, .. }))
+            });
+            let last_id = s.next_id().saturating_sub(1);
+            v2_ready_f.store(true, Ordering::Release);
+
+            rx_lost_emitted.recv().unwrap();
+            let mut evs = Vec::new();
+            drain_until(&mut s, &mut evs, |es| {
+                es.iter()
+                    .any(|e| matches!(e, ClientEvent::SessionLost { .. }))
+            });
+            assert!(s.is_closed());
+            assert_eq!(s.lost_epoch(), Some(Epoch::new(1)));
+            assert_eq!(s.create_surface(None), Err(ClientError::Closed));
+            (s, surf, last_id)
+        });
+
+        let v1_ready_f = Arc::clone(&v1_ready);
+        let sock_v1 = sock_path.clone();
+        let clk_v1 = Arc::clone(&clock_v1);
+        let h_v1 = scope.spawn(move || {
+            let _ready_guard = DoneGuard(Arc::clone(&v1_ready_f));
+            let t = connect_host(&sock_v1, clk_v1);
+            let mut s = ClientSession::connect(t, 1, None).unwrap();
+            assert_eq!(s.welcome().session_version, 1);
+            v1_ready_f.store(true, Ordering::Release);
+            rx_v1_checked.recv().unwrap();
+            assert!(!s.is_closed());
+            assert_eq!(s.drain_events().unwrap(), 0);
+        });
+
+        srv1.step_until_done(&v2_ready);
+        srv1.step_until_done(&v1_ready);
+        let pre_sha = srv1.read_back(0, 0).expect("pre-kill scanout").4;
+
+        // Epoch 0 and mismatched epochs are rejected (0 sessions notified).
+        assert_eq!(srv1.emit_lost(0), 0);
+        assert_eq!(srv1.emit_lost(99), 0);
+        // Matching current epoch broadcasts only to the open v2 session (skipping v1).
+        assert_eq!(srv1.emit_lost(1), 1);
+        // Repeated emit on already-notified v2 session is idempotent (0 sessions notified).
+        assert_eq!(srv1.emit_lost(1), 0);
+        tx_lost_emitted.send(()).unwrap();
+        tx_v1_checked.send(()).unwrap();
+
+        let (s_v2_lost, surf1, last_id_e1) = h_v2.join().unwrap();
+        h_v1.join().unwrap();
+        (s_v2_lost, surf1, pre_sha, last_id_e1)
+    });
+
+    // SIGKILL server 1 and respawn server 2 on the same socket path with epoch 2.
+    srv1.kill_now();
+    drop(srv1);
+    let mut srv2 = ServerProcess::spawn_on_paths(sock_path.clone(), ctrl_path, 32, 32, 2, true);
+
+    let post_sha = std::thread::scope(|scope| {
+        let done2 = Arc::new(AtomicBool::new(false));
+        let done2_f = Arc::clone(&done2);
+        let (tx_readback_done, rx_readback_done) = std::sync::mpsc::channel::<()>();
+        let sock2 = sock_path.clone();
+        let clk2 = Arc::clone(&clock_v2);
+        let h = scope.spawn(move || {
+            let _done_guard = DoneGuard(Arc::clone(&done2_f));
+            let mut rloop =
+                ReconnectLoop::from_session(&s_v2_lost, ReconnectPolicy::host_default());
+            let outcome = rloop
+                .reconnect_from(
+                    &s_v2_lost,
+                    || {
+                        let clk = Arc::clone(&clk2);
+                        HostClientTransport::connect(&sock2, move || {
+                            MonoTime::from_nanos(clk.load(Ordering::Relaxed))
+                        })
+                        .map_err(|_| TransportError::Closed)
+                    },
+                    || MonoTime::from_nanos(clk2.load(Ordering::Relaxed)),
+                    |d| {
+                        clk2.fetch_add(d, Ordering::Relaxed);
+                    },
+                )
+                .expect("reconnect to epoch 2 server");
+            assert_eq!(outcome.old_epoch, Epoch::new(1));
+            assert_eq!(outcome.new_epoch, Epoch::new(2));
+            let mut s2 = outcome.session;
+            // Old epoch-1 handle rejected locally without hitting the server.
+            assert_eq!(s2.destroy_surface(surf1), Err(ClientError::InvalidState));
+            let desc = BufferDesc::new(32, 32, 128, PixelFormat::Xrgb8888).unwrap();
+            let buf2 = s2.create_buffer(desc, None).unwrap();
+            assert_eq!(buf2.get(), last_id_e1 + 1);
+            let surf2 = s2.create_surface(None).unwrap();
+            let _view2 = s2.create_app_view(surf2, None).unwrap();
+            s2.buffer_pixels_mut(buf2).unwrap().fill(0x5A);
+            let mut dmg = DamageRectList::new();
+            let _ = dmg.push(RawDamageRect::new(0, 0, 32, 32));
+            assert_eq!(s2.commit_v2(surf2, buf2, dmg, 2).unwrap(), 1);
+            let mut post_evs = Vec::new();
+            drain_until(&mut s2, &mut post_evs, |es| {
+                es.iter()
+                    .any(|e| matches!(e, ClientEvent::BufferReleased { commit_seq: 1, .. }))
+            });
+            done2_f.store(true, Ordering::Release);
+            let _ = rx_readback_done.recv();
+            drop(s2);
+        });
+        srv2.step_until_done(&done2);
+        let sha = srv2.read_back(0, 0).expect("post-reconnect scanout").4;
+        let _ = tx_readback_done.send(());
+        h.join().unwrap();
+        sha
+    });
+
+    assert_eq!(post_sha, pre_sha);
+    assert!(srv2.stop().success());
+}
+
+#[test]
+fn hr02_handshake_flap_backoff_and_recovery_cross_process() {
+    let mut srv1 = ServerProcess::spawn_v2(32, 32, 1);
+    let sock_path = srv1.sock_path.clone();
+    let ctrl_path = srv1.ctrl_path.clone();
+    let clock = Arc::new(AtomicU64::new(500));
+
+    let s1 = std::thread::scope(|scope| {
+        let done = Arc::new(AtomicBool::new(false));
+        let done_f = Arc::clone(&done);
+        let sock = sock_path.clone();
+        let clk = Arc::clone(&clock);
+        let h = scope.spawn(move || {
+            let _done_guard = DoneGuard(Arc::clone(&done_f));
+            let t = connect_host(&sock, clk);
+            let mut s = ClientSession::connect(t, 2, None).unwrap();
+            let _surf = s.create_surface(None).unwrap();
+            done_f.store(true, Ordering::Release);
+            s
+        });
+        srv1.step_until_done(&done);
+        h.join().unwrap()
+    });
+
+    srv1.kill_now();
+    drop(srv1);
+
+    // Bind a flapping socket on the exact same path that accepts 1 connection and
+    // drops it before sending Welcome, then hand off to real epoch-3 server.
+    let _ = remove_file(&sock_path);
+    let flap_listener = UnixListener::bind(&sock_path).expect("bind flap listener");
+
+    let policy = ReconnectPolicy {
+        initial_backoff_ns: 10_000_000,
+        max_backoff_ns: 40_000_000,
+        max_attempts: 4,
+        max_restarts: 2,
+        handshake_timeout_ns: None,
+    };
+
+    let (attempts, delays, new_epoch, elapsed_ns) = std::thread::scope(|scope| {
+        let (tx_srv3_up, rx_srv3_up) = std::sync::mpsc::channel::<()>();
+        let client_done = Arc::new(AtomicBool::new(false));
+        let client_done_f = Arc::clone(&client_done);
+        let sock_c = sock_path.clone();
+        let clk_c = Arc::clone(&clock);
+
+        let h_client = scope.spawn(move || {
+            let _done_guard = DoneGuard(Arc::clone(&client_done_f));
+            let mut rloop = ReconnectLoop::from_session(&s1, policy);
+            let mut recorded_delays = Vec::new();
+            let attempt_no = Arc::new(AtomicU64::new(0));
+            let outcome = rloop
+                .reconnect_from(
+                    &s1,
+                    || {
+                        let idx = attempt_no.fetch_add(1, Ordering::Relaxed);
+                        if idx == 1 {
+                            rx_srv3_up.recv().unwrap();
+                        }
+                        let clk = Arc::clone(&clk_c);
+                        HostClientTransport::connect(&sock_c, move || {
+                            MonoTime::from_nanos(clk.load(Ordering::Relaxed))
+                        })
+                        .map_err(|_| TransportError::Closed)
+                    },
+                    || MonoTime::from_nanos(clk_c.load(Ordering::Relaxed)),
+                    |delay| {
+                        recorded_delays.push(delay);
+                        clk_c.fetch_add(delay, Ordering::Relaxed);
+                    },
+                )
+                .expect("recovery on epoch 3 after handshake flap");
+            assert_eq!(outcome.session.welcome().epoch, Epoch::new(3));
+            client_done_f.store(true, Ordering::Release);
+            (
+                outcome.attempts,
+                recorded_delays,
+                outcome.new_epoch,
+                outcome.elapsed_ns,
+            )
+        });
+
+        // Attempt 1 connects to flap_listener and is immediately closed before Welcome.
+        // Non-blocking accept checks client_done so a client panic never hangs the test.
+        flap_listener
+            .set_nonblocking(true)
+            .expect("set flap_listener nonblocking");
+        loop {
+            match flap_listener.accept() {
+                Ok((flap_conn, _)) => {
+                    drop(flap_conn);
+                    break;
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    if client_done.load(Ordering::Acquire) {
+                        break;
+                    }
+                    std::thread::yield_now();
+                }
+                Err(err) => {
+                    assert_eq!(
+                        err.kind(),
+                        std::io::ErrorKind::WouldBlock,
+                        "flap_listener accept failed: {err}"
+                    );
+                    break;
+                }
+            }
+        }
+        drop(flap_listener);
+
+        let mut srv3 = ServerProcess::spawn_on_paths(sock_path.clone(), ctrl_path, 32, 32, 3, true);
+        let _ = tx_srv3_up.send(());
+        srv3.step_until_done(&client_done);
+        let res = h_client.join().unwrap();
+        assert!(srv3.stop().success());
+        res
+    });
+
+    assert_eq!(attempts, 2);
+    assert_eq!(delays, vec![10_000_000]);
+    assert_eq!(new_epoch, Epoch::new(3));
+    assert_eq!(elapsed_ns, 10_000_000);
 }

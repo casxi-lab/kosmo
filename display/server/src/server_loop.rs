@@ -622,6 +622,50 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
         Some((sent, pending_count, oldest_age_ns))
     }
 
+    /// Broadcasts a reserved `Session.Lost(epoch)` event to all open,
+    /// not-yet-notified v2+ sessions and flushes outbound frames for every live
+    /// connection.
+    ///
+    /// Returns the number of sessions onto which `Session.Lost` was enqueued
+    /// (including any connection subsequently found dead and reclaimed during
+    /// outbound flush), or `0` when `epoch.get() == 0`, `epoch != core.epoch()`,
+    /// or no eligible v2+ session exists.
+    pub fn broadcast_session_lost<H>(&mut self, epoch: Epoch, host: &mut H) -> usize
+    where
+        H: ServerHost<Transport: SessionTransport<Memory = M>>,
+    {
+        let notified = self.core.broadcast_session_lost(epoch);
+        if notified == 0 {
+            return 0;
+        }
+        let pairs: Vec<(ServerSessionId, ConnId)> = self
+            .session_to_conn
+            .iter()
+            .map(|(&sess_id, &conn)| (sess_id, conn))
+            .collect();
+        let prev_gen = self.core.focus_generation();
+        let mut closed_any = false;
+        for (sess_id, conn) in pairs {
+            let dead = self.flush_session_outbound(sess_id, conn, host.transport_mut());
+            if dead {
+                self.core.close_session(sess_id);
+                self.abort_active_copy_for(sess_id);
+                self.pending_reclaim.push(sess_id);
+                host.transport_mut().close(conn);
+                self.connections.remove(&conn);
+                self.session_to_conn.remove(&sess_id);
+                closed_any = true;
+            }
+        }
+        if closed_any {
+            self.drop_pending_memories(host.transport_mut());
+            if self.core.focus_generation() != prev_gen {
+                self.input.on_focus_changed();
+            }
+        }
+        notified
+    }
+
     /// Triggers the server-side degraded stop control when the graphical shell
     /// is unresponsive, submitting a Priority-0 [`StopRequest`](crate::StopRequest)
     /// directly to [`StopPort`] for the active foreground application.

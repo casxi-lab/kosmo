@@ -1316,3 +1316,353 @@ fn window_policy_set_foreground_raise_and_invalid_place_rejection() {
             .collect::<Vec<_>>()
     );
 }
+
+#[allow(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test helper establishing v2 session"
+)]
+fn establish_v2<P: WindowPolicy>(core: &mut ServerCore<P>, sess: ServerSessionId) -> Event {
+    let hello = encode_req(
+        ObjectId::SESSION,
+        Request::Hello {
+            queued_before: 0,
+            major: PROTOCOL_MAJOR,
+            session_version: 2,
+        },
+    );
+    let step = core.send_request(sess, &hello, 0, 0);
+    assert!(!step.closed);
+    let reply = step.reply.expect("v2 Welcome reply");
+    let (_, msg) = decode_with_interface(&reply, InterfaceId::Session, 2, Direction::Event)
+        .expect("decode v2 Welcome");
+    match msg {
+        Message::Event(evt) => evt,
+        other => panic!("expected Event, got {other:?}"),
+    }
+}
+
+#[test]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration test assertions"
+)]
+fn server_core_broadcast_session_lost_skips_v1_closed_and_zero_epoch_under_overflow() {
+    let cfg = ServerConfig::v0_v2(Epoch::new(7));
+    let p_v2_a = PeerId(101);
+    let p_v2_b = PeerId(102);
+    let p_v1 = PeerId(103);
+    let p_closed = PeerId(104);
+    let pt = PolicyTable::new(cfg.quotas)
+        .with_peer(p_v2_a, SessionRole::APPLICATION, None)
+        .with_peer(p_v2_b, SessionRole::SHELL, None)
+        .with_peer(p_v1, SessionRole::APPLICATION, None)
+        .with_peer(p_closed, SessionRole::APPLICATION, None);
+    let mut core = ServerCore::new(cfg, 6, &[], pt, NoopPolicy).unwrap();
+    assert_eq!(core.epoch(), Epoch::new(7));
+
+    let s_v2_a = core.open_session(p_v2_a).unwrap();
+    let s_v2_b = core.open_session(p_v2_b).unwrap();
+    let s_v1 = core.open_session(p_v1).unwrap();
+    let s_closed = core.open_session(p_closed).unwrap();
+
+    let _ = establish_v2(&mut core, s_v2_a);
+    let _ = establish_v2(&mut core, s_v2_b);
+    let _ = establish(&mut core, s_v1);
+    let _ = establish_v2(&mut core, s_closed);
+    core.close_session(s_closed);
+
+    // Fill s_v2_a's ordinary queue to C_E = 64 so Session.Lost must deliver via reserved slot.
+    for _ in 0..kosmo_proto::C_E {
+        assert!(core.send_ping(s_v2_a));
+    }
+    assert!(!core.send_ping(s_v2_a));
+
+    // Epoch 0 and mismatched epochs notify 0 sessions.
+    assert_eq!(core.broadcast_session_lost(Epoch::new(0)), 0);
+    assert!(!core.emit_session_lost(s_v2_a, Epoch::new(0)));
+    assert_eq!(core.broadcast_session_lost(Epoch::new(8)), 0);
+    assert!(!core.emit_session_lost(s_v2_a, Epoch::new(8)));
+
+    // Matching current epoch broadcasts only to open v2 sessions (s_v2_a and s_v2_b).
+    assert_eq!(core.broadcast_session_lost(Epoch::new(7)), 2);
+    assert!(!core.emit_session_lost(s_v1, Epoch::new(7)));
+    assert!(!core.emit_session_lost(s_closed, Epoch::new(7)));
+
+    // Idempotent per session: repeated broadcast/emit returns 0 / false and keeps queue bounded.
+    assert_eq!(core.broadcast_session_lost(Epoch::new(7)), 0);
+    assert!(!core.emit_session_lost(s_v2_a, Epoch::new(7)));
+    assert!(!core.emit_session_lost(s_v2_b, Epoch::new(7)));
+    assert_eq!(
+        core.session(s_v2_a).unwrap().queued_events(),
+        kosmo_proto::C_E + 1,
+        "reserved Session.Lost must enqueue at most once without exceeding C_E + R"
+    );
+    assert!(
+        core.session(s_v2_a).unwrap().queued_events()
+            <= kosmo_proto::C_E + kosmo_surface::DEFAULT_RESERVED_EVENT_SLOTS
+    );
+
+    let mut lost_count_a = 0_usize;
+    while let Some(bytes) = core.pop_event(s_v2_a) {
+        if let Ok((_, Message::Event(Event::SessionLost { epoch }))) =
+            decode_with_interface(&bytes, InterfaceId::Session, 2, Direction::Event)
+        {
+            assert_eq!(epoch, Epoch::new(7));
+            lost_count_a += 1;
+        }
+    }
+    assert_eq!(
+        lost_count_a, 1,
+        "overflowed v2 session must receive exactly one Session.Lost"
+    );
+
+    let ev_b = core.pop_event(s_v2_b).expect("shell v2 Session.Lost");
+    let (_, msg_b) = decode_with_interface(&ev_b, InterfaceId::Session, 2, Direction::Event)
+        .expect("decode shell Session.Lost");
+    assert_eq!(
+        msg_b,
+        Message::Event(Event::SessionLost {
+            epoch: Epoch::new(7),
+        })
+    );
+    assert!(core.pop_event(s_v1).is_none());
+}
+
+#[test]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "integration test assertions"
+)]
+fn server_core_epoch_equality_zero_refusal_and_post_reconnect_old_handles_unknown() {
+    // Zero epoch is refused at ServerCore construction.
+    let zero_cfg = ServerConfig::v0_v2(Epoch::new(0));
+    let pt_zero = PolicyTable::new(zero_cfg.quotas);
+    assert!(ServerCore::new(zero_cfg, 2, &[], pt_zero, NoopPolicy).is_err());
+
+    // Instances with epoch 1 and epoch 5 advertise exact epochs across sessions without self-increment.
+    for target in [1_u64, 5_u64] {
+        let cfg = ServerConfig::v0_v2(Epoch::new(target));
+        let p1 = PeerId(1);
+        let p2 = PeerId(2);
+        let pt = PolicyTable::new(cfg.quotas)
+            .with_peer(p1, SessionRole::APPLICATION, None)
+            .with_peer(p2, SessionRole::SHELL, None);
+        let mut core = ServerCore::new(cfg, 4, &[], pt, NoopPolicy).unwrap();
+        let s1 = core.open_session(p1).unwrap();
+        let s2 = core.open_session(p2).unwrap();
+        for s in [s1, s2] {
+            match establish_v2(&mut core, s) {
+                Event::Welcome { epoch, .. } => assert_eq!(epoch, Epoch::new(target)),
+                other => panic!("expected Welcome, got {other:?}"),
+            }
+        }
+        // Populate live child objects and a pending commit on s1 before closing so
+        // close cleanup is genuinely exercised (> 0 before close, == 0 after close).
+        expect_reply_ok(
+            &mut core,
+            s1,
+            Request::CreateBuffer {
+                queued_before: 0,
+                new_id: oid(2),
+                version: 1,
+                width: 16,
+                height: 16,
+                stride: 64,
+                format: PixelFormat::Rgba8Premul,
+            },
+            1,
+            1024,
+        );
+        expect_reply_ok(
+            &mut core,
+            s1,
+            Request::CreateSurface {
+                queued_before: 0,
+                new_id: oid(3),
+                version: 2,
+            },
+            0,
+            0,
+        );
+        expect_reply_ok(
+            &mut core,
+            s1,
+            Request::CreateAppView {
+                queued_before: 0,
+                new_id: oid(4),
+                version: 1,
+                surface: oid(3),
+            },
+            0,
+            0,
+        );
+        let commit_frame = encode_req(
+            oid(3),
+            Request::SurfaceCommitV2 {
+                seq: 1,
+                buffer: oid(2),
+                damage: DamageRectList::new(),
+                trace: 0,
+            },
+        );
+        assert!(!core.send_request(s1, &commit_frame, 0, 0).closed);
+        assert_eq!(core.session(s1).unwrap().live_child_objects(), 3);
+        assert_eq!(core.session(s1).unwrap().pending_release_obligations(), 1);
+
+        core.close_session(s1);
+        assert_eq!(core.session(s1).unwrap().live_child_objects(), 0);
+        assert_eq!(core.session(s1).unwrap().pending_release_obligations(), 0);
+    }
+
+    // First post-reconnect Call with non-zero queued_before triggers StateViolation(71).
+    {
+        let cfg_qb = ServerConfig::v0_v2(Epoch::new(2));
+        let p = PeerId(11);
+        let pt = PolicyTable::new(cfg_qb.quotas).with_peer(p, SessionRole::APPLICATION, None);
+        let mut core_qb = ServerCore::new(cfg_qb, 4, &[], pt, NoopPolicy).unwrap();
+        let s_qb = core_qb.open_session(p).unwrap();
+        let _ = establish_v2(&mut core_qb, s_qb);
+        let bad_call = encode_req(
+            ObjectId::SESSION,
+            Request::CreateSurface {
+                queued_before: 1,
+                new_id: oid(9),
+                version: 2,
+            },
+        );
+        let step = core_qb.send_request(s_qb, &bad_call, 0, 0);
+        assert!(
+            step.closed,
+            "non-zero queued_before on fresh epoch must close"
+        );
+        let mut viol = None;
+        while let Some(ev) = core_qb.pop_event(s_qb) {
+            if let Ok((_, Message::Event(Event::Violation { reason, .. }))) =
+                decode_with_interface(&ev, InterfaceId::Session, 2, Direction::Event)
+            {
+                viol = Some(reason);
+            }
+        }
+        assert_eq!(viol, Some(ViolationReason::StateViolation));
+        assert_eq!(viol.unwrap().code(), 71);
+    }
+
+    // Restarted epoch-2 instance accepts non-regressing IDs (> 8) and rejects all 7 epoch-1 IDs (2..=8)
+    // with Violation(UnknownObject(68)), and rejects non-zero queued_before with StateViolation(71).
+    let stale_reqs: [(&str, ObjectId, Request); 7] = [
+        ("Seat(2)", oid(2), Request::SeatDestroy),
+        ("Keyboard(3)", oid(3), Request::KeyboardDestroy),
+        ("Buffer(4)", oid(4), Request::BufferDestroy),
+        ("Surface(5)", oid(5), Request::SurfaceDestroy),
+        ("AppView(6)", oid(6), Request::AppViewDestroy),
+        ("FrameCredit(7)", oid(7), Request::FrameCreditDestroy),
+        (
+            "PresentationFeedback(8)",
+            oid(8),
+            Request::PresentationFeedbackDestroy,
+        ),
+    ];
+    for (label, old_obj, req) in stale_reqs {
+        let cfg2 = ServerConfig::v0_v2(Epoch::new(2));
+        let p = PeerId(10);
+        let pt = PolicyTable::new(cfg2.quotas).with_peer(p, SessionRole::APPLICATION, None);
+        let mut core2 = ServerCore::new(cfg2, 4, &[], pt, NoopPolicy).unwrap();
+        let s2 = core2.open_session(p).unwrap();
+        let _ = establish_v2(&mut core2, s2);
+        // Fresh object at ID = 9 (> 8) succeeds cleanly.
+        expect_reply_ok(
+            &mut core2,
+            s2,
+            Request::CreateSurface {
+                queued_before: 0,
+                new_id: oid(9),
+                version: 2,
+            },
+            0,
+            0,
+        );
+        let frame = encode_req(old_obj, req);
+        let step = core2.send_request(s2, &frame, 0, 0);
+        assert!(step.closed, "{label} must close session with violation");
+        let mut viol = None;
+        while let Some(ev) = core2.pop_event(s2) {
+            if let Ok((_, Message::Event(Event::Violation { reason, .. }))) =
+                decode_with_interface(&ev, InterfaceId::Session, 2, Direction::Event)
+            {
+                viol = Some(reason);
+            }
+        }
+        assert_eq!(
+            viol,
+            Some(ViolationReason::UnknownObject),
+            "{label} must report UnknownObject(68)"
+        );
+    }
+
+    // Reconnect shell re-authentication vs app PermissionDenied(3) on epoch 2.
+    let cfg_shell = ServerConfig::v0_v2(Epoch::new(2));
+    let p_shell = PeerId(20);
+    let p_app = PeerId(21);
+    let pt = PolicyTable::new(cfg_shell.quotas)
+        .with_peer(p_shell, SessionRole::SHELL, None)
+        .with_peer(p_app, SessionRole::APPLICATION, None);
+    let mut core_s = ServerCore::new(cfg_shell, 4, &[], pt, NoopPolicy).unwrap();
+    let ss = core_s.open_session(p_shell).unwrap();
+    match establish_v2(&mut core_s, ss) {
+        Event::Welcome { interfaces, .. } => {
+            assert_eq!(interfaces.version_of(InterfaceId::ShellManager), Some(2));
+        }
+        other => panic!("expected Welcome, got {other:?}"),
+    }
+    expect_reply_ok(
+        &mut core_s,
+        ss,
+        Request::Bind {
+            queued_before: 0,
+            interface: InterfaceId::ShellManager.number(),
+            version: 2,
+            new_id: oid(9),
+        },
+        0,
+        0,
+    );
+
+    let sa = core_s.open_session(p_app).unwrap();
+    match establish_v2(&mut core_s, sa) {
+        Event::Welcome { interfaces, .. } => {
+            assert_eq!(interfaces.version_of(InterfaceId::ShellManager), None);
+        }
+        other => panic!("expected Welcome, got {other:?}"),
+    }
+    expect_reply_err(
+        &mut core_s,
+        sa,
+        ObjectId::SESSION,
+        Request::Bind {
+            queued_before: 0,
+            interface: InterfaceId::ShellManager.number(),
+            version: 2,
+            new_id: oid(9),
+        },
+        0,
+        0,
+        CallError::PermissionDenied,
+        u32::from(InterfaceId::ShellManager.number()),
+    );
+    // Application session remains open after Class A denial.
+    expect_reply_ok(
+        &mut core_s,
+        sa,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(9),
+            version: 2,
+        },
+        0,
+        0,
+    );
+}

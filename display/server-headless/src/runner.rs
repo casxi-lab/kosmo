@@ -6,7 +6,7 @@ use kosmo_server::{
     DEFAULT_STOP_KEY, OutputId, PeerId, PolicyTable, RoundReport, ServerHost, ServerLoop,
     ServerLoopConfig, ServerLoopError, SessionTransport, WindowPolicy,
 };
-use kosmo_types::{InputRecord, MonoTime};
+use kosmo_types::{Epoch, InputRecord, MonoTime};
 use kosmo_wm::FullscreenPolicy;
 
 use crate::host::{
@@ -140,6 +140,13 @@ impl<P: WindowPolicy, H: ServerHost> ServerRunner<P, H> {
     pub fn ping_session(&mut self, peer: PeerId, send: bool) -> Option<(bool, usize, u64)> {
         let now = self.host.now();
         self.server_loop.ping_peer(peer, now, send, &mut self.host)
+    }
+
+    /// Broadcasts a reserved `Session.Lost(epoch)` event to all open v2+
+    /// sessions and flushes their outbound frames, returning the notified count.
+    pub fn broadcast_session_lost(&mut self, epoch: Epoch) -> usize {
+        self.server_loop
+            .broadcast_session_lost(epoch, &mut self.host)
     }
 }
 

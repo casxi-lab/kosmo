@@ -1,9 +1,11 @@
-//! Conformance check suites covering the 18 baseline v1 requirements and
-//! the 12 compatible v2 and shell-extension v2 requirements (`1..=30`).
+//! Conformance check suites covering the 18 baseline v1 requirements,
+//! 12 compatible v2 and shell-extension v2 requirements, and 6 reconnect
+//! and epoch requirements (`1..=36`).
 
 pub mod app_view;
 pub mod buffer;
 pub mod keyboard;
+pub mod reconnect;
 pub mod seat;
 pub mod session;
 pub mod surface;
@@ -367,7 +369,7 @@ pub fn run_client_conformance<S: ServerConformance, C: ClientConformance>() -> C
     ConformanceReport { reports }
 }
 
-/// Runs all 12 v2 server-side conformance requirements (`19..=30`) against `S`.
+/// Runs all 18 v2/reconnect server-side conformance requirements (`19..=36`) against `S`.
 pub fn run_v2_server_conformance<S: ServerConformanceV2>() -> ConformanceReport {
     let mut reports = Vec::new();
     for req in REQUIREMENTS.iter().skip(BASE_REQUIREMENT_COUNT) {
@@ -388,7 +390,7 @@ pub fn run_v2_server_conformance<S: ServerConformanceV2>() -> ConformanceReport 
     ConformanceReport { reports }
 }
 
-/// Runs all 11 v2 client-side conformance requirements (`19`, `21..=30`) against `C`,
+/// Runs all 16 v2/reconnect client-side conformance requirements (`19`, `21..=34`, `36`) against `C`,
 /// paired with `S` as the protocol peer.
 pub fn run_v2_client_conformance<S: ServerConformanceV2, C: ClientConformanceV2>()
 -> ConformanceReport {
@@ -411,7 +413,7 @@ pub fn run_v2_client_conformance<S: ServerConformanceV2, C: ClientConformanceV2>
     ConformanceReport { reports }
 }
 
-/// Runs all 29 server-side conformance requirements (`1..=16`, `18..=30`) against `S`.
+/// Runs all 35 server-side conformance requirements (`1..=16`, `18..=36`) against `S`.
 pub fn run_full_server_conformance<S: ServerConformanceV2>() -> ConformanceReport {
     let mut base = run_server_conformance::<S>();
     let mut ext = run_v2_server_conformance::<S>();
@@ -419,8 +421,8 @@ pub fn run_full_server_conformance<S: ServerConformanceV2>() -> ConformanceRepor
     base
 }
 
-/// Runs all 24 client-side conformance requirements (`1..=5`, `7`, `10`, `12..=14`, `16..=19`,
-/// `21..=30`) against `C`, paired with `S` as the protocol peer.
+/// Runs all 29 client-side conformance requirements (`1..=5`, `7`, `10`, `12..=14`, `16..=19`,
+/// `21..=34`, `36`) against `C`, paired with `S` as the protocol peer.
 pub fn run_full_client_conformance<S: ServerConformanceV2, C: ClientConformanceV2>()
 -> ConformanceReport {
     let mut base = run_client_conformance::<S, C>();
@@ -444,6 +446,12 @@ fn run_single_server_v2<S: ServerConformanceV2>(number: u8) -> Result<(), String
         28 => v2::check_server_r28::<S>(),
         29 => v2::check_server_r29::<S>(),
         30 => v2::check_server_r30::<S>(),
+        31 => reconnect::check_server_r31::<S>(),
+        32 => reconnect::check_server_r32::<S>(),
+        33 => reconnect::check_server_r33::<S>(),
+        34 => reconnect::check_server_r34::<S>(),
+        35 => reconnect::check_server_r35::<S>(),
+        36 => reconnect::check_server_r36::<S>(),
         other => Err(format!("requirement {other} has no v2 server-side check")),
     }
 }
@@ -464,6 +472,11 @@ fn run_single_client_v2<S: ServerConformanceV2, C: ClientConformanceV2>(
         28 => v2::check_client_r28::<S, C>(),
         29 => v2::check_client_r29::<S, C>(),
         30 => v2::check_client_r30::<S, C>(),
+        31 => reconnect::check_client_r31::<S, C>(),
+        32 => reconnect::check_client_r32::<S, C>(),
+        33 => reconnect::check_client_r33::<S, C>(),
+        34 => reconnect::check_client_r34::<S, C>(),
+        36 => reconnect::check_client_r36::<S, C>(),
         other => Err(format!("requirement {other} has no v2 client-side check")),
     }
 }

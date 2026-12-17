@@ -7,7 +7,7 @@ use kosmo_proto::{
     HEADER_LEN, InterfaceId, InterfaceList, MAX_FRAME_V2, ObjectId, ObjectTable, PROTOCOL_MAJOR,
     ReplyStatus, Request, SHELL_SURFACE_VERSION, ShellEvent, ShellLayer, ShellRequest,
     ShellStopOutcome, ShellStopScope, ShellSurfaceRole, ShellViewRole, ViolationReason,
-    decode_event, encode_request,
+    decode_event, encode_request, session_evt,
 };
 use kosmo_types::{BufferDesc, Epoch, FocusGen, KeyEvent, MonoTime};
 
@@ -181,6 +181,12 @@ pub enum ClientEvent {
         /// End-to-end latency correlation token carried by the commit.
         trace: u64,
     },
+    /// Server emitted a reserved `Session.Lost(epoch)` notice on `Session` v2+;
+    /// the session is now closed and the caller should reconnect on a strictly newer epoch.
+    SessionLost {
+        /// Epoch reported in `Session.Lost` (non-zero).
+        epoch: Epoch,
+    },
 }
 
 /// Error returned by [`ClientSession`] operations.
@@ -296,16 +302,45 @@ pub struct ClientSession<T: ClientTransport> {
     events: VecDeque<ClientEvent>,
     shell_events: VecDeque<ShellExtensionEvent>,
     extension_hook: Option<ExtensionEventHook>,
+    lost_epoch: Option<Epoch>,
     closed: bool,
 }
 
 impl<T: ClientTransport> ClientSession<T> {
     /// Performs the synchronous `Session.Hello` handshake and constructs a connected [`ClientSession`].
     pub fn connect(
-        mut transport: T,
+        transport: T,
         requested_session_version: u32,
         deadline: Option<MonoTime>,
     ) -> Result<Self, ClientError> {
+        Self::connect_with_next_id(
+            transport,
+            requested_session_version,
+            CLIENT_ID_MIN,
+            None,
+            deadline,
+        )
+    }
+
+    /// Performs the synchronous `Session.Hello` handshake on `transport`,
+    /// preserving a non-regressing client object identifier sequence starting at
+    /// `min_next_id.max(CLIENT_ID_MIN)` and optionally enforcing that
+    /// `Welcome.epoch` is strictly greater than `prev_epoch`.
+    ///
+    /// Rejects `min_next_id > CLIENT_ID_MAX` before sending `Hello`, as well as
+    /// `Welcome.epoch == 0` and equal or regressed epochs when `prev_epoch` is
+    /// `Some`, returning [`ClientError::InvalidState`] without adopting the
+    /// stale epoch.
+    pub fn connect_with_next_id(
+        mut transport: T,
+        requested_session_version: u32,
+        min_next_id: u32,
+        prev_epoch: Option<Epoch>,
+        deadline: Option<MonoTime>,
+    ) -> Result<Self, ClientError> {
+        if min_next_id > CLIENT_ID_MAX {
+            return Err(ClientError::InvalidState);
+        }
         let initial_table = ObjectTable::with_session(1)?;
         let req = Request::Hello {
             queued_before: 0,
@@ -327,6 +362,14 @@ impl<T: ClientTransport> ClientSession<T> {
                 session_version,
                 interfaces,
             } => {
+                if epoch.get() == 0 {
+                    return Err(ClientError::InvalidState);
+                }
+                if let Some(prev) = prev_epoch
+                    && epoch.get() <= prev.get()
+                {
+                    return Err(ClientError::InvalidState);
+                }
                 let table = ObjectTable::with_session(session_version)?;
                 Ok(Self {
                     transport,
@@ -339,7 +382,7 @@ impl<T: ClientTransport> ClientSession<T> {
                         session_version,
                         interfaces,
                     },
-                    next_id: CLIENT_ID_MIN,
+                    next_id: min_next_id.max(CLIENT_ID_MIN),
                     queued_sent: 0,
                     commit_seq: 1,
                     buffers: BTreeMap::new(),
@@ -355,6 +398,7 @@ impl<T: ClientTransport> ClientSession<T> {
                     events: VecDeque::new(),
                     shell_events: VecDeque::new(),
                     extension_hook: None,
+                    lost_epoch: None,
                     closed: false,
                 })
             }
@@ -370,6 +414,22 @@ impl<T: ClientTransport> ClientSession<T> {
             Event::Reply { status, detail } => Err(ClientError::CallRejected { status, detail }),
             _ => Err(ClientError::InvalidState),
         }
+    }
+
+    /// Whether this session has closed (due to `Session.Lost`, disconnect, timeout, or violation).
+    pub const fn is_closed(&self) -> bool {
+        self.closed
+    }
+
+    /// Epoch observed in `Session.Lost`, if the session transitioned to lost/closed via `Session.Lost`.
+    pub const fn lost_epoch(&self) -> Option<Epoch> {
+        self.lost_epoch
+    }
+
+    /// Next client object identifier that will be allocated on this session (or carried into a
+    /// subsequent reconnected session so client IDs never regress across epochs).
+    pub const fn next_id(&self) -> u32 {
+        self.next_id
     }
 
     /// Returns negotiated `Welcome` metadata.
@@ -494,6 +554,9 @@ impl<T: ClientTransport> ClientSession<T> {
         version: u32,
         deadline: Option<MonoTime>,
     ) -> Result<ObjectId, ClientError> {
+        if self.closed {
+            return Err(ClientError::Closed);
+        }
         let offered = self
             .welcome
             .interfaces
@@ -539,6 +602,9 @@ impl<T: ClientTransport> ClientSession<T> {
         role: ShellSurfaceRole,
         deadline: Option<MonoTime>,
     ) -> Result<ObjectId, ClientError> {
+        if self.closed {
+            return Err(ClientError::Closed);
+        }
         if self
             .table
             .get_kind(manager, InterfaceId::ShellManager)
@@ -569,6 +635,9 @@ impl<T: ClientTransport> ClientSession<T> {
         view_id: u64,
         deadline: Option<MonoTime>,
     ) -> Result<(), ClientError> {
+        if self.closed {
+            return Err(ClientError::Closed);
+        }
         if self
             .table
             .get_kind(manager, InterfaceId::ShellManager)
@@ -591,6 +660,9 @@ impl<T: ClientTransport> ClientSession<T> {
         scope: ShellStopScope,
         deadline: Option<MonoTime>,
     ) -> Result<(), ClientError> {
+        if self.closed {
+            return Err(ClientError::Closed);
+        }
         if self
             .table
             .get_kind(manager, InterfaceId::ShellManager)
@@ -621,6 +693,9 @@ impl<T: ClientTransport> ClientSession<T> {
         height: u32,
         deadline: Option<MonoTime>,
     ) -> Result<(), ClientError> {
+        if self.closed {
+            return Err(ClientError::Closed);
+        }
         if !self.shell_surfaces.contains_key(&shell_surface) {
             return Err(ClientError::InvalidState);
         }
@@ -637,6 +712,9 @@ impl<T: ClientTransport> ClientSession<T> {
 
     /// Queues `ShellSurface.Destroy`.
     pub fn destroy_shell_surface(&mut self, shell_surface: ObjectId) -> Result<(), ClientError> {
+        if self.closed {
+            return Err(ClientError::Closed);
+        }
         if !self.shell_surfaces.contains_key(&shell_surface) {
             return Err(ClientError::InvalidState);
         }
@@ -649,6 +727,9 @@ impl<T: ClientTransport> ClientSession<T> {
 
     /// Queues `ShellManager.Destroy` without removing existing `ShellSurface` objects.
     pub fn destroy_shell_manager(&mut self, manager: ObjectId) -> Result<(), ClientError> {
+        if self.closed {
+            return Err(ClientError::Closed);
+        }
         if self
             .table
             .get_kind(manager, InterfaceId::ShellManager)
@@ -671,12 +752,14 @@ impl<T: ClientTransport> ClientSession<T> {
         seat: ObjectId,
         deadline: Option<MonoTime>,
     ) -> Result<ObjectId, ClientError> {
-        let new_id = self.alloc_id()?;
+        if self.closed {
+            return Err(ClientError::Closed);
+        }
         let seat_ver = self
             .table
-            .get(seat)
-            .map(|entry| entry.1)
-            .ok_or(ClientError::InvalidState)?;
+            .get_kind(seat, InterfaceId::Seat)
+            .map_err(|_| ClientError::InvalidState)?;
+        let new_id = self.alloc_id()?;
         let req = Request::SeatGetKeyboard {
             queued_before: self.queued_sent,
             new_id,
@@ -695,6 +778,9 @@ impl<T: ClientTransport> ClientSession<T> {
         desc: BufferDesc,
         deadline: Option<MonoTime>,
     ) -> Result<ObjectId, ClientError> {
+        if self.closed {
+            return Err(ClientError::Closed);
+        }
         let mem = self
             .transport
             .create_memory(usize::try_from(desc.byte_len()).unwrap_or(usize::MAX))?;
@@ -747,6 +833,9 @@ impl<T: ClientTransport> ClientSession<T> {
 
     /// Creates a `Surface` object on the server (version 2 when negotiated on `Session` v2+, else 1).
     pub fn create_surface(&mut self, deadline: Option<MonoTime>) -> Result<ObjectId, ClientError> {
+        if self.closed {
+            return Err(ClientError::Closed);
+        }
         let new_id = self.alloc_id()?;
         let version = if self.welcome.session_version >= 2 {
             2
@@ -776,6 +865,9 @@ impl<T: ClientTransport> ClientSession<T> {
         surface: ObjectId,
         deadline: Option<MonoTime>,
     ) -> Result<ObjectId, ClientError> {
+        if self.closed {
+            return Err(ClientError::Closed);
+        }
         let surface_ver = self
             .table
             .get_kind(surface, InterfaceId::Surface)
@@ -798,6 +890,9 @@ impl<T: ClientTransport> ClientSession<T> {
 
     /// Queues `FrameCredit.Destroy`.
     pub fn destroy_frame_credit(&mut self, credit: ObjectId) -> Result<(), ClientError> {
+        if self.closed {
+            return Err(ClientError::Closed);
+        }
         if !self.frame_credits.contains_key(&credit) {
             return Err(ClientError::InvalidState);
         }
@@ -815,6 +910,9 @@ impl<T: ClientTransport> ClientSession<T> {
         commit_seq: u64,
         deadline: Option<MonoTime>,
     ) -> Result<ObjectId, ClientError> {
+        if self.closed {
+            return Err(ClientError::Closed);
+        }
         let surface_ver = self
             .table
             .get_kind(surface, InterfaceId::Surface)
@@ -838,6 +936,9 @@ impl<T: ClientTransport> ClientSession<T> {
 
     /// Queues `PresentationFeedback.Destroy` for an unretired feedback object.
     pub fn destroy_feedback(&mut self, feedback: ObjectId) -> Result<(), ClientError> {
+        if self.closed {
+            return Err(ClientError::Closed);
+        }
         if !self.feedbacks.contains_key(&feedback) {
             return Err(ClientError::InvalidState);
         }
@@ -854,6 +955,9 @@ impl<T: ClientTransport> ClientSession<T> {
         surface: ObjectId,
         deadline: Option<MonoTime>,
     ) -> Result<ObjectId, ClientError> {
+        if self.closed {
+            return Err(ClientError::Closed);
+        }
         if !self.surfaces.contains_key(&surface) {
             return Err(ClientError::InvalidState);
         }
@@ -889,6 +993,9 @@ impl<T: ClientTransport> ClientSession<T> {
         damage: DamageRectList,
         trace: u64,
     ) -> Result<u64, ClientError> {
+        if self.closed {
+            return Err(ClientError::Closed);
+        }
         let surface_ver = self
             .table
             .get_kind(surface, InterfaceId::Surface)
@@ -927,6 +1034,9 @@ impl<T: ClientTransport> ClientSession<T> {
 
     /// Queues `Buffer.Destroy` for an unbusy buffer.
     pub fn destroy_buffer(&mut self, buffer: ObjectId) -> Result<(), ClientError> {
+        if self.closed {
+            return Err(ClientError::Closed);
+        }
         let is_busy = self
             .buffers
             .get(&buffer)
@@ -945,6 +1055,9 @@ impl<T: ClientTransport> ClientSession<T> {
 
     /// Queues `AppView.Destroy`.
     pub fn destroy_app_view(&mut self, view: ObjectId) -> Result<(), ClientError> {
+        if self.closed {
+            return Err(ClientError::Closed);
+        }
         if !self.views.contains_key(&view) {
             return Err(ClientError::InvalidState);
         }
@@ -957,6 +1070,9 @@ impl<T: ClientTransport> ClientSession<T> {
 
     /// Queues `Surface.Destroy`.
     pub fn destroy_surface(&mut self, surface: ObjectId) -> Result<(), ClientError> {
+        if self.closed {
+            return Err(ClientError::Closed);
+        }
         if !self.surfaces.contains_key(&surface) {
             return Err(ClientError::InvalidState);
         }
@@ -993,6 +1109,16 @@ impl<T: ClientTransport> ClientSession<T> {
 
     /// Queues `Keyboard.Destroy`.
     pub fn destroy_keyboard(&mut self, keyboard: ObjectId) -> Result<(), ClientError> {
+        if self.closed {
+            return Err(ClientError::Closed);
+        }
+        if self
+            .table
+            .get_kind(keyboard, InterfaceId::Keyboard)
+            .is_err()
+        {
+            return Err(ClientError::InvalidState);
+        }
         self.send_queued(keyboard, &Request::KeyboardDestroy)?;
         let _ = self.table.remove(keyboard);
         self.retired.record(keyboard);
@@ -1004,6 +1130,12 @@ impl<T: ClientTransport> ClientSession<T> {
 
     /// Queues `Seat.Destroy`.
     pub fn destroy_seat(&mut self, seat: ObjectId) -> Result<(), ClientError> {
+        if self.closed {
+            return Err(ClientError::Closed);
+        }
+        if self.table.get_kind(seat, InterfaceId::Seat).is_err() {
+            return Err(ClientError::InvalidState);
+        }
         self.send_queued(seat, &Request::SeatDestroy)?;
         let _ = self.table.remove(seat);
         self.retired.record(seat);
@@ -1102,13 +1234,26 @@ impl<T: ClientTransport> ClientSession<T> {
                         if let Some(ev) = self.handle_core_event(decoded.object, other)? {
                             self.events.push_back(ev);
                             added = added.saturating_add(1);
+                            if self.closed {
+                                break;
+                            }
                         }
                     }
                 },
                 Err(ViolationReason::UnknownOperation) => {
+                    if let Ok(hdr) = FrameHeader::parse(wire)
+                        && hdr.object == ObjectId::SESSION.get()
+                        && hdr.opcode == session_evt::LOST
+                    {
+                        self.closed = true;
+                        return Err(ClientError::Decode(ViolationReason::UnknownOperation));
+                    }
                     self.forward_extension_event(wire)?;
                 }
-                Err(reason) => return Err(ClientError::Decode(reason)),
+                Err(reason) => {
+                    self.closed = true;
+                    return Err(ClientError::Decode(reason));
+                }
             }
         }
 
@@ -1250,9 +1395,24 @@ impl<T: ClientTransport> ClientSession<T> {
                     trace,
                 }))
             }
+            Event::SessionLost { epoch } => {
+                if self.welcome.session_version < 2 {
+                    self.closed = true;
+                    return Err(ClientError::Decode(ViolationReason::UnknownOperation));
+                }
+                if epoch.get() == 0 {
+                    self.closed = true;
+                    return Err(ClientError::Decode(ViolationReason::OutOfRange));
+                }
+                if epoch != self.welcome.epoch {
+                    return Ok(None);
+                }
+                self.lost_epoch = Some(epoch);
+                self.closed = true;
+                Ok(Some(ClientEvent::SessionLost { epoch }))
+            }
             Event::Welcome { .. }
             | Event::Reply { .. }
-            | Event::SessionLost { .. }
             | Event::SeatCapabilities { .. }
             | Event::PopupConfigure { .. }
             | Event::PopupDismissed

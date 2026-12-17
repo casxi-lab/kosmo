@@ -1,12 +1,13 @@
 //! Step-mode headless display server binary (`kosmo-server-headless`).
 //!
 //! CLI:
-//!   `kosmo-server-headless --socket <path> --control <path> [--width <u32>] [--height <u32>] [--epoch <u64>] [--format <fmt>] [--trusted-bar <u32>] [--shell-ping-interval <u64>]`
+//!   `kosmo-server-headless --socket <path> --control <path> [--width <u32>] [--height <u32>] [--epoch <u64>] [--format <fmt>] [--trusted-bar <u32>] [--shell-ping-interval <u64>] [--v2]`
 //!
 //! Test-only control commands on `--control`: `CMD_STEP` (1),
 //! `CMD_ADVANCE_TIME` (2), `CMD_INJECT_INPUT` (3), `CMD_READ_BACK` (4),
 //! `CMD_STOP` (5), `CMD_QUERY_SESSION` (6), `CMD_GET_PROBES` (7),
-//! `CMD_PING_SESSION` (8), `CMD_SET_POLICY` (9), `CMD_READ_BACK_STRIP` (10).
+//! `CMD_PING_SESSION` (8), `CMD_SET_POLICY` (9), `CMD_READ_BACK_STRIP` (10),
+//! `CMD_EMIT_LOST` (11).
 
 #![forbid(unsafe_code)]
 
@@ -15,6 +16,7 @@ use std::os::fd::AsFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::process::ExitCode;
 
+use kosmo_proto::ServerConfig;
 use kosmo_server::{
     DEFAULT_STOP_KEY, OutputId, PeerId, PixelFormatSet, ServerHost, ServerLoopConfig,
 };
@@ -34,6 +36,7 @@ const CMD_GET_PROBES: u8 = 7;
 const CMD_PING_SESSION: u8 = 8;
 const CMD_SET_POLICY: u8 = 9;
 const CMD_READ_BACK_STRIP: u8 = 10;
+const CMD_EMIT_LOST: u8 = 11;
 
 struct CliConfig {
     socket: String,
@@ -44,6 +47,7 @@ struct CliConfig {
     format: Option<PixelFormat>,
     trusted_bar: u32,
     shell_ping_interval_ns: u64,
+    v2: bool,
 }
 
 fn parse_args() -> Option<CliConfig> {
@@ -56,6 +60,7 @@ fn parse_args() -> Option<CliConfig> {
     let mut format: Option<PixelFormat> = None;
     let mut trusted_bar: u32 = 0;
     let mut shell_ping_interval_ns: u64 = 0;
+    let mut v2 = false;
 
     while let Some(flag) = args.next() {
         match flag.as_str() {
@@ -70,6 +75,7 @@ fn parse_args() -> Option<CliConfig> {
             }
             "--trusted-bar" => trusted_bar = args.next()?.parse::<u32>().ok()?,
             "--shell-ping-interval" => shell_ping_interval_ns = args.next()?.parse::<u64>().ok()?,
+            "--v2" => v2 = true,
             _ => return None,
         }
     }
@@ -88,6 +94,7 @@ fn parse_args() -> Option<CliConfig> {
         format,
         trusted_bar,
         shell_ping_interval_ns,
+        v2,
     })
 }
 
@@ -136,7 +143,11 @@ fn main() -> ExitCode {
     let mut cfg = ServerLoopConfig::default()
         .with_trusted_bar_height(cli.trusted_bar)
         .with_shell_ping_interval_ns(cli.shell_ping_interval_ns);
-    cfg.base_config.epoch = Epoch::new(cli.epoch);
+    if cli.v2 {
+        cfg.base_config = ServerConfig::v0_v2(Epoch::new(cli.epoch));
+    } else {
+        cfg.base_config.epoch = Epoch::new(cli.epoch);
+    }
     cfg.base_config.output_width = cli.width;
     cfg.base_config.output_height = cli.height;
 
@@ -462,6 +473,22 @@ fn main() -> ExitCode {
                         return ExitCode::FAILURE;
                     }
                 } else if !write_all_retry(&mut ctrl_stream, &[0_u8]) {
+                    return ExitCode::FAILURE;
+                }
+            }
+            CMD_EMIT_LOST => {
+                let mut arg = [0_u8; 8];
+                if read_exact_or_eof(&mut ctrl_stream, &mut arg) != Some(true) {
+                    return ExitCode::FAILURE;
+                }
+                let epoch = Epoch::new(u64::from_le_bytes(arg));
+                let notified = runner.broadcast_session_lost(epoch);
+                runner.host_mut().transport_mut().flush_all();
+                let mut reply = [0_u8; 5];
+                reply[0] = 0;
+                reply[1..5]
+                    .copy_from_slice(&u32::try_from(notified).unwrap_or(u32::MAX).to_le_bytes());
+                if !write_all_retry(&mut ctrl_stream, &reply) {
                     return ExitCode::FAILURE;
                 }
             }
