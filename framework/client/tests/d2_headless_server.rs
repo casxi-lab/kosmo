@@ -22,7 +22,8 @@ use kosmo_client::reconnect::{ReconnectLoop, ReconnectPolicy};
 use kosmo_client::session::{ClientError, ClientEvent, ClientSession};
 use kosmo_client::transport::{ClientTransport, TransportError, WaitEnd};
 use kosmo_proto::{
-    DamageRectList, Event, InterfaceId, MAX_FRAME, ObjectId, ObjectTable, RawDamageRect, Request,
+    CallError, DamageRectList, Event, InterfaceId, MAX_FRAME, ObjectId, ObjectTable, RawDamageRect,
+    ReplyStatus, Request, SHELL_MANAGER_VERSION, ShellLayer, ShellSurfaceRole, decode_event,
     encode_event, encode_request,
 };
 use kosmo_types::{
@@ -1624,27 +1625,49 @@ fn hc05_coalesced_leave_and_concurrent_ack_regression() {
             a_setup_flag.store(true, Ordering::Release);
 
             let mut collected = Vec::new();
-            drain_until(&mut session, &mut collected, |evs| {
-                evs.iter()
-                    .any(|e| matches!(e, ClientEvent::KeyboardEnter { .. }))
-            });
-            tx_a_entered.send(()).unwrap();
-            rx_send_ack_now.recv().unwrap();
-            // Drain all already-arrived events (e.g. BufferReleased from commit) so
-            // wait_events reaches transport.wait with an immediate virtual deadline and
-            // emits KIND_CLIENT_ACK for events_taken > last_acked_events_taken.
-            loop {
+            // Drain KeyboardEnter AND BufferReleased strictly via non-blocking
+            // drain_events() (never calling wait_events/HostClientTransport::wait)
+            // so ZERO KIND_CLIENT_ACK frames are emitted before Part B's explicit wait.
+            let mut drained_initial = false;
+            for _ in 0..5_000_000 {
+                let _ = session.drain_events().unwrap();
                 while let Some(ev) = session.pop_event() {
                     collected.push(ev);
                 }
-                if session
-                    .wait_events(Some(MonoTime::from_nanos(200)))
-                    .unwrap()
-                    == WaitEnd::Deadline
+                if collected
+                    .iter()
+                    .any(|e| matches!(e, ClientEvent::KeyboardEnter { .. }))
+                    && collected
+                        .iter()
+                        .any(|e| matches!(e, ClientEvent::BufferReleased { .. }))
                 {
+                    drained_initial = true;
                     break;
                 }
+                std::thread::yield_now();
             }
+            assert!(
+                drained_initial,
+                "expected KeyboardEnter and BufferReleased via non-blocking drain_events, got {collected:?}"
+            );
+            assert_eq!(
+                session.transport().messages_sent(),
+                7,
+                "zero KIND_CLIENT_ACK must be sent before Part B's explicit wait_events"
+            );
+            tx_a_entered.send(()).unwrap();
+            rx_send_ack_now.recv().unwrap();
+            // HostClientTransport::wait is invoked exactly once here with an
+            // immediate virtual deadline, emitting the sole KIND_CLIENT_ACK (#8).
+            let end = session
+                .wait_events(Some(MonoTime::from_nanos(200)))
+                .unwrap();
+            assert_eq!(end, WaitEnd::Deadline);
+            assert_eq!(
+                session.transport().messages_sent(),
+                8,
+                "Part B's single wait_events call must emit exactly one KIND_CLIENT_ACK"
+            );
             tx_ack_sent.send(()).unwrap();
             if rx_b_done.recv().is_err() {
                 return false;
@@ -1951,12 +1974,7 @@ fn hr02_handshake_flap_backoff_and_recovery_cross_process() {
                     std::thread::yield_now();
                 }
                 Err(err) => {
-                    assert_eq!(
-                        err.kind(),
-                        std::io::ErrorKind::WouldBlock,
-                        "flap_listener accept failed: {err}"
-                    );
-                    break;
+                    panic!("flap_listener accept failed: {err:?}");
                 }
             }
         }
@@ -1974,4 +1992,254 @@ fn hr02_handshake_flap_backoff_and_recovery_cross_process() {
     assert_eq!(delays, vec![10_000_000]);
     assert_eq!(new_epoch, Epoch::new(3));
     assert_eq!(elapsed_ns, 10_000_000);
+}
+
+#[test]
+fn hr03_shell_socket_reconnect_reauth_and_app_denial_cross_process() {
+    let mut srv1 = ServerProcess::spawn_v2(64, 48, 1);
+    let sock_path = srv1.sock_path.clone();
+    let shell_path = srv1.shell_path.clone();
+    let ctrl_path = srv1.ctrl_path.clone();
+    let clock_shell = Arc::new(AtomicU64::new(100));
+    let clock_app = Arc::new(AtomicU64::new(100));
+
+    let (
+        shell_s1,
+        old_mgr,
+        old_shell_surf,
+        old_shell_role,
+        shell_last_id_e1,
+        app_s1,
+        app_last_id_e1,
+    ) = std::thread::scope(|scope| {
+        let shell_ready = Arc::new(AtomicBool::new(false));
+        let app_ready = Arc::new(AtomicBool::new(false));
+        let (tx_killed, rx_killed) = std::sync::mpsc::channel::<()>();
+
+        let shell_ready_f = Arc::clone(&shell_ready);
+        let sh_path = shell_path.clone();
+        let clk_sh = Arc::clone(&clock_shell);
+        let h_shell = scope.spawn(move || {
+            let _guard = DoneGuard(Arc::clone(&shell_ready_f));
+            let t = connect_host(&sh_path, clk_sh);
+            let mut s = ClientSession::connect(t, 2, None).unwrap();
+            assert_eq!(s.welcome().epoch, Epoch::new(1));
+            let shell_ver = s
+                .welcome()
+                .has_shell_manager()
+                .expect("privileged .shell endpoint must offer ShellManager");
+            assert!(shell_ver >= SHELL_MANAGER_VERSION);
+            let mgr = s.bind_shell_manager(shell_ver, None).unwrap();
+            let surf = s.create_surface(None).unwrap();
+            let role = s
+                .create_shell_surface(mgr, surf, ShellSurfaceRole::StatusBar, None)
+                .unwrap();
+            s.set_shell_surface_placement(role, ShellLayer::Shell, 0, 0, 64, 16, None)
+                .unwrap();
+            let last_id = role.get();
+            shell_ready_f.store(true, Ordering::Release);
+            let _ = rx_killed.recv();
+            let _ = s.wait_events(None);
+            (s, mgr, surf, role, last_id)
+        });
+
+        srv1.step_until_done(&shell_ready);
+
+        let app_ready_f = Arc::clone(&app_ready);
+        let ap_path = sock_path.clone();
+        let clk_ap = Arc::clone(&clock_app);
+        let h_app = scope.spawn(move || {
+            let _guard = DoneGuard(Arc::clone(&app_ready_f));
+            let t = connect_host(&ap_path, clk_ap);
+            let mut s = ClientSession::connect(t, 2, None).unwrap();
+            assert_eq!(s.welcome().epoch, Epoch::new(1));
+            assert_eq!(s.welcome().has_shell_manager(), None);
+            assert_eq!(
+                s.bind_shell_manager(SHELL_MANAGER_VERSION, None),
+                Err(ClientError::UnsupportedInterface)
+            );
+            let surf = s.create_surface(None).unwrap();
+            let last_id = surf.get();
+            app_ready_f.store(true, Ordering::Release);
+            (s, last_id)
+        });
+
+        srv1.step_until_done(&app_ready);
+        srv1.kill_now();
+        let _ = tx_killed.send(());
+
+        let (sh_s, mgr, surf, role, sh_last) = h_shell.join().unwrap();
+        let (ap_s, ap_last) = h_app.join().unwrap();
+        (sh_s, mgr, surf, role, sh_last, ap_s, ap_last)
+    });
+
+    // Respawn fresh server on the same .sock and .sock.shell paths with epoch 2.
+    let mut srv2 = ServerProcess::spawn_on_paths(sock_path.clone(), ctrl_path, 64, 48, 2, true);
+    let policy = ReconnectPolicy {
+        initial_backoff_ns: 10_000_000,
+        max_backoff_ns: 10_000_000,
+        max_attempts: 4,
+        max_restarts: 2,
+        handshake_timeout_ns: Some(2_000_000_000),
+    };
+
+    std::thread::scope(|scope| {
+        let shell_e2_done = Arc::new(AtomicBool::new(false));
+        let shell_e2_f = Arc::clone(&shell_e2_done);
+        let sh_path = shell_path.clone();
+        let clk_sh = Arc::clone(&clock_shell);
+        let h_shell2 = scope.spawn(move || {
+            let _guard = DoneGuard(Arc::clone(&shell_e2_f));
+            let mut rloop = ReconnectLoop::from_session(&shell_s1, policy);
+            let outcome = rloop
+                .reconnect_from(
+                    &shell_s1,
+                    || {
+                        let c = Arc::clone(&clk_sh);
+                        HostClientTransport::connect(&sh_path, move || {
+                            MonoTime::from_nanos(c.load(Ordering::Relaxed))
+                        })
+                        .map_err(|_| TransportError::Closed)
+                    },
+                    || MonoTime::from_nanos(clk_sh.load(Ordering::Relaxed)),
+                    |ns| {
+                        clk_sh.fetch_add(ns, Ordering::Relaxed);
+                    },
+                )
+                .unwrap();
+            assert_eq!(outcome.old_epoch, Epoch::new(1));
+            assert_eq!(outcome.new_epoch, Epoch::new(2));
+            let mut s2 = outcome.session;
+            let shell_ver2 = s2
+                .welcome()
+                .has_shell_manager()
+                .expect("reconnected .shell endpoint must re-offer ShellManager");
+            assert!(shell_ver2 >= SHELL_MANAGER_VERSION);
+
+            // Old epoch-1 shell handles must fail locally with InvalidState and zero wire frames.
+            let sent_before = s2.transport().messages_sent();
+            assert_eq!(
+                s2.activate_view(old_mgr, 1, None),
+                Err(ClientError::InvalidState)
+            );
+            assert_eq!(
+                s2.create_shell_surface(old_mgr, old_shell_surf, ShellSurfaceRole::StatusBar, None),
+                Err(ClientError::InvalidState)
+            );
+            assert_eq!(
+                s2.set_shell_surface_placement(
+                    old_shell_role,
+                    ShellLayer::Shell,
+                    0,
+                    0,
+                    64,
+                    16,
+                    None
+                ),
+                Err(ClientError::InvalidState)
+            );
+            assert_eq!(
+                s2.transport().messages_sent(),
+                sent_before,
+                "stale shell handles must emit zero wire frames on reconnected epoch-2 session"
+            );
+
+            // Re-authenticated shell binds new non-regressing handles on epoch 2.
+            let mgr2 = s2.bind_shell_manager(shell_ver2, None).unwrap();
+            assert!(mgr2.get() > shell_last_id_e1);
+            let surf2 = s2.create_surface(None).unwrap();
+            assert!(surf2.get() > mgr2.get());
+            let role2 = s2
+                .create_shell_surface(mgr2, surf2, ShellSurfaceRole::StatusBar, None)
+                .unwrap();
+            assert!(role2.get() > surf2.get());
+            s2.set_shell_surface_placement(role2, ShellLayer::Shell, 0, 0, 64, 16, None)
+                .unwrap();
+            let desc = BufferDesc::new(64, 16, 256, PixelFormat::Rgba8Premul).unwrap();
+            let buf2 = s2.create_buffer(desc, None).unwrap();
+            s2.buffer_pixels_mut(buf2).unwrap().fill(0x90);
+            let mut dmg = DamageRectList::new();
+            let _ = dmg.push(RawDamageRect::new(0, 0, 64, 16));
+            let _ = s2.commit_v2(surf2, buf2, dmg, 1).unwrap();
+            shell_e2_f.store(true, Ordering::Release);
+        });
+
+        srv2.step_until_done(&shell_e2_done);
+        h_shell2.join().unwrap();
+
+        let app_e2_done = Arc::new(AtomicBool::new(false));
+        let app_e2_f = Arc::clone(&app_e2_done);
+        let ap_path = sock_path.clone();
+        let clk_ap = Arc::clone(&clock_app);
+        let h_app2 = scope.spawn(move || {
+            let _guard = DoneGuard(Arc::clone(&app_e2_f));
+            let mut rloop = ReconnectLoop::from_session(&app_s1, policy);
+            let outcome = rloop
+                .reconnect_from(
+                    &app_s1,
+                    || {
+                        let c = Arc::clone(&clk_ap);
+                        HostClientTransport::connect(&ap_path, move || {
+                            MonoTime::from_nanos(c.load(Ordering::Relaxed))
+                        })
+                        .map_err(|_| TransportError::Closed)
+                    },
+                    || MonoTime::from_nanos(clk_ap.load(Ordering::Relaxed)),
+                    |ns| {
+                        clk_ap.fetch_add(ns, Ordering::Relaxed);
+                    },
+                )
+                .unwrap();
+            assert_eq!(outcome.new_epoch, Epoch::new(2));
+            let mut s2 = outcome.session;
+            assert_eq!(s2.welcome().has_shell_manager(), None);
+            assert_eq!(
+                s2.bind_shell_manager(SHELL_MANAGER_VERSION, None),
+                Err(ClientError::UnsupportedInterface)
+            );
+            // Send raw wire Session.Bind(ShellManager) on the non-privileged .sock
+            // endpoint and prove the real server rejects it with PermissionDenied(3)
+            // without closing the application session.
+            let probe_id = ObjectId::new(s2.next_id()).unwrap();
+            let queued_before = s2.queued_sent();
+            let mut req_buf = [0_u8; MAX_FRAME];
+            let req_len = encode_request(
+                ObjectId::SESSION,
+                &Request::Bind {
+                    queued_before,
+                    interface: InterfaceId::ShellManager.number(),
+                    version: SHELL_MANAGER_VERSION,
+                    new_id: probe_id,
+                },
+                &mut req_buf,
+            )
+            .unwrap();
+            let mut rep_buf = [0_u8; MAX_FRAME];
+            let rep_len = s2
+                .transport_mut()
+                .call(&req_buf[..req_len], None, &mut rep_buf, None)
+                .unwrap();
+            let tbl = ObjectTable::with_session(2).unwrap();
+            let decoded = decode_event(&rep_buf[..rep_len], &tbl).unwrap();
+            assert_eq!(
+                decoded.event,
+                Event::Reply {
+                    status: ReplyStatus::Error(CallError::PermissionDenied),
+                    detail: u32::from(InterfaceId::ShellManager.number()),
+                }
+            );
+            assert!(
+                !s2.is_closed(),
+                "PermissionDenied on non-shell Bind(0x0100) must not close application session"
+            );
+            let surf2 = s2.create_surface(None).unwrap();
+            assert!(surf2.get() > app_last_id_e1);
+            app_e2_f.store(true, Ordering::Release);
+        });
+
+        srv2.step_until_done(&app_e2_done);
+        h_app2.join().unwrap();
+    });
+
+    assert!(srv2.stop().success());
 }

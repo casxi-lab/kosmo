@@ -16,7 +16,9 @@ use kosmo_calc::{SURFACE_FORMAT, resources};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use kosmo_sdk::kosmo_backend_display::DisplayBackend;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-use kosmo_sdk::kosmo_client::HostClientTransport;
+use kosmo_sdk::kosmo_client::{
+    HostClientTransport, ReconnectPolicy, TransportError, host_backoff_wait,
+};
 use kosmo_sdk::kosmo_jobs::JobBackend;
 use kosmo_sdk::kosmo_jobs::stub::HostStub;
 use kosmo_sdk::kosmo_math_kalyx::KalyxPreparer;
@@ -154,11 +156,26 @@ pub(crate) fn calculator_display(socket_path: &str, errors: &mut dyn Write) -> u
         signal_for_handler.fetch_add(1, Ordering::Release);
     });
 
+    let owned_socket = socket_path.to_owned();
+    let reconnect_clock = clock.clone();
+    let reconnect_cancel = Arc::clone(&cancel_signal);
     let backend_clock = clock.clone();
-    let mut backend = match DisplayBackend::from_transport(
+    let mut backend = match DisplayBackend::from_transport_with_reconnect(
         transport,
         move || backend_clock.now_mono(),
         resources(),
+        ReconnectPolicy::host_default(),
+        move || {
+            let clk = reconnect_clock.clone();
+            let mut next = HostClientTransport::connect(&owned_socket, move || clk.now_mono())
+                .map_err(|_| TransportError::Closed)?;
+            let sig = Arc::clone(&reconnect_cancel);
+            next.set_cancel_handler(move |_scope| {
+                sig.fetch_add(1, Ordering::Release);
+            });
+            Ok(next)
+        },
+        host_backoff_wait,
     ) {
         Ok(backend) => backend,
         Err(PlatformError::Disconnected) => return failed(errors, "display server disconnected"),

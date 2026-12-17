@@ -253,10 +253,29 @@ virtual-clock commands:
    `[width, height, stride, format_code]` (little-endian `u32`s) and raw
    pixels.
 
-The step-mode `kosmo-server-headless` binary accepts `--trusted-bar <h>` and
-`--shell-ping-interval <ns>` for cross-process trusted-presentation testing,
-plus test-only control commands `CMD_SET_POLICY` (`9`) and
-`CMD_READ_BACK_STRIP` (`10`) alongside `CMD_STEP`–`CMD_PING_SESSION`.
+The step-mode `kosmo-server-headless` binary accepts `--v2`, `--trusted-bar <h>`,
+and `--shell-ping-interval <ns>` for cross-process protocol v2, reconnect, and
+trusted-presentation testing, plus test-only control commands `CMD_SET_POLICY`
+(`9`), `CMD_READ_BACK_STRIP` (`10`), and `CMD_EMIT_LOST` (`11`) alongside
+`CMD_STEP`–`CMD_PING_SESSION`.
+
+## Protocol epoch and `Session.Lost` broadcast
+
+Each server instance receives its non-zero protocol `Epoch` from its launcher
+(or `--epoch` on the host) and compares epochs by equality only without ever
+incrementing an epoch itself:
+
+- `ServerCore::emit_session_lost(peer, epoch)` and
+  `ServerCore::broadcast_session_lost(epoch)` (exposed on `ServerLoop` and
+  `ServerRunner` as `broadcast_session_lost(epoch)` and on
+  `kosmo-server-headless` via `CMD_EMIT_LOST = 11`) enqueue reserved
+  `Session.Lost(epoch)` at most once per open `Session` v2+ session (even when
+  ordinary slots `C_E = 64` are full), requiring `epoch == config.epoch` and
+  `epoch != 0`, and skipping v1 sessions, closed sessions, and unestablished
+  connections.
+- On restart with a strictly newer launcher-assigned epoch, any pre-restart
+  object handle injected on the wire triggers `Violation(UnknownObject(68))`
+  and non-zero initial `queued_before` triggers `Violation(StateViolation(71))`.
 
 ## Frame scheduling and presentation feedback
 
@@ -419,3 +438,15 @@ Tests live in `display/server/src/` (unit tests), `display/server/tests/`
       `trace_chain_lossless_ordered_correlated_and_default_off_bounded_ring`),
       `display/server/src/session.rs` (`zero_credit_backpressure_does_not_swallow_seq_or_role_violations`),
       `display/server/tests/d3_loop_and_handover.rs` (`server_trace_points_table_matches_docs_one_to_one`).
+11. **Protocol epoch equality and `Session.Lost` broadcast:**
+    `ServerCore::broadcast_session_lost` and `ServerLoop::broadcast_session_lost`
+    deliver reserved `Session.Lost(Welcome.epoch)` at most once per open
+    `Session` v2+ session (including under `C_E = 64` overflow), skip v1,
+    closed, and mismatched/zero epochs, preserve equality-only epoch adoption
+    without self-incrementing, reject stale pre-restart handles with
+    `UnknownObject(68)`, and reclaim closed session resources with zero leaks.
+    Tests: `display/server/tests/d1_sessions.rs`
+    (`server_core_broadcast_session_lost_skips_v1_closed_and_zero_epoch_under_overflow`,
+    `server_core_epoch_equality_zero_refusal_and_post_reconnect_old_handles_unknown`),
+    `display/server/tests/d3_loop_and_handover.rs`
+    (`server_loop_broadcast_session_lost_flushes_v2_skips_v1_and_reclaims_dead`).

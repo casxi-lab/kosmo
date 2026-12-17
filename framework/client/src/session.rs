@@ -831,6 +831,11 @@ impl<T: ClientTransport> ClientSession<T> {
             .is_some_and(|b| b.busy_seq.is_some())
     }
 
+    /// Number of client shared-memory buffers currently held by this session.
+    pub fn live_buffer_count(&self) -> usize {
+        self.buffers.len()
+    }
+
     /// Creates a `Surface` object on the server (version 2 when negotiated on `Session` v2+, else 1).
     pub fn create_surface(&mut self, deadline: Option<MonoTime>) -> Result<ObjectId, ClientError> {
         if self.closed {

@@ -18,7 +18,7 @@ use kosmo_ui::{Appearance, ContrastMode, FontTier, TOKENS, Tokens};
 use super::layout::{CASES, Checked, failed, font_set, lay_out_case};
 use super::tokens::{
     self, DOUBLE_HEIGHT, DOUBLE_PIXELS, DOUBLE_TREE, DOUBLE_WIDTH, HC_PIXELS, HC_TREE, HEADER,
-    PIXELS, TREE, WIDTH,
+    PIXELS, SURFACE_LOST_REBUILD, TREE, WIDTH,
 };
 
 /// The directory of the goldens.
@@ -32,14 +32,25 @@ pub const REDRAWN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../target/golden
 /// layout trees and drawings of the design-token scenes.
 pub fn names() -> Vec<&'static str> {
     let mut names: Vec<&str> = CASES.iter().map(|(name, _)| *name).collect();
-    names.extend([TREE, PIXELS, HC_TREE, HC_PIXELS, DOUBLE_TREE, DOUBLE_PIXELS]);
+    names.extend([
+        TREE,
+        PIXELS,
+        HC_TREE,
+        HC_PIXELS,
+        DOUBLE_TREE,
+        DOUBLE_PIXELS,
+        SURFACE_LOST_REBUILD,
+    ]);
     names
 }
 
 /// The file of the golden `name` in `dir`: `<name>.px` for a pixel golden
 /// and `<name>.tree` for a layout tree.
 pub fn file_in(dir: &str, name: &str) -> String {
-    let extension = if matches!(name, PIXELS | HC_PIXELS | DOUBLE_PIXELS) {
+    let extension = if matches!(
+        name,
+        PIXELS | HC_PIXELS | DOUBLE_PIXELS | SURFACE_LOST_REBUILD
+    ) {
         "px"
     } else {
         "tree"
@@ -147,6 +158,15 @@ pub fn matches_file_in(dir: &str, name: &str) -> Checked {
             let (_, drawn) = tokens::scene_sized(double, DOUBLE_WIDTH, DOUBLE_HEIGHT, &mut fonts)?;
             compare_pixels_width(name, DOUBLE_WIDTH, &read(file_in(dir, name))?, &drawn)
         }
+        SURFACE_LOST_REBUILD => {
+            let (pre, post) = tokens::surface_lost_rebuild_scene(TOKENS, &mut fonts)?;
+            if pre != post {
+                return Err(format!(
+                    "{name}: rebuilt frame after SurfaceLost differs from pre-restart frame"
+                ));
+            }
+            compare_pixels(name, &read(file_in(dir, name))?, &post)
+        }
         TREE => {
             let laid = tokens::scene(TOKENS, &mut fonts)?.0;
             compare(name, &read(file_in(dir, name))?, &laid.text())
@@ -190,5 +210,13 @@ pub fn write(dir: &str) -> Checked {
     let (laid, drawn) = tokens::scene_sized(double, DOUBLE_WIDTH, DOUBLE_HEIGHT, &mut font_set()?)?;
     fs::write(file_in(dir, DOUBLE_TREE), laid.text()).map_err(failed)?;
     fs::write(file_in(dir, DOUBLE_PIXELS), drawn).map_err(failed)?;
+    let (pre, post) = tokens::surface_lost_rebuild_scene(TOKENS, &mut font_set()?)?;
+    if pre != post {
+        return Err(
+            "surface-lost-rebuild: rebuilt frame after SurfaceLost differs from pre-restart frame"
+                .to_string(),
+        );
+    }
+    fs::write(file_in(dir, SURFACE_LOST_REBUILD), post).map_err(failed)?;
     Ok(())
 }

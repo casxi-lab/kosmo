@@ -7,11 +7,12 @@ message skeletons and `17` `Capture`), 2 privileged shell-extension interfaces
 (`0x0100` `ShellManager` v1/v2 and `0x0101` `ShellSurface` v1/v2), the
 canonical bounded wire format, per-object version negotiation, the 15-code wire
 error model, and the session state validator. Its companion crate
-`kosmo-proto-conformance` in layer D4 holds the 30-requirement conformance
+`kosmo-proto-conformance` in layer D4 holds the 36-requirement conformance
 suite (`1..=18` baseline v1 via `ServerConformance` and `ClientConformance`,
-plus `19..=30` compatible v2 and shell-extension v2 via `ServerConformanceV2`
-and `ClientConformanceV2`), in-memory loopback self-tests covering all 30
-requirements, and the 1-to-1 19-row Wayland table check.
+`19..=30` compatible v2 and shell-extension v2, and `31..=36` reconnect and
+epoch rules via `ServerConformanceV2` and `ClientConformanceV2`), in-memory
+loopback self-tests covering all 36 requirements, and the 1-to-1 19-row Wayland
+table check.
 
 The [display server](server.md) (`kosmo-server`) and [display client](client.md)
 library (`kosmo-client`) wire live IPC frames and memory objects through
@@ -20,7 +21,7 @@ library (`kosmo-client`) wire live IPC frames and memory objects through
 checks), while `kosmo-client` runs its own 10-requirement transport conformance
 suite and cross-process tests against `kosmo-server-headless`, in addition to
 `kosmo-proto`'s unit tests, deterministic zero-allocation fuzz tests, and full
-30-requirement loopback conformance self-tests.
+36-requirement loopback conformance self-tests.
 
 `kosmo-proto` is pure core: `#![no_std]` with `alloc`, `#![forbid(unsafe_code)]`,
 no build script, no interior mutability, and no external crates.io
@@ -442,7 +443,7 @@ epoch rules via
 33. **Post-reconnect old-epoch object handle invalidation** (`check_server_r33`, `check_client_r33`; real server/client coverage: `kosmo-server` `d1_sessions::server_core_epoch_equality_zero_refusal_and_post_reconnect_old_handles_unknown`, `kosmo-client` `reconnect::tests::old_epoch_handles_rejected_locally_with_zero_wire_frames_and_stale_events_dropped`, `reconnect::tests::old_epoch_buffer_released_never_unlocks_new_buffer_and_rejects_unknown_id`): after reconnecting to a new epoch, all seven core handle kinds (`Seat`, `Keyboard`, `Buffer`, `Surface`, `AppView`, `FrameCredit`, `PresentationFeedback`) from the previous epoch never alias new-epoch IDs, are rejected locally on the old closed session (`Closed`) and on the new client session (`InvalidState`, zero wire frames emitted), never unlock new-epoch buffers on stale `Buffer.Released`, and trigger `UnknownObject(68)` if injected directly onto the new server, while newly allocated handles round-trip `Configure`, `Commit`, `Buffer.Released`, and `Presented`.
 34. **Post-reconnect old-epoch keyboard event filtering** (`check_server_r34`, `check_client_r34`; real client/UI coverage: `kosmo-client` `reconnect::tests::old_epoch_handles_rejected_locally_with_zero_wire_frames_and_stale_events_dropped`, `kosmo-calc` `reconnect_kill` stale-epoch delivery checks): after reconnecting to a new epoch, stale-epoch keyboard events (`Enter`, `Leave`, `Key` v1 and v2 with `epoch != Welcome.epoch`) are dropped with zero deliveries and leave focused surface and pressed-key state unchanged, while new-epoch events with restarted `FocusGen` deliver in exact order (`Enter`, `Key(Press)`, `Key(synthetic Release)`, `Leave`) with exact stamps.
 35. **Server epoch equality adoption and zero restart leaks** (`check_server_r35`; real server coverage: `kosmo-server` `d1_sessions::server_core_epoch_equality_zero_refusal_and_post_reconnect_old_handles_unknown`): each server instance adopts its launcher-provided non-zero epoch by equality only without self-incrementing, advertises the identical `Welcome.epoch` across all sessions, and releases all live child objects and pending release obligations (`0`) on close; zero epochs are clamped or refused, pre-restart object IDs trigger `UnknownObject(68)`, and `queued_before > 0` on the first call of a restarted instance triggers `StateViolation(71)`.
-36. **Privileged shell reconnect re-authentication and non-shell denial** (`check_server_r36`, `check_client_r36`; real server/client coverage: `kosmo-server` `d1_sessions::server_core_epoch_equality_zero_refusal_and_post_reconnect_old_handles_unknown`, `kosmo-client` `reconnect::tests::shell_reconnect_reauthenticates_and_invalidates_old_handles_while_app_denied`): a privileged shell session reconnecting on a new epoch re-authenticates via the shell endpoint, receives `ShellManager` v2 in `Welcome`, rejects old-epoch `ShellManager` and `ShellSurface` handles locally (`Closed` on old session, `InvalidState` with zero wire frames on new session) and with `UnknownObject(68)` on the server, and allocates new non-regressing shell handles cleanly, while an application session reconnecting on the new epoch omits `ShellManager` from `Welcome` and receives `PermissionDenied(3)` on `Bind(0x0100)` without closing the session.
+36. **Privileged shell reconnect re-authentication and non-shell denial** (`check_server_r36`, `check_client_r36`; real server/client coverage: `kosmo-server` `d1_sessions::server_core_epoch_equality_zero_refusal_and_post_reconnect_old_handles_unknown`, `kosmo-client` `reconnect::tests::shell_reconnect_reauthenticates_and_invalidates_old_handles_while_app_denied`, `d2_headless_server::hr03_shell_socket_reconnect_reauth_and_app_denial_cross_process`): a privileged shell session reconnecting on a new epoch re-authenticates via the shell endpoint, receives `ShellManager` v2 in `Welcome`, rejects old-epoch `ShellManager` and `ShellSurface` handles locally (`Closed` on old session, `InvalidState` with zero wire frames on new session) and with `UnknownObject(68)` on the server, and allocates new non-regressing shell handles cleanly, while an application session reconnecting on the new epoch omits `ShellManager` from `Welcome` and receives `PermissionDenied(3)` on `Bind(0x0100)` without closing the session.
 
 ## Wayland comparison table
 

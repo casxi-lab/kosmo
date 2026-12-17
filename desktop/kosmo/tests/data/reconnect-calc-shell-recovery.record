@@ -1,0 +1,43 @@
+checkpoint pre_kill_epoch1
+server live_connections=3 buffer_memory_count=4
+shell reconnects=0 bar_y=24
+shell surface 480x24
+shell active view=3 session=3 focus_gen=2
+shell status kosmo | calc-2 [running] view=3 gen=2
+shell apps 2
+shell app calc-1 state=running view=2 session=2
+shell app calc-2 state=running view=3 session=3
+calc calc-1 epoch=1 reconnects=0 input 1+2 cursor 3 | result - | unfinished=0 cancelled=false
+calc calc-2 epoch=1 reconnects=0 input 3*4 cursor 3 | result - | unfinished=0 cancelled=false
+checkpoint trusted_unknown_before_clients_epoch2
+server live_connections=0 buffer_memory_count=0
+shell disconnected
+calc calc-1 epoch=1 reconnects=0 input 1+2 cursor 3 | result - | unfinished=0 cancelled=false
+calc calc-2 epoch=1 reconnects=0 input 3*4 cursor 3 | result - | unfinished=0 cancelled=false
+checkpoint trusted_normal_before_clients_epoch2
+server live_connections=0 buffer_memory_count=0
+shell disconnected
+calc calc-1 epoch=1 reconnects=0 input 1+2 cursor 3 | result - | unfinished=0 cancelled=false
+calc calc-2 epoch=1 reconnects=0 input 3*4 cursor 3 | result - | unfinished=0 cancelled=false
+checkpoint post_reconnect_epoch2
+server live_connections=3 buffer_memory_count=4
+shell reconnects=1 bar_y=24
+shell surface 480x24
+shell active view=3 session=3 focus_gen=2
+shell status kosmo | calc-2 [running] view=3 gen=2
+shell apps 2
+shell app calc-1 state=running view=2 session=2
+shell app calc-2 state=running view=3 session=3
+calc calc-1 epoch=2 reconnects=1 input 1+2 cursor 3 | result - | unfinished=0 cancelled=false
+calc calc-2 epoch=2 reconnects=1 input 3*4 cursor 3 | result - | unfinished=0 cancelled=false
+checkpoint after_resume_epoch2
+server live_connections=3 buffer_memory_count=4
+shell reconnects=1 bar_y=24
+shell surface 480x24
+shell active view=2 session=2 focus_gen=3
+shell status kosmo | calc-1 [running] view=2 gen=3
+shell apps 2
+shell app calc-1 state=running view=2 session=2
+shell app calc-2 state=running view=3 session=3
+calc calc-1 epoch=2 reconnects=1 input 1+2+5 cursor 5 | result - | unfinished=0 cancelled=false
+calc calc-2 epoch=2 reconnects=1 input 3*4 cursor 3 | result - | unfinished=0 cancelled=false

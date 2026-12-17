@@ -4,11 +4,11 @@
 //!
 //! - [`DisplayBackend::from_transport`] wraps any [`ClientTransport`] (such as
 //!   the deterministic in-process [`ChannelTransport`](kosmo_client::ChannelTransport)
-//!   or a connected [`HostClientTransport`](kosmo_client::HostClientTransport)),
+//!   or a connected [`HostClientTransport`]),
 //!   performs the `Session.Hello` / `Welcome` handshake, and binds `Seat` and
 //!   `Keyboard` when advertised by the server.
 //! - On Linux and macOS, [`DisplayBackend::connect`] opens a
-//!   [`HostClientTransport`](kosmo_client::HostClientTransport) to a display
+//!   [`HostClientTransport`] to a display
 //!   server Unix domain socket and injects the caller's monotonic clock.
 //! - Surface creation allocates shared memory via `ClientTransport::create_memory`,
 //!   creates the wire `Buffer`, `Surface`, and `AppView` objects, and assigns a
@@ -20,13 +20,16 @@
 //! - [`EventSource::wait`] drains and translates wire `Configure`,
 //!   `Buffer.Released`, `Keyboard.Enter`, `Keyboard.Leave`, and `Keyboard.Key`
 //!   events (carrying the active epoch and focus generation as [`Stamp`]),
-//!   enforces `MAX_EVENTS_PER_WAIT`, and maps transport closure to
+//!   enforces `MAX_EVENTS_PER_WAIT`, automatically reconnects via
+//!   [`DisplayBackend::reconnect`] on `Session.Lost` or transport closure when
+//!   a reconnect factory is configured (emitting [`PlatformEvent::SurfaceLost`]
+//!   for rebuild), and maps unconfigured or exhausted disconnects to
 //!   [`PlatformError::Disconnected`].
 //! - [`AccessibilitySink`] tracks and validates each surface's
 //!   [`AccessibilityTree`] locally, enforcing the whole-first-update and
 //!   `MAX_A11Y_NODES` contracts.
 //! - With the feature `test-hooks` (enabled only in test builds), it implements
-//!   [`PlatformTestHooks`](kosmo_platform::PlatformTestHooks) so the platform
+//!   `kosmo_platform::PlatformTestHooks` so the platform
 //!   conformance suite runs unchanged against [`DisplayBackend`].
 
 #![forbid(unsafe_code)]
@@ -37,12 +40,12 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-use kosmo_client::HostClientTransport;
 use kosmo_client::{
-    ClientError, ClientEvent, ClientSession, ClientTransport, TransportError,
-    WaitEnd as ClientWaitEnd, WelcomeInfo,
+    ClientError, ClientEvent, ClientSession, ClientTransport, ReconnectLoop, ReconnectOutcome,
+    ReconnectPolicy, TransportError, WaitEnd as ClientWaitEnd, WelcomeInfo,
 };
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use kosmo_client::{HostClientTransport, host_backoff_wait};
 use kosmo_platform::accesskit::TreeUpdate;
 use kosmo_platform::{
     AccessibilitySink, AccessibilityTree, Capabilities, ClipboardData, ClipboardPort,
@@ -54,7 +57,7 @@ use kosmo_platform::{
 #[cfg(feature = "test-hooks")]
 use kosmo_platform::{FaultPort, MAX_INJECTED, PlatformTestHooks, ReadBack};
 use kosmo_proto::{CallError, DamageRectList, InterfaceId, ObjectId, RawDamageRect, ReplyStatus};
-use kosmo_types::{BufferDesc, DamageRect, MAX_BUFFER_BYTES, MonoTime, PixelFormat};
+use kosmo_types::{BufferDesc, DamageRect, Epoch, MAX_BUFFER_BYTES, MonoTime, PixelFormat};
 
 const PROTOCOL_SESSION_VERSION: u32 = 2;
 const MAX_LOCAL_FRAME_CREDITS: u32 = 2;
@@ -104,7 +107,11 @@ enum Origin {
     Server(SurfaceId),
     Release(SurfaceId),
     Frame(SurfaceId),
+    SurfaceLost(SurfaceId),
 }
+
+type TransportConnector<T> = Box<dyn FnMut() -> Result<T, TransportError> + Send>;
+type BackoffWaiter = Box<dyn FnMut(u64) + Send>;
 
 #[derive(Debug)]
 struct Queued {
@@ -138,12 +145,16 @@ struct DisplaySurface {
 /// Display server backend implementing [`kosmo_platform`] traits over [`ClientTransport`].
 pub struct DisplayBackend<T: ClientTransport> {
     session: ClientSession<T>,
+    reconnect_loop: ReconnectLoop,
+    connector: Option<TransportConnector<T>>,
+    backoff_waiter: BackoffWaiter,
     caps: PlatformCaps,
     resources: BTreeMap<ResourceId, Vec<u8>>,
     clock: ClockSource,
     seat: Option<ObjectId>,
     keyboard: Option<ObjectId>,
     surfaces: BTreeMap<SurfaceId, DisplaySurface>,
+    lost_surfaces: BTreeSet<SurfaceId>,
     surface_by_obj: BTreeMap<ObjectId, SurfaceId>,
     surface_by_view: BTreeMap<ObjectId, SurfaceId>,
     surface_by_buffer: BTreeMap<ObjectId, SurfaceId>,
@@ -154,6 +165,7 @@ pub struct DisplayBackend<T: ClientTransport> {
     queue: VecDeque<Queued>,
     #[cfg(feature = "test-hooks")]
     injected: usize,
+    session_lost_received: bool,
     peer_closed: bool,
     shut_down: bool,
     #[cfg(feature = "test-hooks")]
@@ -165,8 +177,9 @@ pub struct DisplayBackend<T: ClientTransport> {
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 impl DisplayBackend<HostClientTransport> {
     /// Connects to a display server at `socket_path` via [`HostClientTransport`],
-    /// sharing `clock` between the transport and [`Clock::now`], and completes the
-    /// initial handshake.
+    /// sharing `clock` between the transport and [`Clock::now`], and configures
+    /// default reconnect retries ([`ReconnectPolicy::host_default`], bounded
+    /// within `<= 400 ms` total backoff) on the same socket path.
     pub fn connect(
         socket_path: &str,
         clock: impl Fn() -> MonoTime + Send + Sync + 'static,
@@ -176,7 +189,20 @@ impl DisplayBackend<HostClientTransport> {
         let transport_clock = Arc::clone(&shared);
         let transport = HostClientTransport::connect(socket_path, move || transport_clock())
             .map_err(|_| PlatformError::Disconnected)?;
-        Self::from_transport(transport, move || shared(), resources)
+        let owned_path = socket_path.to_owned();
+        let reconnect_clock = Arc::clone(&shared);
+        Self::from_transport_with_reconnect(
+            transport,
+            move || shared(),
+            resources,
+            ReconnectPolicy::host_default(),
+            move || {
+                let c = Arc::clone(&reconnect_clock);
+                HostClientTransport::connect(&owned_path, move || c())
+                    .map_err(|_| TransportError::Closed)
+            },
+            host_backoff_wait,
+        )
     }
 }
 
@@ -188,7 +214,14 @@ impl<T: ClientTransport> DisplayBackend<T> {
         clock: impl Fn() -> MonoTime + Send + 'static,
         resources: BTreeMap<ResourceId, Vec<u8>>,
     ) -> Result<Self, PlatformError> {
-        Self::init(transport, ClockSource::Injected(Box::new(clock)), resources)
+        Self::init(
+            transport,
+            ClockSource::Injected(Box::new(clock)),
+            resources,
+            ReconnectPolicy::host_default(),
+            None,
+            Box::new(|_| {}),
+        )
     }
 
     /// Constructs a [`DisplayBackend`] over `transport` backed by a shared nanosecond
@@ -198,51 +231,83 @@ impl<T: ClientTransport> DisplayBackend<T> {
         clock: Arc<AtomicU64>,
         resources: BTreeMap<ResourceId, Vec<u8>>,
     ) -> Result<Self, PlatformError> {
-        Self::init(transport, ClockSource::Virtual(clock), resources)
+        Self::init(
+            transport,
+            ClockSource::Virtual(clock),
+            resources,
+            ReconnectPolicy::host_default(),
+            None,
+            Box::new(|_| {}),
+        )
+    }
+
+    /// Constructs a [`DisplayBackend`] over `transport` with an external reconnect
+    /// transport factory closure, deterministic backoff [`ReconnectPolicy`], and
+    /// injected backoff waiter callback.
+    pub fn from_transport_with_reconnect(
+        transport: T,
+        clock: impl Fn() -> MonoTime + Send + 'static,
+        resources: BTreeMap<ResourceId, Vec<u8>>,
+        policy: ReconnectPolicy,
+        connector: impl FnMut() -> Result<T, TransportError> + Send + 'static,
+        wait: impl FnMut(u64) + Send + 'static,
+    ) -> Result<Self, PlatformError> {
+        Self::init(
+            transport,
+            ClockSource::Injected(Box::new(clock)),
+            resources,
+            policy,
+            Some(Box::new(connector)),
+            Box::new(wait),
+        )
+    }
+
+    /// Constructs a [`DisplayBackend`] over `transport` backed by a shared nanosecond
+    /// virtual clock (`Arc<AtomicU64>`) with an external reconnect transport factory
+    /// closure, deterministic backoff [`ReconnectPolicy`], and injected backoff waiter.
+    pub fn from_transport_with_virtual_clock_and_reconnect(
+        transport: T,
+        clock: Arc<AtomicU64>,
+        resources: BTreeMap<ResourceId, Vec<u8>>,
+        policy: ReconnectPolicy,
+        connector: impl FnMut() -> Result<T, TransportError> + Send + 'static,
+        wait: impl FnMut(u64) + Send + 'static,
+    ) -> Result<Self, PlatformError> {
+        Self::init(
+            transport,
+            ClockSource::Virtual(clock),
+            resources,
+            policy,
+            Some(Box::new(connector)),
+            Box::new(wait),
+        )
     }
 
     fn init(
         transport: T,
         clock: ClockSource,
         resources: BTreeMap<ResourceId, Vec<u8>>,
+        policy: ReconnectPolicy,
+        connector: Option<TransportConnector<T>>,
+        backoff_waiter: BackoffWaiter,
     ) -> Result<Self, PlatformError> {
         let mut session = ClientSession::connect(transport, PROTOCOL_SESSION_VERSION, None)
             .map_err(map_client_error)?;
-        let welcome = session.welcome().clone();
-        let output = kosmo_platform::PixelSize::new(welcome.output_width, welcome.output_height)
-            .ok_or(PlatformError::Backend)?;
-        let formats: Vec<PixelFormat> = CANONICAL_FORMATS
-            .into_iter()
-            .filter(|fmt| welcome.formats.contains(*fmt))
-            .collect();
-        let caps = PlatformCaps::new(formats, output);
-
-        let seat_req_ver = if welcome.session_version >= 2 { 2 } else { 1 };
-        let (seat, keyboard) = if welcome
-            .interfaces
-            .as_slice()
-            .iter()
-            .any(|offer| offer.interface == InterfaceId::Seat)
-        {
-            let seat_id = session
-                .bind_global(InterfaceId::Seat, seat_req_ver, None)
-                .map_err(map_client_error)?;
-            let kb_id = session
-                .get_keyboard(seat_id, None)
-                .map_err(map_client_error)?;
-            (Some(seat_id), Some(kb_id))
-        } else {
-            (None, None)
-        };
+        let (caps, seat, keyboard) = setup_session_globals(&mut session)?;
+        let reconnect_loop = ReconnectLoop::from_session(&session, policy);
 
         Ok(Self {
             session,
+            reconnect_loop,
+            connector,
+            backoff_waiter,
             caps,
             resources,
             clock,
             seat,
             keyboard,
             surfaces: BTreeMap::new(),
+            lost_surfaces: BTreeSet::new(),
             surface_by_obj: BTreeMap::new(),
             surface_by_view: BTreeMap::new(),
             surface_by_buffer: BTreeMap::new(),
@@ -253,6 +318,7 @@ impl<T: ClientTransport> DisplayBackend<T> {
             queue: VecDeque::new(),
             #[cfg(feature = "test-hooks")]
             injected: 0,
+            session_lost_received: false,
             peer_closed: false,
             shut_down: false,
             #[cfg(feature = "test-hooks")]
@@ -272,6 +338,31 @@ impl<T: ClientTransport> DisplayBackend<T> {
         self.session.welcome()
     }
 
+    /// Active server display epoch of the current session.
+    pub const fn current_epoch(&self) -> Epoch {
+        self.session.welcome().epoch
+    }
+
+    /// Number of successful server reconnects completed by this backend.
+    pub const fn reconnect_count(&self) -> u32 {
+        self.reconnect_loop.restart_count()
+    }
+
+    /// Number of live surfaces currently tracked on the active session.
+    pub fn live_surface_count(&self) -> usize {
+        self.surfaces.len()
+    }
+
+    /// Number of live client shared-memory buffers held by the active session.
+    pub fn live_buffer_count(&self) -> usize {
+        self.session.live_buffer_count()
+    }
+
+    /// Number of retired buffers awaiting `Buffer.Released` on the active session.
+    pub fn retired_buffer_count(&self) -> usize {
+        self.retired_buffers.len()
+    }
+
     /// Number of unretired `PresentationFeedback` objects currently tracked across surfaces.
     pub fn pending_feedback_count(&self) -> usize {
         self.surface_by_feedback.len()
@@ -287,17 +378,118 @@ impl<T: ClientTransport> DisplayBackend<T> {
         Err(PlatformError::Unsupported)
     }
 
-    /// Reconnects to the display server after a server restart and initiates
-    /// [`PlatformEvent::SurfaceLost`] recovery.
+    /// Reconnects to the display server via the configured transport factory
+    /// closure, advancing to a strictly newer server epoch with non-regressing
+    /// client object identifiers, rebinding `Seat`/`Keyboard`, silently
+    /// refreshing `caps()`, clearing all stale objects and non-`SurfaceLost`
+    /// queued events, and enqueuing [`PlatformEvent::SurfaceLost`] for every
+    /// surface that was live prior to reconnect (as well as preserving any
+    /// still-undelivered `SurfaceLost` from an earlier reconnect with the new
+    /// epoch).
     ///
-    /// Session reconnection is not yet wired in [`DisplayBackend`] and returns
-    /// [`PlatformError::Unsupported`], or [`PlatformError::Disconnected`]
-    /// after [`Platform::shutdown`].
+    /// Returns [`PlatformError::Disconnected`] without poisoning a healthy
+    /// session if [`Platform::shutdown`] has been called, no reconnect factory
+    /// was configured, or the active session is still open and has not
+    /// received `Session.Lost`. If the `Hello` / `Welcome` handshake succeeds
+    /// and a subsequent setup step fails, that attempt still counts against the
+    /// reconnect loop's restart limit.
     pub fn reconnect(&mut self) -> Result<(), PlatformError> {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-backend-display::reconnect");
+
         if self.shut_down {
             return Err(PlatformError::Disconnected);
         }
-        Err(PlatformError::Unsupported)
+        if self.connector.is_none() {
+            return Err(PlatformError::Disconnected);
+        }
+        // Probe the transport non-blockingly so explicit callers invoking
+        // `reconnect()` right after a server crash detect EOF / `Session.Lost`,
+        // while calls on a genuinely healthy live session return `Disconnected`
+        // without poisoning `peer_closed` or opening spurious connections.
+        if !self.peer_closed && !self.session_lost_received && !self.session.is_closed() {
+            let _ = self.drain_wire_nonblocking();
+        }
+        if !self.peer_closed && !self.session_lost_received && !self.session.is_closed() {
+            return Err(PlatformError::Disconnected);
+        }
+        let Some(connector) = self.connector.as_mut() else {
+            return Err(PlatformError::Disconnected);
+        };
+
+        let clock = &self.clock;
+        let waiter = &mut self.backoff_waiter;
+        let outcome = match self.reconnect_loop.reconnect_from(
+            &self.session,
+            connector,
+            || clock.now(),
+            waiter,
+        ) {
+            Ok(outcome) => outcome,
+            Err(_) => {
+                self.peer_closed = true;
+                return Err(PlatformError::Disconnected);
+            }
+        };
+
+        let ReconnectOutcome {
+            session: mut new_session,
+            new_epoch,
+            ..
+        } = outcome;
+
+        let (new_caps, new_seat, new_keyboard) = match setup_session_globals(&mut new_session) {
+            Ok(setup) => setup,
+            Err(err) => {
+                self.reconnect_loop.sync_from_session(&new_session);
+                self.peer_closed = true;
+                return Err(err);
+            }
+        };
+        self.reconnect_loop.sync_from_session(&new_session);
+
+        // Preserve both currently live surfaces AND any still-undelivered
+        // `SurfaceLost` handles from an earlier mid-round reconnect so a second
+        // crash before `wait()` never drops `SurfaceLost`.
+        let mut lost_to_deliver: BTreeSet<SurfaceId> = self.surfaces.keys().copied().collect();
+        for queued in &self.queue {
+            if let Origin::SurfaceLost(sid) = queued.origin {
+                lost_to_deliver.insert(sid);
+            }
+        }
+
+        // Dropping the previous `ClientSession` immediately unmaps all prior-epoch
+        // client shared-memory buffer mappings.
+        self.session = new_session;
+        self.caps = new_caps;
+        self.seat = new_seat;
+        self.keyboard = new_keyboard;
+        self.surfaces.clear();
+        self.surface_by_obj.clear();
+        self.surface_by_view.clear();
+        self.surface_by_buffer.clear();
+        self.surface_by_credit.clear();
+        self.surface_by_feedback.clear();
+        self.retired_buffers.clear();
+        self.queue.clear();
+        #[cfg(feature = "test-hooks")]
+        {
+            self.injected = 0;
+        }
+        self.session_lost_received = false;
+        self.peer_closed = false;
+
+        for sid in lost_to_deliver {
+            self.lost_surfaces.insert(sid);
+            self.queue.push_back(Queued {
+                event: PlatformEvent::SurfaceLost {
+                    surface: sid,
+                    new_epoch,
+                },
+                origin: Origin::SurfaceLost(sid),
+            });
+        }
+        Ok(())
     }
 
     fn live(&self) -> Result<(), PlatformError> {
@@ -553,6 +745,10 @@ impl<T: ClientTransport> DisplayBackend<T> {
                         }
                     }
                 }
+                ClientEvent::SessionLost { .. } => {
+                    self.session_lost_received = true;
+                    self.peer_closed = true;
+                }
                 ClientEvent::KeyboardOverflow => {}
                 _ => {}
             }
@@ -625,7 +821,10 @@ impl<T: ClientTransport> DisplayBackend<T> {
             self.queue.retain(|queued| match queued.origin {
                 #[cfg(feature = "test-hooks")]
                 Origin::Injected => true,
-                Origin::Server(of) | Origin::Release(of) | Origin::Frame(of) => of != s,
+                Origin::Server(of)
+                | Origin::Release(of)
+                | Origin::Frame(of)
+                | Origin::SurfaceLost(of) => of != s,
             });
         }
     }
@@ -634,12 +833,23 @@ impl<T: ClientTransport> DisplayBackend<T> {
         match self.session.drain_events() {
             Ok(_) => {
                 self.translate_session_events();
-                Ok(())
+                if self.session_lost_received
+                    || (self.session.is_closed() && self.connector.is_some())
+                {
+                    self.peer_closed = true;
+                    Err(PlatformError::Disconnected)
+                } else {
+                    Ok(())
+                }
             }
             Err(err) => {
                 self.translate_session_events();
                 let mapped = self.handle_session_err(err);
-                if !self.queue.is_empty() && mapped == PlatformError::Disconnected {
+                if self.connector.is_none()
+                    && !self.queue.is_empty()
+                    && mapped == PlatformError::Disconnected
+                    && !self.session_lost_received
+                {
                     Ok(())
                 } else {
                     Err(mapped)
@@ -659,7 +869,7 @@ impl<T: ClientTransport> DisplayBackend<T> {
                 Origin::Injected => {
                     self.injected = self.injected.saturating_sub(1);
                 }
-                Origin::Server(_) => {}
+                Origin::Server(_) | Origin::SurfaceLost(_) => {}
                 Origin::Frame(sid) => {
                     if let Some(surface) = self.surfaces.get_mut(&sid) {
                         surface.frame_pending_in_queue = false;
@@ -677,6 +887,38 @@ impl<T: ClientTransport> DisplayBackend<T> {
         }
         returned
     }
+}
+
+fn setup_session_globals<T: ClientTransport>(
+    session: &mut ClientSession<T>,
+) -> Result<(PlatformCaps, Option<ObjectId>, Option<ObjectId>), PlatformError> {
+    let welcome = session.welcome().clone();
+    let output = kosmo_platform::PixelSize::new(welcome.output_width, welcome.output_height)
+        .ok_or(PlatformError::Backend)?;
+    let formats: Vec<PixelFormat> = CANONICAL_FORMATS
+        .into_iter()
+        .filter(|fmt| welcome.formats.contains(*fmt))
+        .collect();
+    let caps = PlatformCaps::new(formats, output);
+
+    let seat_req_ver = if welcome.session_version >= 2 { 2 } else { 1 };
+    let (seat, keyboard) = if welcome
+        .interfaces
+        .as_slice()
+        .iter()
+        .any(|offer| offer.interface == InterfaceId::Seat)
+    {
+        let seat_id = session
+            .bind_global(InterfaceId::Seat, seat_req_ver, None)
+            .map_err(map_client_error)?;
+        let kb_id = session
+            .get_keyboard(seat_id, None)
+            .map_err(map_client_error)?;
+        (Some(seat_id), Some(kb_id))
+    } else {
+        (None, None)
+    };
+    Ok((caps, seat, keyboard))
 }
 
 fn map_client_error(err: ClientError) -> PlatformError {
@@ -760,6 +1002,7 @@ impl<T: ClientTransport> Platform for DisplayBackend<T> {
         }
 
         self.surfaces.clear();
+        self.lost_surfaces.clear();
         self.surface_by_obj.clear();
         self.surface_by_view.clear();
         self.surface_by_buffer.clear();
@@ -767,10 +1010,12 @@ impl<T: ClientTransport> Platform for DisplayBackend<T> {
         self.surface_by_feedback.clear();
         self.retired_buffers.clear();
         self.queue.clear();
+        self.connector = None;
         #[cfg(feature = "test-hooks")]
         {
             self.injected = 0;
         }
+        self.session_lost_received = false;
         self.shut_down = true;
         Ok(())
     }
@@ -789,7 +1034,15 @@ impl<T: ClientTransport> EventSource for DisplayBackend<T> {
         self.fault(FaultPort::Wait)?;
 
         if !self.peer_closed {
-            self.drain_wire_nonblocking()?;
+            if let Err(err) = self.drain_wire_nonblocking() {
+                if err == PlatformError::Disconnected && self.connector.is_some() {
+                    self.reconnect()?;
+                } else {
+                    return Err(err);
+                }
+            }
+        } else if self.connector.is_some() && self.queue.is_empty() {
+            self.reconnect()?;
         }
 
         if !self.queue.is_empty() {
@@ -807,6 +1060,14 @@ impl<T: ClientTransport> EventSource for DisplayBackend<T> {
                 Err(err) => {
                     self.translate_session_events();
                     let mapped = self.handle_session_err(err);
+                    if mapped == PlatformError::Disconnected && self.connector.is_some() {
+                        self.reconnect()?;
+                        if !self.queue.is_empty() {
+                            let _ = self.pop_queued_into(out);
+                            return Ok(WaitEnd::Events);
+                        }
+                        continue;
+                    }
                     if !self.queue.is_empty() && mapped == PlatformError::Disconnected {
                         let _ = self.pop_queued_into(out);
                         return Ok(WaitEnd::Events);
@@ -815,6 +1076,17 @@ impl<T: ClientTransport> EventSource for DisplayBackend<T> {
                 }
             };
             self.translate_session_events();
+            if self.session_lost_received {
+                if self.connector.is_some() {
+                    self.reconnect()?;
+                    if !self.queue.is_empty() {
+                        let _ = self.pop_queued_into(out);
+                        return Ok(WaitEnd::Events);
+                    }
+                    continue;
+                }
+                return Err(PlatformError::Disconnected);
+            }
             if !self.queue.is_empty() {
                 let _ = self.pop_queued_into(out);
                 return Ok(WaitEnd::Events);
@@ -877,24 +1149,19 @@ impl<T: ClientTransport> SurfacePort for DisplayBackend<T> {
             .checked_add(1)
             .ok_or(PlatformError::Exhausted)?;
 
-        let buffer_obj = self
-            .session
-            .create_buffer(desc, None)
-            .map_err(|err| self.handle_session_err(err))?;
-        let surface_obj = match self.session.create_surface(None) {
-            Ok(id) => id,
-            Err(err) => {
-                let _ = self.session.destroy_buffer(buffer_obj);
-                return Err(self.handle_session_err(err));
+        let (buffer_obj, surface_obj, view_obj) = match self.create_surface_objects(desc) {
+            Ok(objs) => objs,
+            Err(PlatformError::Disconnected) if self.connector.is_some() => {
+                self.reconnect()?;
+                if !self.caps.accepts(req.format) {
+                    return Err(PlatformError::Unsupported);
+                }
+                if self.surfaces.len() >= MAX_SURFACES {
+                    return Err(PlatformError::Exhausted);
+                }
+                self.create_surface_objects(desc)?
             }
-        };
-        let view_obj = match self.session.create_app_view(surface_obj, None) {
-            Ok(id) => id,
-            Err(err) => {
-                let _ = self.session.destroy_surface(surface_obj);
-                let _ = self.session.destroy_buffer(buffer_obj);
-                return Err(self.handle_session_err(err));
-            }
+            Err(err) => return Err(err),
         };
 
         let id = SurfaceId::new(self.next_surface);
@@ -934,11 +1201,27 @@ impl<T: ClientTransport> SurfacePort for DisplayBackend<T> {
         self.live()?;
         #[cfg(feature = "test-hooks")]
         self.fault(FaultPort::DestroySurface)?;
+        // A surface lost across a server reconnect has already been invalidated on
+        // the new epoch; reclaim its local handle without emitting any wire request.
+        if self.lost_surfaces.remove(&s) {
+            self.queue
+                .retain(|q| !matches!(q.origin, Origin::SurfaceLost(of) if of == s));
+            return Ok(());
+        }
         if !self.surfaces.contains_key(&s) {
             return Err(PlatformError::StaleHandle);
         }
 
-        self.drain_wire_nonblocking()?;
+        if let Err(err) = self.drain_wire_nonblocking() {
+            if err == PlatformError::Disconnected && self.connector.is_some() {
+                self.reconnect()?;
+                self.lost_surfaces.remove(&s);
+                self.queue
+                    .retain(|q| !matches!(q.origin, Origin::SurfaceLost(of) if of == s));
+                return Ok(());
+            }
+            return Err(err);
+        }
         self.live()?;
 
         let (view_obj, surface_obj, buffer_obj, credit_obj, view_destroyed, surface_destroyed) = {
@@ -954,9 +1237,17 @@ impl<T: ClientTransport> SurfacePort for DisplayBackend<T> {
         };
 
         if let Some(credit) = credit_obj {
-            self.session
-                .destroy_frame_credit(credit)
-                .map_err(|err| self.handle_session_err(err))?;
+            if let Err(err) = self.session.destroy_frame_credit(credit) {
+                let mapped = self.handle_session_err(err);
+                if mapped == PlatformError::Disconnected && self.connector.is_some() {
+                    self.reconnect()?;
+                    self.lost_surfaces.remove(&s);
+                    self.queue
+                        .retain(|q| !matches!(q.origin, Origin::SurfaceLost(of) if of == s));
+                    return Ok(());
+                }
+                return Err(mapped);
+            }
             self.surface_by_credit.remove(&credit);
             if let Some(surface) = self.surfaces.get_mut(&s) {
                 surface.frame_credit_obj = None;
@@ -964,17 +1255,33 @@ impl<T: ClientTransport> SurfacePort for DisplayBackend<T> {
         }
 
         if !view_destroyed {
-            self.session
-                .destroy_app_view(view_obj)
-                .map_err(|err| self.handle_session_err(err))?;
+            if let Err(err) = self.session.destroy_app_view(view_obj) {
+                let mapped = self.handle_session_err(err);
+                if mapped == PlatformError::Disconnected && self.connector.is_some() {
+                    self.reconnect()?;
+                    self.lost_surfaces.remove(&s);
+                    self.queue
+                        .retain(|q| !matches!(q.origin, Origin::SurfaceLost(of) if of == s));
+                    return Ok(());
+                }
+                return Err(mapped);
+            }
             if let Some(surface) = self.surfaces.get_mut(&s) {
                 surface.view_destroyed = true;
             }
         }
         if !surface_destroyed {
-            self.session
-                .destroy_surface(surface_obj)
-                .map_err(|err| self.handle_session_err(err))?;
+            if let Err(err) = self.session.destroy_surface(surface_obj) {
+                let mapped = self.handle_session_err(err);
+                if mapped == PlatformError::Disconnected && self.connector.is_some() {
+                    self.reconnect()?;
+                    self.lost_surfaces.remove(&s);
+                    self.queue
+                        .retain(|q| !matches!(q.origin, Origin::SurfaceLost(of) if of == s));
+                    return Ok(());
+                }
+                return Err(mapped);
+            }
             if let Some(surface) = self.surfaces.get_mut(&s) {
                 surface.surface_destroyed = true;
             }
@@ -992,6 +1299,13 @@ impl<T: ClientTransport> SurfacePort for DisplayBackend<T> {
                 }
                 Err(err) => {
                     let mapped = self.handle_session_err(err);
+                    if mapped == PlatformError::Disconnected && self.connector.is_some() {
+                        self.reconnect()?;
+                        self.lost_surfaces.remove(&s);
+                        self.queue
+                            .retain(|q| !matches!(q.origin, Origin::SurfaceLost(of) if of == s));
+                        return Ok(());
+                    }
                     self.remove_local_surface(s);
                     return Err(mapped);
                 }
@@ -1003,11 +1317,47 @@ impl<T: ClientTransport> SurfacePort for DisplayBackend<T> {
     }
 }
 
+impl<T: ClientTransport> DisplayBackend<T> {
+    fn create_surface_objects(
+        &mut self,
+        desc: BufferDesc,
+    ) -> Result<(ObjectId, ObjectId, ObjectId), PlatformError> {
+        let buffer_obj = self
+            .session
+            .create_buffer(desc, None)
+            .map_err(|err| self.handle_session_err(err))?;
+        let surface_obj = match self.session.create_surface(None) {
+            Ok(id) => id,
+            Err(err) => {
+                let _ = self.session.destroy_buffer(buffer_obj);
+                return Err(self.handle_session_err(err));
+            }
+        };
+        let view_obj = match self.session.create_app_view(surface_obj, None) {
+            Ok(id) => id,
+            Err(err) => {
+                let _ = self.session.destroy_surface(surface_obj);
+                let _ = self.session.destroy_buffer(buffer_obj);
+                return Err(self.handle_session_err(err));
+            }
+        };
+        Ok((buffer_obj, surface_obj, view_obj))
+    }
+}
+
 impl<T: ClientTransport> Presenter for DisplayBackend<T> {
     fn buffer(&mut self, s: SurfaceId) -> Result<PixelBufferMut<'_>, PlatformError> {
         self.live()?;
         #[cfg(feature = "test-hooks")]
         self.fault(FaultPort::Buffer)?;
+        // A surface lost mid-round before the caller receives `SurfaceLost`
+        // returns `Busy`. Single-surface rounds do not call `buffer()` again
+        // in the same round after `present()` reconnects; multi-surface callers
+        // drawing another lost surface in that round receive `Busy` and exit
+        // unless handled, until the next `wait()` delivers `SurfaceLost`.
+        if self.lost_surfaces.contains(&s) {
+            return Err(PlatformError::Busy);
+        }
         let surface = self.surfaces.get(&s).ok_or(PlatformError::StaleHandle)?;
         if surface.in_flight {
             return Err(PlatformError::Busy);
@@ -1027,6 +1377,12 @@ impl<T: ClientTransport> Presenter for DisplayBackend<T> {
         self.live()?;
         #[cfg(feature = "test-hooks")]
         self.fault(FaultPort::Present)?;
+        // A surface already invalidated by a mid-round reconnect stays inert
+        // (zero wire frames) until the caller processes `SurfaceLost` and calls
+        // `destroy_surface`.
+        if self.lost_surfaces.contains(&s) {
+            return Ok(());
+        }
         let (surface_obj, buffer_obj, desc, in_flight) = {
             let surface = self.surfaces.get(&s).ok_or(PlatformError::StaleHandle)?;
             (
@@ -1067,10 +1423,17 @@ impl<T: ClientTransport> Presenter for DisplayBackend<T> {
 
         if self.session.welcome().session_version >= 2 {
             let next_seq = self.session.next_commit_seq();
-            let fb_obj = self
-                .session
-                .request_feedback(surface_obj, next_seq, None)
-                .map_err(|err| self.handle_session_err(err))?;
+            let fb_obj = match self.session.request_feedback(surface_obj, next_seq, None) {
+                Ok(id) => id,
+                Err(err) => {
+                    let mapped = self.handle_session_err(err);
+                    if mapped == PlatformError::Disconnected && self.connector.is_some() {
+                        self.reconnect()?;
+                        return Ok(());
+                    }
+                    return Err(mapped);
+                }
+            };
             self.surface_by_feedback.insert(fb_obj, (s, next_seq));
             if let Some(surface) = self.surfaces.get_mut(&s) {
                 surface.pending_feedbacks.insert(next_seq, fb_obj);
@@ -1089,7 +1452,12 @@ impl<T: ClientTransport> Presenter for DisplayBackend<T> {
                     surface.pending_feedbacks.remove(&next_seq);
                 }
                 let _ = self.session.destroy_feedback(fb_obj);
-                return Err(self.handle_session_err(err));
+                let mapped = self.handle_session_err(err);
+                if mapped == PlatformError::Disconnected && self.connector.is_some() {
+                    self.reconnect()?;
+                    return Ok(());
+                }
+                return Err(mapped);
             }
             // Mirror server per-surface credit consumption: non-input paced commits
             // consume one credit while input-traced commits bypass credit consumption.
@@ -1099,10 +1467,13 @@ impl<T: ClientTransport> Presenter for DisplayBackend<T> {
             {
                 surface.local_credits = surface.local_credits.saturating_sub(1);
             }
-        } else {
-            self.session
-                .commit(surface_obj, buffer_obj, wire_damage)
-                .map_err(|err| self.handle_session_err(err))?;
+        } else if let Err(err) = self.session.commit(surface_obj, buffer_obj, wire_damage) {
+            let mapped = self.handle_session_err(err);
+            if mapped == PlatformError::Disconnected && self.connector.is_some() {
+                self.reconnect()?;
+                return Ok(());
+            }
+            return Err(mapped);
         }
 
         if let Some(surface) = self.surfaces.get_mut(&s) {
@@ -1119,6 +1490,11 @@ impl<T: ClientTransport> Presenter for DisplayBackend<T> {
         self.live()?;
         #[cfg(feature = "test-hooks")]
         self.fault(FaultPort::RequestFrame)?;
+        // Ignore frame requests for a surface already lost in a mid-round
+        // reconnect; the queued `SurfaceLost` will rebuild it on the next wait.
+        if self.lost_surfaces.contains(&s) {
+            return Ok(());
+        }
         let (surface_obj, already_waiting, has_credit_obj) = {
             let surface = self.surfaces.get(&s).ok_or(PlatformError::StaleHandle)?;
             (
@@ -1135,14 +1511,27 @@ impl<T: ClientTransport> Presenter for DisplayBackend<T> {
         }
         // Drain any credits already sitting in the transport before deciding
         // whether local balance is positive or we must wait for the next sync.
-        self.drain_wire_nonblocking()?;
+        if let Err(err) = self.drain_wire_nonblocking() {
+            if err == PlatformError::Disconnected && self.connector.is_some() {
+                self.reconnect()?;
+                return Ok(());
+            }
+            return Err(err);
+        }
         self.live()?;
 
         if !has_credit_obj {
-            let credit = self
-                .session
-                .request_frame(surface_obj, None)
-                .map_err(|err| self.handle_session_err(err))?;
+            let credit = match self.session.request_frame(surface_obj, None) {
+                Ok(credit) => credit,
+                Err(err) => {
+                    let mapped = self.handle_session_err(err);
+                    if mapped == PlatformError::Disconnected && self.connector.is_some() {
+                        self.reconnect()?;
+                        return Ok(());
+                    }
+                    return Err(mapped);
+                }
+            };
             if let Some(surface) = self.surfaces.get_mut(&s) {
                 surface.frame_credit_obj = Some(credit);
             }
@@ -1223,6 +1612,11 @@ impl<T: ClientTransport> AccessibilitySink for DisplayBackend<T> {
         self.live()?;
         #[cfg(feature = "test-hooks")]
         self.fault(FaultPort::Update)?;
+        // Drop accessibility updates targeting a surface already lost mid-round
+        // until the caller handles `SurfaceLost` and rebuilds the surface.
+        if self.lost_surfaces.contains(&surface) {
+            return Ok(());
+        }
         let surface = self
             .surfaces
             .get_mut(&surface)

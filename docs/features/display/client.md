@@ -53,7 +53,9 @@ freeze.
   plus crate-root re-exports of the protocol types referenced in the
   `ClientSession` API (`DamageRectList`, `ObjectId`, `RawDamageRect`,
   `SHELL_MANAGER_VERSION`, `ShellLayer`, `ShellStopOutcome`, `ShellStopScope`,
-  `ShellSurfaceRole`, and `ShellViewRole`);
+  `ShellSurfaceRole`, `ShellViewRole`, and `ViolationReason`);
+- `ReconnectPolicy`, `ReconnectLoop`, `ReconnectOutcome`, and `ReconnectError`
+  in [`reconnect.rs`](../../../framework/client/src/reconnect.rs);
 - The shared conformance harness (`ConformanceRig`, `ChannelRig`,
   `HostPipeRig`, and checks `1..=10`) in
   [`conformance.rs`](../../../framework/client/src/conformance.rs).
@@ -179,8 +181,13 @@ any `ClientTransport`:
   or `Buffer.Destroy` while busy with `ClientError::BufferBusy`).
 - Automatically replies `Session.Pong` to server `Ping` events, silently drops
   keyboard focus and key events carrying a stale epoch (`epoch != welcome.epoch`),
-  forwards unknown extension opcodes to an optional extension hook, and maps
-  transport closure or server `Violation` events to closed session errors.
+  consumes `Session.Lost(epoch)` on `Session` v2+ (dropping mismatched epochs
+  and transitioning to lost/closed on `epoch == welcome.epoch` while emitting
+  `ClientEvent::SessionLost { epoch }` so callers can hand off to
+  `ReconnectLoop`), closes the session on any protocol decode error (the sole
+  exception is an `UnknownOperation` frame other than `Session.Lost`, which is
+  forwarded to the optional extension hook when installed), and maps transport
+  closure or server `Violation` events to closed session errors.
 - Supports the privileged shell extension (`WelcomeInfo::has_shell_manager`,
   `bind_shell_manager`, `create_shell_surface`, `activate_view`,
   `request_stop`, `set_shell_surface_placement`, `destroy_shell_surface`,
@@ -188,6 +195,36 @@ any `ClientTransport`:
   `wait_any_events`), routing all `ShellExtensionEvent`s to a dedicated queue
   separate from `ClientEvent` so standard application event queues and
   `kosmo-backend-display` never receive shell-extension frames.
+
+## Reconnection
+
+[`reconnect.rs`](../../../framework/client/src/reconnect.rs) implements
+reconnection after a display-server restart while keeping the six-method
+`ClientTransport` trait unchanged: callers supply a connector closure
+`FnMut() -> Result<T, TransportError>`, an injected `MonoTime` clock closure,
+and a wait callback outside the trait.
+
+- **Deterministic backoff and restart bounds:** `ReconnectPolicy` configures
+  saturating exponential backoff (`min(initial_backoff_ns << k, max_backoff_ns)`),
+  per-cycle `max_attempts`, lifetime `max_restarts`, and optional per-attempt
+  `handshake_timeout_ns`. `ReconnectPolicy::host_default()` sets
+  `max_attempts = 6`, `max_restarts = 8`, `handshake_timeout_ns = Some(2_000_000_000)`
+  (2 s per-attempt handshake deadline), and a `310 ms` total backoff schedule
+  (`10 + 20 + 40 + 80 + 160 ms`, using `host_backoff_wait` on Linux and macOS),
+  so refused connections fail cleanly to `ReconnectError::AttemptsExhausted` in
+  `<= 400 ms` while a peer that accepts and stalls without replying to
+  `Session.Hello` bounds out at `6 * 2 s + 310 ms` (~12.31 s).
+- **Strictly newer epoch and non-regressing client IDs:** `ReconnectLoop`
+  checks `RestartLimitExceeded` and `IdSpaceExhausted` before invoking the
+  connector, verifies that the restarted server's `Welcome.epoch` is strictly
+  greater than the previous epoch (rejecting `0`, equal, or regressed epochs),
+  resets `ObjectTable`, `queued_before = 0`, and `commit_seq = 1`, and advances
+  client object IDs monotonically (`min_next_id = prev_last_id + 1`) so
+  previous-epoch handles never alias new objects and fail locally with
+  `ClientError::InvalidState` without emitting wire frames.
+- **Call probe:** behind the default-off `call-probes` feature,
+  `ReconnectLoop::reconnect_from` (via internal `reconnect`) records
+  `kosmo-client::reconnect`.
 
 ## Step-mode headless server binary
 
@@ -197,7 +234,7 @@ runs `ServerRunner` over `HostServerTransport` in deterministic step mode with
 no wall clock:
 
 ```sh
-kosmo-server-headless --socket <sock> --control <ctrl> [--width <u32>] [--height <u32>] [--epoch <u64>]
+kosmo-server-headless --socket <sock> --control <ctrl> [--width <u32>] [--height <u32>] [--epoch <u64>] [--format <fmt>] [--trusted-bar <u32>] [--shell-ping-interval <u64>] [--v2]
 ```
 
 It binds `<sock>` for application clients, `<sock>.shell` for the shell
@@ -214,14 +251,24 @@ shutdown:
 | `3` | `InjectInput` | `instance: u32, time_ns: u64, body_tag: u8` (`0` followed by `usage_page: u16, usage_id: u16, state: u8` where `0` = release and `1` = press; `1` = `PacketEnd`; `2` = `Dropped`); injects into `ServerRunner` and replies `[0]` |
 | `4` | `ReadBack` | `display_idx: u32, output_id: u32`; replies `[0]` if none or `[1, width, height, stride, format_code, sha256: [u8; 32]]` |
 | `5` | `Stop` | replies `[0]` and exits cleanly with status `0`, unlinking its socket paths |
+| `6` | `QuerySession` | `peer_id: u64`; replies `[is_closed: u8, live_child_objects: u32, live_connections: u32, buffer_memory_count: u32]` |
+| `7` | `GetProbes` | no payload; replies `[0, count: u32, (len: u32, utf8_bytes)...]` with sorted recorded server probes (empty when built without `call-probes`) |
+| `8` | `PingSession` | `peer_id: u64, send: u8`; optionally sends `Session.Ping` and replies `[found: u8, sent: u8, pending_count: u32, oldest_age_ns: u64]` |
+| `9` | `SetPolicy` | `normal: u8` (`0` disconnect policy, `1` normal policy); updates trusted indicator policy, runs to idle, and replies `[0]` |
+| `10` | `ReadBackStrip` | `display_idx: u32, output_id: u32, rows: u32`; replies `[0]` if none or `[1, width, height, stride, format_code, sha256: [u8; 32]]` for the top `rows` strip |
+| `11` | `EmitLost` | `epoch: u64`; calls `ServerRunner::broadcast_session_lost(Epoch::new(epoch))`, flushes outbound frames, and replies `[0, notified_count: u32]` |
 
 Cross-process integration tests in
 [`framework/client/tests/d2_headless_server.rs`](../../../framework/client/tests/d2_headless_server.rs)
 verify handshake/bind/`Ping`-`Pong`, SHM buffer creation and `Configure`,
 committed pixels matching `ReadBack` SHA-256 `PixelDigest` and `Buffer.Released`,
-busy-buffer rejection, `InjectInput` focus/key `Stamp` delivery, clean teardown,
-server disconnect error handling, and stale-epoch event dropping. Cross-process
-shell-extension tests in
+busy-buffer rejection, `InjectInput` focus/key `Stamp` delivery (including
+coalesced `Keyboard.Leave` and concurrent `ClientAck` regression checks), clean
+teardown, server disconnect error handling, stale-epoch event dropping,
+cross-process `CMD_EMIT_LOST` broadcast and reconnect recovery (`hr01`),
+handshake-flap backoff recovery (`hr02`), and privileged `.shell` socket
+reconnect re-authentication with non-privileged application `PermissionDenied`
+denial (`hr03`). Cross-process shell-extension tests in
 [`framework/client/tests/d3_shell_extension.rs`](../../../framework/client/tests/d3_shell_extension.rs)
 verify unprivileged `Bind(0x0100)` rejection, singleton shell role enforcement,
 `ShellSurface` placement and commits, `ActivateView` focus switching,
@@ -231,5 +278,5 @@ verify unprivileged `Bind(0x0100)` rejection, singleton shell role enforcement,
 ## Limits
 
 - Host transport is a development-host boundary (Linux and macOS) and not the
-  target device's security boundary; reconnection after a display server restart
-  and a C ABI binding for `kosmo-client` remain `planned`.
+  target device's security boundary; device-side supervisor restart integration
+  lives in krepi, and a C ABI binding for `kosmo-client` remains `planned`.

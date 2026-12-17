@@ -1697,4 +1697,177 @@ mod tests {
         assert!(shell.state().notifications().is_empty());
         assert_eq!(shell.state().focus_gen(), 1);
     }
+
+    #[test]
+    fn shell_client_reconnect_preserves_state_bar_y_and_advances_ids() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use std::sync::{Arc, Mutex};
+
+        use kosmo_client::{ReconnectPolicy, TransportError};
+        use kosmo_sdk::kosmo_types::Epoch;
+
+        type PlacementLog = Arc<Mutex<Vec<(u32, u32, u32, u32, u32)>>>;
+
+        fn mock_shell_for_epoch(
+            width: u32,
+            height: u32,
+            epoch: u64,
+            include_shell_manager: bool,
+        ) -> (ChannelTransport, ChannelServerEnd, PlacementLog) {
+            let placements = Arc::new(Mutex::new(Vec::new()));
+            let placements_hook = Arc::clone(&placements);
+            let (mut transport, server) = ChannelTransport::new_pair(|| MonoTime::from_nanos(0));
+            transport.set_step_hook(move |srv| {
+                let mut buf = [0_u8; 512];
+                while srv.take_queued(&mut buf).is_some() {}
+                while let Some((len, mem)) = srv.take_call(&mut buf) {
+                    if let Some(m) = mem {
+                        srv.drop_memory(m);
+                    }
+                    let object = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]);
+                    let opcode = u16::from_le_bytes([buf[4], buf[5]]);
+                    if object == 1 && opcode == 0 && len >= 8 {
+                        let mut frame = welcome_frame(width, height, include_shell_manager);
+                        frame[8..16].copy_from_slice(&epoch.to_le_bytes());
+                        let _ = srv.reply(&frame);
+                    } else {
+                        // ShellSurface.SetPlacement (v1 Call, opcode 0, 36-byte frame):
+                        // header(8) + queued_before(8) + layer(4) + x(4) + y(4) + w(4) + h(4).
+                        if object != 1 && opcode == 0 && len == 36 {
+                            let layer = u32::from(buf[16]);
+                            let x = u32::from_le_bytes(buf[20..24].try_into().unwrap());
+                            let y = u32::from_le_bytes(buf[24..28].try_into().unwrap());
+                            let w = u32::from_le_bytes(buf[28..32].try_into().unwrap());
+                            let h = u32::from_le_bytes(buf[32..36].try_into().unwrap());
+                            placements_hook.lock().unwrap().push((layer, x, y, w, h));
+                        }
+                        let _ = srv.reply(&reply_ok_frame());
+                    }
+                }
+            });
+            (transport, server, placements)
+        }
+
+        let (t1, mut s1, log1) = mock_shell_for_epoch(480, 200, 1, true);
+        let mut shell = ShellClient::connect_with_top_offset(t1, 24, None).expect("connect e1");
+        assert_eq!(shell.bar_y(), 24);
+        assert_eq!(shell.live_buffer_count(), 2);
+        shell.register_launch("calc-1");
+        let old_mgr = shell.manager();
+        let _ = s1.post(&view_appeared_frame(old_mgr, 2, 2, 1));
+        let _ = s1.post(&active_view_changed_frame(old_mgr, 2, 2, 7));
+        assert_eq!(shell.poll_events().expect("poll e1 view events"), 2);
+        assert_eq!(
+            shell.state().apps().get("calc-1").map(|e| e.state),
+            Some(AppLifecycleState::Running)
+        );
+        assert_eq!(
+            shell.state().apps().get("calc-1").and_then(|e| e.view_id),
+            Some(2)
+        );
+        assert_eq!(shell.state().active_view(), Some(2));
+        assert_eq!(shell.state().focus_gen(), 7);
+        let _ = shell.apply_status_update(StatusAreaUpdate::Clock(
+            ClockDisplay::from_hm(9, 45).expect("09:45"),
+        ));
+        let _ = shell.push_notification(
+            NotificationInput::new("calc-1", "Ready", "Preserved", NoticePriority::Info),
+            MonoTime::from_nanos(100),
+        );
+        let old_surf = shell.surface();
+        let old_role = shell.shell_surface();
+        let old_next_id = shell.session().next_id();
+        assert!(
+            log1.lock()
+                .unwrap()
+                .iter()
+                .any(|&(_layer, _x, y, _w, _h)| y == 24),
+            "initial placement must record bar_y=24: {:?}",
+            *log1.lock().unwrap()
+        );
+
+        let clock = Arc::new(AtomicU64::new(1_000));
+        shell.set_reconnect_policy(ReconnectPolicy {
+            initial_backoff_ns: 10_000_000,
+            max_backoff_ns: 20_000_000,
+            max_attempts: 3,
+            max_restarts: 2,
+            handshake_timeout_ns: None,
+        });
+        let log2_holder = Arc::new(Mutex::new(None));
+        let log2_clone = Arc::clone(&log2_holder);
+        let new_epoch = shell
+            .reconnect(
+                move || {
+                    let (t2, _s2, log2) = mock_shell_for_epoch(480, 200, 2, true);
+                    *log2_clone.lock().unwrap() = Some(log2);
+                    Ok::<_, TransportError>(t2)
+                },
+                || MonoTime::from_nanos(clock.load(Ordering::Relaxed)),
+                |ns| {
+                    clock.fetch_add(ns, Ordering::Relaxed);
+                },
+                None,
+            )
+            .expect("shell reconnect epoch 2");
+
+        assert_eq!(new_epoch, Epoch::new(2));
+        assert_eq!(shell.reconnect_count(), 1);
+        assert_eq!(shell.bar_y(), 24);
+        assert_eq!(shell.live_buffer_count(), 2);
+        assert!(shell.manager().get() >= old_next_id);
+        assert!(shell.surface().get() > old_surf.get());
+        assert!(shell.shell_surface().get() > old_role.get());
+        assert_ne!(shell.manager(), old_mgr);
+        // Preserves tracked app (reset to Starting awaiting new epoch view), clock, and notice.
+        assert_eq!(
+            shell.state().apps().get("calc-1").map(|e| e.state),
+            Some(AppLifecycleState::Starting)
+        );
+        assert_eq!(
+            shell.state().apps().get("calc-1").and_then(|e| e.view_id),
+            None
+        );
+        assert_eq!(
+            shell
+                .state()
+                .apps()
+                .get("calc-1")
+                .and_then(|e| e.session_id),
+            None
+        );
+        assert_eq!(shell.state().notifications().len(), 1);
+        assert_eq!(shell.state().active_view(), None);
+        assert_eq!(shell.state().active_session(), None);
+        assert_eq!(shell.state().focus_gen(), 0);
+        let log2 = log2_holder.lock().unwrap().clone().expect("log2 captured");
+        assert!(
+            log2.lock()
+                .unwrap()
+                .iter()
+                .any(|&(_layer, _x, y, _w, _h)| y == 24),
+            "reconnected shell must restore placement at preserved bar_y=24: {:?}",
+            *log2.lock().unwrap()
+        );
+
+        // Reconnecting to a server that does not advertise ShellManager fails with
+        // ShellError::ExtensionUnavailable.
+        let err = shell
+            .reconnect(
+                move || {
+                    let (t3, _s3, _log3) = mock_shell_for_epoch(480, 200, 3, false);
+                    Ok::<_, TransportError>(t3)
+                },
+                || MonoTime::from_nanos(clock.load(Ordering::Relaxed)),
+                |ns| {
+                    clock.fetch_add(ns, Ordering::Relaxed);
+                },
+                None,
+            )
+            .expect_err("server without ShellManager must fail reconnect");
+        assert!(
+            matches!(err, ShellError::ExtensionUnavailable),
+            "expected ExtensionUnavailable, got {err:?}"
+        );
+    }
 }

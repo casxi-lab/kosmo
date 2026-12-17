@@ -78,7 +78,7 @@ cargo run --locked --manifest-path display/Cargo.toml -p kosmo-server-host -- \
 | Exit code | When |
 | --- | --- |
 | 0 | `kosmo calc` (without `--display`) wrote the calculator's view model record |
-| 1 | The job layer or backend failed, or `kosmo calc --display <path>` failed to connect or was disconnected by the display server (writes a single diagnostic line to standard error — `kosmo: display server disconnected` on server disconnect — and shuts down the job layer cleanly without panicking) |
+| 1 | The job layer or backend failed, or `kosmo calc --display <path>` failed to connect or exhausted its bounded display-server reconnect loop (writes a single diagnostic line to standard error — `kosmo: display server disconnected` on server disconnect — and shuts down the job layer cleanly without panicking) |
 | 2 | Invalid command-line arguments (writes the usage line to standard error) |
 
 These agree with [the terminal's exit code table](line-mode-terminal.md#exit-codes).
@@ -105,7 +105,24 @@ integration tests in `desktop/calc/tests/`:
 - cross-process display-stack call-relation tests
   (`display_call_relations.rs`), verifying all 12 display-stack call probes
   (10 on the server, 2 on the client) together with the 7 framework probes
-  (including `kosmo-ui::grid`) exercised by the calculator.
+  (including `kosmo-ui::grid`) exercised by the calculator;
+- cross-process server-kill and reconnect tests (`reconnect_kill.rs`), driving
+  `DisplayBackend<HostClientTransport>` across six `SIGKILL` moments against
+  `kosmo-server-headless` (idle after initial frame, mid-buffer in flight,
+  mid-typing with a held key, mid-running job and progress animation, during a
+  flapping reconnect handshake, and consecutive multi-restart across epochs 1,
+  2, and 3) to verify process survival, zero old-epoch input delivery, local
+  old-handle reclamation, intact view models and in-flight jobs, and
+  byte-identical rebuilt full frames; a seventh test in the same file drives
+  the production `run_animated` loop directly over
+  `DisplayBackend<HostClientTransport>` across a mid-job `SIGKILL` to verify
+  survival without `StaleHandle` failure, job completion on epoch 2, and clean
+  exit with `ExitReason::Disconnected` only when the epoch-2 server terminates;
+- cross-process reconnect call-relation tests (`reconnect_call_relations.rs`),
+  verifying that reconnecting the calculator across a real `SIGKILL` and
+  respawn reaches `kosmo-client::reconnect`, `kosmo-backend-display::reconnect`,
+  `kosmo-client::call`, `kosmo-backend-display::present`, and
+  `kosmo-ui::run_round`.
 
 The features `call-probes` and `test-hooks`, off by default, turn on the
 call probes and test hooks of the framework through the facade, which
@@ -540,3 +557,17 @@ subprocess startup and shutdown timeouts.
     `kosmo-ui::request_frame`). Tests: `tests/frame_clock_call_relations.rs`:
     `calculator_running_job_drives_progress_indicator_via_frame_clock_and_returns_idle`;
     in `desktop/kosmo`, `calculator::tests::calculator_display_entrypoint_drives_progress_indicator_and_returns_idle`.
+19. On `PlatformEvent::SurfaceLost`, `kosmo-ui::run`, `kosmo_calc::run_animated`,
+    and `kosmo calc --display <path>` destroy the invalidated surface locally
+    with zero wire frames, recreate the main surface on the new epoch, trigger a
+    pixel-identical full-frame redraw from the unchanged calculator view model
+    (matching the `framework/ui/tests/golden/surface-lost-rebuild.px` pixel
+    golden with zero tolerance), re-sync `CalcProgressAnimation` frame requests,
+    and re-register the transport cancel handler on reconnected transports.
+    Across six real `kosmo-server-headless` `SIGKILL` moments, the calculator
+    survives with zero old-epoch input delivery, reclaims previous-epoch client
+    SHM buffers, preserves in-flight jobs, and reaches the reconnect call probes
+    (`kosmo-client::reconnect` and `kosmo-backend-display::reconnect`). Tests:
+    `tests/reconnect_kill.rs`, `tests/reconnect_call_relations.rs`, and in
+    `framework/ui`, `shell::tests::run_rebuilds_main_surface_on_surface_lost_and_redraws_whole_frame`
+    and `tests/golden.rs` (`surface_lost_rebuild_matches_its_pixel_golden`).

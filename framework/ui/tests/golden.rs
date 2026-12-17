@@ -150,6 +150,11 @@ fn the_double_font_tier_scene_matches_its_pixel_golden() -> Checked {
 }
 
 #[test]
+fn surface_lost_rebuild_matches_its_pixel_golden() -> Checked {
+    matches_golden("surface-lost-rebuild")
+}
+
+#[test]
 #[ignore = "writes the goldens; cargo xtask golden runs it and then writes MANIFEST"]
 fn write_goldens() -> Checked {
     golden::write(golden::GOLDENS)
@@ -211,7 +216,7 @@ fn every_case_has_a_golden_of_its_name() -> Checked {
         .collect();
     names.sort();
     assert_eq!(files, names);
-    assert_eq!(names.len(), CASES.len() + 6);
+    assert_eq!(names.len(), CASES.len() + 7);
     Ok(())
 }
 

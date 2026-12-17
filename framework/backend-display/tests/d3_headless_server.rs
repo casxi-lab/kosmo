@@ -13,13 +13,16 @@ use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use kosmo_backend_display::DisplayBackend;
+use kosmo_client::{HostClientTransport, ReconnectPolicy, TransportError};
+use kosmo_platform::accesskit::{NodeId, TreeId, TreeUpdate};
 use kosmo_platform::{
-    Capabilities, Clock, EventSource, PixelSize, Platform, PlatformError, PlatformEvent, Presenter,
-    ResourceId, ResourceProvider, SurfacePort, SurfaceRequest, SurfaceRole, WaitEnd,
+    AccessibilitySink, Capabilities, Clock, EventSource, PixelSize, Platform, PlatformError,
+    PlatformEvent, Presenter, ResourceId, ResourceProvider, SurfacePort, SurfaceRequest,
+    SurfaceRole, WaitEnd,
 };
 use kosmo_testkit::pixels::PixelDigest;
 use kosmo_types::{
@@ -101,16 +104,20 @@ fn relative_path(from: &Path, to: &Path) -> Option<PathBuf> {
 fn socket_dir() -> PathBuf {
     let target_tmp = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
     let _ = std::fs::create_dir_all(&target_tmp);
-    let cwd = std::env::current_dir().ok();
+    let cwd = std::env::current_dir()
+        .ok()
+        .and_then(|p| std::fs::canonicalize(&p).ok().or(Some(p)));
 
     let shortest_for = |dir: PathBuf| -> PathBuf {
+        let resolved = std::fs::canonicalize(&dir).unwrap_or(dir);
         if let Some(ref cwd) = cwd
-            && let Some(rel) = relative_path(cwd, &dir)
-            && rel.to_str().map_or(usize::MAX, str::len) < dir.to_str().map_or(usize::MAX, str::len)
+            && let Some(rel) = relative_path(cwd, &resolved)
+            && rel.to_str().map_or(usize::MAX, str::len)
+                < resolved.to_str().map_or(usize::MAX, str::len)
         {
             return rel;
         }
-        dir
+        resolved
     };
 
     let primary = shortest_for(target_tmp);
@@ -120,7 +127,12 @@ fn socket_dir() -> PathBuf {
 
     let workspace_tmp = repo_root().join("framework").join("target").join("tmp");
     let _ = std::fs::create_dir_all(&workspace_tmp);
-    shortest_for(workspace_tmp)
+    let secondary = shortest_for(workspace_tmp);
+    if secondary.to_str().is_some_and(|s| s.len() <= 64) {
+        return secondary;
+    }
+
+    std::env::temp_dir()
 }
 
 struct ServerProcess {
@@ -133,14 +145,45 @@ struct ServerProcess {
 
 impl ServerProcess {
     fn spawn(width: u32, height: u32, epoch: u64) -> Self {
-        let seq = SOCKET_SEQ.fetch_add(1, Ordering::Relaxed);
-        let pid = std::process::id();
-        let dir = socket_dir();
-        let sock = dir.join(format!("k-db3-{pid}-{seq}.sock"));
-        let ctrl = dir.join(format!("k-db3-{pid}-{seq}.ctrl"));
-        let sock_path = sock.to_str().expect("utf8 sock path").to_owned();
+        Self::spawn_inner(width, height, epoch, false, None)
+    }
+
+    fn spawn_v2(width: u32, height: u32, epoch: u64) -> Self {
+        Self::spawn_inner(width, height, epoch, true, None)
+    }
+
+    fn spawn_on_paths_v2(
+        sock_path: String,
+        ctrl_path: String,
+        width: u32,
+        height: u32,
+        epoch: u64,
+    ) -> Self {
+        Self::spawn_inner(width, height, epoch, true, Some((sock_path, ctrl_path)))
+    }
+
+    fn spawn_inner(
+        width: u32,
+        height: u32,
+        epoch: u64,
+        v2: bool,
+        reuse_paths: Option<(String, String)>,
+    ) -> Self {
+        let (sock_path, ctrl_path) = match reuse_paths {
+            Some(paths) => paths,
+            None => {
+                let seq = SOCKET_SEQ.fetch_add(1, Ordering::Relaxed);
+                let pid = std::process::id();
+                let dir = socket_dir();
+                let sock = dir.join(format!("k-db3-{pid}-{seq}.sock"));
+                let ctrl = dir.join(format!("k-db3-{pid}-{seq}.ctrl"));
+                (
+                    sock.to_str().expect("utf8 sock path").to_owned(),
+                    ctrl.to_str().expect("utf8 ctrl path").to_owned(),
+                )
+            }
+        };
         let shell_path = format!("{sock_path}.shell");
-        let ctrl_path = ctrl.to_str().expect("utf8 ctrl path").to_owned();
 
         assert!(
             sock_path.len() < 100 && shell_path.len() < 100 && ctrl_path.len() < 100,
@@ -151,19 +194,23 @@ impl ServerProcess {
         let _ = remove_file(&ctrl_path);
 
         let bin = headless_server_bin();
-        let child = Command::new(bin)
-            .args([
-                "--socket",
-                &sock_path,
-                "--control",
-                &ctrl_path,
-                "--width",
-                &width.to_string(),
-                "--height",
-                &height.to_string(),
-                "--epoch",
-                &epoch.to_string(),
-            ])
+        let mut cmd = Command::new(bin);
+        cmd.args([
+            "--socket",
+            &sock_path,
+            "--control",
+            &ctrl_path,
+            "--width",
+            &width.to_string(),
+            "--height",
+            &height.to_string(),
+            "--epoch",
+            &epoch.to_string(),
+        ]);
+        if v2 {
+            cmd.arg("--v2");
+        }
+        let child = cmd
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -222,6 +269,19 @@ impl ServerProcess {
         let req_delta = u64::from_le_bytes(rep[1..9].try_into().unwrap());
         let evt_delta = u64::from_le_bytes(rep[9..17].try_into().unwrap());
         (req_delta, evt_delta)
+    }
+
+    fn step_until_done(&mut self, done: &AtomicBool) -> u64 {
+        let mut total = 0_u64;
+        while !done.load(Ordering::Acquire) {
+            let (reqs, evts) = self.step(0);
+            total = total.saturating_add(reqs);
+            if reqs == 0 && evts == 0 {
+                std::thread::yield_now();
+            }
+        }
+        let (tail, _) = self.step(0);
+        total.saturating_add(tail)
     }
 
     fn inject_key(
@@ -639,4 +699,542 @@ fn db03_server_disconnect_returns_disconnected_without_panic() {
         tx_killed.send(()).unwrap();
         handle.join().unwrap();
     });
+}
+
+struct DoneGuard(Arc<AtomicBool>);
+
+impl Drop for DoneGuard {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
+#[test]
+fn db04_reconnect_rebuilds_surface_pixel_identical_and_reclaims_old_handles() {
+    let mut srv1 = ServerProcess::spawn_v2(32, 24, 1);
+    let sock_path = srv1.sock_path.clone();
+    let ctrl_path = srv1.ctrl_path.clone();
+    let clock = Arc::new(AtomicU64::new(100));
+
+    let fill_pattern = |bytes: &mut [u8]| {
+        for (idx, chunk) in bytes.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let v = u8::try_from(idx % 251).unwrap_or(0);
+            chunk[0] = v;
+            chunk[1] = v.wrapping_mul(3);
+            chunk[2] = v.wrapping_mul(7);
+            chunk[3] = 0xFF;
+        }
+    };
+
+    let (mut backend, s1, last_id_e1, pre_sha) = std::thread::scope(|scope| {
+        let phase1_done = Arc::new(AtomicBool::new(false));
+        let phase1_flag = Arc::clone(&phase1_done);
+        let sock = sock_path.clone();
+        let clk = Arc::clone(&clock);
+
+        let h = scope.spawn(move || {
+            let _guard = DoneGuard(Arc::clone(&phase1_flag));
+            let t_clk = Arc::clone(&clk);
+            let transport = HostClientTransport::connect(&sock, move || {
+                MonoTime::from_nanos(t_clk.load(Ordering::Relaxed))
+            })
+            .expect("connect initial transport");
+            let sock_rc = sock.clone();
+            let clk_rc = Arc::clone(&clk);
+            let clk_wait = Arc::clone(&clk);
+            let policy = ReconnectPolicy {
+                initial_backoff_ns: 10_000_000,
+                max_backoff_ns: 20_000_000,
+                max_attempts: 4,
+                max_restarts: 2,
+                handshake_timeout_ns: Some(2_000_000_000),
+            };
+            let mut backend = DisplayBackend::from_transport_with_virtual_clock_and_reconnect(
+                transport,
+                Arc::clone(&clk),
+                BTreeMap::new(),
+                policy,
+                move || {
+                    let c = Arc::clone(&clk_rc);
+                    HostClientTransport::connect(&sock_rc, move || {
+                        MonoTime::from_nanos(c.load(Ordering::Relaxed))
+                    })
+                    .map_err(|_| TransportError::Closed)
+                },
+                move |ns| {
+                    clk_wait.fetch_add(ns, Ordering::Relaxed);
+                },
+            )
+            .expect("DisplayBackend::from_transport_with_virtual_clock_and_reconnect");
+            assert_eq!(backend.current_epoch(), Epoch::new(1));
+
+            let req = SurfaceRequest {
+                role: SurfaceRole::Main,
+                size: PixelSize::new(32, 24).unwrap(),
+                format: PixelFormat::Xrgb8888,
+            };
+            let s1 = backend.create_surface(req).expect("create s1");
+            assert_eq!(backend.live_surface_count(), 1);
+            assert_eq!(backend.live_buffer_count(), 1);
+
+            let mut evs = Vec::new();
+            while !evs
+                .iter()
+                .any(|e| matches!(e, PlatformEvent::Configure { surface, .. } if *surface == s1))
+            {
+                let _ = backend.wait(None, &mut evs).unwrap();
+            }
+
+            {
+                let buf = backend.buffer(s1).expect("buffer s1");
+                fill_pattern(buf.bytes);
+            }
+            let dmg = [DamageRect::new(0, 0, 32, 24).unwrap()];
+            backend.present(s1, &dmg).expect("present s1");
+
+            evs.clear();
+            while !evs
+                .iter()
+                .any(|e| matches!(e, PlatformEvent::Released { surface } if *surface == s1))
+            {
+                let _ = backend.wait(None, &mut evs).unwrap();
+            }
+
+            let last_id = backend.session().next_id();
+            phase1_flag.store(true, Ordering::Release);
+            (backend, s1, last_id)
+        });
+
+        srv1.step_until_done(&phase1_done);
+        let (backend, s1, last_id) = h.join().unwrap();
+        let rb1 = srv1.read_back(0, 0).expect("epoch-1 read_back");
+        // Enqueue an unconsumed epoch-1 KeyboardKey onto the client socket right
+        // before killing srv1 so reconnect() must clear stale queued events.
+        srv1.inject_key(0, 5_000_000, KEY_A_PAGE, KEY_A_USAGE, true);
+        srv1.inject_packet_end(0, 5_000_000);
+        let (_, emitted_evts) = srv1.step(0);
+        assert!(
+            emitted_evts >= 1,
+            "server must emit an epoch-1 key event before kill"
+        );
+        (backend, s1, last_id, rb1.4)
+    });
+
+    // Kill epoch-1 server abruptly and respawn epoch-2 server on the same socket path.
+    srv1.kill_now();
+    let mut srv2 = ServerProcess::spawn_on_paths_v2(sock_path, ctrl_path, 32, 24, 2);
+
+    let post_sha = std::thread::scope(|scope| {
+        let phase2_done = Arc::new(AtomicBool::new(false));
+        let phase2_flag = Arc::clone(&phase2_done);
+
+        let h = scope.spawn(move || {
+            let _guard = DoneGuard(Arc::clone(&phase2_flag));
+            let mut evs = Vec::new();
+            let wait_end = backend
+                .wait(None, &mut evs)
+                .expect("wait triggers reconnect");
+            assert_eq!(wait_end, WaitEnd::Events);
+            assert_eq!(
+                evs,
+                vec![PlatformEvent::SurfaceLost {
+                    surface: s1,
+                    new_epoch: Epoch::new(2),
+                }],
+                "reconnect must clear stale epoch-1 queued events and emit exactly [SurfaceLost(s1, Epoch(2))]"
+            );
+            assert_eq!(backend.current_epoch(), Epoch::new(2));
+            assert_eq!(backend.reconnect_count(), 1);
+            assert_eq!(
+                backend.live_surface_count(),
+                0,
+                "lost surface slot must be cleared"
+            );
+            assert_eq!(
+                backend.live_buffer_count(),
+                0,
+                "new epoch-2 session starts with zero client SHM buffers (old session dropped on reconnect)"
+            );
+            assert_eq!(backend.retired_buffer_count(), 0);
+            assert!(
+                backend.session().next_id() >= last_id_e1,
+                "client next_id must never regress across epochs"
+            );
+
+            // Reclaiming lost surface s1 must emit zero wire frames on epoch 2,
+            // and a second destroy must return StaleHandle.
+            let msgs_before = backend.session().transport().messages_sent();
+            assert_eq!(backend.destroy_surface(s1), Ok(()));
+            assert_eq!(
+                backend.session().transport().messages_sent(),
+                msgs_before,
+                "destroy_surface on lost handle must not emit wire frames on new epoch"
+            );
+            assert_eq!(backend.destroy_surface(s1), Err(PlatformError::StaleHandle));
+            assert!(matches!(
+                backend.buffer(s1),
+                Err(PlatformError::StaleHandle)
+            ));
+
+            // Rebuild s2 on epoch 2 and redraw identical pixels.
+            let req = SurfaceRequest {
+                role: SurfaceRole::Main,
+                size: PixelSize::new(32, 24).unwrap(),
+                format: PixelFormat::Xrgb8888,
+            };
+            let s2 = backend.create_surface(req).expect("create s2 on epoch 2");
+            assert_ne!(s2, s1);
+            assert_eq!(backend.live_surface_count(), 1);
+            assert_eq!(backend.live_buffer_count(), 1);
+
+            evs.clear();
+            while !evs
+                .iter()
+                .any(|e| matches!(e, PlatformEvent::Configure { surface, .. } if *surface == s2))
+            {
+                let _ = backend.wait(None, &mut evs).unwrap();
+            }
+
+            {
+                let buf = backend.buffer(s2).expect("buffer s2");
+                fill_pattern(buf.bytes);
+            }
+            let dmg = [DamageRect::new(0, 0, 32, 24).unwrap()];
+            backend.present(s2, &dmg).expect("present s2");
+
+            evs.clear();
+            while !evs
+                .iter()
+                .any(|e| matches!(e, PlatformEvent::Released { surface } if *surface == s2))
+            {
+                let _ = backend.wait(None, &mut evs).unwrap();
+            }
+
+            phase2_flag.store(true, Ordering::Release);
+            (backend, s2)
+        });
+
+        srv2.step_until_done(&phase2_done);
+        let (mut backend, s2) = h.join().unwrap();
+        let rb2 = srv2.read_back(0, 0).expect("epoch-2 read_back");
+
+        let cleanup_done = Arc::new(AtomicBool::new(false));
+        let cleanup_flag = Arc::clone(&cleanup_done);
+        let hc = scope.spawn(move || {
+            let _guard = DoneGuard(Arc::clone(&cleanup_flag));
+            backend.destroy_surface(s2).expect("destroy s2");
+            backend.shutdown().expect("shutdown backend");
+            assert_eq!(
+                backend.reconnect(),
+                Err(PlatformError::Disconnected),
+                "reconnect after shutdown must return Disconnected"
+            );
+            cleanup_flag.store(true, Ordering::Release);
+        });
+        srv2.step_until_done(&cleanup_done);
+        hc.join().unwrap();
+        rb2.4
+    });
+
+    assert_eq!(
+        pre_sha, post_sha,
+        "rebuilt frame pixels after DisplayBackend reconnect must equal pre-restart pixels byte-for-byte"
+    );
+    assert!(srv2.stop().success());
+}
+
+#[test]
+fn db05_reconnect_without_connector_returns_disconnected_not_unsupported() {
+    let mut srv = ServerProcess::spawn_v2(16, 16, 1);
+    let sock = srv.sock_path.clone();
+
+    std::thread::scope(|scope| {
+        let done = Arc::new(AtomicBool::new(false));
+        let done_flag = Arc::clone(&done);
+
+        let h = scope.spawn(move || {
+            let _guard = DoneGuard(Arc::clone(&done_flag));
+            let transport = HostClientTransport::connect(&sock, || MonoTime::from_nanos(10))
+                .expect("connect transport");
+            let mut backend = DisplayBackend::from_transport(
+                transport,
+                || MonoTime::from_nanos(10),
+                BTreeMap::new(),
+            )
+            .expect("from_transport");
+            assert_eq!(
+                backend.reconnect(),
+                Err(PlatformError::Disconnected),
+                "from_transport without reconnect factory must return Disconnected (not Unsupported)"
+            );
+            // Calling reconnect() without a connector must NOT poison a live session.
+            let s1 = backend
+                .create_surface(SurfaceRequest {
+                    role: SurfaceRole::Main,
+                    size: PixelSize::new(16, 16).unwrap(),
+                    format: PixelFormat::Xrgb8888,
+                })
+                .expect("live session remains usable after unconfigured reconnect()");
+            backend.destroy_surface(s1).expect("destroy s1 cleanly");
+            let msgs_before_shutdown = backend.session().transport().messages_sent();
+            assert_eq!(backend.shutdown(), Ok(()));
+            assert!(
+                backend.session().transport().messages_sent() > msgs_before_shutdown,
+                "shutdown must still perform orderly wire teardown on healthy session"
+            );
+            assert_eq!(backend.reconnect(), Err(PlatformError::Disconnected));
+
+            // Calling reconnect() on a genuinely healthy live session WITH a
+            // reconnect factory must also return Disconnected without invoking
+            // the connector or poisoning the live session.
+            let clk = Arc::new(AtomicU64::new(10));
+            let t_clk = Arc::clone(&clk);
+            let transport2 = HostClientTransport::connect(&sock, move || {
+                MonoTime::from_nanos(t_clk.load(Ordering::Relaxed))
+            })
+            .expect("connect transport 2");
+            let connector_calls = Arc::new(AtomicU64::new(0));
+            let calls_clone = Arc::clone(&connector_calls);
+            let sock2 = sock.clone();
+            let clk_rc = Arc::clone(&clk);
+            let clk_w = Arc::clone(&clk);
+            let mut backend2 = DisplayBackend::from_transport_with_virtual_clock_and_reconnect(
+                transport2,
+                Arc::clone(&clk),
+                BTreeMap::new(),
+                ReconnectPolicy::host_default(),
+                move || {
+                    calls_clone.fetch_add(1, Ordering::Relaxed);
+                    let c = Arc::clone(&clk_rc);
+                    HostClientTransport::connect(&sock2, move || {
+                        MonoTime::from_nanos(c.load(Ordering::Relaxed))
+                    })
+                    .map_err(|_| TransportError::Closed)
+                },
+                move |ns| {
+                    clk_w.fetch_add(ns, Ordering::Relaxed);
+                },
+            )
+            .expect("from_transport_with_virtual_clock_and_reconnect");
+            assert_eq!(
+                backend2.reconnect(),
+                Err(PlatformError::Disconnected),
+                "explicit reconnect() on healthy live session must return Disconnected"
+            );
+            assert_eq!(
+                connector_calls.load(Ordering::Relaxed),
+                0,
+                "explicit reconnect() on healthy live session must not open spurious connections"
+            );
+            let s2 = backend2
+                .create_surface(SurfaceRequest {
+                    role: SurfaceRole::Main,
+                    size: PixelSize::new(16, 16).unwrap(),
+                    format: PixelFormat::Xrgb8888,
+                })
+                .expect("healthy session remains usable after no-op reconnect()");
+            backend2.destroy_surface(s2).expect("destroy s2 cleanly");
+            assert_eq!(backend2.shutdown(), Ok(()));
+            done_flag.store(true, Ordering::Release);
+        });
+
+        srv.step_until_done(&done);
+        h.join().unwrap();
+    });
+
+    assert!(srv.stop().success());
+}
+
+#[test]
+fn db06_mid_round_present_reconnect_inert_handles_double_reconnect_and_create_retry() {
+    let mut srv1 = ServerProcess::spawn_v2(32, 24, 1);
+    let sock_path = srv1.sock_path.clone();
+    let ctrl_path = srv1.ctrl_path.clone();
+    let clock = Arc::new(AtomicU64::new(100));
+    let req = SurfaceRequest {
+        role: SurfaceRole::Main,
+        size: PixelSize::new(32, 24).unwrap(),
+        format: PixelFormat::Xrgb8888,
+    };
+    let dmg = [DamageRect::new(0, 0, 32, 24).unwrap()];
+
+    // Phase 1: connect on epoch 1, create s1, bind FrameCredit via request_frame,
+    // and write pixels into s1's SHM buffer (just before present()).
+    let (mut backend, s1) = std::thread::scope(|scope| {
+        let done = Arc::new(AtomicBool::new(false));
+        let done_f = Arc::clone(&done);
+        let sock = sock_path.clone();
+        let clk = Arc::clone(&clock);
+        let h = scope.spawn(move || {
+            let _guard = DoneGuard(Arc::clone(&done_f));
+            let t_clk = Arc::clone(&clk);
+            let transport = HostClientTransport::connect(&sock, move || {
+                MonoTime::from_nanos(t_clk.load(Ordering::Relaxed))
+            })
+            .expect("connect epoch 1");
+            let sock_rc = sock.clone();
+            let clk_rc = Arc::clone(&clk);
+            let clk_w = Arc::clone(&clk);
+            let policy = ReconnectPolicy {
+                initial_backoff_ns: 10_000_000,
+                max_backoff_ns: 20_000_000,
+                max_attempts: 4,
+                max_restarts: 6,
+                handshake_timeout_ns: Some(2_000_000_000),
+            };
+            let mut backend = DisplayBackend::from_transport_with_virtual_clock_and_reconnect(
+                transport,
+                Arc::clone(&clk),
+                BTreeMap::new(),
+                policy,
+                move || {
+                    let c = Arc::clone(&clk_rc);
+                    HostClientTransport::connect(&sock_rc, move || {
+                        MonoTime::from_nanos(c.load(Ordering::Relaxed))
+                    })
+                    .map_err(|_| TransportError::Closed)
+                },
+                move |ns| {
+                    clk_w.fetch_add(ns, Ordering::Relaxed);
+                },
+            )
+            .expect("backend connect");
+            let s1 = backend.create_surface(req).expect("create s1");
+            let mut evs = Vec::new();
+            while !evs
+                .iter()
+                .any(|e| matches!(e, PlatformEvent::Configure { surface, .. } if *surface == s1))
+            {
+                let _ = backend.wait(None, &mut evs).unwrap();
+            }
+            backend.request_frame(s1).expect("bind FrameCredit on s1");
+            backend.buffer(s1).expect("buffer s1").bytes.fill(0x55);
+            done_f.store(true, Ordering::Release);
+            (backend, s1)
+        });
+        srv1.step_until_done(&done);
+        h.join().unwrap()
+    });
+
+    // Kill epoch-1 server mid-round (after buffer(), right before present()) and respawn epoch 2.
+    srv1.kill_now();
+    let mut srv2 =
+        ServerProcess::spawn_on_paths_v2(sock_path.clone(), ctrl_path.clone(), 32, 24, 2);
+
+    // Phase 2: present(s1) triggers mid-round reconnect -> Ok(()), and the rest
+    // of the round treating s1 as inert emits zero wire frames until wait().
+    let mut backend = std::thread::scope(|scope| {
+        let done = Arc::new(AtomicBool::new(false));
+        let done_f = Arc::clone(&done);
+        let h = scope.spawn(move || {
+            let _guard = DoneGuard(Arc::clone(&done_f));
+            assert_eq!(
+                backend.present(s1, &dmg),
+                Ok(()),
+                "mid-round present() after server kill must reconnect and return Ok(())"
+            );
+            assert_eq!(backend.current_epoch(), Epoch::new(2));
+            assert_eq!(backend.reconnect_count(), 1);
+
+            let msgs_before = backend.session().transport().messages_sent();
+            assert_eq!(backend.request_frame(s1), Ok(()));
+            assert_eq!(backend.present(s1, &dmg), Ok(()));
+            assert_eq!(
+                backend.update(
+                    s1,
+                    TreeUpdate {
+                        nodes: Vec::new(),
+                        tree: None,
+                        tree_id: TreeId::ROOT,
+                        focus: NodeId(0),
+                    },
+                ),
+                Ok(())
+            );
+            assert_eq!(backend.buffer(s1).err(), Some(PlatformError::Busy));
+            assert_eq!(
+                backend.session().transport().messages_sent(),
+                msgs_before,
+                "inert lost surface handle must emit zero wire frames before destroy_surface"
+            );
+            done_f.store(true, Ordering::Release);
+            backend
+        });
+        srv2.step_until_done(&done);
+        h.join().unwrap()
+    });
+
+    // Phase 3: kill epoch-2 server BEFORE calling wait() and respawn epoch 3.
+    // A consecutive reconnect must preserve the undelivered SurfaceLost(s1) with new_epoch = 3.
+    srv2.kill_now();
+    let mut srv3 =
+        ServerProcess::spawn_on_paths_v2(sock_path.clone(), ctrl_path.clone(), 32, 24, 3);
+
+    let mut backend = std::thread::scope(|scope| {
+        let done = Arc::new(AtomicBool::new(false));
+        let done_f = Arc::clone(&done);
+        let h = scope.spawn(move || {
+            let _guard = DoneGuard(Arc::clone(&done_f));
+            let mut evs = Vec::new();
+            assert_eq!(backend.wait(None, &mut evs), Ok(WaitEnd::Events));
+            assert_eq!(
+                evs,
+                vec![PlatformEvent::SurfaceLost {
+                    surface: s1,
+                    new_epoch: Epoch::new(3),
+                }],
+                "consecutive double reconnect without wait() must preserve SurfaceLost(s1) at epoch 3"
+            );
+            assert_eq!(backend.current_epoch(), Epoch::new(3));
+            assert_eq!(backend.reconnect_count(), 2);
+            assert_eq!(backend.destroy_surface(s1), Ok(()));
+            done_f.store(true, Ordering::Release);
+            backend
+        });
+        srv3.step_until_done(&done);
+        h.join().unwrap()
+    });
+
+    // Phase 4: kill epoch-3 server right before create_surface(req) rebuild and
+    // respawn epoch 4; create_surface must reconnect and succeed cleanly on epoch 4.
+    srv3.kill_now();
+    let mut srv4 = ServerProcess::spawn_on_paths_v2(sock_path, ctrl_path, 32, 24, 4);
+
+    std::thread::scope(|scope| {
+        let done = Arc::new(AtomicBool::new(false));
+        let done_f = Arc::clone(&done);
+        let h = scope.spawn(move || {
+            let _guard = DoneGuard(Arc::clone(&done_f));
+            let s2 = backend
+                .create_surface(req)
+                .expect("create_surface must reconnect on disconnect and rebuild on epoch 4");
+            assert_ne!(s2, s1);
+            assert_eq!(backend.current_epoch(), Epoch::new(4));
+            assert_eq!(backend.reconnect_count(), 3);
+            let mut evs = Vec::new();
+            while !evs
+                .iter()
+                .any(|e| matches!(e, PlatformEvent::Configure { surface, .. } if *surface == s2))
+            {
+                let _ = backend.wait(None, &mut evs).unwrap();
+            }
+            backend.buffer(s2).expect("buffer s2").bytes.fill(0xAA);
+            backend.present(s2, &dmg).expect("present s2 on epoch 4");
+            evs.clear();
+            while !evs
+                .iter()
+                .any(|e| matches!(e, PlatformEvent::Released { surface } if *surface == s2))
+            {
+                let _ = backend.wait(None, &mut evs).unwrap();
+            }
+            backend.destroy_surface(s2).expect("destroy s2");
+            backend.shutdown().expect("shutdown");
+            done_f.store(true, Ordering::Release);
+        });
+        srv4.step_until_done(&done);
+        h.join().unwrap();
+    });
+
+    assert!(srv4.read_back(0, 0).is_some());
+    assert!(srv4.stop().success());
 }

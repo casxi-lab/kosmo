@@ -1,0 +1,20 @@
+# Cross-process display server SIGKILL recovery for shell + 2 calculators,
+# verifying server-owned trusted strip restoration strictly before client reconnect.
+output 480x200 xrgb8888 trusted_bar=24 shell_ping_interval_ns=0
+connect_shell bar_y=24
+policy normal
+launch_calc calc-1
+type calc-1 1+2
+launch_calc calc-2
+type calc-2 3*4
+checkpoint pre_kill_epoch1
+kill_and_respawn epoch=2
+checkpoint trusted_unknown_before_clients_epoch2
+policy normal
+checkpoint trusted_normal_before_clients_epoch2
+reconnect_shell
+reconnect_calcs
+checkpoint post_reconnect_epoch2
+switch_menu calc-1
+type calc-1 +5
+checkpoint after_resume_epoch2

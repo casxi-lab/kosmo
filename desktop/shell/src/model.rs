@@ -486,6 +486,26 @@ impl ShellState {
         }
     }
 
+    /// Resets server-assigned epoch view/session bindings after a display
+    /// server restart while preserving local shell state (tracked apps, status
+    /// area, notifications, panel mode, and surface dimensions).
+    ///
+    /// Non-exited applications transition back to [`AppLifecycleState::Starting`]
+    /// with cleared `session_id`/`view_id` so incoming `ViewAppeared` events
+    /// from the restarted server rebind cleanly in place.
+    pub fn on_server_reconnected(&mut self) {
+        for entry in self.apps.values_mut() {
+            if entry.state != AppLifecycleState::Exited {
+                entry.session_id = None;
+                entry.view_id = None;
+                entry.state = AppLifecycleState::Starting;
+            }
+        }
+        self.active_view = None;
+        self.active_session = None;
+        self.focus_gen = 0;
+    }
+
     /// Applies one [`ShellExtensionEvent`] to the shell view model, returning
     /// `true` when observable state changed.
     pub fn apply_extension_event(&mut self, event: ShellExtensionEvent) -> bool {

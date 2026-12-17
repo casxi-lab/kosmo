@@ -172,9 +172,16 @@ impl CalcProgressAnimation {
         }
         match (running, self.active) {
             (true, None) => {
-                let spec = AnimationSpec::repeating(now, PROGRESS_CYCLE_NS);
-                if let Ok(id) = shell.frame_clock_mut().start(surface, spec) {
-                    self.active = Some(id);
+                // Only start animation (and thus bind server `FrameCredit`) once
+                // `surface` has been configured; requesting a frame before the
+                // initial rebuilt `Configure` + `present` puts the surface into
+                // strict credit-paced mode with zero credits and causes the
+                // server to discard the first rebuilt commit.
+                if shell.size(surface).is_some() {
+                    let spec = AnimationSpec::repeating(now, PROGRESS_CYCLE_NS);
+                    if let Ok(id) = shell.frame_clock_mut().start(surface, spec) {
+                        self.active = Some(id);
+                    }
                 }
             }
             (false, Some(id)) => {
@@ -228,11 +235,17 @@ pub fn step_animated_round<B: JobBackend, P: Platform>(
             }
         }
     })?;
-    let after = platform.now();
-    let was_active = progress.active_id().is_some();
-    progress.sync(shell, surface, after);
-    if !was_active && progress.active_id().is_some() {
-        let _ = shell.schedule_frame_requests(platform)?;
+    if end.lost_surfaces.iter().any(|&(lost, _)| lost == surface) {
+        // `step_frame_round` already removed `surface` from `FrameClock`; drop
+        // the stale animation handle without re-registering on the lost ID.
+        progress.active = None;
+    } else {
+        let after = platform.now();
+        let was_active = progress.active_id().is_some();
+        progress.sync(shell, surface, after);
+        if !was_active && progress.active_id().is_some() {
+            let _ = shell.schedule_frame_requests(platform)?;
+        }
     }
     Ok(end)
 }
@@ -250,7 +263,7 @@ pub fn run_animated<B: JobBackend, P: Platform>(
     port: Jobs<B>,
     main: SurfaceRequest,
 ) -> ExitStatus {
-    let surface = match platform.create_surface(main) {
+    let mut surface = match platform.create_surface(main) {
         Ok(surface) => surface,
         Err(PlatformError::Disconnected) => {
             return ExitStatus::new(ExitReason::Disconnected, platform.shutdown());
@@ -267,7 +280,23 @@ pub fn run_animated<B: JobBackend, P: Platform>(
     let reason = loop {
         let deadline = shell.next_deadline();
         match step_animated_round(&mut shell, platform, surface, deadline, &mut progress) {
-            Ok(_) => {}
+            Ok(end) => {
+                if end.lost_surfaces.iter().any(|&(lost, _)| lost == surface) {
+                    shell.frame_clock_mut().remove_surface(surface);
+                    let _ = platform.destroy_surface(surface);
+                    match platform.create_surface(main) {
+                        Ok(rebuilt) => {
+                            surface = rebuilt;
+                        }
+                        Err(PlatformError::Disconnected) => {
+                            break ExitReason::Disconnected;
+                        }
+                        Err(error) => {
+                            break ExitReason::Failed(ShellError::Platform(error));
+                        }
+                    }
+                }
+            }
             Err(ShellError::Platform(PlatformError::Disconnected)) => {
                 break ExitReason::Disconnected;
             }
@@ -284,4 +313,347 @@ fn due<B: JobBackend, P: Platform>(shell: &Shell<Calculator<B>>, platform: &P) -
     shell
         .next_deadline()
         .is_some_and(|deadline| deadline <= platform.now())
+}
+
+#[cfg(test)]
+mod tests {
+    use kosmo_sdk::kosmo_jobs::controllable::{ControllableBackend, Gate, Plan, Release};
+    use kosmo_sdk::kosmo_jobs::{
+        EchoedVersions, ErrorClass, JobClock, JobLayer, OutcomeKind, RequestReport,
+    };
+    use kosmo_sdk::kosmo_platform::accesskit::TreeUpdate;
+    use kosmo_sdk::kosmo_platform::{
+        AccessibilitySink, Capabilities, ClipboardData, ClipboardPort, ClipboardSnapshot, Clock,
+        EventSource, PixelBufferMut, Platform, PlatformCaps, PlatformError, PlatformEvent,
+        Presenter, ResourceId, ResourceProvider, Stamp, SurfaceId, SurfacePort, SurfaceRequest,
+        WaitEnd,
+    };
+    use kosmo_sdk::kosmo_types::{
+        BufferDesc, DamageRect, Epoch, FocusGen, HidUsage, KeyAction, KeyEvent, KeyMeaning, ModSet,
+        MonoTime, NamedKey,
+    };
+
+    use super::*;
+
+    struct StillClock;
+
+    impl JobClock for StillClock {
+        fn now(&mut self) -> u64 {
+            0
+        }
+
+        fn fork(&self) -> Box<dyn JobClock> {
+            Box::new(StillClock)
+        }
+    }
+
+    struct SurfaceLostPlatform {
+        caps: PlatformCaps,
+        resources: BTreeMap<ResourceId, Vec<u8>>,
+        now: MonoTime,
+        desc: BufferDesc,
+        buffers: BTreeMap<SurfaceId, Vec<u8>>,
+        next_surface: u32,
+        live_surface: Option<SurfaceId>,
+        destroyed: Vec<SurfaceId>,
+        created: Vec<SurfaceId>,
+        presents: Vec<(SurfaceId, Vec<u8>)>,
+        frame_requests: Vec<SurfaceId>,
+        frame_requested_before_post_rebuild_wait: bool,
+        post_lost_old_surface_frame_request: bool,
+        saw_surface_lost: bool,
+        stage: usize,
+    }
+
+    impl Capabilities for SurfaceLostPlatform {
+        fn caps(&self) -> PlatformCaps {
+            self.caps
+        }
+    }
+
+    impl Clock for SurfaceLostPlatform {
+        fn now(&self) -> MonoTime {
+            self.now
+        }
+    }
+
+    impl ResourceProvider for SurfaceLostPlatform {
+        fn resource(&self, id: ResourceId) -> Result<&[u8], PlatformError> {
+            self.resources
+                .get(&id)
+                .map(Vec::as_slice)
+                .ok_or(PlatformError::NotFound)
+        }
+    }
+
+    impl SurfacePort for SurfaceLostPlatform {
+        fn create_surface(&mut self, _req: SurfaceRequest) -> Result<SurfaceId, PlatformError> {
+            let sid = SurfaceId::new(self.next_surface);
+            self.next_surface = self.next_surface.saturating_add(1);
+            self.live_surface = Some(sid);
+            self.buffers.insert(
+                sid,
+                vec![0; usize::try_from(self.desc.byte_len()).expect("len")],
+            );
+            self.created.push(sid);
+            Ok(sid)
+        }
+
+        fn destroy_surface(&mut self, surface: SurfaceId) -> Result<(), PlatformError> {
+            if self.buffers.remove(&surface).is_none() {
+                return Err(PlatformError::StaleHandle);
+            }
+            self.destroyed.push(surface);
+            if self.live_surface == Some(surface) {
+                self.live_surface = None;
+            }
+            Ok(())
+        }
+    }
+
+    impl Presenter for SurfaceLostPlatform {
+        fn buffer(&mut self, surface: SurfaceId) -> Result<PixelBufferMut<'_>, PlatformError> {
+            let bytes = self
+                .buffers
+                .get_mut(&surface)
+                .ok_or(PlatformError::StaleHandle)?;
+            Ok(PixelBufferMut {
+                desc: self.desc,
+                bytes,
+            })
+        }
+
+        fn present(
+            &mut self,
+            surface: SurfaceId,
+            _damage: &[DamageRect],
+        ) -> Result<(), PlatformError> {
+            let bytes = self
+                .buffers
+                .get(&surface)
+                .ok_or(PlatformError::StaleHandle)?;
+            self.presents.push((surface, bytes.clone()));
+            Ok(())
+        }
+
+        fn request_frame(&mut self, surface: SurfaceId) -> Result<(), PlatformError> {
+            if !self.buffers.contains_key(&surface) {
+                return Err(PlatformError::StaleHandle);
+            }
+            if self.saw_surface_lost && surface == SurfaceId::new(1) {
+                self.post_lost_old_surface_frame_request = true;
+                return Err(PlatformError::StaleHandle);
+            }
+            self.frame_requests.push(surface);
+            Ok(())
+        }
+    }
+
+    impl ClipboardPort for SurfaceLostPlatform {
+        fn set_clipboard(
+            &mut self,
+            _surface: SurfaceId,
+            _snapshot: ClipboardSnapshot,
+        ) -> Result<(), PlatformError> {
+            Err(PlatformError::Unsupported)
+        }
+
+        fn get_clipboard(
+            &mut self,
+            _surface: SurfaceId,
+            _wanted_type: &str,
+        ) -> Result<Option<ClipboardData>, PlatformError> {
+            Err(PlatformError::Unsupported)
+        }
+    }
+
+    impl AccessibilitySink for SurfaceLostPlatform {
+        fn update(&mut self, surface: SurfaceId, _update: TreeUpdate) -> Result<(), PlatformError> {
+            if !self.buffers.contains_key(&surface) {
+                return Err(PlatformError::StaleHandle);
+            }
+            Ok(())
+        }
+    }
+
+    impl EventSource for SurfaceLostPlatform {
+        fn wait(
+            &mut self,
+            _deadline: Option<MonoTime>,
+            out: &mut Vec<PlatformEvent>,
+        ) -> Result<WaitEnd, PlatformError> {
+            let surface = self.live_surface.ok_or(PlatformError::Disconnected)?;
+            let step = self.stage;
+            self.stage = self.stage.saturating_add(1);
+            match step {
+                0 => {
+                    out.push(PlatformEvent::Configure {
+                        surface,
+                        size: self.caps.output(),
+                    });
+                    out.push(PlatformEvent::FocusIn {
+                        surface,
+                        stamp: Stamp::new(Epoch::new(1), FocusGen::new(1)),
+                    });
+                    Ok(WaitEnd::Events)
+                }
+                1 => {
+                    out.push(PlatformEvent::Released { surface });
+                    out.push(PlatformEvent::Key {
+                        surface,
+                        stamp: Stamp::new(Epoch::new(1), FocusGen::new(1)),
+                        event: KeyEvent {
+                            usage: HidUsage::new(0x07, 0x1E),
+                            meaning: KeyMeaning::Char('1'),
+                            mods: ModSet::EMPTY,
+                            action: KeyAction::Press,
+                            time: self.now,
+                            synthetic: false,
+                        },
+                    });
+                    out.push(PlatformEvent::Key {
+                        surface,
+                        stamp: Stamp::new(Epoch::new(1), FocusGen::new(1)),
+                        event: KeyEvent {
+                            usage: HidUsage::new(0x07, 0x28),
+                            meaning: KeyMeaning::Named(NamedKey::EXECUTE),
+                            mods: ModSet::EMPTY,
+                            action: KeyAction::Press,
+                            time: self.now,
+                            synthetic: false,
+                        },
+                    });
+                    Ok(WaitEnd::Events)
+                }
+                2 => {
+                    // Let surface 1 present the running-job frame with the progress indicator
+                    // before SurfaceLost arrives on step 3.
+                    out.push(PlatformEvent::Released { surface });
+                    Ok(WaitEnd::Events)
+                }
+                3 => {
+                    self.saw_surface_lost = true;
+                    out.push(PlatformEvent::Released { surface });
+                    out.push(PlatformEvent::SurfaceLost {
+                        surface,
+                        new_epoch: Epoch::new(2),
+                    });
+                    Ok(WaitEnd::Events)
+                }
+                4 => {
+                    self.frame_requested_before_post_rebuild_wait =
+                        self.frame_requests.contains(&SurfaceId::new(2));
+                    out.push(PlatformEvent::Configure {
+                        surface,
+                        size: self.caps.output(),
+                    });
+                    out.push(PlatformEvent::FocusIn {
+                        surface,
+                        stamp: Stamp::new(Epoch::new(2), FocusGen::new(1)),
+                    });
+                    Ok(WaitEnd::Events)
+                }
+                _ => Err(PlatformError::Disconnected),
+            }
+        }
+    }
+
+    impl Platform for SurfaceLostPlatform {
+        fn shutdown(&mut self) -> Result<(), PlatformError> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn run_animated_rebuilds_surface_on_surface_lost_and_resyncs_progress() {
+        let mut controllable = ControllableBackend::new();
+        let report = RequestReport::new(
+            OutcomeKind::Value,
+            ErrorClass::NoError,
+            Some(b"value\t1\t0\t0\t1\n".to_vec()),
+            EchoedVersions::new(1, 0, 0),
+        );
+        controllable.plan(
+            0,
+            Plan::new()
+                .request(report)
+                .gate(Gate::Between(0), Release::OnCancel),
+        );
+        let layer = JobLayer::new(controllable, Box::new(StillClock));
+        let jobs = Jobs::new(layer).expect("open job session");
+        let app = Calculator::new(jobs.session());
+
+        let size = PixelSize::new(SURFACE_WIDTH, SURFACE_HEIGHT).expect("valid size");
+        let desc = BufferDesc::new(
+            SURFACE_WIDTH,
+            SURFACE_HEIGHT,
+            SURFACE_WIDTH * 4,
+            SURFACE_FORMAT,
+        )
+        .expect("valid desc");
+        let mut platform = SurfaceLostPlatform {
+            caps: PlatformCaps::new(vec![SURFACE_FORMAT], size),
+            resources: resources(),
+            now: MonoTime::ZERO,
+            desc,
+            buffers: BTreeMap::new(),
+            next_surface: 1,
+            live_surface: None,
+            destroyed: Vec::new(),
+            created: Vec::new(),
+            presents: Vec::new(),
+            frame_requests: Vec::new(),
+            frame_requested_before_post_rebuild_wait: false,
+            post_lost_old_surface_frame_request: false,
+            saw_surface_lost: false,
+            stage: 0,
+        };
+
+        let status = run_animated(
+            &mut platform,
+            app,
+            jobs,
+            main_surface().expect("main surface"),
+        );
+        assert_eq!(status.reason, ExitReason::Disconnected);
+        assert_eq!(status.shutdown, Ok(()));
+        assert!(
+            !platform.post_lost_old_surface_frame_request,
+            "run_animated must never request_frame on the lost surface ID after SurfaceLost"
+        );
+        assert_eq!(platform.created, vec![SurfaceId::new(1), SurfaceId::new(2)]);
+        assert!(platform.destroyed.contains(&SurfaceId::new(1)));
+        assert!(platform.destroyed.contains(&SurfaceId::new(2)));
+        assert!(
+            !platform.frame_requested_before_post_rebuild_wait,
+            "run_animated must not bind FrameCredit on the rebuilt surface before its initial Configure + present"
+        );
+        assert!(
+            platform
+                .frame_requests
+                .iter()
+                .any(|&sid| sid == SurfaceId::new(2)),
+            "rebuilt surface must re-sync CalcProgressAnimation frame requests on its Configure round: {:?}",
+            platform.frame_requests
+        );
+        let pre_lost = platform
+            .presents
+            .iter()
+            .rev()
+            .find(|(sid, _)| *sid == SurfaceId::new(1))
+            .map(|(_, bytes)| bytes)
+            .expect("present on surface 1 before SurfaceLost");
+        let rebuilt = platform
+            .presents
+            .iter()
+            .find(|(sid, _)| *sid == SurfaceId::new(2))
+            .map(|(_, bytes)| bytes)
+            .expect("whole-frame redraw on rebuilt surface 2");
+        assert!(
+            rebuilt == pre_lost,
+            "rebuilt frame on surface 2 must match pre-SurfaceLost frame byte-for-byte (len {} vs {})",
+            rebuilt.len(),
+            pre_lost.len()
+        );
+    }
 }

@@ -19,6 +19,7 @@ use kosmo_calc::{Calculator, Jobs, main_surface, resources};
 use kosmo_sdk::kosmo_backend_display::DisplayBackend;
 use kosmo_sdk::kosmo_client::{
     ClientEvent, ClientSession, DamageRectList, HostClientTransport, ObjectId, RawDamageRect,
+    ReconnectPolicy, TransportError,
 };
 use kosmo_sdk::kosmo_jobs::controllable::{ControllableBackend, Gate, Plan, Release};
 use kosmo_sdk::kosmo_jobs::{
@@ -142,16 +143,20 @@ fn relative_path(from: &Path, to: &Path) -> Option<PathBuf> {
 fn socket_dir() -> PathBuf {
     let target_tmp = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
     let _ = std::fs::create_dir_all(&target_tmp);
-    let cwd = std::env::current_dir().ok();
+    let cwd = std::env::current_dir()
+        .ok()
+        .and_then(|p| std::fs::canonicalize(&p).ok().or(Some(p)));
 
     let shortest_for = |dir: PathBuf| -> PathBuf {
+        let resolved = std::fs::canonicalize(&dir).unwrap_or(dir);
         if let Some(ref cwd) = cwd
-            && let Some(rel) = relative_path(cwd, &dir)
-            && rel.to_str().map_or(usize::MAX, str::len) < dir.to_str().map_or(usize::MAX, str::len)
+            && let Some(rel) = relative_path(cwd, &resolved)
+            && rel.to_str().map_or(usize::MAX, str::len)
+                < resolved.to_str().map_or(usize::MAX, str::len)
         {
             return rel;
         }
-        dir
+        resolved
     };
 
     let primary = shortest_for(target_tmp);
@@ -161,7 +166,12 @@ fn socket_dir() -> PathBuf {
 
     let workspace_tmp = repo_root().join("desktop").join("target").join("tmp");
     let _ = std::fs::create_dir_all(&workspace_tmp);
-    shortest_for(workspace_tmp)
+    let secondary = shortest_for(workspace_tmp);
+    if secondary.to_str().is_some_and(|s| s.len() <= 64) {
+        return secondary;
+    }
+
+    std::env::temp_dir()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -220,30 +230,115 @@ impl ServerProcess {
         trusted_bar_height: u32,
         shell_ping_interval_ns: u64,
     ) -> Self {
+        Self::spawn_inner(
+            width,
+            height,
+            epoch,
+            trusted_bar_height,
+            shell_ping_interval_ns,
+            false,
+        )
+    }
+
+    pub fn spawn_v2_with_trusted_bar(
+        width: u32,
+        height: u32,
+        epoch: u64,
+        trusted_bar_height: u32,
+        shell_ping_interval_ns: u64,
+    ) -> Self {
+        Self::spawn_inner(
+            width,
+            height,
+            epoch,
+            trusted_bar_height,
+            shell_ping_interval_ns,
+            true,
+        )
+    }
+
+    pub fn respawn_v2_with_trusted_bar(
+        &mut self,
+        width: u32,
+        height: u32,
+        epoch: u64,
+        trusted_bar_height: u32,
+        shell_ping_interval_ns: u64,
+    ) {
+        // Kill and reap the previous server process before removing sockets and
+        // spawning the replacement on the exact same paths, without dropping
+        // `self` (whose `Drop` unlinks these paths).
+        self.kill_now();
+        self.start_child_and_connect_ctrl(
+            width,
+            height,
+            epoch,
+            trusted_bar_height,
+            shell_ping_interval_ns,
+            true,
+        );
+    }
+
+    fn spawn_inner(
+        width: u32,
+        height: u32,
+        epoch: u64,
+        trusted_bar_height: u32,
+        shell_ping_interval_ns: u64,
+        v2: bool,
+    ) -> Self {
         let seq = SOCKET_SEQ.fetch_add(1, Ordering::Relaxed);
         let pid = std::process::id();
         let dir = socket_dir();
         let sock = dir.join(format!("k-sh-{pid}-{seq}.sock"));
         let ctrl = dir.join(format!("k-sh-{pid}-{seq}.ctrl"));
         let sock_path = sock.to_str().expect("utf8 sock path").to_owned();
-        let shell_path = format!("{sock_path}.shell");
         let ctrl_path = ctrl.to_str().expect("utf8 ctrl path").to_owned();
+        let shell_path = format!("{sock_path}.shell");
 
         assert!(
             sock_path.len() < 100 && shell_path.len() < 100 && ctrl_path.len() < 100,
             "Unix socket paths must stay below 100 bytes: {sock_path}, {shell_path}, {ctrl_path}"
         );
-        let _ = remove_file(&sock_path);
-        let _ = remove_file(&shell_path);
-        let _ = remove_file(&ctrl_path);
+
+        let mut server = Self {
+            child: None,
+            sock_path,
+            shell_path,
+            ctrl_path,
+            ctrl: None,
+        };
+        server.start_child_and_connect_ctrl(
+            width,
+            height,
+            epoch,
+            trusted_bar_height,
+            shell_ping_interval_ns,
+            v2,
+        );
+        server
+    }
+
+    fn start_child_and_connect_ctrl(
+        &mut self,
+        width: u32,
+        height: u32,
+        epoch: u64,
+        trusted_bar_height: u32,
+        shell_ping_interval_ns: u64,
+        v2: bool,
+    ) {
+        let _ = remove_file(&self.sock_path);
+        let _ = remove_file(&self.shell_path);
+        let _ = remove_file(&self.ctrl_path);
 
         let bin = headless_server_bin();
         let mut cmd = Command::new(bin);
         cmd.args([
             "--socket",
-            &sock_path,
+            &self.sock_path,
             "--control",
-            &ctrl_path,
+            &self.ctrl_path,
             "--width",
             &width.to_string(),
             "--height",
@@ -253,6 +348,9 @@ impl ServerProcess {
             "--format",
             "xrgb8888",
         ]);
+        if v2 {
+            cmd.arg("--v2");
+        }
         if trusted_bar_height > 0 {
             cmd.args(["--trusted-bar", &trusted_bar_height.to_string()]);
         }
@@ -265,24 +363,17 @@ impl ServerProcess {
             .stderr(Stdio::null())
             .spawn()
             .expect("spawn kosmo-server-headless");
-
-        let mut server = Self {
-            child: Some(child),
-            sock_path,
-            shell_path,
-            ctrl_path,
-            ctrl: None,
-        };
+        self.child = Some(child);
 
         let mut ctrl_stream = None;
         for _ in 0..5_000_000 {
-            match UnixStream::connect(&server.ctrl_path) {
+            match UnixStream::connect(&self.ctrl_path) {
                 Ok(s) => {
                     ctrl_stream = Some(s);
                     break;
                 }
                 Err(_) => {
-                    if let Some(child) = server.child.as_mut()
+                    if let Some(child) = self.child.as_mut()
                         && let Ok(Some(status)) = child.try_wait()
                     {
                         panic!("kosmo-server-headless exited prematurely: {status}");
@@ -291,8 +382,19 @@ impl ServerProcess {
                 }
             }
         }
-        server.ctrl = Some(ctrl_stream.expect("timed out connecting to server control socket"));
-        server
+        self.ctrl = Some(ctrl_stream.expect("timed out connecting to server control socket"));
+    }
+
+    pub fn ctrl_path(&self) -> &str {
+        &self.ctrl_path
+    }
+
+    pub fn kill_now(&mut self) {
+        self.ctrl = None;
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
 
     fn ctrl_mut(&mut self) -> &mut UnixStream {
@@ -691,6 +793,131 @@ impl CalcClient {
             applied_reports: 0,
             sync_mode,
         }
+    }
+
+    pub fn connect_reconnectable(
+        server: &Arc<Mutex<ServerProcess>>,
+        sock_path: &str,
+        plans: Vec<Plan>,
+    ) -> Self {
+        let clock_ns = Arc::new(AtomicU64::new(0));
+        let cancel_signal = Arc::new(AtomicUsize::new(0));
+        let sync_mode = Arc::new(AtomicBool::new(true));
+
+        let build_transport = {
+            let path = sock_path.to_owned();
+            let clk = Arc::clone(&clock_ns);
+            let sig = Arc::clone(&cancel_signal);
+            let srv = Arc::clone(server);
+            let sync = Arc::clone(&sync_mode);
+            move || -> Result<HostClientTransport, TransportError> {
+                let t_clk = Arc::clone(&clk);
+                let mut t = HostClientTransport::connect(&path, move || {
+                    MonoTime::from_nanos(t_clk.load(Ordering::Relaxed))
+                })
+                .map_err(|_| TransportError::Closed)?;
+                let sig_cb = Arc::clone(&sig);
+                t.set_cancel_handler(move |_scope| {
+                    sig_cb.fetch_add(1, Ordering::Release);
+                });
+                let srv_hook = Arc::clone(&srv);
+                let sync_flag = Arc::clone(&sync);
+                t.set_step_hook(move || {
+                    let mut s = srv_hook.lock().unwrap();
+                    if sync_flag.load(Ordering::Acquire) {
+                        for _ in 0..MAX_SYNC_STEP_ROUNDS {
+                            let (reqs, _) = s.step_now();
+                            if reqs > 0 {
+                                return;
+                            }
+                            std::thread::yield_now();
+                        }
+                        panic!("calculator step_hook did not observe server processing synchronous call");
+                    } else {
+                        let _ = s.step_now();
+                    }
+                });
+                Ok(t)
+            }
+        };
+
+        let transport =
+            build_transport().expect("connect initial reconnectable HostClientTransport");
+        let clk_wait = Arc::clone(&clock_ns);
+        let mut backend = DisplayBackend::from_transport_with_virtual_clock_and_reconnect(
+            transport,
+            Arc::clone(&clock_ns),
+            resources(),
+            ReconnectPolicy::host_default(),
+            build_transport,
+            move |ns| {
+                clk_wait.fetch_add(ns, Ordering::Relaxed);
+            },
+        )
+        .expect("DisplayBackend::from_transport_with_virtual_clock_and_reconnect");
+
+        let surface = backend
+            .create_surface(main_surface().expect("main surface"))
+            .expect("create_surface");
+
+        sync_mode.store(false, Ordering::Release);
+
+        let mut job_backend = ControllableBackend::new();
+        for (order, plan) in plans.into_iter().enumerate() {
+            job_backend.plan(order, plan);
+        }
+        let layer = JobLayer::new(job_backend, Box::new(NoTimeLimits));
+        let jobs = Jobs::with_cancel_signal(layer, Arc::clone(&cancel_signal))
+            .expect("Jobs::with_cancel_signal");
+        let shell = Shell::new(Calculator::new(jobs.session()), jobs);
+
+        Self {
+            backend,
+            shell,
+            surface,
+            clock_ns,
+            cancel_signal,
+            record_lines: Vec::new(),
+            applied_reports: 0,
+            sync_mode,
+        }
+    }
+
+    pub fn reconnect_and_rebuild(&mut self) {
+        self.sync_mode.store(true, Ordering::Release);
+        let old_surface = self.surface;
+        let deadline = self.shell.next_deadline();
+        let end = self
+            .shell
+            .run_round(&mut self.backend, deadline)
+            .expect("shell.run_round during reconnect");
+        assert!(
+            end.lost_surfaces.iter().any(|&(s, _)| s == old_surface),
+            "reconnect round must deliver SurfaceLost for {old_surface:?}, got {:?}",
+            end.lost_surfaces
+        );
+        self.record_lines
+            .extend(end.output.record.lines().iter().cloned());
+        // Reconnected session starts with 0 client SHM buffers (old session was
+        // dropped on reconnect, unmapping prior-epoch shared memory).
+        assert_eq!(self.backend.live_buffer_count(), 0);
+        assert_eq!(self.backend.retired_buffer_count(), 0);
+        let msgs_before = self.messages_sent();
+        self.backend
+            .destroy_surface(old_surface)
+            .expect("destroy lost surface locally");
+        assert_eq!(
+            self.messages_sent(),
+            msgs_before,
+            "destroying lost surface must emit zero wire frames"
+        );
+        self.surface = self
+            .backend
+            .create_surface(main_surface().expect("main surface"))
+            .expect("rebuild main surface after SurfaceLost");
+        assert_eq!(self.backend.live_surface_count(), 1);
+        assert_eq!(self.backend.live_buffer_count(), 1);
+        self.sync_mode.store(false, Ordering::Release);
     }
 
     pub fn messages_sent(&self) -> u64 {

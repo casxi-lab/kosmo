@@ -29,12 +29,35 @@ exposes `DisplayBackend<T: ClientTransport>`:
 - `DisplayBackend::from_transport(transport, clock, resources)` wraps any
   `ClientTransport`, performs the `Session.Hello` / `Welcome` handshake, binds
   `Seat` and `Keyboard` when advertised, and returns a ready backend.
+- `DisplayBackend::from_transport_with_reconnect(transport, clock, resources, policy, connector, wait)`
+  and `DisplayBackend::from_transport_with_virtual_clock_and_reconnect(...)`
+  attach a reconnect connector closure `FnMut() -> Result<T, TransportError>`,
+  [`ReconnectPolicy`](../display/client.md#reconnection), and wait callback so
+  the backend can reconnect automatically on disconnect or `Session.Lost`.
 - `DisplayBackend::from_transport_with_virtual_clock(transport, clock, resources)`
   shares an `Arc<AtomicU64>` nanosecond virtual clock between the transport and
   `Clock::now` (used by deterministic tests and the conformance suite).
 - `DisplayBackend::<HostClientTransport>::connect(socket_path, clock, resources)`
   (on Linux and macOS) connects `HostClientTransport` to a display server
-  socket while sharing the caller's injected monotonic clock.
+  socket while sharing the caller's injected monotonic clock and attaching a
+  default socket connector with `ReconnectPolicy::host_default()` (`310 ms`
+  total backoff across 6 attempts via `kosmo_client::host_backoff_wait`).
+- `DisplayBackend::reconnect(&mut self)` explicitly runs the reconnect loop
+  (recording the `kosmo-backend-display::reconnect` probe when `call-probes` is
+  enabled), verifies a strictly newer `Welcome.epoch`, carries forward a
+  non-regressing client `next_id`, rebinds `Seat` and `Keyboard`, silently
+  refreshes `caps()`, drops the old `ClientSession` (unmapping previous-epoch
+  shared-memory buffers), clears stale object and non-`SurfaceLost` queued
+  events, emits `PlatformEvent::SurfaceLost { surface, new_epoch }` for every
+  previously live surface (preserving any still-undelivered `SurfaceLost` from
+  an earlier reconnect with the newest epoch), and records lost `SurfaceId`s so
+  subsequent `destroy_surface` calls reclaim local metadata with zero wire
+  frames. Calling `reconnect()` when no connector is configured or while the
+  active session is still live returns `Err(PlatformError::Disconnected)`
+  without poisoning the session.
+- Inspection getters (`current_epoch`, `reconnect_count`, `live_surface_count`,
+  `live_buffer_count`, and `retired_buffer_count`) expose session epoch,
+  restart counts, and client shared-memory reclamation state.
 
 Run the default tests (including cross-process step-mode tests against
 `kosmo-server-headless`) and the `test-hooks` platform conformance suite from
@@ -56,10 +79,10 @@ behind the `test-hooks` feature, which is off by default):
 | `Capabilities` | `caps` returns the `PlatformCaps` built from `Welcome`'s output dimensions and accepted `FormatSet` in canonical pixel-format order |
 | `Clock` | `now` reads the injected monotonic clock (or shared virtual clock) without advancing it during waits or port calls |
 | `ResourceProvider` | `resource` serves read-only bytes from the `BTreeMap<ResourceId, Vec<u8>>` table given at construction, or returns `PlatformError::NotFound` |
-| `SurfacePort` | `create_surface` supports `SurfaceRole::Main` (validating format against `caps` (`Unsupported`), `MAX_SURFACES` (`Exhausted`), and `MAX_BUFFER_BYTES` (`InvalidArgument`), allocating shared memory and wire `Buffer`, `Surface`, and `AppView` objects, and assigning a monotonic `SurfaceId` from `1`), and returns `PlatformError::Unsupported` without mutating state for `Popup`, `Dialog`, and `Overlay` until their protocol bindings attach. `destroy_surface` removes the surface, drops server-queued events for it, destroys `AppView`/`Surface`, and destroys `Buffer` immediately (or defers destruction until `Buffer.Released` if still in flight) |
-| `Presenter` | `buffer` lends mutable access directly to the surface's shared-memory buffer while not in flight (`Busy` otherwise); `present` checks `MAX_RECTS_PER_PRESENT` (`Exhausted`) and rectangle bounds (`InvalidArgument`), binds a fresh per-commit `PresentationFeedback` object when the server advertises it, sends `Surface.Commit` (propagating the latest active input `trace: u64` when present), and holds the buffer `Busy` until `wait` delivers `PlatformEvent::Released`; `request_frame` binds a persistent per-surface `FrameCredit` mirror on v2+ servers and sends `Surface.RequestFrame` (returning `PlatformError::Unsupported` cleanly on v1 peers that do not advertise `FrameCredit`) |
+| `SurfacePort` | `create_surface` supports `SurfaceRole::Main` (validating format against `caps` (`Unsupported`), `MAX_SURFACES` (`Exhausted`), and `MAX_BUFFER_BYTES` (`InvalidArgument`), allocating shared memory and wire `Buffer`, `Surface`, and `AppView` objects, and assigning a monotonic `SurfaceId` from `1`; if transport closure occurs on a reconnecting backend during creation, it runs `reconnect()` and retries once on the new epoch), and returns `PlatformError::Unsupported` without mutating state for `Popup`, `Dialog`, and `Overlay` until their protocol bindings attach. `destroy_surface` removes the surface, drops server-queued events for it, and for live surfaces destroys `AppView`/`Surface` and `Buffer` (or defers buffer destruction until `Buffer.Released` if still in flight, reconnecting and cleaning up locally if transport closes mid-destroy); for surfaces invalidated by a server reconnect (`SurfaceLost`), `destroy_surface` reclaims local metadata with zero wire frames once and returns `StaleHandle` if repeated |
+| `Presenter` | `buffer` lends mutable access directly to the surface's shared-memory buffer while not in flight (`Busy` otherwise, including for surfaces lost mid-round before `destroy_surface` — single-surface rounds do not re-enter `buffer` after a mid-round `present` reconnect, whereas multi-surface callers drawing another lost surface in that round receive `Busy`); `present` checks `MAX_RECTS_PER_PRESENT` (`Exhausted`) and rectangle bounds (`InvalidArgument`), binds a fresh per-commit `PresentationFeedback` object when the server advertises it, sends `Surface.Commit` (propagating the latest active input `trace: u64` when present), and holds the buffer `Busy` until `wait` delivers `PlatformEvent::Released`; `request_frame` binds a persistent per-surface `FrameCredit` mirror on v2+ servers and sends `Surface.RequestFrame` (returning `PlatformError::Unsupported` cleanly on v1 peers that do not advertise `FrameCredit`). If transport closure occurs on a reconnecting backend during `present` or `request_frame`, `DisplayBackend` runs `reconnect()`, queues `PlatformEvent::SurfaceLost` for the next `wait()`, and returns `Ok(())`; until `destroy_surface` reclaims the lost `SurfaceId`, `present`, `request_frame`, and `AccessibilitySink::update` treat it as inert (`Ok(())`, zero wire frames) so the current round finishes cleanly |
 | `ClipboardPort` | `set_clipboard` and `get_clipboard` check shutdown/fault injection and return `PlatformError::Unsupported` without mutating state until the protocol clipboard bridge attaches |
-| `EventSource` | `wait` drains and translates wire `Configure`, `Buffer.Released`, `FrameCredit.Grant` (`PlatformEvent::Frame` carrying `FrameHint`), `PresentationFeedback.Presented` / `Discarded` (`PlatformEvent::PresentationFeedback`), `Keyboard.Enter`, `Keyboard.Leave`, and `Keyboard.Key` events (carrying server `Epoch` and `FocusGen` as `Stamp`), caps each wait at `MAX_EVENTS_PER_WAIT`, and maps transport closure or server violations to `PlatformError::Disconnected` |
+| `EventSource` | `wait` drains and translates wire `Configure`, `Buffer.Released`, `FrameCredit.Grant` (`PlatformEvent::Frame` carrying `FrameHint`), `PresentationFeedback.Presented` / `Discarded` (`PlatformEvent::PresentationFeedback`), `Keyboard.Enter`, `Keyboard.Leave`, and `Keyboard.Key` events (carrying server `Epoch` and `FocusGen` as `Stamp`), caps each wait at `MAX_EVENTS_PER_WAIT`, and on `Session.Lost` or transport closure runs `reconnect()` when a connector is attached (queuing `PlatformEvent::SurfaceLost` for each live surface) or returns `PlatformError::Disconnected` when reconnect is unconfigured or exhausted |
 | `AccessibilitySink` | `update` validates and applies AccessKit `TreeUpdate`s to each surface's local `AccessibilityTree`, enforcing the whole-first-update (`InvalidArgument`) and `MAX_A11Y_NODES` (`Exhausted`) contracts |
 | `PlatformTestHooks` (`test-hooks`) | Implements `inject` (`MAX_INJECTED`), `advance_to`, `read_back` (snapshot of the last presented buffer and damage rectangles), `inject_fault` (one-shot per `FaultPort`, including `RequestFrame`, `SetClipboard`, and `GetClipboard`, returning `Busy` if already armed), and `a11y_tree` |
 
@@ -91,36 +114,61 @@ that every remaining platform extension whose server protocol bridge is not yet
 attached returns `PlatformError::Unsupported` cleanly without mutating live
 surfaces or session state: `ClipboardPort::set_clipboard`,
 `ClipboardPort::get_clipboard`, `SurfaceRole::Popup`, `SurfaceRole::Dialog`,
-`SurfaceRole::Overlay`, dynamic output-capability updates, and session
-reconnection (plus v1-peer fallback where `Presenter::request_frame` returns
-`PlatformError::Unsupported` when the server does not advertise `FrameCredit`).
-Each remaining entry is tracked to be replaced incrementally as its server
-protocol slice lands.
+`SurfaceRole::Overlay`, and dynamic output-capability updates (plus v1-peer
+fallback where `Presenter::request_frame` returns `PlatformError::Unsupported`
+when the server does not advertise `FrameCredit`). Each remaining entry is
+tracked to be replaced incrementally as its server protocol slice lands.
 
 ### Cross-process step-mode tests
 
 [`framework/backend-display/tests/d3_headless_server.rs`](../../../framework/backend-display/tests/d3_headless_server.rs)
 spawns the real step-mode `kosmo-server-headless` binary and drives
-`DisplayBackend<HostClientTransport>::connect` exclusively through the
-`kosmo-platform` traits:
+`DisplayBackend<HostClientTransport>` exclusively through the `kosmo-platform`
+traits:
 
-1. **SHM presentation, read-back, and release:** connects via Unix socket,
-   checks `Capabilities`, `Clock`, and `ResourceProvider`, creates a surface,
-   receives `Configure`, draws a deterministic pattern directly into the SHM
-   buffer, presents it, verifies `Busy` before `Released`, confirms the server's
-   `ReadBack` SHA-256 `PixelDigest` matches the client buffer byte for byte,
-   and shuts down cleanly.
-2. **Keyboard and focus `Stamp` delivery:** receives `FocusIn` with the
-   server's `Epoch` and `FocusGen`, receives `Key` press and release events
-   carrying the matching `Stamp` from `InjectInput`, and receives `FocusOut`
-   when a second client takes focus.
-3. **Server disconnect:** killing the server process causes `EventSource::wait`
-   to return `Err(PlatformError::Disconnected)` and `Platform::shutdown` to
-   return `Ok(())` without panicking.
+1. **SHM presentation, read-back, and release (`db03_surface_present_shm_readback_and_release`):**
+   connects via Unix socket, checks `Capabilities`, `Clock`, and
+   `ResourceProvider`, creates a surface, receives `Configure`, draws a
+   deterministic pattern directly into the SHM buffer, presents it, verifies
+   `Busy` before `Released`, confirms the server's `ReadBack` SHA-256
+   `PixelDigest` matches the client buffer byte for byte, and shuts down
+   cleanly.
+2. **Keyboard and focus `Stamp` delivery (`db03_event_source_keyboard_and_focus_stamps`):**
+   receives `FocusIn` with the server's `Epoch` and `FocusGen`, receives `Key`
+   press and release events carrying the matching `Stamp` from `InjectInput`,
+   and receives `FocusOut` when a second client takes focus.
+3. **Server disconnect without restart (`db03_server_disconnect_returns_disconnected_without_panic`):**
+   killing the server process causes `DisplayBackend::connect`'s bounded
+   reconnect loop to exhaust attempts, `EventSource::wait` to return
+   `Err(PlatformError::Disconnected)`, and `Platform::shutdown` to return
+   `Ok(())` without panicking.
+4. **Reconnect, `SurfaceLost` rebuild, and queue clearing (`db04_reconnect_rebuilds_surface_pixel_identical_and_reclaims_old_handles`):**
+   killing and respawning `kosmo-server-headless` on a new epoch (with an
+   unconsumed epoch-1 key queued on the socket) triggers automatic reconnect,
+   clears stale queued events, delivers exactly
+   `[PlatformEvent::SurfaceLost]`, drops the prior `ClientSession` (unmapping
+   old SHM buffers; new session starts at `live_buffer_count() == 0`), destroys
+   the lost surface locally with zero wire frames, rebuilds the surface on the
+   new epoch, and matches pre-restart `ReadBack` pixels byte for byte.
+5. **Unconfigured and healthy-session reconnect (`db05_reconnect_without_connector_returns_disconnected_not_unsupported`):**
+   calling `DisplayBackend::reconnect()` either without a connector closure or
+   on a genuinely live session returns `Err(PlatformError::Disconnected)`
+   without poisoning the live session or opening spurious connections.
+6. **Mid-round reconnect, inert handles, double reconnect, and create retry (`db06_mid_round_present_reconnect_inert_handles_double_reconnect_and_create_retry`):**
+   killing the server right before `present()` triggers mid-round reconnect and
+   returns `Ok(())`, keeps the lost `SurfaceId` inert across `request_frame`,
+   `present`, `update`, and `buffer` (`Busy`, zero wire frames), preserves the
+   undelivered `SurfaceLost` across a second server kill before `wait()` with
+   the newest epoch, and retries `create_surface` cleanly after another kill.
 
 ## Limits
 
-- `DisplayBackend` does not reconnect automatically after a display server
-  disconnect; crash recovery and reconnection remain `planned`.
+- Automatic reconnection requires a connector closure (attached by default in
+  `DisplayBackend::connect` and explicitly in `from_transport_with_reconnect`);
+  if no connector is attached or backoff attempts/restart bounds are exhausted,
+  the backend transitions to `PlatformError::Disconnected`.
+- `DisplayBackend::reconnect()` silently refreshes `caps()` from the new
+  `Welcome` without queuing `PlatformEvent::CapsChanged`; dynamic output
+  capability update subscriptions remain `PlatformError::Unsupported`.
 - Accessibility updates are tracked locally for conformance and test read-back;
   forwarding trees to assistive technology remains `planned`.

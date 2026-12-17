@@ -4,10 +4,11 @@ use std::fmt;
 
 use kosmo_client::{
     ClientError, ClientEvent, ClientSession, ClientTransport, DamageRectList, ObjectId,
-    RawDamageRect, SHELL_MANAGER_VERSION, ShellExtensionEvent, ShellLayer, ShellStopScope,
-    ShellSurfaceRole,
+    RawDamageRect, ReconnectError, ReconnectLoop, ReconnectOutcome, ReconnectPolicy,
+    SHELL_MANAGER_VERSION, ShellExtensionEvent, ShellLayer, ShellStopScope, ShellSurfaceRole,
+    TransportError,
 };
-use kosmo_sdk::kosmo_types::{BufferDesc, MonoTime, PixelFormat};
+use kosmo_sdk::kosmo_types::{BufferDesc, Epoch, MonoTime, PixelFormat};
 
 use crate::model::{ShellAction, ShellActionOutcome, ShellState};
 use crate::notifications::{NoticePushOutcome, NotificationInput};
@@ -19,6 +20,8 @@ use crate::view::ShellRenderer;
 pub enum ShellError {
     /// Underlying display protocol client error.
     Client(ClientError),
+    /// Reconnect loop failed (attempts, restart bound, or object ID space exhausted).
+    Reconnect(ReconnectError),
     /// Connected session was not granted the privileged `ShellManager` extension.
     ExtensionUnavailable,
     /// Status-bar layout or rasterization failed.
@@ -31,6 +34,7 @@ impl fmt::Display for ShellError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Client(err) => write!(f, "display client error: {err:?}"),
+            Self::Reconnect(err) => write!(f, "display reconnect error: {err:?}"),
             Self::ExtensionUnavailable => {
                 write!(f, "display server did not advertise ShellManager")
             }
@@ -53,6 +57,8 @@ impl From<ClientError> for ShellError {
 /// the framework's standard application platform backend.
 pub struct ShellClient<T: ClientTransport> {
     session: ClientSession<T>,
+    reconnect_loop: ReconnectLoop,
+    bar_y: u32,
     manager: ObjectId,
     surface: ObjectId,
     shell_surface: ObjectId,
@@ -85,7 +91,7 @@ impl<T: ClientTransport> ShellClient<T> {
     ) -> Result<Self, ShellError> {
         #[cfg(feature = "call-probes")]
         kosmo_sdk::kosmo_testkit::probe!("kosmo-shell::connect");
-        let mut session = ClientSession::connect(transport, 1, deadline)?;
+        let mut session = ClientSession::connect(transport, 2, deadline)?;
         let welcome = session.welcome().clone();
         if welcome.has_shell_manager().is_none() {
             return Err(ShellError::ExtensionUnavailable);
@@ -135,9 +141,12 @@ impl<T: ClientTransport> ShellClient<T> {
 
         let buffers = allocate_pool(&mut session, pool_w, pool_h, deadline)?;
         let renderer = ShellRenderer::new().map_err(ShellError::Render)?;
+        let reconnect_loop = ReconnectLoop::from_session(&session, ReconnectPolicy::host_default());
 
         let mut client = Self {
             session,
+            reconnect_loop,
+            bar_y,
             manager,
             surface,
             shell_surface,
@@ -152,6 +161,167 @@ impl<T: ClientTransport> ShellClient<T> {
         };
         let _ = client.render_and_commit(deadline)?;
         Ok(client)
+    }
+
+    /// Configures the reconnect policy used by [`Self::reconnect`], preserving
+    /// epoch watermarks, non-regressing `next_id`, and restart counts.
+    pub fn set_reconnect_policy(&mut self, policy: ReconnectPolicy) {
+        self.reconnect_loop.set_policy(policy);
+    }
+
+    /// Vertical top offset (`y`) at which the status-bar `ShellSurface` is placed.
+    pub const fn bar_y(&self) -> u32 {
+        self.bar_y
+    }
+
+    /// Number of successful server reconnects completed by this shell client.
+    pub const fn reconnect_count(&self) -> u32 {
+        self.reconnect_loop.restart_count()
+    }
+
+    /// Number of live client shared-memory buffers held by the active session.
+    pub fn live_buffer_count(&self) -> usize {
+        self.session.live_buffer_count()
+    }
+
+    /// Reconnects to a restarted display server via `kosmo-client`'s
+    /// [`ReconnectLoop`], preserving [`ShellState`] and `bar_y`, carrying
+    /// forward a non-regressing `next_id`, re-binding `ShellManager`,
+    /// rebuilding the status-bar `Surface`, `ShellSurface`, and 2-buffer SHM
+    /// pool, and committing a fresh status-bar frame on the new epoch.
+    ///
+    /// Local state (`ShellState`, session, object handles, and SHM pool) is
+    /// mutated only after all fallible protocol setup and buffer allocation
+    /// calls succeed; if setup fails after a successful `Hello` / `Welcome`
+    /// handshake, the reconnect loop still records the updated `next_id`
+    /// watermark and consumes one restart count.
+    pub fn reconnect<F, C, W>(
+        &mut self,
+        connector: F,
+        now: C,
+        wait: W,
+        deadline: Option<MonoTime>,
+    ) -> Result<Epoch, ShellError>
+    where
+        F: FnMut() -> Result<T, TransportError>,
+        C: FnMut() -> MonoTime,
+        W: FnMut(u64),
+    {
+        let ReconnectOutcome {
+            session: mut new_session,
+            new_epoch,
+            ..
+        } = self
+            .reconnect_loop
+            .reconnect_from(&self.session, connector, now, wait)
+            .map_err(ShellError::Reconnect)?;
+
+        let bar_w = self.state.surface_width();
+        let bar_h = self.state.surface_height();
+        let bar_y = self.bar_y;
+
+        struct ReconnectSetup {
+            manager: ObjectId,
+            surface: ObjectId,
+            shell_surface: ObjectId,
+            initial_events: Vec<ShellExtensionEvent>,
+            pool_size: (u32, u32),
+            buffers: [ObjectId; 2],
+        }
+
+        let setup_result: Result<ReconnectSetup, ShellError> = (|| {
+            let welcome = new_session.welcome().clone();
+            if welcome.has_shell_manager().is_none() {
+                return Err(ShellError::ExtensionUnavailable);
+            }
+            if welcome.output_width == 0 || welcome.output_height == 0 {
+                return Err(ShellError::InvalidDimensions);
+            }
+            if bar_w == 0 || bar_h == 0 {
+                return Err(ShellError::InvalidDimensions);
+            }
+
+            let manager = new_session.bind_shell_manager(SHELL_MANAGER_VERSION, deadline)?;
+            let surface = new_session.create_surface(deadline)?;
+            let shell_surface = new_session.create_shell_surface(
+                manager,
+                surface,
+                ShellSurfaceRole::StatusBar,
+                deadline,
+            )?;
+
+            new_session.set_shell_surface_placement(
+                shell_surface,
+                ShellLayer::Shell,
+                0,
+                bar_y,
+                bar_w,
+                bar_h,
+                deadline,
+            )?;
+
+            new_session.drain_events()?;
+            let mut initial_events = Vec::new();
+            let (mut pool_w, mut pool_h) = (bar_w, bar_h);
+            while let Some(ev) = new_session.pop_shell_event() {
+                if !is_foreign_configure(shell_surface, &ev) {
+                    if let ShellExtensionEvent::Configure { width, height, .. } = ev
+                        && width > 0
+                        && height > 0
+                    {
+                        pool_w = width;
+                        pool_h = height;
+                    }
+                    initial_events.push(ev);
+                }
+            }
+            while new_session.pop_event().is_some() {}
+
+            if pool_w == 0 || pool_h == 0 {
+                return Err(ShellError::InvalidDimensions);
+            }
+            let buffers = allocate_pool(&mut new_session, pool_w, pool_h, deadline)?;
+            Ok(ReconnectSetup {
+                manager,
+                surface,
+                shell_surface,
+                initial_events,
+                pool_size: (pool_w, pool_h),
+                buffers,
+            })
+        })();
+
+        // Always advance `next_id` watermark regardless of whether post-handshake
+        // setup succeeded or failed on any `?` path.
+        self.reconnect_loop.sync_from_session(&new_session);
+        let ReconnectSetup {
+            manager,
+            surface,
+            shell_surface,
+            initial_events,
+            pool_size,
+            buffers,
+        } = setup_result?;
+
+        // Commit state and session swap atomically only after all setup succeeded.
+        // Dropping the old session immediately unmaps the previous epoch's SHM pool.
+        self.state.on_server_reconnected();
+        for ev in initial_events {
+            self.state.apply_extension_event(ev);
+        }
+        self.session = new_session;
+        self.manager = manager;
+        self.surface = surface;
+        self.shell_surface = shell_surface;
+        self.buffers = buffers;
+        self.pool_size = pool_size;
+        self.retired_buffers.clear();
+        self.next_buf = 0;
+        self.last_commit_seq = None;
+        self.last_released_seq = None;
+
+        let _ = self.render_and_commit(deadline)?;
+        Ok(new_epoch)
     }
 
     /// Drains queued transport events, applies all [`ShellExtensionEvent`]s to
@@ -273,6 +443,7 @@ impl<T: ClientTransport> ShellClient<T> {
             height,
             deadline,
         )?;
+        self.bar_y = y;
         self.state.set_surface_size(width, height);
         Ok(())
     }
