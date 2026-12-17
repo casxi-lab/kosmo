@@ -99,6 +99,8 @@ impl<A: App> Control<A> for Menu {
     }
 
     fn draw(&self, cx: &mut DrawContext<'_, State>) {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-controls::menu");
         draw_menu_panel(cx, self.padding, ColorToken::Surface, ColorToken::Border);
     }
 }
@@ -164,6 +166,8 @@ impl<A: App> Control<A> for Submenu {
     }
 
     fn draw(&self, cx: &mut DrawContext<'_, State>) {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-controls::submenu");
         draw_menu_panel(
             cx,
             self.padding,

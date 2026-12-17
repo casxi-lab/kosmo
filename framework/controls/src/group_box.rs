@@ -82,6 +82,8 @@ impl<A: App> Control<A> for GroupBox {
     }
 
     fn draw(&self, cx: &mut DrawContext<'_, State>) {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-controls::group_box");
         let rect = Rect::new(Point::default(), cx.size());
         cx.fill_rounded_rect(rect, SizeToken::CornerRadius, ColorToken::Surface);
         cx.stroke_rounded_rect(

@@ -63,6 +63,7 @@
 
 pub mod model;
 pub mod notifications;
+pub mod overlay;
 pub mod runtime;
 pub mod status_area;
 pub mod view;
@@ -77,6 +78,7 @@ pub use notifications::{
     NoticePriority, NoticePushOutcome, NotificationInput, NotificationItem, NotificationQueue,
     sanitize_notice_field,
 };
+pub use overlay::{ShellDialogStep, ShellMenuStep};
 pub use runtime::{ShellClient, ShellError};
 pub use status_area::{
     ClockDisplay, JobsStatus, MAX_STATUS_UPDATES_PER_POLL, MockStatusSource, PowerPlaceholder,
@@ -406,16 +408,37 @@ mod tests {
         );
         assert_eq!(state.app_view_id("app1"), Some(100));
 
-        // Second view on the same session must not overwrite app1's live view_id.
+        // Second view on the same session (e.g. a Popup or Dialog) is tracked as an
+        // auxiliary view of `app1` rather than creating a phantom `app-101` entry.
         assert!(
-            state.apply_extension_event(ShellExtensionEvent::ViewAppeared {
+            !state.apply_extension_event(ShellExtensionEvent::ViewAppeared {
                 view_id: 101,
                 session_id: 10,
                 role: ShellViewRole::Application,
             })
         );
         assert_eq!(state.app_view_id("app1"), Some(100));
-        assert_eq!(state.app_view_id("app-101"), Some(101));
+        assert_eq!(state.app("app-101"), None);
+        assert_eq!(state.apps().len(), 1);
+        assert!(
+            state.apply_extension_event(ShellExtensionEvent::ActiveViewChanged {
+                view_id: 101,
+                session_id: 10,
+                focus_gen: 2,
+            })
+        );
+        assert_eq!(
+            state.active_app().map(|e| e.app_id.as_str()),
+            Some("app1"),
+            "active auxiliary view must map back to its owning app"
+        );
+        assert!(
+            !state.apply_extension_event(ShellExtensionEvent::ViewDisappeared {
+                view_id: 101,
+                session_id: 10,
+            })
+        );
+        assert_eq!(state.apps().len(), 1);
 
         // Unknown / wrong-view ViewDisappeared for the same session must not mark live views Exited.
         assert!(
@@ -427,10 +450,6 @@ mod tests {
         assert_eq!(
             state.app("app1").map(|e| (e.state, e.view_id)),
             Some((AppLifecycleState::Running, Some(100)))
-        );
-        assert_eq!(
-            state.app("app-101").map(|e| (e.state, e.view_id)),
-            Some((AppLifecycleState::Running, Some(101)))
         );
 
         // Collision on synthetic key name must not overwrite an existing live entry.
@@ -1869,6 +1888,219 @@ mod tests {
         assert!(
             matches!(err, ShellError::ExtensionUnavailable),
             "expected ExtensionUnavailable, got {err:?}"
+        );
+    }
+
+    fn welcome_frame_v2(width: u32, height: u32, manager_ver: u32) -> Vec<u8> {
+        let mut w = Vec::with_capacity(44);
+        w.extend_from_slice(&1_u32.to_le_bytes());
+        w.extend_from_slice(&0_u16.to_le_bytes());
+        w.extend_from_slice(&44_u16.to_le_bytes());
+        w.extend_from_slice(&1_u64.to_le_bytes()); // epoch
+        w.extend_from_slice(&2_u32.to_le_bytes()); // Rgba8Premul
+        w.extend_from_slice(&width.to_le_bytes());
+        w.extend_from_slice(&height.to_le_bytes());
+        w.extend_from_slice(&2_u32.to_le_bytes()); // session version 2
+        w.extend_from_slice(&1_u32.to_le_bytes()); // iface_count
+        w.extend_from_slice(&0x0100_u32.to_le_bytes()); // ShellManager
+        w.extend_from_slice(&manager_ver.to_le_bytes());
+        w
+    }
+
+    type CallLog = std::sync::Arc<std::sync::Mutex<Vec<(u32, u16)>>>;
+
+    fn mock_shell_transport_with_version(
+        width: u32,
+        height: u32,
+        manager_ver: u32,
+    ) -> (ChannelTransport, ChannelServerEnd, CallLog) {
+        let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = std::sync::Arc::clone(&calls);
+        let (mut transport, server) = ChannelTransport::new_pair(|| MonoTime::from_nanos(0));
+        transport.set_step_hook(move |srv| {
+            let mut buf = [0_u8; 512];
+            while srv.take_queued(&mut buf).is_some() {}
+            while let Some((len, mem)) = srv.take_call(&mut buf) {
+                if let Some(m) = mem {
+                    srv.drop_memory(m);
+                }
+                let object = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]);
+                let opcode = u16::from_le_bytes([buf[4], buf[5]]);
+                log.lock().unwrap().push((object, opcode));
+                if object == 1 && opcode == 0 && len >= 8 {
+                    let _ = srv.reply(&welcome_frame_v2(width, height, manager_ver));
+                } else {
+                    let _ = srv.reply(&reply_ok_frame());
+                }
+            }
+        });
+        (transport, server, calls)
+    }
+
+    #[test]
+    fn v1_shell_manager_rejects_overlay_menu_and_dialog_without_creating_surface() {
+        let (transport, _server, calls) = mock_shell_transport_with_version(480, 200, 1);
+        let mut shell = ShellClient::connect_with_top_offset(transport, 24, None)
+            .expect("connect v1 shell manager");
+        let calls_before = calls.lock().unwrap().len();
+        let err_menu = shell
+            .open_context_menu(
+                kosmo_sdk::kosmo_ui::KeyMapProfile::Host,
+                (8, 48),
+                (240, 128),
+                None,
+            )
+            .expect_err("v1 shell manager must reject overlay menu");
+        assert!(matches!(err_menu, ShellError::ExtensionUnavailable));
+        let err_dlg = shell
+            .open_system_dialog("About", "Detail", (60, 48), (360, 140), None)
+            .expect_err("v1 shell manager must reject overlay system dialog");
+        assert!(matches!(err_dlg, ShellError::ExtensionUnavailable));
+        assert_eq!(
+            calls.lock().unwrap().len(),
+            calls_before,
+            "v1 guard must reject before issuing create_shell_surface(Overlay)"
+        );
+    }
+
+    #[test]
+    fn shell_menu_clamps_bar_y_enforces_freshness_rejects_vanished_app_and_opens_about() {
+        use kosmo_sdk::kosmo_ui::{
+            KeyMapProfile, MENU_ACTIVATE, MENU_NEXT, MENU_OPEN_SUBMENU, MenuExecError,
+        };
+
+        let (transport, mut server, _calls) = mock_shell_transport_with_version(480, 200, 2);
+        let mut shell = ShellClient::connect_with_top_offset(transport, 24, None)
+            .expect("connect v2 shell manager");
+        let mgr = shell.manager();
+        shell.register_launch("calc-1");
+        shell.register_launch("calc-2");
+        server
+            .post(&view_appeared_frame(mgr, 10, 2, 1))
+            .expect("post calc-1");
+        server
+            .post(&view_appeared_frame(mgr, 11, 3, 1))
+            .expect("post calc-2");
+        server
+            .post(&active_view_changed_frame(mgr, 10, 2, 1))
+            .expect("post active calc-1");
+        assert_eq!(shell.poll_events().expect("poll initial"), 3);
+
+        // 1. Opening menu at y = 0 must clamp strictly to bar_y = 24.
+        shell
+            .open_context_menu(KeyMapProfile::Host, (8, 0), (320, 140), None)
+            .expect("open menu at y=0");
+        assert_eq!(
+            shell.active_overlay_rect(),
+            Some(((8, 24), (320, 140))),
+            "overlay y must clamp to bar_y = 24"
+        );
+
+        // 2. Advancing focus_gen in poll_events closes the stale menu immediately.
+        server
+            .post(&active_view_changed_frame(mgr, 11, 3, 2))
+            .expect("post focus advance");
+        assert_eq!(shell.poll_events().expect("poll focus advance"), 1);
+        assert!(
+            !shell.has_open_menu(),
+            "poll_events must close open menu when focus_gen advances"
+        );
+
+        // 3. Advancing state.focus_gen while menu is open makes step_context_menu
+        //    reject activation with StaleFocusGen and close the menu.
+        shell
+            .open_context_menu(KeyMapProfile::Host, (8, 0), (320, 140), None)
+            .expect("reopen menu");
+        assert_eq!(
+            shell
+                .step_context_menu(MENU_OPEN_SUBMENU, None)
+                .expect("open submenu"),
+            crate::ShellMenuStep::Updated
+        );
+        // Simulate focus_gen advancing inside state before MENU_ACTIVATE.
+        let _ = shell
+            .state_mut()
+            .apply_extension_event(ShellExtensionEvent::ActiveViewChanged {
+                view_id: 10,
+                session_id: 2,
+                focus_gen: 3,
+            });
+        let stale_step = shell
+            .step_context_menu(MENU_ACTIVATE, None)
+            .expect("stale activate");
+        assert!(
+            matches!(
+                stale_step,
+                crate::ShellMenuStep::Rejected(MenuExecError::StaleFocusGen { .. })
+            ),
+            "expected StaleFocusGen when focus_gen advanced, got {stale_step:?}"
+        );
+        assert!(!shell.has_open_menu());
+
+        // 4. Target app vanishing before MENU_ACTIVATE (without focus_gen advancing)
+        //    must return Rejected(NotExecutable) rather than Executed.
+        shell
+            .open_context_menu(KeyMapProfile::Host, (8, 24), (320, 140), None)
+            .expect("open menu before app disappears");
+        assert_eq!(
+            shell
+                .step_context_menu(MENU_OPEN_SUBMENU, None)
+                .expect("open submenu"),
+            crate::ShellMenuStep::Updated
+        );
+        // Mark calc-1 exited so activate_app("calc-1") returns false.
+        let _ = shell
+            .state_mut()
+            .apply_extension_event(ShellExtensionEvent::ViewDisappeared {
+                view_id: 10,
+                session_id: 2,
+            });
+        let vanished = shell
+            .step_context_menu(MENU_ACTIVATE, None)
+            .expect("activate vanished app");
+        assert_eq!(
+            vanished,
+            crate::ShellMenuStep::Rejected(MenuExecError::NotExecutable)
+        );
+
+        // 5. Activating "About..." (`OPEN_ABOUT_DIALOG`) genuinely opens the system dialog.
+        shell
+            .open_context_menu(KeyMapProfile::Host, (8, 0), (320, 140), None)
+            .expect("open menu for About");
+        // Root items: 0=Switch App, 1=Stop Active App, 2=Separator (skipped), 3=About...
+        assert_eq!(
+            shell.step_context_menu(MENU_NEXT, None).expect("to stop"),
+            crate::ShellMenuStep::Updated
+        );
+        assert_eq!(
+            shell.step_context_menu(MENU_NEXT, None).expect("to about"),
+            crate::ShellMenuStep::Updated
+        );
+        let about_step = shell
+            .step_context_menu(MENU_ACTIVATE, None)
+            .expect("activate About");
+        assert!(matches!(
+            about_step,
+            crate::ShellMenuStep::Executed {
+                command,
+                target_app: None,
+            } if command == crate::OPEN_ABOUT_DIALOG
+        ));
+        assert!(
+            shell.has_open_dialog(),
+            "About... must open the capability-gated system dialog"
+        );
+        let ((_, dlg_y), _) = shell.active_overlay_rect().expect("dialog overlay rect");
+        assert!(dlg_y >= 24, "system dialog must open strictly below bar_y");
+
+        // 6. Opening system dialog directly at y = 0 also clamps strictly to bar_y = 24.
+        shell
+            .open_system_dialog("About", "Detail", (60, 0), (360, 140), None)
+            .expect("open dialog at y=0");
+        assert_eq!(
+            shell.active_overlay_rect(),
+            Some(((60, 24), (360, 140))),
+            "system dialog y must clamp to bar_y = 24"
         );
     }
 }

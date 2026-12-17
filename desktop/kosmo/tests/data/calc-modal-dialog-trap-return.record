@@ -1,0 +1,10 @@
+checkpoint dialog_open
+calc calc-1 operation eval | input 1+2 cursor 3 | result - | menu=closed last_cmd=calc.ClearLine dialog=open btn=0
+checkpoint dialog_wrapped
+calc calc-1 operation eval | input 1+2 cursor 3 | result - | menu=closed last_cmd=calc.ClearLine dialog=open btn=0
+checkpoint dialog_tabbed
+calc calc-1 operation eval | input 1+2 cursor 3 | result - | menu=closed last_cmd=calc.ClearLine dialog=open btn=1
+checkpoint dialog_cancelled_and_returned
+calc calc-1 operation eval | input 1+2+3 cursor 5 | result - | menu=closed last_cmd=calc.ClearLine dialog=closed dialog_outcome=cancelled
+checkpoint dialog_confirmed_and_returned
+calc calc-1 operation eval | input 4+5 cursor 3 | result - | menu=closed last_cmd=calc.ClearLine dialog=closed dialog_outcome=confirmed

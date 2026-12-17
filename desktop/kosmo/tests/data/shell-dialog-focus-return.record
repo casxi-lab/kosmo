@@ -1,0 +1,48 @@
+checkpoint baseline_no_overlay
+shell surface 480x24
+shell active view=2 session=2 focus_gen=1
+shell status kosmo | calc-1 [running] view=2 gen=1
+shell apps 1
+shell app calc-1 state=running view=2 session=2
+shell shell_menu=closed shell_dialog=closed
+calc calc-1 operation eval | input 1+2 cursor 3 | result - | menu=closed dialog=closed
+checkpoint shell_dialog_open
+shell surface 480x24
+shell active view=2 session=2 focus_gen=1
+shell status kosmo | calc-1 [running] view=2 gen=1
+shell apps 1
+shell app calc-1 state=running view=2 session=2
+shell shell_menu=closed shell_dialog=open btn=0 shell_dialog_step=active(0) overlay_rect=60,24,360x140
+calc calc-1 operation eval | input 1+2 cursor 3 | result - | menu=closed dialog=closed
+checkpoint shell_dialog_wrapped
+shell surface 480x24
+shell active view=2 session=2 focus_gen=1
+shell status kosmo | calc-1 [running] view=2 gen=1
+shell apps 1
+shell app calc-1 state=running view=2 session=2
+shell shell_menu=closed shell_dialog=open btn=0 shell_dialog_step=active(0) overlay_rect=60,24,360x140
+calc calc-1 operation eval | input 1+2 cursor 3 | result - | menu=closed dialog=closed
+checkpoint shell_dialog_confirmed
+shell surface 480x24
+shell active view=2 session=2 focus_gen=1
+shell status kosmo | calc-1 [running] view=2 gen=1
+shell apps 1
+shell app calc-1 state=running view=2 session=2
+shell shell_menu=closed shell_dialog=closed shell_dialog_step=confirmed
+calc calc-1 operation eval | input 1+29 cursor 4 | result - | menu=closed dialog=closed
+checkpoint shell_about_dialog_open
+shell surface 480x24
+shell active view=2 session=2 focus_gen=1
+shell status kosmo | calc-1 [running] view=2 gen=1
+shell apps 1
+shell app calc-1 state=running view=2 session=2
+shell shell_menu=closed shell_dialog=open btn=0 shell_dialog_step=confirmed overlay_rect=60,52,360x140
+calc calc-1 operation eval | input 1+29 cursor 4 | result - | menu=closed dialog=closed
+checkpoint shell_dialog_dismissed
+shell surface 480x24
+shell active view=2 session=2 focus_gen=1
+shell status kosmo | calc-1 [running] view=2 gen=1
+shell apps 1
+shell app calc-1 state=running view=2 session=2
+shell shell_menu=closed shell_dialog=closed shell_dialog_step=dismissed
+calc calc-1 operation eval | input 1+29+3 cursor 6 | result - | menu=closed dialog=closed

@@ -170,6 +170,8 @@ pub struct ShellState {
     surface_width: u32,
     surface_height: u32,
     apps: BTreeMap<String, AppEntry>,
+    /// Auxiliary application views (e.g. Popups/Dialogs) mapped to their owning `app_id`.
+    aux_views: BTreeMap<u64, String>,
     active_view: Option<u64>,
     active_session: Option<u64>,
     focus_gen: u64,
@@ -189,6 +191,7 @@ impl ShellState {
             surface_width: output_width,
             surface_height: clamped_status_bar_height(output_height),
             apps: BTreeMap::new(),
+            aux_views: BTreeMap::new(),
             active_view: None,
             active_session: None,
             focus_gen: 0,
@@ -342,11 +345,18 @@ impl ShellState {
     }
 
     /// Returns the entry owning the currently active focused view, if any.
+    /// Auxiliary views (popups/dialogs) map back to their owning application.
     pub fn active_app(&self) -> Option<&AppEntry> {
         let view_id = self.active_view?;
-        self.apps
+        if let Some(entry) = self
+            .apps
             .values()
             .find(|entry| entry.view_id == Some(view_id))
+        {
+            return Some(entry);
+        }
+        let owner_key = self.aux_views.get(&view_id)?;
+        self.apps.get(owner_key)
     }
 
     /// Registers or resets `app_id` in the [`AppLifecycleState::Starting`] state.
@@ -513,6 +523,7 @@ impl ShellState {
                 entry.state = AppLifecycleState::Starting;
             }
         }
+        self.aux_views.clear();
         self.active_view = None;
         self.active_session = None;
         self.focus_gen = 0;
@@ -542,6 +553,28 @@ impl ShellState {
                         entry.session_id = Some(session_id);
                         return changed;
                     }
+                    return false;
+                }
+
+                if self.aux_views.contains_key(&view_id) {
+                    return false;
+                }
+
+                // If `session_id` already owns a live primary application view,
+                // treat this secondary view (e.g. a Popup or Dialog) as an
+                // auxiliary view of that app rather than creating a ghost entry.
+                if session_id != 0
+                    && let Some(owner_key) = self
+                        .apps
+                        .iter()
+                        .find(|(_, entry)| {
+                            entry.session_id == Some(session_id)
+                                && entry.view_id.is_some()
+                                && entry.state != AppLifecycleState::Exited
+                        })
+                        .map(|(key, _)| key.clone())
+                {
+                    self.aux_views.insert(view_id, owner_key);
                     return false;
                 }
 
@@ -599,6 +632,9 @@ impl ShellState {
                 view_id,
                 session_id,
             } => {
+                if self.aux_views.remove(&view_id).is_some() {
+                    return false;
+                }
                 let matched_key = self
                     .apps
                     .iter()
@@ -617,6 +653,7 @@ impl ShellState {
                 {
                     entry.view_id = None;
                     entry.state = AppLifecycleState::Exited;
+                    self.aux_views.retain(|_, owner| owner != &key);
                     return true;
                 }
                 false
@@ -841,9 +878,10 @@ impl ShellState {
                     .with_profile_shortcut(profile, &[]),
             );
         } else {
+            let active_id = self.active_app().map(|a| a.app_id.as_str());
             for entry in self.apps.values() {
                 let (id, label) = shell_app_command(&entry.app_id);
-                let is_active = entry.view_id.is_some() && entry.view_id == self.active_view;
+                let is_active = entry.view_id.is_some() && active_id == Some(entry.app_id.as_str());
                 states.push(
                     CommandState::new(id, label)
                         .enabled(entry.view_id.is_some())

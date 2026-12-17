@@ -1,0 +1,20 @@
+checkpoint calc1_menu_open
+shell surface 480x24
+shell active view=4 session=2 focus_gen=4
+shell status kosmo | calc-1 [running] view=2 gen=4
+shell apps 2
+shell app calc-1 state=running view=2 session=2
+shell app calc-2 state=running view=3 session=3
+shell shell_menu=closed shell_dialog=closed
+calc calc-1 operation eval | input 1+2 cursor 3 | result - | menu=open selected=Undo dialog=closed
+calc calc-2 operation eval | input 3*4 cursor 3 | result - | menu=closed dialog=closed
+checkpoint after_focus_gen_change
+shell surface 480x24
+shell active view=3 session=3 focus_gen=6
+shell status kosmo | calc-2 [running] view=3 gen=6
+shell apps 2
+shell app calc-1 state=running view=2 session=2
+shell app calc-2 state=running view=3 session=3
+shell shell_menu=closed shell_dialog=closed
+calc calc-1 operation eval | input 1+2 cursor 3 | result - | menu=closed dialog=closed
+calc calc-2 operation eval | input 3*4+9 cursor 5 | result - | menu=closed dialog=closed

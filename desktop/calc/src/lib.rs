@@ -34,10 +34,12 @@
 //! the backend's resources:
 //!
 //! ```
-//! use kosmo_calc::{Calculator, Jobs, headless_backend, main_surface, run_to_idle};
+//! use kosmo_calc::{
+//!     CalcAuxSurfaces, Calculator, Jobs, headless_backend, main_surface, run_to_idle,
+//! };
 //! use kosmo_sdk::kosmo_jobs::controllable::ControllableBackend;
 //! use kosmo_sdk::kosmo_jobs::{JobClock, JobLayer};
-//! use kosmo_sdk::kosmo_platform::SurfacePort;
+//! use kosmo_sdk::kosmo_platform::{Capabilities, SurfacePort};
 //! use kosmo_sdk::kosmo_ui::Shell;
 //!
 //! struct Still;
@@ -49,8 +51,9 @@
 //! let jobs = Jobs::new(JobLayer::new(ControllableBackend::new(), Box::new(Still)))?;
 //! let mut shell = Shell::new(Calculator::new(jobs.session()), jobs);
 //! let mut backend = headless_backend().ok_or("no backend")?;
-//! backend.create_surface(main_surface().ok_or("no surface")?)?;
-//! run_to_idle(&mut shell, &mut backend)?;
+//! let main = backend.create_surface(main_surface().ok_or("no surface")?)?;
+//! let mut aux = CalcAuxSurfaces::new(backend.caps().output());
+//! run_to_idle(&mut shell, &mut backend, main, &mut aux)?;
 //! assert_eq!(
 //!     shell.app().record(),
 //!     ["operation eval", "input \u{25a1} cursor 0", "result -", "history 0"]
@@ -106,14 +109,15 @@ mod part;
 mod port;
 mod run;
 
-pub use app::{Action, Calculator, Operation};
+pub use app::{Action, ActiveDialog, ActiveMenu, Calculator, Operation};
 pub use entry::{MAX_ENTRY_BYTES, MAX_SHOWN_ENTRIES};
 pub use part::Part;
 pub use port::Jobs;
 pub use run::{
-    CalcProgressAnimation, MAX_ROUNDS, NotIdle, PROGRESS_CYCLE_NS, SURFACE_FORMAT, SURFACE_HEIGHT,
-    SURFACE_WIDTH, headless_backend, main_surface, resources, run_animated, run_to_idle,
-    step_animated_round,
+    CalcAuxSurfaces, CalcProgressAnimation, DEFAULT_DIALOG_SIZE, DEFAULT_POPUP_SIZE, MAX_ROUNDS,
+    NotIdle, PROGRESS_CYCLE_NS, SURFACE_FORMAT, SURFACE_HEIGHT, SURFACE_WIDTH, headless_backend,
+    main_surface, preferred_popup_size, resources, run_animated, run_to_idle, step_animated_round,
+    step_aux_surfaces,
 };
 
 use kosmo_sdk::kosmo_ui::{Binding, CommandId, Mods, Trigger};

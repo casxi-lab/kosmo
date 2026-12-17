@@ -1,0 +1,30 @@
+# Calculator modal application dialog via production Clear Line menu item: wrap trap, background isolation, cancel + confirm focus return.
+output 480x200 xrgb8888 trusted_bar=0
+launch_calc calc-1
+type calc-1 1+2
+key ctrl+m
+key down
+key down
+key down
+key down
+key enter
+checkpoint dialog_open
+key 9
+key ctrl+z
+key ctrl+]
+key ctrl+]
+checkpoint dialog_wrapped
+key ctrl+]
+checkpoint dialog_tabbed
+key enter
+type calc-1 +3
+checkpoint dialog_cancelled_and_returned
+key ctrl+m
+key down
+key down
+key down
+key down
+key enter
+key enter
+type calc-1 4+5
+checkpoint dialog_confirmed_and_returned

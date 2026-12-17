@@ -85,21 +85,22 @@ const ALL_DISPLAY_ENTRIES: [&str; 12] = [
     "kosmo-surface::step",
 ];
 
-/// The 7 framework call probes exercised by the calculator over the display
+/// The 8 framework call probes exercised by the calculator over the display
 /// server, in lexicographical order.
-const CLIENT_FRAMEWORK_ENTRIES: [&str; 7] = [
+const CLIENT_FRAMEWORK_ENTRIES: [&str; 8] = [
     "kosmo-render::finish",
     "kosmo-render::render",
     "kosmo-text::prepare",
     "kosmo-ui::deliver",
     "kosmo-ui::finish_with",
+    "kosmo-ui::focus_check",
     "kosmo-ui::grid",
     "kosmo-ui::run_round",
 ];
 
-/// All 9 client-side call probes (2 display-stack + 7 framework), in
+/// All 10 client-side call probes (2 display-stack + 8 framework), in
 /// lexicographical order.
-const ALL_CLIENT_ENTRIES: [&str; 9] = [
+const ALL_CLIENT_ENTRIES: [&str; 10] = [
     "kosmo-backend-display::present",
     "kosmo-client::call",
     "kosmo-render::finish",
@@ -107,6 +108,7 @@ const ALL_CLIENT_ENTRIES: [&str; 9] = [
     "kosmo-text::prepare",
     "kosmo-ui::deliver",
     "kosmo-ui::finish_with",
+    "kosmo-ui::focus_check",
     "kosmo-ui::grid",
     "kosmo-ui::run_round",
 ];

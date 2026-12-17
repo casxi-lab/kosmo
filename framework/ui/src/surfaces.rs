@@ -424,6 +424,8 @@ impl SurfaceManager {
         size: PixelSize,
         format: PixelFormat,
     ) -> Result<SurfaceId, SurfaceError> {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-ui::surface_open");
         if !self.surfaces.contains_key(&parent) {
             return Err(SurfaceError::InvalidParent);
         }
@@ -453,6 +455,8 @@ impl SurfaceManager {
         size: PixelSize,
         format: PixelFormat,
     ) -> Result<SurfaceId, SurfaceError> {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-ui::surface_open");
         if let Some(p) = parent {
             if !self.surfaces.contains_key(&p) {
                 return Err(SurfaceError::InvalidParent);
@@ -483,6 +487,8 @@ impl SurfaceManager {
         size: PixelSize,
         format: PixelFormat,
     ) -> Result<SurfaceId, SurfaceError> {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-ui::surface_open");
         let request = SurfaceRequest {
             role: SurfaceRole::Overlay,
             size,

@@ -15,7 +15,7 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use kosmo_calc::{Calculator, Jobs, main_surface, resources};
+use kosmo_calc::{CalcAuxSurfaces, Calculator, Jobs, main_surface, resources, step_aux_surfaces};
 use kosmo_sdk::kosmo_backend_display::DisplayBackend;
 use kosmo_sdk::kosmo_client::{
     ClientEvent, ClientSession, DamageRectList, HostClientTransport, ObjectId, RawDamageRect,
@@ -25,7 +25,7 @@ use kosmo_sdk::kosmo_jobs::controllable::{ControllableBackend, Gate, Plan, Relea
 use kosmo_sdk::kosmo_jobs::{
     EchoedVersions, ErrorClass, JobClock, JobLayer, OutcomeKind, Report, RequestReport, StopReason,
 };
-use kosmo_sdk::kosmo_platform::{Platform, SurfaceId, SurfacePort, WaitEnd};
+use kosmo_sdk::kosmo_platform::{PixelSize, Platform, SurfaceId, SurfacePort, WaitEnd};
 use kosmo_sdk::kosmo_types::{BufferDesc, MonoTime, PixelFormat};
 use kosmo_sdk::kosmo_ui::Shell;
 use kosmo_shell::ShellClient;
@@ -60,18 +60,30 @@ pub const UNRESPONSIVE_TIMEOUT_NS: u64 = 2_000_000_000;
 pub const SHELL_PEER_ID: u64 = 3;
 
 pub const HID_PAGE_KEYBOARD: u16 = 0x07;
+pub const HID_KEY_M: u16 = 0x0010;
+pub const HID_KEY_X: u16 = 0x001B;
+pub const HID_KEY_Z: u16 = 0x001D;
 pub const HID_KEY_1: u16 = 0x001E;
 pub const HID_KEY_2: u16 = 0x001F;
 pub const HID_KEY_3: u16 = 0x0020;
 pub const HID_KEY_4: u16 = 0x0021;
 pub const HID_KEY_5: u16 = 0x0022;
+pub const HID_KEY_6: u16 = 0x0023;
 pub const HID_KEY_8: u16 = 0x0025;
 pub const HID_KEY_9: u16 = 0x0026;
 pub const HID_KEY_ENTER: u16 = 0x0028;
+pub const HID_KEY_ESC: u16 = 0x0029;
 pub const HID_KEY_EQUAL: u16 = 0x002E;
+pub const HID_KEY_LBRACKET: u16 = 0x002F;
+pub const HID_KEY_RBRACKET: u16 = 0x0030;
 pub const HID_KEY_F10: u16 = 0x0043;
 pub const HID_KEY_F11: u16 = 0x0044;
 pub const HID_KEY_F12: u16 = 0x0045;
+pub const HID_KEY_RIGHT: u16 = 0x004F;
+pub const HID_KEY_LEFT: u16 = 0x0050;
+pub const HID_KEY_DOWN: u16 = 0x0051;
+pub const HID_KEY_UP: u16 = 0x0052;
+pub const HID_KEY_LEFT_CTRL: u16 = 0x00E0;
 pub const HID_KEY_LEFT_SHIFT: u16 = 0x00E1;
 
 const MAX_SYNC_STEP_ROUNDS: usize = 50_000;
@@ -722,6 +734,7 @@ pub struct CalcClient {
     pub backend: DisplayBackend<HostClientTransport>,
     pub shell: Shell<Calculator<ControllableBackend>>,
     pub surface: SurfaceId,
+    pub aux: CalcAuxSurfaces,
     pub clock_ns: Arc<AtomicU64>,
     pub cancel_signal: Arc<AtomicUsize>,
     pub record_lines: Vec<String>,
@@ -748,8 +761,8 @@ impl CalcClient {
         let srv_hook = Arc::clone(server);
         let sync_flag = Arc::clone(&sync_mode);
         transport.set_step_hook(move || {
+            let mut srv = srv_hook.lock().unwrap();
             if sync_flag.load(Ordering::Acquire) {
-                let mut srv = srv_hook.lock().unwrap();
                 for _ in 0..MAX_SYNC_STEP_ROUNDS {
                     let (reqs, _) = srv.step_now();
                     if reqs > 0 {
@@ -758,6 +771,8 @@ impl CalcClient {
                     std::thread::yield_now();
                 }
                 panic!("calculator step_hook did not observe server processing synchronous call");
+            } else {
+                let _ = srv.step_now();
             }
         });
 
@@ -774,6 +789,9 @@ impl CalcClient {
 
         sync_mode.store(false, Ordering::Release);
 
+        let mut aux = CalcAuxSurfaces::new(PixelSize::new(OUTPUT_WIDTH, OUTPUT_HEIGHT).unwrap());
+        aux.register_main(surface);
+
         let mut job_backend = ControllableBackend::new();
         for (order, plan) in plans.into_iter().enumerate() {
             job_backend.plan(order, plan);
@@ -787,6 +805,7 @@ impl CalcClient {
             backend,
             shell,
             surface,
+            aux,
             clock_ns,
             cancel_signal,
             record_lines: Vec::new(),
@@ -862,6 +881,9 @@ impl CalcClient {
 
         sync_mode.store(false, Ordering::Release);
 
+        let mut aux = CalcAuxSurfaces::new(PixelSize::new(OUTPUT_WIDTH, OUTPUT_HEIGHT).unwrap());
+        aux.register_main(surface);
+
         let mut job_backend = ControllableBackend::new();
         for (order, plan) in plans.into_iter().enumerate() {
             job_backend.plan(order, plan);
@@ -875,6 +897,7 @@ impl CalcClient {
             backend,
             shell,
             surface,
+            aux,
             clock_ns,
             cancel_signal,
             record_lines: Vec::new(),
@@ -934,6 +957,22 @@ impl CalcClient {
             || self.cancel_signal.load(Ordering::Acquire) > 0
     }
 
+    pub fn set_popup_size(&mut self, width: u32, height: u32) {
+        self.aux.set_popup_size(width, height);
+    }
+
+    pub fn set_dialog_size(&mut self, width: u32, height: u32) {
+        self.aux.set_dialog_size(width, height);
+    }
+
+    pub const fn popup_surface(&self) -> Option<SurfaceId> {
+        self.aux.popup_surface()
+    }
+
+    pub const fn dialog_surface(&self) -> Option<SurfaceId> {
+        self.aux.dialog_surface()
+    }
+
     pub fn step_round(&mut self) -> bool {
         let msgs_before = self.messages_sent();
         self.applied_reports = self.shell.port().layer().backend().sent().len();
@@ -942,13 +981,36 @@ impl CalcClient {
             .shell
             .run_round(&mut self.backend, deadline)
             .expect("shell.run_round");
+
+        // Delegate all Popup/Dialog auxiliary surface lifecycle handling to
+        // the production `kosmo_calc::step_aux_surfaces` driver.
+        self.sync_mode.store(true, Ordering::Release);
+        let aux_progress = step_aux_surfaces(
+            &mut self.aux,
+            &mut self.shell,
+            &mut self.backend,
+            self.surface,
+            &end,
+        );
+        self.sync_mode.store(false, Ordering::Release);
+
         self.record_lines
             .extend(end.output.record.lines().iter().cloned());
         let msgs_after = self.messages_sent();
-        end.wait != WaitEnd::Idle
+        aux_progress
+            || end.wait != WaitEnd::Idle
             || !end.output.frames.is_empty()
             || msgs_after != msgs_before
             || self.has_pending_work()
+    }
+
+    pub fn operation_record(&self) -> String {
+        self.shell
+            .app()
+            .record()
+            .into_iter()
+            .find(|line| line.starts_with("operation "))
+            .expect("calculator record has operation line")
     }
 
     pub fn release_gate(&mut self, job_order: usize, gate: Gate) {
@@ -1282,6 +1344,16 @@ pub fn type_expression(
                 seq.push((HID_KEY_9, true));
                 seq.push((HID_KEY_9, false));
             }
+            'x' => {
+                seq.push((HID_KEY_X, true));
+                seq.push((HID_KEY_X, false));
+            }
+            '^' => {
+                seq.push((HID_KEY_LEFT_SHIFT, true));
+                seq.push((HID_KEY_6, true));
+                seq.push((HID_KEY_6, false));
+                seq.push((HID_KEY_LEFT_SHIFT, false));
+            }
             '+' => {
                 seq.push((HID_KEY_LEFT_SHIFT, true));
                 seq.push((HID_KEY_EQUAL, true));
@@ -1311,6 +1383,40 @@ pub fn type_expression(
             extra_sent_msgs,
             time_ns,
             &[(HID_PAGE_KEYBOARD, usage, pressed)],
+        );
+    }
+    time_ns
+}
+
+/// Injects a single HID key press + release (optionally wrapped in a modifier
+/// press before and release after) and drives the server/clients to quiescence.
+pub fn inject_key_chord(
+    server: &Arc<Mutex<ServerProcess>>,
+    mut shell: Option<&mut ShellClient<HostClientTransport>>,
+    calcs: &mut [&mut CalcClient],
+    extra_sent_msgs: u64,
+    mut time_ns: u64,
+    modifier: Option<u16>,
+    usage: u16,
+) -> u64 {
+    let mut steps: Vec<(u16, bool)> = Vec::new();
+    if let Some(m) = modifier {
+        steps.push((m, true));
+    }
+    steps.push((usage, true));
+    steps.push((usage, false));
+    if let Some(m) = modifier {
+        steps.push((m, false));
+    }
+    for (u, pressed) in steps {
+        time_ns += 500_000;
+        inject_key_packet(
+            server,
+            shell.as_deref_mut(),
+            calcs,
+            extra_sent_msgs,
+            time_ns,
+            &[(HID_PAGE_KEYBOARD, u, pressed)],
         );
     }
     time_ns

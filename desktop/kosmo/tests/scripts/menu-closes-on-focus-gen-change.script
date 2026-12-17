@@ -1,0 +1,15 @@
+# Server FocusGen change via Shell ActivateView closes Calculator menu cleanly with zero ghost apps and zero stale execution.
+output 480x200 xrgb8888 trusted_bar=24
+connect_shell bar_y=24
+launch_calc calc-1
+type calc-1 1+2
+launch_calc calc-2
+type calc-2 3*4
+shell_activate calc-1
+key ctrl+m
+key down
+key down
+checkpoint calc1_menu_open
+shell_activate calc-2
+type calc-2 +9
+checkpoint after_focus_gen_change

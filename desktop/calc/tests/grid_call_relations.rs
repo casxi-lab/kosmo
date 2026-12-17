@@ -1,6 +1,6 @@
 //! Call relations for grid layout through the calculator's history view:
 //! running `tests/scripts/calls.script` on the headless backend and querying
-//! the accessibility tree that it leaves reaches all nine public framework
+//! the accessibility tree that it leaves reaches all ten public framework
 //! entries with call probes, including `kosmo-ui::grid`, and exposes the
 //! calculator history inside a scrollable `Role::Grid`.
 //!
@@ -24,10 +24,10 @@ use kosmo_sdk::kosmo_testkit::query::find;
 use kosmo_sdk::kosmo_testkit::script::Script;
 use support::{CalcDriver, MAIN, OLD_LINE, backend, reporting};
 
-/// The nine public framework entries that laying out the calculator's
+/// The ten public framework entries that laying out the calculator's
 /// flex/scroll/grid view, evaluating a submission, and querying the
 /// accessibility tree reach, in lexicographical order.
-const ENTRIES: [&str; 9] = [
+const ENTRIES: [&str; 10] = [
     "kosmo-render::finish",
     "kosmo-render::render",
     "kosmo-testkit::find",
@@ -35,6 +35,7 @@ const ENTRIES: [&str; 9] = [
     "kosmo-text::prepare",
     "kosmo-ui::deliver",
     "kosmo-ui::finish_with",
+    "kosmo-ui::focus_check",
     "kosmo-ui::grid",
     "kosmo-ui::run_round",
 ];

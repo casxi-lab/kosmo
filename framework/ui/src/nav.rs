@@ -958,6 +958,8 @@ impl FocusManager {
         requester: WidgetId,
         target: WidgetId,
     ) -> Result<FocusTransition, FocusError> {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-ui::focus_nav");
         if let Some(root) = self.permitted_root
             && !tree.is_ancestor_or_eq(root, target)
         {
@@ -985,6 +987,8 @@ impl FocusManager {
         tree: &FocusTree,
         forward: bool,
     ) -> Result<Option<FocusTransition>, FocusError> {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-ui::focus_nav");
         let (policy, wrap) = self.scope_policy(self.active_scope);
         if policy == NavPolicy::Custom {
             return Ok(None);
@@ -1033,6 +1037,8 @@ impl FocusManager {
         tree: &FocusTree,
         direction: NavDirection,
     ) -> Result<Option<FocusTransition>, FocusError> {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-ui::focus_nav");
         if self.scope_policy(self.active_scope).0 == NavPolicy::Custom {
             return Ok(None);
         }

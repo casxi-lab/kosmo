@@ -1,0 +1,18 @@
+# Shell context menu and 1-level Switch App submenu over ShellSurface v2 Overlay clamped below trusted strip, plus FocusGen invalidation.
+output 480x200 xrgb8888 trusted_bar=24
+connect_shell bar_y=24
+launch_calc calc-1
+type calc-1 1+2
+launch_calc calc-2
+type calc-2 3*4
+checkpoint baseline_no_overlay
+shell_open_menu 8 0 360x144
+checkpoint shell_menu_open
+shell_menu_cmd open_sub
+checkpoint shell_submenu_open
+shell_menu_cmd activate
+type calc-1 +5
+checkpoint shell_switched_to_calc1
+shell_open_menu 8 0 360x144
+shell_activate calc-2
+checkpoint shell_menu_closed_on_focus_advance

@@ -1,7 +1,7 @@
 //! The application and control interfaces: what `update`, `view`, the
 //! event handlers of controls and the drawing entry receive.
 
-use kosmo_platform::accesskit;
+use kosmo_platform::{SurfaceId, accesskit};
 use kosmo_render::{Cap, Color, Join, ListBuilder, ListError, Path};
 use kosmo_types::{Fx, MonoTime, Point, Rect, Size};
 
@@ -48,6 +48,13 @@ pub trait App: Sized {
 
     /// The view tree of the model.
     fn view(&self) -> View<Self::Control>;
+
+    /// Optional view tree for an auxiliary surface (`Popup`, `Dialog`, or
+    /// `Overlay`). Returning `None` (the default) uses [`App::view`].
+    fn surface_view(&self, surface: SurfaceId) -> Option<View<Self::Control>> {
+        let _ = surface;
+        None
+    }
 
     /// The application's binding table, constant data that the framework
     /// looks up after the tables of the focus chain and before the active

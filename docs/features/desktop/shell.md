@@ -27,8 +27,10 @@ rendering, text, and controls pipeline:
   connects over any `ClientTransport` (`connect` at `y = 0`, or
   `connect_with_top_offset` directly below a server-reserved
   [trusted presentation](../display/trusted-presentation.md) strip), negotiates
-  `Session` v2 so the server can deliver reserved `Session.Lost` notifications
-  over the privileged shell connection, verifies that `Session.Welcome`
+  `Session` v2 and `ShellManager` up to v2 (`advertised.clamp(1, 2)`, staying
+  compatible with v1 servers) so the server can deliver reserved `Session.Lost`
+  notifications and `ShellSurface` v2 `Overlay` placement over the privileged
+  shell connection, verifies that `Session.Welcome`
   advertises `ShellManager` (`0x0100`) — returning
   `ShellError::ExtensionUnavailable` on unprivileged sessions — binds
   `ShellManager`, creates a `Surface` and a `ShellSurface` (`0x0101`) with role
@@ -245,6 +247,53 @@ requiring zero changes to `display/` or `kosmo-wm`):
   composited status-bar pixels while preserving the calculator's focus `Stamp`,
   `focus_gen`, and subsequent `CMD_INJECT_INPUT` key routing.
 
+## Interactive overlay menus and system dialogs
+
+[`desktop/shell/src/overlay.rs`](../../../desktop/shell/src/overlay.rs) extends
+`ShellClient` with interactive `ShellSurface` v2 `Overlay` surfaces clamped
+strictly below `bar_y` (`origin.1.max(self.bar_y)`, never overlapping the
+server's `Layer::Trusted` strip) and gated on `ShellManager` v2 (returning
+`ShellError::ExtensionUnavailable` immediately when connected to a v1 server):
+
+- **Auxiliary application view tracking:** secondary `Application` views
+  appearing on a session that already owns a live `AppEntry` (such as an app's
+  `Popup` or `Dialog`) are tracked as auxiliary views of that app in
+  `ShellState` rather than creating duplicate entries; `ActiveViewChanged`
+  pointing to an auxiliary view maps back to its owning application.
+- **Shell context menu and 1-level `Switch App` submenu:**
+  `ShellState::command_states(profile)` and `ShellState::menu_model(profile)`
+  compute enabled, checked, and active-keymap shortcut state for shell actions
+  (`Switch App` 1-level submenu listing tracked applications, `Stop Active App`,
+  and `About...`). `ShellClient::open_context_menu` and
+  `ShellClient::step_context_menu` render `Menu`, `Submenu`, `MenuRow`, and
+  `Separator` onto a `ShellSurfaceRole::Overlay` surface (`ShellLayer::Overlay`),
+  validating the live `(server_epoch, state.focus_gen())` against the captured
+  `MenuTarget` on `poll_events` (`ActiveViewChanged`) and `execute_selected`,
+  rejecting vanished switch targets with `MenuExecError::NotExecutable`, and
+  issuing `ActivateView`, `RequestStop`, or `open_system_dialog` (`About...`)
+  on execution.
+- **Capability-gated advisory system modal dialog:**
+  `ShellClient::open_system_dialog` creates a `ShellSurfaceRole::Overlay`
+  surface clamped below `bar_y`, registers a shell-privileged
+  `SurfaceRole::Overlay` in `SurfaceManager` to mint a sealed `SystemDialogCap`,
+  renders `Dialog::system(&cap, ...)` (`Role::AlertDialog`), drives its
+  **in-process `kosmo-ui` `FocusManager` modal focus trap** (`OK` / `Close`
+  with wrapping Tab navigation, returning `ShellDialogStep::Confirmed` or
+  `Dismissed`) via `ShellClient::dispatch_dialog_key`, and destroys the overlay
+  and revokes the capability on close (`ShellClient::close_system_dialog`).
+  Server-side keyboard focus capture for `ShellSurface` overlays and
+  trusted-path system dialogs (`Layer::Trusted`) remain planned.
+- **Verification:** Six cross-process VM scripts in
+  [`desktop/kosmo/tests/menus_dialogs_vm.rs`](../../../desktop/kosmo/tests/menus_dialogs_vm.rs)
+  (paired with checked-in `.record` and `.pixels` fixtures under
+  `desktop/kosmo/tests/data/`, each run twice over fresh `kosmo-server-headless`
+  processes) and the end-to-end call-relation suite
+  [`desktop/kosmo/tests/menus_dialogs_call_relations.rs`](../../../desktop/kosmo/tests/menus_dialogs_call_relations.rs)
+  verify Calculator and Shell context menus, 1-level submenus, modal dialogs,
+  `bar_y` clamping, focus-generation menu closing, `Role::AlertDialog`,
+  unobstructed `Layer::Trusted` strips, and all 10 new framework/controls
+  probes alongside all 10 `kosmo-shell::*` probes.
+
 ## Display-server crash recovery
 
 [`ShellClient::reconnect`](../../../desktop/shell/src/runtime.rs) recovers the
@@ -336,6 +385,8 @@ cargo test --locked --manifest-path desktop/Cargo.toml -p kosmo \
   --test shell_status_notifications \
   --test trusted_presentation_vm \
   --test reconnect_vm \
+  --test menus_dialogs_vm \
+  --test menus_dialogs_call_relations \
   --test desktop_call_relations
 ```
 
@@ -371,8 +422,12 @@ zero shell-extension events leaked into `ClientEvent`.
 ## Limits
 
 - The home screen, application launcher, live status-area data sources, the
-  application notification protocol, system dialogs, explicit unsaved-content
-  close handling, and device-side supervisor lifecycle integration remain
-  `planned`. Server-drawn trusted presentation of reserved status and degraded
-  stop/switch controls is delivered in
-  [trusted presentation](../display/trusted-presentation.md).
+  application notification protocol, server-side `ShellSurface` overlay
+  keyboard focus capture, trusted-path system dialogs (`Layer::Trusted`),
+  explicit unsaved-content close handling, and device-side supervisor lifecycle
+  integration remain `planned`. Interactive shell overlay menus and
+  capability-gated advisory system dialogs (`Dialog::system` /
+  `Role::AlertDialog` on `ShellSurface` v2 `Overlay` with an in-process
+  `kosmo-ui` `FocusManager` modal focus trap) work, and server-drawn trusted
+  presentation of reserved status and degraded stop/switch controls is
+  delivered in [trusted presentation](../display/trusted-presentation.md).

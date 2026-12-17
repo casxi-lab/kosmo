@@ -1,0 +1,15 @@
+# Calculator context menu popup: disabled refusal, enabled Undo execution, and focus return.
+output 480x200 xrgb8888 trusted_bar=0
+launch_calc calc-1
+type calc-1 1
+advance_ns 10000000000
+type calc-1 +2
+key ctrl+m
+checkpoint menu_open
+key down
+key enter
+checkpoint disabled_refused
+key down
+key enter
+type calc-1 +5
+checkpoint after_exec_and_return

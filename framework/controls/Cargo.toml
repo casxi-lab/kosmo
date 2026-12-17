@@ -7,8 +7,15 @@ license.workspace = true
 rust-version.workspace = true
 publish = false
 
+[features]
+# Call probes for basic interactive controls (`Button`, `Separator`,
+# `GroupBox`, `Menu`, `Submenu`, `Dialog`). Off by default; only the command
+# line turns it on, as `--features kosmo-controls/call-probes`.
+call-probes = ["dep:kosmo-testkit"]
+
 [dependencies]
 kosmo-platform.workspace = true
+kosmo-testkit = { workspace = true, optional = true }
 kosmo-types.workspace = true
 kosmo-ui.workspace = true
 

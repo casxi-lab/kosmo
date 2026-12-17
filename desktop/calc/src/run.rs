@@ -12,9 +12,11 @@ use kosmo_sdk::kosmo_platform::{
     SurfaceRole, WaitEnd,
 };
 use kosmo_sdk::kosmo_text::{MONO_BYTES, MONO_FILE, SANS_BYTES, SANS_FILE};
-use kosmo_sdk::kosmo_types::{MonoTime, PixelFormat};
+use kosmo_sdk::kosmo_types::{DamageRect, MonoTime, PixelFormat};
 use kosmo_sdk::kosmo_ui::{
-    AnimationId, AnimationSpec, ExitReason, ExitStatus, RoundEnd, Shell, ShellError,
+    AnimationId, AnimationSpec, ExitReason, ExitStatus, FocusManager, FocusNode, FocusTree, Key,
+    MenuItem, MenuModel, MenuTarget, PageId, RegionId, RoundEnd, ScopeId, Shell, ShellError,
+    SurfaceManager, WidgetId,
 };
 
 use crate::app::Calculator;
@@ -86,15 +88,418 @@ impl fmt::Display for NotIdle {
 
 impl Error for NotIdle {}
 
+/// Default logical dimensions `(width, height)` in pixels for the calculator's
+/// context menu popup surface on the standalone 480×200 calculator output (wide
+/// enough for the side-by-side `Operation` submenu and tall enough to sit below
+/// the 16 px anchor while showing `Evaluate` through `Clear Line` unclipped).
+pub const DEFAULT_POPUP_SIZE: (u32, u32) = (320, 184);
+
+/// Default logical dimensions `(width, height)` in pixels for the calculator's
+/// modal Clear Input dialog surface.
+pub const DEFAULT_DIALOG_SIZE: (u32, u32) = (360, 120);
+
+/// Computes the preferred logical `(width, height)` for a calculator context
+/// menu `model` bounded cleanly to the parent surface (or output) `bounds`,
+/// reserving 16 px for the popup anchor so the server never clamps the popup
+/// smaller than its allocated buffer while allowing larger surfaces to show
+/// the full menu without scrolling.
+pub fn preferred_popup_size(model: &MenuModel, bounds: PixelSize) -> (u32, u32) {
+    let has_submenu = model
+        .items()
+        .iter()
+        .any(|item| matches!(item, MenuItem::Submenu { .. }));
+    let desired_w = if has_submenu {
+        DEFAULT_POPUP_SIZE.0
+    } else {
+        240
+    };
+    let mut desired_h: u32 = 26;
+    for item in model.items() {
+        desired_h = desired_h.saturating_add(match item {
+            MenuItem::Separator => 4,
+            MenuItem::Action(_) | MenuItem::Submenu { .. } => 30,
+        });
+    }
+    let max_h = bounds
+        .height()
+        .saturating_sub(16)
+        .max(1)
+        .min(bounds.height());
+    let w = desired_w.min(bounds.width()).max(1);
+    let h = desired_h.min(max_h).max(1);
+    (w, h)
+}
+
+/// Production auxiliary surface driver coordinating the calculator's context
+/// menu (`Popup`) and modal `"Clear Input"` (`Dialog`) surfaces across
+/// [`run_to_idle`], [`step_animated_round`], [`run_animated`], and display
+/// server clients.
+#[derive(Debug)]
+pub struct CalcAuxSurfaces {
+    surface_manager: SurfaceManager,
+    registered_main: Option<SurfaceId>,
+    popup_surface: Option<SurfaceId>,
+    dialog_surface: Option<SurfaceId>,
+    dialog_buttons: Option<(WidgetId, WidgetId)>,
+    popup_size_override: Option<(u32, u32)>,
+    dialog_size: (u32, u32),
+}
+
+impl CalcAuxSurfaces {
+    /// Creates an auxiliary surface driver for an output of `output_size`.
+    pub fn new(output_size: PixelSize) -> Self {
+        Self {
+            surface_manager: SurfaceManager::new(output_size),
+            registered_main: None,
+            popup_surface: None,
+            dialog_surface: None,
+            dialog_buttons: None,
+            popup_size_override: None,
+            dialog_size: DEFAULT_DIALOG_SIZE,
+        }
+    }
+
+    /// Overrides the pixel size requested when opening a context menu popup.
+    pub fn set_popup_size(&mut self, width: u32, height: u32) {
+        self.popup_size_override = Some((width, height));
+    }
+
+    /// Overrides the pixel size requested when opening a modal application dialog.
+    pub fn set_dialog_size(&mut self, width: u32, height: u32) {
+        self.dialog_size = (width, height);
+    }
+
+    /// Currently active context menu popup surface, if any.
+    pub const fn popup_surface(&self) -> Option<SurfaceId> {
+        self.popup_surface
+    }
+
+    /// Currently active modal application dialog surface, if any.
+    pub const fn dialog_surface(&self) -> Option<SurfaceId> {
+        self.dialog_surface
+    }
+
+    /// Registers `main` in the internal [`SurfaceManager`] if not already tracked.
+    pub fn register_main(&mut self, main: SurfaceId) {
+        if self.registered_main != Some(main) {
+            if let Some(prev) = self.registered_main.take() {
+                let _ = self.surface_manager.on_surface_lost(prev);
+            }
+            let out = self.surface_manager.output();
+            let _ = self.surface_manager.track_created(
+                main,
+                SurfaceRequest {
+                    role: SurfaceRole::Main,
+                    size: out,
+                    format: SURFACE_FORMAT,
+                },
+                None,
+            );
+            self.registered_main = Some(main);
+        }
+    }
+
+    /// Destroys any live auxiliary popup or dialog surfaces before shutdown.
+    pub fn destroy_all<B: JobBackend, P: Platform>(
+        &mut self,
+        shell: &mut Shell<Calculator<B>>,
+        platform: &mut P,
+    ) {
+        if let Some(popup_id) = self.popup_surface.take() {
+            let _ = self
+                .surface_manager
+                .destroy_surface(platform, shell.runtime_mut(), popup_id);
+            shell.forget_surface(popup_id);
+        }
+        if let Some(dlg_id) = self.dialog_surface.take() {
+            let _ = self
+                .surface_manager
+                .destroy_surface(platform, shell.runtime_mut(), dlg_id);
+            shell.forget_surface(dlg_id);
+        }
+        self.dialog_buttons = None;
+    }
+}
+
+/// Synchronizes the calculator's auxiliary `Popup` (context menu / submenu)
+/// and modal `Dialog` (`"Clear Input"`) surfaces for one completed round `end`.
+///
+/// Handles:
+/// - `PlatformEvent::SurfaceLost` teardown (preventing permanent menu/dialog
+///   lockout when a popup, dialog, or main surface is invalidated);
+/// - `PlatformEvent::SurfaceClosed` teardown (such as server `PopupDismissed`);
+/// - main-surface `EffectiveGen` freshness checks via [`Calculator::sync_focus`];
+/// - opening and destroying context menu `Popup` surfaces (`OPEN_CONTEXT_MENU`);
+/// - opening, modal focus-tree attaching, button focus-ring syncing, and
+///   destroying modal `"Clear Input"` `Dialog` surfaces (`CLEAR_LINE`).
+///
+/// Returns `true` when any auxiliary surface state changed and another round
+/// should be driven to render or settle it.
+pub fn step_aux_surfaces<B: JobBackend, P: Platform>(
+    aux: &mut CalcAuxSurfaces,
+    shell: &mut Shell<Calculator<B>>,
+    platform: &mut P,
+    main_surface: SurfaceId,
+    end: &RoundEnd,
+) -> bool {
+    aux.surface_manager.set_output(platform.caps().output());
+    aux.register_main(main_surface);
+    let mut progress = false;
+
+    // 1. Handle `SurfaceLost` on main or auxiliary surfaces without issuing
+    //    wire destroys on already-invalidated handles.
+    for &(lost, _) in &end.lost_surfaces {
+        if lost == main_surface {
+            let _ = aux.surface_manager.on_surface_lost(main_surface);
+            if let Some(popup_id) = aux.popup_surface.take() {
+                shell.forget_surface(popup_id);
+            }
+            if let Some(dlg_id) = aux.dialog_surface.take() {
+                shell.forget_surface(dlg_id);
+            }
+            aux.dialog_buttons = None;
+            aux.registered_main = None;
+            shell.app_mut().clear_all_aux_on_main_lost();
+            shell.runtime_mut().mark_view_dirty();
+            progress = true;
+        } else if aux.popup_surface == Some(lost) {
+            let _ = aux.surface_manager.on_surface_lost(lost);
+            shell.forget_surface(lost);
+            let _ = shell.app_mut().clear_lost_surface(lost);
+            aux.popup_surface = None;
+            shell.runtime_mut().mark_view_dirty();
+            progress = true;
+        } else if aux.dialog_surface == Some(lost) {
+            let _ = aux.surface_manager.on_surface_lost(lost);
+            shell.forget_surface(lost);
+            let _ = shell.app_mut().clear_lost_surface(lost);
+            aux.dialog_surface = None;
+            aux.dialog_buttons = None;
+            shell.runtime_mut().mark_view_dirty();
+            progress = true;
+        }
+    }
+
+    // 2. Detect server-dismissed or closed auxiliary surfaces (`SurfaceClosed`).
+    for &closed in &end.closed_surfaces {
+        if aux.popup_surface == Some(closed) {
+            let _ = aux.surface_manager.on_surface_closed(closed);
+            shell.forget_surface(closed);
+            shell.app_mut().close_context_menu();
+            if shell.app().pending_menu_close_request() == Some(closed) {
+                let _ = shell.app_mut().take_menu_close_request();
+            }
+            aux.popup_surface = None;
+            shell.runtime_mut().mark_view_dirty();
+            progress = true;
+        } else if aux.dialog_surface == Some(closed) {
+            let _ = aux.surface_manager.on_surface_closed(closed);
+            shell.forget_surface(closed);
+            shell.app_mut().close_dialog();
+            if shell.app().pending_dialog_close_request() == Some(closed) {
+                let _ = shell.app_mut().take_dialog_close_request();
+            }
+            aux.dialog_surface = None;
+            aux.dialog_buttons = None;
+            shell.runtime_mut().mark_view_dirty();
+            progress = true;
+        }
+    }
+
+    // 3. Synchronize main-surface `EffectiveGen` whenever main holds focus so
+    //    any stale open context menu is invalidated immediately.
+    if let Some((eff, holds)) = shell.runtime().effective_gen(main_surface)
+        && holds
+        && shell.app_mut().sync_focus(main_surface, eff)
+    {
+        progress = true;
+    }
+
+    // 4. Open a Popup surface when `OPEN_CONTEXT_MENU` was triggered.
+    if shell.app_mut().take_menu_open_request()
+        && aux.popup_surface.is_none()
+        && let Some((main_eff, _)) = shell.runtime().effective_gen(main_surface)
+    {
+        let input_widget = shell
+            .runtime()
+            .tree()
+            .root()
+            .and_then(|root| shell.runtime().tree().children(root).first().copied());
+        let target = MenuTarget::new(main_surface, input_widget, main_eff);
+        let profile = shell.runtime().keymap_profile();
+        let model = shell.app().popup_menu_model(profile);
+        let parent_bounds = shell
+            .size(main_surface)
+            .unwrap_or_else(|| platform.caps().output());
+        let (pw, ph) = aux
+            .popup_size_override
+            .unwrap_or_else(|| preferred_popup_size(&model, parent_bounds));
+        if let (Some(anchor), Some(popup_px)) =
+            (DamageRect::new(8, 8, 80, 8), PixelSize::new(pw, ph))
+            && let Ok(popup_id) = aux.surface_manager.open_popup(
+                platform,
+                shell.runtime_mut(),
+                main_surface,
+                anchor,
+                popup_px,
+                PixelFormat::Rgba8Premul,
+            )
+        {
+            shell
+                .app_mut()
+                .attach_context_menu(popup_id, target, profile);
+            let _ = shell.app_mut().set_menu_viewport_height(ph);
+            aux.popup_surface = Some(popup_id);
+            shell.runtime_mut().mark_view_dirty();
+            progress = true;
+        }
+    }
+
+    // Keep popup menu scroll viewport synced to the platform's configured size.
+    if let Some(popup_id) = aux.popup_surface
+        && let Some(configured) = shell.size(popup_id)
+        && shell
+            .app_mut()
+            .set_menu_viewport_height(configured.height())
+    {
+        shell.runtime_mut().mark_view_dirty();
+        progress = true;
+    }
+
+    // 5. Close Popup surface when menu executed, dismissed, or invalidated.
+    //    Check surface match BEFORE taking the close request so an unmatched
+    //    driver never silently drops another driver's close request.
+    if let Some(popup_id) = aux.popup_surface
+        && shell.app().pending_menu_close_request() == Some(popup_id)
+    {
+        let _ = shell.app_mut().take_menu_close_request();
+        let _ = aux
+            .surface_manager
+            .destroy_surface(platform, shell.runtime_mut(), popup_id);
+        shell.forget_surface(popup_id);
+        aux.popup_surface = None;
+        shell.runtime_mut().mark_view_dirty();
+        progress = true;
+    }
+
+    // 6. Open modal `"Clear Input"` Dialog surface when `CLEAR_LINE` was triggered.
+    if shell.app_mut().take_dialog_open_request() && aux.dialog_surface.is_none() {
+        let (dw, dh) = aux.dialog_size;
+        if let Some(dlg_px) = PixelSize::new(dw, dh)
+            && let Ok(dlg_id) = aux.surface_manager.open_dialog(
+                platform,
+                shell.runtime_mut(),
+                Some(main_surface),
+                true,
+                dlg_px,
+                PixelFormat::Rgba8Premul,
+            )
+        {
+            shell.app_mut().open_clear_dialog(dlg_id);
+            aux.dialog_surface = Some(dlg_id);
+            aux.dialog_buttons = None;
+            shell.runtime_mut().mark_view_dirty();
+            progress = true;
+        }
+    }
+
+    // 7. Close Dialog surface or attach/sync its modal `FocusTree`.
+    //    Check surface match BEFORE taking the close request.
+    if let Some(dlg_id) = aux.dialog_surface
+        && shell.app().pending_dialog_close_request() == Some(dlg_id)
+    {
+        let _ = shell.app_mut().take_dialog_close_request();
+        let _ = aux
+            .surface_manager
+            .destroy_surface(platform, shell.runtime_mut(), dlg_id);
+        shell.forget_surface(dlg_id);
+        aux.dialog_surface = None;
+        aux.dialog_buttons = None;
+        shell.runtime_mut().mark_view_dirty();
+        progress = true;
+    } else if let Some(dlg_id) = aux.dialog_surface {
+        if aux.dialog_buttons.is_none()
+            && let Some((root, btn_clear, btn_cancel, stamp)) =
+                shell.runtime().surface_tree(dlg_id).and_then(|st| {
+                    let root = st.root()?;
+                    let row = *st.children(root).get(2)?;
+                    let btns = st.children(row);
+                    let (stamp, _) = shell.runtime().focus(dlg_id)?;
+                    Some((root, *btns.first()?, *btns.get(1)?, stamp))
+                })
+        {
+            let (dp, ds, dr) = (PageId::new(2), ScopeId::new(2), RegionId::new(2));
+            let mut ftree = FocusTree::new();
+            let ok_root = ftree
+                .push(FocusNode::new(root, Key::new(0), None, dp, dr, ds).with_focusable(false))
+                .is_ok();
+            let ok_clear = ftree
+                .push(FocusNode::new(
+                    btn_clear,
+                    Key::new(4),
+                    Some(root),
+                    dp,
+                    dr,
+                    ds,
+                ))
+                .is_ok();
+            let ok_cancel = ftree
+                .push(FocusNode::new(
+                    btn_cancel,
+                    Key::new(5),
+                    Some(root),
+                    dp,
+                    dr,
+                    ds,
+                ))
+                .is_ok();
+            if ok_root && ok_clear && ok_cancel {
+                let fmgr = FocusManager::new(dp, ds, stamp);
+                shell.runtime_mut().attach_focus_nav(dlg_id, ftree, fmgr);
+                if shell
+                    .runtime_mut()
+                    .enter_modal_dialog(dlg_id, dp, ds, root)
+                    .is_ok()
+                {
+                    aux.dialog_buttons = Some((btn_clear, btn_cancel));
+                    progress = true;
+                }
+            }
+        } else if let Some((_btn_clear, btn_cancel)) = aux.dialog_buttons {
+            let focused = shell
+                .runtime()
+                .focus_manager(dlg_id)
+                .and_then(|m| m.focused());
+            let idx = usize::from(focused == Some(btn_cancel));
+            if shell
+                .app()
+                .active_dialog()
+                .is_some_and(|d| d.focused_button() != idx)
+            {
+                shell.app_mut().set_dialog_focused_button(idx);
+                shell.runtime_mut().mark_view_dirty();
+                progress = true;
+            }
+        }
+    }
+
+    progress
+}
+
 /// Runs rounds of `shell` on `platform` through the single-round entry,
 /// each with the shell's deadline, until the calculator is idle.
 ///
+/// Drives [`step_aux_surfaces`] with the caller's persistent `aux` and
+/// `main_surface` after each round so context menus and modal dialogs opened
+/// in one `run_to_idle` call stay tracked and close cleanly in later calls.
+///
 /// The calculator is idle when a round that starts with no receipt
 /// waiting and no deadline due finds no platform event, its wait returning
-/// `Idle`, and leaves no receipt waiting, no deadline due and no job
-/// accepted through the execution port whose terminal state has not been
-/// taken. Only a driver advances the clock of the headless backend, and
-/// this function does not, so a deadline in the future is never due here.
+/// `Idle`, produces no auxiliary-surface progress, and leaves no receipt
+/// waiting, no deadline due and no job accepted through the execution port
+/// whose terminal state has not been taken. Only a driver advances the clock
+/// of the headless backend, and this function does not, so a deadline in the
+/// future is never due here.
 ///
 /// It is only for a calculator with no job running on a thread, as when
 /// `kosmo calc` runs it: that subcommand submits no job. The rounds do not
@@ -112,6 +517,8 @@ impl Error for NotIdle {}
 pub fn run_to_idle<B: JobBackend, P: Platform>(
     shell: &mut Shell<Calculator<B>>,
     platform: &mut P,
+    main_surface: SurfaceId,
+    aux: &mut CalcAuxSurfaces,
 ) -> Result<(), NotIdle> {
     for _ in 0..MAX_ROUNDS {
         let quiet = !shell.has_receipts() && !due(shell, platform);
@@ -119,7 +526,11 @@ pub fn run_to_idle<B: JobBackend, P: Platform>(
         let end = shell
             .run_round(platform, deadline)
             .map_err(NotIdle::Failed)?;
-        let done = !shell.has_receipts() && !due(shell, platform) && shell.port().unfinished() == 0;
+        let aux_progress = step_aux_surfaces(aux, shell, platform, main_surface, &end);
+        let done = !aux_progress
+            && !shell.has_receipts()
+            && !due(shell, platform)
+            && shell.port().unfinished() == 0;
         if quiet && end.wait == WaitEnd::Idle && done {
             return Ok(());
         }
@@ -131,26 +542,54 @@ pub fn run_to_idle<B: JobBackend, P: Platform>(
 pub const PROGRESS_CYCLE_NS: u64 = 1_000_000_000;
 
 /// Tracks the [`FrameClock`](kosmo_sdk::kosmo_ui::FrameClock) animation driving
-/// the calculator's running-job progress indicator on a surface.
+/// the calculator's running-job progress indicator and auxiliary popup/dialog
+/// surfaces on a main surface.
 ///
 /// The animation starts when a job begins running, advances
 /// [`Calculator::progress_phase`] on every coalesced frame tick, and cancels
 /// itself immediately once all running jobs complete or cancel so the
 /// framework returns to zero-frame idle.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default)]
 pub struct CalcProgressAnimation {
     active: Option<AnimationId>,
+    aux: Option<CalcAuxSurfaces>,
 }
 
 impl CalcProgressAnimation {
-    /// Creates an idle tracker with no active animation.
+    /// Creates an idle tracker with no active animation or auxiliary surfaces.
     pub const fn new() -> Self {
-        Self { active: None }
+        Self {
+            active: None,
+            aux: None,
+        }
     }
 
     /// Returns the currently registered [`AnimationId`], if a job is running.
     pub const fn active_id(&self) -> Option<AnimationId> {
         self.active
+    }
+
+    /// Borrows the production auxiliary-surface driver once initialized.
+    pub const fn aux(&self) -> Option<&CalcAuxSurfaces> {
+        self.aux.as_ref()
+    }
+
+    /// Ensures the auxiliary-surface driver is initialized for `output_size`
+    /// and returns a mutable reference to it.
+    pub fn aux_mut(&mut self, output_size: PixelSize) -> &mut CalcAuxSurfaces {
+        self.aux
+            .get_or_insert_with(|| CalcAuxSurfaces::new(output_size))
+    }
+
+    /// Destroys any live auxiliary popup or dialog surfaces before shutdown.
+    pub fn destroy_aux<B: JobBackend, P: Platform>(
+        &mut self,
+        shell: &mut Shell<Calculator<B>>,
+        platform: &mut P,
+    ) {
+        if let Some(aux) = self.aux.as_mut() {
+            aux.destroy_all(shell, platform);
+        }
     }
 
     /// Synchronizes `shell.frame_clock_mut()` with `shell.app().has_running_job()`.
@@ -247,6 +686,8 @@ pub fn step_animated_round<B: JobBackend, P: Platform>(
             let _ = shell.schedule_frame_requests(platform)?;
         }
     }
+    let aux = progress.aux_mut(platform.caps().output());
+    let _ = step_aux_surfaces(aux, shell, platform, surface, &end);
     Ok(end)
 }
 
@@ -304,6 +745,7 @@ pub fn run_animated<B: JobBackend, P: Platform>(
             Err(error) => break ExitReason::Failed(error),
         }
     };
+    progress.destroy_aux(&mut shell, platform);
     let _ = platform.destroy_surface(surface);
     ExitStatus::new(reason, platform.shutdown())
 }
@@ -655,5 +1097,771 @@ mod tests {
             rebuilt.len(),
             pre_lost.len()
         );
+    }
+
+    struct AuxTestPlatform {
+        caps: PlatformCaps,
+        resources: BTreeMap<ResourceId, Vec<u8>>,
+        now: MonoTime,
+        next_surface: u32,
+        surfaces: BTreeMap<SurfaceId, (BufferDesc, Vec<u8>)>,
+        queued: std::collections::VecDeque<PlatformEvent>,
+        created: Vec<(SurfaceId, SurfaceRole)>,
+        destroyed: Vec<SurfaceId>,
+    }
+
+    impl AuxTestPlatform {
+        fn new() -> Self {
+            let output = PixelSize::new(SURFACE_WIDTH, SURFACE_HEIGHT).expect("valid output");
+            Self {
+                caps: PlatformCaps::new(vec![SURFACE_FORMAT, PixelFormat::Rgba8Premul], output),
+                resources: resources(),
+                now: MonoTime::ZERO,
+                next_surface: 1,
+                surfaces: BTreeMap::new(),
+                queued: std::collections::VecDeque::new(),
+                created: Vec::new(),
+                destroyed: Vec::new(),
+            }
+        }
+
+        fn push(&mut self, ev: PlatformEvent) {
+            self.queued.push_back(ev);
+        }
+
+        fn push_key(
+            &mut self,
+            surface: SurfaceId,
+            stamp: Stamp,
+            usage: u16,
+            meaning: KeyMeaning,
+            mods: ModSet,
+        ) {
+            self.now = self.now.saturating_add_nanos(1_000_000);
+            self.push(PlatformEvent::Key {
+                surface,
+                stamp,
+                event: KeyEvent {
+                    usage: HidUsage::new(0x07, usage),
+                    meaning,
+                    mods,
+                    action: KeyAction::Press,
+                    time: self.now,
+                    synthetic: false,
+                },
+            });
+        }
+    }
+
+    impl Capabilities for AuxTestPlatform {
+        fn caps(&self) -> PlatformCaps {
+            self.caps
+        }
+    }
+
+    impl Clock for AuxTestPlatform {
+        fn now(&self) -> MonoTime {
+            self.now
+        }
+    }
+
+    impl ResourceProvider for AuxTestPlatform {
+        fn resource(&self, id: ResourceId) -> Result<&[u8], PlatformError> {
+            self.resources
+                .get(&id)
+                .map(Vec::as_slice)
+                .ok_or(PlatformError::NotFound)
+        }
+    }
+
+    impl SurfacePort for AuxTestPlatform {
+        fn create_surface(&mut self, req: SurfaceRequest) -> Result<SurfaceId, PlatformError> {
+            let sid = SurfaceId::new(self.next_surface);
+            self.next_surface = self.next_surface.saturating_add(1);
+            let w = req.size.width();
+            let h = req.size.height();
+            let desc = BufferDesc::new(w, h, w * 4, req.format).expect("valid desc");
+            self.surfaces.insert(
+                sid,
+                (
+                    desc,
+                    vec![0; usize::try_from(desc.byte_len()).expect("len")],
+                ),
+            );
+            self.created.push((sid, req.role));
+            self.queued.push_back(PlatformEvent::Configure {
+                surface: sid,
+                size: req.size,
+            });
+            Ok(sid)
+        }
+
+        fn destroy_surface(&mut self, surface: SurfaceId) -> Result<(), PlatformError> {
+            if self.surfaces.remove(&surface).is_none() {
+                return Err(PlatformError::StaleHandle);
+            }
+            self.destroyed.push(surface);
+            Ok(())
+        }
+    }
+
+    impl Presenter for AuxTestPlatform {
+        fn buffer(&mut self, surface: SurfaceId) -> Result<PixelBufferMut<'_>, PlatformError> {
+            let (desc, bytes) = self
+                .surfaces
+                .get_mut(&surface)
+                .ok_or(PlatformError::StaleHandle)?;
+            Ok(PixelBufferMut { desc: *desc, bytes })
+        }
+
+        fn present(
+            &mut self,
+            surface: SurfaceId,
+            _damage: &[DamageRect],
+        ) -> Result<(), PlatformError> {
+            if !self.surfaces.contains_key(&surface) {
+                return Err(PlatformError::StaleHandle);
+            }
+            self.queued.push_back(PlatformEvent::Released { surface });
+            Ok(())
+        }
+
+        fn request_frame(&mut self, _surface: SurfaceId) -> Result<(), PlatformError> {
+            Err(PlatformError::Unsupported)
+        }
+    }
+
+    impl ClipboardPort for AuxTestPlatform {
+        fn set_clipboard(
+            &mut self,
+            _surface: SurfaceId,
+            _snapshot: ClipboardSnapshot,
+        ) -> Result<(), PlatformError> {
+            Err(PlatformError::Unsupported)
+        }
+
+        fn get_clipboard(
+            &mut self,
+            _surface: SurfaceId,
+            _wanted_type: &str,
+        ) -> Result<Option<ClipboardData>, PlatformError> {
+            Err(PlatformError::Unsupported)
+        }
+    }
+
+    impl AccessibilitySink for AuxTestPlatform {
+        fn update(&mut self, surface: SurfaceId, _update: TreeUpdate) -> Result<(), PlatformError> {
+            if !self.surfaces.contains_key(&surface) {
+                return Err(PlatformError::StaleHandle);
+            }
+            Ok(())
+        }
+    }
+
+    impl EventSource for AuxTestPlatform {
+        fn wait(
+            &mut self,
+            _deadline: Option<MonoTime>,
+            out: &mut Vec<PlatformEvent>,
+        ) -> Result<WaitEnd, PlatformError> {
+            if self.queued.is_empty() {
+                return Ok(WaitEnd::Idle);
+            }
+            while let Some(ev) = self.queued.pop_front() {
+                out.push(ev);
+            }
+            Ok(WaitEnd::Events)
+        }
+    }
+
+    impl Platform for AuxTestPlatform {
+        fn shutdown(&mut self) -> Result<(), PlatformError> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn production_aux_driver_recovers_from_popup_surface_lost_and_reopens_menu() {
+        let controllable = ControllableBackend::new();
+        let layer = JobLayer::new(controllable, Box::new(StillClock));
+        let jobs = Jobs::new(layer).expect("open job session");
+        let app = Calculator::new(jobs.session());
+        let mut shell = Shell::new(app, jobs);
+        let mut platform = AuxTestPlatform::new();
+        let main = platform
+            .create_surface(main_surface().expect("main surface"))
+            .expect("create main");
+        let stamp1 = Stamp::new(Epoch::new(1), FocusGen::new(1));
+        platform.push(PlatformEvent::FocusIn {
+            surface: main,
+            stamp: stamp1,
+        });
+        let mut progress = CalcProgressAnimation::new();
+        let _ = step_animated_round(&mut shell, &mut platform, main, None, &mut progress)
+            .expect("initial round");
+
+        // Trigger Ctrl+M to open Popup via production step_animated_round.
+        platform.push_key(
+            main,
+            stamp1,
+            0x10,
+            KeyMeaning::Char('m'),
+            ModSet::from_bits(0x01),
+        );
+        let _ = step_animated_round(&mut shell, &mut platform, main, None, &mut progress)
+            .expect("open popup round");
+        let popup1 = progress
+            .aux()
+            .and_then(CalcAuxSurfaces::popup_surface)
+            .expect("Ctrl+M must open a Popup surface in production");
+        assert!(shell.app().active_menu().is_some());
+
+        // Deliver SurfaceLost on the open Popup: active_menu and popup_surface must clear.
+        platform.push(PlatformEvent::SurfaceLost {
+            surface: popup1,
+            new_epoch: Epoch::new(2),
+        });
+        let _ = step_animated_round(&mut shell, &mut platform, main, None, &mut progress)
+            .expect("surface lost round");
+        assert!(shell.app().active_menu().is_none());
+        assert_eq!(
+            progress.aux().and_then(CalcAuxSurfaces::popup_surface),
+            None
+        );
+
+        // Pressing Ctrl+M again must open a fresh Popup (no permanent lockout).
+        platform.push_key(
+            main,
+            stamp1,
+            0x10,
+            KeyMeaning::Char('m'),
+            ModSet::from_bits(0x01),
+        );
+        let _ = step_animated_round(&mut shell, &mut platform, main, None, &mut progress)
+            .expect("reopen popup round");
+        let popup2 = progress
+            .aux()
+            .and_then(CalcAuxSurfaces::popup_surface)
+            .expect("Ctrl+M must reopen a fresh Popup after SurfaceLost");
+        assert_ne!(popup1, popup2);
+        assert!(shell.app().active_menu().is_some());
+    }
+
+    #[test]
+    fn production_aux_driver_opens_clear_dialog_from_menu_and_handles_stale_focus_gen() {
+        let controllable = ControllableBackend::new();
+        let layer = JobLayer::new(controllable, Box::new(StillClock));
+        let jobs = Jobs::new(layer).expect("open job session");
+        let app = Calculator::new(jobs.session());
+        let mut shell = Shell::new(app, jobs);
+        let mut platform = AuxTestPlatform::new();
+        let main = platform
+            .create_surface(main_surface().expect("main surface"))
+            .expect("create main");
+        let stamp1 = Stamp::new(Epoch::new(1), FocusGen::new(1));
+        platform.push(PlatformEvent::FocusIn {
+            surface: main,
+            stamp: stamp1,
+        });
+        let mut progress = CalcProgressAnimation::new();
+        let _ = step_animated_round(&mut shell, &mut platform, main, None, &mut progress)
+            .expect("initial round builds view");
+        platform.push_key(main, stamp1, 0x1E, KeyMeaning::Char('1'), ModSet::EMPTY);
+        platform.push_key(main, stamp1, 0x2E, KeyMeaning::Char('+'), ModSet::EMPTY);
+        platform.push_key(main, stamp1, 0x1F, KeyMeaning::Char('2'), ModSet::EMPTY);
+        let _ = step_animated_round(&mut shell, &mut platform, main, None, &mut progress)
+            .expect("type round");
+
+        // Open Popup via Ctrl+M, navigate 4x Down to Clear Line, activate -> modal Clear Input dialog!
+        platform.push_key(
+            main,
+            stamp1,
+            0x10,
+            KeyMeaning::Char('m'),
+            ModSet::from_bits(0x01),
+        );
+        let _ = step_animated_round(&mut shell, &mut platform, main, None, &mut progress)
+            .expect("open menu");
+        let popup = progress
+            .aux()
+            .and_then(CalcAuxSurfaces::popup_surface)
+            .expect("popup opened");
+        let popup_stamp = Stamp::new(Epoch::new(1), FocusGen::new(2));
+        platform.push(PlatformEvent::FocusIn {
+            surface: popup,
+            stamp: popup_stamp,
+        });
+        let _ = step_animated_round(&mut shell, &mut platform, main, None, &mut progress)
+            .expect("popup focused");
+        for _ in 0..4 {
+            platform.push_key(
+                popup,
+                popup_stamp,
+                0x51,
+                KeyMeaning::Named(NamedKey::DOWN),
+                ModSet::EMPTY,
+            );
+        }
+        platform.push_key(
+            popup,
+            popup_stamp,
+            0x28,
+            KeyMeaning::Named(NamedKey::EXECUTE),
+            ModSet::EMPTY,
+        );
+        let _ = step_animated_round(&mut shell, &mut platform, main, None, &mut progress)
+            .expect("activate Clear Line");
+        let dlg = progress
+            .aux()
+            .and_then(CalcAuxSurfaces::dialog_surface)
+            .expect("Clear Line must open modal Clear Input dialog in production");
+        assert!(shell.app().active_menu().is_none());
+        assert!(shell.app().active_dialog().is_some());
+
+        // Focus dialog, verify 2x Tab wraps 0 -> 1 -> 0, then Confirm clears input.
+        let dlg_stamp = Stamp::new(Epoch::new(1), FocusGen::new(3));
+        platform.push(PlatformEvent::FocusIn {
+            surface: dlg,
+            stamp: dlg_stamp,
+        });
+        let _ = step_animated_round(&mut shell, &mut platform, main, None, &mut progress)
+            .expect("dialog focus + attach modal focus tree");
+        platform.push_key(
+            dlg,
+            dlg_stamp,
+            0x30,
+            KeyMeaning::Char(']'),
+            ModSet::from_bits(0x01),
+        );
+        let _ = step_animated_round(&mut shell, &mut platform, main, None, &mut progress)
+            .expect("tab 1");
+        assert_eq!(
+            shell.app().active_dialog().map(|d| d.focused_button()),
+            Some(1)
+        );
+        platform.push_key(
+            dlg,
+            dlg_stamp,
+            0x30,
+            KeyMeaning::Char(']'),
+            ModSet::from_bits(0x01),
+        );
+        let _ = step_animated_round(&mut shell, &mut platform, main, None, &mut progress)
+            .expect("tab 2 wrap");
+        assert_eq!(
+            shell.app().active_dialog().map(|d| d.focused_button()),
+            Some(0)
+        );
+        platform.push_key(
+            dlg,
+            dlg_stamp,
+            0x28,
+            KeyMeaning::Named(NamedKey::EXECUTE),
+            ModSet::EMPTY,
+        );
+        let _ = step_animated_round(&mut shell, &mut platform, main, None, &mut progress)
+            .expect("confirm clear");
+        assert!(shell.app().active_dialog().is_none());
+        assert_eq!(shell.app().last_dialog_outcome(), Some("confirmed"));
+        assert!(shell.app().scratchpad().line().items().is_empty());
+
+        // Re-focus main at FocusGen(4), open menu, then advance main FocusGen(5):
+        // production sync_focus must invalidate and close the stale menu with StaleFocusGen.
+        let stamp4 = Stamp::new(Epoch::new(1), FocusGen::new(4));
+        platform.push(PlatformEvent::FocusIn {
+            surface: main,
+            stamp: stamp4,
+        });
+        platform.push_key(
+            main,
+            stamp4,
+            0x10,
+            KeyMeaning::Char('m'),
+            ModSet::from_bits(0x01),
+        );
+        let _ = step_animated_round(&mut shell, &mut platform, main, None, &mut progress)
+            .expect("reopen menu at gen 4");
+        assert!(shell.app().active_menu().is_some());
+
+        let stamp5 = Stamp::new(Epoch::new(1), FocusGen::new(5));
+        platform.push(PlatformEvent::FocusIn {
+            surface: main,
+            stamp: stamp5,
+        });
+        let _ = step_animated_round(&mut shell, &mut platform, main, None, &mut progress)
+            .expect("focus gen advance invalidates menu");
+        assert!(shell.app().active_menu().is_none());
+        assert!(matches!(
+            shell.app().last_menu_error(),
+            Some(kosmo_sdk::kosmo_ui::MenuExecError::StaleFocusGen { .. })
+        ));
+    }
+
+    #[test]
+    fn run_to_idle_persists_popup_across_calls_and_closes_on_execute() {
+        let controllable = ControllableBackend::new();
+        let layer = JobLayer::new(controllable, Box::new(StillClock));
+        let jobs = Jobs::new(layer).expect("open job session");
+        let app = Calculator::new(jobs.session());
+        let mut shell = Shell::new(app, jobs);
+        let mut platform = AuxTestPlatform::new();
+        let main = platform
+            .create_surface(main_surface().expect("main surface"))
+            .expect("create main");
+        let mut aux = CalcAuxSurfaces::new(platform.caps().output());
+        let stamp1 = Stamp::new(Epoch::new(1), FocusGen::new(1));
+
+        // Call 1: focus main, type `1+2`, open context menu via Ctrl+M and settle idle.
+        platform.push(PlatformEvent::FocusIn {
+            surface: main,
+            stamp: stamp1,
+        });
+        run_to_idle(&mut shell, &mut platform, main, &mut aux).expect("initial settle");
+        platform.push_key(main, stamp1, 0x1E, KeyMeaning::Char('1'), ModSet::EMPTY);
+        platform.push_key(main, stamp1, 0x2E, KeyMeaning::Char('+'), ModSet::EMPTY);
+        platform.push_key(main, stamp1, 0x1F, KeyMeaning::Char('2'), ModSet::EMPTY);
+        platform.push_key(
+            main,
+            stamp1,
+            0x10,
+            KeyMeaning::Char('m'),
+            ModSet::from_bits(0x01),
+        );
+        run_to_idle(&mut shell, &mut platform, main, &mut aux).expect("call 1 opens popup");
+        let popup = aux
+            .popup_surface()
+            .expect("call 1 must leave Popup tracked in persistent CalcAuxSurfaces");
+        assert!(shell.app().active_menu().is_some());
+        assert!(!platform.destroyed.contains(&popup));
+
+        // Call 2: focus popup, navigate 2x Down to Undo, press Enter; Popup must
+        // be destroyed cleanly and active_menu cleared.
+        let popup_stamp = Stamp::new(Epoch::new(1), FocusGen::new(2));
+        platform.push(PlatformEvent::FocusIn {
+            surface: popup,
+            stamp: popup_stamp,
+        });
+        platform.push_key(
+            popup,
+            popup_stamp,
+            0x51,
+            KeyMeaning::Named(NamedKey::DOWN),
+            ModSet::EMPTY,
+        );
+        platform.push_key(
+            popup,
+            popup_stamp,
+            0x51,
+            KeyMeaning::Named(NamedKey::DOWN),
+            ModSet::EMPTY,
+        );
+        platform.push_key(
+            popup,
+            popup_stamp,
+            0x28,
+            KeyMeaning::Named(NamedKey::EXECUTE),
+            ModSet::EMPTY,
+        );
+        run_to_idle(&mut shell, &mut platform, main, &mut aux)
+            .expect("call 2 executes and closes popup");
+        assert_eq!(aux.popup_surface(), None);
+        assert!(shell.app().active_menu().is_none());
+        assert_eq!(
+            shell.app().last_menu_command(),
+            Some(kosmo_sdk::kosmo_ui::UNDO)
+        );
+        assert!(
+            platform.destroyed.contains(&popup),
+            "persistent CalcAuxSurfaces must destroy Popup surface on call 2"
+        );
+    }
+
+    #[test]
+    fn step_aux_surfaces_preserves_unmatched_close_requests_and_uses_exact_closed_ids() {
+        let controllable = ControllableBackend::new();
+        let layer = JobLayer::new(controllable, Box::new(StillClock));
+        let jobs = Jobs::new(layer).expect("open job session");
+        let app = Calculator::new(jobs.session());
+        let mut shell = Shell::new(app, jobs);
+        let mut platform = AuxTestPlatform::new();
+        let main = platform
+            .create_surface(main_surface().expect("main surface"))
+            .expect("create main");
+        let mut owner_aux = CalcAuxSurfaces::new(platform.caps().output());
+        let mut foreign_aux = CalcAuxSurfaces::new(platform.caps().output());
+        let stamp1 = Stamp::new(Epoch::new(1), FocusGen::new(1));
+
+        platform.push(PlatformEvent::FocusIn {
+            surface: main,
+            stamp: stamp1,
+        });
+        run_to_idle(&mut shell, &mut platform, main, &mut owner_aux).expect("initial settle");
+        platform.push_key(
+            main,
+            stamp1,
+            0x10,
+            KeyMeaning::Char('m'),
+            ModSet::from_bits(0x01),
+        );
+        run_to_idle(&mut shell, &mut platform, main, &mut owner_aux).expect("open popup");
+        let popup = owner_aux.popup_surface().expect("popup surface 2");
+        assert_eq!(popup.get(), 2);
+
+        // A `SurfaceClosed` for surface 20 must NEVER prefix-match popup surface 2.
+        platform.push(PlatformEvent::SurfaceClosed {
+            surface: SurfaceId::new(20),
+        });
+        let end_20 = shell.run_round(&mut platform, None).expect("close 20");
+        assert!(end_20.closed_surfaces.contains(&SurfaceId::new(20)));
+        assert!(!step_aux_surfaces(
+            &mut owner_aux,
+            &mut shell,
+            &mut platform,
+            main,
+            &end_20
+        ));
+        assert_eq!(owner_aux.popup_surface(), Some(popup));
+        assert!(shell.app().active_menu().is_some());
+
+        // Queue a close request for `popup`, run an unmatched `foreign_aux`,
+        // and assert the close request is NOT dropped before `owner_aux` runs.
+        shell.app_mut().close_context_menu();
+        assert_eq!(shell.app().pending_menu_close_request(), Some(popup));
+        let idle_end = shell.run_round(&mut platform, None).expect("idle round");
+        let _ = step_aux_surfaces(&mut foreign_aux, &mut shell, &mut platform, main, &idle_end);
+        assert_eq!(
+            shell.app().pending_menu_close_request(),
+            Some(popup),
+            "unmatched CalcAuxSurfaces must not silently consume menu close request"
+        );
+        assert!(step_aux_surfaces(
+            &mut owner_aux,
+            &mut shell,
+            &mut platform,
+            main,
+            &idle_end
+        ));
+        assert_eq!(owner_aux.popup_surface(), None);
+        assert!(platform.destroyed.contains(&popup));
+    }
+
+    #[test]
+    fn same_batch_tab_and_enter_on_clear_dialog_confirms_and_cancels_without_lag() {
+        let controllable = ControllableBackend::new();
+        let layer = JobLayer::new(controllable, Box::new(StillClock));
+        let jobs = Jobs::new(layer).expect("open job session");
+        let app = Calculator::new(jobs.session());
+        let mut shell = Shell::new(app, jobs);
+        let mut platform = AuxTestPlatform::new();
+        let main = platform
+            .create_surface(main_surface().expect("main surface"))
+            .expect("create main");
+        let mut aux = CalcAuxSurfaces::new(platform.caps().output());
+        let stamp1 = Stamp::new(Epoch::new(1), FocusGen::new(1));
+
+        platform.push(PlatformEvent::FocusIn {
+            surface: main,
+            stamp: stamp1,
+        });
+        run_to_idle(&mut shell, &mut platform, main, &mut aux).expect("initial");
+        platform.push_key(main, stamp1, 0x1E, KeyMeaning::Char('1'), ModSet::EMPTY);
+        platform.push_key(main, stamp1, 0x2E, KeyMeaning::Char('+'), ModSet::EMPTY);
+        platform.push_key(main, stamp1, 0x1F, KeyMeaning::Char('2'), ModSet::EMPTY);
+        run_to_idle(&mut shell, &mut platform, main, &mut aux).expect("type 1+2");
+
+        // Helper closure: open Clear Input dialog via Ctrl+M -> 4x Down -> Enter.
+        let open_dialog = |shell: &mut Shell<Calculator<ControllableBackend>>,
+                           platform: &mut AuxTestPlatform,
+                           aux: &mut CalcAuxSurfaces,
+                           main_gen: u64,
+                           popup_gen: u64,
+                           dlg_gen: u64| {
+            let m_stamp = Stamp::new(Epoch::new(1), FocusGen::new(main_gen));
+            platform.push(PlatformEvent::FocusIn {
+                surface: main,
+                stamp: m_stamp,
+            });
+            platform.push_key(
+                main,
+                m_stamp,
+                0x10,
+                KeyMeaning::Char('m'),
+                ModSet::from_bits(0x01),
+            );
+            run_to_idle(shell, platform, main, aux).expect("open popup");
+            let popup = aux.popup_surface().expect("popup");
+            let p_stamp = Stamp::new(Epoch::new(1), FocusGen::new(popup_gen));
+            platform.push(PlatformEvent::FocusIn {
+                surface: popup,
+                stamp: p_stamp,
+            });
+            for _ in 0..4 {
+                platform.push_key(
+                    popup,
+                    p_stamp,
+                    0x51,
+                    KeyMeaning::Named(NamedKey::DOWN),
+                    ModSet::EMPTY,
+                );
+            }
+            platform.push_key(
+                popup,
+                p_stamp,
+                0x28,
+                KeyMeaning::Named(NamedKey::EXECUTE),
+                ModSet::EMPTY,
+            );
+            run_to_idle(shell, platform, main, aux).expect("open clear dialog");
+            let dlg = aux.dialog_surface().expect("dialog");
+            let d_stamp = Stamp::new(Epoch::new(1), FocusGen::new(dlg_gen));
+            platform.push(PlatformEvent::FocusIn {
+                surface: dlg,
+                stamp: d_stamp,
+            });
+            run_to_idle(shell, platform, main, aux).expect("focus dialog");
+            (dlg, d_stamp)
+        };
+
+        // Case A: starting on Clear (btn=0), send [Tab, Enter] in the SAME batch ->
+        // focus moves to Cancel and activates Cancel (`DISMISS_OVERLAY`), preserving `1+2`.
+        let (dlg1, d1_stamp) = open_dialog(&mut shell, &mut platform, &mut aux, 2, 3, 4);
+        assert_eq!(
+            shell.app().active_dialog().map(|d| d.focused_button()),
+            Some(0)
+        );
+        platform.push_key(
+            dlg1,
+            d1_stamp,
+            0x30,
+            KeyMeaning::Char(']'),
+            ModSet::from_bits(0x01),
+        );
+        platform.push_key(
+            dlg1,
+            d1_stamp,
+            0x28,
+            KeyMeaning::Named(NamedKey::EXECUTE),
+            ModSet::EMPTY,
+        );
+        run_to_idle(&mut shell, &mut platform, main, &mut aux).expect("same-batch cancel");
+        assert_eq!(shell.app().last_dialog_outcome(), Some("cancelled"));
+        assert!(!shell.app().scratchpad().line().items().is_empty());
+
+        // Case B: move to Cancel (btn=1) in round 1, then send [Tab, Enter] in the
+        // SAME batch in round 2 -> focus wraps back to Clear and confirms without 1-round lag!
+        let (dlg2, d2_stamp) = open_dialog(&mut shell, &mut platform, &mut aux, 5, 6, 7);
+        platform.push_key(
+            dlg2,
+            d2_stamp,
+            0x30,
+            KeyMeaning::Char(']'),
+            ModSet::from_bits(0x01),
+        );
+        run_to_idle(&mut shell, &mut platform, main, &mut aux).expect("tab to cancel");
+        assert_eq!(
+            shell.app().active_dialog().map(|d| d.focused_button()),
+            Some(1)
+        );
+        platform.push_key(
+            dlg2,
+            d2_stamp,
+            0x30,
+            KeyMeaning::Char(']'),
+            ModSet::from_bits(0x01),
+        );
+        platform.push_key(
+            dlg2,
+            d2_stamp,
+            0x28,
+            KeyMeaning::Named(NamedKey::EXECUTE),
+            ModSet::EMPTY,
+        );
+        run_to_idle(&mut shell, &mut platform, main, &mut aux).expect("same-batch confirm");
+        assert_eq!(shell.app().last_dialog_outcome(), Some("confirmed"));
+        assert!(shell.app().scratchpad().line().items().is_empty());
+    }
+
+    #[test]
+    fn default_popup_size_and_scroll_keep_every_menu_row_inside_viewport() {
+        let controllable = ControllableBackend::new();
+        let layer = JobLayer::new(controllable, Box::new(StillClock));
+        let jobs = Jobs::new(layer).expect("open job session");
+        let app = Calculator::new(jobs.session());
+        let mut shell = Shell::new(app, jobs);
+        let mut platform = AuxTestPlatform::new();
+        let main = platform
+            .create_surface(main_surface().expect("main surface"))
+            .expect("create main");
+        let mut aux = CalcAuxSurfaces::new(platform.caps().output());
+        let stamp1 = Stamp::new(Epoch::new(1), FocusGen::new(1));
+
+        platform.push(PlatformEvent::FocusIn {
+            surface: main,
+            stamp: stamp1,
+        });
+        platform.push_key(main, stamp1, 0x1E, KeyMeaning::Char('1'), ModSet::EMPTY);
+        platform.push_key(
+            main,
+            stamp1,
+            0x10,
+            KeyMeaning::Char('m'),
+            ModSet::from_bits(0x01),
+        );
+        run_to_idle(&mut shell, &mut platform, main, &mut aux).expect("open default popup");
+        let popup = aux.popup_surface().expect("popup");
+        let sz = shell.size(popup).expect("configured popup size");
+        assert_eq!((sz.width(), sz.height()), DEFAULT_POPUP_SIZE);
+
+        let popup_stamp = Stamp::new(Epoch::new(1), FocusGen::new(2));
+        platform.push(PlatformEvent::FocusIn {
+            surface: popup,
+            stamp: popup_stamp,
+        });
+        run_to_idle(&mut shell, &mut platform, main, &mut aux).expect("focus popup");
+
+        // Step across all 8 interactive items (Evaluate..Scroll Down) and verify
+        // the highlighted row's scrolled bounds always sit inside [0, sz.height()].
+        for step in 0..8 {
+            if step > 0 {
+                platform.push_key(
+                    popup,
+                    popup_stamp,
+                    0x51,
+                    KeyMeaning::Named(NamedKey::DOWN),
+                    ModSet::EMPTY,
+                );
+                run_to_idle(&mut shell, &mut platform, main, &mut aux).expect("step down");
+            }
+            let sel = shell
+                .app()
+                .active_menu()
+                .and_then(|m| m.open().selected_root())
+                .expect("selected root");
+            let st = shell.runtime().surface_tree(popup).expect("popup tree");
+            let layout = shell.runtime().layout(popup).expect("popup layout");
+            let scroll_root = st.root().expect("scroll root");
+            let menu_node = st.children(scroll_root)[0];
+            let row_widget = st.children(menu_node)[sel];
+            let boxes = layout.boxes();
+            let mut idx = boxes
+                .iter()
+                .position(|b| b.widget == row_widget)
+                .expect("row box");
+            let row_h = boxes[idx].size.height().units();
+            let mut abs_y = boxes[idx].position.y.units();
+            while let Some(p) = boxes[idx].parent {
+                abs_y = abs_y
+                    .saturating_add(boxes[p].position.y.units())
+                    .saturating_sub(boxes[p].scroll.y.units());
+                idx = p;
+            }
+            let y0 = abs_y >> 6;
+            let y1 = (abs_y + row_h) >> 6;
+            assert!(
+                y0 >= 0 && y1 <= sz.height() as i32,
+                "row index {sel} clipped outside default popup height {}: [{y0}..{y1}]",
+                sz.height()
+            );
+        }
     }
 }

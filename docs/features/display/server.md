@@ -202,10 +202,18 @@ keys, clears its partial packet, and releases any `Fn` hold from that instance.
   and cancelling on focus change. Long-press fires once at `t0 + threshold`.
 - **`HOST_US` and host layout limitation:** `host_us_keymap()` maps US-ANSI PC
   keys (`a-z`, `1-0`, space, punctuation, keypad operators/digits, `Left`,
-  `Right`, `Delete`, `Execute`, `Cancel`, and the four `Mod*` PC modifiers) with
-  no layer keys. Because host key codes map by physical position rather than the
-  host OS layout's character, non-US keyboards produce US-ANSI characters on the
-  host; this is a limit of the first release.
+  `Right`, `Up` [`0x07:0x52` -> `NamedKey::UP`], `Down` [`0x07:0x51` ->
+  `NamedKey::DOWN`], `PageUp` [`0x07:0x4B` -> `NamedKey::PAGE_UP`], `PageDown`
+  [`0x07:0x4E` -> `NamedKey::PAGE_DOWN`], `Delete`, `Execute`, `Cancel`, and
+  the four `Mod*` PC modifiers) with no layer keys. The four scroll keys use
+  `TimingKind::Repeat` and are delivered as `NamedKey` codes `10..=13` on
+  `Keyboard` v2+ sessions; on `Keyboard` v1 sessions,
+  `dispatch_focus_outputs_traced` passes `Key` and `SyntheticRelease` events
+  through `kosmo_proto::degrade_key_event_for_version` so v1 peers receive
+  `KeyMeaning::Char('\0')` with the physical `HidUsage` preserved. Because host
+  key codes map by physical position rather than the host OS layout's character,
+  non-US keyboards produce US-ANSI characters on the host; this is a limit of
+  the first release.
 - **Priority-0 stop, switch, and verification keys:** `DEFAULT_STOP_KEY`
   (`F12`, `0x07:0x45`), `DEFAULT_SWITCH_KEY` (`F10`, `0x07:0x43`),
   `DEFAULT_CHECK_KEY` (`F11`, `0x07:0x44`, all excluded from `HOST_US`), and
@@ -374,7 +382,7 @@ preserving full v1 client compatibility:
   premultiplied Source-Over blending, transparent private-copy initialization,
   Popup/Dialog/Shell/Overlay stacking, and a shell overlay placed directly below
   the 24 px reserved trusted strip with zero intrusion in
-  `display/server/tests/golden/` (9 server goldens total, 107 repo-wide).
+  `display/server/tests/golden/` (9 server goldens total, 115 repo-wide).
   Hard-disconnecting the shell
   reclaims its singleton slot, shell views, and private copies while keeping
   surviving application sessions open, views re-placed across the full
@@ -438,7 +446,9 @@ Tests live in `display/server/src/` (unit tests), `display/server/tests/`
    singleton shell-role slot, restricted unknown-peer fallback, per-session
    quotas, and zero live child objects/release obligations on close. Tests:
    `display/server/tests/d1_sessions.rs`.
-2. **Input pipeline, layers, repeat, long press, and stop key:** `HOST_US`,
+2. **Input pipeline, layers, repeat, long press, and stop key:** `HOST_US`
+   (including the four repeatable scroll keys `Up`, `Down`, `PageUp`, and
+   `PageDown`, delivered on `Keyboard` v2+ and degraded to `Char('\0')` on v1),
    3-state `Shift`/`Alpha`, held `Fn`, focus-change clearing/cancellation,
    repeat coalescing, exact long-press threshold, `Dropped` resync,
    `EpochChanged`/`Removed` cleanup, and Priority-0 stop-key deduplication.

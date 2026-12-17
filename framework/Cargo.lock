@@ -417,6 +417,7 @@ version = "0.2.0"
 dependencies = [
  "kosmo-platform",
  "kosmo-render",
+ "kosmo-testkit",
  "kosmo-text",
  "kosmo-types",
  "kosmo-ui",

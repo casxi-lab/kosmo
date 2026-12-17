@@ -6,7 +6,7 @@ use kosmo_sdk::kosmo_controls::{Label, Stack, State as ControlState};
 use kosmo_sdk::kosmo_platform::PixelSize;
 use kosmo_sdk::kosmo_platform::accesskit;
 use kosmo_sdk::kosmo_render::{
-    Color, Command, ImageStore, ListBuilder, Rasterizer, RenderTarget, VelloRasterizer,
+    Color, Command, DisplayList, ImageStore, ListBuilder, Rasterizer, RenderTarget, VelloRasterizer,
 };
 use kosmo_sdk::kosmo_text::{FontSet, MONO_BYTES, SANS_BYTES};
 use kosmo_sdk::kosmo_types::{BufferDesc, Fx, MonoTime, PixelFormat, Point, Rect, Size};
@@ -152,6 +152,49 @@ impl ShellRenderer {
             fonts,
             rasterizer: VelloRasterizer::new(),
         })
+    }
+
+    pub(crate) fn fonts_mut(&mut self) -> &mut FontSet {
+        &mut self.fonts
+    }
+
+    pub(crate) fn rasterize_list(
+        &mut self,
+        width: u32,
+        height: u32,
+        display_list: &DisplayList,
+        out_pixels: &mut [u8],
+    ) -> Result<(), String> {
+        let stride = width
+            .checked_mul(4)
+            .ok_or_else(|| "overlay stride overflow".to_owned())?;
+        let desc = BufferDesc::new(width, height, stride, PixelFormat::Rgba8Premul)
+            .map_err(|err| format!("invalid overlay buffer descriptor: {err:?}"))?;
+        let expected_len = usize::try_from(desc.byte_len())
+            .map_err(|_| "overlay byte length exceeds address space".to_owned())?;
+        if out_pixels.len() < expected_len {
+            return Err(format!(
+                "destination buffer too small: got {}, need {expected_len}",
+                out_pixels.len()
+            ));
+        }
+        self.fonts
+            .prepare(display_list, &mut self.rasterizer)
+            .map_err(|err| format!("failed to prepare overlay glyphs: {err:?}"))?;
+        let mut target = RenderTarget::new(desc)
+            .ok_or_else(|| "failed to allocate overlay render target".to_owned())?;
+        let whole = target.whole();
+        self.rasterizer
+            .render(
+                display_list,
+                &whole,
+                self.fonts.glyphs(),
+                &ImageStore::EMPTY,
+                &mut target,
+            )
+            .map_err(|err| format!("failed to rasterize overlay: {err:?}"))?;
+        out_pixels[..expected_len].copy_from_slice(target.bytes());
+        Ok(())
     }
 
     /// Renders the current [`ShellState`] into a tightly-packed

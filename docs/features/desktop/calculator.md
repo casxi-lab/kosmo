@@ -104,8 +104,15 @@ integration tests in `desktop/calc/tests/`:
   cleanup on client disconnect;
 - cross-process display-stack call-relation tests
   (`display_call_relations.rs`), verifying all 12 display-stack call probes
-  (10 on the server, 2 on the client) together with the 7 framework probes
-  (including `kosmo-ui::grid`) exercised by the calculator;
+  (10 on the server, 2 on the client) together with the 8 framework probes
+  (including `kosmo-ui::grid` and `kosmo-ui::focus_check`) exercised by the
+  calculator;
+- cross-process interactive menu, submenu, and modal dialog VM and call-relation
+  tests in `desktop/kosmo/tests/` (`menus_dialogs_vm.rs` and
+  `menus_dialogs_call_relations.rs`), exercising context menus (`Popup`),
+  1-level `Operation` submenus, modal application dialogs (`Dialog::application`
+  for clearing input), focus-generation stale-menu invalidation, and framework +
+  controls + shell call probes over `kosmo-server-headless`;
 - cross-process server-kill and reconnect tests (`reconnect_kill.rs`), driving
   `DisplayBackend<HostClientTransport>` across six `SIGKILL` moments against
   `kosmo-server-headless` (idle after initial frame, mid-buffer in flight,
@@ -187,8 +194,10 @@ map](../framework/runtime.md#commands-and-key-bindings):
 | `Ctrl+Z` | `UNDO` | Undoes the most recent local edit group on the input line |
 | `Ctrl+Y`, `Ctrl+Shift+Z` | `REDO` | Redoes the most recently undone local edit group on the input line |
 | `Ctrl+D` | `calc.SwitchOperation`, `SWITCH_OPERATION` | Switches the operation between evaluating the line and differentiating it with respect to `x` |
+| `Ctrl+M` (`Alt+M` on `Device`) | `OPEN_CONTEXT_MENU` | Opens the calculator context menu (`Popup`) with `Evaluate`, `Cancel`, `Undo`, `Redo`, `Clear Line`, `Operation` submenu, `Scroll Up`, and `Scroll Down` |
+| `Up`, `Down`, `PageUp`, `PageDown` | `SCROLL_UP`, `SCROLL_DOWN`, `SCROLL_PAGE_UP`, `SCROLL_PAGE_DOWN` | Scrolls the history viewport (and navigates menu rows via `MENU_NAV_BINDINGS` while a menu is open) |
 | Execute | `EVALUATE_SELECTION` | Submits the line with the operation |
-| Cancel | `CANCEL_JOB` | Cancels the latest submission while its job runs |
+| Cancel | `CANCEL_JOB` | Cancels the latest submission while its job runs (or dismisses an open menu/dialog via `DISMISS_OVERLAY`) |
 
 Execute and Cancel are the named keys `NamedKey::EXECUTE` and
 `NamedKey::CANCEL`; the scripts of the tests give them as the keys with the
@@ -277,7 +286,44 @@ the 480 by 200 pixel surface, the history grid scrolls independently when
 entries exceed the available height while keeping the input line and result
 view fixed at the top and producing the same rendered pixels as before.
 `Part::scrolled` delegates `Control::scrolled` so clamped scroll offsets write
-back into presentation state.
+back into presentation state, and `ScrollView` handles `SCROLL_UP`,
+`SCROLL_DOWN`, `SCROLL_PAGE_UP`, and `SCROLL_PAGE_DOWN` to scroll the history
+grid interactively from the keyboard.
+
+## Context menu, submenu, and modal dialog
+
+`Calculator::command_states(profile)`, `Calculator::menu_model(profile)`, and
+`Calculator::popup_menu_model(profile)` compute menu enabled, checked, and
+active-keymap shortcut state from the model as a single source of truth. The
+interactive popup context menu (`popup_menu_model`) exposes `Evaluate`,
+`Cancel`, `Undo`, `Redo`, `Clear Line` (enabled when idle with non-empty input),
+the 1-level `Operation` submenu (`Evaluate` / `Differentiate x`), `Scroll Up`,
+and `Scroll Down`. The production auxiliary surface driver
+(`CalcAuxSurfaces`, `preferred_popup_size`, and `step_aux_surfaces` in
+`desktop/calc/src/run.rs`, wired into `step_animated_round`, `run_animated`,
+and `run_to_idle` with a caller-owned `CalcAuxSurfaces` and main surface ID)
+handles opening and closing `Popup` and modal `Dialog` surfaces, structured
+`RoundEnd::closed_surfaces` (`SurfaceClosed`) and `SurfaceLost` recovery,
+`sync_focus` freshness invalidation, and modal focus tree
+attachment/synchronization. Popup sizing defaults to `preferred_popup_size`
+(`320×184` on the standalone `480×200` calculator output, scaling automatically
+to `shell.size(main_surface)` when trusted or shell bars reserve vertical space,
+so `Evaluate` through `Clear Line` fit unclipped and the side-by-side
+`Operation` submenu renders cleanly), and `build_menu_view` wraps the root
+`Menu` in a vertical `ScrollView` whose offset tracks the highlighted item so
+lower rows (`Operation`, `Scroll Up`, `Scroll Down`) scroll cleanly into view
+on compact outputs. Opening a context menu binds a `MenuTarget` to
+the live `EffectiveGen`, renders a `Menu` (and optional depth-1 `Submenu`) onto
+a `Popup` auxiliary surface via `App::surface_view`, keeps disabled entries
+visible and non-executable, and closes without executing if the server
+`FocusGen` advances. Selecting `Clear Line` opens a modal `Dialog::application`
+(`"Clear Input"`, `Role::Dialog`) trapping focus with wrapping Tab navigation
+between `Clear` and `Cancel` and returning focus to the input line on either
+confirmation or cancellation. The line-mode terminal frontend
+(`desktop/kosmo/src/terminal.rs`) also bridges canonical line inputs through
+`line_to_key_events` / `enter_with_keymap` using the same
+`KeyMeaning -> CommandId` keymap resolution while preserving its zero-termios
+line-mode contract.
 
 ## The view model record
 
@@ -389,9 +435,9 @@ records do not depend on the host that runs the check.
 - It has two operations, evaluating the line and differentiating it with
   respect to `x`, and shows results only as one line of linear text.
 - The history grid sits inside a flex-bounded vertical scroll viewport
-  ([scrollable history grid](#scrollable-history-grid)), so long histories
-  scroll programmatically; interactive keyboard scrolling bindings remain
-  planned.
+  ([scrollable history grid](#scrollable-history-grid)), supporting both
+  programmatic offsets and interactive keyboard scrolling (`Up`, `Down`,
+  `PageUp`, `PageDown`).
 - There is no recall of earlier lines, no reuse of an entry's input or
   result in the line and no history-level or document-level undo (local
   one-line input undo works), although the Scratchpad can reuse entries;
@@ -472,9 +518,9 @@ subprocess startup and shutdown timeouts.
    `after_a_cancelled_job_each_control_is_found_by_its_role_and_name`,
    `after_a_late_result_each_control_is_found_by_its_role_and_name`.
 10. A run of `tests/scripts/calls.script`, which differentiates `x^2`, and a
-    query of the tree that it leaves reach the nine public entries of the
-    framework that have call probes (including `kosmo-ui::grid`), and no
-    other. Test: `tests/call_relations.rs`:
+    query of the tree that it leaves reach the ten public entries of the
+    framework that have call probes (including `kosmo-ui::grid` and
+    `kosmo-ui::focus_check`), and no other. Test: `tests/call_relations.rs`:
     `a_calculation_and_a_query_reach_the_nine_entries_with_probes`.
 11. `kosmo-calc` depends on the framework only through `kosmo-sdk`, and its
     source, that of a core library, names no standard stream, argument,
@@ -509,9 +555,9 @@ subprocess startup and shutdown timeouts.
 14. Replaying `tests/scripts/calls.script` over `DisplayBackend` and the
     probed `kosmo-server-headless` binary reaches all 12 display-stack call
     probes (10 server-side queried through `CMD_GET_PROBES = 7` and 2
-    client-side) together with the 7 framework probes (including
-    `kosmo-ui::grid`) exercised by the calculator. Test:
-    `tests/display_call_relations.rs`:
+    client-side) together with the 8 framework probes (including
+    `kosmo-ui::grid` and `kosmo-ui::focus_check`) exercised by the calculator.
+    Test: `tests/display_call_relations.rs`:
     `a_calculation_over_the_display_server_reaches_all_twelve_display_probes`.
 15. `Ctrl+Z`, `Ctrl+Y`, `Ctrl+Shift+Z`, and `FocusOut` drive time-grouped
     local undo/redo on the calculator's input line using the round's injected
@@ -533,17 +579,18 @@ subprocess startup and shutdown timeouts.
     `undo_script_end_to_end_over_headless_server_is_deterministic`,
     `undo_isolation_script_over_headless_server_is_deterministic`.
 16. Running `tests/scripts/undo.script` on the headless backend and querying
-    the resulting accessibility tree reaches all eleven public framework
-    entries with call probes, including `kosmo-ui::grid`, `kosmo-ui::undo` and
-    `kosmo-ui::redo`, and no other; ordinary builds without `call-probes`
-    compile zero probe code. Test: `tests/undo_call_relations.rs`:
+    the resulting accessibility tree reaches all twelve public framework
+    entries with call probes, including `kosmo-ui::grid`, `kosmo-ui::focus_check`,
+    `kosmo-ui::undo` and `kosmo-ui::redo`, and no other; ordinary builds
+    without `call-probes` compile zero probe code. Test:
+    `tests/undo_call_relations.rs`:
     `typing_undo_redo_and_submitting_reach_all_eleven_framework_probes`.
 17. Running `tests/scripts/calls.script` on the headless backend lays out the
     calculator's history `Grid` inside its `Flex`-bounded `ScrollView`,
     exposes `Role::ScrollView` (`HISTORY_SCROLL_NAME`) -> `Role::Grid`
     (`HISTORY_NAME`) -> `Role::ListItem` in the accessibility tree, and
-    reaches all nine framework call probes including `kosmo-ui::grid`. Test:
-    `tests/grid_call_relations.rs`:
+    reaches all ten framework call probes including `kosmo-ui::grid` and
+    `kosmo-ui::focus_check`. Test: `tests/grid_call_relations.rs`:
     `calculator_history_grid_reaches_grid_probe_and_exposes_scrollable_grid`.
 18. Submitting a running job through `CalcProgressAnimation`,
     `step_animated_round`, and `run_animated` (wired into `kosmo calc` and
@@ -571,3 +618,14 @@ subprocess startup and shutdown timeouts.
     `tests/reconnect_kill.rs`, `tests/reconnect_call_relations.rs`, and in
     `framework/ui`, `shell::tests::run_rebuilds_main_surface_on_surface_lost_and_redraws_whole_frame`
     and `tests/golden.rs` (`surface_lost_rebuild_matches_its_pixel_golden`).
+20. Context menu (`Popup`), 1-level `Operation` submenu, modal application
+    dialog (`Dialog::application` with modal focus trap and focus return),
+    disabled-command refusal, focus-generation stale-menu closing, history
+    keyboard scrolling (`Up`/`Down`/`PageUp`/`PageDown`), three-frontend
+    key-meaning consistency (line-mode terminal, headless backend, display
+    server), and end-to-end call probes pass deterministically across
+    independent runs. Tests: `desktop/calc/src/run.rs`,
+    `desktop/calc/tests/focus_nav.rs`,
+    `desktop/kosmo/tests/frontend_key_meaning.rs`,
+    `desktop/kosmo/tests/menus_dialogs_vm.rs`, and
+    `desktop/kosmo/tests/menus_dialogs_call_relations.rs`.

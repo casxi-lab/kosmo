@@ -1,0 +1,4 @@
+checkpoint submenu_open
+calc calc-1 operation eval | input x^2 cursor 3 | result - | menu=open submenu=Operation selected=Evaluate checked=true dialog=closed
+checkpoint after_submenu_exec
+calc calc-1 operation diff x | input x^2 cursor 3 | result value (source 3, settings 0): 2*x | menu=closed last_cmd=calc.OpDiff dialog=closed

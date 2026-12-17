@@ -73,7 +73,7 @@ pub const PROBE_PASSES: [(&str, &str); 3] = [
     ),
     (
         "framework",
-        "kosmo-testkit/call-probes,kosmo-render/call-probes,kosmo-text/call-probes,kosmo-client/call-probes,kosmo-ui/call-probes,kosmo-backend-headless/test-hooks,kosmo-backend-headless/call-probes,kosmo-backend-display/call-probes,kosmo-sdk/call-probes",
+        "kosmo-testkit/call-probes,kosmo-render/call-probes,kosmo-text/call-probes,kosmo-client/call-probes,kosmo-ui/call-probes,kosmo-controls/call-probes,kosmo-backend-headless/test-hooks,kosmo-backend-headless/call-probes,kosmo-backend-display/call-probes,kosmo-sdk/call-probes",
     ),
     (
         "desktop",
@@ -706,12 +706,13 @@ mod tests {
     ];
 
     /// The features that `PROBE_PASSES` turns on for the framework.
-    const FRAMEWORK_PROBE_FEATURES: [&str; 9] = [
+    const FRAMEWORK_PROBE_FEATURES: [&str; 10] = [
         "kosmo-testkit/call-probes",
         "kosmo-render/call-probes",
         "kosmo-text/call-probes",
         "kosmo-client/call-probes",
         "kosmo-ui/call-probes",
+        "kosmo-controls/call-probes",
         "kosmo-backend-headless/test-hooks",
         "kosmo-backend-headless/call-probes",
         "kosmo-backend-display/call-probes",
