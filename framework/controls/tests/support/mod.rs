@@ -37,16 +37,19 @@
 pub mod golden;
 
 use kosmo_controls::{
-    Button, FixedBox, Flex, Grid, GroupBox, Label, List, ListItem, ProgressIndicator, ScrollView,
-    Separator, Stack, State,
+    Button, Dialog, FixedBox, Flex, Grid, GroupBox, Label, List, ListItem, Menu, MenuRow,
+    ProgressIndicator, ScrollView, Separator, Stack, State, Submenu,
 };
-use kosmo_platform::{PixelSize, accesskit};
+use kosmo_platform::{
+    PixelSize, PlatformError, SurfacePort, SurfaceRequest, SurfaceRole, accesskit,
+};
 use kosmo_render::{Command, ImageStore, ListBuilder, Rasterizer, RenderTarget, VelloRasterizer};
 use kosmo_text::FontSet;
 use kosmo_types::{BufferDesc, Fx, MonoTime, PixelFormat, Point, Rect, Size};
 use kosmo_ui::{
-    App, Axis, ColorToken, Control, DrawContext, Event, FontSize, Input, JobPort, Key, Kind,
-    LayoutInput, LayoutTree, Message, Node, Out, Output, Runtime, Space, SurfaceId, TOKENS, Tokens,
+    App, Axis, Binding, ColorToken, Command as UiCommand, Context, Control, DrawContext, Event,
+    FontSize, Handling, Input, JobPort, Key, Kind, LayoutInput, LayoutTree, Message, Node, Out,
+    Output, Phase, Runtime, Space, SurfaceId, SurfaceManager, SystemDialogCap, TOKENS, Tokens,
     View, WidgetId,
 };
 
@@ -89,9 +92,13 @@ pub const fn px(pixels: i32) -> Fx {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Piece {
     Button(Button),
+    Dialog(Dialog),
     Label(Label),
     List(List),
     Item(ListItem),
+    Menu(Menu),
+    MenuRow(MenuRow),
+    Submenu(Submenu),
     Scroll(ScrollView),
     Separator(Separator),
     Stack(Stack),
@@ -108,9 +115,13 @@ macro_rules! each {
     ($piece:expr, $control:ident => $call:expr) => {
         match $piece {
             Piece::Button($control) => $call,
+            Piece::Dialog($control) => $call,
             Piece::Label($control) => $call,
             Piece::List($control) => $call,
             Piece::Item($control) => $call,
+            Piece::Menu($control) => $call,
+            Piece::MenuRow($control) => $call,
+            Piece::Submenu($control) => $call,
             Piece::Scroll($control) => $call,
             Piece::Separator($control) => $call,
             Piece::Stack($control) => $call,
@@ -123,27 +134,52 @@ macro_rules! each {
     };
 }
 
-impl Control<Scene> for Piece {
+impl<A: App> Control<A> for Piece {
     type State = State;
 
     fn kind(&self) -> Kind {
-        each!(self, control => Control::<Scene>::kind(control))
+        each!(self, control => Control::<A>::kind(control))
+    }
+
+    fn bindings(&self) -> &'static [Binding] {
+        each!(self, control => Control::<A>::bindings(control))
+    }
+
+    fn handle(
+        &self,
+        phase: Phase,
+        command: &UiCommand,
+        cx: &mut Context<'_, A, State>,
+    ) -> Handling {
+        each!(self, control => Control::<A>::handle(control, phase, command, cx))
     }
 
     fn layout(&self, state: &State) -> Node<'_> {
-        each!(self, control => Control::<Scene>::layout(control, state))
+        each!(self, control => Control::<A>::layout(control, state))
     }
 
     fn scrolled(&self, offset: Fx, state: &mut State) {
-        each!(self, control => Control::<Scene>::scrolled(control, offset, state))
+        each!(self, control => Control::<A>::scrolled(control, offset, state))
+    }
+
+    fn scrolled_metrics(&self, offset: Fx, viewport: Fx, range: Fx, state: &mut State) {
+        each!(self, control => Control::<A>::scrolled_metrics(control, offset, viewport, range, state))
+    }
+
+    fn authorized_surface(&self) -> Option<SurfaceId> {
+        each!(self, control => Control::<A>::authorized_surface(control))
+    }
+
+    fn isolates_background_commands(&self) -> bool {
+        each!(self, control => Control::<A>::isolates_background_commands(control))
     }
 
     fn accessibility(&self, state: &State, node: &mut accesskit::Node) {
-        each!(self, control => Control::<Scene>::accessibility(control, state, node))
+        each!(self, control => Control::<A>::accessibility(control, state, node))
     }
 
     fn draw(&self, cx: &mut DrawContext<'_, State>) {
-        each!(self, control => Control::<Scene>::draw(control, cx))
+        each!(self, control => Control::<A>::draw(control, cx))
     }
 }
 
@@ -222,12 +258,24 @@ pub struct Case {
 }
 
 /// The scene of each control, in the order of the kinds.
-pub const SCENES: [Case; 12] = [
+pub const SCENES: [Case; 16] = [
     Case {
         kind: "button",
         width: 180,
         height: 84,
         view: button_scene,
+    },
+    Case {
+        kind: "dialog-app",
+        width: 240,
+        height: 150,
+        view: dialog_app_scene,
+    },
+    Case {
+        kind: "dialog-system",
+        width: 240,
+        height: 150,
+        view: dialog_system_scene,
     },
     Case {
         kind: "fixed-box",
@@ -272,6 +320,12 @@ pub const SCENES: [Case; 12] = [
         view: list_item_scene,
     },
     Case {
+        kind: "menu",
+        width: 200,
+        height: 220,
+        view: menu_scene,
+    },
+    Case {
         kind: "progress-indicator",
         width: 140,
         height: 60,
@@ -295,7 +349,170 @@ pub const SCENES: [Case; 12] = [
         height: HEIGHT,
         view: stack_scene,
     },
+    Case {
+        kind: "submenu",
+        width: 260,
+        height: 150,
+        view: submenu_scene,
+    },
 ];
+
+/// Mints a live `(SurfaceManager, SystemDialogCap)` fixture bound to
+/// [`SURFACE`] for `kosmo-controls` golden and control-level unit scenes
+/// (where `kosmo-controls` intentionally carries no backend crate dependency;
+/// real `HeadlessBackend` and display-server privilege checks live in the
+/// desktop integration tests).
+#[allow(
+    clippy::expect_used,
+    reason = "golden scene fixture opens a fixed non-zero overlay surface"
+)]
+pub fn system_dialog_fixture() -> (SurfaceManager, SystemDialogCap) {
+    struct GoldenOverlayPort;
+    impl SurfacePort for GoldenOverlayPort {
+        fn create_surface(&mut self, req: SurfaceRequest) -> Result<SurfaceId, PlatformError> {
+            if matches!(req.role, SurfaceRole::Overlay) {
+                Ok(SURFACE)
+            } else {
+                Err(PlatformError::Unsupported)
+            }
+        }
+        fn destroy_surface(&mut self, _: SurfaceId) -> Result<(), PlatformError> {
+            Ok(())
+        }
+    }
+    let out = PixelSize::new(640, 480).expect("non-zero output");
+    let sz = PixelSize::new(240, 150).expect("non-zero dialog");
+    let mut sm = SurfaceManager::new(out);
+    let mut port = GoldenOverlayPort;
+    let id = sm
+        .open_overlay(&mut port, (0, 0), sz, PixelFormat::Rgba8Premul)
+        .expect("overlay opens in golden fixture");
+    let cap = sm
+        .request_system_dialog_cap(id)
+        .expect("verified overlay mints cap");
+    (sm, cap)
+}
+
+/// Builds a [`View`] for `row` wrapping a weighted horizontal [`Flex`] of its
+/// title and optional shortcut child labels inside `row`'s painted frame so
+/// rows stretch to the menu's inner width and right-align shortcuts.
+pub fn menu_row_view(key: u64, row: MenuRow) -> View<Piece> {
+    let title = row.title_label();
+    let shortcut = row.shortcut_label();
+    let inner = match shortcut {
+        Some(sc) => node(
+            0,
+            Piece::Flex(Flex::row().weights([1, 0]).spacing(Space::M)),
+        )
+        .child(node(0, Piece::Label(title)))
+        .child(node(1, Piece::Label(sc))),
+        None => node(0, Piece::Flex(Flex::row().weights([1]))).child(node(0, Piece::Label(title))),
+    };
+    node(key, Piece::MenuRow(row)).child(inner)
+}
+
+/// The view of the scene `menu`, exercising highlighted action, disabled
+/// action, checked checkbox item, separator, submenu trigger, and shortcut.
+pub fn menu_scene() -> View<Piece> {
+    node(0, Piece::Menu(Menu::new("Edit")))
+        .child(menu_row_view(
+            0,
+            MenuRow::new("Evaluate")
+                .shortcut(Some("Enter".to_string()))
+                .highlighted(true),
+        ))
+        .child(menu_row_view(
+            1,
+            MenuRow::new("Cancel")
+                .shortcut(Some("Esc".to_string()))
+                .disabled(true),
+        ))
+        .child(menu_row_view(2, MenuRow::new("Eval").checked(Some(true))))
+        .child(node(3, Piece::Separator(Separator::horizontal())))
+        .child(menu_row_view(
+            4,
+            MenuRow::submenu_trigger("Operation", true),
+        ))
+        .child(menu_row_view(
+            5,
+            MenuRow::new("Undo").shortcut(Some("Ctrl+Z".to_string())),
+        ))
+}
+
+/// The view of the scene `submenu`, showing a parent menu beside an open
+/// single-level cascading submenu.
+pub fn submenu_scene() -> View<Piece> {
+    let parent = node(0, Piece::Menu(Menu::new("Edit")))
+        .child(menu_row_view(
+            0,
+            MenuRow::submenu_trigger("Operation", true).highlighted(true),
+        ))
+        .child(menu_row_view(
+            1,
+            MenuRow::new("Undo").shortcut(Some("Ctrl+Z".to_string())),
+        ));
+    let sub = node(1, Piece::Submenu(Submenu::new("Operation")))
+        .child(menu_row_view(
+            0,
+            MenuRow::new("Eval").checked(Some(true)).highlighted(true),
+        ))
+        .child(menu_row_view(
+            1,
+            MenuRow::new("Diff x").checked(Some(false)),
+        ));
+    node(
+        0,
+        Piece::Flex(
+            Flex::row()
+                .weights([1, 1])
+                .spacing(Space::S)
+                .padding(Space::S),
+        ),
+    )
+    .child(parent)
+    .child(sub)
+}
+
+/// Shared modal dialog content composing GroupBox, Separator, and Buttons.
+fn dialog_body(primary_label: &str, detail: &str) -> (View<Piece>, View<Piece>, View<Piece>) {
+    let group = node(0, Piece::GroupBox(GroupBox::new("Details")))
+        .child(node(0, Piece::Label(Label::new(detail))));
+    let sep = node(1, Piece::Separator(Separator::horizontal()));
+    let actions = node(2, Piece::Stack(Stack::row().spacing(Space::S)))
+        .child(node(
+            0,
+            Piece::Button(Button::new(primary_label).default_action().focused(true)),
+        ))
+        .child(node(1, Piece::Button(Button::new("Cancel").cancel())));
+    (group, sep, actions)
+}
+
+/// The view of the scene `dialog-app`, an application modal dialog.
+pub fn dialog_app_scene() -> View<Piece> {
+    let (group, sep, actions) = dialog_body("Reset", "Clear current line?");
+    node(0, Piece::Dialog(Dialog::application("Confirm Reset")))
+        .child(group)
+        .child(sep)
+        .child(actions)
+}
+
+/// The view of the scene `dialog-system`, a capability-gated system dialog.
+#[allow(
+    clippy::expect_used,
+    reason = "golden scene validates its live overlay mount"
+)]
+pub fn dialog_system_scene() -> View<Piece> {
+    let (sm, cap) = system_dialog_fixture();
+    let dialog = Dialog::system(&cap, "System Notice");
+    dialog
+        .validate_mount(SURFACE, &sm, Some(&cap))
+        .expect("system dialog validates against live overlay cap");
+    let (group, sep, actions) = dialog_body("Restart", "Restart session now?");
+    node(0, Piece::Dialog(dialog))
+        .child(group)
+        .child(sep)
+        .child(actions)
+}
 
 /// The view of the scene `button`, exercising default+focused, cancel,
 /// standard and disabled states.
@@ -544,6 +761,17 @@ const RGBA8_PREMUL: u32 = 1;
 /// stride and format code 1 as little-endian `u32`s, followed by the bytes
 /// of the buffer.
 pub fn draw(output: &Output, width: u32, height: u32, fonts: &mut FontSet) -> Checked<Vec<u8>> {
+    draw_with_tokens(output, width, height, TOKENS, fonts)
+}
+
+/// Like [`draw`], filling the background with `tokens.color(ColorToken::Background)`.
+pub fn draw_with_tokens(
+    output: &Output,
+    width: u32,
+    height: u32,
+    tokens: Tokens,
+    fonts: &mut FontSet,
+) -> Checked<Vec<u8>> {
     let [(_, frame, _)] = output.frames.as_slice() else {
         return Err(format!(
             "the scene was not drawn as one frame: {:?}",
@@ -557,7 +785,7 @@ pub fn draw(output: &Output, width: u32, height: u32, fonts: &mut FontSet) -> Ch
     let mut list = ListBuilder::new();
     list.push(Command::FillRect {
         rect: canvas,
-        color: TOKENS.color(ColorToken::Background),
+        color: tokens.color(ColorToken::Background),
     })
     .map_err(failed)?;
     for command in frame.commands() {

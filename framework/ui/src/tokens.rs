@@ -230,6 +230,14 @@ pub struct Tokens {
 /// 100% font tier.
 pub const TOKENS: Tokens = Tokens::for_appearance(Appearance::STANDARD);
 
+/// Default single-line scroll increment along a scroll container's axis
+/// (16 pixels, matching the standard body font scale).
+pub const DEFAULT_SCROLL_LINE_STEP: Fx = px(16);
+
+/// Default page scroll increment along a scroll container's axis
+/// (64 pixels, four standard line steps).
+pub const DEFAULT_SCROLL_PAGE_STEP: Fx = px(64);
+
 /// Converts whole pixels to `Fx` units in const contexts.
 const fn px(pixels: i32) -> Fx {
     Fx::from_units(pixels * 64)

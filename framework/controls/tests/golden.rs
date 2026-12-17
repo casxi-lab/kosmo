@@ -21,6 +21,26 @@ fn the_drawing_of_a_button_matches_its_golden() -> Checked {
 }
 
 #[test]
+fn the_layout_tree_of_an_application_dialog_matches_its_golden() -> Checked {
+    matches_golden("layout-dialog-app")
+}
+
+#[test]
+fn the_drawing_of_an_application_dialog_matches_its_golden() -> Checked {
+    matches_golden("dialog-app")
+}
+
+#[test]
+fn the_layout_tree_of_a_system_dialog_matches_its_golden() -> Checked {
+    matches_golden("layout-dialog-system")
+}
+
+#[test]
+fn the_drawing_of_a_system_dialog_matches_its_golden() -> Checked {
+    matches_golden("dialog-system")
+}
+
+#[test]
 fn the_layout_tree_of_a_fixed_box_matches_its_golden() -> Checked {
     matches_golden("layout-fixed-box")
 }
@@ -91,6 +111,16 @@ fn the_drawing_of_a_list_item_matches_its_golden() -> Checked {
 }
 
 #[test]
+fn the_layout_tree_of_a_menu_matches_its_golden() -> Checked {
+    matches_golden("layout-menu")
+}
+
+#[test]
+fn the_drawing_of_a_menu_matches_its_golden() -> Checked {
+    matches_golden("menu")
+}
+
+#[test]
 fn the_layout_tree_of_a_progress_indicator_matches_its_golden() -> Checked {
     matches_golden("layout-progress-indicator")
 }
@@ -128,6 +158,16 @@ fn the_layout_tree_of_a_stack_matches_its_golden() -> Checked {
 #[test]
 fn the_drawing_of_a_stack_matches_its_golden() -> Checked {
     matches_golden("stack")
+}
+
+#[test]
+fn the_layout_tree_of_a_submenu_matches_its_golden() -> Checked {
+    matches_golden("layout-submenu")
+}
+
+#[test]
+fn the_drawing_of_a_submenu_matches_its_golden() -> Checked {
+    matches_golden("submenu")
 }
 
 #[test]

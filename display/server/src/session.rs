@@ -16,7 +16,7 @@ use kosmo_proto::{
     ObjectId, ObjectTable, QuotaKind, RawDamageRect, ReplyStatus, Request, ServerConfig,
     SessionNegotiator, SessionPhase, SessionQuotas, SessionRole, ShellEvent, ShellLayer,
     ShellRequest, ShellStopOutcome, ShellStopScope, ShellSurfaceRole, ShellViewRole,
-    ViolationReason, decode_request, encode_event,
+    ViolationReason, decode_request, degrade_key_event_for_version, encode_event,
 };
 use kosmo_scene::{Layer, OutputConfig, OutputKey, Rect, Size, ViewKind, ViewTree};
 use kosmo_surface::Surfaces;
@@ -6193,7 +6193,7 @@ impl<P: WindowPolicy> ServerCore<P> {
                                     surface,
                                     epoch: stamp.epoch,
                                     focus_gen: stamp.generation,
-                                    event,
+                                    event: degrade_key_event_for_version(event, version),
                                 }
                             }
                         });
@@ -6235,7 +6235,7 @@ impl<P: WindowPolicy> ServerCore<P> {
                                     surface,
                                     epoch: stamp.epoch,
                                     focus_gen: stamp.generation,
-                                    event,
+                                    event: degrade_key_event_for_version(event, version),
                                 }
                             }
                         })

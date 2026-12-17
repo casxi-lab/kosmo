@@ -1,0 +1,13 @@
+menu "Calculator" profile=Device
+  action kosmo.EvaluateSelection "Evaluate" enabled=true checked=none shortcut=Enter
+  action kosmo.CancelJob "Cancel" enabled=false checked=none shortcut=Esc
+  action kosmo.Undo "Undo" enabled=true checked=none shortcut=Alt+Z
+  action kosmo.Redo "Redo" enabled=false checked=none shortcut=Alt+Y
+  action kosmo.OpenContextMenu "Context Menu" enabled=true checked=none shortcut=Alt+M
+  separator
+  submenu "Operation" enabled=true
+    action calc.OpEval "Evaluate" enabled=true checked=true shortcut=none
+    action calc.OpDiff "Differentiate x" enabled=true checked=false shortcut=none
+  separator
+  action kosmo.ScrollUp "Scroll Up" enabled=true checked=none shortcut=Up
+  action kosmo.ScrollDown "Scroll Down" enabled=true checked=none shortcut=Down

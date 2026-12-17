@@ -4,6 +4,18 @@ use std::collections::BTreeMap;
 
 use kosmo_client::{ShellExtensionEvent, ShellStopOutcome, ShellViewRole};
 use kosmo_sdk::kosmo_types::MonoTime;
+use kosmo_sdk::kosmo_ui::{CommandId, CommandState, KeyMapProfile, MenuItem, MenuModel};
+
+/// Shell command: switch application (disabled placeholder when no apps exist).
+pub const SWITCH_APP: CommandId = CommandId::new("shell", "SwitchApp", false);
+/// Shell command: activate the Calculator application.
+pub const SWITCH_APP_CALC: CommandId = CommandId::new("shell", "SwitchAppCalc", false);
+/// Shell command: activate the Notes application.
+pub const SWITCH_APP_NOTES: CommandId = CommandId::new("shell", "SwitchAppNotes", false);
+/// Shell command: request stop for the currently active application.
+pub const STOP_ACTIVE_APP: CommandId = CommandId::new("shell", "StopActiveApp", false);
+/// Shell command: open the shell About modal dialog.
+pub const OPEN_ABOUT_DIALOG: CommandId = CommandId::new("shell", "OpenAboutDialog", false);
 
 use crate::notifications::{NoticePushOutcome, NotificationInput, NotificationQueue};
 use crate::status_area::{
@@ -815,6 +827,81 @@ impl ShellState {
         let mut out = self.record().join("\n");
         out.push('\n');
         out
+    }
+
+    /// Derives the live [`CommandState`] entries of the shell menu from
+    /// tracked applications and active view/session state for `profile`.
+    /// This table is the single source of truth consumed by [`Self::menu_model`].
+    pub fn command_states(&self, profile: KeyMapProfile) -> Vec<CommandState> {
+        let mut states = Vec::new();
+        if self.apps.is_empty() {
+            states.push(
+                CommandState::new(SWITCH_APP, "Switch App")
+                    .enabled(false)
+                    .with_profile_shortcut(profile, &[]),
+            );
+        } else {
+            for entry in self.apps.values() {
+                let (id, label) = shell_app_command(&entry.app_id);
+                let is_active = entry.view_id.is_some() && entry.view_id == self.active_view;
+                states.push(
+                    CommandState::new(id, label)
+                        .enabled(entry.view_id.is_some())
+                        .checked(is_active)
+                        .with_profile_shortcut(profile, &[]),
+                );
+            }
+        }
+        let can_stop = self.active_session.is_some_and(|sid| sid != 0);
+        states.push(
+            CommandState::new(STOP_ACTIVE_APP, "Stop Active App")
+                .enabled(can_stop)
+                .with_profile_shortcut(profile, &[]),
+        );
+        states.push(
+            CommandState::new(OPEN_ABOUT_DIALOG, "About...")
+                .enabled(true)
+                .with_profile_shortcut(profile, &[]),
+        );
+        states
+    }
+
+    /// Builds the shell context [`MenuModel`] directly from
+    /// [`Self::command_states`] for `profile`.
+    pub fn menu_model(&self, profile: KeyMapProfile) -> MenuModel {
+        let states = self.command_states(profile);
+        let mut items = Vec::new();
+        let app_count = self.apps.len();
+        if app_count == 0 {
+            if let Some(switch_state) = states.first() {
+                items.push(MenuItem::action(switch_state.clone()));
+            }
+        } else {
+            let sub_items: Vec<MenuItem> = states
+                .iter()
+                .take(app_count)
+                .cloned()
+                .map(MenuItem::action)
+                .collect();
+            items.push(MenuItem::submenu("Switch App", true, sub_items));
+        }
+        let tail_start = app_count.max(1);
+        if let Some(stop_state) = states.get(tail_start) {
+            items.push(MenuItem::action(stop_state.clone()));
+        }
+        items.push(MenuItem::Separator);
+        if let Some(about_state) = states.get(tail_start + 1) {
+            items.push(MenuItem::action(about_state.clone()));
+        }
+        MenuModel::new("Shell", items).unwrap_or_else(|_| MenuModel::empty("Shell"))
+    }
+}
+
+fn shell_app_command(app_id: &str) -> (CommandId, String) {
+    match app_id {
+        "calc" => (SWITCH_APP_CALC, "Calculator".to_owned()),
+        "notes" => (SWITCH_APP_NOTES, "Notes".to_owned()),
+        other => (SWITCH_APP, other.to_owned()),
     }
 }
 

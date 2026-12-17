@@ -5,19 +5,21 @@ use kosmo_sdk::kosmo_jobs::JobBackend;
 use kosmo_sdk::kosmo_math_controls::{Formula, ResultView};
 use kosmo_sdk::kosmo_platform::accesskit::{self, Role};
 use kosmo_sdk::kosmo_types::Fx;
-use kosmo_sdk::kosmo_ui::{Command, Context, Control, DrawContext, Handling, Kind, Node, Phase};
+use kosmo_sdk::kosmo_ui::{
+    Binding, Command, Context, Control, DrawContext, Handling, Kind, Node, Phase,
+};
 
 use crate::WINDOW_NAME;
 use crate::app::{Action, Calculator};
 
 /// A control of the calculator's view: one of the basic controls of
 /// `kosmo-controls` or the math controls of `kosmo-math-controls`, to which
-/// it delegates its kind, the handling of commands, its layout, its scroll
-/// offset write-back, its accessibility node and its drawing. The root window
-/// closes the active undo group when focus leaves the surface; none of the
-/// controls has a binding table or a timer handler, so the enum keeps the
-/// defaults of those entries. All of them share the presentation state
-/// `kosmo_controls::State`, which is the state of this enum too.
+/// it delegates its kind, bindings, handling of commands, layout, scroll
+/// offset write-back, accessibility node and drawing. The root window closes
+/// the active undo group when focus leaves the surface; none of the controls
+/// has a timer handler, so the enum keeps the default for timers. All of them
+/// share the presentation state `kosmo_controls::State`, which is the state of
+/// this enum too.
 #[derive(Clone, Debug)]
 pub enum Part {
     /// The window: the vertical flex column at the root of the view. Its
@@ -60,6 +62,10 @@ impl<B: JobBackend> Control<Calculator<B>> for Part {
         each!(self, c => Control::<Calculator<B>>::kind(c))
     }
 
+    fn bindings(&self) -> &'static [Binding] {
+        each!(self, c => Control::<Calculator<B>>::bindings(c))
+    }
+
     fn handle(
         &self,
         phase: Phase,
@@ -81,6 +87,18 @@ impl<B: JobBackend> Control<Calculator<B>> for Part {
 
     fn scrolled(&self, offset: Fx, state: &mut State) {
         each!(self, c => Control::<Calculator<B>>::scrolled(c, offset, state))
+    }
+
+    fn scrolled_metrics(&self, offset: Fx, viewport: Fx, range: Fx, state: &mut State) {
+        each!(self, c => Control::<Calculator<B>>::scrolled_metrics(c, offset, viewport, range, state))
+    }
+
+    fn authorized_surface(&self) -> Option<kosmo_sdk::kosmo_ui::SurfaceId> {
+        each!(self, c => Control::<Calculator<B>>::authorized_surface(c))
+    }
+
+    fn isolates_background_commands(&self) -> bool {
+        each!(self, c => Control::<Calculator<B>>::isolates_background_commands(c))
     }
 
     fn accessibility(&self, state: &State, node: &mut accesskit::Node) {

@@ -927,14 +927,25 @@ impl Kept {
         &self.tree
     }
 
-    /// Each scroll container of the tree with its offset along its axis.
-    pub(crate) fn offsets(&self) -> impl Iterator<Item = (WidgetId, Fx)> + '_ {
+    /// Each scroll container of the tree with its clamped offset, laid-out
+    /// viewport main-axis extent, and scroll range (`(content - viewport).max(0)`).
+    pub(crate) fn scroll_metrics(&self) -> impl Iterator<Item = (WidgetId, Fx, Fx, Fx)> + '_ {
         self.tree
             .boxes
             .iter()
+            .enumerate()
             .zip(&self.shapes)
-            .filter_map(|(laid, shape)| match shape {
-                Shape::Scroll(axis) => Some((laid.widget, main_of(laid.scroll, *axis))),
+            .filter_map(|((at, laid), shape)| match shape {
+                Shape::Scroll(axis) => {
+                    let viewport = main(laid.size, *axis);
+                    let content = self
+                        .children(at)
+                        .next()
+                        .and_then(|child| self.tree.boxes.get(child))
+                        .map_or(Size::ZERO, |child| child.size);
+                    let range = less(main(content, *axis), viewport);
+                    Some((laid.widget, main_of(laid.scroll, *axis), viewport, range))
+                }
                 _ => None,
             })
     }

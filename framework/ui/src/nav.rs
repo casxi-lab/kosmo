@@ -448,23 +448,7 @@ pub fn tab_next(
     current: Option<WidgetId>,
     wrap: ScopeWrap,
 ) -> Option<WidgetId> {
-    let order = tree.tab_order(page, scope);
-    if order.is_empty() {
-        return None;
-    }
-    let Some(cur) = current else {
-        return order.first().copied();
-    };
-    let Some(pos) = order.iter().position(|&id| id == cur) else {
-        return order.first().copied();
-    };
-    if let Some(&next) = order.get(pos + 1) {
-        Some(next)
-    } else if wrap == ScopeWrap::Wrap {
-        order.first().copied()
-    } else {
-        None
-    }
+    step_tab_order(&tree.tab_order(page, scope), current, wrap, true)
 }
 
 /// Computes the previous focusable target in Tab order within `(page, scope)`.
@@ -478,23 +462,7 @@ pub fn tab_prev(
     current: Option<WidgetId>,
     wrap: ScopeWrap,
 ) -> Option<WidgetId> {
-    let order = tree.tab_order(page, scope);
-    if order.is_empty() {
-        return None;
-    }
-    let Some(cur) = current else {
-        return order.last().copied();
-    };
-    let Some(pos) = order.iter().position(|&id| id == cur) else {
-        return order.last().copied();
-    };
-    if pos > 0 {
-        order.get(pos - 1).copied()
-    } else if wrap == ScopeWrap::Wrap {
-        order.last().copied()
-    } else {
-        None
-    }
+    step_tab_order(&tree.tab_order(page, scope), current, wrap, false)
 }
 
 /// Pure-integer geometric spatial navigation over [`LayoutResult`].
@@ -524,6 +492,23 @@ pub fn spatial_navigate(
     current: WidgetId,
     direction: NavDirection,
 ) -> Result<Option<WidgetId>, LayoutError> {
+    spatial_navigate_within(layout, tree, page, scope, None, current, direction)
+}
+
+fn spatial_navigate_within(
+    layout: &LayoutResult,
+    tree: &FocusTree,
+    page: PageId,
+    scope: ScopeId,
+    permitted_root: Option<WidgetId>,
+    current: WidgetId,
+    direction: NavDirection,
+) -> Result<Option<WidgetId>, LayoutError> {
+    if let Some(root) = permitted_root
+        && !tree.is_ancestor_or_eq(root, current)
+    {
+        return Ok(None);
+    }
     let boxes = layout.boxes();
     let mut placed: Vec<Placed> = Vec::with_capacity(boxes.len());
     let mut visible_rects: BTreeMap<WidgetId, Rect> = BTreeMap::new();
@@ -550,6 +535,11 @@ pub fn spatial_navigate(
             || node.page != page
             || node.scope != scope
             || !node.is_valid_target()
+        {
+            continue;
+        }
+        if let Some(root) = permitted_root
+            && !tree.is_ancestor_or_eq(root, node.widget)
         {
             continue;
         }
@@ -771,6 +761,43 @@ pub struct FocusTransition {
     pub events: Vec<FocusEvent>,
 }
 
+/// Saved pre-modal focus state returned by [`FocusManager::enter_modal_dialog`]
+/// and consumed by [`FocusManager::exit_modal_dialog`] to restore focus to the
+/// opener control.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ModalFocusTrap {
+    previous_page: PageId,
+    previous_scope: ScopeId,
+    previous_widget: Option<WidgetId>,
+    previous_permitted_root: Option<WidgetId>,
+    previous_dialog_scope_policy: Option<(NavPolicy, ScopeWrap)>,
+    dialog_page: PageId,
+    dialog_scope: ScopeId,
+    dialog_root: WidgetId,
+}
+
+impl ModalFocusTrap {
+    /// Root control of the trapped modal dialog subtree.
+    pub const fn dialog_root(&self) -> WidgetId {
+        self.dialog_root
+    }
+
+    /// Page activated for the modal dialog.
+    pub const fn dialog_page(&self) -> PageId {
+        self.dialog_page
+    }
+
+    /// Focus scope activated for the modal dialog.
+    pub const fn dialog_scope(&self) -> ScopeId {
+        self.dialog_scope
+    }
+
+    /// Control that held focus before the modal dialog opened, if any.
+    pub const fn opener_widget(&self) -> Option<WidgetId> {
+        self.previous_widget
+    }
+}
+
 /// Multi-page, multi-region intra-surface focus coordinator.
 ///
 /// Tracks the active page, active scope, per-scope navigation policy and wrap
@@ -789,6 +816,7 @@ pub struct FocusManager {
     active_scope: ScopeId,
     active_region: Option<RegionId>,
     focused: Option<WidgetId>,
+    permitted_root: Option<WidgetId>,
     stamp: Stamp,
     region_gen: RegionGen,
     page_memory: BTreeMap<PageId, (RegionId, Key)>,
@@ -818,6 +846,7 @@ impl FocusManager {
             active_scope: initial_scope,
             active_region: None,
             focused: None,
+            permitted_root: None,
             stamp: effective.stamp(),
             region_gen: effective.region,
             page_memory: BTreeMap::new(),
@@ -894,6 +923,18 @@ impl FocusManager {
         self.focused
     }
 
+    /// Optional subtree root constraining focus transfers, Tab order, and
+    /// spatial navigation (for example while a modal dialog is open).
+    pub const fn permitted_root(&self) -> Option<WidgetId> {
+        self.permitted_root
+    }
+
+    /// Configures an optional subtree root that bounds focus transfers, Tab
+    /// order, and spatial navigation.
+    pub fn set_permitted_root(&mut self, root: Option<WidgetId>) {
+        self.permitted_root = root;
+    }
+
     /// Current intra-surface [`RegionGen`].
     pub const fn region_gen(&self) -> RegionGen {
         self.region_gen
@@ -917,6 +958,11 @@ impl FocusManager {
         requester: WidgetId,
         target: WidgetId,
     ) -> Result<FocusTransition, FocusError> {
+        if let Some(root) = self.permitted_root
+            && !tree.is_ancestor_or_eq(root, target)
+        {
+            return Err(FocusError::OutsideScope);
+        }
         check_focus_transfer(
             tree,
             self.active_page,
@@ -943,7 +989,14 @@ impl FocusManager {
         if policy == NavPolicy::Custom {
             return Ok(None);
         }
-        let next = if forward {
+        let next = if let Some(root) = self.permitted_root {
+            let order: Vec<WidgetId> = tree
+                .tab_order(self.active_page, self.active_scope)
+                .into_iter()
+                .filter(|&id| tree.is_ancestor_or_eq(root, id))
+                .collect();
+            step_tab_order(&order, self.focused, wrap, forward)
+        } else if forward {
             tab_next(
                 tree,
                 self.active_page,
@@ -986,11 +1039,12 @@ impl FocusManager {
         let Some(cur) = self.focused else {
             return Ok(None);
         };
-        let Some(target) = spatial_navigate(
+        let Some(target) = spatial_navigate_within(
             layout,
             tree,
             self.active_page,
             self.active_scope,
+            self.permitted_root,
             cur,
             direction,
         )?
@@ -998,6 +1052,126 @@ impl FocusManager {
             return Ok(None);
         };
         self.apply_target(tree, Some(target), false).map(Some)
+    }
+
+    /// Enters a modal dialog focus trap rooted at `dialog_root` inside
+    /// `(dialog_page, dialog_scope)`.
+    ///
+    /// Activates [`ScopeWrap::Wrap`] on `dialog_scope`, sets
+    /// `permitted_root = Some(dialog_root)`, focuses the first valid target
+    /// within `dialog_root`, and advances [`RegionGen`] so stale background
+    /// menus or buffered keys are invalidated.
+    pub fn enter_modal_dialog(
+        &mut self,
+        tree: &FocusTree,
+        dialog_page: PageId,
+        dialog_scope: ScopeId,
+        dialog_root: WidgetId,
+    ) -> Result<(ModalFocusTrap, FocusTransition), FocusError> {
+        let Some(root_node) = tree.get(dialog_root) else {
+            return Err(FocusError::NotFocusable);
+        };
+        if root_node.page != dialog_page || root_node.scope != dialog_scope {
+            return Err(FocusError::OutsideScope);
+        }
+        let trap = ModalFocusTrap {
+            previous_page: self.active_page,
+            previous_scope: self.active_scope,
+            previous_widget: self.focused,
+            previous_permitted_root: self.permitted_root,
+            previous_dialog_scope_policy: self.scope_policies.get(&dialog_scope).copied(),
+            dialog_page,
+            dialog_scope,
+            dialog_root,
+        };
+        let first_in_dialog = tree
+            .tab_order(dialog_page, dialog_scope)
+            .into_iter()
+            .find(|&id| tree.is_ancestor_or_eq(dialog_root, id));
+
+        self.set_scope_policy(dialog_scope, NavPolicy::TabOrder, ScopeWrap::Wrap);
+        self.permitted_root = Some(dialog_root);
+        self.active_page = dialog_page;
+        self.active_scope = dialog_scope;
+        match self.apply_target(tree, first_in_dialog, true) {
+            Ok(transition) => Ok((trap, transition)),
+            Err(err) => {
+                self.restore_modal_state(&trap);
+                Err(err)
+            }
+        }
+    }
+
+    /// Exits a modal dialog focus trap, restoring the pre-modal page, scope,
+    /// `permitted_root`, and opener control (or deterministic fallback if the
+    /// opener no longer exists).
+    ///
+    /// Returns [`FocusError::OutsideScope`] if `trap` does not match the
+    /// currently active modal trap (for example on double-exit or when trying
+    /// to exit an outer modal dialog while an inner modal dialog is still open).
+    pub fn exit_modal_dialog(
+        &mut self,
+        tree: &FocusTree,
+        trap: ModalFocusTrap,
+    ) -> Result<FocusTransition, FocusError> {
+        if self.permitted_root != Some(trap.dialog_root)
+            || self.active_page != trap.dialog_page
+            || self.active_scope != trap.dialog_scope
+        {
+            return Err(FocusError::OutsideScope);
+        }
+        let saved_page = self.active_page;
+        let saved_scope = self.active_scope;
+        let saved_root = self.permitted_root;
+        let saved_policy = self.scope_policies.get(&trap.dialog_scope).copied();
+
+        self.restore_modal_state(&trap);
+        let opener_valid = trap.previous_widget.filter(|&id| {
+            let in_root = trap
+                .previous_permitted_root
+                .is_none_or(|root| tree.is_ancestor_or_eq(root, id));
+            in_root
+                && tree.get(id).is_some_and(|n| {
+                    n.page == trap.previous_page
+                        && n.scope == trap.previous_scope
+                        && n.is_valid_target()
+                })
+        });
+        let target = opener_valid.or_else(|| {
+            self.resolve_page_restore_target(tree, trap.previous_page, trap.previous_scope)
+        });
+        match self.apply_target(tree, target, true) {
+            Ok(transition) => Ok(transition),
+            Err(err) => {
+                self.active_page = saved_page;
+                self.active_scope = saved_scope;
+                self.permitted_root = saved_root;
+                match saved_policy {
+                    Some((p, w)) => {
+                        self.scope_policies.insert(trap.dialog_scope, (p, w));
+                    }
+                    None => {
+                        self.scope_policies.remove(&trap.dialog_scope);
+                    }
+                }
+                Err(err)
+            }
+        }
+    }
+
+    fn restore_modal_state(&mut self, trap: &ModalFocusTrap) {
+        self.active_page = trap.previous_page;
+        self.active_scope = trap.previous_scope;
+        self.permitted_root = trap.previous_permitted_root;
+        match trap.previous_dialog_scope_policy {
+            Some((policy, wrap)) => {
+                self.scope_policies
+                    .insert(trap.dialog_scope, (policy, wrap));
+            }
+            None => {
+                self.scope_policies.remove(&trap.dialog_scope);
+            }
+        }
     }
 
     /// Switches to `new_page` and `new_scope`, saving the current page's
@@ -1038,7 +1212,13 @@ impl FocusManager {
     /// the active page/scope or `None` only when no valid target exists.
     pub fn reconcile(&mut self, tree: &FocusTree) -> Result<Option<FocusTransition>, FocusError> {
         let valid_current = self.focused.and_then(|id| tree.get(id)).is_some_and(|n| {
-            n.page == self.active_page && n.scope == self.active_scope && n.is_valid_target()
+            let in_root = self
+                .permitted_root
+                .is_none_or(|root| tree.is_ancestor_or_eq(root, n.widget));
+            in_root
+                && n.page == self.active_page
+                && n.scope == self.active_scope
+                && n.is_valid_target()
         });
         if valid_current {
             return Ok(None);
@@ -1056,17 +1236,21 @@ impl FocusManager {
         page: PageId,
         scope: ScopeId,
     ) -> Option<WidgetId> {
+        let allowed = |id: WidgetId| {
+            self.permitted_root
+                .is_none_or(|root| tree.is_ancestor_or_eq(root, id))
+        };
         if let Some(&(saved_region, saved_key)) = self.page_memory.get(&page) {
             if let Some(restored) = tree
                 .find_valid_by_key(page, saved_region, saved_key)
-                .filter(|&id| tree.get(id).is_some_and(|n| n.scope == scope))
+                .filter(|&id| allowed(id) && tree.get(id).is_some_and(|n| n.scope == scope))
             {
                 return Some(restored);
             }
             if let Some(&default_key) = self.region_defaults.get(&saved_region)
                 && let Some(default_widget) = tree
                     .find_valid_by_key(page, saved_region, default_key)
-                    .filter(|&id| tree.get(id).is_some_and(|n| n.scope == scope))
+                    .filter(|&id| allowed(id) && tree.get(id).is_some_and(|n| n.scope == scope))
             {
                 return Some(default_widget);
             }
@@ -1074,13 +1258,16 @@ impl FocusManager {
                 (node.page == page
                     && node.scope == scope
                     && node.region == saved_region
-                    && node.is_valid_target())
+                    && node.is_valid_target()
+                    && allowed(node.widget))
                 .then_some(node.widget)
             }) {
                 return Some(region_first);
             }
         }
-        tree.tab_order(page, scope).into_iter().next()
+        tree.tab_order(page, scope)
+            .into_iter()
+            .find(|&id| allowed(id))
     }
 
     fn resolve_fallback_in_scope(
@@ -1089,11 +1276,15 @@ impl FocusManager {
         page: PageId,
         scope: ScopeId,
     ) -> Option<WidgetId> {
+        let allowed = |id: WidgetId| {
+            self.permitted_root
+                .is_none_or(|root| tree.is_ancestor_or_eq(root, id))
+        };
         if let Some(region) = self.active_region {
             if let Some(&default_key) = self.region_defaults.get(&region)
                 && let Some(id) = tree
                     .find_valid_by_key(page, region, default_key)
-                    .filter(|&w| tree.get(w).is_some_and(|n| n.scope == scope))
+                    .filter(|&w| allowed(w) && tree.get(w).is_some_and(|n| n.scope == scope))
             {
                 return Some(id);
             }
@@ -1101,13 +1292,16 @@ impl FocusManager {
                 (node.page == page
                     && node.scope == scope
                     && node.region == region
-                    && node.is_valid_target())
+                    && node.is_valid_target()
+                    && allowed(node.widget))
                 .then_some(node.widget)
             }) {
                 return Some(id);
             }
         }
-        tree.tab_order(page, scope).into_iter().next()
+        tree.tab_order(page, scope)
+            .into_iter()
+            .find(|&id| allowed(id))
     }
 
     fn apply_target(
@@ -1159,5 +1353,45 @@ impl FocusManager {
             effective_gen: new_eff,
             events,
         })
+    }
+}
+
+fn step_tab_order(
+    order: &[WidgetId],
+    current: Option<WidgetId>,
+    wrap: ScopeWrap,
+    forward: bool,
+) -> Option<WidgetId> {
+    if order.is_empty() {
+        return None;
+    }
+    let Some(cur) = current else {
+        return if forward {
+            order.first().copied()
+        } else {
+            order.last().copied()
+        };
+    };
+    let Some(pos) = order.iter().position(|&id| id == cur) else {
+        return if forward {
+            order.first().copied()
+        } else {
+            order.last().copied()
+        };
+    };
+    if forward {
+        if let Some(&next) = order.get(pos + 1) {
+            Some(next)
+        } else if wrap == ScopeWrap::Wrap {
+            order.first().copied()
+        } else {
+            None
+        }
+    } else if pos > 0 {
+        order.get(pos - 1).copied()
+    } else if wrap == ScopeWrap::Wrap {
+        order.last().copied()
+    } else {
+        None
     }
 }

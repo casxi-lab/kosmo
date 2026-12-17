@@ -22,8 +22,8 @@ use kosmo_server::{
     StopRequest, StopScope, TimingKind, TransformSet, TransportError, WindowPolicy, host_us_keymap,
 };
 use kosmo_types::{
-    Epoch, HidUsage, InputRecord, KeyAction, KeyEvent, KeyMeaning, KeyState, MonoTime, NamedKey,
-    PixelFormat, RecordBody,
+    Epoch, HidUsage, InputRecord, KeyAction, KeyEvent, KeyMeaning, KeyState, ModSet, MonoTime,
+    NamedKey, PixelFormat, RecordBody,
 };
 
 fn usage(id: u16) -> HidUsage {
@@ -722,8 +722,8 @@ fn i02_host_us_named_keys_all_pc_modifiers_and_unmapped_ignored() {
         assert_eq!(evs[0].mods.hid_modifiers(), 0);
     }
 
-    // Unmapped keys (Tab 0x2B, Up 0x52, F1 0x3A) emit nothing
-    for unmapped in [0x2B_u16, 0x52, 0x3A] {
+    // Unmapped keys (Tab 0x2B, Home 0x4A, F1 0x3A) emit nothing
+    for unmapped in [0x2B_u16, 0x4A, 0x3A] {
         inputs[0].records.extend([
             rec_key(300, usage(unmapped), KeyState::Press),
             rec_end(300),
@@ -1902,4 +1902,274 @@ fn ud41_irq_timestamp_preserved_distinct_from_server_now() {
     assert_eq!(evs.len(), 2);
     assert_eq!(evs[0].time, irq_press_t);
     assert_eq!(evs[1].time, irq_rel_t);
+}
+
+#[allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "test helper decoding versioned Keyboard event"
+)]
+fn decode_evt_ver(bytes: &[u8], iface: InterfaceId, version: u32) -> Event {
+    let (_, msg) = decode_with_interface(bytes, iface, version, Direction::Event).unwrap();
+    match msg {
+        Message::Event(evt) => evt,
+        other => panic!("expected Event, got {other:?}"),
+    }
+}
+
+#[allow(clippy::panic, reason = "test assertion helper")]
+fn assert_kb_key(
+    evt: Event,
+    v2: bool,
+    u: HidUsage,
+    meaning: KeyMeaning,
+    mods: ModSet,
+    action: KeyAction,
+    synthetic: bool,
+) {
+    let ev = match (v2, evt) {
+        (true, Event::KeyboardKeyV2 { event, .. }) => event,
+        (false, Event::KeyboardKey { event, .. }) => event,
+        (_, other) => panic!("unexpected keyboard event {other:?} (v2={v2})"),
+    };
+    assert_eq!(
+        (ev.usage, ev.meaning, ev.mods, ev.action, ev.synthetic),
+        (u, meaning, mods, action, synthetic)
+    );
+}
+
+fn connect_keyboard_view(
+    host: &mut TestHost,
+    loop_srv: &mut ServerLoop<FocusLastPolicy, Vec<u8>>,
+    peer: PeerId,
+    kb_version: u32,
+) -> ConnId {
+    let conn = host.transport.connect(peer);
+    let calls = [
+        (
+            ObjectId::SESSION,
+            Request::Hello {
+                queued_before: 0,
+                major: PROTOCOL_MAJOR,
+                session_version: kb_version,
+            },
+        ),
+        (
+            ObjectId::SESSION,
+            Request::Bind {
+                queued_before: 0,
+                interface: InterfaceId::Seat.number(),
+                new_id: oid(2),
+                version: 1,
+            },
+        ),
+        (
+            oid(2),
+            Request::SeatGetKeyboard {
+                queued_before: 0,
+                new_id: oid(3),
+                version: kb_version,
+            },
+        ),
+        (
+            ObjectId::SESSION,
+            Request::CreateSurface {
+                queued_before: 0,
+                new_id: oid(4),
+                version: 1,
+            },
+        ),
+        (
+            ObjectId::SESSION,
+            Request::CreateAppView {
+                queued_before: 0,
+                new_id: oid(5),
+                version: 1,
+                surface: oid(4),
+            },
+        ),
+    ];
+    for (target, req) in calls {
+        host.transport.push_call(conn, encode_req(target, req));
+    }
+    loop_srv.run_until_idle(host, 16);
+    while host.transport.pop_event(conn).is_some() {}
+    conn
+}
+
+#[test]
+fn scroll_keys_deliver_named_on_v2_and_degrade_on_v1() {
+    let scroll_cases = [
+        (0x52_u16, NamedKey::UP),
+        (0x51_u16, NamedKey::DOWN),
+        (0x4B_u16, NamedKey::PAGE_UP),
+        (0x4E_u16, NamedKey::PAGE_DOWN),
+    ];
+    let make_srv = || {
+        let mut host = TestHost::new(vec![TestInput::new_keyboard(vec![])]);
+        let cfg = ServerLoopConfig {
+            base_config: ServerConfig::v0_v2(Epoch::new(1)),
+            keymap: host_us_keymap(),
+            ..Default::default()
+        };
+        let pt = PolicyTable::new(cfg.base_config.quotas)
+            .with_peer(PeerId(1), SessionRole::APPLICATION, None)
+            .with_peer(PeerId(2), SessionRole::APPLICATION, None);
+        let srv = ServerLoop::new(cfg, pt, FocusLastPolicy::default(), &mut host).unwrap();
+        (host, srv)
+    };
+    let pop_kb = |host: &mut TestHost, conn: ConnId, ver: u32| {
+        decode_evt_ver(
+            &host.transport.pop_event(conn).unwrap(),
+            InterfaceId::Keyboard,
+            ver,
+        )
+    };
+
+    // Keyboard v2 peer receives NamedKey 10..=13 on Press, Repeat, and Release.
+    let (mut host, mut srv) = make_srv();
+    let conn = connect_keyboard_view(&mut host, &mut srv, PeerId(1), 2);
+    let mut now = 1_000_u64;
+    for (id, expected) in scroll_cases {
+        let u = usage(id);
+        host.now = MonoTime::from_nanos(now);
+        host.inputs[0]
+            .records
+            .extend([rec_key(now, u, KeyState::Press), rec_end(now)]);
+        srv.step_round(&mut host);
+        assert_kb_key(
+            pop_kb(&mut host, conn, 2),
+            true,
+            u,
+            KeyMeaning::Named(expected),
+            ModSet::EMPTY,
+            KeyAction::Press,
+            false,
+        );
+
+        now += DEFAULT_REPEAT_DELAY_NS + 1;
+        host.now = MonoTime::from_nanos(now);
+        srv.step_round(&mut host);
+        assert_kb_key(
+            pop_kb(&mut host, conn, 2),
+            true,
+            u,
+            KeyMeaning::Named(expected),
+            ModSet::EMPTY,
+            KeyAction::Repeat,
+            false,
+        );
+
+        now += 10_000;
+        host.now = MonoTime::from_nanos(now);
+        host.inputs[0]
+            .records
+            .extend([rec_key(now, u, KeyState::Release), rec_end(now)]);
+        srv.step_round(&mut host);
+        assert_kb_key(
+            pop_kb(&mut host, conn, 2),
+            true,
+            u,
+            KeyMeaning::Named(expected),
+            ModSet::EMPTY,
+            KeyAction::Release,
+            false,
+        );
+        now += 10_000;
+    }
+
+    // Keyboard v1 peer degrades all 4 scroll keys to Char('\0') preserving HidUsage
+    // and mods on Press, Repeat, Release, and SyntheticRelease, while v1 Left stays undegraded.
+    let (mut host, mut srv) = make_srv();
+    let conn = connect_keyboard_view(&mut host, &mut srv, PeerId(1), 1);
+    let mut now = 1_000_u64;
+    let left_u = usage(0x50);
+    host.now = MonoTime::from_nanos(now);
+    host.inputs[0].records.extend([
+        rec_key(now, left_u, KeyState::Press),
+        rec_key(now + 100, left_u, KeyState::Release),
+        rec_end(now + 100),
+    ]);
+    srv.step_round(&mut host);
+    assert_kb_key(
+        pop_kb(&mut host, conn, 1),
+        false,
+        left_u,
+        KeyMeaning::Named(NamedKey::LEFT),
+        ModSet::EMPTY,
+        KeyAction::Press,
+        false,
+    );
+    let _ = pop_kb(&mut host, conn, 1);
+
+    for (id, _) in scroll_cases {
+        now += 10_000;
+        let u = usage(id);
+        host.now = MonoTime::from_nanos(now);
+        host.inputs[0]
+            .records
+            .extend([rec_key(now, u, KeyState::Press), rec_end(now)]);
+        srv.step_round(&mut host);
+        assert_kb_key(
+            pop_kb(&mut host, conn, 1),
+            false,
+            u,
+            KeyMeaning::Char('\0'),
+            ModSet::EMPTY,
+            KeyAction::Press,
+            false,
+        );
+
+        now += DEFAULT_REPEAT_DELAY_NS + 1;
+        host.now = MonoTime::from_nanos(now);
+        srv.step_round(&mut host);
+        assert_kb_key(
+            pop_kb(&mut host, conn, 1),
+            false,
+            u,
+            KeyMeaning::Char('\0'),
+            ModSet::EMPTY,
+            KeyAction::Repeat,
+            false,
+        );
+
+        now += 10_000;
+        host.now = MonoTime::from_nanos(now);
+        host.inputs[0]
+            .records
+            .extend([rec_key(now, u, KeyState::Release), rec_end(now)]);
+        srv.step_round(&mut host);
+        assert_kb_key(
+            pop_kb(&mut host, conn, 1),
+            false,
+            u,
+            KeyMeaning::Char('\0'),
+            ModSet::EMPTY,
+            KeyAction::Release,
+            false,
+        );
+    }
+
+    now += 10_000;
+    let pgdn_u = usage(0x4E);
+    host.now = MonoTime::from_nanos(now);
+    host.inputs[0]
+        .records
+        .extend([rec_key(now, pgdn_u, KeyState::Press), rec_end(now)]);
+    srv.step_round(&mut host);
+    let _ = pop_kb(&mut host, conn, 1);
+    let _ = connect_keyboard_view(&mut host, &mut srv, PeerId(2), 1);
+    assert_kb_key(
+        pop_kb(&mut host, conn, 1),
+        false,
+        pgdn_u,
+        KeyMeaning::Char('\0'),
+        ModSet::EMPTY,
+        KeyAction::Release,
+        true,
+    );
+    assert!(matches!(
+        pop_kb(&mut host, conn, 1),
+        Event::KeyboardLeave { .. }
+    ));
 }
