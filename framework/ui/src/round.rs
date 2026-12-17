@@ -1,7 +1,7 @@
 //! The round function: the event and update passes, then the view pass,
 //! the layout pass and the drawing pass.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use kosmo_platform::PixelSize;
 use kosmo_platform::accesskit::TreeUpdate;
@@ -228,6 +228,8 @@ impl DispatchOutcome {
 /// that passes the focus check is dispatched in the one control tree.
 pub struct Runtime<A: App> {
     tree: Tree<A>,
+    surface_trees: BTreeMap<SurfaceId, Tree<A>>,
+    auxiliary_surfaces: BTreeSet<SurfaceId>,
     focus: FocusTable,
     nav: BTreeMap<SurfaceId, SurfaceNav>,
     keymap_profile: KeyMapProfile,
@@ -247,12 +249,18 @@ pub struct Runtime<A: App> {
     /// presentation state through `Context::state_mut`, since the latest
     /// drawing pass.
     changed: bool,
+    /// Forces a view rebuild on the next round even if no message was handled
+    /// (for example after an external driver opens or closes an auxiliary
+    /// surface view).
+    dirty_view: bool,
 }
 
 impl<A: App> Default for Runtime<A> {
     fn default() -> Self {
         Runtime {
             tree: Tree::new(),
+            surface_trees: BTreeMap::new(),
+            auxiliary_surfaces: BTreeSet::new(),
             focus: FocusTable::default(),
             nav: BTreeMap::new(),
             keymap_profile: KeyMapProfile::Host,
@@ -266,6 +274,7 @@ impl<A: App> Default for Runtime<A> {
             drawn: BTreeMap::new(),
             pushed: BTreeMap::new(),
             changed: false,
+            dirty_view: false,
         }
     }
 }
@@ -401,7 +410,9 @@ impl<A: App> Round<'_, A> {
             unfinished_jobs,
             ..
         } = self;
-        let view = if handled || !runtime.built {
+        let force_view = std::mem::take(&mut runtime.dirty_view);
+        let rebuild_views = handled || force_view || !runtime.built;
+        let view = if rebuild_views {
             match runtime.tree.rebuild(&app.view()) {
                 Ok(()) => {
                     runtime.built = true;
@@ -429,6 +440,30 @@ impl<A: App> Round<'_, A> {
                 sizes,
                 pending,
             } = input;
+            for &surface in sizes.keys() {
+                if let Some(surface_view) = app.surface_view(surface) {
+                    runtime.auxiliary_surfaces.insert(surface);
+                    let existed = runtime.surface_trees.contains_key(&surface);
+                    if rebuild_views || !existed {
+                        let surface_tree = runtime
+                            .surface_trees
+                            .entry(surface)
+                            .or_insert_with(Tree::new);
+                        match surface_tree.rebuild(&surface_view) {
+                            Ok(()) => {
+                                runtime.changed = true;
+                            }
+                            Err(error) => {
+                                record.push(format!("view rejected {error}"));
+                                runtime.surface_trees.remove(&surface);
+                                runtime.changed = true;
+                            }
+                        }
+                    }
+                } else if runtime.surface_trees.remove(&surface).is_some() {
+                    runtime.changed = true;
+                }
+            }
             runtime.lay_out(fonts, fonts_id, &tokens, &sizes, &mut record);
             for (surface, drawn) in runtime.draw(&tokens, &sizes, &pending) {
                 match drawn {
@@ -514,9 +549,36 @@ impl<A: App> Runtime<A> {
         self.pushed.remove(&surface);
     }
 
+    /// The control tree dedicated to auxiliary `surface`, when [`App::surface_view`]
+    /// provided one.
+    pub fn surface_tree(&self, surface: SurfaceId) -> Option<&Tree<A>> {
+        self.surface_trees.get(&surface)
+    }
+
+    /// Marks the runtime so the next round rebuilds main and auxiliary surface
+    /// views even if no message was handled during the event pass.
+    pub fn mark_view_dirty(&mut self) {
+        self.dirty_view = true;
+        self.changed = true;
+    }
+
+    fn tree_for(&self, surface: SurfaceId) -> &Tree<A> {
+        self.surface_trees.get(&surface).unwrap_or(&self.tree)
+    }
+
+    /// Whether `surface` previously received a dedicated view from
+    /// [`App::surface_view`] and currently has none (because the auxiliary view
+    /// closed or was rejected). Retired auxiliary surfaces skip layout, draw,
+    /// accessibility, and key dispatch instead of falling back to `self.tree`.
+    fn is_retired_auxiliary(&self, surface: SurfaceId) -> bool {
+        self.auxiliary_surfaces.contains(&surface) && !self.surface_trees.contains_key(&surface)
+    }
+
     /// Clears layout, previous-frame and pushed accessibility state for a
     /// closed surface so it does not linger in the runtime.
     pub(crate) fn forget_surface(&mut self, surface: SurfaceId) {
+        self.auxiliary_surfaces.remove(&surface);
+        self.surface_trees.remove(&surface);
         self.layouts.remove(&surface);
         self.drawn.remove(&surface);
         self.pushed.remove(&surface);
@@ -1005,19 +1067,16 @@ impl<A: App> Runtime<A> {
     ) {
         let mut before = std::mem::take(&mut self.layouts);
         for (&surface, &size) in sizes {
+            if self.is_retired_auxiliary(surface) {
+                continue;
+            }
             let kept = before.remove(&surface);
+            let tree = self.surface_trees.get(&surface).unwrap_or(&self.tree);
             let laid = surface_size(size)
                 .ok_or(LayoutError::InputOutOfRange)
                 .and_then(|size| {
                     let constraint = Constraint::tight(size);
-                    relayout(
-                        &self.tree,
-                        constraint,
-                        tokens,
-                        fonts,
-                        fonts_id,
-                        kept.as_ref(),
-                    )
+                    relayout(tree, constraint, tokens, fonts, fonts_id, kept.as_ref())
                 });
             match laid {
                 Ok((kept, work)) => {
@@ -1038,20 +1097,26 @@ impl<A: App> Runtime<A> {
             }
         }
         let mut metrics: BTreeMap<WidgetId, (Fx, Fx, Fx)> = BTreeMap::new();
-        for (widget, offset, viewport, range) in
-            self.layouts.values().flat_map(Kept::scroll_metrics)
-        {
-            metrics
-                .entry(widget)
-                .and_modify(|(min_off, min_vp, min_range)| {
-                    *min_off = (*min_off).min(offset);
-                    *min_vp = (*min_vp).min(viewport);
-                    *min_range = (*min_range).min(range);
-                })
-                .or_insert((offset, viewport, range));
-        }
-        if metrics.is_empty() {
-            return;
+        for (&surface, kept) in &self.layouts {
+            if let Some(surface_tree) = self.surface_trees.get_mut(&surface) {
+                for (widget, offset, viewport, range) in kept.scroll_metrics() {
+                    if let Some(node) = surface_tree.node_mut(widget) {
+                        node.control
+                            .scrolled_metrics(offset, viewport, range, &mut node.state);
+                    }
+                }
+                continue;
+            }
+            for (widget, offset, viewport, range) in kept.scroll_metrics() {
+                metrics
+                    .entry(widget)
+                    .and_modify(|(min_off, min_vp, min_range)| {
+                        *min_off = (*min_off).min(offset);
+                        *min_vp = (*min_vp).min(viewport);
+                        *min_range = (*min_range).min(range);
+                    })
+                    .or_insert((offset, viewport, range));
+            }
         }
         for (widget, (offset, viewport, range)) in metrics {
             if let Some(node) = self.tree.node_mut(widget) {
@@ -1063,16 +1128,18 @@ impl<A: App> Runtime<A> {
         // larger offset than the one written back; its kept layout follows
         // the request now, without laying anything out, so that it is the
         // layout of the tree as the round leaves it.
-        for kept in self.layouts.values_mut() {
-            kept.follow_requests(&self.tree);
+        for (&surface, kept) in &mut self.layouts {
+            let tree = self.surface_trees.get(&surface).unwrap_or(&self.tree);
+            kept.follow_requests(tree);
         }
     }
 
     /// Returns the first widget laid out on `surface` whose
     /// [`Control::authorized_surface`] disagrees with `surface`, if any.
     fn first_unauthorized_widget(&self, surface: SurfaceId, laid: &LayoutTree) -> Option<WidgetId> {
+        let tree = self.tree_for(surface);
         laid.boxes().iter().find_map(|laid_box| {
-            let control = self.tree.control(laid_box.widget)?;
+            let control = tree.control(laid_box.widget)?;
             control
                 .authorized_surface()
                 .is_some_and(|expected| expected != surface)
@@ -1094,6 +1161,9 @@ impl<A: App> Runtime<A> {
         let mut before = std::mem::take(&mut self.drawn);
         let mut drawn = Vec::new();
         for (&surface, kept) in &self.layouts {
+            if self.is_retired_auxiliary(surface) {
+                continue;
+            }
             let laid = kept.tree();
             let last = before.remove(&surface);
             // The layout pass lays out only the surfaces of `sizes`.
@@ -1121,7 +1191,8 @@ impl<A: App> Runtime<A> {
                 drawn.push((surface, Err(PaintError::UnauthorizedSurface(bad_widget))));
                 continue;
             }
-            let frame = paint_tree(&self.tree, laid, &damage, tokens);
+            let tree = self.tree_for(surface);
+            let frame = paint_tree(tree, laid, &damage, tokens);
             if frame.is_ok() {
                 self.drawn.insert(surface, laid.clone());
             }
@@ -1140,6 +1211,9 @@ impl<A: App> Runtime<A> {
         let controls = access::controls(&self.tree);
         let mut updates = Vec::new();
         for (&surface, kept) in &self.layouts {
+            if self.is_retired_auxiliary(surface) {
+                continue;
+            }
             if self
                 .first_unauthorized_widget(surface, kept.tree())
                 .is_some()
@@ -1147,9 +1221,18 @@ impl<A: App> Runtime<A> {
                 continue;
             }
             let focused_override = self.nav.get(&surface).map(|nav| nav.manager.focused());
-            let Some(built) =
+            let built = if let Some(surface_tree) = self.surface_trees.get(&surface) {
+                let surface_controls = access::controls(surface_tree);
+                access::surface_with_focus(
+                    surface_tree,
+                    &surface_controls,
+                    kept.tree(),
+                    focused_override,
+                )
+            } else {
                 access::surface_with_focus(&self.tree, &controls, kept.tree(), focused_override)
-            else {
+            };
+            let Some(built) = built else {
                 continue;
             };
             let (update, pushed) = access::update(self.pushed.get(&surface), built);
@@ -1541,6 +1624,9 @@ impl<A: App> Runtime<A> {
         messages: &mut Vec<Message<A>>,
         out: &mut Out<A>,
     ) -> DispatchOutcome {
+        if self.is_retired_auxiliary(surface) {
+            return DispatchOutcome::unhandled();
+        }
         let has_nav = self.nav.contains_key(&surface);
         let chain = self.chain_for(surface);
         let modal_active = self
@@ -1548,7 +1634,7 @@ impl<A: App> Runtime<A> {
             .get(&surface)
             .is_some_and(|nav| nav.permitted_root.is_some());
         let control_isolated = chain.iter().any(|&id| {
-            self.tree
+            self.tree_for(surface)
                 .control(id)
                 .is_some_and(Control::isolates_background_commands)
         });
@@ -1557,7 +1643,7 @@ impl<A: App> Runtime<A> {
                 [self.keymap_profile.focus_nav_bindings(), OVERLAY_BINDINGS];
             let tables = chain
                 .iter()
-                .filter_map(|&id| self.tree.control(id))
+                .filter_map(|&id| self.tree_for(surface).control(id))
                 .map(|control| control.bindings())
                 .chain(fallback);
             resolve(event, tables)
@@ -1565,7 +1651,7 @@ impl<A: App> Runtime<A> {
             let fallback: [&[crate::command::Binding]; 1] = [OVERLAY_BINDINGS];
             let tables = chain
                 .iter()
-                .filter_map(|&id| self.tree.control(id))
+                .filter_map(|&id| self.tree_for(surface).control(id))
                 .map(|control| control.bindings())
                 .chain(fallback);
             resolve(event, tables)
@@ -1574,7 +1660,7 @@ impl<A: App> Runtime<A> {
                 [app.bindings(), self.keymap_profile.bindings()];
             let tables = chain
                 .iter()
-                .filter_map(|&id| self.tree.control(id))
+                .filter_map(|&id| self.tree_for(surface).control(id))
                 .map(|control| control.bindings())
                 .chain(default_tables);
             resolve(event, tables)
@@ -1740,7 +1826,7 @@ impl<A: App> Runtime<A> {
                 nav.manager.focused(),
             )
         } else {
-            self.chain()
+            self.chain_in(self.tree_for(surface))
         }
     }
 
@@ -1748,12 +1834,12 @@ impl<A: App> Runtime<A> {
     /// region's root. The view check keeps the focused control at or below
     /// the region's root, so the chain never holds a control outside the
     /// region; it is empty without a focused control.
-    fn chain(&self) -> Vec<WidgetId> {
-        let Some(region) = self.tree.region() else {
+    fn chain_in(&self, tree: &Tree<A>) -> Vec<WidgetId> {
+        let Some(region) = tree.region() else {
             return Vec::new();
         };
         let mut chain = Vec::new();
-        let mut next = self.tree.focused();
+        let mut next = tree.focused();
         while let Some(id) = next {
             if chain.len() >= MAX_DEPTH {
                 break;
@@ -1762,7 +1848,7 @@ impl<A: App> Runtime<A> {
             if id == region {
                 return chain;
             }
-            next = self.tree.parent(id);
+            next = tree.parent(id);
         }
         Vec::new()
     }
@@ -1777,7 +1863,7 @@ impl<A: App> Runtime<A> {
         messages: &mut Vec<Message<A>>,
         out: &mut Out<A>,
     ) -> (bool, bool) {
-        let Some(region) = self.tree.region() else {
+        let Some(region) = self.tree_for(surface).region() else {
             return (false, false);
         };
         match self.with_control(
@@ -1851,7 +1937,13 @@ impl<A: App> Runtime<A> {
     ) -> Option<ControlOutcome<R>> {
         let can_advance_region =
             active_surface.is_some_and(|surface| self.focus.region_gen(surface).next().is_some());
-        let node = self.tree.node_mut(id)?;
+        let node = match active_surface {
+            Some(surface) if self.surface_trees.contains_key(&surface) => self
+                .surface_trees
+                .get_mut(&surface)
+                .and_then(|tree| tree.node_mut(id))?,
+            _ => self.tree.node_mut(id)?,
+        };
         let mut cx = Context {
             id,
             state: &mut node.state,

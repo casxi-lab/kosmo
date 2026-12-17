@@ -67,6 +67,8 @@ impl<A: App> Control<A> for Separator {
     }
 
     fn draw(&self, cx: &mut DrawContext<'_, State>) {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-controls::separator");
         cx.fill_rect(Rect::new(Point::default(), cx.size()), ColorToken::Border);
     }
 }

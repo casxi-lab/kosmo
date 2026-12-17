@@ -1,0 +1,24 @@
+# Shell capability-gated system modal dialog clamped below trusted strip: in-process wrap trap, honest server key routing, Confirmed and About...->Dismissed paths.
+output 480x200 xrgb8888 trusted_bar=24
+connect_shell bar_y=24
+launch_calc calc-1
+type calc-1 1+2
+checkpoint baseline_no_overlay
+shell_open_dialog About Kosmo|System status and active session 60 0 360x140
+checkpoint shell_dialog_open
+shell_dialog_key z
+shell_dialog_key ctrl+]
+shell_dialog_key ctrl+]
+checkpoint shell_dialog_wrapped
+key 9
+shell_dialog_key enter
+checkpoint shell_dialog_confirmed
+shell_open_menu 8 0 360x144
+shell_menu_cmd next
+shell_menu_cmd next
+shell_menu_cmd activate
+checkpoint shell_about_dialog_open
+shell_dialog_key ctrl+]
+shell_dialog_key esc
+type calc-1 +3
+checkpoint shell_dialog_dismissed

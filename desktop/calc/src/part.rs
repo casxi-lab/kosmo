@@ -1,6 +1,9 @@
 //! The calculator's controls.
 
-use kosmo_sdk::kosmo_controls::{Flex, Grid, ListItem, ProgressIndicator, ScrollView, State};
+use kosmo_sdk::kosmo_controls::{
+    Button, Dialog, Flex, Grid, GroupBox, Label, ListItem, Menu, MenuRow, ProgressIndicator,
+    ScrollView, Separator, Stack, State, Submenu,
+};
 use kosmo_sdk::kosmo_jobs::JobBackend;
 use kosmo_sdk::kosmo_math_controls::{Formula, ResultView};
 use kosmo_sdk::kosmo_platform::accesskit::{self, Role};
@@ -34,10 +37,32 @@ pub enum Part {
     Progress(ProgressIndicator),
     /// The vertical scroll viewport bounding the history grid.
     HistoryScroll(ScrollView),
+    /// The vertical scroll viewport bounding an interactive context menu popup.
+    MenuScroll(ScrollView),
     /// The history grid.
     History(Grid),
     /// An entry of the history grid.
     Entry(ListItem),
+    /// Context menu panel rendered on a popup surface.
+    Menu(Menu),
+    /// Single-level cascading submenu panel rendered beside its parent menu.
+    Submenu(Submenu),
+    /// Interactive row inside a menu or submenu.
+    MenuRow(MenuRow),
+    /// Modal application dialog container rendered on a dialog surface.
+    Dialog(Dialog),
+    /// Titled group box inside a dialog.
+    GroupBox(GroupBox),
+    /// Visual divider inside a menu or dialog.
+    Separator(Separator),
+    /// Interactive action button inside a dialog.
+    Button(Button),
+    /// Plain text label inside a menu row or dialog.
+    Label(Label),
+    /// Plain flex container inside auxiliary menu or dialog views.
+    Flex(Flex),
+    /// Plain stack container inside auxiliary dialog views.
+    Stack(Stack),
 }
 
 /// Calls `$call` with `$control` bound to the control inside `$part`.
@@ -49,8 +74,19 @@ macro_rules! each {
             Part::Result($control) => $call,
             Part::Progress($control) => $call,
             Part::HistoryScroll($control) => $call,
+            Part::MenuScroll($control) => $call,
             Part::History($control) => $call,
             Part::Entry($control) => $call,
+            Part::Menu($control) => $call,
+            Part::Submenu($control) => $call,
+            Part::MenuRow($control) => $call,
+            Part::Dialog($control) => $call,
+            Part::GroupBox($control) => $call,
+            Part::Separator($control) => $call,
+            Part::Button($control) => $call,
+            Part::Label($control) => $call,
+            Part::Flex($control) => $call,
+            Part::Stack($control) => $call,
         }
     };
 }

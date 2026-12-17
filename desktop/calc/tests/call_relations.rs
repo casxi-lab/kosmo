@@ -1,6 +1,6 @@
 //! The call relations of the calculator: a run of the checked-in script
 //! `tests/scripts/calls.script` on the headless backend, and a query of the
-//! accessibility tree that it leaves, reach the nine public entries of the
+//! accessibility tree that it leaves, reach the ten public entries of the
 //! framework that have call probes, and no other entry with a probe.
 //!
 //! The script switches the operation to differentiating with respect to
@@ -33,7 +33,7 @@ use support::{CalcDriver, MAIN, OLD_LINE, backend, reporting};
 /// `kosmo-testkit`, the preparation of glyph masks in `kosmo-text`, and the
 /// delivery into a result slot, the second step of a round with its layout
 /// pass, grid layout computation and the single-round entry in `kosmo-ui`.
-const ENTRIES: [&str; 9] = [
+const ENTRIES: [&str; 10] = [
     "kosmo-render::finish",
     "kosmo-render::render",
     "kosmo-testkit::find",
@@ -41,6 +41,7 @@ const ENTRIES: [&str; 9] = [
     "kosmo-text::prepare",
     "kosmo-ui::deliver",
     "kosmo-ui::finish_with",
+    "kosmo-ui::focus_check",
     "kosmo-ui::grid",
     "kosmo-ui::run_round",
 ];

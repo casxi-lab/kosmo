@@ -371,6 +371,21 @@ impl OpenMenu {
         }
     }
 
+    /// Currently highlighted [`CommandState`] when the highlight points to an
+    /// action item in the root menu or open submenu.
+    pub fn selected_state(&self) -> Option<&CommandState> {
+        let path = self.selected_path()?;
+        let item = match (self.model.items().get(path.root_index), path.submenu_index) {
+            (Some(item), None) => item,
+            (Some(MenuItem::Submenu { items, .. }), Some(c)) => items.get(c)?,
+            _ => return None,
+        };
+        match item {
+            MenuItem::Action(st) => Some(st),
+            _ => None,
+        }
+    }
+
     /// Explicitly closes the root menu and any open submenu.
     pub fn close(&mut self) {
         self.closed = true;
@@ -447,6 +462,8 @@ impl OpenMenu {
         current_surface: SurfaceId,
         current_gen: EffectiveGen,
     ) -> Result<(CommandId, MenuTarget), MenuExecError> {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-ui::menu_execute");
         self.check_fresh(current_surface, current_gen)?;
         let item = match (self.model.items().get(path.root_index), path.submenu_index) {
             (Some(item), None) => item,

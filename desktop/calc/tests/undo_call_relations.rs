@@ -1,6 +1,6 @@
 //! Call relations for local undo and redo through the calculator: running
 //! `tests/scripts/undo.script` on the headless backend and querying the
-//! accessibility tree that it leaves reaches all eleven public framework entries
+//! accessibility tree that it leaves reaches all twelve public framework entries
 //! with call probes, including `kosmo-ui::grid`, `kosmo-ui::undo` and
 //! `kosmo-ui::redo`, and no other entry with a probe.
 //!
@@ -28,9 +28,9 @@ use support::{CalcDriver, MAIN, backend, reporting};
 /// (5 character inserts, 2 undos, 2 redos).
 const SUM_LINE: &str = "value\t9\t0\t0\t6";
 
-/// The eleven public framework entries that typing, undoing, redoing,
+/// The twelve public framework entries that typing, undoing, redoing,
 /// submitting and querying reach, in lexicographical order.
-const ENTRIES: [&str; 11] = [
+const ENTRIES: [&str; 12] = [
     "kosmo-render::finish",
     "kosmo-render::render",
     "kosmo-testkit::find",
@@ -38,6 +38,7 @@ const ENTRIES: [&str; 11] = [
     "kosmo-text::prepare",
     "kosmo-ui::deliver",
     "kosmo-ui::finish_with",
+    "kosmo-ui::focus_check",
     "kosmo-ui::grid",
     "kosmo-ui::redo",
     "kosmo-ui::run_round",

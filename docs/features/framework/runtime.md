@@ -151,10 +151,20 @@ cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-backend-headle
   changes the model. It writes effects and timer requests into its `Out` and
   reads the round's injected clock time with `Out::time()`:
   `submit(request)`, `cancel(submission)` and `timer(deadline, label)`.
-- `App::view` reads the model and returns a `View` tree. A node has a key,
-  unique among its siblings, and the control that the view gives; one node
+- `App::view` reads the model and returns the main `View` tree. A node has a
+  key, unique among its siblings, and the control that the view gives; one node
   may be marked `focused()`, the focused control, and one `region()`, the
   region's root. Without a region mark the root is the region's root.
+- `App::surface_view(&self, surface)` is optional (default `None`); returning
+  `Some(View)` builds and maintains a dedicated control tree for an auxiliary
+  surface (`Popup`, `Dialog`, or `Overlay`) alongside the main tree in
+  `Runtime` (queried via `Runtime::surface_tree`, marked dirty via
+  `Runtime::mark_view_dirty`, and dropped on surface closure or via
+  `Shell::forget_surface`). Surfaces that never return `Some(View)` share the
+  main control tree; once a surface has received a dedicated auxiliary view,
+  returning `None` (or a rejected view) retires its tree and skips layout,
+  drawing, accessibility updates, and key dispatch on that surface until it is
+  closed or forgotten, preventing a one-frame fallback to the main tree.
 - `App::bindings` is the application's binding table, and `App::command`
   handles a command that no control handled, by returning a message.
 - A `Control` has a `Kind`, a constant name, and a presentation state of its
@@ -552,7 +562,13 @@ When a `FocusTree` and `FocusManager` are attached to a surface through
   queries (`stacking_order`, `is_above`) guaranteeing that system `Overlay`
   surfaces always stack above application `Dialog` surfaces and rejecting any
   `Dialog` parented under an `Overlay` or its descendant with
-  `SurfaceError::DialogUnderOverlay`. Focus return on surface closure is
+  `SurfaceError::DialogUnderOverlay`. `SurfaceManager::request_system_dialog_cap`
+  mints a sealed `SystemDialogCap` exclusively for a live shell-privileged
+  `SurfaceRole::Overlay` surface (returning `SurfaceError::PrivilegeRequired`
+  for `Main`, `Popup`, or `Dialog` surfaces); `ModalFocusTrap` reuses
+  `FocusManager` `ScopeWrap::Wrap` and `permitted_root` to trap Tab and spatial
+  navigation inside an open modal dialog and return focus to its opener on
+  close. Focus return on surface closure is
   performed by the framework along the parent chain and does not currently
   account for other open modal dialogs, which is left to subsequent window
   policy work. While a modal dialog is open, the
@@ -623,6 +639,43 @@ active popup/overlay controls, where it intentionally shadows `CANCEL_JOB` on
 | Key meaning | Modifiers | Command | Repeats |
 | --- | --- | --- | --- |
 | `Named(NamedKey::CANCEL)` | None | `DISMISS_OVERLAY`, `kosmo.DismissOverlay` | No |
+
+### Separate host and device key maps and scroll commands
+
+`KeyMapProfile` (`Host`, `Device`) separates host keyboard shortcuts
+(`HOST_KEY_MAP`) from device keyboard shortcuts (`DEVICE_KEY_MAP` and
+`DEVICE_FOCUS_NAV_BINDINGS`) while sharing one exact `CommandId` set — adding
+`SCROLL_UP`, `SCROLL_DOWN`, `SCROLL_PAGE_UP`, `SCROLL_PAGE_DOWN`, and
+`OPEN_CONTEXT_MENU` (`Ctrl+M` on `Host`, `Alt+M` on `Device`), with
+`DEVICE_KEY_MAP` also binding `Shift+Up`/`Shift+Down` to page scrolling
+alongside `PageUp`/`PageDown`. `check_table` passes on both maps and rejects
+overlapping triggers. `shortcut_for` and `format_shortcut` derive displayed
+menu shortcut strings from the active `KeyMapProfile`.
+
+`MENU_NAV_BINDINGS` provides six inner popup-scoped bindings (`Up`, `Down`,
+`Right`, `Left`, `Execute`, `Cancel` -> `MENU_PREV`, `MENU_NEXT`,
+`MENU_OPEN_SUBMENU`, `MENU_CLOSE_SUBMENU`, `MENU_ACTIVATE`, `DISMISS_OVERLAY`)
+that shadow outer tables while a menu or submenu is open so navigation keys
+never leak to background controls.
+
+### Menus and command states
+
+[`framework/ui/src/menu.rs`](../../../framework/ui/src/menu.rs) defines the
+framework's menu and command-state model (re-exported by `kosmo-ui` and
+`kosmo-sdk`):
+
+- `CommandState` carries `id`, `label`, `enabled`, `checked: Option<bool>`, and
+  optional formatted `shortcut`, computed in `update` or the view model (never
+  during `Control::draw`).
+- `MenuModel` holds `MenuItem` entries (`Action`, 1-level `Submenu`, and
+  `Separator`). `OpenMenu::open` captures a `MenuTarget { surface, widget,
+  effective_gen }` at open time.
+- Disabled entries remain visible and return `Err(MenuExecError::Disabled)` on
+  activation; separators and submenus return `NotExecutable`.
+- Before executing any entry, `OpenMenu::execute_at` validates the live
+  `EffectiveGen` against `MenuTarget::effective_gen`; any `Epoch`, `FocusGen`,
+  or `RegionGen` change returns `Err(MenuExecError::StaleFocusGen)` so the
+  caller closes the menu without executing the command.
 
 ## Local undo
 
@@ -832,16 +885,14 @@ out with the shell's font set, or with one that holds the same two fonts
 in the same places.
 
 With the feature `call-probes`, which is off by default and only the
-command line turns on, as `--features kosmo-ui/call-probes`, each call of
-`run_round` records the call probe `kosmo-ui::run_round` of
-`kosmo-testkit`, each call of `Round::finish_with` the probe
-`kosmo-ui::finish_with`, each call of `ResultSlot::deliver` the probe
-`kosmo-ui::deliver`, each call of `UndoStack::undo` the probe
-`kosmo-ui::undo` and each call of `UndoStack::redo` the probe
-`kosmo-ui::redo`, which tests of call relations check. The feature turns on
-an optional dependency on `kosmo-testkit` and nothing else, so ordinary
-builds and tests of `kosmo-ui` compile no probe code and do not depend on
-`kosmo-testkit`.
+command line turns on, as `--features kosmo-ui/call-probes`, `kosmo-ui`
+records its probes through `kosmo-testkit` (`run_round`, `finish_with`,
+`deliver`, `grid`, `undo`, `redo`, `frame_clock`, `request_frame`,
+`surface_open`, `focus_check`, `focus_nav`, and `menu_execute`), which tests of
+call relations check (see [call probes](../../../CONTRIBUTING.md#call-probes)).
+The feature turns on an optional dependency on `kosmo-testkit` and nothing
+else, so ordinary builds and tests of `kosmo-ui` compile no probe code and do
+not depend on `kosmo-testkit`.
 
 `run(platform, app, port, main)` creates the main surface from `main`
 through `SurfacePort::create_surface`, runs a shell until it stops,
@@ -1031,8 +1082,10 @@ time; review checks these, as the
   runtime's single monotonic `RegionGen` source of truth, and `SurfaceManager`
   coordinates `Main`, `Popup`, `Dialog`, and `Overlay` bounds, cascade closure,
   and stacking order (`Overlay` strictly above application `Dialog`). Unattached
-  surfaces keep the single-region view focus model, and all surfaces still
-  share one control tree in `Runtime`.
+  surfaces keep the single-region view focus model; surfaces without an
+  `App::surface_view` override share the main control tree while auxiliary
+  surfaces returning `Some(View)` maintain dedicated per-surface trees in
+  `Runtime`.
 - A region's root is not told the focus that its surface held before it
   existed: a focus change before the first view tree has been applied
   reaches no control, and a region's root that a later view creates waits
@@ -1503,3 +1556,14 @@ wall clock.
     `framework/backend-display/tests/conformance.rs`,
     `framework/sdk/tests/frame_clock_dual_backend.rs`, and
     `framework/sdk/tests/client_frame_scheduling.rs`.
+32. `MenuModel`, `CommandState`, `OpenMenu`, `MenuTarget`, `KeyMapProfile`
+    (`HOST_KEY_MAP` / `DEVICE_KEY_MAP` sharing one exact `CommandId` set with
+    static conflict checking via `check_table`), scroll commands
+    (`SCROLL_UP`/`SCROLL_DOWN`/`SCROLL_PAGE_UP`/`SCROLL_PAGE_DOWN`),
+    `MENU_NAV_BINDINGS`, `ModalFocusTrap`, sealed `SystemDialogCap`
+    overlay-only minting, and per-surface `App::surface_view` trees pass
+    deterministically, including 8 frozen command-state snapshots in
+    `framework/ui/tests/data/command-states/` verified twice byte-identically
+    with zero orphan files. Tests: `framework/ui/tests/menu_model.rs`,
+    `framework/ui/tests/key_map.rs`, `framework/ui/src/surfaces.rs`, and
+    `framework/ui/src/round.rs`.

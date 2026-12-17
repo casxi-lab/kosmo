@@ -181,6 +181,8 @@ impl<A: App> Control<A> for Button {
     }
 
     fn draw(&self, cx: &mut DrawContext<'_, State>) {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-controls::button");
         let rect = Rect::new(Point::default(), cx.size());
         cx.fill_rounded_rect(rect, SizeToken::CornerRadius, self.background_color());
         if self.focused && !self.disabled {

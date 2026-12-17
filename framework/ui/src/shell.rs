@@ -95,6 +95,8 @@ pub struct RoundEnd {
     pub output: Output,
     /// Surfaces lost during this round together with the server's new display epoch.
     pub lost_surfaces: Vec<(SurfaceId, Epoch)>,
+    /// Surfaces closed by the platform during this round (`PlatformEvent::SurfaceClosed`).
+    pub closed_surfaces: Vec<SurfaceId>,
 }
 
 /// Why the shell stopped.
@@ -209,6 +211,15 @@ impl<A: App> Shell<A> {
     /// so closing `child` returns focus along its surviving parent chain.
     pub fn register_surface_parent(&mut self, child: SurfaceId, parent: SurfaceId) {
         self.runtime.register_surface_parent(child, parent);
+    }
+
+    /// Removes a locally closed auxiliary `surface` from shell presentation
+    /// and frame-clock tracking after closing it in `Runtime` and destroying
+    /// it on the platform port.
+    pub fn forget_surface(&mut self, surface: SurfaceId) {
+        self.surfaces.remove(&surface);
+        self.frame_clock.remove_surface(surface);
+        self.runtime.forget_surface(surface);
     }
 
     /// The application.
@@ -374,6 +385,7 @@ impl<A: App> Shell<A> {
         input.unfinished_jobs = self.port.take_reports(&mut input.reports);
         input.receipts = std::mem::take(&mut self.receipts);
         let mut lost_surfaces = Vec::new();
+        let mut closed_surfaces = Vec::new();
         for event in events {
             match event {
                 PlatformEvent::Key {
@@ -422,6 +434,7 @@ impl<A: App> Shell<A> {
                 PlatformEvent::SurfaceClosed { surface } => {
                     self.surfaces.remove(&surface);
                     self.frame_clock.remove_surface(surface);
+                    closed_surfaces.push(surface);
                     input.events.push(Event::SurfaceClosed { surface });
                 }
                 PlatformEvent::Frame { surface, hint } => {
@@ -514,6 +527,7 @@ impl<A: App> Shell<A> {
             wait,
             output,
             lost_surfaces,
+            closed_surfaces,
         })
     }
 
@@ -719,7 +733,32 @@ impl<A: App> Shell<A> {
                 (frame, Some(whole))
             }
         };
-        let damage = whole.as_ref().unwrap_or(damage);
+        let rebased;
+        let damage = match whole.as_ref() {
+            Some(whole) => whole,
+            None if frame.accepts(damage) => damage,
+            None => {
+                // Server `Configure` / `PopupConfigure` may clamp a surface's
+                // logical size smaller than the platform's allocated buffer;
+                // project damage rectangles into `frame.desc()` when every
+                // rectangle still fits within the buffer.
+                let fits = damage.rects().iter().all(|rect| {
+                    u64::from(rect.x()) + u64::from(rect.width()) <= u64::from(frame.desc().width())
+                        && u64::from(rect.y()) + u64::from(rect.height())
+                            <= u64::from(frame.desc().height())
+                });
+                if fits {
+                    let mut projected = Damage::new(frame.desc());
+                    for rect in damage.rects() {
+                        projected.add(rect.x(), rect.y(), rect.width(), rect.height());
+                    }
+                    rebased = projected;
+                    &rebased
+                } else {
+                    damage
+                }
+            }
+        };
         let glyphs: &dyn GlyphCoverage = match &self.fonts {
             Some(fonts) => fonts.glyphs(),
             None => &NoGlyphs,

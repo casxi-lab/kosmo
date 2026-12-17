@@ -1,0 +1,16 @@
+# Calculator 1-level Operation submenu: checked eval to diff, cascade close, and focus return.
+output 480x200 xrgb8888 trusted_bar=0
+launch_calc calc-1 plan value\t3\t0\t0\t2*x
+type calc-1 x^2
+key ctrl+m
+key down
+key down
+key down
+key down
+key down
+key right
+checkpoint submenu_open
+key down
+key enter
+key enter
+checkpoint after_submenu_exec

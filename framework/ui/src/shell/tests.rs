@@ -1693,6 +1693,7 @@ fn surface_closed_routes_through_round_clears_focus_and_forces_whole_redraw() {
         },
     ]);
     let closed = shell.run_round(&mut fake, None).unwrap();
+    assert_eq!(closed.closed_surfaces, vec![popup]);
     assert_eq!(shell.size(popup), None);
     assert!(shell.runtime().layout(popup).is_none());
     assert!(shell.runtime().focus(popup).is_none());
@@ -1784,4 +1785,38 @@ fn run_rebuilds_main_surface_on_surface_lost_and_redraws_whole_frame() {
         .position(|c| c == "destroy_surface 2")
         .expect("rebuilt surface 2 destroyed on exit");
     assert!(d1 < p2 && p2 < d2, "unexpected rebuild order: {calls:?}");
+}
+
+#[test]
+fn present_projects_clamped_configure_damage_and_rejects_oversized_damage() {
+    let log = Log::default();
+    let mut fake = Fake::new(&log, 64, 32, PixelFormat::Rgba8Premul);
+    let mut shell = Shell::new(Labels, TestPort::default());
+    let clamped = PixelSize::new(64, 20).unwrap();
+
+    // Round 1: Configure smaller than the 64x32 buffer succeeds (fresh frame).
+    fake.batches.push_back(vec![PlatformEvent::Configure {
+        surface: SURFACE,
+        size: clamped,
+    }]);
+    let r1 = shell.run_round(&mut fake, None).unwrap();
+    assert_eq!(r1.output.frames.len(), 1);
+    let _ = release(&mut shell, &mut fake);
+
+    // Round 2: Subsequent damage at clamped 64x20 projects cleanly onto the
+    // 64x32 buffer without returning Render(DamageMismatch).
+    shell.runtime_mut().mark_view_dirty();
+    let r2 = shell.run_round(&mut fake, None).unwrap();
+    assert_eq!(r2.output.frames.len(), 1);
+    let _ = release(&mut shell, &mut fake);
+
+    // Oversized damage exceeding the 64x32 buffer must still fail with DamageMismatch.
+    let big_desc = BufferDesc::new(80, 40, 320, PixelFormat::Rgba8Premul).unwrap();
+    let mut big_damage = Damage::new(big_desc);
+    big_damage.add(0, 0, 80, 40);
+    let empty_list = kosmo_render::ListBuilder::new().finish().unwrap();
+    let err = shell
+        .present(&mut fake, SURFACE, &empty_list, &big_damage)
+        .unwrap_err();
+    assert_eq!(err, ShellError::Render(RenderError::DamageMismatch));
 }

@@ -1121,3 +1121,214 @@ fn surface_closed_records_parent_region_saturation_without_wrapping() {
             .contains(&format!("focus-returned surface 1 region-gen {}", u64::MAX))
     );
 }
+
+#[test]
+fn rejected_auxiliary_surface_view_records_rejection_and_removes_tree() {
+    #[derive(Clone, Debug, PartialEq)]
+    struct AuxCtrl;
+
+    impl Control<AuxRejectApp> for AuxCtrl {
+        type State = ();
+
+        fn kind(&self) -> crate::Kind {
+            crate::Kind::new("aux")
+        }
+
+        fn draw(&self, _: &mut crate::DrawContext<'_, ()>) {}
+    }
+
+    struct AuxRejectApp {
+        aux: SurfaceId,
+        invalid: bool,
+    }
+
+    impl App for AuxRejectApp {
+        type Message = ();
+        type Control = AuxCtrl;
+        type Port = TestPort;
+
+        fn update(&mut self, _: Message<Self>, _: &mut Out<Self>) {}
+
+        fn view(&self) -> View<AuxCtrl> {
+            View::new(Key::new(0), AuxCtrl).region()
+        }
+
+        fn surface_view(&self, surface: SurfaceId) -> Option<View<AuxCtrl>> {
+            if surface != self.aux {
+                return None;
+            }
+            if self.invalid {
+                Some(
+                    View::new(Key::new(0), AuxCtrl)
+                        .child(View::new(Key::new(1), AuxCtrl))
+                        .child(View::new(Key::new(1), AuxCtrl)),
+                )
+            } else {
+                Some(View::new(Key::new(0), AuxCtrl).child(View::new(Key::new(1), AuxCtrl)))
+            }
+        }
+    }
+
+    let aux = SurfaceId::new(9);
+    let mut app = AuxRejectApp {
+        aux,
+        invalid: false,
+    };
+    let mut runtime = Runtime::new();
+    let mut fonts = crate::testing::font_set();
+    let size = PixelSize::new(64, 32).unwrap();
+
+    // Round 1: valid auxiliary view builds and stays tracked.
+    let out1 = runtime.round(&mut app, input(0)).finish_with(
+        &app,
+        LayoutInput::new(&mut fonts, 0, crate::TOKENS)
+            .surface(SURFACE, size)
+            .surface(aux, size),
+    );
+    assert_eq!(out1.view, ViewPass::Rebuilt);
+    assert!(runtime.surface_tree(aux).is_some());
+
+    // Round 2: invalid auxiliary view records `view rejected` and removes the stale tree.
+    app.invalid = true;
+    runtime.mark_view_dirty();
+    let out2 = runtime.round(&mut app, input(1)).finish_with(
+        &app,
+        LayoutInput::new(&mut fonts, 0, crate::TOKENS)
+            .surface(SURFACE, size)
+            .surface(aux, size),
+    );
+    assert!(
+        out2.record
+            .lines()
+            .iter()
+            .any(|l| l.starts_with("view rejected duplicate-key")),
+        "expected view rejected entry in record: {:?}",
+        out2.record.lines()
+    );
+    assert!(runtime.surface_tree(aux).is_none());
+    // Rejected auxiliary view must not fall back to the main tree.
+    assert!(runtime.layout(aux).is_none());
+    assert!(!out2.frames.iter().any(|(s, _, _)| *s == aux));
+    assert!(!out2.accessibility.iter().any(|(s, _)| *s == aux));
+}
+
+#[test]
+fn retired_auxiliary_surface_skips_layout_draw_accessibility_and_dispatch() {
+    #[derive(Clone, Debug, PartialEq)]
+    struct AuxCtrl;
+
+    impl Control<AuxToggleApp> for AuxCtrl {
+        type State = ();
+
+        fn kind(&self) -> crate::Kind {
+            crate::Kind::new("aux-toggle")
+        }
+
+        fn draw(&self, _: &mut crate::DrawContext<'_, ()>) {}
+    }
+
+    struct AuxToggleApp {
+        aux: SurfaceId,
+        aux_open: bool,
+        commands_seen: usize,
+    }
+
+    impl App for AuxToggleApp {
+        type Message = ();
+        type Control = AuxCtrl;
+        type Port = TestPort;
+
+        fn update(&mut self, message: Message<Self>, _: &mut Out<Self>) {
+            if matches!(message, Message::Own(())) {
+                self.commands_seen += 1;
+            }
+        }
+
+        fn view(&self) -> View<AuxCtrl> {
+            View::new(Key::new(0), AuxCtrl).region().focused()
+        }
+
+        fn surface_view(&self, surface: SurfaceId) -> Option<View<AuxCtrl>> {
+            (surface == self.aux && self.aux_open)
+                .then(|| View::new(Key::new(0), AuxCtrl).region().focused())
+        }
+
+        fn command(&self, _: &crate::Command) -> Option<()> {
+            Some(())
+        }
+    }
+
+    let aux = SurfaceId::new(11);
+    let mut app = AuxToggleApp {
+        aux,
+        aux_open: true,
+        commands_seen: 0,
+    };
+    let mut runtime = Runtime::new();
+    let mut fonts = crate::testing::font_set();
+    let size = PixelSize::new(64, 32).unwrap();
+
+    // Round 1: auxiliary surface builds, lays out, paints, and pushes a11y.
+    let mut in1 = input(0);
+    in1.events = vec![
+        Event::FocusIn {
+            surface: SURFACE,
+            stamp: stamp(1, 1),
+        },
+        Event::FocusIn {
+            surface: aux,
+            stamp: stamp(1, 2),
+        },
+    ];
+    let out1 = runtime.round(&mut app, in1).finish_with(
+        &app,
+        LayoutInput::new(&mut fonts, 0, crate::TOKENS)
+            .surface(SURFACE, size)
+            .surface(aux, size),
+    );
+    assert!(runtime.surface_tree(aux).is_some());
+    assert!(runtime.layout(aux).is_some());
+    assert!(out1.frames.iter().any(|(s, _, _)| *s == aux));
+    assert!(out1.accessibility.iter().any(|(s, _)| *s == aux));
+
+    // Round 2: auxiliary view closes (`surface_view` -> `None`) while `aux` is
+    // still listed in `sizes`; runtime must NOT flash the main tree onto `aux`.
+    app.aux_open = false;
+    runtime.mark_view_dirty();
+    let out2 = runtime.round(&mut app, input(1)).finish_with(
+        &app,
+        LayoutInput::new(&mut fonts, 0, crate::TOKENS)
+            .surface(SURFACE, size)
+            .surface(aux, size),
+    );
+    assert!(runtime.surface_tree(aux).is_none());
+    assert!(runtime.layout(aux).is_none());
+    assert!(!out2.frames.iter().any(|(s, _, _)| *s == aux));
+    assert!(!out2.accessibility.iter().any(|(s, _)| *s == aux));
+
+    // Round 3: key event arriving on retired `aux` before teardown must be
+    // ignored instead of dispatching through the main control tree.
+    let mut in3 = input(2);
+    in3.events = vec![Event::Key {
+        surface: aux,
+        stamp: stamp(1, 2),
+        event: kosmo_types::KeyEvent {
+            usage: kosmo_types::HidUsage::new(0x07, 0x28),
+            meaning: kosmo_types::KeyMeaning::Named(kosmo_types::NamedKey::EXECUTE),
+            mods: kosmo_types::ModSet::EMPTY,
+            action: kosmo_types::KeyAction::Press,
+            time: MonoTime::from_nanos(2),
+            synthetic: false,
+        },
+    }];
+    let out3 = runtime.round(&mut app, in3).finish_with(
+        &app,
+        LayoutInput::new(&mut fonts, 0, crate::TOKENS)
+            .surface(SURFACE, size)
+            .surface(aux, size),
+    );
+    assert_eq!(app.commands_seen, 0);
+    assert!(runtime.layout(aux).is_none());
+    assert!(!out3.frames.iter().any(|(s, _, _)| *s == aux));
+    assert!(!out3.accessibility.iter().any(|(s, _)| *s == aux));
+}

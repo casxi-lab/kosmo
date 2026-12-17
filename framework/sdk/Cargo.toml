@@ -20,6 +20,7 @@ call-probes = [
     "dep:kosmo-testkit",
     "kosmo-testkit/call-probes",
     "kosmo-ui/call-probes",
+    "kosmo-controls/call-probes",
     "kosmo-render/call-probes",
     "kosmo-text/call-probes",
     "kosmo-client/call-probes",

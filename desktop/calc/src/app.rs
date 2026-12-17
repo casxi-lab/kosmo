@@ -3,17 +3,22 @@
 use std::collections::VecDeque;
 use std::marker::PhantomData;
 
-use kosmo_sdk::kosmo_controls::{Flex, Grid, ListItem, ProgressIndicator, ScrollStep, ScrollView};
+use kosmo_sdk::kosmo_controls::{
+    Button, Dialog, Flex, Grid, GroupBox, Label, ListItem, Menu, MenuRow, ProgressIndicator,
+    ScrollStep, ScrollView, Separator, Stack, Submenu,
+};
 use kosmo_sdk::kosmo_jobs::{JobBackend, JobId, Limits, SessionId, Submission, Terminal};
 use kosmo_sdk::kosmo_math_controls::{Edit, Formula, ResultView};
 use kosmo_sdk::kosmo_math_kalyx::{convert, read_back};
 use kosmo_sdk::kosmo_math_model::display::{Content, DisplayItem};
 use kosmo_sdk::kosmo_scratchpad::{Pending, Scratchpad};
-use kosmo_sdk::kosmo_types::MonoTime;
+use kosmo_sdk::kosmo_types::{Fx, MonoTime};
 use kosmo_sdk::kosmo_ui::{
-    self, App, Axis, Binding, CANCEL_JOB, Command, CommandId, CommandState, EVALUATE_SELECTION,
-    Key, KeyMapProfile, MenuItem, MenuModel, OPEN_CONTEXT_MENU, Out, REDO, ResultSlot, SCROLL_DOWN,
-    SCROLL_PAGE_DOWN, SCROLL_PAGE_UP, SCROLL_UP, Space, Tagged, UNDO, View,
+    self, App, Axis, Binding, CANCEL_JOB, Command, CommandId, CommandState, DIALOG_ACTIVATE,
+    DISMISS_OVERLAY, EVALUATE_SELECTION, EffectiveGen, Key, KeyMapProfile, MENU_ACTIVATE,
+    MENU_CLOSE_SUBMENU, MENU_NEXT, MENU_OPEN_SUBMENU, MENU_PREV, MenuExecError, MenuItem,
+    MenuModel, MenuNavOutcome, MenuTarget, OPEN_CONTEXT_MENU, OpenMenu, Out, REDO, ResultSlot,
+    SCROLL_DOWN, SCROLL_PAGE_DOWN, SCROLL_PAGE_UP, SCROLL_UP, Space, SurfaceId, Tagged, UNDO, View,
 };
 
 use crate::entry::{shown_entries, shown_item};
@@ -90,6 +95,88 @@ pub enum Action {
     ScrollHistoryPageUp,
     /// Scroll the history viewport downward by one page step.
     ScrollHistoryPageDown,
+    /// Open the calculator's context menu on a popup surface.
+    OpenContextMenu,
+    /// Move context menu selection upward.
+    MenuPrev,
+    /// Move context menu selection downward.
+    MenuNext,
+    /// Open the highlighted 1-level submenu.
+    MenuOpenSubmenu,
+    /// Close the open 1-level submenu.
+    MenuCloseSubmenu,
+    /// Activate the highlighted menu or submenu item.
+    MenuActivate,
+    /// Dismiss the active overlay (submenu, root menu, or modal dialog).
+    DismissOverlay,
+    /// Confirm the active modal dialog's focused action button.
+    DialogActivate,
+    /// Clear the current input line.
+    ClearLine,
+    /// Explicitly select `Operation::Eval` or `Operation::DiffX`.
+    SelectOperation(Operation),
+}
+
+/// Active interactive context menu bound to a popup surface.
+#[derive(Clone, Debug)]
+pub struct ActiveMenu {
+    surface: SurfaceId,
+    open: OpenMenu,
+    profile: KeyMapProfile,
+    viewport_height: u32,
+}
+
+impl ActiveMenu {
+    /// Popup surface rendering this menu.
+    pub const fn surface(&self) -> SurfaceId {
+        self.surface
+    }
+
+    /// Underlying [`OpenMenu`] state machine.
+    pub const fn open(&self) -> &OpenMenu {
+        &self.open
+    }
+
+    /// Key-map profile used to build shortcuts for this menu.
+    pub const fn profile(&self) -> KeyMapProfile {
+        self.profile
+    }
+
+    /// Current popup viewport height in logical pixels used to scroll long menus.
+    pub const fn viewport_height(&self) -> u32 {
+        self.viewport_height
+    }
+}
+
+/// Active modal application dialog bound to a dialog surface.
+#[derive(Clone, Debug)]
+pub struct ActiveDialog {
+    surface: SurfaceId,
+    title: String,
+    detail: String,
+    focused_button: usize,
+}
+
+impl ActiveDialog {
+    /// Dialog surface rendering this modal dialog.
+    pub const fn surface(&self) -> SurfaceId {
+        self.surface
+    }
+
+    /// Dialog title.
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    /// Dialog body detail message.
+    pub fn detail(&self) -> &str {
+        &self.detail
+    }
+
+    /// Index of the currently focused dialog button (`0` = Clear, `1` = Cancel).
+    pub const fn focused_button(&self) -> usize {
+        self.focused_button
+    }
 }
 
 /// The calculator: the Scratchpad, which holds the input line with its
@@ -137,6 +224,26 @@ pub struct Calculator<B> {
     /// Bounded queue of relative history scroll steps applied by
     /// [`ScrollView`] against its laid-out clamped offset and viewport extent.
     history_scroll_steps: VecDeque<(u64, ScrollStep)>,
+    /// Latest main-surface `(SurfaceId, EffectiveGen)` synced by the host driver.
+    observed_focus: Option<(SurfaceId, EffectiveGen)>,
+    /// Active interactive context menu mounted on a popup surface, if any.
+    active_menu: Option<ActiveMenu>,
+    /// Set when `OpenContextMenu` is triggered so the host driver opens a popup surface.
+    menu_open_requested: bool,
+    /// Popup surface awaiting teardown after menu execution, dismissal, or focus invalidation.
+    menu_close_request: Option<SurfaceId>,
+    /// Most recent menu execution error (for example `Disabled` or `StaleFocusGen`).
+    last_menu_error: Option<MenuExecError>,
+    /// Most recent command executed through the interactive context menu.
+    last_menu_command: Option<CommandId>,
+    /// Active modal application dialog mounted on a dialog surface, if any.
+    active_dialog: Option<ActiveDialog>,
+    /// Set when `CLEAR_LINE` requests opening the modal Clear Input dialog.
+    dialog_open_requested: bool,
+    /// Dialog surface awaiting teardown after confirmation or cancellation.
+    dialog_close_request: Option<SurfaceId>,
+    /// Outcome label of the most recently completed modal dialog (`"confirmed"` or `"cancelled"`).
+    last_dialog_outcome: Option<&'static str>,
     backend: PhantomData<fn() -> B>,
 }
 
@@ -155,7 +262,233 @@ impl<B: JobBackend> Calculator<B> {
             progress_phase: None,
             history_scroll_seq: 0,
             history_scroll_steps: VecDeque::new(),
+            observed_focus: None,
+            active_menu: None,
+            menu_open_requested: false,
+            menu_close_request: None,
+            last_menu_error: None,
+            last_menu_command: None,
+            active_dialog: None,
+            dialog_open_requested: false,
+            dialog_close_request: None,
+            last_dialog_outcome: None,
             backend: PhantomData,
+        }
+    }
+
+    /// Takes any pending request to open the context menu popup surface.
+    pub fn take_menu_open_request(&mut self) -> bool {
+        std::mem::take(&mut self.menu_open_requested)
+    }
+
+    /// Takes any pending request to open the modal Clear Input dialog surface.
+    pub fn take_dialog_open_request(&mut self) -> bool {
+        std::mem::take(&mut self.dialog_open_requested)
+    }
+
+    /// Clears active popup or dialog state when `lost` was invalidated by
+    /// `PlatformEvent::SurfaceLost` (without queueing a teardown RPC for the
+    /// already-lost surface). Returns `true` if any auxiliary state was cleared.
+    pub fn clear_lost_surface(&mut self, lost: SurfaceId) -> bool {
+        let mut cleared = false;
+        if self.active_menu.as_ref().is_some_and(|m| m.surface == lost) {
+            self.active_menu = None;
+            self.menu_open_requested = false;
+            if self.menu_close_request == Some(lost) {
+                self.menu_close_request = None;
+            }
+            cleared = true;
+        }
+        if self
+            .active_dialog
+            .as_ref()
+            .is_some_and(|d| d.surface == lost)
+        {
+            self.active_dialog = None;
+            self.dialog_open_requested = false;
+            if self.dialog_close_request == Some(lost) {
+                self.dialog_close_request = None;
+            }
+            cleared = true;
+        }
+        cleared
+    }
+
+    /// Clears all auxiliary menu and dialog state when the main surface itself
+    /// is lost across a display-server restart.
+    pub fn clear_all_aux_on_main_lost(&mut self) {
+        self.active_menu = None;
+        self.menu_open_requested = false;
+        self.menu_close_request = None;
+        self.active_dialog = None;
+        self.dialog_open_requested = false;
+        self.dialog_close_request = None;
+    }
+
+    /// Popup surface currently awaiting teardown, without consuming the request.
+    pub const fn pending_menu_close_request(&self) -> Option<SurfaceId> {
+        self.menu_close_request
+    }
+
+    /// Dialog surface currently awaiting teardown, without consuming the request.
+    pub const fn pending_dialog_close_request(&self) -> Option<SurfaceId> {
+        self.dialog_close_request
+    }
+
+    /// Takes any popup surface awaiting teardown after menu close or invalidation.
+    pub fn take_menu_close_request(&mut self) -> Option<SurfaceId> {
+        self.menu_close_request.take()
+    }
+
+    /// Takes any dialog surface awaiting teardown after confirmation or cancellation.
+    pub fn take_dialog_close_request(&mut self) -> Option<SurfaceId> {
+        self.dialog_close_request.take()
+    }
+
+    /// Updates the popup viewport height in logical pixels used to keep the
+    /// highlighted menu item scrolled into view. Returns `true` if changed.
+    pub fn set_menu_viewport_height(&mut self, height: u32) -> bool {
+        let clamped = height.max(1);
+        if let Some(menu) = self.active_menu.as_mut()
+            && menu.viewport_height != clamped
+        {
+            menu.viewport_height = clamped;
+            return true;
+        }
+        false
+    }
+
+    /// Currently open interactive context menu, if any.
+    pub const fn active_menu(&self) -> Option<&ActiveMenu> {
+        self.active_menu.as_ref()
+    }
+
+    /// Most recent menu execution error observed by the calculator.
+    pub const fn last_menu_error(&self) -> Option<MenuExecError> {
+        self.last_menu_error
+    }
+
+    /// Most recent command executed through the interactive context menu.
+    pub const fn last_menu_command(&self) -> Option<CommandId> {
+        self.last_menu_command
+    }
+
+    /// Currently open modal application dialog, if any.
+    pub const fn active_dialog(&self) -> Option<&ActiveDialog> {
+        self.active_dialog.as_ref()
+    }
+
+    /// Most recent modal dialog outcome (`"confirmed"` or `"cancelled"`).
+    pub const fn last_dialog_outcome(&self) -> Option<&'static str> {
+        self.last_dialog_outcome
+    }
+
+    /// Updates the observed main-surface focus generation and immediately
+    /// closes any open context menu whose captured [`MenuTarget`] is now stale.
+    /// Returns `true` when an open menu was closed by focus invalidation.
+    pub fn sync_focus(&mut self, surface: SurfaceId, effective_gen: EffectiveGen) -> bool {
+        self.observed_focus = Some((surface, effective_gen));
+        if let Some(menu) = self.active_menu.as_mut() {
+            let target = menu.open.target();
+            if menu.open.sync_focus(surface, effective_gen) {
+                let closed_surface = menu.surface;
+                self.active_menu = None;
+                self.menu_close_request = Some(closed_surface);
+                self.last_menu_error = Some(MenuExecError::StaleFocusGen {
+                    expected_surface: target.surface,
+                    expected_gen: target.effective_gen,
+                    actual_surface: surface,
+                    actual_gen: effective_gen,
+                });
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Attaches a live context menu to `popup_surface`, capturing `target` and
+    /// building its [`Self::popup_menu_model`] for `profile`.
+    pub fn attach_context_menu(
+        &mut self,
+        popup_surface: SurfaceId,
+        target: MenuTarget,
+        profile: KeyMapProfile,
+    ) {
+        self.observed_focus = Some((target.surface, target.effective_gen));
+        self.last_menu_error = None;
+        let open = OpenMenu::open(self.popup_menu_model(profile), target);
+        self.active_menu = Some(ActiveMenu {
+            surface: popup_surface,
+            open,
+            profile,
+            viewport_height: crate::DEFAULT_POPUP_SIZE.1,
+        });
+    }
+
+    /// Closes any active context menu (for example after `SurfaceClosed` /
+    /// server `PopupDismissed`) without executing a command.
+    pub fn close_context_menu(&mut self) {
+        if let Some(menu) = self.active_menu.take() {
+            self.menu_close_request = Some(menu.surface);
+        }
+    }
+
+    /// Attempts to execute the currently highlighted menu item against
+    /// `(current_surface, current_gen)` directly, returning any
+    /// [`MenuExecError`] (such as `StaleFocusGen` or `Disabled`).
+    pub fn try_execute_menu_at(
+        &mut self,
+        current_surface: SurfaceId,
+        current_gen: EffectiveGen,
+    ) -> Result<CommandId, MenuExecError> {
+        let Some(menu) = self.active_menu.as_mut() else {
+            return Err(MenuExecError::NotExecutable);
+        };
+        match menu.open.execute_selected(current_surface, current_gen) {
+            Ok((cmd_id, _target)) => {
+                let surface = menu.surface;
+                self.active_menu = None;
+                self.menu_close_request = Some(surface);
+                self.last_menu_error = None;
+                self.last_menu_command = Some(cmd_id);
+                Ok(cmd_id)
+            }
+            Err(err) => {
+                self.last_menu_error = Some(err);
+                if matches!(err, MenuExecError::StaleFocusGen { .. }) {
+                    let surface = menu.surface;
+                    self.active_menu = None;
+                    self.menu_close_request = Some(surface);
+                }
+                Err(err)
+            }
+        }
+    }
+
+    /// Opens the modal "Clear Input" application dialog on `dialog_surface`.
+    pub fn open_clear_dialog(&mut self, dialog_surface: SurfaceId) {
+        let detail = format!("Clear expression {}?", self.input().value());
+        self.last_dialog_outcome = None;
+        self.active_dialog = Some(ActiveDialog {
+            surface: dialog_surface,
+            title: "Clear Input".to_owned(),
+            detail,
+            focused_button: 0,
+        });
+    }
+
+    /// Synchronizes which modal dialog button displays the visual focus ring
+    /// (`0` = Clear, `1` = Cancel).
+    pub fn set_dialog_focused_button(&mut self, index: usize) {
+        if let Some(dlg) = self.active_dialog.as_mut() {
+            dlg.focused_button = index.min(1);
+        }
+    }
+
+    /// Closes any active modal application dialog without modifying the input line.
+    pub fn close_dialog(&mut self) {
+        if let Some(dlg) = self.active_dialog.take() {
+            self.dialog_close_request = Some(dlg.surface);
         }
     }
 
@@ -265,6 +598,32 @@ impl<B: JobBackend> Calculator<B> {
                 act(SCROLL_DOWN),
             ]
         };
+        MenuModel::new("Calculator", items).unwrap_or_else(|_| MenuModel::empty("Calculator"))
+    }
+
+    /// Builds the interactive popup context [`MenuModel`] directly from
+    /// [`Self::command_states`] for `profile`, replacing the redundant
+    /// `Context Menu` action with `Clear Line` (which opens the modal
+    /// `"Clear Input"` dialog) when idle.
+    pub fn popup_menu_model(&self, profile: KeyMapProfile) -> MenuModel {
+        let running = self.has_running_job();
+        if running {
+            return self.menu_model(profile);
+        }
+        let states = self.command_states(profile);
+        let act = |id: CommandId| MenuItem::action(take_command_state(&states, id));
+        let items = vec![
+            act(EVALUATE_SELECTION),
+            act(CANCEL_JOB),
+            act(UNDO),
+            act(REDO),
+            act(CLEAR_LINE),
+            MenuItem::Separator,
+            MenuItem::submenu("Operation", true, vec![act(OP_EVAL), act(OP_DIFF)]),
+            MenuItem::Separator,
+            act(SCROLL_UP),
+            act(SCROLL_DOWN),
+        ];
         MenuModel::new("Calculator", items).unwrap_or_else(|_| MenuModel::empty("Calculator"))
     }
 
@@ -520,6 +879,88 @@ impl<B: JobBackend> App for Calculator<B> {
             kosmo_ui::Message::Own(Action::ScrollHistoryPageDown) => {
                 self.push_history_scroll_step(ScrollStep::PageDown);
             }
+            kosmo_ui::Message::Own(Action::OpenContextMenu) => {
+                if !self.has_running_job() && self.active_menu.is_none() {
+                    self.menu_open_requested = true;
+                }
+            }
+            kosmo_ui::Message::Own(Action::MenuPrev) => {
+                if let Some(menu) = self.active_menu.as_mut() {
+                    let _ = menu.open.handle_nav(MENU_PREV);
+                    self.last_menu_error = None;
+                }
+            }
+            kosmo_ui::Message::Own(Action::MenuNext) => {
+                if let Some(menu) = self.active_menu.as_mut() {
+                    let _ = menu.open.handle_nav(MENU_NEXT);
+                    self.last_menu_error = None;
+                }
+            }
+            kosmo_ui::Message::Own(Action::MenuOpenSubmenu) => {
+                if let Some(menu) = self.active_menu.as_mut() {
+                    let _ = menu.open.handle_nav(MENU_OPEN_SUBMENU);
+                    self.last_menu_error = None;
+                }
+            }
+            kosmo_ui::Message::Own(Action::MenuCloseSubmenu) => {
+                if let Some(menu) = self.active_menu.as_mut() {
+                    let _ = menu.open.handle_nav(MENU_CLOSE_SUBMENU);
+                    self.last_menu_error = None;
+                }
+            }
+            kosmo_ui::Message::Own(Action::MenuActivate) => {
+                let outcome = self
+                    .active_menu
+                    .as_mut()
+                    .map(|menu| menu.open.handle_nav(MENU_ACTIVATE));
+                if let Some(MenuNavOutcome::Activate(_)) = outcome {
+                    let target = self.active_menu.as_ref().map(|m| m.open.target());
+                    if let Some((obs_surface, obs_gen)) = self
+                        .observed_focus
+                        .or_else(|| target.map(|t| (t.surface, t.effective_gen)))
+                        && let Ok(cmd_id) = self.try_execute_menu_at(obs_surface, obs_gen)
+                    {
+                        self.dispatch_menu_command(cmd_id, time, out);
+                    }
+                }
+            }
+            kosmo_ui::Message::Own(Action::DismissOverlay) => {
+                if let Some(menu) = self.active_menu.as_mut() {
+                    if matches!(
+                        menu.open.handle_nav(DISMISS_OVERLAY),
+                        MenuNavOutcome::Dismissed
+                    ) {
+                        let surface = menu.surface;
+                        self.active_menu = None;
+                        self.menu_close_request = Some(surface);
+                    }
+                } else if let Some(dlg) = self.active_dialog.take() {
+                    self.dialog_close_request = Some(dlg.surface);
+                    self.last_dialog_outcome = Some("cancelled");
+                }
+            }
+            kosmo_ui::Message::Own(Action::DialogActivate) => {
+                // `ButtonKind::Cancel` intercepts `DIALOG_ACTIVATE` and emits
+                // `DISMISS_OVERLAY`, so `DialogActivate` reaching the app
+                // unconditionally confirms the Clear action without relying on
+                // 1-round-lagged visual focus button state.
+                if let Some(dlg) = self.active_dialog.take() {
+                    let _ = self.pad.clear_at(time);
+                    self.last_dialog_outcome = Some("confirmed");
+                    self.dialog_close_request = Some(dlg.surface);
+                }
+            }
+            kosmo_ui::Message::Own(Action::ClearLine) => {
+                if !self.has_running_job()
+                    && !self.pad.line().items().is_empty()
+                    && self.active_dialog.is_none()
+                {
+                    self.dialog_open_requested = true;
+                }
+            }
+            kosmo_ui::Message::Own(Action::SelectOperation(op)) => {
+                self.operation = op;
+            }
             kosmo_ui::Message::Accepted(id) => self.receipt(Ok(id)),
             kosmo_ui::Message::Rejected(rejected) => self.receipt(Err(rejected)),
             kosmo_ui::Message::Report(terminal) => self.deliver(&terminal),
@@ -580,6 +1021,20 @@ impl<B: JobBackend> App for Calculator<B> {
             .region()
     }
 
+    fn surface_view(&self, surface: SurfaceId) -> Option<View<Part>> {
+        if let Some(menu) = self.active_menu.as_ref()
+            && menu.surface == surface
+        {
+            return Some(build_menu_view(menu));
+        }
+        if let Some(dlg) = self.active_dialog.as_ref()
+            && dlg.surface == surface
+        {
+            return Some(build_dialog_view(dlg));
+        }
+        None
+    }
+
     fn bindings(&self) -> &'static [Binding] {
         BINDINGS
     }
@@ -595,9 +1050,222 @@ impl<B: JobBackend> App for Calculator<B> {
             SCROLL_DOWN => Some(Action::ScrollHistoryDown),
             SCROLL_PAGE_UP => Some(Action::ScrollHistoryPageUp),
             SCROLL_PAGE_DOWN => Some(Action::ScrollHistoryPageDown),
+            OPEN_CONTEXT_MENU => Some(Action::OpenContextMenu),
+            MENU_PREV => Some(Action::MenuPrev),
+            MENU_NEXT => Some(Action::MenuNext),
+            MENU_OPEN_SUBMENU => Some(Action::MenuOpenSubmenu),
+            MENU_CLOSE_SUBMENU => Some(Action::MenuCloseSubmenu),
+            MENU_ACTIVATE => Some(Action::MenuActivate),
+            DISMISS_OVERLAY => Some(Action::DismissOverlay),
+            DIALOG_ACTIVATE => Some(Action::DialogActivate),
+            CLEAR_LINE => Some(Action::ClearLine),
+            OP_EVAL => Some(Action::SelectOperation(Operation::Eval)),
+            OP_DIFF => Some(Action::SelectOperation(Operation::DiffX)),
             _ => None,
         }
     }
+}
+
+impl<B: JobBackend> Calculator<B> {
+    fn dispatch_menu_command(&mut self, cmd_id: CommandId, _time: MonoTime, out: &mut Out<Self>) {
+        match cmd_id {
+            EVALUATE_SELECTION => {
+                if let Some(submission) = self.submission() {
+                    out.submit(submission);
+                }
+            }
+            CANCEL_JOB => {
+                if let Some(id) = self.running() {
+                    out.cancel(id);
+                }
+            }
+            UNDO => {
+                let _ = self.pad.undo();
+            }
+            REDO => {
+                let _ = self.pad.redo();
+            }
+            SWITCH_OPERATION => {
+                self.operation = self.operation.switched();
+            }
+            OP_EVAL => {
+                self.operation = Operation::Eval;
+            }
+            OP_DIFF => {
+                self.operation = Operation::DiffX;
+            }
+            CLEAR_LINE => {
+                if !self.has_running_job()
+                    && !self.pad.line().items().is_empty()
+                    && self.active_dialog.is_none()
+                {
+                    self.dialog_open_requested = true;
+                }
+            }
+            OPEN_CONTEXT_MENU => {
+                if !self.has_running_job() {
+                    self.menu_open_requested = true;
+                }
+            }
+            SCROLL_UP => self.push_history_scroll_step(ScrollStep::LineUp),
+            SCROLL_DOWN => self.push_history_scroll_step(ScrollStep::LineDown),
+            SCROLL_PAGE_UP => self.push_history_scroll_step(ScrollStep::PageUp),
+            SCROLL_PAGE_DOWN => self.push_history_scroll_step(ScrollStep::PageDown),
+            _ => {}
+        }
+    }
+}
+
+fn menu_row_part(key: u64, row: MenuRow) -> View<Part> {
+    let title = row.title_label();
+    let shortcut = row.shortcut_label();
+    let inner = match shortcut {
+        Some(sc) => View::new(
+            Key::new(0),
+            Part::Flex(Flex::row().weights([1, 0]).spacing(Space::M)),
+        )
+        .child(View::new(Key::new(0), Part::Label(title)))
+        .child(View::new(Key::new(1), Part::Label(sc))),
+        None => View::new(Key::new(0), Part::Flex(Flex::row().weights([1])))
+            .child(View::new(Key::new(0), Part::Label(title))),
+    };
+    View::new(Key::new(key), Part::MenuRow(row)).child(inner)
+}
+
+fn menu_scroll_offset(model: &MenuModel, selected: Option<usize>, viewport_h: u32) -> Fx {
+    let Some(sel) = selected else {
+        return Fx::ZERO;
+    };
+    // Conservative layout metrics matching `Menu` (`Space::S` padding,
+    // `Space::Xs` spacing, small title ~21 px, row height ~27.2 px / stride ~29.2 px,
+    // separator stride ~3 px).
+    let mut y_px: u32 = 21;
+    for (idx, item) in model.items().iter().enumerate() {
+        if idx == sel {
+            let row_bottom_px = y_px.saturating_add(34);
+            let offset_px = row_bottom_px.saturating_sub(viewport_h);
+            return Fx::from_pixels(i32::try_from(offset_px).unwrap_or(0)).unwrap_or(Fx::ZERO);
+        }
+        y_px = y_px.saturating_add(match item {
+            MenuItem::Separator => 4,
+            MenuItem::Action(_) | MenuItem::Submenu { .. } => 30,
+        });
+    }
+    Fx::ZERO
+}
+
+fn build_menu_view(menu: &ActiveMenu) -> View<Part> {
+    let open = &menu.open;
+    let model = open.model();
+    let selected_root = open.selected_root();
+    let open_sub = open.open_submenu();
+    let scroll_y = menu_scroll_offset(model, selected_root, menu.viewport_height);
+    let mut root_menu = View::new(Key::new(0), Part::Menu(Menu::new(model.title())));
+    for (idx, item) in model.items().iter().enumerate() {
+        let key = idx as u64;
+        let hl = selected_root == Some(idx);
+        match item {
+            MenuItem::Action(st) => {
+                root_menu.push(menu_row_part(
+                    key,
+                    MenuRow::from_command_state(st).highlighted(hl),
+                ));
+            }
+            MenuItem::Submenu { label, enabled, .. } => {
+                root_menu.push(menu_row_part(
+                    key,
+                    MenuRow::submenu_trigger(label.as_str(), *enabled).highlighted(hl),
+                ));
+            }
+            MenuItem::Separator => {
+                root_menu.push(View::new(
+                    Key::new(key),
+                    Part::Separator(Separator::horizontal()),
+                ));
+            }
+        }
+    }
+    let root_scroll = View::new(
+        Key::new(0),
+        Part::MenuScroll(ScrollView::new(Axis::Y, "Calculator menu").request(scroll_y)),
+    )
+    .child(if open_sub.is_some() {
+        root_menu
+    } else {
+        root_menu.focused()
+    });
+    if let Some((sub_idx, sub_sel)) = open_sub
+        && let Some(MenuItem::Submenu { label, items, .. }) = model.items().get(sub_idx)
+    {
+        let mut sub_view = View::new(Key::new(1), Part::Submenu(Submenu::new(label.as_str())));
+        for (idx, item) in items.iter().enumerate() {
+            let key = idx as u64;
+            let hl = sub_sel == Some(idx);
+            match item {
+                MenuItem::Action(st) => {
+                    sub_view.push(menu_row_part(
+                        key,
+                        MenuRow::from_command_state(st).highlighted(hl),
+                    ));
+                }
+                MenuItem::Separator => {
+                    sub_view.push(View::new(
+                        Key::new(key),
+                        Part::Separator(Separator::horizontal()),
+                    ));
+                }
+                MenuItem::Submenu { .. } => {}
+            }
+        }
+        return View::new(
+            Key::new(0),
+            Part::Flex(
+                Flex::row()
+                    .weights([1, 1])
+                    .spacing(Space::S)
+                    .padding(Space::Xs),
+            ),
+        )
+        .child(root_scroll)
+        .child(sub_view.focused())
+        .region();
+    }
+    root_scroll.region()
+}
+
+fn build_dialog_view(dlg: &ActiveDialog) -> View<Part> {
+    let group = View::new(Key::new(1), Part::GroupBox(GroupBox::new("Details")))
+        .child(View::new(Key::new(0), Part::Label(Label::new(&dlg.detail))));
+    let sep = View::new(Key::new(2), Part::Separator(Separator::horizontal()));
+    let mut btn_clear = View::new(
+        Key::new(4),
+        Part::Button(
+            Button::new("Clear")
+                .default_action()
+                .focused(dlg.focused_button == 0),
+        ),
+    );
+    let mut btn_cancel = View::new(
+        Key::new(5),
+        Part::Button(
+            Button::new("Cancel")
+                .cancel()
+                .focused(dlg.focused_button == 1),
+        ),
+    );
+    if dlg.focused_button == 0 {
+        btn_clear = btn_clear.focused();
+    } else {
+        btn_cancel = btn_cancel.focused();
+    }
+    let actions = View::new(Key::new(3), Part::Stack(Stack::row().spacing(Space::S)))
+        .child(btn_clear)
+        .child(btn_cancel);
+    View::new(Key::new(0), Part::Dialog(Dialog::application(&dlg.title)))
+        .child(group)
+        .child(sep)
+        .child(actions)
+        .region()
 }
 
 fn take_command_state(states: &[CommandState], id: CommandId) -> CommandState {

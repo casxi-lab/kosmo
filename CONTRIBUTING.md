@@ -75,7 +75,8 @@ order and stops at the first one that fails:
    `kosmo-server-headless/call-probes`; `framework` with
    `kosmo-testkit/call-probes`, `kosmo-render/call-probes`,
    `kosmo-text/call-probes`, `kosmo-client/call-probes`,
-   `kosmo-ui/call-probes`, `kosmo-backend-headless/test-hooks`,
+   `kosmo-ui/call-probes`, `kosmo-controls/call-probes`,
+   `kosmo-backend-headless/test-hooks`,
    `kosmo-backend-headless/call-probes`,
    `kosmo-backend-display/call-probes`, and `kosmo-sdk/call-probes`; and
    `desktop` with `kosmo-calc/call-probes`, `kosmo-calc/test-hooks`,
@@ -84,8 +85,9 @@ order and stops at the first one that fails:
    workspace with the probes compiled in, among them the tests of call
    relations of the headless backend (`tests/call_relations.rs`), of the
    calculator (`tests/call_relations.rs`, `tests/display_call_relations.rs`,
-   and `tests/reconnect_call_relations.rs`), and of the desktop shell
-   (`tests/desktop_call_relations.rs` of `kosmo`), as
+   and `tests/reconnect_call_relations.rs`), and of the desktop shell and
+   interactive controls (`tests/desktop_call_relations.rs` and
+   `tests/menus_dialogs_call_relations.rs` of `kosmo`), as
    [call probes](#call-probes) describes;
 5. `docs`: relative links and anchors in the Markdown files;
 6. `commits`: the header of every commit message in `<base>..HEAD` keeps to
@@ -1567,7 +1569,7 @@ build turns them on. kosmo uses no coverage tools, neither
 
   The directions of the layout step reject a dependency of a pure-core
   crate on `kosmo-testkit` and of `display/` on `framework/`. So far the
-  37 probes are these, each named after its crate and entry:
+  47 probes are these, each named after its crate and entry:
 
   | Probe | Entry |
   | --- | --- |
@@ -1579,6 +1581,16 @@ build turns them on. kosmo uses no coverage tools, neither
   | `kosmo-ui::request_frame` | `Shell::schedule_frame_requests` (via internal `schedule_frame_requests_at`), requesting the next platform frame for active animations |
   | `kosmo-ui::undo` | `UndoStack::undo`, stepping back one local undo group |
   | `kosmo-ui::redo` | `UndoStack::redo`, reapplying one undone local edit group |
+  | `kosmo-ui::surface_open` | `SurfaceManager::{open_popup, open_dialog, open_overlay}`, opening a framework-managed auxiliary surface |
+  | `kosmo-ui::focus_check` | `FocusTable::check`, validating `(Epoch, FocusGen, RegionGen)` on key dispatch |
+  | `kosmo-ui::focus_nav` | `FocusManager::{request_focus, focus_tab, focus_spatial}`, moving intra-surface keyboard focus |
+  | `kosmo-ui::menu_execute` | `OpenMenu::execute_at` (also via `OpenMenu::execute_selected`), validating captured `MenuTarget` and executing a menu item |
+  | `kosmo-controls::button` | `<Button as Control>::draw`, painting a button control |
+  | `kosmo-controls::separator` | `<Separator as Control>::draw`, painting a separator control |
+  | `kosmo-controls::group_box` | `<GroupBox as Control>::draw`, painting a titled group-box container |
+  | `kosmo-controls::menu` | `<Menu as Control>::draw`, painting a context or application menu panel |
+  | `kosmo-controls::submenu` | `<Submenu as Control>::draw`, painting a single-level cascading submenu panel |
+  | `kosmo-controls::dialog` | `<Dialog as Control>::draw`, painting an application or system modal dialog |
   | `kosmo-render::finish` | `ListBuilder::finish`, which ends a display list |
   | `kosmo-render::render` | `Rasterizer::render` of `VelloRasterizer`, which rasterizes a display list |
   | `kosmo-text::prepare` | `FontSet::prepare`, which fills the glyph cache for a display list |
@@ -1638,8 +1650,8 @@ build turns them on. kosmo uses no coverage tools, neither
   `kosmo-compositor`, `kosmo-server`, `kosmo-server-headless`, and the
   crates that depend on them, in `framework/` `kosmo-testkit`,
   `kosmo-render`, `kosmo-text`, `kosmo-client`, `kosmo-ui`,
-  `kosmo-backend-display`, and the crates that depend on them, and in
-  `desktop/` these framework crates together with both backends with their
+  `kosmo-controls`, `kosmo-backend-display`, and the crates that depend on
+  them, and in `desktop/` these framework crates together with both backends with their
   test hooks, the facade, `kosmo-shell`, `kosmo-calc`, and `kosmo` — and
   runs every test of the workspace again, so its time adds to the check;
   the receipt records it as `<workspace>_call-probes_ms` in both steps.

@@ -208,6 +208,8 @@ impl<A: App> Control<A> for Dialog {
     }
 
     fn draw(&self, cx: &mut DrawContext<'_, State>) {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-controls::dialog");
         let rect = Rect::new(Point::default(), cx.size());
         let pad = cx.space(self.padding);
         match self.kind {

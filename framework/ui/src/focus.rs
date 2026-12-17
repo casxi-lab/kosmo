@@ -545,6 +545,8 @@ impl FocusTable {
         stamp: Stamp,
         region_gen: RegionGen,
     ) -> Result<(), Dropped> {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-ui::focus_check");
         let Some(&(current, holds)) = self.surfaces.get(&surface) else {
             return Err(Dropped::NoFocus);
         };

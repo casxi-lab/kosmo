@@ -426,6 +426,7 @@ name = "kosmo-controls"
 version = "0.2.0"
 dependencies = [
  "kosmo-platform",
+ "kosmo-testkit",
  "kosmo-types",
  "kosmo-ui",
 ]
