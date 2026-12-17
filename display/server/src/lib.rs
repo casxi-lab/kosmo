@@ -4,6 +4,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod activation;
 pub mod capture_gate;
 pub mod frame_schedule;
 pub mod input;
@@ -17,6 +18,11 @@ pub mod trusted_presentation;
 #[cfg(feature = "call-probes")]
 pub use kosmo_compositor::{probe, probes};
 
+pub use activation::{
+    ActivationError, ActivationOutcome, ActivationTokenId, ActivationTokenSnapshot,
+    ActivationTokenStatus, ActivationTracker, DEFAULT_ACTIVATION_TTL_NS,
+    DEFAULT_MAX_ACTIVATION_TOKENS,
+};
 pub use capture_gate::CaptureGate;
 #[cfg(feature = "test-capture")]
 pub use capture_gate::{CAPTURE_SUBSTITUTE_RGBA, CaptureError, apply_uncapturable_mask};
@@ -35,9 +41,11 @@ pub use keymap::{
     RepeatParams, TimingKind, encode_mod_set, host_us_keymap, pc_modifier_info,
 };
 pub use kosmo_wm::{
-    DEFAULT_STATUS_BAR_HEIGHT, DEFAULT_TRUSTED_BAR_HEIGHT, NoopPolicy, PolicyDecision, PolicyEvent,
-    PolicyGlobalKey, PolicyLayer, PolicyOutputId, PolicyRect, PolicyRole, PolicySessionId,
-    PolicyViewId, WindowPolicy,
+    DEFAULT_STATUS_BAR_HEIGHT, DEFAULT_TRUSTED_BAR_HEIGHT, DialogModality, MAX_MODAL_DEPTH,
+    MAX_PAGE_SLOTS, MAX_POPUP_DEPTH, NavigationAction, NoopPolicy, PageLayoutSpec, PageSlotId,
+    PageSplit, PolicyDecision, PolicyEvent, PolicyGlobalKey, PolicyLayer, PolicyOutputId,
+    PolicyRect, PolicyRejectionReason, PolicyRole, PolicySessionId, PolicyViewId, PopupAnchor,
+    RegionTarget, WindowPolicy,
 };
 pub use port_conformance::{
     PORT_CHECK_COUNT, PortCheckId, PortCheckReport, PortConformanceDriver, PortConformanceReport,
@@ -57,8 +65,8 @@ pub use server_loop::{
 };
 pub use session::{
     ConformanceServer, ConformanceStep, DEFAULT_SHELL_UNRESPONSIVE_TIMEOUT_NS, LatchedSurfaceCopy,
-    PeerPolicy, PolicyTable, ReservedRecordOutcome, ServerCore, ServerError, ServerInitError,
-    ServerSessionId, SessionState,
+    MAX_RESERVED_SHELL_EVENTS, PeerPolicy, PolicyTable, ReservedRecordOutcome, ServerCore,
+    ServerError, ServerInitError, ServerSessionId, SessionState,
 };
 pub use trusted_presentation::{
     AppBitmapRegistry, BitmapRef, BlitReport, FALLBACK_APP_ID_TAG, FallbackAppIdRejected,
