@@ -1,4 +1,4 @@
-//! Window and focus policy interface and first fullscreen policy for kosmo.
+//! Window and focus policy interface and fullscreen policy for kosmo.
 //!
 //! Policy types are decoupled from the scene, focus, and protocol crates so
 //! that policies depend only on shared value types from `kosmo-types` and
@@ -10,8 +10,13 @@
 use kosmo_types::{HidUsage, MonoTime};
 
 pub mod fullscreen;
+pub mod layout;
 
 pub use fullscreen::{DEFAULT_STATUS_BAR_HEIGHT, DEFAULT_TRUSTED_BAR_HEIGHT, FullscreenPolicy};
+pub use layout::{
+    MAX_MODAL_DEPTH, MAX_PAGE_SLOTS, MAX_POPUP_DEPTH, PageLayoutSpec, PageSlotId, PageSplit,
+    PopupAnchor, clamp_to_bounds, compute_page_slots, place_dialog, place_popup,
+};
 
 /// Policy-local session identifier decoupled from core keys and wire IDs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -74,6 +79,65 @@ pub enum PolicyRole {
     Shell,
 }
 
+/// Modality scope of a dialog view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DialogModality {
+    /// Non-modal dialog; its parent task remains directly focusable.
+    Modeless,
+    /// Task-modal dialog; blocks focus return to its parent task while open,
+    /// without preventing switching to other top-level tasks.
+    TaskModal,
+}
+
+/// Target selection for switching focus among document-declared page slots.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RegionTarget {
+    /// Advance to the next occupied document-declared slot (wrapping).
+    Next,
+    /// Move to the previous occupied document-declared slot (wrapping).
+    Prev,
+    /// Focus a specific document-declared slot if occupied.
+    Slot(PageSlotId),
+}
+
+/// Semantic navigation action emitted when a Back or Home key is not consumed
+/// by dismissing a popup.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum NavigationAction {
+    /// Navigate back one level within the currently focused view.
+    NavigateBack {
+        /// View currently holding focus when Back was triggered.
+        focused: PolicyViewId,
+    },
+    /// Return to the shell home screen.
+    ReturnHome,
+}
+
+/// Reason a [`WindowPolicy`] rejected a lifecycle or layout request.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PolicyRejectionReason {
+    /// View identifier is already registered with another role or instance.
+    DuplicateView,
+    /// Parent view does not exist, belongs to a different session, or is blocked
+    /// by an active task-modal dialog on its owning task.
+    InvalidParent,
+    /// Popup parent belongs to a background task that does not currently hold focus.
+    ParentNotFocused,
+    /// Popup nesting depth would exceed [`MAX_POPUP_DEPTH`].
+    PopupDepthExceeded,
+    /// Popup requested a zero width or height.
+    EmptyPopupSize,
+    /// Dialog parent is unknown, belongs to another session, or is an overlay,
+    /// popup, or shell view.
+    InvalidDialogParent,
+    /// Task-modal dialog depth for the owning task would exceed [`MAX_MODAL_DEPTH`].
+    ModalDepthExceeded,
+    /// Document page layout specification has invalid weights, slots, or views.
+    InvalidPageLayout,
+}
+
 /// Classification of a non-stop reserved global key forwarded to a [`WindowPolicy`].
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -82,6 +146,18 @@ pub enum PolicyGlobalKey {
     Switch,
     /// Other reserved system key.
     System,
+    /// Short-press Back key: dismiss topmost popup, else navigate back one level,
+    /// else return to home.
+    Back,
+    /// Long-press Back escape hatch retained by the shell: dismiss open popups
+    /// and return directly to home.
+    BackLongPress,
+    /// Direct return-to-home key: dismiss open popups and return to home.
+    Home,
+    /// Advance keyboard focus to the next document-declared page region.
+    RegionNext,
+    /// Move keyboard focus to the previous document-declared page region.
+    RegionPrev,
 }
 
 /// Fact delivered from the server outer layer to a [`WindowPolicy`].
@@ -106,6 +182,49 @@ pub enum PolicyEvent {
         /// Role of the created view.
         role: PolicyRole,
     },
+    /// A new transient popup view anchored to `parent` was registered by `session`.
+    PopupCreated {
+        /// Owning session (must match `parent`'s session).
+        session: PolicySessionId,
+        /// Newly created popup view.
+        view: PolicyViewId,
+        /// Live parent view (application, dialog, shell, overlay, or parent popup).
+        parent: PolicyViewId,
+        /// Parent-relative anchor rectangle and requested dimensions.
+        anchor: PopupAnchor,
+    },
+    /// An existing popup view requested a new anchor and size.
+    PopupRepositioned {
+        /// Live popup view to reposition.
+        view: PolicyViewId,
+        /// Updated anchor rectangle and requested dimensions.
+        anchor: PopupAnchor,
+    },
+    /// A new dialog view was registered by `session`.
+    DialogCreated {
+        /// Owning session.
+        session: PolicySessionId,
+        /// Newly created dialog view.
+        view: PolicyViewId,
+        /// Optional parent application or dialog view within `session`.
+        parent: Option<PolicyViewId>,
+        /// Whether the dialog is modeless or task-modal.
+        modality: DialogModality,
+        /// Optional requested `(width, height)` in pixels.
+        requested_size: Option<(u32, u32)>,
+    },
+    /// A privileged shell overlay surface was registered on [`PolicyLayer::Overlay`].
+    ///
+    /// Shell overlays do not reserve status-bar height, do not steal keyboard
+    /// focus, and cannot serve as dialog parents.
+    ShellOverlayCreated {
+        /// Owning shell session.
+        session: PolicySessionId,
+        /// Newly created shell overlay view.
+        view: PolicyViewId,
+        /// Optional requested output-space rectangle, clamped below any reserved strip.
+        rect: Option<PolicyRect>,
+    },
     /// A view was destroyed.
     ViewDestroyed {
         /// Owning session.
@@ -123,6 +242,12 @@ pub enum PolicyEvent {
         /// View that held focus before disappearance.
         previous: PolicyViewId,
     },
+    /// Keyboard focus was transferred externally (e.g. shell transfer or outside click),
+    /// dismissing any popup that is neither `view` nor an ancestor of `view`.
+    FocusTransferred {
+        /// New focus target, or `None` when focus was cleared.
+        view: Option<PolicyViewId>,
+    },
     /// A non-stop reserved global key event was observed.
     GlobalKey {
         /// Physical HID usage.
@@ -136,6 +261,26 @@ pub enum PolicyEvent {
     ShellActivateView {
         /// Target view identifier.
         view: PolicyViewId,
+    },
+    /// Sets or clears (`None`) the document-declared page layout for top-level
+    /// application slots inside the application area.
+    PageLayoutSet {
+        /// Active document page layout, or `None` to fall back to single fullscreen area.
+        layout: Option<PageLayoutSpec>,
+    },
+    /// Switches keyboard focus among views declared in the active [`PageLayoutSpec`].
+    SwitchRegion {
+        /// Which declared slot to focus.
+        target: RegionTarget,
+    },
+    /// Updates the in-view navigation stack depth reported for a live application
+    /// or dialog view, governing whether short-press Back emits
+    /// [`NavigationAction::NavigateBack`] (`depth > 0`) or [`NavigationAction::ReturnHome`].
+    NavigationDepthSet {
+        /// Live application or dialog view.
+        view: PolicyViewId,
+        /// Remaining inner navigation levels (`0` means at root).
+        depth: u32,
     },
 }
 
@@ -168,6 +313,23 @@ pub enum PolicyDecision {
     Raise {
         /// View to raise.
         view: PolicyViewId,
+    },
+    /// Dismiss a transient popup view (deepest-first when cascading).
+    Dismiss {
+        /// Popup view to dismiss.
+        view: PolicyViewId,
+    },
+    /// Reject a policy request without mutating existing window state.
+    Reject {
+        /// Offending view identifier when applicable.
+        view: Option<PolicyViewId>,
+        /// Typed reason for rejection.
+        reason: PolicyRejectionReason,
+    },
+    /// Emit a semantic Back or Home navigation action.
+    Navigate {
+        /// Resulting navigation action.
+        action: NavigationAction,
     },
 }
 
