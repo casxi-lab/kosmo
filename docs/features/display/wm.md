@@ -28,7 +28,7 @@ the architecture.
   `ViewDestroyed`, `SessionClosed`, `FocusHolderLost`, `GlobalKey`,
   `ShellActivateView`, `PopupCreated`, `PopupRepositioned`, `DialogCreated`,
   `ShellOverlayCreated`, `FocusTransferred`, `PageLayoutSet`, `SwitchRegion`,
-  `NavigationDepthSet`) and `PolicyDecision` (`Place`, `SetFocus`,
+  `NavigationDepthSet`, `ShellStatusBarHeightChanged`) and `PolicyDecision` (`Place`, `SetFocus`,
   `SetForeground`, `Raise`, `Dismiss`, `Navigate`, `Reject`);
 - Pure integer geometry helpers (`place_popup`, `place_dialog`,
   `compute_page_slots`, `clamp_to_bounds`, `MAX_POPUP_DEPTH = 4`,
@@ -57,20 +57,34 @@ for the graphical [shell](../desktop/shell.md):
   rectangle `(0, 0, width, height)` on `PolicyLayer::Application`.
 - **Shell surface present:** shell views are placed on the top strip
   `(0, reserved_top, width, bar_h)` on `PolicyLayer::Shell` (where `bar_h`
-  defaults to `24` pixels, clamped to `height - reserved_top - 1`, and
-  `reserved_top` defaults to `0` or matches a configured top
-  [trusted presentation](trusted-presentation.md) strip via
+  defaults to `24` pixels, updates dynamically via
+  `PolicyEvent::ShellStatusBarHeightChanged`, is clamped to
+  `height - reserved_top - 1`, and `reserved_top` defaults to `0` or matches a
+  configured top [trusted presentation](trusted-presentation.md) strip via
   `with_trusted_reserved_height`), and application views occupy the
   non-overlapping remaining area
   `(0, reserved_top + bar_h, width, height - reserved_top - bar_h)` on
-  `PolicyLayer::Application`. Creating or destroying a shell surface never
-  steals keyboard focus or foreground session ownership.
+  `PolicyLayer::Application`. When `bar_h` changes, application views, dialogs,
+  and popups are re-placed to the updated application area while shell overlays
+  remain raised above application popups. Creating or destroying a shell
+  surface never steals keyboard focus or foreground session ownership.
 - **Activation, switching, and fallback:** a newly created application view
   becomes active, raises above prior application views, and receives keyboard
-  focus and foreground ownership. `PolicyEvent::ShellActivateView` (forwarded
+  focus and foreground ownership — except when a `ShellOverlay` (or
+  overlay-rooted popup) currently holds focus, in which case the new
+  application view (or standalone dialog) is placed without stealing focus or
+  foreground ownership and saved as `pre_shell_overlay_focus` to take focus
+  once the overlay closes. Explicitly transferring focus to a `ShellOverlay`
+  saves the prior opener (preserved across overlay-to-overlay handoffs);
+  transferring focus from an overlay to a non-overlay shell bar restores the
+  saved opener and re-asserts it when the bar loses focus; closing, hiding, or
+  losing the overlay restores the opener through `effective_focus_for_view`
+  while raising its full task group so modeless dialogs remain visible above
+  their parent app. `PolicyEvent::ShellActivateView` (forwarded
   from `ShellManager.ActivateView`) and reserved switch global keys activate
-  the requested or next application view; idempotent or unknown targets emit no
-  decisions. When a view is destroyed, a session closes, or `FocusHolderLost`
+  the requested or next application view (resolving the current task from the
+  saved opener when an overlay holds focus); idempotent or unknown targets emit
+  no decisions. When a view is destroyed, a session closes, or `FocusHolderLost`
   arrives, `FullscreenPolicy` falls back to the most recently used remaining
   application view, or clears focus and foreground ownership when none remain.
 - **Popups, dialogs, and modal depth:** `PopupCreated` and `PopupRepositioned`

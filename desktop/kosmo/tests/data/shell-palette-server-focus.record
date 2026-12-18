@@ -1,0 +1,40 @@
+checkpoint baseline_calc_focused
+shell surface 480x24
+shell active view=2 session=2 focus_gen=1
+shell status kosmo | calc-1 [running] view=2 gen=1
+shell apps 1
+shell app calc-1 state=running view=2 session=2
+shell appearance=Standard/Standard shell_palette=closed shell_dialog=closed
+calc calc-1 operation eval | input 1+2 cursor 3 | result - | appearance=Standard/Standard palette=closed dialog=closed
+checkpoint shell_palette_focused
+shell surface 480x24
+shell active view=2 session=2 focus_gen=2
+shell status kosmo | calc-1 [running] view=2 gen=2
+shell apps 1
+shell app calc-1 state=running view=2 session=2
+shell appearance=Standard/Standard shell_palette=open query="" server_focused=true keys=0 selected=Next Font Size palette_step=updated shell_dialog=closed overlay_rect=40,24,360x160
+calc calc-1 operation eval | input 1+2 cursor 3 | result - | appearance=Standard/Standard palette=closed dialog=closed
+checkpoint shell_palette_typed_abo
+shell surface 480x24
+shell active view=2 session=2 focus_gen=2
+shell status kosmo | calc-1 [running] view=2 gen=2
+shell apps 1
+shell app calc-1 state=running view=2 session=2
+shell appearance=Standard/Standard shell_palette=open query="abo" server_focused=true keys=6 selected=About... palette_step=updated shell_dialog=closed overlay_rect=40,24,360x160
+calc calc-1 operation eval | input 1+2 cursor 3 | result - | appearance=Standard/Standard palette=closed dialog=closed
+checkpoint about_dialog_server_focused
+shell surface 480x24
+shell active view=2 session=2 focus_gen=3
+shell status kosmo | calc-1 [running] view=2 gen=3
+shell apps 1
+shell app calc-1 state=running view=2 session=2
+shell appearance=Standard/Standard shell_palette=closed palette_step=executed(shell.OpenAboutDialog) shell_dialog=open btn=0 server_focused=true dialog_step=active(0) overlay_rect=60,52,360x140
+calc calc-1 operation eval | input 1+2 cursor 3 | result - | appearance=Standard/Standard palette=closed dialog=closed
+checkpoint returned_to_calc
+shell surface 480x24
+shell active view=2 session=2 focus_gen=5
+shell status kosmo | calc-1 [running] view=2 gen=5
+shell apps 1
+shell app calc-1 state=running view=2 session=2
+shell appearance=Standard/Standard shell_palette=closed palette_step=executed(shell.OpenAboutDialog) shell_dialog=closed dialog_step=dismissed
+calc calc-1 operation eval | input 1+2+9 cursor 5 | result - | appearance=Standard/Standard palette=closed dialog=closed

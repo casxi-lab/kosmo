@@ -78,13 +78,16 @@ pub use notifications::{
     NoticePriority, NoticePushOutcome, NotificationInput, NotificationItem, NotificationQueue,
     sanitize_notice_field,
 };
-pub use overlay::{ShellDialogStep, ShellMenuStep};
+pub use overlay::{ShellDialogStep, ShellMenuStep, ShellPaletteStep};
 pub use runtime::{ShellClient, ShellError};
 pub use status_area::{
     ClockDisplay, JobsStatus, MAX_STATUS_UPDATES_PER_POLL, MockStatusSource, PowerPlaceholder,
     StatusAreaError, StatusAreaState, StatusAreaUpdate, StatusSource,
 };
-pub use view::ShellRenderer;
+pub use view::{
+    ShellRenderer, layout_has_overflow, layout_overflow_detail, preferred_menu_size,
+    preferred_system_dialog_size, status_bar_height_for_appearance,
+};
 
 #[cfg(test)]
 mod tests {

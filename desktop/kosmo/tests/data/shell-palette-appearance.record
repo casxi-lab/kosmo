@@ -1,0 +1,48 @@
+checkpoint baseline_standard
+shell surface 480x24
+shell active view=2 session=2 focus_gen=1
+shell status kosmo | calc-1 [running] view=2 gen=1
+shell apps 1
+shell app calc-1 state=running view=2 session=2
+shell appearance=Standard/Standard shell_palette=closed shell_dialog=closed
+calc calc-1 operation eval | input 4+5 cursor 3 | result - | appearance=Standard/Standard palette=closed dialog=closed
+checkpoint shell_high_contrast
+shell surface 480x24
+shell active view=2 session=2 focus_gen=4
+shell status kosmo | calc-1 [running] view=2 gen=4
+shell apps 1
+shell app calc-1 state=running view=2 session=2
+shell appearance=HighContrast/Standard shell_palette=closed palette_step=executed(kosmo.ToggleHighContrast) shell_dialog=closed
+calc calc-1 operation eval | input 4+5 cursor 3 | result - | appearance=Standard/Standard palette=closed dialog=closed
+checkpoint palette_in_high_contrast
+shell surface 480x24
+shell active view=2 session=2 focus_gen=5
+shell status kosmo | calc-1 [running] view=2 gen=5
+shell apps 1
+shell app calc-1 state=running view=2 session=2
+shell appearance=HighContrast/Standard shell_palette=open query="" server_focused=true keys=0 selected=Next Font Size palette_step=updated shell_dialog=closed overlay_rect=40,24,360x160
+calc calc-1 operation eval | input 4+5 cursor 3 | result - | appearance=Standard/Standard palette=closed dialog=closed
+checkpoint shell_high_contrast_large
+shell surface 480x28
+shell active view=2 session=2 focus_gen=7
+shell status kosmo | calc-1 [running] view=2 gen=7
+shell apps 1
+shell app calc-1 state=running view=2 session=2
+shell appearance=HighContrast/Large shell_palette=closed palette_step=executed(kosmo.CycleFontTier) shell_dialog=closed
+calc calc-1 operation eval | input 4+5 cursor 3 | result - | appearance=Standard/Standard palette=closed dialog=closed
+checkpoint palette_in_large_tier
+shell surface 480x28
+shell active view=2 session=2 focus_gen=8
+shell status kosmo | calc-1 [running] view=2 gen=8
+shell apps 1
+shell app calc-1 state=running view=2 session=2
+shell appearance=HighContrast/Large shell_palette=open query="" server_focused=true keys=0 selected=Next Font Size palette_step=updated shell_dialog=closed overlay_rect=40,24,360x160
+calc calc-1 operation eval | input 4+5 cursor 3 | result - | appearance=Standard/Standard palette=closed dialog=closed
+checkpoint after_focus_return
+shell surface 480x28
+shell active view=2 session=2 focus_gen=10
+shell status kosmo | calc-1 [running] view=2 gen=10
+shell apps 1
+shell app calc-1 state=running view=2 session=2
+shell appearance=HighContrast/Large shell_palette=closed palette_step=closed shell_dialog=closed
+calc calc-1 operation eval | input 4+5+1 cursor 5 | result - | appearance=Standard/Standard palette=closed dialog=closed

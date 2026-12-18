@@ -7359,3 +7359,2012 @@ fn dialog_and_clamped_popup_enlargement_within_upper_bound_keeps_policy_synced()
         QuotaKind::BufferBytes.code(),
     );
 }
+
+#[test]
+fn shell_overlay_focus_routing_blocks_app_popups_and_restores_task_modal_once() {
+    let (mut core, app1, app2, shell) = v2_server_with_reserved(24);
+
+    // Bind Seat (oid 2) + Keyboard v2 (oid 3) on app1, app2, and shell so keyboard events route.
+    for sess in [app1, app2, shell] {
+        send_call_ok(
+            &mut core,
+            sess,
+            ObjectId::SESSION,
+            Request::Bind {
+                queued_before: 0,
+                interface: InterfaceId::Seat.number(),
+                version: 2,
+                new_id: oid(2),
+            },
+            0,
+            0,
+        );
+        send_call_ok(
+            &mut core,
+            sess,
+            oid(2),
+            Request::SeatGetKeyboard {
+                queued_before: 0,
+                new_id: oid(3),
+                version: 2,
+            },
+            0,
+            0,
+        );
+    }
+
+    // Create AppView on app1 (view 1: surf=oid 4, view=oid 5) and app2 (view 2: surf=oid 4, view=oid 5).
+    for sess in [app1, app2] {
+        send_call_ok(
+            &mut core,
+            sess,
+            ObjectId::SESSION,
+            Request::CreateSurface {
+                queued_before: 0,
+                new_id: oid(4),
+                version: 2,
+            },
+            0,
+            0,
+        );
+        send_call_ok(
+            &mut core,
+            sess,
+            ObjectId::SESSION,
+            Request::CreateAppView {
+                queued_before: 0,
+                new_id: oid(5),
+                version: 2,
+                surface: oid(4),
+            },
+            0,
+            0,
+        );
+    }
+
+    // Bind ShellManager v2 (oid 4) and create two ShellSurface overlays:
+    // view 3 (surf=oid 5, obj=oid 6) and view 4 (surf=oid 7, obj=oid 8).
+    send_call_ok(
+        &mut core,
+        shell,
+        ObjectId::SESSION,
+        Request::Bind {
+            queued_before: 0,
+            interface: InterfaceId::ShellManager.number(),
+            version: 2,
+            new_id: oid(4),
+        },
+        0,
+        0,
+    );
+    for (surf, view) in [(oid(5), oid(6)), (oid(7), oid(8))] {
+        send_call_ok(
+            &mut core,
+            shell,
+            ObjectId::SESSION,
+            Request::CreateSurface {
+                queued_before: 0,
+                new_id: surf,
+                version: 2,
+            },
+            0,
+            0,
+        );
+        send_call_ok(
+            &mut core,
+            shell,
+            oid(4),
+            Request::Shell(ShellRequest::CreateShellSurface {
+                queued_before: 0,
+                new_id: view,
+                version: 2,
+                surface: surf,
+                role: ShellSurfaceRole::Overlay,
+            }),
+            0,
+            0,
+        );
+    }
+
+    // Activate app1 (view 1) as the opener; overlay creation must not have stolen focus.
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(4),
+        Request::Shell(ShellRequest::ActivateView {
+            queued_before: 0,
+            view_id: 1,
+        }),
+        0,
+        0,
+    );
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(1)));
+    assert_eq!(
+        core.focus().foreground(),
+        Some(kosmo_focus::SessionKey::new(app1.0))
+    );
+
+    // FocusView on shell overlay 1 (view 3): raises view 3 on Layer::Overlay, bumps FocusGen
+    // by exactly +1, and keeps foreground on app1.
+    let gen_before_focus = core.focus_generation().get();
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(4),
+        Request::Shell(ShellRequest::FocusView {
+            queued_before: 0,
+            view_id: 3,
+        }),
+        0,
+        0,
+    );
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(3)));
+    assert_eq!(core.focus_generation().get(), gen_before_focus + 1);
+    assert_eq!(
+        core.focus().foreground(),
+        Some(kosmo_focus::SessionKey::new(app1.0))
+    );
+    assert_eq!(
+        core.scene()
+            .stacking_order(OutputKey::new(0), Layer::Overlay)
+            .and_then(|order| order.last().copied()),
+        Some(kosmo_scene::ViewKey::new(3))
+    );
+
+    // Server keyboard routing delivers key events to the focused shell overlay session
+    // and leaks zero key events to background apps.
+    let _ = drain_decoded_events(&mut core, app1);
+    let _ = drain_decoded_events(&mut core, app2);
+    let _ = drain_decoded_events(&mut core, shell);
+    let key_x_press = KeyEvent {
+        usage: HidUsage::new(0x07, 0x1B),
+        meaning: KeyMeaning::Char('x'),
+        mods: ModSet::EMPTY,
+        action: KeyAction::Press,
+        time: MonoTime::from_nanos(10_000),
+        synthetic: false,
+    };
+    let key_x_release = KeyEvent {
+        action: KeyAction::Release,
+        time: MonoTime::from_nanos(11_000),
+        ..key_x_press
+    };
+    core.send_key(key_x_press);
+    core.send_key(key_x_release);
+    let shell_keys: Vec<(ObjectId, KeyAction)> = drain_decoded_events(&mut core, shell)
+        .into_iter()
+        .filter_map(|(_, e)| match e {
+            Event::KeyboardKeyV2 {
+                surface,
+                event:
+                    KeyEvent {
+                        meaning: KeyMeaning::Char('x'),
+                        action,
+                        ..
+                    },
+                ..
+            } => Some((surface, action)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        shell_keys,
+        vec![(oid(5), KeyAction::Press), (oid(5), KeyAction::Release)]
+    );
+    assert!(
+        !drain_decoded_events(&mut core, app1)
+            .into_iter()
+            .any(|(_, e)| matches!(e, Event::KeyboardKeyV2 { .. })),
+        "background app1 must receive zero keys while shell overlay is focused"
+    );
+    assert!(
+        !drain_decoded_events(&mut core, app2)
+            .into_iter()
+            .any(|(_, e)| matches!(e, Event::KeyboardKeyV2 { .. })),
+        "background app2 must receive zero keys while shell overlay is focused"
+    );
+
+    // Background app1 popup creation while shell overlay is focused fails with ParentNotFocused.
+    send_call_ok(
+        &mut core,
+        app1,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(6),
+            version: 2,
+        },
+        0,
+        0,
+    );
+    let rej_before = core.policy_rejections();
+    send_call_err(
+        &mut core,
+        app1,
+        ObjectId::SESSION,
+        Request::CreatePopup {
+            queued_before: 0,
+            new_id: oid(7),
+            version: 1,
+            surface: oid(6),
+            parent: oid(4),
+            anchor_x: 10,
+            anchor_y: 10,
+            anchor_width: 20,
+            anchor_height: 20,
+            width: 80,
+            height: 40,
+        },
+        0,
+        0,
+        CallError::InvalidArgument,
+        0,
+    );
+    assert_eq!(core.policy_rejections(), rej_before);
+    assert!(core.scene().view(kosmo_scene::ViewKey::new(5)).is_none());
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(3)));
+
+    // Background app1 creates a TaskModal dialog (view 6, since failed popup consumed key 5):
+    // placed on Application layer without stealing focus or bumping FocusGen.
+    let gen_before_modal = core.focus_generation().get();
+    send_call_ok(
+        &mut core,
+        app1,
+        ObjectId::SESSION,
+        Request::CreateDialog {
+            queued_before: 0,
+            new_id: oid(7),
+            version: 2,
+            surface: oid(6),
+            parent: oid(5).get(),
+            modal: true,
+        },
+        0,
+        0,
+    );
+    let modal_view_key = kosmo_focus::ViewKey::new(6);
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(3)));
+    assert_eq!(core.focus_generation().get(), gen_before_modal);
+    assert_eq!(
+        core.focus().foreground(),
+        Some(kosmo_focus::SessionKey::new(app1.0))
+    );
+    assert_eq!(
+        core.scene()
+            .stacking_order(OutputKey::new(0), Layer::Overlay)
+            .and_then(|order| order.last().copied()),
+        Some(kosmo_scene::ViewKey::new(3))
+    );
+
+    // Overlay 3 -> Overlay 4 handoff preserves app1 opener and bumps FocusGen by exactly +1.
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(4),
+        Request::Shell(ShellRequest::FocusView {
+            queued_before: 0,
+            view_id: 4,
+        }),
+        0,
+        0,
+    );
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(4)));
+    assert_eq!(core.focus_generation().get(), gen_before_modal + 1);
+    assert_eq!(
+        core.scene()
+            .stacking_order(OutputKey::new(0), Layer::Overlay)
+            .and_then(|order| order.last().copied()),
+        Some(kosmo_scene::ViewKey::new(4))
+    );
+
+    // Hiding focused Overlay 4 restores focus directly to app1's TaskModal dialog with
+    // exactly +1 FocusGen bump (single policy FocusHolderLost restore, zero double restore).
+    let _ = drain_decoded_events(&mut core, app1);
+    let gen_before_hide = core.focus_generation().get();
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(8),
+        Request::Shell(ShellRequest::SetVisible {
+            queued_before: 0,
+            visible: false,
+        }),
+        0,
+        0,
+    );
+    assert_eq!(core.focus_holder(), Some(modal_view_key));
+    assert_eq!(core.focus_generation().get(), gen_before_hide + 1);
+    let enters_after_hide: Vec<ObjectId> = drain_decoded_events(&mut core, app1)
+        .into_iter()
+        .filter_map(|(_, e)| match e {
+            Event::KeyboardEnter { surface, .. } => Some(surface),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(enters_after_hide, vec![oid(6)]);
+
+    // Re-show and focus Overlay 4, then destroy it: policy restores focus once to app1's
+    // TaskModal dialog (DestroyView disappearance +1 and single policy SetFocus restore +1,
+    // with zero second restore from server fallback).
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(8),
+        Request::Shell(ShellRequest::SetVisible {
+            queued_before: 0,
+            visible: true,
+        }),
+        0,
+        0,
+    );
+    let gen_before_refocus = core.focus_generation().get();
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(4),
+        Request::Shell(ShellRequest::FocusView {
+            queued_before: 0,
+            view_id: 4,
+        }),
+        0,
+        0,
+    );
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(4)));
+    assert_eq!(core.focus_generation().get(), gen_before_refocus + 1);
+
+    let _ = drain_decoded_events(&mut core, app1);
+    let _ = drain_decoded_events(&mut core, shell);
+    let gen_before_destroy = core.focus_generation().get();
+    send_queued(
+        &mut core,
+        shell,
+        oid(8),
+        Request::Shell(ShellRequest::DestroySurface),
+    );
+    assert_eq!(core.focus_holder(), Some(modal_view_key));
+    assert_eq!(core.focus_generation().get(), gen_before_destroy + 2);
+    let enters_after_destroy: Vec<ObjectId> = drain_decoded_events(&mut core, app1)
+        .into_iter()
+        .filter_map(|(_, e)| match e {
+            Event::KeyboardEnter { surface, .. } => Some(surface),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(enters_after_destroy, vec![oid(6)]);
+
+    // Keys now route back to app1's modal dialog surface and never to shell.
+    let key_z = KeyEvent {
+        usage: HidUsage::new(0x07, 0x1D),
+        meaning: KeyMeaning::Char('z'),
+        mods: ModSet::EMPTY,
+        action: KeyAction::Press,
+        time: MonoTime::from_nanos(20_000),
+        synthetic: false,
+    };
+    core.send_key(key_z);
+    assert!(
+        drain_decoded_events(&mut core, app1)
+            .into_iter()
+            .any(|(_, e)| {
+                matches!(
+                    e,
+                    Event::KeyboardKeyV2 {
+                        surface,
+                        event: KeyEvent {
+                            meaning: KeyMeaning::Char('z'),
+                            ..
+                        },
+                        ..
+                    } if surface == oid(6)
+                )
+            })
+    );
+    assert!(
+        !drain_decoded_events(&mut core, shell)
+            .into_iter()
+            .any(|(_, e)| matches!(e, Event::KeyboardKeyV2 { .. }))
+    );
+
+    // Focus remaining Overlay 3, then close shell session -> single policy restore back to modal.
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(4),
+        Request::Shell(ShellRequest::FocusView {
+            queued_before: 1,
+            view_id: 3,
+        }),
+        0,
+        0,
+    );
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(3)));
+    let _ = drain_decoded_events(&mut core, app1);
+    let gen_before_close = core.focus_generation().get();
+    core.close_session(shell);
+    assert_eq!(core.focus_holder(), Some(modal_view_key));
+    assert_eq!(core.focus_generation().get(), gen_before_close + 2);
+    let enters_after_close: Vec<ObjectId> = drain_decoded_events(&mut core, app1)
+        .into_iter()
+        .filter_map(|(_, e)| match e {
+            Event::KeyboardEnter { surface, .. } => Some(surface),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(enters_after_close, vec![oid(6)]);
+}
+
+fn send_raw_request<P: WindowPolicy>(
+    core: &mut ServerCore<P>,
+    sess: ServerSessionId,
+    target: ObjectId,
+    req: Request,
+) -> Option<Event> {
+    let frame = encode_req(target, req);
+    let step = core.send_request(sess, &frame, 0, 0);
+    assert!(!step.closed);
+    step.reply.map(|r| decode_session_evt(&r))
+}
+
+fn shell_overlay_and_bar_setup_with_policy<P: WindowPolicy>(
+    policy: P,
+) -> (
+    ServerCore<P>,
+    ServerSessionId,
+    ServerSessionId,
+    ServerSessionId,
+) {
+    let mut cfg = ServerConfig::v0_v2(Epoch::new(1));
+    cfg.output_width = 800;
+    cfg.output_height = 480;
+    let pt = PolicyTable::new(cfg.quotas)
+        .with_peer(PeerId(1), SessionRole::APPLICATION, None)
+        .with_peer(PeerId(2), SessionRole::APPLICATION, None)
+        .with_peer(PeerId(3), SessionRole::SHELL, None);
+    let out_cfg = OutputConfig::new(Size::new(800, 480), Some(Rect::new(0, 0, 800, 24)));
+    let mut core =
+        ServerCore::new_with_output_configs(cfg, &[out_cfg], 8, &[], pt, policy).unwrap();
+    let app1 = core.open_session(PeerId(1)).unwrap();
+    let app2 = core.open_session(PeerId(2)).unwrap();
+    let shell = core.open_session(PeerId(3)).unwrap();
+    let _ = establish_version(&mut core, app1, 2);
+    let _ = establish_version(&mut core, app2, 2);
+    let _ = establish_version(&mut core, shell, 2);
+
+    for sess in [app1, app2, shell] {
+        send_call_ok(
+            &mut core,
+            sess,
+            ObjectId::SESSION,
+            Request::Bind {
+                queued_before: 0,
+                interface: InterfaceId::Seat.number(),
+                version: 2,
+                new_id: oid(2),
+            },
+            0,
+            0,
+        );
+        send_call_ok(
+            &mut core,
+            sess,
+            oid(2),
+            Request::SeatGetKeyboard {
+                queued_before: 0,
+                new_id: oid(3),
+                version: 2,
+            },
+            0,
+            0,
+        );
+    }
+    for sess in [app1, app2] {
+        send_call_ok(
+            &mut core,
+            sess,
+            ObjectId::SESSION,
+            Request::CreateSurface {
+                queued_before: 0,
+                new_id: oid(4),
+                version: 2,
+            },
+            0,
+            0,
+        );
+        send_call_ok(
+            &mut core,
+            sess,
+            ObjectId::SESSION,
+            Request::CreateAppView {
+                queued_before: 0,
+                new_id: oid(5),
+                version: 2,
+                surface: oid(4),
+            },
+            0,
+            0,
+        );
+    }
+    send_call_ok(
+        &mut core,
+        shell,
+        ObjectId::SESSION,
+        Request::Bind {
+            queued_before: 0,
+            interface: InterfaceId::ShellManager.number(),
+            version: 2,
+            new_id: oid(4),
+        },
+        0,
+        0,
+    );
+    for (surf, view, role) in [
+        (oid(5), oid(6), ShellSurfaceRole::Overlay),
+        (oid(7), oid(8), ShellSurfaceRole::StatusBar),
+    ] {
+        send_call_ok(
+            &mut core,
+            shell,
+            ObjectId::SESSION,
+            Request::CreateSurface {
+                queued_before: 0,
+                new_id: surf,
+                version: 2,
+            },
+            0,
+            0,
+        );
+        send_call_ok(
+            &mut core,
+            shell,
+            oid(4),
+            Request::Shell(ShellRequest::CreateShellSurface {
+                queued_before: 0,
+                new_id: view,
+                version: 2,
+                surface: surf,
+                role,
+            }),
+            0,
+            0,
+        );
+    }
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(4),
+        Request::Shell(ShellRequest::ActivateView {
+            queued_before: 0,
+            view_id: 1,
+        }),
+        0,
+        0,
+    );
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(1)));
+    (core, app1, app2, shell)
+}
+
+fn shell_overlay_and_bar_setup() -> (
+    ServerCore<FullscreenPolicy>,
+    ServerSessionId,
+    ServerSessionId,
+    ServerSessionId,
+) {
+    shell_overlay_and_bar_setup_with_policy(
+        FullscreenPolicy::new(800, 480).with_trusted_reserved_height(24),
+    )
+}
+
+fn focus_shell_view<P: WindowPolicy>(
+    core: &mut ServerCore<P>,
+    shell: ServerSessionId,
+    view_id: u64,
+) -> Option<Event> {
+    send_raw_request(
+        core,
+        shell,
+        oid(4),
+        Request::Shell(ShellRequest::FocusView {
+            queued_before: 0,
+            view_id,
+        }),
+    )
+}
+
+fn keyboard_key_count<P: WindowPolicy>(core: &mut ServerCore<P>, sess: ServerSessionId) -> usize {
+    drain_decoded_events(core, sess)
+        .into_iter()
+        .filter(|(_, e)| matches!(e, Event::KeyboardKeyV2 { .. } | Event::KeyboardKey { .. }))
+        .count()
+}
+
+fn send_char_key<P: WindowPolicy>(core: &mut ServerCore<P>, c: char, t: u64) {
+    let press = KeyEvent {
+        usage: HidUsage::new(0x07, 0x1B),
+        meaning: KeyMeaning::Char(c),
+        mods: ModSet::EMPTY,
+        action: KeyAction::Press,
+        time: MonoTime::from_nanos(t),
+        synthetic: false,
+    };
+    core.send_key(press);
+    core.send_key(KeyEvent {
+        action: KeyAction::Release,
+        time: MonoTime::from_nanos(t + 1),
+        ..press
+    });
+}
+
+#[test]
+fn shell_overlay_then_status_bar_focus_destroy_overlay_keeps_bar_focus() {
+    let (mut core, _app1, _app2, shell) = shell_overlay_and_bar_setup();
+    assert_eq!(
+        focus_shell_view(&mut core, shell, 3),
+        Some(Event::Reply {
+            status: ReplyStatus::Ok,
+            detail: 0,
+        })
+    );
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(3)));
+    assert_eq!(
+        focus_shell_view(&mut core, shell, 4),
+        Some(Event::Reply {
+            status: ReplyStatus::Ok,
+            detail: 0,
+        })
+    );
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(4)));
+
+    let gen_before = core.focus_generation().get();
+    send_queued(
+        &mut core,
+        shell,
+        oid(6),
+        Request::Shell(ShellRequest::DestroySurface),
+    );
+    assert_eq!(
+        core.focus_holder(),
+        Some(kosmo_focus::ViewKey::new(4)),
+        "destroying an unfocused overlay must not move server focus off the status bar"
+    );
+    assert_eq!(core.focus_generation().get(), gen_before);
+}
+
+#[test]
+fn shell_overlay_then_status_bar_hidden_allows_restored_app_popup() {
+    let (mut core, app1, _app2, shell) = shell_overlay_and_bar_setup();
+    assert_eq!(
+        focus_shell_view(&mut core, shell, 3),
+        Some(Event::Reply {
+            status: ReplyStatus::Ok,
+            detail: 0,
+        })
+    );
+    assert_eq!(
+        focus_shell_view(&mut core, shell, 4),
+        Some(Event::Reply {
+            status: ReplyStatus::Ok,
+            detail: 0,
+        })
+    );
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(4)));
+
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(8),
+        Request::Shell(ShellRequest::SetVisible {
+            queued_before: 0,
+            visible: false,
+        }),
+        0,
+        0,
+    );
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(1)));
+
+    let _ = drain_decoded_events(&mut core, app1);
+    send_char_key(&mut core, 'q', 50_000);
+    assert_eq!(keyboard_key_count(&mut core, app1), 2);
+
+    send_call_ok(
+        &mut core,
+        app1,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(6),
+            version: 2,
+        },
+        0,
+        0,
+    );
+    let reply = send_raw_request(
+        &mut core,
+        app1,
+        ObjectId::SESSION,
+        Request::CreatePopup {
+            queued_before: 0,
+            new_id: oid(7),
+            version: 1,
+            surface: oid(6),
+            parent: oid(4),
+            anchor_x: 10,
+            anchor_y: 10,
+            anchor_width: 20,
+            anchor_height: 20,
+            width: 80,
+            height: 40,
+        },
+    );
+    assert_eq!(
+        reply,
+        Some(Event::Reply {
+            status: ReplyStatus::Ok,
+            detail: 0,
+        }),
+        "app holding server keyboard focus must be able to open a popup"
+    );
+}
+
+#[test]
+fn background_app_new_view_does_not_steal_shell_overlay_focus() {
+    let (mut core, _app1, app2, shell) = shell_overlay_and_bar_setup();
+    assert_eq!(
+        focus_shell_view(&mut core, shell, 3),
+        Some(Event::Reply {
+            status: ReplyStatus::Ok,
+            detail: 0,
+        })
+    );
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(3)));
+
+    send_call_ok(
+        &mut core,
+        app2,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(6),
+            version: 2,
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        app2,
+        ObjectId::SESSION,
+        Request::CreateAppView {
+            queued_before: 0,
+            new_id: oid(7),
+            version: 2,
+            surface: oid(6),
+        },
+        0,
+        0,
+    );
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(3)));
+    assert_eq!(
+        core.scene()
+            .stacking_order(OutputKey::new(0), Layer::Overlay)
+            .and_then(|order| order.last().copied()),
+        Some(kosmo_scene::ViewKey::new(3))
+    );
+
+    let _ = drain_decoded_events(&mut core, app2);
+    let _ = drain_decoded_events(&mut core, shell);
+    send_char_key(&mut core, 'p', 60_000);
+    assert_eq!(
+        keyboard_key_count(&mut core, app2),
+        0,
+        "background app must receive zero keys while shell overlay holds focus"
+    );
+    assert_eq!(keyboard_key_count(&mut core, shell), 2);
+
+    // Closing the overlay focuses the newly created background app view (view 5).
+    send_queued(
+        &mut core,
+        shell,
+        oid(6),
+        Request::Shell(ShellRequest::DestroySurface),
+    );
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(5)));
+}
+
+#[test]
+fn shell_overlay_child_popup_destroy_returns_focus_to_overlay() {
+    let (mut core, _app1, _app2, shell) = shell_overlay_and_bar_setup();
+    assert_eq!(
+        focus_shell_view(&mut core, shell, 3),
+        Some(Event::Reply {
+            status: ReplyStatus::Ok,
+            detail: 0,
+        })
+    );
+    send_call_ok(
+        &mut core,
+        shell,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(9),
+            version: 2,
+        },
+        0,
+        0,
+    );
+    let create_reply = send_raw_request(
+        &mut core,
+        shell,
+        ObjectId::SESSION,
+        Request::CreatePopup {
+            queued_before: 0,
+            new_id: oid(10),
+            version: 1,
+            surface: oid(9),
+            parent: oid(5),
+            anchor_x: 10,
+            anchor_y: 10,
+            anchor_width: 20,
+            anchor_height: 20,
+            width: 80,
+            height: 40,
+        },
+    );
+    assert_eq!(
+        create_reply,
+        Some(Event::Reply {
+            status: ReplyStatus::Ok,
+            detail: 0,
+        })
+    );
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(5)));
+
+    let _ = send_raw_request(&mut core, shell, oid(10), Request::PopupDestroy);
+    assert_eq!(
+        core.focus_holder(),
+        Some(kosmo_focus::ViewKey::new(3)),
+        "closing an overlay child popup must return focus to the overlay"
+    );
+
+    // Destroying the overlay afterwards still restores focus to the saved app opener (view 1).
+    send_queued(
+        &mut core,
+        shell,
+        oid(6),
+        Request::Shell(ShellRequest::DestroySurface),
+    );
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(1)));
+}
+
+#[test]
+fn shell_overlay_close_keeps_opener_modeless_dialog_above_root_app() {
+    let (mut core, app1, _app2, shell) = shell_overlay_and_bar_setup();
+    assert_eq!(
+        focus_shell_view(&mut core, shell, 3),
+        Some(Event::Reply {
+            status: ReplyStatus::Ok,
+            detail: 0,
+        })
+    );
+    send_call_ok(
+        &mut core,
+        app1,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(6),
+            version: 2,
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        app1,
+        ObjectId::SESSION,
+        Request::CreateDialog {
+            queued_before: 0,
+            new_id: oid(7),
+            version: 2,
+            surface: oid(6),
+            parent: oid(5).get(),
+            modal: false,
+        },
+        0,
+        0,
+    );
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(3)));
+
+    send_queued(
+        &mut core,
+        shell,
+        oid(6),
+        Request::Shell(ShellRequest::DestroySurface),
+    );
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(1)));
+    let order = core
+        .scene()
+        .stacking_order(OutputKey::new(0), Layer::Application)
+        .unwrap();
+    let pos = |k: u64| {
+        order
+            .iter()
+            .position(|v| *v == kosmo_scene::ViewKey::new(k))
+    };
+    assert!(
+        pos(5) > pos(1),
+        "modeless dialog (view 5) must stay above its root app view 1: pos5={:?}, pos1={:?}",
+        pos(5),
+        pos(1)
+    );
+}
+
+#[test]
+fn shell_overlay_explicit_clear_focus_not_overridden_by_server_fallback() {
+    // 1. With FullscreenPolicy, closing the last running apps while an overlay holds focus
+    // leaves no fallback target; hiding or destroying the overlay yields focus_holder == None.
+    {
+        let (mut core, app1, app2, shell) = shell_overlay_and_bar_setup();
+        assert_eq!(
+            focus_shell_view(&mut core, shell, 3),
+            Some(Event::Reply {
+                status: ReplyStatus::Ok,
+                detail: 0,
+            })
+        );
+        core.close_session(app1);
+        core.close_session(app2);
+        assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(3)));
+
+        send_call_ok(
+            &mut core,
+            shell,
+            oid(6),
+            Request::Shell(ShellRequest::SetVisible {
+                queued_before: 0,
+                visible: false,
+            }),
+            0,
+            0,
+        );
+        assert_eq!(core.focus_holder(), None);
+        assert_eq!(core.focus().foreground(), None);
+
+        send_call_ok(
+            &mut core,
+            shell,
+            oid(6),
+            Request::Shell(ShellRequest::SetVisible {
+                queued_before: 0,
+                visible: true,
+            }),
+            0,
+            0,
+        );
+        assert_eq!(
+            focus_shell_view(&mut core, shell, 3),
+            Some(Event::Reply {
+                status: ReplyStatus::Ok,
+                detail: 0,
+            })
+        );
+        send_queued(
+            &mut core,
+            shell,
+            oid(6),
+            Request::Shell(ShellRequest::DestroySurface),
+        );
+        assert_eq!(core.focus_holder(), None);
+        assert_eq!(core.focus().foreground(), None);
+    }
+
+    // 2. With a policy that explicitly emits SetFocus { view: None } when a shell overlay
+    // loses focus, is destroyed, or its session closes (even while app views remain alive),
+    // the server must not override that decision with fallback focus restoration.
+    struct ClearFocusOnShellExitPolicy {
+        inner: FullscreenPolicy,
+    }
+    impl WindowPolicy for ClearFocusOnShellExitPolicy {
+        fn handle(&mut self, event: PolicyEvent, out: &mut Vec<PolicyDecision>) {
+            let start = out.len();
+            self.inner.handle(event, out);
+            let is_shell_exit = matches!(
+                event,
+                PolicyEvent::FocusHolderLost { .. }
+                    | PolicyEvent::ViewDestroyed { .. }
+                    | PolicyEvent::SessionClosed { .. }
+            );
+            if is_shell_exit {
+                for decision in &mut out[start..] {
+                    if matches!(decision, PolicyDecision::SetFocus { view: Some(_) }) {
+                        *decision = PolicyDecision::SetFocus { view: None };
+                    }
+                }
+            }
+        }
+    }
+
+    let (mut core, _app1, _app2, shell) =
+        shell_overlay_and_bar_setup_with_policy(ClearFocusOnShellExitPolicy {
+            inner: FullscreenPolicy::new(800, 480).with_trusted_reserved_height(24),
+        });
+    // Create a second overlay (view 5: surf oid 9, obj oid 10) for the session-close check.
+    send_call_ok(
+        &mut core,
+        shell,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(9),
+            version: 2,
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(4),
+        Request::Shell(ShellRequest::CreateShellSurface {
+            queued_before: 0,
+            new_id: oid(10),
+            version: 2,
+            surface: oid(9),
+            role: ShellSurfaceRole::Overlay,
+        }),
+        0,
+        0,
+    );
+
+    // Hide path (FocusHolderLost -> explicit SetFocus { view: None }).
+    assert_eq!(
+        focus_shell_view(&mut core, shell, 3),
+        Some(Event::Reply {
+            status: ReplyStatus::Ok,
+            detail: 0,
+        })
+    );
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(6),
+        Request::Shell(ShellRequest::SetVisible {
+            queued_before: 0,
+            visible: false,
+        }),
+        0,
+        0,
+    );
+    assert_eq!(
+        core.focus_holder(),
+        None,
+        "hide path must respect explicit policy SetFocus(None)"
+    );
+
+    // Destroy path (ViewDestroyed + FocusHolderLost -> explicit SetFocus { view: None }).
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(6),
+        Request::Shell(ShellRequest::SetVisible {
+            queued_before: 0,
+            visible: true,
+        }),
+        0,
+        0,
+    );
+    assert_eq!(
+        focus_shell_view(&mut core, shell, 3),
+        Some(Event::Reply {
+            status: ReplyStatus::Ok,
+            detail: 0,
+        })
+    );
+    send_queued(
+        &mut core,
+        shell,
+        oid(6),
+        Request::Shell(ShellRequest::DestroySurface),
+    );
+    assert_eq!(
+        core.focus_holder(),
+        None,
+        "destroy path must respect explicit policy SetFocus(None)"
+    );
+
+    // Session-close path (SessionClosed -> explicit SetFocus { view: None }).
+    assert_eq!(
+        send_raw_request(
+            &mut core,
+            shell,
+            oid(4),
+            Request::Shell(ShellRequest::FocusView {
+                queued_before: 1,
+                view_id: 5,
+            }),
+        ),
+        Some(Event::Reply {
+            status: ReplyStatus::Ok,
+            detail: 0,
+        })
+    );
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(5)));
+    core.close_session(shell);
+    assert_eq!(
+        core.focus_holder(),
+        None,
+        "session-close path must respect explicit policy SetFocus(None)"
+    );
+}
+
+#[test]
+fn status_bar_height_resize_repositions_running_app_views_without_overlap() {
+    let reserved_top = 24;
+    let (mut core, app1, _app2, shell) = v2_server_with_reserved(reserved_top);
+
+    // Create a running AppView (view 1) and a StatusBar (view 2).
+    send_call_ok(
+        &mut core,
+        app1,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(2),
+            version: 2,
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        app1,
+        ObjectId::SESSION,
+        Request::CreateAppView {
+            queued_before: 0,
+            new_id: oid(3),
+            version: 2,
+            surface: oid(2),
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        shell,
+        ObjectId::SESSION,
+        Request::Bind {
+            queued_before: 0,
+            interface: InterfaceId::ShellManager.number(),
+            version: 2,
+            new_id: oid(2),
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        shell,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(3),
+            version: 2,
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(2),
+        Request::Shell(ShellRequest::CreateShellSurface {
+            queued_before: 0,
+            new_id: oid(4),
+            version: 2,
+            surface: oid(3),
+            role: ShellSurfaceRole::StatusBar,
+        }),
+        0,
+        0,
+    );
+
+    let app_vk = kosmo_scene::ViewKey::new(1);
+    let bar_vk = kosmo_scene::ViewKey::new(2);
+    let initial_bar = core.scene().view(bar_vk).unwrap().placement.unwrap().rect;
+    let initial_app = core.scene().view(app_vk).unwrap().placement.unwrap().rect;
+    assert_eq!(initial_bar, Rect::new(0, reserved_top, 800, 24));
+    assert_eq!(
+        initial_app,
+        Rect::new(0, reserved_top + 24, 800, 480 - reserved_top - 24)
+    );
+
+    // Resize the full-width StatusBar from height 24 to 39.
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(4),
+        Request::Shell(ShellRequest::SetPlacementV2 {
+            queued_before: 0,
+            layer: ShellLayer::Shell,
+            x: 0,
+            y: reserved_top,
+            width: 800,
+            height: 39,
+            output_id: 0,
+        }),
+        0,
+        0,
+    );
+
+    let resized_bar = core.scene().view(bar_vk).unwrap().placement.unwrap().rect;
+    let resized_app = core.scene().view(app_vk).unwrap().placement.unwrap().rect;
+    assert_eq!(resized_bar, Rect::new(0, reserved_top, 800, 39));
+    assert!(
+        resized_app.y >= resized_bar.y + 39,
+        "running app view must sit below the resized status bar with zero overlap: bar={resized_bar:?} app={resized_app:?}"
+    );
+    assert_eq!(
+        resized_app,
+        Rect::new(0, reserved_top + 39, 800, 480 - reserved_top - 39)
+    );
+}
+
+#[test]
+fn shell_overlay_deferred_view_to_status_bar_hide_and_destroy_keeps_foreground_aligned() {
+    let (mut core, app1, app2, shell) = shell_overlay_and_bar_setup();
+    assert_eq!(
+        focus_shell_view(&mut core, shell, 3),
+        Some(Event::Reply {
+            status: ReplyStatus::Ok,
+            detail: 0,
+        })
+    );
+    // app2 creates a background view (view 5) while the overlay holds focus; it becomes the opener.
+    send_call_ok(
+        &mut core,
+        app2,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(6),
+            version: 2,
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        app2,
+        ObjectId::SESSION,
+        Request::CreateAppView {
+            queued_before: 0,
+            new_id: oid(7),
+            version: 2,
+            surface: oid(6),
+        },
+        0,
+        0,
+    );
+    let rej0 = core.policy_rejections();
+
+    // Transfer focus from the overlay directly to the status bar (view 4), then hide the bar.
+    assert_eq!(
+        focus_shell_view(&mut core, shell, 4),
+        Some(Event::Reply {
+            status: ReplyStatus::Ok,
+            detail: 0,
+        })
+    );
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(4)));
+    assert_eq!(core.focus().foreground().map(|s| s.get()), Some(app2.0));
+
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(8),
+        Request::Shell(ShellRequest::SetVisible {
+            queued_before: 0,
+            visible: false,
+        }),
+        0,
+        0,
+    );
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(5)));
+    assert_eq!(core.focus().foreground().map(|s| s.get()), Some(app2.0));
+
+    // Destroying app2's view 5 must move both keyboard focus and trusted foreground back to app1.
+    send_queued(&mut core, app2, oid(7), Request::AppViewDestroy);
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(1)));
+    assert_eq!(
+        core.focus().foreground().map(|s| s.get()),
+        Some(app1.0),
+        "server foreground must follow the keyboard holder back to app1"
+    );
+    assert_eq!(core.policy_rejections(), rej0);
+}
+
+#[test]
+fn shell_overlay_deferred_view_with_background_dialog_bar_hide_allows_holder_popup() {
+    let (mut core, app1, app2, shell) = shell_overlay_and_bar_setup();
+    assert_eq!(
+        focus_shell_view(&mut core, shell, 3),
+        Some(Event::Reply {
+            status: ReplyStatus::Ok,
+            detail: 0,
+        })
+    );
+    // app2 creates deferred view 5 (saved as opener), then app1 opens a background modeless dialog
+    // (view 6) on top of the Application stacking order.
+    send_call_ok(
+        &mut core,
+        app2,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(6),
+            version: 2,
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        app2,
+        ObjectId::SESSION,
+        Request::CreateAppView {
+            queued_before: 0,
+            new_id: oid(7),
+            version: 2,
+            surface: oid(6),
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        app1,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(6),
+            version: 2,
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        app1,
+        ObjectId::SESSION,
+        Request::CreateDialog {
+            queued_before: 0,
+            new_id: oid(7),
+            version: 2,
+            surface: oid(6),
+            parent: oid(5).get(),
+            modal: false,
+        },
+        0,
+        0,
+    );
+    let rej0 = core.policy_rejections();
+
+    assert_eq!(
+        focus_shell_view(&mut core, shell, 4),
+        Some(Event::Reply {
+            status: ReplyStatus::Ok,
+            detail: 0,
+        })
+    );
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(8),
+        Request::Shell(ShellRequest::SetVisible {
+            queued_before: 0,
+            visible: false,
+        }),
+        0,
+        0,
+    );
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(5)));
+    assert_eq!(core.focus().foreground().map(|s| s.get()), Some(app2.0));
+
+    // The keyboard holder (app2 view 5) must match policy focus and be allowed to open a popup.
+    send_call_ok(
+        &mut core,
+        app2,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(8),
+            version: 2,
+        },
+        0,
+        0,
+    );
+    let reply = send_raw_request(
+        &mut core,
+        app2,
+        ObjectId::SESSION,
+        Request::CreatePopup {
+            queued_before: 0,
+            new_id: oid(9),
+            version: 1,
+            surface: oid(8),
+            parent: oid(6),
+            anchor_x: 10,
+            anchor_y: 10,
+            anchor_width: 20,
+            anchor_height: 20,
+            width: 80,
+            height: 40,
+        },
+    );
+    assert_eq!(
+        reply,
+        Some(Event::Reply {
+            status: ReplyStatus::Ok,
+            detail: 0,
+        }),
+        "app holding server keyboard focus must be able to open a popup"
+    );
+    assert_eq!(core.policy_rejections(), rej0);
+}
+
+#[test]
+fn shell_overlay_background_dialog_bar_hide_then_destroy_dialog_preserves_app_focus() {
+    let (mut core, app1, _app2, shell) = shell_overlay_and_bar_setup();
+    assert_eq!(
+        focus_shell_view(&mut core, shell, 3),
+        Some(Event::Reply {
+            status: ReplyStatus::Ok,
+            detail: 0,
+        })
+    );
+    send_call_ok(
+        &mut core,
+        app1,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(6),
+            version: 2,
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        app1,
+        ObjectId::SESSION,
+        Request::CreateDialog {
+            queued_before: 0,
+            new_id: oid(7),
+            version: 2,
+            surface: oid(6),
+            parent: oid(5).get(),
+            modal: false,
+        },
+        0,
+        0,
+    );
+    let rej0 = core.policy_rejections();
+
+    assert_eq!(
+        focus_shell_view(&mut core, shell, 4),
+        Some(Event::Reply {
+            status: ReplyStatus::Ok,
+            detail: 0,
+        })
+    );
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(8),
+        Request::Shell(ShellRequest::SetVisible {
+            queued_before: 0,
+            visible: false,
+        }),
+        0,
+        0,
+    );
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(1)));
+    let order = core
+        .scene()
+        .stacking_order(OutputKey::new(0), Layer::Application)
+        .unwrap();
+    let pos = |k: u64| {
+        order
+            .iter()
+            .position(|v| *v == kosmo_scene::ViewKey::new(k))
+    };
+    assert!(
+        pos(5) > pos(1),
+        "modeless dialog (view 5) must stay above its parent app (view 1): pos5={:?}, pos1={:?}",
+        pos(5),
+        pos(1)
+    );
+
+    // Destroying the background modeless dialog must keep keyboard focus on app1 (view 1).
+    send_queued(&mut core, app1, oid(7), Request::AppViewDestroy);
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(1)));
+    assert_eq!(core.focus().foreground().map(|s| s.get()), Some(app1.0));
+    assert_eq!(core.policy_rejections(), rej0);
+}
+
+#[test]
+fn status_bar_height_resize_keeps_unfocused_shell_overlay_above_app_popup() {
+    let (mut core, app1, _app2, shell) = shell_overlay_and_bar_setup();
+    let out = OutputKey::new(0);
+
+    // Create an app popup anchored at the top edge of app1 so that resizing the status bar
+    // from 24 to 39 shifts app1 downward and re-places the popup on Layer::Overlay.
+    send_call_ok(
+        &mut core,
+        app1,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(6),
+            version: 2,
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        app1,
+        ObjectId::SESSION,
+        Request::CreatePopup {
+            queued_before: 0,
+            new_id: oid(7),
+            version: 1,
+            surface: oid(6),
+            parent: oid(4),
+            anchor_x: 0,
+            anchor_y: 0,
+            anchor_width: 10,
+            anchor_height: 10,
+            width: 40,
+            height: 20,
+        },
+        0,
+        0,
+    );
+
+    let before = core
+        .scene()
+        .stacking_order(out, Layer::Overlay)
+        .unwrap()
+        .to_vec();
+    let overlay_vk = kosmo_scene::ViewKey::new(3);
+    let popup_vk = kosmo_scene::ViewKey::new(5);
+    assert!(
+        before.iter().position(|v| *v == overlay_vk) > before.iter().position(|v| *v == popup_vk),
+        "unfocused shell overlay must start above app popup: {before:?}"
+    );
+
+    let rej0 = core.policy_rejections();
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(8),
+        Request::Shell(ShellRequest::SetPlacementV2 {
+            queued_before: 0,
+            layer: ShellLayer::Shell,
+            x: 0,
+            y: 24,
+            width: 800,
+            height: 39,
+            output_id: 0,
+        }),
+        0,
+        0,
+    );
+
+    let after = core
+        .scene()
+        .stacking_order(out, Layer::Overlay)
+        .unwrap()
+        .to_vec();
+    assert!(
+        after.iter().position(|v| *v == overlay_vk) > after.iter().position(|v| *v == popup_vk),
+        "unfocused shell overlay must remain above app popup after status-bar resize: {after:?}"
+    );
+    let app_rect = core
+        .scene()
+        .view(kosmo_scene::ViewKey::new(1))
+        .unwrap()
+        .placement
+        .unwrap()
+        .rect;
+    assert_eq!(app_rect, Rect::new(0, 24 + 39, 800, 480 - 24 - 39));
+    assert_eq!(core.policy_rejections(), rej0);
+}
+
+#[test]
+fn status_bar_offset_y_placement_does_not_reflow_app_views() {
+    let reserved_top = 24;
+    let (mut core, app1, _app2, shell) = v2_server_with_reserved(reserved_top);
+
+    send_call_ok(
+        &mut core,
+        app1,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(2),
+            version: 2,
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        app1,
+        ObjectId::SESSION,
+        Request::CreateAppView {
+            queued_before: 0,
+            new_id: oid(3),
+            version: 2,
+            surface: oid(2),
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        shell,
+        ObjectId::SESSION,
+        Request::Bind {
+            queued_before: 0,
+            interface: InterfaceId::ShellManager.number(),
+            version: 2,
+            new_id: oid(2),
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        shell,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(3),
+            version: 2,
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(2),
+        Request::Shell(ShellRequest::CreateShellSurface {
+            queued_before: 0,
+            new_id: oid(4),
+            version: 2,
+            surface: oid(3),
+            role: ShellSurfaceRole::StatusBar,
+        }),
+        0,
+        0,
+    );
+
+    let app_vk = kosmo_scene::ViewKey::new(1);
+    let expected_initial = Rect::new(0, reserved_top + 24, 800, 480 - reserved_top - 24);
+    assert_eq!(
+        core.scene().view(app_vk).unwrap().placement.unwrap().rect,
+        expected_initial
+    );
+
+    // A full-width status bar placed away from the reserved-strip bottom (y=100 != 24)
+    // must not trigger status-bar height reflow of running app views.
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(4),
+        Request::Shell(ShellRequest::SetPlacementV2 {
+            queued_before: 0,
+            layer: ShellLayer::Shell,
+            x: 0,
+            y: 100,
+            width: 800,
+            height: 39,
+            output_id: 0,
+        }),
+        0,
+        0,
+    );
+    assert_eq!(
+        core.scene().view(app_vk).unwrap().placement.unwrap().rect,
+        expected_initial,
+        "offset-y status bar placement must not reflow application views"
+    );
+}
+
+#[test]
+fn status_bar_partial_width_then_full_width_same_height_reflows_app_views() {
+    let reserved_top = 24;
+    let (mut core, app1, _app2, shell) = v2_server_with_reserved(reserved_top);
+
+    send_call_ok(
+        &mut core,
+        app1,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(2),
+            version: 2,
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        app1,
+        ObjectId::SESSION,
+        Request::CreateAppView {
+            queued_before: 0,
+            new_id: oid(3),
+            version: 2,
+            surface: oid(2),
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        shell,
+        ObjectId::SESSION,
+        Request::Bind {
+            queued_before: 0,
+            interface: InterfaceId::ShellManager.number(),
+            version: 2,
+            new_id: oid(2),
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        shell,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(3),
+            version: 2,
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(2),
+        Request::Shell(ShellRequest::CreateShellSurface {
+            queued_before: 0,
+            new_id: oid(4),
+            version: 2,
+            surface: oid(3),
+            role: ShellSurfaceRole::StatusBar,
+        }),
+        0,
+        0,
+    );
+
+    let app_vk = kosmo_scene::ViewKey::new(1);
+    let bar_vk = kosmo_scene::ViewKey::new(2);
+    let expected_initial = Rect::new(0, reserved_top + 24, 800, 480 - reserved_top - 24);
+    let rej0 = core.policy_rejections();
+
+    // First resize while partial-width (x=10, width=790): must not reflow app views.
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(4),
+        Request::Shell(ShellRequest::SetPlacementV2 {
+            queued_before: 0,
+            layer: ShellLayer::Shell,
+            x: 10,
+            y: reserved_top,
+            width: 790,
+            height: 39,
+            output_id: 0,
+        }),
+        0,
+        0,
+    );
+    assert_eq!(
+        core.scene().view(app_vk).unwrap().placement.unwrap().rect,
+        expected_initial,
+        "partial-width status bar resize must not reflow application views"
+    );
+
+    // Then expand to full-width at the same height (39): must reflow app views below the bar.
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(4),
+        Request::Shell(ShellRequest::SetPlacementV2 {
+            queued_before: 0,
+            layer: ShellLayer::Shell,
+            x: 0,
+            y: reserved_top,
+            width: 800,
+            height: 39,
+            output_id: 0,
+        }),
+        0,
+        0,
+    );
+    let bar_rect = core.scene().view(bar_vk).unwrap().placement.unwrap().rect;
+    let app_rect = core.scene().view(app_vk).unwrap().placement.unwrap().rect;
+    assert_eq!(bar_rect, Rect::new(0, reserved_top, 800, 39));
+    assert_eq!(
+        app_rect,
+        Rect::new(0, reserved_top + 39, 800, 480 - reserved_top - 39)
+    );
+    assert!(!bar_rect.intersects(app_rect));
+    assert_eq!(core.policy_rejections(), rej0);
+}
+
+#[test]
+fn background_standalone_dialog_during_shell_overlay_focuses_on_overlay_close() {
+    let (mut core, _app1, app2, shell) = shell_overlay_and_bar_setup();
+    assert_eq!(
+        focus_shell_view(&mut core, shell, 3),
+        Some(Event::Reply {
+            status: ReplyStatus::Ok,
+            detail: 0,
+        })
+    );
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(3)));
+
+    // app2 creates a parentless standalone dialog (view 5) while the shell overlay holds focus.
+    send_call_ok(
+        &mut core,
+        app2,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(6),
+            version: 2,
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        app2,
+        ObjectId::SESSION,
+        Request::CreateDialog {
+            queued_before: 0,
+            new_id: oid(7),
+            version: 2,
+            surface: oid(6),
+            parent: 0,
+            modal: false,
+        },
+        0,
+        0,
+    );
+    assert_eq!(
+        core.focus_holder(),
+        Some(kosmo_focus::ViewKey::new(3)),
+        "standalone dialog must not steal focus from the active shell overlay"
+    );
+
+    // Closing the overlay must focus and raise the deferred standalone dialog above fullscreen apps.
+    send_queued(
+        &mut core,
+        shell,
+        oid(6),
+        Request::Shell(ShellRequest::DestroySurface),
+    );
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(5)));
+    assert_eq!(core.focus().foreground().map(|s| s.get()), Some(app2.0));
+    let order = core
+        .scene()
+        .stacking_order(OutputKey::new(0), Layer::Application)
+        .unwrap();
+    let pos = |k: u64| {
+        order
+            .iter()
+            .position(|v| *v == kosmo_scene::ViewKey::new(k))
+    };
+    assert!(
+        pos(5) > pos(1),
+        "standalone dialog (view 5) must be raised above fullscreen app1 (view 1): pos5={:?}, pos1={:?}",
+        pos(5),
+        pos(1)
+    );
+}
+
+#[test]
+fn policy_set_focus_none_clears_pre_shell_focus_before_shell_destroy_fallback() {
+    struct ClearFocusAndSilentBarExitPolicy {
+        inner: FullscreenPolicy,
+    }
+    impl WindowPolicy for ClearFocusAndSilentBarExitPolicy {
+        fn handle(&mut self, event: PolicyEvent, out: &mut Vec<PolicyDecision>) {
+            let start = out.len();
+            self.inner.handle(event, out);
+            match event {
+                PolicyEvent::ShellActivateView {
+                    view: PolicyViewId(2),
+                } => {
+                    for d in &mut out[start..] {
+                        if matches!(d, PolicyDecision::SetFocus { view: Some(_) }) {
+                            *d = PolicyDecision::SetFocus { view: None };
+                        }
+                    }
+                }
+                PolicyEvent::FocusHolderLost {
+                    previous: PolicyViewId(4),
+                } => {
+                    out.truncate(start);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let (mut core, _app1, _app2, shell) =
+        shell_overlay_and_bar_setup_with_policy(ClearFocusAndSilentBarExitPolicy {
+            inner: FullscreenPolicy::new(800, 480).with_trusted_reserved_height(24),
+        });
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(1)));
+
+    // Focusing the status bar (view 4) from app1 (view 1) records pre_shell_focus = Some(1).
+    assert_eq!(
+        focus_shell_view(&mut core, shell, 4),
+        Some(Event::Reply {
+            status: ReplyStatus::Ok,
+            detail: 0,
+        })
+    );
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(4)));
+
+    // Activating app2 (view 2) raises view 2 to the top of Layer::Application and emits
+    // PolicyDecision::SetFocus { view: None }, which must clear both focus holder and
+    // pre_shell_focus.
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(4),
+        Request::Shell(ShellRequest::ActivateView {
+            queued_before: 0,
+            view_id: 2,
+        }),
+        0,
+        0,
+    );
+    assert_eq!(core.focus_holder(), None);
+
+    // Refocus the status bar while no view holds focus (so pre_shell_focus is not overwritten),
+    // then destroy the bar with policy emitting no SetFocus. Server fallback must pick the top
+    // of the Application stacking order (view 2), never a stale pre_shell_focus (view 1).
+    assert_eq!(
+        focus_shell_view(&mut core, shell, 4),
+        Some(Event::Reply {
+            status: ReplyStatus::Ok,
+            detail: 0,
+        })
+    );
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(4)));
+
+    send_queued(
+        &mut core,
+        shell,
+        oid(8),
+        Request::Shell(ShellRequest::DestroySurface),
+    );
+    assert_eq!(
+        core.focus_holder(),
+        Some(kosmo_focus::ViewKey::new(2)),
+        "clearing focus via PolicyDecision::SetFocus(None) must clear stale pre_shell_focus"
+    );
+}

@@ -4,8 +4,9 @@ use std::collections::VecDeque;
 use std::marker::PhantomData;
 
 use kosmo_sdk::kosmo_controls::{
-    Button, Dialog, Flex, Grid, GroupBox, Label, ListItem, Menu, MenuRow, ProgressIndicator,
-    ScrollStep, ScrollView, Separator, Stack, Submenu,
+    Button, CommandPalette, Dialog, Flex, Grid, GroupBox, Label, ListItem, Menu, MenuRow,
+    PaletteList, PaletteOption, ProgressIndicator, ScrollStep, ScrollView, Separator, Stack,
+    Submenu, TextEdit, TextInput,
 };
 use kosmo_sdk::kosmo_jobs::{JobBackend, JobId, Limits, SessionId, Submission, Terminal};
 use kosmo_sdk::kosmo_math_controls::{Edit, Formula, ResultView};
@@ -14,13 +15,14 @@ use kosmo_sdk::kosmo_math_model::display::{Content, DisplayItem};
 use kosmo_sdk::kosmo_scratchpad::{Pending, Scratchpad};
 use kosmo_sdk::kosmo_types::{Fx, MonoTime};
 use kosmo_sdk::kosmo_ui::{
-    self, App, Appearance, Axis, Binding, CANCEL_JOB, CYCLE_FONT_TIER, Catalog, Command, CommandId,
-    CommandPaletteModel, CommandState, ContrastMode, DIALOG_ACTIVATE, DISMISS_OVERLAY,
-    EVALUATE_SELECTION, EffectiveGen, Key, KeyMapProfile, Locale, MENU_ACTIVATE,
-    MENU_CLOSE_SUBMENU, MENU_NEXT, MENU_OPEN_SUBMENU, MENU_PREV, MenuExecError, MenuItem,
-    MenuModel, MenuNavOutcome, MenuTarget, MessageId, OPEN_CONTEXT_MENU, OpenMenu, Out, REDO,
-    ResultSlot, SCROLL_DOWN, SCROLL_PAGE_DOWN, SCROLL_PAGE_UP, SCROLL_UP, Space, SurfaceId,
-    TOGGLE_HIGH_CONTRAST, Tagged, UNDO, View,
+    self, App, Appearance, Axis, Binding, CANCEL_JOB, CYCLE_FONT_TIER, Catalog, ColorToken,
+    Command, CommandId, CommandPaletteModel, CommandState, ContrastMode, DIALOG_ACTIVATE,
+    DISMISS_OVERLAY, EVALUATE_SELECTION, EffectiveGen, FontSize, Key, KeyMapProfile, Locale,
+    MENU_ACTIVATE, MENU_CLOSE_SUBMENU, MENU_NEXT, MENU_OPEN_SUBMENU, MENU_PREV, MenuExecError,
+    MenuItem, MenuModel, MenuNavOutcome, MenuTarget, MessageId, OPEN_COMMAND_PALETTE,
+    OPEN_CONTEXT_MENU, OpenMenu, OpenPalette, Out, PaletteNavOutcome, REDO, ResultSlot,
+    SCROLL_DOWN, SCROLL_PAGE_DOWN, SCROLL_PAGE_UP, SCROLL_UP, Space, SurfaceId,
+    TOGGLE_HIGH_CONTRAST, Tagged, TextModel, Tokens, UNDO, View,
 };
 
 use crate::entry::{shown_entries, shown_item};
@@ -121,6 +123,10 @@ pub enum Action {
     ToggleHighContrast,
     /// Advance the font-size scaling tier by one step.
     CycleFontTier,
+    /// Open the calculator's command palette on a popup surface.
+    OpenCommandPalette,
+    /// An editing operation applied to the active command palette query input.
+    PaletteQueryEdit(TextEdit),
 }
 
 /// Active interactive context menu bound to a popup surface.
@@ -149,6 +155,43 @@ impl ActiveMenu {
     }
 
     /// Current popup viewport height in logical pixels used to scroll long menus.
+    pub const fn viewport_height(&self) -> u32 {
+        self.viewport_height
+    }
+}
+
+/// Active interactive command palette bound to a popup surface.
+#[derive(Clone, Debug)]
+pub struct ActivePalette {
+    surface: SurfaceId,
+    open: OpenPalette,
+    query: TextModel,
+    profile: KeyMapProfile,
+    viewport_height: u32,
+}
+
+impl ActivePalette {
+    /// Popup surface rendering this command palette.
+    pub const fn surface(&self) -> SurfaceId {
+        self.surface
+    }
+
+    /// Underlying [`OpenPalette`] session state.
+    pub const fn open(&self) -> &OpenPalette {
+        &self.open
+    }
+
+    /// Underlying single-line query [`TextModel`].
+    pub const fn query(&self) -> &TextModel {
+        &self.query
+    }
+
+    /// Key-map profile used to build shortcuts for this palette.
+    pub const fn profile(&self) -> KeyMapProfile {
+        self.profile
+    }
+
+    /// Current popup viewport height in logical pixels used to scroll long lists.
     pub const fn viewport_height(&self) -> u32 {
         self.viewport_height
     }
@@ -242,6 +285,16 @@ pub struct Calculator<B> {
     last_menu_error: Option<MenuExecError>,
     /// Most recent command executed through the interactive context menu.
     last_menu_command: Option<CommandId>,
+    /// Active interactive command palette mounted on a popup surface, if any.
+    active_palette: Option<ActivePalette>,
+    /// Set when `OPEN_COMMAND_PALETTE` is triggered so the host driver opens a popup surface.
+    palette_open_requested: bool,
+    /// Popup surface awaiting teardown after palette execution, dismissal, or invalidation.
+    palette_close_request: Option<SurfaceId>,
+    /// Most recent command palette execution error.
+    last_palette_error: Option<MenuExecError>,
+    /// Most recent command executed through the interactive command palette.
+    last_palette_command: Option<CommandId>,
     /// Active modal application dialog mounted on a dialog surface, if any.
     active_dialog: Option<ActiveDialog>,
     /// Set when `CLEAR_LINE` requests opening the modal Clear Input dialog.
@@ -278,6 +331,11 @@ impl<B: JobBackend> Calculator<B> {
             menu_close_request: None,
             last_menu_error: None,
             last_menu_command: None,
+            active_palette: None,
+            palette_open_requested: false,
+            palette_close_request: None,
+            last_palette_error: None,
+            last_palette_command: None,
             active_dialog: None,
             dialog_open_requested: false,
             dialog_close_request: None,
@@ -325,13 +383,18 @@ impl<B: JobBackend> Calculator<B> {
         std::mem::take(&mut self.menu_open_requested)
     }
 
+    /// Takes any pending request to open the command palette popup surface.
+    pub fn take_palette_open_request(&mut self) -> bool {
+        std::mem::take(&mut self.palette_open_requested)
+    }
+
     /// Takes any pending request to open the modal Clear Input dialog surface.
     pub fn take_dialog_open_request(&mut self) -> bool {
         std::mem::take(&mut self.dialog_open_requested)
     }
 
-    /// Clears active popup or dialog state when `lost` was invalidated by
-    /// `PlatformEvent::SurfaceLost` (without queueing a teardown RPC for the
+    /// Clears active popup, palette, or dialog state when `lost` was invalidated
+    /// by `PlatformEvent::SurfaceLost` (without queueing a teardown RPC for the
     /// already-lost surface). Returns `true` if any auxiliary state was cleared.
     pub fn clear_lost_surface(&mut self, lost: SurfaceId) -> bool {
         let mut cleared = false;
@@ -340,6 +403,18 @@ impl<B: JobBackend> Calculator<B> {
             self.menu_open_requested = false;
             if self.menu_close_request == Some(lost) {
                 self.menu_close_request = None;
+            }
+            cleared = true;
+        }
+        if self
+            .active_palette
+            .as_ref()
+            .is_some_and(|p| p.surface == lost)
+        {
+            self.active_palette = None;
+            self.palette_open_requested = false;
+            if self.palette_close_request == Some(lost) {
+                self.palette_close_request = None;
             }
             cleared = true;
         }
@@ -358,20 +433,30 @@ impl<B: JobBackend> Calculator<B> {
         cleared
     }
 
-    /// Clears all auxiliary menu and dialog state when the main surface itself
-    /// is lost across a display-server restart.
+    /// Clears all auxiliary menu, palette, and dialog state when the main
+    /// surface itself is lost across a display-server restart.
     pub fn clear_all_aux_on_main_lost(&mut self) {
         self.active_menu = None;
         self.menu_open_requested = false;
         self.menu_close_request = None;
+        self.active_palette = None;
+        self.palette_open_requested = false;
+        self.palette_close_request = None;
         self.active_dialog = None;
         self.dialog_open_requested = false;
         self.dialog_close_request = None;
     }
 
-    /// Popup surface currently awaiting teardown, without consuming the request.
+    /// Popup surface currently awaiting teardown for a context menu, without
+    /// consuming the request.
     pub const fn pending_menu_close_request(&self) -> Option<SurfaceId> {
         self.menu_close_request
+    }
+
+    /// Popup surface currently awaiting teardown for a command palette, without
+    /// consuming the request.
+    pub const fn pending_palette_close_request(&self) -> Option<SurfaceId> {
+        self.palette_close_request
     }
 
     /// Dialog surface currently awaiting teardown, without consuming the request.
@@ -382,6 +467,12 @@ impl<B: JobBackend> Calculator<B> {
     /// Takes any popup surface awaiting teardown after menu close or invalidation.
     pub fn take_menu_close_request(&mut self) -> Option<SurfaceId> {
         self.menu_close_request.take()
+    }
+
+    /// Takes any popup surface awaiting teardown after command palette close or
+    /// invalidation.
+    pub fn take_palette_close_request(&mut self) -> Option<SurfaceId> {
+        self.palette_close_request.take()
     }
 
     /// Takes any dialog surface awaiting teardown after confirmation or cancellation.
@@ -402,6 +493,20 @@ impl<B: JobBackend> Calculator<B> {
         false
     }
 
+    /// Updates the popup viewport height in logical pixels used to keep the
+    /// highlighted command palette option scrolled into view. Returns `true`
+    /// if changed.
+    pub fn set_palette_viewport_height(&mut self, height: u32) -> bool {
+        let clamped = height.max(1);
+        if let Some(palette) = self.active_palette.as_mut()
+            && palette.viewport_height != clamped
+        {
+            palette.viewport_height = clamped;
+            return true;
+        }
+        false
+    }
+
     /// Currently open interactive context menu, if any.
     pub const fn active_menu(&self) -> Option<&ActiveMenu> {
         self.active_menu.as_ref()
@@ -417,6 +522,21 @@ impl<B: JobBackend> Calculator<B> {
         self.last_menu_command
     }
 
+    /// Currently open interactive command palette, if any.
+    pub const fn active_palette(&self) -> Option<&ActivePalette> {
+        self.active_palette.as_ref()
+    }
+
+    /// Most recent command palette execution error observed by the calculator.
+    pub const fn last_palette_error(&self) -> Option<MenuExecError> {
+        self.last_palette_error
+    }
+
+    /// Most recent command executed through the interactive command palette.
+    pub const fn last_palette_command(&self) -> Option<CommandId> {
+        self.last_palette_command
+    }
+
     /// Currently open modal application dialog, if any.
     pub const fn active_dialog(&self) -> Option<&ActiveDialog> {
         self.active_dialog.as_ref()
@@ -428,10 +548,12 @@ impl<B: JobBackend> Calculator<B> {
     }
 
     /// Updates the observed main-surface focus generation and immediately
-    /// closes any open context menu whose captured [`MenuTarget`] is now stale.
-    /// Returns `true` when an open menu was closed by focus invalidation.
+    /// closes any open context menu or command palette whose captured
+    /// [`MenuTarget`] is now stale. Returns `true` when any open overlay was
+    /// closed by focus invalidation.
     pub fn sync_focus(&mut self, surface: SurfaceId, effective_gen: EffectiveGen) -> bool {
         self.observed_focus = Some((surface, effective_gen));
+        let mut invalidated = false;
         if let Some(menu) = self.active_menu.as_mut() {
             let target = menu.open.target();
             if menu.open.sync_focus(surface, effective_gen) {
@@ -444,10 +566,85 @@ impl<B: JobBackend> Calculator<B> {
                     actual_surface: surface,
                     actual_gen: effective_gen,
                 });
-                return true;
+                invalidated = true;
             }
         }
-        false
+        if let Some(palette) = self.active_palette.as_mut() {
+            let target = palette.open.target();
+            if palette.open.sync_focus(surface, effective_gen) {
+                let closed_surface = palette.surface;
+                self.active_palette = None;
+                self.palette_close_request = Some(closed_surface);
+                self.last_palette_error = Some(MenuExecError::StaleFocusGen {
+                    expected_surface: target.surface,
+                    expected_gen: target.effective_gen,
+                    actual_surface: surface,
+                    actual_gen: effective_gen,
+                });
+                invalidated = true;
+            }
+        }
+        invalidated
+    }
+
+    /// Attaches a live command palette to `popup_surface`, capturing `target`
+    /// and building its [`Self::palette_model`] for `profile`.
+    pub fn attach_command_palette(
+        &mut self,
+        popup_surface: SurfaceId,
+        target: MenuTarget,
+        profile: KeyMapProfile,
+    ) {
+        self.observed_focus = Some((target.surface, target.effective_gen));
+        self.last_palette_error = None;
+        let open = OpenPalette::open(self.palette_model(profile), target);
+        self.active_palette = Some(ActivePalette {
+            surface: popup_surface,
+            open,
+            query: TextModel::new(),
+            profile,
+            viewport_height: crate::DEFAULT_PALETTE_SIZE.1,
+        });
+    }
+
+    /// Closes any active command palette (for example after `SurfaceClosed` /
+    /// server `PopupDismissed`) without executing a command.
+    pub fn close_command_palette(&mut self) {
+        if let Some(palette) = self.active_palette.take() {
+            self.palette_close_request = Some(palette.surface);
+        }
+    }
+
+    /// Attempts to execute the currently highlighted command palette option
+    /// against `(current_surface, current_gen)` directly, returning any
+    /// [`MenuExecError`] (such as `StaleFocusGen` or `Disabled`).
+    pub fn try_execute_palette_at(
+        &mut self,
+        current_surface: SurfaceId,
+        current_gen: EffectiveGen,
+    ) -> Result<CommandId, MenuExecError> {
+        let Some(palette) = self.active_palette.as_mut() else {
+            return Err(MenuExecError::NotExecutable);
+        };
+        match palette.open.execute_selected(current_surface, current_gen) {
+            Ok((cmd_id, _target)) => {
+                let surface = palette.surface;
+                self.active_palette = None;
+                self.palette_close_request = Some(surface);
+                self.last_palette_error = None;
+                self.last_palette_command = Some(cmd_id);
+                Ok(cmd_id)
+            }
+            Err(err) => {
+                self.last_palette_error = Some(err);
+                if matches!(err, MenuExecError::StaleFocusGen { .. }) {
+                    let surface = palette.surface;
+                    self.active_palette = None;
+                    self.palette_close_request = Some(surface);
+                }
+                Err(err)
+            }
+        }
     }
 
     /// Attaches a live context menu to `popup_surface`, capturing `target` and
@@ -979,18 +1176,44 @@ impl<B: JobBackend> App for Calculator<B> {
                 self.push_history_scroll_step(ScrollStep::PageDown);
             }
             kosmo_ui::Message::Own(Action::OpenContextMenu) => {
-                if !self.has_running_job() && self.active_menu.is_none() {
+                if !self.has_running_job()
+                    && self.active_menu.is_none()
+                    && self.active_palette.is_none()
+                    && self.active_dialog.is_none()
+                {
                     self.menu_open_requested = true;
                 }
             }
+            kosmo_ui::Message::Own(Action::OpenCommandPalette) => {
+                if self.active_palette.is_none()
+                    && self.active_menu.is_none()
+                    && self.active_dialog.is_none()
+                {
+                    self.palette_open_requested = true;
+                }
+            }
+            kosmo_ui::Message::Own(Action::PaletteQueryEdit(edit)) => {
+                if let Some(palette) = self.active_palette.as_mut() {
+                    if edit.apply(&mut palette.query, time) {
+                        palette.open.set_query(palette.query.text());
+                    }
+                    self.last_palette_error = None;
+                }
+            }
             kosmo_ui::Message::Own(Action::MenuPrev) => {
-                if let Some(menu) = self.active_menu.as_mut() {
+                if let Some(palette) = self.active_palette.as_mut() {
+                    let _ = palette.open.handle_nav(MENU_PREV);
+                    self.last_palette_error = None;
+                } else if let Some(menu) = self.active_menu.as_mut() {
                     let _ = menu.open.handle_nav(MENU_PREV);
                     self.last_menu_error = None;
                 }
             }
             kosmo_ui::Message::Own(Action::MenuNext) => {
-                if let Some(menu) = self.active_menu.as_mut() {
+                if let Some(palette) = self.active_palette.as_mut() {
+                    let _ = palette.open.handle_nav(MENU_NEXT);
+                    self.last_palette_error = None;
+                } else if let Some(menu) = self.active_menu.as_mut() {
                     let _ = menu.open.handle_nav(MENU_NEXT);
                     self.last_menu_error = None;
                 }
@@ -1008,23 +1231,49 @@ impl<B: JobBackend> App for Calculator<B> {
                 }
             }
             kosmo_ui::Message::Own(Action::MenuActivate) => {
-                let outcome = self
-                    .active_menu
-                    .as_mut()
-                    .map(|menu| menu.open.handle_nav(MENU_ACTIVATE));
-                if let Some(MenuNavOutcome::Activate(_)) = outcome {
-                    let target = self.active_menu.as_ref().map(|m| m.open.target());
-                    if let Some((obs_surface, obs_gen)) = self
-                        .observed_focus
-                        .or_else(|| target.map(|t| (t.surface, t.effective_gen)))
-                        && let Ok(cmd_id) = self.try_execute_menu_at(obs_surface, obs_gen)
-                    {
-                        self.dispatch_menu_command(cmd_id, time, out);
+                if self.active_palette.is_some() {
+                    let outcome = self
+                        .active_palette
+                        .as_mut()
+                        .map(|palette| palette.open.handle_nav(MENU_ACTIVATE));
+                    if let Some(PaletteNavOutcome::Activate(_)) = outcome {
+                        let target = self.active_palette.as_ref().map(|p| p.open.target());
+                        if let Some((obs_surface, obs_gen)) = self
+                            .observed_focus
+                            .or_else(|| target.map(|t| (t.surface, t.effective_gen)))
+                            && let Ok(cmd_id) = self.try_execute_palette_at(obs_surface, obs_gen)
+                        {
+                            self.dispatch_menu_command(cmd_id, time, out);
+                        }
+                    }
+                } else {
+                    let outcome = self
+                        .active_menu
+                        .as_mut()
+                        .map(|menu| menu.open.handle_nav(MENU_ACTIVATE));
+                    if let Some(MenuNavOutcome::Activate(_)) = outcome {
+                        let target = self.active_menu.as_ref().map(|m| m.open.target());
+                        if let Some((obs_surface, obs_gen)) = self
+                            .observed_focus
+                            .or_else(|| target.map(|t| (t.surface, t.effective_gen)))
+                            && let Ok(cmd_id) = self.try_execute_menu_at(obs_surface, obs_gen)
+                        {
+                            self.dispatch_menu_command(cmd_id, time, out);
+                        }
                     }
                 }
             }
             kosmo_ui::Message::Own(Action::DismissOverlay) => {
-                if let Some(menu) = self.active_menu.as_mut() {
+                if let Some(palette) = self.active_palette.as_mut() {
+                    if matches!(
+                        palette.open.handle_nav(DISMISS_OVERLAY),
+                        PaletteNavOutcome::Dismissed(_)
+                    ) {
+                        let surface = palette.surface;
+                        self.active_palette = None;
+                        self.palette_close_request = Some(surface);
+                    }
+                } else if let Some(menu) = self.active_menu.as_mut() {
                     if matches!(
                         menu.open.handle_nav(DISMISS_OVERLAY),
                         MenuNavOutcome::Dismissed
@@ -1127,6 +1376,11 @@ impl<B: JobBackend> App for Calculator<B> {
     }
 
     fn surface_view(&self, surface: SurfaceId) -> Option<View<Part>> {
+        if let Some(palette) = self.active_palette.as_ref()
+            && palette.surface == surface
+        {
+            return Some(build_palette_view(palette, self.appearance, self.locale));
+        }
         if let Some(menu) = self.active_menu.as_ref()
             && menu.surface == surface
         {
@@ -1156,6 +1410,7 @@ impl<B: JobBackend> App for Calculator<B> {
             SCROLL_PAGE_UP => Some(Action::ScrollHistoryPageUp),
             SCROLL_PAGE_DOWN => Some(Action::ScrollHistoryPageDown),
             OPEN_CONTEXT_MENU => Some(Action::OpenContextMenu),
+            OPEN_COMMAND_PALETTE => Some(Action::OpenCommandPalette),
             MENU_PREV => Some(Action::MenuPrev),
             MENU_NEXT => Some(Action::MenuNext),
             MENU_OPEN_SUBMENU => Some(Action::MenuOpenSubmenu),
@@ -1348,6 +1603,102 @@ fn build_menu_view(menu: &ActiveMenu) -> View<Part> {
         .region();
     }
     root_scroll.region()
+}
+
+fn palette_option_part(key: u64, option: PaletteOption) -> View<Part> {
+    let title = option.title_label();
+    let shortcut = option.shortcut_label();
+    let inner = match shortcut {
+        Some(sc) => View::new(
+            Key::new(0),
+            Part::Flex(Flex::row().weights([1, 0]).spacing(Space::M)),
+        )
+        .child(View::new(Key::new(0), Part::Label(title)))
+        .child(View::new(Key::new(1), Part::Label(sc))),
+        None => View::new(Key::new(0), Part::Flex(Flex::row().weights([1])))
+            .child(View::new(Key::new(0), Part::Label(title))),
+    };
+    View::new(Key::new(key), Part::PaletteOption(option)).child(inner)
+}
+
+fn palette_scroll_offset(open: &OpenPalette, appearance: Appearance, viewport_h: u32) -> Fx {
+    let Some(sel) = open.selected_index() else {
+        return Fx::ZERO;
+    };
+    let tokens = Tokens::for_appearance(appearance);
+    let unit = Fx::from_pixels(1).map_or(64, Fx::units).max(1);
+    let to_px = |fx: Fx| fx.units().saturating_add(unit - 1) / unit;
+    let pad_s = to_px(tokens.space(Space::S));
+    let gap_xs = to_px(tokens.space(Space::Xs));
+    let small_h = tokens.line_height(FontSize::Small).map_or(16, to_px);
+    let body_h = tokens.line_height(FontSize::Body).map_or(20, to_px);
+    let header_px = pad_s
+        .saturating_add(small_h)
+        .saturating_add(gap_xs)
+        .saturating_add(body_h)
+        .saturating_add(pad_s.saturating_mul(2))
+        .saturating_add(gap_xs);
+    let row_stride = body_h.saturating_add(gap_xs.saturating_mul(3)).max(24);
+    let sel_i32 = i32::try_from(sel).unwrap_or(0);
+    let row_bottom = header_px
+        .saturating_add(sel_i32.saturating_add(1).saturating_mul(row_stride))
+        .saturating_add(pad_s);
+    let vp_i32 = i32::try_from(viewport_h).unwrap_or(i32::MAX);
+    let offset_px = row_bottom.saturating_sub(vp_i32).max(0);
+    Fx::from_pixels(offset_px).unwrap_or(Fx::ZERO)
+}
+
+fn build_palette_view(
+    palette: &ActivePalette,
+    appearance: Appearance,
+    locale: Locale,
+) -> View<Part> {
+    let open = &palette.open;
+    let selected = open.selected_index();
+    let (placeholder, empty_text) = match Catalog::builtin(locale) {
+        Ok(cat) => (
+            cat.format(MessageId::PaletteQueryPlaceholder, &[])
+                .unwrap_or_else(|_| "Type a command...".to_owned()),
+            cat.format(MessageId::PaletteNoMatches, &[])
+                .unwrap_or_else(|_| "No matching commands".to_owned()),
+        ),
+        Err(_) => (
+            "Type a command...".to_owned(),
+            "No matching commands".to_owned(),
+        ),
+    };
+    let query_input = TextInput::from_model("Command query", &palette.query)
+        .placeholder(placeholder)
+        .focused(true);
+    let mut list = View::new(
+        Key::new(1),
+        Part::PaletteList(PaletteList::new("Matching commands")),
+    );
+    if open.matches().is_empty() {
+        list.push(View::new(
+            Key::new(0),
+            Part::Label(Label::new(empty_text).color(ColorToken::TextSecondary)),
+        ));
+    } else {
+        for (idx, matched) in open.matches().iter().enumerate() {
+            let opt = PaletteOption::from_command_state(&matched.state)
+                .highlighted(selected == Some(idx));
+            list.push(palette_option_part(idx as u64, opt));
+        }
+    }
+    let dialog = View::new(
+        Key::new(0),
+        Part::CommandPalette(CommandPalette::new(open.model().title())),
+    )
+    .child(View::new(Key::new(0), Part::PaletteQuery(query_input)).focused())
+    .child(list);
+    let scroll_y = palette_scroll_offset(open, appearance, palette.viewport_height);
+    View::new(
+        Key::new(0),
+        Part::MenuScroll(ScrollView::new(Axis::Y, "Command palette scroll").request(scroll_y)),
+    )
+    .child(dialog)
+    .region()
 }
 
 fn build_dialog_view(dlg: &ActiveDialog) -> View<Part> {

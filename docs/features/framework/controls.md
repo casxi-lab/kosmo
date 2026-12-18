@@ -579,6 +579,21 @@ clock.
     `SCROLL_PAGE_UP`/`SCROLL_PAGE_DOWN` with non-accumulating clamped offsets
     and viewport-derived page steps) pass deterministically. Tests:
     `kosmo-controls` `tests/menus_dialogs.rs` and `tests/round.rs`.
+23. `TextInput`, `TextEdit`, `TextInputMetrics`, `CommandPalette`,
+    `PaletteList`, and `PaletteOption` paint strictly through design tokens
+    (zero raw color/size literals, zero direct `TOKENS` reads), emit
+    `kosmo-controls::text_input` and `kosmo-controls::command_palette` call
+    probes when `call-probes` is enabled, expose AccessKit `Role::TextInput`
+    paired with a deterministic synthetic child `Role::TextRun` (`NodeId` bit
+    63, grapheme cluster byte lengths and `text_selection`), `Role::Dialog`
+    (modal), `Role::ListBox`, and `Role::ListBoxOption` (`selected`,
+    `disabled`, `toggled`, `keyboard_shortcut`), blink the caret at
+    `CARET_BLINK_PERIOD_NS = 500 ms` through `TimerTable` + `FrameClock` with
+    zero frames after `FocusOut`, and match 8 additional layout/pixel goldens
+    (`kosmo-controls` 40 goldens, repository total 123). Tests:
+    `kosmo-controls` `tests/golden.rs`, `framework/controls/tests/text_input.rs`,
+    `framework/controls/tests/command_palette.rs`, and
+    `framework/ui/tests/frame_clock.rs`.
 
 The examples of the documentation of both crates, and of `ResultView`,
 `Formula`, `Edit` and `DisplayItem::render_within`, are tests too, which

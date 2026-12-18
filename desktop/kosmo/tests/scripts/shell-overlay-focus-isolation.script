@@ -1,0 +1,15 @@
+# While Shell CommandPalette holds server focus, CalcClient CreatePopup is rejected and background TaskModal dialog does not steal focus; closing palette restores focus to the pending TaskModal dialog.
+output 480x200 xrgb8888 trusted_bar=24
+connect_shell bar_y=24
+launch_calc calc-1
+type calc-1 1+2
+checkpoint baseline_calc_focused
+shell_open_palette 40 0 360x160
+checkpoint shell_palette_focused
+calc_socket_create_popup_expect_rejected calc-1
+calc_socket_create_task_modal calc-1
+checkpoint during_overlay_isolation
+key esc
+checkpoint restored_to_task_modal
+key enter
+checkpoint after_modal_confirmed

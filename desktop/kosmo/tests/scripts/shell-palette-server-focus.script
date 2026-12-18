@@ -1,0 +1,17 @@
+# Shell CommandPalette acquires server focus via FocusView, receives server-routed query keys, launches About system dialog with server focus, and returns focus on Esc.
+output 480x200 xrgb8888 trusted_bar=24
+connect_shell bar_y=24
+launch_calc calc-1
+type calc-1 1+2
+checkpoint baseline_calc_focused
+shell_open_palette 40 0 360x160
+checkpoint shell_palette_focused
+key a
+key b
+key o
+checkpoint shell_palette_typed_abo
+key enter
+checkpoint about_dialog_server_focused
+key esc
+type calc-1 +9
+checkpoint returned_to_calc

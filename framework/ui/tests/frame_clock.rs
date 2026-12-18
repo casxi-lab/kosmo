@@ -329,3 +329,558 @@ fn integer_boundary_and_zero_config_edge_cases() {
     assert!(clock.begin_frame_request(s_sat));
     assert_eq!(clock.next_deadline(), None);
 }
+
+// Integration tests for `Context::request_frame` and `Control::timer`
+// frame-clock pacing, idle zero-frame behavior, and focus-out quiescence.
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration test helpers fail the test on invalid fixtures"
+)]
+mod frame_request_blink {
+    use std::collections::{BTreeMap, VecDeque};
+
+    use kosmo_platform::accesskit::TreeUpdate;
+    use kosmo_platform::{
+        AccessibilitySink, Capabilities, ClipboardData, ClipboardPort, ClipboardSnapshot, Clock,
+        EventSource, FrameHint, PixelBufferMut, PixelSize, Platform, PlatformCaps, PlatformError,
+        PlatformEvent, PresentationOutcome, Presenter, ResourceId, ResourceProvider, SurfaceId,
+        SurfacePort, SurfaceRequest, WaitEnd,
+    };
+    use kosmo_text::{MONO_FILE, SANS_FILE};
+    use kosmo_types::{
+        BufferDesc, DamageRect, Epoch, FocusGen, Fx, MonoTime, PixelFormat, Point, Rect, Size,
+    };
+    use kosmo_ui::{
+        App, ColorToken, Context, Control, DrawContext, JobPort, Key, Kind, Message, Node, Out,
+        Shell, Stamp, TimerLabel, View,
+    };
+
+    const SANS_BYTES: &[u8] =
+        include_bytes!("../../text/assets/fonts/firasans/FiraSans-Regular.ttf");
+    const MONO_BYTES: &[u8] =
+        include_bytes!("../../text/assets/fonts/firamono/FiraMono-Regular.ttf");
+
+    const SURFACE: SurfaceId = SurfaceId::new(1);
+    const BLINK_PERIOD_NS: u64 = 500_000_000;
+    const FRAME_INTERVAL_NS: u64 = 16_666_667;
+    const BLINK_TIMER: TimerLabel = TimerLabel::new(1);
+
+    #[derive(Default)]
+    struct NoopPort;
+
+    impl JobPort for NoopPort {
+        type Request = ();
+        type Submission = u64;
+        type Rejection = ();
+        type CancelAnswer = ();
+        type Report = ();
+
+        fn submit(&mut self, _: ()) -> Result<u64, ()> {
+            Ok(0)
+        }
+
+        fn cancel(&mut self, _: &u64) {}
+
+        fn take_reports(&mut self, _: &mut Vec<()>) -> usize {
+            0
+        }
+    }
+
+    #[derive(Default)]
+    struct BlinkState {
+        focused: bool,
+        caret_visible: bool,
+        toggles: u32,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    struct BlinkControl;
+
+    impl Control<BlinkApp> for BlinkControl {
+        type State = BlinkState;
+
+        fn kind(&self) -> Kind {
+            Kind::new("blink-control")
+        }
+
+        fn focus(&self, holds: bool, cx: &mut Context<'_, BlinkApp, BlinkState>) {
+            if holds {
+                let state = cx.state_mut();
+                state.focused = true;
+                state.caret_visible = true;
+                cx.timer(cx.time().saturating_add_nanos(BLINK_PERIOD_NS), BLINK_TIMER);
+            } else {
+                let state = cx.state_mut();
+                state.focused = false;
+                state.caret_visible = false;
+            }
+        }
+
+        fn timer(&self, label: TimerLabel, cx: &mut Context<'_, BlinkApp, BlinkState>) {
+            if label != BLINK_TIMER || !cx.state().focused {
+                return;
+            }
+            let state = cx.state_mut();
+            state.caret_visible = !state.caret_visible;
+            state.toggles = state.toggles.saturating_add(1);
+            cx.timer(cx.time().saturating_add_nanos(BLINK_PERIOD_NS), BLINK_TIMER);
+            cx.request_frame();
+        }
+
+        fn layout(&self, _: &BlinkState) -> Node<'_> {
+            let w = Fx::from_pixels(16).unwrap();
+            let h = Fx::from_pixels(8).unwrap();
+            Node::Fixed(Size::new(w, h).unwrap())
+        }
+
+        fn draw(&self, cx: &mut DrawContext<'_, BlinkState>) {
+            let rect = Rect::new(Point::new(Fx::ZERO, Fx::ZERO), cx.size());
+            let color = if cx.state().caret_visible {
+                ColorToken::Accent
+            } else {
+                ColorToken::Background
+            };
+            cx.fill_rect(rect, color);
+        }
+    }
+
+    #[derive(Default)]
+    struct BlinkApp;
+
+    impl App for BlinkApp {
+        type Message = ();
+        type Control = BlinkControl;
+        type Port = NoopPort;
+
+        fn update(&mut self, _: Message<Self>, _: &mut Out<Self>) {}
+
+        fn view(&self) -> View<BlinkControl> {
+            View::new(Key::new(1), BlinkControl).region().focused()
+        }
+    }
+
+    struct FakePlatform {
+        clock: MonoTime,
+        events: VecDeque<PlatformEvent>,
+        resources: BTreeMap<ResourceId, Vec<u8>>,
+        desc: BufferDesc,
+        buffer: Vec<u8>,
+        in_flight: bool,
+        unpaced: bool,
+        commit_seq: u64,
+        frame_requests: u64,
+        presented_frames: Vec<Vec<u8>>,
+    }
+
+    impl FakePlatform {
+        fn new(width: u32, height: u32) -> Self {
+            let format = PixelFormat::Rgba8Premul;
+            let desc =
+                BufferDesc::new(width, height, width * format.bytes_per_pixel(), format).unwrap();
+            let resources = BTreeMap::from([
+                (ResourceId::new(SANS_FILE), SANS_BYTES.to_vec()),
+                (ResourceId::new(MONO_FILE), MONO_BYTES.to_vec()),
+            ]);
+            Self {
+                clock: MonoTime::ZERO,
+                events: VecDeque::new(),
+                resources,
+                desc,
+                buffer: vec![0; desc.byte_len() as usize],
+                in_flight: false,
+                unpaced: false,
+                commit_seq: 0,
+                frame_requests: 0,
+                presented_frames: Vec::new(),
+            }
+        }
+
+        fn push(&mut self, event: PlatformEvent) {
+            self.events.push_back(event);
+        }
+
+        fn advance_to(&mut self, time: MonoTime) {
+            assert!(time >= self.clock);
+            self.clock = time;
+        }
+
+        fn present_count(&self) -> usize {
+            self.presented_frames.len()
+        }
+    }
+
+    impl EventSource for FakePlatform {
+        fn wait(
+            &mut self,
+            deadline: Option<MonoTime>,
+            out: &mut Vec<PlatformEvent>,
+        ) -> Result<WaitEnd, PlatformError> {
+            if !self.events.is_empty() {
+                out.extend(self.events.drain(..));
+                return Ok(WaitEnd::Events);
+            }
+            if deadline.is_some_and(|d| d <= self.clock) {
+                Ok(WaitEnd::Deadline)
+            } else {
+                Ok(WaitEnd::Idle)
+            }
+        }
+    }
+
+    impl Clock for FakePlatform {
+        fn now(&self) -> MonoTime {
+            self.clock
+        }
+    }
+
+    impl SurfacePort for FakePlatform {
+        fn create_surface(&mut self, _: SurfaceRequest) -> Result<SurfaceId, PlatformError> {
+            Ok(SURFACE)
+        }
+
+        fn destroy_surface(&mut self, _: SurfaceId) -> Result<(), PlatformError> {
+            Ok(())
+        }
+    }
+
+    impl Presenter for FakePlatform {
+        fn buffer(&mut self, _: SurfaceId) -> Result<PixelBufferMut<'_>, PlatformError> {
+            if self.in_flight {
+                return Err(PlatformError::Busy);
+            }
+            Ok(PixelBufferMut {
+                desc: self.desc,
+                bytes: &mut self.buffer,
+            })
+        }
+
+        fn present(&mut self, s: SurfaceId, _: &[DamageRect]) -> Result<(), PlatformError> {
+            if self.in_flight {
+                return Err(PlatformError::Busy);
+            }
+            self.in_flight = true;
+            self.commit_seq = self.commit_seq.saturating_add(1);
+            self.presented_frames.push(self.buffer.clone());
+            self.in_flight = false;
+            self.events
+                .push_back(PlatformEvent::Released { surface: s });
+            self.events.push_back(PlatformEvent::PresentationFeedback {
+                surface: s,
+                commit_seq: self.commit_seq,
+                outcome: PresentationOutcome::Presented { time: self.clock },
+            });
+            Ok(())
+        }
+
+        fn request_frame(&mut self, s: SurfaceId) -> Result<(), PlatformError> {
+            if self.unpaced {
+                return Err(PlatformError::Unsupported);
+            }
+            self.frame_requests = self.frame_requests.saturating_add(1);
+            let hint = FrameHint {
+                target_time: self.clock.saturating_add_nanos(FRAME_INTERVAL_NS),
+                interval_ns: FRAME_INTERVAL_NS,
+            };
+            self.events
+                .push_back(PlatformEvent::Frame { surface: s, hint });
+            Ok(())
+        }
+    }
+
+    impl ClipboardPort for FakePlatform {
+        fn set_clipboard(
+            &mut self,
+            _: SurfaceId,
+            _: ClipboardSnapshot,
+        ) -> Result<(), PlatformError> {
+            Err(PlatformError::Unsupported)
+        }
+
+        fn get_clipboard(
+            &mut self,
+            _: SurfaceId,
+            _: &str,
+        ) -> Result<Option<ClipboardData>, PlatformError> {
+            Err(PlatformError::Unsupported)
+        }
+    }
+
+    impl Capabilities for FakePlatform {
+        fn caps(&self) -> PlatformCaps {
+            let size = PixelSize::new(self.desc.width(), self.desc.height()).unwrap();
+            PlatformCaps::new(vec![self.desc.format()], size)
+        }
+    }
+
+    impl ResourceProvider for FakePlatform {
+        fn resource(&self, id: ResourceId) -> Result<&[u8], PlatformError> {
+            self.resources
+                .get(&id)
+                .map(Vec::as_slice)
+                .ok_or(PlatformError::NotFound)
+        }
+    }
+
+    impl AccessibilitySink for FakePlatform {
+        fn update(&mut self, _: SurfaceId, _: TreeUpdate) -> Result<(), PlatformError> {
+            Ok(())
+        }
+    }
+
+    impl Platform for FakePlatform {
+        fn shutdown(&mut self) -> Result<(), PlatformError> {
+            Ok(())
+        }
+    }
+
+    fn stamp(gen_num: u64) -> Stamp {
+        Stamp::new(Epoch::new(1), FocusGen::new(gen_num))
+    }
+
+    fn setup_focused_shell(unpaced: bool) -> (Shell<BlinkApp>, FakePlatform) {
+        let mut shell = Shell::new(BlinkApp, NoopPort);
+        let mut platform = FakePlatform::new(16, 8);
+        platform.unpaced = unpaced;
+
+        // Initial round builds the control tree and configures the surface.
+        platform.push(PlatformEvent::Configure {
+            surface: SURFACE,
+            size: PixelSize::new(16, 8).unwrap(),
+        });
+        let _ = shell
+            .step_frame_round(&mut platform, shell.next_deadline(), |_, _| {})
+            .unwrap();
+        // Drain Released/PresentationFeedback and deliver FocusIn to the built region root.
+        platform.push(PlatformEvent::FocusIn {
+            surface: SURFACE,
+            stamp: stamp(1),
+        });
+        let _ = shell
+            .step_frame_round(&mut platform, shell.next_deadline(), |_, _| {})
+            .unwrap();
+        // Settle release of the FocusIn frame.
+        let _ = shell
+            .step_frame_round(&mut platform, shell.next_deadline(), |_, _| {})
+            .unwrap();
+        assert!(shell.frame_clock().is_idle());
+        assert_eq!(
+            shell.next_deadline(),
+            Some(MonoTime::from_nanos(BLINK_PERIOD_NS))
+        );
+        (shell, platform)
+    }
+
+    #[test]
+    fn focused_control_blinks_once_per_500ms_period_over_ten_periods() {
+        let (mut shell, mut platform) = setup_focused_shell(false);
+        let baseline_presents = platform.present_count();
+        let mut last_frame = platform.presented_frames.last().unwrap().clone();
+
+        for period in 1_u64..=10 {
+            // Mid-period poll: no timer fires, 0 frames emitted, frame clock stays idle.
+            let mid = MonoTime::from_nanos((period - 1) * BLINK_PERIOD_NS + BLINK_PERIOD_NS / 2);
+            platform.advance_to(mid);
+            let mid_before = platform.present_count();
+            let mid_end = shell
+                .step_frame_round(&mut platform, shell.next_deadline(), |_, _| {})
+                .unwrap();
+            assert!(mid_end.output.frames.is_empty());
+            assert_eq!(platform.present_count(), mid_before);
+            assert!(shell.frame_clock().is_idle());
+            assert_eq!(
+                shell.next_deadline(),
+                Some(MonoTime::from_nanos(period * BLINK_PERIOD_NS))
+            );
+
+            // Period boundary: due timer fires -> request_frame schedules one-shot FrameClock pulse.
+            let at_period = MonoTime::from_nanos(period * BLINK_PERIOD_NS);
+            platform.advance_to(at_period);
+            let period_before = platform.present_count();
+            let timer_round = shell
+                .step_frame_round(&mut platform, shell.next_deadline(), |_, _| {})
+                .unwrap();
+            assert!(
+                timer_round.output.frames.is_empty(),
+                "timer round must defer drawing to the FrameClock pulse"
+            );
+            assert_eq!(platform.present_count(), period_before);
+            assert!(!shell.frame_clock().is_idle());
+            assert_eq!(platform.frame_requests, period);
+
+            // Deliver the PlatformEvent::Frame hint -> exactly 1 frame drawn, FrameClock returns idle.
+            platform.advance_to(at_period.saturating_add_nanos(FRAME_INTERVAL_NS));
+            let frame_round = shell
+                .step_frame_round(&mut platform, shell.next_deadline(), |_, _| {})
+                .unwrap();
+            assert_eq!(frame_round.output.frames.len(), 1);
+            assert_eq!(platform.present_count(), period_before + 1);
+            assert!(shell.frame_clock().is_idle());
+            assert_eq!(
+                shell.next_deadline(),
+                Some(MonoTime::from_nanos((period + 1) * BLINK_PERIOD_NS))
+            );
+
+            let current_frame = platform.presented_frames.last().unwrap();
+            assert_ne!(
+                current_frame, &last_frame,
+                "caret visibility must toggle on period {period}"
+            );
+            last_frame = current_frame.clone();
+        }
+
+        assert_eq!(platform.present_count() - baseline_presents, 10);
+        assert_eq!(platform.frame_requests, 10);
+        assert_eq!(shell.frame_clock().metrics().ticks_drawn, 10);
+        assert!(shell.frame_clock().is_idle());
+
+        #[cfg(feature = "call-probes")]
+        {
+            kosmo_testkit::probes::check(&["kosmo-ui::timer_fire", "kosmo-ui::frame_clock"])
+                .expect("expected timer_fire and frame_clock call probes");
+        }
+    }
+
+    #[test]
+    fn focus_out_ignores_stale_timer_and_stays_idle_until_focus_in() {
+        let (mut shell, mut platform) = setup_focused_shell(false);
+
+        // Run 3 normal blink periods.
+        for period in 1_u64..=3 {
+            let at_period = MonoTime::from_nanos(period * BLINK_PERIOD_NS);
+            platform.advance_to(at_period);
+            let _ = shell
+                .step_frame_round(&mut platform, shell.next_deadline(), |_, _| {})
+                .unwrap();
+            platform.advance_to(at_period.saturating_add_nanos(FRAME_INTERVAL_NS));
+            let end = shell
+                .step_frame_round(&mut platform, shell.next_deadline(), |_, _| {})
+                .unwrap();
+            assert_eq!(end.output.frames.len(), 1);
+        }
+        assert!(shell.frame_clock().is_idle());
+        assert_eq!(
+            shell.next_deadline(),
+            Some(MonoTime::from_nanos(4 * BLINK_PERIOD_NS))
+        );
+
+        // FocusOut at period 3 + 100 ms hides the caret immediately; 1 stale timer remains queued.
+        let focus_out_time = MonoTime::from_nanos(3 * BLINK_PERIOD_NS + 100_000_000);
+        platform.advance_to(focus_out_time);
+        let before_focus_out = platform.present_count();
+        platform.push(PlatformEvent::FocusOut {
+            surface: SURFACE,
+            stamp: stamp(1),
+        });
+        let focus_out_end = shell
+            .step_frame_round(&mut platform, shell.next_deadline(), |_, _| {})
+            .unwrap();
+        assert_eq!(focus_out_end.output.frames.len(), 1);
+        assert_eq!(platform.present_count(), before_focus_out + 1);
+        assert!(shell.frame_clock().is_idle());
+        assert_eq!(
+            shell.next_deadline(),
+            Some(MonoTime::from_nanos(4 * BLINK_PERIOD_NS))
+        );
+
+        // Settle the FocusOut release before stepping through 10 periods.
+        let _ = shell
+            .step_frame_round(&mut platform, shell.next_deadline(), |_, _| {})
+            .unwrap();
+
+        let after_focus_out_presents = platform.present_count();
+        let after_focus_out_requests = platform.frame_requests;
+
+        // Elapse 10 periods after FocusOut: period 4 expires the stale queued timer
+        // without state_mut(), request_frame(), or re-registration; periods 5..=13 have
+        // no timers at all. Zero frames are produced across all 10 periods.
+        for period in 4_u64..=13 {
+            let t = MonoTime::from_nanos(period * BLINK_PERIOD_NS);
+            platform.advance_to(t);
+            let end = shell
+                .step_frame_round(&mut platform, shell.next_deadline(), |_, _| {})
+                .unwrap();
+            assert!(end.output.frames.is_empty());
+            assert_eq!(shell.next_deadline(), None);
+            assert!(shell.frame_clock().is_idle());
+        }
+        assert_eq!(platform.present_count(), after_focus_out_presents);
+        assert_eq!(platform.frame_requests, after_focus_out_requests);
+        assert_eq!(shell.next_deadline(), None);
+        assert!(shell.frame_clock().is_idle());
+
+        // FocusIn re-arms one timer and the next period yields exactly 1 frame.
+        let rearm_time = MonoTime::from_nanos(14 * BLINK_PERIOD_NS);
+        platform.advance_to(rearm_time);
+        platform.push(PlatformEvent::FocusIn {
+            surface: SURFACE,
+            stamp: stamp(2),
+        });
+        let focus_in_end = shell
+            .step_frame_round(&mut platform, shell.next_deadline(), |_, _| {})
+            .unwrap();
+        assert_eq!(focus_in_end.output.frames.len(), 1);
+        assert_eq!(
+            shell.next_deadline(),
+            Some(MonoTime::from_nanos(15 * BLINK_PERIOD_NS))
+        );
+        assert!(shell.frame_clock().is_idle());
+
+        let before_rearmed_period = platform.present_count();
+        platform.advance_to(MonoTime::from_nanos(15 * BLINK_PERIOD_NS));
+        let timer_end = shell
+            .step_frame_round(&mut platform, shell.next_deadline(), |_, _| {})
+            .unwrap();
+        assert!(timer_end.output.frames.is_empty());
+        assert!(!shell.frame_clock().is_idle());
+
+        platform.advance_to(MonoTime::from_nanos(
+            15 * BLINK_PERIOD_NS + FRAME_INTERVAL_NS,
+        ));
+        let frame_end = shell
+            .step_frame_round(&mut platform, shell.next_deadline(), |_, _| {})
+            .unwrap();
+        assert_eq!(frame_end.output.frames.len(), 1);
+        assert_eq!(platform.present_count(), before_rearmed_period + 1);
+        assert!(shell.frame_clock().is_idle());
+        assert_eq!(
+            shell.next_deadline(),
+            Some(MonoTime::from_nanos(16 * BLINK_PERIOD_NS))
+        );
+    }
+
+    #[test]
+    fn unpaced_fallback_yields_one_frame_per_period_and_returns_idle() {
+        let (mut shell, mut platform) = setup_focused_shell(true);
+        let baseline_presents = platform.present_count();
+
+        for period in 1_u64..=3 {
+            let at_period = MonoTime::from_nanos(period * BLINK_PERIOD_NS);
+            platform.advance_to(at_period);
+            let timer_end = shell
+                .step_frame_round(&mut platform, shell.next_deadline(), |_, _| {})
+                .unwrap();
+            assert!(timer_end.output.frames.is_empty());
+            assert!(!shell.frame_clock().is_idle());
+            assert!(shell.frame_clock().is_unpaced(SURFACE));
+
+            let tick_deadline = shell
+                .next_deadline()
+                .expect("unpaced pulse must expose next_deadline");
+            assert!(tick_deadline < MonoTime::from_nanos((period + 1) * BLINK_PERIOD_NS));
+            platform.advance_to(tick_deadline);
+            let frame_end = shell
+                .step_frame_round(&mut platform, shell.next_deadline(), |_, _| {})
+                .unwrap();
+            assert_eq!(frame_end.output.frames.len(), 1);
+            assert!(shell.frame_clock().is_idle());
+            assert_eq!(
+                shell.next_deadline(),
+                Some(MonoTime::from_nanos((period + 1) * BLINK_PERIOD_NS))
+            );
+        }
+
+        assert_eq!(platform.present_count() - baseline_presents, 3);
+        assert_eq!(shell.frame_clock().metrics().ticks_drawn, 3);
+    }
+}

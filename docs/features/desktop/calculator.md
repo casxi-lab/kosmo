@@ -629,3 +629,18 @@ subprocess startup and shutdown timeouts.
     `desktop/kosmo/tests/frontend_key_meaning.rs`,
     `desktop/kosmo/tests/menus_dialogs_vm.rs`, and
     `desktop/kosmo/tests/menus_dialogs_call_relations.rs`.
+21. Interactive command palette (`Popup` via `OPEN_COMMAND_PALETTE` `Ctrl+P`
+    Host / `Alt+P` Device, `Calculator::palette_model` sourced from
+    `command_states`, `ActivePalette`, `CalcAuxSurfaces::palette_surface`, and
+    `preferred_palette_size` wrapped in `ScrollView`), in-application
+    appearance switching (`ToggleHighContrast` and `CycleFontTier` through
+    `FontTier::Double` 200% with zero layout overflow on the main window and
+    command palette), single-line query
+    editing and caret blink (`TimerTable` + `FrameClock`), localized labels
+    (`Catalog::format`), and end-to-end call probes (`kosmo-ui::{timer_fire,
+    appearance_switch, palette_execute, l10n_format}`,
+    `kosmo-controls::{text_input, command_palette}`, and
+    `kosmo-ui::frame_clock`) pass deterministically across independent runs.
+    Tests: `desktop/calc/tests/palette.rs`,
+    `desktop/kosmo/tests/palette_vm.rs`, and
+    `desktop/kosmo/tests/palette_call_relations.rs`.

@@ -327,6 +327,7 @@ struct CheckpointData {
     dialog_non_zero_pixels: usize,
     shell_dialog_alert_role: bool,
     shell_overlay_rect: Option<((u32, u32), (u32, u32))>,
+    shell_total_server_keys: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -584,6 +585,9 @@ fn execute_script(script: &str) -> ScriptRun {
                         })
                     });
                 let shell_overlay_rect = shell.as_ref().and_then(ShellClient::active_overlay_rect);
+                let shell_total_server_keys = shell
+                    .as_ref()
+                    .map_or(0, ShellClient::total_overlay_server_keys);
 
                 let _ = writeln!(
                     &mut pixels_text,
@@ -614,6 +618,7 @@ fn execute_script(script: &str) -> ScriptRun {
                         dialog_non_zero_pixels,
                         shell_dialog_alert_role,
                         shell_overlay_rect,
+                        shell_total_server_keys,
                     },
                 );
             }
@@ -904,10 +909,26 @@ fn shell_dialog_focus_return_exposes_alert_role_and_keeps_trusted_strip_unobstru
     );
     assert!(run1.record_text.contains("shell_dialog_step=confirmed"));
     assert!(run1.record_text.contains("shell_dialog_step=dismissed"));
-    // Honest server-routing boundary: while `display/` does not grant keyboard
-    // focus to ShellOverlay, the server key `9` routes to focused `calc-1`.
-    assert!(run1.record_text.contains("input 1+29 cursor 4"));
-    assert!(run1.record_text.contains("input 1+29+3 cursor 6"));
+    // Server-side shell overlay focus routing delivers `9` to the focused
+    // shell dialog overlay rather than leaking it to background `calc-1`.
+    let confirmed_section = run1
+        .record_text
+        .split("checkpoint shell_dialog_confirmed\n")
+        .nth(1)
+        .and_then(|s| s.split("checkpoint shell_about_dialog_open").next())
+        .expect("record must contain shell_dialog_confirmed section");
+    assert!(
+        confirmed_section.contains("input 1+2 cursor 3"),
+        "calc-1 input must stay `1+2` after key 9 during dialog, got:\n{confirmed_section}"
+    );
+    assert!(
+        cp_conf.shell_total_server_keys > cp_wrap.shell_total_server_keys,
+        "server-injected key 9 must be delivered to the focused shell dialog overlay (wrap={}, conf={})",
+        cp_wrap.shell_total_server_keys,
+        cp_conf.shell_total_server_keys
+    );
+    assert!(!run1.record_text.contains("input 1+29"));
+    assert!(run1.record_text.contains("input 1+2+3 cursor 5"));
     verify_fixture("shell-dialog-focus-return", &run1);
 }
 

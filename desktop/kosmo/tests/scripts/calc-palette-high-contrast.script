@@ -1,0 +1,15 @@
+# Calculator executes ToggleHighContrast through CommandPalette; surface redraws with HighContrast tokens and 0 layout overflow.
+output 480x200 xrgb8888
+launch_calc calc-1
+type calc-1 2+3
+checkpoint standard_contrast
+key ctrl+p
+key h
+key i
+key g
+key h
+checkpoint palette_high_contrast_query
+key enter
+checkpoint high_contrast_active
+type calc-1 +4
+checkpoint after_focus_return

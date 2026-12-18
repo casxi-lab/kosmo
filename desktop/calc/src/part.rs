@@ -1,15 +1,17 @@
 //! The calculator's controls.
 
 use kosmo_sdk::kosmo_controls::{
-    Button, Dialog, Flex, Grid, GroupBox, Label, ListItem, Menu, MenuRow, ProgressIndicator,
-    ScrollView, Separator, Stack, State, Submenu,
+    Button, CommandPalette, Dialog, Flex, Grid, GroupBox, Label, ListItem, Menu, MenuRow,
+    PaletteList, PaletteOption, ProgressIndicator, ScrollView, Separator, Stack, State, Submenu,
+    TextInput,
 };
 use kosmo_sdk::kosmo_jobs::JobBackend;
 use kosmo_sdk::kosmo_math_controls::{Formula, ResultView};
 use kosmo_sdk::kosmo_platform::accesskit::{self, Role};
 use kosmo_sdk::kosmo_types::Fx;
 use kosmo_sdk::kosmo_ui::{
-    Binding, Command, Context, Control, DrawContext, Handling, Kind, Node, Phase,
+    Binding, Command, Context, Control, DrawContext, Handling, Kind, Node, Phase, TextRunA11y,
+    TimerLabel,
 };
 
 use crate::WINDOW_NAME;
@@ -17,12 +19,12 @@ use crate::app::{Action, Calculator};
 
 /// A control of the calculator's view: one of the basic controls of
 /// `kosmo-controls` or the math controls of `kosmo-math-controls`, to which
-/// it delegates its kind, bindings, handling of commands, layout, scroll
-/// offset write-back, accessibility node and drawing. The root window closes
-/// the active undo group when focus leaves the surface; none of the controls
-/// has a timer handler, so the enum keeps the default for timers. All of them
-/// share the presentation state `kosmo_controls::State`, which is the state of
-/// this enum too.
+/// it delegates its kind, bindings, handling of commands, focus and timer
+/// callbacks, layout, scroll offset write-back, accessibility node (including
+/// `Role::TextRun` data for `TextInput`) and drawing. The root window closes
+/// the active undo group when focus leaves the surface. All of them share the
+/// presentation state `kosmo_controls::State`, which is the state of this
+/// enum too.
 #[derive(Clone, Debug)]
 pub enum Part {
     /// The window: the vertical flex column at the root of the view. Its
@@ -63,6 +65,14 @@ pub enum Part {
     Flex(Flex),
     /// Plain stack container inside auxiliary dialog views.
     Stack(Stack),
+    /// Modal command palette dialog container rendered on a popup surface.
+    CommandPalette(CommandPalette),
+    /// Result list container inside the command palette.
+    PaletteList(PaletteList),
+    /// Interactive option row inside the command palette result list.
+    PaletteOption(PaletteOption),
+    /// Single-line query input inside the command palette.
+    PaletteQuery(TextInput),
 }
 
 /// Calls `$call` with `$control` bound to the control inside `$part`.
@@ -87,6 +97,10 @@ macro_rules! each {
             Part::Label($control) => $call,
             Part::Flex($control) => $call,
             Part::Stack($control) => $call,
+            Part::CommandPalette($control) => $call,
+            Part::PaletteList($control) => $call,
+            Part::PaletteOption($control) => $call,
+            Part::PaletteQuery($control) => $call,
         }
     };
 }
@@ -102,19 +116,35 @@ impl<B: JobBackend> Control<Calculator<B>> for Part {
         each!(self, c => Control::<Calculator<B>>::bindings(c))
     }
 
+    fn accepts_text_input(&self) -> bool {
+        each!(self, c => Control::<Calculator<B>>::accepts_text_input(c))
+    }
+
     fn handle(
         &self,
         phase: Phase,
         command: &Command,
         cx: &mut Context<'_, Calculator<B>, State>,
     ) -> Handling {
+        if let Part::PaletteQuery(input) = self {
+            return input.handle_with(phase, command, cx, Action::PaletteQueryEdit);
+        }
         each!(self, c => Control::<Calculator<B>>::handle(c, phase, command, cx))
+    }
+
+    fn receives_focused_notifications(&self) -> bool {
+        each!(self, c => Control::<Calculator<B>>::receives_focused_notifications(c))
     }
 
     fn focus(&self, holds: bool, cx: &mut Context<'_, Calculator<B>, State>) {
         if matches!(self, Part::Window(_)) && !holds {
             cx.message(Action::FocusLost);
         }
+        each!(self, c => Control::<Calculator<B>>::focus(c, holds, cx));
+    }
+
+    fn timer(&self, label: TimerLabel, cx: &mut Context<'_, Calculator<B>, State>) {
+        each!(self, c => Control::<Calculator<B>>::timer(c, label, cx));
     }
 
     fn layout(&self, state: &State) -> Node<'_> {
@@ -143,6 +173,10 @@ impl<B: JobBackend> Control<Calculator<B>> for Part {
             node.set_role(Role::Window);
             node.set_label(WINDOW_NAME);
         }
+    }
+
+    fn accessibility_text_run(&self, state: &State) -> Option<TextRunA11y> {
+        each!(self, c => Control::<Calculator<B>>::accessibility_text_run(c, state))
     }
 
     fn draw(&self, cx: &mut DrawContext<'_, State>) {

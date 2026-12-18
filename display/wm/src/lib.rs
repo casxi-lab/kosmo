@@ -282,6 +282,12 @@ pub enum PolicyEvent {
         /// Remaining inner navigation levels (`0` means at root).
         depth: u32,
     },
+    /// Updates the reserved top status-bar height after a shell status-bar
+    /// surface is resized, repositioning dependent application-area views.
+    ShellStatusBarHeightChanged {
+        /// New status-bar height in pixels.
+        height: u32,
+    },
 }
 
 /// Decision returned by [`WindowPolicy::handle`] for the trusted core to validate and apply.
