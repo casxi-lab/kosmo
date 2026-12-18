@@ -72,7 +72,10 @@ impl<P: JobPort> Input<P> {
 /// and the regions of surfaces that wait to be drawn again.
 ///
 /// The shell gives its own font set, which it builds once before its first
-/// round, the table [`TOKENS`](crate::TOKENS), the size of each surface's
+/// round, the token table derived via
+/// [`Tokens::for_appearance`](crate::Tokens::for_appearance) from
+/// [`App::appearance`](crate::App::appearance) (defaulting to
+/// [`TOKENS`](crate::TOKENS)), the size of each surface's
 /// latest `Configure`, and, for each surface whose buffer is not presented,
 /// its pending region: the regions of the frames that it could not present,
 /// because the buffer was presented or the presentation failed, and the
@@ -249,6 +252,17 @@ pub struct Runtime<A: App> {
     /// presentation state through `Context::state_mut`, since the latest
     /// drawing pass.
     changed: bool,
+    /// Whether a handler took presentation state mutably together with
+    /// [`Context::request_frame`], deferring the draw to the shell's
+    /// [`FrameClock`](crate::FrameClock) when driven by
+    /// [`Shell::step_frame_round`](crate::Shell::step_frame_round).
+    paced_changed: bool,
+    /// Surfaces for which a control called [`Context::request_frame`] in the
+    /// current round.
+    frame_request_surfaces: BTreeSet<SurfaceId>,
+    /// Whether a control without an associated active surface called
+    /// [`Context::request_frame`] in the current round.
+    frame_request_any: bool,
     /// Forces a view rebuild on the next round even if no message was handled
     /// (for example after an external driver opens or closes an auxiliary
     /// surface view).
@@ -274,6 +288,9 @@ impl<A: App> Default for Runtime<A> {
             drawn: BTreeMap::new(),
             pushed: BTreeMap::new(),
             changed: false,
+            paced_changed: false,
+            frame_request_surfaces: BTreeSet::new(),
+            frame_request_any: false,
             dirty_view: false,
         }
     }
@@ -306,6 +323,22 @@ impl<A: App> Round<'_, A> {
     /// when a coalesced frame-clock tick updates application animation state).
     pub(crate) fn mark_view_dirty(&mut self) {
         self.handled = true;
+    }
+
+    /// Takes any control frame requests recorded during the round's event pass
+    /// so [`Shell::step_frame_round`](crate::Shell::step_frame_round) can
+    /// schedule one-shot [`FrameClock`](crate::FrameClock) pulses.
+    pub(crate) fn take_frame_requests(&mut self) -> (BTreeSet<SurfaceId>, bool) {
+        let surfaces = std::mem::take(&mut self.runtime.frame_request_surfaces);
+        let any = std::mem::take(&mut self.runtime.frame_request_any);
+        (surfaces, any)
+    }
+
+    /// Clears deferred paced-change state once
+    /// [`Shell::step_frame_round`](crate::Shell::step_frame_round) has scheduled
+    /// the corresponding one-shot [`FrameClock`](crate::FrameClock) pulse.
+    pub(crate) fn clear_paced_changed(&mut self) {
+        self.runtime.paced_changed = false;
     }
 
     /// The second step without a layout pass: calls `view` if the round
@@ -410,6 +443,7 @@ impl<A: App> Round<'_, A> {
             unfinished_jobs,
             ..
         } = self;
+        let prev_main_focused = runtime.tree.focused();
         let force_view = std::mem::take(&mut runtime.dirty_view);
         let rebuild_views = handled || force_view || !runtime.built;
         let view = if rebuild_views {
@@ -418,6 +452,19 @@ impl<A: App> Round<'_, A> {
                     runtime.built = true;
                     runtime.changed = true;
                     record.push(format!("view rebuilt controls {}", runtime.tree.len()));
+                    let new_main_focused = runtime.tree.focused();
+                    if prev_main_focused != new_main_focused
+                        && let Some(active) = runtime.focus.active_surface()
+                        && !runtime.surface_trees.contains_key(&active)
+                    {
+                        runtime.sync_view_focus_change(
+                            active,
+                            prev_main_focused,
+                            new_main_focused,
+                            time,
+                            &mut record,
+                        );
+                    }
                     ViewPass::Rebuilt
                 }
                 Err(error) => {
@@ -429,6 +476,11 @@ impl<A: App> Round<'_, A> {
             record.push("view skipped".to_string());
             ViewPass::Skipped
         };
+        if std::mem::take(&mut runtime.paced_changed) {
+            runtime.changed = true;
+        }
+        runtime.frame_request_surfaces.clear();
+        runtime.frame_request_any = false;
         let mut frames = Vec::new();
         let mut paint_errors = Vec::new();
         let mut accessibility = Vec::new();
@@ -445,13 +497,29 @@ impl<A: App> Round<'_, A> {
                     runtime.auxiliary_surfaces.insert(surface);
                     let existed = runtime.surface_trees.contains_key(&surface);
                     if rebuild_views || !existed {
+                        let prev_focused = runtime
+                            .surface_trees
+                            .get(&surface)
+                            .and_then(|tree| tree.focused());
                         let surface_tree = runtime
                             .surface_trees
                             .entry(surface)
                             .or_insert_with(Tree::new);
                         match surface_tree.rebuild(&surface_view) {
                             Ok(()) => {
+                                let new_focused = surface_tree.focused();
                                 runtime.changed = true;
+                                if prev_focused != new_focused
+                                    && runtime.focus.active_surface() == Some(surface)
+                                {
+                                    runtime.sync_view_focus_change(
+                                        surface,
+                                        prev_focused,
+                                        new_focused,
+                                        time,
+                                        &mut record,
+                                    );
+                                }
                             }
                             Err(error) => {
                                 record.push(format!("view rejected {error}"));
@@ -560,6 +628,31 @@ impl<A: App> Runtime<A> {
     pub fn mark_view_dirty(&mut self) {
         self.dirty_view = true;
         self.changed = true;
+    }
+
+    /// Dispatches a semantic [`Command`] (for example a command returned by
+    /// [`OpenPalette::execute_selected`](crate::OpenPalette::execute_selected))
+    /// directly through [`App::command`] and [`App::update`], registering any
+    /// timers requested by `update`, marking the view dirty, and returning the
+    /// produced job [`Effect`]s (`None` when `app.command` declined the
+    /// command).
+    pub fn dispatch_command(
+        &mut self,
+        app: &mut A,
+        command: &crate::command::Command,
+        time: MonoTime,
+    ) -> Option<Vec<Effect<A::Port>>> {
+        let message = app.command(command)?;
+        let mut out = Out::new(time);
+        app.update(Message::Own(message), &mut out);
+        for request in std::mem::take(&mut out.timers) {
+            if self.timers.register(request).is_err() {
+                self.counts.timers_refused = self.counts.timers_refused.saturating_add(1);
+            }
+        }
+        self.dirty_view = true;
+        self.changed = true;
+        Some(out.effects)
     }
 
     fn tree_for(&self, surface: SurfaceId) -> &Tree<A> {
@@ -955,6 +1048,8 @@ impl<A: App> Runtime<A> {
     /// The effects of handlers and of `update` are in the returned round;
     /// timer requests are registered once `update` has run.
     pub fn round(&mut self, app: &mut A, input: Input<A::Port>) -> Round<'_, A> {
+        self.frame_request_surfaces.clear();
+        self.frame_request_any = false;
         self.rounds = self.rounds.saturating_add(1);
         let mut record = Record::default();
         record.push(format!(
@@ -1648,7 +1743,17 @@ impl<A: App> Runtime<A> {
                 .chain(fallback);
             resolve(event, tables)
         } else if control_isolated {
-            let fallback: [&[crate::command::Binding]; 1] = [OVERLAY_BINDINGS];
+            let focused_accepts_text = chain.first().is_some_and(|&id| {
+                self.tree_for(surface)
+                    .control(id)
+                    .is_some_and(Control::accepts_text_input)
+            });
+            let text_bindings: &[crate::command::Binding] = if focused_accepts_text {
+                self.keymap_profile.text_edit_bindings()
+            } else {
+                &[]
+            };
+            let fallback: [&[crate::command::Binding]; 2] = [text_bindings, OVERLAY_BINDINGS];
             let tables = chain
                 .iter()
                 .filter_map(|&id| self.tree_for(surface).control(id))
@@ -1853,9 +1958,11 @@ impl<A: App> Runtime<A> {
         Vec::new()
     }
 
-    /// Hands a focus change to the region's root, and returns whether one
-    /// received it and whether it advanced intra-surface region focus: before
-    /// the first view has been applied, there is none.
+    /// Hands a focus change to the region's root and, when a distinct control
+    /// is marked focused inside the region, to that focused control as well.
+    /// Returns whether a region root received it and whether either receiver
+    /// advanced intra-surface region focus: before the first view has been
+    /// applied, there is none.
     fn focus_to_region(
         &mut self,
         surface: SurfaceId,
@@ -1863,10 +1970,14 @@ impl<A: App> Runtime<A> {
         messages: &mut Vec<Message<A>>,
         out: &mut Out<A>,
     ) -> (bool, bool) {
-        let Some(region) = self.tree_for(surface).region() else {
+        let (region, focused) = {
+            let tree = self.tree_for(surface);
+            (tree.region(), tree.focused())
+        };
+        let Some(region) = region else {
             return (false, false);
         };
-        match self.with_control(
+        let Some(region_outcome) = self.with_control(
             region,
             Some(surface),
             false,
@@ -1875,9 +1986,96 @@ impl<A: App> Runtime<A> {
             |control, cx| {
                 control.focus(holds, cx);
             },
-        ) {
-            Some(outcome) => (true, outcome.region_moved),
-            None => (false, false),
+        ) else {
+            return (false, false);
+        };
+        let mut region_moved = region_outcome.region_moved;
+        let wants_focused = focused.is_some_and(|id| {
+            id != region
+                && self
+                    .tree_for(surface)
+                    .control(id)
+                    .is_some_and(Control::receives_focused_notifications)
+        });
+        if wants_focused
+            && let Some(focused) = focused
+            && let Some(focused_outcome) = self.with_control(
+                focused,
+                Some(surface),
+                false,
+                messages,
+                out,
+                |control, cx| {
+                    control.focus(holds, cx);
+                },
+            )
+        {
+            region_moved |= focused_outcome.region_moved;
+        }
+        (true, region_moved)
+    }
+
+    /// Notifies the previously and newly focused controls when a view rebuild
+    /// moves `.focused()` on a surface that currently holds focus, registering
+    /// any timers requested by those focus hooks (for example caret blink).
+    fn sync_view_focus_change(
+        &mut self,
+        surface: SurfaceId,
+        previous: Option<WidgetId>,
+        current: Option<WidgetId>,
+        time: MonoTime,
+        record: &mut Record,
+    ) {
+        let mut messages = Vec::new();
+        let mut out = Out::new(time);
+        if let Some(prev) = previous
+            && self
+                .tree_for(surface)
+                .control(prev)
+                .is_some_and(Control::receives_focused_notifications)
+        {
+            let _ = self.with_control(
+                prev,
+                Some(surface),
+                false,
+                &mut messages,
+                &mut out,
+                |control, cx| {
+                    control.focus(false, cx);
+                },
+            );
+        }
+        if let Some(curr) = current
+            && self
+                .tree_for(surface)
+                .control(curr)
+                .is_some_and(Control::receives_focused_notifications)
+        {
+            let _ = self.with_control(
+                curr,
+                Some(surface),
+                false,
+                &mut messages,
+                &mut out,
+                |control, cx| {
+                    control.focus(true, cx);
+                },
+            );
+        }
+        for request in std::mem::take(&mut out.timers) {
+            let line = format!(
+                "{} deadline {} label {}",
+                request.requester,
+                request.deadline.as_nanos(),
+                request.label.get()
+            );
+            match self.timers.register(request) {
+                Ok(()) => record.push(format!("timer set {line}")),
+                Err(_) => {
+                    self.counts.timers_refused = self.counts.timers_refused.saturating_add(1);
+                    record.push(format!("timer refused full {line}"));
+                }
+            }
         }
     }
 
@@ -1907,6 +2105,8 @@ impl<A: App> Runtime<A> {
                     let active = self.focus.active_surface();
                     let delivered =
                         self.with_control(id, active, false, messages, out, |control, cx| {
+                            #[cfg(feature = "call-probes")]
+                            kosmo_testkit::probe!("kosmo-ui::timer_fire");
                             control.timer(timer.label, cx);
                         });
                     if let Some(outcome) = delivered {
@@ -1950,6 +2150,7 @@ impl<A: App> Runtime<A> {
             messages,
             out,
             state_taken: false,
+            frame_requested: false,
             can_advance_region,
             can_switch_page,
             region_focus_moved: false,
@@ -1959,8 +2160,22 @@ impl<A: App> Runtime<A> {
         let value = f(&node.control, &mut cx);
         // Only a handler that took its presentation state mutably counts
         // as a change of it; one that only read it, or declined without
-        // taking it, does not.
-        self.changed |= cx.state_taken;
+        // taking it, does not. When the handler also requested a paced frame
+        // via `Context::request_frame`, defer the redraw to `FrameClock` when
+        // driven by `Shell::step_frame_round` so one trigger yields one frame.
+        if cx.frame_requested {
+            match active_surface {
+                Some(surface) => {
+                    self.frame_request_surfaces.insert(surface);
+                }
+                None => {
+                    self.frame_request_any = true;
+                }
+            }
+            self.paced_changed |= cx.state_taken;
+        } else {
+            self.changed |= cx.state_taken;
+        }
         Some(ControlOutcome {
             value,
             region_moved: cx.region_focus_moved,

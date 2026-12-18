@@ -8,12 +8,13 @@ use std::collections::BTreeSet;
 use kosmo_types::{KeyAction, KeyMeaning, NamedKey};
 use kosmo_ui::{
     Binding, CANCEL_JOB, CommandId, Conflict, DEVICE_FOCUS_NAV_BINDINGS, DEVICE_KEY_MAP,
-    DISMISS_OVERLAY, EVALUATE_SELECTION, FOCUS_DOWN, FOCUS_LEFT, FOCUS_NAV_BINDINGS, FOCUS_NEXT,
-    FOCUS_PREV, FOCUS_RIGHT, FOCUS_UP, HOST_KEY_MAP, INSERT_TEXT, KeyMapProfile, MENU_ACTIVATE,
-    MENU_CLOSE_SUBMENU, MENU_NAV_BINDINGS, MENU_NEXT, MENU_OPEN_SUBMENU, MENU_PREV,
-    MINIMAL_KEY_MAP, Mods, OPEN_CONTEXT_MENU, OVERLAY_BINDINGS, REDO, SCROLL_BINDINGS, SCROLL_DOWN,
-    SCROLL_PAGE_DOWN, SCROLL_PAGE_UP, SCROLL_UP, Trigger, UNDO, check_table, resolve,
-    shortcut_for_profile,
+    DEVICE_TEXT_EDIT_BINDINGS, DISMISS_OVERLAY, EVALUATE_SELECTION, FOCUS_DOWN, FOCUS_LEFT,
+    FOCUS_NAV_BINDINGS, FOCUS_NEXT, FOCUS_PREV, FOCUS_RIGHT, FOCUS_UP, HOST_KEY_MAP,
+    HOST_TEXT_EDIT_BINDINGS, INSERT_TEXT, KeyMapProfile, MENU_ACTIVATE, MENU_CLOSE_SUBMENU,
+    MENU_NAV_BINDINGS, MENU_NEXT, MENU_OPEN_SUBMENU, MENU_PREV, MINIMAL_KEY_MAP, MOVE_LEFT,
+    MOVE_RIGHT, Mods, OPEN_COMMAND_PALETTE, OPEN_CONTEXT_MENU, OVERLAY_BINDINGS,
+    PALETTE_NAV_BINDINGS, REDO, SCROLL_BINDINGS, SCROLL_DOWN, SCROLL_PAGE_DOWN, SCROLL_PAGE_UP,
+    SCROLL_UP, Trigger, UNDO, check_table, resolve, shortcut_for_profile,
 };
 use support::{ALL, Calc, Driver, Shape, UNRELATED, focus_in, key, key_on, stamp};
 
@@ -143,12 +144,14 @@ fn the_minimal_key_map_has_nine_bindings_without_conflict() {
     assert_eq!(OVERLAY_BINDINGS.len(), 1);
     assert_eq!(SCROLL_BINDINGS.len(), 4);
     assert_eq!(MENU_NAV_BINDINGS.len(), 6);
+    assert_eq!(PALETTE_NAV_BINDINGS.len(), 4);
     assert_eq!(check_table(MINIMAL_KEY_MAP), Ok(()));
     assert_eq!(check_table(FOCUS_NAV_BINDINGS), Ok(()));
     assert_eq!(check_table(DEVICE_FOCUS_NAV_BINDINGS), Ok(()));
     assert_eq!(check_table(OVERLAY_BINDINGS), Ok(()));
     assert_eq!(check_table(SCROLL_BINDINGS), Ok(()));
     assert_eq!(check_table(MENU_NAV_BINDINGS), Ok(()));
+    assert_eq!(check_table(PALETTE_NAV_BINDINGS), Ok(()));
     assert_eq!(check_table(UNRELATED), Ok(()));
 }
 
@@ -170,6 +173,7 @@ fn host_and_device_key_maps_share_exact_command_set_without_conflict() {
         SCROLL_PAGE_UP,
         SCROLL_PAGE_DOWN,
         OPEN_CONTEXT_MENU,
+        OPEN_COMMAND_PALETTE,
         INSERT_TEXT,
     ] {
         assert!(host_cmds.contains(&cmd), "missing {cmd}");
@@ -203,6 +207,7 @@ fn host_and_device_key_maps_share_exact_command_set_without_conflict() {
         (UNDO, "Ctrl+Z", "Alt+Z"),
         (REDO, "Ctrl+Y", "Alt+Y"),
         (OPEN_CONTEXT_MENU, "Ctrl+M", "Alt+M"),
+        (OPEN_COMMAND_PALETTE, "Ctrl+P", "Alt+P"),
     ] {
         assert_eq!(
             shortcut_for_profile(cmd, KeyMapProfile::Host, &[]).as_deref(),
@@ -337,4 +342,114 @@ fn runtime_dispatches_device_profile_chords_and_scroll_keys() {
             "handled kosmo.ScrollPageUp by app",
         ]
     );
+}
+
+#[test]
+fn command_palette_opener_and_dedicated_nav_bindings_preserve_query_editing() {
+    let calc_switch = Binding {
+        trigger: Trigger::Char('d'),
+        mods: Mods::CTRL,
+        command: CommandId::new("calc", "SwitchOperation", false),
+    };
+    for outer in [HOST_KEY_MAP, DEVICE_KEY_MAP] {
+        let mut combined = outer.to_vec();
+        combined.push(calc_switch);
+        assert_eq!(check_table(&combined), Ok(()));
+    }
+
+    // Minimal key map stays unchanged and does not bind the command palette opener.
+    assert!(
+        !MINIMAL_KEY_MAP
+            .iter()
+            .any(|b| b.command == OPEN_COMMAND_PALETTE)
+    );
+    let ctrl_p = key(KeyMeaning::Char('p'), KeyAction::Press, 0x01);
+    let alt_p = key(KeyMeaning::Char('p'), KeyAction::Press, 0x04);
+    assert_eq!(
+        resolve(&ctrl_p, [HOST_KEY_MAP]).map(|c| c.id),
+        Some(OPEN_COMMAND_PALETTE)
+    );
+    assert_eq!(resolve(&ctrl_p, [DEVICE_KEY_MAP]), None);
+    assert_eq!(
+        resolve(&alt_p, [DEVICE_KEY_MAP]).map(|c| c.id),
+        Some(OPEN_COMMAND_PALETTE)
+    );
+    assert_eq!(resolve(&alt_p, [HOST_KEY_MAP]), None);
+    assert_eq!(resolve(&ctrl_p, [MINIMAL_KEY_MAP]), None);
+    assert_eq!(resolve(&alt_p, [MINIMAL_KEY_MAP]), None);
+
+    // Repeat does not re-trigger OpenCommandPalette.
+    let ctrl_p_repeat = key(KeyMeaning::Char('p'), KeyAction::Repeat, 0x01);
+    assert_eq!(resolve(&ctrl_p_repeat, [HOST_KEY_MAP]), None);
+
+    // Dedicated PALETTE_NAV_BINDINGS shadows only Up, Down, Execute, and Cancel.
+    for profile in [KeyMapProfile::Host, KeyMapProfile::Device] {
+        let outer = profile.bindings();
+        for (nk, expected) in [
+            (NamedKey::UP, MENU_PREV),
+            (NamedKey::DOWN, MENU_NEXT),
+            (NamedKey::EXECUTE, MENU_ACTIVATE),
+            (NamedKey::CANCEL, DISMISS_OVERLAY),
+        ] {
+            let ev = key(named(nk), KeyAction::Press, 0);
+            assert_eq!(
+                resolve(&ev, [PALETTE_NAV_BINDINGS, outer]).map(|c| c.id),
+                Some(expected)
+            );
+        }
+
+        // Text-edit tables are conflict-free both alone and combined with
+        // PALETTE_NAV_BINDINGS + OVERLAY_BINDINGS, and resolve all query edit
+        // keys without falling back to the outer profile table.
+        assert_eq!(check_table(HOST_TEXT_EDIT_BINDINGS), Ok(()));
+        assert_eq!(check_table(DEVICE_TEXT_EDIT_BINDINGS), Ok(()));
+        let mut combined = profile.text_edit_bindings().to_vec();
+        combined.extend_from_slice(PALETTE_NAV_BINDINGS);
+        assert_eq!(check_table(&combined), Ok(()));
+        let edit_tables = [
+            profile.text_edit_bindings(),
+            PALETTE_NAV_BINDINGS,
+            OVERLAY_BINDINGS,
+        ];
+        for (meaning, mods, expected) in [
+            (named(NamedKey::LEFT), 0x00, MOVE_LEFT),
+            (named(NamedKey::RIGHT), 0x00, MOVE_RIGHT),
+            (named(NamedKey::DELETE), 0x00, kosmo_ui::DELETE_BACKWARD),
+            (KeyMeaning::Char('e'), 0x00, INSERT_TEXT),
+            (
+                KeyMeaning::Char('z'),
+                if profile == KeyMapProfile::Host {
+                    0x01
+                } else {
+                    0x04
+                },
+                UNDO,
+            ),
+            (
+                KeyMeaning::Char('y'),
+                if profile == KeyMapProfile::Host {
+                    0x01
+                } else {
+                    0x04
+                },
+                REDO,
+            ),
+        ] {
+            let ev = key(meaning, KeyAction::Press, mods);
+            assert_eq!(resolve(&ev, [PALETTE_NAV_BINDINGS]), None);
+            assert_eq!(resolve(&ev, edit_tables).map(|c| c.id), Some(expected));
+            assert_eq!(
+                resolve(&ev, [PALETTE_NAV_BINDINGS, outer]).map(|c| c.id),
+                Some(expected)
+            );
+        }
+        if profile == KeyMapProfile::Host {
+            let ctrl_shift_z = key(KeyMeaning::Char('Z'), KeyAction::Press, 0x03);
+            assert_eq!(resolve(&ctrl_shift_z, [PALETTE_NAV_BINDINGS]), None);
+            assert_eq!(
+                resolve(&ctrl_shift_z, edit_tables).map(|c| c.id),
+                Some(REDO)
+            );
+        }
+    }
 }

@@ -1,7 +1,8 @@
-//! The basic controls of kosmo's framework: [`Button`], [`Dialog`],
-//! [`FixedBox`], [`Flex`], [`Grid`], [`GroupBox`], [`Label`], [`List`] with
-//! its [`ListItem`]s, [`Menu`], [`MenuRow`], [`ProgressIndicator`],
-//! [`ScrollView`], [`Separator`], [`Stack`], and [`Submenu`].
+//! The basic controls of kosmo's framework: [`Button`], [`CommandPalette`],
+//! [`Dialog`], [`FixedBox`], [`Flex`], [`Grid`], [`GroupBox`], [`Label`],
+//! [`List`] with its [`ListItem`]s, [`Menu`], [`MenuRow`], [`PaletteList`],
+//! [`PaletteOption`], [`ProgressIndicator`], [`ScrollView`], [`Separator`],
+//! [`Stack`], [`Submenu`], and [`TextInput`].
 //!
 //! Each control is a value that an application's view gives, built with a
 //! constructor and builder methods, and implements `kosmo_ui::Control` for
@@ -16,6 +17,7 @@
 //! | Control | Kind | Layout node | Accessibility node |
 //! | --- | --- | --- | --- |
 //! | [`Button`] | `button` | A padded painted frame over its label | `Role::Button`, named by its label (with disabled state) |
+//! | [`CommandPalette`] | `command-palette` | A titled, bordered modal palette container | `Role::Dialog`, modal, named by its title |
 //! | [`Dialog`] | `dialog` | A titled, bordered modal frame (`Application` or capability-gated `System`) | `Role::Dialog` (`"application dialog"`) or `Role::AlertDialog` (`"system dialog"`), modal |
 //! | [`FixedBox`] | `fixed-box` | A token-derived fixed-height container over its first child | `Role::GenericContainer`, without a name |
 //! | [`Flex`] | `flex` | A main-axis flex container of fixed and weighted children | `Role::GenericContainer`, without a name |
@@ -26,11 +28,14 @@
 //! | [`ListItem`] | `list-item` | A text leaf in Fira Sans at `FontSize::Body` | `Role::ListItem`, named by its text |
 //! | [`Menu`] | `menu` | A titled, bordered menu panel | `Role::Menu`, named by its title |
 //! | [`MenuRow`] | `menu-row` | A padded painted menu-item frame with highlight chrome | `Role::MenuItem` or `Role::MenuItemCheckBox` (with disabled, toggled, popup, and shortcut state) |
+//! | [`PaletteList`] | `palette-list` | A column of matched [`PaletteOption`] rows | `Role::ListBox`, named by its title |
+//! | [`PaletteOption`] | `palette-option` | A padded painted command row with highlight chrome | `Role::ListBoxOption` (with selected, disabled, toggled, and shortcut state) |
 //! | [`ProgressIndicator`] | `progress-indicator` | A horizontal painted band sized by `SizeToken::ProgressHeight` | `Role::ProgressIndicator`, named (with numeric bounds when determinate) |
 //! | [`ScrollView`] | `scroll` | A scroll container over its first child | `Role::ScrollView`, named by its name |
 //! | [`Separator`] | `separator` | A painted band sized by `SizeToken::SeparatorThickness` | `Role::Splitter`, without a name |
 //! | [`Stack`] | `stack` | A row or a column of its children | `Role::GenericContainer`, without a name |
 //! | [`Submenu`] | `submenu` | A single-level cascading submenu panel | `Role::Menu`, named by its title |
+//! | [`TextInput`] | `text-input` | A width-filling single-line padded frame with caret, selection, and horizontal scroll clipping | `Role::TextInput` with synthetic `Role::TextRun` child and `text_selection` |
 //!
 //! The roles of the label, the scroll view and the stack, and the names of
 //! the label and the list item, are the default that the accessibility
@@ -142,6 +147,7 @@
 #![forbid(unsafe_code)]
 
 mod button;
+mod command_palette;
 mod dialog;
 mod fixed_box;
 mod flex;
@@ -154,8 +160,10 @@ mod progress;
 mod scroll;
 mod separator;
 mod stack;
+mod text_input;
 
 pub use button::{Button, ButtonKind};
+pub use command_palette::{CommandPalette, PaletteList, PaletteOption};
 pub use dialog::{Dialog, DialogKind};
 pub use fixed_box::FixedBox;
 pub use flex::Flex;
@@ -168,6 +176,7 @@ pub use progress::{ProgressIndicator, ProgressValue};
 pub use scroll::{ScrollStep, ScrollView};
 pub use separator::Separator;
 pub use stack::Stack;
+pub use text_input::{CARET_BLINK_PERIOD_NS, TextEdit, TextInput, TextInputMetrics};
 
 use kosmo_types::{Fx, Point};
 use kosmo_ui::DrawContext;
@@ -190,6 +199,9 @@ pub struct State {
     applied_scroll_seq: Option<u64>,
     activations: u32,
     dismissals: u32,
+    caret_hidden: bool,
+    blink_suppressed: bool,
+    blink_gen: u64,
 }
 
 impl State {
@@ -256,6 +268,54 @@ impl State {
     /// Increments the activation counter for a [`Button`].
     pub(crate) fn record_activation(&mut self) {
         self.activations = self.activations.saturating_add(1);
+    }
+
+    /// Whether a focused [`TextInput`] currently hides its caret during the
+    /// off phase of a blink cycle (or after losing focus).
+    pub const fn caret_hidden(self) -> bool {
+        self.caret_hidden
+    }
+
+    /// Whether a [`TextInput`] blink lifecycle has been armed or disarmed at
+    /// least once by focus notifications.
+    pub(crate) const fn blink_active(self) -> bool {
+        self.blink_gen != 0
+    }
+
+    /// Immediately makes the caret visible when a focused [`TextInput`]
+    /// receives a local text-editing command.
+    pub(crate) fn wake_caret_on_edit(&mut self) {
+        self.caret_hidden = false;
+    }
+
+    /// Arms caret blink on focus gain, showing the caret and returning the new
+    /// timer generation tag.
+    pub(crate) fn arm_caret_blink(&mut self) -> u64 {
+        self.blink_suppressed = false;
+        self.caret_hidden = false;
+        self.blink_gen = self.blink_gen.wrapping_add(1);
+        self.blink_gen
+    }
+
+    /// Disarms caret blink on focus loss, hiding the caret immediately and
+    /// invalidating any queued blink timer.
+    pub(crate) fn disarm_caret_blink(&mut self) {
+        self.blink_suppressed = true;
+        self.caret_hidden = true;
+        self.blink_gen = self.blink_gen.wrapping_add(1);
+    }
+
+    /// Returns whether a fired timer `label` matches the live caret blink cycle.
+    pub(crate) const fn matches_caret_blink(self, label: u64) -> bool {
+        !self.blink_suppressed && self.blink_gen != 0 && label == self.blink_gen
+    }
+
+    /// Toggles caret visibility for a live blink tick and returns the next
+    /// timer generation tag.
+    pub(crate) fn toggle_caret_blink(&mut self) -> u64 {
+        self.caret_hidden = !self.caret_hidden;
+        self.blink_gen = self.blink_gen.wrapping_add(1);
+        self.blink_gen
     }
 
     /// Increments the dismissal counter for a [`Dialog`].

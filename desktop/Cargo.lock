@@ -541,6 +541,7 @@ dependencies = [
 name = "kosmo-text"
 version = "0.2.0"
 dependencies = [
+ "icu_segmenter",
  "kosmo-render",
  "kosmo-testkit",
  "kosmo-types",

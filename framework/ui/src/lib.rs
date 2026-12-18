@@ -132,11 +132,14 @@
 //! turned on only from the command line, the single-round entry, the
 //! second step of a round with its layout pass, [`Round::finish_with`],
 //! the delivery into a result slot, [`ResultSlot::deliver`], grid layout
-//! computation, and local undo/redo steps, [`UndoStack::undo`] and
-//! [`UndoStack::redo`], record the call probes `kosmo-ui::run_round`,
-//! `kosmo-ui::finish_with`, `kosmo-ui::deliver`, `kosmo-ui::grid`,
-//! `kosmo-ui::undo` and `kosmo-ui::redo` of `kosmo-testkit` for tests of
-//! call relations; ordinary builds and tests compile no probe code.
+//! computation, due control timer delivery, and local undo/redo steps,
+//! [`UndoStack::undo`] and [`UndoStack::redo`], record the call probes
+//! `kosmo-ui::run_round`, `kosmo-ui::finish_with`, `kosmo-ui::deliver`,
+//! `kosmo-ui::grid`, `kosmo-ui::timer_fire`, `kosmo-ui::undo`,
+//! `kosmo-ui::redo`, `kosmo-ui::request_frame`, `kosmo-ui::appearance_switch`,
+//! `kosmo-ui::palette_execute` and `kosmo-ui::l10n_format` of `kosmo-testkit`
+//! for tests of call relations; ordinary builds and tests compile no probe
+//! code.
 //!
 //! The control tree holds at most [`MAX_WIDGETS`] controls and is at most
 //! [`MAX_DEPTH`] deep; a view beyond either leaves the tree as it was and
@@ -201,12 +204,14 @@ mod layout;
 mod menu;
 mod nav;
 mod paint;
+mod palette;
 mod port;
 mod record;
 mod round;
 mod shell;
 mod slot;
 mod surfaces;
+mod text_model;
 mod timer;
 mod tokens;
 mod tree;
@@ -217,16 +222,19 @@ mod random;
 #[cfg(test)]
 mod testing;
 
+pub use access::{TEXT_RUN_NODE_ID_BIT, TextRunA11y, text_run_node_id};
 pub use app::{App, Context, Control, DrawContext, Handling, Message, Out, Phase};
 pub use command::{
-    Binding, CANCEL_JOB, Command, CommandId, Conflict, DELETE_BACKWARD, DEVICE_FOCUS_NAV_BINDINGS,
-    DEVICE_KEY_MAP, DIALOG_ACTIVATE, DIALOG_BINDINGS, DISMISS_OVERLAY, EVALUATE_SELECTION,
-    FOCUS_DOWN, FOCUS_LEFT, FOCUS_NAV_BINDINGS, FOCUS_NEXT, FOCUS_PREV, FOCUS_RIGHT, FOCUS_UP,
-    HOST_KEY_MAP, INSERT_TEXT, KeyMapProfile, MENU_ACTIVATE, MENU_CLOSE_SUBMENU, MENU_NAV_BINDINGS,
-    MENU_NEXT, MENU_OPEN_SUBMENU, MENU_PREV, MINIMAL_KEY_MAP, MOVE_LEFT, MOVE_RIGHT, Mods,
-    OPEN_CONTEXT_MENU, OVERLAY_BINDINGS, REDO, SCROLL_BINDINGS, SCROLL_DOWN, SCROLL_PAGE_DOWN,
-    SCROLL_PAGE_UP, SCROLL_UP, Trigger, UNDO, check_table, format_binding, resolve, shortcut_for,
-    shortcut_for_profile,
+    Binding, CANCEL_JOB, CYCLE_FONT_TIER, Command, CommandId, Conflict, DELETE_BACKWARD,
+    DEVICE_FOCUS_NAV_BINDINGS, DEVICE_KEY_MAP, DEVICE_TEXT_EDIT_BINDINGS, DIALOG_ACTIVATE,
+    DIALOG_BINDINGS, DISMISS_OVERLAY, EVALUATE_SELECTION, FOCUS_DOWN, FOCUS_LEFT,
+    FOCUS_NAV_BINDINGS, FOCUS_NEXT, FOCUS_PREV, FOCUS_RIGHT, FOCUS_UP, HOST_KEY_MAP,
+    HOST_TEXT_EDIT_BINDINGS, INSERT_TEXT, KeyMapProfile, MENU_ACTIVATE, MENU_CLOSE_SUBMENU,
+    MENU_NAV_BINDINGS, MENU_NEXT, MENU_OPEN_SUBMENU, MENU_PREV, MINIMAL_KEY_MAP, MOVE_LEFT,
+    MOVE_RIGHT, Mods, OPEN_COMMAND_PALETTE, OPEN_CONTEXT_MENU, OVERLAY_BINDINGS,
+    PALETTE_NAV_BINDINGS, REDO, SCROLL_BINDINGS, SCROLL_DOWN, SCROLL_PAGE_DOWN, SCROLL_PAGE_UP,
+    SCROLL_UP, TOGGLE_HIGH_CONTRAST, Trigger, UNDO, check_table, format_binding, resolve,
+    shortcut_for, shortcut_for_profile,
 };
 pub use focus::{EffectiveGen, Event, FocusEvent, RegionGen, Stamp, SurfaceId};
 pub use frame_clock::{
@@ -235,6 +243,10 @@ pub use frame_clock::{
     PROGRESS_COMPLETE_PPM,
 };
 pub use hit::{LayoutBox, LayoutError, LayoutResult, hit_test};
+pub use kosmo_text::{
+    GraphemeSegmenter, IcuGraphemeSegmenter, Line, MONO, Paragraph, SANS, StringBuffer, TextBuffer,
+    TextBufferError, TextError, TextShaper, TextStyle,
+};
 pub use l10n::{
     Catalog, CompiledL10nSize, L10nError, Locale, LocaleData, MessageId, PluralCategory,
     PluralRule, compiled_l10n_size, pseudo_localize,
@@ -254,6 +266,9 @@ pub use nav::{
     spatial_navigate, tab_next, tab_prev,
 };
 pub use paint::{PaintError, paint};
+pub use palette::{
+    CommandPaletteModel, OpenPalette, PaletteMatch, PaletteNavOutcome, score_command,
+};
 pub use port::{Effect, JobPort, Receipt, execute};
 pub use record::Record;
 pub use round::{Counts, Input, LayoutInput, Output, Round, Runtime, ViewPass};
@@ -262,6 +277,9 @@ pub use slot::{Delivered, ResultSlot, Shown, Tagged};
 pub use surfaces::{
     ManagedSurface, SurfaceError, SurfaceManager, SystemDialogCap, position_dialog,
     position_overlay, position_popup,
+};
+pub use text_model::{
+    TextModel, TextSelection, TextSnapshot, TextVersion, filter_single_line, is_line_break_char,
 };
 pub use timer::{TIMER_CAPACITY, TimerLabel};
 pub use tokens::{

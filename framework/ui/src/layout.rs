@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use kosmo_text::{FontSet, MONO, Paragraph, SANS, TextStyle};
+use kosmo_text::{FontSet, MONO, Paragraph, SANS, TextShaper, TextStyle};
 use kosmo_types::{Fx, Point, Rect, Size};
 
 use crate::app::{App, Control};
@@ -244,6 +244,8 @@ pub struct Text<'a> {
     font: Font,
     size: FontSize,
     color: ColorToken,
+    single_line: bool,
+    selection_bytes: Option<(usize, usize)>,
 }
 
 impl<'a> Text<'a> {
@@ -254,12 +256,25 @@ impl<'a> Text<'a> {
             font,
             size,
             color: ColorToken::Text,
+            single_line: false,
+            selection_bytes: None,
         }
     }
 
     /// The text leaf in `color`.
     pub const fn color(self, color: ColorToken) -> Text<'a> {
         Text { color, ..self }
+    }
+
+    /// Configures unwrapped single-line shaping (`max_width = None`) and
+    /// requests horizontal positions for selection `(anchor, focus)` UTF-8
+    /// byte offsets in [`LaidText::selection_x`].
+    pub const fn single_line_selection(self, anchor: usize, focus: usize) -> Text<'a> {
+        Text {
+            single_line: true,
+            selection_bytes: Some((anchor, focus)),
+            ..self
+        }
     }
 
     /// The paragraph's text.
@@ -529,6 +544,7 @@ pub struct Frame<'a> {
     title: Option<Text<'a>>,
     padding: Option<Space>,
     spacing: Option<Space>,
+    fill_width: bool,
 }
 
 impl<'a> Frame<'a> {
@@ -538,6 +554,7 @@ impl<'a> Frame<'a> {
             title: None,
             padding: None,
             spacing: None,
+            fill_width: false,
         }
     }
 
@@ -547,6 +564,7 @@ impl<'a> Frame<'a> {
             title: Some(title),
             padding: self.padding,
             spacing: self.spacing,
+            fill_width: self.fill_width,
         }
     }
 
@@ -563,6 +581,16 @@ impl<'a> Frame<'a> {
     pub const fn spacing(self, spacing: Space) -> Frame<'a> {
         Frame {
             spacing: Some(spacing),
+            ..self
+        }
+    }
+
+    /// Expands the frame horizontally to fill bounded available width (useful
+    /// for single-line text inputs that horizontally clip and scroll long text
+    /// inside their padded box).
+    pub const fn fill_width(self) -> Frame<'a> {
+        Frame {
+            fill_width: true,
             ..self
         }
     }
@@ -619,10 +647,14 @@ pub struct Overflow {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct LaidText {
     /// The paragraph, broken at the largest width of the leaf's
-    /// constraint, in the coordinates of the leaf's box.
+    /// constraint (or unwrapped for single-line text inputs), in the
+    /// coordinates of the leaf's box.
     pub paragraph: Paragraph,
     /// The colour token of the text.
     pub color: ColorToken,
+    /// Optional horizontal `(anchor_x, focus_x)` positions in paragraph
+    /// coordinates when requested via [`Text::single_line_selection`].
+    pub selection_x: Option<(Fx, Fx)>,
 }
 
 /// One box of a [`LayoutTree`]: a control as the layout placed it.
@@ -825,6 +857,8 @@ struct OwnedText {
     font: Font,
     size: FontSize,
     color: ColorToken,
+    single_line: bool,
+    selection_bytes: Option<(usize, usize)>,
 }
 
 impl OwnedText {
@@ -834,11 +868,20 @@ impl OwnedText {
             font: text.font,
             size: text.size,
             color: text.color,
+            single_line: text.single_line,
+            selection_bytes: text.selection_bytes,
         }
     }
 
     fn as_text(&self) -> Text<'_> {
-        Text::new(&self.text, self.font, self.size).color(self.color)
+        let base = Text::new(&self.text, self.font, self.size).color(self.color);
+        match self.selection_bytes {
+            Some((anchor, focus)) => base.single_line_selection(anchor, focus),
+            None => Text {
+                single_line: self.single_line,
+                ..base
+            },
+        }
     }
 }
 
@@ -867,6 +910,7 @@ enum Shape {
         title: Option<OwnedText>,
         padding: Option<Space>,
         spacing: Option<Space>,
+        fill_width: bool,
     },
 }
 
@@ -899,6 +943,7 @@ impl Shape {
                     title: frame.title.map(OwnedText::from_text),
                     padding: frame.padding,
                     spacing: frame.spacing,
+                    fill_width: frame.fill_width,
                 },
                 Fx::ZERO,
             ),
@@ -1454,7 +1499,15 @@ impl<A: App> Pass<'_, '_, A> {
                 title,
                 padding,
                 spacing,
-            } => self.frame(placed, constraint, title.as_ref(), *padding, *spacing),
+                fill_width,
+            } => self.frame(
+                placed,
+                constraint,
+                title.as_ref(),
+                *padding,
+                *spacing,
+                *fill_width,
+            ),
             Shape::Scroll(axis) => {
                 let content = placed.first().map_or(Ok(Size::ZERO), |&index| {
                     self.child(index).map(|content| content.size)
@@ -1510,10 +1563,27 @@ impl<A: App> Pass<'_, '_, A> {
         // The width is at most `MAX_LAYOUT_INPUT`, which the text layout
         // accepts, so its only error is a position that does not fit.
         self.work.texts += 1;
-        let paragraph = self
-            .fonts
-            .layout(text.text, style, Some(constraint.max.width()))
+        let max_width = if text.single_line {
+            None
+        } else {
+            Some(constraint.max.width())
+        };
+        let paragraph = TextShaper::shape_paragraph(self.fonts, text.text, style, max_width)
             .map_err(|_| LayoutError::Overflow)?;
+        let selection_x = match text.selection_bytes {
+            Some((anchor, focus)) => {
+                let ax = TextShaper::caret_x(self.fonts, text.text, style, anchor)
+                    .map_err(|_| LayoutError::Overflow)?;
+                let fx = if focus == anchor {
+                    ax
+                } else {
+                    TextShaper::caret_x(self.fonts, text.text, style, focus)
+                        .map_err(|_| LayoutError::Overflow)?
+                };
+                Some((ax, fx))
+            }
+            None => None,
+        };
         let natural =
             Size::new(paragraph.width(), paragraph.height()).ok_or(LayoutError::Overflow)?;
         check_size(natural)?;
@@ -1522,6 +1592,7 @@ impl<A: App> Pass<'_, '_, A> {
         laid.text = Some(LaidText {
             paragraph,
             color: text.color,
+            selection_x,
         });
         Ok(laid)
     }
@@ -2015,6 +2086,7 @@ impl<A: App> Pass<'_, '_, A> {
         title: Option<&OwnedText>,
         padding: Option<Space>,
         spacing: Option<Space>,
+        fill_width: bool,
     ) -> Result<Laid, LayoutError> {
         let padding = self.space(padding);
         let both = add(padding, padding)?;
@@ -2033,21 +2105,53 @@ impl<A: App> Pass<'_, '_, A> {
             let style = TextStyle::new(font, self.tokens.font_size(text.size))
                 .map_err(|_| LayoutError::InputOutOfRange)?;
             self.work.texts += 1;
-            let paragraph = self
-                .fonts
-                .layout(text.text, style, Some(inner_w))
+            let max_width = if text.single_line {
+                None
+            } else {
+                Some(inner_w)
+            };
+            let paragraph = TextShaper::shape_paragraph(self.fonts, text.text, style, max_width)
                 .map_err(|_| LayoutError::Overflow)?;
-            let text_size =
-                Size::new(paragraph.width(), paragraph.height()).ok_or(LayoutError::Overflow)?;
+            let selection_x = match text.selection_bytes {
+                Some((anchor, focus)) => {
+                    let ax = TextShaper::caret_x(self.fonts, text.text, style, anchor)
+                        .map_err(|_| LayoutError::Overflow)?;
+                    let fx = if focus == anchor {
+                        ax
+                    } else {
+                        TextShaper::caret_x(self.fonts, text.text, style, focus)
+                            .map_err(|_| LayoutError::Overflow)?
+                    };
+                    Some((ax, fx))
+                }
+                None => None,
+            };
+            let text_w = if let Some((ax, fx)) = selection_x {
+                let caret_end = add(ax.max(fx), self.tokens.size(SizeToken::FocusRingWidth))?;
+                paragraph.width().max(caret_end)
+            } else {
+                paragraph.width()
+            };
+            let text_h = if text.single_line {
+                let min_h = self
+                    .tokens
+                    .line_height(text.size)
+                    .unwrap_or_else(|| self.tokens.font_size(text.size));
+                paragraph.height().max(min_h)
+            } else {
+                paragraph.height()
+            };
+            let text_size = Size::new(text_w, text_h).ok_or(LayoutError::Overflow)?;
             check_size(text_size)?;
-            max_w = max_w.max(paragraph.width());
+            max_w = max_w.max(text_w);
             if let Some(first) = paragraph.lines().first() {
                 baseline = Some(add(first.baseline(), y)?);
             }
-            y = add(y, paragraph.height())?;
+            y = add(y, text_h)?;
             laid_text = Some(LaidText {
                 paragraph,
                 color: text.color,
+                selection_x,
             });
             if !placed.is_empty() {
                 y = add(y, spacing)?;
@@ -2074,14 +2178,31 @@ impl<A: App> Pass<'_, '_, A> {
             }
             y = add(y, ch)?;
         }
+        const UNBOUNDED_THRESHOLD: i32 = MAX_LAYOUT_INPUT.units() / 2;
         let natural_w = add(max_w, both)?;
         let natural_h = add(y, padding)?;
-        let natural = Size::new(natural_w, natural_h).ok_or(LayoutError::Overflow)?;
+        let bounded_w = constraint.max.width().units() < UNBOUNDED_THRESHOLD;
+        let overflow_w =
+            if fill_width && bounded_w && title.is_some_and(|t| t.single_line) && placed.is_empty()
+            {
+                // Single-line filled frames clip and horizontally scroll text
+                // inside their padded viewport rather than overflowing `x`.
+                constraint.max.width().min(natural_w)
+            } else {
+                natural_w
+            };
+        let filled_w = if fill_width && bounded_w {
+            natural_w.max(constraint.max.width())
+        } else {
+            natural_w
+        };
+        let natural = Size::new(filled_w, natural_h).ok_or(LayoutError::Overflow)?;
+        let overflow_size = Size::new(overflow_w, natural_h).ok_or(LayoutError::Overflow)?;
         Ok(Laid {
             size: constraint.clamp(natural)?,
             baseline,
             scroll: Point::default(),
-            overflow: constraint.overflow(natural),
+            overflow: constraint.overflow(overflow_size),
             draws: true,
             text: laid_text,
         })

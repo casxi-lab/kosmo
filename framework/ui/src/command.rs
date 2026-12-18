@@ -101,6 +101,12 @@ pub const MENU_OPEN_SUBMENU: CommandId = CommandId::new("kosmo", "MenuOpenSubmen
 pub const MENU_CLOSE_SUBMENU: CommandId = CommandId::new("kosmo", "MenuCloseSubmenu", false);
 /// Activate the highlighted menu item.
 pub const MENU_ACTIVATE: CommandId = CommandId::new("kosmo", "MenuActivate", false);
+/// Open the command palette for the active application or shell.
+pub const OPEN_COMMAND_PALETTE: CommandId = CommandId::new("kosmo", "OpenCommandPalette", false);
+/// Toggle between standard and high-contrast appearance tokens.
+pub const TOGGLE_HIGH_CONTRAST: CommandId = CommandId::new("kosmo", "ToggleHighContrast", false);
+/// Advance the font-size scaling tier through [`FontTier::ALL`](crate::FontTier::ALL).
+pub const CYCLE_FONT_TIER: CommandId = CommandId::new("kosmo", "CycleFontTier", false);
 
 /// A command: its identity and its parameter, the character of a binding
 /// for any character.
@@ -422,6 +428,62 @@ pub const MENU_NAV_BINDINGS: &[Binding] = &[
     ),
 ];
 
+/// Inner-scope binding table active while a command palette holds focus,
+/// shadowing only vertical list movement, Execute, and Cancel so horizontal
+/// cursor movement, deletion, undo/redo, and character entry stay scoped to
+/// the palette's query input via [`KeyMapProfile::text_edit_bindings`].
+pub const PALETTE_NAV_BINDINGS: &[Binding] = &[
+    bind(Trigger::Named(NamedKey::UP), Mods::NONE, MENU_PREV),
+    bind(Trigger::Named(NamedKey::DOWN), Mods::NONE, MENU_NEXT),
+    bind(Trigger::Named(NamedKey::EXECUTE), Mods::NONE, MENU_ACTIVATE),
+    bind(
+        Trigger::Named(NamedKey::CANCEL),
+        Mods::NONE,
+        DISMISS_OVERLAY,
+    ),
+];
+
+/// Host-profile text-editing binding subset for focused single-line text
+/// inputs (`Left`, `Right`, `Delete`, `Ctrl+Z`, `Ctrl+Y`, `Ctrl+Shift+Z`, and
+/// unmodified character input).
+///
+/// Conflict-free on its own and when combined with [`PALETTE_NAV_BINDINGS`] or
+/// [`OVERLAY_BINDINGS`], allowing focused inputs inside isolated overlays such
+/// as a command palette to receive local edit commands without leaking
+/// background application bindings.
+pub const HOST_TEXT_EDIT_BINDINGS: &[Binding] = &[
+    bind(Trigger::Named(NamedKey::LEFT), Mods::NONE, MOVE_LEFT),
+    bind(Trigger::Named(NamedKey::RIGHT), Mods::NONE, MOVE_RIGHT),
+    bind(
+        Trigger::Named(NamedKey::DELETE),
+        Mods::NONE,
+        DELETE_BACKWARD,
+    ),
+    bind(Trigger::Char('z'), Mods::CTRL, UNDO),
+    bind(Trigger::Char('y'), Mods::CTRL, REDO),
+    bind(Trigger::Char('Z'), Mods::CTRL.union(Mods::SHIFT), REDO),
+    bind(Trigger::AnyChar, Mods::NONE, INSERT_TEXT),
+];
+
+/// Device-profile text-editing binding subset for focused single-line text
+/// inputs (`Left`, `Right`, `Delete`, `Alt+Z`, `Alt+Y`, and unmodified
+/// character input), matching the edit bindings of [`DEVICE_KEY_MAP`].
+///
+/// Conflict-free on its own and when combined with [`PALETTE_NAV_BINDINGS`] or
+/// [`OVERLAY_BINDINGS`].
+pub const DEVICE_TEXT_EDIT_BINDINGS: &[Binding] = &[
+    bind(Trigger::Named(NamedKey::LEFT), Mods::NONE, MOVE_LEFT),
+    bind(Trigger::Named(NamedKey::RIGHT), Mods::NONE, MOVE_RIGHT),
+    bind(
+        Trigger::Named(NamedKey::DELETE),
+        Mods::NONE,
+        DELETE_BACKWARD,
+    ),
+    bind(Trigger::Char('z'), Mods::ALT, UNDO),
+    bind(Trigger::Char('y'), Mods::ALT, REDO),
+    bind(Trigger::AnyChar, Mods::NONE, INSERT_TEXT),
+];
+
 /// Active key-map profile selecting between host desktop chords and handheld
 /// device chords over the same shared [`CommandId`] set.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -450,6 +512,17 @@ impl KeyMapProfile {
         match self {
             KeyMapProfile::Host => FOCUS_NAV_BINDINGS,
             KeyMapProfile::Device => DEVICE_FOCUS_NAV_BINDINGS,
+        }
+    }
+
+    /// Returns the single-line text-editing binding subset for this profile
+    /// ([`HOST_TEXT_EDIT_BINDINGS`] or [`DEVICE_TEXT_EDIT_BINDINGS`]), mounted
+    /// by focused text inputs so editing and local undo/redo stay available
+    /// inside isolated overlays such as command palettes.
+    pub const fn text_edit_bindings(self) -> &'static [Binding] {
+        match self {
+            KeyMapProfile::Host => HOST_TEXT_EDIT_BINDINGS,
+            KeyMapProfile::Device => DEVICE_TEXT_EDIT_BINDINGS,
         }
     }
 
@@ -500,6 +573,7 @@ pub const HOST_KEY_MAP: &[Binding] = &[
         SCROLL_PAGE_DOWN,
     ),
     bind(Trigger::Char('m'), Mods::CTRL, OPEN_CONTEXT_MENU),
+    bind(Trigger::Char('p'), Mods::CTRL, OPEN_COMMAND_PALETTE),
     bind(Trigger::AnyChar, Mods::NONE, INSERT_TEXT),
 ];
 
@@ -547,6 +621,7 @@ pub const DEVICE_KEY_MAP: &[Binding] = &[
         SCROLL_PAGE_DOWN,
     ),
     bind(Trigger::Char('m'), Mods::ALT, OPEN_CONTEXT_MENU),
+    bind(Trigger::Char('p'), Mods::ALT, OPEN_COMMAND_PALETTE),
     bind(Trigger::AnyChar, Mods::NONE, INSERT_TEXT),
 ];
 
@@ -692,9 +767,17 @@ mod tests {
         assert_eq!(check_table(MINIMAL_KEY_MAP), Ok(()));
         assert_eq!(check_table(FOCUS_NAV_BINDINGS), Ok(()));
         assert_eq!(check_table(OVERLAY_BINDINGS), Ok(()));
+        assert_eq!(check_table(PALETTE_NAV_BINDINGS), Ok(()));
+        assert_eq!(check_table(HOST_TEXT_EDIT_BINDINGS), Ok(()));
+        assert_eq!(check_table(DEVICE_TEXT_EDIT_BINDINGS), Ok(()));
         let mut combined = MINIMAL_KEY_MAP.to_vec();
         combined.extend_from_slice(FOCUS_NAV_BINDINGS);
         assert_eq!(check_table(&combined), Ok(()));
+        for profile in [KeyMapProfile::Host, KeyMapProfile::Device] {
+            let mut palette_combo = profile.text_edit_bindings().to_vec();
+            palette_combo.extend_from_slice(PALETTE_NAV_BINDINGS);
+            assert_eq!(check_table(&palette_combo), Ok(()));
+        }
     }
 
     #[test]

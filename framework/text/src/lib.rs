@@ -101,14 +101,21 @@
 //! assert!(target.bytes().chunks(4).any(|pixel| pixel == [0, 0, 0, 255]));
 //! ```
 //!
+//! The crate also exposes replaceable text seams: [`TextBuffer`] (with default
+//! [`StringBuffer`]), [`GraphemeSegmenter`] (with default
+//! [`IcuGraphemeSegmenter`] backed by `icu_segmenter` compiled UAX 29 data),
+//! and [`TextShaper`] (with default [`FontSet`]), owning both shaping and line
+//! breaking through [`TextShaper::shape_paragraph`].
+//!
 //! The crate is `no_std` with `alloc` and without unsafe code. It depends
-//! on parley 0.13.0 and skrifa 0.49.0 without their default features and
-//! without `std`, with `libm`: parley's system font back end `system` is
-//! not built, and the transcendental functions inside both come from the
-//! same `libm` as those of `kosmo-render`. Only the feature `call-probes`,
-//! off by default and turned on only from the command line, adds a
-//! dependency that uses `std`, the test support `kosmo-testkit`: with it,
-//! [`FontSet::prepare`] records the call probe `kosmo-text::prepare` for
+//! on `icu_segmenter` 2.3.0, parley 0.13.0 and skrifa 0.49.0 without their
+//! default features and without `std`, with `compiled_data` for
+//! `icu_segmenter` and `libm` for parley and skrifa: parley's system font back
+//! end `system` is not built, and the transcendental functions inside parley
+//! and skrifa come from the same `libm` as those of `kosmo-render`. Only the feature
+//! `call-probes`, off by default and turned on only from the command line,
+//! adds a dependency that uses `std`, the test support `kosmo-testkit`: with
+//! it, [`FontSet::prepare`] records the call probe `kosmo-text::prepare` for
 //! tests of call relations. Ordinary builds and tests compile no probe code
 //! and do not depend on `kosmo-testkit`.
 
@@ -120,7 +127,11 @@ extern crate alloc;
 mod cache;
 mod fonts;
 mod layout;
+mod seams;
 
 pub use cache::{GlyphCache, GlyphError, MAX_GLYPH_BYTES, MAX_GLYPH_ENTRIES, Prepared};
 pub use fonts::{FontSet, FontSetError, MONO, MONO_BYTES, MONO_FILE, SANS, SANS_BYTES, SANS_FILE};
 pub use layout::{Line, MAX_SIZE, MAX_WIDTH, MIN_SIZE, Paragraph, TextError, TextStyle};
+pub use seams::{
+    GraphemeSegmenter, IcuGraphemeSegmenter, StringBuffer, TextBuffer, TextBufferError, TextShaper,
+};

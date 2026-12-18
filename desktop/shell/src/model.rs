@@ -4,7 +4,10 @@ use std::collections::BTreeMap;
 
 use kosmo_client::{ShellExtensionEvent, ShellStopOutcome, ShellViewRole};
 use kosmo_sdk::kosmo_types::MonoTime;
-use kosmo_sdk::kosmo_ui::{CommandId, CommandState, KeyMapProfile, MenuItem, MenuModel};
+use kosmo_sdk::kosmo_ui::{
+    Appearance, CYCLE_FONT_TIER, Catalog, CommandId, CommandPaletteModel, CommandState,
+    ContrastMode, KeyMapProfile, Locale, MenuItem, MenuModel, MessageId, TOGGLE_HIGH_CONTRAST,
+};
 
 /// Shell command: switch application (disabled placeholder when no apps exist).
 pub const SWITCH_APP: CommandId = CommandId::new("shell", "SwitchApp", false);
@@ -179,6 +182,8 @@ pub struct ShellState {
     last_stop: Option<(u64, ShellStopOutcome)>,
     status_area: StatusAreaState,
     notifications: NotificationQueue,
+    appearance: Appearance,
+    locale: Locale,
 }
 
 impl ShellState {
@@ -199,7 +204,41 @@ impl ShellState {
             last_stop: None,
             status_area: StatusAreaState::new(),
             notifications: NotificationQueue::new(),
+            appearance: Appearance::STANDARD,
+            locale: Locale::En,
         }
+    }
+
+    /// Active appearance (contrast mode and font-size scaling tier).
+    pub const fn appearance(&self) -> Appearance {
+        self.appearance
+    }
+
+    /// Sets the active appearance.
+    pub fn set_appearance(&mut self, appearance: Appearance) {
+        self.appearance = appearance;
+    }
+
+    /// Toggles between standard and high-contrast appearance and returns the new value.
+    pub fn toggle_high_contrast(&mut self) -> Appearance {
+        self.appearance = self.appearance.toggle_high_contrast();
+        self.appearance
+    }
+
+    /// Advances the font-size tier through `FontTier::ALL` and returns the new value.
+    pub fn cycle_font_tier(&mut self) -> Appearance {
+        self.appearance = self.appearance.cycle_font_tier();
+        self.appearance
+    }
+
+    /// Active UI locale used for externalized labels.
+    pub const fn locale(&self) -> Locale {
+        self.locale
+    }
+
+    /// Sets the active UI locale used for externalized labels.
+    pub fn set_locale(&mut self, locale: Locale) {
+        self.locale = locale;
     }
 
     /// Output width advertised by the display server.
@@ -901,7 +940,61 @@ impl ShellState {
                 .enabled(true)
                 .with_profile_shortcut(profile, &[]),
         );
+        let (toggle_hc_label, cycle_font_label) = match Catalog::builtin(self.locale) {
+            Ok(cat) => (
+                cat.format(MessageId::CmdToggleHighContrast, &[])
+                    .unwrap_or_else(|_| "Toggle High Contrast".to_owned()),
+                cat.format(MessageId::CmdCycleFontTier, &[])
+                    .unwrap_or_else(|_| "Next Font Size".to_owned()),
+            ),
+            Err(_) => (
+                "Toggle High Contrast".to_owned(),
+                "Next Font Size".to_owned(),
+            ),
+        };
+        states.push(
+            CommandState::new(TOGGLE_HIGH_CONTRAST, toggle_hc_label)
+                .enabled(true)
+                .checked(self.appearance.contrast == ContrastMode::HighContrast)
+                .with_profile_shortcut(profile, &[]),
+        );
+        states.push(
+            CommandState::new(CYCLE_FONT_TIER, cycle_font_label)
+                .enabled(true)
+                .with_profile_shortcut(profile, &[]),
+        );
         states
+    }
+
+    /// Returns the command-palette entries of the shell for `profile`, sourced
+    /// directly from [`Self::command_states`] so palette and menu states stay
+    /// identical.
+    ///
+    /// Excludes the disabled/fallback `shell:SwitchApp` placeholder and
+    /// unspawned application targets.
+    pub fn palette_commands(&self, profile: KeyMapProfile) -> Vec<CommandState> {
+        self.command_states(profile)
+            .into_iter()
+            .filter(|st| {
+                matches!(
+                    st.id,
+                    SWITCH_APP_CALC
+                        | STOP_ACTIVE_APP
+                        | OPEN_ABOUT_DIALOG
+                        | TOGGLE_HIGH_CONTRAST
+                        | CYCLE_FONT_TIER
+                )
+            })
+            .collect()
+    }
+
+    /// Builds the shell's [`CommandPaletteModel`] for `profile` with the
+    /// localized palette title from the active [`Locale`].
+    pub fn palette_model(&self, profile: KeyMapProfile) -> CommandPaletteModel {
+        let title = Catalog::builtin(self.locale)
+            .and_then(|cat| cat.format(MessageId::PaletteTitle, &[]))
+            .unwrap_or_else(|_| "Command Palette".to_owned());
+        CommandPaletteModel::new(title, self.palette_commands(profile))
     }
 
     /// Builds the shell context [`MenuModel`] directly from

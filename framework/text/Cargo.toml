@@ -24,6 +24,7 @@ path = "tests/trusted_assets.rs"
 required-features = ["trusted-asset-gen"]
 
 [dependencies]
+icu_segmenter.workspace = true
 kosmo-render.workspace = true
 kosmo-testkit = { workspace = true, optional = true }
 kosmo-types.workspace = true

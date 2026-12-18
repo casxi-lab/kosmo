@@ -18,10 +18,10 @@ use kosmo_types::{BufferDesc, ConvertError, Damage, Epoch, MonoTime, PixelFormat
 
 use crate::app::App;
 use crate::focus::Event;
-use crate::frame_clock::{FrameClock, FrameDecision, FrameTick};
+use crate::frame_clock::{AnimationSpec, FrameClock, FrameDecision, FrameTick};
 use crate::port::{JobPort, Receipt, execute};
 use crate::round::{Input, LayoutInput, Output, Runtime};
-use crate::tokens::TOKENS;
+use crate::tokens::Tokens;
 
 /// Fira Sans, the first resource that the shell fetches before its first
 /// round, named by its file in the asset manifest of `kosmo-text`.
@@ -59,6 +59,7 @@ pub struct Shell<A: App> {
     surfaces: BTreeMap<SurfaceId, Surface>,
     frame_clock: FrameClock,
     frame_ticks: Vec<FrameTick>,
+    last_tokens: Tokens,
     rasterizer: VelloRasterizer,
 }
 
@@ -182,6 +183,7 @@ impl<A: App> Shell<A> {
     /// control tree and no receipts, which fetches the fonts before its
     /// first round.
     pub fn new(app: A, port: A::Port) -> Shell<A> {
+        let last_tokens = Tokens::for_appearance(app.appearance());
         Shell {
             runtime: Runtime::new(),
             app,
@@ -192,6 +194,7 @@ impl<A: App> Shell<A> {
             surfaces: BTreeMap::new(),
             frame_clock: FrameClock::default(),
             frame_ticks: Vec::new(),
+            last_tokens,
             rasterizer: VelloRasterizer::new(),
         }
     }
@@ -205,6 +208,23 @@ impl<A: App> Shell<A> {
     /// querying runtime transitions in a shell driver.
     pub fn runtime_mut(&mut self) -> &mut Runtime<A> {
         &mut self.runtime
+    }
+
+    /// Dispatches a semantic [`Command`](crate::Command) (for example from a
+    /// command palette execution) through [`App::command`] and [`App::update`]
+    /// on the shell's application and runtime, executing any produced job
+    /// effects against the shell's execution port and queuing their receipts
+    /// for the next round.
+    ///
+    /// Returns `true` when `app.command` accepted the command.
+    pub fn dispatch_command(&mut self, command: &crate::command::Command, time: MonoTime) -> bool {
+        let Some(effects) = self.runtime.dispatch_command(&mut self.app, command, time) else {
+            return false;
+        };
+        let mut receipts = execute(&mut self.port, effects);
+        self.receipts.append(&mut receipts);
+        self.next_deadline = Some(time);
+        true
     }
 
     /// Registers `parent` as the parent surface of auxiliary surface `child`
@@ -319,8 +339,10 @@ impl<A: App> Shell<A> {
     /// 5. hands the effects to the execution port, which keeps the
     ///    receipts for the next round;
     /// 6. runs the second step with the layout, drawing and accessibility
-    ///    passes, handing its own font set, the table
-    ///    [`TOKENS`](crate::TOKENS), the size of each surface whose
+    ///    passes, handing its own font set, the token table derived via
+    ///    [`Tokens::for_appearance`](crate::Tokens::for_appearance) from
+    ///    [`App::appearance`](crate::App::appearance) (defaulting to
+    ///    [`TOKENS`](crate::TOKENS)), the size of each surface whose
     ///    `Configure` it took, so that each such surface is laid out under
     ///    its size and drawn, and the pending region of each such surface
     ///    whose buffer is not presented; the round builds no font set of
@@ -493,11 +515,37 @@ impl<A: App> Shell<A> {
         if !self.frame_ticks.is_empty() {
             round.mark_view_dirty();
         }
+        let (requested_surfaces, request_any_surface) = round.take_frame_requests();
+        let pulse_targets: Vec<SurfaceId> = if request_any_surface {
+            self.surfaces
+                .iter()
+                .filter_map(|(&surface, known)| known.size.is_some().then_some(surface))
+                .collect()
+        } else {
+            requested_surfaces
+                .into_iter()
+                .filter(|surface| self.surfaces.get(surface).is_some_and(|k| k.size.is_some()))
+                .collect()
+        };
+        if !pulse_targets.is_empty() {
+            round.clear_paced_changed();
+        }
         self.receipts = execute(&mut self.port, round.take_effects());
+        let tokens = Tokens::for_appearance(self.app.appearance());
+        if self.last_tokens != tokens {
+            #[cfg(feature = "call-probes")]
+            kosmo_testkit::probe!("kosmo-ui::appearance_switch");
+            for known in self.surfaces.values_mut() {
+                if let Some(size) = known.size {
+                    known.pending = whole(size);
+                }
+            }
+            self.last_tokens = tokens;
+        }
         // The fonts exist once `start` has returned.
         let output = match self.fonts.as_mut() {
             Some(fonts) => {
-                let mut layout = LayoutInput::new(fonts, FONTS_ID, TOKENS);
+                let mut layout = LayoutInput::new(fonts, FONTS_ID, tokens);
                 for (&surface, known) in &self.surfaces {
                     if let Some(size) = known.size {
                         layout = layout.surface(surface, size);
@@ -510,6 +558,17 @@ impl<A: App> Shell<A> {
             }
             None => round.finish(&self.app),
         };
+        for surface in pulse_targets {
+            if self
+                .frame_clock
+                .start(surface, AnimationSpec::once(time, 0))
+                .is_err()
+                && let Some(known) = self.surfaces.get_mut(&surface)
+                && let Some(size) = known.size
+            {
+                known.pending = whole(size);
+            }
+        }
         let deliver_res = self.deliver(platform, &output);
         let sched_res = if deliver_res.is_ok() {
             self.schedule_frame_requests_at(platform, time)
