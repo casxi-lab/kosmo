@@ -70,7 +70,10 @@ enum ViewKindTag {
 /// on [`PolicyLayer::Shell`] and application views occupy
 /// `(0, reserved_top + bar_h, width, height - reserved_top - bar_h)` on
 /// [`PolicyLayer::Application`]. Shell views and shell overlays never steal
-/// keyboard focus or foreground session ownership.
+/// keyboard focus on creation or change foreground session ownership; when
+/// keyboard focus is explicitly transferred to a shell overlay, the prior
+/// application or dialog opener is remembered and restored once the overlay
+/// closes or loses focus.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FullscreenPolicy {
     output: PolicyOutputId,
@@ -80,6 +83,7 @@ pub struct FullscreenPolicy {
     status_bar_height: u32,
     app_views: Vec<(PolicyViewId, PolicySessionId)>,
     shell_views: Vec<(PolicyViewId, PolicySessionId)>,
+    removed_shell_views: Vec<PolicyViewId>,
     shell_overlays: Vec<ShellOverlayEntry>,
     dialogs: Vec<DialogEntry>,
     popups: Vec<PopupEntry>,
@@ -87,6 +91,7 @@ pub struct FullscreenPolicy {
     nav_depths: BTreeMap<PolicyViewId, u32>,
     mru: Vec<PolicyViewId>,
     focused: Option<PolicyViewId>,
+    pre_shell_overlay_focus: Option<PolicyViewId>,
     foreground: Option<PolicySessionId>,
 }
 
@@ -108,6 +113,7 @@ impl FullscreenPolicy {
             status_bar_height: DEFAULT_STATUS_BAR_HEIGHT,
             app_views: Vec::new(),
             shell_views: Vec::new(),
+            removed_shell_views: Vec::new(),
             shell_overlays: Vec::new(),
             dialogs: Vec::new(),
             popups: Vec::new(),
@@ -115,6 +121,7 @@ impl FullscreenPolicy {
             nav_depths: BTreeMap::new(),
             mru: Vec::new(),
             focused: None,
+            pre_shell_overlay_focus: None,
             foreground: None,
         }
     }
@@ -332,6 +339,93 @@ impl FullscreenPolicy {
         self.view_kind_and_session(view).is_some()
     }
 
+    fn is_shell_overlay(&self, view: PolicyViewId) -> bool {
+        self.shell_overlays.iter().any(|o| o.view == view)
+    }
+
+    fn is_shell_overlay_or_overlay_popup(&self, view: PolicyViewId) -> bool {
+        self.is_shell_overlay(view)
+            || self
+                .popups
+                .iter()
+                .find(|p| p.view == view)
+                .is_some_and(|p| self.is_shell_overlay(p.root))
+    }
+
+    fn focused_is_shell_overlay(&self) -> bool {
+        self.focused
+            .is_some_and(|fv| self.is_shell_overlay_or_overlay_popup(fv))
+    }
+
+    fn raise_focused_shell_overlay_chain(&self, out: &mut Vec<PolicyDecision>) {
+        if !self.has_valid_output() {
+            return;
+        }
+        if let Some(fv) = self
+            .focused
+            .filter(|&fv| self.is_shell_overlay_or_overlay_popup(fv))
+        {
+            for v in self.popup_chain_inclusive(fv).into_iter().rev() {
+                out.push(PolicyDecision::Raise { view: v });
+            }
+        }
+    }
+
+    fn active_app_context_view(&self) -> Option<PolicyViewId> {
+        if self.focused_is_shell_overlay() {
+            self.pre_shell_overlay_focus
+                .and_then(|v| self.effective_focus_for_view(v))
+                .map(|(v, _, _)| v)
+        } else {
+            self.focused
+        }
+    }
+
+    fn focus_and_raise_task_group(
+        &mut self,
+        target: (PolicyViewId, PolicySessionId, Option<PolicyViewId>),
+        out: &mut Vec<PolicyDecision>,
+    ) {
+        let (fb_view, fb_sess, raise_root) = target;
+        if let Some(root) = raise_root {
+            self.touch_mru(root);
+        }
+        self.touch_mru(fb_view);
+        self.focused = Some(fb_view);
+        if self.has_valid_output() {
+            let group_root = raise_root
+                .or_else(|| self.task_root_of(fb_view))
+                .unwrap_or(fb_view);
+            self.raise_task_group(group_root, out);
+            if fb_view != group_root && out.last() != Some(&PolicyDecision::Raise { view: fb_view })
+            {
+                out.push(PolicyDecision::Raise { view: fb_view });
+            }
+        }
+        out.push(PolicyDecision::SetFocus {
+            view: Some(fb_view),
+        });
+        if self.foreground != Some(fb_sess) {
+            self.foreground = Some(fb_sess);
+            out.push(PolicyDecision::SetForeground {
+                session: Some(fb_sess),
+            });
+        }
+    }
+
+    fn restore_shell_overlay_focus(&mut self, out: &mut Vec<PolicyDecision>) {
+        let target = self
+            .pre_shell_overlay_focus
+            .take()
+            .and_then(|v| self.effective_focus_for_view(v))
+            .or_else(|| self.fallback_focus_target());
+        self.pre_shell_overlay_focus = None;
+        match target {
+            Some(resolved) => self.focus_and_raise_task_group(resolved, out),
+            None => self.apply_focus_target(None, false, out),
+        }
+    }
+
     fn session_has_app_or_dialog(&self, session: PolicySessionId) -> bool {
         self.app_views.iter().any(|&(_, s)| s == session)
             || self.dialogs.iter().any(|d| d.session == session)
@@ -421,6 +515,7 @@ impl FullscreenPolicy {
         always_emit_foreground: bool,
         out: &mut Vec<PolicyDecision>,
     ) {
+        self.pre_shell_overlay_focus = None;
         match target {
             Some((fb_view, fb_sess, raise_root)) => {
                 if let Some(root) = raise_root {
@@ -591,6 +686,14 @@ impl FullscreenPolicy {
                         session: Some(popup.session),
                     });
                 }
+                return;
+            }
+            if self.is_shell_overlay(anc) {
+                self.focused = Some(anc);
+                if self.has_valid_output() {
+                    out.push(PolicyDecision::Raise { view: anc });
+                }
+                out.push(PolicyDecision::SetFocus { view: Some(anc) });
                 return;
             }
             if let Some(resolved) = self.effective_focus_for_view(anc) {
@@ -778,7 +881,9 @@ impl FullscreenPolicy {
         if occupied.is_empty() {
             return;
         }
-        let current_task = self.focused.and_then(|fv| self.task_root_of(fv));
+        let current_task = self
+            .active_app_context_view()
+            .and_then(|fv| self.task_root_of(fv));
         let chosen_app = match target {
             RegionTarget::Slot(slot_id) => {
                 let idx = usize::from(slot_id.0);
@@ -838,6 +943,9 @@ impl FullscreenPolicy {
 
 impl WindowPolicy for FullscreenPolicy {
     fn handle(&mut self, event: PolicyEvent, out: &mut Vec<PolicyDecision>) {
+        if !matches!(event, PolicyEvent::FocusHolderLost { .. }) {
+            self.removed_shell_views.clear();
+        }
         match event {
             PolicyEvent::OutputConfigured {
                 output,
@@ -861,7 +969,8 @@ impl WindowPolicy for FullscreenPolicy {
                 if !was_valid
                     && (self.app_views.len() > 1
                         || !self.dialogs.is_empty()
-                        || !self.popups.is_empty())
+                        || !self.popups.is_empty()
+                        || self.shell_overlays.len() > 1)
                     && let Some(focused) = self.focused
                 {
                     if let Some(dlg) = self.dialogs.iter().find(|d| d.view == focused)
@@ -912,7 +1021,20 @@ impl WindowPolicy for FullscreenPolicy {
                     {
                         return;
                     }
+                    if self.focused_is_shell_overlay() {
+                        self.app_views.retain(|&(v, _)| v != view);
+                        self.app_views.push((view, session));
+                        self.touch_mru(view);
+                        self.pre_shell_overlay_focus = Some(view);
+                        if self.has_valid_output() {
+                            let rect = self.app_view_rect(view);
+                            out.push(self.place_decision(view, PolicyLayer::Application, rect));
+                            self.raise_focused_shell_overlay_chain(out);
+                        }
+                        return;
+                    }
                     self.dismiss_all_popups(out);
+                    self.pre_shell_overlay_focus = None;
                     self.app_views.retain(|&(v, _)| v != view);
                     self.app_views.push((view, session));
                     self.touch_mru(view);
@@ -1042,6 +1164,9 @@ impl WindowPolicy for FullscreenPolicy {
                         self.raise_shell_overlays_above_app_popups(out);
                     }
                 }
+                if !self.is_shell_overlay(root) {
+                    self.pre_shell_overlay_focus = None;
+                }
                 self.focused = Some(view);
                 out.push(PolicyDecision::SetFocus { view: Some(view) });
                 if parent_task.is_some() && self.foreground != Some(session) {
@@ -1118,7 +1243,9 @@ impl WindowPolicy for FullscreenPolicy {
 
                 let focused_task = self.focused.and_then(|fv| self.task_root_of(fv));
                 let fg_task = self.foreground_task();
-                let is_background_parented = parent.is_some() && focused_task != Some(root_task);
+                let shell_overlay_focused = self.focused_is_shell_overlay();
+                let is_background_dialog =
+                    shell_overlay_focused || (parent.is_some() && focused_task != Some(root_task));
 
                 let entry = DialogEntry {
                     view,
@@ -1131,10 +1258,17 @@ impl WindowPolicy for FullscreenPolicy {
                 let placed = self.dialog_rect(&entry);
                 self.dialogs.push(entry);
 
-                if is_background_parented {
-                    // Dialogs created on a non-focused or background task (including when
-                    // focus is on a shell popup or cleared) are placed without stealing
-                    // focus, foreground ownership, or visual stacking from the active task.
+                if is_background_dialog {
+                    // Dialogs created while a shell overlay holds focus, or on a
+                    // non-focused/background task (including when focus is on a shell
+                    // popup or cleared), are placed without stealing focus, foreground
+                    // ownership, or visual stacking from the active surface.
+                    // Parentless standalone dialogs created while a shell overlay holds
+                    // focus defer focus restoration to overlay exit, matching new app views.
+                    if shell_overlay_focused && parent.is_none() {
+                        self.touch_mru(view);
+                        self.pre_shell_overlay_focus = Some(view);
+                    }
                     if let Some(rect) = placed {
                         out.push(self.place_decision(view, PolicyLayer::Application, rect));
                         if let Some(fg) = fg_task
@@ -1142,6 +1276,7 @@ impl WindowPolicy for FullscreenPolicy {
                         {
                             self.raise_task_group(fg, out);
                         }
+                        self.raise_focused_shell_overlay_chain(out);
                     }
                     return;
                 }
@@ -1225,6 +1360,7 @@ impl WindowPolicy for FullscreenPolicy {
             PolicyEvent::FocusTransferred { view } => match view {
                 None => {
                     self.dismiss_all_popups(out);
+                    self.pre_shell_overlay_focus = None;
                     if self.focused.is_some() {
                         self.focused = None;
                         out.push(PolicyDecision::SetFocus { view: None });
@@ -1249,6 +1385,14 @@ impl WindowPolicy for FullscreenPolicy {
                     self.dismiss_popups_where(|_, p| !keep.contains(&p.view), out);
                     match kind {
                         ViewKindTag::Popup => {
+                            let popup_on_overlay = self
+                                .popups
+                                .iter()
+                                .find(|p| p.view == target)
+                                .is_some_and(|p| self.is_shell_overlay(p.root));
+                            if !popup_on_overlay {
+                                self.pre_shell_overlay_focus = None;
+                            }
                             if self.focused != Some(target) {
                                 self.focused = Some(target);
                                 if self.has_valid_output() {
@@ -1263,14 +1407,49 @@ impl WindowPolicy for FullscreenPolicy {
                             }
                         }
                         ViewKindTag::Application | ViewKindTag::Dialog => {
+                            self.pre_shell_overlay_focus = None;
                             if let Some(resolved) = self.effective_focus_for_view(target)
                                 && self.focused != Some(resolved.0)
                             {
                                 self.apply_focus_target(Some(resolved), false, out);
                             }
                         }
-                        ViewKindTag::Shell | ViewKindTag::ShellOverlay => {
-                            if self.focused.is_some_and(|fv| !self.is_known_view(fv)) {
+                        ViewKindTag::ShellOverlay => {
+                            if self.focused != Some(target) {
+                                let prev_is_shell_overlay = self.focused.is_some_and(|fv| {
+                                    self.is_shell_overlay(fv)
+                                        || saved_ancestors
+                                            .iter()
+                                            .any(|&anc| self.is_shell_overlay(anc))
+                                });
+                                if !prev_is_shell_overlay {
+                                    self.pre_shell_overlay_focus = self.focused.and_then(|fv| {
+                                        if self.effective_focus_for_view(fv).is_some() {
+                                            Some(fv)
+                                        } else {
+                                            saved_ancestors.iter().copied().find(|&v| {
+                                                self.effective_focus_for_view(v).is_some()
+                                            })
+                                        }
+                                    });
+                                }
+                                self.focused = Some(target);
+                                if self.has_valid_output() {
+                                    out.push(PolicyDecision::Raise { view: target });
+                                }
+                                out.push(PolicyDecision::SetFocus { view: Some(target) });
+                            }
+                        }
+                        ViewKindTag::Shell => {
+                            let prev_is_shell_overlay = self.focused.is_some_and(|fv| {
+                                self.is_shell_overlay(fv)
+                                    || saved_ancestors
+                                        .iter()
+                                        .any(|&anc| self.is_shell_overlay(anc))
+                            });
+                            if prev_is_shell_overlay {
+                                self.restore_shell_overlay_focus(out);
+                            } else if self.focused.is_some_and(|fv| !self.is_known_view(fv)) {
                                 self.restore_focus_from_ancestors(&saved_ancestors, out);
                             }
                         }
@@ -1283,7 +1462,9 @@ impl WindowPolicy for FullscreenPolicy {
                     if tasks.len() <= 1 {
                         return;
                     }
-                    let current_task = self.focused.and_then(|fv| self.task_root_of(fv));
+                    let current_task = self
+                        .active_app_context_view()
+                        .and_then(|fv| self.task_root_of(fv));
                     let current_idx = current_task
                         .and_then(|ct| tasks.iter().position(|&t| t == ct))
                         .unwrap_or(tasks.len() - 1);
@@ -1316,7 +1497,7 @@ impl WindowPolicy for FullscreenPolicy {
                         }
                         return;
                     }
-                    if let Some(focused) = self.focused {
+                    if let Some(focused) = self.active_app_context_view() {
                         let depth = self.nav_depths.get(&focused).copied().unwrap_or(0);
                         if depth > 0 {
                             if depth == 1 {
@@ -1397,6 +1578,12 @@ impl WindowPolicy for FullscreenPolicy {
                     }
                 }
             }
+            PolicyEvent::ShellStatusBarHeightChanged { height } => {
+                self.status_bar_height = height;
+                if self.has_valid_output() && !self.shell_views.is_empty() {
+                    self.replace_app_area_dependents(false, out);
+                }
+            }
             PolicyEvent::ViewDestroyed { session, view } => {
                 // First cascade-dismiss any descendant popups of `view` deepest-first.
                 let saved_ancestors = if self.popups.iter().any(|p| p.view == view) {
@@ -1430,21 +1617,26 @@ impl WindowPolicy for FullscreenPolicy {
                     if focus_in_dismissed {
                         let fallback = self.fallback_focus_target();
                         self.apply_focus_target(fallback, false, out);
+                    } else {
+                        self.removed_shell_views.push(view);
                     }
                     return;
                 }
 
                 if self.shell_overlays.iter().any(|o| o.view == view) {
+                    let had_focus = self.focused == Some(view) || focus_in_dismissed;
                     self.shell_overlays.retain(|o| o.view != view);
-                    if focus_in_dismissed {
-                        let fallback = self.fallback_focus_target();
-                        self.apply_focus_target(fallback, false, out);
+                    if had_focus {
+                        self.restore_shell_overlay_focus(out);
                     }
                     return;
                 }
 
                 if let Some(pos) = self.dialogs.iter().position(|d| d.view == view) {
                     let removed = self.dialogs.remove(pos);
+                    if self.pre_shell_overlay_focus == Some(view) {
+                        self.pre_shell_overlay_focus = removed.parent;
+                    }
                     for child in &mut self.dialogs {
                         if child.parent == Some(view) {
                             child.parent = removed.parent;
@@ -1478,6 +1670,9 @@ impl WindowPolicy for FullscreenPolicy {
                 }
 
                 // Top-level application view (or unknown view).
+                if self.pre_shell_overlay_focus == Some(view) {
+                    self.pre_shell_overlay_focus = None;
+                }
                 let before_dialog_rects: Vec<(PolicyViewId, Option<PolicyRect>)> = self
                     .dialogs
                     .iter()
@@ -1512,13 +1707,29 @@ impl WindowPolicy for FullscreenPolicy {
             PolicyEvent::SessionClosed { session } => {
                 let had_shell = !self.shell_views.is_empty();
                 let bar_h_before = self.clamped_bar_height();
+                let closed_shell_views: Vec<PolicyViewId> = self
+                    .shell_views
+                    .iter()
+                    .filter_map(|&(v, s)| (s == session).then_some(v))
+                    .collect();
                 self.shell_views.retain(|&(_, s)| s != session);
                 let shell_cleared = had_shell && self.shell_views.is_empty() && bar_h_before > 0;
 
-                let focus_lost = self.focused.is_some_and(|fv| {
-                    self.view_kind_and_session(fv)
-                        .is_some_and(|(_, s)| s == session)
+                let focus_info = self.focused.and_then(|fv| self.view_kind_and_session(fv));
+                let focus_lost = focus_info.is_some_and(|(_, s)| s == session);
+                let focus_was_shell_overlay =
+                    focus_info.is_some_and(|(k, s)| s == session && k == ViewKindTag::ShellOverlay);
+                let focus_was_shell_overlay_popup = self.focused.is_some_and(|fv| {
+                    self.popups.iter().any(|p| {
+                        p.view == fv && p.session == session && self.is_shell_overlay(p.root)
+                    })
                 });
+                if self.pre_shell_overlay_focus.is_some_and(|v| {
+                    self.view_kind_and_session(v)
+                        .is_some_and(|(_, s)| s == session)
+                }) {
+                    self.pre_shell_overlay_focus = None;
+                }
 
                 self.shell_overlays.retain(|o| o.session != session);
                 self.popups.retain(|p| p.session != session);
@@ -1547,16 +1758,24 @@ impl WindowPolicy for FullscreenPolicy {
                     self.replace_app_area_dependents(false, out);
                 }
 
-                let fallback = self.fallback_focus_target();
                 if focus_lost {
-                    self.apply_focus_target(fallback, false, out);
-                } else if self.foreground == Some(session) {
-                    let next_session = fallback.map(|(_, s, _)| s);
-                    if self.foreground != next_session {
-                        self.foreground = next_session;
-                        out.push(PolicyDecision::SetForeground {
-                            session: next_session,
-                        });
+                    if focus_was_shell_overlay || focus_was_shell_overlay_popup {
+                        self.restore_shell_overlay_focus(out);
+                    } else {
+                        let fallback = self.fallback_focus_target();
+                        self.apply_focus_target(fallback, false, out);
+                    }
+                } else {
+                    self.removed_shell_views.extend(closed_shell_views);
+                    if self.foreground == Some(session) {
+                        let fallback = self.fallback_focus_target();
+                        let next_session = fallback.map(|(_, s, _)| s);
+                        if self.foreground != next_session {
+                            self.foreground = next_session;
+                            out.push(PolicyDecision::SetForeground {
+                                session: next_session,
+                            });
+                        }
                     }
                 }
             }
@@ -1582,8 +1801,32 @@ impl WindowPolicy for FullscreenPolicy {
                     }
                     return;
                 }
+                if self.shell_overlays.iter().any(|o| o.view == previous) {
+                    if focus_lost {
+                        self.restore_shell_overlay_focus(out);
+                    }
+                    return;
+                }
+                let was_removed_shell = self.removed_shell_views.contains(&previous);
+                if self.shell_views.iter().any(|&(v, _)| v == previous) || was_removed_shell {
+                    if was_removed_shell {
+                        self.removed_shell_views.retain(|&v| v != previous);
+                    }
+                    if focus_lost {
+                        let fallback = self.fallback_focus_target();
+                        self.apply_focus_target(fallback, false, out);
+                    } else if let Some(target) =
+                        self.focused.and_then(|v| self.effective_focus_for_view(v))
+                    {
+                        self.focus_and_raise_task_group(target, out);
+                    }
+                    return;
+                }
                 if let Some(pos) = self.dialogs.iter().position(|d| d.view == previous) {
                     let removed = self.dialogs.remove(pos);
+                    if self.pre_shell_overlay_focus == Some(previous) {
+                        self.pre_shell_overlay_focus = removed.parent;
+                    }
                     for child in &mut self.dialogs {
                         if child.parent == Some(previous) {
                             child.parent = removed.parent;
@@ -1603,6 +1846,9 @@ impl WindowPolicy for FullscreenPolicy {
                         }
                     }
                     return;
+                }
+                if self.pre_shell_overlay_focus == Some(previous) {
+                    self.pre_shell_overlay_focus = None;
                 }
                 let before_dialog_rects: Vec<(PolicyViewId, Option<PolicyRect>)> = self
                     .dialogs
@@ -4644,5 +4890,1607 @@ mod tests {
             }]
         );
         assert_eq!(policy.focused_view(), Some(sd2));
+    }
+
+    #[test]
+    fn shell_overlay_focus_transfer_blocks_app_popups_and_background_dialogs_and_restores_modal() {
+        let mut policy = FullscreenPolicy::new(800, 480);
+        let (s1, s2, s_shell) = (PolicySessionId(1), PolicySessionId(2), PolicySessionId(9));
+        let (app1, app2, ov1, ov2) = (
+            PolicyViewId(10),
+            PolicyViewId(20),
+            PolicyViewId(30),
+            PolicyViewId(31),
+        );
+        let (app1_popup, bg_modal, bg_modeless) =
+            (PolicyViewId(40), PolicyViewId(41), PolicyViewId(42));
+        let mut out = Vec::new();
+
+        for (session, view) in [(s1, app1), (s2, app2)] {
+            policy.handle(
+                PolicyEvent::ViewCreated {
+                    session,
+                    view,
+                    role: PolicyRole::Application,
+                },
+                &mut out,
+            );
+        }
+        // Activate app1 so app1 is the current focused opener while app2 is in MRU behind it.
+        policy.handle(PolicyEvent::ShellActivateView { view: app1 }, &mut out);
+        assert_eq!(policy.focused_view(), Some(app1));
+        assert_eq!(policy.foreground_session(), Some(s1));
+
+        // ShellOverlayCreated remains strictly non-focus-stealing.
+        out.clear();
+        policy.handle(
+            PolicyEvent::ShellOverlayCreated {
+                session: s_shell,
+                view: ov1,
+                rect: Some(PolicyRect::new(100, 40, 600, 320)),
+            },
+            &mut out,
+        );
+        assert_eq!(policy.focused_view(), Some(app1));
+        assert_eq!(policy.foreground_session(), Some(s1));
+        assert!(!out.iter().any(|d| matches!(
+            d,
+            PolicyDecision::SetFocus { .. } | PolicyDecision::SetForeground { .. }
+        )));
+
+        // Open an app popup on app1 before transferring focus to ov1: transferring focus
+        // to ov1 dismisses the popup and remembers app1 as the surviving opener.
+        policy.handle(
+            PolicyEvent::PopupCreated {
+                session: s1,
+                view: app1_popup,
+                parent: app1,
+                anchor: PopupAnchor::new(PolicyRect::new(10, 10, 20, 20), 100, 60),
+            },
+            &mut out,
+        );
+        assert_eq!(policy.focused_view(), Some(app1_popup));
+
+        out.clear();
+        policy.handle(PolicyEvent::FocusTransferred { view: Some(ov1) }, &mut out);
+        assert_eq!(policy.focused_view(), Some(ov1));
+        assert_eq!(policy.foreground_session(), Some(s1));
+        assert_eq!(
+            out,
+            vec![
+                PolicyDecision::Dismiss { view: app1_popup },
+                PolicyDecision::Raise { view: ov1 },
+                PolicyDecision::SetFocus { view: Some(ov1) },
+            ]
+        );
+
+        // Re-transferring focus to the already focused overlay is idempotent.
+        out.clear();
+        policy.handle(PolicyEvent::FocusTransferred { view: Some(ov1) }, &mut out);
+        assert!(out.is_empty());
+
+        // App PopupCreated while a ShellOverlay is focused is rejected with ParentNotFocused.
+        out.clear();
+        policy.handle(
+            PolicyEvent::PopupCreated {
+                session: s1,
+                view: PolicyViewId(44),
+                parent: app1,
+                anchor: PopupAnchor::new(PolicyRect::new(10, 10, 20, 20), 80, 40),
+            },
+            &mut out,
+        );
+        assert_eq!(
+            out,
+            vec![PolicyDecision::Reject {
+                view: Some(PolicyViewId(44)),
+                reason: PolicyRejectionReason::ParentNotFocused,
+            }]
+        );
+        assert_eq!(policy.focused_view(), Some(ov1));
+
+        // Background TaskModal and Modeless parented app dialogs created while ov1
+        // holds focus do not steal focus or foreground and keep ov1 raised.
+        for (sess, view, parent, modality) in [
+            (s1, bg_modal, Some(app1), DialogModality::TaskModal),
+            (s2, bg_modeless, Some(app2), DialogModality::Modeless),
+        ] {
+            out.clear();
+            policy.handle(
+                PolicyEvent::DialogCreated {
+                    session: sess,
+                    view,
+                    parent,
+                    modality,
+                    requested_size: Some((240, 140)),
+                },
+                &mut out,
+            );
+            assert_eq!(policy.focused_view(), Some(ov1));
+            assert_eq!(policy.foreground_session(), Some(s1));
+            assert!(
+                !out.iter().any(|d| matches!(
+                    d,
+                    PolicyDecision::SetFocus { .. } | PolicyDecision::SetForeground { .. }
+                )),
+                "dialog {view:?} must not steal focus or foreground from shell overlay"
+            );
+            assert!(
+                out.iter()
+                    .any(|d| matches!(*d, PolicyDecision::Place { view: v, layer: PolicyLayer::Application, .. } if v == view)),
+                "dialog {view:?} must still be placed on Application layer"
+            );
+            assert_eq!(
+                out.last(),
+                Some(&PolicyDecision::Raise { view: ov1 }),
+                "focused shell overlay must stay raised after background dialog {view:?}"
+            );
+        }
+
+        // Shell Overlay 1 -> Shell Overlay 2 handoff preserves original app1 opener.
+        policy.handle(
+            PolicyEvent::ShellOverlayCreated {
+                session: s_shell,
+                view: ov2,
+                rect: Some(PolicyRect::new(140, 80, 520, 260)),
+            },
+            &mut out,
+        );
+        out.clear();
+        policy.handle(PolicyEvent::FocusTransferred { view: Some(ov2) }, &mut out);
+        assert_eq!(policy.focused_view(), Some(ov2));
+        assert_eq!(policy.foreground_session(), Some(s1));
+        assert_eq!(
+            out,
+            vec![
+                PolicyDecision::Raise { view: ov2 },
+                PolicyDecision::SetFocus { view: Some(ov2) },
+            ]
+        );
+
+        // Destroying unfocused ov1 leaves ov2 focused and preserves opener.
+        out.clear();
+        policy.handle(
+            PolicyEvent::ViewDestroyed {
+                session: s_shell,
+                view: ov1,
+            },
+            &mut out,
+        );
+        assert!(out.is_empty());
+        assert_eq!(policy.focused_view(), Some(ov2));
+
+        // Destroying focused ov2 restores focus to app1 redirected through effective_focus_for_view
+        // onto app1's pending TaskModal dialog (bg_modal), keeping foreground on s1.
+        out.clear();
+        policy.handle(
+            PolicyEvent::ViewDestroyed {
+                session: s_shell,
+                view: ov2,
+            },
+            &mut out,
+        );
+        assert_eq!(policy.focused_view(), Some(bg_modal));
+        assert_eq!(policy.foreground_session(), Some(s1));
+        assert_eq!(
+            out,
+            vec![
+                PolicyDecision::Raise { view: app1 },
+                PolicyDecision::Raise { view: bg_modal },
+                PolicyDecision::SetFocus {
+                    view: Some(bg_modal)
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn shell_overlay_focus_holder_lost_session_closed_and_dead_opener_mru_fallback() {
+        let mut policy = FullscreenPolicy::new(800, 480);
+        let (s1, s2, s_shell) = (PolicySessionId(1), PolicySessionId(2), PolicySessionId(9));
+        let (app1, app2, ov1, ov2) = (
+            PolicyViewId(10),
+            PolicyViewId(20),
+            PolicyViewId(30),
+            PolicyViewId(31),
+        );
+        let mut out = Vec::new();
+
+        for (session, view) in [(s1, app1), (s2, app2)] {
+            policy.handle(
+                PolicyEvent::ViewCreated {
+                    session,
+                    view,
+                    role: PolicyRole::Application,
+                },
+                &mut out,
+            );
+        }
+        policy.handle(
+            PolicyEvent::ShellOverlayCreated {
+                session: s_shell,
+                view: ov1,
+                rect: None,
+            },
+            &mut out,
+        );
+
+        // Focus ov1 from app2, then FocusHolderLost (e.g., hidden/demoted overlay) restores
+        // app2 while keeping ov1 registered so it can be focused again.
+        policy.handle(PolicyEvent::FocusTransferred { view: Some(ov1) }, &mut out);
+        assert_eq!(policy.focused_view(), Some(ov1));
+        out.clear();
+        policy.handle(PolicyEvent::FocusHolderLost { previous: ov1 }, &mut out);
+        assert_eq!(policy.focused_view(), Some(app2));
+        assert_eq!(policy.foreground_session(), Some(s2));
+        assert_eq!(
+            out,
+            vec![
+                PolicyDecision::Raise { view: app2 },
+                PolicyDecision::SetFocus { view: Some(app2) },
+            ]
+        );
+
+        // Re-focus ov1, destroy its saved opener (app2) while ov1 is focused, then close
+        // the shell session -> falls back cleanly via MRU to app1 and updates foreground to s1.
+        policy.handle(PolicyEvent::FocusTransferred { view: Some(ov1) }, &mut out);
+        assert_eq!(policy.focused_view(), Some(ov1));
+        out.clear();
+        policy.handle(
+            PolicyEvent::ViewDestroyed {
+                session: s2,
+                view: app2,
+            },
+            &mut out,
+        );
+        assert_eq!(policy.focused_view(), Some(ov1));
+        assert_eq!(policy.foreground_session(), Some(s1));
+
+        out.clear();
+        policy.handle(PolicyEvent::SessionClosed { session: s_shell }, &mut out);
+        assert_eq!(policy.focused_view(), Some(app1));
+        assert_eq!(policy.foreground_session(), Some(s1));
+        assert_eq!(
+            out,
+            vec![
+                PolicyDecision::Raise { view: app1 },
+                PolicyDecision::SetFocus { view: Some(app1) },
+            ]
+        );
+
+        // Switching away from a focused ShellOverlay via ShellActivateView or GlobalKey::Switch
+        // clears pre_shell_overlay_focus so later destroying the unfocused overlay is a no-op.
+        let app3 = PolicyViewId(21);
+        policy.handle(
+            PolicyEvent::ViewCreated {
+                session: s2,
+                view: app3,
+                role: PolicyRole::Application,
+            },
+            &mut out,
+        );
+        policy.handle(
+            PolicyEvent::ShellOverlayCreated {
+                session: s_shell,
+                view: ov2,
+                rect: None,
+            },
+            &mut out,
+        );
+        policy.handle(PolicyEvent::FocusTransferred { view: Some(ov2) }, &mut out);
+        assert_eq!(policy.focused_view(), Some(ov2));
+
+        out.clear();
+        policy.handle(PolicyEvent::ShellActivateView { view: app1 }, &mut out);
+        assert_eq!(policy.focused_view(), Some(app1));
+        assert_eq!(policy.foreground_session(), Some(s1));
+
+        out.clear();
+        policy.handle(
+            PolicyEvent::ViewDestroyed {
+                session: s_shell,
+                view: ov2,
+            },
+            &mut out,
+        );
+        assert!(out.is_empty());
+        assert_eq!(policy.focused_view(), Some(app1));
+    }
+
+    fn handle_event(policy: &mut FullscreenPolicy, event: PolicyEvent) -> Vec<PolicyDecision> {
+        let mut out = Vec::new();
+        policy.handle(event, &mut out);
+        out
+    }
+
+    fn nested_dialog_overlay_fixture(width: u32, height: u32) -> FullscreenPolicy {
+        let mut policy = FullscreenPolicy::new(width, height);
+        let (s1, s_shell) = (PolicySessionId(1), PolicySessionId(9));
+        let (app1, d0, d1, ov1, ov2) = (
+            PolicyViewId(10),
+            PolicyViewId(11),
+            PolicyViewId(12),
+            PolicyViewId(30),
+            PolicyViewId(31),
+        );
+        handle_event(
+            &mut policy,
+            PolicyEvent::ViewCreated {
+                session: s1,
+                view: app1,
+                role: PolicyRole::Application,
+            },
+        );
+        handle_event(
+            &mut policy,
+            PolicyEvent::DialogCreated {
+                session: s1,
+                view: d0,
+                parent: Some(app1),
+                modality: DialogModality::Modeless,
+                requested_size: Some((200, 100)),
+            },
+        );
+        handle_event(
+            &mut policy,
+            PolicyEvent::DialogCreated {
+                session: s1,
+                view: d1,
+                parent: Some(d0),
+                modality: DialogModality::Modeless,
+                requested_size: Some((200, 100)),
+            },
+        );
+        assert_eq!(policy.focused_view(), Some(d1));
+        for ov in [ov1, ov2] {
+            handle_event(
+                &mut policy,
+                PolicyEvent::ShellOverlayCreated {
+                    session: s_shell,
+                    view: ov,
+                    rect: Some(PolicyRect::new(100, 60, 400, 240)),
+                },
+            );
+        }
+        policy
+    }
+
+    #[test]
+    fn shell_overlay_focus_transfer_to_shell_bar_restores_policy_focus() {
+        let mut policy = FullscreenPolicy::new(800, 480);
+        let (s1, s_shell) = (PolicySessionId(1), PolicySessionId(9));
+        let (bar, app1, ov1, ov_popup) = (
+            PolicyViewId(90),
+            PolicyViewId(10),
+            PolicyViewId(30),
+            PolicyViewId(50),
+        );
+        handle_event(
+            &mut policy,
+            PolicyEvent::ViewCreated {
+                session: s_shell,
+                view: bar,
+                role: PolicyRole::Shell,
+            },
+        );
+        handle_event(
+            &mut policy,
+            PolicyEvent::ViewCreated {
+                session: s1,
+                view: app1,
+                role: PolicyRole::Application,
+            },
+        );
+        handle_event(
+            &mut policy,
+            PolicyEvent::ShellOverlayCreated {
+                session: s_shell,
+                view: ov1,
+                rect: Some(PolicyRect::new(100, 60, 400, 240)),
+            },
+        );
+
+        // Focusing the shell bar while an overlay holds focus restores policy focus
+        // to the saved opener (emitting Raise + SetFocus so policy focus stays aligned
+        // with external mirrors), so destroying the overlay later is a no-op.
+        handle_event(
+            &mut policy,
+            PolicyEvent::FocusTransferred { view: Some(ov1) },
+        );
+        assert_eq!(policy.focused_view(), Some(ov1));
+        let bar_decisions = handle_event(
+            &mut policy,
+            PolicyEvent::FocusTransferred { view: Some(bar) },
+        );
+        assert_eq!(
+            bar_decisions,
+            vec![
+                PolicyDecision::Raise { view: app1 },
+                PolicyDecision::SetFocus { view: Some(app1) },
+            ]
+        );
+        assert_eq!(policy.focused_view(), Some(app1));
+
+        // Same when focus was on a popup rooted on the shell overlay: the popup is dismissed
+        // and policy focus returns to the opener.
+        handle_event(
+            &mut policy,
+            PolicyEvent::FocusTransferred { view: Some(ov1) },
+        );
+        handle_event(
+            &mut policy,
+            PolicyEvent::PopupCreated {
+                session: s_shell,
+                view: ov_popup,
+                parent: ov1,
+                anchor: PopupAnchor::new(PolicyRect::new(110, 70, 20, 20), 80, 60),
+            },
+        );
+        assert_eq!(policy.focused_view(), Some(ov_popup));
+        let popup_to_bar = handle_event(
+            &mut policy,
+            PolicyEvent::FocusTransferred { view: Some(bar) },
+        );
+        assert_eq!(
+            popup_to_bar,
+            vec![
+                PolicyDecision::Dismiss { view: ov_popup },
+                PolicyDecision::Raise { view: app1 },
+                PolicyDecision::SetFocus { view: Some(app1) },
+            ]
+        );
+        assert_eq!(policy.focused_view(), Some(app1));
+
+        // Destroying the unfocused overlay must not emit SetFocus.
+        let destroy_ov = handle_event(
+            &mut policy,
+            PolicyEvent::ViewDestroyed {
+                session: s_shell,
+                view: ov1,
+            },
+        );
+        assert!(destroy_ov.is_empty());
+        assert_eq!(policy.focused_view(), Some(app1));
+    }
+
+    #[test]
+    fn shell_overlay_background_app_view_does_not_steal_focus() {
+        let mut policy = FullscreenPolicy::new(800, 480);
+        let (s1, s2, s_shell) = (PolicySessionId(1), PolicySessionId(2), PolicySessionId(9));
+        let (app1, app2, app3, ov1, ov_popup) = (
+            PolicyViewId(10),
+            PolicyViewId(20),
+            PolicyViewId(21),
+            PolicyViewId(30),
+            PolicyViewId(50),
+        );
+        handle_event(
+            &mut policy,
+            PolicyEvent::ViewCreated {
+                session: s1,
+                view: app1,
+                role: PolicyRole::Application,
+            },
+        );
+        handle_event(
+            &mut policy,
+            PolicyEvent::ViewCreated {
+                session: s2,
+                view: app2,
+                role: PolicyRole::Application,
+            },
+        );
+        handle_event(&mut policy, PolicyEvent::ShellActivateView { view: app1 });
+        handle_event(
+            &mut policy,
+            PolicyEvent::ShellOverlayCreated {
+                session: s_shell,
+                view: ov1,
+                rect: Some(PolicyRect::new(100, 60, 400, 240)),
+            },
+        );
+        handle_event(
+            &mut policy,
+            PolicyEvent::FocusTransferred { view: Some(ov1) },
+        );
+        assert_eq!(policy.focused_view(), Some(ov1));
+        assert_eq!(policy.foreground_session(), Some(s1));
+
+        // Creating a new AppView while the shell overlay is focused places it without stealing
+        // focus or foreground, keeps the overlay raised, and remembers the new view as opener.
+        let decisions = handle_event(
+            &mut policy,
+            PolicyEvent::ViewCreated {
+                session: s2,
+                view: app3,
+                role: PolicyRole::Application,
+            },
+        );
+        assert_eq!(policy.focused_view(), Some(ov1));
+        assert_eq!(policy.foreground_session(), Some(s1));
+        assert!(
+            !decisions.iter().any(|d| matches!(
+                d,
+                PolicyDecision::SetFocus { .. }
+                    | PolicyDecision::SetForeground { .. }
+                    | PolicyDecision::Dismiss { .. }
+            )),
+            "background AppView must not steal focus, foreground, or dismiss overlay popups"
+        );
+        assert!(decisions.iter().any(|d| matches!(
+            *d,
+            PolicyDecision::Place {
+                view,
+                layer: PolicyLayer::Application,
+                ..
+            } if view == app3
+        )));
+        assert_eq!(decisions.last(), Some(&PolicyDecision::Raise { view: ov1 }));
+
+        // Also preserve an overlay-rooted popup when another background AppView appears.
+        let app4 = PolicyViewId(22);
+        handle_event(
+            &mut policy,
+            PolicyEvent::PopupCreated {
+                session: s_shell,
+                view: ov_popup,
+                parent: ov1,
+                anchor: PopupAnchor::new(PolicyRect::new(110, 70, 20, 20), 80, 60),
+            },
+        );
+        assert_eq!(policy.focused_view(), Some(ov_popup));
+        let popup_decisions = handle_event(
+            &mut policy,
+            PolicyEvent::ViewCreated {
+                session: s2,
+                view: app4,
+                role: PolicyRole::Application,
+            },
+        );
+        assert_eq!(policy.focused_view(), Some(ov_popup));
+        assert_eq!(policy.foreground_session(), Some(s1));
+        assert!(!popup_decisions.iter().any(|d| matches!(
+            d,
+            PolicyDecision::SetFocus { .. }
+                | PolicyDecision::SetForeground { .. }
+                | PolicyDecision::Dismiss { .. }
+        )));
+        assert_eq!(
+            &popup_decisions[popup_decisions.len() - 2..],
+            &[
+                PolicyDecision::Raise { view: ov1 },
+                PolicyDecision::Raise { view: ov_popup },
+            ]
+        );
+
+        // Closing the overlay focuses the newly created AppView and updates foreground.
+        handle_event(
+            &mut policy,
+            PolicyEvent::ViewDestroyed {
+                session: s_shell,
+                view: ov1,
+            },
+        );
+        assert_eq!(policy.focused_view(), Some(app4));
+        assert_eq!(policy.foreground_session(), Some(s2));
+    }
+
+    #[test]
+    fn shell_overlay_restore_keeps_modeless_dialog_above_root_app() {
+        let mut policy = FullscreenPolicy::new(800, 480);
+        let (s1, s_shell) = (PolicySessionId(1), PolicySessionId(9));
+        let (app1, dlg, ov1) = (PolicyViewId(10), PolicyViewId(41), PolicyViewId(30));
+        handle_event(
+            &mut policy,
+            PolicyEvent::ViewCreated {
+                session: s1,
+                view: app1,
+                role: PolicyRole::Application,
+            },
+        );
+        handle_event(
+            &mut policy,
+            PolicyEvent::ShellOverlayCreated {
+                session: s_shell,
+                view: ov1,
+                rect: Some(PolicyRect::new(100, 60, 400, 240)),
+            },
+        );
+        handle_event(
+            &mut policy,
+            PolicyEvent::FocusTransferred { view: Some(ov1) },
+        );
+        handle_event(
+            &mut policy,
+            PolicyEvent::DialogCreated {
+                session: s1,
+                view: dlg,
+                parent: Some(app1),
+                modality: DialogModality::Modeless,
+                requested_size: Some((200, 100)),
+            },
+        );
+        let decisions = handle_event(
+            &mut policy,
+            PolicyEvent::ViewDestroyed {
+                session: s_shell,
+                view: ov1,
+            },
+        );
+        assert_eq!(policy.focused_view(), Some(app1));
+        let last_raise_app = decisions
+            .iter()
+            .rposition(|d| *d == PolicyDecision::Raise { view: app1 });
+        let last_raise_dlg = decisions
+            .iter()
+            .rposition(|d| *d == PolicyDecision::Raise { view: dlg });
+        assert!(
+            last_raise_app.is_some() && last_raise_dlg > last_raise_app,
+            "restoring the opener must keep its modeless dialog raised above the root app: {decisions:?}"
+        );
+    }
+
+    #[test]
+    fn shell_overlay_switch_back_and_switch_region_use_opener_context() {
+        let (s1, s2, s_shell) = (PolicySessionId(1), PolicySessionId(2), PolicySessionId(9));
+        let (app1, app2, app3, ov1, ov_popup) = (
+            PolicyViewId(10),
+            PolicyViewId(20),
+            PolicyViewId(22),
+            PolicyViewId(30),
+            PolicyViewId(50),
+        );
+
+        let build = || {
+            let mut policy = FullscreenPolicy::new(800, 480);
+            for (session, view) in [(s1, app1), (s2, app2), (s2, app3)] {
+                handle_event(
+                    &mut policy,
+                    PolicyEvent::ViewCreated {
+                        session,
+                        view,
+                        role: PolicyRole::Application,
+                    },
+                );
+            }
+            handle_event(&mut policy, PolicyEvent::ShellActivateView { view: app2 });
+            handle_event(
+                &mut policy,
+                PolicyEvent::NavigationDepthSet {
+                    view: app2,
+                    depth: 2,
+                },
+            );
+            handle_event(
+                &mut policy,
+                PolicyEvent::ShellOverlayCreated {
+                    session: s_shell,
+                    view: ov1,
+                    rect: Some(PolicyRect::new(100, 60, 400, 240)),
+                },
+            );
+            handle_event(
+                &mut policy,
+                PolicyEvent::FocusTransferred { view: Some(ov1) },
+            );
+            policy
+        };
+
+        // 1. GlobalKey::Switch advances from opener app2 -> app3 (not first task app1).
+        let mut p_switch = build();
+        handle_event(
+            &mut p_switch,
+            PolicyEvent::GlobalKey {
+                usage: HidUsage::new(0x07, 0x2B),
+                kind: PolicyGlobalKey::Switch,
+                time: MonoTime::from_nanos(1),
+            },
+        );
+        assert_eq!(p_switch.focused_view(), Some(app3));
+
+        // Also when focus is on a popup rooted on the shell overlay.
+        let mut p_switch_popup = build();
+        handle_event(
+            &mut p_switch_popup,
+            PolicyEvent::PopupCreated {
+                session: s_shell,
+                view: ov_popup,
+                parent: ov1,
+                anchor: PopupAnchor::new(PolicyRect::new(110, 70, 20, 20), 80, 60),
+            },
+        );
+        handle_event(
+            &mut p_switch_popup,
+            PolicyEvent::GlobalKey {
+                usage: HidUsage::new(0x07, 0x2B),
+                kind: PolicyGlobalKey::Switch,
+                time: MonoTime::from_nanos(2),
+            },
+        );
+        assert_eq!(p_switch_popup.focused_view(), Some(app3));
+
+        // 2. GlobalKey::Back resolves nav depth on opener app2 -> NavigateBack { focused: app2 }.
+        let mut p_back = build();
+        let back_decisions = handle_event(
+            &mut p_back,
+            PolicyEvent::GlobalKey {
+                usage: HidUsage::new(0x0C, 0x224),
+                kind: PolicyGlobalKey::Back,
+                time: MonoTime::from_nanos(3),
+            },
+        );
+        assert_eq!(
+            back_decisions,
+            vec![PolicyDecision::Navigate {
+                action: NavigationAction::NavigateBack { focused: app2 },
+            }]
+        );
+
+        // 3. SwitchRegion (Next and Prev) operates relative to opener app2's slot.
+        let layout = PageLayoutSpec::new(
+            PageSplit::Horizontal {
+                left_weight: 1,
+                right_weight: 1,
+            },
+            [Some(app1), Some(app2), None, None],
+        );
+        let mut p_region_next = build();
+        handle_event(
+            &mut p_region_next,
+            PolicyEvent::PageLayoutSet {
+                layout: Some(layout),
+            },
+        );
+        handle_event(
+            &mut p_region_next,
+            PolicyEvent::SwitchRegion {
+                target: RegionTarget::Next,
+            },
+        );
+        assert_eq!(p_region_next.focused_view(), Some(app1));
+
+        let three_slot_layout = PageLayoutSpec::new(
+            PageSplit::LeftAndRightStack {
+                left_weight: 2,
+                right_weight: 1,
+                right_top_weight: 1,
+                right_bottom_weight: 1,
+            },
+            [Some(app1), Some(app2), Some(app3), None],
+        );
+        let mut p_three_next = build();
+        handle_event(
+            &mut p_three_next,
+            PolicyEvent::PageLayoutSet {
+                layout: Some(three_slot_layout),
+            },
+        );
+        handle_event(
+            &mut p_three_next,
+            PolicyEvent::SwitchRegion {
+                target: RegionTarget::Next,
+            },
+        );
+        assert_eq!(p_three_next.focused_view(), Some(app3));
+
+        let mut p_three_prev = build();
+        handle_event(
+            &mut p_three_prev,
+            PolicyEvent::PageLayoutSet {
+                layout: Some(three_slot_layout),
+            },
+        );
+        handle_event(
+            &mut p_three_prev,
+            PolicyEvent::SwitchRegion {
+                target: RegionTarget::Prev,
+            },
+        );
+        assert_eq!(p_three_prev.focused_view(), Some(app1));
+    }
+
+    #[test]
+    fn shell_overlay_child_popup_destroy_returns_focus_to_overlay() {
+        let mut policy = FullscreenPolicy::new(800, 480);
+        let (s1, s2, s_shell) = (PolicySessionId(1), PolicySessionId(2), PolicySessionId(9));
+        let (app1, app2, ov1, popup) = (
+            PolicyViewId(10),
+            PolicyViewId(20),
+            PolicyViewId(30),
+            PolicyViewId(50),
+        );
+        handle_event(
+            &mut policy,
+            PolicyEvent::ViewCreated {
+                session: s1,
+                view: app1,
+                role: PolicyRole::Application,
+            },
+        );
+        handle_event(
+            &mut policy,
+            PolicyEvent::ViewCreated {
+                session: s2,
+                view: app2,
+                role: PolicyRole::Application,
+            },
+        );
+        handle_event(&mut policy, PolicyEvent::ShellActivateView { view: app1 });
+        handle_event(
+            &mut policy,
+            PolicyEvent::ShellOverlayCreated {
+                session: s_shell,
+                view: ov1,
+                rect: Some(PolicyRect::new(100, 60, 400, 240)),
+            },
+        );
+        handle_event(
+            &mut policy,
+            PolicyEvent::FocusTransferred { view: Some(ov1) },
+        );
+        handle_event(
+            &mut policy,
+            PolicyEvent::PopupCreated {
+                session: s_shell,
+                view: popup,
+                parent: ov1,
+                anchor: PopupAnchor::new(PolicyRect::new(110, 70, 20, 20), 80, 60),
+            },
+        );
+        assert_eq!(policy.focused_view(), Some(popup));
+
+        let decisions = handle_event(
+            &mut policy,
+            PolicyEvent::ViewDestroyed {
+                session: s_shell,
+                view: popup,
+            },
+        );
+        assert_eq!(policy.focused_view(), Some(ov1));
+        assert_eq!(
+            decisions,
+            vec![
+                PolicyDecision::Raise { view: ov1 },
+                PolicyDecision::SetFocus { view: Some(ov1) },
+            ]
+        );
+
+        // Saved opener must remain intact after the child popup closes.
+        handle_event(
+            &mut policy,
+            PolicyEvent::ViewDestroyed {
+                session: s_shell,
+                view: ov1,
+            },
+        );
+        assert_eq!(policy.focused_view(), Some(app1));
+    }
+
+    #[test]
+    fn shell_overlay_destroyed_dialog_opener_reparents_to_parent_dialog() {
+        let mut policy = nested_dialog_overlay_fixture(800, 480);
+        let (s1, s_shell) = (PolicySessionId(1), PolicySessionId(9));
+        let (d0, d1, ov1) = (PolicyViewId(11), PolicyViewId(12), PolicyViewId(30));
+        handle_event(
+            &mut policy,
+            PolicyEvent::FocusTransferred { view: Some(ov1) },
+        );
+        handle_event(
+            &mut policy,
+            PolicyEvent::ViewDestroyed {
+                session: s1,
+                view: d1,
+            },
+        );
+        assert_eq!(policy.focused_view(), Some(ov1));
+        handle_event(
+            &mut policy,
+            PolicyEvent::ViewDestroyed {
+                session: s_shell,
+                view: ov1,
+            },
+        );
+        assert_eq!(policy.focused_view(), Some(d0));
+    }
+
+    #[test]
+    fn shell_overlay_popup_to_second_overlay_handoff_preserves_opener() {
+        let mut policy = nested_dialog_overlay_fixture(800, 480);
+        let (s1, s_shell) = (PolicySessionId(1), PolicySessionId(9));
+        let (d0, d1, ov1, ov2, popup) = (
+            PolicyViewId(11),
+            PolicyViewId(12),
+            PolicyViewId(30),
+            PolicyViewId(31),
+            PolicyViewId(50),
+        );
+        handle_event(
+            &mut policy,
+            PolicyEvent::FocusTransferred { view: Some(ov1) },
+        );
+        handle_event(
+            &mut policy,
+            PolicyEvent::PopupCreated {
+                session: s_shell,
+                view: popup,
+                parent: ov1,
+                anchor: PopupAnchor::new(PolicyRect::new(110, 70, 20, 20), 80, 60),
+            },
+        );
+        assert_eq!(policy.focused_view(), Some(popup));
+        handle_event(
+            &mut policy,
+            PolicyEvent::FocusTransferred { view: Some(ov2) },
+        );
+        handle_event(
+            &mut policy,
+            PolicyEvent::ViewDestroyed {
+                session: s1,
+                view: d1,
+            },
+        );
+        handle_event(
+            &mut policy,
+            PolicyEvent::ViewDestroyed {
+                session: s_shell,
+                view: ov2,
+            },
+        );
+        assert_eq!(policy.focused_view(), Some(d0));
+    }
+
+    #[test]
+    fn shell_overlay_focus_transferred_to_overlay_popup_preserves_opener() {
+        let mut policy = nested_dialog_overlay_fixture(800, 480);
+        let (s1, s_shell) = (PolicySessionId(1), PolicySessionId(9));
+        let (d0, d1, ov1, popup) = (
+            PolicyViewId(11),
+            PolicyViewId(12),
+            PolicyViewId(30),
+            PolicyViewId(50),
+        );
+        handle_event(
+            &mut policy,
+            PolicyEvent::FocusTransferred { view: Some(ov1) },
+        );
+        handle_event(
+            &mut policy,
+            PolicyEvent::PopupCreated {
+                session: s_shell,
+                view: popup,
+                parent: ov1,
+                anchor: PopupAnchor::new(PolicyRect::new(110, 70, 20, 20), 80, 60),
+            },
+        );
+        handle_event(
+            &mut policy,
+            PolicyEvent::FocusTransferred { view: Some(popup) },
+        );
+        assert_eq!(policy.focused_view(), Some(popup));
+        handle_event(
+            &mut policy,
+            PolicyEvent::ViewDestroyed {
+                session: s1,
+                view: d1,
+            },
+        );
+        handle_event(
+            &mut policy,
+            PolicyEvent::ViewDestroyed {
+                session: s_shell,
+                view: ov1,
+            },
+        );
+        assert_eq!(policy.focused_view(), Some(d0));
+    }
+
+    #[test]
+    fn shell_overlay_popup_creation_preserves_opener() {
+        let mut policy = nested_dialog_overlay_fixture(800, 480);
+        let (s1, s_shell) = (PolicySessionId(1), PolicySessionId(9));
+        let (d0, d1, ov1, popup) = (
+            PolicyViewId(11),
+            PolicyViewId(12),
+            PolicyViewId(30),
+            PolicyViewId(50),
+        );
+        handle_event(
+            &mut policy,
+            PolicyEvent::FocusTransferred { view: Some(ov1) },
+        );
+        handle_event(
+            &mut policy,
+            PolicyEvent::PopupCreated {
+                session: s_shell,
+                view: popup,
+                parent: ov1,
+                anchor: PopupAnchor::new(PolicyRect::new(110, 70, 20, 20), 80, 60),
+            },
+        );
+        assert_eq!(policy.focused_view(), Some(popup));
+        handle_event(
+            &mut policy,
+            PolicyEvent::ViewDestroyed {
+                session: s1,
+                view: d1,
+            },
+        );
+        handle_event(
+            &mut policy,
+            PolicyEvent::ViewDestroyed {
+                session: s_shell,
+                view: ov1,
+            },
+        );
+        assert_eq!(policy.focused_view(), Some(d0));
+    }
+
+    #[test]
+    fn shell_overlay_app_popup_opener_saved_as_ancestor_dialog() {
+        let mut policy = nested_dialog_overlay_fixture(800, 480);
+        let (s1, s_shell) = (PolicySessionId(1), PolicySessionId(9));
+        let (d0, d1, ov1, app_popup) = (
+            PolicyViewId(11),
+            PolicyViewId(12),
+            PolicyViewId(30),
+            PolicyViewId(60),
+        );
+        handle_event(
+            &mut policy,
+            PolicyEvent::PopupCreated {
+                session: s1,
+                view: app_popup,
+                parent: d1,
+                anchor: PopupAnchor::new(PolicyRect::new(300, 210, 20, 20), 80, 40),
+            },
+        );
+        assert_eq!(policy.focused_view(), Some(app_popup));
+        handle_event(
+            &mut policy,
+            PolicyEvent::FocusTransferred { view: Some(ov1) },
+        );
+        handle_event(
+            &mut policy,
+            PolicyEvent::ViewDestroyed {
+                session: s1,
+                view: d1,
+            },
+        );
+        handle_event(
+            &mut policy,
+            PolicyEvent::ViewDestroyed {
+                session: s_shell,
+                view: ov1,
+            },
+        );
+        assert_eq!(policy.focused_view(), Some(d0));
+    }
+
+    #[test]
+    fn shell_overlay_session_closed_with_overlay_popup_focus_restores_opener() {
+        let mut policy = nested_dialog_overlay_fixture(800, 480);
+        let (s1, s_shell) = (PolicySessionId(1), PolicySessionId(9));
+        let (d0, d1, ov1, popup) = (
+            PolicyViewId(11),
+            PolicyViewId(12),
+            PolicyViewId(30),
+            PolicyViewId(50),
+        );
+        handle_event(
+            &mut policy,
+            PolicyEvent::FocusTransferred { view: Some(ov1) },
+        );
+        handle_event(
+            &mut policy,
+            PolicyEvent::PopupCreated {
+                session: s_shell,
+                view: popup,
+                parent: ov1,
+                anchor: PopupAnchor::new(PolicyRect::new(110, 70, 20, 20), 80, 60),
+            },
+        );
+        handle_event(
+            &mut policy,
+            PolicyEvent::ViewDestroyed {
+                session: s1,
+                view: d1,
+            },
+        );
+        handle_event(&mut policy, PolicyEvent::SessionClosed { session: s_shell });
+        assert_eq!(policy.focused_view(), Some(d0));
+    }
+
+    #[test]
+    fn shell_overlay_focus_holder_lost_restores_reparented_opener() {
+        let mut policy = nested_dialog_overlay_fixture(800, 480);
+        let s1 = PolicySessionId(1);
+        let (d0, d1, ov1) = (PolicyViewId(11), PolicyViewId(12), PolicyViewId(30));
+        handle_event(
+            &mut policy,
+            PolicyEvent::FocusTransferred { view: Some(ov1) },
+        );
+        handle_event(
+            &mut policy,
+            PolicyEvent::ViewDestroyed {
+                session: s1,
+                view: d1,
+            },
+        );
+        handle_event(&mut policy, PolicyEvent::FocusHolderLost { previous: ov1 });
+        assert_eq!(policy.focused_view(), Some(d0));
+    }
+
+    #[test]
+    fn shell_overlay_focus_holder_lost_on_opener_dialog_reparents() {
+        let mut policy = nested_dialog_overlay_fixture(800, 480);
+        let s_shell = PolicySessionId(9);
+        let (d0, d1, ov1) = (PolicyViewId(11), PolicyViewId(12), PolicyViewId(30));
+        handle_event(
+            &mut policy,
+            PolicyEvent::FocusTransferred { view: Some(ov1) },
+        );
+        handle_event(&mut policy, PolicyEvent::FocusHolderLost { previous: d1 });
+        assert_eq!(policy.focused_view(), Some(ov1));
+        handle_event(
+            &mut policy,
+            PolicyEvent::ViewDestroyed {
+                session: s_shell,
+                view: ov1,
+            },
+        );
+        assert_eq!(policy.focused_view(), Some(d0));
+    }
+
+    #[test]
+    fn shell_overlay_output_revalidation_raises_focused_overlay() {
+        let mut policy = FullscreenPolicy::new(0, 0);
+        let (s1, s_shell) = (PolicySessionId(1), PolicySessionId(9));
+        let (app1, ov1, ov2) = (PolicyViewId(10), PolicyViewId(30), PolicyViewId(31));
+        handle_event(
+            &mut policy,
+            PolicyEvent::ViewCreated {
+                session: s1,
+                view: app1,
+                role: PolicyRole::Application,
+            },
+        );
+        for ov in [ov1, ov2] {
+            handle_event(
+                &mut policy,
+                PolicyEvent::ShellOverlayCreated {
+                    session: s_shell,
+                    view: ov,
+                    rect: Some(PolicyRect::new(100, 60, 400, 240)),
+                },
+            );
+        }
+        handle_event(
+            &mut policy,
+            PolicyEvent::FocusTransferred { view: Some(ov1) },
+        );
+        let decisions = handle_event(
+            &mut policy,
+            PolicyEvent::OutputConfigured {
+                output: PolicyOutputId(0),
+                width: 800,
+                height: 480,
+            },
+        );
+        assert_eq!(decisions.last(), Some(&PolicyDecision::Raise { view: ov1 }));
+    }
+
+    #[test]
+    fn shell_status_bar_height_changed_repositions_app_views_below_bar() {
+        let reserved_top = 24;
+        let mut policy = FullscreenPolicy::new(800, 480).with_trusted_reserved_height(reserved_top);
+        let (s1, s_shell) = (PolicySessionId(1), PolicySessionId(9));
+        let (app1, bar) = (PolicyViewId(10), PolicyViewId(90));
+
+        // Before any shell view exists, updating status bar height stores the value without re-placing.
+        handle_event(
+            &mut policy,
+            PolicyEvent::ViewCreated {
+                session: s1,
+                view: app1,
+                role: PolicyRole::Application,
+            },
+        );
+        let no_shell_decisions = handle_event(
+            &mut policy,
+            PolicyEvent::ShellStatusBarHeightChanged { height: 24 },
+        );
+        assert!(no_shell_decisions.is_empty());
+        assert_eq!(policy.status_bar_height(), 24);
+
+        // Once a status-bar shell view exists, resizing it from 24 to 39 repositions app views
+        // strictly below reserved_top + new_height.
+        handle_event(
+            &mut policy,
+            PolicyEvent::ViewCreated {
+                session: s_shell,
+                view: bar,
+                role: PolicyRole::Shell,
+            },
+        );
+        assert_eq!(
+            policy.view_rect(app1),
+            Some(PolicyRect::new(
+                0,
+                reserved_top + 24,
+                800,
+                480 - reserved_top - 24
+            ))
+        );
+
+        let new_height = 39;
+        let resized = handle_event(
+            &mut policy,
+            PolicyEvent::ShellStatusBarHeightChanged { height: new_height },
+        );
+        assert_eq!(policy.status_bar_height(), new_height);
+        let expected_app_rect = PolicyRect::new(
+            0,
+            reserved_top + new_height,
+            800,
+            480 - reserved_top - new_height,
+        );
+        assert_eq!(policy.view_rect(app1), Some(expected_app_rect));
+        assert!(expected_app_rect.y >= reserved_top + new_height);
+        assert!(resized.contains(&PolicyDecision::Place {
+            view: app1,
+            output: PolicyOutputId(0),
+            layer: PolicyLayer::Application,
+            rect: expected_app_rect,
+        }));
+    }
+
+    #[test]
+    fn shell_overlay_to_shell_bar_falls_back_when_opener_session_closed() {
+        let mut policy = FullscreenPolicy::new(800, 480);
+        let (s1, s2, s_shell) = (PolicySessionId(1), PolicySessionId(2), PolicySessionId(9));
+        let (bar, app1, app2, ov1) = (
+            PolicyViewId(90),
+            PolicyViewId(10),
+            PolicyViewId(20),
+            PolicyViewId(30),
+        );
+        handle_event(
+            &mut policy,
+            PolicyEvent::ViewCreated {
+                session: s_shell,
+                view: bar,
+                role: PolicyRole::Shell,
+            },
+        );
+        handle_event(
+            &mut policy,
+            PolicyEvent::ViewCreated {
+                session: s1,
+                view: app1,
+                role: PolicyRole::Application,
+            },
+        );
+        handle_event(
+            &mut policy,
+            PolicyEvent::ViewCreated {
+                session: s2,
+                view: app2,
+                role: PolicyRole::Application,
+            },
+        );
+        handle_event(&mut policy, PolicyEvent::ShellActivateView { view: app1 });
+        handle_event(
+            &mut policy,
+            PolicyEvent::ShellOverlayCreated {
+                session: s_shell,
+                view: ov1,
+                rect: Some(PolicyRect::new(100, 60, 400, 240)),
+            },
+        );
+        handle_event(
+            &mut policy,
+            PolicyEvent::FocusTransferred { view: Some(ov1) },
+        );
+        assert_eq!(policy.focused_view(), Some(ov1));
+        assert_eq!(policy.foreground_session(), Some(s1));
+
+        // Closing the opener's session while the overlay holds focus clears the saved opener
+        // and advances foreground to s2; transferring focus to the shell bar must fall back
+        // via MRU to app2.
+        let close_s1 = handle_event(&mut policy, PolicyEvent::SessionClosed { session: s1 });
+        assert_eq!(policy.focused_view(), Some(ov1));
+        assert_eq!(policy.foreground_session(), Some(s2));
+        assert!(close_s1.contains(&PolicyDecision::SetForeground { session: Some(s2) }));
+
+        let bar_decisions = handle_event(
+            &mut policy,
+            PolicyEvent::FocusTransferred { view: Some(bar) },
+        );
+        assert_eq!(policy.focused_view(), Some(app2));
+        assert_eq!(policy.foreground_session(), Some(s2));
+        assert_eq!(
+            bar_decisions,
+            vec![
+                PolicyDecision::Raise { view: app2 },
+                PolicyDecision::SetFocus { view: Some(app2) },
+            ]
+        );
+    }
+
+    #[test]
+    fn shell_overlay_restore_raises_task_modal_above_later_modeless_dialog() {
+        let mut policy = FullscreenPolicy::new(800, 480);
+        let (s1, s2, s_shell) = (PolicySessionId(1), PolicySessionId(2), PolicySessionId(9));
+        let (bar, app1, app2, ov1, modal_dlg, modeless_dlg) = (
+            PolicyViewId(90),
+            PolicyViewId(10),
+            PolicyViewId(20),
+            PolicyViewId(30),
+            PolicyViewId(40),
+            PolicyViewId(41),
+        );
+        handle_event(
+            &mut policy,
+            PolicyEvent::ViewCreated {
+                session: s_shell,
+                view: bar,
+                role: PolicyRole::Shell,
+            },
+        );
+        handle_event(
+            &mut policy,
+            PolicyEvent::ViewCreated {
+                session: s1,
+                view: app1,
+                role: PolicyRole::Application,
+            },
+        );
+        handle_event(
+            &mut policy,
+            PolicyEvent::ViewCreated {
+                session: s2,
+                view: app2,
+                role: PolicyRole::Application,
+            },
+        );
+        handle_event(&mut policy, PolicyEvent::ShellActivateView { view: app1 });
+        handle_event(
+            &mut policy,
+            PolicyEvent::ShellOverlayCreated {
+                session: s_shell,
+                view: ov1,
+                rect: Some(PolicyRect::new(100, 60, 400, 240)),
+            },
+        );
+        handle_event(
+            &mut policy,
+            PolicyEvent::FocusTransferred { view: Some(ov1) },
+        );
+
+        handle_event(
+            &mut policy,
+            PolicyEvent::DialogCreated {
+                session: s1,
+                view: modal_dlg,
+                parent: Some(app1),
+                modality: DialogModality::TaskModal,
+                requested_size: Some((200, 100)),
+            },
+        );
+        handle_event(
+            &mut policy,
+            PolicyEvent::DialogCreated {
+                session: s1,
+                view: modeless_dlg,
+                parent: Some(app1),
+                modality: DialogModality::Modeless,
+                requested_size: Some((200, 100)),
+            },
+        );
+
+        let restore = handle_event(
+            &mut policy,
+            PolicyEvent::ViewDestroyed {
+                session: s_shell,
+                view: ov1,
+            },
+        );
+        assert_eq!(policy.focused_view(), Some(modal_dlg));
+        let last_raise = restore.iter().rev().find_map(|d| match *d {
+            PolicyDecision::Raise { view } => Some(view),
+            _ => None,
+        });
+        assert_eq!(
+            last_raise,
+            Some(modal_dlg),
+            "focused task-modal dialog must be raised last above later modeless dialog: {restore:?}"
+        );
+    }
+
+    #[test]
+    fn shell_overlay_background_standalone_dialog_defers_focus_until_overlay_exit() {
+        for modality in [DialogModality::TaskModal, DialogModality::Modeless] {
+            let mut policy = FullscreenPolicy::new(800, 480);
+            let (s1, s2, s_shell) = (PolicySessionId(1), PolicySessionId(2), PolicySessionId(9));
+            let (app1, app2, ov1, standalone_dlg) = (
+                PolicyViewId(10),
+                PolicyViewId(20),
+                PolicyViewId(30),
+                PolicyViewId(43),
+            );
+            handle_event(
+                &mut policy,
+                PolicyEvent::ViewCreated {
+                    session: s1,
+                    view: app1,
+                    role: PolicyRole::Application,
+                },
+            );
+            handle_event(
+                &mut policy,
+                PolicyEvent::ViewCreated {
+                    session: s2,
+                    view: app2,
+                    role: PolicyRole::Application,
+                },
+            );
+            handle_event(&mut policy, PolicyEvent::ShellActivateView { view: app1 });
+            handle_event(
+                &mut policy,
+                PolicyEvent::ShellOverlayCreated {
+                    session: s_shell,
+                    view: ov1,
+                    rect: Some(PolicyRect::new(100, 60, 400, 240)),
+                },
+            );
+            handle_event(
+                &mut policy,
+                PolicyEvent::FocusTransferred { view: Some(ov1) },
+            );
+
+            // Creating a parentless standalone dialog while ov1 holds focus keeps ov1 focused
+            // and raised, deferring focus to the standalone dialog until ov1 closes.
+            let create = handle_event(
+                &mut policy,
+                PolicyEvent::DialogCreated {
+                    session: s2,
+                    view: standalone_dlg,
+                    parent: None,
+                    modality,
+                    requested_size: Some((240, 140)),
+                },
+            );
+            assert_eq!(policy.focused_view(), Some(ov1));
+            assert_eq!(policy.foreground_session(), Some(s1));
+            assert!(!create.iter().any(|d| matches!(
+                d,
+                PolicyDecision::SetFocus { .. } | PolicyDecision::SetForeground { .. }
+            )));
+            assert_eq!(create.last(), Some(&PolicyDecision::Raise { view: ov1 }));
+
+            let restore = handle_event(
+                &mut policy,
+                PolicyEvent::ViewDestroyed {
+                    session: s_shell,
+                    view: ov1,
+                },
+            );
+            assert_eq!(policy.focused_view(), Some(standalone_dlg));
+            assert_eq!(policy.foreground_session(), Some(s2));
+            assert_eq!(
+                restore,
+                vec![
+                    PolicyDecision::Raise {
+                        view: standalone_dlg,
+                    },
+                    PolicyDecision::SetFocus {
+                        view: Some(standalone_dlg),
+                    },
+                    PolicyDecision::SetForeground { session: Some(s2) },
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn shell_bar_focus_loss_reasserts_active_app_and_updates_foreground() {
+        let mut policy = FullscreenPolicy::new(800, 480);
+        let (s1, s2, s_shell) = (PolicySessionId(1), PolicySessionId(2), PolicySessionId(9));
+        let (bar, app1, app2, app3, ov1) = (
+            PolicyViewId(90),
+            PolicyViewId(10),
+            PolicyViewId(20),
+            PolicyViewId(21),
+            PolicyViewId(30),
+        );
+        handle_event(
+            &mut policy,
+            PolicyEvent::ViewCreated {
+                session: s_shell,
+                view: bar,
+                role: PolicyRole::Shell,
+            },
+        );
+        handle_event(
+            &mut policy,
+            PolicyEvent::ViewCreated {
+                session: s1,
+                view: app1,
+                role: PolicyRole::Application,
+            },
+        );
+        handle_event(
+            &mut policy,
+            PolicyEvent::ViewCreated {
+                session: s2,
+                view: app2,
+                role: PolicyRole::Application,
+            },
+        );
+        handle_event(&mut policy, PolicyEvent::ShellActivateView { view: app1 });
+        handle_event(
+            &mut policy,
+            PolicyEvent::ShellOverlayCreated {
+                session: s_shell,
+                view: ov1,
+                rect: Some(PolicyRect::new(100, 60, 400, 240)),
+            },
+        );
+        handle_event(
+            &mut policy,
+            PolicyEvent::FocusTransferred { view: Some(ov1) },
+        );
+
+        // Background app view from s2 becomes the deferred restore target.
+        handle_event(
+            &mut policy,
+            PolicyEvent::ViewCreated {
+                session: s2,
+                view: app3,
+                role: PolicyRole::Application,
+            },
+        );
+        // Transferring from overlay to bar restores app3 and updates policy foreground to s2.
+        let to_bar = handle_event(
+            &mut policy,
+            PolicyEvent::FocusTransferred { view: Some(bar) },
+        );
+        assert_eq!(policy.focused_view(), Some(app3));
+        assert_eq!(policy.foreground_session(), Some(s2));
+        assert!(to_bar.contains(&PolicyDecision::SetForeground { session: Some(s2) }));
+
+        // Losing focus on the bar (hide path) re-asserts app3 via SetFocus + Raise.
+        let bar_lost = handle_event(&mut policy, PolicyEvent::FocusHolderLost { previous: bar });
+        assert_eq!(
+            bar_lost,
+            vec![
+                PolicyDecision::Raise { view: app3 },
+                PolicyDecision::SetFocus { view: Some(app3) },
+            ]
+        );
+
+        // Destroying the focused bar (ViewDestroyed followed by FocusHolderLost) also re-asserts.
+        let destroy_bar = handle_event(
+            &mut policy,
+            PolicyEvent::ViewDestroyed {
+                session: s_shell,
+                view: bar,
+            },
+        );
+        assert!(
+            !destroy_bar
+                .iter()
+                .any(|d| matches!(d, PolicyDecision::SetFocus { .. })),
+            "unfocused bar destruction must not emit SetFocus on its own"
+        );
+        let lost_after_destroy =
+            handle_event(&mut policy, PolicyEvent::FocusHolderLost { previous: bar });
+        assert_eq!(
+            lost_after_destroy,
+            vec![
+                PolicyDecision::Raise { view: app3 },
+                PolicyDecision::SetFocus { view: Some(app3) },
+            ]
+        );
     }
 }

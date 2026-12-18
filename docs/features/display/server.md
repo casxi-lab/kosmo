@@ -558,3 +558,28 @@ Tests live in `display/server/src/` (unit tests), `display/server/tests/`
     `ServerCore` wiring negatives. Tests:
     `display/server/tests/activation_vectors.rs`,
     `display/server/tests/d4_shell_extension.rs`.
+13. **Server-side shell overlay keyboard focus routing and isolation:**
+    `PolicyEvent::ShellOverlayCreated` remains non-focus-stealing, while an
+    explicit `ShellRequest::FocusView` on a `ShellSurface` v2 `Overlay`
+    transfers server keyboard focus to the overlay, raises it on
+    `Layer::Overlay`, keeps foreground session ownership unchanged, and saves
+    the non-shell opener in `FullscreenPolicy::pre_shell_overlay_focus` (preserved
+    across overlay-to-overlay handoffs). While a shell overlay holds focus,
+    server keyboard routing (`kosmo-focus::step`) delivers keys exclusively to
+    the shell session, application `CreatePopup` requests are rejected with
+    `PolicyRejectionReason::ParentNotFocused`, and background application
+    `CreateAppView` and `CreateDialog` views are placed without stealing focus
+    (with new `AppView` and standalone `Dialog` views saved as the restore
+    target). When the focused shell overlay is destroyed, hidden
+    (`FocusHolderLost`), or its session closes, `FullscreenPolicy` acts as the
+    single restorer via `effective_focus_for_view` (raising the full task group
+    and redirecting to any pending task-modal dialog) with a bumped `FocusGen`
+    and no double restore from `ServerCore::pre_shell_focus`. Resizing a
+    full-width `ShellSurfaceRole::StatusBar` on `Layer::Shell` aligned at the
+    reserved-strip bottom via `SetPlacement` dispatches
+    `PolicyEvent::ShellStatusBarHeightChanged` and applies the resulting
+    `Place` and `Raise` decisions so application views reflow cleanly below the
+    expanded bar while shell overlays remain above application popups. Tests:
+    `display/wm/src/fullscreen.rs`,
+    `display/server/tests/d4_shell_extension.rs`, and
+    `desktop/kosmo/tests/palette_vm.rs`.

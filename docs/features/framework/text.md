@@ -495,6 +495,17 @@ runtime](runtime.md#requirements) lists them.
     `ICU4X_DATA_DIR` is set. Tests in `xtask`:
     `deps::tests::the_allow_entry_detects_system_font_discovery_turned_on_for_the_text_stack`,
     `tests::check_and_golden_fail_first_when_icu_data_is_set`.
+12. Replaceable editing and shaping seams — `TextBuffer` (default
+    `StringBuffer`), `GraphemeSegmenter` (default `IcuGraphemeSegmenter` over
+    `icu_segmenter = "=2.3.0"` using compiled UAX #29 data), and `TextShaper`
+    (default `impl TextShaper for FontSet`, owning both shaping and line
+    breaking through `shape_paragraph(text, style, max_width)`, with
+    single-line `TextInput` passing `max_width = None`) — work
+    deterministically across multi-byte, combining-mark, ZWJ emoji,
+    regional-indicator flag, and math corpora, and support custom injected
+    implementations. Tests: `kosmo-text` unit tests in
+    `framework/text/src/seams.rs`, `framework/text/tests/text_seams.rs`, and
+    `framework/ui/tests/text_model.rs`.
 
 These commands, from the repository root, run the tests of the text crate,
 draw its goldens again and compare their digests, and run the repository

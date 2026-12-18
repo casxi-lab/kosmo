@@ -1,0 +1,19 @@
+# Calculator opens CommandPalette via Ctrl+P, types query 'u', moves across matches to Undo, executes once, and returns focus to Input.
+output 480x200 xrgb8888
+launch_calc calc-1
+type calc-1 1+2
+pause_ms 600
+type calc-1 +3
+checkpoint before_palette
+key ctrl+p
+key u
+checkpoint palette_query_u
+key down
+checkpoint palette_down_1
+key down
+checkpoint palette_down_2
+key down
+checkpoint palette_selected_undo
+key enter
+type calc-1 +5
+checkpoint after_exec_and_return

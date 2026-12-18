@@ -14,9 +14,9 @@ use kosmo_sdk::kosmo_platform::{
 use kosmo_sdk::kosmo_text::{MONO_BYTES, MONO_FILE, SANS_BYTES, SANS_FILE};
 use kosmo_sdk::kosmo_types::{DamageRect, MonoTime, PixelFormat};
 use kosmo_sdk::kosmo_ui::{
-    AnimationId, AnimationSpec, ExitReason, ExitStatus, FocusManager, FocusNode, FocusTree, Key,
-    MenuItem, MenuModel, MenuTarget, PageId, RegionId, RoundEnd, ScopeId, Shell, ShellError,
-    SurfaceManager, WidgetId,
+    AnimationId, AnimationSpec, Appearance, ExitReason, ExitStatus, FocusManager, FocusNode,
+    FocusTree, FontTier, Key, MenuItem, MenuModel, MenuTarget, PageId, RegionId, RoundEnd, ScopeId,
+    Shell, ShellError, SurfaceManager, WidgetId,
 };
 
 use crate::app::Calculator;
@@ -95,8 +95,33 @@ impl Error for NotIdle {}
 pub const DEFAULT_POPUP_SIZE: (u32, u32) = (320, 184);
 
 /// Default logical dimensions `(width, height)` in pixels for the calculator's
+/// command palette popup surface.
+pub const DEFAULT_PALETTE_SIZE: (u32, u32) = (360, 260);
+
+/// Default logical dimensions `(width, height)` in pixels for the calculator's
 /// modal Clear Input dialog surface.
 pub const DEFAULT_DIALOG_SIZE: (u32, u32) = (360, 120);
+
+/// Computes the preferred logical `(width, height)` for the calculator's
+/// command palette popup bounded cleanly to `bounds` and scaled by `appearance`
+/// so labels and shortcuts stay readable without overflowing at larger tiers.
+pub fn preferred_palette_size(appearance: Appearance, bounds: PixelSize) -> (u32, u32) {
+    let scale_pct = match appearance.font_tier {
+        FontTier::Standard => 100u32,
+        FontTier::Large => 115,
+        FontTier::ExtraLarge => 130,
+        FontTier::Double => 150,
+    };
+    let desired_w = DEFAULT_PALETTE_SIZE.0.saturating_mul(scale_pct) / 100;
+    let desired_h = DEFAULT_PALETTE_SIZE.1.saturating_mul(scale_pct) / 100;
+    let max_w = bounds.width().saturating_sub(16).max(1).min(bounds.width());
+    let max_h = bounds
+        .height()
+        .saturating_sub(16)
+        .max(1)
+        .min(bounds.height());
+    (desired_w.min(max_w).max(1), desired_h.min(max_h).max(1))
+}
 
 /// Computes the preferred logical `(width, height)` for a calculator context
 /// menu `model` bounded cleanly to the parent surface (or output) `bounds`,
@@ -131,17 +156,19 @@ pub fn preferred_popup_size(model: &MenuModel, bounds: PixelSize) -> (u32, u32) 
 }
 
 /// Production auxiliary surface driver coordinating the calculator's context
-/// menu (`Popup`) and modal `"Clear Input"` (`Dialog`) surfaces across
-/// [`run_to_idle`], [`step_animated_round`], [`run_animated`], and display
-/// server clients.
+/// menu (`Popup`), command palette (`Popup`), and modal `"Clear Input"`
+/// (`Dialog`) surfaces across [`run_to_idle`], [`step_animated_round`],
+/// [`run_animated`], and display server clients.
 #[derive(Debug)]
 pub struct CalcAuxSurfaces {
     surface_manager: SurfaceManager,
     registered_main: Option<SurfaceId>,
     popup_surface: Option<SurfaceId>,
+    palette_surface: Option<SurfaceId>,
     dialog_surface: Option<SurfaceId>,
     dialog_buttons: Option<(WidgetId, WidgetId)>,
     popup_size_override: Option<(u32, u32)>,
+    palette_size_override: Option<(u32, u32)>,
     dialog_size: (u32, u32),
 }
 
@@ -152,9 +179,11 @@ impl CalcAuxSurfaces {
             surface_manager: SurfaceManager::new(output_size),
             registered_main: None,
             popup_surface: None,
+            palette_surface: None,
             dialog_surface: None,
             dialog_buttons: None,
             popup_size_override: None,
+            palette_size_override: None,
             dialog_size: DEFAULT_DIALOG_SIZE,
         }
     }
@@ -162,6 +191,11 @@ impl CalcAuxSurfaces {
     /// Overrides the pixel size requested when opening a context menu popup.
     pub fn set_popup_size(&mut self, width: u32, height: u32) {
         self.popup_size_override = Some((width, height));
+    }
+
+    /// Overrides the pixel size requested when opening a command palette popup.
+    pub fn set_palette_size(&mut self, width: u32, height: u32) {
+        self.palette_size_override = Some((width, height));
     }
 
     /// Overrides the pixel size requested when opening a modal application dialog.
@@ -172,6 +206,11 @@ impl CalcAuxSurfaces {
     /// Currently active context menu popup surface, if any.
     pub const fn popup_surface(&self) -> Option<SurfaceId> {
         self.popup_surface
+    }
+
+    /// Currently active command palette popup surface, if any.
+    pub const fn palette_surface(&self) -> Option<SurfaceId> {
+        self.palette_surface
     }
 
     /// Currently active modal application dialog surface, if any.
@@ -210,6 +249,12 @@ impl CalcAuxSurfaces {
                 .surface_manager
                 .destroy_surface(platform, shell.runtime_mut(), popup_id);
             shell.forget_surface(popup_id);
+        }
+        if let Some(palette_id) = self.palette_surface.take() {
+            let _ = self
+                .surface_manager
+                .destroy_surface(platform, shell.runtime_mut(), palette_id);
+            shell.forget_surface(palette_id);
         }
         if let Some(dlg_id) = self.dialog_surface.take() {
             let _ = self
@@ -254,6 +299,9 @@ pub fn step_aux_surfaces<B: JobBackend, P: Platform>(
             if let Some(popup_id) = aux.popup_surface.take() {
                 shell.forget_surface(popup_id);
             }
+            if let Some(palette_id) = aux.palette_surface.take() {
+                shell.forget_surface(palette_id);
+            }
             if let Some(dlg_id) = aux.dialog_surface.take() {
                 shell.forget_surface(dlg_id);
             }
@@ -267,6 +315,13 @@ pub fn step_aux_surfaces<B: JobBackend, P: Platform>(
             shell.forget_surface(lost);
             let _ = shell.app_mut().clear_lost_surface(lost);
             aux.popup_surface = None;
+            shell.runtime_mut().mark_view_dirty();
+            progress = true;
+        } else if aux.palette_surface == Some(lost) {
+            let _ = aux.surface_manager.on_surface_lost(lost);
+            shell.forget_surface(lost);
+            let _ = shell.app_mut().clear_lost_surface(lost);
+            aux.palette_surface = None;
             shell.runtime_mut().mark_view_dirty();
             progress = true;
         } else if aux.dialog_surface == Some(lost) {
@@ -290,6 +345,16 @@ pub fn step_aux_surfaces<B: JobBackend, P: Platform>(
                 let _ = shell.app_mut().take_menu_close_request();
             }
             aux.popup_surface = None;
+            shell.runtime_mut().mark_view_dirty();
+            progress = true;
+        } else if aux.palette_surface == Some(closed) {
+            let _ = aux.surface_manager.on_surface_closed(closed);
+            shell.forget_surface(closed);
+            shell.app_mut().close_command_palette();
+            if shell.app().pending_palette_close_request() == Some(closed) {
+                let _ = shell.app_mut().take_palette_close_request();
+            }
+            aux.palette_surface = None;
             shell.runtime_mut().mark_view_dirty();
             progress = true;
         } else if aux.dialog_surface == Some(closed) {
@@ -318,6 +383,7 @@ pub fn step_aux_surfaces<B: JobBackend, P: Platform>(
     // 4. Open a Popup surface when `OPEN_CONTEXT_MENU` was triggered.
     if shell.app_mut().take_menu_open_request()
         && aux.popup_surface.is_none()
+        && aux.palette_surface.is_none()
         && let Some((main_eff, _)) = shell.runtime().effective_gen(main_surface)
     {
         let input_widget = shell
@@ -378,6 +444,71 @@ pub fn step_aux_surfaces<B: JobBackend, P: Platform>(
             .destroy_surface(platform, shell.runtime_mut(), popup_id);
         shell.forget_surface(popup_id);
         aux.popup_surface = None;
+        shell.runtime_mut().mark_view_dirty();
+        progress = true;
+    }
+
+    // 5b. Open a Popup surface when `OPEN_COMMAND_PALETTE` was triggered.
+    if shell.app_mut().take_palette_open_request()
+        && aux.palette_surface.is_none()
+        && aux.popup_surface.is_none()
+        && let Some((main_eff, _)) = shell.runtime().effective_gen(main_surface)
+    {
+        let input_widget = shell
+            .runtime()
+            .tree()
+            .root()
+            .and_then(|root| shell.runtime().tree().children(root).first().copied());
+        let target = MenuTarget::new(main_surface, input_widget, main_eff);
+        let profile = shell.runtime().keymap_profile();
+        let parent_bounds = shell
+            .size(main_surface)
+            .unwrap_or_else(|| platform.caps().output());
+        let (pw, ph) = aux
+            .palette_size_override
+            .unwrap_or_else(|| preferred_palette_size(shell.app().appearance(), parent_bounds));
+        if let (Some(anchor), Some(palette_px)) =
+            (DamageRect::new(8, 8, 80, 8), PixelSize::new(pw, ph))
+            && let Ok(palette_id) = aux.surface_manager.open_popup(
+                platform,
+                shell.runtime_mut(),
+                main_surface,
+                anchor,
+                palette_px,
+                PixelFormat::Rgba8Premul,
+            )
+        {
+            shell
+                .app_mut()
+                .attach_command_palette(palette_id, target, profile);
+            let _ = shell.app_mut().set_palette_viewport_height(ph);
+            aux.palette_surface = Some(palette_id);
+            shell.runtime_mut().mark_view_dirty();
+            progress = true;
+        }
+    }
+
+    // Keep command palette scroll viewport synced to the platform's configured size.
+    if let Some(palette_id) = aux.palette_surface
+        && let Some(configured) = shell.size(palette_id)
+        && shell
+            .app_mut()
+            .set_palette_viewport_height(configured.height())
+    {
+        shell.runtime_mut().mark_view_dirty();
+        progress = true;
+    }
+
+    // 5c. Close Popup surface when command palette executed, dismissed, or invalidated.
+    if let Some(palette_id) = aux.palette_surface
+        && shell.app().pending_palette_close_request() == Some(palette_id)
+    {
+        let _ = shell.app_mut().take_palette_close_request();
+        let _ = aux
+            .surface_manager
+            .destroy_surface(platform, shell.runtime_mut(), palette_id);
+        shell.forget_surface(palette_id);
+        aux.palette_surface = None;
         shell.runtime_mut().mark_view_dirty();
         progress = true;
     }

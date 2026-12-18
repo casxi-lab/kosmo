@@ -1,6 +1,6 @@
 //! Deterministic shell view model and application lifecycle state machine.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use kosmo_client::{ShellExtensionEvent, ShellStopOutcome, ShellViewRole};
 use kosmo_sdk::kosmo_types::MonoTime;
@@ -175,6 +175,13 @@ pub struct ShellState {
     apps: BTreeMap<String, AppEntry>,
     /// Auxiliary application views (e.g. Popups/Dialogs) mapped to their owning `app_id`.
     aux_views: BTreeMap<u64, String>,
+    /// Live shell-owned view IDs (status bar and interactive overlays) reported by the server.
+    shell_views: BTreeSet<u64>,
+    /// Shell's own server session ID learned from shell `ViewAppeared` notifications.
+    shell_session: Option<u64>,
+    /// Server view ID of the currently focused shell overlay, kept separate from
+    /// application focus so `active_view` / `active_session` stay on the opener app.
+    overlay_focus: Option<u64>,
     active_view: Option<u64>,
     active_session: Option<u64>,
     focus_gen: u64,
@@ -197,6 +204,9 @@ impl ShellState {
             surface_height: clamped_status_bar_height(output_height),
             apps: BTreeMap::new(),
             aux_views: BTreeMap::new(),
+            shell_views: BTreeSet::new(),
+            shell_session: None,
+            overlay_focus: None,
             active_view: None,
             active_session: None,
             focus_gen: 0,
@@ -563,9 +573,26 @@ impl ShellState {
             }
         }
         self.aux_views.clear();
+        self.shell_views.clear();
+        self.shell_session = None;
+        self.overlay_focus = None;
         self.active_view = None;
         self.active_session = None;
         self.focus_gen = 0;
+    }
+
+    /// Server view ID of the currently focused shell overlay, if any.
+    pub const fn overlay_focus(&self) -> Option<u64> {
+        self.overlay_focus
+    }
+
+    /// Registers a shell-owned overlay view ID so incoming `ActiveViewChanged`
+    /// notifications for it update `overlay_focus` without overwriting
+    /// `active_view` or `active_session`.
+    pub fn register_shell_overlay_view(&mut self, view_id: u64) {
+        if view_id != 0 {
+            self.shell_views.insert(view_id);
+        }
     }
 
     /// Applies one [`ShellExtensionEvent`] to the shell view model, returning
@@ -664,13 +691,28 @@ impl ShellState {
                 false
             }
             ShellExtensionEvent::ViewAppeared {
+                view_id,
+                session_id,
                 role: ShellViewRole::Shell,
-                ..
-            } => false,
+            } => {
+                if view_id != 0 {
+                    self.shell_views.insert(view_id);
+                }
+                if session_id != 0 {
+                    self.shell_session = Some(session_id);
+                }
+                false
+            }
             ShellExtensionEvent::ViewDisappeared {
                 view_id,
                 session_id,
             } => {
+                if self.shell_views.remove(&view_id) {
+                    if self.overlay_focus == Some(view_id) {
+                        self.overlay_focus = None;
+                    }
+                    return false;
+                }
                 if self.aux_views.remove(&view_id).is_some() {
                     return false;
                 }
@@ -702,11 +744,23 @@ impl ShellState {
                 session_id,
                 focus_gen,
             } => {
+                let is_shell_focus = view_id != 0
+                    && (self.shell_views.contains(&view_id)
+                        || (session_id != 0 && self.shell_session == Some(session_id)));
+                if is_shell_focus {
+                    let changed =
+                        self.overlay_focus != Some(view_id) || self.focus_gen != focus_gen;
+                    self.overlay_focus = Some(view_id);
+                    self.focus_gen = focus_gen;
+                    return changed;
+                }
                 let new_view = (view_id != 0).then_some(view_id);
                 let new_session = (session_id != 0).then_some(session_id);
-                let changed = self.active_view != new_view
+                let changed = self.overlay_focus.is_some()
+                    || self.active_view != new_view
                     || self.active_session != new_session
                     || self.focus_gen != focus_gen;
+                self.overlay_focus = None;
                 self.active_view = new_view;
                 self.active_session = new_session;
                 self.focus_gen = focus_gen;

@@ -1,13 +1,15 @@
 //! Privileged shell overlay surfaces for interactive context menus, 1-level
-//! submenus, and capability-gated system modal dialogs (`Dialog::system`).
+//! submenus, command palettes, and capability-gated system modal dialogs
+//! (`Dialog::system`).
 
 use kosmo_client::{
-    ClientSession, ClientTransport, DamageRectList, ObjectId, RawDamageRect, ShellLayer,
-    ShellSurfaceRole,
+    ClientSession, ClientTransport, DamageRectList, ObjectId, RawDamageRect, ShellExtensionEvent,
+    ShellLayer, ShellSurfaceRole, ShellViewRole,
 };
 use kosmo_sdk::kosmo_controls::{
-    Button, Dialog, Flex, GroupBox, Label, Menu, MenuRow, Separator, Stack, State as ControlState,
-    Submenu,
+    Button, CommandPalette, Dialog, Flex, GroupBox, Label, Menu, MenuRow, PaletteList,
+    PaletteOption, ScrollView, Separator, Stack, State as ControlState, Submenu, TextEdit,
+    TextInput,
 };
 use kosmo_sdk::kosmo_platform::accesskit::{self, TreeUpdate};
 use kosmo_sdk::kosmo_platform::{
@@ -15,15 +17,18 @@ use kosmo_sdk::kosmo_platform::{
 };
 use kosmo_sdk::kosmo_types::{BufferDesc, Epoch, FocusGen, Fx, KeyEvent, MonoTime, PixelFormat};
 use kosmo_sdk::kosmo_ui::{
-    App, Binding, Command, CommandId, Context, Control, DIALOG_ACTIVATE, DISMISS_OVERLAY,
-    DrawContext, EffectiveGen, Event, FocusManager, FocusNode, FocusTree, Handling, Input, JobPort,
-    Key, KeyMapProfile, Kind, LayoutInput, MenuExecError, MenuItem, MenuNavOutcome, MenuTarget,
-    Message, ModalFocusTrap, Node, OpenMenu, Out, PageId, Phase, RegionId, Runtime, ScopeId, Space,
-    SurfaceManager, SystemDialogCap, TOKENS, View, WidgetId,
+    App, Appearance, Axis, Binding, Catalog, ColorToken, Command, CommandId, CommandPaletteModel,
+    Context, Control, DIALOG_ACTIVATE, DISMISS_OVERLAY, DrawContext, EffectiveGen, Event,
+    FocusManager, FocusNode, FocusTree, FontSize, Handling, Input, JobPort, Key, KeyMapProfile,
+    Kind, LayoutInput, LayoutTree, Locale, MENU_ACTIVATE, MENU_NAV_BINDINGS, MENU_NEXT, MENU_PREV,
+    MenuExecError, MenuItem, MenuNavOutcome, MenuTarget, Message, MessageId, ModalFocusTrap, Node,
+    OVERLAY_BINDINGS, OpenMenu, OpenPalette, Out, PageId, PaletteNavOutcome, Phase, RegionId,
+    Runtime, ScopeId, Space, SurfaceManager, SystemDialogCap, TextModel, TextRunA11y, TimerLabel,
+    Tokens, View, WidgetId, resolve,
 };
 
 use crate::runtime::{ShellError, allocate_pool};
-use crate::view::ShellRenderer;
+use crate::view::{ShellRenderer, layout_has_overflow};
 
 /// Outcome of stepping the shell's interactive overlay context menu.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -43,6 +48,24 @@ pub enum ShellMenuStep {
     Rejected(MenuExecError),
 }
 
+/// Outcome of stepping the shell's interactive command palette overlay.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ShellPaletteStep {
+    /// Query text or highlighted option updated and redrawn on the overlay.
+    Updated,
+    /// Command palette dismissed without executing a command.
+    Closed,
+    /// Executed an enabled command from the palette and closed the overlay.
+    Executed {
+        /// Command executed from the palette model.
+        command: CommandId,
+        /// Target application identifier when activating a switch command.
+        target_app: Option<String>,
+    },
+    /// Command execution was rejected (disabled item or stale focus generation).
+    Rejected(MenuExecError),
+}
+
 /// Outcome of dispatching one keyboard event to the shell's modal system dialog.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ShellDialogStep {
@@ -57,10 +80,12 @@ pub enum ShellDialogStep {
     Dismissed,
 }
 
-/// Server-side `ShellSurfaceRole::Overlay` backing one shell menu or dialog.
+/// Server-side `ShellSurfaceRole::Overlay` backing one shell menu, command
+/// palette, or system dialog.
 pub(crate) struct OverlaySurface {
     surface: ObjectId,
     shell_surface: ObjectId,
+    server_view_id: Option<u64>,
     buffers: [ObjectId; 2],
     next_buf: usize,
     origin: (u32, u32),
@@ -75,7 +100,7 @@ impl OverlaySurface {
         origin: (u32, u32),
         size: (u32, u32),
         deadline: Option<MonoTime>,
-    ) -> Result<Self, ShellError> {
+    ) -> Result<(Self, Vec<ShellExtensionEvent>), ShellError> {
         if size.0 == 0 || size.1 == 0 {
             return Err(ShellError::InvalidDimensions);
         }
@@ -114,19 +139,45 @@ impl OverlaySurface {
                 return Err(err);
             }
         };
-        Ok(Self {
-            surface,
-            shell_surface,
-            buffers,
-            next_buf: 0,
-            origin,
-            size,
-            last_commit_seq: None,
-        })
+        let _ = session.drain_events();
+        let mut captured = Vec::new();
+        let mut server_view_id = None;
+        while let Some(ev) = session.pop_shell_event() {
+            if let ShellExtensionEvent::ViewAppeared {
+                view_id,
+                role: ShellViewRole::Shell,
+                ..
+            } = ev
+            {
+                server_view_id = Some(view_id);
+            }
+            captured.push(ev);
+        }
+        Ok((
+            Self {
+                surface,
+                shell_surface,
+                server_view_id,
+                buffers,
+                next_buf: 0,
+                origin,
+                size,
+                last_commit_seq: None,
+            },
+            captured,
+        ))
+    }
+
+    pub(crate) const fn surface(&self) -> ObjectId {
+        self.surface
     }
 
     pub(crate) const fn shell_surface(&self) -> ObjectId {
         self.shell_surface
+    }
+
+    pub(crate) const fn server_view_id(&self) -> Option<u64> {
+        self.server_view_id
     }
 
     pub(crate) const fn origin(&self) -> (u32, u32) {
@@ -222,6 +273,7 @@ enum OverlayPart {
     Label(Label),
     Flex(Flex),
     Stack(Stack),
+    Scroll(ScrollView),
 }
 
 macro_rules! each_overlay {
@@ -237,6 +289,7 @@ macro_rules! each_overlay {
             OverlayPart::Label($c) => $call,
             OverlayPart::Flex($c) => $call,
             OverlayPart::Stack($c) => $call,
+            OverlayPart::Scroll($c) => $call,
         }
     };
 }
@@ -318,7 +371,164 @@ fn overlay_menu_row(key: u64, row: MenuRow) -> View<OverlayPart> {
     View::new(Key::new(key), OverlayPart::MenuRow(row)).child(inner)
 }
 
-fn build_shell_menu_view(open: &OpenMenu) -> View<OverlayPart> {
+fn fx_unit() -> i32 {
+    Fx::from_pixels(1).map_or(64, Fx::units).max(1)
+}
+
+fn box_surface_px_rect(tree: &LayoutTree, idx: usize) -> Option<(i32, i32, i32, i32)> {
+    let boxes = tree.boxes();
+    let b = boxes.get(idx)?;
+    let unit = fx_unit();
+    let mut x = b.position.x.units();
+    let mut y = b.position.y.units();
+    let mut cur = idx;
+    while let Some(parent_idx) = boxes[cur].parent {
+        let p = boxes.get(parent_idx)?;
+        x = x
+            .saturating_add(p.position.x.units())
+            .saturating_sub(p.scroll.x.units());
+        y = y
+            .saturating_add(p.position.y.units())
+            .saturating_sub(p.scroll.y.units());
+        cur = parent_idx;
+    }
+    let x0 = x.div_euclid(unit);
+    let y0 = y.div_euclid(unit);
+    let x1 = x
+        .saturating_add(b.size.width().units())
+        .saturating_add(unit - 1)
+        .div_euclid(unit);
+    let y1 = y
+        .saturating_add(b.size.height().units())
+        .saturating_add(unit - 1)
+        .div_euclid(unit);
+    Some((x0, y0, x1, y1))
+}
+
+fn scroll_offset_to_reveal_box(tree: &LayoutTree, idx: usize) -> Fx {
+    let boxes = tree.boxes();
+    let Some(target) = boxes.get(idx) else {
+        return Fx::ZERO;
+    };
+    let mut rel_y = target.position.y.units();
+    let mut cur = idx;
+    let mut viewport_h = None;
+    while let Some(parent_idx) = boxes[cur].parent {
+        let Some(p) = boxes.get(parent_idx) else {
+            break;
+        };
+        if p.kind.name() == "scroll" {
+            viewport_h = Some(p.size.height().units());
+            break;
+        }
+        rel_y = rel_y.saturating_add(p.position.y.units());
+        cur = parent_idx;
+    }
+    let Some(vp_h) = viewport_h else {
+        return Fx::ZERO;
+    };
+    let target_top = rel_y;
+    let target_bot = rel_y.saturating_add(target.size.height().units());
+    if target_bot <= vp_h {
+        return Fx::ZERO;
+    }
+    let unit = fx_unit();
+    let need_units = target_bot.saturating_sub(vp_h).min(target_top).max(0);
+    let need_px = need_units.saturating_add(unit - 1).div_euclid(unit);
+    let max_px = target_top.max(0).div_euclid(unit);
+    Fx::from_pixels(need_px.min(max_px)).unwrap_or(Fx::ZERO)
+}
+
+fn nth_descendant_of_kind(
+    tree: &LayoutTree,
+    container_kind: &str,
+    child_kind: &str,
+    nth: usize,
+) -> Option<usize> {
+    let boxes = tree.boxes();
+    let container_idx = boxes.iter().position(|b| b.kind.name() == container_kind)?;
+    let mut seen = 0_usize;
+    for (idx, b) in boxes.iter().enumerate() {
+        if b.kind.name() != child_kind {
+            continue;
+        }
+        let mut cur = b.parent;
+        let mut inside = false;
+        while let Some(p) = cur {
+            if p == container_idx {
+                inside = true;
+                break;
+            }
+            cur = boxes.get(p).and_then(|pb| pb.parent);
+        }
+        if inside {
+            if seen == nth {
+                return Some(idx);
+            }
+            seen = seen.saturating_add(1);
+        }
+    }
+    None
+}
+
+fn nth_menu_row_for_model_index(items: &[MenuItem], selected_idx: Option<usize>) -> Option<usize> {
+    let target = selected_idx?;
+    let mut row_nth = 0_usize;
+    for (idx, item) in items.iter().enumerate() {
+        if matches!(item, MenuItem::Separator) {
+            continue;
+        }
+        if idx == target {
+            return Some(row_nth);
+        }
+        row_nth = row_nth.saturating_add(1);
+    }
+    None
+}
+
+fn measure_menu_layout(tree: &LayoutTree, open: &OpenMenu) -> (Option<(i32, i32)>, Option<bool>) {
+    let side_by_side = if open.open_submenu().is_some() {
+        let boxes = tree.boxes();
+        let root_idx = boxes.iter().position(|b| b.kind.name() == "menu");
+        let sub_idx = boxes.iter().position(|b| b.kind.name() == "submenu");
+        match (
+            root_idx.and_then(|i| box_surface_px_rect(tree, i)),
+            sub_idx.and_then(|i| box_surface_px_rect(tree, i)),
+        ) {
+            (Some((rx0, ry0, rx1, ry1)), Some((sx0, sy0, _sx1, sy1))) => {
+                let horizontal_apart = sx0 >= rx1 || sx0 > rx0;
+                let vertical_overlap = sy0 < ry1 && ry0 < sy1;
+                Some(horizontal_apart && vertical_overlap)
+            }
+            _ => Some(false),
+        }
+    } else {
+        None
+    };
+
+    let selected_box = if let Some((sub_idx, sub_sel)) = open.open_submenu()
+        && let Some(MenuItem::Submenu { items, .. }) = open.model().items().get(sub_idx)
+        && let Some(nth) = nth_menu_row_for_model_index(items, sub_sel)
+    {
+        nth_descendant_of_kind(tree, "submenu", "menu-row", nth)
+    } else if let Some(nth) =
+        nth_menu_row_for_model_index(open.model().items(), open.selected_root())
+    {
+        nth_descendant_of_kind(tree, "menu", "menu-row", nth)
+    } else {
+        None
+    };
+    let y_range = selected_box
+        .and_then(|idx| box_surface_px_rect(tree, idx))
+        .map(|(_, y0, _, y1)| (y0, y1));
+    (y_range, side_by_side)
+}
+
+fn build_shell_menu_view(
+    open: &OpenMenu,
+    scroll_root: Option<Fx>,
+    scroll_sub: Option<Fx>,
+) -> View<OverlayPart> {
     let model = open.model();
     let selected_root = open.selected_root();
     let open_sub = open.open_submenu();
@@ -373,6 +583,22 @@ fn build_shell_menu_view(open: &OpenMenu) -> View<OverlayPart> {
                 MenuItem::Submenu { .. } => {}
             }
         }
+        let root_pane = match scroll_root {
+            Some(offset) => View::new(
+                Key::new(0),
+                OverlayPart::Scroll(ScrollView::new(Axis::Y, "Menu scroll").request(offset)),
+            )
+            .child(root_menu),
+            None => root_menu,
+        };
+        let sub_pane = match scroll_sub {
+            Some(offset) => View::new(
+                Key::new(1),
+                OverlayPart::Scroll(ScrollView::new(Axis::Y, "Submenu scroll").request(offset)),
+            )
+            .child(sub_view.focused()),
+            None => sub_view.focused(),
+        };
         return View::new(
             Key::new(0),
             OverlayPart::Flex(
@@ -382,8 +608,16 @@ fn build_shell_menu_view(open: &OpenMenu) -> View<OverlayPart> {
                     .padding(Space::Xs),
             ),
         )
-        .child(root_menu)
-        .child(sub_view.focused())
+        .child(root_pane)
+        .child(sub_pane)
+        .region();
+    }
+    if let Some(offset) = scroll_root {
+        return View::new(
+            Key::new(0),
+            OverlayPart::Scroll(ScrollView::new(Axis::Y, "Menu scroll").request(offset)),
+        )
+        .child(root_menu.focused())
         .region();
     }
     root_menu.region().focused()
@@ -393,6 +627,12 @@ pub(crate) struct ActiveShellMenu {
     overlay: OverlaySurface,
     open: OpenMenu,
     profile: KeyMapProfile,
+    opener_session: Option<u64>,
+    server_focused: bool,
+    server_keys_received: u64,
+    last_layout_overflow: bool,
+    last_selected_y_range: Option<(i32, i32)>,
+    last_submenu_side_by_side: Option<bool>,
 }
 
 impl ActiveShellMenu {
@@ -400,19 +640,18 @@ impl ActiveShellMenu {
         clippy::too_many_arguments,
         reason = "coordinates privileged overlay creation, menu model capture, and initial render"
     )]
-    pub(crate) fn open<T: ClientTransport>(
+    pub(crate) fn from_overlay<T: ClientTransport>(
+        overlay: OverlaySurface,
         session: &mut ClientSession<T>,
-        manager: ObjectId,
         renderer: &mut ShellRenderer,
         model: kosmo_sdk::kosmo_ui::MenuModel,
         profile: KeyMapProfile,
+        appearance: Appearance,
+        opener_session: Option<u64>,
         server_epoch: Epoch,
         focus_gen: u64,
-        origin: (u32, u32),
-        size: (u32, u32),
-        deadline: Option<MonoTime>,
+        server_focused: bool,
     ) -> Result<Self, ShellError> {
-        let overlay = OverlaySurface::open(session, manager, origin, size, deadline)?;
         let surface_id = SurfaceId::new(overlay.shell_surface().get());
         let effective = EffectiveGen::from_stamp(
             Stamp::new(server_epoch, FocusGen::new(focus_gen)),
@@ -423,13 +662,53 @@ impl ActiveShellMenu {
             overlay,
             open,
             profile,
+            opener_session,
+            server_focused,
+            server_keys_received: 0,
+            last_layout_overflow: false,
+            last_selected_y_range: None,
+            last_submenu_side_by_side: None,
         };
-        if let Err(err) = menu.render_and_commit(session, renderer) {
+        if let Err(err) = menu.render_and_commit(session, renderer, appearance) {
             let mut retired = Vec::new();
             menu.overlay.destroy(session, &mut retired);
             return Err(err);
         }
         Ok(menu)
+    }
+
+    pub(crate) const fn server_focused(&self) -> bool {
+        self.server_focused
+    }
+
+    pub(crate) const fn server_keys_received(&self) -> u64 {
+        self.server_keys_received
+    }
+
+    pub(crate) const fn last_layout_overflow(&self) -> bool {
+        self.last_layout_overflow
+    }
+
+    pub(crate) const fn last_selected_y_range(&self) -> Option<(i32, i32)> {
+        self.last_selected_y_range
+    }
+
+    pub(crate) const fn last_submenu_side_by_side(&self) -> Option<bool> {
+        self.last_submenu_side_by_side
+    }
+
+    pub(crate) fn on_server_focus(&mut self, holds: bool) {
+        self.server_focused = holds;
+    }
+
+    pub(crate) fn note_server_key(&mut self) {
+        self.server_keys_received = self.server_keys_received.saturating_add(1);
+    }
+
+    /// Resolves a server-routed key event using the profile-independent menu
+    /// navigation and overlay dismissal binding tables.
+    pub(crate) fn resolve_key(&self, event: KeyEvent) -> Option<CommandId> {
+        resolve(&event, [MENU_NAV_BINDINGS, OVERLAY_BINDINGS]).map(|cmd| cmd.id)
     }
 
     pub(crate) const fn overlay(&self) -> &OverlaySurface {
@@ -442,6 +721,10 @@ impl ActiveShellMenu {
 
     pub(crate) const fn profile(&self) -> KeyMapProfile {
         self.profile
+    }
+
+    pub(crate) const fn opener_session(&self) -> Option<u64> {
+        self.opener_session
     }
 
     pub(crate) fn handle_nav(&mut self, command: CommandId) -> MenuNavOutcome {
@@ -476,9 +759,14 @@ impl ActiveShellMenu {
         &mut self,
         session: &mut ClientSession<T>,
         renderer: &mut ShellRenderer,
+        appearance: Appearance,
     ) -> Result<bool, ShellError> {
         let (width, height) = self.overlay.size();
-        let pixels = render_overlay_menu(renderer, &self.open, width, height)?;
+        let (pixels, overflow, y_range, side_by_side) =
+            render_overlay_menu(renderer, &self.open, appearance, width, height)?;
+        self.last_layout_overflow = overflow;
+        self.last_selected_y_range = y_range;
+        self.last_submenu_side_by_side = side_by_side;
         self.overlay.commit_pixels(session, &pixels)
     }
 
@@ -491,22 +779,95 @@ impl ActiveShellMenu {
     }
 }
 
-fn render_overlay_menu(
+type MenuRenderOutcome = (Vec<u8>, bool, Option<(i32, i32)>, Option<bool>);
+
+fn run_menu_layout_round(
     renderer: &mut ShellRenderer,
     open: &OpenMenu,
+    appearance: Appearance,
     width: u32,
     height: u32,
-) -> Result<Vec<u8>, ShellError> {
+    scroll_root: Option<Fx>,
+    scroll_sub: Option<Fx>,
+) -> Result<(Runtime<ShellMenuApp>, kosmo_sdk::kosmo_ui::Output), ShellError> {
     let pixel_size = PixelSize::new(width, height).ok_or(ShellError::InvalidDimensions)?;
     let surface_id = open.target().surface;
     let mut app = ShellMenuApp {
-        view: build_shell_menu_view(open),
+        view: build_shell_menu_view(open, scroll_root, scroll_sub),
     };
     let mut rt = Runtime::new();
+    let tokens = Tokens::for_appearance(appearance);
     let out = rt.round(&mut app, Input::new(MonoTime::ZERO)).finish_with(
         &app,
-        LayoutInput::new(renderer.fonts_mut(), 0, TOKENS).surface(surface_id, pixel_size),
+        LayoutInput::new(renderer.fonts_mut(), 0, tokens).surface(surface_id, pixel_size),
     );
+    Ok((rt, out))
+}
+
+fn render_overlay_menu(
+    renderer: &mut ShellRenderer,
+    open: &OpenMenu,
+    appearance: Appearance,
+    width: u32,
+    height: u32,
+) -> Result<MenuRenderOutcome, ShellError> {
+    let surface_id = open.target().surface;
+    let (mut rt, mut out) =
+        run_menu_layout_round(renderer, open, appearance, width, height, None, None)?;
+    let mut overflow = rt
+        .layout(surface_id)
+        .is_none_or(|tree| layout_has_overflow(tree, width, height));
+    if overflow {
+        let has_sub = open.open_submenu().is_some();
+        let (probe_rt, probe_out) = run_menu_layout_round(
+            renderer,
+            open,
+            appearance,
+            width,
+            height,
+            Some(Fx::ZERO),
+            has_sub.then_some(Fx::ZERO),
+        )?;
+        let (req_root, req_sub) = if let Some(tree) = probe_rt.layout(surface_id) {
+            let root_off = nth_menu_row_for_model_index(open.model().items(), open.selected_root())
+                .and_then(|nth| nth_descendant_of_kind(tree, "menu", "menu-row", nth))
+                .map_or(Fx::ZERO, |idx| scroll_offset_to_reveal_box(tree, idx));
+            let sub_off = if let Some((sub_idx, sub_sel)) = open.open_submenu()
+                && let Some(MenuItem::Submenu { items, .. }) = open.model().items().get(sub_idx)
+            {
+                nth_menu_row_for_model_index(items, sub_sel)
+                    .and_then(|nth| nth_descendant_of_kind(tree, "submenu", "menu-row", nth))
+                    .map_or(Fx::ZERO, |idx| scroll_offset_to_reveal_box(tree, idx))
+            } else {
+                Fx::ZERO
+            };
+            (root_off, sub_off)
+        } else {
+            (Fx::ZERO, Fx::ZERO)
+        };
+        if req_root > Fx::ZERO || req_sub > Fx::ZERO {
+            let (scrolled_rt, scrolled_out) = run_menu_layout_round(
+                renderer,
+                open,
+                appearance,
+                width,
+                height,
+                Some(req_root),
+                has_sub.then_some(req_sub),
+            )?;
+            rt = scrolled_rt;
+            out = scrolled_out;
+        } else {
+            rt = probe_rt;
+            out = probe_out;
+        }
+        overflow = rt
+            .layout(surface_id)
+            .is_none_or(|tree| layout_has_overflow(tree, width, height));
+    }
+    let (y_range, side_by_side) = rt
+        .layout(surface_id)
+        .map_or((None, None), |tree| measure_menu_layout(tree, open));
     if let Some((_, err)) = out.paint_errors.first() {
         return Err(ShellError::Render(format!(
             "shell menu paint failed: {err:?}"
@@ -525,7 +886,7 @@ fn render_overlay_menu(
     renderer
         .rasterize_list(width, height, list, &mut pixels)
         .map_err(ShellError::Render)?;
-    Ok(pixels)
+    Ok((pixels, overflow, y_range, side_by_side))
 }
 
 /// Thin `SurfacePort` adapter registering the privileged server `Overlay`
@@ -552,6 +913,8 @@ struct ShellDialogApp {
     dialog: Dialog,
     detail: String,
     focused_button: usize,
+    scroll_wrap: bool,
+    scroll_y: Fx,
     commands: Vec<CommandId>,
 }
 
@@ -598,11 +961,22 @@ impl App for ShellDialogApp {
         )
         .child(btn_ok)
         .child(btn_close);
-        View::new(Key::new(0), OverlayPart::Dialog(self.dialog.clone()))
+        let dialog_view = View::new(Key::new(0), OverlayPart::Dialog(self.dialog.clone()))
             .child(group)
             .child(sep)
-            .child(actions)
+            .child(actions);
+        if self.scroll_wrap {
+            View::new(
+                Key::new(0),
+                OverlayPart::Scroll(
+                    ScrollView::new(Axis::Y, "Dialog scroll").request(self.scroll_y),
+                ),
+            )
+            .child(dialog_view)
             .region()
+        } else {
+            dialog_view.region()
+        }
     }
 
     fn command(&self, command: &Command) -> Option<CommandId> {
@@ -621,7 +995,21 @@ pub(crate) struct ActiveShellDialog {
     btn_close: WidgetId,
     modal_trap: Option<ModalFocusTrap>,
     stamp: Stamp,
+    server_focused: bool,
+    server_keys_received: u64,
     last_a11y: Option<TreeUpdate>,
+    last_layout_overflow: bool,
+    last_focused_button_y_range: Option<(i32, i32)>,
+}
+
+fn measure_dialog_button_y_range(tree: &LayoutTree, button_idx: usize) -> Option<(i32, i32)> {
+    let idx = nth_descendant_of_kind(tree, "dialog", "button", button_idx)?;
+    box_surface_px_rect(tree, idx).map(|(_, y0, _, y1)| (y0, y1))
+}
+
+fn dialog_scroll_offset_for_button(tree: &LayoutTree, button_idx: usize) -> Fx {
+    nth_descendant_of_kind(tree, "dialog", "button", button_idx)
+        .map_or(Fx::ZERO, |idx| scroll_offset_to_reveal_box(tree, idx))
 }
 
 impl ActiveShellDialog {
@@ -629,21 +1017,22 @@ impl ActiveShellDialog {
         clippy::too_many_arguments,
         reason = "coordinates privileged overlay creation, capability minting, and initial render"
     )]
-    pub(crate) fn open<T: ClientTransport>(
+    pub(crate) fn from_overlay<T: ClientTransport>(
+        mut overlay: OverlaySurface,
         session: &mut ClientSession<T>,
-        manager: ObjectId,
         renderer: &mut ShellRenderer,
         output_size: (u32, u32),
+        appearance: Appearance,
         title: &str,
         detail: &str,
-        origin: (u32, u32),
-        size: (u32, u32),
-        deadline: Option<MonoTime>,
+        initial_stamp: Stamp,
+        server_focused: bool,
     ) -> Result<Self, ShellError> {
+        let origin = overlay.origin();
+        let size = overlay.size();
         let out_px =
             PixelSize::new(output_size.0, output_size.1).ok_or(ShellError::InvalidDimensions)?;
         let dlg_px = PixelSize::new(size.0, size.1).ok_or(ShellError::InvalidDimensions)?;
-        let mut overlay = OverlaySurface::open(session, manager, origin, size, deadline)?;
 
         struct DialogParts {
             surface_manager: SurfaceManager,
@@ -656,6 +1045,8 @@ impl ActiveShellDialog {
             modal_trap: ModalFocusTrap,
             stamp: Stamp,
             last_a11y: Option<TreeUpdate>,
+            last_layout_overflow: bool,
+            last_focused_button_y_range: Option<(i32, i32)>,
         }
 
         let init_result = (|| -> Result<DialogParts, ShellError> {
@@ -680,29 +1071,74 @@ impl ActiveShellDialog {
                 dialog,
                 detail: detail.to_owned(),
                 focused_button: 0,
+                scroll_wrap: false,
+                scroll_y: Fx::ZERO,
                 commands: Vec::new(),
             };
             let mut runtime = Runtime::new();
-            let stamp = Stamp::new(Epoch::new(1), FocusGen::new(1));
+            let stamp = initial_stamp;
+            let tokens = Tokens::for_appearance(appearance);
             let mut init = Input::new(MonoTime::ZERO);
             init.events.push(Event::FocusIn {
                 surface: opened_id,
                 stamp,
             });
-            let init_out = runtime.round(&mut app, init).finish_with(
+            let mut init_out = runtime.round(&mut app, init).finish_with(
                 &app,
-                LayoutInput::new(renderer.fonts_mut(), 0, TOKENS).surface(opened_id, dlg_px),
+                LayoutInput::new(renderer.fonts_mut(), 0, tokens).surface(opened_id, dlg_px),
             );
+            let mut last_layout_overflow = runtime
+                .layout(opened_id)
+                .is_none_or(|tree| layout_has_overflow(tree, size.0, size.1));
+            if last_layout_overflow {
+                app.scroll_wrap = true;
+                app.scroll_y = Fx::ZERO;
+                runtime.mark_view_dirty();
+                init_out = runtime
+                    .round(&mut app, Input::new(MonoTime::ZERO))
+                    .finish_with(
+                        &app,
+                        LayoutInput::new(renderer.fonts_mut(), 0, tokens)
+                            .surface(opened_id, dlg_px),
+                    );
+                let req_y = runtime.layout(opened_id).map_or(Fx::ZERO, |tree| {
+                    dialog_scroll_offset_for_button(tree, app.focused_button)
+                });
+                if req_y > Fx::ZERO {
+                    app.scroll_y = req_y;
+                    runtime.mark_view_dirty();
+                    init_out = runtime
+                        .round(&mut app, Input::new(MonoTime::ZERO))
+                        .finish_with(
+                            &app,
+                            LayoutInput::new(renderer.fonts_mut(), 0, tokens)
+                                .surface(opened_id, dlg_px),
+                        );
+                }
+                last_layout_overflow = runtime
+                    .layout(opened_id)
+                    .is_none_or(|tree| layout_has_overflow(tree, size.0, size.1));
+            }
+            let last_focused_button_y_range = runtime
+                .layout(opened_id)
+                .and_then(|tree| measure_dialog_button_y_range(tree, app.focused_button));
             if let Some((_, err)) = init_out.paint_errors.first() {
                 return Err(ShellError::Render(format!(
                     "shell system dialog paint failed: {err:?}"
                 )));
             }
 
-            let root = runtime
+            let top = runtime
                 .tree()
                 .root()
                 .ok_or_else(|| ShellError::Render("missing dialog root widget".to_owned()))?;
+            let root = if app.scroll_wrap {
+                *runtime.tree().children(top).first().ok_or_else(|| {
+                    ShellError::Render("missing scrolled dialog widget".to_owned())
+                })?
+            } else {
+                top
+            };
             let root_children = runtime.tree().children(root).to_vec();
             let actions_row = *root_children
                 .get(2)
@@ -773,6 +1209,8 @@ impl ActiveShellDialog {
                 modal_trap,
                 stamp,
                 last_a11y,
+                last_layout_overflow,
+                last_focused_button_y_range,
             })
         })();
 
@@ -788,7 +1226,11 @@ impl ActiveShellDialog {
                 btn_close: parts.btn_close,
                 modal_trap: Some(parts.modal_trap),
                 stamp: parts.stamp,
+                server_focused,
+                server_keys_received: 0,
                 last_a11y: parts.last_a11y,
+                last_layout_overflow: parts.last_layout_overflow,
+                last_focused_button_y_range: parts.last_focused_button_y_range,
             }),
             Err(err) => {
                 let mut retired = Vec::new();
@@ -806,6 +1248,33 @@ impl ActiveShellDialog {
         self.app.focused_button
     }
 
+    pub(crate) const fn server_focused(&self) -> bool {
+        self.server_focused
+    }
+
+    pub(crate) const fn server_keys_received(&self) -> u64 {
+        self.server_keys_received
+    }
+
+    pub(crate) const fn last_layout_overflow(&self) -> bool {
+        self.last_layout_overflow
+    }
+
+    pub(crate) const fn last_focused_button_y_range(&self) -> Option<(i32, i32)> {
+        self.last_focused_button_y_range
+    }
+
+    pub(crate) fn on_server_focus(&mut self, holds: bool, stamp: Stamp) {
+        self.server_focused = holds;
+        if holds {
+            self.stamp = stamp;
+        }
+    }
+
+    pub(crate) fn note_server_key(&mut self) {
+        self.server_keys_received = self.server_keys_received.saturating_add(1);
+    }
+
     pub(crate) fn last_accessibility(&self) -> Option<&TreeUpdate> {
         self.last_a11y.as_ref()
     }
@@ -814,10 +1283,12 @@ impl ActiveShellDialog {
         &mut self,
         session: &mut ClientSession<T>,
         renderer: &mut ShellRenderer,
+        appearance: Appearance,
         event: KeyEvent,
     ) -> Result<ShellDialogStep, ShellError> {
         let (width, height) = self.overlay.size();
         let dlg_px = PixelSize::new(width, height).ok_or(ShellError::InvalidDimensions)?;
+        let tokens = Tokens::for_appearance(appearance);
         self.app.commands.clear();
         let mut inp = Input::new(event.time);
         inp.events.push(Event::Key {
@@ -827,8 +1298,12 @@ impl ActiveShellDialog {
         });
         let out = self.runtime.round(&mut self.app, inp).finish_with(
             &self.app,
-            LayoutInput::new(renderer.fonts_mut(), 0, TOKENS).surface(self.surface_id, dlg_px),
+            LayoutInput::new(renderer.fonts_mut(), 0, tokens).surface(self.surface_id, dlg_px),
         );
+        self.last_layout_overflow = self
+            .runtime
+            .layout(self.surface_id)
+            .is_none_or(|tree| layout_has_overflow(tree, width, height));
         if let Some(update) = out
             .accessibility
             .into_iter()
@@ -861,15 +1336,28 @@ impl ActiveShellDialog {
         };
         if self.app.focused_button != next_btn {
             self.app.focused_button = next_btn;
+            if self.app.scroll_wrap
+                && let Some(tree) = self.runtime.layout(self.surface_id)
+            {
+                self.app.scroll_y = dialog_scroll_offset_for_button(tree, next_btn);
+            }
             self.runtime.mark_view_dirty();
             let redraw = self
                 .runtime
                 .round(&mut self.app, Input::new(event.time))
                 .finish_with(
                     &self.app,
-                    LayoutInput::new(renderer.fonts_mut(), 0, TOKENS)
+                    LayoutInput::new(renderer.fonts_mut(), 0, tokens)
                         .surface(self.surface_id, dlg_px),
                 );
+            self.last_layout_overflow = self
+                .runtime
+                .layout(self.surface_id)
+                .is_none_or(|tree| layout_has_overflow(tree, width, height));
+            self.last_focused_button_y_range = self
+                .runtime
+                .layout(self.surface_id)
+                .and_then(|tree| measure_dialog_button_y_range(tree, self.app.focused_button));
             if let Some((_, list, _)) = redraw.frames.first() {
                 let stride = width.checked_mul(4).ok_or(ShellError::InvalidDimensions)?;
                 let desc = BufferDesc::new(width, height, stride, PixelFormat::Rgba8Premul)
@@ -908,6 +1396,558 @@ impl ActiveShellDialog {
                 .validate_system_dialog_cap(&self.cap)
                 .is_err()
         );
+        self.overlay.destroy(session, retired_buffers);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PaletteMsg {
+    Edit(TextEdit),
+    Nav(CommandId),
+}
+
+#[derive(Clone)]
+enum PalettePart {
+    Scroll(ScrollView),
+    Dialog(CommandPalette),
+    Query(TextInput),
+    List(PaletteList),
+    Option(PaletteOption),
+    Flex(Flex),
+    Label(Label),
+}
+
+macro_rules! each_palette {
+    ($part:expr, $c:ident => $call:expr) => {
+        match $part {
+            PalettePart::Scroll($c) => $call,
+            PalettePart::Dialog($c) => $call,
+            PalettePart::Query($c) => $call,
+            PalettePart::List($c) => $call,
+            PalettePart::Option($c) => $call,
+            PalettePart::Flex($c) => $call,
+            PalettePart::Label($c) => $call,
+        }
+    };
+}
+
+impl Control<ShellPaletteApp> for PalettePart {
+    type State = ControlState;
+
+    fn kind(&self) -> Kind {
+        each_palette!(self, c => Control::<ShellPaletteApp>::kind(c))
+    }
+
+    fn bindings(&self) -> &'static [Binding] {
+        each_palette!(self, c => Control::<ShellPaletteApp>::bindings(c))
+    }
+
+    fn accepts_text_input(&self) -> bool {
+        each_palette!(self, c => Control::<ShellPaletteApp>::accepts_text_input(c))
+    }
+
+    fn handle(
+        &self,
+        phase: Phase,
+        command: &Command,
+        cx: &mut Context<'_, ShellPaletteApp, ControlState>,
+    ) -> Handling {
+        if let PalettePart::Query(input) = self {
+            return input.handle_with(phase, command, cx, PaletteMsg::Edit);
+        }
+        each_palette!(self, c => Control::<ShellPaletteApp>::handle(c, phase, command, cx))
+    }
+
+    fn receives_focused_notifications(&self) -> bool {
+        each_palette!(self, c => Control::<ShellPaletteApp>::receives_focused_notifications(c))
+    }
+
+    fn focus(&self, holds: bool, cx: &mut Context<'_, ShellPaletteApp, ControlState>) {
+        each_palette!(self, c => Control::<ShellPaletteApp>::focus(c, holds, cx));
+    }
+
+    fn timer(&self, label: TimerLabel, cx: &mut Context<'_, ShellPaletteApp, ControlState>) {
+        each_palette!(self, c => Control::<ShellPaletteApp>::timer(c, label, cx));
+    }
+
+    fn isolates_background_commands(&self) -> bool {
+        each_palette!(self, c => Control::<ShellPaletteApp>::isolates_background_commands(c))
+    }
+
+    fn layout(&self, state: &ControlState) -> Node<'_> {
+        each_palette!(self, c => Control::<ShellPaletteApp>::layout(c, state))
+    }
+
+    fn scrolled(&self, offset: Fx, state: &mut ControlState) {
+        each_palette!(self, c => Control::<ShellPaletteApp>::scrolled(c, offset, state));
+    }
+
+    fn scrolled_metrics(&self, offset: Fx, viewport: Fx, range: Fx, state: &mut ControlState) {
+        each_palette!(self, c => Control::<ShellPaletteApp>::scrolled_metrics(c, offset, viewport, range, state));
+    }
+
+    fn accessibility(&self, state: &ControlState, node: &mut accesskit::Node) {
+        each_palette!(self, c => Control::<ShellPaletteApp>::accessibility(c, state, node));
+    }
+
+    fn accessibility_text_run(&self, state: &ControlState) -> Option<TextRunA11y> {
+        each_palette!(self, c => Control::<ShellPaletteApp>::accessibility_text_run(c, state))
+    }
+
+    fn draw(&self, cx: &mut DrawContext<'_, ControlState>) {
+        each_palette!(self, c => Control::<ShellPaletteApp>::draw(c, cx));
+    }
+}
+
+struct ShellPaletteApp {
+    open: OpenPalette,
+    query: TextModel,
+    appearance: Appearance,
+    locale: Locale,
+    viewport_height: u32,
+    activate_requested: bool,
+    dismissed: bool,
+    changed: bool,
+}
+
+impl App for ShellPaletteApp {
+    type Message = PaletteMsg;
+    type Control = PalettePart;
+    type Port = NoJobs;
+
+    fn update(&mut self, message: Message<Self>, out: &mut Out<Self>) {
+        let time = out.time();
+        match message {
+            Message::Own(PaletteMsg::Edit(edit)) => {
+                if edit.apply(&mut self.query, time) {
+                    self.open.set_query(self.query.text());
+                    self.changed = true;
+                }
+            }
+            Message::Own(PaletteMsg::Nav(cmd)) => match self.open.handle_nav(cmd) {
+                PaletteNavOutcome::Moved => {
+                    self.changed = true;
+                }
+                PaletteNavOutcome::Activate(_) => {
+                    self.activate_requested = true;
+                }
+                PaletteNavOutcome::Dismissed(_) => {
+                    self.dismissed = true;
+                }
+                PaletteNavOutcome::Unchanged => {}
+            },
+            _ => {}
+        }
+    }
+
+    fn view(&self) -> View<PalettePart> {
+        let selected = self.open.selected_index();
+        let (placeholder, empty_text) = match Catalog::builtin(self.locale) {
+            Ok(cat) => (
+                cat.format(MessageId::PaletteQueryPlaceholder, &[])
+                    .unwrap_or_else(|_| "Type a command...".to_owned()),
+                cat.format(MessageId::PaletteNoMatches, &[])
+                    .unwrap_or_else(|_| "No matching commands".to_owned()),
+            ),
+            Err(_) => (
+                "Type a command...".to_owned(),
+                "No matching commands".to_owned(),
+            ),
+        };
+        let query_input = TextInput::from_model("Command query", &self.query)
+            .placeholder(placeholder)
+            .focused(true);
+        let mut list = View::new(
+            Key::new(1),
+            PalettePart::List(PaletteList::new("Matching commands")),
+        );
+        if self.open.matches().is_empty() {
+            list.push(View::new(
+                Key::new(0),
+                PalettePart::Label(Label::new(empty_text).color(ColorToken::TextSecondary)),
+            ));
+        } else {
+            for (idx, matched) in self.open.matches().iter().enumerate() {
+                let opt = PaletteOption::from_command_state(&matched.state)
+                    .highlighted(selected == Some(idx));
+                let title = opt.title_label();
+                let shortcut = opt.shortcut_label();
+                let inner = match shortcut {
+                    Some(sc) => View::new(
+                        Key::new(0),
+                        PalettePart::Flex(Flex::row().weights([1, 0]).spacing(Space::M)),
+                    )
+                    .child(View::new(Key::new(0), PalettePart::Label(title)))
+                    .child(View::new(Key::new(1), PalettePart::Label(sc))),
+                    None => View::new(Key::new(0), PalettePart::Flex(Flex::row().weights([1])))
+                        .child(View::new(Key::new(0), PalettePart::Label(title))),
+                };
+                list.push(View::new(Key::new(idx as u64), PalettePart::Option(opt)).child(inner));
+            }
+        }
+        let dialog = View::new(
+            Key::new(0),
+            PalettePart::Dialog(CommandPalette::new(self.open.model().title())),
+        )
+        .child(View::new(Key::new(0), PalettePart::Query(query_input)).focused())
+        .child(list);
+        let scroll_y =
+            shell_palette_scroll_offset(&self.open, self.appearance, self.viewport_height);
+        View::new(
+            Key::new(0),
+            PalettePart::Scroll(
+                ScrollView::new(Axis::Y, "Command palette scroll").request(scroll_y),
+            ),
+        )
+        .child(dialog)
+        .region()
+    }
+
+    fn command(&self, command: &Command) -> Option<PaletteMsg> {
+        match command.id {
+            MENU_PREV | MENU_NEXT | MENU_ACTIVATE | DISMISS_OVERLAY => {
+                Some(PaletteMsg::Nav(command.id))
+            }
+            _ => None,
+        }
+    }
+
+    fn appearance(&self) -> Appearance {
+        self.appearance
+    }
+}
+
+fn shell_palette_scroll_offset(open: &OpenPalette, appearance: Appearance, viewport_h: u32) -> Fx {
+    let Some(sel) = open.selected_index() else {
+        return Fx::ZERO;
+    };
+    let tokens = Tokens::for_appearance(appearance);
+    let unit = Fx::from_pixels(1).map_or(64, Fx::units).max(1);
+    let to_px = |fx: Fx| fx.units().saturating_add(unit - 1) / unit;
+    let pad_s = to_px(tokens.space(Space::S));
+    let gap_xs = to_px(tokens.space(Space::Xs));
+    let small_h = tokens.line_height(FontSize::Small).map_or(16, to_px);
+    let body_h = tokens.line_height(FontSize::Body).map_or(20, to_px);
+    let header_px = pad_s
+        .saturating_add(small_h)
+        .saturating_add(gap_xs)
+        .saturating_add(body_h)
+        .saturating_add(pad_s.saturating_mul(2))
+        .saturating_add(gap_xs);
+    let row_stride = body_h.saturating_add(gap_xs.saturating_mul(3)).max(24);
+    let sel_i32 = i32::try_from(sel).unwrap_or(0);
+    let row_bottom = header_px
+        .saturating_add(sel_i32.saturating_add(1).saturating_mul(row_stride))
+        .saturating_add(pad_s);
+    let vp_i32 = i32::try_from(viewport_h).unwrap_or(i32::MAX);
+    let offset_px = row_bottom.saturating_sub(vp_i32).max(0);
+    Fx::from_pixels(offset_px).unwrap_or(Fx::ZERO)
+}
+
+pub(crate) struct ActiveShellPalette {
+    overlay: OverlaySurface,
+    surface_id: SurfaceId,
+    runtime: Runtime<ShellPaletteApp>,
+    app: ShellPaletteApp,
+    profile: KeyMapProfile,
+    opener_session: Option<u64>,
+    stamp: Stamp,
+    server_focused: bool,
+    server_keys_received: u64,
+    last_a11y: Option<TreeUpdate>,
+    last_layout_overflow: bool,
+}
+
+impl ActiveShellPalette {
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "coordinates privileged overlay creation, palette model capture, and initial render"
+    )]
+    pub(crate) fn from_overlay<T: ClientTransport>(
+        mut overlay: OverlaySurface,
+        session: &mut ClientSession<T>,
+        renderer: &mut ShellRenderer,
+        model: CommandPaletteModel,
+        profile: KeyMapProfile,
+        appearance: Appearance,
+        locale: Locale,
+        opener_session: Option<u64>,
+        initial_stamp: Stamp,
+        server_focused: bool,
+    ) -> Result<Self, ShellError> {
+        let (width, height) = overlay.size();
+        let px = PixelSize::new(width, height).ok_or(ShellError::InvalidDimensions)?;
+        let surface_id = SurfaceId::new(overlay.shell_surface().get());
+        let effective = EffectiveGen::from_stamp(initial_stamp, Default::default());
+        let open = OpenPalette::open(model, MenuTarget::new(surface_id, None, effective));
+        let mut app = ShellPaletteApp {
+            open,
+            query: TextModel::new(),
+            appearance,
+            locale,
+            viewport_height: height,
+            activate_requested: false,
+            dismissed: false,
+            changed: false,
+        };
+        let mut runtime = Runtime::new();
+        runtime.set_keymap_profile(profile);
+        let tokens = Tokens::for_appearance(appearance);
+        let mut init = Input::new(MonoTime::ZERO);
+        init.events.push(Event::FocusIn {
+            surface: surface_id,
+            stamp: initial_stamp,
+        });
+        let out = runtime.round(&mut app, init).finish_with(
+            &app,
+            LayoutInput::new(renderer.fonts_mut(), 0, tokens).surface(surface_id, px),
+        );
+        let last_layout_overflow = runtime
+            .layout(surface_id)
+            .is_none_or(|tree| layout_has_overflow(tree, width, height));
+        if let Some((_, err)) = out.paint_errors.first() {
+            let mut retired = Vec::new();
+            overlay.destroy(session, &mut retired);
+            return Err(ShellError::Render(format!(
+                "shell command palette paint failed: {err:?}"
+            )));
+        }
+        let last_a11y = out
+            .accessibility
+            .into_iter()
+            .find(|(s, _)| *s == surface_id)
+            .map(|(_, u)| u);
+        if let Some((_, list, _)) = out.frames.first() {
+            let stride = width.checked_mul(4).ok_or(ShellError::InvalidDimensions)?;
+            let desc = BufferDesc::new(width, height, stride, PixelFormat::Rgba8Premul)
+                .map_err(|_| ShellError::InvalidDimensions)?;
+            let byte_len =
+                usize::try_from(desc.byte_len()).map_err(|_| ShellError::InvalidDimensions)?;
+            let mut pixels = vec![0_u8; byte_len];
+            renderer
+                .rasterize_list(width, height, list, &mut pixels)
+                .map_err(ShellError::Render)?;
+            if let Err(err) = overlay.commit_pixels(session, &pixels) {
+                let mut retired = Vec::new();
+                overlay.destroy(session, &mut retired);
+                return Err(err);
+            }
+        }
+        Ok(Self {
+            overlay,
+            surface_id,
+            runtime,
+            app,
+            profile,
+            opener_session,
+            stamp: initial_stamp,
+            server_focused,
+            server_keys_received: 0,
+            last_a11y,
+            last_layout_overflow,
+        })
+    }
+
+    pub(crate) const fn overlay(&self) -> &OverlaySurface {
+        &self.overlay
+    }
+
+    pub(crate) const fn open_palette(&self) -> &OpenPalette {
+        &self.app.open
+    }
+
+    pub(crate) fn query_text(&self) -> &str {
+        self.app.open.query()
+    }
+
+    pub(crate) const fn profile(&self) -> KeyMapProfile {
+        self.profile
+    }
+
+    pub(crate) const fn opener_session(&self) -> Option<u64> {
+        self.opener_session
+    }
+
+    pub(crate) const fn server_focused(&self) -> bool {
+        self.server_focused
+    }
+
+    pub(crate) const fn server_keys_received(&self) -> u64 {
+        self.server_keys_received
+    }
+
+    pub(crate) const fn last_layout_overflow(&self) -> bool {
+        self.last_layout_overflow
+    }
+
+    pub(crate) fn last_accessibility(&self) -> Option<&TreeUpdate> {
+        self.last_a11y.as_ref()
+    }
+
+    pub(crate) fn on_server_focus<T: ClientTransport>(
+        &mut self,
+        session: &mut ClientSession<T>,
+        renderer: &mut ShellRenderer,
+        appearance: Appearance,
+        holds: bool,
+        stamp: Stamp,
+    ) -> Result<(), ShellError> {
+        self.server_focused = holds;
+        if holds {
+            self.stamp = stamp;
+        }
+        self.app.appearance = appearance;
+        let (width, height) = self.overlay.size();
+        let px = PixelSize::new(width, height).ok_or(ShellError::InvalidDimensions)?;
+        let tokens = Tokens::for_appearance(appearance);
+        let mut inp = Input::new(MonoTime::ZERO);
+        inp.events.push(if holds {
+            Event::FocusIn {
+                surface: self.surface_id,
+                stamp,
+            }
+        } else {
+            Event::FocusOut {
+                surface: self.surface_id,
+                stamp,
+            }
+        });
+        let out = self.runtime.round(&mut self.app, inp).finish_with(
+            &self.app,
+            LayoutInput::new(renderer.fonts_mut(), 0, tokens).surface(self.surface_id, px),
+        );
+        self.last_layout_overflow = self
+            .runtime
+            .layout(self.surface_id)
+            .is_none_or(|tree| layout_has_overflow(tree, width, height));
+        if let Some((_, list, _)) = out.frames.first() {
+            let stride = width.checked_mul(4).ok_or(ShellError::InvalidDimensions)?;
+            let desc = BufferDesc::new(width, height, stride, PixelFormat::Rgba8Premul)
+                .map_err(|_| ShellError::InvalidDimensions)?;
+            let byte_len =
+                usize::try_from(desc.byte_len()).map_err(|_| ShellError::InvalidDimensions)?;
+            let mut pixels = vec![0_u8; byte_len];
+            renderer
+                .rasterize_list(width, height, list, &mut pixels)
+                .map_err(ShellError::Render)?;
+            let _ = self.overlay.commit_pixels(session, &pixels)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn sync_focus(&mut self, current_epoch: Epoch, current_focus_gen: u64) -> bool {
+        let surface = self.app.open.target().surface;
+        let current_gen = EffectiveGen::from_stamp(
+            Stamp::new(current_epoch, FocusGen::new(current_focus_gen)),
+            Default::default(),
+        );
+        self.app.open.sync_focus(surface, current_gen)
+    }
+
+    pub(crate) fn note_server_key(&mut self) {
+        self.server_keys_received = self.server_keys_received.saturating_add(1);
+    }
+
+    pub(crate) fn dispatch_key<T: ClientTransport>(
+        &mut self,
+        session: &mut ClientSession<T>,
+        renderer: &mut ShellRenderer,
+        appearance: Appearance,
+        current_epoch: Epoch,
+        current_focus_gen: u64,
+        event: KeyEvent,
+    ) -> Result<ShellPaletteStep, ShellError> {
+        let (width, height) = self.overlay.size();
+        let px = PixelSize::new(width, height).ok_or(ShellError::InvalidDimensions)?;
+        self.app.appearance = appearance;
+        self.app.activate_requested = false;
+        self.app.dismissed = false;
+        self.app.changed = false;
+        let tokens = Tokens::for_appearance(appearance);
+        let mut inp = Input::new(event.time);
+        inp.events.push(Event::Key {
+            surface: self.surface_id,
+            stamp: self.stamp,
+            event,
+        });
+        let out = self.runtime.round(&mut self.app, inp).finish_with(
+            &self.app,
+            LayoutInput::new(renderer.fonts_mut(), 0, tokens).surface(self.surface_id, px),
+        );
+        self.last_layout_overflow = self
+            .runtime
+            .layout(self.surface_id)
+            .is_none_or(|tree| layout_has_overflow(tree, width, height));
+        if let Some(update) = out
+            .accessibility
+            .into_iter()
+            .find(|(s, _)| *s == self.surface_id)
+            .map(|(_, u)| u)
+        {
+            self.last_a11y = Some(update);
+        }
+
+        if self.app.dismissed {
+            return Ok(ShellPaletteStep::Closed);
+        }
+        if self.app.activate_requested {
+            let target_label = self.app.open.selected_state().map(|st| st.label.clone());
+            let surface = self.app.open.target().surface;
+            let current_gen = EffectiveGen::from_stamp(
+                Stamp::new(current_epoch, FocusGen::new(current_focus_gen)),
+                Default::default(),
+            );
+            return match self.app.open.execute_selected(surface, current_gen) {
+                Ok((cmd, _)) => Ok(ShellPaletteStep::Executed {
+                    command: cmd,
+                    target_app: target_label,
+                }),
+                Err(err) => Ok(ShellPaletteStep::Rejected(err)),
+            };
+        }
+
+        if self.app.changed {
+            self.runtime.mark_view_dirty();
+            let redraw = self
+                .runtime
+                .round(&mut self.app, Input::new(event.time))
+                .finish_with(
+                    &self.app,
+                    LayoutInput::new(renderer.fonts_mut(), 0, tokens).surface(self.surface_id, px),
+                );
+            self.last_layout_overflow = self
+                .runtime
+                .layout(self.surface_id)
+                .is_some_and(|tree| layout_has_overflow(tree, width, height));
+            if let Some(update) = redraw
+                .accessibility
+                .into_iter()
+                .find(|(s, _)| *s == self.surface_id)
+                .map(|(_, u)| u)
+            {
+                self.last_a11y = Some(update);
+            }
+            if let Some((_, list, _)) = redraw.frames.first() {
+                let stride = width.checked_mul(4).ok_or(ShellError::InvalidDimensions)?;
+                let desc = BufferDesc::new(width, height, stride, PixelFormat::Rgba8Premul)
+                    .map_err(|_| ShellError::InvalidDimensions)?;
+                let byte_len =
+                    usize::try_from(desc.byte_len()).map_err(|_| ShellError::InvalidDimensions)?;
+                let mut pixels = vec![0_u8; byte_len];
+                renderer
+                    .rasterize_list(width, height, list, &mut pixels)
+                    .map_err(ShellError::Render)?;
+                let _ = self.overlay.commit_pixels(session, &pixels)?;
+            }
+        }
+        Ok(ShellPaletteStep::Updated)
+    }
+
+    pub(crate) fn destroy<T: ClientTransport>(
+        self,
+        session: &mut ClientSession<T>,
+        retired_buffers: &mut Vec<ObjectId>,
+    ) {
         self.overlay.destroy(session, retired_buffers);
     }
 }

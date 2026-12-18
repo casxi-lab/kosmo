@@ -1,0 +1,32 @@
+# Calculator executes CycleFontTier three times through CommandPalette (Standard -> Large -> ExtraLarge -> Double 200%) with 0 overflow at every tier.
+output 480x200 xrgb8888
+launch_calc calc-1
+type calc-1 3*4
+checkpoint tier_standard
+key ctrl+p
+key f
+key o
+key n
+key t
+key enter
+checkpoint tier_large
+key ctrl+p
+checkpoint palette_at_large
+key f
+key o
+key n
+key t
+key enter
+checkpoint tier_extra_large
+key ctrl+p
+key f
+key o
+key n
+key t
+key enter
+checkpoint tier_double
+key ctrl+p
+checkpoint palette_at_double
+key esc
+type calc-1 +1
+checkpoint after_double_return

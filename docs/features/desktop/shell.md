@@ -281,8 +281,7 @@ server's `Layer::Trusted` strip) and gated on `ShellManager` v2 (returning
   with wrapping Tab navigation, returning `ShellDialogStep::Confirmed` or
   `Dismissed`) via `ShellClient::dispatch_dialog_key`, and destroys the overlay
   and revokes the capability on close (`ShellClient::close_system_dialog`).
-  Server-side keyboard focus capture for `ShellSurface` overlays and
-  trusted-path system dialogs (`Layer::Trusted`) remain planned.
+  Trusted-path system dialogs (`Layer::Trusted`) remain planned.
 - **Verification:** Six cross-process VM scripts in
   [`desktop/kosmo/tests/menus_dialogs_vm.rs`](../../../desktop/kosmo/tests/menus_dialogs_vm.rs)
   (paired with checked-in `.record` and `.pixels` fixtures under
@@ -387,6 +386,8 @@ cargo test --locked --manifest-path desktop/Cargo.toml -p kosmo \
   --test reconnect_vm \
   --test menus_dialogs_vm \
   --test menus_dialogs_call_relations \
+  --test palette_vm \
+  --test palette_call_relations \
   --test desktop_call_relations
 ```
 
@@ -422,12 +423,18 @@ zero shell-extension events leaked into `ClientEvent`.
 ## Limits
 
 - The home screen, application launcher, live status-area data sources, the
-  application notification protocol, server-side `ShellSurface` overlay
-  keyboard focus capture, trusted-path system dialogs (`Layer::Trusted`),
-  explicit unsaved-content close handling, and device-side supervisor lifecycle
-  integration remain `planned`. Interactive shell overlay menus and
-  capability-gated advisory system dialogs (`Dialog::system` /
-  `Role::AlertDialog` on `ShellSurface` v2 `Overlay` with an in-process
-  `kosmo-ui` `FocusManager` modal focus trap) work, and server-drawn trusted
-  presentation of reserved status and degraded stop/switch controls is
-  delivered in [trusted presentation](../display/trusted-presentation.md).
+  application notification protocol, trusted-path system dialogs
+  (`Layer::Trusted`), explicit unsaved-content close handling, and
+  device-side supervisor lifecycle integration remain `planned`. Interactive
+  shell overlay context menus, command palettes (`ShellClient::open_command_palette`,
+  `ShellState::palette_model`, `ShellPaletteStep`), in-application appearance
+  switching (`ToggleHighContrast`, `CycleFontTier`, dynamic
+  `Tokens::for_appearance`, and `status_bar_height_for_appearance` with zero
+  overflow), capability-gated advisory system dialogs (`Dialog::system` /
+  `Role::AlertDialog` on `ShellSurface` v2 `Overlay` with a `kosmo-ui`
+  `FocusManager` modal focus trap), and server-side `ShellSurface` overlay
+  keyboard focus routing (`ShellManager.FocusView`, `Seat`/`Keyboard` event
+  delivery, popup/dialog isolation while focused, and opener restoration via
+  `effective_focus_for_view`) work, and server-drawn trusted presentation of
+  reserved status and degraded stop/switch controls is delivered in
+  [trusted presentation](../display/trusted-presentation.md).

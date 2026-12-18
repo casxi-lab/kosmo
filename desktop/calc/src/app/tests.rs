@@ -7,7 +7,7 @@ use kosmo_sdk::kosmo_render::{MAX_COMMANDS, MAX_ITEMS};
 use kosmo_sdk::kosmo_text::{FontSet, MONO_BYTES, SANS_BYTES};
 use kosmo_sdk::kosmo_types::{
     Epoch, FocusGen, HidUsage, KeyAction, KeyEvent, KeyMeaning, MAX_BUFFER_BYTES, MAX_BUFFER_SIDE,
-    ModSet, MonoTime,
+    ModSet, MonoTime, NamedKey,
 };
 use kosmo_sdk::kosmo_ui::{Event, Input, JobPort, LayoutInput, Runtime, Stamp, SurfaceId, TOKENS};
 
@@ -452,4 +452,237 @@ fn ctrl_z_ctrl_y_ctrl_shift_z_and_focus_out_drive_time_grouped_undo() {
             .any(|l| l.ends_with(" handled kosmo.Redo by app"))
     );
     assert_eq!(app.record()[1], "input 1+2+3 cursor 5");
+}
+
+#[test]
+fn palette_try_execute_rejects_disabled_and_stale_focus_gen() {
+    let (mut app, _jobs) = calculator();
+    let main_surface = SurfaceId::new(1);
+    let palette_surface = SurfaceId::new(2);
+    let gen1 = EffectiveGen::from_stamp(
+        Stamp::new(Epoch::new(1), FocusGen::new(1)),
+        Default::default(),
+    );
+    let gen2 = EffectiveGen::from_stamp(
+        Stamp::new(Epoch::new(1), FocusGen::new(2)),
+        Default::default(),
+    );
+
+    // On a fresh calculator, Undo is disabled and matches query "undo".
+    app.attach_command_palette(
+        palette_surface,
+        MenuTarget::new(main_surface, None, gen1),
+        KeyMapProfile::Host,
+    );
+    app.active_palette
+        .as_mut()
+        .expect("palette open")
+        .open
+        .set_query("undo");
+    assert_eq!(
+        app.try_execute_palette_at(main_surface, gen1),
+        Err(MenuExecError::Disabled(UNDO))
+    );
+    // Disabled execution leaves the palette open.
+    assert!(app.active_palette().is_some());
+    assert_eq!(
+        app.last_palette_error(),
+        Some(MenuExecError::Disabled(UNDO))
+    );
+
+    // Stale focus generation closes the palette and queues a close request.
+    assert_eq!(
+        app.try_execute_palette_at(main_surface, gen2),
+        Err(MenuExecError::StaleFocusGen {
+            expected_surface: main_surface,
+            expected_gen: gen1,
+            actual_surface: main_surface,
+            actual_gen: gen2,
+        })
+    );
+    assert!(app.active_palette().is_none());
+    assert_eq!(app.take_palette_close_request(), Some(palette_surface));
+}
+
+#[test]
+fn palette_sync_focus_and_surface_loss_lifecycle() {
+    let (mut app, _jobs) = calculator();
+    let main_surface = SurfaceId::new(1);
+    let palette_surface = SurfaceId::new(2);
+    let gen1 = EffectiveGen::from_stamp(
+        Stamp::new(Epoch::new(1), FocusGen::new(1)),
+        Default::default(),
+    );
+    let gen2 = EffectiveGen::from_stamp(
+        Stamp::new(Epoch::new(1), FocusGen::new(2)),
+        Default::default(),
+    );
+
+    app.attach_command_palette(
+        palette_surface,
+        MenuTarget::new(main_surface, None, gen1),
+        KeyMapProfile::Host,
+    );
+    assert!(!app.sync_focus(main_surface, gen1));
+    assert!(app.active_palette().is_some());
+
+    assert!(app.sync_focus(main_surface, gen2));
+    assert!(app.active_palette().is_none());
+    assert!(matches!(
+        app.last_palette_error(),
+        Some(MenuExecError::StaleFocusGen { .. })
+    ));
+    assert_eq!(app.take_palette_close_request(), Some(palette_surface));
+
+    // SurfaceLost clears palette state without queueing a redundant destroy RPC.
+    app.attach_command_palette(
+        palette_surface,
+        MenuTarget::new(main_surface, None, gen2),
+        KeyMapProfile::Host,
+    );
+    assert!(app.clear_lost_surface(palette_surface));
+    assert!(app.active_palette().is_none());
+    assert_eq!(app.pending_palette_close_request(), None);
+
+    // Explicit close_command_palette queues a close request.
+    app.attach_command_palette(
+        palette_surface,
+        MenuTarget::new(main_surface, None, gen2),
+        KeyMapProfile::Host,
+    );
+    app.close_command_palette();
+    assert!(app.active_palette().is_none());
+    assert_eq!(app.take_palette_close_request(), Some(palette_surface));
+}
+
+#[test]
+fn palette_query_ctrl_z_and_down_navigation_preserve_calculator_scratchpad() {
+    let (mut app, _jobs) = calculator();
+    let mut runtime = Runtime::new();
+    let main_surface = SurfaceId::new(1);
+    let palette_surface = SurfaceId::new(2);
+    let main_stamp = Stamp::new(Epoch::new(1), FocusGen::new(1));
+    let palette_stamp = Stamp::new(Epoch::new(1), FocusGen::new(2));
+    let ms = |m: u64| MonoTime::from_nanos(m * 1_000_000);
+
+    // Seed the calculator scratchpad with "1+2".
+    let mut focus = Input::new(ms(0));
+    focus.events.push(Event::FocusIn {
+        surface: main_surface,
+        stamp: main_stamp,
+    });
+    let _ = runtime.round(&mut app, focus).finish(&app);
+    for (usage, ch, t) in [(0x1e, '1', 10), (0x2e, '+', 20), (0x1f, '2', 30)] {
+        let mut input = Input::new(ms(t));
+        input.events.push(Event::Key {
+            surface: main_surface,
+            stamp: main_stamp,
+            event: KeyEvent {
+                usage: HidUsage::new(0x07, usage),
+                meaning: KeyMeaning::Char(ch),
+                mods: ModSet::EMPTY,
+                action: KeyAction::Press,
+                time: ms(t),
+                synthetic: false,
+            },
+        });
+        let _ = runtime.round(&mut app, input).finish(&app);
+    }
+    assert_eq!(app.record()[1], "input 1+2 cursor 3");
+    let undo_len_before = app.scratchpad().undo_len();
+
+    // Attach palette on its own surface, rebuild its surface view, and focus it.
+    let mut fonts = FontSet::new(SANS_BYTES, MONO_BYTES).expect("bundled fonts");
+    let main_px = PixelSize::new(480, 200).unwrap();
+    let pal_px = PixelSize::new(360, 160).unwrap();
+    let gen1 = EffectiveGen::from_stamp(main_stamp, Default::default());
+    app.attach_command_palette(
+        palette_surface,
+        MenuTarget::new(main_surface, None, gen1),
+        KeyMapProfile::Host,
+    );
+    runtime.mark_view_dirty();
+    let mut pfocus = Input::new(ms(100));
+    pfocus.events.push(Event::FocusIn {
+        surface: palette_surface,
+        stamp: palette_stamp,
+    });
+    let _ = runtime.round(&mut app, pfocus).finish_with(
+        &app,
+        LayoutInput::new(&mut fonts, 0, TOKENS)
+            .surface(main_surface, main_px)
+            .surface(palette_surface, pal_px),
+    );
+
+    // Type 'u' into Part::PaletteQuery, advance selection with Down, then undo query with Ctrl+Z.
+    let mut type_u = Input::new(ms(110));
+    type_u.events.push(Event::Key {
+        surface: palette_surface,
+        stamp: palette_stamp,
+        event: KeyEvent {
+            usage: HidUsage::new(0x07, 0x18),
+            meaning: KeyMeaning::Char('u'),
+            mods: ModSet::EMPTY,
+            action: KeyAction::Press,
+            time: ms(110),
+            synthetic: false,
+        },
+    });
+    let _ = runtime.round(&mut app, type_u).finish_with(
+        &app,
+        LayoutInput::new(&mut fonts, 0, TOKENS)
+            .surface(main_surface, main_px)
+            .surface(palette_surface, pal_px),
+    );
+    assert_eq!(app.active_palette().unwrap().query().text(), "u");
+    let first_selected = app.active_palette().unwrap().open().selected_index();
+
+    let mut down = Input::new(ms(120));
+    down.events.push(Event::Key {
+        surface: palette_surface,
+        stamp: palette_stamp,
+        event: KeyEvent {
+            usage: HidUsage::new(0x07, 0x51),
+            meaning: KeyMeaning::Named(NamedKey::DOWN),
+            mods: ModSet::EMPTY,
+            action: KeyAction::Press,
+            time: ms(120),
+            synthetic: false,
+        },
+    });
+    let _ = runtime.round(&mut app, down).finish_with(
+        &app,
+        LayoutInput::new(&mut fonts, 0, TOKENS)
+            .surface(main_surface, main_px)
+            .surface(palette_surface, pal_px),
+    );
+    assert_ne!(
+        app.active_palette().unwrap().open().selected_index(),
+        first_selected,
+        "Down arrow in live palette must advance selection"
+    );
+
+    // Ctrl+Z inside Part::PaletteQuery undoes the query text only; calculator scratchpad is untouched.
+    let mut undo = Input::new(ms(130));
+    undo.events.push(Event::Key {
+        surface: palette_surface,
+        stamp: palette_stamp,
+        event: KeyEvent {
+            usage: HidUsage::new(0x07, 0x1d),
+            meaning: KeyMeaning::Char('z'),
+            mods: ModSet::from_bits(0x01),
+            action: KeyAction::Press,
+            time: ms(130),
+            synthetic: false,
+        },
+    });
+    let _ = runtime.round(&mut app, undo).finish_with(
+        &app,
+        LayoutInput::new(&mut fonts, 0, TOKENS)
+            .surface(main_surface, main_px)
+            .surface(palette_surface, pal_px),
+    );
+    assert_eq!(app.active_palette().unwrap().query().text(), "");
+    assert_eq!(app.record()[1], "input 1+2 cursor 3");
+    assert_eq!(app.scratchpad().undo_len(), undo_len_before);
 }

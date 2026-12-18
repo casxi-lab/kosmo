@@ -109,15 +109,15 @@ mod part;
 mod port;
 mod run;
 
-pub use app::{Action, ActiveDialog, ActiveMenu, Calculator, Operation};
+pub use app::{Action, ActiveDialog, ActiveMenu, ActivePalette, Calculator, Operation};
 pub use entry::{MAX_ENTRY_BYTES, MAX_SHOWN_ENTRIES};
 pub use part::Part;
 pub use port::Jobs;
 pub use run::{
-    CalcAuxSurfaces, CalcProgressAnimation, DEFAULT_DIALOG_SIZE, DEFAULT_POPUP_SIZE, MAX_ROUNDS,
-    NotIdle, PROGRESS_CYCLE_NS, SURFACE_FORMAT, SURFACE_HEIGHT, SURFACE_WIDTH, headless_backend,
-    main_surface, preferred_popup_size, resources, run_animated, run_to_idle, step_animated_round,
-    step_aux_surfaces,
+    CalcAuxSurfaces, CalcProgressAnimation, DEFAULT_DIALOG_SIZE, DEFAULT_PALETTE_SIZE,
+    DEFAULT_POPUP_SIZE, MAX_ROUNDS, NotIdle, PROGRESS_CYCLE_NS, SURFACE_FORMAT, SURFACE_HEIGHT,
+    SURFACE_WIDTH, headless_backend, main_surface, preferred_palette_size, preferred_popup_size,
+    resources, run_animated, run_to_idle, step_animated_round, step_aux_surfaces,
 };
 
 use kosmo_sdk::kosmo_ui::{Binding, CommandId, Mods, Trigger};

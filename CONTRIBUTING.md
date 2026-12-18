@@ -1536,7 +1536,8 @@ build turns them on. kosmo uses no coverage tools, neither
   needs, as `tests/call_relations.rs` of `kosmo-backend-headless`,
   `tests/call_relations.rs`, `tests/display_call_relations.rs`, and
   `tests/reconnect_call_relations.rs` of `kosmo-calc`, and
-  `tests/desktop_call_relations.rs` of `kosmo` do with
+  `tests/desktop_call_relations.rs`, `tests/menus_dialogs_call_relations.rs`,
+  and `tests/palette_call_relations.rs` of `kosmo` do with
   `#![cfg(all(feature = "test-hooks", feature = "call-probes"))]`; review
   checks this, the check does not.
 - Where probes go, by layer of the [source
@@ -1569,7 +1570,7 @@ build turns them on. kosmo uses no coverage tools, neither
 
   The directions of the layout step reject a dependency of a pure-core
   crate on `kosmo-testkit` and of `display/` on `framework/`. So far the
-  47 probes are these, each named after its crate and entry:
+  53 probes are these, each named after its crate and entry:
 
   | Probe | Entry |
   | --- | --- |
@@ -1579,18 +1580,24 @@ build turns them on. kosmo uses no coverage tools, neither
   | `kosmo-ui::grid` | `layout::lay_grid` (via `Round::finish_with`), laying out grid containers |
   | `kosmo-ui::frame_clock` | `FrameClock::on_frame_hint`, advancing active animations on a platform frame hint |
   | `kosmo-ui::request_frame` | `Shell::schedule_frame_requests` (via internal `schedule_frame_requests_at`), requesting the next platform frame for active animations |
+  | `kosmo-ui::timer_fire` | `Runtime::round` firing a due `TimerTable` entry into `Control::timer` |
+  | `kosmo-ui::appearance_switch` | `Shell::run_round` detecting an updated `Tokens::for_appearance(app.appearance())` table and marking views dirty |
   | `kosmo-ui::undo` | `UndoStack::undo`, stepping back one local undo group |
   | `kosmo-ui::redo` | `UndoStack::redo`, reapplying one undone local edit group |
   | `kosmo-ui::surface_open` | `SurfaceManager::{open_popup, open_dialog, open_overlay}`, opening a framework-managed auxiliary surface |
   | `kosmo-ui::focus_check` | `FocusTable::check`, validating `(Epoch, FocusGen, RegionGen)` on key dispatch |
   | `kosmo-ui::focus_nav` | `FocusManager::{request_focus, focus_tab, focus_spatial}`, moving intra-surface keyboard focus |
   | `kosmo-ui::menu_execute` | `OpenMenu::execute_at` (also via `OpenMenu::execute_selected`), validating captured `MenuTarget` and executing a menu item |
+  | `kosmo-ui::palette_execute` | `OpenPalette::{execute_selected, execute_at}`, validating captured `MenuTarget` and executing a command palette entry |
+  | `kosmo-ui::l10n_format` | `Catalog::{format, format_count}`, formatting an externalized `MessageId` from the compiled-in localization catalog |
   | `kosmo-controls::button` | `<Button as Control>::draw`, painting a button control |
   | `kosmo-controls::separator` | `<Separator as Control>::draw`, painting a separator control |
   | `kosmo-controls::group_box` | `<GroupBox as Control>::draw`, painting a titled group-box container |
   | `kosmo-controls::menu` | `<Menu as Control>::draw`, painting a context or application menu panel |
   | `kosmo-controls::submenu` | `<Submenu as Control>::draw`, painting a single-level cascading submenu panel |
   | `kosmo-controls::dialog` | `<Dialog as Control>::draw`, painting an application or system modal dialog |
+  | `kosmo-controls::text_input` | `<TextInput as Control>::draw`, painting a token-driven single-line text input with selection and caret |
+  | `kosmo-controls::command_palette` | `<CommandPalette as Control>::draw`, painting a modal command palette container |
   | `kosmo-render::finish` | `ListBuilder::finish`, which ends a display list |
   | `kosmo-render::render` | `Rasterizer::render` of `VelloRasterizer`, which rasterizes a display list |
   | `kosmo-text::prepare` | `FontSet::prepare`, which fills the glyph cache for a display list |

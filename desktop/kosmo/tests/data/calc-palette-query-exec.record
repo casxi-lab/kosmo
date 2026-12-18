@@ -1,0 +1,12 @@
+checkpoint before_palette
+calc calc-1 operation eval | input 1+2+3 cursor 5 | result - | appearance=Standard/Standard palette=closed dialog=closed
+checkpoint palette_query_u
+calc calc-1 operation eval | input 1+2+3 cursor 5 | result - | appearance=Standard/Standard palette=open query="u" selected=Undo matches=3 dialog=closed
+checkpoint palette_down_1
+calc calc-1 operation eval | input 1+2+3 cursor 5 | result - | appearance=Standard/Standard palette=open query="u" selected=Evaluate matches=3 dialog=closed
+checkpoint palette_down_2
+calc calc-1 operation eval | input 1+2+3 cursor 5 | result - | appearance=Standard/Standard palette=open query="u" selected=Evaluate matches=3 dialog=closed
+checkpoint palette_selected_undo
+calc calc-1 operation eval | input 1+2+3 cursor 5 | result - | appearance=Standard/Standard palette=open query="u" selected=Undo matches=3 dialog=closed
+checkpoint after_exec_and_return
+calc calc-1 operation eval | input 1+2+5 cursor 5 | result - | appearance=Standard/Standard palette=closed last_palette_cmd=kosmo.Undo dialog=closed

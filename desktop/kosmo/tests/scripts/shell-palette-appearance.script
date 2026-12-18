@@ -1,0 +1,26 @@
+# Shell CommandPalette toggles HighContrast and cycles FontTier; status bar and overlay redraw with updated tokens, 0 overflow, and return focus to Calculator.
+output 480x200 xrgb8888 trusted_bar=24
+connect_shell bar_y=24
+launch_calc calc-1
+type calc-1 4+5
+checkpoint baseline_standard
+shell_open_palette 40 0 360x160
+key h
+key i
+key g
+key h
+key enter
+checkpoint shell_high_contrast
+shell_open_palette 40 0 360x160
+checkpoint palette_in_high_contrast
+key f
+key o
+key n
+key t
+key enter
+checkpoint shell_high_contrast_large
+shell_open_palette 40 0 360x160
+checkpoint palette_in_large_tier
+key esc
+type calc-1 +1
+checkpoint after_focus_return

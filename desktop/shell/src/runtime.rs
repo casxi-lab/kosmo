@@ -1,17 +1,20 @@
 //! Privileged shell client runtime over any [`ClientTransport`].
 
+use std::collections::VecDeque;
 use std::fmt;
 
 use kosmo_client::{
-    ClientError, ClientEvent, ClientSession, ClientTransport, DamageRectList, ObjectId,
-    RawDamageRect, ReconnectError, ReconnectLoop, ReconnectOutcome, ReconnectPolicy,
+    ClientError, ClientEvent, ClientSession, ClientTransport, DamageRectList, InterfaceId,
+    ObjectId, RawDamageRect, ReconnectError, ReconnectLoop, ReconnectOutcome, ReconnectPolicy,
     SHELL_MANAGER_VERSION, ShellExtensionEvent, ShellLayer, ShellStopScope, ShellSurfaceRole,
     TransportError,
 };
+use kosmo_sdk::kosmo_platform::Stamp;
 use kosmo_sdk::kosmo_platform::accesskit::TreeUpdate;
-use kosmo_sdk::kosmo_types::{BufferDesc, Epoch, KeyEvent, MonoTime, PixelFormat};
+use kosmo_sdk::kosmo_types::{BufferDesc, Epoch, FocusGen, KeyEvent, MonoTime, PixelFormat};
 use kosmo_sdk::kosmo_ui::{
-    CommandId, DISMISS_OVERLAY, KeyMapProfile, MENU_ACTIVATE, MenuNavOutcome, OpenMenu,
+    Appearance, CYCLE_FONT_TIER, CommandId, DISMISS_OVERLAY, KeyMapProfile, MENU_ACTIVATE,
+    MenuExecError, MenuNavOutcome, OpenMenu, OpenPalette, TOGGLE_HIGH_CONTRAST,
 };
 
 use crate::model::{
@@ -19,9 +22,15 @@ use crate::model::{
     ShellActionOutcome, ShellState,
 };
 use crate::notifications::{NoticePushOutcome, NotificationInput};
-use crate::overlay::{ActiveShellDialog, ActiveShellMenu, ShellDialogStep, ShellMenuStep};
+use crate::overlay::{
+    ActiveShellDialog, ActiveShellMenu, ActiveShellPalette, OverlaySurface, ShellDialogStep,
+    ShellMenuStep, ShellPaletteStep,
+};
 use crate::status_area::{StatusAreaError, StatusAreaUpdate, StatusSource};
-use crate::view::ShellRenderer;
+use crate::view::{
+    ShellRenderer, preferred_menu_size, preferred_system_dialog_size,
+    status_bar_height_for_appearance,
+};
 
 /// Error returned by [`ShellClient`] operations.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -81,7 +90,14 @@ pub struct ShellClient<T: ClientTransport> {
     last_commit_seq: Option<u64>,
     last_released_seq: Option<u64>,
     active_menu: Option<ActiveShellMenu>,
+    active_palette: Option<ActiveShellPalette>,
     active_dialog: Option<ActiveShellDialog>,
+    last_menu_step: Option<ShellMenuStep>,
+    last_palette_step: Option<ShellPaletteStep>,
+    last_dialog_step: Option<ShellDialogStep>,
+    pending_core_events: VecDeque<ClientEvent>,
+    total_overlay_focus_ins: u64,
+    total_overlay_server_keys: u64,
 }
 
 impl<T: ClientTransport> ShellClient<T> {
@@ -114,6 +130,17 @@ impl<T: ClientTransport> ShellClient<T> {
 
         let manager_ver = advertised_ver.clamp(SHELL_MANAGER_VERSION, 2);
         let manager = session.bind_shell_manager(manager_ver, deadline)?;
+        if manager_ver >= 2
+            && welcome
+                .interfaces
+                .as_slice()
+                .iter()
+                .any(|offer| offer.interface == InterfaceId::Seat)
+        {
+            let seat_ver = if welcome.session_version >= 2 { 2 } else { 1 };
+            let seat_id = session.bind_global(InterfaceId::Seat, seat_ver, deadline)?;
+            let _ = session.get_keyboard(seat_id, deadline)?;
+        }
         let surface = session.create_surface(deadline)?;
         let shell_surface = session.create_shell_surface(
             manager,
@@ -174,7 +201,14 @@ impl<T: ClientTransport> ShellClient<T> {
             last_commit_seq: None,
             last_released_seq: None,
             active_menu: None,
+            active_palette: None,
             active_dialog: None,
+            last_menu_step: None,
+            last_palette_step: None,
+            last_dialog_step: None,
+            pending_core_events: VecDeque::new(),
+            total_overlay_focus_ins: 0,
+            total_overlay_server_keys: 0,
         };
         let _ = client.render_and_commit(deadline)?;
         Ok(client)
@@ -262,6 +296,17 @@ impl<T: ClientTransport> ShellClient<T> {
 
             let manager_ver = advertised_ver.clamp(SHELL_MANAGER_VERSION, 2);
             let manager = new_session.bind_shell_manager(manager_ver, deadline)?;
+            if manager_ver >= 2
+                && welcome
+                    .interfaces
+                    .as_slice()
+                    .iter()
+                    .any(|offer| offer.interface == InterfaceId::Seat)
+            {
+                let seat_ver = if welcome.session_version >= 2 { 2 } else { 1 };
+                let seat_id = new_session.bind_global(InterfaceId::Seat, seat_ver, deadline)?;
+                let _ = new_session.get_keyboard(seat_id, deadline)?;
+            }
             let surface = new_session.create_surface(deadline)?;
             let shell_surface = new_session.create_shell_surface(
                 manager,
@@ -346,7 +391,12 @@ impl<T: ClientTransport> ShellClient<T> {
         self.last_commit_seq = None;
         self.last_released_seq = None;
         self.active_menu = None;
+        self.active_palette = None;
         self.active_dialog = None;
+        self.last_menu_step = None;
+        self.last_palette_step = None;
+        self.last_dialog_step = None;
+        self.pending_core_events.clear();
 
         let _ = self.render_and_commit(deadline)?;
         Ok(new_epoch)
@@ -369,18 +419,141 @@ impl<T: ClientTransport> ShellClient<T> {
             self.state.apply_extension_event(ev);
             shell_count = shell_count.saturating_add(1);
         }
-        if self.state.focus_gen() != prev_focus_gen
-            && let Some(menu) = self.active_menu.as_mut()
-            && menu.sync_focus(self.server_epoch, self.state.focus_gen())
-        {
-            self.close_context_menu();
+        if self.state.focus_gen() != prev_focus_gen {
+            if let Some(menu) = self.active_menu.as_mut()
+                && menu
+                    .overlay()
+                    .server_view_id()
+                    .is_none_or(|ov| self.state.overlay_focus() != Some(ov))
+                && menu.sync_focus(self.server_epoch, self.state.focus_gen())
+            {
+                self.close_context_menu();
+            }
+            if let Some(palette) = self.active_palette.as_mut()
+                && palette
+                    .overlay()
+                    .server_view_id()
+                    .is_none_or(|ov| self.state.overlay_focus() != Some(ov))
+                && palette.sync_focus(self.server_epoch, self.state.focus_gen())
+            {
+                self.close_command_palette();
+            }
         }
         while let Some(ev) = self.session.pop_event() {
-            if let ClientEvent::BufferReleased { commit_seq, .. } = ev {
-                self.last_released_seq = Some(match self.last_released_seq {
-                    Some(prev) => prev.max(commit_seq),
-                    None => commit_seq,
-                });
+            self.pending_core_events.push_back(ev);
+        }
+        while let Some(ev) = self.pending_core_events.pop_front() {
+            match ev {
+                ClientEvent::BufferReleased { commit_seq, .. } => {
+                    self.last_released_seq = Some(match self.last_released_seq {
+                        Some(prev) => prev.max(commit_seq),
+                        None => commit_seq,
+                    });
+                }
+                ClientEvent::KeyboardEnter {
+                    surface,
+                    epoch,
+                    focus_gen,
+                } => {
+                    let stamp = Stamp::new(epoch, focus_gen);
+                    if let Some(palette) = self.active_palette.as_mut()
+                        && palette.overlay().surface() == surface
+                    {
+                        self.total_overlay_focus_ins =
+                            self.total_overlay_focus_ins.saturating_add(1);
+                        palette.on_server_focus(
+                            &mut self.session,
+                            &mut self.renderer,
+                            self.state.appearance(),
+                            true,
+                            stamp,
+                        )?;
+                    } else if let Some(dlg) = self.active_dialog.as_mut()
+                        && dlg.overlay().surface() == surface
+                    {
+                        self.total_overlay_focus_ins =
+                            self.total_overlay_focus_ins.saturating_add(1);
+                        dlg.on_server_focus(true, stamp);
+                    } else if let Some(menu) = self.active_menu.as_mut()
+                        && menu.overlay().surface() == surface
+                    {
+                        self.total_overlay_focus_ins =
+                            self.total_overlay_focus_ins.saturating_add(1);
+                        menu.on_server_focus(true);
+                    }
+                }
+                ClientEvent::KeyboardLeave {
+                    surface,
+                    epoch,
+                    focus_gen,
+                } => {
+                    let stamp = Stamp::new(epoch, focus_gen);
+                    if let Some(palette) = self.active_palette.as_mut()
+                        && palette.overlay().surface() == surface
+                    {
+                        palette.on_server_focus(
+                            &mut self.session,
+                            &mut self.renderer,
+                            self.state.appearance(),
+                            false,
+                            stamp,
+                        )?;
+                    } else if let Some(dlg) = self.active_dialog.as_mut()
+                        && dlg.overlay().surface() == surface
+                    {
+                        dlg.on_server_focus(false, stamp);
+                    } else if let Some(menu) = self.active_menu.as_mut()
+                        && menu.overlay().surface() == surface
+                    {
+                        menu.on_server_focus(false);
+                    }
+                }
+                ClientEvent::KeyboardKey { surface, event, .. }
+                | ClientEvent::KeyboardKeyV2 { surface, event, .. } => {
+                    if self
+                        .active_palette
+                        .as_ref()
+                        .is_some_and(|p| p.overlay().surface() == surface)
+                    {
+                        self.total_overlay_server_keys =
+                            self.total_overlay_server_keys.saturating_add(1);
+                        if let Some(palette) = self.active_palette.as_mut() {
+                            palette.note_server_key();
+                        }
+                        let step = self.step_command_palette_key(event, None)?;
+                        self.last_palette_step = Some(step);
+                    } else if self
+                        .active_dialog
+                        .as_ref()
+                        .is_some_and(|d| d.overlay().surface() == surface)
+                    {
+                        self.total_overlay_server_keys =
+                            self.total_overlay_server_keys.saturating_add(1);
+                        if let Some(dlg) = self.active_dialog.as_mut() {
+                            dlg.note_server_key();
+                        }
+                        let step = self.dispatch_dialog_key(event)?;
+                        self.last_dialog_step = Some(step);
+                    } else if self
+                        .active_menu
+                        .as_ref()
+                        .is_some_and(|m| m.overlay().surface() == surface)
+                    {
+                        self.total_overlay_server_keys =
+                            self.total_overlay_server_keys.saturating_add(1);
+                        let resolved = if let Some(menu) = self.active_menu.as_mut() {
+                            menu.note_server_key();
+                            menu.resolve_key(event)
+                        } else {
+                            None
+                        };
+                        if let Some(cmd) = resolved {
+                            let step = self.step_context_menu(cmd, None)?;
+                            self.last_menu_step = Some(step);
+                        }
+                    }
+                }
+                _ => {}
             }
         }
         self.reap_retired_buffers()?;
@@ -565,9 +738,152 @@ impl<T: ClientTransport> ShellClient<T> {
         Ok(outcome)
     }
 
+    /// Toggles the shell's high-contrast appearance mode and commits an
+    /// updated status-bar frame.
+    pub fn toggle_high_contrast(
+        &mut self,
+        deadline: Option<MonoTime>,
+    ) -> Result<Appearance, ShellError> {
+        let next = self.state.toggle_high_contrast();
+        let _ = self.render_and_commit(deadline)?;
+        Ok(next)
+    }
+
+    /// Advances the shell's font-size scaling tier, resizes the status bar
+    /// cleanly for the new tier so zero text overflows, and commits an updated
+    /// status-bar frame.
+    pub fn cycle_font_tier(
+        &mut self,
+        deadline: Option<MonoTime>,
+    ) -> Result<Appearance, ShellError> {
+        let next = self.state.cycle_font_tier();
+        let target_h = status_bar_height_for_appearance(next, self.state.output_height());
+        if target_h != self.state.surface_height() {
+            let width = self.state.surface_width();
+            self.set_placement(ShellLayer::Shell, 0, self.bar_y, width, target_h, deadline)?;
+        }
+        let _ = self.render_and_commit(deadline)?;
+        Ok(next)
+    }
+
+    /// Whether the most recently rendered status-bar frame reported any layout overflow.
+    pub const fn last_status_overflow(&self) -> bool {
+        self.renderer.last_status_overflow()
+    }
+
+    fn open_focused_overlay(
+        &mut self,
+        origin: (u32, u32),
+        size: (u32, u32),
+        deadline: Option<MonoTime>,
+    ) -> Result<(OverlaySurface, Stamp, bool), ShellError> {
+        let clamped_origin = (origin.0, origin.1.max(self.bar_y));
+        let (overlay, captured) = OverlaySurface::open(
+            &mut self.session,
+            self.manager,
+            clamped_origin,
+            size,
+            deadline,
+        )?;
+        for ev in captured {
+            if !is_foreign_configure(self.shell_surface, &ev) {
+                self.state.apply_extension_event(ev);
+            }
+        }
+        let mut server_focused = false;
+        let mut enter_stamp = None;
+        if let Some(view_id) = overlay.server_view_id() {
+            self.state.register_shell_overlay_view(view_id);
+            if let Err(err) = self.session.focus_view(self.manager, view_id, deadline) {
+                overlay.destroy(&mut self.session, &mut self.retired_buffers);
+                return Err(err.into());
+            }
+            let _ = self.session.drain_events();
+            while let Some(ev) = self.session.pop_shell_event() {
+                if !is_foreign_configure(self.shell_surface, &ev) {
+                    self.state.apply_extension_event(ev);
+                }
+            }
+            while let Some(ev) = self.session.pop_event() {
+                match ev {
+                    ClientEvent::BufferReleased { commit_seq, .. } => {
+                        self.last_released_seq = Some(match self.last_released_seq {
+                            Some(prev) => prev.max(commit_seq),
+                            None => commit_seq,
+                        });
+                    }
+                    ClientEvent::KeyboardEnter {
+                        surface,
+                        epoch,
+                        focus_gen,
+                    } if surface == overlay.surface() => {
+                        server_focused = true;
+                        enter_stamp = Some(Stamp::new(epoch, focus_gen));
+                        self.total_overlay_focus_ins =
+                            self.total_overlay_focus_ins.saturating_add(1);
+                    }
+                    other => self.pending_core_events.push_back(other),
+                }
+            }
+        }
+        let stamp = enter_stamp.unwrap_or_else(|| {
+            Stamp::new(
+                self.server_epoch,
+                FocusGen::new(self.state.focus_gen().max(1)),
+            )
+        });
+        Ok((overlay, stamp, server_focused))
+    }
+
+    fn execute_shell_command(
+        &mut self,
+        cmd_id: CommandId,
+        label: Option<String>,
+        opener_session: Option<u64>,
+        deadline: Option<MonoTime>,
+    ) -> Result<Result<Option<String>, MenuExecError>, ShellError> {
+        let mut target_app = None;
+        if cmd_id == SWITCH_APP || cmd_id == SWITCH_APP_CALC || cmd_id == SWITCH_APP_NOTES {
+            let app_id = if cmd_id == SWITCH_APP_CALC {
+                "calc".to_owned()
+            } else if cmd_id == SWITCH_APP_NOTES {
+                "notes".to_owned()
+            } else {
+                label.unwrap_or_default()
+            };
+            if app_id.is_empty() || !self.activate_app(&app_id, deadline)? {
+                return Ok(Err(MenuExecError::NotExecutable));
+            }
+            target_app = Some(app_id);
+        } else if cmd_id == STOP_ACTIVE_APP {
+            let target_sid = opener_session.or(self.state.active_session());
+            if let Some(sid) = target_sid
+                && sid != 0
+            {
+                self.request_stop(sid, ShellStopScope::FocusedJobs, deadline)?;
+            } else {
+                return Ok(Err(MenuExecError::NotExecutable));
+            }
+        } else if cmd_id == OPEN_ABOUT_DIALOG {
+            self.open_system_dialog(
+                "About Kosmo",
+                "System status and active session",
+                (60, self.bar_y.saturating_add(28)),
+                (360, 140),
+                deadline,
+            )?;
+        } else if cmd_id == TOGGLE_HIGH_CONTRAST {
+            let _ = self.toggle_high_contrast(deadline)?;
+        } else if cmd_id == CYCLE_FONT_TIER {
+            let _ = self.cycle_font_tier(deadline)?;
+        }
+        Ok(Ok(target_app))
+    }
+
     /// Opens the shell's interactive context menu on a `ShellSurface` v2
     /// `Overlay` positioned at `origin` (strictly below `bar_y`, never
-    /// overlapping the server's `Layer::Trusted` strip) with `size`.
+    /// overlapping the server's `Layer::Trusted` strip) with `size`, and
+    /// requests server-side focus for the overlay.
     pub fn open_context_menu(
         &mut self,
         profile: KeyMapProfile,
@@ -578,23 +894,36 @@ impl<T: ClientTransport> ShellClient<T> {
         if self.manager_version < 2 {
             return Err(ShellError::ExtensionUnavailable);
         }
-        self.close_context_menu();
-        self.close_system_dialog();
-        let clamped_origin = (origin.0, origin.1.max(self.bar_y));
+        let opener_session = self.state.active_session();
         let model = self.state.menu_model(profile);
-        let menu = ActiveShellMenu::open(
+        let out_size = (self.state.output_width(), self.state.output_height());
+        let scaled_size = preferred_menu_size(self.state.appearance(), size, out_size, self.bar_y);
+        let clamped_origin = (
+            origin.0.min(out_size.0.saturating_sub(scaled_size.0)),
+            origin
+                .1
+                .max(self.bar_y)
+                .min(out_size.1.saturating_sub(scaled_size.1)),
+        );
+        let (overlay, _stamp, server_focused) =
+            self.open_focused_overlay(clamped_origin, scaled_size, deadline)?;
+        let menu = ActiveShellMenu::from_overlay(
+            overlay,
             &mut self.session,
-            self.manager,
             &mut self.renderer,
             model,
             profile,
+            self.state.appearance(),
+            opener_session,
             self.server_epoch,
             self.state.focus_gen(),
-            clamped_origin,
-            size,
-            deadline,
+            server_focused,
         )?;
+        self.close_context_menu();
+        self.close_command_palette();
+        self.close_system_dialog();
         self.active_menu = Some(menu);
+        self.last_menu_step = Some(ShellMenuStep::Updated);
         Ok(())
     }
 
@@ -617,57 +946,49 @@ impl<T: ClientTransport> ShellClient<T> {
                 Ok(ShellMenuStep::Closed)
             }
             MenuNavOutcome::Activate(_) => {
+                let opener_session = menu.opener_session();
                 let exec = menu.execute_selected(self.server_epoch, self.state.focus_gen());
                 match exec {
                     Ok((cmd_id, label)) => {
-                        self.close_context_menu();
-                        let mut target_app = None;
-                        if cmd_id == SWITCH_APP
+                        let keep_overlay_until_after_exec = cmd_id == OPEN_ABOUT_DIALOG
+                            || cmd_id == SWITCH_APP
                             || cmd_id == SWITCH_APP_CALC
-                            || cmd_id == SWITCH_APP_NOTES
-                        {
-                            let app_id = if cmd_id == SWITCH_APP_CALC {
-                                "calc".to_owned()
-                            } else if cmd_id == SWITCH_APP_NOTES {
-                                "notes".to_owned()
-                            } else {
-                                label.unwrap_or_default()
-                            };
-                            if app_id.is_empty() || !self.activate_app(&app_id, deadline)? {
-                                return Ok(ShellMenuStep::Rejected(
-                                    kosmo_sdk::kosmo_ui::MenuExecError::NotExecutable,
-                                ));
-                            }
-                            target_app = Some(app_id);
-                        } else if cmd_id == STOP_ACTIVE_APP {
-                            if let Some(sid) = self.state.active_session()
-                                && sid != 0
-                            {
-                                self.request_stop(sid, ShellStopScope::FocusedJobs, deadline)?;
-                            } else {
-                                return Ok(ShellMenuStep::Rejected(
-                                    kosmo_sdk::kosmo_ui::MenuExecError::NotExecutable,
-                                ));
-                            }
-                        } else if cmd_id == OPEN_ABOUT_DIALOG {
-                            self.open_system_dialog(
-                                "About Kosmo",
-                                "System status and active session",
-                                (60, self.bar_y.saturating_add(28)),
-                                (360, 140),
+                            || cmd_id == SWITCH_APP_NOTES;
+                        if keep_overlay_until_after_exec {
+                            let res = self.execute_shell_command(
+                                cmd_id,
+                                label,
+                                opener_session,
                                 deadline,
                             )?;
+                            if cmd_id != OPEN_ABOUT_DIALOG {
+                                self.close_context_menu();
+                            }
+                            match res {
+                                Ok(target_app) => Ok(ShellMenuStep::Executed {
+                                    command: cmd_id,
+                                    target_app,
+                                }),
+                                Err(err) => Ok(ShellMenuStep::Rejected(err)),
+                            }
+                        } else {
+                            self.close_context_menu();
+                            match self.execute_shell_command(
+                                cmd_id,
+                                label,
+                                opener_session,
+                                deadline,
+                            )? {
+                                Ok(target_app) => Ok(ShellMenuStep::Executed {
+                                    command: cmd_id,
+                                    target_app,
+                                }),
+                                Err(err) => Ok(ShellMenuStep::Rejected(err)),
+                            }
                         }
-                        Ok(ShellMenuStep::Executed {
-                            command: cmd_id,
-                            target_app,
-                        })
                     }
                     Err(err) => {
-                        if matches!(
-                            err,
-                            kosmo_sdk::kosmo_ui::MenuExecError::StaleFocusGen { .. }
-                        ) {
+                        if matches!(err, MenuExecError::StaleFocusGen { .. }) {
                             self.close_context_menu();
                         }
                         Ok(ShellMenuStep::Rejected(err))
@@ -677,7 +998,9 @@ impl<T: ClientTransport> ShellClient<T> {
             MenuNavOutcome::Moved
             | MenuNavOutcome::SubmenuOpened(_)
             | MenuNavOutcome::SubmenuClosed(_) => {
-                let _ = menu.render_and_commit(&mut self.session, &mut self.renderer)?;
+                let appearance = self.state.appearance();
+                let _ =
+                    menu.render_and_commit(&mut self.session, &mut self.renderer, appearance)?;
                 Ok(ShellMenuStep::Updated)
             }
             MenuNavOutcome::Unchanged => {
@@ -713,9 +1036,245 @@ impl<T: ClientTransport> ShellClient<T> {
         self.active_menu.as_ref().map(ActiveShellMenu::profile)
     }
 
+    /// Most recent outcome from stepping the shell context menu.
+    pub const fn last_menu_step(&self) -> Option<&ShellMenuStep> {
+        self.last_menu_step.as_ref()
+    }
+
+    /// Whether the active context menu currently holds server-side keyboard focus.
+    pub fn menu_server_focused(&self) -> bool {
+        self.active_menu
+            .as_ref()
+            .is_some_and(ActiveShellMenu::server_focused)
+    }
+
+    /// Number of server-routed key events delivered to the active context menu.
+    pub fn menu_server_keys_received(&self) -> u64 {
+        self.active_menu
+            .as_ref()
+            .map_or(0, ActiveShellMenu::server_keys_received)
+    }
+
+    /// Whether the active context menu reported any layout overflow.
+    pub fn menu_layout_overflow(&self) -> bool {
+        self.active_menu
+            .as_ref()
+            .is_some_and(ActiveShellMenu::last_layout_overflow)
+    }
+
+    /// Rendered vertical pixel range `(y_top, y_bottom)` of the selected row
+    /// inside the active context menu (or open submenu) overlay surface.
+    pub fn menu_selected_row_y_range(&self) -> Option<(i32, i32)> {
+        self.active_menu
+            .as_ref()
+            .and_then(ActiveShellMenu::last_selected_y_range)
+    }
+
+    /// Whether the active context menu's open submenu is laid out side-by-side
+    /// to the right of the main menu pane (`None` when no submenu is open).
+    pub fn menu_submenu_is_side_by_side(&self) -> Option<bool> {
+        self.active_menu
+            .as_ref()
+            .and_then(ActiveShellMenu::last_submenu_side_by_side)
+    }
+
+    /// Opens the shell's interactive command palette on a `ShellSurface` v2
+    /// `Overlay` strictly below `bar_y` and requests real server-side keyboard
+    /// focus via `ShellManager.FocusView`.
+    pub fn open_command_palette(
+        &mut self,
+        profile: KeyMapProfile,
+        origin: (u32, u32),
+        size: (u32, u32),
+        deadline: Option<MonoTime>,
+    ) -> Result<(), ShellError> {
+        if self.manager_version < 2 {
+            return Err(ShellError::ExtensionUnavailable);
+        }
+        let opener_session = self.state.active_session();
+        let model = self.state.palette_model(profile);
+        let (overlay, stamp, server_focused) = self.open_focused_overlay(origin, size, deadline)?;
+        let palette = ActiveShellPalette::from_overlay(
+            overlay,
+            &mut self.session,
+            &mut self.renderer,
+            model,
+            profile,
+            self.state.appearance(),
+            self.state.locale(),
+            opener_session,
+            stamp,
+            server_focused,
+        )?;
+        self.close_context_menu();
+        self.close_command_palette();
+        self.close_system_dialog();
+        self.active_palette = Some(palette);
+        self.last_palette_step = Some(ShellPaletteStep::Updated);
+        Ok(())
+    }
+
+    /// Dispatches one keyboard event into the active shell command palette's
+    /// framework runtime, updating query/selection pixels or executing the
+    /// highlighted command and closing the overlay.
+    pub fn step_command_palette_key(
+        &mut self,
+        event: KeyEvent,
+        deadline: Option<MonoTime>,
+    ) -> Result<ShellPaletteStep, ShellError> {
+        let Some(palette) = self.active_palette.as_mut() else {
+            return Ok(ShellPaletteStep::Closed);
+        };
+        let opener_session = palette.opener_session();
+        let appearance = self.state.appearance();
+        let step = palette.dispatch_key(
+            &mut self.session,
+            &mut self.renderer,
+            appearance,
+            self.server_epoch,
+            self.state.focus_gen(),
+            event,
+        )?;
+        match step {
+            ShellPaletteStep::Updated => Ok(ShellPaletteStep::Updated),
+            ShellPaletteStep::Closed => {
+                self.close_command_palette();
+                Ok(ShellPaletteStep::Closed)
+            }
+            ShellPaletteStep::Executed {
+                command,
+                target_app,
+            } => {
+                let keep_overlay_until_after_exec = command == OPEN_ABOUT_DIALOG
+                    || command == SWITCH_APP
+                    || command == SWITCH_APP_CALC
+                    || command == SWITCH_APP_NOTES;
+                if keep_overlay_until_after_exec {
+                    let res =
+                        self.execute_shell_command(command, target_app, opener_session, deadline)?;
+                    if command != OPEN_ABOUT_DIALOG {
+                        self.close_command_palette();
+                    }
+                    match res {
+                        Ok(resolved_app) => Ok(ShellPaletteStep::Executed {
+                            command,
+                            target_app: resolved_app,
+                        }),
+                        Err(err) => Ok(ShellPaletteStep::Rejected(err)),
+                    }
+                } else {
+                    self.close_command_palette();
+                    match self.execute_shell_command(
+                        command,
+                        target_app,
+                        opener_session,
+                        deadline,
+                    )? {
+                        Ok(resolved_app) => Ok(ShellPaletteStep::Executed {
+                            command,
+                            target_app: resolved_app,
+                        }),
+                        Err(err) => Ok(ShellPaletteStep::Rejected(err)),
+                    }
+                }
+            }
+            ShellPaletteStep::Rejected(err) => {
+                if matches!(err, MenuExecError::StaleFocusGen { .. }) {
+                    self.close_command_palette();
+                }
+                Ok(ShellPaletteStep::Rejected(err))
+            }
+        }
+    }
+
+    /// Closes any open shell command palette overlay and reaps its server objects.
+    pub fn close_command_palette(&mut self) {
+        if let Some(palette) = self.active_palette.take() {
+            palette.destroy(&mut self.session, &mut self.retired_buffers);
+        }
+    }
+
+    /// Whether the shell currently displays an open command palette overlay.
+    pub const fn has_open_palette(&self) -> bool {
+        self.active_palette.is_some()
+    }
+
+    /// Borrows the active [`OpenPalette`] state when the command palette is open.
+    pub fn open_palette(&self) -> Option<&OpenPalette> {
+        self.active_palette
+            .as_ref()
+            .map(ActiveShellPalette::open_palette)
+    }
+
+    /// Current query text of the active shell command palette, if open.
+    pub fn palette_query(&self) -> Option<&str> {
+        self.active_palette
+            .as_ref()
+            .map(ActiveShellPalette::query_text)
+    }
+
+    /// Key-map profile of the active shell command palette, if open.
+    pub fn open_palette_profile(&self) -> Option<KeyMapProfile> {
+        self.active_palette
+            .as_ref()
+            .map(ActiveShellPalette::profile)
+    }
+
+    /// Most recent outcome from stepping the shell command palette.
+    pub const fn last_palette_step(&self) -> Option<&ShellPaletteStep> {
+        self.last_palette_step.as_ref()
+    }
+
+    /// Most recent outcome from stepping the shell system modal dialog.
+    pub const fn last_dialog_step(&self) -> Option<&ShellDialogStep> {
+        self.last_dialog_step.as_ref()
+    }
+
+    /// Whether the active command palette currently holds server-side keyboard focus.
+    pub fn palette_server_focused(&self) -> bool {
+        self.active_palette
+            .as_ref()
+            .is_some_and(ActiveShellPalette::server_focused)
+    }
+
+    /// Number of server-routed key events delivered to the active command palette.
+    pub fn palette_server_keys_received(&self) -> u64 {
+        self.active_palette
+            .as_ref()
+            .map_or(0, ActiveShellPalette::server_keys_received)
+    }
+
+    /// Whether the active command palette reported any layout overflow.
+    pub fn palette_layout_overflow(&self) -> bool {
+        self.active_palette
+            .as_ref()
+            .is_some_and(ActiveShellPalette::last_layout_overflow)
+    }
+
+    /// Most recent AccessKit update emitted by the active shell command palette.
+    pub fn palette_accessibility(&self) -> Option<&TreeUpdate> {
+        self.active_palette
+            .as_ref()
+            .and_then(ActiveShellPalette::last_accessibility)
+    }
+
+    /// Total number of server `KeyboardEnter` focus-in events received across
+    /// all interactive shell overlays opened by this client.
+    pub const fn total_overlay_focus_ins(&self) -> u64 {
+        self.total_overlay_focus_ins
+    }
+
+    /// Total number of server-routed key events received across all interactive
+    /// shell overlays opened by this client.
+    pub const fn total_overlay_server_keys(&self) -> u64 {
+        self.total_overlay_server_keys
+    }
+
     /// Opens a capability-gated system modal dialog (`Dialog::system` /
     /// `Role::AlertDialog`) on a `ShellSurface` v2 `Overlay` strictly below
-    /// `bar_y` (never obstructing `Layer::Trusted`).
+    /// `bar_y` (never obstructing `Layer::Trusted`) and transfers server focus
+    /// to it before tearing down any prior shell overlay so the server keeps
+    /// the original application opener across overlay-to-overlay handoffs.
     pub fn open_system_dialog(
         &mut self,
         title: &str,
@@ -727,21 +1286,34 @@ impl<T: ClientTransport> ShellClient<T> {
         if self.manager_version < 2 {
             return Err(ShellError::ExtensionUnavailable);
         }
-        self.close_context_menu();
-        self.close_system_dialog();
-        let clamped_origin = (origin.0, origin.1.max(self.bar_y));
-        let dlg = ActiveShellDialog::open(
+        let out_size = (self.state.output_width(), self.state.output_height());
+        let scaled_size =
+            preferred_system_dialog_size(self.state.appearance(), size, out_size, self.bar_y);
+        let clamped_origin = (
+            origin.0.min(out_size.0.saturating_sub(scaled_size.0)),
+            origin
+                .1
+                .max(self.bar_y)
+                .min(out_size.1.saturating_sub(scaled_size.1)),
+        );
+        let (overlay, stamp, server_focused) =
+            self.open_focused_overlay(clamped_origin, scaled_size, deadline)?;
+        let dlg = ActiveShellDialog::from_overlay(
+            overlay,
             &mut self.session,
-            self.manager,
             &mut self.renderer,
-            (self.state.output_width(), self.state.output_height()),
+            out_size,
+            self.state.appearance(),
             title,
             detail,
-            clamped_origin,
-            size,
-            deadline,
+            stamp,
+            server_focused,
         )?;
+        self.close_context_menu();
+        self.close_command_palette();
+        self.close_system_dialog();
         self.active_dialog = Some(dlg);
+        self.last_dialog_step = Some(ShellDialogStep::Active { focused_button: 0 });
         Ok(())
     }
 
@@ -752,7 +1324,9 @@ impl<T: ClientTransport> ShellClient<T> {
         let Some(dlg) = self.active_dialog.as_mut() else {
             return Ok(ShellDialogStep::Dismissed);
         };
-        let step = dlg.dispatch_key(&mut self.session, &mut self.renderer, event)?;
+        let appearance = self.state.appearance();
+        let step = dlg.dispatch_key(&mut self.session, &mut self.renderer, appearance, event)?;
+        self.last_dialog_step = Some(step.clone());
         if matches!(
             step,
             ShellDialogStep::Confirmed | ShellDialogStep::Dismissed
@@ -775,6 +1349,35 @@ impl<T: ClientTransport> ShellClient<T> {
         self.active_dialog.is_some()
     }
 
+    /// Whether the active system modal dialog currently holds server-side keyboard focus.
+    pub fn dialog_server_focused(&self) -> bool {
+        self.active_dialog
+            .as_ref()
+            .is_some_and(ActiveShellDialog::server_focused)
+    }
+
+    /// Number of server-routed key events delivered to the active system modal dialog.
+    pub fn dialog_server_keys_received(&self) -> u64 {
+        self.active_dialog
+            .as_ref()
+            .map_or(0, ActiveShellDialog::server_keys_received)
+    }
+
+    /// Whether the active system modal dialog reported any layout overflow.
+    pub fn dialog_layout_overflow(&self) -> bool {
+        self.active_dialog
+            .as_ref()
+            .is_some_and(ActiveShellDialog::last_layout_overflow)
+    }
+
+    /// Rendered vertical pixel range `(y_top, y_bottom)` of the focused button
+    /// inside the active system modal dialog overlay surface.
+    pub fn dialog_focused_button_y_range(&self) -> Option<(i32, i32)> {
+        self.active_dialog
+            .as_ref()
+            .and_then(ActiveShellDialog::last_focused_button_y_range)
+    }
+
     /// Focused button index (`0` = OK, `1` = Close) inside the active system dialog.
     pub fn dialog_focused_button(&self) -> Option<usize> {
         self.active_dialog
@@ -791,6 +1394,10 @@ impl<T: ClientTransport> ShellClient<T> {
 
     /// Origin `(x, y)` and size `(width, height)` of the currently active overlay, if any.
     pub fn active_overlay_rect(&self) -> Option<((u32, u32), (u32, u32))> {
+        if let Some(palette) = self.active_palette.as_ref() {
+            let ov = palette.overlay();
+            return Some((ov.origin(), ov.size()));
+        }
         if let Some(menu) = self.active_menu.as_ref() {
             let ov = menu.overlay();
             return Some((ov.origin(), ov.size()));
@@ -864,6 +1471,9 @@ impl<T: ClientTransport> ShellClient<T> {
             self.active_menu
                 .as_ref()
                 .and_then(|m| m.overlay().last_commit_seq()),
+            self.active_palette
+                .as_ref()
+                .and_then(|p| p.overlay().last_commit_seq()),
             self.active_dialog
                 .as_ref()
                 .and_then(|d| d.overlay().last_commit_seq()),

@@ -25,8 +25,12 @@ use kosmo_sdk::kosmo_jobs::controllable::{ControllableBackend, Gate, Plan, Relea
 use kosmo_sdk::kosmo_jobs::{
     EchoedVersions, ErrorClass, JobClock, JobLayer, OutcomeKind, Report, RequestReport, StopReason,
 };
-use kosmo_sdk::kosmo_platform::{PixelSize, Platform, SurfaceId, SurfacePort, WaitEnd};
-use kosmo_sdk::kosmo_types::{BufferDesc, MonoTime, PixelFormat};
+use kosmo_sdk::kosmo_platform::accesskit::{Role, TreeUpdate};
+use kosmo_sdk::kosmo_platform::{
+    PixelSize, Platform, PlatformError, SurfaceId, SurfacePort, SurfaceRequest, SurfaceRole,
+    WaitEnd,
+};
+use kosmo_sdk::kosmo_types::{BufferDesc, DamageRect, MonoTime, PixelFormat};
 use kosmo_sdk::kosmo_ui::Shell;
 use kosmo_shell::ShellClient;
 
@@ -36,6 +40,7 @@ pub const CMD_INJECT_INPUT: u8 = 3;
 pub const CMD_READ_BACK: u8 = 4;
 pub const CMD_STOP: u8 = 5;
 pub const CMD_QUERY_SESSION: u8 = 6;
+pub const CMD_GET_PROBES: u8 = 7;
 pub const CMD_PING_SESSION: u8 = 8;
 pub const CMD_SET_POLICY: u8 = 9;
 pub const CMD_READ_BACK_STRIP: u8 = 10;
@@ -89,6 +94,7 @@ pub const HID_KEY_LEFT_SHIFT: u16 = 0x00E1;
 const MAX_SYNC_STEP_ROUNDS: usize = 50_000;
 
 static BINARY_PATH: OnceLock<PathBuf> = OnceLock::new();
+static PROBED_BINARY_PATH: OnceLock<PathBuf> = OnceLock::new();
 static SOCKET_SEQ: AtomicU64 = AtomicU64::new(1);
 
 fn repo_root() -> PathBuf {
@@ -106,14 +112,18 @@ fn headless_server_bin() -> &'static Path {
             let root = repo_root();
             let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
             let display_manifest = root.join("display").join("Cargo.toml");
-            let status = Command::new(cargo)
-                .args([
-                    "build",
-                    "--offline",
-                    "--locked",
-                    "--bin",
-                    "kosmo-server-headless",
-                ])
+            let mut cmd = Command::new(cargo);
+            cmd.args([
+                "build",
+                "--offline",
+                "--locked",
+                "--bin",
+                "kosmo-server-headless",
+            ]);
+            if cfg!(feature = "call-probes") {
+                cmd.args(["--features", "call-probes"]);
+            }
+            let status = cmd
                 .arg("--manifest-path")
                 .arg(&display_manifest)
                 .status()
@@ -126,6 +136,51 @@ fn headless_server_bin() -> &'static Path {
             let bin = target_dir.join("debug").join("kosmo-server-headless");
             assert!(bin.is_file(), "missing binary at {}", bin.display());
             bin
+        })
+        .as_path()
+}
+
+fn probed_headless_server_bin() -> &'static Path {
+    PROBED_BINARY_PATH
+        .get_or_init(|| {
+            let root = repo_root();
+            let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
+            let display_manifest = root.join("display").join("Cargo.toml");
+            let base_target_dir = std::env::var_os("CARGO_TARGET_DIR")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| root.join("display").join("target"));
+            let status = Command::new(cargo)
+                .args([
+                    "build",
+                    "--offline",
+                    "--locked",
+                    "--bin",
+                    "kosmo-server-headless",
+                    "--features",
+                    "call-probes",
+                ])
+                .arg("--manifest-path")
+                .arg(&display_manifest)
+                .status()
+                .expect("spawn cargo build for probed kosmo-server-headless");
+            assert!(
+                status.success(),
+                "building probed kosmo-server-headless failed"
+            );
+            let built = base_target_dir.join("debug").join("kosmo-server-headless");
+            assert!(built.is_file(), "missing binary at {}", built.display());
+            let dst = base_target_dir
+                .join("debug")
+                .join("kosmo-server-headless-probed");
+            let tmp = base_target_dir.join("debug").join(format!(
+                "kosmo-server-headless-probed.{}.tmp",
+                std::process::id()
+            ));
+            std::fs::copy(&built, &tmp).expect("copy probed kosmo-server-headless binary");
+            std::fs::rename(&tmp, &dst).expect("rename probed kosmo-server-headless binary");
+            assert!(dst.is_file(), "missing binary at {}", dst.display());
+            dst
         })
         .as_path()
 }
@@ -249,6 +304,7 @@ impl ServerProcess {
             trusted_bar_height,
             shell_ping_interval_ns,
             false,
+            false,
         )
     }
 
@@ -265,6 +321,25 @@ impl ServerProcess {
             epoch,
             trusted_bar_height,
             shell_ping_interval_ns,
+            true,
+            false,
+        )
+    }
+
+    pub fn spawn_probed_v2_with_trusted_bar(
+        width: u32,
+        height: u32,
+        epoch: u64,
+        trusted_bar_height: u32,
+        shell_ping_interval_ns: u64,
+    ) -> Self {
+        Self::spawn_inner(
+            width,
+            height,
+            epoch,
+            trusted_bar_height,
+            shell_ping_interval_ns,
+            true,
             true,
         )
     }
@@ -288,6 +363,7 @@ impl ServerProcess {
             trusted_bar_height,
             shell_ping_interval_ns,
             true,
+            false,
         );
     }
 
@@ -298,6 +374,7 @@ impl ServerProcess {
         trusted_bar_height: u32,
         shell_ping_interval_ns: u64,
         v2: bool,
+        probed: bool,
     ) -> Self {
         let seq = SOCKET_SEQ.fetch_add(1, Ordering::Relaxed);
         let pid = std::process::id();
@@ -327,10 +404,15 @@ impl ServerProcess {
             trusted_bar_height,
             shell_ping_interval_ns,
             v2,
+            probed,
         );
         server
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "spawns headless server test fixture with explicit parameters"
+    )]
     fn start_child_and_connect_ctrl(
         &mut self,
         width: u32,
@@ -339,12 +421,17 @@ impl ServerProcess {
         trusted_bar_height: u32,
         shell_ping_interval_ns: u64,
         v2: bool,
+        probed: bool,
     ) {
         let _ = remove_file(&self.sock_path);
         let _ = remove_file(&self.shell_path);
         let _ = remove_file(&self.ctrl_path);
 
-        let bin = headless_server_bin();
+        let bin = if probed {
+            probed_headless_server_bin()
+        } else {
+            headless_server_bin()
+        };
         let mut cmd = Command::new(bin);
         cmd.args([
             "--socket",
@@ -430,6 +517,32 @@ impl ServerProcess {
         let req_delta = u64::from_le_bytes(rep[1..9].try_into().unwrap());
         let evt_delta = u64::from_le_bytes(rep[9..17].try_into().unwrap());
         (req_delta, evt_delta)
+    }
+
+    pub fn get_probes(&mut self) -> Vec<String> {
+        self.ctrl_mut()
+            .write_all(&[CMD_GET_PROBES])
+            .expect("write CMD_GET_PROBES");
+        let mut hdr = [0_u8; 5];
+        self.ctrl_mut()
+            .read_exact(&mut hdr)
+            .expect("read CMD_GET_PROBES header");
+        assert_eq!(hdr[0], 0);
+        let count = u32::from_le_bytes([hdr[1], hdr[2], hdr[3], hdr[4]]) as usize;
+        let mut entries = Vec::with_capacity(count);
+        for _ in 0..count {
+            let mut len_bytes = [0_u8; 4];
+            self.ctrl_mut()
+                .read_exact(&mut len_bytes)
+                .expect("read probe length");
+            let len = u32::from_le_bytes(len_bytes) as usize;
+            let mut buf = vec![0_u8; len];
+            self.ctrl_mut()
+                .read_exact(&mut buf)
+                .expect("read probe name");
+            entries.push(String::from_utf8(buf).expect("probe name is UTF-8"));
+        }
+        entries
     }
 
     pub fn advance_time(&mut self, target_ns: u64) {
@@ -738,6 +851,8 @@ pub struct CalcClient {
     pub clock_ns: Arc<AtomicU64>,
     pub cancel_signal: Arc<AtomicUsize>,
     pub record_lines: Vec<String>,
+    keys_received: u64,
+    last_main_a11y: Option<TreeUpdate>,
     applied_reports: usize,
     sync_mode: Arc<AtomicBool>,
 }
@@ -809,6 +924,8 @@ impl CalcClient {
             clock_ns,
             cancel_signal,
             record_lines: Vec::new(),
+            keys_received: 0,
+            last_main_a11y: None,
             applied_reports: 0,
             sync_mode,
         }
@@ -901,6 +1018,8 @@ impl CalcClient {
             clock_ns,
             cancel_signal,
             record_lines: Vec::new(),
+            keys_received: 0,
+            last_main_a11y: None,
             applied_reports: 0,
             sync_mode,
         }
@@ -919,6 +1038,19 @@ impl CalcClient {
             "reconnect round must deliver SurfaceLost for {old_surface:?}, got {:?}",
             end.lost_surfaces
         );
+        let delivered_keys = end
+            .output
+            .record
+            .lines()
+            .iter()
+            .filter(|line| line.starts_with("key "))
+            .count() as u64;
+        self.keys_received = self.keys_received.saturating_add(delivered_keys);
+        for (surf, upd) in &end.output.accessibility {
+            if *surf == self.surface {
+                self.last_main_a11y = Some(upd.clone());
+            }
+        }
         self.record_lines
             .extend(end.output.record.lines().iter().cloned());
         // Reconnected session starts with 0 client SHM buffers (old session was
@@ -961,6 +1093,10 @@ impl CalcClient {
         self.aux.set_popup_size(width, height);
     }
 
+    pub fn set_palette_size(&mut self, width: u32, height: u32) {
+        self.aux.set_palette_size(width, height);
+    }
+
     pub fn set_dialog_size(&mut self, width: u32, height: u32) {
         self.aux.set_dialog_size(width, height);
     }
@@ -969,8 +1105,95 @@ impl CalcClient {
         self.aux.popup_surface()
     }
 
+    pub const fn palette_surface(&self) -> Option<SurfaceId> {
+        self.aux.palette_surface()
+    }
+
     pub const fn dialog_surface(&self) -> Option<SurfaceId> {
         self.aux.dialog_surface()
+    }
+
+    /// Total keyboard events received by this calculator client across all rounds.
+    pub const fn keys_received(&self) -> u64 {
+        self.keys_received
+    }
+
+    /// AccessKit role of the currently focused node on this calculator's main surface, if any.
+    pub fn main_focused_a11y_role(&self) -> Option<Role> {
+        let upd = self.last_main_a11y.as_ref()?;
+        let focus_id = upd.focus;
+        upd.nodes
+            .iter()
+            .find(|(id, _)| *id == focus_id)
+            .map(|(_, node)| node.role())
+    }
+
+    /// Configured logical `(width, height)` of this calculator's main surface, if known.
+    pub fn main_surface_size(&self) -> Option<(u32, u32)> {
+        self.shell
+            .size(self.surface)
+            .map(|sz| (sz.width(), sz.height()))
+    }
+
+    /// Returns `Some(diagnostic)` if any laid-out box on `surface` reports axis
+    /// overflow or extends past its non-scroll parent or the configured surface bounds.
+    pub fn layout_overflow_detail(&self, surface: SurfaceId) -> Option<String> {
+        let tree = self
+            .shell
+            .runtime()
+            .layout(surface)
+            .expect("surface must have a computed layout before overflow check");
+        let size = self
+            .shell
+            .size(surface)
+            .expect("surface must have a configured size before overflow check");
+        kosmo_shell::layout_overflow_detail(tree, size.width(), size.height())
+    }
+
+    /// Returns `true` if any laid-out box on `surface` reports axis overflow or
+    /// extends past its non-scroll parent or the configured surface bounds.
+    pub fn layout_has_overflow(&self, surface: SurfaceId) -> bool {
+        self.layout_overflow_detail(surface).is_some()
+    }
+
+    /// Directly sends a `CreatePopup` request over this calculator's display
+    /// server socket anchored to its main surface, returning the raw
+    /// [`PlatformError`] when rejected by server window policy.
+    pub fn try_create_popup_on_socket(
+        &mut self,
+        anchor: DamageRect,
+        size: PixelSize,
+    ) -> Result<SurfaceId, PlatformError> {
+        self.sync_mode.store(true, Ordering::Release);
+        let res = self.backend.create_surface(SurfaceRequest {
+            role: SurfaceRole::Popup {
+                parent: self.surface,
+                anchor,
+            },
+            size,
+            format: PixelFormat::Rgba8Premul,
+        });
+        self.sync_mode.store(false, Ordering::Release);
+        res
+    }
+
+    /// Directly sends a `CreateDialog` (`modal = true`) request over this
+    /// calculator's display server socket parented to its main surface.
+    pub fn create_task_modal_dialog_on_socket(
+        &mut self,
+        size: PixelSize,
+    ) -> Result<SurfaceId, PlatformError> {
+        self.sync_mode.store(true, Ordering::Release);
+        let res = self.backend.create_surface(SurfaceRequest {
+            role: SurfaceRole::Dialog {
+                parent: Some(self.surface),
+                modal: true,
+            },
+            size,
+            format: PixelFormat::Rgba8Premul,
+        });
+        self.sync_mode.store(false, Ordering::Release);
+        res
     }
 
     pub fn step_round(&mut self) -> bool {
@@ -994,6 +1217,19 @@ impl CalcClient {
         );
         self.sync_mode.store(false, Ordering::Release);
 
+        let delivered_keys = end
+            .output
+            .record
+            .lines()
+            .iter()
+            .filter(|line| line.starts_with("key "))
+            .count() as u64;
+        self.keys_received = self.keys_received.saturating_add(delivered_keys);
+        for (surf, upd) in &end.output.accessibility {
+            if *surf == self.surface {
+                self.last_main_a11y = Some(upd.clone());
+            }
+        }
         self.record_lines
             .extend(end.output.record.lines().iter().cloned());
         let msgs_after = self.messages_sent();

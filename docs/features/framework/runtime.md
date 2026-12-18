@@ -1567,3 +1567,22 @@ wall clock.
     with zero orphan files. Tests: `framework/ui/tests/menu_model.rs`,
     `framework/ui/tests/key_map.rs`, `framework/ui/src/surfaces.rs`, and
     `framework/ui/src/round.rs`.
+33. Single-line `TextModel<B, G>` (generic over `TextBuffer` and
+    `GraphemeSegmenter`, grapheme-aligned UTF-8 byte offsets, single-line
+    filter dropping `U+000A`/`U+000B`/`U+000C`/`U+000D`/`U+0085`/`U+2028`/
+    `U+2029` while keeping `U+0009`, and time-grouped local undo/redo via
+    `UndoStack`), `CommandPaletteModel` / `OpenPalette` / `PaletteMatch` /
+    `PaletteNavOutcome` / `score_command` (case-folded subsequence filtering,
+    `(query, label)`-only scoring with `CommandId` tie-breaking, and
+    `MenuTarget`-checked execution with `kosmo-ui::palette_execute`),
+    `OPEN_COMMAND_PALETTE` (`Ctrl+P` Host / `Alt+P` Device),
+    `PALETTE_NAV_BINDINGS`, `TOGGLE_HIGH_CONTRAST` / `CYCLE_FONT_TIER` with
+    `App::appearance` driving `Tokens::for_appearance`
+    (`kosmo-ui::appearance_switch`), `Context::request_frame` forwarding
+    `TimerTable` caret-blink ticks (`kosmo-ui::timer_fire`) into `FrameClock`
+    one-shot pulses with zero idle frames after `FocusOut`, `Catalog::format`
+    (`kosmo-ui::l10n_format`), and synthetic AccessKit `Role::TextRun`
+    emission (`TextRunA11y`) pass deterministically across fixed-seed random
+    edit sequences and property checks. Tests:
+    `framework/ui/tests/text_model.rs`, `framework/ui/tests/palette_model.rs`,
+    and `framework/ui/tests/frame_clock.rs`.

@@ -326,6 +326,12 @@ impl ViewRecord {
         matches!(self.kind, ServerViewKind::Shell(_))
     }
 
+    const fn is_policy_shell_overlay(self) -> bool {
+        self.version >= 2
+            && self.is_shell_owned
+            && matches!(self.kind, ServerViewKind::Shell(ShellSurfaceRole::Overlay))
+    }
+
     const fn is_popup(self) -> bool {
         matches!(self.kind, ServerViewKind::Popup { .. })
     }
@@ -2136,8 +2142,13 @@ impl<P: WindowPolicy> ServerCore<P> {
             return outcome;
         };
 
-        let (effective_view, effective_owner, effective_is_shell, extra_decisions) =
-            self.resolve_policy_focus_target(granted_view, target_owner, target_is_shell);
+        let (
+            effective_view,
+            effective_owner,
+            effective_is_shell,
+            policy_tracks_shell_focus,
+            extra_decisions,
+        ) = self.resolve_policy_focus_target(granted_view, target_owner, target_is_shell);
         let focus_view = kosmo_focus::ViewKey::new(effective_view);
         if self.focus.holder() != Some(focus_view) {
             let prev_holder = self.focus.holder();
@@ -2148,7 +2159,7 @@ impl<P: WindowPolicy> ServerCore<P> {
                 generation: self.focus.generation(),
             }) {
                 kosmo_focus::Outcome::Accepted(outputs) => {
-                    if effective_is_shell {
+                    if effective_is_shell && !policy_tracks_shell_focus {
                         if let Some(prev) = prev_holder
                             && self
                                 .eligible_focus_view_info(prev.get())
@@ -2215,12 +2226,24 @@ impl<P: WindowPolicy> ServerCore<P> {
             .max()
     }
 
+    fn is_policy_shell_overlay_view(&self, view_key: u64) -> bool {
+        let Some(&(owner_sess, view_obj, _)) = self.view_to_session.get(&view_key) else {
+            return false;
+        };
+        self.sessions
+            .get(&owner_sess)
+            .filter(|s| !s.closed && s.role.shell)
+            .and_then(|s| s.views.get(&view_obj))
+            .copied()
+            .is_some_and(ViewRecord::is_policy_shell_overlay)
+    }
+
     fn resolve_policy_focus_target(
         &mut self,
         requested_view: u64,
         owner_sess: ServerSessionId,
         is_shell: bool,
-    ) -> (u64, ServerSessionId, bool, Vec<PolicyDecision>) {
+    ) -> (u64, ServerSessionId, bool, bool, Vec<PolicyDecision>) {
         let mut decisions = Vec::new();
         self.policy.handle(
             PolicyEvent::FocusTransferred {
@@ -2229,11 +2252,30 @@ impl<P: WindowPolicy> ServerCore<P> {
             &mut decisions,
         );
         if is_shell {
-            let dismiss_only: Vec<PolicyDecision> = decisions
+            let is_overlay = self.is_policy_shell_overlay_view(requested_view);
+            let policy_tracks_shell_focus = is_overlay
+                && decisions.iter().any(|d| {
+                    matches!(
+                        d,
+                        PolicyDecision::SetFocus { view: Some(v) } if v.0 == requested_view
+                    )
+                });
+            let shell_decisions: Vec<PolicyDecision> = decisions
                 .into_iter()
-                .filter(|d| matches!(d, PolicyDecision::Dismiss { .. }))
+                .filter(|d| {
+                    matches!(
+                        d,
+                        PolicyDecision::Dismiss { .. } | PolicyDecision::Raise { .. }
+                    ) || (!is_overlay && matches!(d, PolicyDecision::SetForeground { .. }))
+                })
                 .collect();
-            return (requested_view, owner_sess, true, dismiss_only);
+            return (
+                requested_view,
+                owner_sess,
+                true,
+                policy_tracks_shell_focus,
+                shell_decisions,
+            );
         }
         let mut effective_view = requested_view;
         let mut effective_owner = owner_sess;
@@ -2268,6 +2310,7 @@ impl<P: WindowPolicy> ServerCore<P> {
             effective_view,
             effective_owner,
             effective_is_shell,
+            false,
             non_focus_override,
         )
     }
@@ -2286,9 +2329,14 @@ impl<P: WindowPolicy> ServerCore<P> {
         if expected_generation != self.focus.generation() {
             return Err(kosmo_focus::Rejection::GenerationNotCurrent);
         }
-        let (effective_view, effective_owner, effective_is_shell, extra_decisions) =
-            self.resolve_policy_focus_target(view_id, owner_sess, is_shell);
-        if effective_is_shell && !extra_decisions.is_empty() {
+        let (
+            effective_view,
+            effective_owner,
+            effective_is_shell,
+            policy_tracks_shell_focus,
+            extra_decisions,
+        ) = self.resolve_policy_focus_target(view_id, owner_sess, is_shell);
+        if effective_is_shell && !policy_tracks_shell_focus && !extra_decisions.is_empty() {
             self.apply_policy_decisions(&extra_decisions);
         }
         let focus_view = kosmo_focus::ViewKey::new(effective_view);
@@ -2298,7 +2346,7 @@ impl<P: WindowPolicy> ServerCore<P> {
             generation: expected_generation,
         }) {
             kosmo_focus::Outcome::Accepted(outputs) => {
-                if effective_is_shell {
+                if effective_is_shell && !policy_tracks_shell_focus {
                     if let Some(prev) = prev_holder
                         && self
                             .eligible_focus_view_info(prev.get())
@@ -2313,9 +2361,10 @@ impl<P: WindowPolicy> ServerCore<P> {
                 self.maybe_emit_active_view_changed(prev_holder);
                 if !effective_is_shell {
                     self.set_foreground_if_app(effective_owner);
-                    if !extra_decisions.is_empty() {
-                        self.apply_policy_decisions(&extra_decisions);
-                    }
+                }
+                if (!effective_is_shell || policy_tracks_shell_focus) && !extra_decisions.is_empty()
+                {
+                    self.apply_policy_decisions(&extra_decisions);
                 }
                 Ok(())
             }
@@ -4707,7 +4756,8 @@ impl<P: WindowPolicy> ServerCore<P> {
         let prev_output = self
             .scene
             .view(scene_view)
-            .and_then(|v| v.placement.map(|p| p.output));
+            .and_then(|v| v.placement)
+            .map(|p| p.output);
         let rect = Rect::new(x, y, width, height);
         #[cfg(feature = "call-probes")]
         crate::probe!("kosmo-scene::step");
@@ -4771,8 +4821,35 @@ impl<P: WindowPolicy> ServerCore<P> {
                     None,
                 );
                 if scene_layer == Layer::Background {
-                    self.dismiss_descendant_popups_with_policy(session, rec.view_key);
-                    self.drop_focus_from_shell_view(rec.view_key);
+                    self.drop_shell_view_focus_and_popups(session, rec.view_key);
+                } else if matches!(rec.kind, ServerViewKind::Shell(ShellSurfaceRole::StatusBar))
+                    && scene_layer == Layer::Shell
+                    && output == OutputKey::new(0)
+                    && x == 0
+                    && y == self
+                        .scene
+                        .reserved_area(output)
+                        .map_or(0, |r| r.y.saturating_add(r.height))
+                        .min(out_size.height)
+                    && width == out_size.width
+                {
+                    let mut decisions = Vec::new();
+                    self.policy.handle(
+                        PolicyEvent::ShellStatusBarHeightChanged { height },
+                        &mut decisions,
+                    );
+                    let layout_decisions: Vec<PolicyDecision> = decisions
+                        .into_iter()
+                        .filter(|d| {
+                            matches!(
+                                d,
+                                PolicyDecision::Place { .. } | PolicyDecision::Raise { .. }
+                            )
+                        })
+                        .collect();
+                    if !layout_decisions.is_empty() {
+                        self.apply_policy_decisions(&layout_decisions);
+                    }
                 }
                 let reply = Event::Reply {
                     status: ReplyStatus::Ok,
@@ -4853,8 +4930,7 @@ impl<P: WindowPolicy> ServerCore<P> {
                     self.scene_dirty_outputs.insert(out);
                 }
                 if !visible {
-                    self.dismiss_descendant_popups_with_policy(session, rec.view_key);
-                    self.drop_focus_from_shell_view(rec.view_key);
+                    self.drop_shell_view_focus_and_popups(session, rec.view_key);
                 }
                 let reply = Event::Reply {
                     status: ReplyStatus::Ok,
@@ -4950,8 +5026,7 @@ impl<P: WindowPolicy> ServerCore<P> {
                 ..
             } => {
                 if scene_layer == Layer::Background {
-                    self.dismiss_descendant_popups_with_policy(session, rec.view_key);
-                    self.drop_focus_from_shell_view(rec.view_key);
+                    self.drop_shell_view_focus_and_popups(session, rec.view_key);
                 }
                 let reply = Event::Reply {
                     status: ReplyStatus::Ok,
@@ -5019,21 +5094,35 @@ impl<P: WindowPolicy> ServerCore<P> {
         }
     }
 
-    fn drop_focus_from_shell_view(&mut self, view_key: u64) {
+    fn drop_shell_view_focus_and_popups(&mut self, session: ServerSessionId, view_key: u64) {
         let focus_view = kosmo_focus::ViewKey::new(view_key);
-        if self.focus.holder() != Some(focus_view) {
+        let holder_before = self.focus.holder();
+        let victims = self.dismiss_descendant_popups(session, view_key);
+        let was_holder = holder_before == Some(focus_view)
+            || holder_before.is_some_and(|h| victims.contains(&h.get()));
+
+        if !was_holder {
+            if !victims.is_empty() {
+                self.cascade_dismissed_popups
+                    .extend(victims.iter().copied());
+                let mut decisions = Vec::new();
+                for vk in victims {
+                    self.policy.handle(
+                        PolicyEvent::ViewDestroyed {
+                            session: PolicySessionId(session.0),
+                            view: PolicyViewId(vk),
+                        },
+                        &mut decisions,
+                    );
+                }
+                self.apply_policy_decisions(&decisions);
+                self.cascade_dismissed_popups.clear();
+            }
             return;
         }
-        let prev_holder = self.focus.holder();
-        #[cfg(feature = "call-probes")]
-        crate::probe!("kosmo-focus::step");
-        if let kosmo_focus::Outcome::Accepted(outputs) = self
-            .focus
-            .step(kosmo_focus::Input::FocusDecision { view: None })
-        {
-            self.dispatch_focus_outputs(&outputs);
-            self.maybe_emit_active_view_changed(prev_holder);
-        }
+
+        self.cascade_dismissed_popups
+            .extend(victims.iter().copied());
         let mut decisions = Vec::new();
         self.policy.handle(
             PolicyEvent::FocusHolderLost {
@@ -5041,8 +5130,42 @@ impl<P: WindowPolicy> ServerCore<P> {
             },
             &mut decisions,
         );
+        for vk in victims {
+            let already_dismissed = decisions
+                .iter()
+                .any(|d| matches!(*d, PolicyDecision::Dismiss { view } if view.0 == vk));
+            if !already_dismissed {
+                self.policy.handle(
+                    PolicyEvent::ViewDestroyed {
+                        session: PolicySessionId(session.0),
+                        view: PolicyViewId(vk),
+                    },
+                    &mut decisions,
+                );
+            }
+        }
+        let policy_set_focus = decisions
+            .iter()
+            .any(|d| matches!(d, PolicyDecision::SetFocus { .. }));
         self.apply_policy_decisions(&decisions);
-        self.restore_fallback_focus_after_shell(view_key);
+        self.cascade_dismissed_popups.clear();
+        if self.focus.holder() == Some(focus_view) {
+            let prev_holder = self.focus.holder();
+            #[cfg(feature = "call-probes")]
+            crate::probe!("kosmo-focus::step");
+            if let kosmo_focus::Outcome::Accepted(outputs) = self
+                .focus
+                .step(kosmo_focus::Input::FocusDecision { view: None })
+            {
+                self.dispatch_focus_outputs(&outputs);
+                self.maybe_emit_active_view_changed(prev_holder);
+            }
+        }
+        // Preserve an explicit policy `SetFocus { view: None }` when no fallback
+        // view should be restored after the shell view loses focus.
+        if !policy_set_focus {
+            self.restore_fallback_focus_after_shell(view_key);
+        }
     }
 
     fn handle_focus_view(
@@ -5093,9 +5216,14 @@ impl<P: WindowPolicy> ServerCore<P> {
                     },
                 ..
             } => {
-                let (effective_view, effective_owner, effective_is_shell, extra_decisions) =
-                    self.resolve_policy_focus_target(view_id, owner_sess, target_is_shell);
-                if effective_is_shell && !extra_decisions.is_empty() {
+                let (
+                    effective_view,
+                    effective_owner,
+                    effective_is_shell,
+                    policy_tracks_shell_focus,
+                    extra_decisions,
+                ) = self.resolve_policy_focus_target(view_id, owner_sess, target_is_shell);
+                if effective_is_shell && !policy_tracks_shell_focus && !extra_decisions.is_empty() {
                     self.apply_policy_decisions(&extra_decisions);
                 }
                 let focus_view = kosmo_focus::ViewKey::new(effective_view);
@@ -5109,7 +5237,7 @@ impl<P: WindowPolicy> ServerCore<P> {
                             generation: self.focus.generation(),
                         })
                     {
-                        if effective_is_shell {
+                        if effective_is_shell && !policy_tracks_shell_focus {
                             if let Some(prev) = prev_holder
                                 && self
                                     .eligible_focus_view_info(prev.get())
@@ -5126,9 +5254,10 @@ impl<P: WindowPolicy> ServerCore<P> {
                 }
                 if !effective_is_shell {
                     self.set_foreground_if_app(effective_owner);
-                    if !extra_decisions.is_empty() {
-                        self.apply_policy_decisions(&extra_decisions);
-                    }
+                }
+                if (!effective_is_shell || policy_tracks_shell_focus) && !extra_decisions.is_empty()
+                {
+                    self.apply_policy_decisions(&extra_decisions);
                 }
 
                 let reply = Event::Reply {
@@ -5903,31 +6032,6 @@ impl<P: WindowPolicy> ServerCore<P> {
         dismissed_keys
     }
 
-    fn dismiss_descendant_popups_with_policy(
-        &mut self,
-        session: ServerSessionId,
-        root_view_key: u64,
-    ) {
-        let victims = self.dismiss_descendant_popups(session, root_view_key);
-        if victims.is_empty() {
-            return;
-        }
-        self.cascade_dismissed_popups
-            .extend(victims.iter().copied());
-        let mut decisions = Vec::new();
-        for vk in victims {
-            self.policy.handle(
-                PolicyEvent::ViewDestroyed {
-                    session: PolicySessionId(session.0),
-                    view: PolicyViewId(vk),
-                },
-                &mut decisions,
-            );
-        }
-        self.apply_policy_decisions(&decisions);
-        self.cascade_dismissed_popups.clear();
-    }
-
     fn dismiss_popup_view(&mut self, view_key: u64) -> bool {
         let Some(&(owner_sess, view_obj, _)) = self.view_to_session.get(&view_key) else {
             return self.cascade_dismissed_popups.remove(&view_key);
@@ -6079,8 +6183,13 @@ impl<P: WindowPolicy> ServerCore<P> {
                 &mut decisions,
             );
         }
+        let policy_set_focus = decisions
+            .iter()
+            .any(|d| matches!(d, PolicyDecision::SetFocus { .. }));
         self.apply_policy_decisions(&decisions);
-        if was_holder && was_shell_view {
+        // Preserve an explicit policy `SetFocus { view: None }` when no fallback
+        // view should be restored after a focused shell view is destroyed.
+        if was_holder && was_shell_view && !policy_set_focus {
             self.restore_fallback_focus_after_shell(view_key);
         }
         self.cascade_dismissed_popups.clear();
@@ -6361,6 +6470,14 @@ impl<P: WindowPolicy> ServerCore<P> {
                         .step(kosmo_focus::Input::FocusDecision { view: fk })
                     {
                         kosmo_focus::Outcome::Accepted(outputs) => {
+                            if view.is_none_or(|v| {
+                                self.is_policy_shell_overlay_view(v.0)
+                                    || self
+                                        .eligible_focus_view_info(v.0)
+                                        .is_some_and(|(_, is_sh)| !is_sh)
+                            }) {
+                                self.pre_shell_focus = None;
+                            }
                             self.dispatch_focus_outputs(&outputs);
                             self.maybe_emit_active_view_changed(prev_holder);
                         }
@@ -7772,9 +7889,15 @@ impl<P: WindowPolicy> ServerCore<P> {
             self.policy
                 .handle(PolicyEvent::FocusHolderLost { previous }, &mut decisions);
         }
+        let policy_set_focus = decisions
+            .iter()
+            .any(|d| matches!(d, PolicyDecision::SetFocus { .. }));
         self.apply_policy_decisions(&decisions);
+        // Preserve an explicit policy `SetFocus { view: None }` when no fallback
+        // view should be restored after a shell session closes.
         if let Some(previous) = lost_holder
             && shell_view_keys.contains(&previous.0)
+            && !policy_set_focus
         {
             self.restore_fallback_focus_after_shell(previous.0);
         }
