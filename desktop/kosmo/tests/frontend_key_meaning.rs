@@ -38,7 +38,8 @@ use kosmo_sdk::kosmo_types::{
 };
 use kosmo_sdk::kosmo_ui::{
     Command, EVALUATE_SELECTION, Event, HOST_KEY_MAP, INSERT_TEXT, Input, JobPort as _,
-    KeyMapProfile, Runtime, Shell, SurfaceError, SurfaceId, SurfaceManager, execute, resolve,
+    KeyMapProfile, OPEN_COMMAND_PALETTE, Runtime, Shell, SurfaceError, SurfaceId, SurfaceManager,
+    execute, resolve,
 };
 use kosmo_shell::ShellState;
 
@@ -671,5 +672,66 @@ fn terminal_run_rejects_extra_trailing_cr_like_v01() {
     assert_eq!(
         String::from_utf8(output).unwrap(),
         "input error: OutsideCharacterSet at position 1\n"
+    );
+}
+
+#[test]
+fn line_mode_terminal_takes_no_palette_action_on_ctrl_p() {
+    // Host key map resolves Ctrl+P to OpenCommandPalette, while line-mode
+    // terminal input emits unmodified character events and never invokes the
+    // command palette.
+    let ctrl_p = KeyEvent {
+        usage: HidUsage::new(0x07, 0x13),
+        meaning: KeyMeaning::Char('p'),
+        mods: ModSet::from_bits(0x01),
+        action: KeyAction::Press,
+        time: MonoTime::from_nanos(1),
+        synthetic: false,
+    };
+    assert_eq!(
+        resolve(&ctrl_p, [HOST_KEY_MAP]).map(|c| c.id),
+        Some(OPEN_COMMAND_PALETTE)
+    );
+
+    // Raw ASCII DLE (0x10, Ctrl+P in a terminal stream) is rejected as outside
+    // the math character set rather than opening a palette.
+    let mut pad = Scratchpad::new();
+    let err = enter_with_keymap(&mut pad, b"\x10").unwrap_err();
+    assert_eq!(err.position, 0);
+    assert_eq!(err.name(), "OutsideCharacterSet");
+
+    let mut layer = job_layer(Box::new(ZeroClock)).unwrap();
+    let session = layer.open_session().unwrap();
+    let (mut term_pad, mut output) = (Scratchpad::new(), Vec::new());
+    let ended = run(
+        &mut &b"\x10\n"[..],
+        &mut output,
+        &mut term_pad,
+        &mut layer,
+        session,
+        None,
+    );
+    assert_eq!(ended, Ended::Done);
+    assert_eq!(
+        String::from_utf8(output).unwrap(),
+        "input error: OutsideCharacterSet at position 0\n"
+    );
+
+    // Plain 'p' enters as InsertText, never OpenCommandPalette.
+    let mut plain_pad = Scratchpad::new();
+    let cmds = enter_with_keymap(&mut plain_pad, b"p").unwrap();
+    assert!(cmds.iter().all(|c| c.id != OPEN_COMMAND_PALETTE));
+    assert_eq!(
+        cmds,
+        vec![
+            Command {
+                id: INSERT_TEXT,
+                text: Some('p'),
+            },
+            Command {
+                id: EVALUATE_SELECTION,
+                text: None,
+            },
+        ]
     );
 }

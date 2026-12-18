@@ -14,11 +14,13 @@ use kosmo_sdk::kosmo_math_model::display::{Content, DisplayItem};
 use kosmo_sdk::kosmo_scratchpad::{Pending, Scratchpad};
 use kosmo_sdk::kosmo_types::{Fx, MonoTime};
 use kosmo_sdk::kosmo_ui::{
-    self, App, Axis, Binding, CANCEL_JOB, Command, CommandId, CommandState, DIALOG_ACTIVATE,
-    DISMISS_OVERLAY, EVALUATE_SELECTION, EffectiveGen, Key, KeyMapProfile, MENU_ACTIVATE,
+    self, App, Appearance, Axis, Binding, CANCEL_JOB, CYCLE_FONT_TIER, Catalog, Command, CommandId,
+    CommandPaletteModel, CommandState, ContrastMode, DIALOG_ACTIVATE, DISMISS_OVERLAY,
+    EVALUATE_SELECTION, EffectiveGen, Key, KeyMapProfile, Locale, MENU_ACTIVATE,
     MENU_CLOSE_SUBMENU, MENU_NEXT, MENU_OPEN_SUBMENU, MENU_PREV, MenuExecError, MenuItem,
-    MenuModel, MenuNavOutcome, MenuTarget, OPEN_CONTEXT_MENU, OpenMenu, Out, REDO, ResultSlot,
-    SCROLL_DOWN, SCROLL_PAGE_DOWN, SCROLL_PAGE_UP, SCROLL_UP, Space, SurfaceId, Tagged, UNDO, View,
+    MenuModel, MenuNavOutcome, MenuTarget, MessageId, OPEN_CONTEXT_MENU, OpenMenu, Out, REDO,
+    ResultSlot, SCROLL_DOWN, SCROLL_PAGE_DOWN, SCROLL_PAGE_UP, SCROLL_UP, Space, SurfaceId,
+    TOGGLE_HIGH_CONTRAST, Tagged, UNDO, View,
 };
 
 use crate::entry::{shown_entries, shown_item};
@@ -115,6 +117,10 @@ pub enum Action {
     ClearLine,
     /// Explicitly select `Operation::Eval` or `Operation::DiffX`.
     SelectOperation(Operation),
+    /// Toggle between standard and high-contrast appearance tokens.
+    ToggleHighContrast,
+    /// Advance the font-size scaling tier by one step.
+    CycleFontTier,
 }
 
 /// Active interactive context menu bound to a popup surface.
@@ -244,6 +250,10 @@ pub struct Calculator<B> {
     dialog_close_request: Option<SurfaceId>,
     /// Outcome label of the most recently completed modal dialog (`"confirmed"` or `"cancelled"`).
     last_dialog_outcome: Option<&'static str>,
+    /// Active in-application appearance (contrast mode and font-size tier).
+    appearance: Appearance,
+    /// Active UI localization locale used for externalized command labels.
+    locale: Locale,
     backend: PhantomData<fn() -> B>,
 }
 
@@ -272,8 +282,42 @@ impl<B: JobBackend> Calculator<B> {
             dialog_open_requested: false,
             dialog_close_request: None,
             last_dialog_outcome: None,
+            appearance: Appearance::STANDARD,
+            locale: Locale::En,
             backend: PhantomData,
         }
+    }
+
+    /// Active appearance (contrast mode and font-size scaling tier).
+    pub const fn appearance(&self) -> Appearance {
+        self.appearance
+    }
+
+    /// Sets the active appearance.
+    pub fn set_appearance(&mut self, appearance: Appearance) {
+        self.appearance = appearance;
+    }
+
+    /// Toggles between standard and high-contrast appearance and returns the new value.
+    pub fn toggle_high_contrast(&mut self) -> Appearance {
+        self.appearance = self.appearance.toggle_high_contrast();
+        self.appearance
+    }
+
+    /// Advances the font-size tier through `FontTier::ALL` and returns the new value.
+    pub fn cycle_font_tier(&mut self) -> Appearance {
+        self.appearance = self.appearance.cycle_font_tier();
+        self.appearance
+    }
+
+    /// Active UI locale used for externalized labels.
+    pub const fn locale(&self) -> Locale {
+        self.locale
+    }
+
+    /// Sets the active UI locale used for externalized labels.
+    pub fn set_locale(&mut self, locale: Locale) {
+        self.locale = locale;
     }
 
     /// Takes any pending request to open the context menu popup surface.
@@ -540,6 +584,18 @@ impl<B: JobBackend> Calculator<B> {
         let running = self.has_running_job();
         let line_non_empty = !self.pad.line().items().is_empty();
         let with_sc = |st: CommandState| st.with_profile_shortcut(profile, BINDINGS);
+        let (toggle_hc_label, cycle_font_label) = match Catalog::builtin(self.locale) {
+            Ok(cat) => (
+                cat.format(MessageId::CmdToggleHighContrast, &[])
+                    .unwrap_or_else(|_| "Toggle High Contrast".to_owned()),
+                cat.format(MessageId::CmdCycleFontTier, &[])
+                    .unwrap_or_else(|_| "Next Font Size".to_owned()),
+            ),
+            Err(_) => (
+                "Toggle High Contrast".to_owned(),
+                "Next Font Size".to_owned(),
+            ),
+        };
         vec![
             with_sc(CommandState::new(EVALUATE_SELECTION, "Evaluate").enabled(self.can_evaluate())),
             with_sc(CommandState::new(CANCEL_JOB, "Cancel").enabled(running)),
@@ -564,7 +620,50 @@ impl<B: JobBackend> Calculator<B> {
             with_sc(CommandState::new(SCROLL_DOWN, "Scroll Down").enabled(true)),
             with_sc(CommandState::new(SCROLL_PAGE_UP, "Page Up").enabled(true)),
             with_sc(CommandState::new(SCROLL_PAGE_DOWN, "Page Down").enabled(true)),
+            with_sc(
+                CommandState::new(TOGGLE_HIGH_CONTRAST, toggle_hc_label)
+                    .enabled(true)
+                    .checked(self.appearance.contrast == ContrastMode::HighContrast),
+            ),
+            with_sc(CommandState::new(CYCLE_FONT_TIER, cycle_font_label).enabled(true)),
         ]
+    }
+
+    /// Returns the command-palette entries of the calculator for `profile`,
+    /// sourced directly from [`Self::command_states`] so palette and menu
+    /// states stay identical.
+    ///
+    /// Includes the calculator's user-invocable semantic commands plus the
+    /// appearance commands, excluding opener/viewport-navigation meta-commands,
+    /// row-bound history actions, and shell commands.
+    pub fn palette_commands(&self, profile: KeyMapProfile) -> Vec<CommandState> {
+        self.command_states(profile)
+            .into_iter()
+            .filter(|st| {
+                matches!(
+                    st.id,
+                    EVALUATE_SELECTION
+                        | CANCEL_JOB
+                        | UNDO
+                        | REDO
+                        | SWITCH_OPERATION
+                        | CLEAR_LINE
+                        | OP_EVAL
+                        | OP_DIFF
+                        | TOGGLE_HIGH_CONTRAST
+                        | CYCLE_FONT_TIER
+                )
+            })
+            .collect()
+    }
+
+    /// Builds the calculator's [`CommandPaletteModel`] for `profile` with the
+    /// localized palette title from the active [`Locale`].
+    pub fn palette_model(&self, profile: KeyMapProfile) -> CommandPaletteModel {
+        let title = Catalog::builtin(self.locale)
+            .and_then(|cat| cat.format(MessageId::PaletteTitle, &[]))
+            .unwrap_or_else(|_| "Command Palette".to_owned());
+        CommandPaletteModel::new(title, self.palette_commands(profile))
     }
 
     /// Builds the primary context [`MenuModel`] directly from
@@ -961,6 +1060,12 @@ impl<B: JobBackend> App for Calculator<B> {
             kosmo_ui::Message::Own(Action::SelectOperation(op)) => {
                 self.operation = op;
             }
+            kosmo_ui::Message::Own(Action::ToggleHighContrast) => {
+                self.dispatch_menu_command(TOGGLE_HIGH_CONTRAST, time, out);
+            }
+            kosmo_ui::Message::Own(Action::CycleFontTier) => {
+                self.dispatch_menu_command(CYCLE_FONT_TIER, time, out);
+            }
             kosmo_ui::Message::Accepted(id) => self.receipt(Ok(id)),
             kosmo_ui::Message::Rejected(rejected) => self.receipt(Err(rejected)),
             kosmo_ui::Message::Report(terminal) => self.deliver(&terminal),
@@ -1061,8 +1166,14 @@ impl<B: JobBackend> App for Calculator<B> {
             CLEAR_LINE => Some(Action::ClearLine),
             OP_EVAL => Some(Action::SelectOperation(Operation::Eval)),
             OP_DIFF => Some(Action::SelectOperation(Operation::DiffX)),
+            TOGGLE_HIGH_CONTRAST => Some(Action::ToggleHighContrast),
+            CYCLE_FONT_TIER => Some(Action::CycleFontTier),
             _ => None,
         }
+    }
+
+    fn appearance(&self) -> Appearance {
+        self.appearance
     }
 }
 
@@ -1111,6 +1222,12 @@ impl<B: JobBackend> Calculator<B> {
             SCROLL_DOWN => self.push_history_scroll_step(ScrollStep::LineDown),
             SCROLL_PAGE_UP => self.push_history_scroll_step(ScrollStep::PageUp),
             SCROLL_PAGE_DOWN => self.push_history_scroll_step(ScrollStep::PageDown),
+            TOGGLE_HIGH_CONTRAST => {
+                self.toggle_high_contrast();
+            }
+            CYCLE_FONT_TIER => {
+                self.cycle_font_tier();
+            }
             _ => {}
         }
     }

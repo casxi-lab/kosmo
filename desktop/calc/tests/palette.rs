@@ -1,0 +1,932 @@
+//! Calculator command palette tests: command-state and shortcut parity across
+//! `command_states`, menus, and palette under Host and Device profiles,
+//! inclusion and exclusion predicates, opener target capture and focus return,
+//! disabled-entry refusal, and appearance command transitions.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration test helpers construct known valid calculator states"
+)]
+
+use kosmo_calc::{
+    BINDINGS, CLEAR_LINE, Calculator, Jobs, OP_DIFF, OP_EVAL, REUSE_INPUT, REUSE_RESULT,
+    SWITCH_OPERATION, headless_backend, main_surface,
+};
+use kosmo_sdk::kosmo_controls::{CommandPalette, State as ControlState, TextEdit, TextInput};
+use kosmo_sdk::kosmo_jobs::controllable::{ControllableBackend, Plan};
+use kosmo_sdk::kosmo_jobs::{
+    EchoedVersions, ErrorClass, JobClock, JobLayer, OutcomeKind, RequestReport,
+};
+use kosmo_sdk::kosmo_platform::SurfacePort as _;
+use kosmo_sdk::kosmo_types::{
+    Epoch, FocusGen, HidUsage, KeyAction, KeyEvent, KeyMeaning, ModSet, MonoTime, NamedKey,
+};
+use kosmo_sdk::kosmo_ui::{
+    App, Appearance, Binding, CANCEL_JOB, CYCLE_FONT_TIER, Catalog, Command, CommandId,
+    CommandState, Context, ContrastMode, Control, DEVICE_KEY_MAP, DISMISS_OVERLAY, DrawContext,
+    EVALUATE_SELECTION, Event, FontTier, HOST_KEY_MAP, Handling, Input, Key, KeyMapProfile, Kind,
+    Locale, MENU_ACTIVATE, MENU_NEXT, MENU_PREV, MenuExecError, MenuItem, MenuModel, MenuTarget,
+    Message, MessageId, Node, OPEN_COMMAND_PALETTE, OPEN_CONTEXT_MENU, OpenPalette, Out,
+    PaletteNavOutcome, Phase, REDO, Runtime, SCROLL_DOWN, SCROLL_PAGE_DOWN, SCROLL_PAGE_UP,
+    SCROLL_UP, Shell, Stamp, SurfaceId, TOGGLE_HIGH_CONTRAST, TextModel, TextRunA11y, TimerLabel,
+    UNDO, View, check_table, execute, shortcut_for_profile,
+};
+
+struct ZeroClock;
+impl JobClock for ZeroClock {
+    fn now(&mut self) -> u64 {
+        0
+    }
+    fn fork(&self) -> Box<dyn JobClock> {
+        Box::new(ZeroClock)
+    }
+}
+
+fn make_calc(
+    plans: Vec<(usize, Plan)>,
+) -> (
+    Calculator<ControllableBackend>,
+    Jobs<ControllableBackend>,
+    Runtime<Calculator<ControllableBackend>>,
+) {
+    let mut backend = ControllableBackend::new();
+    for (i, plan) in plans {
+        backend.plan(i, plan);
+    }
+    let jobs = Jobs::new(JobLayer::new(backend, Box::new(ZeroClock))).unwrap();
+    let mut calc = Calculator::new(jobs.session());
+    let mut rt = Runtime::new();
+    let surface = SurfaceId::new(1);
+    let stamp = Stamp::new(Epoch::new(1), FocusGen::new(1));
+    let mut init = Input::new(MonoTime::ZERO);
+    init.events.push(Event::FocusIn { surface, stamp });
+    rt.round(&mut calc, init).finish(&calc);
+    (calc, jobs, rt)
+}
+
+fn key_ev(usage: u16, meaning: KeyMeaning, mods: ModSet, t: u64) -> Event {
+    Event::Key {
+        surface: SurfaceId::new(1),
+        stamp: Stamp::new(Epoch::new(1), FocusGen::new(1)),
+        event: KeyEvent {
+            usage: HidUsage::new(0x07, usage),
+            meaning,
+            mods,
+            action: KeyAction::Press,
+            time: MonoTime::from_nanos(t),
+            synthetic: false,
+        },
+    }
+}
+
+fn collect_menu_actions(model: &MenuModel) -> Vec<CommandState> {
+    fn visit(items: &[MenuItem], out: &mut Vec<CommandState>) {
+        for item in items {
+            match item {
+                MenuItem::Action(st) => out.push(st.clone()),
+                MenuItem::Submenu { items, .. } => visit(items, out),
+                MenuItem::Separator => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    visit(model.items(), &mut out);
+    out
+}
+
+fn assert_palette_consistent_with_states_and_menus(
+    calc: &Calculator<ControllableBackend>,
+    profile: KeyMapProfile,
+) {
+    let states = calc.command_states(profile);
+    let palette_cmds = calc.palette_commands(profile);
+    let palette_model = calc.palette_model(profile);
+
+    // Every palette entry matches the owning command_states entry and
+    // shortcut_for_profile (app BINDINGS searched before profile key map).
+    assert_eq!(palette_cmds.len(), 10);
+    assert_eq!(palette_model.commands().len(), 10);
+    for st in palette_model.commands() {
+        let from_table = states
+            .iter()
+            .find(|c| c.id == st.id)
+            .expect("palette entry must come from command_states");
+        assert_eq!(st, from_table);
+        assert_eq!(
+            st.shortcut,
+            shortcut_for_profile(st.id, profile, BINDINGS),
+            "shortcut mismatch for {} under {profile:?}",
+            st.id
+        );
+    }
+
+    // Every menu action shared with the palette has identical CommandState, and
+    // appearance commands are never added to existing menus.
+    for menu in [
+        calc.menu_model(profile),
+        calc.popup_menu_model(profile),
+        calc.edit_menu_model(profile),
+        calc.operation_menu_model(profile),
+    ] {
+        for action in collect_menu_actions(&menu) {
+            assert_ne!(action.id, TOGGLE_HIGH_CONTRAST);
+            assert_ne!(action.id, CYCLE_FONT_TIER);
+            if let Some(pal) = palette_model.commands().iter().find(|c| c.id == action.id) {
+                assert_eq!(pal, &action, "palette/menu drift for {}", action.id);
+            }
+        }
+    }
+}
+
+#[test]
+fn calculator_palette_matches_command_states_menus_and_shortcuts_across_profiles() {
+    // Verify static conflict-free bindings with both Host and Device maps and
+    // confirm calculator bindings never bind any shell command.
+    for map in [HOST_KEY_MAP, DEVICE_KEY_MAP] {
+        let mut combined = BINDINGS.to_vec();
+        combined.extend_from_slice(map);
+        assert_eq!(check_table(&combined), Ok(()));
+    }
+    assert!(BINDINGS.iter().all(|b| b.command.namespace() != "shell"));
+
+    // Idle calculator with "1+2" entered: Evaluate/Undo/SwitchOperation/ClearLine/OpEval/OpDiff
+    // enabled, Cancel/Redo disabled.
+    let (mut calc, _jobs, mut rt) = make_calc(Vec::new());
+    let mut inp = Input::new(MonoTime::from_nanos(10));
+    inp.events.extend([
+        key_ev(0x1e, KeyMeaning::Char('1'), ModSet::EMPTY, 10),
+        key_ev(0x2e, KeyMeaning::Char('+'), ModSet::EMPTY, 11),
+        key_ev(0x1f, KeyMeaning::Char('2'), ModSet::EMPTY, 12),
+    ]);
+    rt.round(&mut calc, inp).finish(&calc);
+
+    let cat = Catalog::builtin(Locale::En).unwrap();
+    let expected_hc_label = cat.format(MessageId::CmdToggleHighContrast, &[]).unwrap();
+    let expected_font_label = cat.format(MessageId::CmdCycleFontTier, &[]).unwrap();
+    assert_eq!(expected_hc_label, "Toggle High Contrast");
+    assert_eq!(expected_font_label, "Next Font Size");
+
+    for profile in [KeyMapProfile::Host, KeyMapProfile::Device] {
+        assert_palette_consistent_with_states_and_menus(&calc, profile);
+        let model = calc.palette_model(profile);
+        let find = |id: CommandId| {
+            model
+                .commands()
+                .iter()
+                .find(|c| c.id == id)
+                .cloned()
+                .unwrap()
+        };
+
+        let eval = find(EVALUATE_SELECTION);
+        assert_eq!(
+            (
+                eval.label.as_str(),
+                eval.enabled,
+                eval.checked,
+                eval.shortcut.as_deref()
+            ),
+            ("Evaluate", true, None, Some("Enter"))
+        );
+
+        let cancel = find(CANCEL_JOB);
+        assert_eq!(
+            (
+                cancel.label.as_str(),
+                cancel.enabled,
+                cancel.checked,
+                cancel.shortcut.as_deref()
+            ),
+            ("Cancel", false, None, Some("Esc"))
+        );
+
+        let undo = find(UNDO);
+        let redo = find(REDO);
+        let (want_undo_sc, want_redo_sc) = match profile {
+            KeyMapProfile::Host => ("Ctrl+Z", "Ctrl+Y"),
+            KeyMapProfile::Device => ("Alt+Z", "Alt+Y"),
+        };
+        assert_eq!(
+            (
+                undo.label.as_str(),
+                undo.enabled,
+                undo.checked,
+                undo.shortcut.as_deref()
+            ),
+            ("Undo", true, None, Some(want_undo_sc))
+        );
+        // Host second binding Ctrl+Shift+Z is never shown for Redo.
+        assert_eq!(
+            (
+                redo.label.as_str(),
+                redo.enabled,
+                redo.checked,
+                redo.shortcut.as_deref()
+            ),
+            ("Redo", false, None, Some(want_redo_sc))
+        );
+        assert_ne!(redo.shortcut.as_deref(), Some("Ctrl+Shift+Z"));
+
+        // Switch Operation shortcut comes from desktop/calc BINDINGS in both profiles.
+        let sw = find(SWITCH_OPERATION);
+        assert_eq!(
+            (
+                sw.label.as_str(),
+                sw.enabled,
+                sw.checked,
+                sw.shortcut.as_deref()
+            ),
+            ("Switch Operation", true, None, Some("Ctrl+D"))
+        );
+
+        let clear = find(CLEAR_LINE);
+        assert_eq!(
+            (
+                clear.label.as_str(),
+                clear.enabled,
+                clear.checked,
+                clear.shortcut
+            ),
+            ("Clear Line", true, None, None)
+        );
+
+        let op_eval = find(OP_EVAL);
+        assert_eq!(
+            (
+                op_eval.label.as_str(),
+                op_eval.enabled,
+                op_eval.checked,
+                op_eval.shortcut
+            ),
+            ("Evaluate", true, Some(true), None)
+        );
+
+        let op_diff = find(OP_DIFF);
+        assert_eq!(
+            (
+                op_diff.label.as_str(),
+                op_diff.enabled,
+                op_diff.checked,
+                op_diff.shortcut
+            ),
+            ("Differentiate x", true, Some(false), None)
+        );
+
+        let hc = find(TOGGLE_HIGH_CONTRAST);
+        assert_eq!(
+            (hc.label.as_str(), hc.enabled, hc.checked, hc.shortcut),
+            ("Toggle High Contrast", true, Some(false), None)
+        );
+
+        let ft = find(CYCLE_FONT_TIER);
+        assert_eq!(
+            (ft.label.as_str(), ft.enabled, ft.checked, ft.shortcut),
+            ("Next Font Size", true, None, None)
+        );
+    }
+
+    // Running job flips Cancel to enabled and edit/operation commands to disabled.
+    let plan = Plan::new().request(RequestReport::new(
+        OutcomeKind::Value,
+        ErrorClass::NoError,
+        Some(b"value\t1\t0\t0\t1\n".to_vec()),
+        EchoedVersions::new(1, 0, 0),
+    ));
+    let (mut running_calc, mut running_jobs, mut running_rt) = make_calc(vec![(0, plan)]);
+    let mut sub = Input::new(MonoTime::from_nanos(10));
+    sub.events.extend([
+        key_ev(0x1e, KeyMeaning::Char('1'), ModSet::EMPTY, 10),
+        key_ev(
+            0x28,
+            KeyMeaning::Named(NamedKey::EXECUTE),
+            ModSet::EMPTY,
+            11,
+        ),
+    ]);
+    let mut round = running_rt.round(&mut running_calc, sub);
+    let receipts = execute(&mut running_jobs, round.take_effects());
+    round.finish(&running_calc);
+    let mut rec = Input::new(MonoTime::from_nanos(20));
+    rec.receipts = receipts;
+    running_rt
+        .round(&mut running_calc, rec)
+        .finish(&running_calc);
+    assert!(running_calc.has_running_job());
+    assert_palette_consistent_with_states_and_menus(&running_calc, KeyMapProfile::Host);
+    assert_palette_consistent_with_states_and_menus(&running_calc, KeyMapProfile::Device);
+}
+
+#[test]
+fn calculator_palette_inclusion_exclusion_tie_break_target_dispatch_and_appearance_commands() {
+    let (mut calc, _jobs, mut rt) = make_calc(Vec::new());
+    let surface = SurfaceId::new(1);
+    let opener = rt.tree().root().unwrap();
+    let (eff_gen, focused) = rt.effective_gen(surface).expect("surface focus tracked");
+    assert!(focused);
+    let target = MenuTarget::new(surface, Some(opener), eff_gen);
+
+    // Empty query lists exact 10 commands in CommandId Ord order and excludes
+    // meta-commands, row-bound history actions, and every shell command.
+    let model = calc.palette_model(KeyMapProfile::Host);
+    let empty_ids: Vec<CommandId> = model.filter("").into_iter().map(|m| m.state.id).collect();
+    let mut expected = vec![
+        EVALUATE_SELECTION,
+        CANCEL_JOB,
+        UNDO,
+        REDO,
+        SWITCH_OPERATION,
+        CLEAR_LINE,
+        OP_EVAL,
+        OP_DIFF,
+        TOGGLE_HIGH_CONTRAST,
+        CYCLE_FONT_TIER,
+    ];
+    expected.sort();
+    assert_eq!(empty_ids, expected);
+    for forbidden in [
+        OPEN_COMMAND_PALETTE,
+        OPEN_CONTEXT_MENU,
+        SCROLL_UP,
+        SCROLL_DOWN,
+        SCROLL_PAGE_UP,
+        SCROLL_PAGE_DOWN,
+        REUSE_INPUT,
+        REUSE_RESULT,
+        CommandId::new("shell", "SwitchApp", false),
+        CommandId::new("shell", "SwitchAppCalc", false),
+        CommandId::new("shell", "SwitchAppNotes", false),
+        CommandId::new("shell", "StopActiveApp", false),
+        CommandId::new("shell", "OpenAboutDialog", false),
+    ] {
+        assert!(!empty_ids.contains(&forbidden), "unexpected {forbidden}");
+    }
+    assert!(empty_ids.iter().all(|id| id.namespace() != "shell"));
+
+    // Query "eval" orders calc.OpEval before kosmo.EvaluateSelection.
+    let eval_matches = model.filter("eval");
+    assert_eq!(eval_matches[0].state.id, OP_EVAL);
+    assert_eq!(eval_matches[1].state.id, EVALUATE_SELECTION);
+    assert_eq!(eval_matches[0].score, eval_matches[1].score);
+
+    // Empty line -> ClearLine is listed but disabled and refuses execution.
+    let mut open_empty = OpenPalette::open(model, target);
+    open_empty.set_query("clear");
+    assert_eq!(open_empty.matches().len(), 1);
+    assert_eq!(open_empty.matches()[0].state.id, CLEAR_LINE);
+    assert!(!open_empty.matches()[0].state.enabled);
+    assert_eq!(
+        open_empty.execute_selected(surface, eff_gen),
+        Err(MenuExecError::Disabled(CLEAR_LINE))
+    );
+    assert!(!open_empty.is_closed());
+    assert_eq!(
+        open_empty.handle_nav(DISMISS_OVERLAY),
+        PaletteNavOutcome::Dismissed(target)
+    );
+    assert!(open_empty.is_closed());
+
+    // Enter "7", open palette from opener, execute Undo -> dispatches once and
+    // returns opener target; line returns to empty.
+    let mut type_7 = Input::new(MonoTime::from_nanos(10));
+    type_7
+        .events
+        .push(key_ev(0x24, KeyMeaning::Char('7'), ModSet::EMPTY, 10));
+    rt.round(&mut calc, type_7).finish(&calc);
+    assert!(!calc.scratchpad().line().items().is_empty());
+
+    let mut open_undo = OpenPalette::open(calc.palette_model(KeyMapProfile::Host), target);
+    open_undo.set_query("undo");
+    assert_eq!(
+        open_undo.handle_nav(MENU_ACTIVATE),
+        PaletteNavOutcome::Activate(0)
+    );
+    let (cmd_id, returned_target) = open_undo.execute_selected(surface, eff_gen).unwrap();
+    assert_eq!(cmd_id, UNDO);
+    assert_eq!(returned_target, target);
+    assert!(open_undo.is_closed());
+    assert!(
+        rt.dispatch_command(
+            &mut calc,
+            &Command {
+                id: cmd_id,
+                text: None,
+            },
+            MonoTime::from_nanos(20),
+        )
+        .is_some()
+    );
+    assert!(
+        calc.scratchpad().line().items().is_empty(),
+        "dispatching UNDO through App::command + App::update must clear '7'"
+    );
+
+    // End-to-end appearance commands through OpenPalette -> App::command ->
+    // App::update -> Shell::run_round repainting with updated Tokens.
+    let mut backend = headless_backend().expect("headless backend");
+    let main_id = backend
+        .create_surface(main_surface().expect("main surface request"))
+        .expect("create main surface");
+    let jobs = Jobs::new(JobLayer::new(
+        ControllableBackend::new(),
+        Box::new(ZeroClock),
+    ))
+    .unwrap();
+    let mut shell = Shell::new(Calculator::new(jobs.session()), jobs);
+
+    // Initial round renders Standard appearance; idle round emits zero frames.
+    let first_end = shell.run_round(&mut backend, None).unwrap();
+    assert_eq!(first_end.output.frames.len(), 1);
+    let std_list = first_end.output.frames[0].1.clone();
+    let idle_end = shell.run_round(&mut backend, None).unwrap();
+    assert!(idle_end.output.frames.is_empty());
+
+    assert_eq!(shell.app().appearance(), Appearance::STANDARD);
+    assert_eq!(
+        <Calculator<ControllableBackend> as App>::appearance(shell.app()),
+        Appearance::STANDARD
+    );
+
+    let main_target = MenuTarget::new(main_id, Some(opener), eff_gen);
+    let mut hc_palette =
+        OpenPalette::open(shell.app().palette_model(KeyMapProfile::Host), main_target);
+    hc_palette.set_query("contrast");
+    let (hc_cmd, _) = hc_palette.execute_selected(main_id, eff_gen).unwrap();
+    assert_eq!(hc_cmd, TOGGLE_HIGH_CONTRAST);
+    assert!(shell.dispatch_command(
+        &Command {
+            id: hc_cmd,
+            text: None,
+        },
+        MonoTime::from_nanos(30),
+    ));
+    assert_eq!(
+        <Calculator<ControllableBackend> as App>::appearance(shell.app()),
+        Appearance::new(ContrastMode::HighContrast, FontTier::Standard)
+    );
+    let hc_entry = shell
+        .app()
+        .palette_model(KeyMapProfile::Host)
+        .commands()
+        .iter()
+        .find(|c| c.id == TOGGLE_HIGH_CONTRAST)
+        .cloned()
+        .unwrap();
+    assert_eq!(hc_entry.checked, Some(true));
+    assert_palette_consistent_with_states_and_menus(shell.app(), KeyMapProfile::Host);
+
+    let hc_end = shell.run_round(&mut backend, None).unwrap();
+    assert_eq!(
+        hc_end.output.frames.len(),
+        1,
+        "HighContrast switch must repaint the calculator surface"
+    );
+    let mut prev_list = hc_end.output.frames[0].1.clone();
+    assert_ne!(prev_list, std_list);
+
+    for (step, expected_tier) in [
+        FontTier::Large,
+        FontTier::ExtraLarge,
+        FontTier::Double,
+        FontTier::Standard,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut tier_palette =
+            OpenPalette::open(shell.app().palette_model(KeyMapProfile::Host), main_target);
+        tier_palette.set_query("font");
+        let (ft_cmd, _) = tier_palette.execute_selected(main_id, eff_gen).unwrap();
+        assert_eq!(ft_cmd, CYCLE_FONT_TIER);
+        assert!(shell.dispatch_command(
+            &Command {
+                id: ft_cmd,
+                text: None,
+            },
+            MonoTime::from_nanos(40 + step as u64),
+        ));
+        assert_eq!(
+            <Calculator<ControllableBackend> as App>::appearance(shell.app()).font_tier,
+            expected_tier
+        );
+        let tier_end = shell.run_round(&mut backend, None).unwrap();
+        assert_eq!(
+            tier_end.output.frames.len(),
+            1,
+            "FontTier switch to {expected_tier:?} must repaint the calculator surface"
+        );
+        let next_list = tier_end.output.frames[0].1.clone();
+        assert_ne!(next_list, prev_list);
+        prev_list = next_list;
+    }
+
+    // End-to-end job-submitting command through Shell::dispatch_command:
+    // executing EVALUATE_SELECTION submits exact 1 job to the execution port,
+    // queues its receipt, pairs cleanly with the pending entry, and completes.
+    let mut job_backend = headless_backend().expect("headless backend");
+    let job_main = job_backend
+        .create_surface(main_surface().expect("main surface request"))
+        .expect("create main surface");
+    let mut ctrl = ControllableBackend::new();
+    ctrl.plan(
+        0,
+        Plan::new().request(RequestReport::new(
+            OutcomeKind::Value,
+            ErrorClass::NoError,
+            Some(b"value\t3\t0\t0\t3\n".to_vec()),
+            EchoedVersions::new(3, 0, 0),
+        )),
+    );
+    let job_port = Jobs::new(JobLayer::new(ctrl, Box::new(ZeroClock))).unwrap();
+    let mut job_calc = Calculator::new(job_port.session());
+    let mut seed_rt = Runtime::new();
+    let mut focus_in = Input::new(MonoTime::ZERO);
+    focus_in.events.push(Event::FocusIn {
+        surface: SurfaceId::new(1),
+        stamp: Stamp::new(Epoch::new(1), FocusGen::new(1)),
+    });
+    seed_rt.round(&mut job_calc, focus_in).finish(&job_calc);
+    let mut seed = Input::new(MonoTime::from_nanos(10));
+    seed.events.extend([
+        key_ev(0x1e, KeyMeaning::Char('1'), ModSet::EMPTY, 10),
+        key_ev(0x2e, KeyMeaning::Char('+'), ModSet::EMPTY, 11),
+        key_ev(0x1f, KeyMeaning::Char('2'), ModSet::EMPTY, 12),
+    ]);
+    seed_rt.round(&mut job_calc, seed).finish(&job_calc);
+    assert_eq!(job_calc.scratchpad().line().items().len(), 3);
+
+    let mut job_shell = Shell::new(job_calc, job_port);
+    job_shell.run_round(&mut job_backend, None).unwrap();
+    let eval_target = MenuTarget::new(job_main, Some(opener), eff_gen);
+    let mut eval_palette = OpenPalette::open(
+        job_shell.app().palette_model(KeyMapProfile::Host),
+        eval_target,
+    );
+    eval_palette.set_query("evaluate");
+    let eval_idx = eval_palette
+        .matches()
+        .iter()
+        .position(|m| m.state.id == EVALUATE_SELECTION)
+        .expect("Evaluate listed");
+    for _ in 0..eval_idx {
+        eval_palette.handle_nav(MENU_NEXT);
+    }
+    let (eval_cmd, _) = eval_palette.execute_selected(job_main, eff_gen).unwrap();
+    assert_eq!(eval_cmd, EVALUATE_SELECTION);
+    assert!(job_shell.dispatch_command(
+        &Command {
+            id: eval_cmd,
+            text: None,
+        },
+        MonoTime::from_nanos(50),
+    ));
+    assert_eq!(job_shell.next_deadline(), Some(MonoTime::from_nanos(50)));
+
+    // Round delivers the queued Accepted receipt and immediate terminal report.
+    let mut saw_accepted = false;
+    let mut saw_value = false;
+    for _ in 0..3 {
+        let end = job_shell.run_round(&mut job_backend, None).unwrap();
+        if end
+            .output
+            .record
+            .lines()
+            .iter()
+            .any(|l| l.contains("receipt accepted"))
+        {
+            saw_accepted = true;
+        }
+        if job_shell
+            .app()
+            .record()
+            .iter()
+            .any(|l| l.contains("=> value (source 3, settings 0): 3"))
+        {
+            saw_value = true;
+        }
+        if saw_accepted && saw_value && !job_shell.app().has_running_job() {
+            break;
+        }
+    }
+    assert!(
+        saw_accepted && saw_value,
+        "Shell::dispatch_command(EVALUATE_SELECTION) must submit exact 1 job, pair receipt, and deliver value 3; saw_accepted={saw_accepted} saw_value={saw_value} record={:?}",
+        job_shell.app().record()
+    );
+    assert!(!job_shell.app().has_running_job());
+    assert_eq!(job_shell.app().scratchpad().history().len(), 1);
+}
+
+#[test]
+fn palette_query_local_undo_does_not_mutate_calculator_scratchpad() {
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    enum HostMsg {
+        QueryEdit(TextEdit),
+        AppCommand(CommandId),
+    }
+
+    #[derive(Clone)]
+    enum HostControl {
+        Palette(CommandPalette),
+        Query(TextInput),
+    }
+
+    impl Control<PaletteHostApp> for HostControl {
+        type State = ControlState;
+
+        fn kind(&self) -> Kind {
+            match self {
+                HostControl::Palette(c) => Control::<PaletteHostApp>::kind(c),
+                HostControl::Query(c) => Control::<PaletteHostApp>::kind(c),
+            }
+        }
+
+        fn bindings(&self) -> &'static [Binding] {
+            match self {
+                HostControl::Palette(c) => Control::<PaletteHostApp>::bindings(c),
+                HostControl::Query(c) => Control::<PaletteHostApp>::bindings(c),
+            }
+        }
+
+        fn accepts_text_input(&self) -> bool {
+            match self {
+                HostControl::Palette(c) => Control::<PaletteHostApp>::accepts_text_input(c),
+                HostControl::Query(c) => Control::<PaletteHostApp>::accepts_text_input(c),
+            }
+        }
+
+        fn handle(
+            &self,
+            phase: Phase,
+            command: &Command,
+            cx: &mut Context<'_, PaletteHostApp, ControlState>,
+        ) -> Handling {
+            match self {
+                HostControl::Palette(c) => Control::<PaletteHostApp>::handle(c, phase, command, cx),
+                HostControl::Query(c) => c.handle_with(phase, command, cx, HostMsg::QueryEdit),
+            }
+        }
+
+        fn receives_focused_notifications(&self) -> bool {
+            match self {
+                HostControl::Palette(c) => {
+                    Control::<PaletteHostApp>::receives_focused_notifications(c)
+                }
+                HostControl::Query(c) => {
+                    Control::<PaletteHostApp>::receives_focused_notifications(c)
+                }
+            }
+        }
+
+        fn focus(&self, holds: bool, cx: &mut Context<'_, PaletteHostApp, ControlState>) {
+            match self {
+                HostControl::Palette(c) => Control::<PaletteHostApp>::focus(c, holds, cx),
+                HostControl::Query(c) => Control::<PaletteHostApp>::focus(c, holds, cx),
+            }
+        }
+
+        fn timer(&self, label: TimerLabel, cx: &mut Context<'_, PaletteHostApp, ControlState>) {
+            match self {
+                HostControl::Palette(c) => Control::<PaletteHostApp>::timer(c, label, cx),
+                HostControl::Query(c) => Control::<PaletteHostApp>::timer(c, label, cx),
+            }
+        }
+
+        fn layout(&self, state: &ControlState) -> Node<'_> {
+            match self {
+                HostControl::Palette(c) => Control::<PaletteHostApp>::layout(c, state),
+                HostControl::Query(c) => Control::<PaletteHostApp>::layout(c, state),
+            }
+        }
+
+        fn isolates_background_commands(&self) -> bool {
+            match self {
+                HostControl::Palette(c) => {
+                    Control::<PaletteHostApp>::isolates_background_commands(c)
+                }
+                HostControl::Query(c) => Control::<PaletteHostApp>::isolates_background_commands(c),
+            }
+        }
+
+        fn accessibility(
+            &self,
+            state: &ControlState,
+            node: &mut kosmo_sdk::kosmo_platform::accesskit::Node,
+        ) {
+            match self {
+                HostControl::Palette(c) => Control::<PaletteHostApp>::accessibility(c, state, node),
+                HostControl::Query(c) => Control::<PaletteHostApp>::accessibility(c, state, node),
+            }
+        }
+
+        fn accessibility_text_run(&self, state: &ControlState) -> Option<TextRunA11y> {
+            match self {
+                HostControl::Palette(c) => {
+                    Control::<PaletteHostApp>::accessibility_text_run(c, state)
+                }
+                HostControl::Query(c) => {
+                    Control::<PaletteHostApp>::accessibility_text_run(c, state)
+                }
+            }
+        }
+
+        fn draw(&self, cx: &mut DrawContext<'_, ControlState>) {
+            match self {
+                HostControl::Palette(c) => Control::<PaletteHostApp>::draw(c, cx),
+                HostControl::Query(c) => Control::<PaletteHostApp>::draw(c, cx),
+            }
+        }
+    }
+
+    struct PaletteHostApp {
+        calc: Calculator<ControllableBackend>,
+        calc_rt: Runtime<Calculator<ControllableBackend>>,
+        query: TextModel,
+        open: OpenPalette,
+        leaked_commands: Vec<CommandId>,
+        nav_commands: Vec<CommandId>,
+    }
+
+    impl App for PaletteHostApp {
+        type Message = HostMsg;
+        type Control = HostControl;
+        type Port = Jobs<ControllableBackend>;
+
+        fn bindings(&self) -> &'static [Binding] {
+            BINDINGS
+        }
+
+        fn command(&self, command: &Command) -> Option<HostMsg> {
+            Some(HostMsg::AppCommand(command.id))
+        }
+
+        fn update(&mut self, message: Message<Self>, out: &mut Out<Self>) {
+            match message {
+                Message::Own(HostMsg::QueryEdit(edit)) => {
+                    let _ = edit.apply(&mut self.query, out.time());
+                    self.open.set_query(self.query.text().as_ref());
+                }
+                Message::Own(HostMsg::AppCommand(id)) => {
+                    if matches!(id, MENU_PREV | MENU_NEXT | MENU_ACTIVATE | DISMISS_OVERLAY) {
+                        self.nav_commands.push(id);
+                    } else {
+                        self.leaked_commands.push(id);
+                        let _ = self.calc_rt.dispatch_command(
+                            &mut self.calc,
+                            &Command { id, text: None },
+                            out.time(),
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        fn view(&self) -> View<HostControl> {
+            let query = View::new(
+                Key::new(0),
+                HostControl::Query(TextInput::from_model("Query", &self.query).focused(true)),
+            )
+            .focused();
+            View::new(
+                Key::new(0),
+                HostControl::Palette(CommandPalette::new("Command Palette")),
+            )
+            .child(query)
+            .region()
+        }
+    }
+
+    for (profile, undo_mod) in [
+        (KeyMapProfile::Host, ModSet::from_bits(0x01)),
+        (KeyMapProfile::Device, ModSet::from_bits(0x04)),
+    ] {
+        let (mut calc, _jobs, mut calc_rt) = make_calc(Vec::new());
+        let mut inp = Input::new(MonoTime::from_nanos(10));
+        inp.events.extend([
+            key_ev(0x1e, KeyMeaning::Char('1'), ModSet::EMPTY, 10),
+            key_ev(0x2e, KeyMeaning::Char('+'), ModSet::EMPTY, 20),
+            key_ev(0x1f, KeyMeaning::Char('2'), ModSet::EMPTY, 30),
+        ]);
+        calc_rt.round(&mut calc, inp).finish(&calc);
+
+        let line_before = calc.scratchpad().line().items().to_vec();
+        let can_undo_before = calc.scratchpad().can_undo();
+        let can_redo_before = calc.scratchpad().can_redo();
+        let op_before = calc.operation();
+        assert!(can_undo_before);
+        assert!(!can_redo_before);
+
+        let surface = SurfaceId::new(1);
+        let opener = calc_rt.tree().root().unwrap();
+        let (eff_gen, _) = calc_rt.effective_gen(surface).expect("focus tracked");
+        let target = MenuTarget::new(surface, Some(opener), eff_gen);
+        let open = OpenPalette::open(calc.palette_model(profile), target);
+
+        let mut host = PaletteHostApp {
+            calc,
+            calc_rt,
+            query: TextModel::new(),
+            open,
+            leaked_commands: Vec::new(),
+            nav_commands: Vec::new(),
+        };
+        let mut rt = Runtime::new();
+        rt.set_keymap_profile(profile);
+        let mut init = Input::new(MonoTime::ZERO);
+        init.events.push(Event::FocusIn {
+            surface,
+            stamp: Stamp::new(Epoch::new(1), FocusGen::new(1)),
+        });
+        let init_out = rt.round(&mut host, init).finish(&host);
+        // Initial-round FocusIn + forwarded receives_focused_notifications arms blink!
+        assert!(init_out.next_deadline.is_some());
+
+        // Multi-key batch in ONE round: 'e','v','a','l',Backspace -> "eva" via App::update.
+        let mut batch = Input::new(MonoTime::from_nanos(100_000_000));
+        batch.events.extend([
+            key_ev(0x08, KeyMeaning::Char('e'), ModSet::EMPTY, 100_000_000),
+            key_ev(0x19, KeyMeaning::Char('v'), ModSet::EMPTY, 100_000_000),
+            key_ev(0x04, KeyMeaning::Char('a'), ModSet::EMPTY, 100_000_000),
+            key_ev(0x0f, KeyMeaning::Char('l'), ModSet::EMPTY, 100_000_000),
+            key_ev(
+                0x2a,
+                KeyMeaning::Named(NamedKey::DELETE),
+                ModSet::EMPTY,
+                100_000_000,
+            ),
+        ]);
+        rt.round(&mut host, batch).finish(&host);
+        assert_eq!(host.query.text().as_ref(), "eva");
+        assert_eq!(host.open.query(), "eva");
+
+        // Follow with Left, Right, 'l' (starts new group), Undo, Redo (+ Ctrl+Shift+Z on Host).
+        let mut more = Input::new(MonoTime::from_nanos(200_000_000));
+        more.events.extend([
+            key_ev(
+                0x50,
+                KeyMeaning::Named(NamedKey::LEFT),
+                ModSet::EMPTY,
+                200_000_000,
+            ),
+            key_ev(
+                0x4f,
+                KeyMeaning::Named(NamedKey::RIGHT),
+                ModSet::EMPTY,
+                200_000_000,
+            ),
+            key_ev(0x0f, KeyMeaning::Char('l'), ModSet::EMPTY, 200_000_000),
+            key_ev(0x1d, KeyMeaning::Char('z'), undo_mod, 200_000_000),
+            key_ev(0x1c, KeyMeaning::Char('y'), undo_mod, 200_000_000),
+        ]);
+        if profile == KeyMapProfile::Host {
+            more.events.extend([
+                key_ev(0x1d, KeyMeaning::Char('z'), undo_mod, 200_000_000),
+                key_ev(
+                    0x1d,
+                    KeyMeaning::Char('Z'),
+                    ModSet::from_bits(0x03),
+                    200_000_000,
+                ),
+            ]);
+        }
+        rt.round(&mut host, more).finish(&host);
+        assert_eq!(host.query.text().as_ref(), "eval");
+        assert_eq!(host.open.matches().len(), 2);
+
+        // Background Ctrl+D must stay isolated while palette is open.
+        let mut bg = Input::new(MonoTime::from_nanos(980_000_000));
+        bg.events.push(key_ev(
+            0x07,
+            KeyMeaning::Char('d'),
+            ModSet::from_bits(0x01),
+            980_000_000,
+        ));
+        rt.round(&mut host, bg).finish(&host);
+        assert!(
+            host.leaked_commands.is_empty(),
+            "profile {profile:?}: leaked commands into Calculator: {:?}",
+            host.leaked_commands
+        );
+
+        // Calculator Scratchpad undo/redo flags, line, and operation stay untouched.
+        assert_eq!(
+            host.calc.scratchpad().line().items(),
+            line_before.as_slice()
+        );
+        assert_eq!(host.calc.scratchpad().can_undo(), can_undo_before);
+        assert_eq!(host.calc.scratchpad().can_redo(), can_redo_before);
+        assert_eq!(host.calc.operation(), op_before);
+
+        // Closing the palette discards its query model cleanly.
+        host.open.close();
+        drop(host.query);
+        assert!(host.open.is_closed());
+        assert_eq!(
+            host.calc.scratchpad().line().items(),
+            line_before.as_slice()
+        );
+        assert_eq!(host.calc.scratchpad().can_undo(), can_undo_before);
+        assert_eq!(host.calc.scratchpad().can_redo(), can_redo_before);
+    }
+}

@@ -4,12 +4,86 @@
 
 use std::collections::BTreeMap;
 
-use kosmo_platform::accesskit::{Node, NodeId, Rect, Role, TreeId, TreeInfo, TreeUpdate};
+use kosmo_platform::accesskit::{
+    Node, NodeId, Rect, Role, TextPosition, TextSelection, TreeId, TreeInfo, TreeUpdate,
+};
 use kosmo_types::Size;
 
 use crate::app::{App, Control};
 use crate::layout::{Axis, LayoutTree, Node as LayoutNode};
 use crate::tree::{Tree, WidgetId};
+
+/// Bit set on a [`WidgetId::to_bits`] value to derive the deterministic
+/// synthetic [`Role::TextRun`] child [`NodeId`] of a [`Role::TextInput`]
+/// control.
+///
+/// Control slots stay well below `2^31` (capped by
+/// [`MAX_WIDGETS`](crate::MAX_WIDGETS)), so bit 63 is always zero for control
+/// node identifiers and every synthetic text-run identifier is disjoint from
+/// all control identifiers.
+pub const TEXT_RUN_NODE_ID_BIT: u64 = 1 << 63;
+
+/// Returns the deterministic synthetic [`Role::TextRun`] child [`NodeId`] for
+/// the control `id`.
+pub const fn text_run_node_id(id: WidgetId) -> NodeId {
+    NodeId(id.to_bits() | TEXT_RUN_NODE_ID_BIT)
+}
+
+/// Text-run accessibility data returned by [`Control::accessibility_text_run`].
+///
+/// When a control whose [`Control::accessibility`] sets `Role::TextInput`
+/// returns `Some(TextRunA11y)`, the accessibility pass emits a synthetic
+/// [`Role::TextRun`] child carrying `text` as its value and `character_lengths`
+/// derived from `grapheme_byte_lengths`, and attaches a [`TextSelection`] on
+/// the `Role::TextInput` node pointing at that child.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextRunA11y {
+    /// Full UTF-8 text exposed as `value` on the synthetic `Role::TextRun` node.
+    pub text: String,
+    /// UTF-8 byte length of each grapheme cluster in `text`.
+    ///
+    /// Any cluster longer than `u8::MAX` (255 UTF-8 bytes) is split into
+    /// `<= 255`-byte chunks for AccessKit's `u8` `character_lengths`, and
+    /// selection indices are adjusted to the corresponding chunk boundaries.
+    pub grapheme_byte_lengths: Vec<usize>,
+    /// Selection anchor as a grapheme index in `0..=grapheme_byte_lengths.len()`.
+    pub selection_anchor: usize,
+    /// Selection focus (caret) as a grapheme index in `0..=grapheme_byte_lengths.len()`.
+    pub selection_focus: usize,
+}
+
+impl TextRunA11y {
+    /// Constructs a [`TextRunA11y`] from `text`, per-grapheme UTF-8 byte
+    /// lengths, and selection `(anchor, focus)` grapheme indices.
+    pub fn new(
+        text: impl Into<String>,
+        grapheme_byte_lengths: Vec<usize>,
+        selection_anchor: usize,
+        selection_focus: usize,
+    ) -> Self {
+        Self {
+            text: text.into(),
+            grapheme_byte_lengths,
+            selection_anchor,
+            selection_focus,
+        }
+    }
+}
+
+/// Prepared synthetic `Role::TextRun` child and parent selection before
+/// per-surface bounds and node-cap checks are applied.
+struct PreparedTextRun {
+    id: NodeId,
+    node: Node,
+    selection: TextSelection,
+}
+
+/// Per-control accessibility data built independent of any surface's layout.
+struct ControlEntry {
+    node: Node,
+    axis: Option<Axis>,
+    text_run: Option<PreparedTextRun>,
+}
 
 /// The identifier of the accessibility node of the control `id`: its
 /// identity as one `u64`. Nodes and controls correspond one to one, a
@@ -21,9 +95,10 @@ pub(crate) fn node_id(id: WidgetId) -> NodeId {
 
 /// The node of each control apart from what depends on a surface's layout:
 /// the default of its layout node as the control's entry changed it, with
-/// its children, and the axis of a scroll container.
+/// its children, the axis of a scroll container, and any synthetic text run
+/// for a `Role::TextInput` control.
 pub(crate) struct Controls {
-    nodes: BTreeMap<WidgetId, (Node, Option<Axis>)>,
+    nodes: BTreeMap<WidgetId, ControlEntry>,
 }
 
 /// The tree of one surface as the accessibility pass builds it: its root,
@@ -71,6 +146,14 @@ pub(crate) fn controls<A: App>(tree: &Tree<A>) -> Controls {
             _ => (Node::new(Role::GenericContainer), None),
         };
         entry.control.accessibility(&entry.state, &mut node);
+        let text_run = if node.role() == Role::TextInput {
+            entry
+                .control
+                .accessibility_text_run(&entry.state)
+                .map(|run| prepare_text_run(id, run))
+        } else {
+            None
+        };
         let children: Vec<NodeId> = tree.children(id).iter().map(|&c| node_id(c)).collect();
         node.set_children(children);
         node.clear_transform();
@@ -85,7 +168,14 @@ pub(crate) fn controls<A: App>(tree: &Tree<A>) -> Controls {
         node.clear_scroll_y_min();
         node.clear_scroll_y_max();
         node.clear_clips_children();
-        nodes.insert(id, (node, axis));
+        nodes.insert(
+            id,
+            ControlEntry {
+                node,
+                axis,
+                text_run,
+            },
+        );
     }
     Controls { nodes }
 }
@@ -122,6 +212,14 @@ pub(crate) fn surface_with_focus<A: App>(
 ) -> Option<Built> {
     let root = tree.root()?;
     let boxes = layout.boxes();
+    // Reserve capacity for all real controls first so synthetic text-run nodes
+    // are emitted only while the total surface tree stays within
+    // `kosmo_platform::MAX_A11Y_NODES`.
+    let widget_count = boxes
+        .iter()
+        .filter(|laid| controls.nodes.contains_key(&laid.widget))
+        .count();
+    let mut synthetic_budget = kosmo_platform::MAX_A11Y_NODES.saturating_sub(widget_count);
     // The origin of each box's content in the surface, in 1/64 pixel.
     let mut contents: Vec<(i64, i64)> = Vec::with_capacity(boxes.len());
     let mut nodes = Vec::with_capacity(boxes.len());
@@ -137,18 +235,19 @@ pub(crate) fn surface_with_focus<A: App>(
             x - i64::from(laid.scroll.x.units()),
             y - i64::from(laid.scroll.y.units()),
         ));
-        let Some((node, axis)) = controls.nodes.get(&laid.widget) else {
+        let Some(entry) = controls.nodes.get(&laid.widget) else {
             continue;
         };
-        let mut node = node.clone();
+        let mut node = entry.node.clone();
         let (width, height) = lengths(laid.size);
-        node.set_bounds(Rect {
+        let bounds = Rect {
             x0: pixels(x),
             y0: pixels(y),
             x1: pixels(x + width),
             y1: pixels(y + height),
-        });
-        if let Some(axis) = axis {
+        };
+        node.set_bounds(bounds);
+        if let Some(axis) = entry.axis {
             // The content is the first child, the next box in preorder.
             let content = boxes
                 .get(index + 1)
@@ -168,7 +267,22 @@ pub(crate) fn surface_with_focus<A: App>(
             }
             node.set_clips_children();
         }
-        nodes.push((node_id(laid.widget), node));
+        if let Some(text_run) = &entry.text_run {
+            if synthetic_budget > 0 {
+                synthetic_budget -= 1;
+                node.push_child(text_run.id);
+                node.set_text_selection(text_run.selection);
+                let mut run_node = text_run.node.clone();
+                run_node.set_bounds(bounds);
+                nodes.push((node_id(laid.widget), node));
+                nodes.push((text_run.id, run_node));
+            } else {
+                node.clear_text_selection();
+                nodes.push((node_id(laid.widget), node));
+            }
+        } else {
+            nodes.push((node_id(laid.widget), node));
+        }
     }
     let root = node_id(root);
     let focus_widget = match focused_override {
@@ -217,6 +331,113 @@ pub(crate) fn update(last: Option<&Pushed>, built: Built) -> (Option<TreeUpdate>
         nodes: nodes.into_iter().collect(),
     };
     (update, kept)
+}
+
+/// Builds the prepared synthetic `Role::TextRun` child and adjusted
+/// `TextSelection` for a `Role::TextInput` control.
+fn prepare_text_run(id: WidgetId, run: TextRunA11y) -> PreparedTextRun {
+    let (character_lengths, anchor_index, focus_index) = chunk_character_lengths(
+        &run.text,
+        &run.grapheme_byte_lengths,
+        run.selection_anchor,
+        run.selection_focus,
+    );
+    let run_id = text_run_node_id(id);
+    let mut node = Node::new(Role::TextRun);
+    node.set_value(run.text);
+    node.set_character_lengths(character_lengths);
+    let selection = TextSelection {
+        anchor: TextPosition {
+            node: run_id,
+            character_index: anchor_index,
+        },
+        focus: TextPosition {
+            node: run_id,
+            character_index: focus_index,
+        },
+    };
+    PreparedTextRun {
+        id: run_id,
+        node,
+        selection,
+    }
+}
+
+/// Converts per-grapheme UTF-8 byte lengths into AccessKit's `Vec<u8>`
+/// `character_lengths`, splitting any entry larger than `u8::MAX` (255 bytes)
+/// on UTF-8 `char` boundaries into `<= 255`-byte chunks and remapping
+/// `(anchor, focus)` grapheme indices to the corresponding chunk indices.
+///
+/// If `grapheme_byte_lengths` does not partition `text` along valid UTF-8
+/// `char` boundaries, falls back safely to per-`char` UTF-8 lengths without
+/// panicking. Out-of-range selection indices clamp to the end of the chunked
+/// list.
+fn chunk_character_lengths(
+    text: &str,
+    grapheme_byte_lengths: &[usize],
+    anchor: usize,
+    focus: usize,
+) -> (Vec<u8>, usize, usize) {
+    let mut valid = true;
+    let mut check_offset = 0usize;
+    for &byte_len in grapheme_byte_lengths {
+        match check_offset.checked_add(byte_len) {
+            Some(next) if next <= text.len() && text.is_char_boundary(next) => {
+                check_offset = next;
+            }
+            _ => {
+                valid = false;
+                break;
+            }
+        }
+    }
+    if check_offset != text.len() {
+        valid = false;
+    }
+
+    if !valid {
+        let lengths: Vec<u8> = text.chars().map(|ch| ch.len_utf8() as u8).collect();
+        let end = lengths.len();
+        return (lengths, anchor.min(end), focus.min(end));
+    }
+
+    let mut lengths = Vec::with_capacity(grapheme_byte_lengths.len());
+    let mut adjusted_anchor = None;
+    let mut adjusted_focus = None;
+    let mut pos = 0usize;
+    for (grapheme_idx, &byte_len) in grapheme_byte_lengths.iter().enumerate() {
+        if grapheme_idx == anchor {
+            adjusted_anchor = Some(lengths.len());
+        }
+        if grapheme_idx == focus {
+            adjusted_focus = Some(lengths.len());
+        }
+        if byte_len == 0 {
+            lengths.push(0);
+            continue;
+        }
+        let end_pos = pos + byte_len;
+        while pos < end_pos {
+            let remaining = end_pos - pos;
+            let chunk_len = if remaining <= usize::from(u8::MAX) {
+                remaining
+            } else {
+                let mut split = pos + usize::from(u8::MAX);
+                while split > pos && !text.is_char_boundary(split) {
+                    split -= 1;
+                }
+                split - pos
+            };
+            lengths.push(chunk_len as u8);
+            pos += chunk_len;
+        }
+    }
+    let end = lengths.len();
+    (
+        lengths,
+        adjusted_anchor.unwrap_or(end),
+        adjusted_focus.unwrap_or(end),
+    )
 }
 
 /// The width and height of `size` in 1/64 pixel.

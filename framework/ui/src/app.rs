@@ -5,13 +5,14 @@ use kosmo_platform::{SurfaceId, accesskit};
 use kosmo_render::{Cap, Color, Join, ListBuilder, ListError, Path};
 use kosmo_types::{Fx, MonoTime, Point, Rect, Size};
 
+use crate::access::TextRunA11y;
 use crate::command::{Binding, Command};
 use crate::layout::{LaidText, Node};
 use crate::nav::{PageId, ScopeId};
 use crate::paint::PaintError;
 use crate::port::{Effect, JobPort};
 use crate::timer::{Requester, TimerLabel, TimerRequest};
-use crate::tokens::{ColorToken, FontSize, SizeToken, Space, Tokens};
+use crate::tokens::{Appearance, ColorToken, FontSize, SizeToken, Space, Tokens};
 use crate::tree::{Kind, View, WidgetId};
 
 /// The request type of an application's execution port.
@@ -70,6 +71,15 @@ pub trait App: Sized {
     fn command(&self, command: &Command) -> Option<Self::Message> {
         let _ = command;
         None
+    }
+
+    /// The application's active appearance (contrast mode and font-size tier).
+    /// [`Shell::step_frame_round`](crate::Shell::step_frame_round) resolves
+    /// [`Tokens::for_appearance`](crate::Tokens::for_appearance) from this
+    /// value and repaints every configured surface whenever the resulting token
+    /// table changes. Defaults to [`Appearance::STANDARD`].
+    fn appearance(&self) -> Appearance {
+        Appearance::STANDARD
     }
 }
 
@@ -315,13 +325,36 @@ pub trait Control<A: App>: Clone {
         Handling::Unhandled
     }
 
-    /// Learns that the surface gained focus, when `holds` is true, or lost
-    /// it. Only the region's root receives this, and only the changes that
-    /// arrive while it is the region's root, of every surface alike; a
-    /// region's root that a later view creates is not told that its surface
-    /// already holds focus. Does nothing by default.
+    /// Learns that the control gained focus, when `holds` is true, or lost it.
+    /// Surface `FocusIn` / `FocusOut` events are always delivered to the
+    /// region's root; a distinct focused descendant also receives them (and
+    /// intra-surface focus changes) when its
+    /// [`Control::receives_focused_notifications`] returns `true`. Does
+    /// nothing by default.
     fn focus(&self, holds: bool, cx: &mut Context<'_, A, Self::State>) {
         let _ = (holds, cx);
+    }
+
+    /// Whether this control opts into receiving [`Control::focus`]
+    /// notifications when it is marked focused under a distinct region root
+    /// (for example a single-line text input inside a command palette dialog).
+    /// Returns `false` by default so region-root focus listeners never receive
+    /// duplicate surface focus events.
+    fn receives_focused_notifications(&self) -> bool {
+        false
+    }
+
+    /// Whether this control accepts single-line text editing commands when
+    /// focused.
+    ///
+    /// When `true`, [`Runtime`](crate::Runtime) automatically appends the
+    /// active [`KeyMapProfile::text_edit_bindings`](crate::KeyMapProfile::text_edit_bindings)
+    /// to isolated focus chains so character input, horizontal caret movement,
+    /// deletion, and profile-appropriate undo/redo stay synchronized with
+    /// [`Runtime::set_keymap_profile`](crate::Runtime::set_keymap_profile)
+    /// without leaking background bindings. Returns `false` by default.
+    fn accepts_text_input(&self) -> bool {
+        false
     }
 
     /// Receives a timer that the control requested and that is due. Does
@@ -397,6 +430,21 @@ pub trait Control<A: App>: Clone {
     /// nothing by default.
     fn accessibility(&self, state: &Self::State, node: &mut accesskit::Node) {
         let _ = (state, node);
+    }
+
+    /// Optional text-run accessibility data for a
+    /// [`Role::TextInput`](accesskit::Role::TextInput) control.
+    ///
+    /// When [`Control::accessibility`] sets the node's role to `Role::TextInput`
+    /// and this method returns `Some(run)`, the accessibility pass emits one
+    /// deterministic synthetic [`Role::TextRun`](accesskit::Role::TextRun) child
+    /// (with identifier [`text_run_node_id`](crate::text_run_node_id)), populates
+    /// its `value` and chunked `character_lengths`, and sets `text_selection` on
+    /// the `Role::TextInput` node pointing at that child. Returns `None` by
+    /// default.
+    fn accessibility_text_run(&self, state: &Self::State) -> Option<TextRunA11y> {
+        let _ = state;
+        None
     }
 
     /// The drawing entry. The drawing pass calls it in preorder; its
@@ -491,6 +539,9 @@ pub struct Context<'a, A: App, S> {
     /// Whether the handler took the presentation state through
     /// [`Context::state_mut`].
     pub(crate) state_taken: bool,
+    /// Whether the handler requested a frame through
+    /// [`Context::request_frame`].
+    pub(crate) frame_requested: bool,
     /// Whether the active surface's [`RegionGen`](crate::RegionGen) can still
     /// advance (is below `u64::MAX`).
     pub(crate) can_advance_region: bool,
@@ -561,6 +612,18 @@ impl<A: App, S> Context<'_, A, S> {
             label,
             requester: Requester::Control(self.id),
         });
+    }
+
+    /// Requests one paced frame through the shell's
+    /// [`FrameClock`](crate::FrameClock).
+    ///
+    /// When driven by [`Shell::step_frame_round`](crate::Shell::step_frame_round),
+    /// the runtime forwards this request as a one-shot
+    /// [`AnimationSpec::once`](crate::AnimationSpec::once) pulse of duration `0`
+    /// so the surface produces one frame on the next frame hint and then the
+    /// frame clock returns to idle.
+    pub fn request_frame(&mut self) {
+        self.frame_requested = true;
     }
 
     /// Provisional: marks that this handler moved focus to another region
@@ -697,6 +760,16 @@ impl<'a, S> DrawContext<'a, S> {
     /// The font size value of `token` in the round's table of design tokens.
     pub fn font_size(&self, token: FontSize) -> Fx {
         self.canvas.tokens.font_size(token)
+    }
+
+    /// The token-derived line height of `token` in the round's table of design
+    /// tokens, falling back to [`DrawContext::font_size`] if arithmetic
+    /// overflows.
+    pub fn line_height(&self, token: FontSize) -> Fx {
+        self.canvas
+            .tokens
+            .line_height(token)
+            .unwrap_or_else(|| self.canvas.tokens.font_size(token))
     }
 
     /// Scales a non-negative `length` by the integer ratio `numerator / denominator`,
@@ -898,6 +971,21 @@ impl<'a, S> DrawContext<'a, S> {
             cap: Cap::Butt,
             color,
         });
+    }
+
+    /// Pushes a local clip rectangle (without translating coordinates) onto
+    /// the control's display list. Every call must be paired with
+    /// [`DrawContext::pop_clip`] before `Control::draw` returns.
+    pub fn push_clip(&mut self, rect: Rect) {
+        self.draw(kosmo_render::Command::PushClip {
+            rect,
+            offset: Point::default(),
+        });
+    }
+
+    /// Pops the most recently pushed local clip rectangle.
+    pub fn pop_clip(&mut self) {
+        self.draw(kosmo_render::Command::PopClip);
     }
 
     /// Appends `command` to the display list, relative to the control's box:

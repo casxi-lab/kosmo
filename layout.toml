@@ -363,6 +363,13 @@ same-layer = ["kosmo-render", "kosmo-testkit"]
 deterministic = true
 
 [[crates.kosmo-text.external]]
+name = "icu_segmenter"
+version = "=2.3.0"
+default-features = false
+features = ["compiled_data"]
+resolved-features = ["compiled_data"]
+
+[[crates.kosmo-text.external]]
 name = "parley"
 version = "=0.13.0"
 default-features = false

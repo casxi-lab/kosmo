@@ -79,10 +79,20 @@ pub enum MessageId {
     CmdUndo,
     /// Redo semantic command label (`cmd.redo`).
     CmdRedo,
+    /// Toggle high-contrast appearance command label (`cmd.toggle_high_contrast`).
+    CmdToggleHighContrast,
+    /// Cycle font-size scaling tier command label (`cmd.cycle_font_tier`).
+    CmdCycleFontTier,
     /// Modal dialog default OK button label (`dialog.ok`).
     DialogOk,
     /// Modal dialog close button label (`dialog.close`).
     DialogClose,
+    /// Command palette title and accessible heading (`palette.title`).
+    PaletteTitle,
+    /// Command palette query input placeholder (`palette.query_placeholder`).
+    PaletteQueryPlaceholder,
+    /// Command palette empty-result text (`palette.no_matches`).
+    PaletteNoMatches,
     /// Determinate percentage progress format (`progress.percent`).
     ProgressPercent,
     /// Determinate step progress format (`progress.step`).
@@ -95,7 +105,7 @@ pub enum MessageId {
 
 impl MessageId {
     /// Every externalized message identifier in canonical key order.
-    pub const ALL: [MessageId; 18] = [
+    pub const ALL: [MessageId; 23] = [
         MessageId::CalcWindowTitle,
         MessageId::CalcHistoryTitle,
         MessageId::CalcInputLabel,
@@ -108,8 +118,13 @@ impl MessageId {
         MessageId::CmdCancel,
         MessageId::CmdUndo,
         MessageId::CmdRedo,
+        MessageId::CmdToggleHighContrast,
+        MessageId::CmdCycleFontTier,
         MessageId::DialogOk,
         MessageId::DialogClose,
+        MessageId::PaletteTitle,
+        MessageId::PaletteQueryPlaceholder,
+        MessageId::PaletteNoMatches,
         MessageId::ProgressPercent,
         MessageId::ProgressStep,
         MessageId::ShellStop,
@@ -131,8 +146,13 @@ impl MessageId {
             MessageId::CmdCancel => "cmd.cancel",
             MessageId::CmdUndo => "cmd.undo",
             MessageId::CmdRedo => "cmd.redo",
+            MessageId::CmdToggleHighContrast => "cmd.toggle_high_contrast",
+            MessageId::CmdCycleFontTier => "cmd.cycle_font_tier",
             MessageId::DialogOk => "dialog.ok",
             MessageId::DialogClose => "dialog.close",
+            MessageId::PaletteTitle => "palette.title",
+            MessageId::PaletteQueryPlaceholder => "palette.query_placeholder",
+            MessageId::PaletteNoMatches => "palette.no_matches",
             MessageId::ProgressPercent => "progress.percent",
             MessageId::ProgressStep => "progress.step",
             MessageId::ShellStop => "shell.stop",
@@ -546,6 +566,8 @@ impl Catalog {
 
     /// Formats a simple or placeholder message `id` with `args`.
     pub fn format(&self, id: MessageId, args: &[(&str, &str)]) -> Result<String, L10nError> {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-ui::l10n_format");
         let key = id.key();
         let Some(template) = self.entries.get(key) else {
             return Err(L10nError::MissingKey {
@@ -563,6 +585,8 @@ impl Catalog {
         count_arg: (&str, u64),
         extra: &[(&str, &str)],
     ) -> Result<String, L10nError> {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-ui::l10n_format");
         let key = id.key();
         let Some(template) = self.entries.get(key) else {
             return Err(L10nError::MissingKey {
@@ -814,7 +838,7 @@ mod tests {
         include_bytes!("../../text/assets/fonts/firamono/FiraMono-Regular.ttf");
 
     #[test]
-    fn builtin_catalogs_validate_and_format_all_eighteen_messages() {
+    fn builtin_catalogs_validate_and_format_all_messages() {
         let en = Catalog::builtin(Locale::En).unwrap();
         let de = Catalog::builtin(Locale::De).unwrap();
         let qps = Catalog::builtin(Locale::QpsPloc).unwrap();
@@ -828,7 +852,7 @@ mod tests {
         assert_eq!(en.locale(), Locale::En);
         assert_eq!(en.raw(MessageId::DialogOk), Some("OK"));
 
-        let simple_expected: [(MessageId, &str, &str); 15] = [
+        let simple_expected: [(MessageId, &str, &str); 20] = [
             (MessageId::CalcWindowTitle, "Calculator", "Rechner"),
             (MessageId::CalcHistoryTitle, "History", "Verlauf"),
             (MessageId::CalcInputLabel, "Input", "Eingabe"),
@@ -840,11 +864,33 @@ mod tests {
             (MessageId::CmdCancel, "Cancel", "Abbrechen"),
             (MessageId::CmdUndo, "Undo", "Rückgängig"),
             (MessageId::CmdRedo, "Redo", "Wiederholen"),
+            (
+                MessageId::CmdToggleHighContrast,
+                "Toggle High Contrast",
+                "Hohen Kontrast umschalten",
+            ),
+            (
+                MessageId::CmdCycleFontTier,
+                "Next Font Size",
+                "Nächste Schriftgröße",
+            ),
             (MessageId::DialogOk, "OK", "OK"),
             (MessageId::DialogClose, "Close", "Schließen"),
+            (MessageId::PaletteTitle, "Command Palette", "Befehlspalette"),
+            (
+                MessageId::PaletteQueryPlaceholder,
+                "Type a command...",
+                "Befehl eingeben...",
+            ),
+            (
+                MessageId::PaletteNoMatches,
+                "No matching commands",
+                "Keine passenden Befehle",
+            ),
             (MessageId::ShellStop, "Stop", "Stopp"),
             (MessageId::ShellSwitch, "Switch", "Wechseln"),
         ];
+        assert_eq!(simple_expected.len() + 3, MessageId::ALL.len());
         for (id, want_en, want_de) in simple_expected {
             assert_eq!(id.expected_placeholders(), &[] as &[&str]);
             assert_eq!(en.format(id, &[]), Ok(want_en.to_string()));
@@ -1092,7 +1138,7 @@ mod tests {
     }
 
     #[test]
-    fn pseudo_localization_covers_all_eighteen_strings_with_expansion_and_zero_missing_glyphs() {
+    fn pseudo_localization_covers_all_messages_with_expansion_and_zero_missing_glyphs() {
         let en = Catalog::builtin(Locale::En).unwrap();
         let qps = Catalog::builtin(Locale::QpsPloc).unwrap();
         let mut fonts = FontSet::new(SANS_BYTES, MONO_BYTES).unwrap();

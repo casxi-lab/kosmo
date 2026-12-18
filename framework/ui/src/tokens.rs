@@ -82,6 +82,16 @@ pub enum ContrastMode {
     HighContrast,
 }
 
+impl ContrastMode {
+    /// Returns the opposite contrast mode (`Standard` <-> `HighContrast`).
+    pub const fn toggled(self) -> ContrastMode {
+        match self {
+            ContrastMode::Standard => ContrastMode::HighContrast,
+            ContrastMode::HighContrast => ContrastMode::Standard,
+        }
+    }
+}
+
 /// The discrete font-size scaling tier of a surface's design tokens.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum FontTier {
@@ -112,6 +122,17 @@ impl FontTier {
             FontTier::Large => 125,
             FontTier::ExtraLarge => 150,
             FontTier::Double => 200,
+        }
+    }
+
+    /// Advances to the next font tier in [`FontTier::ALL`] order, wrapping
+    /// from [`FontTier::Double`] back to [`FontTier::Standard`].
+    pub const fn next(self) -> FontTier {
+        match self {
+            FontTier::Standard => FontTier::Large,
+            FontTier::Large => FontTier::ExtraLarge,
+            FontTier::ExtraLarge => FontTier::Double,
+            FontTier::Double => FontTier::Standard,
         }
     }
 }
@@ -149,6 +170,22 @@ impl Appearance {
     /// Returns this appearance with `font_tier`.
     pub const fn font_tier(self, font_tier: FontTier) -> Appearance {
         Appearance { font_tier, ..self }
+    }
+
+    /// Returns this appearance with its [`ContrastMode`] toggled.
+    pub const fn toggle_high_contrast(self) -> Appearance {
+        Appearance {
+            contrast: self.contrast.toggled(),
+            ..self
+        }
+    }
+
+    /// Returns this appearance with its [`FontTier`] advanced by one step.
+    pub const fn cycle_font_tier(self) -> Appearance {
+        Appearance {
+            font_tier: self.font_tier.next(),
+            ..self
+        }
     }
 }
 

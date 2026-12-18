@@ -9,9 +9,10 @@ publish = false
 
 [features]
 # Call probes for basic interactive controls (`Button`, `Separator`,
-# `GroupBox`, `Menu`, `Submenu`, `Dialog`). Off by default; only the command
-# line turns it on, as `--features kosmo-controls/call-probes`.
-call-probes = ["dep:kosmo-testkit"]
+# `GroupBox`, `Menu`, `Submenu`, `Dialog`, `TextInput`, `CommandPalette`).
+# Off by default; only the command line turns it on, as
+# `--features kosmo-controls/call-probes`.
+call-probes = ["dep:kosmo-testkit", "kosmo-ui/call-probes"]
 
 [dependencies]
 kosmo-platform.workspace = true

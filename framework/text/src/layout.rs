@@ -7,7 +7,9 @@ use core::ops::Range;
 
 use kosmo_render::{Color, Command, FontId, Glyph, GlyphId};
 use kosmo_types::{Fx, Point, round};
-use parley::{BaseDirection, FontFamily, Layout, PositionedLayoutItem, StyleProperty};
+use parley::{
+    Affinity, BaseDirection, Cursor, FontFamily, Layout, PositionedLayoutItem, StyleProperty,
+};
 
 use crate::fonts::{FontSet, MONO, SANS};
 
@@ -119,6 +121,19 @@ pub struct Paragraph {
 }
 
 impl Paragraph {
+    /// Builds a paragraph from precomputed layout fields.
+    ///
+    /// Custom [`crate::TextShaper`] implementations use this constructor to
+    /// return laid-out lines and dimensions without going through [`FontSet`].
+    pub fn new(style: TextStyle, width: Fx, height: Fx, lines: Vec<Line>) -> Paragraph {
+        Paragraph {
+            style,
+            width,
+            height,
+            lines,
+        }
+    }
+
     /// The style that laid the paragraph out.
     pub fn style(&self) -> TextStyle {
         self.style
@@ -177,6 +192,15 @@ pub struct Line {
 }
 
 impl Line {
+    /// Builds a line from its byte range, baseline offset, and positioned glyphs.
+    pub fn new(text: Range<usize>, baseline: Fx, glyphs: Vec<Glyph>) -> Line {
+        Line {
+            text,
+            baseline,
+            glyphs,
+        }
+    }
+
     /// The bytes of the paragraph's text that the line holds, the spaces
     /// and the line break at its end included.
     pub fn text(&self) -> Range<usize> {
@@ -195,6 +219,27 @@ impl Line {
 }
 
 impl FontSet {
+    fn build_parley_layout(
+        &mut self,
+        text: &str,
+        style: TextStyle,
+        max_advance: Option<f32>,
+    ) -> Result<Layout<()>, TextError> {
+        let family = self
+            .names
+            .get(style.font.get() as usize)
+            .ok_or(TextError::UnknownFont(style.font))?;
+        let mut builder = self
+            .layout_context
+            .ranged_builder(&mut self.context, text, 1.0, false);
+        builder.set_base_direction(BaseDirection::Ltr);
+        builder.push_default(StyleProperty::FontFamily(FontFamily::named(family)));
+        builder.push_default(StyleProperty::FontSize(exact(style.size)));
+        let mut layout: Layout<()> = builder.build(text);
+        layout.break_all_lines(max_advance);
+        Ok(layout)
+    }
+
     /// Lays out `text` in `style`, from left to right, breaking lines at
     /// `width`, or only at line breaks of the text without a width.
     ///
@@ -222,18 +267,7 @@ impl FontSet {
             Some(width) if width >= Fx::ZERO && width <= MAX_WIDTH => Some(exact(width)),
             Some(width) => return Err(TextError::WidthOutOfRange(width)),
         };
-        let family = self
-            .names
-            .get(style.font.get() as usize)
-            .ok_or(TextError::UnknownFont(style.font))?;
-        let mut builder = self
-            .layout_context
-            .ranged_builder(&mut self.context, text, 1.0, false);
-        builder.set_base_direction(BaseDirection::Ltr);
-        builder.push_default(StyleProperty::FontFamily(FontFamily::named(family)));
-        builder.push_default(StyleProperty::FontSize(exact(style.size)));
-        let mut layout: Layout<()> = builder.build(text);
-        layout.break_all_lines(max_advance);
+        let layout = self.build_parley_layout(text, style, max_advance)?;
         let mut lines = Vec::with_capacity(layout.len());
         for line in layout.lines() {
             let mut glyphs = Vec::new();
@@ -260,6 +294,30 @@ impl FontSet {
             height: units(layout.height())?,
             lines,
         })
+    }
+
+    /// Computes the horizontal caret position in paragraph coordinates for
+    /// `byte_offset` within single-line `text` laid out in `style`.
+    ///
+    /// Offsets beyond `text.len()` clamp to the end of `text`; offsets that
+    /// fall inside a UTF-8 code point snap backward to the preceding character
+    /// boundary, and parley snaps offsets inside a shaping cluster (such as
+    /// `"e\u{0301}x"` at byte offsets 1 and 2) to the start of that shaping
+    /// cluster. Each call shapes the single-line paragraph for `text`.
+    pub fn caret_x(
+        &mut self,
+        text: &str,
+        style: TextStyle,
+        byte_offset: usize,
+    ) -> Result<Fx, TextError> {
+        let layout = self.build_parley_layout(text, style, None)?;
+        let mut offset = byte_offset.min(text.len());
+        while offset > 0 && !text.is_char_boundary(offset) {
+            offset -= 1;
+        }
+        let cursor = Cursor::from_byte_index(&layout, offset, Affinity::Downstream);
+        let rect = cursor.geometry(&layout, 0.0);
+        units(rect.x0 as f32)
     }
 }
 

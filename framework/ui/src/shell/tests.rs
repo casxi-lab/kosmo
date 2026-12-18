@@ -17,7 +17,7 @@ use crate::app::{Context, Control, DrawContext, Handling, Message, Out, Phase};
 use crate::command::{EVALUATE_SELECTION, MOVE_LEFT};
 use crate::layout::{self, Column, Constraint, Font, Row, Text};
 use crate::testing::{SURFACE, TestApp, TestPort, Widget, key_event, node, stamp};
-use crate::tokens::{ColorToken, FontSize};
+use crate::tokens::{ColorToken, FontSize, TOKENS};
 use crate::tree::{Key, View};
 
 type Log = Rc<RefCell<Vec<String>>>;

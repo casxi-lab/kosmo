@@ -21,6 +21,26 @@ fn the_drawing_of_a_button_matches_its_golden() -> Checked {
 }
 
 #[test]
+fn the_layout_tree_of_a_command_palette_matches_its_golden() -> Checked {
+    matches_golden("layout-command-palette")
+}
+
+#[test]
+fn the_drawing_of_a_command_palette_matches_its_golden() -> Checked {
+    matches_golden("command-palette")
+}
+
+#[test]
+fn the_layout_tree_of_a_high_contrast_command_palette_matches_its_golden() -> Checked {
+    matches_golden("layout-command-palette-high-contrast")
+}
+
+#[test]
+fn the_drawing_of_a_high_contrast_command_palette_matches_its_golden() -> Checked {
+    matches_golden("command-palette-high-contrast")
+}
+
+#[test]
 fn the_layout_tree_of_an_application_dialog_matches_its_golden() -> Checked {
     matches_golden("layout-dialog-app")
 }
@@ -168,6 +188,26 @@ fn the_layout_tree_of_a_submenu_matches_its_golden() -> Checked {
 #[test]
 fn the_drawing_of_a_submenu_matches_its_golden() -> Checked {
     matches_golden("submenu")
+}
+
+#[test]
+fn the_layout_tree_of_a_text_input_caret_matches_its_golden() -> Checked {
+    matches_golden("layout-text-input-caret")
+}
+
+#[test]
+fn the_drawing_of_a_text_input_caret_matches_its_golden() -> Checked {
+    matches_golden("text-input-caret")
+}
+
+#[test]
+fn the_layout_tree_of_a_text_input_selection_matches_its_golden() -> Checked {
+    matches_golden("layout-text-input-selection")
+}
+
+#[test]
+fn the_drawing_of_a_text_input_selection_matches_its_golden() -> Checked {
+    matches_golden("text-input-selection")
 }
 
 #[test]

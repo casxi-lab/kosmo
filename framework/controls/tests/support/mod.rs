@@ -37,8 +37,9 @@
 pub mod golden;
 
 use kosmo_controls::{
-    Button, Dialog, FixedBox, Flex, Grid, GroupBox, Label, List, ListItem, Menu, MenuRow,
-    ProgressIndicator, ScrollView, Separator, Stack, State, Submenu,
+    Button, CommandPalette, Dialog, FixedBox, Flex, Grid, GroupBox, Label, List, ListItem, Menu,
+    MenuRow, PaletteList, PaletteOption, ProgressIndicator, ScrollView, Separator, Stack, State,
+    Submenu, TextInput,
 };
 use kosmo_platform::{
     PixelSize, PlatformError, SurfacePort, SurfaceRequest, SurfaceRole, accesskit,
@@ -47,10 +48,12 @@ use kosmo_render::{Command, ImageStore, ListBuilder, Rasterizer, RenderTarget, V
 use kosmo_text::FontSet;
 use kosmo_types::{BufferDesc, Fx, MonoTime, PixelFormat, Point, Rect, Size};
 use kosmo_ui::{
-    App, Axis, Binding, ColorToken, Command as UiCommand, Context, Control, DrawContext, Event,
-    FontSize, Handling, Input, JobPort, Key, Kind, LayoutInput, LayoutTree, Message, Node, Out,
-    Output, Phase, Runtime, Space, SurfaceId, SurfaceManager, SystemDialogCap, TOKENS, Tokens,
-    View, WidgetId,
+    App, Appearance, Axis, Binding, CANCEL_JOB, CYCLE_FONT_TIER, Catalog, ColorToken,
+    Command as UiCommand, CommandId, CommandPaletteModel, CommandState, Context, ContrastMode,
+    Control, DrawContext, EVALUATE_SELECTION, Event, FontSize, FontTier, Handling, Input, JobPort,
+    Key, KeyMapProfile, Kind, LayoutInput, LayoutTree, Locale, Message, MessageId, Node, Out,
+    Output, Phase, REDO, Runtime, Space, SurfaceId, SurfaceManager, SystemDialogCap,
+    TOGGLE_HIGH_CONTRAST, TOKENS, TextRunA11y, TimerLabel, Tokens, UNDO, View, WidgetId,
 };
 
 /// The result of a helper; the error says what went wrong.
@@ -92,12 +95,15 @@ pub const fn px(pixels: i32) -> Fx {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Piece {
     Button(Button),
+    CommandPalette(CommandPalette),
     Dialog(Dialog),
     Label(Label),
     List(List),
     Item(ListItem),
     Menu(Menu),
     MenuRow(MenuRow),
+    PaletteList(PaletteList),
+    PaletteOption(PaletteOption),
     Submenu(Submenu),
     Scroll(ScrollView),
     Separator(Separator),
@@ -107,6 +113,7 @@ pub enum Piece {
     Flex(Flex),
     FixedBox(FixedBox),
     Progress(ProgressIndicator),
+    TextInput(TextInput),
 }
 
 /// Evaluates `$call` with the control that `$piece` holds bound to
@@ -115,12 +122,15 @@ macro_rules! each {
     ($piece:expr, $control:ident => $call:expr) => {
         match $piece {
             Piece::Button($control) => $call,
+            Piece::CommandPalette($control) => $call,
             Piece::Dialog($control) => $call,
             Piece::Label($control) => $call,
             Piece::List($control) => $call,
             Piece::Item($control) => $call,
             Piece::Menu($control) => $call,
             Piece::MenuRow($control) => $call,
+            Piece::PaletteList($control) => $call,
+            Piece::PaletteOption($control) => $call,
             Piece::Submenu($control) => $call,
             Piece::Scroll($control) => $call,
             Piece::Separator($control) => $call,
@@ -130,6 +140,7 @@ macro_rules! each {
             Piece::Flex($control) => $call,
             Piece::FixedBox($control) => $call,
             Piece::Progress($control) => $call,
+            Piece::TextInput($control) => $call,
         }
     };
 }
@@ -154,6 +165,22 @@ impl<A: App> Control<A> for Piece {
         each!(self, control => Control::<A>::handle(control, phase, command, cx))
     }
 
+    fn focus(&self, holds: bool, cx: &mut Context<'_, A, State>) {
+        each!(self, control => Control::<A>::focus(control, holds, cx))
+    }
+
+    fn receives_focused_notifications(&self) -> bool {
+        each!(self, control => Control::<A>::receives_focused_notifications(control))
+    }
+
+    fn accepts_text_input(&self) -> bool {
+        each!(self, control => Control::<A>::accepts_text_input(control))
+    }
+
+    fn timer(&self, label: TimerLabel, cx: &mut Context<'_, A, State>) {
+        each!(self, control => Control::<A>::timer(control, label, cx))
+    }
+
     fn layout(&self, state: &State) -> Node<'_> {
         each!(self, control => Control::<A>::layout(control, state))
     }
@@ -176,6 +203,10 @@ impl<A: App> Control<A> for Piece {
 
     fn accessibility(&self, state: &State, node: &mut accesskit::Node) {
         each!(self, control => Control::<A>::accessibility(control, state, node))
+    }
+
+    fn accessibility_text_run(&self, state: &State) -> Option<TextRunA11y> {
+        each!(self, control => Control::<A>::accessibility_text_run(control, state))
     }
 
     fn draw(&self, cx: &mut DrawContext<'_, State>) {
@@ -254,106 +285,151 @@ pub struct Case {
     pub kind: &'static str,
     pub width: u32,
     pub height: u32,
+    pub appearance: Appearance,
     pub view: fn() -> View<Piece>,
 }
 
 /// The scene of each control, in the order of the kinds.
-pub const SCENES: [Case; 16] = [
+pub const SCENES: [Case; 20] = [
     Case {
         kind: "button",
         width: 180,
         height: 84,
+        appearance: Appearance::STANDARD,
         view: button_scene,
+    },
+    Case {
+        kind: "command-palette",
+        width: 340,
+        height: 480,
+        appearance: Appearance::STANDARD,
+        view: command_palette_scene,
+    },
+    Case {
+        kind: "command-palette-high-contrast",
+        width: 340,
+        height: 480,
+        appearance: Appearance::new(ContrastMode::HighContrast, FontTier::Large),
+        view: command_palette_scene,
     },
     Case {
         kind: "dialog-app",
         width: 240,
         height: 150,
+        appearance: Appearance::STANDARD,
         view: dialog_app_scene,
     },
     Case {
         kind: "dialog-system",
         width: 240,
         height: 150,
+        appearance: Appearance::STANDARD,
         view: dialog_system_scene,
     },
     Case {
         kind: "fixed-box",
         width: WIDTH,
         height: HEIGHT,
+        appearance: Appearance::STANDARD,
         view: fixed_box_scene,
     },
     Case {
         kind: "flex",
         width: WIDTH,
         height: HEIGHT,
+        appearance: Appearance::STANDARD,
         view: flex_scene,
     },
     Case {
         kind: "grid",
         width: WIDTH,
         height: HEIGHT,
+        appearance: Appearance::STANDARD,
         view: grid_scene,
     },
     Case {
         kind: "group-box",
         width: 140,
         height: HEIGHT,
+        appearance: Appearance::STANDARD,
         view: group_box_scene,
     },
     Case {
         kind: "label",
         width: WIDTH,
         height: HEIGHT,
+        appearance: Appearance::STANDARD,
         view: label_scene,
     },
     Case {
         kind: "list",
         width: WIDTH,
         height: HEIGHT,
+        appearance: Appearance::STANDARD,
         view: list_scene,
     },
     Case {
         kind: "list-item",
         width: WIDTH,
         height: HEIGHT,
+        appearance: Appearance::STANDARD,
         view: list_item_scene,
     },
     Case {
         kind: "menu",
         width: 200,
         height: 220,
+        appearance: Appearance::STANDARD,
         view: menu_scene,
     },
     Case {
         kind: "progress-indicator",
         width: 140,
         height: 60,
+        appearance: Appearance::STANDARD,
         view: progress_indicator_scene,
     },
     Case {
         kind: "scroll",
         width: 100,
         height: 50,
+        appearance: Appearance::STANDARD,
         view: scroll_scene,
     },
     Case {
         kind: "separator",
         width: WIDTH,
         height: HEIGHT,
+        appearance: Appearance::STANDARD,
         view: separator_scene,
     },
     Case {
         kind: "stack",
         width: WIDTH,
         height: HEIGHT,
+        appearance: Appearance::STANDARD,
         view: stack_scene,
     },
     Case {
         kind: "submenu",
         width: 260,
         height: 150,
+        appearance: Appearance::STANDARD,
         view: submenu_scene,
+    },
+    Case {
+        kind: "text-input-caret",
+        width: 180,
+        height: 48,
+        appearance: Appearance::STANDARD,
+        view: text_input_caret_scene,
+    },
+    Case {
+        kind: "text-input-selection",
+        width: 200,
+        height: 48,
+        appearance: Appearance::STANDARD,
+        view: text_input_selection_scene,
     },
 ];
 
@@ -409,6 +485,159 @@ pub fn menu_row_view(key: u64, row: MenuRow) -> View<Piece> {
         None => node(0, Piece::Flex(Flex::row().weights([1]))).child(node(0, Piece::Label(title))),
     };
     node(key, Piece::MenuRow(row)).child(inner)
+}
+
+/// Builds a [`View`] for one [`PaletteOption`] row.
+pub fn palette_option_view(key: u64, option: PaletteOption) -> View<Piece> {
+    let title = option.title_label();
+    let shortcut = option.shortcut_label();
+    let inner = match shortcut {
+        Some(sc) => node(
+            0,
+            Piece::Flex(Flex::row().weights([1, 0]).spacing(Space::M)),
+        )
+        .child(node(0, Piece::Label(title)))
+        .child(node(1, Piece::Label(sc))),
+        None => node(0, Piece::Flex(Flex::row().weights([1]))).child(node(0, Piece::Label(title))),
+    };
+    node(key, Piece::PaletteOption(option)).child(inner)
+}
+
+/// Focused single-line [`TextInput`] scene holding `"x^2+1"` with the caret
+/// placed immediately after `'^'` (byte offset 2).
+#[allow(
+    clippy::expect_used,
+    reason = "golden scene reads built-in English catalog messages"
+)]
+pub fn text_input_caret_scene() -> View<Piece> {
+    let cat = Catalog::builtin(Locale::En).expect("en catalog");
+    let name = cat
+        .format(MessageId::PaletteQueryPlaceholder, &[])
+        .expect("placeholder message");
+    node(
+        0,
+        Piece::TextInput(TextInput::new(name, "x^2+1").caret(2).focused(true)),
+    )
+    .region()
+    .focused()
+}
+
+/// Focused single-line [`TextInput`] scene holding `"a+e\u{0301}+\u{1F600}"`
+/// with selection covering the combining cluster and emoji (`2..10`).
+///
+/// The bundled Fira Sans / Fira Mono fonts contain no color-emoji glyph for
+/// `U+1F600`, so the rasterized golden renders `U+1F600` as `.notdef` while
+/// preserving full grapheme-cluster selection geometry and AccessKit run data.
+#[allow(
+    clippy::expect_used,
+    reason = "golden scene reads built-in English catalog messages"
+)]
+pub fn text_input_selection_scene() -> View<Piece> {
+    let cat = Catalog::builtin(Locale::En).expect("en catalog");
+    let name = cat
+        .format(MessageId::PaletteQueryPlaceholder, &[])
+        .expect("placeholder message");
+    node(
+        0,
+        Piece::TextInput(
+            TextInput::new(name, "a+e\u{0301}+\u{1F600}")
+                .selection(2, 10)
+                .focused(true),
+        ),
+    )
+    .region()
+    .focused()
+}
+
+/// Returns the exact filtered [`CommandState`] entries rendered by
+/// [`command_palette_scene`] in display order, so accessibility and golden
+/// tests assert every option's `disabled`, `toggled`, and `shortcut` fields.
+#[allow(
+    clippy::expect_used,
+    reason = "golden scene reads built-in English catalog messages"
+)]
+pub fn command_palette_scene_matches() -> Vec<CommandState> {
+    let cat = Catalog::builtin(Locale::En).expect("en catalog");
+    let title = cat
+        .format(MessageId::PaletteTitle, &[])
+        .expect("palette title");
+    let hc_label = cat
+        .format(MessageId::CmdToggleHighContrast, &[])
+        .expect("toggle high contrast label");
+    let ft_label = cat
+        .format(MessageId::CmdCycleFontTier, &[])
+        .expect("cycle font tier label");
+
+    let switch_op = CommandId::new("calc", "SwitchOperation", false);
+    let clear_line = CommandId::new("calc", "ClearLine", false);
+    let op_eval = CommandId::new("calc", "OpEval", false);
+    let op_diff = CommandId::new("calc", "OpDiff", false);
+    let calc_bindings = [Binding {
+        trigger: kosmo_ui::Trigger::Char('d'),
+        mods: kosmo_ui::Mods::CTRL,
+        command: switch_op,
+    }];
+    let with_sc = |st: CommandState| st.with_profile_shortcut(KeyMapProfile::Host, &calc_bindings);
+
+    let commands = vec![
+        with_sc(CommandState::new(EVALUATE_SELECTION, "Evaluate").enabled(false)),
+        with_sc(CommandState::new(CANCEL_JOB, "Cancel").enabled(false)),
+        with_sc(CommandState::new(UNDO, "Undo").enabled(false)),
+        with_sc(CommandState::new(REDO, "Redo").enabled(false)),
+        with_sc(CommandState::new(switch_op, "Switch Operation").enabled(true)),
+        with_sc(CommandState::new(clear_line, "Clear Line").enabled(false)),
+        with_sc(
+            CommandState::new(op_eval, "Evaluate")
+                .enabled(true)
+                .checked(true),
+        ),
+        with_sc(
+            CommandState::new(op_diff, "Differentiate x")
+                .enabled(true)
+                .checked(false),
+        ),
+        with_sc(
+            CommandState::new(TOGGLE_HIGH_CONTRAST, hc_label)
+                .enabled(true)
+                .checked(false),
+        ),
+        with_sc(CommandState::new(CYCLE_FONT_TIER, ft_label).enabled(true)),
+    ];
+    let model = CommandPaletteModel::new(title, commands);
+    model.filter("e").into_iter().map(|m| m.state).collect()
+}
+
+/// Command palette scene open with query `"e"` over the idle empty-line
+/// calculator command set (both checked `calc:OpEval` and disabled
+/// `calc:ClearLine` appear among the listed matches).
+#[allow(
+    clippy::expect_used,
+    reason = "golden scene reads built-in English catalog messages"
+)]
+pub fn command_palette_scene() -> View<Piece> {
+    let cat = Catalog::builtin(Locale::En).expect("en catalog");
+    let title = cat
+        .format(MessageId::PaletteTitle, &[])
+        .expect("palette title");
+    let query_name = cat
+        .format(MessageId::PaletteQueryPlaceholder, &[])
+        .expect("palette query placeholder");
+    let matches = command_palette_scene_matches();
+
+    let query = node(
+        0,
+        Piece::TextInput(TextInput::new(query_name, "e").caret(1).focused(true)),
+    )
+    .focused();
+    let mut list = node(1, Piece::PaletteList(PaletteList::new(title.clone())));
+    for (i, state) in matches.iter().enumerate() {
+        let opt = PaletteOption::from_command_state(state).highlighted(i == 0);
+        list.push(palette_option_view(i as u64, opt));
+    }
+    node(0, Piece::CommandPalette(CommandPalette::new(title)))
+        .child(query)
+        .child(list)
+        .region()
 }
 
 /// The view of the scene `menu`, exercising highlighted action, disabled
@@ -741,9 +970,17 @@ impl Ran {
 /// runtime with `fonts`: the layout tree of the round's layout pass and
 /// the encoding of its canvas.
 pub fn lay_out_and_draw(case: &Case, fonts: &mut FontSet) -> Checked<(LayoutTree, Vec<u8>)> {
-    let (ran, output) = Ran::first((case.view)(), case.width, case.height, Vec::new(), fonts)?;
+    let tokens = Tokens::for_appearance(case.appearance);
+    let (ran, output) = Ran::first_with_tokens(
+        (case.view)(),
+        case.width,
+        case.height,
+        tokens,
+        Vec::new(),
+        fonts,
+    )?;
     let laid = ran.laid()?.clone();
-    let drawn = draw(&output, case.width, case.height, fonts)?;
+    let drawn = draw_with_tokens(&output, case.width, case.height, tokens, fonts)?;
     Ok((laid, drawn))
 }
 
