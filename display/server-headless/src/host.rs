@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use kosmo_focus::ReservedKind;
-use kosmo_proto::{C_E, C_R, MAX_FRAME};
+use kosmo_proto::{C_E, C_R, MAX_FRAME_V2};
 use kosmo_server::{
     Accepted, Call, CommitId, ConnId, CopyFault, CopySource, DEFAULT_STOP_KEY, DeviceEpoch,
     DeviceError, DisplayCapabilities, DisplayDevice, DisplayEvent, DisplayInfo, DisplayMode,
@@ -757,7 +757,7 @@ struct ConnState {
 }
 
 /// Deterministic in-process [`SessionTransport`] with bounded inbound queued
-/// slots (`C_R = 64`), bounded outbound event slots (`C_E + R = 98`), `MAX_FRAME`
+/// slots (`C_R = 64`), bounded outbound event slots (`C_E + R = 98`), `MAX_FRAME_V2`
 /// guards, `events_taken` read-cursor tracking, and injectable memory faults.
 #[derive(Clone, Debug)]
 pub struct HeadlessSessionTransport {
@@ -809,9 +809,9 @@ impl HeadlessSessionTransport {
         conn
     }
 
-    /// Client-side queued send with `MAX_FRAME` and `C_R` (`QueueFull`) enforcement.
+    /// Client-side queued send with `MAX_FRAME_V2` and `C_R` (`QueueFull`) enforcement.
     pub fn client_send_queued(&mut self, conn: ConnId, frame: &[u8]) -> Result<(), TransportError> {
-        if frame.len() > MAX_FRAME {
+        if frame.len() > MAX_FRAME_V2 {
             return Err(TransportError::TooLarge);
         }
         let c = self
@@ -835,7 +835,7 @@ impl HeadlessSessionTransport {
         frame: &[u8],
         memory: Option<&[u8]>,
     ) -> Result<Option<u64>, TransportError> {
-        if frame.len() > MAX_FRAME {
+        if frame.len() > MAX_FRAME_V2 {
             return Err(TransportError::TooLarge);
         }
         let c = self
@@ -860,7 +860,7 @@ impl HeadlessSessionTransport {
     }
 
     /// Injects an oversized queued frame directly onto the wire buffer to test
-    /// the server-side `MAX_FRAME` guard in [`SessionTransport::take_queued`].
+    /// the server-side `MAX_FRAME_V2` guard in [`SessionTransport::take_queued`].
     pub fn inject_oversized_queued(&mut self, conn: ConnId, len: usize) {
         if let Some(c) = self.conns.get_mut(&conn)
             && !c.closed
@@ -948,7 +948,7 @@ impl SessionTransport for HeadlessSessionTransport {
     fn take_call(&mut self, conn: ConnId, out: &mut [u8]) -> Option<Call<Self::Memory>> {
         let c = self.conns.get_mut(&conn)?;
         while let Some((frame, mem)) = c.calls.pop_front() {
-            if frame.len() > MAX_FRAME || frame.len() > out.len() {
+            if frame.len() > MAX_FRAME_V2 || frame.len() > out.len() {
                 if let Some(m) = mem {
                     self.live_memories.remove(&m.id);
                     self.faulted_memories.remove(&m.id);
@@ -969,7 +969,7 @@ impl SessionTransport for HeadlessSessionTransport {
     fn take_queued(&mut self, conn: ConnId, out: &mut [u8]) -> Option<usize> {
         let c = self.conns.get_mut(&conn)?;
         while let Some(frame) = c.queued.pop_front() {
-            if frame.len() > MAX_FRAME || frame.len() > out.len() {
+            if frame.len() > MAX_FRAME_V2 || frame.len() > out.len() {
                 continue;
             }
             if let Some(dst) = out.get_mut(..frame.len()) {
@@ -981,7 +981,7 @@ impl SessionTransport for HeadlessSessionTransport {
     }
 
     fn reply(&mut self, conn: ConnId, frame: &[u8]) -> Result<(), TransportError> {
-        if frame.len() > MAX_FRAME {
+        if frame.len() > MAX_FRAME_V2 {
             return Err(TransportError::TooLarge);
         }
         let c = self
@@ -996,7 +996,7 @@ impl SessionTransport for HeadlessSessionTransport {
     }
 
     fn post(&mut self, conn: ConnId, frame: &[u8]) -> Result<(), TransportError> {
-        if frame.len() > MAX_FRAME {
+        if frame.len() > MAX_FRAME_V2 {
             return Err(TransportError::TooLarge);
         }
         let c = self

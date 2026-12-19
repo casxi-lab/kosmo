@@ -19,6 +19,7 @@ test-capture = []
 
 [dependencies]
 kosmo-capture.workspace = true
+kosmo-clipboard.workspace = true
 kosmo-compositor.workspace = true
 kosmo-focus.workspace = true
 kosmo-indicator.workspace = true

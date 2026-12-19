@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use kosmo_focus::ReservedKind;
-use kosmo_proto::MAX_FRAME;
+use kosmo_proto::{MAX_FRAME, MAX_FRAME_V2};
 use kosmo_server::{
     Accepted, Call, CommitId, ConnId, CopyFault, CopySource, DeviceEpoch, DeviceError,
     DisplayCapabilities, DisplayDevice, DisplayEvent, DisplayInfo, DisplayMode, HostPartsMut,
@@ -309,6 +309,7 @@ struct MockTransport {
     conns: BTreeMap<ConnId, MockConn>,
     faulted_mem_ids: BTreeSet<u64>,
     truncate_oversized_frames: bool,
+    cap_at_v1_max_frame: bool,
     next_conn_id: u64,
     next_mem_id: u64,
 }
@@ -321,20 +322,30 @@ impl MockTransport {
             conns: BTreeMap::new(),
             faulted_mem_ids: BTreeSet::new(),
             truncate_oversized_frames: false,
+            cap_at_v1_max_frame: false,
             next_conn_id: 1,
             next_mem_id: 1,
         }
     }
 
+    fn frame_cap(&self) -> usize {
+        if self.cap_at_v1_max_frame {
+            MAX_FRAME
+        } else {
+            MAX_FRAME_V2
+        }
+    }
+
     fn enqueue_client_queued(&mut self, conn: ConnId, frame: Vec<u8>) {
+        let cap = self.frame_cap();
         let Some(c) = self.conns.get_mut(&conn) else {
             return;
         };
-        if frame.len() > MAX_FRAME {
+        if frame.len() > cap {
             if self.truncate_oversized_frames {
-                c.queued.push_back(frame[..MAX_FRAME].to_vec());
+                c.queued.push_back(frame[..cap].to_vec());
             } else {
-                // Keep in queue so MockTransport::take_queued enforces the MAX_FRAME guard.
+                // Keep in queue so MockTransport::take_queued enforces the frame cap guard.
                 c.queued.push_back(frame);
             }
             return;
@@ -351,9 +362,10 @@ impl SessionTransport for MockTransport {
     }
 
     fn take_call(&mut self, conn: ConnId, out: &mut [u8]) -> Option<Call<Self::Memory>> {
+        let cap = self.frame_cap();
         let c = self.conns.get_mut(&conn)?;
         let (frame, mem) = c.calls.pop_front()?;
-        if frame.len() > out.len() || frame.len() > MAX_FRAME {
+        if frame.len() > out.len() || frame.len() > cap {
             return None;
         }
         out[..frame.len()].copy_from_slice(&frame);
@@ -364,9 +376,10 @@ impl SessionTransport for MockTransport {
     }
 
     fn take_queued(&mut self, conn: ConnId, out: &mut [u8]) -> Option<usize> {
+        let cap = self.frame_cap();
         let c = self.conns.get_mut(&conn)?;
         let frame = c.queued.pop_front()?;
-        if frame.len() > out.len() || frame.len() > MAX_FRAME {
+        if frame.len() > out.len() || frame.len() > cap {
             return None;
         }
         out[..frame.len()].copy_from_slice(&frame);
@@ -374,7 +387,7 @@ impl SessionTransport for MockTransport {
     }
 
     fn reply(&mut self, conn: ConnId, frame: &[u8]) -> Result<(), TransportError> {
-        if frame.len() > MAX_FRAME {
+        if frame.len() > self.frame_cap() {
             return Err(TransportError::TooLarge);
         }
         let c = self
@@ -389,7 +402,7 @@ impl SessionTransport for MockTransport {
     }
 
     fn post(&mut self, conn: ConnId, frame: &[u8]) -> Result<(), TransportError> {
-        if frame.len() > MAX_FRAME {
+        if frame.len() > self.frame_cap() {
             return Err(TransportError::TooLarge);
         }
         let c = self
@@ -596,6 +609,7 @@ struct MockDriver {
     always_idle_fault: bool,
     keep_stale_input_records: bool,
     truncate_oversized_frames: bool,
+    cap_at_v1_max_frame: bool,
 }
 
 impl MockDriver {
@@ -605,6 +619,7 @@ impl MockDriver {
             always_idle_fault: false,
             keep_stale_input_records: false,
             truncate_oversized_frames: false,
+            cap_at_v1_max_frame: false,
         }
     }
 }
@@ -617,6 +632,7 @@ impl PortConformanceDriver for MockDriver {
         self.host.always_return_idle_even_when_ready = self.always_idle_fault;
         self.host.inputs[0].discard_records_on_epoch_change = !self.keep_stale_input_records;
         self.host.transport.truncate_oversized_frames = self.truncate_oversized_frames;
+        self.host.transport.cap_at_v1_max_frame = self.cap_at_v1_max_frame;
     }
 
     fn host(&mut self) -> &mut Self::Host {
@@ -826,4 +842,15 @@ fn broken_wait_mock_fails_dp01_and_stale_records_mock_fails_dp08() {
         .unwrap();
     assert!(dp09.positive.is_ok());
     assert!(dp09.negative.is_err());
+
+    let mut v1_capped_transport = MockDriver::new();
+    v1_capped_transport.cap_at_v1_max_frame = true;
+    let r9_cap = run_port_conformance(&mut v1_capped_transport);
+    assert!(!r9_cap.all_passed());
+    let dp09_cap = r9_cap
+        .checks
+        .iter()
+        .find(|c| c.id == PortCheckId::Dp09)
+        .unwrap();
+    assert!(dp09_cap.positive.is_err());
 }
