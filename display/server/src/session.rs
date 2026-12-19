@@ -5,17 +5,19 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 #[cfg(feature = "test-capture")]
 use kosmo_capture::{CaptureId, CaptureScope, CaptureTarget};
-use kosmo_compositor::{PrivateCopies, ViewId};
+use kosmo_compositor::{
+    OutputScale, OutputTransform as CompositorTransform, PrivateCopies, ViewId, physical_dimensions,
+};
 use kosmo_focus::{Focus, ReservedKey};
 use kosmo_indicator::{
-    AppId, DEFAULT_MAX_SHORT_CODE_LEN, Indicator, IndicatorDrawPlan, PolicyUpdate, ReservedRect,
-    ShellHealth, TrustedState,
+    AppId, DEFAULT_MAX_SHORT_CODE_LEN, Indicator, IndicatorDrawPlan, MIN_RESERVED_HEIGHT,
+    MIN_RESERVED_WIDTH, PolicyUpdate, ReservedRect, ShellHealth, TrustedState,
 };
 use kosmo_proto::{
     C_E, CallError, DamageRectList, DispatchOutcome, Event, FrameHeader, InterfaceId, MAX_FRAME,
-    ObjectId, ObjectTable, QuotaKind, RawDamageRect, ReplyStatus, Request, ServerConfig,
-    SessionNegotiator, SessionPhase, SessionQuotas, SessionRole, ShellEvent, ShellLayer,
-    ShellRequest, ShellStopOutcome, ShellStopScope, ShellSurfaceRole, ShellViewRole,
+    ObjectId, ObjectTable, OutputTransform, QuotaKind, RawDamageRect, ReplyStatus, Request,
+    ServerConfig, SessionNegotiator, SessionPhase, SessionQuotas, SessionRole, ShellEvent,
+    ShellLayer, ShellRequest, ShellStopOutcome, ShellStopScope, ShellSurfaceRole, ShellViewRole,
     ViolationReason, decode_request, degrade_key_event_for_version, encode_event,
 };
 use kosmo_scene::{Layer, OutputConfig, OutputKey, Rect, Size, ViewKind, ViewTree};
@@ -43,7 +45,8 @@ use crate::frame_schedule::{
 };
 use crate::keymap::{DEFAULT_CHECK_KEY, DEFAULT_SWITCH_KEY};
 use crate::ports::{
-    MAX_PRESSED, PeerId, StopProgress, StopRejected, StopReport, StopRequest, StopScope,
+    MAX_OUTPUTS, MAX_PRESSED, PeerId, StopProgress, StopRejected, StopReport, StopRequest,
+    StopScope,
 };
 use crate::trusted_presentation::{
     FallbackAppIdRejected, TrustedAssetError, TrustedPresentation, fallback_app_id,
@@ -54,6 +57,48 @@ use crate::trusted_presentation::{
 /// graphical shell triggers server degradation controls and untrusted shell
 /// bar dimming.
 pub const DEFAULT_SHELL_UNRESPONSIVE_TIMEOUT_NS: u64 = 2_000_000_000;
+
+/// Default refresh rate (`60 Hz` in millihertz) assigned to server-hosted virtual logical outputs.
+pub const DEFAULT_VIRTUAL_REFRESH_MILLIHZ: u32 = 60_000;
+
+/// Metadata tracked by [`ServerCore`] for each live logical output.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LogicalOutputMeta {
+    /// Monotonic protocol logical output identifier (`0` is the initial primary output).
+    pub output_id: u32,
+    /// Horizontal layout origin in logical desktop coordinates.
+    pub x: u32,
+    /// Vertical layout origin in logical desktop coordinates.
+    pub y: u32,
+    /// Logical output width in pixels.
+    pub logical_width: u32,
+    /// Logical output height in pixels.
+    pub logical_height: u32,
+    /// Clockwise scan-out rotation transform.
+    pub transform: OutputTransform,
+    /// Rational scale numerator (`>= 1`).
+    pub scale_num: u32,
+    /// Rational scale denominator (`>= 1`).
+    pub scale_den: u32,
+    /// Nominal refresh rate in millihertz.
+    pub refresh_millihz: u32,
+    /// Height in pixels of the server-reserved trusted presentation strip (`0` when disabled).
+    pub reserved_height: u32,
+    /// `true` when created dynamically via `ShellManager.AddLogicalOutput` (server-hosted virtual output).
+    pub is_virtual: bool,
+}
+
+/// Pending logical-output lifecycle event queued by [`ServerCore`] for [`crate::ServerLoop`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PendingOutputChange {
+    /// A new server-hosted virtual logical output was added.
+    Added(LogicalOutputMeta),
+    /// A logical output was removed and its views were migrated.
+    Removed {
+        /// Removed logical output identifier.
+        output_id: u32,
+    },
+}
 
 /// Monotonic server-assigned session identifier within one server epoch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -264,6 +309,15 @@ const fn to_scene_layer(layer: PolicyLayer) -> Layer {
     }
 }
 
+const fn to_compositor_transform(transform: OutputTransform) -> CompositorTransform {
+    match transform {
+        OutputTransform::Normal => CompositorTransform::Normal,
+        OutputTransform::Rotate90 => CompositorTransform::Rotate90,
+        OutputTransform::Rotate180 => CompositorTransform::Rotate180,
+        OutputTransform::Rotate270 => CompositorTransform::Rotate270,
+    }
+}
+
 const fn to_scene_shell_layer(layer: ShellLayer) -> Option<Layer> {
     match layer {
         ShellLayer::Background => Some(Layer::Background),
@@ -448,6 +502,7 @@ pub struct SessionState {
     keyboard: Option<ObjectId>,
     shell_manager: Option<ObjectId>,
     shell_manager_version: u32,
+    outputs: BTreeSet<ObjectId>,
     unresponsive: bool,
     next_configure_serial: u32,
     pending_configure_serials: BTreeMap<ObjectId, VecDeque<u32>>,
@@ -507,6 +562,7 @@ impl SessionState {
             keyboard: None,
             shell_manager: None,
             shell_manager_version: 0,
+            outputs: BTreeSet::new(),
             unresponsive: false,
             next_configure_serial: 1,
             pending_configure_serials: BTreeMap::new(),
@@ -584,6 +640,7 @@ impl SessionState {
         self.surfaces.len()
             + self.views.len()
             + self.buffers.len()
+            + self.outputs.len()
             + usize::from(self.seat.is_some())
             + usize::from(self.keyboard.is_some())
             + usize::from(self.shell_manager.is_some())
@@ -1028,6 +1085,10 @@ pub struct ServerCore<P: WindowPolicy> {
     stop_no_foreground_count: u64,
     scene_dirty_outputs: BTreeSet<kosmo_scene::OutputKey>,
     indicator_dirty_outputs: BTreeSet<kosmo_scene::OutputKey>,
+    logical_outputs: BTreeMap<u32, LogicalOutputMeta>,
+    next_logical_output_id: u32,
+    trusted_bar_height: u32,
+    pending_output_changes: VecDeque<PendingOutputChange>,
     last_created_buffer: Option<(ServerSessionId, kosmo_surface::BufferKey)>,
     dropped_buffer_keys: Vec<kosmo_surface::BufferKey>,
     pending_shell_stops: VecDeque<StopRequest>,
@@ -1147,7 +1208,29 @@ impl<P: WindowPolicy> ServerCore<P> {
 
         let mut scene_dirty_outputs = BTreeSet::new();
         let mut indicator_dirty_outputs = BTreeSet::new();
+        let mut logical_outputs = BTreeMap::new();
+        let mut cursor_x = 0_u32;
         for (idx, cfg) in output_configs.iter().enumerate() {
+            let output_id = u32::try_from(idx)
+                .map_err(|_| ServerInitError::Scene(kosmo_scene::ConfigError::NoOutput))?;
+            let reserved_height = cfg.reserved.map_or(0, |r| r.height);
+            logical_outputs.insert(
+                output_id,
+                LogicalOutputMeta {
+                    output_id,
+                    x: cursor_x,
+                    y: 0,
+                    logical_width: cfg.size.width,
+                    logical_height: cfg.size.height,
+                    transform: OutputTransform::Normal,
+                    scale_num: 1,
+                    scale_den: 1,
+                    refresh_millihz: DEFAULT_VIRTUAL_REFRESH_MILLIHZ,
+                    reserved_height,
+                    is_virtual: false,
+                },
+            );
+            cursor_x = cursor_x.saturating_add(cfg.size.width);
             if let Some(res) = cfg.reserved {
                 let out_u64 = idx as u64;
                 let ind_out = kosmo_indicator::OutputKey::new(out_u64);
@@ -1165,6 +1248,12 @@ impl<P: WindowPolicy> ServerCore<P> {
                 indicator_dirty_outputs.insert(scene_out);
             }
         }
+        let next_logical_output_id = u32::try_from(output_configs.len())
+            .map_err(|_| ServerInitError::Scene(kosmo_scene::ConfigError::NoOutput))?;
+        let trusted_bar_height = output_configs
+            .first()
+            .and_then(|c| c.reserved)
+            .map_or(0, |r| r.height);
 
         let mut core = Self {
             base_config,
@@ -1202,6 +1291,10 @@ impl<P: WindowPolicy> ServerCore<P> {
             stop_no_foreground_count: 0,
             scene_dirty_outputs,
             indicator_dirty_outputs,
+            logical_outputs,
+            next_logical_output_id,
+            trusted_bar_height,
+            pending_output_changes: VecDeque::new(),
             last_created_buffer: None,
             dropped_buffer_keys: Vec::new(),
             pending_shell_stops: VecDeque::new(),
@@ -2857,12 +2950,22 @@ impl<P: WindowPolicy> ServerCore<P> {
                 attached_memory_objects,
                 attached_memory_bytes,
             ),
-            Request::Shell(
-                ShellRequest::AddLogicalOutput { .. } | ShellRequest::RemoveLogicalOutput { .. },
-            ) => self.reply_error(
-                CallError::Unsupported,
-                u32::from(InterfaceId::ShellManager.number()),
-            ),
+            Request::Shell(ShellRequest::AddLogicalOutput { .. }) => self
+                .handle_add_logical_output(
+                    session,
+                    target,
+                    request,
+                    attached_memory_objects,
+                    attached_memory_bytes,
+                ),
+            Request::Shell(ShellRequest::RemoveLogicalOutput { .. }) => self
+                .handle_remove_logical_output(
+                    session,
+                    target,
+                    request,
+                    attached_memory_objects,
+                    attached_memory_bytes,
+                ),
             // `Surfaces::commit` requires `seq > last_seq` (initially `0`, so first `seq >= 1`).
             // Reject `seq == 0` as `StateViolation` before mutating `SessionNegotiator`.
             Request::SurfaceCommit { seq: 0, .. } | Request::SurfaceCommitV2 { seq: 0, .. } => self
@@ -4615,7 +4718,7 @@ impl<P: WindowPolicy> ServerCore<P> {
                             self.apply_policy_decisions(&decisions);
                         }
                         ShellSurfaceRole::Overlay | ShellSurfaceRole::Background => {
-                            let output = OutputKey::new(0);
+                            let output = self.primary_output_key();
                             if let Some(out_size) = self.scene.output_size(output) {
                                 let reserved_bottom = self
                                     .scene
@@ -4824,7 +4927,7 @@ impl<P: WindowPolicy> ServerCore<P> {
                     self.drop_shell_view_focus_and_popups(session, rec.view_key);
                 } else if matches!(rec.kind, ServerViewKind::Shell(ShellSurfaceRole::StatusBar))
                     && scene_layer == Layer::Shell
-                    && output == OutputKey::new(0)
+                    && output == self.primary_output_key()
                     && x == 0
                     && y == self
                         .scene
@@ -4849,6 +4952,27 @@ impl<P: WindowPolicy> ServerCore<P> {
                         .collect();
                     if !layout_decisions.is_empty() {
                         self.apply_policy_decisions(&layout_decisions);
+                    }
+                }
+                if prev_output != Some(output) {
+                    let mut out_decisions = Vec::new();
+                    self.policy.handle(
+                        PolicyEvent::ViewOutputChanged {
+                            view: PolicyViewId(rec.view_key),
+                            output: PolicyOutputId(output_id),
+                        },
+                        &mut out_decisions,
+                    );
+                    // Preserve the caller's explicit validated placement for `rec.view_key`
+                    // while letting dependent views adjust to bar occupancy changes.
+                    let dep_decisions: Vec<PolicyDecision> = out_decisions
+                        .into_iter()
+                        .filter(|d| {
+                            !matches!(d, PolicyDecision::Place { view, .. } if view.0 == rec.view_key)
+                        })
+                        .collect();
+                    if !dep_decisions.is_empty() {
+                        self.apply_policy_decisions(&dep_decisions);
                     }
                 }
                 let reply = Event::Reply {
@@ -5056,7 +5180,7 @@ impl<P: WindowPolicy> ServerCore<P> {
             })
             .or_else(|| {
                 self.scene
-                    .stacking_order(OutputKey::new(0), Layer::Application)
+                    .stacking_order(self.primary_output_key(), Layer::Application)
                     .and_then(|order| {
                         order.iter().rev().map(|vk| vk.get()).find(|&v| {
                             v != dropped_view
@@ -5342,6 +5466,737 @@ impl<P: WindowPolicy> ServerCore<P> {
         }
     }
 
+    /// Returns all currently live logical outputs keyed by monotonic `output_id`.
+    pub fn logical_outputs(&self) -> &BTreeMap<u32, LogicalOutputMeta> {
+        &self.logical_outputs
+    }
+
+    /// Returns metadata for live logical output `output_id`, if present.
+    pub fn logical_output(&self, output_id: u32) -> Option<LogicalOutputMeta> {
+        self.logical_outputs.get(&output_id).copied()
+    }
+
+    /// Updates the advertised refresh rate (in millihertz) of initial output `output_id`.
+    pub fn set_output_refresh_millihz(&mut self, output_id: u32, refresh_millihz: u32) {
+        if let Some(meta) = self.logical_outputs.get_mut(&output_id) {
+            meta.refresh_millihz = refresh_millihz;
+        }
+    }
+
+    /// Drains pending virtual logical-output additions and removals queued for [`crate::ServerLoop`].
+    pub fn drain_pending_output_changes(&mut self) -> Vec<PendingOutputChange> {
+        self.pending_output_changes.drain(..).collect()
+    }
+
+    fn primary_output_key(&self) -> OutputKey {
+        self.logical_outputs
+            .keys()
+            .next()
+            .map_or(OutputKey::new(0), |&id| OutputKey::new(u64::from(id)))
+    }
+
+    /// Assigns an existing live view `view_key` onto live output `output_id` via
+    /// [`PolicyEvent::ViewOutputChanged`], applying policy decisions and sending
+    /// `Configure` if the view's placed dimensions changed.
+    ///
+    /// Integration-test helper for staging multi-output view placement prior to
+    /// exercising output removal and migration.
+    #[doc(hidden)]
+    pub fn assign_view_output(&mut self, view_key: u64, output_id: u32) -> bool {
+        if !self.logical_outputs.contains_key(&output_id)
+            || !self.view_to_session.contains_key(&view_key)
+        {
+            return false;
+        }
+        let before = self.snapshot_placed_view_sizes();
+        let mut decisions = Vec::new();
+        self.policy.handle(
+            PolicyEvent::ViewOutputChanged {
+                view: PolicyViewId(view_key),
+                output: PolicyOutputId(output_id),
+            },
+            &mut decisions,
+        );
+        self.apply_policy_decisions(&decisions);
+        self.emit_migrated_configures(&before);
+        true
+    }
+
+    /// Registers a dynamically attached device-backed output (e.g., from a
+    /// display `EpochChanged` event) into [`ViewTree`], [`Indicator`],
+    /// [`WindowPolicy`], and subscribed `Output` protocol handles.
+    ///
+    /// Returns the assigned monotonic [`LogicalOutputMeta`] on success.
+    pub fn add_device_output(
+        &mut self,
+        width: u32,
+        height: u32,
+        refresh_millihz: u32,
+    ) -> Option<LogicalOutputMeta> {
+        if width == 0 || height == 0 || self.logical_outputs.len() >= MAX_OUTPUTS {
+            return None;
+        }
+        let next_x = self
+            .logical_outputs
+            .values()
+            .map(|m| m.x.saturating_add(m.logical_width))
+            .max()
+            .unwrap_or(0);
+        self.commit_new_logical_output(
+            next_x,
+            0,
+            width,
+            height,
+            OutputTransform::Normal,
+            1,
+            1,
+            refresh_millihz,
+            false,
+        )
+        .ok()
+    }
+
+    /// Updates a device-backed output's advertised mode after a display
+    /// `EpochChanged` event and broadcasts `OutputGeometry` / `OutputModeChanged`
+    /// / `OutputDone` to subscribed `Output` handles.
+    pub fn update_device_output_mode(
+        &mut self,
+        output_id: u32,
+        width: u32,
+        height: u32,
+        refresh_millihz: u32,
+    ) -> bool {
+        if width == 0 || height == 0 {
+            return false;
+        }
+        let Some(prev) = self.logical_outputs.get(&output_id).copied() else {
+            return false;
+        };
+        let mut updated = prev;
+        updated.logical_width = width;
+        updated.logical_height = height;
+        updated.refresh_millihz = refresh_millihz;
+        self.logical_outputs.insert(output_id, updated);
+        let before = self.snapshot_placed_view_sizes();
+        if prev.logical_width != width || prev.logical_height != height {
+            let mut decisions = Vec::new();
+            self.policy.handle(
+                PolicyEvent::OutputConfigured {
+                    output: PolicyOutputId(output_id),
+                    width,
+                    height,
+                },
+                &mut decisions,
+            );
+            self.apply_policy_decisions(&decisions);
+            self.emit_migrated_configures(&before);
+        }
+        self.broadcast_output_added(updated);
+        true
+    }
+
+    /// Removes a device-backed output (e.g., closed nested window or removed
+    /// headless virtual output), migrating views to the lowest surviving output
+    /// and broadcasting `OutputRemoved` + `OutputDone`.
+    pub fn remove_device_output(&mut self, output_id: u32) -> bool {
+        if self.logical_outputs.len() <= 1 || !self.logical_outputs.contains_key(&output_id) {
+            return false;
+        }
+        self.commit_remove_logical_output(output_id, false)
+    }
+
+    fn compute_reserved_for_new_output(
+        &self,
+        width: u32,
+        height: u32,
+    ) -> Result<Option<Rect>, CallError> {
+        if self.trusted_bar_height == 0 {
+            return Ok(None);
+        }
+        if height <= 1 {
+            return Err(CallError::InvalidArgument);
+        }
+        let reserved_h = self.trusted_bar_height.min(height - 1);
+        if width < MIN_RESERVED_WIDTH || reserved_h < MIN_RESERVED_HEIGHT || reserved_h >= height {
+            return Err(CallError::InvalidArgument);
+        }
+        Ok(Some(Rect::new(0, 0, width, reserved_h)))
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "mirrors logical output geometry and transform fields directly"
+    )]
+    fn commit_new_logical_output(
+        &mut self,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+        transform: OutputTransform,
+        scale_num: u32,
+        scale_den: u32,
+        refresh_millihz: u32,
+        is_virtual: bool,
+    ) -> Result<LogicalOutputMeta, CallError> {
+        if width == 0
+            || height == 0
+            || scale_num == 0
+            || scale_den == 0
+            || scale_num < scale_den
+            || u64::from(scale_num) > u64::from(scale_den).saturating_mul(4)
+        {
+            return Err(CallError::InvalidArgument);
+        }
+        if self.logical_outputs.len() >= MAX_OUTPUTS {
+            return Err(CallError::QuotaExceeded);
+        }
+        let scale =
+            OutputScale::new(scale_num, scale_den).map_err(|_| CallError::InvalidArgument)?;
+        let c_transform = to_compositor_transform(transform);
+        let (phys_w, phys_h) = physical_dimensions(width, height, c_transform, scale)
+            .map_err(|_| CallError::InvalidArgument)?;
+        // Guard against absurd physical allocation sizes that cannot fit in an Rgba8Premul FrameBuffer.
+        let stride = phys_w.checked_mul(4).ok_or(CallError::InvalidArgument)?;
+        let _ = BufferDesc::new(
+            phys_w,
+            phys_h,
+            stride,
+            kosmo_types::PixelFormat::Rgba8Premul,
+        )
+        .map_err(|_| CallError::InvalidArgument)?;
+        let logical_stride = width.checked_mul(4).ok_or(CallError::InvalidArgument)?;
+        let _ = BufferDesc::new(
+            width,
+            height,
+            logical_stride,
+            kosmo_types::PixelFormat::Rgba8Premul,
+        )
+        .map_err(|_| CallError::InvalidArgument)?;
+
+        let reserved = self.compute_reserved_for_new_output(width, height)?;
+        let new_id = self.next_logical_output_id;
+        let scene_out = OutputKey::new(u64::from(new_id));
+
+        // Pre-validate Indicator before mutating ViewTree so both pure cores stay atomic.
+        if let Some(res) = reserved {
+            let ind_out = kosmo_indicator::OutputKey::new(u64::from(new_id));
+            let rect = ReservedRect::new(res.x, res.y, res.width, res.height);
+            match self
+                .indicator
+                .step(kosmo_indicator::Input::OutputReservedConfigured {
+                    output: ind_out,
+                    rect,
+                }) {
+                kosmo_indicator::Outcome::Accepted(_) => {}
+                kosmo_indicator::Outcome::Rejected(kosmo_indicator::Rejection::OutputsFull) => {
+                    return Err(CallError::QuotaExceeded);
+                }
+                kosmo_indicator::Outcome::Rejected(_) => {
+                    return Err(CallError::InvalidArgument);
+                }
+            }
+        }
+
+        #[cfg(feature = "call-probes")]
+        crate::probe!("kosmo-scene::step");
+        match self.scene.step(kosmo_scene::Input::AddOutput {
+            output: scene_out,
+            size: Size::new(width, height),
+            reserved,
+        }) {
+            kosmo_scene::Outcome::Accepted => {}
+            kosmo_scene::Outcome::Rejected(rej) => {
+                if reserved.is_some() {
+                    let _ = self.indicator.step(kosmo_indicator::Input::OutputRemoved {
+                        output: kosmo_indicator::OutputKey::new(u64::from(new_id)),
+                    });
+                }
+                return Err(match rej {
+                    kosmo_scene::Rejection::OutputsFull => CallError::QuotaExceeded,
+                    _ => CallError::InvalidArgument,
+                });
+            }
+        }
+
+        self.next_logical_output_id = self.next_logical_output_id.saturating_add(1);
+        let meta = LogicalOutputMeta {
+            output_id: new_id,
+            x,
+            y,
+            logical_width: width,
+            logical_height: height,
+            transform,
+            scale_num,
+            scale_den,
+            refresh_millihz,
+            reserved_height: reserved.map_or(0, |r| r.height),
+            is_virtual,
+        };
+        self.logical_outputs.insert(new_id, meta);
+        self.scene_dirty_outputs.insert(scene_out);
+        if reserved.is_some() {
+            self.indicator_dirty_outputs.insert(scene_out);
+        }
+
+        let mut decisions = Vec::new();
+        self.policy.handle(
+            PolicyEvent::OutputConfigured {
+                output: PolicyOutputId(new_id),
+                width,
+                height,
+            },
+            &mut decisions,
+        );
+        self.apply_policy_decisions(&decisions);
+
+        if is_virtual {
+            self.pending_output_changes
+                .push_back(PendingOutputChange::Added(meta));
+        }
+        self.broadcast_output_added(meta);
+        Ok(meta)
+    }
+
+    fn commit_remove_logical_output(&mut self, output_id: u32, queue_for_loop: bool) -> bool {
+        if self.logical_outputs.len() <= 1 || !self.logical_outputs.contains_key(&output_id) {
+            return false;
+        }
+        let Some(meta) = self.logical_outputs.get(&output_id).copied() else {
+            return false;
+        };
+        let scene_out = OutputKey::new(u64::from(output_id));
+        let before_sizes = self.snapshot_placed_view_sizes();
+
+        #[cfg(feature = "call-probes")]
+        crate::probe!("kosmo-scene::step");
+        if self.scene.step(kosmo_scene::Input::RemoveOutput {
+            output: scene_out,
+            migrate_to: None,
+        }) != kosmo_scene::Outcome::Accepted
+        {
+            return false;
+        }
+
+        if meta.reserved_height > 0 {
+            let _ = self.indicator.step(kosmo_indicator::Input::OutputRemoved {
+                output: kosmo_indicator::OutputKey::new(u64::from(output_id)),
+            });
+        }
+
+        self.logical_outputs.remove(&output_id);
+        self.scene_dirty_outputs.remove(&scene_out);
+        self.indicator_dirty_outputs.remove(&scene_out);
+
+        // Mark lowest surviving output dirty for the migrated views.
+        if let Some(&dest_id) = self.logical_outputs.keys().next() {
+            self.scene_dirty_outputs
+                .insert(OutputKey::new(u64::from(dest_id)));
+        }
+
+        let mut decisions = Vec::new();
+        self.policy.handle(
+            PolicyEvent::OutputRemoved {
+                output: PolicyOutputId(output_id),
+            },
+            &mut decisions,
+        );
+        self.apply_policy_decisions(&decisions);
+        self.emit_migrated_configures(&before_sizes);
+
+        if queue_for_loop {
+            self.pending_output_changes
+                .push_back(PendingOutputChange::Removed { output_id });
+        }
+        self.broadcast_output_removed(output_id);
+        true
+    }
+
+    fn snapshot_placed_view_sizes(&self) -> BTreeMap<u64, (u32, u32)> {
+        let mut out = BTreeMap::new();
+        for &view_key in self.view_to_session.keys() {
+            if let Some(info) = self.scene.view(kosmo_scene::ViewKey::new(view_key))
+                && let Some(placement) = info.placement
+            {
+                out.insert(view_key, (placement.rect.width, placement.rect.height));
+            }
+        }
+        out
+    }
+
+    fn emit_migrated_configures(&mut self, before_sizes: &BTreeMap<u64, (u32, u32)>) {
+        let mut changed = Vec::new();
+        for (&view_key, &(old_w, old_h)) in before_sizes {
+            if let Some(info) = self.scene.view(kosmo_scene::ViewKey::new(view_key))
+                && let Some(placement) = info.placement
+                && (placement.rect.width != old_w || placement.rect.height != old_h)
+            {
+                changed.push((view_key, placement.rect.width, placement.rect.height));
+            }
+        }
+        for (view_key, new_w, new_h) in changed {
+            let Some(&(owner_sess, view_obj, _)) = self.view_to_session.get(&view_key) else {
+                continue;
+            };
+            let Some(rec) = self
+                .sessions
+                .get(&owner_sess)
+                .filter(|s| !s.closed)
+                .and_then(|s| s.views.get(&view_obj).copied())
+            else {
+                continue;
+            };
+            if rec.is_popup() || rec.dismissed {
+                continue;
+            }
+            if let Ok(copy) = if rec.uses_transparent_copy() {
+                kosmo_compositor::FrameBuffer::new_transparent(new_w, new_h)
+            } else {
+                kosmo_compositor::FrameBuffer::new_opaque_black(new_w, new_h)
+            } {
+                self.copies.insert(ViewId::new(view_key), copy);
+            }
+            if let Some(sess) = self.sessions.get_mut(&owner_sess) {
+                if let Some(v_mut) = sess.views.get_mut(&view_obj) {
+                    v_mut.width = new_w;
+                    v_mut.height = new_h;
+                }
+                if rec.is_shell() {
+                    sess.enqueue_reserved(
+                        view_obj,
+                        Event::Shell(ShellEvent::Configure {
+                            width: new_w,
+                            height: new_h,
+                        }),
+                        None,
+                    );
+                } else {
+                    let ev = if rec.version >= 2 {
+                        let serial = sess.alloc_configure_serial(view_obj);
+                        if let Some(v_mut) = sess.views.get_mut(&view_obj) {
+                            v_mut.last_configure_serial = serial;
+                        }
+                        Event::AppViewConfigureV2 {
+                            width: new_w,
+                            height: new_h,
+                            serial,
+                        }
+                    } else {
+                        Event::AppViewConfigure {
+                            width: new_w,
+                            height: new_h,
+                        }
+                    };
+                    let _ = sess.enqueue_ordinary(view_obj, ev, Some(view_obj));
+                }
+            }
+        }
+    }
+
+    fn emit_output_added_to(
+        &mut self,
+        session: ServerSessionId,
+        output_obj: ObjectId,
+        meta: LogicalOutputMeta,
+    ) {
+        let Some(sess) = self.sessions.get_mut(&session) else {
+            return;
+        };
+        if sess.closed {
+            return;
+        }
+        let _ = sess.enqueue_ordinary(
+            output_obj,
+            Event::OutputGeometry {
+                output_id: meta.output_id,
+                x: meta.x,
+                y: meta.y,
+                logical_width: meta.logical_width,
+                logical_height: meta.logical_height,
+                transform: meta.transform,
+                scale_num: meta.scale_num,
+                scale_den: meta.scale_den,
+            },
+            None,
+        );
+        let _ = sess.enqueue_ordinary(
+            output_obj,
+            Event::OutputModeChanged {
+                output_id: meta.output_id,
+                logical_width: meta.logical_width,
+                logical_height: meta.logical_height,
+                refresh_millihz: meta.refresh_millihz,
+            },
+            None,
+        );
+        let _ = sess.enqueue_ordinary(
+            output_obj,
+            Event::OutputDone {
+                output_id: meta.output_id,
+            },
+            None,
+        );
+    }
+
+    fn broadcast_output_added(&mut self, meta: LogicalOutputMeta) {
+        let targets: Vec<(ServerSessionId, ObjectId)> = self
+            .sessions
+            .iter()
+            .filter(|(_, s)| !s.closed)
+            .flat_map(|(&sid, s)| s.outputs.iter().map(move |&obj| (sid, obj)))
+            .collect();
+        for (sid, obj) in targets {
+            self.emit_output_added_to(sid, obj, meta);
+        }
+    }
+
+    fn broadcast_output_removed(&mut self, output_id: u32) {
+        let targets: Vec<(ServerSessionId, ObjectId)> = self
+            .sessions
+            .iter()
+            .filter(|(_, s)| !s.closed)
+            .flat_map(|(&sid, s)| s.outputs.iter().map(move |&obj| (sid, obj)))
+            .collect();
+        for (sid, obj) in targets {
+            if let Some(sess) = self.sessions.get_mut(&sid)
+                && !sess.closed
+            {
+                let _ = sess.enqueue_ordinary(obj, Event::OutputRemoved { output_id }, None);
+                let _ = sess.enqueue_ordinary(obj, Event::OutputDone { output_id }, None);
+            }
+        }
+    }
+
+    fn handle_add_logical_output(
+        &mut self,
+        session: ServerSessionId,
+        target: ObjectId,
+        request: Request,
+        attached_memory_objects: usize,
+        attached_memory_bytes: usize,
+    ) -> ConformanceStep {
+        #[cfg(feature = "call-probes")]
+        crate::probe!("kosmo-server::add_logical_output");
+        let Request::Shell(ShellRequest::AddLogicalOutput {
+            queued_before,
+            x,
+            y,
+            width,
+            height,
+            transform,
+            scale_num,
+            scale_den,
+        }) = request
+        else {
+            return self.reply_error(CallError::InvalidArgument, 0);
+        };
+
+        // Let protocol negotiator handle non-shell privilege, v1 opcodes, bad target,
+        // queued_before violation, or zero width/height/scale before checking quota.
+        let valid_shell_v2 = self.sessions.get(&session).is_some_and(|s| {
+            !s.closed
+                && s.role.shell
+                && s.shell_manager == Some(target)
+                && s.shell_manager_version >= 2
+                && s.queued_count == queued_before
+                && attached_memory_objects == 0
+        });
+        if !valid_shell_v2 || width == 0 || height == 0 || scale_num == 0 || scale_den == 0 {
+            let outcome = {
+                let Some(sess) = self.sessions.get_mut(&session) else {
+                    return ConformanceStep {
+                        reply: None,
+                        closed: true,
+                    };
+                };
+                sess.negotiator.handle_request(
+                    target,
+                    request,
+                    attached_memory_objects,
+                    attached_memory_bytes,
+                )
+            };
+            return self.finish_raw_outcome(session, outcome);
+        }
+
+        if self.logical_outputs.len() >= MAX_OUTPUTS {
+            return self.reply_error(
+                CallError::QuotaExceeded,
+                u32::from(InterfaceId::Output.number()),
+            );
+        }
+        // Pre-validate reserved strip and physical dimensions before mutating negotiator or cores.
+        if self.compute_reserved_for_new_output(width, height).is_err() {
+            return self.reply_error(CallError::InvalidArgument, 0);
+        }
+        let Ok(scale) = OutputScale::new(scale_num, scale_den) else {
+            return self.reply_error(CallError::InvalidArgument, 0);
+        };
+        let Ok((phys_w, phys_h)) =
+            physical_dimensions(width, height, to_compositor_transform(transform), scale)
+        else {
+            return self.reply_error(CallError::InvalidArgument, 0);
+        };
+        if phys_w
+            .checked_mul(4)
+            .and_then(|st| {
+                BufferDesc::new(phys_w, phys_h, st, kosmo_types::PixelFormat::Rgba8Premul).ok()
+            })
+            .is_none()
+            || width
+                .checked_mul(4)
+                .and_then(|st| {
+                    BufferDesc::new(width, height, st, kosmo_types::PixelFormat::Rgba8Premul).ok()
+                })
+                .is_none()
+        {
+            return self.reply_error(CallError::InvalidArgument, 0);
+        }
+
+        let outcome = {
+            let Some(sess) = self.sessions.get_mut(&session) else {
+                return ConformanceStep {
+                    reply: None,
+                    closed: true,
+                };
+            };
+            sess.negotiator.handle_request(
+                target,
+                request,
+                attached_memory_objects,
+                attached_memory_bytes,
+            )
+        };
+        match outcome {
+            DispatchOutcome::Reply {
+                event:
+                    Event::Reply {
+                        status: ReplyStatus::Ok,
+                        ..
+                    },
+                ..
+            } => match self.commit_new_logical_output(
+                x,
+                y,
+                width,
+                height,
+                transform,
+                scale_num,
+                scale_den,
+                DEFAULT_VIRTUAL_REFRESH_MILLIHZ,
+                true,
+            ) {
+                Ok(meta) => {
+                    let reply = Event::Reply {
+                        status: ReplyStatus::Ok,
+                        detail: meta.output_id,
+                    };
+                    ConformanceStep {
+                        reply: Some(encode_event_frame(ObjectId::SESSION, &reply)),
+                        closed: false,
+                    }
+                }
+                Err(CallError::QuotaExceeded) => self.reply_error(
+                    CallError::QuotaExceeded,
+                    u32::from(InterfaceId::Output.number()),
+                ),
+                Err(err) => self.reply_error(err, 0),
+            },
+            other => self.finish_raw_outcome(session, other),
+        }
+    }
+
+    fn handle_remove_logical_output(
+        &mut self,
+        session: ServerSessionId,
+        target: ObjectId,
+        request: Request,
+        attached_memory_objects: usize,
+        attached_memory_bytes: usize,
+    ) -> ConformanceStep {
+        #[cfg(feature = "call-probes")]
+        crate::probe!("kosmo-server::remove_logical_output");
+        let Request::Shell(ShellRequest::RemoveLogicalOutput {
+            queued_before,
+            output_id,
+        }) = request
+        else {
+            return self.reply_error(CallError::InvalidArgument, 0);
+        };
+
+        let valid_shell_v2 = self.sessions.get(&session).is_some_and(|s| {
+            !s.closed
+                && s.role.shell
+                && s.shell_manager == Some(target)
+                && s.shell_manager_version >= 2
+                && s.queued_count == queued_before
+                && attached_memory_objects == 0
+        });
+        if !valid_shell_v2 || output_id == 0 {
+            let outcome = {
+                let Some(sess) = self.sessions.get_mut(&session) else {
+                    return ConformanceStep {
+                        reply: None,
+                        closed: true,
+                    };
+                };
+                sess.negotiator.handle_request(
+                    target,
+                    request,
+                    attached_memory_objects,
+                    attached_memory_bytes,
+                )
+            };
+            return self.finish_raw_outcome(session, outcome);
+        }
+
+        let Some(meta) = self.logical_outputs.get(&output_id).copied() else {
+            return self.reply_error(CallError::InvalidArgument, 0);
+        };
+        if self.logical_outputs.len() <= 1 || !meta.is_virtual {
+            return self.reply_error(CallError::InvalidArgument, 0);
+        }
+
+        let outcome = {
+            let Some(sess) = self.sessions.get_mut(&session) else {
+                return ConformanceStep {
+                    reply: None,
+                    closed: true,
+                };
+            };
+            sess.negotiator.handle_request(
+                target,
+                request,
+                attached_memory_objects,
+                attached_memory_bytes,
+            )
+        };
+        match outcome {
+            DispatchOutcome::Reply {
+                event:
+                    Event::Reply {
+                        status: ReplyStatus::Ok,
+                        ..
+                    },
+                ..
+            } => {
+                if self.commit_remove_logical_output(output_id, true) {
+                    let reply = Event::Reply {
+                        status: ReplyStatus::Ok,
+                        detail: 0,
+                    };
+                    ConformanceStep {
+                        reply: Some(encode_event_frame(ObjectId::SESSION, &reply)),
+                        closed: false,
+                    }
+                } else {
+                    self.reply_error(CallError::InvalidArgument, 0)
+                }
+            }
+            other => self.finish_raw_outcome(session, other),
+        }
+    }
+
     fn handle_request_stop(
         &mut self,
         session: ServerSessionId,
@@ -5512,6 +6367,18 @@ impl<P: WindowPolicy> ServerCore<P> {
             } if interface == InterfaceId::Seat.number() => {
                 if let Some(sess) = self.sessions.get_mut(&session) {
                     sess.seat = Some(new_id);
+                }
+            }
+            Request::Bind {
+                interface, new_id, ..
+            } if interface == InterfaceId::Output.number() => {
+                if let Some(sess) = self.sessions.get_mut(&session) {
+                    sess.outputs.insert(new_id);
+                }
+                let snapshot: Vec<LogicalOutputMeta> =
+                    self.logical_outputs.values().copied().collect();
+                for meta in snapshot {
+                    self.emit_output_added_to(session, new_id, meta);
                 }
             }
             Request::Bind {
@@ -5913,6 +6780,11 @@ impl<P: WindowPolicy> ServerCore<P> {
             Request::KeyboardDestroy => {
                 if let Some(sess) = self.sessions.get_mut(&session) {
                     sess.keyboard = None;
+                }
+            }
+            Request::OutputDestroy => {
+                if let Some(sess) = self.sessions.get_mut(&session) {
+                    sess.outputs.remove(&target);
                 }
             }
             Request::FrameCreditDestroy => {
@@ -7778,6 +8650,7 @@ impl<P: WindowPolicy> ServerCore<P> {
             sess.keyboard = None;
             sess.shell_manager = None;
             sess.shell_manager_version = 0;
+            sess.outputs = BTreeSet::new();
             sess.unresponsive = false;
             sess.pending_configure_serials = BTreeMap::new();
             sess.frame_credits = BTreeMap::new();

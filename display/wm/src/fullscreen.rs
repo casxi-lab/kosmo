@@ -79,6 +79,8 @@ pub struct FullscreenPolicy {
     output: PolicyOutputId,
     width: u32,
     height: u32,
+    secondary_outputs: BTreeMap<PolicyOutputId, (u32, u32)>,
+    view_outputs: BTreeMap<PolicyViewId, PolicyOutputId>,
     reserved_top: u32,
     status_bar_height: u32,
     app_views: Vec<(PolicyViewId, PolicySessionId)>,
@@ -109,6 +111,8 @@ impl FullscreenPolicy {
             output,
             width,
             height,
+            secondary_outputs: BTreeMap::new(),
+            view_outputs: BTreeMap::new(),
             reserved_top: 0,
             status_bar_height: DEFAULT_STATUS_BAR_HEIGHT,
             app_views: Vec::new(),
@@ -159,9 +163,33 @@ impl FullscreenPolicy {
         self.reserved_top
     }
 
-    /// Returns the current `(width, height)` of the tracked output.
+    /// Returns the current `(width, height)` of the primary tracked output.
     pub const fn output_size(&self) -> (u32, u32) {
         (self.width, self.height)
+    }
+
+    /// Returns the configured `(width, height)` of `output` when live and valid.
+    pub fn output_dimensions(&self, output: PolicyOutputId) -> Option<(u32, u32)> {
+        if output == self.output {
+            self.has_valid_output().then_some((self.width, self.height))
+        } else {
+            self.secondary_outputs.get(&output).copied()
+        }
+    }
+
+    /// Returns all currently known live output identifiers in ascending order.
+    pub fn live_outputs(&self) -> Vec<PolicyOutputId> {
+        let mut ids = Vec::with_capacity(1 + self.secondary_outputs.len());
+        ids.push(self.output);
+        ids.extend(self.secondary_outputs.keys().copied());
+        ids.sort();
+        ids
+    }
+
+    /// Returns the currently assigned logical output of `view`, if `view` is known.
+    pub fn view_output(&self, view: PolicyViewId) -> Option<PolicyOutputId> {
+        self.is_known_view(view)
+            .then(|| self.assigned_output_of(view))
     }
 
     /// Returns the current live task-modal dialog count for `root_task` (`0..=MAX_MODAL_DEPTH`).
@@ -182,13 +210,12 @@ impl FullscreenPolicy {
         self.page_layout
     }
 
-    /// Returns the current computed rectangle for `view` when the output is valid.
+    /// Returns the current computed rectangle for `view` when its assigned output is valid.
     pub fn view_rect(&self, view: PolicyViewId) -> Option<PolicyRect> {
-        if !self.has_valid_output() {
-            return None;
-        }
+        let out = self.assigned_output_of(view);
+        let (w, h) = self.output_dimensions(out)?;
         if self.shell_views.iter().any(|&(v, _)| v == view) {
-            return Some(self.shell_rect());
+            return Some(self.shell_rect_for(w, h));
         }
         if let Some(overlay) = self.shell_overlays.iter().find(|o| o.view == view) {
             return self.overlay_rect(overlay);
@@ -209,8 +236,20 @@ impl FullscreenPolicy {
         self.width > 0 && self.height > 0
     }
 
-    const fn clamped_reserved_top(&self) -> u32 {
-        let max_reserved = self.height.saturating_sub(1);
+    fn assigned_output_of(&self, view: PolicyViewId) -> PolicyOutputId {
+        self.view_outputs.get(&view).copied().unwrap_or(self.output)
+    }
+
+    fn set_assigned_output(&mut self, view: PolicyViewId, output: PolicyOutputId) {
+        if output == self.output {
+            self.view_outputs.remove(&view);
+        } else {
+            self.view_outputs.insert(view, output);
+        }
+    }
+
+    const fn clamped_reserved_top_for(&self, height: u32) -> u32 {
+        let max_reserved = height.saturating_sub(1);
         if self.reserved_top < max_reserved {
             self.reserved_top
         } else {
@@ -218,12 +257,12 @@ impl FullscreenPolicy {
         }
     }
 
-    const fn available_height(&self) -> u32 {
-        self.height.saturating_sub(self.clamped_reserved_top())
+    const fn available_height_for(&self, height: u32) -> u32 {
+        height.saturating_sub(self.clamped_reserved_top_for(height))
     }
 
-    const fn clamped_bar_height(&self) -> u32 {
-        let max_bar = self.available_height().saturating_sub(1);
+    const fn clamped_bar_height_for(&self, height: u32) -> u32 {
+        let max_bar = self.available_height_for(height).saturating_sub(1);
         if self.status_bar_height < max_bar {
             self.status_bar_height
         } else {
@@ -231,49 +270,68 @@ impl FullscreenPolicy {
         }
     }
 
-    const fn safe_output_rect(&self) -> PolicyRect {
-        let top = self.clamped_reserved_top();
-        PolicyRect::new(0, top, self.width, self.height.saturating_sub(top))
+    const fn clamped_bar_height(&self) -> u32 {
+        self.clamped_bar_height_for(self.height)
     }
 
-    const fn shell_rect(&self) -> PolicyRect {
-        let top = self.clamped_reserved_top();
-        let avail_h = self.height.saturating_sub(top);
-        let bar_h = self.clamped_bar_height();
+    const fn safe_output_rect_for(&self, width: u32, height: u32) -> PolicyRect {
+        let top = self.clamped_reserved_top_for(height);
+        PolicyRect::new(0, top, width, height.saturating_sub(top))
+    }
+
+    const fn shell_rect_for(&self, width: u32, height: u32) -> PolicyRect {
+        let top = self.clamped_reserved_top_for(height);
+        let avail_h = height.saturating_sub(top);
+        let bar_h = self.clamped_bar_height_for(height);
         if bar_h > 0 {
-            PolicyRect::new(0, top, self.width, bar_h)
+            PolicyRect::new(0, top, width, bar_h)
         } else {
-            PolicyRect::new(0, top, self.width, avail_h)
+            PolicyRect::new(0, top, width, avail_h)
+        }
+    }
+
+    fn has_shell_view_on(&self, output: PolicyOutputId) -> bool {
+        self.shell_views
+            .iter()
+            .any(|&(v, _)| self.assigned_output_of(v) == output)
+    }
+
+    fn app_rect_for(&self, output: PolicyOutputId, width: u32, height: u32) -> PolicyRect {
+        let top = self.clamped_reserved_top_for(height);
+        let avail_h = height.saturating_sub(top);
+        if !self.has_shell_view_on(output) {
+            return PolicyRect::new(0, top, width, avail_h);
+        }
+        let bar_h = self.clamped_bar_height_for(height);
+        if bar_h > 0 {
+            PolicyRect::new(0, top + bar_h, width, avail_h - bar_h)
+        } else {
+            PolicyRect::new(0, top, width, avail_h)
         }
     }
 
     fn app_rect(&self) -> PolicyRect {
-        let top = self.clamped_reserved_top();
-        let avail_h = self.height.saturating_sub(top);
-        if self.shell_views.is_empty() {
-            return PolicyRect::new(0, top, self.width, avail_h);
-        }
-        let bar_h = self.clamped_bar_height();
-        if bar_h > 0 {
-            PolicyRect::new(0, top + bar_h, self.width, avail_h - bar_h)
-        } else {
-            PolicyRect::new(0, top, self.width, avail_h)
-        }
+        self.app_rect_for(self.output, self.width, self.height)
     }
 
     fn overlay_rect(&self, entry: &ShellOverlayEntry) -> Option<PolicyRect> {
-        if !self.has_valid_output() {
-            return None;
-        }
+        let out = self.assigned_output_of(entry.view);
+        let (w, h) = self.output_dimensions(out)?;
         match entry.requested {
-            Some(r) if !r.is_empty() => clamp_to_bounds(r, self.safe_output_rect()),
-            _ => Some(self.app_rect()),
+            Some(r) if !r.is_empty() => clamp_to_bounds(r, self.safe_output_rect_for(w, h)),
+            _ => Some(self.app_rect_for(out, w, h)),
         }
     }
 
     fn app_view_rect(&self, view: PolicyViewId) -> PolicyRect {
-        let app = self.app_rect();
-        if let Some(spec) = self.page_layout {
+        let out = self.assigned_output_of(view);
+        let (w, h) = self
+            .output_dimensions(out)
+            .unwrap_or((self.width, self.height));
+        let app = self.app_rect_for(out, w, h);
+        if out == self.output
+            && let Some(spec) = self.page_layout
+        {
             let count = spec.slot_count();
             if let Some(slot_idx) = spec.slots[..count]
                 .iter()
@@ -290,14 +348,17 @@ impl FullscreenPolicy {
         if self.app_views.iter().any(|&(v, _)| v == root_task) {
             self.app_view_rect(root_task)
         } else {
-            self.app_rect()
+            let out = self.assigned_output_of(root_task);
+            let (w, h) = self
+                .output_dimensions(out)
+                .unwrap_or((self.width, self.height));
+            self.app_rect_for(out, w, h)
         }
     }
 
     fn dialog_rect(&self, entry: &DialogEntry) -> Option<PolicyRect> {
-        if !self.has_valid_output() {
-            return None;
-        }
+        let out = self.assigned_output_of(entry.view);
+        let _ = self.output_dimensions(out)?;
         let container = self.task_container_rect(entry.root_task);
         place_dialog(container, entry.requested_size)
     }
@@ -310,9 +371,121 @@ impl FullscreenPolicy {
     ) -> PolicyDecision {
         PolicyDecision::Place {
             view,
-            output: self.output,
+            output: self.assigned_output_of(view),
             layer,
             rect,
+        }
+    }
+
+    fn replace_views_on_output(
+        &mut self,
+        output: PolicyOutputId,
+        include_all_overlays: bool,
+        out: &mut Vec<PolicyDecision>,
+    ) {
+        let Some((w, h)) = self.output_dimensions(output) else {
+            return;
+        };
+        let shell_rect = self.shell_rect_for(w, h);
+        let shell_views: Vec<PolicyViewId> = self
+            .shell_views
+            .iter()
+            .filter_map(|&(v, _)| (self.assigned_output_of(v) == output).then_some(v))
+            .collect();
+        for sv in shell_views {
+            out.push(self.place_decision(sv, PolicyLayer::Shell, shell_rect));
+        }
+        self.replace_app_area_dependents_on_output(output, include_all_overlays, out);
+    }
+
+    fn replace_app_area_dependents_on_output(
+        &mut self,
+        output: PolicyOutputId,
+        include_all_overlays: bool,
+        out: &mut Vec<PolicyDecision>,
+    ) {
+        let Some((w, h)) = self.output_dimensions(output) else {
+            return;
+        };
+        if output == self.output
+            && let Some(spec) = self.page_layout
+            && compute_page_slots(self.app_rect_for(output, w, h), spec.split).is_none()
+        {
+            self.page_layout = None;
+        }
+        let app_views: Vec<PolicyViewId> = self
+            .app_views
+            .iter()
+            .filter_map(|&(v, _)| (self.assigned_output_of(v) == output).then_some(v))
+            .collect();
+        for app_view in app_views {
+            let rect = self.app_view_rect(app_view);
+            out.push(self.place_decision(app_view, PolicyLayer::Application, rect));
+        }
+        let overlays: Vec<ShellOverlayEntry> = self
+            .shell_overlays
+            .iter()
+            .copied()
+            .filter(|o| self.assigned_output_of(o.view) == output)
+            .collect();
+        for overlay in &overlays {
+            if (include_all_overlays || overlay.requested.is_none())
+                && let Some(rect) = self.overlay_rect(overlay)
+            {
+                out.push(self.place_decision(overlay.view, PolicyLayer::Overlay, rect));
+            }
+        }
+        let dialogs: Vec<DialogEntry> = self
+            .dialogs
+            .iter()
+            .copied()
+            .filter(|d| self.assigned_output_of(d.view) == output)
+            .collect();
+        for dlg in &dialogs {
+            if let Some(rect) = self.dialog_rect(dlg) {
+                out.push(self.place_decision(dlg.view, PolicyLayer::Application, rect));
+            }
+        }
+        self.recompute_and_place_popups_on_output(output, out);
+        if self.popups.iter().any(|p| {
+            self.assigned_output_of(p.view) == output && self.task_root_of(p.root).is_some()
+        }) {
+            for ov in &overlays {
+                out.push(PolicyDecision::Raise { view: ov.view });
+            }
+        }
+    }
+
+    fn recompute_and_place_popups_on_output(
+        &mut self,
+        output: PolicyOutputId,
+        out: &mut Vec<PolicyDecision>,
+    ) {
+        if self.output_dimensions(output).is_none() {
+            return;
+        }
+        for depth in 1..=MAX_POPUP_DEPTH {
+            let indices: Vec<usize> = self
+                .popups
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| p.depth == depth && self.assigned_output_of(p.view) == output)
+                .map(|(i, _)| i)
+                .collect();
+            for idx in indices {
+                let p = self.popups[idx];
+                let Some(parent_rect) = self.view_rect(p.parent) else {
+                    continue;
+                };
+                let Some(root_rect) = self.view_rect(p.root) else {
+                    continue;
+                };
+                let require_touch = p.depth > 1;
+                if let Some(rect) = place_popup(p.anchor, parent_rect, root_rect, require_touch) {
+                    self.popups[idx].rect = Some(rect);
+                    out.push(self.place_decision(p.view, PolicyLayer::Overlay, rect));
+                }
+            }
         }
     }
 
@@ -604,6 +777,7 @@ impl FullscreenPolicy {
         let dismissed: Vec<PolicyViewId> = victims.into_iter().map(|(_, _, v)| v).collect();
         self.popups.retain(|p| !dismissed.contains(&p.view));
         for &v in &dismissed {
+            self.view_outputs.remove(&v);
             out.push(PolicyDecision::Dismiss { view: v });
         }
         dismissed
@@ -953,6 +1127,16 @@ impl WindowPolicy for FullscreenPolicy {
                 height,
             } => {
                 if output != self.output {
+                    if width == 0 || height == 0 {
+                        return;
+                    }
+                    let existed = self
+                        .secondary_outputs
+                        .insert(output, (width, height))
+                        .is_some();
+                    if existed {
+                        self.replace_views_on_output(output, true, out);
+                    }
                     return;
                 }
                 let was_valid = self.has_valid_output();
@@ -961,11 +1145,7 @@ impl WindowPolicy for FullscreenPolicy {
                 if !self.has_valid_output() {
                     return;
                 }
-                let shell_rect = self.shell_rect();
-                for &(view, _) in &self.shell_views {
-                    out.push(self.place_decision(view, PolicyLayer::Shell, shell_rect));
-                }
-                self.replace_app_area_dependents(true, out);
+                self.replace_views_on_output(self.output, true, out);
                 if !was_valid
                     && (self.app_views.len() > 1
                         || !self.dialogs.is_empty()
@@ -988,6 +1168,310 @@ impl WindowPolicy for FullscreenPolicy {
                     }
                 }
             }
+            PolicyEvent::OutputRemoved { output } => {
+                let known = output == self.output || self.secondary_outputs.contains_key(&output);
+                if !known || self.secondary_outputs.is_empty() {
+                    return;
+                }
+
+                // Determine destination before mutating `self.output` or `self.secondary_outputs`:
+                // prefer the lowest surviving output with valid non-zero dimensions, falling back
+                // to the lowest surviving output ID if all remaining outputs are currently 0x0.
+                let surviving: Vec<PolicyOutputId> = self
+                    .live_outputs()
+                    .into_iter()
+                    .filter(|&id| id != output)
+                    .collect();
+                let Some(&dest) = surviving
+                    .iter()
+                    .find(|&&id| self.output_dimensions(id).is_some())
+                    .or_else(|| surviving.first())
+                else {
+                    return;
+                };
+
+                // 1. Capture migration membership and dismiss popups BEFORE promoting `self.output`,
+                // so views defaulting to a removed primary output are still matched cleanly.
+                let saved_popup_ancestors = self
+                    .focused
+                    .filter(|&fv| {
+                        self.popups.iter().any(|p| {
+                            p.view == fv
+                                && (self.assigned_output_of(p.view) == output
+                                    || self.assigned_output_of(p.parent) == output
+                                    || self.assigned_output_of(p.root) == output)
+                        })
+                    })
+                    .map(|fv| {
+                        let mut chain = self.popup_chain_inclusive(fv);
+                        if !chain.is_empty() {
+                            chain.remove(0);
+                        }
+                        chain
+                    });
+                let dismissed_popups = self.dismiss_popups_where(
+                    |pol, p| {
+                        pol.assigned_output_of(p.view) == output
+                            || pol.assigned_output_of(p.parent) == output
+                            || pol.assigned_output_of(p.root) == output
+                    },
+                    out,
+                );
+                let focus_was_dismissed_popup = self
+                    .focused
+                    .is_some_and(|fv| dismissed_popups.contains(&fv));
+
+                let migrated_shells: Vec<PolicyViewId> = self
+                    .shell_views
+                    .iter()
+                    .filter_map(|&(v, _)| (self.assigned_output_of(v) == output).then_some(v))
+                    .collect();
+                let migrated_apps: Vec<PolicyViewId> = self
+                    .app_views
+                    .iter()
+                    .filter_map(|&(v, _)| (self.assigned_output_of(v) == output).then_some(v))
+                    .collect();
+                let migrated_dialogs: Vec<PolicyViewId> = self
+                    .dialogs
+                    .iter()
+                    .filter_map(|d| {
+                        (self.assigned_output_of(d.view) == output
+                            || self.assigned_output_of(d.root_task) == output)
+                            .then_some(d.view)
+                    })
+                    .collect();
+                let migrated_overlays: Vec<PolicyViewId> = self
+                    .shell_overlays
+                    .iter()
+                    .filter_map(|o| (self.assigned_output_of(o.view) == output).then_some(o.view))
+                    .collect();
+                let dest_had_shell = self.has_shell_view_on(dest);
+
+                // 2. Remove `output` and promote `dest` to primary if the old primary was removed.
+                if output == self.output {
+                    let Some((nw, nh)) = self.secondary_outputs.remove(&dest) else {
+                        return;
+                    };
+                    self.output = dest;
+                    self.width = nw;
+                    self.height = nh;
+                    self.view_outputs.retain(|_, out_id| *out_id != dest);
+                } else {
+                    self.secondary_outputs.remove(&output);
+                }
+
+                // Reassign all migrated views to `dest` unconditionally (even if `dest` is 0x0)
+                // so no view retains a stale reference to the removed output.
+                for &v in &migrated_shells {
+                    self.set_assigned_output(v, dest);
+                }
+                for &v in &migrated_apps {
+                    self.set_assigned_output(v, dest);
+                }
+                for &v in &migrated_dialogs {
+                    self.set_assigned_output(v, dest);
+                }
+                for &v in &migrated_overlays {
+                    self.set_assigned_output(v, dest);
+                }
+                // Drop any lingering stale map entries pointing to `output`.
+                self.view_outputs.retain(|_, out_id| *out_id != output);
+
+                let Some((dest_w, dest_h)) = self.output_dimensions(dest) else {
+                    if focus_was_dismissed_popup {
+                        let ancestors = saved_popup_ancestors.unwrap_or_default();
+                        self.restore_focus_from_ancestors(&ancestors, out);
+                    }
+                    return;
+                };
+
+                // If `dest` gained its first shell view, existing app-area views on `dest`
+                // must also shift below the status bar.
+                let bar_gained_on_dest = !dest_had_shell
+                    && !migrated_shells.is_empty()
+                    && self.clamped_bar_height_for(dest_h) > 0;
+
+                // 3. Emit placements preserving relative order and clamping strictly to `dest` safe area.
+                let dest_shell_rect = self.shell_rect_for(dest_w, dest_h);
+                for &sv in &migrated_shells {
+                    out.push(self.place_decision(sv, PolicyLayer::Shell, dest_shell_rect));
+                }
+
+                if bar_gained_on_dest {
+                    self.replace_app_area_dependents_on_output(dest, true, out);
+                } else {
+                    if dest == self.output
+                        && let Some(spec) = self.page_layout
+                        && compute_page_slots(self.app_rect_for(dest, dest_w, dest_h), spec.split)
+                            .is_none()
+                    {
+                        self.page_layout = None;
+                    }
+                    for &av in &migrated_apps {
+                        let rect = self.app_view_rect(av);
+                        out.push(self.place_decision(av, PolicyLayer::Application, rect));
+                    }
+                    for &dv in &migrated_dialogs {
+                        if let Some(dlg) = self.dialogs.iter().find(|d| d.view == dv).copied()
+                            && let Some(rect) = self.dialog_rect(&dlg)
+                        {
+                            out.push(self.place_decision(dv, PolicyLayer::Application, rect));
+                        }
+                    }
+                    for &ov in &migrated_overlays {
+                        if let Some(entry) =
+                            self.shell_overlays.iter().find(|o| o.view == ov).copied()
+                            && let Some(rect) = self.overlay_rect(&entry)
+                        {
+                            out.push(self.place_decision(ov, PolicyLayer::Overlay, rect));
+                        }
+                    }
+                }
+
+                // 4. Preserve focus and stacking order on `dest`.
+                if focus_was_dismissed_popup {
+                    let ancestors = saved_popup_ancestors.unwrap_or_default();
+                    self.restore_focus_from_ancestors(&ancestors, out);
+                } else if let Some(fv) = self.focused {
+                    if self.is_shell_overlay_or_overlay_popup(fv) {
+                        self.raise_focused_shell_overlay_chain(out);
+                    } else if let Some(group_root) = self.task_root_of(fv)
+                        && self.assigned_output_of(group_root) == dest
+                    {
+                        self.raise_task_group(group_root, out);
+                        if fv != group_root
+                            && out.last() != Some(&PolicyDecision::Raise { view: fv })
+                        {
+                            out.push(PolicyDecision::Raise { view: fv });
+                        }
+                    }
+                }
+            }
+            PolicyEvent::ViewOutputChanged { view, output } => {
+                let Some((kind, _)) = self.view_kind_and_session(view) else {
+                    return;
+                };
+                let Some((w, h)) = self.output_dimensions(output) else {
+                    return;
+                };
+                let old_output = self.assigned_output_of(view);
+                if old_output == output {
+                    return;
+                }
+                match kind {
+                    ViewKindTag::Shell => {
+                        let old_had_shell = self.has_shell_view_on(old_output);
+                        let new_had_shell = self.has_shell_view_on(output);
+                        self.set_assigned_output(view, output);
+                        let shell_rect = self.shell_rect_for(w, h);
+                        out.push(self.place_decision(view, PolicyLayer::Shell, shell_rect));
+                        if old_had_shell && !self.has_shell_view_on(old_output) {
+                            self.replace_app_area_dependents_on_output(old_output, false, out);
+                        }
+                        if !new_had_shell && self.clamped_bar_height_for(h) > 0 {
+                            self.replace_app_area_dependents_on_output(output, false, out);
+                        }
+                    }
+                    ViewKindTag::Application => {
+                        self.set_assigned_output(view, output);
+                        let rect = self.app_view_rect(view);
+                        out.push(self.place_decision(view, PolicyLayer::Application, rect));
+                        let child_dialogs: Vec<DialogEntry> = self
+                            .dialogs
+                            .iter()
+                            .copied()
+                            .filter(|d| d.root_task == view)
+                            .collect();
+                        for dlg in &child_dialogs {
+                            self.set_assigned_output(dlg.view, output);
+                            if let Some(drect) = self.dialog_rect(dlg) {
+                                out.push(self.place_decision(
+                                    dlg.view,
+                                    PolicyLayer::Application,
+                                    drect,
+                                ));
+                            }
+                        }
+                        let child_popups: Vec<PolicyViewId> = self
+                            .popups
+                            .iter()
+                            .filter_map(|p| {
+                                (p.root == view
+                                    || p.parent == view
+                                    || child_dialogs.iter().any(|d| d.view == p.root))
+                                .then_some(p.view)
+                            })
+                            .collect();
+                        for pv in child_popups {
+                            self.set_assigned_output(pv, output);
+                        }
+                        self.recompute_and_place_popups_on_output(output, out);
+                    }
+                    ViewKindTag::Dialog => {
+                        let Some(dlg) = self.dialogs.iter().find(|d| d.view == view).copied()
+                        else {
+                            return;
+                        };
+                        // Parented dialogs stay bound to their root task's output.
+                        if dlg.parent.is_some() {
+                            return;
+                        }
+                        self.set_assigned_output(view, output);
+                        if let Some(rect) = self.dialog_rect(&dlg) {
+                            out.push(self.place_decision(view, PolicyLayer::Application, rect));
+                        }
+                        let child_dialogs: Vec<DialogEntry> = self
+                            .dialogs
+                            .iter()
+                            .copied()
+                            .filter(|d| d.view != view && d.root_task == view)
+                            .collect();
+                        for child in &child_dialogs {
+                            self.set_assigned_output(child.view, output);
+                            if let Some(drect) = self.dialog_rect(child) {
+                                out.push(self.place_decision(
+                                    child.view,
+                                    PolicyLayer::Application,
+                                    drect,
+                                ));
+                            }
+                        }
+                        let child_popups: Vec<PolicyViewId> = self
+                            .popups
+                            .iter()
+                            .filter_map(|p| {
+                                (p.root == view
+                                    || p.parent == view
+                                    || child_dialogs.iter().any(|d| d.view == p.root))
+                                .then_some(p.view)
+                            })
+                            .collect();
+                        for pv in child_popups {
+                            self.set_assigned_output(pv, output);
+                        }
+                        self.recompute_and_place_popups_on_output(output, out);
+                    }
+                    ViewKindTag::ShellOverlay => {
+                        self.set_assigned_output(view, output);
+                        if let Some(entry) =
+                            self.shell_overlays.iter().find(|o| o.view == view).copied()
+                            && let Some(rect) = self.overlay_rect(&entry)
+                        {
+                            out.push(self.place_decision(view, PolicyLayer::Overlay, rect));
+                        }
+                        let child_popups: Vec<PolicyViewId> = self
+                            .popups
+                            .iter()
+                            .filter_map(|p| (p.root == view || p.parent == view).then_some(p.view))
+                            .collect();
+                        for pv in child_popups {
+                            self.set_assigned_output(pv, output);
+                        }
+                        self.recompute_and_place_popups_on_output(output, out);
+                    }
+                    ViewKindTag::Popup => {}
+                }
+            }
             PolicyEvent::ViewCreated {
                 session,
                 view,
@@ -1007,7 +1491,7 @@ impl WindowPolicy for FullscreenPolicy {
                     if !self.has_valid_output() {
                         return;
                     }
-                    let shell_rect = self.shell_rect();
+                    let shell_rect = self.shell_rect_for(self.width, self.height);
                     out.push(self.place_decision(view, PolicyLayer::Shell, shell_rect));
                     if !had_shell && self.clamped_bar_height() > 0 {
                         self.replace_app_area_dependents(false, out);
@@ -1136,7 +1620,9 @@ impl WindowPolicy for FullscreenPolicy {
                 let keep = self.popup_chain_inclusive(parent);
                 self.dismiss_popups_where(|_, p| !keep.contains(&p.view), out);
 
-                let placed_rect = if self.has_valid_output() {
+                let parent_output = self.assigned_output_of(parent);
+                self.set_assigned_output(view, parent_output);
+                let placed_rect = if self.output_dimensions(parent_output).is_some() {
                     match (self.view_rect(parent), self.view_rect(root)) {
                         (Some(parent_rect), Some(root_rect)) => {
                             place_popup(anchor, parent_rect, root_rect, depth > 1)
@@ -1247,6 +1733,10 @@ impl WindowPolicy for FullscreenPolicy {
                 let is_background_dialog =
                     shell_overlay_focused || (parent.is_some() && focused_task != Some(root_task));
 
+                let dialog_output = parent
+                    .map(|p| self.assigned_output_of(p))
+                    .unwrap_or(self.output);
+                self.set_assigned_output(view, dialog_output);
                 let entry = DialogEntry {
                     view,
                     session,
@@ -1598,6 +2088,8 @@ impl WindowPolicy for FullscreenPolicy {
                 let dismissed =
                     self.dismiss_popups_where(|pol, p| pol.is_popup_descendant_of(p, view), out);
                 let focus_in_dismissed = self.focused.is_some_and(|fv| dismissed.contains(&fv));
+                let destroyed_output = self.assigned_output_of(view);
+                self.view_outputs.remove(&view);
 
                 if self.popups.iter().any(|p| p.view == view) {
                     let had_focus = self.focused == Some(view) || focus_in_dismissed;
@@ -1609,10 +2101,15 @@ impl WindowPolicy for FullscreenPolicy {
                 }
 
                 if self.shell_views.iter().any(|&(v, _)| v == view) {
-                    let bar_h_before = self.clamped_bar_height();
+                    let bar_h_before = self
+                        .output_dimensions(destroyed_output)
+                        .map_or(0, |(_, h)| self.clamped_bar_height_for(h));
                     self.shell_views.retain(|&(v, _)| v != view);
-                    if self.shell_views.is_empty() && bar_h_before > 0 && self.has_valid_output() {
-                        self.replace_app_area_dependents(false, out);
+                    if !self.has_shell_view_on(destroyed_output)
+                        && bar_h_before > 0
+                        && self.output_dimensions(destroyed_output).is_some()
+                    {
+                        self.replace_app_area_dependents_on_output(destroyed_output, false, out);
                     }
                     if focus_in_dismissed {
                         let fallback = self.fallback_focus_target();
@@ -1731,6 +2228,31 @@ impl WindowPolicy for FullscreenPolicy {
                     self.pre_shell_overlay_focus = None;
                 }
 
+                let closed_views: Vec<PolicyViewId> = self
+                    .shell_overlays
+                    .iter()
+                    .filter_map(|o| (o.session == session).then_some(o.view))
+                    .chain(
+                        self.popups
+                            .iter()
+                            .filter_map(|p| (p.session == session).then_some(p.view)),
+                    )
+                    .chain(
+                        self.dialogs
+                            .iter()
+                            .filter_map(|d| (d.session == session).then_some(d.view)),
+                    )
+                    .chain(
+                        self.app_views
+                            .iter()
+                            .filter_map(|&(v, s)| (s == session).then_some(v)),
+                    )
+                    .chain(closed_shell_views.iter().copied())
+                    .collect();
+                for v in closed_views {
+                    self.view_outputs.remove(&v);
+                }
+
                 self.shell_overlays.retain(|o| o.session != session);
                 self.popups.retain(|p| p.session != session);
                 self.dialogs.retain(|d| {
@@ -1793,6 +2315,11 @@ impl WindowPolicy for FullscreenPolicy {
                     .dismiss_popups_where(|pol, p| pol.is_popup_descendant_of(p, previous), out);
                 let focus_lost = self.focused == Some(previous)
                     || self.focused.is_some_and(|fv| dismissed.contains(&fv));
+                if !self.shell_overlays.iter().any(|o| o.view == previous)
+                    && !self.shell_views.iter().any(|&(v, _)| v == previous)
+                {
+                    self.view_outputs.remove(&previous);
+                }
 
                 if self.popups.iter().any(|p| p.view == previous) {
                     self.popups.retain(|p| p.view != previous);
@@ -6492,5 +7019,492 @@ mod tests {
                 PolicyDecision::SetFocus { view: Some(app3) },
             ]
         );
+    }
+
+    #[test]
+    fn adding_secondary_output_leaves_primary_views_and_focus_unchanged() {
+        let mut policy = FullscreenPolicy::new(480, 200).with_trusted_reserved_height(24);
+        let (s1, app_a) = (PolicySessionId(1), PolicyViewId(1));
+        handle_event(
+            &mut policy,
+            PolicyEvent::ViewCreated {
+                session: s1,
+                view: app_a,
+                role: PolicyRole::Application,
+            },
+        );
+        let rect_before = policy.view_rect(app_a);
+        let decisions = handle_event(
+            &mut policy,
+            PolicyEvent::OutputConfigured {
+                output: PolicyOutputId(1),
+                width: 640,
+                height: 480,
+            },
+        );
+        assert!(decisions.is_empty());
+        assert_eq!(policy.focused_view(), Some(app_a));
+        assert_eq!(policy.foreground_session(), Some(s1));
+        assert_eq!(policy.view_rect(app_a), rect_before);
+        assert_eq!(
+            policy.live_outputs(),
+            vec![PolicyOutputId(0), PolicyOutputId(1)]
+        );
+        assert_eq!(
+            policy.output_dimensions(PolicyOutputId(1)),
+            Some((640, 480))
+        );
+    }
+
+    #[test]
+    fn removing_secondary_output_migrates_shell_and_focused_or_background_apps() {
+        let mut policy = FullscreenPolicy::new(320, 200).with_trusted_reserved_height(24);
+        let (s_shell, s1, s2) = (PolicySessionId(1), PolicySessionId(2), PolicySessionId(3));
+        let (bar_sec, app_a, app_b) = (PolicyViewId(1), PolicyViewId(2), PolicyViewId(3));
+
+        handle_event(
+            &mut policy,
+            PolicyEvent::OutputConfigured {
+                output: PolicyOutputId(1),
+                width: 800,
+                height: 480,
+            },
+        );
+        handle_event(
+            &mut policy,
+            PolicyEvent::ViewCreated {
+                session: s1,
+                view: app_a,
+                role: PolicyRole::Application,
+            },
+        );
+        handle_event(
+            &mut policy,
+            PolicyEvent::ViewCreated {
+                session: s_shell,
+                view: bar_sec,
+                role: PolicyRole::Shell,
+            },
+        );
+        handle_event(
+            &mut policy,
+            PolicyEvent::ViewOutputChanged {
+                view: bar_sec,
+                output: PolicyOutputId(1),
+            },
+        );
+        handle_event(
+            &mut policy,
+            PolicyEvent::ViewCreated {
+                session: s2,
+                view: app_b,
+                role: PolicyRole::Application,
+            },
+        );
+        handle_event(
+            &mut policy,
+            PolicyEvent::ViewOutputChanged {
+                view: app_b,
+                output: PolicyOutputId(1),
+            },
+        );
+        assert_eq!(policy.focused_view(), Some(app_b));
+        assert_eq!(policy.foreground_session(), Some(s2));
+        assert_eq!(policy.view_output(app_b), Some(PolicyOutputId(1)));
+
+        // Remove larger output 1 hosting focused app_b + bar_sec -> migrate onto smaller output 0.
+        let decisions = handle_event(
+            &mut policy,
+            PolicyEvent::OutputRemoved {
+                output: PolicyOutputId(1),
+            },
+        );
+        assert_eq!(policy.live_outputs(), vec![PolicyOutputId(0)]);
+        assert_eq!(policy.view_output(bar_sec), Some(PolicyOutputId(0)));
+        assert_eq!(policy.view_output(app_b), Some(PolicyOutputId(0)));
+        assert_eq!(policy.focused_view(), Some(app_b));
+        assert_eq!(policy.foreground_session(), Some(s2));
+        // Every migrated placement lies strictly below output 0's reserved strip (y >= 24, bottom <= 200).
+        for dec in &decisions {
+            if let PolicyDecision::Place { output, rect, .. } = *dec {
+                assert_eq!(output, PolicyOutputId(0));
+                assert!(rect.y >= 24, "rect {rect:?} overlaps reserved strip");
+                assert!(rect.x + rect.width <= 320);
+                assert!(rect.y + rect.height <= 200);
+            }
+        }
+        assert!(decisions.contains(&PolicyDecision::Raise { view: app_b }));
+
+        // Background app migration preserves focus on primary app_a without focus steal.
+        handle_event(
+            &mut policy,
+            PolicyEvent::OutputConfigured {
+                output: PolicyOutputId(2),
+                width: 640,
+                height: 480,
+            },
+        );
+        handle_event(
+            &mut policy,
+            PolicyEvent::ViewOutputChanged {
+                view: app_b,
+                output: PolicyOutputId(2),
+            },
+        );
+        handle_event(&mut policy, PolicyEvent::ShellActivateView { view: app_a });
+        assert_eq!(policy.focused_view(), Some(app_a));
+
+        let bg_mig = handle_event(
+            &mut policy,
+            PolicyEvent::OutputRemoved {
+                output: PolicyOutputId(2),
+            },
+        );
+        assert_eq!(policy.focused_view(), Some(app_a));
+        assert_eq!(policy.foreground_session(), Some(s1));
+        assert!(
+            !bg_mig
+                .iter()
+                .any(|d| matches!(d, PolicyDecision::SetFocus { .. })),
+            "background migration must not emit SetFocus"
+        );
+        assert!(bg_mig.contains(&PolicyDecision::Raise { view: app_a }));
+    }
+
+    #[test]
+    fn removing_output_migrates_modal_dialog_dismisses_popup_and_preserves_overlay_restore() {
+        let mut policy = FullscreenPolicy::new(320, 200).with_trusted_reserved_height(24);
+        let (s_shell, s1, s2) = (PolicySessionId(1), PolicySessionId(2), PolicySessionId(3));
+        let (app_a, app_b, dlg, pop, ov) = (
+            PolicyViewId(1),
+            PolicyViewId(2),
+            PolicyViewId(3),
+            PolicyViewId(4),
+            PolicyViewId(5),
+        );
+
+        handle_event(
+            &mut policy,
+            PolicyEvent::OutputConfigured {
+                output: PolicyOutputId(1),
+                width: 640,
+                height: 480,
+            },
+        );
+        handle_event(
+            &mut policy,
+            PolicyEvent::ViewCreated {
+                session: s1,
+                view: app_a,
+                role: PolicyRole::Application,
+            },
+        );
+        handle_event(
+            &mut policy,
+            PolicyEvent::ViewCreated {
+                session: s2,
+                view: app_b,
+                role: PolicyRole::Application,
+            },
+        );
+        handle_event(
+            &mut policy,
+            PolicyEvent::ViewOutputChanged {
+                view: app_b,
+                output: PolicyOutputId(1),
+            },
+        );
+        handle_event(
+            &mut policy,
+            PolicyEvent::DialogCreated {
+                session: s2,
+                view: dlg,
+                parent: Some(app_b),
+                modality: DialogModality::TaskModal,
+                requested_size: Some((200, 120)),
+            },
+        );
+        assert_eq!(policy.view_output(dlg), Some(PolicyOutputId(1)));
+        assert_eq!(policy.focused_view(), Some(dlg));
+
+        // Popup anchored to task-modal dialog on output 1.
+        handle_event(
+            &mut policy,
+            PolicyEvent::PopupCreated {
+                session: s2,
+                view: pop,
+                parent: dlg,
+                anchor: PopupAnchor {
+                    anchor: PolicyRect::new(10, 10, 20, 16),
+                    width: 80,
+                    height: 60,
+                },
+            },
+        );
+        assert_eq!(policy.focused_view(), Some(pop));
+
+        // Remove output 1 -> popup dismissed, focus restores to surviving task-modal dialog on output 0,
+        // parent app_b + dialog dlg migrate together clamped below reserved strip.
+        let removed_1 = handle_event(
+            &mut policy,
+            PolicyEvent::OutputRemoved {
+                output: PolicyOutputId(1),
+            },
+        );
+        assert!(removed_1.contains(&PolicyDecision::Dismiss { view: pop }));
+        assert_eq!(policy.focused_view(), Some(dlg));
+        assert_eq!(policy.view_output(app_b), Some(PolicyOutputId(0)));
+        assert_eq!(policy.view_output(dlg), Some(PolicyOutputId(0)));
+        assert!(removed_1.contains(&PolicyDecision::SetFocus { view: Some(dlg) }));
+
+        // ShellOverlay on secondary output 2 opened over app_a migrates and still restores app_a on close.
+        handle_event(
+            &mut policy,
+            PolicyEvent::OutputConfigured {
+                output: PolicyOutputId(2),
+                width: 800,
+                height: 480,
+            },
+        );
+        handle_event(&mut policy, PolicyEvent::ShellActivateView { view: app_a });
+        handle_event(
+            &mut policy,
+            PolicyEvent::ShellOverlayCreated {
+                session: s_shell,
+                view: ov,
+                rect: Some(PolicyRect::new(500, 10, 260, 160)),
+            },
+        );
+        handle_event(
+            &mut policy,
+            PolicyEvent::ViewOutputChanged {
+                view: ov,
+                output: PolicyOutputId(2),
+            },
+        );
+        handle_event(
+            &mut policy,
+            PolicyEvent::FocusTransferred { view: Some(ov) },
+        );
+        assert_eq!(policy.focused_view(), Some(ov));
+
+        let removed_2 = handle_event(
+            &mut policy,
+            PolicyEvent::OutputRemoved {
+                output: PolicyOutputId(2),
+            },
+        );
+        assert_eq!(policy.view_output(ov), Some(PolicyOutputId(0)));
+        assert_eq!(policy.focused_view(), Some(ov));
+        let ov_rect = policy.view_rect(ov).expect("clamped overlay rect");
+        assert!(
+            ov_rect.y >= 24
+                && ov_rect.x + ov_rect.width <= 320
+                && ov_rect.y + ov_rect.height <= 200
+        );
+        assert!(removed_2.contains(&PolicyDecision::Raise { view: ov }));
+
+        // Closing the migrated ShellOverlay restores opener app_a.
+        let closed_ov = handle_event(
+            &mut policy,
+            PolicyEvent::ViewDestroyed {
+                session: s_shell,
+                view: ov,
+            },
+        );
+        assert_eq!(policy.focused_view(), Some(app_a));
+        assert!(closed_ov.contains(&PolicyDecision::SetFocus { view: Some(app_a) }));
+
+        // Removing the sole remaining output is a no-op.
+        let sole = handle_event(
+            &mut policy,
+            PolicyEvent::OutputRemoved {
+                output: PolicyOutputId(0),
+            },
+        );
+        assert!(sole.is_empty());
+        assert_eq!(policy.live_outputs(), vec![PolicyOutputId(0)]);
+    }
+
+    #[test]
+    fn primary_output_removal_promotes_lowest_surviving_migrates_views_and_dismisses_popup() {
+        let mut policy = FullscreenPolicy::new(320, 200).with_trusted_reserved_height(24);
+        let s_app = PolicySessionId(1);
+        let s_shell = PolicySessionId(2);
+        let app_a = PolicyViewId(10);
+        let pop_p = PolicyViewId(11);
+        let bar = PolicyViewId(12);
+        let dlg_d = PolicyViewId(13);
+
+        // Configure larger secondary output 1 (640x480).
+        handle_event(
+            &mut policy,
+            PolicyEvent::OutputConfigured {
+                output: PolicyOutputId(1),
+                width: 640,
+                height: 480,
+            },
+        );
+        // Place status bar, app A, and focused popup P on primary output 0.
+        handle_event(
+            &mut policy,
+            PolicyEvent::ViewCreated {
+                session: s_shell,
+                view: bar,
+                role: PolicyRole::Shell,
+            },
+        );
+        handle_event(
+            &mut policy,
+            PolicyEvent::ViewCreated {
+                session: s_app,
+                view: app_a,
+                role: PolicyRole::Application,
+            },
+        );
+        handle_event(
+            &mut policy,
+            PolicyEvent::PopupCreated {
+                session: s_app,
+                view: pop_p,
+                parent: app_a,
+                anchor: PopupAnchor {
+                    anchor: PolicyRect::new(10, 10, 20, 16),
+                    width: 80,
+                    height: 60,
+                },
+            },
+        );
+        assert_eq!(policy.focused_view(), Some(pop_p));
+        assert_eq!(policy.view_output(app_a), Some(PolicyOutputId(0)));
+
+        // Removing primary output 0 must promote output 1, dismiss P, restore focus to A,
+        // and place both bar and A at output 1's dimensions (640x480, trusted_bar=24, bar=24).
+        let rem0 = handle_event(
+            &mut policy,
+            PolicyEvent::OutputRemoved {
+                output: PolicyOutputId(0),
+            },
+        );
+        assert!(rem0.contains(&PolicyDecision::Dismiss { view: pop_p }));
+        assert!(rem0.contains(&PolicyDecision::SetFocus { view: Some(app_a) }));
+        assert_eq!(policy.focused_view(), Some(app_a));
+        assert_eq!(policy.live_outputs(), vec![PolicyOutputId(1)]);
+        assert_eq!(policy.view_output(app_a), Some(PolicyOutputId(1)));
+        assert_eq!(policy.view_output(bar), Some(PolicyOutputId(1)));
+        let expected_app_rect = PolicyRect::new(0, 48, 640, 432);
+        assert_eq!(policy.view_rect(app_a), Some(expected_app_rect));
+        assert!(rem0.contains(&PolicyDecision::Place {
+            view: app_a,
+            output: PolicyOutputId(1),
+            layer: PolicyLayer::Application,
+            rect: expected_app_rect,
+        }));
+
+        // ViewOutputChanged: moving an application moves its child dialog & popup together,
+        // while standalone ViewOutputChanged on a parented dialog is ignored.
+        handle_event(
+            &mut policy,
+            PolicyEvent::OutputConfigured {
+                output: PolicyOutputId(2),
+                width: 800,
+                height: 600,
+            },
+        );
+        handle_event(
+            &mut policy,
+            PolicyEvent::DialogCreated {
+                session: s_app,
+                view: dlg_d,
+                parent: Some(app_a),
+                modality: DialogModality::TaskModal,
+                requested_size: Some((200, 120)),
+            },
+        );
+        let pop2 = PolicyViewId(14);
+        let pop3 = PolicyViewId(15);
+        handle_event(
+            &mut policy,
+            PolicyEvent::PopupCreated {
+                session: s_app,
+                view: pop2,
+                parent: dlg_d,
+                anchor: PopupAnchor {
+                    anchor: PolicyRect::new(8, 8, 16, 16),
+                    width: 60,
+                    height: 40,
+                },
+            },
+        );
+        handle_event(
+            &mut policy,
+            PolicyEvent::PopupCreated {
+                session: s_app,
+                view: pop3,
+                parent: pop2,
+                anchor: PopupAnchor {
+                    anchor: PolicyRect::new(4, 4, 10, 10),
+                    width: 40,
+                    height: 24,
+                },
+            },
+        );
+        // Standalone move of parented dialog dlg_d must be ignored.
+        let ignored = handle_event(
+            &mut policy,
+            PolicyEvent::ViewOutputChanged {
+                view: dlg_d,
+                output: PolicyOutputId(2),
+            },
+        );
+        assert!(ignored.is_empty());
+        assert_eq!(policy.view_output(dlg_d), Some(PolicyOutputId(1)));
+        // Moving root app_a moves app_a, child dlg_d, 1st-level pop2, and 2nd-level nested pop3 together.
+        let moved = handle_event(
+            &mut policy,
+            PolicyEvent::ViewOutputChanged {
+                view: app_a,
+                output: PolicyOutputId(2),
+            },
+        );
+        assert!(!moved.is_empty());
+        assert_eq!(policy.view_output(app_a), Some(PolicyOutputId(2)));
+        assert_eq!(policy.view_output(dlg_d), Some(PolicyOutputId(2)));
+        assert_eq!(policy.view_output(pop2), Some(PolicyOutputId(2)));
+        assert_eq!(policy.view_output(pop3), Some(PolicyOutputId(2)));
+
+        // Removing a secondary output while primary is 0x0 must still clear stale output IDs.
+        let mut zero_primary = FullscreenPolicy::new(0, 0);
+        handle_event(
+            &mut zero_primary,
+            PolicyEvent::OutputConfigured {
+                output: PolicyOutputId(1),
+                width: 320,
+                height: 200,
+            },
+        );
+        handle_event(
+            &mut zero_primary,
+            PolicyEvent::ViewCreated {
+                session: s_app,
+                view: app_a,
+                role: PolicyRole::Application,
+            },
+        );
+        handle_event(
+            &mut zero_primary,
+            PolicyEvent::ViewOutputChanged {
+                view: app_a,
+                output: PolicyOutputId(1),
+            },
+        );
+        assert_eq!(zero_primary.view_output(app_a), Some(PolicyOutputId(1)));
+        let _ = handle_event(
+            &mut zero_primary,
+            PolicyEvent::OutputRemoved {
+                output: PolicyOutputId(1),
+            },
+        );
+        assert_eq!(zero_primary.view_output(app_a), Some(PolicyOutputId(0)));
     }
 }

@@ -3,12 +3,13 @@
 use std::collections::BTreeMap;
 
 use kosmo_compositor::{
-    BudgetError, ComposeOptions, FrameBuffer, FrameError, OutputFrameState, SLICE_PX, SliceOutcome,
-    ViewId,
+    BudgetError, ComposeOptions, DEFAULT_FRAME_PERIOD_NS, FrameBuffer, FrameError,
+    OutputFrameState, OutputScale, OutputTransform as CompositorTransform, SLICE_PX, SliceOutcome,
+    ViewId, transform_and_scale_framebuffer,
 };
 use kosmo_focus::ReservedKey;
 use kosmo_indicator::{OutputKey as IndicatorOutputKey, ShellHealth};
-use kosmo_proto::{MAX_FRAME_V2, ObjectId, ServerConfig, ShellStopOutcome};
+use kosmo_proto::{MAX_FRAME_V2, ObjectId, OutputTransform, ServerConfig, ShellStopOutcome};
 use kosmo_scene::{OutputConfig, Rect, Size};
 use kosmo_types::{BufferDesc, Damage, DamageRect, Epoch, MonoTime, PixelFormat, convert};
 use kosmo_wm::WindowPolicy;
@@ -28,8 +29,8 @@ use crate::ports::{
     StopReport, TransportError,
 };
 use crate::session::{
-    DEFAULT_SHELL_UNRESPONSIVE_TIMEOUT_NS, PolicyTable, ReservedRecordOutcome, ServerCore,
-    ServerInitError, ServerSessionId,
+    DEFAULT_SHELL_UNRESPONSIVE_TIMEOUT_NS, PendingOutputChange, PolicyTable, ReservedRecordOutcome,
+    ServerCore, ServerInitError, ServerSessionId,
 };
 
 /// Maximum Priority-2 request frames dispatched per connection in one event-loop round.
@@ -285,9 +286,12 @@ struct TrackedCommit {
 
 #[derive(Clone, Debug)]
 struct OutputRuntime {
-    display_idx: usize,
+    display_idx: Option<usize>,
     output_id: OutputId,
+    logical_output_id: u32,
     scene_key: kosmo_scene::OutputKey,
+    transform: CompositorTransform,
+    scale: OutputScale,
     scanout_format: PixelFormat,
     scanouts: Vec<ScanoutSlot>,
     frame_state: OutputFrameState,
@@ -304,6 +308,29 @@ struct OutputRuntime {
     in_flight_capture_active: bool,
     #[cfg(feature = "test-capture")]
     committed_capture_active: bool,
+}
+
+fn is_output_held(displays: &[DisplayRuntime], out: &OutputRuntime) -> bool {
+    match out.display_idx {
+        Some(d_idx) => displays.get(d_idx).is_some_and(|d| d.held),
+        None => true,
+    }
+}
+
+fn output_has_vblank(displays: &[DisplayRuntime], out: &OutputRuntime) -> bool {
+    match out.display_idx {
+        Some(d_idx) => displays.get(d_idx).is_some_and(|d| d.capabilities.vblank),
+        None => false,
+    }
+}
+
+const fn proto_to_compositor_transform(transform: OutputTransform) -> CompositorTransform {
+    match transform {
+        OutputTransform::Normal => CompositorTransform::Normal,
+        OutputTransform::Rotate90 => CompositorTransform::Rotate90,
+        OutputTransform::Rotate180 => CompositorTransform::Rotate180,
+        OutputTransform::Rotate270 => CompositorTransform::Rotate270,
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -431,9 +458,12 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
                 let schedule = OutputScheduleState::new(sync_source, period_ns, config.sync_gated);
                 output_sizes.push(Size::new(out_info.mode.width, out_info.mode.height));
                 outputs_rt.push(OutputRuntime {
-                    display_idx: d_idx,
+                    display_idx: Some(d_idx),
                     output_id: out_info.id,
+                    logical_output_id: out_idx as u32,
                     scene_key,
+                    transform: CompositorTransform::Normal,
+                    scale: OutputScale::IDENTITY,
                     scanout_format,
                     scanouts,
                     frame_state,
@@ -495,6 +525,18 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
             policy_table,
             policy,
         )?;
+        for (out_idx, out_rt) in outputs_rt.iter().enumerate() {
+            if let Some(d_idx) = out_rt.display_idx
+                && let Some(disp) = host.displays().get(d_idx)
+                && let Some(oinfo) = disp
+                    .info()
+                    .outputs
+                    .iter()
+                    .find(|o| o.id == out_rt.output_id)
+            {
+                core.set_output_refresh_millihz(out_idx as u32, oinfo.mode.refresh_mhz);
+            }
+        }
         core.set_shell_unresponsive_timeout_ns(config.shell_unresponsive_timeout_ns);
 
         Ok(Self {
@@ -730,16 +772,89 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
         let Some(out) = self.outputs.get(output_index) else {
             return Err(DeviceError::InvalidArgument);
         };
-        let Some(disp_rt) = self.displays.get(out.display_idx) else {
+        let Some(d_idx) = out.display_idx else {
+            return Ok(());
+        };
+        let Some(disp_rt) = self.displays.get(d_idx) else {
             return Err(DeviceError::InvalidArgument);
         };
         if !disp_rt.capabilities.panel_power {
             return Ok(());
         }
-        let Some(dev) = displays.get_mut(out.display_idx) else {
+        let Some(dev) = displays.get_mut(d_idx) else {
             return Err(DeviceError::InvalidArgument);
         };
         dev.set_power(out.output_id, power)
+    }
+
+    /// Returns the monotonic logical output IDs of all live outputs currently hosted by the loop.
+    pub fn live_output_ids(&self) -> Vec<u32> {
+        let mut ids: Vec<u32> = self.outputs.iter().map(|o| o.logical_output_id).collect();
+        ids.sort_unstable();
+        ids
+    }
+
+    /// Maps a server-global logical `output_id` to its backing device
+    /// `(display_idx, OutputId)`, or `None` for server-hosted virtual outputs
+    /// (or unknown IDs).
+    pub fn device_backing_for_logical_output(
+        &self,
+        logical_output_id: u32,
+    ) -> Option<(usize, OutputId)> {
+        let out = self
+            .outputs
+            .iter()
+            .find(|o| o.logical_output_id == logical_output_id)?;
+        Some((out.display_idx?, out.output_id))
+    }
+
+    /// Reads back the composited `Rgba8Premul` framebuffer for logical output `output_id`,
+    /// applying its configured transform and scale when non-identity.
+    pub fn read_back_output(&self, output_id: u32) -> Option<(BufferDesc, Vec<u8>)> {
+        let out = self
+            .outputs
+            .iter()
+            .find(|o| o.logical_output_id == output_id)?;
+        if out.transform.is_identity() && out.scale.is_identity() {
+            Some((out.framebuffer.desc(), out.framebuffer.bytes().to_vec()))
+        } else {
+            let projected =
+                transform_and_scale_framebuffer(&out.framebuffer, out.transform, out.scale).ok()?;
+            Some((projected.desc(), projected.into_bytes()))
+        }
+    }
+
+    /// Reads back the logical top reserved trusted-presentation strip of logical output `output_id`.
+    pub fn read_back_output_strip(&self, output_id: u32) -> Option<(BufferDesc, Vec<u8>)> {
+        let out = self
+            .outputs
+            .iter()
+            .find(|o| o.logical_output_id == output_id)?;
+        let reserved = self
+            .core
+            .indicator()
+            .output_rect(IndicatorOutputKey::new(u64::from(output_id)))?;
+        let fb_desc = out.framebuffer.desc();
+        let w = reserved.width.min(fb_desc.width());
+        let h = reserved.height.min(fb_desc.height());
+        let stride = w.checked_mul(4)?;
+        let desc = BufferDesc::new(w, h, stride, PixelFormat::Rgba8Premul).ok()?;
+        let total = usize::try_from(desc.byte_len()).ok()?;
+        let mut bytes = vec![0_u8; total];
+        let src = out.framebuffer.bytes();
+        let src_stride = fb_desc.stride() as usize;
+        let dst_stride = stride as usize;
+        for y in 0..(h as usize) {
+            let s0 = (reserved.y as usize + y) * src_stride + (reserved.x as usize) * 4;
+            let d0 = y * dst_stride;
+            if let (Some(sr), Some(dr)) = (
+                src.get(s0..s0 + dst_stride),
+                bytes.get_mut(d0..d0 + dst_stride),
+            ) {
+                dr.copy_from_slice(sr);
+            }
+        }
+        Some((desc, bytes))
     }
 
     /// Enables or disables recording into the bounded server [`TraceRing`].
@@ -775,7 +890,7 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
     fn primary_held_output_index(&self) -> Option<usize> {
         self.outputs
             .iter()
-            .position(|o| self.displays.get(o.display_idx).is_some_and(|d| d.held))
+            .position(|o| is_output_held(&self.displays, o))
     }
 
     /// Delivers a simulated Tear-Effect (`TE`) pulse at `now` for command-mode `output_index`,
@@ -837,7 +952,7 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
             .outputs
             .get(output_idx)
             .ok_or(crate::CaptureError::OutputNotFound)?;
-        let disp_held = self.displays.get(out.display_idx).is_some_and(|d| d.held);
+        let disp_held = is_output_held(&self.displays, out);
         let output_dirty = self.active_copy.is_some()
             || !self.core.pending_commit_targets().is_empty()
             || out.frame_state.has_in_flight()
@@ -932,10 +1047,7 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
                 let sched_due =
                     o.schedule
                         .next_deadline(now, has_in_flight, has_damage, has_unfilled_paced);
-                let legacy_due = (!self
-                    .displays
-                    .get(o.display_idx)
-                    .is_some_and(|d| d.capabilities.vblank)
+                let legacy_due = (!output_has_vblank(&self.displays, o)
                     && o.in_flight_commit.is_none()
                     && has_damage)
                     .then_some(o.next_frame_due)
@@ -1203,7 +1315,7 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
         let primary = self.primary_held_output_index();
         let mut fired_credits = Vec::new();
         for (out_idx, out) in self.outputs.iter_mut().enumerate() {
-            if !self.displays.get(out.display_idx).is_some_and(|d| d.held) {
+            if !is_output_held(&self.displays, out) {
                 continue;
             }
             let is_primary = primary == Some(out_idx);
@@ -1267,7 +1379,7 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
                         self.handle_display_holder_lost(d_idx, now);
                     }
                     DisplayEvent::EpochChanged { epoch } => {
-                        self.handle_display_epoch_changed(d_idx, dev, epoch);
+                        self.handle_display_epoch_changed(d_idx, dev, epoch, now);
                     }
                 }
             }
@@ -1438,18 +1550,117 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
         }
     }
 
+    fn rebuild_display_output_indices(&mut self) {
+        for disp in &mut self.displays {
+            disp.outputs.clear();
+        }
+        for (idx, out) in self.outputs.iter().enumerate() {
+            if let Some(d_idx) = out.display_idx
+                && let Some(disp) = self.displays.get_mut(d_idx)
+            {
+                disp.outputs.push(idx);
+            }
+        }
+    }
+
+    fn apply_pending_output_changes(&mut self, now: MonoTime) {
+        let changes = self.core.drain_pending_output_changes();
+        if changes.is_empty() {
+            return;
+        }
+        let mut removed_any = false;
+        for change in changes {
+            match change {
+                PendingOutputChange::Added(meta) => {
+                    let Ok(framebuffer) =
+                        FrameBuffer::new_opaque_black(meta.logical_width, meta.logical_height)
+                    else {
+                        continue;
+                    };
+                    let desc = framebuffer.desc();
+                    let Ok(mut frame_state) = OutputFrameState::new(desc, DEFAULT_FRAME_PERIOD_NS)
+                    else {
+                        continue;
+                    };
+                    let whole = framebuffer.whole();
+                    let _ = frame_state.queue_damage(&whole);
+                    let schedule = OutputScheduleState::new(
+                        SyncSourceKind::SoftwareTimer,
+                        DEFAULT_FRAME_PERIOD_NS,
+                        self.config.sync_gated,
+                    );
+                    let scale = OutputScale::new(meta.scale_num, meta.scale_den)
+                        .unwrap_or(OutputScale::IDENTITY);
+                    self.outputs.push(OutputRuntime {
+                        display_idx: None,
+                        output_id: OutputId(meta.output_id),
+                        logical_output_id: meta.output_id,
+                        scene_key: kosmo_scene::OutputKey::new(u64::from(meta.output_id)),
+                        transform: proto_to_compositor_transform(meta.transform),
+                        scale,
+                        scanout_format: PixelFormat::Rgba8Premul,
+                        scanouts: Vec::new(),
+                        frame_state,
+                        schedule,
+                        framebuffer,
+                        in_flight_commit: None,
+                        pending_commits: Vec::new(),
+                        compositing_commits: Vec::new(),
+                        in_flight_commits: Vec::new(),
+                        last_committed_scanout: None,
+                        next_scanout_cursor: 0,
+                        next_frame_due: None,
+                        #[cfg(feature = "test-capture")]
+                        in_flight_capture_active: false,
+                        #[cfg(feature = "test-capture")]
+                        committed_capture_active: false,
+                    });
+                }
+                PendingOutputChange::Removed { output_id } => {
+                    if let Some(pos) = self
+                        .outputs
+                        .iter()
+                        .position(|o| o.display_idx.is_none() && o.logical_output_id == output_id)
+                    {
+                        let removed = self.outputs.remove(pos);
+                        removed_any = true;
+                        for tc in removed
+                            .in_flight_commits
+                            .into_iter()
+                            .chain(removed.compositing_commits)
+                            .chain(removed.pending_commits)
+                        {
+                            self.core.resolve_commit_discarded(
+                                tc.session,
+                                tc.surface,
+                                tc.commit_seq,
+                                tc.trace,
+                                now,
+                                output_id,
+                                None,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        if removed_any {
+            self.rebuild_display_output_indices();
+        }
+    }
+
     fn handle_display_epoch_changed<D: DisplayDevice>(
         &mut self,
         d_idx: usize,
         dev: &mut D,
         epoch: DeviceEpoch,
+        now: MonoTime,
     ) {
         let info = dev.info();
         let Some(out_indices) = self.displays.get(d_idx).map(|d| d.outputs.clone()) else {
             return;
         };
-        if info.validate().is_err() || info.epoch != epoch || info.outputs.len() < out_indices.len()
-        {
+        if info.validate().is_err() || info.epoch != epoch {
             self.reset_display_unheld(d_idx, &out_indices);
             return;
         }
@@ -1457,30 +1668,87 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
             disp.held = false;
         }
 
-        struct StagedOutput {
+        // Map existing device-backed outputs on `d_idx` by their device OutputId.
+        let mut existing_by_dev_id: BTreeMap<OutputId, usize> = BTreeMap::new();
+        for &out_idx in &out_indices {
+            if let Some(out) = self.outputs.get(out_idx) {
+                existing_by_dev_id.insert(out.output_id, out_idx);
+            }
+        }
+
+        struct StagedExisting {
             out_idx: usize,
             output_id: OutputId,
+            logical_output_id: u32,
+            width: u32,
+            height: u32,
+            refresh_mhz: u32,
             scanout_format: PixelFormat,
             scanouts: Vec<ScanoutSlot>,
             framebuffer: Option<FrameBuffer>,
             frame_state: OutputFrameState,
         }
 
-        let mut staged = Vec::with_capacity(out_indices.len());
-        for (pos, &out_idx) in out_indices.iter().enumerate() {
-            let Some(out_info) = info.outputs.get(pos) else {
-                self.reset_display_unheld(d_idx, &out_indices);
-                return;
-            };
-            let Some(out) = self.outputs.get(out_idx) else {
-                self.reset_display_unheld(d_idx, &out_indices);
-                return;
-            };
+        struct StagedAdded {
+            output_id: OutputId,
+            width: u32,
+            height: u32,
+            refresh_mhz: u32,
+            scanout_format: PixelFormat,
+            scanouts: Vec<ScanoutSlot>,
+            framebuffer: FrameBuffer,
+            frame_state: OutputFrameState,
+            schedule: OutputScheduleState,
+        }
+
+        let mut existing_infos = Vec::new();
+        let mut new_infos = Vec::new();
+        let mut seen_existing: Vec<usize> = Vec::new();
+        for out_info in &info.outputs {
+            if let Some(&out_idx) = existing_by_dev_id.get(&out_info.id) {
+                seen_existing.push(out_idx);
+                existing_infos.push((out_idx, *out_info));
+            } else {
+                new_infos.push(*out_info);
+            }
+        }
+        // Deterministic ascending device OutputId order before capping excess additions.
+        new_infos.sort_by_key(|o| o.id.0);
+
+        // Existing outputs on `d_idx` no longer present in `info.outputs` are removed.
+        let mut removed_indices: Vec<usize> = out_indices
+            .iter()
+            .copied()
+            .filter(|idx| !seen_existing.contains(idx))
+            .collect();
+        removed_indices.sort_unstable_by(|a, b| b.cmp(a));
+
+        // Count outputs owned outside `d_idx` (virtual outputs + other display devices)
+        // plus surviving outputs on `d_idx`. Never drop to 0 total outputs, and cap new
+        // device outputs cleanly at MAX_OUTPUTS before allocating scanouts so excess
+        // device outputs never unhold the display.
+        let other_outputs_count = self.outputs.len().saturating_sub(out_indices.len());
+        let surviving_total = other_outputs_count.saturating_add(seen_existing.len());
+        if surviving_total == 0 && new_infos.is_empty() {
+            self.reset_display_unheld(d_idx, &out_indices);
+            return;
+        }
+        let max_new_allowed = crate::ports::MAX_OUTPUTS.saturating_sub(surviving_total);
+        new_infos.truncate(max_new_allowed);
+
+        let mut staged_existing = Vec::new();
+        let mut staged_added = Vec::new();
+
+        for (out_idx, out_info) in existing_infos {
             let Some(fmt) = pick_scanout_format(out_info.formats) else {
                 self.reset_display_unheld(d_idx, &out_indices);
                 return;
             };
             let Some(period_ns) = out_info.mode.frame_period_ns() else {
+                self.reset_display_unheld(d_idx, &out_indices);
+                return;
+            };
+            let Some(out) = self.outputs.get(out_idx) else {
                 self.reset_display_unheld(d_idx, &out_indices);
                 return;
             };
@@ -1520,9 +1788,13 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
                 dmg.add(whole.x(), whole.y(), whole.width(), whole.height());
                 let _ = frame_state.queue_damage(&dmg);
             }
-            staged.push(StagedOutput {
+            staged_existing.push(StagedExisting {
                 out_idx,
                 output_id: out_info.id,
+                logical_output_id: out.logical_output_id,
+                width: out_info.mode.width,
+                height: out_info.mode.height,
+                refresh_mhz: out_info.mode.refresh_mhz,
                 scanout_format: fmt,
                 scanouts,
                 framebuffer,
@@ -1530,8 +1802,61 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
             });
         }
 
-        for item in staged {
+        for out_info in new_infos {
+            let Some(fmt) = pick_scanout_format(out_info.formats) else {
+                continue;
+            };
+            let Some(period_ns) = out_info.mode.frame_period_ns() else {
+                continue;
+            };
+            let Ok(framebuffer) =
+                FrameBuffer::new_opaque_black(out_info.mode.width, out_info.mode.height)
+            else {
+                continue;
+            };
+            let desc = framebuffer.desc();
+            let Ok(scanouts) = alloc_initial_scanouts(
+                dev,
+                d_idx,
+                out_info.id,
+                fmt,
+                info.capabilities.max_scanouts,
+                desc,
+            ) else {
+                continue;
+            };
+            let Ok(mut frame_state) = OutputFrameState::new(desc, period_ns) else {
+                continue;
+            };
+            let whole = framebuffer.whole();
+            let _ = frame_state.queue_damage(&whole);
+            let sync_source = if info.capabilities.vblank {
+                SyncSourceKind::Vblank
+            } else {
+                SyncSourceKind::SoftwareTimer
+            };
+            let schedule = OutputScheduleState::new(sync_source, period_ns, self.config.sync_gated);
+            staged_added.push(StagedAdded {
+                output_id: out_info.id,
+                width: out_info.mode.width,
+                height: out_info.mode.height,
+                refresh_mhz: out_info.mode.refresh_mhz,
+                scanout_format: fmt,
+                scanouts,
+                framebuffer,
+                frame_state,
+                schedule,
+            });
+        }
+
+        if surviving_total == 0 && staged_added.is_empty() {
+            self.reset_display_unheld(d_idx, &out_indices);
+            return;
+        }
+
+        for item in staged_existing {
             if let Some(out) = self.outputs.get_mut(item.out_idx) {
+                let resized = item.framebuffer.is_some();
                 if let Some(fb) = item.framebuffer {
                     out.framebuffer = fb;
                 }
@@ -1548,8 +1873,174 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
                     out.in_flight_capture_active = false;
                     out.committed_capture_active = false;
                 }
+                if resized {
+                    let _ = self.core.update_device_output_mode(
+                        item.logical_output_id,
+                        item.width,
+                        item.height,
+                        item.refresh_mhz,
+                    );
+                }
             }
         }
+
+        // Reconcile disappeared vs newly appeared device outputs safely across every cap/swap case:
+        // 1. Remove disappeared device outputs first while keeping at least 1 surviving output live
+        //    (deferring the sole last old output if `surviving_total == 0`).
+        // 2. Register newly appeared device outputs up to MAX_OUTPUTS (deferring any 4th replacement
+        //    only if a deferred final old output temporarily holds the 4th slot).
+        // 3. Remove any deferred final old output once at least one replacement succeeded, then
+        //    register any deferred replacement.
+        let mut deferred_last_rem: Option<usize> = None;
+        for rem_idx in removed_indices {
+            if self.outputs.len() <= 1 {
+                deferred_last_rem = Some(rem_idx);
+                break;
+            }
+            if let Some(logical_id) = self.outputs.get(rem_idx).map(|o| o.logical_output_id) {
+                if !self.core.remove_device_output(logical_id) {
+                    self.rebuild_display_output_indices();
+                    let cur_indices = self
+                        .displays
+                        .get(d_idx)
+                        .map(|d| d.outputs.clone())
+                        .unwrap_or_default();
+                    self.reset_display_unheld(d_idx, &cur_indices);
+                    return;
+                }
+                let removed = self.outputs.remove(rem_idx);
+                for tc in removed
+                    .in_flight_commits
+                    .into_iter()
+                    .chain(removed.compositing_commits)
+                    .chain(removed.pending_commits)
+                {
+                    self.core.resolve_commit_discarded(
+                        tc.session,
+                        tc.surface,
+                        tc.commit_seq,
+                        tc.trace,
+                        now,
+                        removed.logical_output_id,
+                        None,
+                    );
+                }
+            }
+        }
+
+        let mut added_count = 0_usize;
+        let mut deferred_added = Vec::new();
+        for added in staged_added {
+            if self.outputs.len() >= crate::ports::MAX_OUTPUTS {
+                deferred_added.push(added);
+                continue;
+            }
+            if let Some(meta) =
+                self.core
+                    .add_device_output(added.width, added.height, added.refresh_mhz)
+            {
+                added_count += 1;
+                self.outputs.push(OutputRuntime {
+                    display_idx: Some(d_idx),
+                    output_id: added.output_id,
+                    logical_output_id: meta.output_id,
+                    scene_key: kosmo_scene::OutputKey::new(u64::from(meta.output_id)),
+                    transform: CompositorTransform::Normal,
+                    scale: OutputScale::IDENTITY,
+                    scanout_format: added.scanout_format,
+                    scanouts: added.scanouts,
+                    frame_state: added.frame_state,
+                    schedule: added.schedule,
+                    framebuffer: added.framebuffer,
+                    in_flight_commit: None,
+                    pending_commits: Vec::new(),
+                    compositing_commits: Vec::new(),
+                    in_flight_commits: Vec::new(),
+                    last_committed_scanout: None,
+                    next_scanout_cursor: 0,
+                    next_frame_due: None,
+                    #[cfg(feature = "test-capture")]
+                    in_flight_capture_active: false,
+                    #[cfg(feature = "test-capture")]
+                    committed_capture_active: false,
+                });
+            }
+        }
+
+        if let Some(rem_idx) = deferred_last_rem {
+            if added_count == 0 {
+                self.rebuild_display_output_indices();
+                let cur_indices = self
+                    .displays
+                    .get(d_idx)
+                    .map(|d| d.outputs.clone())
+                    .unwrap_or_default();
+                self.reset_display_unheld(d_idx, &cur_indices);
+                return;
+            }
+            if let Some(logical_id) = self.outputs.get(rem_idx).map(|o| o.logical_output_id) {
+                if !self.core.remove_device_output(logical_id) {
+                    self.rebuild_display_output_indices();
+                    let cur_indices = self
+                        .displays
+                        .get(d_idx)
+                        .map(|d| d.outputs.clone())
+                        .unwrap_or_default();
+                    self.reset_display_unheld(d_idx, &cur_indices);
+                    return;
+                }
+                let removed = self.outputs.remove(rem_idx);
+                for tc in removed
+                    .in_flight_commits
+                    .into_iter()
+                    .chain(removed.compositing_commits)
+                    .chain(removed.pending_commits)
+                {
+                    self.core.resolve_commit_discarded(
+                        tc.session,
+                        tc.surface,
+                        tc.commit_seq,
+                        tc.trace,
+                        now,
+                        removed.logical_output_id,
+                        None,
+                    );
+                }
+            }
+            for added in deferred_added {
+                if let Some(meta) =
+                    self.core
+                        .add_device_output(added.width, added.height, added.refresh_mhz)
+                {
+                    self.outputs.push(OutputRuntime {
+                        display_idx: Some(d_idx),
+                        output_id: added.output_id,
+                        logical_output_id: meta.output_id,
+                        scene_key: kosmo_scene::OutputKey::new(u64::from(meta.output_id)),
+                        transform: CompositorTransform::Normal,
+                        scale: OutputScale::IDENTITY,
+                        scanout_format: added.scanout_format,
+                        scanouts: added.scanouts,
+                        frame_state: added.frame_state,
+                        schedule: added.schedule,
+                        framebuffer: added.framebuffer,
+                        in_flight_commit: None,
+                        pending_commits: Vec::new(),
+                        compositing_commits: Vec::new(),
+                        in_flight_commits: Vec::new(),
+                        last_committed_scanout: None,
+                        next_scanout_cursor: 0,
+                        next_frame_due: None,
+                        #[cfg(feature = "test-capture")]
+                        in_flight_capture_active: false,
+                        #[cfg(feature = "test-capture")]
+                        committed_capture_active: false,
+                    });
+                }
+            }
+        }
+
+        self.rebuild_display_output_indices();
         if let Some(disp) = self.displays.get_mut(d_idx) {
             disp.epoch = info.epoch;
             disp.capabilities = info.capabilities;
@@ -1677,6 +2168,8 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
                     self.core
                         .send_request(sess_id, frame_slice, attached_objects, attached_bytes);
 
+                self.apply_pending_output_changes(host.now());
+
                 let destroyed = self.core.drain_destroyed_surfaces();
                 if !destroyed.is_empty() {
                     let now = host.now();
@@ -1757,9 +2250,7 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
         let dirty_outputs = self.core.take_scene_dirty_outputs();
         for dirty_key in dirty_outputs {
             for out in &mut self.outputs {
-                if out.scene_key == dirty_key
-                    && self.displays.get(out.display_idx).is_some_and(|d| d.held)
-                {
+                if out.scene_key == dirty_key && is_output_held(&self.displays, out) {
                     let whole = out.framebuffer.whole();
                     let _ = out.frame_state.queue_damage(&whole);
                 }
@@ -1774,9 +2265,7 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
                 continue;
             };
             for out in &mut self.outputs {
-                if out.scene_key == dirty_key
-                    && self.displays.get(out.display_idx).is_some_and(|d| d.held)
-                {
+                if out.scene_key == dirty_key && is_output_held(&self.displays, out) {
                     let mut dmg = Damage::new(out.framebuffer.desc());
                     dmg.add(reserved.x, reserved.y, reserved.width, reserved.height);
                     let _ = out.frame_state.queue_damage(&dmg);
@@ -2042,9 +2531,7 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
             let mut placed_on_output = false;
             if let Some((out_key, view_rect)) = self.core.view_output_rect(job.view_key) {
                 for out in &mut self.outputs {
-                    if out.scene_key == out_key
-                        && self.displays.get(out.display_idx).is_some_and(|d| d.held)
-                    {
+                    if out.scene_key == out_key && is_output_held(&self.displays, out) {
                         placed_on_output = true;
                         let mut out_dmg = Damage::new(out.framebuffer.desc());
                         for &r in job.damage.rects() {
@@ -2164,7 +2651,7 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
                 let Some(out) = self.outputs.get(idx) else {
                     continue;
                 };
-                if !self.displays.get(out.display_idx).is_some_and(|d| d.held) {
+                if !is_output_held(&self.displays, out) {
                     continue;
                 }
                 if pass == 0 && !out.schedule.is_input_urgent() {
@@ -2180,7 +2667,7 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
                             has_in_flight_device,
                             out.frame_state.has_pending_damage(),
                         )
-                        && find_free_scanout(out).is_some());
+                        && (out.display_idx.is_none() || find_free_scanout(out).is_some()));
                 if ready {
                     chosen = Some(idx);
                     break;
@@ -2199,10 +2686,7 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
         let Some(out) = self.outputs.get_mut(idx) else {
             return;
         };
-        let vblank_supported = self
-            .displays
-            .get(out.display_idx)
-            .is_some_and(|d| d.capabilities.vblank);
+        let vblank_supported = output_has_vblank(&self.displays, out);
 
         if !out.frame_state.has_in_flight() {
             let shell_degraded = self.core.shell_health() == ShellHealth::Unresponsive;
@@ -2259,6 +2743,33 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
                 .render_output(&plan, &mut out.framebuffer);
         }
 
+        // Virtual logical outputs finish compositing directly in `out.framebuffer`
+        // without touching a hardware `DisplayDevice`.
+        let Some(d_idx) = out.display_idx else {
+            out.frame_state.complete_device_commit();
+            out.schedule.consume_sync_slot(now);
+            out.next_frame_due = None;
+            #[cfg(feature = "test-capture")]
+            {
+                out.in_flight_capture_active = false;
+                out.committed_capture_active = self.core.indicator().trusted_state().capture_active;
+            }
+            let presented_commits = std::mem::take(&mut out.compositing_commits);
+            let out_id = out.logical_output_id;
+            for tc in presented_commits {
+                self.core.resolve_commit_presented(
+                    tc.session,
+                    tc.surface,
+                    tc.commit_seq,
+                    tc.trace,
+                    now,
+                    out_id,
+                    0,
+                );
+            }
+            return;
+        };
+
         let fb_desc = out.framebuffer.desc();
         let whole_damage = out.framebuffer.whole();
         let is_full_rect = |r: &DamageRect| {
@@ -2290,7 +2801,7 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
             out.frame_state.complete_device_commit();
             return;
         };
-        let Some(dev) = host.displays_mut().get_mut(out.display_idx) else {
+        let Some(dev) = host.displays_mut().get_mut(d_idx) else {
             out.frame_state.complete_device_commit();
             return;
         };
@@ -2351,8 +2862,8 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
             out.frame_state.complete_device_commit();
             out.next_frame_due = None;
             let failed_commits = std::mem::take(&mut out.compositing_commits);
-            let lost_display = matches!(err, DeviceError::NotHolder | DeviceError::StaleHandle)
-                .then_some(out.display_idx);
+            let lost_display =
+                matches!(err, DeviceError::NotHolder | DeviceError::StaleHandle).then_some(d_idx);
             if let Some(d_idx) = lost_display {
                 #[cfg(feature = "test-capture")]
                 {
@@ -2426,7 +2937,6 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
                 out.frame_state.complete_device_commit();
                 out.next_frame_due = None;
                 let failed_commits = std::mem::take(&mut out.compositing_commits);
-                let d_idx = out.display_idx;
                 #[cfg(feature = "test-capture")]
                 {
                     out.in_flight_capture_active = false;

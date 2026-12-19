@@ -195,35 +195,61 @@ where
         self.run_until_idle();
     }
 
-    /// Command 4: computes the canonical [`PixelDigest`] from the currently active
-    /// committed scanout buffer on `(display_idx, output)`.
-    pub fn pixel_digest(&self, display_idx: usize, output: OutputId) -> Option<PixelDigest> {
-        let disp = self.host.displays().get(display_idx)?;
-        let (desc, bytes) = disp.committed_scanout_desc_and_bytes(output)?;
-        PixelDigest::of(desc, bytes)
-    }
-
-    /// Computes the canonical [`PixelDigest`] over the top `rows` scanlines of
-    /// `(display_idx, output)` (used by headless VM tests to verify the reserved
-    /// trusted presentation strip independently of application content).
-    pub fn strip_pixel_digest(
+    fn read_output_buffer(
         &self,
         display_idx: usize,
         output: OutputId,
-        rows: u32,
-    ) -> Option<PixelDigest> {
-        if rows == 0 {
-            return None;
+    ) -> Option<(kosmo_types::BufferDesc, Vec<u8>)> {
+        if display_idx == 0 {
+            if let Some((dev_disp_idx, dev_output_id)) =
+                self.server_loop.device_backing_for_logical_output(output.0)
+            {
+                let disp = self.host.displays().get(dev_disp_idx)?;
+                let (desc, bytes) = disp.committed_scanout_desc_and_bytes(dev_output_id)?;
+                return Some((desc, bytes.to_vec()));
+            }
+            return self.server_loop.read_back_output(output.0);
         }
         let disp = self.host.displays().get(display_idx)?;
         let (desc, bytes) = disp.committed_scanout_desc_and_bytes(output)?;
-        if rows > desc.height() {
+        Some((desc, bytes.to_vec()))
+    }
+
+    fn strip_digest_from_buffer(
+        desc: kosmo_types::BufferDesc,
+        bytes: &[u8],
+        rows: u32,
+    ) -> Option<PixelDigest> {
+        if rows == 0 || rows > desc.height() {
             return None;
         }
         let strip_desc =
             kosmo_types::BufferDesc::new(desc.width(), rows, desc.stride(), desc.format()).ok()?;
         let len = (rows as usize).checked_mul(desc.stride() as usize)?;
         PixelDigest::of(strip_desc, bytes.get(..len)?)
+    }
+
+    /// Command 4: computes the canonical [`PixelDigest`] for logical output
+    /// `output` (resolving via [`ServerLoop`] when `display_idx == 0` so
+    /// device-backed and server-hosted virtual logical outputs stay strictly
+    /// separated by server-global logical output ID).
+    pub fn pixel_digest(&self, display_idx: usize, output: OutputId) -> Option<PixelDigest> {
+        let (desc, bytes) = self.read_output_buffer(display_idx, output)?;
+        PixelDigest::of(desc, &bytes)
+    }
+
+    /// Computes the canonical [`PixelDigest`] over the top `rows` scanlines of
+    /// `(display_idx, output)` (used by headless VM tests to verify the reserved
+    /// trusted presentation strip independently of application content),
+    /// resolving by server-global logical output ID when `display_idx == 0`.
+    pub fn strip_pixel_digest(
+        &self,
+        display_idx: usize,
+        output: OutputId,
+        rows: u32,
+    ) -> Option<PixelDigest> {
+        let (desc, bytes) = self.read_output_buffer(display_idx, output)?;
+        Self::strip_digest_from_buffer(desc, &bytes, rows)
     }
 }
 

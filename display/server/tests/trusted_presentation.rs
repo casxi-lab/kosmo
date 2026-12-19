@@ -2686,4 +2686,788 @@ mod trusted_presentation_prop {
             }
         }
     }
+
+    #[test]
+    fn generated_add_remove_output_sequences_never_cover_any_output_trusted_indicator() {
+        use std::collections::BTreeMap;
+
+        use kosmo_indicator::DrawCommand;
+        use kosmo_proto::{
+            CallError, DamageRectList, Event, InterfaceId, ObjectId, OutputTransform,
+            PROTOCOL_MAJOR, RawDamageRect, ReplyStatus, Request, SessionRole, ShellLayer,
+            ShellRequest, ShellSurfaceRole,
+        };
+        use kosmo_server::{
+            BlitReport, DEFAULT_CHECK_KEY, DEFAULT_TRUSTED_BAR_HEIGHT, MAX_OUTPUTS,
+        };
+        use kosmo_types::{KeyState, MonoTime};
+
+        use super::solid;
+        use super::support::harness::{decode_evt, encode_req_v2, make_server_v2, oid};
+
+        const OUTPUT_PROP_SEEDS: u64 = 32;
+        const OUTPUT_PROP_WORKERS: u64 = 4;
+        const SEEDS_PER_WORKER: u64 = OUTPUT_PROP_SEEDS / OUTPUT_PROP_WORKERS;
+        const OUTPUT_PROP_STEPS: usize = 120;
+        const BAR_H: u32 = DEFAULT_TRUSTED_BAR_HEIGHT;
+        const INIT_W: u32 = 96;
+        const INIT_H: u32 = 64;
+
+        #[derive(Default)]
+        struct PropCounters {
+            adds_ok: usize,
+            adds_quota: usize,
+            removes_ok: usize,
+            view_migrations: usize,
+            forged_trusted_denied: usize,
+            forged_y0_denied: usize,
+            dialogs_ok: usize,
+            popups_ok: usize,
+        }
+
+        type RefCacheKey = (u32, u32, ReservedRect, Vec<DrawCommand>);
+
+        let chunk_results: Vec<PropCounters> = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..OUTPUT_PROP_WORKERS)
+                .map(|worker_idx| {
+                    let seed_start = worker_idx * SEEDS_PER_WORKER;
+                    let seed_end = seed_start + SEEDS_PER_WORKER;
+                    scope.spawn(move || {
+                        let ref_presentation =
+                            TrustedPresentation::new().expect("reference trusted presentation");
+                        let mut ref_cache: BTreeMap<RefCacheKey, (BlitReport, Vec<u8>)> =
+                            BTreeMap::new();
+                        let mut total_adds_ok = 0_usize;
+                        let mut total_adds_quota = 0_usize;
+                        let mut total_removes_ok = 0_usize;
+                        let mut total_view_migrations = 0_usize;
+                        let mut total_forged_trusted_denied = 0_usize;
+                        let mut total_forged_y0_denied = 0_usize;
+                        let mut total_dialogs_ok = 0_usize;
+                        let mut total_popups_ok = 0_usize;
+
+                        for seed in seed_start..seed_end {
+            let mut rng = SplitMix64::new(0x4B4F_534D_u64 ^ seed.wrapping_mul(0x9E37_79B9));
+            let shell_peer = PeerId(10);
+            let app_peer = PeerId(11);
+            let (mut server, mut host) = make_server_v2(
+                INIT_W,
+                INIT_H,
+                BAR_H,
+                &[
+                    (shell_peer, SessionRole::SHELL),
+                    (app_peer, SessionRole::APPLICATION),
+                ],
+            );
+
+            // Establish shell v2 session with ShellManager (id=2) and one status-bar ShellSurface (surf=3, sh=4).
+            let shell_conn = host.transport.connect(shell_peer);
+            host.transport.send_call(
+                shell_conn,
+                encode_req_v2(
+                    ObjectId::SESSION,
+                    Request::Hello {
+                        queued_before: 0,
+                        major: PROTOCOL_MAJOR,
+                        session_version: 2,
+                    },
+                ),
+                None,
+            );
+            host.transport.send_call(
+                shell_conn,
+                encode_req_v2(
+                    ObjectId::SESSION,
+                    Request::Bind {
+                        queued_before: 0,
+                        interface: InterfaceId::ShellManager.number(),
+                        new_id: oid(2),
+                        version: 2,
+                    },
+                ),
+                None,
+            );
+            host.transport.send_call(
+                shell_conn,
+                encode_req_v2(
+                    ObjectId::SESSION,
+                    Request::CreateSurface {
+                        queued_before: 0,
+                        new_id: oid(3),
+                        version: 1,
+                    },
+                ),
+                None,
+            );
+            host.transport.send_call(
+                shell_conn,
+                encode_req_v2(
+                    oid(2),
+                    Request::Shell(ShellRequest::CreateShellSurface {
+                        queued_before: 0,
+                        new_id: oid(4),
+                        version: 2,
+                        surface: oid(3),
+                        role: ShellSurfaceRole::StatusBar,
+                    }),
+                ),
+                None,
+            );
+
+            // Establish app v2 session with surface (id=2), AppView (id=3), and forged bright buffer (id=4).
+            let app_conn = host.transport.connect(app_peer);
+            host.transport.send_call(
+                app_conn,
+                encode_req_v2(
+                    ObjectId::SESSION,
+                    Request::Hello {
+                        queued_before: 0,
+                        major: PROTOCOL_MAJOR,
+                        session_version: 2,
+                    },
+                ),
+                None,
+            );
+            host.transport.send_call(
+                app_conn,
+                encode_req_v2(
+                    ObjectId::SESSION,
+                    Request::CreateSurface {
+                        queued_before: 0,
+                        new_id: oid(2),
+                        version: 1,
+                    },
+                ),
+                None,
+            );
+            host.transport.send_call(
+                app_conn,
+                encode_req_v2(
+                    ObjectId::SESSION,
+                    Request::CreateAppView {
+                        queued_before: 0,
+                        new_id: oid(3),
+                        version: 2,
+                        surface: oid(2),
+                    },
+                ),
+                None,
+            );
+            host.transport.send_call(
+                app_conn,
+                encode_req_v2(
+                    ObjectId::SESSION,
+                    Request::CreateBuffer {
+                        queued_before: 0,
+                        new_id: oid(4),
+                        version: 1,
+                        width: INIT_W,
+                        height: INIT_H,
+                        stride: INIT_W * 4,
+                        format: PixelFormat::Rgba8Premul,
+                    },
+                ),
+                Some(solid(INIT_W, INIT_H, [255, 0, 255, 255])),
+            );
+            server.run_until_idle(&mut host, 256);
+            let _ = host.transport.drain_replies_and_events(shell_conn);
+            let _ = host.transport.drain_replies_and_events(app_conn);
+            assert!(
+                server.core().session_by_peer(shell_peer).is_some(),
+                "shell session must be established"
+            );
+            assert!(
+                server.core().session_by_peer(app_peer).is_some(),
+                "app session must be established"
+            );
+            let app_view_key = server
+                .core()
+                .focus_holder()
+                .expect("app view must hold initial focus")
+                .get();
+
+            let mut app_commit_seq = 0_u64;
+            let mut app_queued = 0_u64;
+            let mut app_next_id = 5_u32;
+            let mut active_dialog: Option<(ObjectId, ObjectId)> = None;
+            let mut active_popup: Option<(ObjectId, ObjectId)> = None;
+            let mut check_held = false;
+            let mut clock_ns = 1_000_000_u64;
+
+            for step in 0..OUTPUT_PROP_STEPS {
+                clock_ns += 20_000_000;
+                host.set_now(MonoTime::from_nanos(clock_ns));
+                let live_ids: Vec<u32> = server.core().logical_outputs().keys().copied().collect();
+                let app_out_before = server
+                    .core()
+                    .scene()
+                    .view(kosmo_scene::ViewKey::new(app_view_key))
+                    .and_then(|v| v.placement)
+                    .map(|p| p.output.get() as u32);
+                let mut step_op = 0_u8; // 1=add, 2=remove, 3=forged_trusted, 4=forged_y0, 5=dialog, 6=popup
+
+                match rng.next_usize(7) {
+                    0 => {
+                        // AddLogicalOutput (varying resolution, transform, scale; exercises at/over MAX_OUTPUTS).
+                        step_op = 1;
+                        let widths = [64_u32, 80, 96, 128];
+                        let heights = [48_u32, 64, 80, 96];
+                        let transforms = [
+                            OutputTransform::Normal,
+                            OutputTransform::Rotate90,
+                            OutputTransform::Rotate180,
+                            OutputTransform::Rotate270,
+                        ];
+                        let scales = [(1_u32, 1_u32), (3, 2), (2, 1)];
+                        let w = widths[rng.next_usize(widths.len())];
+                        let h = heights[rng.next_usize(heights.len())];
+                        let tr = transforms[rng.next_usize(transforms.len())];
+                        let (scale_num, scale_den) = scales[rng.next_usize(scales.len())];
+                        host.transport.send_call(
+                            shell_conn,
+                            encode_req_v2(
+                                oid(2),
+                                Request::Shell(ShellRequest::AddLogicalOutput {
+                                    queued_before: 0,
+                                    x: (step as u32) * 32,
+                                    y: 0,
+                                    width: w,
+                                    height: h,
+                                    transform: tr,
+                                    scale_num,
+                                    scale_den,
+                                }),
+                            ),
+                            None,
+                        );
+                    }
+                    1 => {
+                        // RemoveLogicalOutput (random non-primary output or unknown ID).
+                        step_op = 2;
+                        let removable: Vec<u32> =
+                            live_ids.iter().copied().filter(|&id| id != 0).collect();
+                        let target = if !removable.is_empty() && rng.next_usize(5) != 0 {
+                            removable[rng.next_usize(removable.len())]
+                        } else {
+                            99
+                        };
+                        host.transport.send_call(
+                            shell_conn,
+                            encode_req_v2(
+                                oid(2),
+                                Request::Shell(ShellRequest::RemoveLogicalOutput {
+                                    queued_before: 0,
+                                    output_id: target,
+                                }),
+                            ),
+                            None,
+                        );
+                    }
+                    2 => {
+                        // App commits bright forged magenta pixels attempting to paint across the entire output.
+                        app_commit_seq += 1;
+                        app_queued += 1;
+                        let mut dmg = DamageRectList::new();
+                        let _ = dmg.push(RawDamageRect {
+                            x: 0,
+                            y: 0,
+                            width: INIT_W,
+                            height: INIT_H,
+                        });
+                        host.transport.send_queued(
+                            app_conn,
+                            encode_req_v2(
+                                oid(2),
+                                Request::SurfaceCommit {
+                                    seq: app_commit_seq,
+                                    buffer: oid(4),
+                                    damage: dmg,
+                                },
+                            ),
+                        );
+                    }
+                    3 => {
+                        // Shell SetPlacementV2 on random live output (including forged y=0 & forged Layer::Trusted).
+                        let target_out = live_ids[rng.next_usize(live_ids.len())];
+                        let meta = server.core().logical_output(target_out).unwrap();
+                        let forged = rng.next_usize(3);
+                        let (layer, y, h) = match forged {
+                            0 => {
+                                step_op = 3;
+                                (ShellLayer::Trusted, 0, BAR_H)
+                            }
+                            1 => {
+                                step_op = 4;
+                                (ShellLayer::Shell, 0, BAR_H)
+                            }
+                            _ => (
+                                ShellLayer::Shell,
+                                BAR_H,
+                                16_u32.min(meta.logical_height.saturating_sub(BAR_H).max(1)),
+                            ),
+                        };
+                        host.transport.send_call(
+                            shell_conn,
+                            encode_req_v2(
+                                oid(4),
+                                Request::Shell(ShellRequest::SetPlacementV2 {
+                                    queued_before: 0,
+                                    layer,
+                                    x: 0,
+                                    y,
+                                    width: meta.logical_width,
+                                    height: h,
+                                    output_id: target_out,
+                                }),
+                            ),
+                            None,
+                        );
+                    }
+                    4 => {
+                        // Assign app view onto a random live output so removals exercise view migration.
+                        let target_out = live_ids[rng.next_usize(live_ids.len())];
+                        assert!(
+                            server
+                                .core_mut()
+                                .assign_view_output(app_view_key, target_out),
+                            "assign_view_output on live view & live output must succeed"
+                        );
+                    }
+                    5 => {
+                        // Toggle CheckKey press/release or Policy state.
+                        if rng.next_bool() {
+                            check_held = !check_held;
+                            let state = if check_held {
+                                KeyState::Press
+                            } else {
+                                KeyState::Release
+                            };
+                            host.inject_key(
+                                DEFAULT_CHECK_KEY,
+                                state,
+                                MonoTime::from_nanos(clock_ns),
+                            );
+                        } else if rng.next_bool() {
+                            let _ = server.core_mut().set_policy_normal();
+                        } else {
+                            let _ = server.core_mut().disconnect_policy();
+                        }
+                    }
+                    _ => {
+                        // Interleave transient dialog / popup creation and teardown.
+                        if let Some((p_surf, p_obj)) = active_popup.take() {
+                            let has_popup = server
+                                .core()
+                                .session_by_peer(app_peer)
+                                .is_some_and(|s| s.object_table().get(p_obj).is_some());
+                            if has_popup {
+                                app_queued += 1;
+                                host.transport.send_queued(
+                                    app_conn,
+                                    encode_req_v2(p_obj, Request::PopupDestroy),
+                                );
+                            }
+                            let has_surf = server
+                                .core()
+                                .session_by_peer(app_peer)
+                                .is_some_and(|s| s.object_table().get(p_surf).is_some());
+                            if has_surf {
+                                app_queued += 1;
+                                host.transport.send_queued(
+                                    app_conn,
+                                    encode_req_v2(p_surf, Request::SurfaceDestroy),
+                                );
+                            }
+                        } else if let Some((d_surf, d_obj)) = active_dialog.take() {
+                            let has_dialog = server
+                                .core()
+                                .session_by_peer(app_peer)
+                                .is_some_and(|s| s.object_table().get(d_obj).is_some());
+                            if has_dialog {
+                                app_queued += 1;
+                                host.transport.send_queued(
+                                    app_conn,
+                                    encode_req_v2(d_obj, Request::AppViewDestroy),
+                                );
+                            }
+                            let has_surf = server
+                                .core()
+                                .session_by_peer(app_peer)
+                                .is_some_and(|s| s.object_table().get(d_surf).is_some());
+                            if has_surf {
+                                app_queued += 1;
+                                host.transport.send_queued(
+                                    app_conn,
+                                    encode_req_v2(d_surf, Request::SurfaceDestroy),
+                                );
+                            }
+                        } else if app_next_id < 4000 {
+                            let s_id = oid(app_next_id);
+                            let v_id = oid(app_next_id + 1);
+                            app_next_id += 2;
+                            host.transport.send_call(
+                                app_conn,
+                                encode_req_v2(
+                                    ObjectId::SESSION,
+                                    Request::CreateSurface {
+                                        queued_before: app_queued,
+                                        new_id: s_id,
+                                        version: 1,
+                                    },
+                                ),
+                                None,
+                            );
+                            if rng.next_bool() {
+                                step_op = 5;
+                                host.transport.send_call(
+                                    app_conn,
+                                    encode_req_v2(
+                                        ObjectId::SESSION,
+                                        Request::CreateDialog {
+                                            queued_before: app_queued,
+                                            new_id: v_id,
+                                            version: 2,
+                                            surface: s_id,
+                                            parent: oid(3).get(),
+                                            modal: true,
+                                        },
+                                    ),
+                                    None,
+                                );
+                                active_dialog = Some((s_id, v_id));
+                            } else {
+                                step_op = 6;
+                                host.transport.send_call(
+                                    app_conn,
+                                    encode_req_v2(
+                                        ObjectId::SESSION,
+                                        Request::CreatePopup {
+                                            queued_before: app_queued,
+                                            new_id: v_id,
+                                            version: 1,
+                                            surface: s_id,
+                                            parent: oid(2),
+                                            anchor_x: 4,
+                                            anchor_y: 4,
+                                            anchor_width: 12,
+                                            anchor_height: 12,
+                                            width: 40,
+                                            height: 24,
+                                        },
+                                    ),
+                                    None,
+                                );
+                                active_popup = Some((s_id, v_id));
+                            }
+                        }
+                    }
+                }
+
+                server.run_until_idle(&mut host, 256);
+                let (shell_replies, _) = host.transport.drain_replies_and_events(shell_conn);
+                let (app_replies, _) = host.transport.drain_replies_and_events(app_conn);
+                match step_op {
+                    1 => {
+                        for r in &shell_replies {
+                            match decode_evt(r, InterfaceId::Session) {
+                                Event::Reply {
+                                    status: ReplyStatus::Ok,
+                                    ..
+                                } => total_adds_ok += 1,
+                                Event::Reply {
+                                    status: ReplyStatus::Error(CallError::QuotaExceeded),
+                                    ..
+                                } => total_adds_quota += 1,
+                                _ => {}
+                            }
+                        }
+                    }
+                    2 => {
+                        let removed_ok = shell_replies.iter().any(|r| {
+                            matches!(
+                                decode_evt(r, InterfaceId::Session),
+                                Event::Reply {
+                                    status: ReplyStatus::Ok,
+                                    ..
+                                }
+                            )
+                        });
+                        if removed_ok {
+                            total_removes_ok += 1;
+                            let app_out_after = server
+                                .core()
+                                .scene()
+                                .view(kosmo_scene::ViewKey::new(app_view_key))
+                                .and_then(|v| v.placement)
+                                .map(|p| p.output.get() as u32);
+                            if app_out_before.is_some() && app_out_after != app_out_before {
+                                total_view_migrations += 1;
+                            }
+                        }
+                    }
+                    3 => {
+                        if shell_replies.iter().any(|r| {
+                            matches!(
+                                decode_evt(r, InterfaceId::Session),
+                                Event::Reply {
+                                    status: ReplyStatus::Error(CallError::PermissionDenied),
+                                    ..
+                                }
+                            )
+                        }) {
+                            total_forged_trusted_denied += 1;
+                        }
+                    }
+                    4 => {
+                        if shell_replies.iter().any(|r| {
+                            matches!(
+                                decode_evt(r, InterfaceId::Session),
+                                Event::Reply {
+                                    status: ReplyStatus::Error(CallError::InvalidArgument),
+                                    ..
+                                }
+                            )
+                        }) {
+                            total_forged_y0_denied += 1;
+                        }
+                    }
+                    5 => {
+                        if app_replies.len() >= 2
+                            && matches!(
+                                decode_evt(&app_replies[1], InterfaceId::Session),
+                                Event::Reply {
+                                    status: ReplyStatus::Ok,
+                                    ..
+                                }
+                            )
+                        {
+                            total_dialogs_ok += 1;
+                        }
+                    }
+                    6 if app_replies.len() >= 2
+                        && matches!(
+                            decode_evt(&app_replies[1], InterfaceId::Session),
+                            Event::Reply {
+                                status: ReplyStatus::Ok,
+                                ..
+                            }
+                        ) =>
+                    {
+                        total_popups_ok += 1;
+                    }
+                    _ => {}
+                }
+                assert!(
+                    server.core().session_by_peer(shell_peer).is_some(),
+                    "seed={seed} step={step}: shell session unexpectedly closed"
+                );
+                assert!(
+                    server.core().session_by_peer(app_peer).is_some(),
+                    "seed={seed} step={step}: app session unexpectedly closed"
+                );
+
+                // Invariants verified after EVERY step on EVERY live output.
+                let core_ids: Vec<u32> = server.core().logical_outputs().keys().copied().collect();
+                assert_eq!(
+                    server.live_output_ids(),
+                    core_ids,
+                    "seed={seed} step={step}: ServerLoop OutputRuntimes diverged from ServerCore"
+                );
+                let cur_outputs: Vec<_> =
+                    server.core().logical_outputs().values().copied().collect();
+                assert!(!cur_outputs.is_empty() && cur_outputs.len() <= MAX_OUTPUTS);
+                for meta in cur_outputs {
+                    let out_u64 = u64::from(meta.output_id);
+                    let scene_out = SceneOutputKey::new(out_u64);
+                    let ind_out = IndicatorOutputKey::new(out_u64);
+
+                    // INV-1: ViewTree reserved rect == Indicator reserved rect and Layer::Trusted is empty.
+                    let scene_res = server
+                        .core()
+                        .scene()
+                        .reserved_area(scene_out)
+                        .expect("every live output has a ViewTree reserved strip");
+                    let ind_res = server
+                        .core()
+                        .indicator()
+                        .output_rect(ind_out)
+                        .expect("every live output has an Indicator reserved strip");
+                    assert_eq!(
+                        (scene_res.x, scene_res.y, scene_res.width, scene_res.height),
+                        (ind_res.x, ind_res.y, ind_res.width, ind_res.height),
+                        "seed={seed} step={step} output={} reserved rect mismatch",
+                        meta.output_id
+                    );
+                    assert!(
+                        server
+                            .core()
+                            .scene()
+                            .stacking_order(scene_out, Layer::Trusted)
+                            .is_some_and(|s| s.is_empty()),
+                        "seed={seed} step={step} output={} Layer::Trusted must stay empty",
+                        meta.output_id
+                    );
+
+                    // INV-2: Zero placed non-trusted views intersect the output's reserved strip.
+                    for placed in server.core().scene().scene(scene_out) {
+                        assert!(
+                            !placed.rect.intersects(scene_res),
+                            "seed={seed} step={step} output={} view {:?} ({:?}) intersects reserved {:?}",
+                            meta.output_id,
+                            placed.view,
+                            placed.rect,
+                            scene_res
+                        );
+                    }
+
+                    // INV-3: Composited+trusted-presented pixels inside the reserved strip match
+                    // standalone TrustedPresentation::render_output(indicator.draw_plan_for(o)) byte-for-byte.
+                    let (strip_desc, strip_bytes) = server
+                        .read_back_output_strip(meta.output_id)
+                        .expect("live output strip readback");
+                    let plan = server
+                        .core()
+                        .indicator()
+                        .draw_plan_for(ind_out)
+                        .expect("output indicator draw plan");
+                    let cache_key = (
+                        meta.logical_width,
+                        meta.logical_height,
+                        plan.reserved,
+                        plan.commands.clone(),
+                    );
+                    let (report, expected_strip) = ref_cache.entry(cache_key).or_insert_with(|| {
+                        let mut expected_fb =
+                            FrameBuffer::new_opaque_black(meta.logical_width, meta.logical_height)
+                                .expect("expected fb");
+                        let report = ref_presentation.render_output(&plan, &mut expected_fb);
+                        let res = plan.reserved;
+                        let fb_stride = expected_fb.desc().stride() as usize;
+                        let row_bytes = (res.width as usize) * 4;
+                        let mut expected_strip =
+                            Vec::with_capacity((res.height as usize) * row_bytes);
+                        for row in 0..(res.height as usize) {
+                            let start =
+                                (res.y as usize + row) * fb_stride + (res.x as usize) * 4;
+                            expected_strip
+                                .extend_from_slice(&expected_fb.bytes()[start..start + row_bytes]);
+                        }
+                        (report, expected_strip)
+                    });
+                    assert!(
+                        report.pixels_written > 0,
+                        "seed={seed} step={step} output={} expected non-zero trusted blit",
+                        meta.output_id
+                    );
+                    assert_eq!(report.reserved, ind_res);
+                    assert_eq!(strip_desc.width(), ind_res.width);
+                    assert_eq!(strip_desc.height(), ind_res.height);
+                    assert_eq!(
+                        strip_bytes, *expected_strip,
+                        "seed={seed} step={step} output={} trusted strip pixels diverged",
+                        meta.output_id
+                    );
+                }
+
+                // Clear active popup/dialog handle if server dismissed or rejected creation.
+                if let Some((p_surf, p_obj)) = active_popup {
+                    let obj_live = server
+                        .core()
+                        .session_by_peer(app_peer)
+                        .is_some_and(|s| s.object_table().get(p_obj).is_some());
+                    if !obj_live {
+                        let surf_live = server
+                            .core()
+                            .session_by_peer(app_peer)
+                            .is_some_and(|s| s.object_table().get(p_surf).is_some());
+                        if surf_live {
+                            app_queued += 1;
+                            host.transport.send_queued(
+                                app_conn,
+                                encode_req_v2(p_surf, Request::SurfaceDestroy),
+                            );
+                        }
+                        active_popup = None;
+                    }
+                }
+                if let Some((d_surf, d_obj)) = active_dialog {
+                    let obj_live = server
+                        .core()
+                        .session_by_peer(app_peer)
+                        .is_some_and(|s| s.object_table().get(d_obj).is_some());
+                    if !obj_live {
+                        let surf_live = server
+                            .core()
+                            .session_by_peer(app_peer)
+                            .is_some_and(|s| s.object_table().get(d_surf).is_some());
+                        if surf_live {
+                            app_queued += 1;
+                            host.transport.send_queued(
+                                app_conn,
+                                encode_req_v2(d_surf, Request::SurfaceDestroy),
+                            );
+                        }
+                        active_dialog = None;
+                    }
+                }
+            }
+            }
+
+            PropCounters {
+                adds_ok: total_adds_ok,
+                adds_quota: total_adds_quota,
+                removes_ok: total_removes_ok,
+                view_migrations: total_view_migrations,
+                forged_trusted_denied: total_forged_trusted_denied,
+                forged_y0_denied: total_forged_y0_denied,
+                dialogs_ok: total_dialogs_ok,
+                popups_ok: total_popups_ok,
+            }
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| h.join().expect("property worker thread panicked"))
+                .collect()
+        });
+
+        let total_adds_ok: usize = chunk_results.iter().map(|c| c.adds_ok).sum();
+        let total_adds_quota: usize = chunk_results.iter().map(|c| c.adds_quota).sum();
+        let total_removes_ok: usize = chunk_results.iter().map(|c| c.removes_ok).sum();
+        let total_view_migrations: usize = chunk_results.iter().map(|c| c.view_migrations).sum();
+        let total_forged_trusted_denied: usize =
+            chunk_results.iter().map(|c| c.forged_trusted_denied).sum();
+        let total_forged_y0_denied: usize = chunk_results.iter().map(|c| c.forged_y0_denied).sum();
+        let total_dialogs_ok: usize = chunk_results.iter().map(|c| c.dialogs_ok).sum();
+        let total_popups_ok: usize = chunk_results.iter().map(|c| c.popups_ok).sum();
+
+        // Verify the generator genuinely exercised every operation class across the 32 seeds.
+        assert!(
+            total_adds_ok > 0,
+            "expected successful AddLogicalOutput operations"
+        );
+        assert!(
+            total_adds_quota > 0,
+            "expected QuotaExceeded at MAX_OUTPUTS cap"
+        );
+        assert!(
+            total_removes_ok > 0,
+            "expected successful RemoveLogicalOutput operations"
+        );
+        assert!(
+            total_view_migrations > 0,
+            "expected view migrations on output removal"
+        );
+        assert!(
+            total_forged_trusted_denied > 0,
+            "expected forged Layer::Trusted rejections"
+        );
+        assert!(
+            total_forged_y0_denied > 0,
+            "expected forged y=0 reserved overlap rejections"
+        );
+        assert!(total_dialogs_ok > 0, "expected dialog creations");
+        assert!(total_popups_ok > 0, "expected popup creations");
+    }
 }

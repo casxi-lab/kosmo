@@ -221,6 +221,46 @@ impl HeadlessDisplayDevice {
             .push_back(DisplayEvent::epoch_changed(new_epoch));
     }
 
+    /// Dynamically appends a virtual output (up to [`kosmo_server::MAX_OUTPUTS`]),
+    /// advances the device epoch, and queues [`DisplayEvent::EpochChanged`].
+    pub fn add_virtual_output(&mut self, info: OutputInfo) -> Result<DeviceEpoch, DeviceError> {
+        if self.outputs.len() >= kosmo_server::MAX_OUTPUTS {
+            return Err(DeviceError::Exhausted);
+        }
+        if info.mode.width == 0
+            || info.mode.height == 0
+            || info.mode.refresh_mhz == 0
+            || info.formats.is_empty()
+            || !info.transforms.contains(kosmo_server::Transform::Identity)
+            || self.outputs.iter().any(|o| o.id == info.id)
+        {
+            return Err(DeviceError::InvalidArgument);
+        }
+        let mut next_outputs = self.outputs.clone();
+        next_outputs.push(info);
+        let next_ep = next_device_epoch(self.epoch);
+        self.trigger_epoch_changed(next_ep, Some(next_outputs));
+        Ok(next_ep)
+    }
+
+    /// Dynamically removes virtual output `output` (preserving at least one
+    /// surviving output), advances the device epoch, and queues
+    /// [`DisplayEvent::EpochChanged`].
+    pub fn remove_virtual_output(&mut self, output: OutputId) -> Result<DeviceEpoch, DeviceError> {
+        if self.outputs.len() <= 1 || !self.outputs.iter().any(|o| o.id == output) {
+            return Err(DeviceError::InvalidArgument);
+        }
+        let next_outputs: Vec<OutputInfo> = self
+            .outputs
+            .iter()
+            .copied()
+            .filter(|o| o.id != output)
+            .collect();
+        let next_ep = next_device_epoch(self.epoch);
+        self.trigger_epoch_changed(next_ep, Some(next_outputs));
+        Ok(next_ep)
+    }
+
     /// Completes the in-flight commit on `output` (or only when its [`CommitId`]
     /// matches `expected_commit`), delivering `Completed` and optional `Released`.
     pub fn complete_commit(

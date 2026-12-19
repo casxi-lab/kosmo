@@ -64,9 +64,10 @@ pub use server_loop::{
     DEFAULT_BG, REQ_PER_ROUND, RoundReport, ServerLoop, ServerLoopConfig, ServerLoopError,
 };
 pub use session::{
-    ConformanceServer, ConformanceStep, DEFAULT_SHELL_UNRESPONSIVE_TIMEOUT_NS, LatchedSurfaceCopy,
-    MAX_RESERVED_SHELL_EVENTS, PeerPolicy, PolicyTable, ReservedRecordOutcome, ServerCore,
-    ServerError, ServerInitError, ServerSessionId, SessionState,
+    ConformanceServer, ConformanceStep, DEFAULT_SHELL_UNRESPONSIVE_TIMEOUT_NS,
+    DEFAULT_VIRTUAL_REFRESH_MILLIHZ, LatchedSurfaceCopy, LogicalOutputMeta,
+    MAX_RESERVED_SHELL_EVENTS, PeerPolicy, PendingOutputChange, PolicyTable, ReservedRecordOutcome,
+    ServerCore, ServerError, ServerInitError, ServerSessionId, SessionState,
 };
 pub use trusted_presentation::{
     AppBitmapRegistry, BitmapRef, BlitReport, FALLBACK_APP_ID_TAG, FallbackAppIdRejected,

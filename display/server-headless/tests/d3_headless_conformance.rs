@@ -622,3 +622,593 @@ fn ho01_minimal_recovery_handover() {
     let _: DisplayMode = runner.host().displays()[0].info().outputs[0].mode;
     let _: OutputInfo = runner.host().displays()[0].info().outputs[0];
 }
+
+#[test]
+#[allow(clippy::unwrap_used, reason = "headless multi-output integration test")]
+fn headless_virtual_outputs_multi_output_and_shell_managed_logical_outputs() {
+    use kosmo_proto::{OutputTransform, ReplyStatus, ServerConfig, ShellRequest};
+    use kosmo_server::{DEFAULT_TRUSTED_BAR_HEIGHT, MAX_OUTPUTS, PixelFormatSet};
+    use kosmo_types::Epoch;
+
+    // Start with 2 static virtual outputs on HeadlessDisplayDevice.
+    let mut display_cfg = DisplayDeviceConfig::new(128, 96);
+    display_cfg.outputs.push(OutputInfo {
+        id: OutputId(1),
+        mode: DisplayMode {
+            width: 160,
+            height: 96,
+            refresh_mhz: 60_000,
+        },
+        formats: PixelFormatSet::from_format(PixelFormat::Rgba8Premul),
+        transforms: TransformSet::IDENTITY,
+    });
+    let host = HeadlessServerHost::with_display_config(display_cfg, DEFAULT_STOP_KEY);
+
+    let mut cfg = ServerLoopConfig::default().with_trusted_bar_height(DEFAULT_TRUSTED_BAR_HEIGHT);
+    cfg.base_config = ServerConfig::v0_v2(Epoch::new(1));
+    cfg.base_config.output_width = 128;
+    cfg.base_config.output_height = 96;
+    let pt = PolicyTable::new(cfg.base_config.quotas)
+        .with_peer(PeerId(1), SessionRole::SHELL, None)
+        .with_peer(PeerId(2), SessionRole::APPLICATION, None)
+        .with_peer(PeerId(3), SessionRole::APPLICATION, None);
+    let policy =
+        FullscreenPolicy::new(128, 96).with_trusted_reserved_height(DEFAULT_TRUSTED_BAR_HEIGHT);
+    let mut runner = ServerRunner::new(cfg, pt, policy, host).unwrap();
+    runner.run_until_idle();
+
+    // Both initial headless virtual outputs have scanouts, distinct dimensions, and independent pixel composition.
+    assert_eq!(runner.server_loop().live_output_ids(), vec![0, 1]);
+    let d0_blank = runner
+        .pixel_digest(0, OutputId(0))
+        .expect("output 0 digest");
+    let d1_blank = runner
+        .pixel_digest(0, OutputId(1))
+        .expect("output 1 digest");
+    assert_eq!(
+        (d0_blank.desc().width(), d0_blank.desc().height()),
+        (128, 96)
+    );
+    assert_eq!(
+        (d1_blank.desc().width(), d1_blank.desc().height()),
+        (160, 96)
+    );
+    let s0 = runner
+        .strip_pixel_digest(0, OutputId(0), DEFAULT_TRUSTED_BAR_HEIGHT)
+        .expect("output 0 trusted strip");
+    let s1 = runner
+        .strip_pixel_digest(0, OutputId(1), DEFAULT_TRUSTED_BAR_HEIGHT)
+        .expect("output 1 trusted strip");
+    assert_eq!(s0.desc().height(), DEFAULT_TRUSTED_BAR_HEIGHT);
+    assert_eq!(s1.desc().height(), DEFAULT_TRUSTED_BAR_HEIGHT);
+
+    // Connect Shell v2 (ShellManager + Output) and two Applications (app_conn on output 0 red, app2 on output 1 blue).
+    let shell_conn = runner.host_mut().transport_mut().connect_client(PeerId(1));
+    for req in [
+        Request::Hello {
+            queued_before: 0,
+            major: PROTOCOL_MAJOR,
+            session_version: 2,
+        },
+        Request::Bind {
+            queued_before: 0,
+            interface: InterfaceId::ShellManager.number(),
+            new_id: oid(2),
+            version: 2,
+        },
+        Request::Bind {
+            queued_before: 0,
+            interface: InterfaceId::Output.number(),
+            new_id: oid(3),
+            version: 1,
+        },
+    ] {
+        runner
+            .host_mut()
+            .transport_mut()
+            .client_send_call(shell_conn, &encode_req(ObjectId::SESSION, req), None)
+            .unwrap();
+    }
+    let app_conn = runner.host_mut().transport_mut().connect_client(PeerId(2));
+    let app2_conn = runner.host_mut().transport_mut().connect_client(PeerId(3));
+    let red_px = [220_u8, 30, 30, 255];
+    let blue_px = [30_u8, 40, 220, 255];
+    for (conn, w, h, color) in [
+        (app_conn, 128_u32, 72_u32, red_px),
+        (app2_conn, 160_u32, 72_u32, blue_px),
+    ] {
+        let buf_bytes = color.repeat((w * h) as usize);
+        for (req, mem) in [
+            (
+                Request::Hello {
+                    queued_before: 0,
+                    major: PROTOCOL_MAJOR,
+                    session_version: 2,
+                },
+                None,
+            ),
+            (
+                Request::Bind {
+                    queued_before: 0,
+                    interface: InterfaceId::Output.number(),
+                    new_id: oid(2),
+                    version: 1,
+                },
+                None,
+            ),
+            (
+                Request::CreateSurface {
+                    queued_before: 0,
+                    new_id: oid(3),
+                    version: 1,
+                },
+                None,
+            ),
+            (
+                Request::CreateAppView {
+                    queued_before: 0,
+                    new_id: oid(4),
+                    version: 2,
+                    surface: oid(3),
+                },
+                None,
+            ),
+            (
+                Request::CreateBuffer {
+                    queued_before: 0,
+                    new_id: oid(5),
+                    version: 1,
+                    width: w,
+                    height: h,
+                    stride: w * 4,
+                    format: PixelFormat::Rgba8Premul,
+                },
+                Some(buf_bytes.as_slice()),
+            ),
+        ] {
+            runner
+                .host_mut()
+                .transport_mut()
+                .client_send_call(conn, &encode_req(ObjectId::SESSION, req), mem)
+                .unwrap();
+        }
+    }
+    runner.run_until_idle();
+    // Place app2's view (view_key 2) onto output 1 and commit both surfaces.
+    assert!(runner.server_loop_mut().core_mut().assign_view_output(2, 1));
+    for (conn, w, h) in [(app_conn, 128_u32, 72_u32), (app2_conn, 160_u32, 72_u32)] {
+        let mut dmg = DamageRectList::new();
+        dmg.push(RawDamageRect {
+            x: 0,
+            y: 0,
+            width: w,
+            height: h,
+        })
+        .unwrap();
+        runner
+            .host_mut()
+            .transport_mut()
+            .client_send_queued(
+                conn,
+                &encode_req(
+                    oid(3),
+                    Request::SurfaceCommit {
+                        seq: 1,
+                        buffer: oid(5),
+                        damage: dmg,
+                    },
+                ),
+            )
+            .unwrap();
+    }
+    runner.run_until_idle();
+    let d0_painted = runner
+        .pixel_digest(0, OutputId(0))
+        .expect("output 0 painted digest");
+    let d1_painted = runner
+        .pixel_digest(0, OutputId(1))
+        .expect("output 1 painted digest");
+    assert_ne!(d0_painted.sha256(), d0_blank.sha256());
+    assert_ne!(d1_painted.sha256(), d1_blank.sha256());
+    let (_, scan0) = runner.host().displays()[0]
+        .committed_scanout(OutputId(0))
+        .unwrap();
+    let (_, scan1) = runner.host().displays()[0]
+        .committed_scanout(OutputId(1))
+        .unwrap();
+    let safe0 = &scan0[(DEFAULT_TRUSTED_BAR_HEIGHT as usize * 128 * 4)..];
+    let safe1 = &scan1[(DEFAULT_TRUSTED_BAR_HEIGHT as usize * 160 * 4)..];
+    assert!(safe0.as_chunks::<4>().0.iter().all(|&px| px == red_px));
+    assert!(safe1.as_chunks::<4>().0.iter().all(|&px| px == blue_px));
+    assert!(!safe0.as_chunks::<4>().0.contains(&blue_px));
+    assert!(!safe1.as_chunks::<4>().0.contains(&red_px));
+    while runner
+        .host_mut()
+        .transport_mut()
+        .client_recv_reply(app2_conn)
+        .is_some()
+    {}
+    while runner
+        .host_mut()
+        .transport_mut()
+        .client_recv_event(app2_conn)
+        .is_some()
+    {}
+    while runner
+        .host_mut()
+        .transport_mut()
+        .client_recv_reply(shell_conn)
+        .is_some()
+    {}
+    while runner
+        .host_mut()
+        .transport_mut()
+        .client_recv_event(shell_conn)
+        .is_some()
+    {}
+    while runner
+        .host_mut()
+        .transport_mut()
+        .client_recv_reply(app_conn)
+        .is_some()
+    {}
+    while runner
+        .host_mut()
+        .transport_mut()
+        .client_recv_event(app_conn)
+        .is_some()
+    {}
+
+    // Dynamically add a 3rd virtual output via HeadlessDisplayDevice -> EpochChanged reconciles.
+    let ep2 = runner.host_mut().displays_mut()[0]
+        .add_virtual_output(OutputInfo {
+            id: OutputId(2),
+            mode: DisplayMode {
+                width: 96,
+                height: 64,
+                refresh_mhz: 60_000,
+            },
+            formats: PixelFormatSet::from_format(PixelFormat::Rgba8Premul),
+            transforms: TransformSet::IDENTITY,
+        })
+        .unwrap();
+    assert_eq!(ep2.get(), 2);
+    runner.run_until_idle();
+    assert_eq!(runner.server_loop().live_output_ids(), vec![0, 1, 2]);
+    let d2 = runner
+        .pixel_digest(0, OutputId(2))
+        .expect("output 2 digest");
+    assert_eq!((d2.desc().width(), d2.desc().height()), (96, 64));
+
+    // Shell adds a 4th virtual logical output (reaching MAX_OUTPUTS = 4) with Rotate90 + 1.5x scale.
+    runner
+        .host_mut()
+        .transport_mut()
+        .client_send_call(
+            shell_conn,
+            &encode_req(
+                oid(2),
+                Request::Shell(ShellRequest::AddLogicalOutput {
+                    queued_before: 0,
+                    x: 400,
+                    y: 0,
+                    width: 80,
+                    height: 48,
+                    transform: OutputTransform::Rotate90,
+                    scale_num: 3,
+                    scale_den: 2,
+                }),
+            ),
+            None,
+        )
+        .unwrap();
+    runner.run_until_idle();
+    let reply = runner
+        .host_mut()
+        .transport_mut()
+        .client_recv_reply(shell_conn)
+        .expect("AddLogicalOutput reply");
+    let (_, msg) =
+        decode_with_interface(&reply, InterfaceId::Session, 2, Direction::Event).unwrap();
+    assert_eq!(
+        msg,
+        Message::Event(Event::Reply {
+            status: ReplyStatus::Ok,
+            detail: 3,
+        })
+    );
+    assert_eq!(runner.server_loop().live_output_ids().len(), MAX_OUTPUTS);
+
+    // ServerRunner reads back server-hosted virtual logical output 3 with transformed+scaled dimensions:
+    // 80x48 @ 3/2 = 120x72, rotated 90 degrees -> 72x120!
+    let d3 = runner
+        .pixel_digest(0, OutputId(3))
+        .expect("virtual output 3 digest");
+    assert_eq!((d3.desc().width(), d3.desc().height()), (72, 120));
+    let s3 = runner
+        .strip_pixel_digest(0, OutputId(3), DEFAULT_TRUSTED_BAR_HEIGHT)
+        .expect("virtual output 3 strip digest");
+    assert_eq!(
+        (s3.desc().width(), s3.desc().height()),
+        (72, DEFAULT_TRUSTED_BAR_HEIGHT)
+    );
+    // Pre-transform logical trusted strip bytes on virtual output 3 must match standalone
+    // TrustedPresentation::render_output(draw_plan_for(3)) byte-for-byte.
+    let (logical_s3_desc, logical_s3_bytes) = runner
+        .server_loop()
+        .read_back_output_strip(3)
+        .expect("virtual output 3 logical trusted strip");
+    assert_eq!(
+        (logical_s3_desc.width(), logical_s3_desc.height()),
+        (80, DEFAULT_TRUSTED_BAR_HEIGHT)
+    );
+    let ref_tp = kosmo_server::TrustedPresentation::new().expect("reference TrustedPresentation");
+    let full_plan = runner.server_loop().core().indicator().draw_plan();
+    let plan3 = full_plan
+        .outputs
+        .iter()
+        .find(|p| p.output.get() == 3)
+        .expect("output 3 draw plan");
+    let mut expected_fb =
+        kosmo_compositor::FrameBuffer::new_opaque_black(80, 48).expect("expected fb");
+    let report = ref_tp.render_output(plan3, &mut expected_fb);
+    assert!(report.pixels_written > 0);
+    assert_eq!(report.reserved, plan3.reserved);
+    let expected_strip_len =
+        (logical_s3_desc.height() as usize) * (logical_s3_desc.stride() as usize);
+    assert_eq!(
+        logical_s3_bytes.as_slice(),
+        &expected_fb.bytes()[..expected_strip_len],
+        "virtual output 3 logical trusted strip must match standalone TrustedPresentation byte-for-byte"
+    );
+
+    // Mixed capacity bound: 3 device outputs (0,1,2) + 1 virtual logical output (3) = MAX_OUTPUTS (4).
+    // Adding a 4th device output (5th total) must NOT unhold display 0: excess device output is
+    // cleanly ignored, live_output_ids stay [0,1,2,3], and output 0 keeps committing frames.
+    // Also verify device-side 5th output on HeadlessDisplayDevice returns DeviceError::Exhausted.
+    let commits_out0_before_excess = runner.host().displays()[0]
+        .commit_history()
+        .iter()
+        .filter(|(out, _, _, _)| *out == OutputId(0))
+        .count();
+    let _ = runner.host_mut().displays_mut()[0]
+        .add_virtual_output(OutputInfo {
+            id: OutputId(3),
+            mode: DisplayMode {
+                width: 64,
+                height: 48,
+                refresh_mhz: 60_000,
+            },
+            formats: PixelFormatSet::from_format(PixelFormat::Rgba8Premul),
+            transforms: TransformSet::IDENTITY,
+        })
+        .unwrap();
+    assert_eq!(
+        runner.host_mut().displays_mut()[0].add_virtual_output(OutputInfo {
+            id: OutputId(4),
+            mode: DisplayMode {
+                width: 64,
+                height: 48,
+                refresh_mhz: 60_000,
+            },
+            formats: PixelFormatSet::from_format(PixelFormat::Rgba8Premul),
+            transforms: TransformSet::IDENTITY,
+        }),
+        Err(DeviceError::Exhausted)
+    );
+    runner.run_until_idle();
+    assert!(
+        runner.server_loop().is_display_held(0),
+        "excess device output beyond MAX_OUTPUTS must not unhold display 0"
+    );
+    assert_eq!(runner.server_loop().live_output_ids(), vec![0, 1, 2, 3]);
+    let commits_out0_after_excess = runner.host().displays()[0]
+        .commit_history()
+        .iter()
+        .filter(|(out, _, _, _)| *out == OutputId(0))
+        .count();
+    assert!(
+        commits_out0_after_excess > commits_out0_before_excess,
+        "output 0 must keep committing frames after excess device output EpochChanged"
+    );
+    // Clean up the ignored 4th device slot before continuing teardown checks.
+    let _ = runner.host_mut().displays_mut()[0]
+        .remove_virtual_output(OutputId(3))
+        .unwrap();
+    runner.run_until_idle();
+    assert_eq!(runner.server_loop().live_output_ids(), vec![0, 1, 2, 3]);
+
+    // App subscribed to Output received Geometry + ModeChanged + Done events for outputs 2 and 3.
+    let mut app_output_events = Vec::new();
+    while let Some(ev) = runner
+        .host_mut()
+        .transport_mut()
+        .client_recv_event(app_conn)
+    {
+        if let Ok((_, Message::Event(e))) =
+            decode_with_interface(&ev, InterfaceId::Output, 1, Direction::Event)
+        {
+            app_output_events.push(e);
+        }
+    }
+    assert!(app_output_events.iter().any(|e| matches!(
+        e,
+        Event::OutputGeometry {
+            output_id: 3,
+            logical_width: 80,
+            logical_height: 48,
+            transform: OutputTransform::Rotate90,
+            scale_num: 3,
+            scale_den: 2,
+            ..
+        }
+    )));
+
+    // Remove headless virtual outputs down to 1; removing the last remaining virtual output is rejected.
+    runner
+        .host_mut()
+        .transport_mut()
+        .client_send_call(
+            shell_conn,
+            &encode_req(
+                oid(2),
+                Request::Shell(ShellRequest::RemoveLogicalOutput {
+                    queued_before: 0,
+                    output_id: 3,
+                }),
+            ),
+            None,
+        )
+        .unwrap();
+    runner.run_until_idle();
+    assert!(runner.pixel_digest(0, OutputId(3)).is_none());
+
+    let _ = runner.host_mut().displays_mut()[0]
+        .remove_virtual_output(OutputId(2))
+        .unwrap();
+    let _ = runner.host_mut().displays_mut()[0]
+        .remove_virtual_output(OutputId(1))
+        .unwrap();
+    assert_eq!(
+        runner.host_mut().displays_mut()[0].remove_virtual_output(OutputId(0)),
+        Err(DeviceError::InvalidArgument)
+    );
+    runner.run_until_idle();
+    assert_eq!(runner.server_loop().live_output_ids(), vec![0]);
+}
+
+#[test]
+#[allow(
+    clippy::unwrap_used,
+    reason = "headless logical/device ID separation test"
+)]
+fn headless_logical_output_readback_separates_device_and_virtual_id_spaces() {
+    use kosmo_proto::{OutputTransform, ReplyStatus, ServerConfig, ShellRequest};
+    use kosmo_server::{DEFAULT_TRUSTED_BAR_HEIGHT, PixelFormatSet};
+    use kosmo_types::Epoch;
+
+    // Start with 1 device output (device OutputId(0) -> logical 0, 128x96).
+    let display_cfg = DisplayDeviceConfig::new(128, 96);
+    let host = HeadlessServerHost::with_display_config(display_cfg, DEFAULT_STOP_KEY);
+    let mut cfg = ServerLoopConfig::default().with_trusted_bar_height(DEFAULT_TRUSTED_BAR_HEIGHT);
+    cfg.base_config = ServerConfig::v0_v2(Epoch::new(1));
+    cfg.base_config.output_width = 128;
+    cfg.base_config.output_height = 96;
+    let pt =
+        PolicyTable::new(cfg.base_config.quotas).with_peer(PeerId(1), SessionRole::SHELL, None);
+    let policy =
+        FullscreenPolicy::new(128, 96).with_trusted_reserved_height(DEFAULT_TRUSTED_BAR_HEIGHT);
+    let mut runner = ServerRunner::new(cfg, pt, policy, host).unwrap();
+    runner.run_until_idle();
+
+    let shell_conn = runner.host_mut().transport_mut().connect_client(PeerId(1));
+    for req in [
+        Request::Hello {
+            queued_before: 0,
+            major: PROTOCOL_MAJOR,
+            session_version: 2,
+        },
+        Request::Bind {
+            queued_before: 0,
+            interface: InterfaceId::ShellManager.number(),
+            new_id: oid(2),
+            version: 2,
+        },
+    ] {
+        runner
+            .host_mut()
+            .transport_mut()
+            .client_send_call(shell_conn, &encode_req(ObjectId::SESSION, req), None)
+            .unwrap();
+    }
+    runner.run_until_idle();
+    while runner
+        .host_mut()
+        .transport_mut()
+        .client_recv_reply(shell_conn)
+        .is_some()
+    {}
+
+    // 1. Shell adds a server-hosted virtual logical output -> assigned logical_output_id = 1
+    //    (80x48 Rotate90 @ 3/2 => projected physical 72x120).
+    runner
+        .host_mut()
+        .transport_mut()
+        .client_send_call(
+            shell_conn,
+            &encode_req(
+                oid(2),
+                Request::Shell(ShellRequest::AddLogicalOutput {
+                    queued_before: 0,
+                    x: 128,
+                    y: 0,
+                    width: 80,
+                    height: 48,
+                    transform: OutputTransform::Rotate90,
+                    scale_num: 3,
+                    scale_den: 2,
+                }),
+            ),
+            None,
+        )
+        .unwrap();
+    runner.run_until_idle();
+    let reply = runner
+        .host_mut()
+        .transport_mut()
+        .client_recv_reply(shell_conn)
+        .unwrap();
+    let (_, msg) =
+        decode_with_interface(&reply, InterfaceId::Session, 2, Direction::Event).unwrap();
+    assert_eq!(
+        msg,
+        Message::Event(Event::Reply {
+            status: ReplyStatus::Ok,
+            detail: 1,
+        })
+    );
+
+    // 2. Device dynamically adds device OutputId(1) (96x64) -> assigned server-global logical_output_id = 2!
+    let _ = runner.host_mut().displays_mut()[0]
+        .add_virtual_output(OutputInfo {
+            id: OutputId(1),
+            mode: DisplayMode {
+                width: 96,
+                height: 64,
+                refresh_mhz: 60_000,
+            },
+            formats: PixelFormatSet::from_format(PixelFormat::Rgba8Premul),
+            transforms: TransformSet::IDENTITY,
+        })
+        .unwrap();
+    runner.run_until_idle();
+    assert_eq!(runner.server_loop().live_output_ids(), vec![0, 1, 2]);
+
+    // 3. ServerRunner resolves strictly by server-global logical_output_id without colliding
+    //    virtual logical 1 against device OutputId(1) (logical 2)!
+    let d0 = runner.pixel_digest(0, OutputId(0)).expect("logical 0");
+    let d1 = runner
+        .pixel_digest(0, OutputId(1))
+        .expect("logical 1 (virtual)");
+    let d2 = runner
+        .pixel_digest(0, OutputId(2))
+        .expect("logical 2 (device OutputId(1))");
+    assert_eq!((d0.desc().width(), d0.desc().height()), (128, 96));
+    assert_eq!((d1.desc().width(), d1.desc().height()), (72, 120));
+    assert_eq!((d2.desc().width(), d2.desc().height()), (96, 64));
+
+    let s1 = runner
+        .strip_pixel_digest(0, OutputId(1), DEFAULT_TRUSTED_BAR_HEIGHT)
+        .expect("logical 1 strip");
+    let s2 = runner
+        .strip_pixel_digest(0, OutputId(2), DEFAULT_TRUSTED_BAR_HEIGHT)
+        .expect("logical 2 strip");
+    assert_eq!(
+        (s1.desc().width(), s1.desc().height()),
+        (72, DEFAULT_TRUSTED_BAR_HEIGHT)
+    );
+    assert_eq!(
+        (s2.desc().width(), s2.desc().height()),
+        (96, DEFAULT_TRUSTED_BAR_HEIGHT)
+    );
+}
