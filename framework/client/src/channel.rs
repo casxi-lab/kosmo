@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use kosmo_proto::{C_E, C_R, MAX_FRAME};
+use kosmo_proto::{C_E, C_R, MAX_FRAME_V2};
 use kosmo_types::{MAX_BUFFER_BYTES, MonoTime};
 
 use crate::transport::{ClientTransport, TransportError, WaitEnd};
@@ -213,7 +213,7 @@ impl ClientTransport for ChannelTransport {
         if self.closed {
             return Err(TransportError::Closed);
         }
-        if frame.len() > MAX_FRAME {
+        if frame.len() > MAX_FRAME_V2 {
             return Err(TransportError::TooLarge);
         }
         let server_mem = match mem {
@@ -296,7 +296,7 @@ impl ClientTransport for ChannelTransport {
         if self.closed {
             return Err(TransportError::Closed);
         }
-        if frame.len() > MAX_FRAME {
+        if frame.len() > MAX_FRAME_V2 {
             return Err(TransportError::TooLarge);
         }
         let server_closed = self.sync_and_pull()?;
@@ -430,7 +430,7 @@ impl ChannelServerEnd {
             return None;
         }
         let next_len = st.inbound_calls.front()?.0.len();
-        if next_len > out.len() || next_len > MAX_FRAME {
+        if next_len > out.len() || next_len > MAX_FRAME_V2 {
             return None;
         }
         let (frame, mem) = st.inbound_calls.pop_front()?;
@@ -448,7 +448,7 @@ impl ChannelServerEnd {
             return None;
         }
         let next_len = st.inbound_queued.front()?.len();
-        if next_len > out.len() || next_len > MAX_FRAME {
+        if next_len > out.len() || next_len > MAX_FRAME_V2 {
             return None;
         }
         let frame = st.inbound_queued.pop_front()?;
@@ -461,7 +461,7 @@ impl ChannelServerEnd {
 
     /// Sends a synchronous reply frame back to the client.
     pub fn reply(&mut self, frame: &[u8]) -> Result<(), TransportError> {
-        if frame.len() > MAX_FRAME {
+        if frame.len() > MAX_FRAME_V2 {
             return Err(TransportError::TooLarge);
         }
         let mut st = self.shared.lock().map_err(|_| TransportError::Closed)?;
@@ -477,7 +477,7 @@ impl ChannelServerEnd {
 
     /// Posts an asynchronous event frame to the client.
     pub fn post(&mut self, frame: &[u8]) -> Result<(), TransportError> {
-        if frame.len() > MAX_FRAME {
+        if frame.len() > MAX_FRAME_V2 {
             return Err(TransportError::TooLarge);
         }
         let mut st = self.shared.lock().map_err(|_| TransportError::Closed)?;

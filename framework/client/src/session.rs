@@ -3,11 +3,11 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use kosmo_proto::{
-    CLIENT_ID_MAX, CLIENT_ID_MIN, DamageRectList, EncodeError, Event, FormatSet, FrameHeader,
-    HEADER_LEN, InterfaceId, InterfaceList, MAX_FRAME_V2, ObjectId, ObjectTable, OutputTransform,
-    PROTOCOL_MAJOR, ReplyStatus, Request, ShellEvent, ShellLayer, ShellRequest, ShellStopOutcome,
-    ShellStopScope, ShellSurfaceRole, ShellViewRole, ViolationReason, decode_event, encode_request,
-    session_evt,
+    CLIENT_ID_MAX, CLIENT_ID_MIN, ClipboardPayload, ClipboardTypeList, ClipboardTypeTag,
+    DamageRectList, EncodeError, Event, FormatSet, FrameHeader, HEADER_LEN, InterfaceId,
+    InterfaceList, MAX_FRAME_V2, ObjectId, ObjectTable, OutputTransform, PROTOCOL_MAJOR,
+    ReplyStatus, Request, ShellEvent, ShellLayer, ShellRequest, ShellStopOutcome, ShellStopScope,
+    ShellSurfaceRole, ShellViewRole, ViolationReason, decode_event, encode_request, session_evt,
 };
 use kosmo_types::{BufferDesc, Epoch, FocusGen, KeyEvent, MonoTime};
 
@@ -40,6 +40,31 @@ impl WelcomeInfo {
     pub fn has_output(&self) -> Option<u32> {
         self.interfaces.version_of(InterfaceId::Output)
     }
+
+    /// Returns the offered `Clipboard` version if this session advertises clipboard mediation.
+    pub fn has_clipboard(&self) -> Option<u32> {
+        self.interfaces.version_of(InterfaceId::Clipboard)
+    }
+}
+
+/// Advertised clipboard offer metadata delivered via `Clipboard.OfferAvailable`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClipboardOffer {
+    /// Monotonic server-assigned snapshot version (`0` before any snapshot is published).
+    pub version: u64,
+    /// Advertised MIME type tags in preference order (empty when cleared).
+    pub types: Vec<String>,
+}
+
+/// Sealed clipboard snapshot payload delivered via `Clipboard.SnapshotData`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClipboardSnapshotPayload {
+    /// Server-assigned snapshot version.
+    pub version: u64,
+    /// Matched MIME type tag.
+    pub type_tag: String,
+    /// Immutable payload bytes (`<= MAX_CLIPBOARD_BYTES`).
+    pub payload: Vec<u8>,
 }
 
 /// Shell-extension event received by a privileged shell session.
@@ -284,6 +309,15 @@ pub enum ClientEvent {
         /// Logical output identifier whose staged state is now committed.
         output_id: u32,
     },
+    /// Server advertised a new or cleared clipboard offer (`Clipboard` v1 on `Session` v2+).
+    ClipboardOfferAvailable {
+        /// Target `Clipboard` object id.
+        clipboard: ObjectId,
+        /// Monotonic server-assigned snapshot version (`0` before any snapshot is published).
+        version: u64,
+        /// Advertised MIME type tags in preference order (empty when cleared).
+        types: Vec<String>,
+    },
     /// Server emitted a reserved `Session.Lost(epoch)` notice on `Session` v2+;
     /// the session is now closed and the caller should reconnect on a strictly newer epoch.
     SessionLost {
@@ -349,6 +383,13 @@ impl From<ViolationReason> for ClientError {
     }
 }
 
+const fn violation_to_encode_error(reason: ViolationReason) -> ClientError {
+    match reason {
+        ViolationReason::TooLong => ClientError::Encode(EncodeError::TooLong),
+        other => ClientError::Encode(EncodeError::InvalidField(other)),
+    }
+}
+
 /// Maximum retired object IDs retained to drop late server events cleanly without `UnknownObject`.
 const MAX_RETIRED_OBJECTS: usize = 256;
 
@@ -400,6 +441,9 @@ pub struct ClientSession<T: ClientTransport> {
     seat: Option<ObjectId>,
     keyboard: Option<ObjectId>,
     outputs: BTreeSet<ObjectId>,
+    clipboard: Option<ObjectId>,
+    clipboard_offer: Option<ClipboardOffer>,
+    pending_clipboard_snapshot: Option<ClipboardSnapshotPayload>,
     shell_manager: Option<ObjectId>,
     shell_surfaces: BTreeMap<ObjectId, ObjectId>,
     frame_credits: BTreeMap<ObjectId, ObjectId>,
@@ -499,6 +543,9 @@ impl<T: ClientTransport> ClientSession<T> {
                     seat: None,
                     keyboard: None,
                     outputs: BTreeSet::new(),
+                    clipboard: None,
+                    clipboard_offer: None,
+                    pending_clipboard_snapshot: None,
                     shell_manager: None,
                     shell_surfaces: BTreeMap::new(),
                     frame_credits: BTreeMap::new(),
@@ -677,6 +724,9 @@ impl<T: ClientTransport> ClientSession<T> {
         if self.closed {
             return Err(ClientError::Closed);
         }
+        if interface == InterfaceId::Clipboard && self.clipboard.is_some() {
+            return Err(ClientError::InvalidState);
+        }
         let offered = self
             .welcome
             .interfaces
@@ -701,6 +751,8 @@ impl<T: ClientTransport> ClientSession<T> {
             self.seat = Some(new_id);
         } else if interface == InterfaceId::Output {
             self.outputs.insert(new_id);
+        } else if interface == InterfaceId::Clipboard {
+            self.clipboard = Some(new_id);
         } else if interface == InterfaceId::ShellManager {
             self.shell_manager = Some(new_id);
         }
@@ -800,6 +852,160 @@ impl<T: ClientTransport> ClientSession<T> {
             output_id,
         });
         self.call_expect_ok(manager, &req, None, deadline)
+    }
+
+    /// Binds the singleton `Clipboard` global (v1) when advertised in `Welcome`.
+    ///
+    /// Returns [`ClientError::UnsupportedInterface`] on `Session` v1 servers that do
+    /// not advertise `Clipboard`, and [`ClientError::InvalidState`] if a `Clipboard`
+    /// object is already bound on this session.
+    pub fn bind_clipboard(&mut self, deadline: Option<MonoTime>) -> Result<ObjectId, ClientError> {
+        self.bind_global(InterfaceId::Clipboard, 1, deadline)
+    }
+
+    /// Returns the currently bound singleton `Clipboard` object id, if any.
+    pub const fn clipboard(&self) -> Option<ObjectId> {
+        self.clipboard
+    }
+
+    /// Returns the latest clipboard offer advertised on the bound `Clipboard` object, if any.
+    pub fn clipboard_offer(&self) -> Option<&ClipboardOffer> {
+        self.clipboard_offer.as_ref()
+    }
+
+    /// Sends `Clipboard.SetSnapshot` to publish an eager immutable clipboard snapshot.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "mirrors Clipboard.SetSnapshot wire arguments directly"
+    )]
+    pub fn clipboard_set_snapshot<S: AsRef<str>>(
+        &mut self,
+        clipboard: ObjectId,
+        focus_surface: ObjectId,
+        input_serial: u64,
+        types: &[S],
+        payload: &[u8],
+        deadline: Option<MonoTime>,
+    ) -> Result<(), ClientError> {
+        if self.closed {
+            return Err(ClientError::Closed);
+        }
+        if self
+            .table
+            .get_kind(clipboard, InterfaceId::Clipboard)
+            .is_err()
+            || !self.surfaces.contains_key(&focus_surface)
+        {
+            return Err(ClientError::InvalidState);
+        }
+        let mut wire_types = ClipboardTypeList::new();
+        for tag in types {
+            let wire_tag = ClipboardTypeTag::from_str_checked(tag.as_ref())
+                .map_err(violation_to_encode_error)?;
+            wire_types
+                .push(wire_tag)
+                .map_err(violation_to_encode_error)?;
+        }
+        let wire_payload =
+            ClipboardPayload::from_slice(payload).map_err(violation_to_encode_error)?;
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-client::clipboard_set");
+        let req = Request::ClipboardSetSnapshot {
+            queued_before: self.queued_sent,
+            focus_surface,
+            input_serial,
+            types: wire_types,
+            payload: wire_payload,
+        };
+        self.call_expect_ok(clipboard, &req, None, deadline)
+    }
+
+    /// Sends `Clipboard.ReadSnapshot` and consumes the reserved `Clipboard.SnapshotData`
+    /// delivered immediately before `Reply(Ok)`, returning `Ok(None)` when absent or unmatched.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "mirrors Clipboard.ReadSnapshot wire arguments directly"
+    )]
+    pub fn clipboard_read_snapshot(
+        &mut self,
+        clipboard: ObjectId,
+        focus_surface: ObjectId,
+        input_serial: u64,
+        expected_version: u64,
+        wanted_type: &str,
+        deadline: Option<MonoTime>,
+    ) -> Result<Option<ClipboardSnapshotPayload>, ClientError> {
+        if self.closed {
+            return Err(ClientError::Closed);
+        }
+        if self
+            .table
+            .get_kind(clipboard, InterfaceId::Clipboard)
+            .is_err()
+            || !self.surfaces.contains_key(&focus_surface)
+        {
+            return Err(ClientError::InvalidState);
+        }
+        let wire_tag =
+            ClipboardTypeTag::from_str_checked(wanted_type).map_err(violation_to_encode_error)?;
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-client::clipboard_read");
+        let req = Request::ClipboardReadSnapshot {
+            queued_before: self.queued_sent,
+            focus_surface,
+            input_serial,
+            expected_version,
+            wanted_type: wire_tag,
+        };
+        self.pending_clipboard_snapshot = None;
+        self.call_expect_ok(clipboard, &req, None, deadline)?;
+        self.drain_events()?;
+        Ok(self.pending_clipboard_snapshot.take())
+    }
+
+    /// Sends `Clipboard.Clear` to clear the server clipboard when this session owns the snapshot.
+    pub fn clipboard_clear(
+        &mut self,
+        clipboard: ObjectId,
+        deadline: Option<MonoTime>,
+    ) -> Result<(), ClientError> {
+        if self.closed {
+            return Err(ClientError::Closed);
+        }
+        if self
+            .table
+            .get_kind(clipboard, InterfaceId::Clipboard)
+            .is_err()
+        {
+            return Err(ClientError::InvalidState);
+        }
+        let req = Request::ClipboardClear {
+            queued_before: self.queued_sent,
+        };
+        self.call_expect_ok(clipboard, &req, None, deadline)
+    }
+
+    /// Queues `Clipboard.Destroy` and retires the local singleton `Clipboard` handle.
+    pub fn destroy_clipboard(&mut self, clipboard: ObjectId) -> Result<(), ClientError> {
+        if self.closed {
+            return Err(ClientError::Closed);
+        }
+        if self
+            .table
+            .get_kind(clipboard, InterfaceId::Clipboard)
+            .is_err()
+        {
+            return Err(ClientError::InvalidState);
+        }
+        self.send_queued(clipboard, &Request::ClipboardDestroy)?;
+        let _ = self.table.remove(clipboard);
+        self.retired.record(clipboard);
+        if self.clipboard == Some(clipboard) {
+            self.clipboard = None;
+            self.clipboard_offer = None;
+        }
+        self.pending_clipboard_snapshot = None;
+        Ok(())
     }
 
     /// Binds the privileged `ShellManager` global when advertised in `Welcome`.
@@ -2052,11 +2258,41 @@ impl<T: ClientTransport> ClientSession<T> {
                 output: object,
                 output_id,
             })),
+            Event::ClipboardOfferAvailable { version, types } => {
+                let offer_types: Vec<String> = types
+                    .as_slice()
+                    .iter()
+                    .map(|tag| tag.as_str().to_owned())
+                    .collect();
+                if self.clipboard == Some(object) {
+                    self.clipboard_offer = Some(ClipboardOffer {
+                        version,
+                        types: offer_types.clone(),
+                    });
+                }
+                Ok(Some(ClientEvent::ClipboardOfferAvailable {
+                    clipboard: object,
+                    version,
+                    types: offer_types,
+                }))
+            }
+            Event::ClipboardSnapshotData {
+                version,
+                type_tag,
+                payload,
+            } => {
+                if self.clipboard == Some(object) {
+                    self.pending_clipboard_snapshot = Some(ClipboardSnapshotPayload {
+                        version,
+                        type_tag: type_tag.as_str().to_owned(),
+                        payload: payload.as_slice().to_vec(),
+                    });
+                }
+                Ok(None)
+            }
             Event::Welcome { .. }
             | Event::Reply { .. }
             | Event::SeatCapabilities { .. }
-            | Event::ClipboardOfferAvailable { .. }
-            | Event::ClipboardSnapshotData { .. }
             | Event::Shell(_)
             | Event::Reserved(_) => Ok(None),
         }
@@ -3177,6 +3413,461 @@ mod tests {
         assert_eq!(
             session.destroy_output(out_obj),
             Err(ClientError::InvalidState)
+        );
+    }
+
+    #[test]
+    fn clipboard_bind_singleton_v1_unsupported_and_destroy_retirement() {
+        use kosmo_proto::{ClipboardTypeList, ClipboardTypeTag};
+
+        // Session v1 server does not advertise Clipboard -> UnsupportedInterface without closing.
+        let (mut v1_transport, _v1_srv) = ChannelTransport::new_pair(|| MonoTime::ZERO);
+        let mut v1_neg = SessionNegotiator::new(
+            ServerConfig::v0_default(Epoch::new(1)),
+            SessionRole::APPLICATION,
+        );
+        v1_transport.set_step_hook(move |srv| {
+            let mut buf = [0_u8; MAX_FRAME_V2];
+            while let Some((len, mem)) = srv.take_call(&mut buf) {
+                if let Some(m) = mem {
+                    srv.drop_memory(m);
+                }
+                if let DispatchOutcome::Welcome(ev) | DispatchOutcome::Reply { event: ev, .. } =
+                    v1_neg.handle_raw_request(&buf[..len], 0, 0)
+                {
+                    let mut rep = [0_u8; MAX_FRAME_V2];
+                    let rlen = encode_event(ObjectId::SESSION, &ev, &mut rep).unwrap();
+                    srv.reply(&rep[..rlen]).unwrap();
+                }
+            }
+        });
+        let mut v1_session = ClientSession::connect(v1_transport, 2, None).unwrap();
+        assert_eq!(v1_session.welcome().session_version, 1);
+        assert_eq!(v1_session.welcome().has_clipboard(), None);
+        assert_eq!(
+            v1_session.bind_clipboard(None),
+            Err(ClientError::UnsupportedInterface)
+        );
+        assert!(!v1_session.is_closed());
+        assert_eq!(v1_session.clipboard(), None);
+
+        // Session v2 server advertises Clipboard v1; singleton bind, offer, destroy, late events, rebind.
+        let (mut transport, mut server) = ChannelTransport::new_pair(|| MonoTime::ZERO);
+        let mut neg =
+            SessionNegotiator::new(ServerConfig::v0_v2(Epoch::new(1)), SessionRole::APPLICATION);
+        transport.set_step_hook(move |srv| {
+            let mut buf = [0_u8; MAX_FRAME_V2];
+            while let Some(len) = srv.take_queued(&mut buf) {
+                let _ = neg.handle_raw_request(&buf[..len], 0, 0);
+            }
+            while let Some((len, mem)) = srv.take_call(&mut buf) {
+                if let Some(m) = mem {
+                    srv.drop_memory(m);
+                }
+                if let DispatchOutcome::Welcome(ev) | DispatchOutcome::Reply { event: ev, .. } =
+                    neg.handle_raw_request(&buf[..len], 0, 0)
+                {
+                    let mut rep = [0_u8; MAX_FRAME_V2];
+                    let rlen = encode_event(ObjectId::SESSION, &ev, &mut rep).unwrap();
+                    srv.reply(&rep[..rlen]).unwrap();
+                }
+            }
+        });
+
+        let mut session = ClientSession::connect(transport, 2, None).unwrap();
+        assert_eq!(session.welcome().has_clipboard(), Some(1));
+        assert_eq!(session.clipboard(), None);
+        assert_eq!(session.clipboard_offer(), None);
+
+        let clip = session.bind_clipboard(None).unwrap();
+        assert_eq!(session.clipboard(), Some(clip));
+        assert_eq!(session.bind_clipboard(None), Err(ClientError::InvalidState));
+        assert!(!session.is_closed());
+
+        let mut offer_types = ClipboardTypeList::new();
+        offer_types
+            .push(ClipboardTypeTag::from_str_checked("text/plain").unwrap())
+            .unwrap();
+        let mut enc = [0_u8; MAX_FRAME_V2];
+        let offer_len = encode_event(
+            clip,
+            &Event::ClipboardOfferAvailable {
+                version: 1,
+                types: offer_types,
+            },
+            &mut enc,
+        )
+        .unwrap();
+        server.post(&enc[..offer_len]).unwrap();
+        assert_eq!(session.drain_events().unwrap(), 1);
+        assert_eq!(
+            session.clipboard_offer(),
+            Some(&ClipboardOffer {
+                version: 1,
+                types: vec!["text/plain".to_owned()],
+            })
+        );
+        assert_eq!(
+            session.pop_event(),
+            Some(ClientEvent::ClipboardOfferAvailable {
+                clipboard: clip,
+                version: 1,
+                types: vec!["text/plain".to_owned()],
+            })
+        );
+
+        session.destroy_clipboard(clip).unwrap();
+        assert_eq!(session.clipboard(), None);
+        assert_eq!(session.clipboard_offer(), None);
+        assert_eq!(
+            session.destroy_clipboard(clip),
+            Err(ClientError::InvalidState)
+        );
+
+        // Late offer & snapshot events targeting retired handle are dropped cleanly.
+        server.post(&enc[..offer_len]).unwrap();
+        let snap_len = encode_event(
+            clip,
+            &Event::ClipboardSnapshotData {
+                version: 1,
+                type_tag: ClipboardTypeTag::from_str_checked("text/plain").unwrap(),
+                payload: ClipboardPayload::from_slice(b"stale").unwrap(),
+            },
+            &mut enc,
+        )
+        .unwrap();
+        server.post(&enc[..snap_len]).unwrap();
+        assert_eq!(session.drain_events().unwrap(), 0);
+        assert_eq!(session.pop_event(), None);
+
+        // Rebind succeeds cleanly after retirement.
+        let clip2 = session.bind_clipboard(None).unwrap();
+        assert!(clip2.get() > clip.get());
+        assert_eq!(session.clipboard(), Some(clip2));
+    }
+
+    #[test]
+    fn clipboard_max_bounds_roundtrip_unmatched_rejections_and_probes() {
+        use kosmo_proto::{
+            CallError, ClipboardPayload, ClipboardTypeList, MAX_CLIPBOARD_BYTES,
+            MAX_CLIPBOARD_TYPE_LEN, MAX_CLIPBOARD_TYPES, decode_request,
+        };
+
+        struct StubClipboard {
+            version: u64,
+            types: ClipboardTypeList,
+            payload: ClipboardPayload,
+            has_snapshot: bool,
+        }
+
+        let state = Arc::new(Mutex::new(StubClipboard {
+            version: 0,
+            types: ClipboardTypeList::new(),
+            payload: ClipboardPayload::EMPTY,
+            has_snapshot: false,
+        }));
+        let state_cb = Arc::clone(&state);
+
+        let (mut transport, mut server) = ChannelTransport::new_pair(|| MonoTime::ZERO);
+        let mut neg =
+            SessionNegotiator::new(ServerConfig::v0_v2(Epoch::new(1)), SessionRole::APPLICATION);
+        transport.set_step_hook(move |srv| {
+            let mut buf = [0_u8; MAX_FRAME_V2];
+            while let Some(len) = srv.take_queued(&mut buf) {
+                let _ = neg.handle_raw_request(&buf[..len], 0, 0);
+            }
+            while let Some((len, mem)) = srv.take_call(&mut buf) {
+                if let Some(m) = mem {
+                    srv.drop_memory(m);
+                }
+                let decoded = decode_request(&buf[..len], neg.object_table()).unwrap();
+                let mut enc = [0_u8; MAX_FRAME_V2];
+                match decoded.request {
+                    Request::ClipboardSetSnapshot {
+                        input_serial,
+                        types,
+                        payload,
+                        ..
+                    } => {
+                        let _ = neg.handle_request(decoded.object, decoded.request, 0, 0);
+                        let reply = if input_serial == 999 {
+                            Event::Reply {
+                                status: ReplyStatus::Error(CallError::PermissionDenied),
+                                detail: 0,
+                            }
+                        } else if input_serial == 888 {
+                            Event::Reply {
+                                status: ReplyStatus::Error(CallError::QuotaExceeded),
+                                detail: 0,
+                            }
+                        } else {
+                            let mut st = state_cb.lock().unwrap();
+                            st.version = st.version.saturating_add(1);
+                            st.types = types;
+                            st.payload = payload;
+                            st.has_snapshot = true;
+                            let offer = Event::ClipboardOfferAvailable {
+                                version: st.version,
+                                types: st.types,
+                            };
+                            let n = encode_event(decoded.object, &offer, &mut enc).unwrap();
+                            srv.post(&enc[..n]).unwrap();
+                            Event::Reply {
+                                status: ReplyStatus::Ok,
+                                detail: 0,
+                            }
+                        };
+                        let rlen = encode_event(ObjectId::SESSION, &reply, &mut enc).unwrap();
+                        srv.reply(&enc[..rlen]).unwrap();
+                    }
+                    Request::ClipboardReadSnapshot {
+                        input_serial,
+                        expected_version,
+                        wanted_type,
+                        ..
+                    } => {
+                        let _ = neg.handle_request(decoded.object, decoded.request, 0, 0);
+                        let reply = if input_serial == 999 {
+                            Event::Reply {
+                                status: ReplyStatus::Error(CallError::PermissionDenied),
+                                detail: 0,
+                            }
+                        } else {
+                            let st = state_cb.lock().unwrap();
+                            let version_ok =
+                                expected_version == 0 || expected_version == st.version;
+                            if st.has_snapshot
+                                && version_ok
+                                && st.types.as_slice().contains(&wanted_type)
+                            {
+                                let data_ev = Event::ClipboardSnapshotData {
+                                    version: st.version,
+                                    type_tag: wanted_type,
+                                    payload: st.payload,
+                                };
+                                let n = encode_event(decoded.object, &data_ev, &mut enc).unwrap();
+                                srv.post(&enc[..n]).unwrap();
+                            }
+                            Event::Reply {
+                                status: ReplyStatus::Ok,
+                                detail: 0,
+                            }
+                        };
+                        let rlen = encode_event(ObjectId::SESSION, &reply, &mut enc).unwrap();
+                        srv.reply(&enc[..rlen]).unwrap();
+                    }
+                    Request::ClipboardClear { .. } => {
+                        let _ = neg.handle_request(decoded.object, decoded.request, 0, 0);
+                        let mut st = state_cb.lock().unwrap();
+                        st.types = ClipboardTypeList::new();
+                        st.payload = ClipboardPayload::EMPTY;
+                        st.has_snapshot = false;
+                        let offer = Event::ClipboardOfferAvailable {
+                            version: st.version,
+                            types: ClipboardTypeList::new(),
+                        };
+                        let n = encode_event(decoded.object, &offer, &mut enc).unwrap();
+                        srv.post(&enc[..n]).unwrap();
+                        let reply = Event::Reply {
+                            status: ReplyStatus::Ok,
+                            detail: 0,
+                        };
+                        let rlen = encode_event(ObjectId::SESSION, &reply, &mut enc).unwrap();
+                        srv.reply(&enc[..rlen]).unwrap();
+                    }
+                    other => match neg.handle_request(decoded.object, other, 0, 0) {
+                        DispatchOutcome::Welcome(ev) | DispatchOutcome::Reply { event: ev, .. } => {
+                            let rlen = encode_event(ObjectId::SESSION, &ev, &mut enc).unwrap();
+                            srv.reply(&enc[..rlen]).unwrap();
+                        }
+                        unexpected => panic!("unexpected call outcome: {unexpected:?}"),
+                    },
+                }
+            }
+        });
+
+        let mut session = ClientSession::connect(transport, 2, None).unwrap();
+        let seat = session.bind_global(InterfaceId::Seat, 2, None).unwrap();
+        let kbd = session.get_keyboard(seat, None).unwrap();
+        let surf = session.create_surface(None).unwrap();
+        let clip = session.bind_clipboard(None).unwrap();
+
+        // Local bounds checks fail cleanly before transport without closing session.
+        assert_eq!(
+            session.clipboard_set_snapshot::<&str>(clip, surf, 1, &[], b"x", None),
+            Err(ClientError::Encode(EncodeError::InvalidField(
+                ViolationReason::OutOfRange,
+            )))
+        );
+        let too_many_types: Vec<String> = (0..=MAX_CLIPBOARD_TYPES)
+            .map(|i| format!("text/t{i}"))
+            .collect();
+        assert_eq!(
+            session.clipboard_set_snapshot(clip, surf, 1, &too_many_types, b"x", None),
+            Err(ClientError::Encode(EncodeError::TooLong))
+        );
+        let long_tag = "a".repeat(MAX_CLIPBOARD_TYPE_LEN + 1);
+        assert_eq!(
+            session.clipboard_set_snapshot(clip, surf, 1, &[long_tag.as_str()], b"x", None),
+            Err(ClientError::Encode(EncodeError::TooLong))
+        );
+        let over_payload = vec![0x5a_u8; MAX_CLIPBOARD_BYTES + 1];
+        assert_eq!(
+            session.clipboard_set_snapshot(clip, surf, 1, &["text/plain"], &over_payload, None),
+            Err(ClientError::Encode(EncodeError::TooLong))
+        );
+        assert_eq!(
+            session.clipboard_read_snapshot(clip, surf, 1, 0, "", None),
+            Err(ClientError::Encode(EncodeError::InvalidField(
+                ViolationReason::OutOfRange,
+            )))
+        );
+        assert!(!session.is_closed());
+
+        // Reading when clipboard is empty returns Ok(None).
+        assert_eq!(
+            session
+                .clipboard_read_snapshot(clip, surf, 1, 0, "text/plain", None)
+                .unwrap(),
+            None
+        );
+
+        // Exact max-bounds round-trip: 8 tags of 64 bytes + 4096-byte payload.
+        let max_tags: Vec<String> = (0..MAX_CLIPBOARD_TYPES)
+            .map(|i| {
+                let prefix = format!("application/x-kosmo-tag-{i}-");
+                format!(
+                    "{prefix}{}",
+                    "z".repeat(MAX_CLIPBOARD_TYPE_LEN - prefix.len())
+                )
+            })
+            .collect();
+        assert!(max_tags.iter().all(|t| t.len() == MAX_CLIPBOARD_TYPE_LEN));
+        let max_payload: Vec<u8> = (0..MAX_CLIPBOARD_BYTES)
+            .map(|i| u8::try_from(i % 251).unwrap())
+            .collect();
+
+        session
+            .clipboard_set_snapshot(clip, surf, 1, &max_tags, &max_payload, None)
+            .unwrap();
+        assert_eq!(session.drain_events().unwrap(), 1);
+        assert_eq!(
+            session.clipboard_offer(),
+            Some(&ClipboardOffer {
+                version: 1,
+                types: max_tags.clone(),
+            })
+        );
+        assert_eq!(
+            session.pop_event(),
+            Some(ClientEvent::ClipboardOfferAvailable {
+                clipboard: clip,
+                version: 1,
+                types: max_tags.clone(),
+            })
+        );
+
+        // Interleaved ordinary event before ReadSnapshot is preserved while SnapshotData is consumed.
+        let mut enc = [0_u8; MAX_FRAME_V2];
+        let enter_len = encode_event(
+            kbd,
+            &Event::KeyboardEnter {
+                surface: surf,
+                epoch: Epoch::new(1),
+                focus_gen: FocusGen::new(1),
+            },
+            &mut enc,
+        )
+        .unwrap();
+        server.post(&enc[..enter_len]).unwrap();
+
+        let wanted = &max_tags[MAX_CLIPBOARD_TYPES - 1];
+        let got = session
+            .clipboard_read_snapshot(clip, surf, 1, 1, wanted, None)
+            .unwrap()
+            .expect("matching snapshot payload");
+        assert_eq!(got.version, 1);
+        assert_eq!(got.type_tag, *wanted);
+        assert_eq!(got.payload, max_payload);
+        assert_eq!(
+            session.pop_event(),
+            Some(ClientEvent::KeyboardEnter {
+                surface: surf,
+                epoch: Epoch::new(1),
+                focus_gen: FocusGen::new(1),
+            })
+        );
+
+        // Unmatched MIME type and version mismatch both return Ok(None).
+        assert_eq!(
+            session
+                .clipboard_read_snapshot(clip, surf, 1, 0, "text/unmatched", None)
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            session
+                .clipboard_read_snapshot(clip, surf, 1, 99, wanted, None)
+                .unwrap(),
+            None
+        );
+
+        // CallRejected errors propagate without closing session.
+        assert_eq!(
+            session.clipboard_set_snapshot(clip, surf, 999, &["text/plain"], b"x", None),
+            Err(ClientError::CallRejected {
+                status: ReplyStatus::Error(CallError::PermissionDenied),
+                detail: 0,
+            })
+        );
+        assert_eq!(
+            session.clipboard_set_snapshot(clip, surf, 888, &["text/plain"], b"x", None),
+            Err(ClientError::CallRejected {
+                status: ReplyStatus::Error(CallError::QuotaExceeded),
+                detail: 0,
+            })
+        );
+        assert_eq!(
+            session.clipboard_read_snapshot(clip, surf, 999, 0, wanted, None),
+            Err(ClientError::CallRejected {
+                status: ReplyStatus::Error(CallError::PermissionDenied),
+                detail: 0,
+            })
+        );
+        assert!(!session.is_closed());
+
+        // Clear updates offer to empty types without advancing version, and subsequent read returns Ok(None).
+        session.clipboard_clear(clip, None).unwrap();
+        assert_eq!(session.drain_events().unwrap(), 1);
+        assert_eq!(
+            session.clipboard_offer(),
+            Some(&ClipboardOffer {
+                version: 1,
+                types: Vec::new(),
+            })
+        );
+        assert_eq!(
+            session.pop_event(),
+            Some(ClientEvent::ClipboardOfferAvailable {
+                clipboard: clip,
+                version: 1,
+                types: Vec::new(),
+            })
+        );
+        assert_eq!(
+            session
+                .clipboard_read_snapshot(clip, surf, 1, 0, wanted, None)
+                .unwrap(),
+            None
+        );
+
+        #[cfg(feature = "call-probes")]
+        assert_eq!(
+            kosmo_testkit::probes::check(&[
+                "kosmo-client::clipboard_set",
+                "kosmo-client::clipboard_read",
+            ]),
+            Ok(())
         );
     }
 }

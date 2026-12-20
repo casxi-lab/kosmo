@@ -1,7 +1,7 @@
 //! The conformance suite of the platform interface on [`DisplayBackend`]
 //! paired with an in-process protocol peer over [`ChannelTransport`]: each
-//! supported requirement (base 1..=16 plus 17, 18, and 21..=26) holds,
-//! and each defective wrapper fails its target requirement alone.
+//! requirement (`1..=26`) holds, and each defective wrapper fails its target
+//! requirement alone.
 
 #![cfg(feature = "test-hooks")]
 
@@ -10,23 +10,23 @@ mod support;
 use kosmo_testkit::conformance::{self, BASE_REQUIREMENTS, BackendSupport};
 use support::{Defective, display_backend};
 
-/// Capabilities implemented by [`DisplayBackend`]; staged extensions return
-/// `PlatformError::Unsupported` until their corresponding display-protocol
-/// support lands.
+/// Capabilities implemented by [`DisplayBackend`].
 const DISPLAY_SUPPORT: BackendSupport = BackendSupport {
     overlay_role: true,
     request_frame: true,
-    clipboard: false,
+    clipboard: true,
 };
 
-/// Requirements supported by [`DisplayBackend`]: all base requirements
-/// (`1..=16`) plus frame pacing (`17`), presentation feedback (`18`),
-/// auxiliary surface roles (`21`), `SurfaceClosed` delivery/cleanup (`22`),
+/// Requirements supported by [`DisplayBackend`]: all 26 platform conformance
+/// requirements (`1..=26`), covering base requirements (`1..=16`), frame
+/// pacing (`17`), presentation feedback (`18`), clipboard sealing and
+/// negotiation (`19`), clipboard bounds and focus gating (`20`), auxiliary
+/// surface roles (`21`), `SurfaceClosed` delivery/cleanup (`22`),
 /// multi-surface stamp preservation (`23`), `SurfaceLost` rebuild/epoch
 /// preservation (`24`), dynamic capability updates (`25`), and extended
 /// fault ports (`26`).
 const DISPLAY_REQUIREMENTS: &[usize] = &[
-    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 21, 22, 23, 24, 25, 26,
+    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26,
 ];
 
 macro_rules! holds {
@@ -98,6 +98,8 @@ holds! {
     requirement_16_an_injected_disconnection_ends_the_wait = 16,
     requirement_17_frame_request_validates_coalesces_and_is_monotonic = 17,
     requirement_18_presentation_feedback_assigns_monotonic_seq_and_delivers_outcomes = 18,
+    requirement_19_clipboard_seals_snapshot_and_negotiates_types = 19,
+    requirement_20_clipboard_enforces_bounds_and_focus_gating = 20,
     requirement_21_surface_roles_validate_parent_anchor_and_bound = 21,
     requirement_22_surface_closed_delivers_and_drops_backend_queued_on_destroy = 22,
     requirement_23_multi_surface_stamp_preservation = 23,
@@ -125,6 +127,8 @@ fails_alone! {
     defect_16_drops_an_injected_disconnection = 16,
     defect_17_duplicates_coalesced_frame_requests = 17,
     defect_18_repeats_presentation_commit_seq = 18,
+    defect_19_matches_clipboard_type_case_insensitively = 19,
+    defect_20_truncates_oversized_clipboard_snapshot = 20,
     defect_21_accepts_overflow_popup_anchor = 21,
     defect_22_drops_surface_closed = 22,
     defect_23_rewrites_multi_surface_stamp = 23,

@@ -27,7 +27,7 @@ pub enum TransportError {
     Timeout,
     /// The connection has been closed by the client, server, or peer transport.
     Closed,
-    /// Frame exceeds `MAX_FRAME` (`512` bytes), reply slice is too small, or memory size exceeds limits.
+    /// Frame exceeds the negotiated ceiling (`MAX_FRAME` / `MAX_FRAME_V2`), reply slice is too small, or memory size exceeds limits.
     TooLarge,
     /// Transport resource or memory-object limit was reached.
     Exhausted,

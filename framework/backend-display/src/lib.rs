@@ -52,7 +52,7 @@ use kosmo_platform::{
     ClipboardSnapshot, Clock, EventSource, FrameHint, MAX_EVENTS_PER_WAIT, MAX_RECTS_PER_PRESENT,
     MAX_SURFACES, PixelBufferMut, Platform, PlatformCaps, PlatformError, PlatformEvent,
     PresentationOutcome, Presenter, ResourceId, ResourceProvider, Stamp, SurfaceId, SurfacePort,
-    SurfaceRequest, SurfaceRole, WaitEnd,
+    SurfaceRequest, SurfaceRole, WaitEnd, validate_clipboard_type,
 };
 #[cfg(feature = "test-hooks")]
 use kosmo_platform::{FaultPort, MAX_INJECTED, PlatformTestHooks, ReadBack};
@@ -173,7 +173,11 @@ pub struct DisplayBackend<T: ClientTransport> {
     known_outputs: BTreeMap<u32, kosmo_platform::PixelSize>,
     staged_output_updates: BTreeMap<u32, Option<kosmo_platform::PixelSize>>,
     caps_changed_delivered: u64,
+    clipboard: Option<ObjectId>,
     shell_manager: Option<ObjectId>,
+    focused_surface: Option<SurfaceId>,
+    last_input_trace: u64,
+    clipboard_offer: Option<(u64, Vec<String>)>,
     surfaces: BTreeMap<SurfaceId, DisplaySurface>,
     lost_surfaces: BTreeSet<SurfaceId>,
     surface_by_obj: BTreeMap<ObjectId, SurfaceId>,
@@ -317,7 +321,12 @@ impl<T: ClientTransport> DisplayBackend<T> {
         let mut session = ClientSession::connect(transport, PROTOCOL_SESSION_VERSION, None)
             .map_err(map_client_error)?;
         let (caps, seat, keyboard, shell_manager) = setup_session_globals(&mut session)?;
-        let reconnect_loop = ReconnectLoop::from_session(&session, policy);
+        let reconnect_loop = ReconnectLoop::new(
+            session.welcome().epoch,
+            PROTOCOL_SESSION_VERSION,
+            session.next_id(),
+            policy,
+        );
 
         Ok(Self {
             session,
@@ -335,7 +344,11 @@ impl<T: ClientTransport> DisplayBackend<T> {
             known_outputs: BTreeMap::new(),
             staged_output_updates: BTreeMap::new(),
             caps_changed_delivered: 0,
+            clipboard: None,
             shell_manager,
+            focused_surface: None,
+            last_input_trace: 0,
+            clipboard_offer: None,
             surfaces: BTreeMap::new(),
             lost_surfaces: BTreeSet::new(),
             surface_by_obj: BTreeMap::new(),
@@ -408,6 +421,19 @@ impl<T: ClientTransport> DisplayBackend<T> {
     /// Number of live logical outputs currently tracked by the active `Output` subscription.
     pub fn known_output_count(&self) -> usize {
         self.known_outputs.len()
+    }
+
+    /// Offered MIME type tags cached from the server's latest
+    /// `Clipboard.OfferAvailable` while a surface on this backend holds focus.
+    ///
+    /// Returns an empty slice when no surface is focused or the clipboard is empty.
+    pub fn clipboard_offer_types(&self) -> &[String] {
+        if self.focused_surface.is_none() {
+            return &[];
+        }
+        self.clipboard_offer
+            .as_ref()
+            .map_or(&[], |(_, types)| types.as_slice())
     }
 
     /// Subscribes to dynamic logical output capability updates
@@ -567,7 +593,11 @@ impl<T: ClientTransport> DisplayBackend<T> {
             self.primary_seed_pending = false;
         }
         self.staged_output_updates.clear();
+        self.clipboard = None;
         self.shell_manager = new_shell_manager;
+        self.focused_surface = None;
+        self.last_input_trace = 0;
+        self.clipboard_offer = None;
         self.surfaces.clear();
         self.surface_by_obj.clear();
         self.surface_by_view.clear();
@@ -617,6 +647,49 @@ impl<T: ClientTransport> DisplayBackend<T> {
             self.peer_closed = true;
         }
         mapped
+    }
+
+    fn handle_clipboard_err(&mut self, err: ClientError) -> PlatformError {
+        if matches!(
+            err,
+            ClientError::CallRejected {
+                status: ReplyStatus::Error(CallError::PermissionDenied),
+                ..
+            }
+        ) {
+            return PlatformError::InvalidArgument;
+        }
+        self.handle_session_err(err)
+    }
+
+    /// Pure local check verifying that the negotiated session supports `Clipboard` v1.
+    fn require_clipboard_supported(&self) -> Result<(), PlatformError> {
+        if self.session.welcome().session_version < 2
+            || self.session.welcome().has_clipboard().is_none()
+        {
+            return Err(PlatformError::Unsupported);
+        }
+        Ok(())
+    }
+
+    /// Binds the singleton `Clipboard` global on `Session` v2+ when advertised,
+    /// returning `PlatformError::Unsupported` on `Session` v1 peers.
+    ///
+    /// Deferred until first surface creation (or first validated `ClipboardPort`
+    /// call) so initial session setup preserves the baseline
+    /// `Seat`/`Keyboard`/`Buffer` client object ID layout while still ensuring
+    /// `Clipboard.OfferAvailable` arrives immediately upon focus.
+    fn ensure_clipboard_bound(&mut self) -> Result<ObjectId, PlatformError> {
+        if let Some(clip) = self.clipboard {
+            return Ok(clip);
+        }
+        self.require_clipboard_supported()?;
+        let clip = self
+            .session
+            .bind_clipboard(None)
+            .map_err(|err| self.handle_clipboard_err(err))?;
+        self.clipboard = Some(clip);
+        Ok(clip)
     }
 
     fn collect_descendant_popups(&self, ancestor: SurfaceId) -> Vec<SurfaceId> {
@@ -764,6 +837,7 @@ impl<T: ClientTransport> DisplayBackend<T> {
                     epoch,
                     focus_gen,
                 } => {
+                    self.clipboard_offer = None;
                     if let Some(&sid) = self.surface_by_obj.get(&surface) {
                         self.queue.push_back(Queued {
                             event: PlatformEvent::FocusOut {
@@ -798,6 +872,9 @@ impl<T: ClientTransport> DisplayBackend<T> {
                     event,
                     trace,
                 } => {
+                    if trace != 0 {
+                        self.last_input_trace = trace;
+                    }
                     if let Some(&sid) = self.surface_by_obj.get(&surface) {
                         if trace != 0
                             && let Some(entry) = self.surfaces.get_mut(&sid)
@@ -812,6 +889,19 @@ impl<T: ClientTransport> DisplayBackend<T> {
                             },
                             origin: Origin::Server(sid),
                         });
+                    }
+                }
+                ClientEvent::ClipboardOfferAvailable {
+                    clipboard,
+                    version,
+                    types,
+                } => {
+                    if self.clipboard == Some(clipboard) {
+                        self.clipboard_offer = if types.is_empty() {
+                            None
+                        } else {
+                            Some((version, types))
+                        };
                     }
                 }
                 ClientEvent::FrameCredit {
@@ -994,6 +1084,7 @@ impl<T: ClientTransport> DisplayBackend<T> {
                     }
                 }
                 ClientEvent::SessionLost { .. } => {
+                    self.clipboard_offer = None;
                     self.session_lost_received = true;
                     self.peer_closed = true;
                 }
@@ -1105,6 +1196,10 @@ impl<T: ClientTransport> DisplayBackend<T> {
                     entry.parent = None;
                 }
             }
+            if self.focused_surface == Some(s) {
+                self.focused_surface = None;
+                self.clipboard_offer = None;
+            }
         }
     }
 
@@ -1161,9 +1256,30 @@ impl<T: ClientTransport> DisplayBackend<T> {
                     }
                 }
             }
-            if let PlatformEvent::CapsChanged { caps } = queued.event {
-                self.caps = caps;
-                self.caps_changed_delivered = self.caps_changed_delivered.saturating_add(1);
+            match &queued.event {
+                PlatformEvent::CapsChanged { caps } => {
+                    self.caps = *caps;
+                    self.caps_changed_delivered = self.caps_changed_delivered.saturating_add(1);
+                }
+                PlatformEvent::FocusIn { surface, .. } if self.surfaces.contains_key(surface) => {
+                    self.focused_surface = Some(*surface);
+                }
+                PlatformEvent::FocusOut { surface, .. }
+                    if self.focused_surface == Some(*surface) =>
+                {
+                    self.focused_surface = None;
+                    #[cfg(feature = "test-hooks")]
+                    if matches!(queued.origin, Origin::Injected) {
+                        self.clipboard_offer = None;
+                    }
+                }
+                PlatformEvent::SurfaceLost { surface, .. }
+                    if self.focused_surface == Some(*surface) =>
+                {
+                    self.focused_surface = None;
+                    self.clipboard_offer = None;
+                }
+                _ => {}
             }
             out.push(queued.event);
             returned += 1;
@@ -1317,6 +1433,9 @@ impl<T: ClientTransport> Platform for DisplayBackend<T> {
             if let Some(out_obj) = self.output_global.take() {
                 let _ = self.session.destroy_output(out_obj);
             }
+            if let Some(clip) = self.clipboard.take() {
+                let _ = self.session.destroy_clipboard(clip);
+            }
             if let Some(kb) = self.keyboard.take() {
                 let _ = self.session.destroy_keyboard(kb);
             }
@@ -1330,6 +1449,9 @@ impl<T: ClientTransport> Platform for DisplayBackend<T> {
         self.primary_seed_pending = false;
         self.known_outputs.clear();
         self.staged_output_updates.clear();
+        self.focused_surface = None;
+        self.last_input_trace = 0;
+        self.clipboard_offer = None;
         self.surfaces.clear();
         self.lost_surfaces.clear();
         self.surface_by_obj.clear();
@@ -1556,6 +1678,12 @@ impl<T: ClientTransport> SurfacePort for DisplayBackend<T> {
             }
         }
         self.surface_by_buffer.insert(buffer_obj, id);
+        if self.clipboard.is_none()
+            && self.session.welcome().session_version >= 2
+            && self.session.welcome().has_clipboard().is_some()
+        {
+            let _ = self.ensure_clipboard_bound();
+        }
         Ok(id)
     }
 
@@ -2178,24 +2306,72 @@ impl<T: ClientTransport> AccessibilitySink for DisplayBackend<T> {
 impl<T: ClientTransport> ClipboardPort for DisplayBackend<T> {
     fn set_clipboard(
         &mut self,
-        _surface: SurfaceId,
-        _snapshot: ClipboardSnapshot,
+        surface: SurfaceId,
+        snapshot: ClipboardSnapshot,
     ) -> Result<(), PlatformError> {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-backend-display::set_clipboard");
         self.live()?;
         #[cfg(feature = "test-hooks")]
         self.fault(FaultPort::SetClipboard)?;
-        Err(PlatformError::Unsupported)
+        self.require_clipboard_supported()?;
+        let surface_obj = self
+            .surfaces
+            .get(&surface)
+            .ok_or(PlatformError::StaleHandle)?
+            .surface_obj;
+        if self.focused_surface != Some(surface) {
+            return Err(PlatformError::InvalidArgument);
+        }
+        snapshot.validate()?;
+        let clip_obj = self.ensure_clipboard_bound()?;
+        self.session
+            .clipboard_set_snapshot(
+                clip_obj,
+                surface_obj,
+                self.last_input_trace,
+                &snapshot.types,
+                &snapshot.bytes,
+                None,
+            )
+            .map_err(|err| self.handle_clipboard_err(err))?;
+        Ok(())
     }
 
     fn get_clipboard(
         &mut self,
-        _surface: SurfaceId,
-        _wanted_type: &str,
+        surface: SurfaceId,
+        wanted_type: &str,
     ) -> Result<Option<ClipboardData>, PlatformError> {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-backend-display::get_clipboard");
         self.live()?;
         #[cfg(feature = "test-hooks")]
         self.fault(FaultPort::GetClipboard)?;
-        Err(PlatformError::Unsupported)
+        self.require_clipboard_supported()?;
+        let surface_obj = self
+            .surfaces
+            .get(&surface)
+            .ok_or(PlatformError::StaleHandle)?
+            .surface_obj;
+        if self.focused_surface != Some(surface) {
+            return Err(PlatformError::InvalidArgument);
+        }
+        validate_clipboard_type(wanted_type)?;
+        let clip_obj = self.ensure_clipboard_bound()?;
+        let res = self.session.clipboard_read_snapshot(
+            clip_obj,
+            surface_obj,
+            self.last_input_trace,
+            0,
+            wanted_type,
+            None,
+        );
+        self.translate_session_events();
+        let data = res.map_err(|err| self.handle_clipboard_err(err))?;
+        Ok(data
+            .filter(|snap| snap.type_tag == wanted_type)
+            .map(|snap| ClipboardData::new(snap.type_tag, snap.payload)))
     }
 }
 
@@ -4469,7 +4645,8 @@ mod tests {
             backend.subscribe_output_updates(),
             Err(PlatformError::Unsupported)
         );
-        // Session stays live after Unsupported: creating a surface still succeeds.
+        // Session stays live after Unsupported: creating a surface still succeeds,
+        // and v2-only request_frame / clipboard ports also return Unsupported cleanly.
         let sid = backend
             .create_surface(SurfaceRequest {
                 role: SurfaceRole::Main,
@@ -4477,6 +4654,18 @@ mod tests {
                 format: PixelFormat::Rgba8Premul,
             })
             .expect("v1 session stays live after Unsupported");
+        assert_eq!(backend.request_frame(sid), Err(PlatformError::Unsupported));
+        assert_eq!(
+            backend.set_clipboard(
+                sid,
+                ClipboardSnapshot::new(vec!["text/plain".into()], b"v1".to_vec()),
+            ),
+            Err(PlatformError::Unsupported)
+        );
+        assert_eq!(
+            backend.get_clipboard(sid, "text/plain"),
+            Err(PlatformError::Unsupported)
+        );
         backend.destroy_surface(sid).expect("destroy surface");
         backend.shutdown().expect("shutdown");
         assert_eq!(
@@ -4793,5 +4982,448 @@ mod tests {
             "live output 1 from prior epoch must be cleared on reconnect"
         );
         assert_eq!(backend.caps().output(), PixelSize::new(320, 200).unwrap());
+    }
+
+    #[test]
+    fn clipboard_focus_serial_offer_sync_permission_mapping_and_probes() {
+        use std::sync::Mutex;
+
+        use kosmo_proto::{ClipboardPayload, ClipboardTypeList, InterfaceOffer, MAX_FRAME_V2};
+        use kosmo_types::{FocusGen, HidUsage, KeyAction, KeyEvent, KeyMeaning, ModSet};
+
+        #[derive(Default)]
+        struct PeerState {
+            keyboard_obj: Option<ObjectId>,
+            clipboard_obj: Option<ObjectId>,
+            surface_objs: Vec<ObjectId>,
+            seen_set_serials: Vec<u64>,
+            seen_read_serials: Vec<u64>,
+            reject_next_set: Option<CallError>,
+            reject_next_read: Option<CallError>,
+            version: u64,
+            types: ClipboardTypeList,
+            payload: ClipboardPayload,
+            has_snapshot: bool,
+        }
+
+        let state = Arc::new(Mutex::new(PeerState::default()));
+        let state_cb = Arc::clone(&state);
+        let clock = Arc::new(AtomicU64::new(0));
+        let transport_clock = Arc::clone(&clock);
+        let (mut transport, mut server) = ChannelTransport::new_pair(move || {
+            MonoTime::from_nanos(transport_clock.load(Ordering::Relaxed))
+        });
+        let mut table = ObjectTable::with_session(2).expect("v2 table");
+
+        transport.set_step_hook(move |srv| {
+            let mut frame = [0_u8; MAX_FRAME_V2];
+            while let Some(len) = srv.take_queued(&mut frame) {
+                let dec = decode_request(&frame[..len], &table).expect("decode queued");
+                match dec.request {
+                    Request::BufferDestroy
+                    | Request::SurfaceDestroy
+                    | Request::AppViewDestroy
+                    | Request::ClipboardDestroy
+                    | Request::KeyboardDestroy
+                    | Request::SeatDestroy => {
+                        let _ = table.remove(dec.object);
+                    }
+                    _ => {}
+                }
+            }
+            while let Some((len, mem)) = srv.take_call(&mut frame) {
+                if let Some(m) = mem {
+                    srv.drop_memory(m);
+                }
+                let dec = decode_request(&frame[..len], &table).expect("decode call");
+                let mut enc = [0_u8; MAX_FRAME_V2];
+                match dec.request {
+                    Request::Hello { .. } => {
+                        let mut interfaces = InterfaceList::new();
+                        let _ = interfaces.push(InterfaceOffer {
+                            interface: InterfaceId::Seat,
+                            version: 2,
+                        });
+                        let _ = interfaces.push(InterfaceOffer {
+                            interface: InterfaceId::Clipboard,
+                            version: 1,
+                        });
+                        let n = encode_event(
+                            ObjectId::SESSION,
+                            &Event::Welcome {
+                                epoch: Epoch::new(1),
+                                formats: FormatSet::EMPTY.with(PixelFormat::Rgba8Premul),
+                                output_width: 64,
+                                output_height: 48,
+                                session_version: 2,
+                                interfaces,
+                            },
+                            &mut enc,
+                        )
+                        .expect("encode welcome");
+                        srv.reply(&enc[..n]).expect("reply welcome");
+                    }
+                    Request::Bind {
+                        interface,
+                        version,
+                        new_id,
+                        ..
+                    } => {
+                        let iface = InterfaceId::from_raw(interface).expect("iface");
+                        table.insert_client(new_id, iface, version).expect("bind");
+                        if iface == InterfaceId::Clipboard {
+                            state_cb.lock().expect("lock").clipboard_obj = Some(new_id);
+                        }
+                        let n = encode_event(
+                            ObjectId::SESSION,
+                            &Event::Reply {
+                                status: ReplyStatus::Ok,
+                                detail: 0,
+                            },
+                            &mut enc,
+                        )
+                        .expect("encode reply");
+                        srv.reply(&enc[..n]).expect("reply");
+                    }
+                    Request::SeatGetKeyboard {
+                        new_id, version, ..
+                    } => {
+                        table
+                            .insert_client(new_id, InterfaceId::Keyboard, version)
+                            .expect("kbd");
+                        state_cb.lock().expect("lock").keyboard_obj = Some(new_id);
+                        let n = encode_event(
+                            ObjectId::SESSION,
+                            &Event::Reply {
+                                status: ReplyStatus::Ok,
+                                detail: 0,
+                            },
+                            &mut enc,
+                        )
+                        .expect("encode reply");
+                        srv.reply(&enc[..n]).expect("reply");
+                    }
+                    Request::CreateBuffer {
+                        new_id, version, ..
+                    } => {
+                        table
+                            .insert_client(new_id, InterfaceId::Buffer, version)
+                            .expect("buf");
+                        let n = encode_event(
+                            ObjectId::SESSION,
+                            &Event::Reply {
+                                status: ReplyStatus::Ok,
+                                detail: 0,
+                            },
+                            &mut enc,
+                        )
+                        .expect("encode reply");
+                        srv.reply(&enc[..n]).expect("reply");
+                    }
+                    Request::CreateSurface {
+                        new_id, version, ..
+                    } => {
+                        table
+                            .insert_client(new_id, InterfaceId::Surface, version)
+                            .expect("surf");
+                        state_cb.lock().expect("lock").surface_objs.push(new_id);
+                        let n = encode_event(
+                            ObjectId::SESSION,
+                            &Event::Reply {
+                                status: ReplyStatus::Ok,
+                                detail: 0,
+                            },
+                            &mut enc,
+                        )
+                        .expect("encode reply");
+                        srv.reply(&enc[..n]).expect("reply");
+                    }
+                    Request::CreateAppView {
+                        new_id, version, ..
+                    } => {
+                        table
+                            .insert_client(new_id, InterfaceId::AppView, version)
+                            .expect("view");
+                        let n = encode_event(
+                            ObjectId::SESSION,
+                            &Event::Reply {
+                                status: ReplyStatus::Ok,
+                                detail: 0,
+                            },
+                            &mut enc,
+                        )
+                        .expect("encode reply");
+                        srv.reply(&enc[..n]).expect("reply");
+                    }
+                    Request::ClipboardSetSnapshot {
+                        input_serial,
+                        types,
+                        payload,
+                        ..
+                    } => {
+                        let mut st = state_cb.lock().expect("lock");
+                        st.seen_set_serials.push(input_serial);
+                        let reply = if let Some(err) = st.reject_next_set.take() {
+                            Event::Reply {
+                                status: ReplyStatus::Error(err),
+                                detail: 0,
+                            }
+                        } else {
+                            st.version = st.version.saturating_add(1);
+                            st.types = types;
+                            st.payload = payload;
+                            st.has_snapshot = true;
+                            let offer = Event::ClipboardOfferAvailable {
+                                version: st.version,
+                                types: st.types,
+                            };
+                            let n = encode_event(dec.object, &offer, &mut enc).expect("offer");
+                            srv.post(&enc[..n]).expect("post offer");
+                            Event::Reply {
+                                status: ReplyStatus::Ok,
+                                detail: 0,
+                            }
+                        };
+                        let rlen =
+                            encode_event(ObjectId::SESSION, &reply, &mut enc).expect("reply");
+                        srv.reply(&enc[..rlen]).expect("send reply");
+                    }
+                    Request::ClipboardReadSnapshot {
+                        input_serial,
+                        wanted_type,
+                        ..
+                    } => {
+                        let mut st = state_cb.lock().expect("lock");
+                        st.seen_read_serials.push(input_serial);
+                        let reply = if let Some(err) = st.reject_next_read.take() {
+                            Event::Reply {
+                                status: ReplyStatus::Error(err),
+                                detail: 0,
+                            }
+                        } else {
+                            if st.has_snapshot && st.types.as_slice().contains(&wanted_type) {
+                                let data = Event::ClipboardSnapshotData {
+                                    version: st.version,
+                                    type_tag: wanted_type,
+                                    payload: st.payload,
+                                };
+                                let n = encode_event(dec.object, &data, &mut enc).expect("data");
+                                srv.post(&enc[..n]).expect("post data");
+                            }
+                            Event::Reply {
+                                status: ReplyStatus::Ok,
+                                detail: 0,
+                            }
+                        };
+                        let rlen =
+                            encode_event(ObjectId::SESSION, &reply, &mut enc).expect("reply");
+                        srv.reply(&enc[..rlen]).expect("send reply");
+                    }
+                    other => panic!("unexpected call: {other:?}"),
+                }
+            }
+        });
+
+        let mut backend =
+            DisplayBackend::from_transport_with_virtual_clock(transport, clock, BTreeMap::new())
+                .expect("connect v2");
+        let main = backend
+            .create_surface(SurfaceRequest {
+                role: SurfaceRole::Main,
+                size: PixelSize::new(64, 48).expect("size"),
+                format: PixelFormat::Rgba8Premul,
+            })
+            .expect("create main");
+
+        let (kbd_obj, surf_obj, clip_obj) = {
+            let st = state.lock().expect("lock");
+            (
+                st.keyboard_obj.expect("kbd"),
+                st.surface_objs[0],
+                st.clipboard_obj.expect("clip"),
+            )
+        };
+
+        // Before FocusIn, clipboard ops fail with InvalidArgument and offer types are empty.
+        assert!(backend.clipboard_offer_types().is_empty());
+        assert_eq!(
+            backend.set_clipboard(
+                main,
+                ClipboardSnapshot::new(vec!["text/plain".into()], b"early".to_vec()),
+            ),
+            Err(PlatformError::InvalidArgument)
+        );
+        assert_eq!(
+            backend.get_clipboard(main, "text/plain"),
+            Err(PlatformError::InvalidArgument)
+        );
+
+        // Deliver FocusIn + Press (trace=10) -> Release (trace=11).
+        let mut enc = [0_u8; MAX_FRAME_V2];
+        let enter_len = encode_event(
+            kbd_obj,
+            &Event::KeyboardEnter {
+                surface: surf_obj,
+                epoch: Epoch::new(1),
+                focus_gen: FocusGen::new(1),
+            },
+            &mut enc,
+        )
+        .expect("enter");
+        server.post(&enc[..enter_len]).expect("post enter");
+        for (action, trace) in [(KeyAction::Press, 10_u64), (KeyAction::Release, 11_u64)] {
+            let len = encode_event(
+                kbd_obj,
+                &Event::KeyboardKeyV2 {
+                    surface: surf_obj,
+                    epoch: Epoch::new(1),
+                    focus_gen: FocusGen::new(1),
+                    event: KeyEvent {
+                        usage: HidUsage::new(0x07, 0x06),
+                        meaning: KeyMeaning::Char('c'),
+                        mods: ModSet::EMPTY,
+                        action,
+                        time: MonoTime::from_nanos(trace),
+                        synthetic: false,
+                    },
+                    trace,
+                },
+                &mut enc,
+            )
+            .expect("key");
+            server.post(&enc[..len]).expect("post key");
+        }
+        let mut evs = Vec::new();
+        let _ = backend.wait(Some(MonoTime::ZERO), &mut evs).expect("wait");
+        assert!(
+            evs.iter()
+                .any(|e| matches!(*e, PlatformEvent::FocusIn { surface, .. } if surface == main))
+        );
+
+        // SetSnapshot uses session last_input_trace == 11 (from Release) and updates offer types.
+        backend
+            .set_clipboard(
+                main,
+                ClipboardSnapshot::new(
+                    vec!["application/x-kosmo-math;v=1".into(), "text/plain".into()],
+                    b"42".to_vec(),
+                ),
+            )
+            .expect("set_clipboard");
+        evs.clear();
+        let _ = backend
+            .wait(Some(MonoTime::ZERO), &mut evs)
+            .expect("wait offer");
+        assert_eq!(
+            backend.clipboard_offer_types(),
+            &[
+                "application/x-kosmo-math;v=1".to_owned(),
+                "text/plain".to_owned()
+            ]
+        );
+
+        let data = backend
+            .get_clipboard(main, "text/plain")
+            .expect("get_clipboard")
+            .expect("some data");
+        assert_eq!(
+            data,
+            ClipboardData::new("text/plain".into(), b"42".to_vec())
+        );
+        {
+            let st = state.lock().expect("lock");
+            assert_eq!(st.seen_set_serials, vec![11]);
+            assert_eq!(st.seen_read_serials, vec![11]);
+        }
+
+        // PermissionDenied maps to InvalidArgument and QuotaExceeded maps to Exhausted without closing.
+        state.lock().expect("lock").reject_next_set = Some(CallError::PermissionDenied);
+        assert_eq!(
+            backend.set_clipboard(
+                main,
+                ClipboardSnapshot::new(vec!["text/plain".into()], b"denied".to_vec()),
+            ),
+            Err(PlatformError::InvalidArgument)
+        );
+        state.lock().expect("lock").reject_next_set = Some(CallError::QuotaExceeded);
+        assert_eq!(
+            backend.set_clipboard(
+                main,
+                ClipboardSnapshot::new(vec!["text/plain".into()], b"quota".to_vec()),
+            ),
+            Err(PlatformError::Exhausted)
+        );
+        state.lock().expect("lock").reject_next_read = Some(CallError::PermissionDenied);
+        assert_eq!(
+            backend.get_clipboard(main, "text/plain"),
+            Err(PlatformError::InvalidArgument)
+        );
+
+        // Empty OfferAvailable clears cached offer types.
+        let clear_len = encode_event(
+            clip_obj,
+            &Event::ClipboardOfferAvailable {
+                version: 2,
+                types: ClipboardTypeList::new(),
+            },
+            &mut enc,
+        )
+        .expect("clear offer");
+        server.post(&enc[..clear_len]).expect("post clear offer");
+        evs.clear();
+        let _ = backend
+            .wait(Some(MonoTime::ZERO), &mut evs)
+            .expect("wait clear");
+        assert!(backend.clipboard_offer_types().is_empty());
+
+        // KeyboardLeave clears focus and cached offer types.
+        let mut non_empty = ClipboardTypeList::new();
+        non_empty
+            .push(kosmo_proto::ClipboardTypeTag::from_str_checked("text/plain").expect("tag"))
+            .expect("push");
+        let repop_len = encode_event(
+            clip_obj,
+            &Event::ClipboardOfferAvailable {
+                version: 3,
+                types: non_empty,
+            },
+            &mut enc,
+        )
+        .expect("offer");
+        server.post(&enc[..repop_len]).expect("post");
+        let _ = backend.wait(Some(MonoTime::ZERO), &mut evs).expect("wait");
+        assert_eq!(backend.clipboard_offer_types(), &["text/plain".to_owned()]);
+
+        let leave_len = encode_event(
+            kbd_obj,
+            &Event::KeyboardLeave {
+                surface: surf_obj,
+                epoch: Epoch::new(1),
+                focus_gen: FocusGen::new(2),
+            },
+            &mut enc,
+        )
+        .expect("leave");
+        server.post(&enc[..leave_len]).expect("post leave");
+        evs.clear();
+        let _ = backend
+            .wait(Some(MonoTime::ZERO), &mut evs)
+            .expect("wait leave");
+        assert!(backend.clipboard_offer_types().is_empty());
+        assert_eq!(
+            backend.get_clipboard(main, "text/plain"),
+            Err(PlatformError::InvalidArgument)
+        );
+
+        #[cfg(feature = "call-probes")]
+        assert_eq!(
+            kosmo_testkit::probes::check(&[
+                "kosmo-backend-display::set_clipboard",
+                "kosmo-backend-display::get_clipboard",
+            ]),
+            Ok(())
+        );
+
+        backend.shutdown().expect("shutdown");
     }
 }

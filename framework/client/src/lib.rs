@@ -26,5 +26,8 @@ pub use reconnect::{
     DEFAULT_MAX_BACKOFF_NS, DEFAULT_MAX_RESTARTS, ReconnectAttemptError, ReconnectError,
     ReconnectLoop, ReconnectOutcome, ReconnectPolicy,
 };
-pub use session::{ClientError, ClientEvent, ClientSession, ShellExtensionEvent, WelcomeInfo};
+pub use session::{
+    ClientError, ClientEvent, ClientSession, ClipboardOffer, ClipboardSnapshotPayload,
+    ShellExtensionEvent, WelcomeInfo,
+};
 pub use transport::{ClientTransport, TransportError, WaitEnd};

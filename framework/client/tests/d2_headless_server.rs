@@ -19,12 +19,13 @@ use kosmo_client::channel::ChannelTransport;
 use kosmo_client::conformance::HostPipeRig;
 use kosmo_client::host::HostClientTransport;
 use kosmo_client::reconnect::{ReconnectLoop, ReconnectPolicy};
-use kosmo_client::session::{ClientError, ClientEvent, ClientSession};
+use kosmo_client::session::{ClientError, ClientEvent, ClientSession, ClipboardOffer};
 use kosmo_client::transport::{ClientTransport, TransportError, WaitEnd};
 use kosmo_proto::{
-    CallError, DamageRectList, Event, InterfaceId, MAX_FRAME, ObjectId, ObjectTable, RawDamageRect,
-    ReplyStatus, Request, SHELL_MANAGER_VERSION, ShellLayer, ShellSurfaceRole, decode_event,
-    encode_event, encode_request,
+    CallError, DamageRectList, Event, InterfaceId, MAX_CLIPBOARD_BYTES, MAX_CLIPBOARD_TYPE_LEN,
+    MAX_CLIPBOARD_TYPES, MAX_FRAME, ObjectId, ObjectTable, RawDamageRect, ReplyStatus, Request,
+    SHELL_MANAGER_VERSION, ShellLayer, ShellSurfaceRole, decode_event, encode_event,
+    encode_request,
 };
 use kosmo_types::{
     BufferDesc, Epoch, FocusGen, HidUsage, KeyAction, KeyEvent, KeyMeaning, ModSet, MonoTime,
@@ -2242,4 +2243,196 @@ fn hr03_shell_socket_reconnect_reauth_and_app_denial_cross_process() {
     });
 
     assert!(srv2.stop().success());
+}
+
+#[test]
+fn v2_clipboard_max_bounds_roundtrip_clear_destroy_and_v1_unsupported() {
+    // Part 1: Session v1 server does not advertise Clipboard -> UnsupportedInterface without closing.
+    let mut srv_v1 = ServerProcess::spawn(64, 64, 1);
+    let sock_v1 = srv_v1.sock_path.clone();
+    std::thread::scope(|scope| {
+        let done = Arc::new(AtomicBool::new(false));
+        let done_flag = Arc::clone(&done);
+        let h = scope.spawn(move || {
+            let _guard = DoneGuard(Arc::clone(&done_flag));
+            let clock = Arc::new(AtomicU64::new(0));
+            let t = connect_host(&sock_v1, clock);
+            let mut s = ClientSession::connect(t, 2, None).unwrap();
+            assert_eq!(s.welcome().session_version, 1);
+            assert_eq!(s.welcome().has_clipboard(), None);
+            assert_eq!(
+                s.bind_clipboard(None),
+                Err(ClientError::UnsupportedInterface)
+            );
+            assert!(!s.is_closed());
+            done_flag.store(true, Ordering::Release);
+        });
+        srv_v1.step_until_done(&done);
+        h.join().unwrap();
+    });
+    assert!(srv_v1.stop().success());
+
+    // Part 2: Session v2 server mediates exact max-bounds clipboard snapshot (4096 B, 8x64 B tags),
+    // OfferAvailable, stale serial rejection, Clear, and Destroy over Unix sockets.
+    let mut srv = ServerProcess::spawn_v2(64, 64, 1);
+    let sock = srv.sock_path.clone();
+    std::thread::scope(|scope| {
+        let setup_done = Arc::new(AtomicBool::new(false));
+        let setup_flag = Arc::clone(&setup_done);
+        let op_done = Arc::new(AtomicBool::new(false));
+        let op_flag = Arc::clone(&op_done);
+        let (tx_entered, rx_entered) = std::sync::mpsc::channel::<()>();
+        let (tx_keys_injected, rx_keys_injected) = std::sync::mpsc::channel::<()>();
+
+        let h = scope.spawn(move || {
+            let _setup_guard = DoneGuard(Arc::clone(&setup_flag));
+            let _op_guard = DoneGuard(Arc::clone(&op_flag));
+            let clock = Arc::new(AtomicU64::new(0));
+            let t = connect_host(&sock, clock);
+            let mut s = ClientSession::connect(t, 2, None).unwrap();
+            assert_eq!(s.welcome().session_version, 2);
+            assert_eq!(s.welcome().has_clipboard(), Some(1));
+
+            let seat = s.bind_global(InterfaceId::Seat, 2, None).unwrap();
+            let _kbd = s.get_keyboard(seat, None).unwrap();
+            let clip = s.bind_clipboard(None).unwrap();
+            let surf = s.create_surface(None).unwrap();
+            let _view = s.create_app_view_v2(surf, None).unwrap();
+            setup_flag.store(true, Ordering::Release);
+
+            let mut collected = Vec::new();
+            drain_until(&mut s, &mut collected, |evs| {
+                evs.iter()
+                    .any(|e| matches!(e, ClientEvent::KeyboardEnter { .. }))
+            });
+            tx_entered.send(()).unwrap();
+            rx_keys_injected.recv().unwrap();
+
+            drain_until(&mut s, &mut collected, |evs| {
+                evs.iter()
+                    .filter(|e| matches!(e, ClientEvent::KeyboardKeyV2 { .. }))
+                    .count()
+                    >= 2
+            });
+            let latest_trace = collected
+                .iter()
+                .rev()
+                .find_map(|e| match e {
+                    ClientEvent::KeyboardKeyV2 { trace, .. } if *trace != 0 => Some(*trace),
+                    _ => None,
+                })
+                .expect("non-zero trace on routed KeyboardKeyV2");
+
+            let max_tags: Vec<String> = (0..MAX_CLIPBOARD_TYPES)
+                .map(|i| {
+                    let prefix = format!("application/x-kosmo-v2-{i}-");
+                    format!(
+                        "{prefix}{}",
+                        "q".repeat(MAX_CLIPBOARD_TYPE_LEN - prefix.len())
+                    )
+                })
+                .collect();
+            let max_payload: Vec<u8> = (0..MAX_CLIPBOARD_BYTES)
+                .map(|i| u8::try_from((i * 7 + 3) % 251).unwrap())
+                .collect();
+
+            s.clipboard_set_snapshot(clip, surf, latest_trace, &max_tags, &max_payload, None)
+                .unwrap();
+            collected.clear();
+            drain_until(&mut s, &mut collected, |evs| {
+                evs.iter()
+                    .any(|e| matches!(e, ClientEvent::ClipboardOfferAvailable { .. }))
+            });
+            assert_eq!(
+                s.clipboard_offer(),
+                Some(&ClipboardOffer {
+                    version: 1,
+                    types: max_tags.clone(),
+                })
+            );
+
+            let target_tag = &max_tags[MAX_CLIPBOARD_TYPES - 1];
+            let got = s
+                .clipboard_read_snapshot(clip, surf, latest_trace, 1, target_tag, None)
+                .unwrap()
+                .expect("snapshot payload");
+            assert_eq!(got.version, 1);
+            assert_eq!(got.type_tag, *target_tag);
+            assert_eq!(got.payload, max_payload);
+
+            // Unmatched type and mismatched version return Ok(None).
+            assert_eq!(
+                s.clipboard_read_snapshot(clip, surf, latest_trace, 0, "text/missing", None)
+                    .unwrap(),
+                None
+            );
+            assert_eq!(
+                s.clipboard_read_snapshot(clip, surf, latest_trace, 99, target_tag, None)
+                    .unwrap(),
+                None
+            );
+
+            // Stale (0 < min_fresh_serial) and forged (> last_routed_input_serial) serials are
+            // rejected with PermissionDenied without closing the session.
+            for bad_serial in [0_u64, latest_trace.saturating_add(1)] {
+                assert_eq!(
+                    s.clipboard_read_snapshot(clip, surf, bad_serial, 0, target_tag, None),
+                    Err(ClientError::CallRejected {
+                        status: ReplyStatus::Error(CallError::PermissionDenied),
+                        detail: u32::from(InterfaceId::Clipboard.number()),
+                    })
+                );
+            }
+            assert!(!s.is_closed());
+
+            // Clear emits empty OfferAvailable and subsequent reads return Ok(None).
+            s.clipboard_clear(clip, None).unwrap();
+            collected.clear();
+            drain_until(&mut s, &mut collected, |evs| {
+                evs.iter().any(|e| {
+                    matches!(
+                        e,
+                        ClientEvent::ClipboardOfferAvailable { types, .. } if types.is_empty()
+                    )
+                })
+            });
+            assert_eq!(
+                s.clipboard_offer(),
+                Some(&ClipboardOffer {
+                    version: 1,
+                    types: Vec::new(),
+                })
+            );
+            assert_eq!(
+                s.clipboard_read_snapshot(clip, surf, latest_trace, 0, target_tag, None)
+                    .unwrap(),
+                None
+            );
+
+            // Destroy retires handle cleanly, and synchronous rebind proves server processed Destroy.
+            s.destroy_clipboard(clip).unwrap();
+            assert_eq!(s.clipboard(), None);
+            let clip2 = s.bind_clipboard(None).unwrap();
+            assert!(clip2.get() > clip.get());
+            assert_eq!(s.clipboard(), Some(clip2));
+            assert!(!s.is_closed());
+            op_flag.store(true, Ordering::Release);
+        });
+
+        srv.step_until_done(&setup_done);
+        rx_entered.recv().unwrap();
+
+        srv.advance_time(5_000_000);
+        srv.inject_key(0, 5_000_000, KEY_A_PAGE, KEY_A_USAGE, true);
+        srv.inject_packet_end(0, 5_000_000);
+        srv.advance_time(6_000_000);
+        srv.inject_key(0, 6_000_000, KEY_A_PAGE, KEY_A_USAGE, false);
+        srv.inject_packet_end(0, 6_000_000);
+        let _ = srv.step(0);
+        tx_keys_injected.send(()).unwrap();
+
+        srv.step_until_done(&op_done);
+        h.join().unwrap();
+    });
+    assert!(srv.stop().success());
 }

@@ -29,14 +29,15 @@ use kosmo_platform::{
 };
 use kosmo_platform::{PlatformCaps, ResourceId};
 use kosmo_proto::{
-    Event, FormatSet, InterfaceId, InterfaceList, InterfaceOffer, MAX_FRAME, ObjectId, ObjectTable,
-    OutputTransform, ReplyStatus, Request, ShellEvent, ShellRequest, decode_request, encode_event,
+    ClipboardPayload, ClipboardTypeList, Event, FormatSet, InterfaceId, InterfaceList,
+    InterfaceOffer, MAX_FRAME_V2, ObjectId, ObjectTable, OutputTransform, ReplyStatus, Request,
+    ShellEvent, ShellRequest, decode_request, encode_event,
 };
 #[cfg(feature = "test-hooks")]
 use kosmo_testkit::conformance::Setup;
 #[cfg(feature = "test-hooks")]
-use kosmo_types::{BufferDesc, DamageRect, FocusGen};
-use kosmo_types::{Epoch, MonoTime};
+use kosmo_types::{BufferDesc, DamageRect};
+use kosmo_types::{Epoch, FocusGen, MonoTime};
 
 const MOCK_FRAME_INTERVAL_NS: u64 = 16_666_667;
 const MOCK_MAX_CREDITS: u32 = 2;
@@ -48,6 +49,12 @@ struct MockPeer {
     output_width: u32,
     output_height: u32,
     advertise_shell_manager: bool,
+    keyboard: Option<ObjectId>,
+    next_focus_gen: u64,
+    clipboard_version: u64,
+    clipboard_types: ClipboardTypeList,
+    clipboard_payload: ClipboardPayload,
+    has_clipboard: bool,
     buffers: BTreeMap<ObjectId, (ChannelServerMemory, usize)>,
     frame_credits: BTreeMap<ObjectId, ObjectId>,
     surface_credits: BTreeMap<ObjectId, u32>,
@@ -70,6 +77,12 @@ impl MockPeer {
             output_width: caps.output().width(),
             output_height: caps.output().height(),
             advertise_shell_manager,
+            keyboard: None,
+            next_focus_gen: 1,
+            clipboard_version: 0,
+            clipboard_types: ClipboardTypeList::new(),
+            clipboard_payload: ClipboardPayload::EMPTY,
+            has_clipboard: false,
             buffers: BTreeMap::new(),
             frame_credits: BTreeMap::new(),
             surface_credits: BTreeMap::new(),
@@ -108,19 +121,19 @@ impl MockPeer {
     }
 
     fn send_reply(srv: &mut ChannelServerEnd, object: ObjectId, event: &Event) {
-        let mut rep = [0_u8; MAX_FRAME];
+        let mut rep = [0_u8; MAX_FRAME_V2];
         let n = encode_event(object, event, &mut rep).expect("encode reply");
         srv.reply(&rep[..n]).expect("send reply");
     }
 
     fn post_event(srv: &mut ChannelServerEnd, object: ObjectId, event: &Event) {
-        let mut ev = [0_u8; MAX_FRAME];
+        let mut ev = [0_u8; MAX_FRAME_V2];
         let n = encode_event(object, event, &mut ev).expect("encode event");
         srv.post(&ev[..n]).expect("post event");
     }
 
     fn step(&mut self, srv: &mut ChannelServerEnd) {
-        let mut frame = [0_u8; MAX_FRAME];
+        let mut frame = [0_u8; MAX_FRAME_V2];
 
         // Drain queued requests first to match `queued_before` ordering.
         while let Some(len) = srv.take_queued(&mut frame) {
@@ -219,10 +232,16 @@ impl MockPeer {
                         self.surface_credits.remove(&surf);
                     }
                 }
+                Request::KeyboardDestroy => {
+                    let _ = self.table.remove(decoded.object);
+                    if self.keyboard == Some(decoded.object) {
+                        self.keyboard = None;
+                    }
+                }
                 Request::AppViewDestroy
-                | Request::KeyboardDestroy
                 | Request::SeatDestroy
                 | Request::OutputDestroy
+                | Request::ClipboardDestroy
                 | Request::Shell(ShellRequest::DestroySurface | ShellRequest::DestroyManager) => {
                     let _ = self.table.remove(decoded.object);
                 }
@@ -254,12 +273,16 @@ impl MockPeer {
                             interface: InterfaceId::Output,
                             version: 1,
                         });
-                    }
-                    if negotiated >= 2 && self.advertise_shell_manager {
                         let _ = interfaces.push(InterfaceOffer {
-                            interface: InterfaceId::ShellManager,
-                            version: 2,
+                            interface: InterfaceId::Clipboard,
+                            version: 1,
                         });
+                        if self.advertise_shell_manager {
+                            let _ = interfaces.push(InterfaceOffer {
+                                interface: InterfaceId::ShellManager,
+                                version: 2,
+                            });
+                        }
                     }
                     Self::send_reply(
                         srv,
@@ -326,6 +349,7 @@ impl MockPeer {
                     self.table
                         .insert_client(new_id, InterfaceId::Keyboard, version)
                         .expect("insert keyboard");
+                    self.keyboard = Some(new_id);
                     Self::send_reply(
                         srv,
                         ObjectId::SESSION,
@@ -374,7 +398,10 @@ impl MockPeer {
                     );
                 }
                 Request::CreateAppView {
-                    new_id, version, ..
+                    new_id,
+                    version,
+                    surface,
+                    ..
                 } => {
                     self.table
                         .insert_client(new_id, InterfaceId::AppView, version)
@@ -395,6 +422,19 @@ impl MockPeer {
                             height: self.output_height,
                         },
                     );
+                    if let Some(kbd) = self.keyboard {
+                        let focus_gen = FocusGen::new(self.next_focus_gen);
+                        self.next_focus_gen = self.next_focus_gen.saturating_add(1);
+                        Self::post_event(
+                            srv,
+                            kbd,
+                            &Event::KeyboardEnter {
+                                surface,
+                                epoch: Epoch::new(1),
+                                focus_gen,
+                            },
+                        );
+                    }
                 }
                 Request::CreateDialog {
                     new_id, version, ..
@@ -549,6 +589,80 @@ impl MockPeer {
                         .insert_client(new_id, InterfaceId::PresentationFeedback, version)
                         .expect("insert presentation feedback");
                     self.feedbacks.insert((decoded.object, commit_seq), new_id);
+                    Self::send_reply(
+                        srv,
+                        ObjectId::SESSION,
+                        &Event::Reply {
+                            status: ReplyStatus::Ok,
+                            detail: 0,
+                        },
+                    );
+                }
+                Request::ClipboardSetSnapshot { types, payload, .. } => {
+                    self.clipboard_version = self.clipboard_version.saturating_add(1);
+                    self.clipboard_types = types;
+                    self.clipboard_payload = payload;
+                    self.has_clipboard = true;
+                    Self::post_event(
+                        srv,
+                        decoded.object,
+                        &Event::ClipboardOfferAvailable {
+                            version: self.clipboard_version,
+                            types: self.clipboard_types,
+                        },
+                    );
+                    Self::send_reply(
+                        srv,
+                        ObjectId::SESSION,
+                        &Event::Reply {
+                            status: ReplyStatus::Ok,
+                            detail: 0,
+                        },
+                    );
+                }
+                Request::ClipboardReadSnapshot {
+                    expected_version,
+                    wanted_type,
+                    ..
+                } => {
+                    let version_ok =
+                        expected_version == 0 || expected_version == self.clipboard_version;
+                    if self.has_clipboard
+                        && version_ok
+                        && self.clipboard_types.as_slice().contains(&wanted_type)
+                    {
+                        Self::post_event(
+                            srv,
+                            decoded.object,
+                            &Event::ClipboardSnapshotData {
+                                version: self.clipboard_version,
+                                type_tag: wanted_type,
+                                payload: self.clipboard_payload,
+                            },
+                        );
+                    }
+                    Self::send_reply(
+                        srv,
+                        ObjectId::SESSION,
+                        &Event::Reply {
+                            status: ReplyStatus::Ok,
+                            detail: 0,
+                        },
+                    );
+                }
+                Request::ClipboardClear { .. } => {
+                    self.clipboard_version = self.clipboard_version.saturating_add(1);
+                    self.clipboard_types = ClipboardTypeList::new();
+                    self.clipboard_payload = ClipboardPayload::EMPTY;
+                    self.has_clipboard = false;
+                    Self::post_event(
+                        srv,
+                        decoded.object,
+                        &Event::ClipboardOfferAvailable {
+                            version: self.clipboard_version,
+                            types: ClipboardTypeList::new(),
+                        },
+                    );
                     Self::send_reply(
                         srv,
                         ObjectId::SESSION,
@@ -972,6 +1086,13 @@ mod defective {
             surface: SurfaceId,
             snapshot: ClipboardSnapshot,
         ) -> Result<(), PlatformError> {
+            if self.defect == 20 && snapshot.bytes.len() > kosmo_platform::MAX_CLIPBOARD_BYTES {
+                let mut truncated = snapshot;
+                truncated
+                    .bytes
+                    .truncate(kosmo_platform::MAX_CLIPBOARD_BYTES);
+                return self.inner.set_clipboard(surface, truncated);
+            }
             self.inner.set_clipboard(surface, snapshot)
         }
 
@@ -980,6 +1101,9 @@ mod defective {
             surface: SurfaceId,
             wanted_type: &str,
         ) -> Result<Option<ClipboardData>, PlatformError> {
+            if self.defect == 19 && wanted_type == "TEXT/PLAIN" {
+                return self.inner.get_clipboard(surface, "text/plain");
+            }
             self.inner.get_clipboard(surface, wanted_type)
         }
     }
@@ -1041,8 +1165,4 @@ mod defective {
 }
 
 #[cfg(feature = "test-hooks")]
-#[allow(
-    unused_imports,
-    reason = "used by conformance.rs while support/mod.rs is shared with unsupported.rs"
-)]
 pub use defective::Defective;

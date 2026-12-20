@@ -15,7 +15,7 @@ use kosmo_client::conformance::{
     extra_host_pipelined_non_fd_and_fd,
 };
 use kosmo_client::transport::ClientTransport;
-use kosmo_proto::{C_E, C_R, MAX_FRAME};
+use kosmo_proto::{C_E, C_R, MAX_FRAME, MAX_FRAME_V2};
 
 fn make_channel_rig() -> ChannelRig {
     ChannelRig::with_capacities(C_R, C_E)
@@ -264,9 +264,9 @@ fn ct08_channel_frame_bounds_and_undersized_event() {
     let mut rig = make_channel_rig();
     ct08_frame_bounds_and_undersized_event(&mut rig, |r| {
         r.set_step_hook(|srv| {
-            let mut buf = [0_u8; MAX_FRAME];
+            let mut buf = [0_u8; MAX_FRAME_V2];
             if let Some((n, None)) = srv.take_call(&mut buf) {
-                assert_eq!(n, MAX_FRAME);
+                assert_eq!(n, MAX_FRAME_V2);
                 srv.reply(&buf[..n]).unwrap();
             }
         });
@@ -279,9 +279,9 @@ fn ct08_host_frame_bounds_and_wire_guards() {
     let mut rig = make_host_rig();
     ct08_frame_bounds_and_undersized_event(&mut rig, |r| {
         r.set_step_hook(|srv| {
-            let mut buf = [0_u8; MAX_FRAME];
+            let mut buf = [0_u8; MAX_FRAME_V2];
             if let Some((n, None)) = srv.take_call(&mut buf) {
-                assert_eq!(n, MAX_FRAME);
+                assert_eq!(n, MAX_FRAME_V2);
                 srv.reply(&buf[..n]).unwrap();
             }
         });
