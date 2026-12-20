@@ -12,11 +12,13 @@ sealed snapshots when the provider exits, allows explicit live-owner
 revocation, and clears all state unconditionally on restricted-mode
 transitions.
 
-In the display server `kosmo-server`, the outer clipboard mediator (planned)
-will turn client protocol requests, session disconnects and policy notifications
-into inputs of [`Clipboard::step`](../../../display/clipboard/src/clipboard.rs),
-apply returned `QuotaDelta` outputs in emitted order and deliver
-`SnapshotDelivered` replies. Unit and integration tests also drive the library
+In the display server `kosmo-server`, the outer clipboard mediator turns
+client protocol requests, session disconnects, delivery timeouts and policy
+notifications into inputs of
+[`Clipboard::step`](../../../display/clipboard/src/clipboard.rs), applies
+returned `QuotaDelta` outputs in emitted order, discloses `OfferAvailable`
+exclusively to the focused session and delivers `SnapshotDelivered` replies
+ahead of `Reply(Ok)`. Unit and integration tests also drive the library
 directly.
 
 The crate is pure core: `no_std` with `alloc`, without unsafe code, build

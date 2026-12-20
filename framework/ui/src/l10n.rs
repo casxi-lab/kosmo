@@ -75,6 +75,12 @@ pub enum MessageId {
     CmdEvaluate,
     /// Cancel semantic command and button label (`cmd.cancel`).
     CmdCancel,
+    /// Copy semantic command label (`cmd.copy`).
+    CmdCopy,
+    /// Cut semantic command label (`cmd.cut`).
+    CmdCut,
+    /// Paste semantic command label (`cmd.paste`).
+    CmdPaste,
     /// Undo semantic command label (`cmd.undo`).
     CmdUndo,
     /// Redo semantic command label (`cmd.redo`).
@@ -105,7 +111,7 @@ pub enum MessageId {
 
 impl MessageId {
     /// Every externalized message identifier in canonical key order.
-    pub const ALL: [MessageId; 23] = [
+    pub const ALL: [MessageId; 26] = [
         MessageId::CalcWindowTitle,
         MessageId::CalcHistoryTitle,
         MessageId::CalcInputLabel,
@@ -116,6 +122,9 @@ impl MessageId {
         MessageId::CalcStatusCancelled,
         MessageId::CmdEvaluate,
         MessageId::CmdCancel,
+        MessageId::CmdCopy,
+        MessageId::CmdCut,
+        MessageId::CmdPaste,
         MessageId::CmdUndo,
         MessageId::CmdRedo,
         MessageId::CmdToggleHighContrast,
@@ -144,6 +153,9 @@ impl MessageId {
             MessageId::CalcStatusCancelled => "calc.status_cancelled",
             MessageId::CmdEvaluate => "cmd.evaluate",
             MessageId::CmdCancel => "cmd.cancel",
+            MessageId::CmdCopy => "cmd.copy",
+            MessageId::CmdCut => "cmd.cut",
+            MessageId::CmdPaste => "cmd.paste",
             MessageId::CmdUndo => "cmd.undo",
             MessageId::CmdRedo => "cmd.redo",
             MessageId::CmdToggleHighContrast => "cmd.toggle_high_contrast",
@@ -852,7 +864,7 @@ mod tests {
         assert_eq!(en.locale(), Locale::En);
         assert_eq!(en.raw(MessageId::DialogOk), Some("OK"));
 
-        let simple_expected: [(MessageId, &str, &str); 20] = [
+        let simple_expected: [(MessageId, &str, &str); 23] = [
             (MessageId::CalcWindowTitle, "Calculator", "Rechner"),
             (MessageId::CalcHistoryTitle, "History", "Verlauf"),
             (MessageId::CalcInputLabel, "Input", "Eingabe"),
@@ -862,6 +874,9 @@ mod tests {
             (MessageId::CalcStatusCancelled, "Cancelled", "Abgebrochen"),
             (MessageId::CmdEvaluate, "Evaluate", "Berechnen"),
             (MessageId::CmdCancel, "Cancel", "Abbrechen"),
+            (MessageId::CmdCopy, "Copy", "Kopieren"),
+            (MessageId::CmdCut, "Cut", "Ausschneiden"),
+            (MessageId::CmdPaste, "Paste", "Einfügen"),
             (MessageId::CmdUndo, "Undo", "Rückgängig"),
             (MessageId::CmdRedo, "Redo", "Wiederholen"),
             (

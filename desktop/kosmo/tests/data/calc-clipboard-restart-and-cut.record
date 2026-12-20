@@ -1,0 +1,25 @@
+checkpoint after_calc1_cut
+shell surface 480x24
+shell active view=2 session=2 focus_gen=3
+shell status kosmo | calc-1 [running] view=2 gen=3
+shell apps 2
+shell app calc-1 state=running view=2 session=2
+shell app calc-2 state=running view=3 session=3
+calc calc-1 operation eval | input □ cursor 0 | result - | copy=false cut=false paste=true offer=[application/x-kosmo-math;v=1,text/plain] palette=closed
+calc calc-2 operation eval | input □ cursor 0 | result - | copy=false cut=false paste=false offer=[] palette=closed
+checkpoint after_calc2_paste
+shell surface 480x24
+shell active view=3 session=3 focus_gen=4
+shell status kosmo | calc-2 [running] view=3 gen=4
+shell apps 2
+shell app calc-1 state=running view=2 session=2
+shell app calc-2 state=running view=3 session=3
+calc calc-1 operation eval | input □ cursor 0 | result - | copy=false cut=false paste=false offer=[] palette=closed
+calc calc-2 operation eval | input 3+4 cursor 3 | result - | copy=true cut=true paste=true offer=[application/x-kosmo-math;v=1,text/plain] palette=closed
+checkpoint after_server_restart_empty
+shell surface 480x24
+shell active view=2 session=2 focus_gen=1
+shell status kosmo | calc-2 [running] view=2 gen=1
+shell apps 1
+shell app calc-2 state=running view=2 session=2
+calc calc-2 operation eval | input 5+6 cursor 3 | result - | copy=true cut=true paste=false offer=[] palette=closed

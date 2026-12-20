@@ -126,9 +126,9 @@ fn a_character_with_ctrl_has_no_binding_and_gives_no_frame() -> Checked {
     let (mut ran, first) = Ran::first(Calc::over(typed("x")?), &mut fonts)?;
     assert_eq!(first.frames.len(), 1);
     let before = ran.app.line.clone();
-    // Bit 0 of the HID modifiers is the left Ctrl key.
+    // Bit 0 of the HID modifiers is the left Ctrl key (`Ctrl+k` has no binding).
     let output = ran.round(
-        vec![key(KeyMeaning::Char('x'), 0x0001, KeyAction::Press)],
+        vec![key(KeyMeaning::Char('k'), 0x0001, KeyAction::Press)],
         &mut fonts,
     )?;
     let lines = keys(&output);

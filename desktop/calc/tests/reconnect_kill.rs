@@ -555,6 +555,12 @@ impl ClipboardPort for DisplayBackendDriver {
     }
 }
 
+impl kosmo_calc::ClipboardOfferSource for DisplayBackendDriver {
+    fn clipboard_offer_types(&self) -> &[String] {
+        self.backend.clipboard_offer_types()
+    }
+}
+
 impl SurfacePort for DisplayBackendDriver {
     fn create_surface(&mut self, req: SurfaceRequest) -> Result<SurfaceId, PlatformError> {
         self.backend.create_surface(req)

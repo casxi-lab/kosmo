@@ -8,8 +8,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use kosmo_calc::{
-    CalcProgressAnimation, Calculator, Jobs, headless_backend, main_surface, run_animated,
-    step_animated_round,
+    CalcProgressAnimation, Calculator, ClipboardOfferSource, Jobs, headless_backend, main_surface,
+    run_animated, step_animated_round,
 };
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use kosmo_calc::{SURFACE_FORMAT, resources};
@@ -120,7 +120,7 @@ fn run(shell: &mut CalcShell) -> Result<(), String> {
 
 /// Runs the calculator on `platform` through `kosmo-calc`'s frame-clock-aware
 /// loop (`run_animated`), used by `kosmo calc --display <path>`.
-fn run_calculator_on_platform<B: JobBackend, P: Platform>(
+fn run_calculator_on_platform<B: JobBackend, P: Platform + ClipboardOfferSource>(
     platform: &mut P,
     jobs: Jobs<B>,
     surface: SurfaceRequest,
@@ -583,6 +583,11 @@ mod tests {
         impl Platform for ScriptedPlatform {
             fn shutdown(&mut self) -> Result<(), PlatformError> {
                 Ok(())
+            }
+        }
+        impl ClipboardOfferSource for ScriptedPlatform {
+            fn clipboard_offer_types(&self) -> &[String] {
+                &[]
             }
         }
 

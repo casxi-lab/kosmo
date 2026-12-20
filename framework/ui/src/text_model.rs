@@ -19,7 +19,9 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
-use kosmo_text::{GraphemeSegmenter, IcuGraphemeSegmenter, StringBuffer, TextBuffer};
+use kosmo_text::{
+    GraphemeSegmenter, IcuGraphemeSegmenter, StringBuffer, TextBuffer, TextBufferError,
+};
 use kosmo_types::MonoTime;
 
 use crate::undo::{EditKind, UndoOutcome, UndoStack};
@@ -445,23 +447,30 @@ impl<B: TextBuffer, G: GraphemeSegmenter> TextModel<B, G> {
         true
     }
 
-    /// Replaces the current selection (or inserts at the caret when empty)
-    /// with `text` as an atomic undo step, closing any open undo group.
+    /// Fallible version of [`Self::replace_selection`]: replaces the current
+    /// selection (or inserts at the caret when empty) with `text` as an atomic
+    /// undo step, closing any open undo group.
     ///
-    /// Forbidden single-line break characters are dropped before replacement.
-    /// Returns `false` if both the selection and the filtered replacement are
-    /// empty (still closing any open undo group).
-    pub fn replace_selection(&mut self, text: &str, time: MonoTime) -> bool {
+    /// Forbidden single-line break characters (`U+000A`–`U+000D`, `U+0085`,
+    /// `U+2028`, `U+2029`) are dropped before replacement. Returns
+    /// `Err(err)` when the underlying [`TextBuffer`] rejects the replacement
+    /// (still closing any open undo group), or `Ok(false)` when both the
+    /// selection and filtered replacement are empty or unchanged.
+    pub fn try_replace_selection(
+        &mut self,
+        text: &str,
+        time: MonoTime,
+    ) -> Result<bool, TextBufferError> {
         let filtered = filter_single_line(text);
         let range = self.selection.range();
         if range.is_empty() && filtered.is_empty() {
             self.undo.close_group();
-            return false;
+            return Ok(false);
         }
         let before = self.snapshot();
-        if self.buffer.replace_range(range.clone(), &filtered).is_err() {
+        if let Err(err) = self.buffer.replace_range(range.clone(), &filtered) {
             self.undo.close_group();
-            return false;
+            return Err(err);
         }
         let raw_caret = range.start.saturating_add(filtered.len());
         let caret = {
@@ -476,11 +485,22 @@ impl<B: TextBuffer, G: GraphemeSegmenter> TextModel<B, G> {
         let after = self.snapshot();
         if before.text == after.text {
             self.undo.close_group();
-            return false;
+            return Ok(false);
         }
         self.version.bump();
         self.undo.record(before, after, EditKind::Atomic, time);
-        true
+        Ok(true)
+    }
+
+    /// Replaces the current selection (or inserts at the caret when empty)
+    /// with `text` as an atomic undo step, closing any open undo group.
+    ///
+    /// Forbidden single-line break characters are dropped before replacement.
+    /// Returns `false` if both the selection and the filtered replacement are
+    /// empty, or if the underlying buffer rejects the replacement (still
+    /// closing any open undo group).
+    pub fn replace_selection(&mut self, text: &str, time: MonoTime) -> bool {
+        self.try_replace_selection(text, time).unwrap_or(false)
     }
 
     /// Deletes the active selection, or the grapheme cluster immediately

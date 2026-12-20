@@ -377,9 +377,9 @@ session):
 | `1` | `VersionMismatch` | A | `Hello` major version differs from server (`detail = server_major`), closes connection |
 | `2` | `Unsupported` | A | Unoffered/reserved interface (`7..=11`, `17`, unassigned) or requested `version` above `Welcome` (`detail = interface`) |
 | `3` | `PermissionDenied` | A | Interface, `CreateAppView`/`CreateDialog`, disallowed `SetPlacement`/`SetLayer` layer, or shell-only call disallowed for session role (`detail = interface`) |
-| `4` | `QuotaExceeded` | A | Session quota or capacity limit exceeded (`detail`: `1` surfaces, `2` views, `3` buffers, `4` buffer bytes, `14` `InterfaceId::Output` logical output capacity `MAX_OUTPUTS = 4`) |
-| `5` | `InvalidArgument` | A | Invalid `BufferDesc`, disallowed format, bad memory object, zero-area popup/placement rect, `CreateDialog` `version < 2`, or unbindable interface |
-| `6` | `OutOfMemory` | A | Server could not allocate internal state for the call |
+| `4` | `QuotaExceeded` | A | Session quota or capacity limit exceeded (`detail`: `1` surfaces, `2` views, `3` buffers, `4` buffer bytes, `13` `InterfaceId::Clipboard` provider byte quota or global pending-read cap, `14` `InterfaceId::Output` logical output capacity `MAX_OUTPUTS = 4`) |
+| `5` | `InvalidArgument` | A | Invalid `BufferDesc`, disallowed format, bad memory object, zero-area popup/placement rect, `CreateDialog` `version < 2`, unbindable interface, or rejected clipboard snapshot/type/version argument (`detail = 13` for `InterfaceId::Clipboard`) |
+| `6` | `OutOfMemory` | A | Server could not allocate internal state for the call (including clipboard snapshot version exhaustion with `detail = 13`) |
 | `64` | `Truncated` | B | Frame shorter than header, stated length, or expected arguments/segments for object's pinned version |
 | `65` | `TooLong` | B | Frame exceeds `MAX_FRAME` (`512` B on v1) or `MAX_FRAME_V2` (`8_192` B on v2+), has trailing bytes, or segment count exceeds bound |
 | `66` | `OutOfRange` | B | Unknown enum, invalid UTF-8/NUL string, nonzero reserved/high/padding bits, unaligned length, or `0` ID/version/epoch |

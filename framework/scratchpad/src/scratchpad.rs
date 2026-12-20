@@ -205,6 +205,20 @@ impl Scratchpad {
         self.record_edit(EditKind::Atomic, time, |line| line.insert_text(text))
     }
 
+    /// Inserts a copy of `fragment` from `snapshot` at the cursor, adding
+    /// grouping brackets where needed, and records an atomic local undo step
+    /// at `time`.
+    pub fn insert_fragment_at(
+        &mut self,
+        snapshot: &kosmo_math_model::Snapshot,
+        fragment: Fragment,
+        time: MonoTime,
+    ) -> Result<(), Rejected> {
+        self.record_edit(EditKind::Atomic, time, |line| {
+            line.insert_fragment(snapshot, fragment)
+        })
+    }
+
     /// Deletes the selection or the item before the cursor, as
     /// [`EditBuffer::delete_backward`] does, recording undo at
     /// [`MonoTime::ZERO`].

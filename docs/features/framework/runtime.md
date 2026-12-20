@@ -643,14 +643,42 @@ active popup/overlay controls, where it intentionally shadows `CANCEL_JOB` on
 ### Separate host and device key maps and scroll commands
 
 `KeyMapProfile` (`Host`, `Device`) separates host keyboard shortcuts
-(`HOST_KEY_MAP`) from device keyboard shortcuts (`DEVICE_KEY_MAP` and
-`DEVICE_FOCUS_NAV_BINDINGS`) while sharing one exact `CommandId` set — adding
-`SCROLL_UP`, `SCROLL_DOWN`, `SCROLL_PAGE_UP`, `SCROLL_PAGE_DOWN`, and
-`OPEN_CONTEXT_MENU` (`Ctrl+M` on `Host`, `Alt+M` on `Device`), with
-`DEVICE_KEY_MAP` also binding `Shift+Up`/`Shift+Down` to page scrolling
-alongside `PageUp`/`PageDown`. `check_table` passes on both maps and rejects
-overlapping triggers. `shortcut_for` and `format_shortcut` derive displayed
-menu shortcut strings from the active `KeyMapProfile`.
+(`HOST_KEY_MAP` and `HOST_TEXT_EDIT_BINDINGS`) from device keyboard shortcuts
+(`DEVICE_KEY_MAP`, `DEVICE_FOCUS_NAV_BINDINGS`, and `DEVICE_TEXT_EDIT_BINDINGS`)
+while sharing one exact `CommandId` set — adding `SCROLL_UP`, `SCROLL_DOWN`,
+`SCROLL_PAGE_UP`, `SCROLL_PAGE_DOWN`, `OPEN_CONTEXT_MENU` (`Ctrl+M` on `Host`,
+`Alt+M` on `Device`), `OPEN_COMMAND_PALETTE` (`Ctrl+P` on `Host`, `Alt+P` on
+`Device`), and clipboard commands `COPY`, `CUT`, and `PASTE` (`Ctrl+C`/`X`/`V`
+on `Host`, `Alt+C`/`X`/`V` on `Device`, non-repeating, localized via
+`MessageId::{CmdCopy, CmdCut, CmdPaste}` across `en`, `de`, and `qps-ploc`),
+with `DEVICE_KEY_MAP` also binding `Shift+Up`/`Shift+Down` to page scrolling
+alongside `PageUp`/`PageDown`. `check_table` passes on every standalone and
+combined table and rejects overlapping triggers. `shortcut_for` and
+`shortcut_for_profile` derive displayed menu shortcut strings from the active
+`KeyMapProfile`.
+
+### Clipboard offer tracking and media-type negotiation
+
+[`framework/ui/src/clipboard.rs`](../../../framework/ui/src/clipboard.rs)
+defines the framework's application-side clipboard model (re-exported by
+`kosmo-ui` and `kosmo-sdk`):
+
+- Media type constants `MIME_KOSMO_MATH_V1` (`"application/x-kosmo-math;v=1"`)
+  and `MIME_TEXT_PLAIN` (`"text/plain"`).
+- `ClipboardOfferState` mirrors advertised server clipboard media types so
+  `PASTE` command enablement (`supports_any`) tracks live clipboard
+  availability without issuing unauthorized background reads.
+- `negotiate_paste_type(offered, preferred)` selects the first matching
+  preferred media type, falls back deterministically to `text/plain` when
+  unknown types are offered alongside plain text, and returns `None` when no
+  supported type is offered; under `call-probes`, it records
+  `kosmo-ui::clipboard_negotiate`.
+- `CopyError`, `PasteError`, `text_model_copy_snapshot`, `copy_text_model`,
+  `cut_text_model`, `commit_text_model_cut`, and `paste_text_model` implement
+  bounded (`<= MAX_CLIPBOARD_BYTES` without truncation) single-line
+  `TextModel` copy, atomic-after-`Ok` cut, and line-break-filtering paste
+  (stripping `U+000A`–`U+000D`, `U+0085`, `U+2028`, `U+2029` while preserving
+  `U+0009`). Tests: `framework/ui/tests/key_map.rs`.
 
 `MENU_NAV_BINDINGS` provides six inner popup-scoped bindings (`Up`, `Down`,
 `Right`, `Left`, `Execute`, `Cancel` -> `MENU_PREV`, `MENU_NEXT`,

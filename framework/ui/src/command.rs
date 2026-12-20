@@ -107,6 +107,12 @@ pub const OPEN_COMMAND_PALETTE: CommandId = CommandId::new("kosmo", "OpenCommand
 pub const TOGGLE_HIGH_CONTRAST: CommandId = CommandId::new("kosmo", "ToggleHighContrast", false);
 /// Advance the font-size scaling tier through [`FontTier::ALL`](crate::FontTier::ALL).
 pub const CYCLE_FONT_TIER: CommandId = CommandId::new("kosmo", "CycleFontTier", false);
+/// Copy the focused control's active selection or value to the clipboard.
+pub const COPY: CommandId = CommandId::new("kosmo", "Copy", false);
+/// Cut the focused editable control's active selection or content to the clipboard.
+pub const CUT: CommandId = CommandId::new("kosmo", "Cut", false);
+/// Paste the negotiated clipboard content into the focused editable control.
+pub const PASTE: CommandId = CommandId::new("kosmo", "Paste", false);
 
 /// A command: its identity and its parameter, the character of a binding
 /// for any character.
@@ -444,13 +450,13 @@ pub const PALETTE_NAV_BINDINGS: &[Binding] = &[
 ];
 
 /// Host-profile text-editing binding subset for focused single-line text
-/// inputs (`Left`, `Right`, `Delete`, `Ctrl+Z`, `Ctrl+Y`, `Ctrl+Shift+Z`, and
-/// unmodified character input).
+/// inputs (`Left`, `Right`, `Delete`, `Ctrl+Z`, `Ctrl+Y`, `Ctrl+Shift+Z`,
+/// `Ctrl+C`, `Ctrl+X`, `Ctrl+V`, and unmodified character input).
 ///
 /// Conflict-free on its own and when combined with [`PALETTE_NAV_BINDINGS`] or
 /// [`OVERLAY_BINDINGS`], allowing focused inputs inside isolated overlays such
-/// as a command palette to receive local edit commands without leaking
-/// background application bindings.
+/// as a command palette to receive local edit and clipboard commands without
+/// leaking background application bindings.
 pub const HOST_TEXT_EDIT_BINDINGS: &[Binding] = &[
     bind(Trigger::Named(NamedKey::LEFT), Mods::NONE, MOVE_LEFT),
     bind(Trigger::Named(NamedKey::RIGHT), Mods::NONE, MOVE_RIGHT),
@@ -462,12 +468,16 @@ pub const HOST_TEXT_EDIT_BINDINGS: &[Binding] = &[
     bind(Trigger::Char('z'), Mods::CTRL, UNDO),
     bind(Trigger::Char('y'), Mods::CTRL, REDO),
     bind(Trigger::Char('Z'), Mods::CTRL.union(Mods::SHIFT), REDO),
+    bind(Trigger::Char('c'), Mods::CTRL, COPY),
+    bind(Trigger::Char('x'), Mods::CTRL, CUT),
+    bind(Trigger::Char('v'), Mods::CTRL, PASTE),
     bind(Trigger::AnyChar, Mods::NONE, INSERT_TEXT),
 ];
 
 /// Device-profile text-editing binding subset for focused single-line text
-/// inputs (`Left`, `Right`, `Delete`, `Alt+Z`, `Alt+Y`, and unmodified
-/// character input), matching the edit bindings of [`DEVICE_KEY_MAP`].
+/// inputs (`Left`, `Right`, `Delete`, `Alt+Z`, `Alt+Y`, `Alt+C`, `Alt+X`,
+/// `Alt+V`, and unmodified character input), matching the edit and clipboard
+/// bindings of [`DEVICE_KEY_MAP`].
 ///
 /// Conflict-free on its own and when combined with [`PALETTE_NAV_BINDINGS`] or
 /// [`OVERLAY_BINDINGS`].
@@ -481,6 +491,9 @@ pub const DEVICE_TEXT_EDIT_BINDINGS: &[Binding] = &[
     ),
     bind(Trigger::Char('z'), Mods::ALT, UNDO),
     bind(Trigger::Char('y'), Mods::ALT, REDO),
+    bind(Trigger::Char('c'), Mods::ALT, COPY),
+    bind(Trigger::Char('x'), Mods::ALT, CUT),
+    bind(Trigger::Char('v'), Mods::ALT, PASTE),
     bind(Trigger::AnyChar, Mods::NONE, INSERT_TEXT),
 ];
 
@@ -554,6 +567,9 @@ pub const HOST_KEY_MAP: &[Binding] = &[
     bind(Trigger::Char('z'), Mods::CTRL, UNDO),
     bind(Trigger::Char('y'), Mods::CTRL, REDO),
     bind(Trigger::Char('Z'), Mods::CTRL.union(Mods::SHIFT), REDO),
+    bind(Trigger::Char('c'), Mods::CTRL, COPY),
+    bind(Trigger::Char('x'), Mods::CTRL, CUT),
+    bind(Trigger::Char('v'), Mods::CTRL, PASTE),
     bind(Trigger::Char(']'), Mods::CTRL, FOCUS_NEXT),
     bind(Trigger::Char('['), Mods::CTRL, FOCUS_PREV),
     bind(Trigger::Named(NamedKey::UP), Mods::ALT, FOCUS_UP),
@@ -596,6 +612,9 @@ pub const DEVICE_KEY_MAP: &[Binding] = &[
     bind(Trigger::Named(NamedKey::CANCEL), Mods::NONE, CANCEL_JOB),
     bind(Trigger::Char('z'), Mods::ALT, UNDO),
     bind(Trigger::Char('y'), Mods::ALT, REDO),
+    bind(Trigger::Char('c'), Mods::ALT, COPY),
+    bind(Trigger::Char('x'), Mods::ALT, CUT),
+    bind(Trigger::Char('v'), Mods::ALT, PASTE),
     bind(Trigger::Char(']'), Mods::ALT, FOCUS_NEXT),
     bind(Trigger::Char('['), Mods::ALT, FOCUS_PREV),
     bind(Trigger::Named(NamedKey::UP), Mods::ALT, FOCUS_UP),

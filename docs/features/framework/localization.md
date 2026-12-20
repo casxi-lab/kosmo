@@ -24,7 +24,7 @@ through `Locale::tag` and `Locale::from_tag`:
 | `Locale::QpsPloc` | `qps-ploc` | Deterministically derived from `Locale::En` via `pseudo_localize` |
 
 Catalog files use a deterministic line-oriented `key = value` format (ignoring
-blank lines and `#` comments) stored in a `BTreeMap<String, String>`. All 18
+blank lines and `#` comments) stored in a `BTreeMap<String, String>`. All 26
 externalized shell UI messages are enumerated by `MessageId::ALL`:
 
 | `MessageId` | Key | Placeholders | English (`en`) | German (`de`) |
@@ -39,10 +39,18 @@ externalized shell UI messages are enumerated by `MessageId::ALL`:
 | `CalcStatusCancelled` | `calc.status_cancelled` | — | `Cancelled` | `Abgebrochen` |
 | `CmdEvaluate` | `cmd.evaluate` | — | `Evaluate` | `Berechnen` |
 | `CmdCancel` | `cmd.cancel` | — | `Cancel` | `Abbrechen` |
+| `CmdCopy` | `cmd.copy` | — | `Copy` | `Kopieren` |
+| `CmdCut` | `cmd.cut` | — | `Cut` | `Ausschneiden` |
+| `CmdPaste` | `cmd.paste` | — | `Paste` | `Einfügen` |
 | `CmdUndo` | `cmd.undo` | — | `Undo` | `Rückgängig` |
 | `CmdRedo` | `cmd.redo` | — | `Redo` | `Wiederholen` |
+| `CmdToggleHighContrast` | `cmd.toggle_high_contrast` | — | `Toggle High Contrast` | `Hohen Kontrast umschalten` |
+| `CmdCycleFontTier` | `cmd.cycle_font_tier` | — | `Next Font Size` | `Nächste Schriftgröße` |
 | `DialogOk` | `dialog.ok` | — | `OK` | `OK` |
 | `DialogClose` | `dialog.close` | — | `Close` | `Schließen` |
+| `PaletteTitle` | `palette.title` | — | `Command Palette` | `Befehlspalette` |
+| `PaletteQueryPlaceholder` | `palette.query_placeholder` | — | `Type a command...` | `Befehl eingeben...` |
+| `PaletteNoMatches` | `palette.no_matches` | — | `No matching commands` | `Keine passenden Befehle` |
 | `ProgressPercent` | `progress.percent` | `percent` | `{percent}%` | `{percent} %` |
 | `ProgressStep` | `progress.step` | `current`, `total` | `Step {current} of {total}` | `Schritt {current} von {total}` |
 | `ShellStop` | `shell.stop` | — | `Stop` | `Stopp` |
@@ -85,7 +93,7 @@ externalized shell UI messages are enumerated by `MessageId::ALL`:
   `Catalog::validate(&en, &qps)` passes and every branch expands independently.
 
 The integration test suite in `framework/controls/tests/matrix.rs` renders all
-18 pseudo-localized messages inside a `640 × 360` viewport across all four font
+26 pseudo-localized messages inside a `640 × 360` viewport across all four font
 tiers (`100%`, `125%`, `150%`, `200%`) and both contrast modes (`Standard`,
 `HighContrast`), asserting zero paint errors, zero root overflow, and zero
 horizontal overflow on every control.
@@ -119,12 +127,12 @@ Runtime loading of external locale files is disallowed:
 
 | Component | Exact size |
 | --- | --- |
-| `framework/ui/assets/l10n/en.msg` | `525` bytes |
-| `framework/ui/assets/l10n/de.msg` | `575` bytes |
+| `framework/ui/assets/l10n/en.msg` | `778` bytes |
+| `framework/ui/assets/l10n/de.msg` | `862` bytes |
 | `LocaleData` static string slices (3 locales × 5 bytes) | `15` bytes |
-| Architecture-independent raw asset + string payload | `1,115` bytes |
+| Architecture-independent raw asset + string payload | `1,655` bytes |
 | `LocaleData` static tables on 64-bit (`3 × 64` B structs + `15` B strings) | `207` bytes |
-| Total compiled-in static size on 64-bit (`compiled_l10n_size().total_bytes`) | `1,307` bytes |
+| Total compiled-in static size on 64-bit (`compiled_l10n_size().total_bytes`) | `1,847` bytes |
 
 ## Requirements
 
@@ -132,9 +140,9 @@ The unit tests live in `framework/ui/src/l10n.rs` and the responsive
 pseudo-localization layout test lives in `framework/controls/tests/matrix.rs`:
 
 1. Built-in `en`, `de`, and `qps-ploc` catalogs parse, validate against each
-   other, and format all 18 messages (including cardinal plural counts `0`,
+   other, and format all 26 messages (including cardinal plural counts `0`,
    `1`, and `5` and multi-placeholder messages). Test:
-   `l10n::tests::builtin_catalogs_validate_and_format_all_eighteen_messages`.
+   `l10n::tests::builtin_catalogs_validate_and_format_all_messages`.
 2. Missing keys, extra keys, and mismatched placeholder sets fail
    `Catalog::validate` with distinct errors. Tests:
    `l10n::tests::negative_missing_key_fails_validation`,
@@ -146,12 +154,12 @@ pseudo-localization layout test lives in `framework/controls/tests/matrix.rs`:
    missing format arguments are rejected deterministically. Tests:
    `l10n::tests::negative_malformed_braces_syntax_and_duplicate_keys_fail_parsing`,
    `l10n::tests::negative_plural_and_schema_validation_and_missing_arguments`.
-4. Pseudo-localization covers all 18 messages (both `one` and `other` plural
+4. Pseudo-localization covers all 26 messages (both `one` and `other` plural
    branches) with `[...]` framing, at least 35% character expansion, and zero
-   `.notdef` glyphs in Fira Sans and Fira Mono, and lays out all 18 strings in
+   `.notdef` glyphs in Fira Sans and Fira Mono, and lays out all 26 strings in
    a `640 × 360` viewport across all four font tiers and both contrast modes
    with zero horizontal overflow. Tests:
-   `l10n::tests::pseudo_localization_covers_all_eighteen_strings_with_expansion_and_zero_missing_glyphs`;
+   `l10n::tests::pseudo_localization_covers_all_messages_with_expansion_and_zero_missing_glyphs`;
    `framework/controls/tests/matrix.rs`:
    `pseudo_localized_strings_lay_out_without_overflow_at_minimum_viewport`.
 5. Compiled-in `LocaleData` exposes all five formatting keys for `en`, `de`,

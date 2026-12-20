@@ -1,0 +1,1090 @@
+use kosmo_sdk::kosmo_backend_headless::HeadlessBackend;
+use kosmo_sdk::kosmo_jobs::controllable::{ControllableBackend, Gate, Plan, Release};
+use kosmo_sdk::kosmo_jobs::{
+    EchoedVersions, ErrorClass, JobClock, JobLayer, OutcomeKind, RequestReport,
+};
+use kosmo_sdk::kosmo_platform::accesskit::TreeUpdate;
+use kosmo_sdk::kosmo_platform::{
+    AccessibilitySink, Capabilities, ClipboardData, ClipboardPort, ClipboardSnapshot, Clock,
+    EventSource, MAX_CLIPBOARD_BYTES, PixelBufferMut, PixelSize, Platform, PlatformCaps,
+    PlatformError, PlatformEvent, Presenter, ResourceId, ResourceProvider, Stamp, SurfaceId,
+    SurfacePort, SurfaceRequest, WaitEnd,
+};
+use kosmo_sdk::kosmo_types::{
+    DamageRect, Epoch, FocusGen, HidUsage, KeyAction, KeyEvent, KeyMeaning, ModSet, MonoTime,
+    NamedKey, PixelFormat,
+};
+use kosmo_sdk::kosmo_ui::{
+    COPY, CUT, CommandState, KeyMapProfile, MIME_KOSMO_MATH_V1, MIME_TEXT_PLAIN, PASTE, Shell,
+    UndoOutcome,
+};
+
+use super::*;
+use crate::{
+    CalcAuxSurfaces, ClipboardOfferSource, SURFACE_FORMAT, SURFACE_HEIGHT, SURFACE_WIDTH,
+    main_surface, resources, run_to_idle, step_aux_surfaces,
+};
+
+struct StillClock;
+
+impl JobClock for StillClock {
+    fn now(&mut self) -> u64 {
+        0
+    }
+
+    fn fork(&self) -> Box<dyn JobClock> {
+        Box::new(StillClock)
+    }
+}
+
+/// Headless backend wrapper that can inject a one-shot `set_clipboard` error
+/// or replace/clear the stored clipboard directly for deterministic testing of
+/// error paths and foreign-type offers without requiring `test-hooks`.
+struct TestClipboardPlatform {
+    inner: HeadlessBackend,
+    fail_next_set: Option<PlatformError>,
+    custom_offer_override: Option<Vec<String>>,
+}
+
+impl TestClipboardPlatform {
+    fn new() -> Self {
+        let caps = PlatformCaps::new(
+            vec![SURFACE_FORMAT, PixelFormat::Rgba8Premul],
+            PixelSize::new(SURFACE_WIDTH, SURFACE_HEIGHT).expect("pixel size"),
+        );
+        Self {
+            inner: HeadlessBackend::new(caps, resources()),
+            fail_next_set: None,
+            custom_offer_override: None,
+        }
+    }
+
+    fn inject(&mut self, event: PlatformEvent) {
+        self.inner.inject(event).expect("inject event");
+    }
+
+    fn advance_ns(&mut self, delta: u64) -> MonoTime {
+        let next = self.inner.now().saturating_add_nanos(delta);
+        self.inner.advance_to(next).expect("advance clock");
+        next
+    }
+
+    fn clear_clipboard(&mut self, main: SurfaceId) {
+        // Override with empty offer and remove snapshot via shutdown/reseed is heavy;
+        // instead model server Clear via explicit empty offer override.
+        let _ = main;
+        self.custom_offer_override = Some(Vec::new());
+    }
+}
+
+impl Capabilities for TestClipboardPlatform {
+    fn caps(&self) -> PlatformCaps {
+        self.inner.caps()
+    }
+}
+
+impl Clock for TestClipboardPlatform {
+    fn now(&self) -> MonoTime {
+        self.inner.now()
+    }
+}
+
+impl ResourceProvider for TestClipboardPlatform {
+    fn resource(&self, id: ResourceId) -> Result<&[u8], PlatformError> {
+        self.inner.resource(id)
+    }
+}
+
+impl SurfacePort for TestClipboardPlatform {
+    fn create_surface(&mut self, req: SurfaceRequest) -> Result<SurfaceId, PlatformError> {
+        self.inner.create_surface(req)
+    }
+
+    fn destroy_surface(&mut self, surface: SurfaceId) -> Result<(), PlatformError> {
+        self.inner.destroy_surface(surface)
+    }
+}
+
+impl Presenter for TestClipboardPlatform {
+    fn buffer(&mut self, surface: SurfaceId) -> Result<PixelBufferMut<'_>, PlatformError> {
+        self.inner.buffer(surface)
+    }
+
+    fn present(&mut self, surface: SurfaceId, damage: &[DamageRect]) -> Result<(), PlatformError> {
+        self.inner.present(surface, damage)
+    }
+
+    fn request_frame(&mut self, surface: SurfaceId) -> Result<(), PlatformError> {
+        self.inner.request_frame(surface)
+    }
+}
+
+impl AccessibilitySink for TestClipboardPlatform {
+    fn update(&mut self, surface: SurfaceId, update: TreeUpdate) -> Result<(), PlatformError> {
+        self.inner.update(surface, update)
+    }
+}
+
+impl EventSource for TestClipboardPlatform {
+    fn wait(
+        &mut self,
+        deadline: Option<MonoTime>,
+        out: &mut Vec<PlatformEvent>,
+    ) -> Result<WaitEnd, PlatformError> {
+        self.inner.wait(deadline, out)
+    }
+}
+
+impl ClipboardPort for TestClipboardPlatform {
+    fn set_clipboard(
+        &mut self,
+        surface: SurfaceId,
+        snapshot: ClipboardSnapshot,
+    ) -> Result<(), PlatformError> {
+        if let Some(err) = self.fail_next_set.take() {
+            return Err(err);
+        }
+        self.custom_offer_override = None;
+        self.inner.set_clipboard(surface, snapshot)
+    }
+
+    fn get_clipboard(
+        &mut self,
+        surface: SurfaceId,
+        wanted_type: &str,
+    ) -> Result<Option<ClipboardData>, PlatformError> {
+        if let Some(ref custom) = self.custom_offer_override
+            && custom.is_empty()
+        {
+            return Ok(None);
+        }
+        self.inner.get_clipboard(surface, wanted_type)
+    }
+}
+
+impl Platform for TestClipboardPlatform {
+    fn shutdown(&mut self) -> Result<(), PlatformError> {
+        self.inner.shutdown()
+    }
+}
+
+impl ClipboardOfferSource for TestClipboardPlatform {
+    fn clipboard_offer_types(&self) -> &[String] {
+        if let Some(ref custom) = self.custom_offer_override {
+            custom.as_slice()
+        } else {
+            self.inner.clipboard_offer_types()
+        }
+    }
+}
+
+struct CalcHarness {
+    shell: Shell<Calculator<ControllableBackend>>,
+    platform: TestClipboardPlatform,
+    main: SurfaceId,
+    aux: CalcAuxSurfaces,
+    focus_gen: u64,
+}
+
+impl CalcHarness {
+    fn new() -> Self {
+        let jobs = Jobs::new(JobLayer::new(
+            ControllableBackend::new(),
+            Box::new(StillClock),
+        ))
+        .unwrap();
+        let shell = Shell::new(Calculator::new(jobs.session()), jobs);
+        let mut platform = TestClipboardPlatform::new();
+        let main = platform
+            .create_surface(main_surface().expect("main surface"))
+            .expect("create main");
+        let aux = CalcAuxSurfaces::new(platform.caps().output());
+        let mut h = Self {
+            shell,
+            platform,
+            main,
+            aux,
+            focus_gen: 1,
+        };
+        let stamp = Stamp::new(Epoch::new(1), FocusGen::new(h.focus_gen));
+        h.platform.inject(PlatformEvent::FocusIn {
+            surface: h.main,
+            stamp,
+        });
+        h.settle();
+        h
+    }
+
+    fn current_stamp(&self) -> Stamp {
+        Stamp::new(Epoch::new(1), FocusGen::new(self.focus_gen))
+    }
+
+    fn settle(&mut self) {
+        run_to_idle(
+            &mut self.shell,
+            &mut self.platform,
+            self.main,
+            &mut self.aux,
+        )
+        .expect("run_to_idle");
+    }
+
+    fn step_once(&mut self) {
+        let deadline = self.shell.next_deadline();
+        let end = self
+            .shell
+            .run_round(&mut self.platform, deadline)
+            .expect("run_round");
+        let _ = step_aux_surfaces(
+            &mut self.aux,
+            &mut self.shell,
+            &mut self.platform,
+            self.main,
+            &end,
+        );
+    }
+
+    fn inject_char(&mut self, surface: SurfaceId, ch: char, mods: u16) {
+        let t = self.platform.advance_ns(10_000_000);
+        let stamp = self.current_stamp();
+        self.platform.inject(PlatformEvent::Key {
+            surface,
+            stamp,
+            event: KeyEvent {
+                usage: HidUsage::new(0x07, 0x04),
+                meaning: KeyMeaning::Char(ch),
+                mods: ModSet::from_bits(mods),
+                action: KeyAction::Press,
+                time: t,
+                synthetic: false,
+            },
+        });
+    }
+
+    fn inject_named(&mut self, surface: SurfaceId, named: NamedKey, mods: u16) {
+        let t = self.platform.advance_ns(10_000_000);
+        let stamp = self.current_stamp();
+        self.platform.inject(PlatformEvent::Key {
+            surface,
+            stamp,
+            event: KeyEvent {
+                usage: HidUsage::new(0x07, 0x28),
+                meaning: KeyMeaning::Named(named),
+                mods: ModSet::from_bits(mods),
+                action: KeyAction::Press,
+                time: t,
+                synthetic: false,
+            },
+        });
+    }
+
+    fn press_char(&mut self, surface: SurfaceId, ch: char, mods: u16) {
+        self.inject_char(surface, ch, mods);
+        self.settle();
+    }
+
+    fn press_named(&mut self, surface: SurfaceId, named: NamedKey, mods: u16) {
+        self.inject_named(surface, named, mods);
+        self.settle();
+    }
+
+    fn type_text(&mut self, surface: SurfaceId, text: &str) {
+        for ch in text.chars() {
+            self.press_char(surface, ch, 0);
+        }
+    }
+
+    fn open_palette(&mut self) -> SurfaceId {
+        self.press_char(self.main, 'p', 0x01);
+        let pal_surface = self
+            .aux
+            .palette_surface()
+            .expect("command palette popup must open");
+        self.focus_gen += 1;
+        let stamp = self.current_stamp();
+        self.platform.inject(PlatformEvent::FocusOut {
+            surface: self.main,
+            stamp,
+        });
+        self.platform.inject(PlatformEvent::FocusIn {
+            surface: pal_surface,
+            stamp,
+        });
+        self.settle();
+        pal_surface
+    }
+
+    fn close_palette(&mut self) {
+        if let Some(pal_surface) = self.aux.palette_surface() {
+            self.press_named(pal_surface, NamedKey::CANCEL, 0);
+        }
+        assert!(self.aux.palette_surface().is_none());
+        self.focus_gen += 1;
+        let stamp = self.current_stamp();
+        self.platform.inject(PlatformEvent::FocusIn {
+            surface: self.main,
+            stamp,
+        });
+        self.settle();
+    }
+
+    fn submit_and_deliver_value(&mut self, expr: &str, value_text: &str) -> JobId {
+        self.shell.app_mut().pad.clear().unwrap();
+        self.shell.app_mut().pad.insert_text(expr).unwrap();
+        let versions = self.shell.app().pad.versions();
+        let line = format!(
+            "value\t{}\t{}\t{}\t{value_text}\n",
+            versions.source.get(),
+            versions.context.get(),
+            versions.settings.get()
+        );
+        let echoed = EchoedVersions::new(
+            versions.source.get(),
+            versions.context.get(),
+            versions.settings.get(),
+        );
+        let order = self.shell.port().layer().backend().received();
+        self.shell.port_mut().layer_mut().controllable().plan(
+            order,
+            Plan::new().request(RequestReport::new(
+                OutcomeKind::Value,
+                ErrorClass::NoError,
+                Some(line.into_bytes()),
+                echoed,
+            )),
+        );
+        self.press_named(self.main, NamedKey::EXECUTE, 0);
+        self.shell
+            .app()
+            .scratchpad()
+            .latest()
+            .expect("job accepted")
+    }
+
+    fn command_state(&self, id: CommandId, profile: KeyMapProfile) -> CommandState {
+        self.shell
+            .app()
+            .command_states(profile)
+            .into_iter()
+            .find(|st| st.id == id)
+            .expect("command state present")
+    }
+}
+
+#[test]
+fn pair_01_formula_to_formula() {
+    let mut h = CalcHarness::new();
+    h.type_text(h.main, "1+2*3");
+
+    // Select "2*3" (items 2..5) and copy -> offers math + text/plain.
+    h.shell.app_mut().pad.move_to_end();
+    h.shell.app_mut().pad.extend_left();
+    h.shell.app_mut().pad.extend_left();
+    h.shell.app_mut().pad.extend_left();
+    h.press_char(h.main, 'c', 0x01);
+    assert_eq!(
+        h.platform.clipboard_offer_types(),
+        [MIME_KOSMO_MATH_V1, MIME_TEXT_PLAIN]
+    );
+
+    // Move to start, replace line with "10+", and paste -> negotiates math v1
+    // (`insert_fragment` groups the binary expression `2*3` as `(2*3)`).
+    h.shell.app_mut().pad.clear().unwrap();
+    h.type_text(h.main, "10+");
+    h.press_char(h.main, 'v', 0x01);
+    assert_eq!(h.shell.app().input().value(), "10+(2*3)");
+    assert_eq!(
+        h.shell.app().last_clipboard_media_type(),
+        Some(MIME_KOSMO_MATH_V1)
+    );
+    // Atomic undo reverts pasted fragment in one step.
+    assert_eq!(h.shell.app_mut().pad.undo(), Ok(UndoOutcome::Applied));
+    assert_eq!(h.shell.app().input().value(), "10+\u{25a1}");
+
+    // Grouping check: pasting "x+1" after "2*" via math v1 inserts brackets.
+    h.shell.app_mut().pad.clear().unwrap();
+    h.type_text(h.main, "x+1");
+    h.press_char(h.main, 'c', 0x01);
+    h.shell.app_mut().pad.clear().unwrap();
+    h.type_text(h.main, "2*");
+    h.press_char(h.main, 'v', 0x01);
+    assert_eq!(h.shell.app().input().value(), "2*(x+1)");
+
+    // Cut commits deletion ONLY after set_clipboard returns Ok(()).
+    h.shell.app_mut().pad.clear().unwrap();
+    h.type_text(h.main, "7+8");
+    h.platform.fail_next_set = Some(PlatformError::Exhausted);
+    h.press_char(h.main, 'x', 0x01);
+    assert_eq!(
+        h.shell.app().last_copy_error(),
+        Some(CopyError::Platform(PlatformError::Exhausted))
+    );
+    assert_eq!(
+        h.shell.app().input().value(),
+        "7+8",
+        "failed Cut must leave Formula intact"
+    );
+
+    h.press_char(h.main, 'x', 0x01);
+    assert_eq!(h.shell.app().last_copy_error(), None);
+    assert_eq!(h.shell.app().input().value(), "\u{25a1}");
+    assert_eq!(h.shell.app_mut().pad.undo(), Ok(UndoOutcome::Applied));
+    assert_eq!(h.shell.app().input().value(), "7+8");
+
+    // Mutating Formula after Cut/Copy leaves sealed clipboard snapshot unchanged.
+    h.type_text(h.main, "+9");
+    h.shell.app_mut().pad.clear().unwrap();
+    h.press_char(h.main, 'v', 0x01);
+    assert_eq!(h.shell.app().input().value(), "7+8");
+}
+
+#[test]
+fn pair_02_formula_to_text_input() {
+    let mut h = CalcHarness::new();
+    h.type_text(h.main, "6*7");
+    h.press_char(h.main, 'x', 0x01);
+    assert_eq!(h.shell.app().input().value(), "\u{25a1}");
+    assert_eq!(
+        h.platform.clipboard_offer_types(),
+        [MIME_KOSMO_MATH_V1, MIME_TEXT_PLAIN]
+    );
+
+    // Open CommandPalette (Popup surface holds focus) and paste into query TextInput.
+    let pal = h.open_palette();
+    h.type_text(pal, "ab");
+    h.shell
+        .app_mut()
+        .active_palette
+        .as_mut()
+        .unwrap()
+        .query
+        .set_selection(1, 2);
+    h.press_char(pal, 'v', 0x01);
+    assert_eq!(
+        h.shell.app().active_palette().unwrap().query().text(),
+        "a6*7"
+    );
+    assert_eq!(
+        h.shell.app().last_clipboard_media_type(),
+        Some(MIME_TEXT_PLAIN)
+    );
+    // Atomic undo on TextInput query reverts the paste in one step.
+    h.press_char(pal, 'z', 0x01);
+    assert_eq!(h.shell.app().active_palette().unwrap().query().text(), "ab");
+    h.close_palette();
+}
+
+#[test]
+fn pair_03_result_view_to_formula() {
+    let mut h = CalcHarness::new();
+    let _job = h.submit_and_deliver_value("6*7", "42");
+    assert_eq!(
+        h.shell.app().result().text(),
+        Some("value (source 1, settings 0): 42")
+    );
+    assert!(h.shell.app().can_copy());
+    assert!(
+        !h.shell.app().can_cut(),
+        "Cut must be disabled on read-only ResultView"
+    );
+
+    // Attempting Cut on read-only ResultView records CopyError::ReadOnly without mutating line.
+    h.press_char(h.main, 'x', 0x01);
+    assert_eq!(h.shell.app().last_copy_error(), Some(CopyError::ReadOnly));
+    assert_eq!(h.shell.app().input().value(), "6*7");
+
+    // Copy exports current ResultView exact value "42" as math v1 + text/plain.
+    h.press_char(h.main, 'c', 0x01);
+    assert_eq!(h.shell.app().last_copy_error(), None);
+    let history_before = h.shell.app().scratchpad().history().to_vec();
+
+    // Paste into Formula negotiates math v1 and leaves history unchanged.
+    h.shell.app_mut().pad.clear().unwrap();
+    h.type_text(h.main, "10+");
+    h.press_char(h.main, 'v', 0x01);
+    assert_eq!(h.shell.app().input().value(), "10+42");
+    assert_eq!(
+        h.shell.app().last_clipboard_media_type(),
+        Some(MIME_KOSMO_MATH_V1)
+    );
+    assert_eq!(
+        h.shell.app().scratchpad().history(),
+        history_before.as_slice()
+    );
+    assert_eq!(h.shell.app_mut().pad.undo(), Ok(UndoOutcome::Applied));
+    assert_eq!(h.shell.app().input().value(), "10+\u{25a1}");
+}
+
+#[test]
+fn pair_04_result_view_to_text_input() {
+    let mut h = CalcHarness::new();
+    let _job = h.submit_and_deliver_value("6*7", "42");
+    h.press_char(h.main, 'c', 0x01);
+
+    let pal = h.open_palette();
+    h.press_char(pal, 'v', 0x01);
+    assert_eq!(h.shell.app().active_palette().unwrap().query().text(), "42");
+    assert_eq!(
+        h.shell.app().last_clipboard_media_type(),
+        Some(MIME_TEXT_PLAIN)
+    );
+    assert_eq!(
+        h.shell.app().result().text(),
+        Some("value (source 1, settings 0): 42")
+    );
+    h.close_palette();
+}
+
+#[test]
+fn pair_05_history_entry_to_formula() {
+    let mut h = CalcHarness::new();
+    let job_id = h.submit_and_deliver_value("2+3", "5");
+    h.shell.app_mut().pad.clear().unwrap();
+    h.type_text(h.main, "9+");
+
+    // Focusing a Scratchpad history row via real focus navigation (Ctrl+] = FOCUS_NEXT)
+    // disables Cut and preserves history_entry_menu_model.
+    let menu_before = h
+        .shell
+        .app()
+        .history_entry_menu_model(job_id, KeyMapProfile::Host)
+        .snapshot_text(KeyMapProfile::Host);
+    h.press_char(h.main, ']', 0x01);
+    assert_eq!(h.shell.app().focused_history_entry(), Some(job_id));
+    assert!(h.shell.app().can_copy());
+    assert!(!h.shell.app().can_cut());
+    h.press_char(h.main, 'x', 0x01);
+    assert_eq!(h.shell.app().last_copy_error(), Some(CopyError::ReadOnly));
+
+    h.press_char(h.main, 'c', 0x01);
+    let history_before = h.shell.app().scratchpad().history().to_vec();
+
+    // Return focus to the formula input via Ctrl+[ (FOCUS_PREV) -> clears focused_history_entry.
+    h.press_char(h.main, '[', 0x01);
+    assert_eq!(h.shell.app().focused_history_entry(), None);
+    h.press_char(h.main, 'v', 0x01);
+    assert_eq!(h.shell.app().input().value(), "9+5");
+    assert_eq!(
+        h.shell.app().last_clipboard_media_type(),
+        Some(MIME_KOSMO_MATH_V1)
+    );
+    assert_eq!(
+        h.shell.app().scratchpad().history(),
+        history_before.as_slice()
+    );
+    assert_eq!(
+        h.shell
+            .app()
+            .history_entry_menu_model(job_id, KeyMapProfile::Host)
+            .snapshot_text(KeyMapProfile::Host),
+        menu_before
+    );
+    assert_eq!(h.shell.app_mut().pad.undo(), Ok(UndoOutcome::Applied));
+    assert_eq!(h.shell.app().input().value(), "9+\u{25a1}");
+
+    // Undo while focused on a history row clears focused_history_entry and returns focus to input.
+    h.press_char(h.main, ']', 0x01);
+    assert_eq!(h.shell.app().focused_history_entry(), Some(job_id));
+    h.press_char(h.main, 'z', 0x01);
+    assert_eq!(h.shell.app().focused_history_entry(), None);
+}
+
+#[test]
+fn pair_06_history_entry_to_text_input() {
+    let mut h = CalcHarness::new();
+    let job_id = h.submit_and_deliver_value("4*5", "20");
+    h.press_char(h.main, ']', 0x01);
+    assert_eq!(h.shell.app().focused_history_entry(), Some(job_id));
+    h.press_char(h.main, 'c', 0x01);
+    let history_before = h.shell.app().scratchpad().history().to_vec();
+
+    let pal = h.open_palette();
+    assert_eq!(
+        h.shell.app().focused_history_entry(),
+        None,
+        "opening command palette must clear focused history entry"
+    );
+    h.press_char(pal, 'v', 0x01);
+    assert_eq!(h.shell.app().active_palette().unwrap().query().text(), "20");
+    assert_eq!(
+        h.shell.app().last_clipboard_media_type(),
+        Some(MIME_TEXT_PLAIN)
+    );
+    assert_eq!(
+        h.shell.app().scratchpad().history(),
+        history_before.as_slice()
+    );
+    h.close_palette();
+
+    // Closing the palette returns main-surface focus cleanly to the input line.
+    assert_eq!(h.shell.app().focused_history_entry(), None);
+    h.type_text(h.main, "+1");
+    assert_eq!(h.shell.app().input().value(), "4*5+1");
+}
+
+#[test]
+fn pair_08_text_input_to_formula() {
+    let mut h = CalcHarness::new();
+    let pal = h.open_palette();
+    h.type_text(pal, "3+4");
+
+    // Failed Cut from TextInput preserves query text.
+    h.platform.fail_next_set = Some(PlatformError::InvalidArgument);
+    h.press_char(pal, 'x', 0x01);
+    assert_eq!(
+        h.shell.app().last_copy_error(),
+        Some(CopyError::Platform(PlatformError::InvalidArgument))
+    );
+    assert_eq!(
+        h.shell.app().active_palette().unwrap().query().text(),
+        "3+4"
+    );
+
+    // Successful Cut seals text/plain and empties palette query atomically.
+    h.press_char(pal, 'x', 0x01);
+    assert_eq!(h.shell.app().active_palette().unwrap().query().text(), "");
+    assert_eq!(h.platform.clipboard_offer_types(), [MIME_TEXT_PLAIN]);
+    h.close_palette();
+
+    // Formula falls back to text/plain and inserts valid expression with atomic undo.
+    h.press_char(h.main, 'v', 0x01);
+    assert_eq!(h.shell.app().input().value(), "3+4");
+    assert_eq!(
+        h.shell.app().last_clipboard_media_type(),
+        Some(MIME_TEXT_PLAIN)
+    );
+    assert_eq!(h.shell.app_mut().pad.undo(), Ok(UndoOutcome::Applied));
+    assert_eq!(h.shell.app().input().value(), "\u{25a1}");
+
+    // Invalid math syntax copied from TextInput is rejected cleanly by Formula.
+    let pal2 = h.open_palette();
+    h.type_text(pal2, "bad@@@");
+    h.press_char(pal2, 'c', 0x01);
+    h.close_palette();
+
+    h.type_text(h.main, "1+1");
+    h.press_char(h.main, 'v', 0x01);
+    assert_eq!(
+        h.shell.app().last_paste_error(),
+        Some(PasteError::ReadBackFailed)
+    );
+    assert_eq!(h.shell.app().input().value(), "1+1");
+}
+
+#[test]
+fn clipboard_unsupported_type_fallback_to_plain_text() {
+    let mut h = CalcHarness::new();
+
+    // (a) [application/x-custom-unknown;v=9, text/plain] -> both Formula and TextInput paste text/plain.
+    h.platform
+        .set_clipboard(
+            h.main,
+            ClipboardSnapshot::new(
+                vec![
+                    "application/x-custom-unknown;v=9".to_owned(),
+                    MIME_TEXT_PLAIN.to_owned(),
+                ],
+                b"12+3".to_vec(),
+            ),
+        )
+        .expect("seed custom + text/plain");
+    h.press_char(h.main, 'v', 0x01);
+    assert_eq!(h.shell.app().input().value(), "12+3");
+    assert_eq!(
+        h.shell.app().last_clipboard_media_type(),
+        Some(MIME_TEXT_PLAIN)
+    );
+    let pal = h.open_palette();
+    h.press_char(pal, 'v', 0x01);
+    assert_eq!(
+        h.shell.app().active_palette().unwrap().query().text(),
+        "12+3"
+    );
+    h.close_palette();
+
+    // (b) [application/x-kosmo-math;v=1, text/plain] failing read_back ("1+") ->
+    //     Formula returns ReadBackFailed leaving line unchanged; TextInput pastes text/plain cleanly.
+    h.platform
+        .set_clipboard(
+            h.main,
+            ClipboardSnapshot::new(
+                vec![MIME_KOSMO_MATH_V1.to_owned(), MIME_TEXT_PLAIN.to_owned()],
+                b"1+".to_vec(),
+            ),
+        )
+        .expect("seed invalid math + text/plain");
+    h.press_char(h.main, 'v', 0x01);
+    assert_eq!(
+        h.shell.app().last_paste_error(),
+        Some(PasteError::ReadBackFailed)
+    );
+    assert_eq!(h.shell.app().input().value(), "12+3");
+
+    let pal2 = h.open_palette();
+    h.press_char(pal2, 'v', 0x01);
+    assert_eq!(h.shell.app().last_paste_error(), None);
+    assert_eq!(h.shell.app().active_palette().unwrap().query().text(), "1+");
+    h.close_palette();
+
+    // (c) Unsupported-only offer without text/plain returns PasteError::UnknownFormat.
+    h.platform
+        .set_clipboard(
+            h.main,
+            ClipboardSnapshot::new(
+                vec!["application/x-custom-unknown;v=9".to_owned()],
+                b"opaque".to_vec(),
+            ),
+        )
+        .expect("seed unknown-only");
+    h.press_char(h.main, 'v', 0x01);
+    assert_eq!(
+        h.shell.app().last_paste_error(),
+        Some(PasteError::UnknownFormat)
+    );
+    assert_eq!(h.shell.app().input().value(), "12+3");
+}
+
+#[test]
+fn clipboard_command_states_track_clipboard_content() {
+    let mut h = CalcHarness::new();
+
+    // Empty line + empty clipboard -> COPY/CUT/PASTE all disabled.
+    assert!(!h.command_state(COPY, KeyMapProfile::Host).enabled);
+    assert!(!h.command_state(CUT, KeyMapProfile::Host).enabled);
+    assert!(!h.command_state(PASTE, KeyMapProfile::Host).enabled);
+    assert_eq!(
+        h.command_state(COPY, KeyMapProfile::Host)
+            .shortcut
+            .as_deref(),
+        Some("Ctrl+C")
+    );
+    assert_eq!(
+        h.command_state(CUT, KeyMapProfile::Device)
+            .shortcut
+            .as_deref(),
+        Some("Alt+X")
+    );
+    assert_eq!(
+        h.command_state(PASTE, KeyMapProfile::Device)
+            .shortcut
+            .as_deref(),
+        Some("Alt+V")
+    );
+
+    // Palette intentionally excludes COPY/CUT/PASTE (stays K=10 calc commands).
+    let palette_ids: Vec<CommandId> = h
+        .shell
+        .app()
+        .palette_commands(KeyMapProfile::Host)
+        .into_iter()
+        .map(|s| s.id)
+        .collect();
+    assert_eq!(palette_ids.len(), 10);
+    assert!(!palette_ids.contains(&COPY));
+    assert!(!palette_ids.contains(&CUT));
+    assert!(!palette_ids.contains(&PASTE));
+
+    // Typing enables COPY and CUT; PASTE stays disabled while clipboard is empty.
+    h.type_text(h.main, "5+6");
+    assert!(h.command_state(COPY, KeyMapProfile::Host).enabled);
+    assert!(h.command_state(CUT, KeyMapProfile::Host).enabled);
+    assert!(!h.command_state(PASTE, KeyMapProfile::Host).enabled);
+
+    // Copying populates ClipboardOfferSource -> PASTE becomes enabled immediately.
+    h.press_char(h.main, 'c', 0x01);
+    assert!(h.command_state(PASTE, KeyMapProfile::Host).enabled);
+
+    // Clipboard menu mirrors command_states.
+    let clip_menu = h.shell.app().clipboard_menu_model(KeyMapProfile::Host);
+    assert_eq!(clip_menu.items().len(), 3);
+
+    // Unsupported-only offer disables PASTE.
+    h.platform
+        .set_clipboard(
+            h.main,
+            ClipboardSnapshot::new(vec!["application/x-unknown;v=9".to_owned()], b"x".to_vec()),
+        )
+        .expect("seed unknown-only");
+    h.settle();
+    assert!(!h.command_state(PASTE, KeyMapProfile::Host).enabled);
+
+    // Re-seed valid offer, then clear clipboard -> PASTE disabled again.
+    h.platform
+        .set_clipboard(
+            h.main,
+            ClipboardSnapshot::new(vec![MIME_TEXT_PLAIN.to_owned()], b"9".to_vec()),
+        )
+        .expect("seed text/plain");
+    h.settle();
+    assert!(h.command_state(PASTE, KeyMapProfile::Host).enabled);
+
+    h.platform.clear_clipboard(h.main);
+    h.settle();
+    assert!(!h.command_state(PASTE, KeyMapProfile::Host).enabled);
+
+    // Math-only offer (no text/plain) enables PASTE for Formula but disables it
+    // once CommandPalette (plain-text-only TextInput) is open.
+    h.platform
+        .set_clipboard(
+            h.main,
+            ClipboardSnapshot::new(vec![MIME_KOSMO_MATH_V1.to_owned()], b"42".to_vec()),
+        )
+        .expect("seed math-only");
+    h.settle();
+    assert!(h.command_state(PASTE, KeyMapProfile::Host).enabled);
+    let _pal = h.open_palette();
+    assert!(
+        !h.shell.app().can_paste(),
+        "palette query requires text/plain and must disable PASTE on math-only offer"
+    );
+    assert!(!h.command_state(PASTE, KeyMapProfile::Host).enabled);
+    h.close_palette();
+    assert!(h.command_state(PASTE, KeyMapProfile::Host).enabled);
+
+    // Focus switch out (server clears disclosed offers) disables PASTE; regaining
+    // focus with an offer re-enables PASTE.
+    h.focus_gen += 1;
+    let out_stamp = h.current_stamp();
+    h.platform.inject(PlatformEvent::FocusOut {
+        surface: h.main,
+        stamp: out_stamp,
+    });
+    h.platform.clear_clipboard(h.main);
+    h.settle();
+    assert!(!h.command_state(PASTE, KeyMapProfile::Host).enabled);
+
+    h.focus_gen += 1;
+    let in_stamp = h.current_stamp();
+    h.platform.inject(PlatformEvent::FocusIn {
+        surface: h.main,
+        stamp: in_stamp,
+    });
+    h.platform.custom_offer_override = None;
+    h.platform
+        .set_clipboard(
+            h.main,
+            ClipboardSnapshot::new(vec![MIME_TEXT_PLAIN.to_owned()], b"9".to_vec()),
+        )
+        .expect("restore offer on focus-in");
+    h.settle();
+    assert!(h.command_state(PASTE, KeyMapProfile::Host).enabled);
+
+    // Running job disables CUT and PASTE while leaving COPY available for Formula.
+    h.platform
+        .set_clipboard(
+            h.main,
+            ClipboardSnapshot::new(vec![MIME_TEXT_PLAIN.to_owned()], b"9".to_vec()),
+        )
+        .expect("reseed text/plain");
+    let order = h.shell.port().layer().backend().received();
+    let versions = h.shell.app().pad.versions();
+    let line = format!(
+        "value\t{}\t{}\t{}\t11\n",
+        versions.source.get(),
+        versions.context.get(),
+        versions.settings.get()
+    );
+    h.shell.port_mut().layer_mut().controllable().plan(
+        order,
+        Plan::new()
+            .request(RequestReport::new(
+                OutcomeKind::Value,
+                ErrorClass::NoError,
+                Some(line.into_bytes()),
+                EchoedVersions::new(
+                    versions.source.get(),
+                    versions.context.get(),
+                    versions.settings.get(),
+                ),
+            ))
+            .gate(Gate::Between(0), Release::Manual),
+    );
+    let t = h.platform.advance_ns(10_000_000);
+    let stamp = h.current_stamp();
+    h.platform.inject(PlatformEvent::Key {
+        surface: h.main,
+        stamp,
+        event: KeyEvent {
+            usage: HidUsage::new(0x07, 0x28),
+            meaning: KeyMeaning::Named(NamedKey::EXECUTE),
+            mods: ModSet::EMPTY,
+            action: KeyAction::Press,
+            time: t,
+            synthetic: false,
+        },
+    });
+    h.step_once();
+    h.step_once();
+    assert!(h.shell.app().has_running_job());
+    assert!(h.command_state(COPY, KeyMapProfile::Host).enabled);
+    assert!(!h.command_state(CUT, KeyMapProfile::Host).enabled);
+    assert!(!h.command_state(PASTE, KeyMapProfile::Host).enabled);
+}
+
+#[test]
+fn clipboard_oversize_copy_rejected_without_truncation() {
+    let mut h = CalcHarness::new();
+    h.platform
+        .set_clipboard(
+            h.main,
+            ClipboardSnapshot::new(vec![MIME_TEXT_PLAIN.to_owned()], b"keep".to_vec()),
+        )
+        .expect("seed prior clipboard");
+    h.settle();
+
+    // Oversize TextInput (> MAX_CLIPBOARD_BYTES) rejects Copy and Cut without truncation or mutation.
+    let pal = h.open_palette();
+    let oversize = "a".repeat(MAX_CLIPBOARD_BYTES + 1);
+    h.shell
+        .app_mut()
+        .active_palette
+        .as_mut()
+        .unwrap()
+        .query
+        .set_text(&oversize);
+    h.press_char(pal, 'c', 0x01);
+    assert_eq!(
+        h.shell.app().last_copy_error(),
+        Some(CopyError::TooLarge {
+            bytes: MAX_CLIPBOARD_BYTES + 1,
+            limit: MAX_CLIPBOARD_BYTES,
+        })
+    );
+    h.press_char(pal, 'x', 0x01);
+    assert_eq!(
+        h.shell.app().last_copy_error(),
+        Some(CopyError::TooLarge {
+            bytes: MAX_CLIPBOARD_BYTES + 1,
+            limit: MAX_CLIPBOARD_BYTES,
+        })
+    );
+    assert_eq!(
+        h.shell.app().active_palette().unwrap().query().len(),
+        MAX_CLIPBOARD_BYTES + 1,
+        "oversize Cut must leave source TextInput intact"
+    );
+    h.close_palette();
+
+    // Existing clipboard content remains intact after rejected oversize copy/cut.
+    assert_eq!(
+        h.platform
+            .get_clipboard(h.main, MIME_TEXT_PLAIN)
+            .expect("get prior")
+            .expect("prior snapshot present")
+            .bytes,
+        b"keep"
+    );
+
+    // Oversize ResultView value (> MAX_CLIPBOARD_BYTES; within MAX_DISPLAY_BYTES)
+    // rejects Copy with CopyError::TooLarge without truncating or overwriting prior clipboard.
+    let huge_digits = "9".repeat(MAX_CLIPBOARD_BYTES + 1);
+    let _huge_job = h.submit_and_deliver_value("1+1", &huge_digits);
+    h.press_char(h.main, 'c', 0x01);
+    assert_eq!(
+        h.shell.app().last_copy_error(),
+        Some(CopyError::TooLarge {
+            bytes: MAX_CLIPBOARD_BYTES + 1,
+            limit: MAX_CLIPBOARD_BYTES,
+        })
+    );
+    assert_eq!(
+        h.platform
+            .get_clipboard(h.main, MIME_TEXT_PLAIN)
+            .expect("get prior after oversize result")
+            .expect("prior snapshot intact")
+            .bytes,
+        b"keep"
+    );
+    h.shell.app_mut().pad.clear().unwrap();
+
+    // Platform Exhausted rejection during Formula Cut also preserves source and existing clipboard.
+    h.type_text(h.main, "8+9");
+    h.platform.fail_next_set = Some(PlatformError::Exhausted);
+    h.press_char(h.main, 'x', 0x01);
+    assert_eq!(
+        h.shell.app().last_copy_error(),
+        Some(CopyError::Platform(PlatformError::Exhausted))
+    );
+    assert_eq!(h.shell.app().input().value(), "8+9");
+    assert_eq!(
+        h.platform
+            .get_clipboard(h.main, MIME_TEXT_PLAIN)
+            .expect("get prior")
+            .expect("prior snapshot intact")
+            .bytes,
+        b"keep"
+    );
+}
+
+#[test]
+fn clipboard_same_round_trailing_keys_abort_stale_cut_and_paste() {
+    let mut h = CalcHarness::new();
+    h.platform
+        .set_clipboard(
+            h.main,
+            ClipboardSnapshot::new(vec![MIME_TEXT_PLAIN.to_owned()], b"42".to_vec()),
+        )
+        .expect("seed clipboard");
+    h.settle();
+
+    // 1. Formula [Ctrl+X, Left] with active selection "+3" on "12+3" in ONE batch:
+    //    Left collapses selection before deferred commit -> must abort as CopyError::Stale
+    //    and NOT wipe the whole line via clear_at.
+    h.type_text(h.main, "12+3");
+    h.shell.app_mut().pad.move_to_end();
+    h.shell.app_mut().pad.extend_left();
+    h.shell.app_mut().pad.extend_left();
+    h.inject_char(h.main, 'x', 0x01);
+    h.inject_named(h.main, NamedKey::LEFT, 0);
+    h.settle();
+    assert_eq!(h.shell.app().last_copy_error(), Some(CopyError::Stale));
+    assert_eq!(h.shell.app().input().value(), "12+3");
+    assert_eq!(
+        h.platform
+            .get_clipboard(h.main, MIME_TEXT_PLAIN)
+            .expect("get prior")
+            .expect("prior snapshot intact")
+            .bytes,
+        b"42"
+    );
+
+    // 2. Formula [Ctrl+X, 'a'] in ONE batch -> must abort as CopyError::Stale without deleting.
+    h.shell.app_mut().pad.move_to_end();
+    h.inject_char(h.main, 'x', 0x01);
+    h.inject_char(h.main, 'a', 0);
+    h.settle();
+    assert_eq!(h.shell.app().last_copy_error(), Some(CopyError::Stale));
+    assert_eq!(h.shell.app().input().value(), "12+3\u{25a1}a");
+
+    // 3. Formula [Ctrl+V, '5'] in ONE batch -> must abort as PasteError::Stale rather than
+    //    inserting '5' first and pasting "42" out of order after it.
+    h.shell.app_mut().pad.clear().unwrap();
+    h.settle();
+    h.inject_char(h.main, 'v', 0x01);
+    h.inject_char(h.main, '5', 0);
+    h.settle();
+    assert_eq!(h.shell.app().last_paste_error(), Some(PasteError::Stale));
+    assert_eq!(h.shell.app().input().value(), "5");
+
+    // 4. CommandPalette TextInput [Ctrl+X, 'z'] and [Ctrl+V, 'q'] in ONE batch each abort cleanly.
+    let pal = h.open_palette();
+    h.type_text(pal, "abc");
+    h.inject_char(pal, 'x', 0x01);
+    h.inject_char(pal, 'z', 0);
+    h.settle();
+    assert_eq!(h.shell.app().last_copy_error(), Some(CopyError::Stale));
+    assert_eq!(
+        h.shell.app().active_palette().unwrap().query().text(),
+        "abcz"
+    );
+
+    h.inject_char(pal, 'v', 0x01);
+    h.inject_char(pal, 'q', 0);
+    h.settle();
+    assert_eq!(h.shell.app().last_paste_error(), Some(PasteError::Stale));
+    assert_eq!(
+        h.shell.app().active_palette().unwrap().query().text(),
+        "abczq"
+    );
+    h.close_palette();
+}

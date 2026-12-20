@@ -5,11 +5,11 @@
 use kosmo_platform::accesskit::{self, Role};
 use kosmo_types::{Fx, MonoTime, Point, Rect, Size};
 use kosmo_ui::{
-    App, ColorToken, Command, Context, Control, DELETE_BACKWARD, DrawContext, Font, FontSize,
-    Frame, GraphemeSegmenter, Handling, INSERT_TEXT, IcuGraphemeSegmenter, Kind, MONO, MOVE_LEFT,
-    MOVE_RIGHT, Node, Paragraph, Phase, REDO, SANS, SizeToken, Space, Text, TextBuffer, TextError,
-    TextModel, TextRunA11y, TextSelection, TextShaper, TextStyle, TimerLabel, Tokens, UNDO,
-    UndoOutcome, filter_single_line,
+    App, COPY, CUT, ColorToken, Command, Context, Control, DELETE_BACKWARD, DrawContext, Font,
+    FontSize, Frame, GraphemeSegmenter, Handling, INSERT_TEXT, IcuGraphemeSegmenter, Kind, MONO,
+    MOVE_LEFT, MOVE_RIGHT, Node, PASTE, Paragraph, Phase, REDO, SANS, SizeToken, Space, Text,
+    TextBuffer, TextError, TextModel, TextRunA11y, TextSelection, TextShaper, TextStyle,
+    TimerLabel, Tokens, UNDO, UndoOutcome, filter_single_line,
 };
 
 use crate::State;
@@ -34,6 +34,12 @@ pub enum TextEdit {
     Undo,
     /// Redoes the most recently undone local edit group.
     Redo,
+    /// Requests copying the active selection (or full text) to the clipboard.
+    Copy,
+    /// Requests cutting the active selection (or full text) to the clipboard.
+    Cut,
+    /// Requests pasting negotiated `text/plain` clipboard content at the caret/selection.
+    Paste,
 }
 
 impl TextEdit {
@@ -46,12 +52,19 @@ impl TextEdit {
             MOVE_RIGHT => Some(TextEdit::MoveRight),
             UNDO => Some(TextEdit::Undo),
             REDO => Some(TextEdit::Redo),
+            COPY => Some(TextEdit::Copy),
+            CUT => Some(TextEdit::Cut),
+            PASTE => Some(TextEdit::Paste),
             _ => None,
         }
     }
 
     /// Applies this edit to any [`TextModel`] generic over [`TextBuffer`] and
     /// [`GraphemeSegmenter`], returning whether the model state changed.
+    ///
+    /// Clipboard variants (`Copy`, `Cut`, `Paste`) require platform clipboard
+    /// mediation and return `false` here; callers handle them via the clipboard
+    /// helpers in `kosmo_ui`.
     pub fn apply<B: TextBuffer, G: GraphemeSegmenter>(
         self,
         model: &mut TextModel<B, G>,
@@ -76,6 +89,7 @@ impl TextEdit {
             }
             TextEdit::Undo => model.undo() == UndoOutcome::Applied,
             TextEdit::Redo => model.redo() == UndoOutcome::Applied,
+            TextEdit::Copy | TextEdit::Cut | TextEdit::Paste => false,
         }
     }
 }
