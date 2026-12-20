@@ -141,7 +141,7 @@ its exact wire layout for v1 peers.
 | --- | --- | --- | --- | --- |
 | `Session` | `Hello` | Client -> Server | Call | `queued_before = 0`, `major: u16`, `session_version: u32` |
 | `Session` | `Welcome` | Server -> Client | Reply | `epoch: u64`, `formats: u32`, `output_width: u32`, `output_height: u32`, `session_version: u32`, `interfaces` segment |
-| `Session` | `Reply` | Server -> Client | Reply | `status: u16` (`0` or Class A `1..=6`), `detail: u32` |
+| `Session` | `Reply` | Server -> Client | Reply | `status: u16` (`0` or Class A `1..=6`), `detail: u32` (`assigned_output_id` on `Ok` for `ShellManager.AddLogicalOutput`, `0` otherwise on `Ok`) |
 | `Session` | `Bind` | Client -> Server | Call | `queued_before: u64`, `interface: u16`, `version: u32`, `new_id: u32` |
 | `Session` | `CreateBuffer` | Client -> Server | Call | `queued_before: u64`, `new_id: u32`, `version: u32`, `width: u32`, `height: u32`, `stride: u32`, `format: u16`, 1 attached memory object |
 | `Session` | `CreateSurface` | Client -> Server | Call | `queued_before: u64`, `new_id: u32`, `version: u32` |
@@ -377,7 +377,7 @@ session):
 | `1` | `VersionMismatch` | A | `Hello` major version differs from server (`detail = server_major`), closes connection |
 | `2` | `Unsupported` | A | Unoffered/reserved interface (`7..=11`, `17`, unassigned) or requested `version` above `Welcome` (`detail = interface`) |
 | `3` | `PermissionDenied` | A | Interface, `CreateAppView`/`CreateDialog`, disallowed `SetPlacement`/`SetLayer` layer, or shell-only call disallowed for session role (`detail = interface`) |
-| `4` | `QuotaExceeded` | A | Session quota exceeded (`detail`: `1` surfaces, `2` views, `3` buffers, `4` buffer bytes) |
+| `4` | `QuotaExceeded` | A | Session quota or capacity limit exceeded (`detail`: `1` surfaces, `2` views, `3` buffers, `4` buffer bytes, `14` `InterfaceId::Output` logical output capacity `MAX_OUTPUTS = 4`) |
 | `5` | `InvalidArgument` | A | Invalid `BufferDesc`, disallowed format, bad memory object, zero-area popup/placement rect, `CreateDialog` `version < 2`, or unbindable interface |
 | `6` | `OutOfMemory` | A | Server could not allocate internal state for the call |
 | `64` | `Truncated` | B | Frame shorter than header, stated length, or expected arguments/segments for object's pinned version |

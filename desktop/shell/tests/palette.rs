@@ -9,7 +9,7 @@
     reason = "integration test helpers construct known valid shell states"
 )]
 
-use kosmo_client::{ShellExtensionEvent, ShellViewRole};
+use kosmo_client::{ClientEvent, ObjectId, OutputTransform, ShellExtensionEvent, ShellViewRole};
 use kosmo_sdk::kosmo_types::{Epoch, FocusGen};
 use kosmo_sdk::kosmo_ui::{
     Appearance, CYCLE_FONT_TIER, Catalog, CommandId, CommandState, ContrastMode, EffectiveGen,
@@ -18,7 +18,8 @@ use kosmo_sdk::kosmo_ui::{
     SCROLL_PAGE_UP, SCROLL_UP, SurfaceId, TOGGLE_HIGH_CONTRAST, shortcut_for_profile,
 };
 use kosmo_shell::{
-    OPEN_ABOUT_DIALOG, STOP_ACTIVE_APP, SWITCH_APP, SWITCH_APP_CALC, SWITCH_APP_NOTES, ShellState,
+    ADD_LOGICAL_OUTPUT, MAX_LOGICAL_OUTPUTS, OPEN_ABOUT_DIALOG, REMOVE_LOGICAL_OUTPUT,
+    STOP_ACTIVE_APP, SWITCH_APP, SWITCH_APP_CALC, SWITCH_APP_NOTES, ShellState,
 };
 
 fn collect_menu_actions(model: &MenuModel) -> Vec<CommandState> {
@@ -50,11 +51,13 @@ fn assert_shell_palette_consistent(shell: &ShellState, profile: KeyMapProfile) {
         assert_eq!(st.shortcut, shortcut_for_profile(st.id, profile, &[]));
     }
 
-    // Menu never includes appearance commands and agrees with palette on all
-    // shared commands.
+    // Menu never includes appearance or logical-output commands and agrees with
+    // palette on all shared commands.
     for action in collect_menu_actions(&menu) {
         assert_ne!(action.id, TOGGLE_HIGH_CONTRAST);
         assert_ne!(action.id, CYCLE_FONT_TIER);
+        assert_ne!(action.id, ADD_LOGICAL_OUTPUT);
+        assert_ne!(action.id, REMOVE_LOGICAL_OUTPUT);
         if let Some(pal) = palette.commands().iter().find(|c| c.id == action.id) {
             assert_eq!(pal, &action, "shell palette/menu drift for {}", action.id);
         }
@@ -82,6 +85,8 @@ fn shell_palette_matches_command_states_and_menu_across_lifecycle_and_profiles()
         assert!(ids.contains(&OPEN_ABOUT_DIALOG));
         assert!(ids.contains(&TOGGLE_HIGH_CONTRAST));
         assert!(ids.contains(&CYCLE_FONT_TIER));
+        assert!(ids.contains(&ADD_LOGICAL_OUTPUT));
+        assert!(ids.contains(&REMOVE_LOGICAL_OUTPUT));
     }
 
     // Register Calculator launch (Starting, no view yet): SwitchAppCalc appears
@@ -97,6 +102,8 @@ fn shell_palette_matches_command_states_and_menu_across_lifecycle_and_profiles()
             OPEN_ABOUT_DIALOG,
             TOGGLE_HIGH_CONTRAST,
             CYCLE_FONT_TIER,
+            ADD_LOGICAL_OUTPUT,
+            REMOVE_LOGICAL_OUTPUT,
         ];
         expected.sort();
         assert_eq!(ids, expected);
@@ -184,6 +191,122 @@ fn shell_palette_matches_command_states_and_menu_across_lifecycle_and_profiles()
             find(CYCLE_FONT_TIER),
             CommandState::new(CYCLE_FONT_TIER, expected_font_label.as_str()).enabled(true)
         );
+        assert_eq!(
+            find(ADD_LOGICAL_OUTPUT),
+            CommandState::new(ADD_LOGICAL_OUTPUT, "Add Logical Output").enabled(true)
+        );
+        assert_eq!(
+            find(REMOVE_LOGICAL_OUTPUT),
+            CommandState::new(REMOVE_LOGICAL_OUTPUT, "Remove Logical Output").enabled(false)
+        );
+    }
+
+    // Exercise logical output command enablement across 1..=MAX_LOGICAL_OUTPUTS (4)
+    // and both Host & Device KeyMapProfiles.
+    let out_obj = ObjectId::new(10).unwrap();
+    let surface = SurfaceId::new(1);
+    let eff_gen = EffectiveGen::new(Epoch::new(1), FocusGen::new(1), RegionGen::new(0));
+
+    // At 1 output: Remove Logical Output is disabled and refuses execution.
+    for profile in [KeyMapProfile::Host, KeyMapProfile::Device] {
+        let mut open = OpenPalette::open(
+            shell.palette_model(profile),
+            MenuTarget::new(surface, None, eff_gen),
+        );
+        open.set_query("rem");
+        assert_eq!(open.matches().len(), 1);
+        assert_eq!(open.matches()[0].state.id, REMOVE_LOGICAL_OUTPUT);
+        assert!(!open.matches()[0].state.enabled);
+        assert_eq!(
+            open.execute_selected(surface, eff_gen),
+            Err(MenuExecError::Disabled(REMOVE_LOGICAL_OUTPUT))
+        );
+    }
+
+    // Add outputs 1, 2, 3 up to MAX_LOGICAL_OUTPUTS=4.
+    for out_id in 1..=(MAX_LOGICAL_OUTPUTS as u32 - 1) {
+        let (nx, ny, nw, nh) = shell.next_logical_output_geometry();
+        assert_eq!((nx, ny, nw, nh), (out_id * 320, 0, 320, 240));
+        assert!(!shell.apply_output_event(&ClientEvent::OutputGeometry {
+            output: out_obj,
+            output_id: out_id,
+            x: nx,
+            y: ny,
+            logical_width: nw,
+            logical_height: nh,
+            transform: OutputTransform::Normal,
+            scale_num: 1,
+            scale_den: 1,
+        }));
+        assert!(shell.apply_output_event(&ClientEvent::OutputDone {
+            output: out_obj,
+            output_id: out_id,
+        }));
+        assert_eq!(shell.highest_removable_output_id(), Some(out_id));
+        let expect_add_enabled = shell.output_count() < MAX_LOGICAL_OUTPUTS;
+        for profile in [KeyMapProfile::Host, KeyMapProfile::Device] {
+            assert_shell_palette_consistent(&shell, profile);
+            let model = shell.palette_model(profile);
+            let add_st = model
+                .commands()
+                .iter()
+                .find(|c| c.id == ADD_LOGICAL_OUTPUT)
+                .unwrap();
+            let rem_st = model
+                .commands()
+                .iter()
+                .find(|c| c.id == REMOVE_LOGICAL_OUTPUT)
+                .unwrap();
+            assert_eq!(add_st.enabled, expect_add_enabled);
+            assert!(rem_st.enabled);
+        }
+    }
+
+    // At 4 outputs: Add Logical Output is disabled and refuses execution with MenuExecError::Disabled.
+    for profile in [KeyMapProfile::Host, KeyMapProfile::Device] {
+        let mut open = OpenPalette::open(
+            shell.palette_model(profile),
+            MenuTarget::new(surface, None, eff_gen),
+        );
+        open.set_query("add");
+        assert_eq!(open.matches().len(), 1);
+        assert_eq!(open.matches()[0].state.id, ADD_LOGICAL_OUTPUT);
+        assert!(!open.matches()[0].state.enabled);
+        assert_eq!(
+            open.execute_selected(surface, eff_gen),
+            Err(MenuExecError::Disabled(ADD_LOGICAL_OUTPUT))
+        );
+    }
+
+    // Removing output 3 re-enables Add Logical Output and updates highest_removable_output_id -> 2.
+    assert!(!shell.apply_output_event(&ClientEvent::OutputRemoved {
+        output: out_obj,
+        output_id: 3,
+    }));
+    assert!(shell.apply_output_event(&ClientEvent::OutputDone {
+        output: out_obj,
+        output_id: 3,
+    }));
+    assert_eq!(shell.output_count(), 3);
+    assert_eq!(shell.highest_removable_output_id(), Some(2));
+    for profile in [KeyMapProfile::Host, KeyMapProfile::Device] {
+        let model = shell.palette_model(profile);
+        assert!(
+            model
+                .commands()
+                .iter()
+                .find(|c| c.id == ADD_LOGICAL_OUTPUT)
+                .unwrap()
+                .enabled
+        );
+        assert!(
+            model
+                .commands()
+                .iter()
+                .find(|c| c.id == REMOVE_LOGICAL_OUTPUT)
+                .unwrap()
+                .enabled
+        );
     }
 }
 
@@ -202,6 +325,8 @@ fn shell_palette_excludes_placeholders_unspawned_targets_and_refuses_disabled_st
         OPEN_ABOUT_DIALOG,
         TOGGLE_HIGH_CONTRAST,
         CYCLE_FONT_TIER,
+        ADD_LOGICAL_OUTPUT,
+        REMOVE_LOGICAL_OUTPUT,
     ];
     expected.sort();
     assert_eq!(ids, expected);

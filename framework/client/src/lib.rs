@@ -17,8 +17,9 @@ pub use channel::{ChannelMemory, ChannelServerEnd, ChannelServerMemory, ChannelT
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use host::{HostClientMemory, HostClientTransport, host_backoff_wait};
 pub use kosmo_proto::{
-    DamageRectList, InterfaceId, ObjectId, RawDamageRect, SHELL_MANAGER_VERSION, ShellLayer,
-    ShellStopOutcome, ShellStopScope, ShellSurfaceRole, ShellViewRole, ViolationReason,
+    CallError, DamageRectList, InterfaceId, ObjectId, OutputTransform, RawDamageRect, ReplyStatus,
+    SHELL_MANAGER_VERSION, ShellLayer, ShellStopOutcome, ShellStopScope, ShellSurfaceRole,
+    ShellViewRole, ViolationReason,
 };
 pub use reconnect::{
     DEFAULT_HANDSHAKE_TIMEOUT_NS, DEFAULT_INITIAL_BACKOFF_NS, DEFAULT_MAX_ATTEMPTS,

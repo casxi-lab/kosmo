@@ -186,13 +186,29 @@ The state machine enforces four rules:
    the pending damage (`has_pending_damage`) for the next latch without
    building a multi-frame backlog.
 
+## Output transform and scale projection
+
+[`display/compositor/src/transform.rs`](../../../display/compositor/src/transform.rs)
+adds pure-integer, zero-float output rotation and rational scaling without
+depending on `kosmo-proto`:
+
+- `OutputTransform` (`Normal`, `Rotate90`, `Rotate180`, `Rotate270`, clockwise)
+  and `OutputScale` (`num > 0`, `den > 0`, `IDENTITY = 1/1`).
+- `physical_dimensions(lw, lh, transform, scale)` computes upright scaled
+  dimensions `sw = ceil(lw * num / den)`, `sh = ceil(lh * num / den)` and swaps
+  axes on `Rotate90`/`Rotate270`.
+- `transform_and_scale_framebuffer(src, transform, scale, dst)` projects a
+  pre-transform logical `FrameBuffer` into physical scan-out pixels using
+  nearest-neighbor rational inverse mapping `lx = min(sx * den / num, lw - 1)`,
+  `ly = min(sy * den / num, lh - 1)` followed by exact clockwise rotation, with
+  a zero-overhead identity fast path on `Normal` + `1/1`.
+
 ## Pixel goldens
 
-The thirteen pixel goldens of `kosmo-compositor` live in
-`display/compositor/tests/golden/`, each rendered on a 64 by 48 pixel
-surface:
+The twenty-one pixel goldens of `kosmo-compositor` live in
+`display/compositor/tests/golden/`:
 
-- Scene goldens (8): `compose-opaque-single` (single opaque view over
+- Scene goldens (8, 64 by 48 pixels): `compose-opaque-single` (single opaque view over
   background clear), `compose-stacked-alpha` (stacked `Application` and
   `Shell` views with premultiplied translucent blending),
   `compose-clip-and-unaligned` (smaller buffer exposing opaque-black
@@ -208,7 +224,7 @@ surface:
   application, translucent dialog, translucent popup and translucent shell
   overlay verifying exact integer source-over and partial-damage
   equivalence).
-- Format conversion goldens (5): `format-rgba8-premul` (code `1`),
+- Format conversion goldens (5, 64 by 48 pixels): `format-rgba8-premul` (code `1`),
   `format-xrgb8888` (code `2`), `format-rgb565` (code `3`) and
   `format-argb8888-premul` (code `4`), all rendered from the same
   gradient, highlight and translucent-overlay scene through
@@ -216,6 +232,13 @@ surface:
   `convert-rgba8-opaque-roundtrip` (translucent `Rgba8Premul` frame
   round-tripped through `Argb8888Premul`, `Xrgb8888` and `Rgb565` back to
   `Rgba8Premul`).
+- Output transform and scale matrix goldens (8): `output-matrix-64x48-normal-1x`,
+  `output-matrix-64x48-rot90-1x`, `output-matrix-64x48-rot180-1x`,
+  `output-matrix-64x48-rot270-1x`, `output-matrix-80x48-normal-150pct`,
+  `output-matrix-80x48-rot90-150pct`, `output-matrix-48x32-rot180-2x`, and
+  `output-matrix-96x64-rot270-2x`, covering four non-square resolutions, all
+  four clockwise rotations, and three rational scale factors (`1/1`, `3/2`,
+  `2/1`) with an asymmetric top trusted strip and colored corner markers.
 
 Each golden file `<name>.px` holds the 16-byte little-endian `[width,
 height, stride, format_code]` header followed by the raw buffer bytes,
@@ -230,11 +253,11 @@ cargo xtask golden --verify
 ## Limits
 
 - `kosmo-server` drives `OutputFrameState` (`latch_with_options`,
-  `ComposeOptions`, and `step_slice`) and `PrivateCopies` in its event loop,
-  followed by tier A [trusted presentation](trusted-presentation.md) inside
-  each output's reserved rectangle.
-- Output rotation during compositing and hardware cursor planes remain
-  `planned`.
+  `ComposeOptions`, and `step_slice`), `PrivateCopies`, and
+  `transform_and_scale_framebuffer` in its event loop, followed by tier A
+  [trusted presentation](trusted-presentation.md) inside each output's
+  pre-transform reserved rectangle before physical scan-out projection.
+- Hardware cursor planes remain `planned`.
 - Compositing runs on a single thread on the CPU without SIMD tiling.
 
 ## Requirements

@@ -86,8 +86,9 @@ order and stops at the first one that fails:
    relations of the headless backend (`tests/call_relations.rs`), of the
    calculator (`tests/call_relations.rs`, `tests/display_call_relations.rs`,
    and `tests/reconnect_call_relations.rs`), and of the desktop shell and
-   interactive controls (`tests/desktop_call_relations.rs` and
-   `tests/menus_dialogs_call_relations.rs` of `kosmo`), as
+   interactive controls (`tests/desktop_call_relations.rs`,
+   `tests/menus_dialogs_call_relations.rs`, `tests/palette_call_relations.rs`,
+   and `tests/logical_outputs_call_relations.rs` of `kosmo`), as
    [call probes](#call-probes) describes;
 5. `docs`: relative links and anchors in the Markdown files;
 6. `commits`: the header of every commit message in `<base>..HEAD` keeps to
@@ -1502,7 +1503,7 @@ build turns them on. kosmo uses no coverage tools, neither
   the accessibility tree, and test call relations across both the headless
   and display server paths. The one of the graphical shell `kosmo-shell`
   turns on `kosmo-sdk/call-probes` (adding zero internal dependency edges)
-  and compiles the 10 probes of the shell's own public entries. The one of
+  and compiles the 11 probes of the shell's own entries. The one of
   the `kosmo` binary crate, which has no probes of its own, forwards
   `kosmo-sdk/call-probes`, `kosmo-shell/call-probes`, and
   `kosmo-calc/call-probes`, and its `test-hooks` forwards
@@ -1537,7 +1538,8 @@ build turns them on. kosmo uses no coverage tools, neither
   `tests/call_relations.rs`, `tests/display_call_relations.rs`, and
   `tests/reconnect_call_relations.rs` of `kosmo-calc`, and
   `tests/desktop_call_relations.rs`, `tests/menus_dialogs_call_relations.rs`,
-  and `tests/palette_call_relations.rs` of `kosmo` do with
+  `tests/palette_call_relations.rs`, and
+  `tests/logical_outputs_call_relations.rs` of `kosmo` do with
   `#![cfg(all(feature = "test-hooks", feature = "call-probes"))]`; review
   checks this, the check does not.
 - Where probes go, by layer of the [source
@@ -1556,7 +1558,8 @@ build turns them on. kosmo uses no coverage tools, neither
     probe in the crate that calls a pure-core entry, named after that
     entry, counts it;
   - in `desktop/`, `kosmo-shell` in layer S0 records probes at its public
-    entries through `kosmo-sdk`'s `call-probes` re-export of
+    entries plus its internal output-command dispatch entry through
+    `kosmo-sdk`'s `call-probes` re-export of
     `kosmo-testkit`, whereas application crates in layer S1 and the `kosmo`
     program crate call probed entries and have none of their own;
   - the server crates of `display/` keep their probes inside `display/`
@@ -1570,7 +1573,7 @@ build turns them on. kosmo uses no coverage tools, neither
 
   The directions of the layout step reject a dependency of a pure-core
   crate on `kosmo-testkit` and of `display/` on `framework/`. So far the
-  53 probes are these, each named after its crate and entry:
+  60 probes are these, each named after its crate and entry:
 
   | Probe | Entry |
   | --- | --- |
@@ -1605,13 +1608,19 @@ build turns them on. kosmo uses no coverage tools, neither
   | `kosmo-testkit::run` | `Script::run`, the entry of the script runner |
   | `kosmo-client::call` | `HostClientTransport::call`, the client-side Unix-socket RPC call |
   | `kosmo-client::reconnect` | `ReconnectLoop::reconnect_from` (via internal `reconnect`), reconnecting a display client session on a strictly newer epoch |
+  | `kosmo-client::add_logical_output` | `ClientSession::add_logical_output`, issuing `ShellManager.AddLogicalOutput` over a v2 shell session |
+  | `kosmo-client::remove_logical_output` | `ClientSession::remove_logical_output`, issuing `ShellManager.RemoveLogicalOutput` over a v2 shell session |
   | `kosmo-backend-display::present` | `DisplayBackend::present`, presenting a damaged surface buffer to the display server |
   | `kosmo-backend-display::reconnect` | `DisplayBackend::reconnect`, reconnecting the display backend and emitting `SurfaceLost` for rebuild |
+  | `kosmo-backend-display::subscribe_output_updates` | `DisplayBackend::subscribe_output_updates`, subscribing to `InterfaceId::Output` updates for `PlatformEvent::CapsChanged` |
   | `kosmo-compositor::step_slice` | `OutputFrameState::step_slice`, advancing a budgeted compositing slice |
   | `kosmo-scene::step` | `ViewTree::step` (probed at `ServerCore` call sites for view registration and placement) |
   | `kosmo-focus::step` | `Focus::step` (probed at `ServerCore` call sites for view registration, focus decisions, and key delivery) |
   | `kosmo-surface::step` | `Surfaces::step` (probed at `ServerCore` call sites for buffer creation, surface creation, and commits) |
+  | `kosmo-clipboard::step` | `Clipboard::step` (probed at `ServerCore::step_clipboard` call sites for clipboard mediation) |
   | `kosmo-server::open_session` | `ServerCore::open_session`, opening an authenticated client session |
+  | `kosmo-server::add_logical_output` | `ServerCore::handle_add_logical_output`, registering a new logical output via `ShellManager.AddLogicalOutput` |
+  | `kosmo-server::remove_logical_output` | `ServerCore::handle_remove_logical_output`, removing a logical output and migrating views via `ShellManager.RemoveLogicalOutput` |
   | `kosmo-server::keymap_lookup` | `Keymap::lookup`, translating a physical HID usage and modifiers into a key entry |
   | `kosmo-server::tick_timers` | `InputPipeline::tick_timers`, advancing server-clock repeat and long-press timers |
   | `kosmo-server-headless::run_until_idle` | `ServerRunner::run_until_idle`, draining the 4-priority server event loop to quiescence |
@@ -1627,6 +1636,7 @@ build turns them on. kosmo uses no coverage tools, neither
   | `kosmo-shell::set_placement` | `ShellClient::set_placement`, sending `ShellSurface.SetPlacement` to the server |
   | `kosmo-shell::handle_action` | `ShellState::handle_action`, advancing the non-trusted switch/stop entry menu state machine |
   | `kosmo-shell::report_liveness` | `ShellState::report_liveness`, updating an application's liveness state between `Running` and `Unresponsive` |
+  | `kosmo-shell::execute_output_command` | `ShellClient::execute_output_command`, executing the Shell command palette `Add Logical Output` or `Remove Logical Output` action |
 - No probe code in ordinary builds: without the feature, the compiler
   removes a probe before it resolves the macro's path, and the crate does
   not depend on `kosmo-testkit`, so ordinary builds and ordinary tests

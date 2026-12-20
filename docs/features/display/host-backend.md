@@ -120,12 +120,18 @@ trait:
     held across focus loss.
   - `NestedDisplayDevice`, `NestedInputDevice`, and `NestedServerHost`: implement
     `DisplayDevice`, `InputDevice`, and `ServerHost` on top of any `HostWindow`.
-    Canonical `PixelDigest` values are computed before converting scan-out
-    buffers (`Xrgb8888`, `Rgba8Premul`, `Rgb565`, `Argb8888Premul`) to
-    `Xrgb8888` for window presentation; `PanelPower::Off` presents an opaque
-    black frame while preserving committed scan-out state; commit completion and
-    vblank events follow the backend's monotonic clock (`refresh_mhz`) rather
-    than host display vsync.
+    `NestedDisplayDevice::{add_output, remove_output}` dynamically open and
+    close distinct `HostWindow` handles up to `MAX_OUTPUTS = 4` (preserving the
+    unchanged `DisplayDevice` and `HostWindow` traits) and emit
+    `DisplayEvent::EpochChanged` so `ServerLoop` reconciles added, removed, and
+    1-for-1 swapped device outputs while `drain_window_events` drains
+    `HostEvent::{FocusGained, FocusLost, CloseRequested}` cleanly without
+    corrupting sibling windows. Canonical `PixelDigest` values are computed
+    before converting scan-out buffers (`Xrgb8888`, `Rgba8Premul`, `Rgb565`,
+    `Argb8888Premul`) to `Xrgb8888` for window presentation; `PanelPower::Off`
+    presents an opaque black frame while preserving committed scan-out state;
+    commit completion and vblank events follow the backend's monotonic clock
+    (`refresh_mhz`) rather than host display vsync.
   - `StandInWindow`: a deterministic in-process `HostWindow` double that lets
     [`display/server-host/tests/d2_nested_conformance.rs`](../../../display/server-host/tests/d2_nested_conformance.rs)
     run the full 10-check (20-case) server port conformance suite and device
@@ -220,8 +226,9 @@ single-threaded while satisfying OS main-thread windowing rules:
 - **No native Wayland:** Linux support is X11 (or XWayland) only in this release.
 - **No pointer or touch input:** cursor motion, mouse buttons, scroll wheels,
   pinch gestures, and touch events are silently dropped.
-- **No multi-output host UI:** the binary opens a single simulated output window
-  configured from CLI flags.
+- **Single-window CLI launcher:** the runnable binary opens a single simulated
+  output window from CLI flags, while dynamic multi-window output management is
+  exercised in `NestedDisplayDevice<StandInWindow>` tests.
 - **No HiDPI logical scaling:** windows are sized directly in physical pixels
   (`width * scale` by `height * scale`) with `resizable = false` and integer
   nearest-neighbor scaling; OS display scale factors do not rescale kosmo
@@ -240,8 +247,11 @@ Tests live in `display/server-host/src/` (unit tests for `window`, `normalize`,
    (20 positive and negative cases), timer-driven vblank/completion/release
    ordering, pre-conversion `PixelDigest` across all four pixel formats, panel
    power off/on presentation, `FocusLost` synthetic release via `ServerLoop`,
-   `CloseRequested` teardown, and `WindowSpec` validation run deterministically
-   against `StandInWindow` with zero OS windows opened. Tests:
+   `CloseRequested` teardown, `WindowSpec` validation, and dynamic multi-window
+   `NestedDisplayDevice<StandInWindow>::{add_output, remove_output}` isolation,
+   cap enforcement, 1-for-1 primary replacement, and `EpochChanged`
+   reconciliation run deterministically against `StandInWindow` with zero OS
+   windows opened. Tests:
    [`display/server-host/tests/d2_nested_conformance.rs`](../../../display/server-host/tests/d2_nested_conformance.rs).
 2. **Linux Xvfb presentation smoke test:** opens a real X11 preview window under
    `Xvfb`, allocates and writes a non-black `Xrgb8888` scan-out, commits one

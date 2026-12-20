@@ -293,6 +293,24 @@ server's `Layer::Trusted` strip) and gated on `ShellManager` v2 (returning
   unobstructed `Layer::Trusted` strips, and all 10 new framework/controls
   probes alongside all 10 `kosmo-shell::*` probes.
 
+- **Logical output management via Shell Command Palette:** `ShellClient`
+  automatically binds `InterfaceId::Output` v1 on v2 connect and reconnect,
+  maintaining live logical outputs in `ShellState::outputs` (`ShellOutputEntry`,
+  bounded by `MAX_LOGICAL_OUTPUTS = 4`). `ShellState::command_states` and
+  `ShellState::palette_commands` append `ADD_LOGICAL_OUTPUT`
+  (`shell.AddLogicalOutput`, `"Add Logical Output"`, enabled while
+  `outputs.len() < 4`, placing the new output at `x = max(o.x + o.logical_width), y = 0`
+  with primary dimensions, `Normal`, `1/1`) and `REMOVE_LOGICAL_OUTPUT`
+  (`shell.RemoveLogicalOutput`, `"Remove Logical Output"`, enabled while a
+  removable `output_id != 0` exists, removing the highest removable ID) while
+  keeping `menu_model` unchanged. Executing either command invokes
+  `ShellClient::execute_output_command` (probed via
+  `kosmo-shell::execute_output_command`) -> `ClientSession::{add,remove}_logical_output`,
+  verified end-to-end by `shell-palette-add-remove-output.script` and
+  `shell-palette-output-limit-and-migration.script` in
+  `desktop/kosmo/tests/palette_vm.rs` and by
+  `desktop/kosmo/tests/logical_outputs_call_relations.rs`.
+
 ## Display-server crash recovery
 
 [`ShellClient::reconnect`](../../../desktop/shell/src/runtime.rs) recovers the
@@ -334,7 +352,7 @@ privileged shell session after a display-server crash and respawn using
 
 `kosmo-shell` defines a default-off feature
 `call-probes = ["kosmo-sdk/call-probes"]` (zero new internal dependency edges;
-zero probe code in ordinary builds) that records 10 public entries through
+zero probe code in ordinary builds) that records 11 entries through
 `kosmo_sdk::kosmo_testkit::probe!`:
 
 | Probe | Entry |
@@ -349,6 +367,7 @@ zero probe code in ordinary builds) that records 10 public entries through
 | `kosmo-shell::set_placement` | `ShellClient::set_placement` |
 | `kosmo-shell::handle_action` | `ShellState::handle_action` |
 | `kosmo-shell::report_liveness` | `ShellState::report_liveness` |
+| `kosmo-shell::execute_output_command` | `ShellClient::execute_output_command` |
 
 The single-test binary
 [`desktop/kosmo/tests/desktop_call_relations.rs`](../../../desktop/kosmo/tests/desktop_call_relations.rs)
@@ -388,6 +407,7 @@ cargo test --locked --manifest-path desktop/Cargo.toml -p kosmo \
   --test menus_dialogs_call_relations \
   --test palette_vm \
   --test palette_call_relations \
+  --test logical_outputs_call_relations \
   --test desktop_call_relations
 ```
 

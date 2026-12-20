@@ -2,7 +2,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kosmo_client::{ShellExtensionEvent, ShellStopOutcome, ShellViewRole};
+use kosmo_client::{
+    ClientEvent, OutputTransform, ShellExtensionEvent, ShellStopOutcome, ShellViewRole,
+};
 use kosmo_sdk::kosmo_types::MonoTime;
 use kosmo_sdk::kosmo_ui::{
     Appearance, CYCLE_FONT_TIER, Catalog, CommandId, CommandPaletteModel, CommandState,
@@ -19,6 +21,13 @@ pub const SWITCH_APP_NOTES: CommandId = CommandId::new("shell", "SwitchAppNotes"
 pub const STOP_ACTIVE_APP: CommandId = CommandId::new("shell", "StopActiveApp", false);
 /// Shell command: open the shell About modal dialog.
 pub const OPEN_ABOUT_DIALOG: CommandId = CommandId::new("shell", "OpenAboutDialog", false);
+/// Shell command: add a secondary logical output via `ShellManager.AddLogicalOutput`.
+pub const ADD_LOGICAL_OUTPUT: CommandId = CommandId::new("shell", "AddLogicalOutput", false);
+/// Shell command: remove the highest removable logical output via `ShellManager.RemoveLogicalOutput`.
+pub const REMOVE_LOGICAL_OUTPUT: CommandId = CommandId::new("shell", "RemoveLogicalOutput", false);
+
+/// Maximum simultaneous logical outputs supported by the display server (`MAX_OUTPUTS`).
+pub const MAX_LOGICAL_OUTPUTS: usize = 4;
 
 use crate::notifications::{NoticePushOutcome, NotificationInput, NotificationQueue};
 use crate::status_area::{
@@ -67,6 +76,35 @@ pub enum StatusPresentation {
     Unresponsive,
     /// Tracked applications have exited and the shell has fallen back.
     Exited,
+}
+
+/// Per-output geometry and mode entry tracked by [`ShellState`] from `InterfaceId::Output`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShellOutputEntry {
+    /// Server-assigned monotonic logical output identifier (`0` is primary).
+    pub output_id: u32,
+    /// Logical desktop layout x origin.
+    pub x: u32,
+    /// Logical desktop layout y origin.
+    pub y: u32,
+    /// Logical width in pixels.
+    pub logical_width: u32,
+    /// Logical height in pixels.
+    pub logical_height: u32,
+    /// Clockwise output transform.
+    pub transform: OutputTransform,
+    /// Rational scale numerator (`>= scale_den`).
+    pub scale_num: u32,
+    /// Rational scale denominator (`> 0`).
+    pub scale_den: u32,
+    /// Refresh rate in millihertz.
+    pub refresh_millihz: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StagedOutput {
+    Upsert(ShellOutputEntry),
+    Removed,
 }
 
 /// Per-application entry maintained by [`ShellState`].
@@ -191,12 +229,30 @@ pub struct ShellState {
     notifications: NotificationQueue,
     appearance: Appearance,
     locale: Locale,
+    outputs: BTreeMap<u32, ShellOutputEntry>,
+    staged_outputs: BTreeMap<u32, StagedOutput>,
+    primary_seed_pending: bool,
 }
 
 impl ShellState {
     /// Creates an empty cold-start shell state for an output of
     /// `output_width x output_height` pixels.
     pub fn new(output_width: u32, output_height: u32) -> Self {
+        let mut outputs = BTreeMap::new();
+        outputs.insert(
+            0,
+            ShellOutputEntry {
+                output_id: 0,
+                x: 0,
+                y: 0,
+                logical_width: output_width,
+                logical_height: output_height,
+                transform: OutputTransform::Normal,
+                scale_num: 1,
+                scale_den: 1,
+                refresh_millihz: 60_000,
+            },
+        );
         Self {
             output_width,
             output_height,
@@ -216,6 +272,165 @@ impl ShellState {
             notifications: NotificationQueue::new(),
             appearance: Appearance::STANDARD,
             locale: Locale::En,
+            outputs,
+            staged_outputs: BTreeMap::new(),
+            primary_seed_pending: false,
+        }
+    }
+
+    /// Marks the pre-seeded output `0` entry as pending confirmation from a
+    /// newly bound `InterfaceId::Output` snapshot.
+    ///
+    /// When `OutputDone` arrives for `output_id == 0`, the seeded entry is
+    /// confirmed; when the first `OutputDone` arrives for `output_id > 0`
+    /// (meaning the server's live output snapshot omits output `0`), the
+    /// unconfirmed seeded output `0` is removed before committing.
+    pub fn mark_output_snapshot_pending(&mut self) {
+        self.primary_seed_pending = true;
+    }
+
+    /// Live logical outputs tracked from `InterfaceId::Output` events in ascending ID order.
+    pub const fn outputs(&self) -> &BTreeMap<u32, ShellOutputEntry> {
+        &self.outputs
+    }
+
+    /// Number of currently tracked live logical outputs.
+    pub fn output_count(&self) -> usize {
+        self.outputs.len()
+    }
+
+    /// Default `(x, y, width, height)` geometry for `ShellManager.AddLogicalOutput`:
+    /// `x = max(o.x + o.logical_width)`, `y = 0`, and primary output 0 dimensions
+    /// (falling back to the lowest live output or advertised `Welcome` dimensions).
+    pub fn next_logical_output_geometry(&self) -> (u32, u32, u32, u32) {
+        let next_x = self
+            .outputs
+            .values()
+            .map(|o| o.x.saturating_add(o.logical_width))
+            .max()
+            .unwrap_or(self.output_width);
+        let (width, height) = self
+            .outputs
+            .get(&0)
+            .or_else(|| self.outputs.values().next())
+            .map_or((self.output_width, self.output_height), |p| {
+                (p.logical_width, p.logical_height)
+            });
+        (next_x, 0, width, height)
+    }
+
+    /// Highest removable logical output identifier (`output_id != 0` while more
+    /// than one logical output is live), if any.
+    pub fn highest_removable_output_id(&self) -> Option<u32> {
+        if self.outputs.len() <= 1 {
+            return None;
+        }
+        self.outputs.keys().copied().filter(|&id| id != 0).max()
+    }
+
+    /// Applies an `InterfaceId::Output` [`ClientEvent`], staging geometry/mode/removal
+    /// updates and committing them atomically into [`Self::outputs`] on `OutputDone`.
+    ///
+    /// Returns `true` when `OutputDone` mutated [`Self::outputs`].
+    pub fn apply_output_event(&mut self, event: &ClientEvent) -> bool {
+        match *event {
+            ClientEvent::OutputGeometry {
+                output_id,
+                x,
+                y,
+                logical_width,
+                logical_height,
+                transform,
+                scale_num,
+                scale_den,
+                ..
+            } => {
+                let prev_refresh = match self.staged_outputs.get(&output_id) {
+                    Some(StagedOutput::Upsert(e)) => e.refresh_millihz,
+                    _ => self
+                        .outputs
+                        .get(&output_id)
+                        .map_or(60_000, |e| e.refresh_millihz),
+                };
+                self.staged_outputs.insert(
+                    output_id,
+                    StagedOutput::Upsert(ShellOutputEntry {
+                        output_id,
+                        x,
+                        y,
+                        logical_width,
+                        logical_height,
+                        transform,
+                        scale_num,
+                        scale_den,
+                        refresh_millihz: prev_refresh,
+                    }),
+                );
+                false
+            }
+            ClientEvent::OutputModeChanged {
+                output_id,
+                logical_width,
+                logical_height,
+                refresh_millihz,
+                ..
+            } => {
+                let mut entry = match self.staged_outputs.get(&output_id) {
+                    Some(StagedOutput::Upsert(e)) => *e,
+                    _ => self
+                        .outputs
+                        .get(&output_id)
+                        .copied()
+                        .unwrap_or(ShellOutputEntry {
+                            output_id,
+                            x: 0,
+                            y: 0,
+                            logical_width,
+                            logical_height,
+                            transform: OutputTransform::Normal,
+                            scale_num: 1,
+                            scale_den: 1,
+                            refresh_millihz,
+                        }),
+                };
+                entry.logical_width = logical_width;
+                entry.logical_height = logical_height;
+                entry.refresh_millihz = refresh_millihz;
+                self.staged_outputs
+                    .insert(output_id, StagedOutput::Upsert(entry));
+                false
+            }
+            ClientEvent::OutputRemoved { output_id, .. } => {
+                if output_id == 0 {
+                    self.primary_seed_pending = false;
+                }
+                self.staged_outputs.insert(output_id, StagedOutput::Removed);
+                false
+            }
+            ClientEvent::OutputDone { output_id, .. } => {
+                let Some(staged) = self.staged_outputs.remove(&output_id) else {
+                    return false;
+                };
+                let mut dropped_seed = false;
+                if self.primary_seed_pending {
+                    if output_id > 0 {
+                        dropped_seed = self.outputs.remove(&0).is_some();
+                    }
+                    self.primary_seed_pending = false;
+                }
+                let committed = match staged {
+                    StagedOutput::Upsert(entry) => {
+                        if output_id == 0 && entry.logical_width > 0 && entry.logical_height > 0 {
+                            self.output_width = entry.logical_width;
+                            self.output_height = entry.logical_height;
+                        }
+                        self.outputs.insert(output_id, entry) != Some(entry)
+                    }
+                    StagedOutput::Removed => self.outputs.remove(&output_id).is_some(),
+                };
+                dropped_seed || committed
+            }
+            _ => false,
         }
     }
 
@@ -579,6 +794,23 @@ impl ShellState {
         self.active_view = None;
         self.active_session = None;
         self.focus_gen = 0;
+        self.outputs.clear();
+        self.outputs.insert(
+            0,
+            ShellOutputEntry {
+                output_id: 0,
+                x: 0,
+                y: 0,
+                logical_width: self.output_width,
+                logical_height: self.output_height,
+                transform: OutputTransform::Normal,
+                scale_num: 1,
+                scale_den: 1,
+                refresh_millihz: 60_000,
+            },
+        );
+        self.staged_outputs.clear();
+        self.primary_seed_pending = false;
     }
 
     /// Server view ID of the currently focused shell overlay, if any.
@@ -1017,6 +1249,16 @@ impl ShellState {
                 .enabled(true)
                 .with_profile_shortcut(profile, &[]),
         );
+        states.push(
+            CommandState::new(ADD_LOGICAL_OUTPUT, "Add Logical Output")
+                .enabled(self.outputs.len() < MAX_LOGICAL_OUTPUTS)
+                .with_profile_shortcut(profile, &[]),
+        );
+        states.push(
+            CommandState::new(REMOVE_LOGICAL_OUTPUT, "Remove Logical Output")
+                .enabled(self.highest_removable_output_id().is_some())
+                .with_profile_shortcut(profile, &[]),
+        );
         states
     }
 
@@ -1037,6 +1279,8 @@ impl ShellState {
                         | OPEN_ABOUT_DIALOG
                         | TOGGLE_HIGH_CONTRAST
                         | CYCLE_FONT_TIER
+                        | ADD_LOGICAL_OUTPUT
+                        | REMOVE_LOGICAL_OUTPUT
                 )
             })
             .collect()

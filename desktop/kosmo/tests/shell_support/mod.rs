@@ -47,6 +47,7 @@ pub const CMD_READ_BACK_STRIP: u8 = 10;
 
 pub const TRUSTED_BAR_HEIGHT: u32 = 24;
 
+pub const RGBA8_PREMUL_FORMAT_CODE: u32 = 1;
 pub const XRGB8888_FORMAT_CODE: u32 = 2;
 
 /// Server output width matching `kosmo_calc::main_surface()` (`480x200`).
@@ -267,13 +268,25 @@ pub struct ServerPixels {
 }
 
 impl ServerPixels {
-    pub fn hex(&self) -> String {
-        assert_eq!(self.format_code, XRGB8888_FORMAT_CODE);
+    pub fn format_label(&self) -> &'static str {
+        match self.format_code {
+            RGBA8_PREMUL_FORMAT_CODE => "rgba8_premul",
+            XRGB8888_FORMAT_CODE => "xrgb8888",
+            other => panic!("unexpected pixel format code {other}"),
+        }
+    }
+
+    pub fn digest_hex(&self) -> String {
         let mut hex = String::with_capacity(64);
         for byte in self.sha256 {
             let _ = write!(&mut hex, "{byte:02x}");
         }
         hex
+    }
+
+    pub fn hex(&self) -> String {
+        assert_eq!(self.format_code, XRGB8888_FORMAT_CODE);
+        self.digest_hex()
     }
 }
 
@@ -1156,6 +1169,15 @@ impl CalcClient {
         self.layout_overflow_detail(surface).is_some()
     }
 
+    /// Subscribes this calculator's [`DisplayBackend`] to `InterfaceId::Output`
+    /// capability updates (`PlatformEvent::CapsChanged`).
+    pub fn subscribe_output_updates(&mut self) -> Result<(), PlatformError> {
+        self.sync_mode.store(true, Ordering::Release);
+        let res = self.backend.subscribe_output_updates();
+        self.sync_mode.store(false, Ordering::Release);
+        res
+    }
+
     /// Directly sends a `CreatePopup` request over this calculator's display
     /// server socket anchored to its main surface, returning the raw
     /// [`PlatformError`] when rejected by server window policy.
@@ -1492,9 +1514,13 @@ pub fn drive_quiescent(
         }
 
         if let Some(sh) = shell.as_deref_mut() {
+            let outputs_before = sh.state().outputs().clone();
             let events = sh.poll_events().expect("shell poll_events");
             if events > 0 {
                 shell_dirty = true;
+                any_progress = true;
+            }
+            if sh.state().outputs() != &outputs_before {
                 any_progress = true;
             }
             if shell_dirty && sh.render_and_commit(None).expect("shell render_and_commit") {

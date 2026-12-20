@@ -266,7 +266,9 @@ v2 core and shell-extension v2 negotiation), `--trusted-bar <h>`, and
 `--shell-ping-interval <ns>` for cross-process protocol v2, reconnect, and
 trusted-presentation testing, plus test-only control commands `CMD_SET_POLICY`
 (`9`), `CMD_READ_BACK_STRIP` (`10`), and `CMD_EMIT_LOST` (`11`) alongside
-`CMD_STEP`–`CMD_PING_SESSION`.
+`CMD_STEP`–`CMD_PING_SESSION`. When `display_idx == 0`, `CMD_READ_BACK` and
+`CMD_READ_BACK_STRIP` resolve `output_id` by server-global logical output ID
+(covering both device-backed outputs and server-hosted virtual logical outputs).
 
 ## Protocol epoch and `Session.Lost` broadcast
 
@@ -382,7 +384,7 @@ preserving full v1 client compatibility:
   premultiplied Source-Over blending, transparent private-copy initialization,
   Popup/Dialog/Shell/Overlay stacking, and a shell overlay placed directly below
   the 24 px reserved trusted strip with zero intrusion in
-  `display/server/tests/golden/` (9 server goldens total, 115 repo-wide).
+  `display/server/tests/golden/` (9 server goldens total, 131 repo-wide).
   Hard-disconnecting the shell
   reclaims its singleton slot, shell views, and private copies while keeping
   surviving application sessions open, views re-placed across the full
@@ -414,6 +416,30 @@ preserving full v1 client compatibility:
   - Frozen vector table: `display/server/tests/vectors/activation_freshness_exhaustive.tsv`
     (verified byte-for-byte in `activation_vectors.rs`; regenerate explicitly with
     `cargo test --manifest-path display/Cargo.toml -p kosmo-server --test activation_vectors -- --ignored write_activation_vectors`).
+- **Logical outputs (`InterfaceId::Output = 14`) and shell output management:**
+  `ServerCore` tracks live logical outputs up to `MAX_OUTPUTS = 4` keyed by a
+  strictly monotonic `logical_output_id` shared across `EpochChanged` device
+  additions and `ShellManager.AddLogicalOutput` (never reusing removed IDs).
+  `Session.Bind(InterfaceId::Output, v1)` (multi-instance allowed on v2
+  sessions) immediately snapshots `Output.Geometry`, `Output.ModeChanged`, and
+  `Output.Done` in ascending ID order, and `Output.Destroy` unsubscribes.
+  `ShellManager.AddLogicalOutput` (shell-only, probed via
+  `kosmo-server::add_logical_output`) validates geometry, scale (`1/1..=4/1`),
+  projected physical buffer bounds, and reserved-area minimums, returning
+  `Reply::Ok { detail: assigned_output_id }` on success or
+  `CallError::QuotaExceeded` (`detail = 14`) at `MAX_OUTPUTS = 4` with zero
+  mutation. `ShellManager.RemoveLogicalOutput` (shell-only, probed via
+  `kosmo-server::remove_logical_output`, rejecting `output_id == 0` with
+  `ViolationReason::OutOfRange(66)` and unknown/device-backed IDs with
+  `CallError::InvalidArgument`) migrates views via `ViewTree::RemoveOutput` and
+  `FullscreenPolicy::OutputRemoved`, broadcasts `Output.Removed` + `Output.Done`,
+  and reclaims server-hosted virtual `OutputRuntime` state. `ServerLoop`
+  composites views and blits tier A trusted presentation in each output's
+  pre-transform logical framebuffer before projecting via
+  `kosmo_compositor::transform_and_scale_framebuffer`, verified by the
+  32-seed × 120-step multi-output trusted-indicator property test in
+  `display/server/tests/trusted_presentation.rs` and multi-output migration and
+  shell-privilege checks in `display/server/tests/d4_shell_extension.rs`.
 
 ## Limits
 
@@ -425,8 +451,7 @@ preserving full v1 client compatibility:
 - The nested host window backend (`kosmo-server-host`, see
   [nested host display backend](host-backend.md)) is delivered and scoped to
   development host preview rather than the target device's security boundary.
-- Non-identity software output rotation in `kosmo-compositor` remains `planned`.
-  Final-frame trusted presentation, stuck-shell degradation controls, and the
+- Final-frame trusted presentation, stuck-shell degradation controls, and the
   test-build-only capture harness (`--features test-capture`, zero roles and
   zero entrypoints in ordinary and release builds) are documented in
   [trusted presentation](trusted-presentation.md).

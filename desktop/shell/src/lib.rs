@@ -69,9 +69,10 @@ pub mod status_area;
 pub mod view;
 
 pub use model::{
-    AppEntry, AppLifecycleState, DEFAULT_STATUS_BAR_HEIGHT, OPEN_ABOUT_DIALOG, STOP_ACTIVE_APP,
-    SWITCH_APP, SWITCH_APP_CALC, SWITCH_APP_NOTES, ShellAction, ShellActionOutcome, ShellPanelMode,
-    ShellState, StatusPresentation, clamped_status_bar_height, stop_outcome_label,
+    ADD_LOGICAL_OUTPUT, AppEntry, AppLifecycleState, DEFAULT_STATUS_BAR_HEIGHT,
+    MAX_LOGICAL_OUTPUTS, OPEN_ABOUT_DIALOG, REMOVE_LOGICAL_OUTPUT, STOP_ACTIVE_APP, SWITCH_APP,
+    SWITCH_APP_CALC, SWITCH_APP_NOTES, ShellAction, ShellActionOutcome, ShellOutputEntry,
+    ShellPanelMode, ShellState, StatusPresentation, clamped_status_bar_height, stop_outcome_label,
 };
 pub use notifications::{
     MAX_NOTICE_BODY_BYTES, MAX_NOTICE_SOURCE_BYTES, MAX_NOTICE_TITLE_BYTES, MAX_NOTIFICATION_QUEUE,
@@ -2104,6 +2105,268 @@ mod tests {
             shell.active_overlay_rect(),
             Some(((60, 24), (360, 140))),
             "system dialog y must clamp to bar_y = 24"
+        );
+    }
+
+    fn welcome_frame_v2_with_output(width: u32, height: u32) -> Vec<u8> {
+        let mut w = Vec::with_capacity(52);
+        w.extend_from_slice(&1_u32.to_le_bytes());
+        w.extend_from_slice(&0_u16.to_le_bytes());
+        w.extend_from_slice(&52_u16.to_le_bytes());
+        w.extend_from_slice(&1_u64.to_le_bytes()); // epoch
+        w.extend_from_slice(&2_u32.to_le_bytes()); // Rgba8Premul
+        w.extend_from_slice(&width.to_le_bytes());
+        w.extend_from_slice(&height.to_le_bytes());
+        w.extend_from_slice(&2_u32.to_le_bytes()); // session version 2
+        w.extend_from_slice(&2_u32.to_le_bytes()); // iface_count
+        w.extend_from_slice(&0x0100_u32.to_le_bytes()); // ShellManager
+        w.extend_from_slice(&2_u32.to_le_bytes());
+        w.extend_from_slice(&14_u32.to_le_bytes()); // Output
+        w.extend_from_slice(&1_u32.to_le_bytes());
+        w
+    }
+
+    fn output_geometry_frame(
+        output_obj: u32,
+        output_id: u32,
+        x: u32,
+        y: u32,
+        w: u32,
+        h: u32,
+    ) -> [u8; 40] {
+        let mut f = [0_u8; 40];
+        f[0..4].copy_from_slice(&output_obj.to_le_bytes());
+        f[4..6].copy_from_slice(&0_u16.to_le_bytes()); // Output.Geometry
+        f[6..8].copy_from_slice(&40_u16.to_le_bytes());
+        f[8..12].copy_from_slice(&output_id.to_le_bytes());
+        f[12..16].copy_from_slice(&x.to_le_bytes());
+        f[16..20].copy_from_slice(&y.to_le_bytes());
+        f[20..24].copy_from_slice(&w.to_le_bytes());
+        f[24..28].copy_from_slice(&h.to_le_bytes());
+        f[28..32].copy_from_slice(&0_u32.to_le_bytes()); // OutputTransform::Normal
+        f[32..36].copy_from_slice(&1_u32.to_le_bytes()); // scale_num
+        f[36..40].copy_from_slice(&1_u32.to_le_bytes()); // scale_den
+        f
+    }
+
+    fn output_mode_changed_frame(output_obj: u32, output_id: u32, w: u32, h: u32) -> [u8; 24] {
+        let mut f = [0_u8; 24];
+        f[0..4].copy_from_slice(&output_obj.to_le_bytes());
+        f[4..6].copy_from_slice(&1_u16.to_le_bytes()); // Output.ModeChanged
+        f[6..8].copy_from_slice(&24_u16.to_le_bytes());
+        f[8..12].copy_from_slice(&output_id.to_le_bytes());
+        f[12..16].copy_from_slice(&w.to_le_bytes());
+        f[16..20].copy_from_slice(&h.to_le_bytes());
+        f[20..24].copy_from_slice(&60_000_u32.to_le_bytes());
+        f
+    }
+
+    fn output_done_frame(output_obj: u32, output_id: u32) -> [u8; 12] {
+        let mut f = [0_u8; 12];
+        f[0..4].copy_from_slice(&output_obj.to_le_bytes());
+        f[4..6].copy_from_slice(&3_u16.to_le_bytes()); // Output.Done
+        f[6..8].copy_from_slice(&12_u16.to_le_bytes());
+        f[8..12].copy_from_slice(&output_id.to_le_bytes());
+        f
+    }
+
+    #[test]
+    fn shell_output_snapshot_without_output_zero_drops_seed_and_disables_remove() {
+        use kosmo_sdk::kosmo_ui::KeyMapProfile;
+
+        let (mut transport, _server) = ChannelTransport::new_pair(|| MonoTime::from_nanos(0));
+        transport.set_step_hook(move |srv| {
+            let mut buf = [0_u8; 512];
+            while srv.take_queued(&mut buf).is_some() {}
+            while let Some((len, mem)) = srv.take_call(&mut buf) {
+                if let Some(m) = mem {
+                    srv.drop_memory(m);
+                }
+                let object = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]);
+                let opcode = u16::from_le_bytes([buf[4], buf[5]]);
+                if object == 1 && opcode == 0 && len >= 8 {
+                    // Welcome advertises stale 640x480 from deleted output 0.
+                    let _ = srv.reply(&welcome_frame_v2_with_output(640, 480));
+                } else if object == 1 && opcode == 1 && len >= 28 {
+                    let iface = u32::from_le_bytes([buf[16], buf[17], buf[18], buf[19]]);
+                    let new_id = u32::from_le_bytes([buf[24], buf[25], buf[26], buf[27]]);
+                    let _ = srv.reply(&reply_ok_frame());
+                    if iface == 14 {
+                        // Initial snapshot contains ONLY output 1 (480x200).
+                        let _ = srv.post(&output_geometry_frame(new_id, 1, 0, 0, 480, 200));
+                        let _ = srv.post(&output_mode_changed_frame(new_id, 1, 480, 200));
+                        let _ = srv.post(&output_done_frame(new_id, 1));
+                    }
+                } else {
+                    let _ = srv.reply(&reply_ok_frame());
+                }
+            }
+        });
+
+        let shell = ShellClient::connect_with_top_offset(transport, 24, None)
+            .expect("connect shell with output-1-only snapshot");
+        assert_eq!(shell.state().output_count(), 1);
+        assert!(!shell.state().outputs().contains_key(&0));
+        assert!(shell.state().outputs().contains_key(&1));
+        assert_eq!(shell.state().highest_removable_output_id(), None);
+        assert_eq!(
+            shell.state().next_logical_output_geometry(),
+            (480, 0, 480, 200)
+        );
+        for profile in [KeyMapProfile::Host, KeyMapProfile::Device] {
+            let model = shell.state().palette_model(profile);
+            let add_cmd = model
+                .commands()
+                .iter()
+                .find(|c| c.id == crate::ADD_LOGICAL_OUTPUT)
+                .expect("Add Logical Output command");
+            let rem_cmd = model
+                .commands()
+                .iter()
+                .find(|c| c.id == crate::REMOVE_LOGICAL_OUTPUT)
+                .expect("Remove Logical Output command");
+            assert!(add_cmd.enabled);
+            assert!(
+                !rem_cmd.enabled,
+                "Remove Logical Output must be disabled when only 1 output exists"
+            );
+        }
+    }
+
+    #[test]
+    fn shell_output_command_maps_non_quota_rejection_to_not_executable_and_quota_to_disabled() {
+        use std::sync::{Arc, Mutex};
+
+        use kosmo_sdk::kosmo_types::{HidUsage, KeyAction, KeyEvent, KeyMeaning, ModSet, NamedKey};
+        use kosmo_sdk::kosmo_ui::{KeyMapProfile, MenuExecError};
+
+        let reject_ctl: Arc<Mutex<Option<(u16, u32)>>> = Arc::new(Mutex::new(None));
+        let output_obj_holder: Arc<Mutex<Option<u32>>> = Arc::new(Mutex::new(None));
+        let reject_hook = Arc::clone(&reject_ctl);
+        let obj_hook = Arc::clone(&output_obj_holder);
+
+        let (mut transport, mut server) = ChannelTransport::new_pair(|| MonoTime::from_nanos(0));
+        transport.set_step_hook(move |srv| {
+            let mut buf = [0_u8; 512];
+            while srv.take_queued(&mut buf).is_some() {}
+            while let Some((len, mem)) = srv.take_call(&mut buf) {
+                if let Some(m) = mem {
+                    srv.drop_memory(m);
+                }
+                let object = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]);
+                let opcode = u16::from_le_bytes([buf[4], buf[5]]);
+                if object == 1 && opcode == 0 && len >= 8 {
+                    let _ = srv.reply(&welcome_frame_v2_with_output(320, 200));
+                } else if object == 1 && opcode == 1 && len >= 28 {
+                    let iface = u32::from_le_bytes([buf[16], buf[17], buf[18], buf[19]]);
+                    let new_id = u32::from_le_bytes([buf[24], buf[25], buf[26], buf[27]]);
+                    let _ = srv.reply(&reply_ok_frame());
+                    if iface == 14 {
+                        *obj_hook.lock().unwrap() = Some(new_id);
+                        let _ = srv.post(&output_geometry_frame(new_id, 0, 0, 0, 320, 200));
+                        let _ = srv.post(&output_done_frame(new_id, 0));
+                    }
+                } else if (opcode == 5 || opcode == 6)
+                    && let Some((code, detail)) = reject_hook.lock().unwrap().take()
+                {
+                    let _ = srv.reply(&reply_error_frame(code, detail));
+                } else {
+                    let _ = srv.reply(&reply_ok_frame());
+                }
+            }
+        });
+
+        let mut shell = ShellClient::connect_with_top_offset(transport, 24, None)
+            .expect("connect shell for rejection mapping");
+        let mgr = shell.manager();
+        server
+            .post(&active_view_changed_frame(mgr, 10, 2, 1))
+            .expect("post initial focus_gen=1");
+        assert_eq!(shell.poll_events().expect("poll initial focus"), 1);
+
+        let make_char = |ch: char, ns: u64| KeyEvent {
+            usage: HidUsage::new(0x07, 0x04),
+            meaning: KeyMeaning::Char(ch),
+            mods: ModSet::EMPTY,
+            action: KeyAction::Press,
+            time: MonoTime::from_nanos(ns),
+            synthetic: false,
+        };
+        let make_enter = |ns: u64| KeyEvent {
+            usage: HidUsage::new(0x07, 0x28),
+            meaning: KeyMeaning::Named(NamedKey::EXECUTE),
+            mods: ModSet::EMPTY,
+            action: KeyAction::Press,
+            time: MonoTime::from_nanos(ns),
+            synthetic: false,
+        };
+
+        // Non-quota rejections (InvalidArgument = 5, PermissionDenied = 3) map to NotExecutable.
+        for (idx, code) in [5_u16, 3_u16].into_iter().enumerate() {
+            shell
+                .open_command_palette(KeyMapProfile::Host, (8, 24), (300, 160), None)
+                .expect("open palette");
+            let base_ns = (idx as u64 + 1) * 100;
+            for (i, ch) in ['a', 'd', 'd'].into_iter().enumerate() {
+                let _ = shell
+                    .step_command_palette_key(make_char(ch, base_ns + i as u64), None)
+                    .expect("type query");
+            }
+            *reject_ctl.lock().unwrap() = Some((code, 0));
+            let step = shell
+                .step_command_palette_key(make_enter(base_ns + 10), None)
+                .expect("execute add");
+            assert_eq!(
+                step,
+                crate::ShellPaletteStep::Rejected(MenuExecError::NotExecutable),
+                "non-quota AddLogicalOutput rejection must map to NotExecutable"
+            );
+        }
+
+        // QuotaExceeded (4, detail=14) maps to MenuExecError::Disabled(ADD_LOGICAL_OUTPUT).
+        shell
+            .open_command_palette(KeyMapProfile::Host, (8, 24), (300, 160), None)
+            .expect("open palette for quota");
+        for (i, ch) in ['a', 'd', 'd'].into_iter().enumerate() {
+            let _ = shell
+                .step_command_palette_key(make_char(ch, 500 + i as u64), None)
+                .expect("type add");
+        }
+        *reject_ctl.lock().unwrap() = Some((4, 14));
+        let quota_step = shell
+            .step_command_palette_key(make_enter(510), None)
+            .expect("execute add quota");
+        assert_eq!(
+            quota_step,
+            crate::ShellPaletteStep::Rejected(MenuExecError::Disabled(crate::ADD_LOGICAL_OUTPUT))
+        );
+
+        // Non-quota RemoveLogicalOutput rejection (InvalidArgument = 5) also maps to NotExecutable.
+        let out_obj = output_obj_holder.lock().unwrap().expect("bound output obj");
+        server
+            .post(&output_geometry_frame(out_obj, 1, 320, 0, 320, 200))
+            .expect("post out 1 geom");
+        server
+            .post(&output_done_frame(out_obj, 1))
+            .expect("post out 1 done");
+        let _ = shell.poll_events().expect("poll output 1");
+        assert_eq!(shell.state().output_count(), 2);
+
+        shell
+            .open_command_palette(KeyMapProfile::Host, (8, 24), (300, 160), None)
+            .expect("open palette for remove");
+        for (i, ch) in ['r', 'e', 'm'].into_iter().enumerate() {
+            let _ = shell
+                .step_command_palette_key(make_char(ch, 600 + i as u64), None)
+                .expect("type rem");
+        }
+        *reject_ctl.lock().unwrap() = Some((5, 0));
+        let rem_step = shell
+            .step_command_palette_key(make_enter(610), None)
+            .expect("execute remove");
+        assert_eq!(
+            rem_step,
+            crate::ShellPaletteStep::Rejected(MenuExecError::NotExecutable)
         );
     }
 }

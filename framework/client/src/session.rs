@@ -4,9 +4,10 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use kosmo_proto::{
     CLIENT_ID_MAX, CLIENT_ID_MIN, DamageRectList, EncodeError, Event, FormatSet, FrameHeader,
-    HEADER_LEN, InterfaceId, InterfaceList, MAX_FRAME_V2, ObjectId, ObjectTable, PROTOCOL_MAJOR,
-    ReplyStatus, Request, ShellEvent, ShellLayer, ShellRequest, ShellStopOutcome, ShellStopScope,
-    ShellSurfaceRole, ShellViewRole, ViolationReason, decode_event, encode_request, session_evt,
+    HEADER_LEN, InterfaceId, InterfaceList, MAX_FRAME_V2, ObjectId, ObjectTable, OutputTransform,
+    PROTOCOL_MAJOR, ReplyStatus, Request, ShellEvent, ShellLayer, ShellRequest, ShellStopOutcome,
+    ShellStopScope, ShellSurfaceRole, ShellViewRole, ViolationReason, decode_event, encode_request,
+    session_evt,
 };
 use kosmo_types::{BufferDesc, Epoch, FocusGen, KeyEvent, MonoTime};
 
@@ -33,6 +34,11 @@ impl WelcomeInfo {
     /// Returns the offered `ShellManager` version if this session holds the shell extension.
     pub fn has_shell_manager(&self) -> Option<u32> {
         self.interfaces.version_of(InterfaceId::ShellManager)
+    }
+
+    /// Returns the offered `Output` global version if the server advertises logical outputs.
+    pub fn has_output(&self) -> Option<u32> {
+        self.interfaces.version_of(InterfaceId::Output)
     }
 }
 
@@ -230,6 +236,54 @@ pub enum ClientEvent {
         /// Dismissed `Popup` object id.
         popup: ObjectId,
     },
+    /// Server reported logical geometry, transform, and scale for a logical output (`Output` v1).
+    OutputGeometry {
+        /// Target `Output` object id.
+        output: ObjectId,
+        /// Server-assigned logical output identifier.
+        output_id: u32,
+        /// Logical desktop origin x coordinate.
+        x: u32,
+        /// Logical desktop origin y coordinate.
+        y: u32,
+        /// Logical output width in pixels.
+        logical_width: u32,
+        /// Logical output height in pixels.
+        logical_height: u32,
+        /// Clockwise output transform.
+        transform: OutputTransform,
+        /// Rational scale numerator (`>= scale_den`).
+        scale_num: u32,
+        /// Rational scale denominator (`> 0`).
+        scale_den: u32,
+    },
+    /// Server reported a logical output mode update (`Output` v1).
+    OutputModeChanged {
+        /// Target `Output` object id.
+        output: ObjectId,
+        /// Server-assigned logical output identifier.
+        output_id: u32,
+        /// Logical output width in pixels.
+        logical_width: u32,
+        /// Logical output height in pixels.
+        logical_height: u32,
+        /// Refresh rate in millihertz.
+        refresh_millihz: u32,
+    },
+    /// Server reported that a logical output was removed (`Output` v1).
+    OutputRemoved {
+        /// Target `Output` object id.
+        output: ObjectId,
+        /// Removed logical output identifier.
+        output_id: u32,
+    },
+    /// Server completed an atomic batch of events for `output_id` (`Output` v1).
+    OutputDone {
+        /// Target `Output` object id.
+        output: ObjectId,
+        /// Logical output identifier whose staged state is now committed.
+        output_id: u32,
+    },
     /// Server emitted a reserved `Session.Lost(epoch)` notice on `Session` v2+;
     /// the session is now closed and the caller should reconnect on a strictly newer epoch.
     SessionLost {
@@ -345,6 +399,7 @@ pub struct ClientSession<T: ClientTransport> {
     pending_configure_serials: BTreeMap<ObjectId, VecDeque<u32>>,
     seat: Option<ObjectId>,
     keyboard: Option<ObjectId>,
+    outputs: BTreeSet<ObjectId>,
     shell_manager: Option<ObjectId>,
     shell_surfaces: BTreeMap<ObjectId, ObjectId>,
     frame_credits: BTreeMap<ObjectId, ObjectId>,
@@ -443,6 +498,7 @@ impl<T: ClientTransport> ClientSession<T> {
                     pending_configure_serials: BTreeMap::new(),
                     seat: None,
                     keyboard: None,
+                    outputs: BTreeSet::new(),
                     shell_manager: None,
                     shell_surfaces: BTreeMap::new(),
                     frame_credits: BTreeMap::new(),
@@ -535,6 +591,17 @@ impl<T: ClientTransport> ClientSession<T> {
         mem: Option<&T::Memory>,
         deadline: Option<MonoTime>,
     ) -> Result<(), ClientError> {
+        self.call_expect_ok_detail(target, req, mem, deadline)
+            .map(|_| ())
+    }
+
+    fn call_expect_ok_detail(
+        &mut self,
+        target: ObjectId,
+        req: &Request,
+        mem: Option<&T::Memory>,
+        deadline: Option<MonoTime>,
+    ) -> Result<u32, ClientError> {
         if self.closed {
             return Err(ClientError::Closed);
         }
@@ -557,8 +624,8 @@ impl<T: ClientTransport> ClientSession<T> {
         match decoded.event {
             Event::Reply {
                 status: ReplyStatus::Ok,
-                ..
-            } => Ok(()),
+                detail,
+            } => Ok(detail),
             Event::Reply { status, detail } => Err(ClientError::CallRejected { status, detail }),
             Event::Violation {
                 reason,
@@ -632,10 +699,107 @@ impl<T: ClientTransport> ClientSession<T> {
         self.table.insert_client(new_id, interface, negotiated)?;
         if interface == InterfaceId::Seat {
             self.seat = Some(new_id);
+        } else if interface == InterfaceId::Output {
+            self.outputs.insert(new_id);
         } else if interface == InterfaceId::ShellManager {
             self.shell_manager = Some(new_id);
         }
         Ok(new_id)
+    }
+
+    /// Binds an `Output` v1 global subscription handle when advertised in `Welcome`.
+    ///
+    /// Returns [`ClientError::UnsupportedInterface`] on servers that do not advertise
+    /// `InterfaceId::Output` (for example `Session` v1 peers).
+    pub fn bind_output(&mut self, deadline: Option<MonoTime>) -> Result<ObjectId, ClientError> {
+        self.bind_global(InterfaceId::Output, 1, deadline)
+    }
+
+    /// Queues `Output.Destroy` to unsubscribe a bound `Output` global handle.
+    pub fn destroy_output(&mut self, output: ObjectId) -> Result<(), ClientError> {
+        if self.closed {
+            return Err(ClientError::Closed);
+        }
+        if !self.outputs.contains(&output)
+            || self.table.get_kind(output, InterfaceId::Output).is_err()
+        {
+            return Err(ClientError::InvalidState);
+        }
+        self.send_queued(output, &Request::OutputDestroy)?;
+        let _ = self.table.remove(output);
+        self.retired.record(output);
+        self.outputs.remove(&output);
+        Ok(())
+    }
+
+    /// Requests creating a new logical output via `ShellManager.AddLogicalOutput` (`ShellManager` v2).
+    ///
+    /// Returns the server-assigned monotonic logical output identifier from `Reply::Ok.detail`.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "mirrors ShellManager.AddLogicalOutput wire arguments directly"
+    )]
+    pub fn add_logical_output(
+        &mut self,
+        manager: ObjectId,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+        transform: OutputTransform,
+        scale_num: u32,
+        scale_den: u32,
+        deadline: Option<MonoTime>,
+    ) -> Result<u32, ClientError> {
+        if self.closed {
+            return Err(ClientError::Closed);
+        }
+        let mgr_ver = self
+            .table
+            .get_kind(manager, InterfaceId::ShellManager)
+            .map_err(|_| ClientError::InvalidState)?;
+        if mgr_ver < 2 {
+            return Err(ClientError::UnsupportedInterface);
+        }
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-client::add_logical_output");
+        let req = Request::Shell(ShellRequest::AddLogicalOutput {
+            queued_before: self.queued_sent,
+            x,
+            y,
+            width,
+            height,
+            transform,
+            scale_num,
+            scale_den,
+        });
+        self.call_expect_ok_detail(manager, &req, None, deadline)
+    }
+
+    /// Requests removing a non-primary logical output via `ShellManager.RemoveLogicalOutput` (`ShellManager` v2).
+    pub fn remove_logical_output(
+        &mut self,
+        manager: ObjectId,
+        output_id: u32,
+        deadline: Option<MonoTime>,
+    ) -> Result<(), ClientError> {
+        if self.closed {
+            return Err(ClientError::Closed);
+        }
+        let mgr_ver = self
+            .table
+            .get_kind(manager, InterfaceId::ShellManager)
+            .map_err(|_| ClientError::InvalidState)?;
+        if mgr_ver < 2 {
+            return Err(ClientError::UnsupportedInterface);
+        }
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-client::remove_logical_output");
+        let req = Request::Shell(ShellRequest::RemoveLogicalOutput {
+            queued_before: self.queued_sent,
+            output_id,
+        });
+        self.call_expect_ok(manager, &req, None, deadline)
     }
 
     /// Binds the privileged `ShellManager` global when advertised in `Welcome`.
@@ -1848,15 +2012,51 @@ impl<T: ClientTransport> ClientSession<T> {
                 height,
             })),
             Event::PopupDismissed => Ok(Some(ClientEvent::PopupDismissed { popup: object })),
+            Event::OutputGeometry {
+                output_id,
+                x,
+                y,
+                logical_width,
+                logical_height,
+                transform,
+                scale_num,
+                scale_den,
+            } => Ok(Some(ClientEvent::OutputGeometry {
+                output: object,
+                output_id,
+                x,
+                y,
+                logical_width,
+                logical_height,
+                transform,
+                scale_num,
+                scale_den,
+            })),
+            Event::OutputModeChanged {
+                output_id,
+                logical_width,
+                logical_height,
+                refresh_millihz,
+            } => Ok(Some(ClientEvent::OutputModeChanged {
+                output: object,
+                output_id,
+                logical_width,
+                logical_height,
+                refresh_millihz,
+            })),
+            Event::OutputRemoved { output_id } => Ok(Some(ClientEvent::OutputRemoved {
+                output: object,
+                output_id,
+            })),
+            Event::OutputDone { output_id } => Ok(Some(ClientEvent::OutputDone {
+                output: object,
+                output_id,
+            })),
             Event::Welcome { .. }
             | Event::Reply { .. }
             | Event::SeatCapabilities { .. }
             | Event::ClipboardOfferAvailable { .. }
             | Event::ClipboardSnapshotData { .. }
-            | Event::OutputGeometry { .. }
-            | Event::OutputModeChanged { .. }
-            | Event::OutputRemoved { .. }
-            | Event::OutputDone { .. }
             | Event::Shell(_)
             | Event::Reserved(_) => Ok(None),
         }
@@ -2636,5 +2836,347 @@ mod tests {
         session.destroy_popup(pop).unwrap();
         session.destroy_app_view(dlg_v).unwrap();
         session.destroy_shell_surface(ov_ss).unwrap();
+    }
+
+    #[test]
+    fn output_bind_events_logical_output_rpcs_and_v1_compat() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        use kosmo_proto::decode_request;
+
+        // 1. v2 shell session: bind_output, Output events, add/remove logical output, destroy_output.
+        let clock = Arc::new(AtomicU64::new(0));
+        let (mut transport, mut server) =
+            ChannelTransport::new_pair(move || MonoTime::from_nanos(clock.load(Ordering::Relaxed)));
+        let mut cfg = ServerConfig::v0_v2(Epoch::new(1));
+        cfg.output_width = 320;
+        cfg.output_height = 200;
+        let mut neg = SessionNegotiator::new(
+            cfg,
+            SessionRole {
+                application: true,
+                shell: true,
+            },
+        );
+        let mut next_assigned_id = 1_u32;
+        transport.set_step_hook(move |srv| {
+            let mut buf = [0_u8; MAX_FRAME_V2];
+            while let Some(len) = srv.take_queued(&mut buf) {
+                let dec = decode_request(&buf[..len], neg.object_table()).unwrap();
+                let _ = neg.handle_request(dec.object, dec.request, 0, 0);
+            }
+            while let Some((len, mem)) = srv.take_call(&mut buf) {
+                let dec = decode_request(&buf[..len], neg.object_table()).unwrap();
+                if let Some(m) = mem {
+                    srv.drop_memory(m);
+                }
+                let is_add = matches!(
+                    dec.request,
+                    Request::Shell(ShellRequest::AddLogicalOutput { .. })
+                );
+                match neg.handle_request(dec.object, dec.request, 0, 0) {
+                    DispatchOutcome::Welcome(ev) => {
+                        let mut rep = [0_u8; MAX_FRAME_V2];
+                        let rlen = encode_event(ObjectId::SESSION, &ev, &mut rep).unwrap();
+                        srv.reply(&rep[..rlen]).unwrap();
+                    }
+                    DispatchOutcome::Reply { mut event, .. } => {
+                        if is_add
+                            && let Event::Reply {
+                                status: ReplyStatus::Ok,
+                                detail,
+                            } = &mut event
+                        {
+                            *detail = next_assigned_id;
+                            next_assigned_id += 1;
+                        }
+                        let mut rep = [0_u8; MAX_FRAME_V2];
+                        let rlen = encode_event(ObjectId::SESSION, &event, &mut rep).unwrap();
+                        srv.reply(&rep[..rlen]).unwrap();
+                    }
+                    other => panic!("unexpected call outcome: {other:?}"),
+                }
+            }
+        });
+
+        let mut session = ClientSession::connect(transport, 2, None).unwrap();
+        assert_eq!(session.welcome().has_output(), Some(1));
+        let mgr = session.bind_shell_manager(2, None).unwrap();
+        let out_obj = session.bind_output(None).unwrap();
+        let assigned = session
+            .add_logical_output(mgr, 320, 0, 480, 200, OutputTransform::Rotate90, 3, 2, None)
+            .unwrap();
+        assert_eq!(assigned, 1);
+        session.remove_logical_output(mgr, assigned, None).unwrap();
+
+        let mut enc = [0_u8; MAX_FRAME_V2];
+        for ev in [
+            Event::OutputGeometry {
+                output_id: 1,
+                x: 320,
+                y: 0,
+                logical_width: 480,
+                logical_height: 200,
+                transform: OutputTransform::Rotate90,
+                scale_num: 3,
+                scale_den: 2,
+            },
+            Event::OutputModeChanged {
+                output_id: 1,
+                logical_width: 480,
+                logical_height: 200,
+                refresh_millihz: 60_000,
+            },
+            Event::OutputDone { output_id: 1 },
+            Event::OutputRemoved { output_id: 1 },
+            Event::OutputDone { output_id: 1 },
+        ] {
+            let n = encode_event(out_obj, &ev, &mut enc).unwrap();
+            server.post(&enc[..n]).unwrap();
+        }
+        assert_eq!(session.drain_events().unwrap(), 5);
+        assert_eq!(
+            session.pop_event(),
+            Some(ClientEvent::OutputGeometry {
+                output: out_obj,
+                output_id: 1,
+                x: 320,
+                y: 0,
+                logical_width: 480,
+                logical_height: 200,
+                transform: OutputTransform::Rotate90,
+                scale_num: 3,
+                scale_den: 2,
+            })
+        );
+        assert_eq!(
+            session.pop_event(),
+            Some(ClientEvent::OutputModeChanged {
+                output: out_obj,
+                output_id: 1,
+                logical_width: 480,
+                logical_height: 200,
+                refresh_millihz: 60_000,
+            })
+        );
+        assert_eq!(
+            session.pop_event(),
+            Some(ClientEvent::OutputDone {
+                output: out_obj,
+                output_id: 1,
+            })
+        );
+        assert_eq!(
+            session.pop_event(),
+            Some(ClientEvent::OutputRemoved {
+                output: out_obj,
+                output_id: 1,
+            })
+        );
+        assert_eq!(
+            session.pop_event(),
+            Some(ClientEvent::OutputDone {
+                output: out_obj,
+                output_id: 1,
+            })
+        );
+        session.destroy_output(out_obj).unwrap();
+        assert_eq!(
+            session.destroy_output(out_obj),
+            Err(ClientError::InvalidState)
+        );
+
+        // 2. v1 peer compat: bind_output and v1 ShellManager add/remove return UnsupportedInterface.
+        let v1_clock = Arc::new(AtomicU64::new(0));
+        let (mut v1_transport, _v1_srv) = ChannelTransport::new_pair(move || {
+            MonoTime::from_nanos(v1_clock.load(Ordering::Relaxed))
+        });
+        let mut v1_neg = SessionNegotiator::new(
+            ServerConfig::v0_default(Epoch::new(1)),
+            SessionRole {
+                application: true,
+                shell: true,
+            },
+        );
+        v1_transport.set_step_hook(move |srv| {
+            let mut buf = [0_u8; MAX_FRAME_V2];
+            while let Some(len) = srv.take_queued(&mut buf) {
+                let dec = decode_request(&buf[..len], v1_neg.object_table()).unwrap();
+                let _ = v1_neg.handle_request(dec.object, dec.request, 0, 0);
+            }
+            while let Some((len, mem)) = srv.take_call(&mut buf) {
+                let dec = decode_request(&buf[..len], v1_neg.object_table()).unwrap();
+                if let Some(m) = mem {
+                    srv.drop_memory(m);
+                }
+                match v1_neg.handle_request(dec.object, dec.request, 0, 0) {
+                    DispatchOutcome::Welcome(ev) | DispatchOutcome::Reply { event: ev, .. } => {
+                        let mut rep = [0_u8; MAX_FRAME_V2];
+                        let rlen = encode_event(ObjectId::SESSION, &ev, &mut rep).unwrap();
+                        srv.reply(&rep[..rlen]).unwrap();
+                    }
+                    other => panic!("unexpected v1 outcome: {other:?}"),
+                }
+            }
+        });
+        let mut v1_sess = ClientSession::connect(v1_transport, 2, None).unwrap();
+        assert_eq!(v1_sess.welcome().has_output(), None);
+        assert_eq!(
+            v1_sess.bind_output(None),
+            Err(ClientError::UnsupportedInterface)
+        );
+        let v1_mgr = v1_sess.bind_shell_manager(1, None).unwrap();
+        assert_eq!(
+            v1_sess.add_logical_output(
+                v1_mgr,
+                320,
+                0,
+                320,
+                200,
+                OutputTransform::Normal,
+                1,
+                1,
+                None
+            ),
+            Err(ClientError::UnsupportedInterface)
+        );
+        assert_eq!(
+            v1_sess.remove_logical_output(v1_mgr, 1, None),
+            Err(ClientError::UnsupportedInterface)
+        );
+    }
+
+    #[test]
+    fn logical_output_rpcs_propagate_rejections_and_validate_handles() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use std::sync::{Arc, Mutex};
+
+        use kosmo_proto::{CallError, decode_request};
+
+        let clock = Arc::new(AtomicU64::new(0));
+        let (mut transport, _server) =
+            ChannelTransport::new_pair(move || MonoTime::from_nanos(clock.load(Ordering::Relaxed)));
+        let mut cfg = ServerConfig::v0_v2(Epoch::new(1));
+        cfg.output_width = 320;
+        cfg.output_height = 200;
+        let mut neg = SessionNegotiator::new(
+            cfg,
+            SessionRole {
+                application: true,
+                shell: true,
+            },
+        );
+        let next_reply: Arc<Mutex<Option<(ReplyStatus, u32)>>> = Arc::new(Mutex::new(None));
+        let reply_ctl = Arc::clone(&next_reply);
+        transport.set_step_hook(move |srv| {
+            let mut buf = [0_u8; MAX_FRAME_V2];
+            while let Some(len) = srv.take_queued(&mut buf) {
+                let dec = decode_request(&buf[..len], neg.object_table()).unwrap();
+                let _ = neg.handle_request(dec.object, dec.request, 0, 0);
+            }
+            while let Some((len, mem)) = srv.take_call(&mut buf) {
+                let dec = decode_request(&buf[..len], neg.object_table()).unwrap();
+                if let Some(m) = mem {
+                    srv.drop_memory(m);
+                }
+                let is_output_rpc = matches!(
+                    dec.request,
+                    Request::Shell(
+                        ShellRequest::AddLogicalOutput { .. }
+                            | ShellRequest::RemoveLogicalOutput { .. }
+                    )
+                );
+                if is_output_rpc && let Some((status, detail)) = reply_ctl.lock().unwrap().take() {
+                    let ev = Event::Reply { status, detail };
+                    let mut rep = [0_u8; MAX_FRAME_V2];
+                    let rlen = encode_event(ObjectId::SESSION, &ev, &mut rep).unwrap();
+                    srv.reply(&rep[..rlen]).unwrap();
+                    continue;
+                }
+                match neg.handle_request(dec.object, dec.request, 0, 0) {
+                    DispatchOutcome::Welcome(ev) | DispatchOutcome::Reply { event: ev, .. } => {
+                        let mut rep = [0_u8; MAX_FRAME_V2];
+                        let rlen = encode_event(ObjectId::SESSION, &ev, &mut rep).unwrap();
+                        srv.reply(&rep[..rlen]).unwrap();
+                    }
+                    other => panic!("unexpected call outcome: {other:?}"),
+                }
+            }
+        });
+
+        let mut session = ClientSession::connect(transport, 2, None).unwrap();
+        let mgr = session.bind_shell_manager(2, None).unwrap();
+        let out_obj = session.bind_output(None).unwrap();
+
+        // Non-ShellManager handles return InvalidState before sending a request.
+        for bad_handle in [out_obj, ObjectId::SESSION] {
+            assert_eq!(
+                session.add_logical_output(
+                    bad_handle,
+                    320,
+                    0,
+                    320,
+                    200,
+                    OutputTransform::Normal,
+                    1,
+                    1,
+                    None
+                ),
+                Err(ClientError::InvalidState)
+            );
+            assert_eq!(
+                session.remove_logical_output(bad_handle, 1, None),
+                Err(ClientError::InvalidState)
+            );
+        }
+
+        // Non-Output handles return InvalidState on destroy_output.
+        assert_eq!(session.destroy_output(mgr), Err(ClientError::InvalidState));
+        assert_eq!(
+            session.destroy_output(ObjectId::SESSION),
+            Err(ClientError::InvalidState)
+        );
+
+        // AddLogicalOutput propagates QuotaExceeded(detail=14), InvalidArgument, PermissionDenied.
+        for (status, detail) in [
+            (ReplyStatus::Error(CallError::QuotaExceeded), 14),
+            (ReplyStatus::Error(CallError::InvalidArgument), 0),
+            (ReplyStatus::Error(CallError::PermissionDenied), 0),
+        ] {
+            *next_reply.lock().unwrap() = Some((status, detail));
+            assert_eq!(
+                session.add_logical_output(
+                    mgr,
+                    320,
+                    0,
+                    320,
+                    200,
+                    OutputTransform::Normal,
+                    1,
+                    1,
+                    None
+                ),
+                Err(ClientError::CallRejected { status, detail })
+            );
+        }
+
+        // RemoveLogicalOutput propagates InvalidArgument and PermissionDenied.
+        for (status, detail) in [
+            (ReplyStatus::Error(CallError::InvalidArgument), 0),
+            (ReplyStatus::Error(CallError::PermissionDenied), 0),
+        ] {
+            *next_reply.lock().unwrap() = Some((status, detail));
+            assert_eq!(
+                session.remove_logical_output(mgr, 1, None),
+                Err(ClientError::CallRejected { status, detail })
+            );
+        }
+
+        // Valid Output handle destroys once, then rejects double-destroy via live outputs set.
+        session.destroy_output(out_obj).unwrap();
+        assert_eq!(
+            session.destroy_output(out_obj),
+            Err(ClientError::InvalidState)
+        );
     }
 }

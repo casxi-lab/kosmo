@@ -137,6 +137,31 @@ for the graphical [shell](../desktop/shell.md):
   synchronously in the display server's event loop with bounded work, no I/O,
   no clock reads, and no threads; a panic in the policy ends the server.
 
+## Multi-output tracking and view/focus migration
+
+`PolicyEvent` carries `OutputRemoved { output: PolicyOutputId }` and
+`ViewOutputChanged { view: PolicyViewId, output: PolicyOutputId }`.
+`FullscreenPolicy` retains its configured primary `self.output`
+(`PolicyOutputId(0)` by default) and tracks additional outputs in
+`secondary_outputs: BTreeMap<PolicyOutputId, (u32, u32)>`:
+
+- Registering a secondary output via `OutputConfigured` never perturbs primary
+  output views, focus, or foreground state; subsequent resizes of a secondary
+  output relayout only views assigned to that output.
+- Removing an output via `OutputRemoved` migrates all non-popup views (apps,
+  shell surfaces, task-modal dialogs, and focused `ShellOverlay`s) to the
+  lowest surviving `PolicyOutputId` (promoting it to `self.output` if the
+  primary output was removed), clamping every migrated rect strictly inside the
+  destination output's safe area below `trusted_reserved_height`, preserving
+  task-modal parent links, `pre_shell_overlay_focus`, and keyboard/foreground
+  focus (emitting an explicit `Raise` for an already-focused view on the
+  destination so background migrated views stay beneath it), while dismissing
+  transient popups (`PolicyDecision::Dismiss`) and restoring focus along the
+  ancestor chain with a bumped focus generation.
+- `ViewOutputChanged` moves a root application or standalone dialog together
+  with its child dialogs and nested descendant popups onto the target output
+  while ignoring standalone moves of parented child dialogs.
+
 ## Limits
 
 - Cross-process region-protocol layout exchange, document layout persistence,

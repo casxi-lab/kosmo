@@ -198,12 +198,21 @@ any `ClientTransport`:
   `activate_view`, `focus_view`, `request_stop`,
   `set_shell_surface_placement`, `set_shell_surface_placement_v2`,
   `set_shell_surface_visible`, `set_shell_surface_layer`,
+  `add_logical_output`, `remove_logical_output`,
   `destroy_shell_surface`, `destroy_shell_manager`, `pop_shell_event`,
   `has_shell_events`, and `wait_any_events`), routing all
   `ShellExtensionEvent`s (including v2 `ViewReady`, `ViewUnresponsive`,
   `ViewRecovered`, and `AppDialogRequested`) to a dedicated queue separate from
   `ClientEvent` so standard application event queues never receive
   shell-extension frames.
+- **Logical output global subscription (`Output` v1):** `WelcomeInfo::has_output`,
+  `ClientSession::bind_output`, and `ClientSession::destroy_output` manage
+  `InterfaceId::Output` v1 subscriptions (returning
+  `ClientError::UnsupportedInterface` on v1 peers), decoding
+  `ClientEvent::{OutputGeometry, OutputModeChanged, OutputRemoved, OutputDone}`.
+  Behind the default-off `call-probes` feature, `add_logical_output` and
+  `remove_logical_output` record `kosmo-client::add_logical_output` and
+  `kosmo-client::remove_logical_output`.
 
 ## Reconnection
 
@@ -258,13 +267,13 @@ shutdown:
 | `1` | `Step` | `expected_client_msgs: u64`; waits until cumulative inbound client messages reach the count, runs `ServerRunner::run_until_idle`, flushes outbound frames, and replies `[0, req_delta: u64, evt_delta: u64]` |
 | `2` | `AdvanceTime` | `target_ns: u64`; calls `ServerRunner::advance_time`, flushes outbound frames, and replies `[0]` |
 | `3` | `InjectInput` | `instance: u32, time_ns: u64, body_tag: u8` (`0` followed by `usage_page: u16, usage_id: u16, state: u8` where `0` = release and `1` = press; `1` = `PacketEnd`; `2` = `Dropped`); injects into `ServerRunner` and replies `[0]` |
-| `4` | `ReadBack` | `display_idx: u32, output_id: u32`; replies `[0]` if none or `[1, width, height, stride, format_code, sha256: [u8; 32]]` |
+| `4` | `ReadBack` | `display_idx: u32, output_id: u32` (when `display_idx == 0`, resolves by server-global logical output ID including server-hosted virtual outputs); replies `[0]` if none or `[1, width, height, stride, format_code, sha256: [u8; 32]]` |
 | `5` | `Stop` | replies `[0]` and exits cleanly with status `0`, unlinking its socket paths |
 | `6` | `QuerySession` | `peer_id: u64`; replies `[is_closed: u8, live_child_objects: u32, live_connections: u32, buffer_memory_count: u32]` |
 | `7` | `GetProbes` | no payload; replies `[0, count: u32, (len: u32, utf8_bytes)...]` with sorted recorded server probes (empty when built without `call-probes`) |
 | `8` | `PingSession` | `peer_id: u64, send: u8`; optionally sends `Session.Ping` and replies `[found: u8, sent: u8, pending_count: u32, oldest_age_ns: u64]` |
 | `9` | `SetPolicy` | `normal: u8` (`0` disconnect policy, `1` normal policy); updates trusted indicator policy, runs to idle, and replies `[0]` |
-| `10` | `ReadBackStrip` | `display_idx: u32, output_id: u32, rows: u32`; replies `[0]` if none or `[1, width, height, stride, format_code, sha256: [u8; 32]]` for the top `rows` strip |
+| `10` | `ReadBackStrip` | `display_idx: u32, output_id: u32, rows: u32` (when `display_idx == 0`, resolves by server-global logical output ID including server-hosted virtual outputs); replies `[0]` if none or `[1, width, height, stride, format_code, sha256: [u8; 32]]` for the top `rows` strip |
 | `11` | `EmitLost` | `epoch: u64`; calls `ServerRunner::broadcast_session_lost(Epoch::new(epoch))`, flushes outbound frames, and replies `[0, notified_count: u32]` |
 
 Cross-process integration tests in

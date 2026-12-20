@@ -288,7 +288,7 @@ its generated input sequences and its bounded exhaustive test, which
 compares its frozen vectors byte for byte, of the surface and buffer
 lifecycle, with its transition, sealing and quota tests and its bounded
 exhaustive test, which compares its frozen vectors byte for byte, of software
-compositing, with its thirteen pixel goldens, transparent private backing
+compositing, with its twenty-one pixel goldens, transparent private backing
 copies, 1,000-seed damage-versus-full check,
 copy-on-latch sealing and frame-budget tests, of the window policy module
 with its fullscreen layout, switching, focus fallback and no-op policy tests, of
