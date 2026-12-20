@@ -88,7 +88,9 @@ order and stops at the first one that fails:
    and `tests/reconnect_call_relations.rs`), and of the desktop shell and
    interactive controls (`tests/desktop_call_relations.rs`,
    `tests/menus_dialogs_call_relations.rs`, `tests/palette_call_relations.rs`,
-   and `tests/logical_outputs_call_relations.rs` of `kosmo`), as
+   `tests/logical_outputs_call_relations.rs`, and
+   `tests/clipboard_call_relations.rs` of `kosmo`, alongside VM suites
+   including `tests/clipboard_vm.rs`), as
    [call probes](#call-probes) describes;
 5. `docs`: relative links and anchors in the Markdown files;
 6. `commits`: the header of every commit message in `<base>..HEAD` keeps to
@@ -1538,8 +1540,8 @@ build turns them on. kosmo uses no coverage tools, neither
   `tests/call_relations.rs`, `tests/display_call_relations.rs`, and
   `tests/reconnect_call_relations.rs` of `kosmo-calc`, and
   `tests/desktop_call_relations.rs`, `tests/menus_dialogs_call_relations.rs`,
-  `tests/palette_call_relations.rs`, and
-  `tests/logical_outputs_call_relations.rs` of `kosmo` do with
+  `tests/palette_call_relations.rs`, `tests/logical_outputs_call_relations.rs`,
+  and `tests/clipboard_call_relations.rs` of `kosmo` do with
   `#![cfg(all(feature = "test-hooks", feature = "call-probes"))]`; review
   checks this, the check does not.
 - Where probes go, by layer of the [source
@@ -1573,7 +1575,7 @@ build turns them on. kosmo uses no coverage tools, neither
 
   The directions of the layout step reject a dependency of a pure-core
   crate on `kosmo-testkit` and of `display/` on `framework/`. So far the
-  60 probes are these, each named after its crate and entry:
+  65 probes are these, each named after its crate and entry:
 
   | Probe | Entry |
   | --- | --- |
@@ -1593,6 +1595,7 @@ build turns them on. kosmo uses no coverage tools, neither
   | `kosmo-ui::menu_execute` | `OpenMenu::execute_at` (also via `OpenMenu::execute_selected`), validating captured `MenuTarget` and executing a menu item |
   | `kosmo-ui::palette_execute` | `OpenPalette::{execute_selected, execute_at}`, validating captured `MenuTarget` and executing a command palette entry |
   | `kosmo-ui::l10n_format` | `Catalog::{format, format_count}`, formatting an externalized `MessageId` from the compiled-in localization catalog |
+  | `kosmo-ui::clipboard_negotiate` | `clipboard::negotiate_paste_type`, negotiating the preferred paste media type or `text/plain` fallback |
   | `kosmo-controls::button` | `<Button as Control>::draw`, painting a button control |
   | `kosmo-controls::separator` | `<Separator as Control>::draw`, painting a separator control |
   | `kosmo-controls::group_box` | `<GroupBox as Control>::draw`, painting a titled group-box container |
@@ -1610,9 +1613,13 @@ build turns them on. kosmo uses no coverage tools, neither
   | `kosmo-client::reconnect` | `ReconnectLoop::reconnect_from` (via internal `reconnect`), reconnecting a display client session on a strictly newer epoch |
   | `kosmo-client::add_logical_output` | `ClientSession::add_logical_output`, issuing `ShellManager.AddLogicalOutput` over a v2 shell session |
   | `kosmo-client::remove_logical_output` | `ClientSession::remove_logical_output`, issuing `ShellManager.RemoveLogicalOutput` over a v2 shell session |
+  | `kosmo-client::clipboard_set` | `ClientSession::clipboard_set_snapshot`, encoding and sending `Clipboard.SetSnapshot` over `ClientTransport` |
+  | `kosmo-client::clipboard_read` | `ClientSession::clipboard_read_snapshot`, sending `Clipboard.ReadSnapshot` and consuming `Clipboard.SnapshotData` |
   | `kosmo-backend-display::present` | `DisplayBackend::present`, presenting a damaged surface buffer to the display server |
   | `kosmo-backend-display::reconnect` | `DisplayBackend::reconnect`, reconnecting the display backend and emitting `SurfaceLost` for rebuild |
   | `kosmo-backend-display::subscribe_output_updates` | `DisplayBackend::subscribe_output_updates`, subscribing to `InterfaceId::Output` updates for `PlatformEvent::CapsChanged` |
+  | `kosmo-backend-display::set_clipboard` | `DisplayBackend::set_clipboard`, validating focus/bounds and bridging `ClipboardPort::set_clipboard` to `ClientSession` |
+  | `kosmo-backend-display::get_clipboard` | `DisplayBackend::get_clipboard`, validating focus/type and bridging `ClipboardPort::get_clipboard` to `ClientSession` |
   | `kosmo-compositor::step_slice` | `OutputFrameState::step_slice`, advancing a budgeted compositing slice |
   | `kosmo-scene::step` | `ViewTree::step` (probed at `ServerCore` call sites for view registration and placement) |
   | `kosmo-focus::step` | `Focus::step` (probed at `ServerCore` call sites for view registration, focus decisions, and key delivery) |

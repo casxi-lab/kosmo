@@ -546,6 +546,12 @@ impl ClipboardPort for ObservingPlatform<'_> {
     }
 }
 
+impl kosmo_calc::ClipboardOfferSource for ObservingPlatform<'_> {
+    fn clipboard_offer_types(&self) -> &[String] {
+        self.inner.clipboard_offer_types()
+    }
+}
+
 impl Capabilities for ObservingPlatform<'_> {
     fn caps(&self) -> PlatformCaps {
         self.inner.caps()

@@ -5,8 +5,10 @@ use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
 
+use kosmo_sdk::kosmo_backend_display::DisplayBackend;
 use kosmo_sdk::kosmo_backend_headless::HeadlessBackend;
-use kosmo_sdk::kosmo_jobs::JobBackend;
+use kosmo_sdk::kosmo_client::ClientTransport;
+use kosmo_sdk::kosmo_jobs::{JobBackend, JobId};
 use kosmo_sdk::kosmo_platform::{
     PixelSize, Platform, PlatformCaps, PlatformError, ResourceId, SurfaceId, SurfaceRequest,
     SurfaceRole, WaitEnd,
@@ -19,8 +21,31 @@ use kosmo_sdk::kosmo_ui::{
     Shell, ShellError, SurfaceManager, WidgetId,
 };
 
-use crate::app::Calculator;
+use crate::app::{Calculator, ClipboardTarget};
+use crate::part::Part;
 use crate::port::Jobs;
+
+/// Read-only clipboard offer query backed by platform backends and test
+/// wrappers so [`step_aux_surfaces`] can keep `PASTE` enablement synchronized
+/// with live clipboard availability without issuing unauthorized background
+/// reads or modifying `kosmo-platform`.
+pub trait ClipboardOfferSource {
+    /// Currently advertised clipboard media types (empty when no snapshot is
+    /// available or before focus disclosure).
+    fn clipboard_offer_types(&self) -> &[String];
+}
+
+impl<T: ClientTransport> ClipboardOfferSource for DisplayBackend<T> {
+    fn clipboard_offer_types(&self) -> &[String] {
+        DisplayBackend::clipboard_offer_types(self)
+    }
+}
+
+impl ClipboardOfferSource for HeadlessBackend {
+    fn clipboard_offer_types(&self) -> &[String] {
+        HeadlessBackend::clipboard_offer_types(self)
+    }
+}
 
 /// The width of the calculator's main surface in pixels.
 pub const SURFACE_WIDTH: u32 = 480;
@@ -159,6 +184,14 @@ pub fn preferred_popup_size(model: &MenuModel, bounds: PixelSize) -> (u32, u32) 
 /// menu (`Popup`), command palette (`Popup`), and modal `"Clear Input"`
 /// (`Dialog`) surfaces across [`run_to_idle`], [`step_animated_round`],
 /// [`run_animated`], and display server clients.
+type MainNavSignature = (
+    WidgetId,
+    WidgetId,
+    WidgetId,
+    WidgetId,
+    Vec<(WidgetId, JobId)>,
+);
+
 #[derive(Debug)]
 pub struct CalcAuxSurfaces {
     surface_manager: SurfaceManager,
@@ -167,6 +200,7 @@ pub struct CalcAuxSurfaces {
     palette_surface: Option<SurfaceId>,
     dialog_surface: Option<SurfaceId>,
     dialog_buttons: Option<(WidgetId, WidgetId)>,
+    main_nav_sig: Option<MainNavSignature>,
     popup_size_override: Option<(u32, u32)>,
     palette_size_override: Option<(u32, u32)>,
     dialog_size: (u32, u32),
@@ -182,6 +216,7 @@ impl CalcAuxSurfaces {
             palette_surface: None,
             dialog_surface: None,
             dialog_buttons: None,
+            main_nav_sig: None,
             popup_size_override: None,
             palette_size_override: None,
             dialog_size: DEFAULT_DIALOG_SIZE,
@@ -280,7 +315,7 @@ impl CalcAuxSurfaces {
 ///
 /// Returns `true` when any auxiliary surface state changed and another round
 /// should be driven to render or settle it.
-pub fn step_aux_surfaces<B: JobBackend, P: Platform>(
+pub fn step_aux_surfaces<B: JobBackend, P: Platform + ClipboardOfferSource>(
     aux: &mut CalcAuxSurfaces,
     shell: &mut Shell<Calculator<B>>,
     platform: &mut P,
@@ -306,6 +341,7 @@ pub fn step_aux_surfaces<B: JobBackend, P: Platform>(
                 shell.forget_surface(dlg_id);
             }
             aux.dialog_buttons = None;
+            aux.main_nav_sig = None;
             aux.registered_main = None;
             shell.app_mut().clear_all_aux_on_main_lost();
             shell.runtime_mut().mark_view_dirty();
@@ -378,6 +414,147 @@ pub fn step_aux_surfaces<B: JobBackend, P: Platform>(
         && shell.app_mut().sync_focus(main_surface, eff)
     {
         progress = true;
+    }
+
+    // 3b. Synchronize live clipboard offer metadata and execute any pending
+    //     Copy/Cut/Paste against `ClipboardPort` on the active focused surface
+    //     (`palette_surface` when CommandPalette holds focus, else `main_surface`).
+    let _ = shell
+        .app_mut()
+        .sync_clipboard_offer(platform.clipboard_offer_types());
+
+    if let Some(write_req) = shell.app_mut().take_clipboard_write_request()
+        && shell.app_mut().validate_clipboard_write(&write_req).is_ok()
+    {
+        let target_surface = match write_req.target {
+            ClipboardTarget::PaletteQuery => aux.palette_surface.unwrap_or(main_surface),
+            _ => main_surface,
+        };
+        let res = platform.set_clipboard(target_surface, write_req.snapshot);
+        if shell.app_mut().commit_clipboard_write(
+            write_req.target,
+            write_req.guard,
+            res,
+            write_req.cut_on_success,
+            write_req.time,
+        ) {
+            shell.runtime_mut().mark_view_dirty();
+            progress = true;
+        }
+        let _ = shell
+            .app_mut()
+            .sync_clipboard_offer(platform.clipboard_offer_types());
+    }
+
+    if let Some(paste_req) = shell.app_mut().take_clipboard_paste_request()
+        && let Ok(read_req) = shell.app_mut().prepare_clipboard_read(paste_req)
+    {
+        let target_surface = match read_req.target {
+            ClipboardTarget::PaletteQuery => aux.palette_surface.unwrap_or(main_surface),
+            _ => main_surface,
+        };
+        let res = platform.get_clipboard(target_surface, &read_req.wanted_type);
+        if matches!(
+            shell.app_mut().apply_clipboard_paste(
+                read_req.target,
+                read_req.guard,
+                &read_req.wanted_type,
+                res,
+                read_req.time,
+            ),
+            Ok(true)
+        ) {
+            shell.runtime_mut().mark_view_dirty();
+            progress = true;
+        }
+    }
+
+    // 3c. Attach/sync main-surface `FocusTree` once history entries exist so
+    //     Tab (`FOCUS_NEXT`/`FOCUS_PREV`) and spatial navigation move focus
+    //     between `Part::Input` and `Part::Entry` rows and drive
+    //     `Part::focus` -> `Action::SelectHistoryEntry`.
+    if let Some((stamp, _)) = shell.runtime().focus(main_surface) {
+        let sig = {
+            let tree = shell.runtime().tree();
+            tree.root().and_then(|root| {
+                let root_children = tree.children(root);
+                let input_w = *root_children.first()?;
+                let scroll_w = root_children
+                    .iter()
+                    .copied()
+                    .find(|&id| matches!(tree.control(id), Some(Part::HistoryScroll(_))))?;
+                let grid_w = *tree.children(scroll_w).first()?;
+                let entries: Vec<(WidgetId, JobId)> = tree
+                    .children(grid_w)
+                    .iter()
+                    .copied()
+                    .filter_map(|w| match tree.control(w) {
+                        Some(Part::Entry(job_id, _)) => Some((w, *job_id)),
+                        _ => None,
+                    })
+                    .collect();
+                (!entries.is_empty()).then_some((root, input_w, scroll_w, grid_w, entries))
+            })
+        };
+        if let Some(sig) = sig {
+            let (root, input_w, scroll_w, grid_w) = (sig.0, sig.1, sig.2, sig.3);
+            let current_nav_focused = shell
+                .runtime()
+                .focus_manager(main_surface)
+                .and_then(|m| m.focused());
+            let app_focused_entry = shell.app().focused_history_entry();
+            let need_reset_to_input =
+                app_focused_entry.is_none() && current_nav_focused != Some(input_w);
+            let tree_changed = aux.main_nav_sig.as_ref() != Some(&sig);
+            if tree_changed || need_reset_to_input {
+                let (mp, ms, mr) = (PageId::new(1), ScopeId::new(1), RegionId::new(1));
+                let mut ftree = FocusTree::new();
+                let mut ok = ftree
+                    .push(FocusNode::new(root, Key::new(0), None, mp, mr, ms).with_focusable(false))
+                    .is_ok();
+                ok &= ftree
+                    .push(FocusNode::new(input_w, Key::new(0), Some(root), mp, mr, ms))
+                    .is_ok();
+                ok &= ftree
+                    .push(
+                        FocusNode::new(scroll_w, Key::new(2), Some(root), mp, mr, ms)
+                            .with_focusable(false),
+                    )
+                    .is_ok();
+                ok &= ftree
+                    .push(
+                        FocusNode::new(grid_w, Key::new(0), Some(scroll_w), mp, mr, ms)
+                            .with_focusable(false),
+                    )
+                    .is_ok();
+                for &(entry_w, job_id) in &sig.4 {
+                    ok &= ftree
+                        .push(FocusNode::new(
+                            entry_w,
+                            Key::new(job_id.get().saturating_add(1)),
+                            Some(grid_w),
+                            mp,
+                            mr,
+                            ms,
+                        ))
+                        .is_ok();
+                }
+                if ok {
+                    let mut fmgr = FocusManager::new(mp, ms, stamp);
+                    let _ = fmgr.reconcile(&ftree);
+                    shell
+                        .runtime_mut()
+                        .attach_focus_nav(main_surface, ftree, fmgr);
+                    if tree_changed
+                        && let Some(id) = app_focused_entry
+                        && !sig.4.iter().any(|&(_, jid)| jid == id)
+                    {
+                        shell.app_mut().set_focused_history_entry(None);
+                    }
+                    aux.main_nav_sig = Some(sig);
+                }
+            }
+        }
     }
 
     // 4. Open a Popup surface when `OPEN_CONTEXT_MENU` was triggered.
@@ -645,7 +822,7 @@ pub fn step_aux_surfaces<B: JobBackend, P: Platform>(
 /// [`NotIdle::Failed`] with the error of a round, and
 /// [`NotIdle::TooManyRounds`] when the calculator is not idle after
 /// [`MAX_ROUNDS`] rounds.
-pub fn run_to_idle<B: JobBackend, P: Platform>(
+pub fn run_to_idle<B: JobBackend, P: Platform + ClipboardOfferSource>(
     shell: &mut Shell<Calculator<B>>,
     platform: &mut P,
     main_surface: SurfaceId,
@@ -777,7 +954,7 @@ impl CalcProgressAnimation {
 /// a completed or cancelled job cancels the animation, clears the progress bar,
 /// and returns [`FrameClock`](kosmo_sdk::kosmo_ui::FrameClock) to idle with
 /// zero frames rendered when idle.
-pub fn step_animated_round<B: JobBackend, P: Platform>(
+pub fn step_animated_round<B: JobBackend, P: Platform + ClipboardOfferSource>(
     shell: &mut Shell<Calculator<B>>,
     platform: &mut P,
     surface: SurfaceId,
@@ -829,7 +1006,7 @@ pub fn step_animated_round<B: JobBackend, P: Platform>(
 /// shutdown while using [`CalcProgressAnimation`] and [`step_animated_round`]
 /// so running jobs drive `ProgressIndicator` through `FrameClock` and return
 /// to zero-frame idle on completion or cancellation.
-pub fn run_animated<B: JobBackend, P: Platform>(
+pub fn run_animated<B: JobBackend, P: Platform + ClipboardOfferSource>(
     platform: &mut P,
     app: Calculator<B>,
     port: Jobs<B>,
@@ -1137,6 +1314,12 @@ mod tests {
         }
     }
 
+    impl ClipboardOfferSource for SurfaceLostPlatform {
+        fn clipboard_offer_types(&self) -> &[String] {
+            &[]
+        }
+    }
+
     #[test]
     fn run_animated_rebuilds_surface_on_surface_lost_and_resyncs_progress() {
         let mut controllable = ControllableBackend::new();
@@ -1408,6 +1591,12 @@ mod tests {
     impl Platform for AuxTestPlatform {
         fn shutdown(&mut self) -> Result<(), PlatformError> {
             Ok(())
+        }
+    }
+
+    impl ClipboardOfferSource for AuxTestPlatform {
+        fn clipboard_offer_types(&self) -> &[String] {
+            &[]
         }
     }
 

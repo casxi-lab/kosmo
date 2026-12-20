@@ -320,6 +320,13 @@ impl HeadlessBackend {
         }
         false
     }
+
+    /// Currently sealed clipboard media types, or an empty slice when empty.
+    pub fn clipboard_offer_types(&self) -> &[String] {
+        self.clipboard
+            .as_ref()
+            .map_or(&[], |snapshot| snapshot.types.as_slice())
+    }
 }
 
 impl Platform for HeadlessBackend {

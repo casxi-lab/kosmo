@@ -27,8 +27,8 @@ use kosmo_sdk::kosmo_jobs::{
 };
 use kosmo_sdk::kosmo_platform::accesskit::{Role, TreeUpdate};
 use kosmo_sdk::kosmo_platform::{
-    PixelSize, Platform, PlatformError, SurfaceId, SurfacePort, SurfaceRequest, SurfaceRole,
-    WaitEnd,
+    ClipboardData, ClipboardPort, PixelSize, Platform, PlatformError, SurfaceId, SurfacePort,
+    SurfaceRequest, SurfaceRole, WaitEnd,
 };
 use kosmo_sdk::kosmo_types::{BufferDesc, DamageRect, MonoTime, PixelFormat};
 use kosmo_sdk::kosmo_ui::Shell;
@@ -66,7 +66,10 @@ pub const UNRESPONSIVE_TIMEOUT_NS: u64 = 2_000_000_000;
 pub const SHELL_PEER_ID: u64 = 3;
 
 pub const HID_PAGE_KEYBOARD: u16 = 0x07;
+pub const HID_KEY_C: u16 = 0x0006;
 pub const HID_KEY_M: u16 = 0x0010;
+pub const HID_KEY_P: u16 = 0x0013;
+pub const HID_KEY_V: u16 = 0x0019;
 pub const HID_KEY_X: u16 = 0x001B;
 pub const HID_KEY_Z: u16 = 0x001D;
 pub const HID_KEY_1: u16 = 0x001E;
@@ -75,8 +78,10 @@ pub const HID_KEY_3: u16 = 0x0020;
 pub const HID_KEY_4: u16 = 0x0021;
 pub const HID_KEY_5: u16 = 0x0022;
 pub const HID_KEY_6: u16 = 0x0023;
+pub const HID_KEY_7: u16 = 0x0024;
 pub const HID_KEY_8: u16 = 0x0025;
 pub const HID_KEY_9: u16 = 0x0026;
+pub const HID_KEY_0: u16 = 0x0027;
 pub const HID_KEY_ENTER: u16 = 0x0028;
 pub const HID_KEY_ESC: u16 = 0x0029;
 pub const HID_KEY_EQUAL: u16 = 0x002E;
@@ -1178,6 +1183,18 @@ impl CalcClient {
         res
     }
 
+    /// Directly calls `ClipboardPort::get_clipboard` on this calculator's main
+    /// surface with synchronous server stepping enabled.
+    pub fn get_clipboard_on_socket(
+        &mut self,
+        wanted_type: &str,
+    ) -> Result<Option<ClipboardData>, PlatformError> {
+        self.sync_mode.store(true, Ordering::Release);
+        let res = self.backend.get_clipboard(self.surface, wanted_type);
+        self.sync_mode.store(false, Ordering::Release);
+        res
+    }
+
     /// Directly sends a `CreatePopup` request over this calculator's display
     /// server socket anchored to its main surface, returning the raw
     /// [`PlatformError`] when rejected by server window policy.
@@ -1582,6 +1599,10 @@ pub fn type_expression(
     let mut seq: Vec<(u16, bool)> = Vec::new();
     for ch in expr.chars() {
         match ch {
+            '0' => {
+                seq.push((HID_KEY_0, true));
+                seq.push((HID_KEY_0, false));
+            }
             '1' => {
                 seq.push((HID_KEY_1, true));
                 seq.push((HID_KEY_1, false));
@@ -1601,6 +1622,18 @@ pub fn type_expression(
             '5' => {
                 seq.push((HID_KEY_5, true));
                 seq.push((HID_KEY_5, false));
+            }
+            '6' => {
+                seq.push((HID_KEY_6, true));
+                seq.push((HID_KEY_6, false));
+            }
+            '7' => {
+                seq.push((HID_KEY_7, true));
+                seq.push((HID_KEY_7, false));
+            }
+            '8' => {
+                seq.push((HID_KEY_8, true));
+                seq.push((HID_KEY_8, false));
             }
             '9' => {
                 seq.push((HID_KEY_9, true));

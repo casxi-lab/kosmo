@@ -137,9 +137,9 @@
 //! `kosmo-ui::run_round`, `kosmo-ui::finish_with`, `kosmo-ui::deliver`,
 //! `kosmo-ui::grid`, `kosmo-ui::timer_fire`, `kosmo-ui::undo`,
 //! `kosmo-ui::redo`, `kosmo-ui::request_frame`, `kosmo-ui::appearance_switch`,
-//! `kosmo-ui::palette_execute` and `kosmo-ui::l10n_format` of `kosmo-testkit`
-//! for tests of call relations; ordinary builds and tests compile no probe
-//! code.
+//! `kosmo-ui::palette_execute`, `kosmo-ui::l10n_format`, and
+//! `kosmo-ui::clipboard_negotiate` of `kosmo-testkit` for tests of call
+//! relations; ordinary builds and tests compile no probe code.
 //!
 //! The control tree holds at most [`MAX_WIDGETS`] controls and is at most
 //! [`MAX_DEPTH`] deep; a view beyond either leaves the tree as it was and
@@ -195,6 +195,7 @@
 
 mod access;
 mod app;
+mod clipboard;
 mod command;
 mod focus;
 mod frame_clock;
@@ -224,17 +225,22 @@ mod testing;
 
 pub use access::{TEXT_RUN_NODE_ID_BIT, TextRunA11y, text_run_node_id};
 pub use app::{App, Context, Control, DrawContext, Handling, Message, Out, Phase};
+pub use clipboard::{
+    ClipboardOfferState, CopyError, MIME_KOSMO_MATH_V1, MIME_TEXT_PLAIN, PasteError,
+    commit_text_model_cut, copy_text_model, cut_text_model, negotiate_paste_type, paste_text_model,
+    text_model_copy_snapshot,
+};
 pub use command::{
-    Binding, CANCEL_JOB, CYCLE_FONT_TIER, Command, CommandId, Conflict, DELETE_BACKWARD,
+    Binding, CANCEL_JOB, COPY, CUT, CYCLE_FONT_TIER, Command, CommandId, Conflict, DELETE_BACKWARD,
     DEVICE_FOCUS_NAV_BINDINGS, DEVICE_KEY_MAP, DEVICE_TEXT_EDIT_BINDINGS, DIALOG_ACTIVATE,
     DIALOG_BINDINGS, DISMISS_OVERLAY, EVALUATE_SELECTION, FOCUS_DOWN, FOCUS_LEFT,
     FOCUS_NAV_BINDINGS, FOCUS_NEXT, FOCUS_PREV, FOCUS_RIGHT, FOCUS_UP, HOST_KEY_MAP,
     HOST_TEXT_EDIT_BINDINGS, INSERT_TEXT, KeyMapProfile, MENU_ACTIVATE, MENU_CLOSE_SUBMENU,
     MENU_NAV_BINDINGS, MENU_NEXT, MENU_OPEN_SUBMENU, MENU_PREV, MINIMAL_KEY_MAP, MOVE_LEFT,
     MOVE_RIGHT, Mods, OPEN_COMMAND_PALETTE, OPEN_CONTEXT_MENU, OVERLAY_BINDINGS,
-    PALETTE_NAV_BINDINGS, REDO, SCROLL_BINDINGS, SCROLL_DOWN, SCROLL_PAGE_DOWN, SCROLL_PAGE_UP,
-    SCROLL_UP, TOGGLE_HIGH_CONTRAST, Trigger, UNDO, check_table, format_binding, resolve,
-    shortcut_for, shortcut_for_profile,
+    PALETTE_NAV_BINDINGS, PASTE, REDO, SCROLL_BINDINGS, SCROLL_DOWN, SCROLL_PAGE_DOWN,
+    SCROLL_PAGE_UP, SCROLL_UP, TOGGLE_HIGH_CONTRAST, Trigger, UNDO, check_table, format_binding,
+    resolve, shortcut_for, shortcut_for_profile,
 };
 pub use focus::{EffectiveGen, Event, FocusEvent, RegionGen, Stamp, SurfaceId};
 pub use frame_clock::{

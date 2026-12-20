@@ -275,10 +275,10 @@ layer D1 pure-core crates (`kosmo-clipboard`, `kosmo-indicator`, and
 outer module of `kosmo-server` (keeping pixel blitting outside the pure
 indicator core). The four new 0.2 entries are registered in `layout.toml` and
 the component table as their crates and server modules land; the three layer D1
-pure cores (`kosmo-clipboard`, `kosmo-indicator`, and `kosmo-capture`) are
-implemented and documented at level A1, while the outer server modules
-(clipboard mediator, test-build capture harness, and `Trusted presentation`)
-remain planned.
+pure cores (`kosmo-clipboard`, `kosmo-indicator`, and `kosmo-capture`), the
+outer clipboard mediator in `kosmo-server`, and `Trusted presentation` are
+implemented and documented at level A1, while the test-build capture harness
+remains default-off and non-release only.
 
 | Module | Tier and location | Status and verification level (target) | Holds | Takes | Gives | Never |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -287,10 +287,10 @@ remain planned.
 | View tree | Tier A, `kosmo-scene` (layer D1 pure core) | 0.1 baseline; level A1 (0.5 level A2) | Logical outputs, five-layer stacking order, reserved areas, placements, parent bounds | View creation/destruction, window-policy placements, output and reserved-area config | Read-only scene for compositing, hit tests, rejected placements | Decides layout policy; writes pixels |
 | Focus and input routing | Tier A, `kosmo-focus` (layer D1 pure core) | 0.1 baseline; level A1 (0.5 level A2) | Focus holder, `FocusGen`, `epoch`, pressed keys, foreground session, reserved key table | Key events, raw input records (reserved keys only), policy focus decisions, holder loss, serial-stamped requests | `Enter`, `Leave`, synthetic releases, routed keys, stale rejections | Resolves key meanings; reads a clock |
 | Server's part of global keys | Tier A, state in `kosmo-focus`, wiring in `kosmo-server` outer layer | 0.1 baseline; level A1 (state 0.5 level A2, wiring stays A1) | Reserved key table (stop, verification, switch), short-press state | Physical HID usages matching reserved keys before key maps | Foreground stop request, shell switch report, verification-key state | Recognizes reserved-key long press (belongs to `krepi` input driver); allows client grabs |
-| Clipboard mediator | Tier A, `kosmo-clipboard` (`display/clipboard`, layer D1 pure core) + `kosmo-server` outer mediator | Pure core implemented (outer mediator planned for 0.2); level A1 (0.5 level A2) | Sealed snapshot, type/version tags, provider byte quota, restricted-mode flag, pending-read count | Copy/paste requests, focus and fresh-serial checks, read completions, provider exit/revoke, restricted-mode entry/exit | Immutable sealed snapshot, denial codes, quota deltas, clear events | Pulls lazily from provider on paste; trusts background or stale serials; relies on shell to clear |
+| Clipboard mediator | Tier A, `kosmo-clipboard` (`display/clipboard`, layer D1 pure core) + `kosmo-server` outer mediator | Implemented in 0.2; level A1 (0.5 level A2) | Sealed snapshot, type/version tags, provider byte quota, restricted-mode flag, pending-read count | Copy/paste requests, focus and fresh-serial checks, read completions, provider exit/revoke, restricted-mode entry/exit | Immutable sealed snapshot, denial codes, quota deltas, clear events | Pulls lazily from provider on paste; trusts background or stale serials; relies on shell to clear |
 | Trusted indicator | Tier A, `kosmo-indicator` (`display/indicator`, layer D1 pure core) | Implemented in 0.2; level A1 (0.5 level A2) | `TrustedState` (policy state, active capture, foreground app ID, shell health, verification key, reserved rects) | Policy updates/disconnect, capture active flag, foreground change, shell health, verification key | Deterministic `IndicatorDrawPlan` (fixed slots and asset keys) | Holds pixel buffers or bitmaps; parses fonts or images; outputs normal on `Unknown` |
-| Screenshot authorization | Tier A, `kosmo-capture` (`display/capture`, layer D1 pure core) + `kosmo-server` test-build harness (planned) | Pure core implemented in 0.2; level A1 (0.8 level A2; test-build outer harness planned) | Build profile (`Release`/`Test`), grants with `MonoTime` expiry, active captures, uncapturable surfaces | Grant/revoke, start/stop capture, `MonoTime` ticks, uncapturable flags, session close | Allow/deny decision, uncapturable substitution mask, capture-indicator boolean | Grants roles or exposes real capture in release builds; reads pixels |
-| Trusted presentation | Tier A, `kosmo-server` outer module (listed separately) | Planned for 0.2; level A1 (stays A1) | Read-only pre-rendered bitmap asset table, reserved-area damage flags | `IndicatorDrawPlan` from `kosmo-indicator`, composed output buffer | Last-pass software blit of pre-rendered bitmaps into reserved area | Depends on `kosmo-text` or `kosmo-render`; parses fonts/images; reads client data; uses hardware planes |
+| Screenshot authorization | Tier A, `kosmo-capture` (`display/capture`, layer D1 pure core) + `kosmo-server` default-off non-release `test-capture` harness | Implemented in 0.2; level A1 (0.8 level A2; test-build outer harness default-off and non-release only) | Build profile (`Release`/`Test`), grants with `MonoTime` expiry, active captures, uncapturable surfaces | Grant/revoke, start/stop capture, `MonoTime` ticks, uncapturable flags, session close | Allow/deny decision, uncapturable substitution mask, capture-indicator boolean | Grants roles or exposes real capture in release builds; reads pixels |
+| Trusted presentation | Tier A, `kosmo-server` outer module (listed separately) | Implemented in 0.2; level A1 (stays A1) | Read-only pre-rendered bitmap asset table, reserved-area damage flags | `IndicatorDrawPlan` from `kosmo-indicator`, composed output buffer | Last-pass software blit of pre-rendered bitmaps into reserved area | Depends on `kosmo-text` or `kosmo-render`; parses fonts/images; reads client data; uses hardware planes |
 
 ## Boundaries of the new tier A pure cores
 
@@ -366,6 +366,46 @@ queries, numbered feature requirements, and bounded exhaustive frozen vectors
 - **Stand-in interfaces:** plain-value input structs supplied by the outer
   layer or tests (focus/serial snapshot source, restricted-mode events, and
   quota bounds); the core holds no trait objects.
+- **Outer-server operational boundaries (`kosmo-server`):**
+  1. *Initial serial baseline (`min_fresh_serial == 0`):* a freshly started
+     server initializes `clipboard_min_fresh_serial` to `0`, permitting focused
+     clipboard operations immediately after `FocusIn` before the first routed
+     physical key press; during this pre-key window the future-serial forgery
+     check is also inactive, and pointer- or touch-only interaction never
+     advances `clipboard_min_fresh_serial`. Every subsequent non-synthetic
+     routed key press advances `clipboard_min_fresh_serial` monotonically so
+     stale or forged serials are denied.
+  2. *Per-connection read buffer and deferred-reply upper bounds:* per-client
+     framing stays bounded at `MAX_FRAME_V2` (`8_192` B) on `Session` v2+ with
+     bounded inbound request queues (`C_R = 64`, aggregate inbound bound
+     `64 × 8_204 B ≈ 513 KiB`), bounded outbound event queues (`C_E + R = 98`,
+     aggregate outbound bound `98 × 8_192 B ≈ 784 KiB`), and bounded
+     `pending_deferred_replies` so a slow reader cannot reorder `Reply(Ok)`
+     ahead of `Clipboard.SnapshotData`. Residual boundary: `read_and_parse_conn`
+     drains the client socket until `EAGAIN` without a separate intermediate
+     `read_buf` byte cap before frame parsing enforces `MAX_FRAME_V2` and `C_R`.
+  3. *Delivery-timeout and boundary-clear invalidation:* stalled readers whose
+     queued `SnapshotData` delivery exceeds the `5 s` outer delivery timeout
+     have their pending frame dropped and `CompleteRead` forwarded to reclaim
+     global read slots; restricted-mode entry/exit clear snapshots and pending
+     reads, bump `clipboard_generation` so pre-boundary deliveries never
+     forward stale completions, and fail closed without relying on
+     `kosmo-shell`, whereas a policy disconnect (`PolicyState::Unknown`) clears
+     nothing and keeps the current restricted state fail-closed until an
+     explicit `PolicyUpdate::Normal`. Whenever a queued delivery is dropped by
+     timeout or boundary clear, the deferred `Reply(Ok)` is emitted with zero
+     `SnapshotData` events, so the client observes `Ok(None)` (an empty paste).
+  4. *Queued transport channel boundary:* existing transport-layer limitation —
+     `take_queued` does not cross-check channel kind against opcode, so a
+     misbehaving client that sends a synchronous call (including
+     `Clipboard.{SetSnapshot, ReadSnapshot, Clear}`) on the queued request
+     channel can overwrite or preempt a pending reply on its own session only,
+     without affecting any other session.
+  5. *Startup-only limit configuration:* `ServerCore::with_clipboard_limits` is
+     a `pub` API with zero production callers whose startup-only use is a
+     convention rather than a type-enforced invariant; invoking it rebuilds the
+     `kosmo-clipboard` core from empty state and resets the snapshot version to
+     `0`, so it must only be called before live client sessions exist.
 
 ### Trusted indicator (`kosmo-indicator`)
 

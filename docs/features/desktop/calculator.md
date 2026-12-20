@@ -168,9 +168,13 @@ of `kosmo-calc`:
 | An entry of the history grid, a list item | `Role::ListItem` | Its text | None |
 
 A flex container has no name of its own, so the calculator's control gives the
-root flex column the role `Role::Window` and its name. The input line is the
-focused control and the focus of the accessibility tree, and nothing moves the
-focus. Tests find each control only by its role and name with
+root flex column the role `Role::Window` and its name. The input line holds
+focus by default and is the default focus of the accessibility tree; once
+history entries exist, `Ctrl+]`/`Ctrl+[` (`Alt+]`/`Alt+[` on `Device`) move
+focus between the input line and history rows (`Part::Entry`), updating the
+accessibility focus and making the focused history row the `COPY` source (while
+focus loss, execution, undo/redo, editing, or opening an overlay returns focus
+to the input line). Tests find each control only by its role and name with
 `kosmo_testkit::query::find`, as
 [queries](../framework/accessibility.md#queries) describes, and never by
 its place in the tree or its identifier.
@@ -193,6 +197,10 @@ map](../framework/runtime.md#commands-and-key-bindings):
 | Delete | `DELETE_BACKWARD` | Deletes before the cursor |
 | `Ctrl+Z` | `UNDO` | Undoes the most recent local edit group on the input line |
 | `Ctrl+Y`, `Ctrl+Shift+Z` | `REDO` | Redoes the most recently undone local edit group on the input line |
+| `Ctrl+C` (`Alt+C` on `Device`) | `COPY` | Copies the active source (`CommandPalette` query, focused history row, Formula selection, current exact `ResultView` value, or whole Formula line) as an eager sealed clipboard snapshot |
+| `Ctrl+X` (`Alt+X` on `Device`) | `CUT` | Cuts editable Formula or `CommandPalette` query text, committing source deletion as an atomic undoable edit only after `ClipboardPort::set_clipboard` returns `Ok(())` |
+| `Ctrl+V` (`Alt+V` on `Device`) | `PASTE` | Negotiates `application/x-kosmo-math;v=1` or `text/plain` fallback from live clipboard offers (`ClipboardOfferSource`) and pastes atomically into Formula (via `read_back`) or `CommandPalette` query `TextInput` |
+| `Ctrl+]`, `Ctrl+[` (`Alt+]`, `Alt+[` on `Device`) | `FOCUS_NEXT`, `FOCUS_PREV` | Moves focus between the input line and Scratchpad history rows once history entries exist so a focused history row can be copied via `COPY` |
 | `Ctrl+D` | `calc.SwitchOperation`, `SWITCH_OPERATION` | Switches the operation between evaluating the line and differentiating it with respect to `x` |
 | `Ctrl+M` (`Alt+M` on `Device`) | `OPEN_CONTEXT_MENU` | Opens the calculator context menu (`Popup`) with `Evaluate`, `Cancel`, `Undo`, `Redo`, `Clear Line`, `Operation` submenu, `Scroll Up`, and `Scroll Down` |
 | `Up`, `Down`, `PageUp`, `PageDown` | `SCROLL_UP`, `SCROLL_DOWN`, `SCROLL_PAGE_UP`, `SCROLL_PAGE_DOWN` | Scrolls the history viewport (and navigates menu rows via `MENU_NAV_BINDINGS` while a menu is open) |
@@ -644,3 +652,24 @@ subprocess startup and shutdown timeouts.
     Tests: `desktop/calc/tests/palette.rs`,
     `desktop/kosmo/tests/palette_vm.rs`, and
     `desktop/kosmo/tests/palette_call_relations.rs`.
+22. Cross-client clipboard mediation and control-pair copy/cut/paste work
+    across all eight `(source, target)` control pairs (`Formula`, `ResultView`,
+    Scratchpad history entry, and single-line `TextInput` -> `Formula` and
+    `TextInput`): `COPY`/`CUT`/`PASTE` states in `command_states` and
+    `clipboard_menu_model` track live server `Clipboard.OfferAvailable`
+    updates through `ClipboardOfferSource` without modifying `palette_commands`
+    or pre-existing menu snapshots; `Cut` validates `<= 4_096` B and deletes
+    source text atomically only after `set_clipboard` returns `Ok(())`;
+    unknown media types fall back deterministically to `text/plain` while
+    invalid math fails cleanly with `PasteError::ReadBackFailed`; two
+    independent calculators copy an exact result from one process into the
+    second calculator's `Formula` line and `CommandPalette` `TextInput` while
+    preserving immutable source snapshots and clearing across server restart;
+    and all six clipboard call probes (`kosmo-clipboard::step` via
+    `CMD_GET_PROBES = 7`, `kosmo-client::{clipboard_set, clipboard_read}`,
+    `kosmo-backend-display::{set_clipboard, get_clipboard}`, and
+    `kosmo-ui::clipboard_negotiate`) fire end-to-end across process boundaries.
+    Tests: `desktop/calc/src/app/clipboard_tests.rs`,
+    `framework/ui/tests/key_map.rs`,
+    `desktop/kosmo/tests/clipboard_vm.rs`, and
+    `desktop/kosmo/tests/clipboard_call_relations.rs`.

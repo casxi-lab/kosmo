@@ -213,6 +213,18 @@ any `ClientTransport`:
   Behind the default-off `call-probes` feature, `add_logical_output` and
   `remove_logical_output` record `kosmo-client::add_logical_output` and
   `kosmo-client::remove_logical_output`.
+- **Clipboard mediation (`Clipboard` v1, zero external dependencies):**
+  `WelcomeInfo::has_clipboard`, `ClientSession::bind_clipboard`,
+  `destroy_clipboard`, `clipboard_set_snapshot`, `clipboard_read_snapshot`,
+  `clipboard_clear`, and `clipboard_offer` drive object `13` (`Clipboard` v1)
+  over negotiated `MAX_FRAME_V2` (`8_192` B) frames on `Session` v2+ peers
+  (returning `ClientError::UnsupportedInterface` cleanly on v1 peers without
+  closing the session), consuming the reserved `Clipboard.SnapshotData` frame
+  immediately ahead of `Reply(Ok)` into a single bounded slot, exposing
+  `ClientEvent::ClipboardOfferAvailable`, and silently discarding late frames
+  for retired handles. Behind the default-off `call-probes` feature, validated
+  writes and reads record `kosmo-client::clipboard_set` and
+  `kosmo-client::clipboard_read`.
 
 ## Reconnection
 
@@ -284,9 +296,11 @@ busy-buffer rejection, `InjectInput` focus/key `Stamp` delivery (including
 coalesced `Keyboard.Leave` and concurrent `ClientAck` regression checks), clean
 teardown, server disconnect error handling, stale-epoch event dropping,
 cross-process `CMD_EMIT_LOST` broadcast and reconnect recovery (`hr01`),
-handshake-flap backoff recovery (`hr02`), and privileged `.shell` socket
+handshake-flap backoff recovery (`hr02`), privileged `.shell` socket
 reconnect re-authentication with non-privileged application `PermissionDenied`
-denial (`hr03`). Cross-process shell-extension tests in
+denial (`hr03`), and v2 max-bounds (`4_096` B payload, 8 × 64 B tags) clipboard
+round-trip, unmatched read, stale-serial `PermissionDenied`, clear, destroy
+rebind, and v1 `UnsupportedInterface` checks. Cross-process shell-extension tests in
 [`framework/client/tests/d3_shell_extension.rs`](../../../framework/client/tests/d3_shell_extension.rs)
 verify unprivileged `Bind(0x0100)` rejection, singleton shell role enforcement,
 `ShellSurface` placement and commits, `ActivateView` focus switching,

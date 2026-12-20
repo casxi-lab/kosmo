@@ -5,7 +5,7 @@ use kosmo_sdk::kosmo_controls::{
     PaletteList, PaletteOption, ProgressIndicator, ScrollView, Separator, Stack, State, Submenu,
     TextInput,
 };
-use kosmo_sdk::kosmo_jobs::JobBackend;
+use kosmo_sdk::kosmo_jobs::{JobBackend, JobId};
 use kosmo_sdk::kosmo_math_controls::{Formula, ResultView};
 use kosmo_sdk::kosmo_platform::accesskit::{self, Role};
 use kosmo_sdk::kosmo_types::Fx;
@@ -43,8 +43,9 @@ pub enum Part {
     MenuScroll(ScrollView),
     /// The history grid.
     History(Grid),
-    /// An entry of the history grid.
-    Entry(ListItem),
+    /// An entry of the history grid, paired with its Scratchpad job ID so
+    /// gaining or losing focus emits `Action::SelectHistoryEntry`.
+    Entry(JobId, ListItem),
     /// Context menu panel rendered on a popup surface.
     Menu(Menu),
     /// Single-level cascading submenu panel rendered beside its parent menu.
@@ -86,7 +87,7 @@ macro_rules! each {
             Part::HistoryScroll($control) => $call,
             Part::MenuScroll($control) => $call,
             Part::History($control) => $call,
-            Part::Entry($control) => $call,
+            Part::Entry(_, $control) => $call,
             Part::Menu($control) => $call,
             Part::Submenu($control) => $call,
             Part::MenuRow($control) => $call,
@@ -133,12 +134,18 @@ impl<B: JobBackend> Control<Calculator<B>> for Part {
     }
 
     fn receives_focused_notifications(&self) -> bool {
+        if matches!(self, Part::Entry(_, _)) {
+            return true;
+        }
         each!(self, c => Control::<Calculator<B>>::receives_focused_notifications(c))
     }
 
     fn focus(&self, holds: bool, cx: &mut Context<'_, Calculator<B>, State>) {
         if matches!(self, Part::Window(_)) && !holds {
             cx.message(Action::FocusLost);
+        }
+        if let Part::Entry(id, _) = self {
+            cx.message(Action::SelectHistoryEntry(holds.then_some(*id)));
         }
         each!(self, c => Control::<Calculator<B>>::focus(c, holds, cx));
     }

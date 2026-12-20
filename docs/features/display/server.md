@@ -608,3 +608,27 @@ Tests live in `display/server/src/` (unit tests), `display/server/tests/`
     `display/wm/src/fullscreen.rs`,
     `display/server/tests/d4_shell_extension.rs`, and
     `desktop/kosmo/tests/palette_vm.rs`.
+14. **Outer clipboard mediation (`kosmo-clipboard` integration and `MAX_FRAME_V2` framing):**
+    `ServerCore` owns `kosmo_clipboard::Clipboard` as the single source of truth
+    with zero shadow store, delegating `Clipboard.{SetSnapshot, ReadSnapshot, Clear}`,
+    session disconnect (`ProviderExit`), read completion (`CompleteRead`),
+    stalled-reader delivery timeouts (`5 s`, integrated into
+    `ServerLoop::next_deadline` and `step_round`), and policy/restricted-mode
+    transitions exclusively to `Clipboard::step` (recording the outer
+    `kosmo-clipboard::step` call probe while keeping pure-core `kosmo-clipboard`
+    probe-free). `OfferAvailable` is disclosed only to the focused session
+    (on `SetSnapshot`, `Clear`, `KeyboardEnter`, focused `Bind(Clipboard)`, and
+    overflow recovery). Non-synthetic routed key presses advance
+    `clipboard_min_fresh_serial` while every routed key updates the session's
+    `last_routed_input_serial`, accepting `Press -> Release` gestures and
+    rejecting unfocused, stale, or forged serials as `PermissionDenied`
+    (`detail = 13`), provider quota or pending-read exhaustion as `QuotaExceeded`
+    (`detail = 13`), and unmatched/empty reads as `Reply(Ok)` with zero
+    `SnapshotData` events. Server framing aligns to `MAX_FRAME_V2` (`8_192` B)
+    on `Session` v2+ while preserving `MAX_FRAME` (`512` B) enforcement on v1,
+    `pending_deferred_replies` guarantees `SnapshotData` arrives before
+    `Reply(Ok)` without preempting Priority-0 cancel frames, and server restart
+    starts with an empty clipboard (`version = 0`, `quota = 0`). Tests:
+    `display/server/tests/d4_clipboard_mediation.rs`,
+    `display/server/tests/d3_port_conformance.rs`, and
+    `display/server-headless/tests/quota_and_flood.rs`.

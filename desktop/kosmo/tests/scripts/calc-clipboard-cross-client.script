@@ -1,0 +1,27 @@
+# Two-calculator cross-client clipboard mediation: copy exact result from calc-1,
+# paste into calc-2 Formula input and CommandPalette query TextInput, then verify
+# calc-1 snapshot immutability after mutation and re-paste.
+output 480x200 trusted_bar=24
+connect_shell bar_y=24
+launch_calc calc-1 value=3:42
+launch_calc calc-2
+switch_app calc-1
+type_exec calc-1 6*7
+key ctrl+c
+checkpoint after_calc1_copy
+switch_app calc-2
+checkpoint after_switch_calc2
+type calc-2 10+
+key ctrl+v
+checkpoint after_calc2_formula_paste
+key ctrl+p
+key ctrl+v
+checkpoint after_calc2_palette_paste
+key esc
+switch_app calc-1
+checkpoint after_return_calc1
+type calc-1 +1
+switch_app calc-2
+type calc-2 +
+key ctrl+v
+checkpoint after_calc1_mutate_and_repaste

@@ -5,16 +5,22 @@ mod support;
 
 use std::collections::BTreeSet;
 
-use kosmo_types::{KeyAction, KeyMeaning, NamedKey};
+use kosmo_platform::{
+    ClipboardData, ClipboardPort, ClipboardSnapshot, MAX_CLIPBOARD_BYTES, PlatformError, SurfaceId,
+    validate_clipboard_type,
+};
+use kosmo_types::{KeyAction, KeyMeaning, MonoTime, NamedKey};
 use kosmo_ui::{
-    Binding, CANCEL_JOB, CommandId, Conflict, DEVICE_FOCUS_NAV_BINDINGS, DEVICE_KEY_MAP,
-    DEVICE_TEXT_EDIT_BINDINGS, DISMISS_OVERLAY, EVALUATE_SELECTION, FOCUS_DOWN, FOCUS_LEFT,
-    FOCUS_NAV_BINDINGS, FOCUS_NEXT, FOCUS_PREV, FOCUS_RIGHT, FOCUS_UP, HOST_KEY_MAP,
-    HOST_TEXT_EDIT_BINDINGS, INSERT_TEXT, KeyMapProfile, MENU_ACTIVATE, MENU_CLOSE_SUBMENU,
-    MENU_NAV_BINDINGS, MENU_NEXT, MENU_OPEN_SUBMENU, MENU_PREV, MINIMAL_KEY_MAP, MOVE_LEFT,
-    MOVE_RIGHT, Mods, OPEN_COMMAND_PALETTE, OPEN_CONTEXT_MENU, OVERLAY_BINDINGS,
-    PALETTE_NAV_BINDINGS, REDO, SCROLL_BINDINGS, SCROLL_DOWN, SCROLL_PAGE_DOWN, SCROLL_PAGE_UP,
-    SCROLL_UP, Trigger, UNDO, check_table, resolve, shortcut_for_profile,
+    Binding, CANCEL_JOB, COPY, CUT, Catalog, ClipboardOfferState, CommandId, Conflict, CopyError,
+    DEVICE_FOCUS_NAV_BINDINGS, DEVICE_KEY_MAP, DEVICE_TEXT_EDIT_BINDINGS, DISMISS_OVERLAY,
+    EVALUATE_SELECTION, FOCUS_DOWN, FOCUS_LEFT, FOCUS_NAV_BINDINGS, FOCUS_NEXT, FOCUS_PREV,
+    FOCUS_RIGHT, FOCUS_UP, HOST_KEY_MAP, HOST_TEXT_EDIT_BINDINGS, INSERT_TEXT, KeyMapProfile,
+    Locale, MENU_ACTIVATE, MENU_CLOSE_SUBMENU, MENU_NAV_BINDINGS, MENU_NEXT, MENU_OPEN_SUBMENU,
+    MENU_PREV, MIME_TEXT_PLAIN, MINIMAL_KEY_MAP, MOVE_LEFT, MOVE_RIGHT, MessageId, Mods,
+    OPEN_COMMAND_PALETTE, OPEN_CONTEXT_MENU, OVERLAY_BINDINGS, PALETTE_NAV_BINDINGS, PASTE,
+    PasteError, REDO, SCROLL_BINDINGS, SCROLL_DOWN, SCROLL_PAGE_DOWN, SCROLL_PAGE_UP, SCROLL_UP,
+    TextModel, Trigger, UNDO, UndoOutcome, check_table, copy_text_model, cut_text_model,
+    paste_text_model, resolve, shortcut_for_profile,
 };
 use support::{ALL, Calc, Driver, Shape, UNRELATED, focus_in, key, key_on, stamp};
 
@@ -452,4 +458,297 @@ fn command_palette_opener_and_dedicated_nav_bindings_preserve_query_editing() {
             );
         }
     }
+}
+
+#[test]
+fn clipboard_bindings_conflict_free_and_l10n() {
+    // Conflict-free across all standalone and combined tables.
+    assert_eq!(check_table(HOST_KEY_MAP), Ok(()));
+    assert_eq!(check_table(DEVICE_KEY_MAP), Ok(()));
+    assert_eq!(check_table(HOST_TEXT_EDIT_BINDINGS), Ok(()));
+    assert_eq!(check_table(DEVICE_TEXT_EDIT_BINDINGS), Ok(()));
+    for profile in [KeyMapProfile::Host, KeyMapProfile::Device] {
+        let mut palette_combo = profile.text_edit_bindings().to_vec();
+        palette_combo.extend_from_slice(PALETTE_NAV_BINDINGS);
+        assert_eq!(check_table(&palette_combo), Ok(()));
+    }
+
+    // Minimal key map stays unchanged (9 entries) without clipboard chords.
+    assert_eq!(MINIMAL_KEY_MAP.len(), 9);
+    for cmd in [COPY, CUT, PASTE] {
+        assert!(!cmd.repeats());
+        assert!(!MINIMAL_KEY_MAP.iter().any(|b| b.command == cmd));
+    }
+
+    // Host uses Ctrl+C/X/V; Device uses Alt+C/X/V; neither repeats.
+    for (ch, cmd, host_sc, dev_sc) in [
+        ('c', COPY, "Ctrl+C", "Alt+C"),
+        ('x', CUT, "Ctrl+X", "Alt+X"),
+        ('v', PASTE, "Ctrl+V", "Alt+V"),
+    ] {
+        let host_ev = key(KeyMeaning::Char(ch), KeyAction::Press, 0x01);
+        let host_rep = key(KeyMeaning::Char(ch), KeyAction::Repeat, 0x01);
+        let dev_ev = key(KeyMeaning::Char(ch), KeyAction::Press, 0x04);
+        let dev_rep = key(KeyMeaning::Char(ch), KeyAction::Repeat, 0x04);
+
+        assert_eq!(resolve(&host_ev, [HOST_KEY_MAP]).map(|c| c.id), Some(cmd));
+        assert_eq!(
+            resolve(&host_ev, [HOST_TEXT_EDIT_BINDINGS]).map(|c| c.id),
+            Some(cmd)
+        );
+        assert_eq!(resolve(&host_rep, [HOST_KEY_MAP]), None);
+        assert_eq!(resolve(&host_ev, [DEVICE_KEY_MAP]), None);
+
+        assert_eq!(resolve(&dev_ev, [DEVICE_KEY_MAP]).map(|c| c.id), Some(cmd));
+        assert_eq!(
+            resolve(&dev_ev, [DEVICE_TEXT_EDIT_BINDINGS]).map(|c| c.id),
+            Some(cmd)
+        );
+        assert_eq!(resolve(&dev_rep, [DEVICE_KEY_MAP]), None);
+        assert_eq!(resolve(&dev_ev, [HOST_KEY_MAP]), None);
+
+        assert_eq!(
+            shortcut_for_profile(cmd, KeyMapProfile::Host, &[]).as_deref(),
+            Some(host_sc)
+        );
+        assert_eq!(
+            shortcut_for_profile(cmd, KeyMapProfile::Device, &[]).as_deref(),
+            Some(dev_sc)
+        );
+    }
+
+    // Localization completeness across en, de, and qps-ploc.
+    let en = Catalog::builtin(Locale::En).expect("en catalog");
+    let de = Catalog::builtin(Locale::De).expect("de catalog");
+    let qps = Catalog::builtin(Locale::QpsPloc).expect("qps-ploc catalog");
+    for (id, want_en, want_de) in [
+        (MessageId::CmdCopy, "Copy", "Kopieren"),
+        (MessageId::CmdCut, "Cut", "Ausschneiden"),
+        (MessageId::CmdPaste, "Paste", "Einfügen"),
+    ] {
+        assert_eq!(en.format(id, &[]).as_deref(), Ok(want_en));
+        assert_eq!(de.format(id, &[]).as_deref(), Ok(want_de));
+        let pseudo = qps.format(id, &[]).expect("qps format");
+        assert!(pseudo.starts_with('[') && pseudo.ends_with(']'));
+    }
+}
+
+#[derive(Default)]
+struct MemoryClipboard {
+    snapshot: Option<ClipboardSnapshot>,
+    fail_next_set: Option<PlatformError>,
+}
+
+impl MemoryClipboard {
+    fn offered(&self) -> &[String] {
+        self.snapshot
+            .as_ref()
+            .map_or(&[], |snap| snap.types.as_slice())
+    }
+}
+
+impl ClipboardPort for MemoryClipboard {
+    fn set_clipboard(
+        &mut self,
+        _surface: SurfaceId,
+        snapshot: ClipboardSnapshot,
+    ) -> Result<(), PlatformError> {
+        if let Some(err) = self.fail_next_set.take() {
+            return Err(err);
+        }
+        snapshot.validate()?;
+        self.snapshot = Some(snapshot);
+        Ok(())
+    }
+
+    fn get_clipboard(
+        &mut self,
+        _surface: SurfaceId,
+        wanted_type: &str,
+    ) -> Result<Option<ClipboardData>, PlatformError> {
+        validate_clipboard_type(wanted_type)?;
+        Ok(self.snapshot.as_ref().and_then(|snap| {
+            snap.types
+                .iter()
+                .any(|t| t == wanted_type)
+                .then(|| ClipboardData::new(wanted_type.to_owned(), snap.bytes.clone()))
+        }))
+    }
+}
+
+#[test]
+fn clipboard_pair_07_text_input_to_text_input() {
+    let surf = SurfaceId::new(1);
+    let mut clip = MemoryClipboard::default();
+
+    // 1. Copy selected substring from source TextModel and paste into target.
+    let mut src: TextModel = TextModel::new();
+    src.set_text("alpha beta gamma");
+    src.set_selection(6, 10); // "beta"
+    copy_text_model(&src, &mut clip, surf).expect("copy selection");
+    assert_eq!(clip.offered(), [MIME_TEXT_PLAIN]);
+    assert_eq!(src.text(), "alpha beta gamma");
+
+    let mut dst: TextModel = TextModel::new();
+    dst.set_text("hello world");
+    dst.set_selection(6, 11); // "world"
+    let offered = clip.offered().to_vec();
+    assert!(
+        paste_text_model(
+            &mut dst,
+            &offered,
+            &mut clip,
+            surf,
+            MonoTime::from_nanos(10)
+        )
+        .expect("paste selection")
+    );
+    assert_eq!(dst.text(), "hello beta");
+    assert_eq!(dst.undo(), UndoOutcome::Applied);
+    assert_eq!(dst.text(), "hello world");
+
+    // Source mutation after Copy does not alter sealed clipboard snapshot.
+    src.set_text("mutated");
+    let mut dst_re: TextModel = TextModel::new();
+    let offered = clip.offered().to_vec();
+    assert!(
+        paste_text_model(
+            &mut dst_re,
+            &offered,
+            &mut clip,
+            surf,
+            MonoTime::from_nanos(20)
+        )
+        .expect("re-paste sealed")
+    );
+    assert_eq!(dst_re.text(), "beta");
+
+    // 2. Cut commits source deletion as atomic undo ONLY after set_clipboard Ok(()).
+    src.set_text("cut-me-now");
+    src.set_selection(4, 6); // "me"
+    clip.fail_next_set = Some(PlatformError::Exhausted);
+    assert_eq!(
+        cut_text_model(&mut src, &mut clip, surf, MonoTime::from_nanos(30)),
+        Err(CopyError::Platform(PlatformError::Exhausted))
+    );
+    assert_eq!(
+        src.text(),
+        "cut-me-now",
+        "failed Cut must not mutate source"
+    );
+
+    assert_eq!(
+        cut_text_model(&mut src, &mut clip, surf, MonoTime::from_nanos(40)),
+        Ok(true)
+    );
+    assert_eq!(src.text(), "cut--now");
+    assert_eq!(src.undo(), UndoOutcome::Applied);
+    assert_eq!(src.text(), "cut-me-now");
+
+    // Collapsed selection cuts full text atomically.
+    src.set_text("whole");
+    assert_eq!(
+        cut_text_model(&mut src, &mut clip, surf, MonoTime::from_nanos(50)),
+        Ok(true)
+    );
+    assert_eq!(src.text(), "");
+    assert_eq!(src.undo(), UndoOutcome::Applied);
+    assert_eq!(src.text(), "whole");
+
+    // 3. Paste filters forbidden single-line breaks (U+000A..=U+000D, U+0085, U+2028, U+2029)
+    //    while preserving U+0009.
+    clip.set_clipboard(
+        surf,
+        ClipboardSnapshot::new(
+            vec![MIME_TEXT_PLAIN.to_owned()],
+            "a\tb\u{000A}c\u{000B}d\u{000C}e\u{000D}f\u{0085}g\u{2028}h\u{2029}i"
+                .as_bytes()
+                .to_vec(),
+        ),
+    )
+    .expect("set multiline payload");
+    let mut single: TextModel = TextModel::new();
+    let offered = clip.offered().to_vec();
+    assert!(
+        paste_text_model(
+            &mut single,
+            &offered,
+            &mut clip,
+            surf,
+            MonoTime::from_nanos(60)
+        )
+        .expect("paste filtered")
+    );
+    assert_eq!(single.text(), "a\tbcdefghi");
+
+    // 4. Oversize payload (> MAX_CLIPBOARD_BYTES) is rejected without truncation.
+    let mut huge: TextModel = TextModel::new();
+    huge.set_text(&"x".repeat(MAX_CLIPBOARD_BYTES + 1));
+    assert_eq!(
+        copy_text_model(&huge, &mut clip, surf),
+        Err(CopyError::TooLarge {
+            bytes: MAX_CLIPBOARD_BYTES + 1,
+            limit: MAX_CLIPBOARD_BYTES,
+        })
+    );
+    assert_eq!(
+        cut_text_model(&mut huge, &mut clip, surf, MonoTime::from_nanos(70)),
+        Err(CopyError::TooLarge {
+            bytes: MAX_CLIPBOARD_BYTES + 1,
+            limit: MAX_CLIPBOARD_BYTES,
+        })
+    );
+    assert_eq!(huge.len(), MAX_CLIPBOARD_BYTES + 1);
+
+    // 5. Unsupported-only offer returns PasteError::UnknownFormat; empty returns Empty.
+    let offer_state = ClipboardOfferState::from_types(["application/x-unknown;v=9"]);
+    assert!(!offer_state.supports_any(&[MIME_TEXT_PLAIN]));
+    assert_eq!(
+        paste_text_model(
+            &mut single,
+            offer_state.types(),
+            &mut clip,
+            surf,
+            MonoTime::from_nanos(80)
+        ),
+        Err(PasteError::UnknownFormat)
+    );
+    assert_eq!(
+        paste_text_model(&mut single, &[], &mut clip, surf, MonoTime::from_nanos(90)),
+        Err(PasteError::Empty)
+    );
+
+    // 6. Underlying TextBuffer rejection surfaces as PasteError::Rejected (never Ok(false)).
+    struct RejectingBuffer(String);
+    impl kosmo_text::TextBuffer for RejectingBuffer {
+        fn len(&self) -> usize {
+            self.0.len()
+        }
+        fn text(&self) -> std::borrow::Cow<'_, str> {
+            std::borrow::Cow::Borrowed(&self.0)
+        }
+        fn replace_range(
+            &mut self,
+            _range: std::ops::Range<usize>,
+            _replacement: &str,
+        ) -> Result<(), kosmo_text::TextBufferError> {
+            Err(kosmo_text::TextBufferError::InvalidRange)
+        }
+    }
+    let mut rejecting = TextModel::with_parts(
+        RejectingBuffer("keep".to_owned()),
+        kosmo_text::IcuGraphemeSegmenter::new(),
+    );
+    let offered = clip.offered().to_vec();
+    assert_eq!(
+        paste_text_model(
+            &mut rejecting,
+            &offered,
+            &mut clip,
+            surf,
+            MonoTime::from_nanos(100)
+        ),
+        Err(PasteError::Rejected)
+    );
+    assert_eq!(rejecting.text(), "keep");
 }

@@ -12,17 +12,24 @@ use kosmo_sdk::kosmo_jobs::{JobBackend, JobId, Limits, SessionId, Submission, Te
 use kosmo_sdk::kosmo_math_controls::{Edit, Formula, ResultView};
 use kosmo_sdk::kosmo_math_kalyx::{convert, read_back};
 use kosmo_sdk::kosmo_math_model::display::{Content, DisplayItem};
+use kosmo_sdk::kosmo_math_model::version::SourceVersion;
+use kosmo_sdk::kosmo_math_model::{Fragment, Item, Position};
+use kosmo_sdk::kosmo_platform::{
+    ClipboardData, ClipboardSnapshot, MAX_CLIPBOARD_BYTES, PlatformError,
+};
 use kosmo_sdk::kosmo_scratchpad::{Pending, Scratchpad};
 use kosmo_sdk::kosmo_types::{Fx, MonoTime};
 use kosmo_sdk::kosmo_ui::{
-    self, App, Appearance, Axis, Binding, CANCEL_JOB, CYCLE_FONT_TIER, Catalog, ColorToken,
-    Command, CommandId, CommandPaletteModel, CommandState, ContrastMode, DIALOG_ACTIVATE,
-    DISMISS_OVERLAY, EVALUATE_SELECTION, EffectiveGen, FontSize, Key, KeyMapProfile, Locale,
-    MENU_ACTIVATE, MENU_CLOSE_SUBMENU, MENU_NEXT, MENU_OPEN_SUBMENU, MENU_PREV, MenuExecError,
-    MenuItem, MenuModel, MenuNavOutcome, MenuTarget, MessageId, OPEN_COMMAND_PALETTE,
-    OPEN_CONTEXT_MENU, OpenMenu, OpenPalette, Out, PaletteNavOutcome, REDO, ResultSlot,
-    SCROLL_DOWN, SCROLL_PAGE_DOWN, SCROLL_PAGE_UP, SCROLL_UP, Space, SurfaceId,
-    TOGGLE_HIGH_CONTRAST, Tagged, TextModel, Tokens, UNDO, View,
+    self, App, Appearance, Axis, Binding, CANCEL_JOB, COPY, CUT, CYCLE_FONT_TIER, Catalog,
+    ClipboardOfferState, ColorToken, Command, CommandId, CommandPaletteModel, CommandState,
+    ContrastMode, CopyError, DIALOG_ACTIVATE, DISMISS_OVERLAY, EVALUATE_SELECTION, EffectiveGen,
+    FontSize, Key, KeyMapProfile, Locale, MENU_ACTIVATE, MENU_CLOSE_SUBMENU, MENU_NEXT,
+    MENU_OPEN_SUBMENU, MENU_PREV, MIME_KOSMO_MATH_V1, MIME_TEXT_PLAIN, MenuExecError, MenuItem,
+    MenuModel, MenuNavOutcome, MenuTarget, MessageId, OPEN_COMMAND_PALETTE, OPEN_CONTEXT_MENU,
+    OpenMenu, OpenPalette, Out, PASTE, PaletteNavOutcome, PasteError, REDO, ResultSlot,
+    SCROLL_DOWN, SCROLL_PAGE_DOWN, SCROLL_PAGE_UP, SCROLL_UP, Shown, Space, SurfaceId,
+    TOGGLE_HIGH_CONTRAST, Tagged, TextModel, TextSelection, TextVersion, Tokens, UNDO, View,
+    commit_text_model_cut, negotiate_paste_type, text_model_copy_snapshot,
 };
 
 use crate::entry::{shown_entries, shown_item};
@@ -127,6 +134,97 @@ pub enum Action {
     OpenCommandPalette,
     /// An editing operation applied to the active command palette query input.
     PaletteQueryEdit(TextEdit),
+    /// Copy the active focused control's selection or value to the clipboard.
+    Copy,
+    /// Cut the active editable control's selection or content to the clipboard.
+    Cut,
+    /// Paste negotiated clipboard content into the active editable control.
+    Paste,
+    /// Select or clear the focused Scratchpad history entry for clipboard copy.
+    SelectHistoryEntry(Option<JobId>),
+}
+
+/// Control participating in a calculator clipboard operation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ClipboardTarget {
+    /// Main-surface one-line formula input control.
+    Formula,
+    /// Active command palette query single-line `TextInput`.
+    PaletteQuery,
+    /// Read-only current `ResultView` exact value.
+    ResultView,
+    /// Immutable Scratchpad history row identified by its job ID.
+    HistoryEntry(JobId),
+}
+
+/// Version and selection/cursor snapshot captured when a deferred clipboard
+/// write or paste is queued so same-round trailing edits cannot corrupt a cut
+/// range or invert key order on paste.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClipboardSourceGuard {
+    /// Formula input line `SourceVersion`, optional selected [`Fragment`], and
+    /// caret [`Position`] at command time.
+    Formula {
+        /// Formula `SourceVersion` at command time.
+        version: SourceVersion,
+        /// Active selected fragment, if any.
+        selection: Option<Fragment>,
+        /// Caret position at command time.
+        cursor: Position,
+    },
+    /// Command palette query [`TextVersion`] and [`TextSelection`] at command
+    /// time.
+    PaletteQuery {
+        /// Query text version at command time.
+        version: TextVersion,
+        /// Query selection (anchor and focus) at command time.
+        selection: TextSelection,
+    },
+}
+
+/// Pending clipboard write emitted by `Copy` or `Cut` for synchronous
+/// execution against `ClipboardPort::set_clipboard`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClipboardWriteRequest {
+    /// Source control that produced the snapshot.
+    pub target: ClipboardTarget,
+    /// Sealed immutable snapshot to send to the display server or backend.
+    pub snapshot: ClipboardSnapshot,
+    /// When `true`, delete the cut source range as a single atomic undoable
+    /// edit ONLY after `set_clipboard` returns `Ok(())` and `guard` still
+    /// matches the source control.
+    pub cut_on_success: bool,
+    /// Source state guard captured when the write was queued (`Some` for
+    /// editable controls, `None` for read-only controls).
+    pub guard: Option<ClipboardSourceGuard>,
+    /// Monotonic timestamp of the triggering command.
+    pub time: MonoTime,
+}
+
+/// Pending clipboard paste queued during `update` awaiting offer sync,
+/// media-type negotiation, and `ClipboardPort::get_clipboard`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClipboardPasteRequest {
+    /// Destination editable control receiving the pasted content.
+    pub target: ClipboardTarget,
+    /// Destination state guard captured when `PASTE` was triggered.
+    pub guard: ClipboardSourceGuard,
+    /// Monotonic timestamp of the triggering command.
+    pub time: MonoTime,
+}
+
+/// Pending negotiated clipboard read for synchronous execution against
+/// `ClipboardPort::get_clipboard`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClipboardReadRequest {
+    /// Destination editable control receiving the pasted content.
+    pub target: ClipboardTarget,
+    /// Destination state guard captured when `PASTE` was triggered.
+    pub guard: ClipboardSourceGuard,
+    /// Media type chosen by `negotiate_paste_type`.
+    pub wanted_type: String,
+    /// Monotonic timestamp of the triggering command.
+    pub time: MonoTime,
 }
 
 /// Active interactive context menu bound to a popup surface.
@@ -307,6 +405,20 @@ pub struct Calculator<B> {
     appearance: Appearance,
     /// Active UI localization locale used for externalized command labels.
     locale: Locale,
+    /// Focused Scratchpad history entry selected for clipboard copy, if any.
+    focused_history_entry: Option<JobId>,
+    /// Live mirror of advertised clipboard media types synced from the platform.
+    clipboard_offer: ClipboardOfferState,
+    /// Pending clipboard write awaiting `ClipboardPort::set_clipboard`.
+    pending_clipboard_write: Option<ClipboardWriteRequest>,
+    /// Pending clipboard paste awaiting offer sync, negotiation, and `get_clipboard`.
+    pending_clipboard_paste: Option<ClipboardPasteRequest>,
+    /// Most recent clipboard copy/cut error observed by the calculator.
+    last_copy_error: Option<CopyError>,
+    /// Most recent clipboard paste error observed by the calculator.
+    last_paste_error: Option<PasteError>,
+    /// Most recently negotiated clipboard media type used on paste.
+    last_clipboard_media_type: Option<String>,
     backend: PhantomData<fn() -> B>,
 }
 
@@ -342,6 +454,13 @@ impl<B: JobBackend> Calculator<B> {
             last_dialog_outcome: None,
             appearance: Appearance::STANDARD,
             locale: Locale::En,
+            focused_history_entry: None,
+            clipboard_offer: ClipboardOfferState::new(),
+            pending_clipboard_write: None,
+            pending_clipboard_paste: None,
+            last_copy_error: None,
+            last_paste_error: None,
+            last_clipboard_media_type: None,
             backend: PhantomData,
         }
     }
@@ -416,6 +535,19 @@ impl<B: JobBackend> Calculator<B> {
             if self.palette_close_request == Some(lost) {
                 self.palette_close_request = None;
             }
+            if self
+                .pending_clipboard_write
+                .as_ref()
+                .is_some_and(|w| w.target == ClipboardTarget::PaletteQuery)
+            {
+                self.pending_clipboard_write = None;
+            }
+            if self
+                .pending_clipboard_paste
+                .is_some_and(|p| p.target == ClipboardTarget::PaletteQuery)
+            {
+                self.pending_clipboard_paste = None;
+            }
             cleared = true;
         }
         if self
@@ -445,6 +577,10 @@ impl<B: JobBackend> Calculator<B> {
         self.active_dialog = None;
         self.dialog_open_requested = false;
         self.dialog_close_request = None;
+        self.focused_history_entry = None;
+        self.clipboard_offer.clear();
+        self.pending_clipboard_write = None;
+        self.pending_clipboard_paste = None;
     }
 
     /// Popup surface currently awaiting teardown for a context menu, without
@@ -595,6 +731,7 @@ impl<B: JobBackend> Calculator<B> {
         target: MenuTarget,
         profile: KeyMapProfile,
     ) {
+        self.focused_history_entry = None;
         self.observed_focus = Some((target.surface, target.effective_gen));
         self.last_palette_error = None;
         let open = OpenPalette::open(self.palette_model(profile), target);
@@ -655,6 +792,7 @@ impl<B: JobBackend> Calculator<B> {
         target: MenuTarget,
         profile: KeyMapProfile,
     ) {
+        self.focused_history_entry = None;
         self.observed_focus = Some((target.surface, target.effective_gen));
         self.last_menu_error = None;
         let open = OpenMenu::open(self.popup_menu_model(profile), target);
@@ -742,6 +880,501 @@ impl<B: JobBackend> Calculator<B> {
             .push_back((self.history_scroll_seq, step));
     }
 
+    /// Currently focused Scratchpad history entry for clipboard copy, if any.
+    pub const fn focused_history_entry(&self) -> Option<JobId> {
+        self.focused_history_entry
+    }
+
+    /// Sets or clears the focused Scratchpad history entry for clipboard copy.
+    ///
+    /// Ignores unknown or evicted job IDs (clearing the selection instead).
+    pub fn set_focused_history_entry(&mut self, entry: Option<JobId>) {
+        self.focused_history_entry = entry.filter(|id| self.pad.entry(*id).is_some());
+    }
+
+    /// Live mirror of advertised clipboard media types synced from the platform.
+    pub const fn clipboard_offer(&self) -> &ClipboardOfferState {
+        &self.clipboard_offer
+    }
+
+    /// Updates the cached clipboard offer media types from the platform driver,
+    /// returning `true` if the offered list changed.
+    pub fn sync_clipboard_offer(&mut self, offered: &[String]) -> bool {
+        self.clipboard_offer.update(offered)
+    }
+
+    /// Most recent clipboard copy/cut error observed by the calculator.
+    pub const fn last_copy_error(&self) -> Option<CopyError> {
+        self.last_copy_error
+    }
+
+    /// Most recent clipboard paste error observed by the calculator.
+    pub const fn last_paste_error(&self) -> Option<PasteError> {
+        self.last_paste_error
+    }
+
+    /// Most recently negotiated clipboard media type applied on paste.
+    pub fn last_clipboard_media_type(&self) -> Option<&str> {
+        self.last_clipboard_media_type.as_deref()
+    }
+
+    /// Takes any pending clipboard write emitted by `Copy` or `Cut`.
+    pub fn take_clipboard_write_request(&mut self) -> Option<ClipboardWriteRequest> {
+        self.pending_clipboard_write.take()
+    }
+
+    /// Takes any pending clipboard paste request queued during `update`.
+    pub fn take_clipboard_paste_request(&mut self) -> Option<ClipboardPasteRequest> {
+        self.pending_clipboard_paste.take()
+    }
+
+    /// Captures the current editable-buffer version and selection/cursor guard
+    /// for `target`, or `None` when the target is not currently mounted.
+    fn capture_clipboard_guard(&self, target: ClipboardTarget) -> Option<ClipboardSourceGuard> {
+        match target {
+            ClipboardTarget::Formula => Some(ClipboardSourceGuard::Formula {
+                version: self.pad.line().version(),
+                selection: self.pad.line().selection().map(|s| s.fragment()),
+                cursor: self.pad.line().cursor(),
+            }),
+            ClipboardTarget::PaletteQuery => {
+                self.active_palette
+                    .as_ref()
+                    .map(|p| ClipboardSourceGuard::PaletteQuery {
+                        version: p.query.version(),
+                        selection: p.query.selection(),
+                    })
+            }
+            ClipboardTarget::ResultView | ClipboardTarget::HistoryEntry(_) => None,
+        }
+    }
+
+    /// Returns whether `target` still matches the version and selection/cursor
+    /// snapshot in `guard`.
+    pub fn clipboard_guard_matches(
+        &self,
+        target: ClipboardTarget,
+        guard: Option<ClipboardSourceGuard>,
+    ) -> bool {
+        match (target, guard) {
+            (
+                ClipboardTarget::Formula,
+                Some(ClipboardSourceGuard::Formula {
+                    version,
+                    selection,
+                    cursor,
+                }),
+            ) => {
+                self.pad.line().version() == version
+                    && self.pad.line().selection().map(|s| s.fragment()) == selection
+                    && self.pad.line().cursor() == cursor
+            }
+            (
+                ClipboardTarget::PaletteQuery,
+                Some(ClipboardSourceGuard::PaletteQuery { version, selection }),
+            ) => self
+                .active_palette
+                .as_ref()
+                .is_some_and(|p| p.query.version() == version && p.query.selection() == selection),
+            (ClipboardTarget::ResultView | ClipboardTarget::HistoryEntry(_), None) => true,
+            _ => false,
+        }
+    }
+
+    /// Validates a queued [`ClipboardWriteRequest`] immediately before calling
+    /// `ClipboardPort::set_clipboard`: for `Cut`, rejects if a job started or
+    /// the source buffer/selection mutated later in the same event batch.
+    pub fn validate_clipboard_write(
+        &mut self,
+        request: &ClipboardWriteRequest,
+    ) -> Result<(), CopyError> {
+        if request.cut_on_success {
+            if self.has_running_job() {
+                self.last_copy_error = Some(CopyError::Busy);
+                return Err(CopyError::Busy);
+            }
+            if !self.clipboard_guard_matches(request.target, request.guard) {
+                self.last_copy_error = Some(CopyError::Stale);
+                return Err(CopyError::Stale);
+            }
+        }
+        Ok(())
+    }
+
+    /// Current exact `ResultView` value text when the shown result is current
+    /// (not empty or stale) and holds a non-empty `Content::Value`.
+    fn current_result_value(&self) -> Option<&str> {
+        match self
+            .slot
+            .shown(self.pad.versions(), self.pad.latest().as_ref())
+        {
+            Shown::Current(item) => match item.content {
+                Content::Value(ref text) if !text.is_empty() => Some(text.as_str()),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Extracts an immutable `(text, media_types)` copy payload for history
+    /// entry `id`, preferring its reusable exact value and falling back to its
+    /// submitted input expression.
+    fn history_entry_copy_payload(&self, id: JobId) -> Option<(String, Vec<String>)> {
+        let entry = self.pad.entry(id)?;
+        if let Some(item) = shown_item(entry)
+            && let Content::Value(ref text) = item.content
+            && !text.is_empty()
+            && read_back(text).is_ok()
+        {
+            return Some((
+                text.clone(),
+                vec![MIME_KOSMO_MATH_V1.to_owned(), MIME_TEXT_PLAIN.to_owned()],
+            ));
+        }
+        let input_text = formula_items_text(entry.input().items());
+        if input_text.is_empty() {
+            return None;
+        }
+        let types = if read_back(&input_text).is_ok() {
+            vec![MIME_KOSMO_MATH_V1.to_owned(), MIME_TEXT_PLAIN.to_owned()]
+        } else {
+            vec![MIME_TEXT_PLAIN.to_owned()]
+        };
+        Some((input_text, types))
+    }
+
+    /// Whether `COPY` is currently enabled for the active source control.
+    pub fn can_copy(&self) -> bool {
+        if let Some(palette) = self.active_palette.as_ref() {
+            return !palette.query.is_empty();
+        }
+        if let Some(id) = self.focused_history_entry
+            && self.pad.entry(id).is_some()
+        {
+            return self.history_entry_copy_payload(id).is_some();
+        }
+        if self
+            .pad
+            .line()
+            .selection()
+            .is_some_and(|sel| !sel.fragment().is_empty())
+        {
+            return true;
+        }
+        if self.current_result_value().is_some() {
+            return true;
+        }
+        !self.pad.line().items().is_empty()
+    }
+
+    /// Whether `CUT` is currently enabled (active source is editable, non-empty,
+    /// and no calculation job is running).
+    pub fn can_cut(&self) -> bool {
+        if self.has_running_job() {
+            return false;
+        }
+        if let Some(palette) = self.active_palette.as_ref() {
+            return !palette.query.is_empty();
+        }
+        if let Some(id) = self.focused_history_entry
+            && self.pad.entry(id).is_some()
+        {
+            return false;
+        }
+        if self
+            .pad
+            .line()
+            .selection()
+            .is_some_and(|sel| !sel.fragment().is_empty())
+        {
+            return true;
+        }
+        if self.current_result_value().is_some() {
+            return false;
+        }
+        !self.pad.line().items().is_empty()
+    }
+
+    /// Whether `PASTE` is currently enabled (no calculation job is running and
+    /// the live clipboard offer includes a media type supported by the active
+    /// target control).
+    pub fn can_paste(&self) -> bool {
+        if self.has_running_job() {
+            return false;
+        }
+        if self.active_palette.is_some() {
+            self.clipboard_offer.supports_any(&[MIME_TEXT_PLAIN])
+        } else {
+            self.clipboard_offer
+                .supports_any(&[MIME_KOSMO_MATH_V1, MIME_TEXT_PLAIN])
+        }
+    }
+
+    fn build_clipboard_write(
+        &self,
+        cut: bool,
+        explicit_palette: bool,
+        time: MonoTime,
+    ) -> Result<ClipboardWriteRequest, CopyError> {
+        if explicit_palette || self.active_palette.is_some() {
+            if cut && self.has_running_job() {
+                return Err(CopyError::Busy);
+            }
+            let Some(palette) = self.active_palette.as_ref() else {
+                return Err(CopyError::NothingToCopy);
+            };
+            let snapshot = text_model_copy_snapshot(&palette.query)?;
+            let guard = Some(ClipboardSourceGuard::PaletteQuery {
+                version: palette.query.version(),
+                selection: palette.query.selection(),
+            });
+            return Ok(ClipboardWriteRequest {
+                target: ClipboardTarget::PaletteQuery,
+                snapshot,
+                cut_on_success: cut,
+                guard,
+                time,
+            });
+        }
+        if let Some(id) = self.focused_history_entry
+            && self.pad.entry(id).is_some()
+        {
+            if cut {
+                return Err(CopyError::ReadOnly);
+            }
+            let Some((text, types)) = self.history_entry_copy_payload(id) else {
+                return Err(CopyError::NothingToCopy);
+            };
+            let bytes = text.into_bytes();
+            if bytes.len() > MAX_CLIPBOARD_BYTES {
+                return Err(CopyError::TooLarge {
+                    bytes: bytes.len(),
+                    limit: MAX_CLIPBOARD_BYTES,
+                });
+            }
+            return Ok(ClipboardWriteRequest {
+                target: ClipboardTarget::HistoryEntry(id),
+                snapshot: ClipboardSnapshot::new(types, bytes),
+                cut_on_success: false,
+                guard: None,
+                time,
+            });
+        }
+        if let Some(sel) = self.pad.line().selection()
+            && !sel.fragment().is_empty()
+        {
+            if cut && self.has_running_job() {
+                return Err(CopyError::Busy);
+            }
+            let text = formula_items_text(&self.pad.line().items()[sel.fragment().range()]);
+            let guard = self.capture_clipboard_guard(ClipboardTarget::Formula);
+            return build_formula_write_request(text, cut, guard, time);
+        }
+        if let Some(val) = self.current_result_value() {
+            if cut {
+                return Err(CopyError::ReadOnly);
+            }
+            let bytes = val.as_bytes().to_vec();
+            if bytes.len() > MAX_CLIPBOARD_BYTES {
+                return Err(CopyError::TooLarge {
+                    bytes: bytes.len(),
+                    limit: MAX_CLIPBOARD_BYTES,
+                });
+            }
+            let types = if read_back(val).is_ok() {
+                vec![MIME_KOSMO_MATH_V1.to_owned(), MIME_TEXT_PLAIN.to_owned()]
+            } else {
+                vec![MIME_TEXT_PLAIN.to_owned()]
+            };
+            return Ok(ClipboardWriteRequest {
+                target: ClipboardTarget::ResultView,
+                snapshot: ClipboardSnapshot::new(types, bytes),
+                cut_on_success: false,
+                guard: None,
+                time,
+            });
+        }
+        if !self.pad.line().items().is_empty() {
+            if cut && self.has_running_job() {
+                return Err(CopyError::Busy);
+            }
+            let text = formula_items_text(self.pad.line().items());
+            let guard = self.capture_clipboard_guard(ClipboardTarget::Formula);
+            return build_formula_write_request(text, cut, guard, time);
+        }
+        Err(CopyError::NothingToCopy)
+    }
+
+    /// Completes a clipboard write after `ClipboardPort::set_clipboard` returns.
+    ///
+    /// For `Cut` (`cut_on_success == true`), deletes the source range as a
+    /// single atomic undoable edit ONLY when `result` is `Ok(())`, no job is
+    /// running, and `guard` still matches the source buffer/selection captured
+    /// when `Cut` was queued. Any error or mismatch records `last_copy_error`
+    /// and leaves source text intact. Returns `true` when the calculator model
+    /// was mutated.
+    pub fn commit_clipboard_write(
+        &mut self,
+        target: ClipboardTarget,
+        guard: Option<ClipboardSourceGuard>,
+        result: Result<(), PlatformError>,
+        cut_on_success: bool,
+        time: MonoTime,
+    ) -> bool {
+        if let Err(err) = result {
+            self.last_copy_error = Some(CopyError::Platform(err));
+            return false;
+        }
+        if !cut_on_success {
+            self.last_copy_error = None;
+            return false;
+        }
+        if self.has_running_job() {
+            self.last_copy_error = Some(CopyError::Busy);
+            return false;
+        }
+        if !self.clipboard_guard_matches(target, guard) {
+            self.last_copy_error = Some(CopyError::Stale);
+            return false;
+        }
+        self.last_copy_error = None;
+        match target {
+            ClipboardTarget::Formula => {
+                let before = self.pad.line().version();
+                if self.pad.line().selection().is_some() {
+                    let _ = self.pad.delete_backward_at(time);
+                } else {
+                    let _ = self.pad.clear_at(time);
+                }
+                self.pad.line().version() != before
+            }
+            ClipboardTarget::PaletteQuery => {
+                let Some(palette) = self.active_palette.as_mut() else {
+                    self.last_copy_error = Some(CopyError::Stale);
+                    return false;
+                };
+                let had_selection = palette.query.has_selection();
+                let changed = commit_text_model_cut(&mut palette.query, had_selection, time);
+                if changed {
+                    palette.open.set_query(palette.query.text());
+                }
+                changed
+            }
+            ClipboardTarget::ResultView | ClipboardTarget::HistoryEntry(_) => false,
+        }
+    }
+
+    /// Negotiates the clipboard media type for a pending paste against the
+    /// freshly synced [`Self::clipboard_offer`], rejecting stale targets whose
+    /// buffer or selection mutated later in the same event batch.
+    pub fn prepare_clipboard_read(
+        &mut self,
+        request: ClipboardPasteRequest,
+    ) -> Result<ClipboardReadRequest, PasteError> {
+        if self.has_running_job() {
+            self.last_paste_error = Some(PasteError::Busy);
+            return Err(PasteError::Busy);
+        }
+        if !self.clipboard_guard_matches(request.target, Some(request.guard)) {
+            self.last_paste_error = Some(PasteError::Stale);
+            return Err(PasteError::Stale);
+        }
+        let offered = self.clipboard_offer.types();
+        if offered.is_empty() {
+            self.last_paste_error = Some(PasteError::Empty);
+            return Err(PasteError::Empty);
+        }
+        let preferred: &[&str] = match request.target {
+            ClipboardTarget::PaletteQuery => &[MIME_TEXT_PLAIN],
+            _ => &[MIME_KOSMO_MATH_V1, MIME_TEXT_PLAIN],
+        };
+        let Some(wanted) = negotiate_paste_type(offered, preferred) else {
+            self.last_paste_error = Some(PasteError::UnknownFormat);
+            return Err(PasteError::UnknownFormat);
+        };
+        Ok(ClipboardReadRequest {
+            target: request.target,
+            guard: request.guard,
+            wanted_type: wanted.to_owned(),
+            time: request.time,
+        })
+    }
+
+    /// Applies the `ClipboardPort::get_clipboard` result to `target`, recording
+    /// an atomic undo step on success and leaving target state untouched on any
+    /// staleness, validation, or platform error.
+    pub fn apply_clipboard_paste(
+        &mut self,
+        target: ClipboardTarget,
+        guard: ClipboardSourceGuard,
+        wanted_type: &str,
+        result: Result<Option<ClipboardData>, PlatformError>,
+        time: MonoTime,
+    ) -> Result<bool, PasteError> {
+        if !self.clipboard_guard_matches(target, Some(guard)) {
+            self.last_paste_error = Some(PasteError::Stale);
+            return Err(PasteError::Stale);
+        }
+        let data = match result {
+            Ok(Some(data)) => data,
+            Ok(None) => {
+                self.last_paste_error = Some(PasteError::Empty);
+                return Err(PasteError::Empty);
+            }
+            Err(err) => {
+                self.last_paste_error = Some(PasteError::Platform(err));
+                return Err(PasteError::Platform(err));
+            }
+        };
+        let Ok(text) = std::str::from_utf8(&data.bytes) else {
+            self.last_paste_error = Some(PasteError::InvalidUtf8);
+            return Err(PasteError::InvalidUtf8);
+        };
+        match target {
+            ClipboardTarget::PaletteQuery => {
+                let Some(palette) = self.active_palette.as_mut() else {
+                    self.last_paste_error = Some(PasteError::Stale);
+                    return Err(PasteError::Stale);
+                };
+                let changed = match palette.query.try_replace_selection(text, time) {
+                    Ok(changed) => changed,
+                    Err(_) => {
+                        self.last_paste_error = Some(PasteError::Rejected);
+                        return Err(PasteError::Rejected);
+                    }
+                };
+                if changed {
+                    palette.open.set_query(palette.query.text());
+                }
+                self.last_paste_error = None;
+                self.last_clipboard_media_type = Some(wanted_type.to_owned());
+                Ok(changed)
+            }
+            ClipboardTarget::Formula
+            | ClipboardTarget::ResultView
+            | ClipboardTarget::HistoryEntry(_) => {
+                let Ok(snapshot) = read_back(text) else {
+                    self.last_paste_error = Some(PasteError::ReadBackFailed);
+                    return Err(PasteError::ReadBackFailed);
+                };
+                let before = self.pad.line().version();
+                let inserted = if wanted_type == MIME_KOSMO_MATH_V1 {
+                    self.pad
+                        .insert_fragment_at(&snapshot, snapshot.line(), time)
+                } else {
+                    self.pad.insert_text_at(text, time)
+                };
+                if inserted.is_err() {
+                    self.last_paste_error = Some(PasteError::Rejected);
+                    return Err(PasteError::Rejected);
+                }
+                self.last_paste_error = None;
+                self.last_clipboard_media_type = Some(wanted_type.to_owned());
+                Ok(self.pad.line().version() != before)
+            }
+        }
+    }
+
     /// Whether the current input line can be submitted for evaluation right now.
     pub fn can_evaluate(&self) -> bool {
         !self.has_running_job()
@@ -781,23 +1414,36 @@ impl<B: JobBackend> Calculator<B> {
         let running = self.has_running_job();
         let line_non_empty = !self.pad.line().items().is_empty();
         let with_sc = |st: CommandState| st.with_profile_shortcut(profile, BINDINGS);
-        let (toggle_hc_label, cycle_font_label) = match Catalog::builtin(self.locale) {
-            Ok(cat) => (
-                cat.format(MessageId::CmdToggleHighContrast, &[])
-                    .unwrap_or_else(|_| "Toggle High Contrast".to_owned()),
-                cat.format(MessageId::CmdCycleFontTier, &[])
-                    .unwrap_or_else(|_| "Next Font Size".to_owned()),
-            ),
-            Err(_) => (
-                "Toggle High Contrast".to_owned(),
-                "Next Font Size".to_owned(),
-            ),
-        };
+        let (toggle_hc_label, cycle_font_label, copy_label, cut_label, paste_label) =
+            match Catalog::builtin(self.locale) {
+                Ok(cat) => (
+                    cat.format(MessageId::CmdToggleHighContrast, &[])
+                        .unwrap_or_else(|_| "Toggle High Contrast".to_owned()),
+                    cat.format(MessageId::CmdCycleFontTier, &[])
+                        .unwrap_or_else(|_| "Next Font Size".to_owned()),
+                    cat.format(MessageId::CmdCopy, &[])
+                        .unwrap_or_else(|_| "Copy".to_owned()),
+                    cat.format(MessageId::CmdCut, &[])
+                        .unwrap_or_else(|_| "Cut".to_owned()),
+                    cat.format(MessageId::CmdPaste, &[])
+                        .unwrap_or_else(|_| "Paste".to_owned()),
+                ),
+                Err(_) => (
+                    "Toggle High Contrast".to_owned(),
+                    "Next Font Size".to_owned(),
+                    "Copy".to_owned(),
+                    "Cut".to_owned(),
+                    "Paste".to_owned(),
+                ),
+            };
         vec![
             with_sc(CommandState::new(EVALUATE_SELECTION, "Evaluate").enabled(self.can_evaluate())),
             with_sc(CommandState::new(CANCEL_JOB, "Cancel").enabled(running)),
             with_sc(CommandState::new(UNDO, "Undo").enabled(!running && self.pad.can_undo())),
             with_sc(CommandState::new(REDO, "Redo").enabled(!running && self.pad.can_redo())),
+            with_sc(CommandState::new(COPY, copy_label).enabled(self.can_copy())),
+            with_sc(CommandState::new(CUT, cut_label).enabled(self.can_cut())),
+            with_sc(CommandState::new(PASTE, paste_label).enabled(self.can_paste())),
             with_sc(CommandState::new(OPEN_CONTEXT_MENU, "Context Menu").enabled(!running)),
             with_sc(CommandState::new(SWITCH_OPERATION, "Switch Operation").enabled(!running)),
             with_sc(
@@ -921,6 +1567,15 @@ impl<B: JobBackend> Calculator<B> {
             act(SCROLL_DOWN),
         ];
         MenuModel::new("Calculator", items).unwrap_or_else(|_| MenuModel::empty("Calculator"))
+    }
+
+    /// Builds the clipboard [`MenuModel`] (`Copy`, `Cut`, `Paste`) directly
+    /// from [`Self::command_states`] for `profile`.
+    pub fn clipboard_menu_model(&self, profile: KeyMapProfile) -> MenuModel {
+        let states = self.command_states(profile);
+        let act = |id: CommandId| MenuItem::action(take_command_state(&states, id));
+        MenuModel::new("Clipboard", vec![act(COPY), act(CUT), act(PASTE)])
+            .unwrap_or_else(|_| MenuModel::empty("Clipboard"))
     }
 
     /// Builds the edit [`MenuModel`] (Evaluate, Cancel, Undo, Redo, Clear Line)
@@ -1106,6 +1761,12 @@ impl<B: JobBackend> Calculator<B> {
             // state counts toward the discard count.
             let _ = self.pad.accept(pending, answer);
         }
+        if self
+            .focused_history_entry
+            .is_some_and(|id| self.pad.entry(id).is_none())
+        {
+            self.focused_history_entry = None;
+        }
     }
 
     /// Delivers the terminal state of a job.
@@ -1140,11 +1801,15 @@ impl<B: JobBackend> App for Calculator<B> {
     fn update(&mut self, message: kosmo_ui::Message<Self>, out: &mut Out<Self>) {
         let time = out.time();
         match message {
-            kosmo_ui::Message::Own(Action::Edit(edit)) => self.edit(edit, time),
+            kosmo_ui::Message::Own(Action::Edit(edit)) => {
+                self.focused_history_entry = None;
+                self.edit(edit, time);
+            }
             kosmo_ui::Message::Own(Action::SwitchOperation) => {
                 self.operation = self.operation.switched();
             }
             kosmo_ui::Message::Own(Action::Execute) => {
+                self.focused_history_entry = None;
                 if let Some(submission) = self.submission() {
                     out.submit(submission);
                 }
@@ -1155,12 +1820,15 @@ impl<B: JobBackend> App for Calculator<B> {
                 }
             }
             kosmo_ui::Message::Own(Action::Undo) => {
+                self.focused_history_entry = None;
                 let _ = self.pad.undo();
             }
             kosmo_ui::Message::Own(Action::Redo) => {
+                self.focused_history_entry = None;
                 let _ = self.pad.redo();
             }
             kosmo_ui::Message::Own(Action::FocusLost) => {
+                self.focused_history_entry = None;
                 self.pad.close_undo_group();
             }
             kosmo_ui::Message::Own(Action::ScrollHistoryUp) => {
@@ -1176,6 +1844,7 @@ impl<B: JobBackend> App for Calculator<B> {
                 self.push_history_scroll_step(ScrollStep::PageDown);
             }
             kosmo_ui::Message::Own(Action::OpenContextMenu) => {
+                self.focused_history_entry = None;
                 if !self.has_running_job()
                     && self.active_menu.is_none()
                     && self.active_palette.is_none()
@@ -1185,6 +1854,7 @@ impl<B: JobBackend> App for Calculator<B> {
                 }
             }
             kosmo_ui::Message::Own(Action::OpenCommandPalette) => {
+                self.focused_history_entry = None;
                 if self.active_palette.is_none()
                     && self.active_menu.is_none()
                     && self.active_dialog.is_none()
@@ -1192,13 +1862,82 @@ impl<B: JobBackend> App for Calculator<B> {
                     self.palette_open_requested = true;
                 }
             }
-            kosmo_ui::Message::Own(Action::PaletteQueryEdit(edit)) => {
-                if let Some(palette) = self.active_palette.as_mut() {
-                    if edit.apply(&mut palette.query, time) {
-                        palette.open.set_query(palette.query.text());
+            kosmo_ui::Message::Own(Action::PaletteQueryEdit(edit)) => match edit {
+                TextEdit::Copy => match self.build_clipboard_write(false, true, time) {
+                    Ok(req) => {
+                        self.pending_clipboard_write = Some(req);
+                        self.last_copy_error = None;
                     }
-                    self.last_palette_error = None;
+                    Err(err) => {
+                        self.last_copy_error = Some(err);
+                    }
+                },
+                TextEdit::Cut => match self.build_clipboard_write(true, true, time) {
+                    Ok(req) => {
+                        self.pending_clipboard_write = Some(req);
+                        self.last_copy_error = None;
+                    }
+                    Err(err) => {
+                        self.last_copy_error = Some(err);
+                    }
+                },
+                TextEdit::Paste => {
+                    if let Some(guard) = self.capture_clipboard_guard(ClipboardTarget::PaletteQuery)
+                    {
+                        self.pending_clipboard_paste = Some(ClipboardPasteRequest {
+                            target: ClipboardTarget::PaletteQuery,
+                            guard,
+                            time,
+                        });
+                    }
                 }
+                other => {
+                    if let Some(palette) = self.active_palette.as_mut() {
+                        if other.apply(&mut palette.query, time) {
+                            palette.open.set_query(palette.query.text());
+                        }
+                        self.last_palette_error = None;
+                    }
+                }
+            },
+            kosmo_ui::Message::Own(Action::Copy) => {
+                match self.build_clipboard_write(false, false, time) {
+                    Ok(req) => {
+                        self.pending_clipboard_write = Some(req);
+                        self.last_copy_error = None;
+                    }
+                    Err(err) => {
+                        self.last_copy_error = Some(err);
+                    }
+                }
+            }
+            kosmo_ui::Message::Own(Action::Cut) => {
+                match self.build_clipboard_write(true, false, time) {
+                    Ok(req) => {
+                        self.pending_clipboard_write = Some(req);
+                        self.last_copy_error = None;
+                    }
+                    Err(err) => {
+                        self.last_copy_error = Some(err);
+                    }
+                }
+            }
+            kosmo_ui::Message::Own(Action::Paste) => {
+                let target = if self.active_palette.is_some() {
+                    ClipboardTarget::PaletteQuery
+                } else {
+                    ClipboardTarget::Formula
+                };
+                if let Some(guard) = self.capture_clipboard_guard(target) {
+                    self.pending_clipboard_paste = Some(ClipboardPasteRequest {
+                        target,
+                        guard,
+                        time,
+                    });
+                }
+            }
+            kosmo_ui::Message::Own(Action::SelectHistoryEntry(entry)) => {
+                self.set_focused_history_entry(entry);
             }
             kosmo_ui::Message::Own(Action::MenuPrev) => {
                 if let Some(palette) = self.active_palette.as_mut() {
@@ -1288,6 +2027,7 @@ impl<B: JobBackend> App for Calculator<B> {
                 }
             }
             kosmo_ui::Message::Own(Action::DialogActivate) => {
+                self.focused_history_entry = None;
                 // `ButtonKind::Cancel` intercepts `DIALOG_ACTIVATE` and emits
                 // `DISMISS_OVERLAY`, so `DialogActivate` reaching the app
                 // unconditionally confirms the Clear action without relying on
@@ -1299,6 +2039,7 @@ impl<B: JobBackend> App for Calculator<B> {
                 }
             }
             kosmo_ui::Message::Own(Action::ClearLine) => {
+                self.focused_history_entry = None;
                 if !self.has_running_job()
                     && !self.pad.line().items().is_empty()
                     && self.active_dialog.is_none()
@@ -1336,7 +2077,7 @@ impl<B: JobBackend> App for Calculator<B> {
         for (id, text) in shown_entries(self.pad.history()) {
             grid.push(View::new(
                 Key::new(id.get()),
-                Part::Entry(ListItem::new(text)),
+                Part::Entry(id, ListItem::new(text)),
             ));
         }
         let scroll = View::new(
@@ -1423,6 +2164,9 @@ impl<B: JobBackend> App for Calculator<B> {
             OP_DIFF => Some(Action::SelectOperation(Operation::DiffX)),
             TOGGLE_HIGH_CONTRAST => Some(Action::ToggleHighContrast),
             CYCLE_FONT_TIER => Some(Action::CycleFontTier),
+            COPY => Some(Action::Copy),
+            CUT => Some(Action::Cut),
+            PASTE => Some(Action::Paste),
             _ => None,
         }
     }
@@ -1436,6 +2180,7 @@ impl<B: JobBackend> Calculator<B> {
     fn dispatch_menu_command(&mut self, cmd_id: CommandId, _time: MonoTime, out: &mut Out<Self>) {
         match cmd_id {
             EVALUATE_SELECTION => {
+                self.focused_history_entry = None;
                 if let Some(submission) = self.submission() {
                     out.submit(submission);
                 }
@@ -1446,9 +2191,11 @@ impl<B: JobBackend> Calculator<B> {
                 }
             }
             UNDO => {
+                self.focused_history_entry = None;
                 let _ = self.pad.undo();
             }
             REDO => {
+                self.focused_history_entry = None;
                 let _ = self.pad.redo();
             }
             SWITCH_OPERATION => {
@@ -1461,6 +2208,7 @@ impl<B: JobBackend> Calculator<B> {
                 self.operation = Operation::DiffX;
             }
             CLEAR_LINE => {
+                self.focused_history_entry = None;
                 if !self.has_running_job()
                     && !self.pad.line().items().is_empty()
                     && self.active_dialog.is_none()
@@ -1469,6 +2217,7 @@ impl<B: JobBackend> Calculator<B> {
                 }
             }
             OPEN_CONTEXT_MENU => {
+                self.focused_history_entry = None;
                 if !self.has_running_job() {
                     self.menu_open_requested = true;
                 }
@@ -1736,6 +2485,46 @@ fn build_dialog_view(dlg: &ActiveDialog) -> View<Part> {
         .region()
 }
 
+fn formula_items_text(items: &[Item]) -> String {
+    items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Char(ch) => Some(*ch),
+            _ => None,
+        })
+        .collect()
+}
+
+fn build_formula_write_request(
+    text: String,
+    cut: bool,
+    guard: Option<ClipboardSourceGuard>,
+    time: MonoTime,
+) -> Result<ClipboardWriteRequest, CopyError> {
+    if text.is_empty() {
+        return Err(CopyError::NothingToCopy);
+    }
+    let bytes = text.as_bytes().to_vec();
+    if bytes.len() > MAX_CLIPBOARD_BYTES {
+        return Err(CopyError::TooLarge {
+            bytes: bytes.len(),
+            limit: MAX_CLIPBOARD_BYTES,
+        });
+    }
+    let types = if read_back(&text).is_ok() {
+        vec![MIME_KOSMO_MATH_V1.to_owned(), MIME_TEXT_PLAIN.to_owned()]
+    } else {
+        vec![MIME_TEXT_PLAIN.to_owned()]
+    };
+    Ok(ClipboardWriteRequest {
+        target: ClipboardTarget::Formula,
+        snapshot: ClipboardSnapshot::new(types, bytes),
+        cut_on_success: cut,
+        guard,
+        time,
+    })
+}
+
 fn take_command_state(states: &[CommandState], id: CommandId) -> CommandState {
     states
         .iter()
@@ -1744,5 +2533,7 @@ fn take_command_state(states: &[CommandState], id: CommandId) -> CommandState {
         .unwrap_or_else(|| CommandState::new(id, "").enabled(false))
 }
 
+#[cfg(test)]
+mod clipboard_tests;
 #[cfg(test)]
 mod tests;

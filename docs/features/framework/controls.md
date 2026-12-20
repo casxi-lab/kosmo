@@ -157,12 +157,22 @@ own constraint.
   `SurfaceRole::Overlay`; the security enforcement boundary for privileged
   overlay placement remains the display server (`PermissionDenied` for
   unprivileged sessions), and trusted-path system dialogs remain planned.
+- **Single-line `TextInput` clipboard support:** `TextEdit` maps semantic
+  clipboard commands (`COPY`, `CUT`, `PASTE`) to `TextEdit::{Copy, Cut, Paste}`
+  through `TextInput::handle_with`, so focused single-line text inputs inside
+  isolated overlays (such as `CommandPalette`) receive local copy/cut/paste
+  shortcuts via `KeyMapProfile::text_edit_bindings()` without leaking to
+  background controls. Copy/cut/paste I/O executes against `ClipboardPort`
+  through `kosmo_ui::{copy_text_model, cut_text_model, paste_text_model}`
+  (filtering `U+000A`–`U+000D`, `U+0085`, `U+2028`, `U+2029` while preserving
+  `U+0009` and committing `Cut` deletions atomically only after `set_clipboard`
+  returns `Ok(())`).
 - **Call probes:** `kosmo-controls` exposes a default-off
   `call-probes = ["dep:kosmo-testkit"]` feature (forwarded by
-  `kosmo-sdk/call-probes`, zero external dependencies) recording six probes
+  `kosmo-sdk/call-probes`, zero external dependencies) recording eight probes
   when drawing interactive controls: `kosmo-controls::button`, `separator`,
-  `group_box`, `menu`, `submenu`, and `dialog` (see
-  [call probes](../../../CONTRIBUTING.md#call-probes)).
+  `group_box`, `menu`, `submenu`, `dialog`, `text_input`, and `command_palette`
+  (see [call probes](../../../CONTRIBUTING.md#call-probes)).
 
 ## The formula editing control
 
@@ -191,7 +201,7 @@ edit names, and the next view builds the control over the edited line.
   still becomes an edit, which the line rejects without a change.
 - The control keeps nothing in its presentation state, and an edit changes
   the model, so the round that applies it builds the view again and draws
-  a frame. A key without a binding, such as `x` with Ctrl, gives no
+  a frame. A key without a binding, such as `k` with Ctrl, gives no
   command, and that round draws no frame.
 
 The control lays its line out as one text leaf in Fira Mono at
@@ -437,7 +447,7 @@ clock.
 8. The four keys pressed in one round become four edits of the line, and
    the round draws a frame; `Execute` and `Cancel` reach the application;
    a repeat moves again and a release does nothing; a character outside
-   the character set is an edit that the line rejects; `x` with Ctrl has
+   the character set is an edit that the line rejects; `k` with Ctrl has
    no binding and gives no frame; and `Left`, pressed while a child below
    the control is the focused control, reaches the control only in the
    bubble phase and gives no edit. Tests: `kosmo-math-controls`
