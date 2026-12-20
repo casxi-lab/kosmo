@@ -543,6 +543,7 @@ name = "kosmo-server"
 version = "0.2.0"
 dependencies = [
  "kosmo-capture",
+ "kosmo-clipboard",
  "kosmo-compositor",
  "kosmo-focus",
  "kosmo-indicator",

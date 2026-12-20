@@ -8,7 +8,7 @@ use std::os::fd::{BorrowedFd, OwnedFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::{Arc, Mutex};
 
-use kosmo_proto::{C_R, MAX_FRAME, SessionQuotas};
+use kosmo_proto::{C_R, MAX_FRAME_V2, SessionQuotas};
 use kosmo_server::{
     Accepted, Call, ConnId, CopyFault, CopySource, HostPartsMut, PeerId, PolicyTable, ServerHost,
     ServerWaitEnd, SessionTransport, StopError, StopId, StopPort, StopProgress, StopRejected,
@@ -286,6 +286,7 @@ struct HostConnState {
     requests_taken: u64,
     requests_taken_dirty: bool,
     outbound_reply: Option<Vec<u8>>,
+    events_before_reply: usize,
     outbound_events: VecDeque<Vec<u8>>,
     outbound_cancels: VecDeque<u32>,
     outbound_ack: bool,
@@ -310,6 +311,7 @@ impl HostConnState {
             requests_taken: 0,
             requests_taken_dirty: false,
             outbound_reply: None,
+            events_before_reply: 0,
             outbound_events: VecDeque::new(),
             outbound_cancels: VecDeque::new(),
             outbound_ack: false,
@@ -706,7 +708,7 @@ impl HostServerTransport {
     }
 
     /// Whether any accepted connections, peer disconnects, queued cancel
-    /// notifications, or inbound requests are waiting for [`ServerLoop`].
+    /// notifications, or inbound requests are waiting for [`kosmo_server::ServerLoop`].
     pub fn has_pending_server_work(&self) -> bool {
         let has_pending_cancels = !self
             .cancel_bridge
@@ -736,7 +738,7 @@ impl SessionTransport for HostServerTransport {
             return None;
         }
         while let Some((frame, mem)) = c.inbound_calls.pop_front() {
-            if frame.len() > MAX_FRAME || frame.len() > out.len() {
+            if frame.len() > MAX_FRAME_V2 || frame.len() > out.len() {
                 drop(mem);
                 continue;
             }
@@ -760,7 +762,7 @@ impl SessionTransport for HostServerTransport {
             return None;
         }
         while let Some(frame) = c.inbound_queued.pop_front() {
-            if frame.len() > MAX_FRAME || frame.len() > out.len() {
+            if frame.len() > MAX_FRAME_V2 || frame.len() > out.len() {
                 continue;
             }
             if let Some(dst) = out.get_mut(..frame.len()) {
@@ -775,7 +777,7 @@ impl SessionTransport for HostServerTransport {
     }
 
     fn reply(&mut self, conn: ConnId, frame: &[u8]) -> core::result::Result<(), TransportError> {
-        if frame.len() > MAX_FRAME {
+        if frame.len() > MAX_FRAME_V2 {
             return Err(TransportError::TooLarge);
         }
         let c = self
@@ -788,13 +790,14 @@ impl SessionTransport for HostServerTransport {
         if c.outbound_reply.is_some() {
             return Err(TransportError::QueueFull);
         }
+        c.events_before_reply = c.outbound_events.len();
         c.outbound_reply = Some(frame.to_vec());
         flush_conn_writes(c);
         Ok(())
     }
 
     fn post(&mut self, conn: ConnId, frame: &[u8]) -> core::result::Result<(), TransportError> {
-        if frame.len() > MAX_FRAME {
+        if frame.len() > MAX_FRAME_V2 {
             return Err(TransportError::TooLarge);
         }
         let c = self
@@ -945,7 +948,7 @@ fn read_and_parse_conn(
         };
         let valid_len = match kind {
             KIND_CLIENT_ACK => payload_len == 0,
-            _ => payload_len <= MAX_FRAME,
+            _ => payload_len <= MAX_FRAME_V2,
         };
         if !valid_kind || !valid_flags || !valid_len {
             c.peer_closed = true;
@@ -1071,6 +1074,27 @@ fn prepare_next_write(c: &mut HostConnState) -> bool {
     }
     c.write_buf.clear();
     c.write_offset = 0;
+    if c.events_before_reply > 0 {
+        if let Some(scope) = c.outbound_cancels.pop_front() {
+            c.requests_taken_dirty = false;
+            c.outbound_ack = false;
+            encode_transport_frame(
+                KIND_CANCEL,
+                c.requests_taken,
+                &scope.to_le_bytes(),
+                &mut c.write_buf,
+            );
+            return true;
+        }
+        if let Some(event) = c.outbound_events.pop_front() {
+            c.events_before_reply = c.events_before_reply.saturating_sub(1);
+            c.requests_taken_dirty = false;
+            c.outbound_ack = false;
+            encode_transport_frame(KIND_EVENT, c.requests_taken, &event, &mut c.write_buf);
+            return true;
+        }
+        c.events_before_reply = 0;
+    }
     if let Some(reply) = c.outbound_reply.take() {
         c.requests_taken_dirty = false;
         c.outbound_ack = false;
@@ -1525,5 +1549,105 @@ mod tests {
         assert!(prepare_next_write(&mut conn));
         assert_eq!(conn.write_buf[0], KIND_EVENT);
         assert_eq!(&conn.write_buf[TRANSPORT_HEADER_LEN..], b"ev-1");
+    }
+
+    #[test]
+    fn cancel_preempts_events_before_reply_while_snapshot_precedes_reply() {
+        let primary = "../target/ht_cancel_bp.sock";
+        unlink_socket_pair(primary);
+        let (sock_path, mut transport) = match HostServerTransport::bind(primary) {
+            Ok(t) => (primary, t),
+            Err(_) => {
+                let fallback = ".ht_cancel_bp.sock";
+                unlink_socket_pair(fallback);
+                (fallback, HostServerTransport::bind(fallback).unwrap())
+            }
+        };
+        let _guard = SocketGuard::new(sock_path);
+
+        let mut stop_port = transport.stop_port();
+        let mut client = UnixStream::connect(sock_path).unwrap();
+        client.set_nonblocking(true).unwrap();
+
+        let mut accepted = None;
+        for _ in 0..1024 {
+            let _ = transport.poll_nonblocking();
+            if let Some(acc) = transport.accept() {
+                accepted = Some(acc);
+                break;
+            }
+        }
+        let accepted = accepted.expect("accepted client connection");
+
+        // Saturate AF_UNIX socket buffer so subsequent posts queue behind EAGAIN.
+        let filler = [0xEE_u8; MAX_FRAME_V2];
+        for _ in 0..48 {
+            assert!(transport.post(accepted.conn, &filler).is_ok());
+        }
+        let snap_marker = b"SNAP_BEFORE_REPLY";
+        let reply_marker = b"REPLY_AFTER_SNAP";
+        let later_marker = b"EVENT_AFTER_REPLY";
+
+        assert!(transport.post(accepted.conn, snap_marker).is_ok());
+        assert!(transport.reply(accepted.conn, reply_marker).is_ok());
+        let _ = stop_port
+            .request(StopRequest {
+                peer: accepted.peer,
+                scope: StopScope::FocusedJobs,
+            })
+            .unwrap();
+        transport.drain_pending_cancels();
+        assert!(transport.post(accepted.conn, later_marker).is_ok());
+
+        let mut raw_buf: Vec<u8> = Vec::new();
+        let mut chunk = [0_u8; 16_384];
+        let mut observed: Vec<(u8, Vec<u8>)> = Vec::new();
+        let mut done = false;
+        for _ in 0..4096 {
+            let _ = transport.poll_nonblocking();
+            loop {
+                match client.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(n) => raw_buf.extend_from_slice(&chunk[..n]),
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+                    Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                    Err(e) => panic!("unexpected read error: {e}"),
+                }
+            }
+            while raw_buf.len() >= TRANSPORT_HEADER_LEN {
+                let kind = raw_buf[0];
+                let len = u16::from_le_bytes([raw_buf[2], raw_buf[3]]) as usize;
+                let total = TRANSPORT_HEADER_LEN + len;
+                if raw_buf.len() < total {
+                    break;
+                }
+                let body = raw_buf[TRANSPORT_HEADER_LEN..total].to_vec();
+                raw_buf.drain(..total);
+                if kind == KIND_CANCEL
+                    || kind == KIND_REPLY
+                    || body == snap_marker
+                    || body == later_marker
+                {
+                    if body == later_marker {
+                        done = true;
+                    }
+                    observed.push((kind, body));
+                }
+            }
+            if done {
+                break;
+            }
+        }
+        assert!(done, "failed to drain all outbound frames");
+        assert_eq!(
+            observed,
+            vec![
+                (KIND_CANCEL, STOP_SCOPE_FOCUSED_JOBS.to_le_bytes().to_vec()),
+                (KIND_EVENT, snap_marker.to_vec()),
+                (KIND_REPLY, reply_marker.to_vec()),
+                (KIND_EVENT, later_marker.to_vec()),
+            ],
+            "Cancel must preempt queued events while pre-reply SnapshotData still precedes Reply"
+        );
     }
 }

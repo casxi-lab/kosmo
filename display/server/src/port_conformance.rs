@@ -3,7 +3,7 @@
 //! Each check in [`run_port_conformance`] executes one positive case and one
 //! negative/boundary case matching `f08-t03-d3-ports.tsv`.
 
-use kosmo_proto::MAX_FRAME;
+use kosmo_proto::MAX_FRAME_V2;
 use kosmo_types::{HidUsage, InputRecord, KeyState, MonoTime, PixelFormat, RecordBody};
 
 use crate::ports::{
@@ -35,7 +35,7 @@ pub enum PortCheckId {
     Dp07,
     /// `InputDevice` metadata, non-blocking record queue, epoch/removal flush, and `MAX_PRESSED` cap.
     Dp08,
-    /// `SessionTransport` 10-op frame boundary, read cursor, `copy_rows` fault, and `MAX_FRAME` guard.
+    /// `SessionTransport` 10-op frame boundary, read cursor, `copy_rows` fault, and `MAX_FRAME_V2` guard.
     Dp09,
     /// `StopPort` reserved capacity (`StopError::Full`) and non-blocking report delivery.
     Dp10,
@@ -186,7 +186,7 @@ pub trait PortConformanceDriver {
     /// Simulates the client issuing a synchronous call (with optional attached memory) on `conn`.
     fn send_client_call(&mut self, conn: ConnId, frame: &[u8], memory: Option<&[u8]>);
 
-    /// Simulates the client sending an oversized frame (`len > MAX_FRAME`) on `conn`.
+    /// Simulates the client sending an oversized frame (`len > MAX_FRAME_V2`) on `conn`.
     fn send_client_oversized_frame(&mut self, conn: ConnId, len: usize);
 
     /// Pops the next reply delivered to the client on `conn`.
@@ -1010,7 +1010,7 @@ fn dp09_pos<D: PortConformanceDriver>(driver: &mut D) -> Result<(), String> {
     driver.send_client_queued(conn, b"queued_ok");
     driver.send_client_call(conn, b"call_ok", Some(&[1, 2, 3, 4, 5, 6, 7, 8]));
 
-    let mut frame_buf = [0u8; MAX_FRAME];
+    let mut frame_buf = [0u8; MAX_FRAME_V2];
     let qlen = driver
         .host()
         .transport_mut()
@@ -1018,7 +1018,7 @@ fn dp09_pos<D: PortConformanceDriver>(driver: &mut D) -> Result<(), String> {
         .ok_or_else(|| "expected queued frame".to_string())?;
     let queued_slice = frame_buf
         .get(..qlen)
-        .ok_or_else(|| "take_queued length exceeded MAX_FRAME".to_string())?;
+        .ok_or_else(|| "take_queued length exceeded MAX_FRAME_V2".to_string())?;
     check(queued_slice == b"queued_ok", "queued frame mismatch")?;
 
     let call = driver
@@ -1028,7 +1028,7 @@ fn dp09_pos<D: PortConformanceDriver>(driver: &mut D) -> Result<(), String> {
         .ok_or_else(|| "expected call frame".to_string())?;
     let call_slice = frame_buf
         .get(..call.len)
-        .ok_or_else(|| "take_call length exceeded MAX_FRAME".to_string())?;
+        .ok_or_else(|| "take_call length exceeded MAX_FRAME_V2".to_string())?;
     check(call_slice == b"call_ok", "call frame mismatch")?;
     let mem = call
         .memory
@@ -1084,6 +1084,51 @@ fn dp09_pos<D: PortConformanceDriver>(driver: &mut D) -> Result<(), String> {
         "events_taken must advance after client consumes event",
     )?;
 
+    // Exact MAX_FRAME_V2 (8192 B) four-way round-trip (queued, call, reply, post).
+    let max_v2 = vec![0x5A_u8; MAX_FRAME_V2];
+    driver.send_client_queued(conn, &max_v2);
+    let q_v2_len = driver
+        .host()
+        .transport_mut()
+        .take_queued(conn, &mut frame_buf)
+        .ok_or_else(|| "expected exact MAX_FRAME_V2 queued frame".to_string())?;
+    check(
+        frame_buf.get(..q_v2_len) == Some(max_v2.as_slice()),
+        "exact MAX_FRAME_V2 queued frame data mismatch",
+    )?;
+    driver.send_client_call(conn, &max_v2, None);
+    let c_v2 = driver
+        .host()
+        .transport_mut()
+        .take_call(conn, &mut frame_buf)
+        .ok_or_else(|| "expected exact MAX_FRAME_V2 call frame".to_string())?;
+    check(
+        frame_buf.get(..c_v2.len) == Some(max_v2.as_slice()),
+        "exact MAX_FRAME_V2 call frame data mismatch",
+    )?;
+    driver
+        .host()
+        .transport_mut()
+        .reply(conn, &max_v2)
+        .map_err(|e| format!("reply at exact MAX_FRAME_V2 failed: {e:?}"))?;
+    check(
+        driver.recv_client_reply(conn).as_deref() == Some(max_v2.as_slice()),
+        "exact MAX_FRAME_V2 reply mismatch",
+    )?;
+    driver
+        .host()
+        .transport_mut()
+        .post(conn, &max_v2)
+        .map_err(|e| format!("post at exact MAX_FRAME_V2 failed: {e:?}"))?;
+    check(
+        driver.recv_client_event(conn).as_deref() == Some(max_v2.as_slice()),
+        "exact MAX_FRAME_V2 event mismatch",
+    )?;
+    check(
+        driver.host().transport().events_taken(conn) == 2,
+        "events_taken must advance to 2 after MAX_FRAME_V2 event",
+    )?;
+
     driver.disconnect_peer(conn);
     check(
         driver.host().transport_mut().ended() == Some(conn),
@@ -1116,7 +1161,7 @@ fn dp09_neg<D: PortConformanceDriver>(driver: &mut D) -> Result<(), String> {
         .conn;
 
     driver.send_client_call(conn, b"mem_call", Some(&[9_u8; 16]));
-    let mut frame_buf = [0u8; MAX_FRAME];
+    let mut frame_buf = [0u8; MAX_FRAME_V2];
     let call = driver
         .host()
         .transport_mut()
@@ -1167,15 +1212,15 @@ fn dp09_neg<D: PortConformanceDriver>(driver: &mut D) -> Result<(), String> {
     )?;
     driver.host().transport_mut().drop_memory(mem);
 
-    // Oversized outbound post/reply (> MAX_FRAME) must return TooLarge and preserve queue.
-    let huge = vec![0xAA_u8; MAX_FRAME + 1];
+    // Oversized outbound post/reply (> MAX_FRAME_V2) must return TooLarge and preserve queue.
+    let huge = vec![0xAA_u8; MAX_FRAME_V2 + 1];
     check(
         driver.host().transport_mut().post(conn, &huge) == Err(TransportError::TooLarge),
-        "post > MAX_FRAME must return TooLarge",
+        "post > MAX_FRAME_V2 must return TooLarge",
     )?;
     check(
         driver.host().transport_mut().reply(conn, &huge) == Err(TransportError::TooLarge),
-        "reply > MAX_FRAME must return TooLarge",
+        "reply > MAX_FRAME_V2 must return TooLarge",
     )?;
     driver
         .host()
@@ -1187,8 +1232,8 @@ fn dp09_neg<D: PortConformanceDriver>(driver: &mut D) -> Result<(), String> {
         "queue must remain intact after rejected oversized outbound frame",
     )?;
 
-    // Oversized inbound frame (> MAX_FRAME) must be rejected without corrupting subsequent valid frames.
-    driver.send_client_oversized_frame(conn, MAX_FRAME + 1);
+    // Oversized inbound frame (> MAX_FRAME_V2) must be rejected without corrupting subsequent valid frames.
+    driver.send_client_oversized_frame(conn, MAX_FRAME_V2 + 1);
     driver.send_client_queued(conn, b"valid_q");
     let mut delivered = None;
     for _ in 0..4 {
@@ -1199,7 +1244,7 @@ fn dp09_neg<D: PortConformanceDriver>(driver: &mut D) -> Result<(), String> {
         {
             let slice = frame_buf
                 .get(..len)
-                .ok_or_else(|| "transport must never yield > MAX_FRAME".to_string())?;
+                .ok_or_else(|| "transport must never yield > MAX_FRAME_V2".to_string())?;
             check(
                 slice == b"valid_q",
                 "unexpected or corrupted queued frame after oversized frame",

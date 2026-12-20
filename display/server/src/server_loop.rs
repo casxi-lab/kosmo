@@ -367,6 +367,7 @@ pub struct ServerLoop<P: WindowPolicy, M> {
     output_rr_cursor: usize,
     active_copy: Option<LatchedCopyJob>,
     pending_reclaim: Vec<ServerSessionId>,
+    pending_deferred_replies: BTreeMap<ServerSessionId, Vec<u8>>,
     last_shell_ping_sent: Option<(ServerSessionId, MonoTime)>,
     shell_probe_blocked_since: Option<(ServerSessionId, MonoTime)>,
     last_loop_time: MonoTime,
@@ -555,6 +556,7 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
             output_rr_cursor: 0,
             active_copy: None,
             pending_reclaim: Vec::new(),
+            pending_deferred_replies: BTreeMap::new(),
             last_shell_ping_sent: None,
             shell_probe_blocked_since: None,
             last_loop_time: host.now(),
@@ -658,6 +660,7 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
                 if dead {
                     self.core.close_session(sess_id);
                     self.abort_active_copy_for(sess_id);
+                    self.pending_deferred_replies.remove(&sess_id);
                     // Defer map entry reclamation to the next event-loop round so
                     // immediate post-ping inspection can still observe the closed state.
                     self.pending_reclaim.push(sess_id);
@@ -708,6 +711,7 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
             if dead {
                 self.core.close_session(sess_id);
                 self.abort_active_copy_for(sess_id);
+                self.pending_deferred_replies.remove(&sess_id);
                 self.pending_reclaim.push(sess_id);
                 host.transport_mut().close(conn);
                 self.connections.remove(&conn);
@@ -1102,10 +1106,17 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
         let capture_due = self.core.next_capture_expiry(now);
         #[cfg(not(feature = "test-capture"))]
         let capture_due: Option<MonoTime> = None;
-        [input_due, frame_due, shell_ping_due, capture_due]
-            .into_iter()
-            .flatten()
-            .min()
+        let clipboard_due = self.core.next_clipboard_timeout(now);
+        [
+            input_due,
+            frame_due,
+            shell_ping_due,
+            capture_due,
+            clipboard_due,
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     /// Runs [`Self::step_round`] until a round reports `did_work == false` or `max_rounds` is reached.
@@ -1137,6 +1148,7 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
         {
             let _ = self.core.tick_capture(loop_now);
         }
+        let _ = self.core.tick_clipboard_timeouts(loop_now);
 
         // Priority 0 & 1 drain at start of round.
         self.drain_priority_0_and_1(host, &mut report);
@@ -1225,6 +1237,7 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
             if dead {
                 self.core.close_session(shell_sess);
                 self.abort_active_copy_for(shell_sess);
+                self.pending_deferred_replies.remove(&shell_sess);
                 self.pending_reclaim.push(shell_sess);
                 host.transport_mut().close(conn);
                 self.connections.remove(&conn);
@@ -2106,6 +2119,7 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
             report.did_work = true;
             if let Some(sess_id) = self.connections.remove(&conn) {
                 self.session_to_conn.remove(&sess_id);
+                self.pending_deferred_replies.remove(&sess_id);
                 self.core.close_session(sess_id);
                 self.abort_active_copy_for(sess_id);
                 self.core.reclaim_closed_session(sess_id);
@@ -2139,11 +2153,14 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
                 if self.core.session_is_closed(sess_id) {
                     break;
                 }
+                let has_deferred_reply = self.pending_deferred_replies.contains_key(&sess_id);
                 let (len, mem, taken) = {
                     let transport = host.transport_mut();
                     if let Some(len) = transport.take_queued(conn, &mut scratch) {
                         (len, None, transport.events_taken(conn))
-                    } else if let Some(call) = transport.take_call(conn, &mut scratch) {
+                    } else if !has_deferred_reply
+                        && let Some(call) = transport.take_call(conn, &mut scratch)
+                    {
                         (call.len, call.memory, transport.events_taken(conn))
                     } else {
                         break;
@@ -2213,15 +2230,28 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
                     _ => {}
                 }
 
-                let dead = self.flush_session_outbound(sess_id, conn, host.transport_mut());
+                let mut dead = self.flush_session_outbound(sess_id, conn, host.transport_mut());
                 if !dead && let Some(reply_bytes) = step.reply {
-                    let _ = host.transport_mut().reply(conn, &reply_bytes);
+                    if self.core.session_has_queued_clipboard_delivery(sess_id) {
+                        self.pending_deferred_replies.insert(sess_id, reply_bytes);
+                    } else {
+                        match host.transport_mut().reply(conn, &reply_bytes) {
+                            Ok(()) => {}
+                            Err(TransportError::QueueFull) => {
+                                self.pending_deferred_replies.insert(sess_id, reply_bytes);
+                            }
+                            Err(_) => {
+                                dead = true;
+                            }
+                        }
+                    }
                 }
                 self.drop_pending_memories(host.transport_mut());
 
                 if dead {
                     self.core.close_session(sess_id);
                     self.abort_active_copy_for(sess_id);
+                    self.pending_deferred_replies.remove(&sess_id);
                     self.core.reclaim_closed_session(sess_id);
                     host.transport_mut().close(conn);
                     self.connections.remove(&conn);
@@ -2618,6 +2648,7 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
             if dead {
                 self.core.close_session(session);
                 self.abort_active_copy_for(session);
+                self.pending_deferred_replies.remove(&session);
                 self.core.reclaim_closed_session(session);
                 host.transport_mut().close(conn);
                 self.connections.remove(&conn);
@@ -3092,6 +3123,7 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
             if dead {
                 self.core.close_session(sess_id);
                 self.abort_active_copy_for(sess_id);
+                self.pending_deferred_replies.remove(&sess_id);
                 self.core.reclaim_closed_session(sess_id);
                 host.transport_mut().close(conn);
                 self.connections.remove(&conn);
@@ -3119,7 +3151,18 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
                 Ok(()) => {
                     self.core.commit_outbound_posted(session);
                 }
-                Err(TransportError::QueueFull) => return false,
+                Err(TransportError::QueueFull) => break,
+                Err(_) => return true,
+            }
+        }
+        if !self.core.session_has_queued_clipboard_delivery(session)
+            && let Some(reply_bytes) = self.pending_deferred_replies.remove(&session)
+        {
+            match transport.reply(conn, &reply_bytes) {
+                Ok(()) => {}
+                Err(TransportError::QueueFull) => {
+                    self.pending_deferred_replies.insert(session, reply_bytes);
+                }
                 Err(_) => return true,
             }
         }
@@ -3142,10 +3185,13 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
         conn: ConnId,
         transport: &mut T,
     ) {
-        if self.core.peek_outbound_event(session).is_none() {
+        if self.core.peek_outbound_event(session).is_none()
+            && !self.pending_deferred_replies.contains_key(&session)
+        {
             transport.close(conn);
             self.connections.remove(&conn);
             self.session_to_conn.remove(&session);
+            self.pending_deferred_replies.remove(&session);
             self.core.reclaim_closed_session(session);
         }
     }

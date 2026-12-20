@@ -10,15 +10,18 @@ use std::path::{Component, Path, PathBuf};
 
 use kosmo_compositor::SLICE_PX;
 use kosmo_proto::{
-    C_E, C_R, CallError, DamageRectList, Direction, Event, HEADER_LEN, InterfaceId, MAX_DAMAGE,
-    MAX_FRAME, MAX_INTERFACES, MAX_SESSION_OBJECTS, Message, ObjectId, ObjectTable, PROTOCOL_MAJOR,
-    RawDamageRect, ReplyStatus, Request, SHELL_EXTENSION_MESSAGE_COUNT, SessionQuotas, SessionRole,
-    ShellEvent, ShellLayer, ShellRequest, ShellStopOutcome, ShellSurfaceRole, ViolationReason,
-    WireErrorCode, decode_with_interface, encode_message,
+    C_E, C_R, CallError, ClipboardPayload, ClipboardTypeList, ClipboardTypeTag, DamageRectList,
+    Direction, Event, HEADER_LEN, InterfaceId, MAX_CLIPBOARD_BYTES, MAX_CLIPBOARD_TYPE_LEN,
+    MAX_CLIPBOARD_TYPES, MAX_DAMAGE, MAX_FRAME, MAX_FRAME_V2, MAX_INTERFACES, MAX_SESSION_OBJECTS,
+    Message, ObjectId, ObjectTable, PROTOCOL_MAJOR, RawDamageRect, ReplyStatus, Request,
+    SHELL_EXTENSION_MESSAGE_COUNT, ServerConfig, SessionQuotas, SessionRole, ShellEvent,
+    ShellLayer, ShellRequest, ShellStopOutcome, ShellSurfaceRole, ViolationReason, WireErrorCode,
+    decode_with_interface, encode_message,
 };
 use kosmo_server::{
-    ConnId, DEFAULT_STOP_KEY, PeerId, PolicyTable, REQ_PER_ROUND, ServerCore, ServerHost as _,
-    ServerLoop, ServerLoopConfig, ServerSessionId, TransportError,
+    CLIPBOARD_DELIVERY_TIMEOUT_NS, ConnId, DEFAULT_STOP_KEY, PeerId, PolicyTable, REQ_PER_ROUND,
+    ServerCore, ServerHost as _, ServerLoop, ServerLoopConfig, ServerSessionId,
+    SessionTransport as _, TransportError,
 };
 use kosmo_server_headless::{
     DisplayDeviceConfig, FullscreenPolicy, HeadlessDisplayDevice, HeadlessInputDevice,
@@ -32,7 +35,8 @@ use kosmo_surface::{
     QuotaKind,
 };
 use kosmo_types::{
-    HidUsage, InputRecord, KeyAction, KeyState, MAX_BUFFER_BYTES, MonoTime, PixelFormat, RecordBody,
+    Epoch, HidUsage, InputRecord, KeyAction, KeyState, MAX_BUFFER_BYTES, MonoTime, PixelFormat,
+    RecordBody,
 };
 use rustix::net::{SendAncillaryBuffer, SendFlags, sendmsg};
 
@@ -1659,26 +1663,95 @@ fn flood_group_2_commit_and_quota_boundaries() {
 
 #[test]
 fn flood_group_3_large_and_oversized_messages() {
-    // 1. Transport at-limit (512 B) vs over-limit (513 B & 516 B).
+    // 1. Transport at-limit (MAX_FRAME_V2 = 8192 B), over-limit (8193 B & 8196 B),
+    // and per-connection C_R = 64 queued / OUTBOUND_EVENT_CAPACITY = 98 outbound caps
+    // with MAX_FRAME_V2 frames across take_queued, take_call, reply, and post.
     let mut transport = HeadlessSessionTransport::new();
     let conn = transport.connect_client(PeerId(1));
     assert!(
         transport
-            .client_send_queued(conn, &[0_u8; MAX_FRAME])
+            .client_send_queued(conn, &[0xA5_u8; MAX_FRAME_V2])
             .is_ok()
     );
     assert_eq!(
-        transport.client_send_queued(conn, &[0_u8; MAX_FRAME + 1]),
+        transport.client_send_queued(conn, &[0_u8; MAX_FRAME_V2 + 1]),
         Err(TransportError::TooLarge)
     );
     assert_eq!(
-        transport.client_send_queued(conn, &[0_u8; MAX_FRAME + 4]),
+        transport.client_send_queued(conn, &[0_u8; MAX_FRAME_V2 + 4]),
         Err(TransportError::TooLarge)
     );
     assert_eq!(
-        transport.client_send_call(conn, &[0_u8; MAX_FRAME + 4], None),
+        transport.client_send_call(conn, &[0_u8; MAX_FRAME_V2 + 1], None),
         Err(TransportError::TooLarge)
     );
+    assert_eq!(
+        transport.client_send_call(conn, &[0_u8; MAX_FRAME_V2 + 4], None),
+        Err(TransportError::TooLarge)
+    );
+    // Fill remaining C_R - 1 slots at MAX_FRAME_V2; slot C_R + 1 must return QueueFull.
+    for _ in 1..C_R {
+        assert!(
+            transport
+                .client_send_queued(conn, &[0xA5_u8; MAX_FRAME_V2])
+                .is_ok()
+        );
+    }
+    assert_eq!(
+        transport.client_send_queued(conn, &[0xA5_u8; MAX_FRAME_V2]),
+        Err(TransportError::QueueFull)
+    );
+    assert_eq!(transport.inbound_queued_len(conn), C_R);
+
+    // Drain all C_R queued MAX_FRAME_V2 frames via take_queued and verify full payload.
+    let mut scratch = [0_u8; MAX_FRAME_V2];
+    for idx in 0..C_R {
+        scratch.fill(0);
+        let n = transport
+            .take_queued(conn, &mut scratch)
+            .unwrap_or_else(|| panic!("expected queued frame {idx}"));
+        assert_eq!(n, MAX_FRAME_V2);
+        assert_eq!(scratch[0], 0xA5);
+        assert_eq!(scratch[MAX_FRAME_V2 - 1], 0xA5);
+    }
+    assert_eq!(transport.take_queued(conn, &mut scratch), None);
+
+    // Exact MAX_FRAME_V2 call + take_call, reply, and OUTBOUND_EVENT_CAPACITY post bounds.
+    assert!(
+        transport
+            .client_send_call(conn, &[0x5A_u8; MAX_FRAME_V2], None)
+            .is_ok()
+    );
+    scratch.fill(0);
+    let call = transport
+        .take_call(conn, &mut scratch)
+        .expect("MAX_FRAME_V2 call");
+    assert_eq!(call.len, MAX_FRAME_V2);
+    assert_eq!(scratch[0], 0x5A);
+    assert_eq!(scratch[MAX_FRAME_V2 - 1], 0x5A);
+
+    assert_eq!(
+        transport.reply(conn, &[0_u8; MAX_FRAME_V2 + 1]),
+        Err(TransportError::TooLarge)
+    );
+    assert!(transport.reply(conn, &[0x33_u8; MAX_FRAME_V2]).is_ok());
+    assert_eq!(
+        transport.client_recv_reply(conn).as_deref(),
+        Some([0x33_u8; MAX_FRAME_V2].as_slice())
+    );
+
+    assert_eq!(
+        transport.post(conn, &[0_u8; MAX_FRAME_V2 + 1]),
+        Err(TransportError::TooLarge)
+    );
+    for _ in 0..OUTBOUND_EVENT_CAPACITY {
+        assert!(transport.post(conn, &[0x44_u8; MAX_FRAME_V2]).is_ok());
+    }
+    assert_eq!(
+        transport.post(conn, &[0x44_u8; MAX_FRAME_V2]),
+        Err(TransportError::QueueFull)
+    );
+    assert_eq!(transport.outbound_queued_len(conn), OUTBOUND_EVENT_CAPACITY);
 
     // 2. Surface.Commit with exact MAX_DAMAGE = 16 rects (280 B <= 512 B) succeeds.
     let mut cfg = ServerLoopConfig::default().base_config;
@@ -1945,7 +2018,206 @@ fn flood_group_3_large_and_oversized_messages() {
         );
     }
 
-    // 5. HostServerTransport receiving payload_len > MAX_FRAME disconnects cleanly.
+    // 5. HostServerTransport MAX_FRAME_V2 (8192 B) at-limit acceptance (queued, reply, post,
+    //    64 x 8192 B inbound cap) and over-limit (8193 B & 8196 B) clean disconnect.
+    {
+        use std::io::Read as _;
+        use std::time::{Duration, Instant};
+
+        let sock_v2 = short_socket_path("qf_g3_host_v2");
+        let _guard_v2 = SocketGuard::new(&sock_v2);
+        let mut htransport = HostServerTransport::bind(&sock_v2).unwrap();
+
+        // (a) Single exact 8192 B KIND_QUEUED round-trip + 8192 B reply + 8193 B rejection +
+        //     outbound post capacity saturation.
+        let mut c1 = UnixStream::connect(&sock_v2).unwrap();
+        c1.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let conn1 = loop {
+            let _ = htransport.poll_nonblocking();
+            if let Some(acc) = htransport.accept() {
+                break acc.conn;
+            }
+            assert!(Instant::now() < deadline, "timed out accepting c1");
+            std::thread::yield_now();
+        };
+
+        // Writer thread avoids macOS 8 KiB AF_UNIX SO_SNDBUF single-thread deadlock.
+        let c1_writer = c1.try_clone().unwrap();
+        let writer_handle = std::thread::spawn(move || {
+            let frame = encode_host_frame(2, 0, &[0xAB_u8; MAX_FRAME_V2], 0);
+            send_raw_stream(&c1_writer, &frame);
+        });
+        let mut hbuf = [0_u8; MAX_FRAME_V2];
+        let mut got_len = None;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while got_len.is_none() {
+            let _ = htransport.poll_nonblocking();
+            got_len = htransport.take_queued(conn1, &mut hbuf);
+            assert!(
+                Instant::now() < deadline,
+                "timed out receiving 8192 B frame"
+            );
+            if got_len.is_none() {
+                std::thread::yield_now();
+            }
+        }
+        writer_handle.join().unwrap();
+        assert_eq!(got_len, Some(MAX_FRAME_V2));
+        assert_eq!(hbuf[0], 0xAB);
+        assert_eq!(hbuf[MAX_FRAME_V2 - 1], 0xAB);
+
+        // Exact 8192 B KIND_CALL round-trip through HostServerTransport::take_call.
+        let c1_call_writer = c1.try_clone().unwrap();
+        let call_writer_handle = std::thread::spawn(move || {
+            let frame = encode_host_frame(1, 0, &[0xCD_u8; MAX_FRAME_V2], 0);
+            send_raw_stream(&c1_call_writer, &frame);
+        });
+        hbuf.fill(0);
+        let mut got_call = None;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while got_call.is_none() {
+            let _ = htransport.poll_nonblocking();
+            got_call = htransport.take_call(conn1, &mut hbuf);
+            assert!(
+                Instant::now() < deadline,
+                "timed out receiving 8192 B call frame"
+            );
+            if got_call.is_none() {
+                std::thread::yield_now();
+            }
+        }
+        call_writer_handle.join().unwrap();
+        let call_8192 = got_call.expect("8192 B KIND_CALL");
+        assert_eq!(call_8192.len, MAX_FRAME_V2);
+        assert!(call_8192.memory.is_none());
+        assert_eq!(hbuf[0], 0xCD);
+        assert_eq!(hbuf[MAX_FRAME_V2 - 1], 0xCD);
+
+        assert_eq!(
+            htransport.reply(conn1, &[0_u8; MAX_FRAME_V2 + 1]),
+            Err(TransportError::TooLarge)
+        );
+        assert_eq!(
+            htransport.post(conn1, &[0_u8; MAX_FRAME_V2 + 1]),
+            Err(TransportError::TooLarge)
+        );
+
+        // Exact 8192 B outbound reply round-trip over AF_UNIX (skipping any prior KIND_SERVER_ACK).
+        let reader_handle = std::thread::spawn(move || {
+            loop {
+                let mut hdr = [0_u8; TRANSPORT_HEADER_LEN];
+                c1.read_exact(&mut hdr).unwrap();
+                let len = u16::from_le_bytes([hdr[2], hdr[3]]) as usize;
+                let mut body = vec![0_u8; len];
+                if len > 0 {
+                    c1.read_exact(&mut body).unwrap();
+                }
+                if hdr[0] == 6 {
+                    continue;
+                }
+                break (hdr[0], body, c1);
+            }
+        });
+        assert!(htransport.reply(conn1, &[0x5C_u8; MAX_FRAME_V2]).is_ok());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !reader_handle.is_finished() {
+            let _ = htransport.poll_nonblocking();
+            assert!(Instant::now() < deadline, "timed out flushing 8192 B reply");
+            std::thread::yield_now();
+        }
+        let (reply_kind, reply_body, _c1_keepalive) = reader_handle.join().unwrap();
+        assert_eq!(reply_kind, 4);
+        assert_eq!(reply_body.len(), MAX_FRAME_V2);
+        assert_eq!(reply_body[0], 0x5C);
+        assert_eq!(reply_body[MAX_FRAME_V2 - 1], 0x5C);
+
+        // Outbound post of MAX_FRAME_V2 saturates at OUTBOUND_EVENT_CAPACITY with QueueFull.
+        let mut posted_ok = 0_usize;
+        let mut hit_full = false;
+        for _ in 0..(OUTBOUND_EVENT_CAPACITY + 64) {
+            match htransport.post(conn1, &[0x77_u8; MAX_FRAME_V2]) {
+                Ok(()) => posted_ok += 1,
+                Err(TransportError::QueueFull) => {
+                    hit_full = true;
+                    break;
+                }
+                Err(other) => panic!("unexpected post error: {other:?}"),
+            }
+        }
+        assert!(hit_full, "HostServerTransport::post must enforce QueueFull");
+        assert!(
+            posted_ok >= OUTBOUND_EVENT_CAPACITY,
+            "expected >= {OUTBOUND_EVENT_CAPACITY} posted 8192 B frames before QueueFull, got {posted_ok}"
+        );
+        htransport.close(conn1);
+        drop(_c1_keepalive);
+        let _ = htransport.poll_nonblocking();
+
+        // (b) 64 x 8192 B inbound KIND_QUEUED accepted; 65th disconnects cleanly.
+        let c64 = UnixStream::connect(&sock_v2).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let conn64 = loop {
+            let _ = htransport.poll_nonblocking();
+            if let Some(acc) = htransport.accept() {
+                break acc.conn;
+            }
+            assert!(Instant::now() < deadline, "timed out accepting c64");
+            std::thread::yield_now();
+        };
+        let baseline_msgs = htransport.total_inbound_msgs();
+        let c64_writer = c64.try_clone().unwrap();
+        let w64 = std::thread::spawn(move || {
+            let one = encode_host_frame(2, 0, &[0x3E_u8; MAX_FRAME_V2], 0);
+            for _ in 0..C_R {
+                send_raw_stream(&c64_writer, &one);
+            }
+        });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while htransport.total_inbound_msgs() < baseline_msgs + u64::try_from(C_R).unwrap() {
+            let _ = htransport.poll_nonblocking();
+            assert!(
+                Instant::now() < deadline,
+                "timed out receiving 64 x 8192 B frames (got {})",
+                htransport.total_inbound_msgs() - baseline_msgs
+            );
+            std::thread::yield_now();
+        }
+        w64.join().unwrap();
+        assert_eq!(htransport.live_connection_count(), 1);
+        // 65th queued frame overflows C_R and disconnects c64 cleanly.
+        send_raw_stream(&c64, &encode_host_frame(2, 0, &[0_u8; 8], 0));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while htransport.ended() != Some(conn64) {
+            let _ = htransport.poll_nonblocking();
+            assert!(Instant::now() < deadline, "65th frame must disconnect c64");
+            std::thread::yield_now();
+        }
+        drop(c64);
+
+        // (c) Exact off-by-one payload_len = MAX_FRAME_V2 + 1 (8193 B) disconnects cleanly.
+        let c8193 = UnixStream::connect(&sock_v2).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let conn8193 = loop {
+            let _ = htransport.poll_nonblocking();
+            if let Some(acc) = htransport.accept() {
+                break acc.conn;
+            }
+            assert!(Instant::now() < deadline, "timed out accepting c8193");
+            std::thread::yield_now();
+        };
+        let bad_8193 = encode_host_frame(2, 0, &[0_u8; MAX_FRAME_V2 + 1], 0);
+        send_raw_stream(&c8193, &bad_8193[..TRANSPORT_HEADER_LEN + 64]);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while htransport.ended() != Some(conn8193) {
+            let _ = htransport.poll_nonblocking();
+            assert!(Instant::now() < deadline, "8193 B header must disconnect");
+            std::thread::yield_now();
+        }
+        assert_eq!(htransport.live_connection_count(), 0);
+    }
+
+    // HostServerTransport + ServerLoop receiving payload_len = MAX_FRAME_V2 + 4 disconnects cleanly.
     let sock_path = short_socket_path("qf_g3_host");
     let _guard = SocketGuard::new(&sock_path);
     let transport = HostServerTransport::bind(&sock_path).unwrap();
@@ -1967,8 +2239,11 @@ fn flood_group_3_large_and_oversized_messages() {
     server.step_round(&mut host);
     assert_eq!(host.transport().live_connection_count(), 1);
 
-    let bad_wire = encode_host_frame(2, 0, &[0_u8; MAX_FRAME + 4], 0);
-    send_raw_stream(&client, &bad_wire);
+    // Send the 12-byte header declaring payload_len = MAX_FRAME_V2 + 4 (plus a small prefix
+    // so single-thread blocking AF_UNIX send never stalls on an 8 KiB SO_SNDBUF);
+    // HostServerTransport validates payload_len <= MAX_FRAME_V2 from the header immediately.
+    let bad_wire = encode_host_frame(2, 0, &[0_u8; MAX_FRAME_V2 + 4], 0);
+    send_raw_stream(&client, &bad_wire[..TRANSPORT_HEADER_LEN + 64]);
     let _ = host.transport_mut().poll_nonblocking();
     server.run_until_idle(&mut host, 8);
     assert_eq!(server.live_connection_count(), 0);
@@ -3483,5 +3758,723 @@ fn killed_client_case_3_memory_returns_to_baseline_with_zero_growth() {
         // T2: exact return to T0 baseline on every cycle (zero monotonic growth).
         let t2 = capture_snapshot(&runner);
         assert_eq!(t2, t0, "cycle {cycle}: server memory did not return to T0");
+    }
+}
+
+// =========================================================================
+// Clipboard restart invariance over step-mode kosmo-server-headless (--v2)
+// =========================================================================
+
+#[test]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "integration test driving step-mode headless server over Unix sockets"
+)]
+fn cb_s14_clipboard_empty_after_server_restart() {
+    use std::io::{Read as _, Write as _};
+    use std::process::{Child, Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    const CMD_STEP: u8 = 1;
+    const CMD_STOP: u8 = 5;
+    const CMD_GET_PROBES: u8 = 7;
+
+    struct ChildGuard(Option<Child>);
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            if let Some(mut c) = self.0.take() {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
+        }
+    }
+
+    fn encode_req_v2(object: ObjectId, req: Request) -> Vec<u8> {
+        let mut buf = [0_u8; MAX_FRAME_V2];
+        let len = encode_message(object, &Message::Request(req), &mut buf).unwrap();
+        buf[..len].to_vec()
+    }
+
+    fn step_server(ctrl: &mut UnixStream) {
+        let mut cmd = [0_u8; 9];
+        cmd[0] = CMD_STEP;
+        ctrl.write_all(&cmd).unwrap();
+        let mut reply = [0_u8; 17];
+        ctrl.read_exact(&mut reply).unwrap();
+        assert_eq!(reply[0], 0);
+    }
+
+    fn recv_host_frame(stream: &mut UnixStream) -> (u8, Vec<u8>) {
+        let mut hdr = [0_u8; TRANSPORT_HEADER_LEN];
+        stream.read_exact(&mut hdr).unwrap();
+        let kind = hdr[0];
+        let len = u16::from_le_bytes([hdr[2], hdr[3]]) as usize;
+        let mut payload = vec![0_u8; len];
+        if len > 0 {
+            stream.read_exact(&mut payload).unwrap();
+        }
+        (kind, payload)
+    }
+
+    fn send_call_and_drain(
+        client: &mut UnixStream,
+        ctrl: &mut UnixStream,
+        object: ObjectId,
+        req: Request,
+        events_taken: &mut u64,
+    ) -> (Vec<u8>, Vec<Vec<u8>>) {
+        let frame = encode_req_v2(object, req);
+        let wire = encode_host_frame(1, 0, &frame, *events_taken);
+        client.write_all(&wire).unwrap();
+        step_server(ctrl);
+        let mut events = Vec::new();
+        loop {
+            let (kind, payload) = recv_host_frame(client);
+            match kind {
+                4 => return (payload, events),
+                5 => {
+                    *events_taken = events_taken.saturating_add(1);
+                    events.push(payload);
+                }
+                6 | 7 => {}
+                other => panic!("unexpected host transport kind {other}"),
+            }
+        }
+    }
+
+    fn spawn_v2_server(sock: &str, ctrl_path: &str, epoch: u64) -> (ChildGuard, UnixStream) {
+        let bin = env!("CARGO_BIN_EXE_kosmo-server-headless");
+        let mut child = ChildGuard(Some(
+            Command::new(bin)
+                .args([
+                    "--socket",
+                    sock,
+                    "--control",
+                    ctrl_path,
+                    "--width",
+                    "64",
+                    "--height",
+                    "64",
+                    "--epoch",
+                    &epoch.to_string(),
+                    "--format",
+                    "xrgb8888",
+                    "--v2",
+                ])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        ));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let ctrl = loop {
+            match UnixStream::connect(ctrl_path) {
+                Ok(s) => {
+                    s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+                    break s;
+                }
+                Err(_) if Instant::now() < deadline => {
+                    if let Some(proc) = child.0.as_mut()
+                        && let Ok(Some(status)) = proc.try_wait()
+                    {
+                        panic!("kosmo-server-headless exited prematurely: {status}");
+                    }
+                    let gate = (std::sync::Mutex::new(()), std::sync::Condvar::new());
+                    let guard = gate
+                        .0
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let _ = gate.1.wait_timeout(guard, Duration::from_millis(5));
+                }
+                Err(err) => panic!("timed out connecting to control socket: {err}"),
+            }
+        };
+        (child, ctrl)
+    }
+
+    fn setup_focused_client(sock: &str, ctrl: &mut UnixStream) -> (UnixStream, u64, Vec<Vec<u8>>) {
+        let mut client = UnixStream::connect(sock).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut taken = 0_u64;
+        let mut setup_events = Vec::new();
+        let (welcome, evs) = send_call_and_drain(
+            &mut client,
+            ctrl,
+            ObjectId::SESSION,
+            Request::Hello {
+                queued_before: 0,
+                major: PROTOCOL_MAJOR,
+                session_version: 2,
+            },
+            &mut taken,
+        );
+        setup_events.extend(evs);
+        assert!(matches!(
+            decode_evt(&welcome, InterfaceId::Session),
+            Event::Welcome {
+                session_version: 2,
+                ..
+            }
+        ));
+        for req in [
+            Request::CreateSurface {
+                queued_before: 0,
+                new_id: oid(2),
+                version: 2,
+            },
+            Request::CreateAppView {
+                queued_before: 0,
+                new_id: oid(3),
+                surface: oid(2),
+                version: 2,
+            },
+            Request::Bind {
+                queued_before: 0,
+                interface: InterfaceId::Clipboard.number(),
+                version: 1,
+                new_id: oid(4),
+            },
+        ] {
+            let (rep, evs) =
+                send_call_and_drain(&mut client, ctrl, ObjectId::SESSION, req, &mut taken);
+            assert_eq!(decode_reply(&rep), (ReplyStatus::Ok, 0));
+            setup_events.extend(evs);
+        }
+        (client, taken, setup_events)
+    }
+
+    // Server #1 (epoch 1): seal max-bound 4096 B + 8x64 B snapshot over HostServerTransport,
+    // verify SnapshotData arrives before Reply(Ok), then stop server #1 cleanly.
+    let sock1 = short_socket_path("cb_s14_s1");
+    let ctrl1 = short_socket_path("cb_s14_c1");
+    let _g1 = SocketGuard::with_extra(sock1.clone(), ctrl1.clone());
+    _g1.unlink_now();
+
+    let (mut child1, mut ctrl_stream1) = spawn_v2_server(&sock1, &ctrl1, 1);
+    let (mut client1, mut taken1, _) = setup_focused_client(&sock1, &mut ctrl_stream1);
+
+    let mut max_types = ClipboardTypeList::new();
+    let mut last_tag = ClipboardTypeTag::EMPTY;
+    for i in 0..MAX_CLIPBOARD_TYPES {
+        let mut raw = [b'a'; MAX_CLIPBOARD_TYPE_LEN];
+        raw[0] = b'0' + (i as u8);
+        let t = ClipboardTypeTag::from_utf8_bytes(&raw).unwrap();
+        max_types.push(t).unwrap();
+        last_tag = t;
+    }
+    let max_payload = ClipboardPayload::from_slice(&[0xCD_u8; MAX_CLIPBOARD_BYTES]).unwrap();
+
+    let (rep, evs) = send_call_and_drain(
+        &mut client1,
+        &mut ctrl_stream1,
+        oid(4),
+        Request::ClipboardSetSnapshot {
+            queued_before: 0,
+            focus_surface: oid(2),
+            input_serial: 0,
+            types: max_types,
+            payload: max_payload,
+        },
+        &mut taken1,
+    );
+    assert_eq!(decode_reply(&rep), (ReplyStatus::Ok, 0));
+    assert!(evs.iter().any(|e| matches!(
+        decode_with_interface(e, InterfaceId::Clipboard, 1, Direction::Event),
+        Ok((
+            _,
+            Message::Event(Event::ClipboardOfferAvailable { version: 1, .. })
+        ))
+    )));
+
+    let (rep, evs) = send_call_and_drain(
+        &mut client1,
+        &mut ctrl_stream1,
+        oid(4),
+        Request::ClipboardReadSnapshot {
+            queued_before: 0,
+            focus_surface: oid(2),
+            input_serial: 0,
+            expected_version: 1,
+            wanted_type: last_tag,
+        },
+        &mut taken1,
+    );
+    assert_eq!(decode_reply(&rep), (ReplyStatus::Ok, 0));
+    assert_eq!(evs.len(), 1);
+    assert!(matches!(
+        decode_with_interface(&evs[0], InterfaceId::Clipboard, 1, Direction::Event),
+        Ok((_, Message::Event(Event::ClipboardSnapshotData {
+            version: 1,
+            type_tag,
+            payload,
+        }))) if type_tag == last_tag && payload == max_payload
+    ));
+
+    #[cfg(feature = "call-probes")]
+    {
+        ctrl_stream1.write_all(&[CMD_GET_PROBES]).unwrap();
+        let mut hdr = [0_u8; 5];
+        ctrl_stream1.read_exact(&mut hdr).unwrap();
+        assert_eq!(hdr[0], 0);
+        let count = u32::from_le_bytes([hdr[1], hdr[2], hdr[3], hdr[4]]) as usize;
+        let mut probes = Vec::with_capacity(count);
+        for _ in 0..count {
+            let mut len_bytes = [0_u8; 4];
+            ctrl_stream1.read_exact(&mut len_bytes).unwrap();
+            let len = u32::from_le_bytes(len_bytes) as usize;
+            let mut buf = vec![0_u8; len];
+            if len > 0 {
+                ctrl_stream1.read_exact(&mut buf).unwrap();
+            }
+            probes.push(String::from_utf8(buf).unwrap());
+        }
+        assert!(
+            probes.iter().any(|l| l == "kosmo-clipboard::step"),
+            "expected kosmo-clipboard::step in CMD_GET_PROBES, got: {probes:?}"
+        );
+    }
+    let _ = CMD_GET_PROBES;
+
+    drop(client1);
+    ctrl_stream1.write_all(&[CMD_STOP]).unwrap();
+    let mut stop_reply = [0_u8; 1];
+    ctrl_stream1.read_exact(&mut stop_reply).unwrap();
+    assert_eq!(stop_reply[0], 0);
+    assert!(child1.0.take().unwrap().wait().unwrap().success());
+
+    // Server #2 (fresh process, higher epoch 2): clipboard must initialize completely empty.
+    let sock2 = short_socket_path("cb_s14_s2");
+    let ctrl2 = short_socket_path("cb_s14_c2");
+    let _g2 = SocketGuard::with_extra(sock2.clone(), ctrl2.clone());
+    _g2.unlink_now();
+
+    let (mut child2, mut ctrl_stream2) = spawn_v2_server(&sock2, &ctrl2, 2);
+    let (mut client2, mut taken2, setup_evs2) = setup_focused_client(&sock2, &mut ctrl_stream2);
+    assert!(
+        !setup_evs2.iter().any(|e| matches!(
+            decode_with_interface(e, InterfaceId::Clipboard, 1, Direction::Event),
+            Ok((
+                _,
+                Message::Event(Event::ClipboardOfferAvailable { version, .. })
+            )) if version >= 1
+        )),
+        "restarted server must not emit ClipboardOfferAvailable(version >= 1) during setup"
+    );
+
+    let (rep, evs) = send_call_and_drain(
+        &mut client2,
+        &mut ctrl_stream2,
+        oid(4),
+        Request::ClipboardReadSnapshot {
+            queued_before: 0,
+            focus_surface: oid(2),
+            input_serial: 0,
+            expected_version: 0,
+            wanted_type: last_tag,
+        },
+        &mut taken2,
+    );
+    assert_eq!(decode_reply(&rep), (ReplyStatus::Ok, 0));
+    assert!(
+        evs.is_empty(),
+        "restarted server must deliver 0 SnapshotData events, got {}",
+        evs.len()
+    );
+
+    drop(client2);
+    ctrl_stream2.write_all(&[CMD_STOP]).unwrap();
+    ctrl_stream2.read_exact(&mut stop_reply).unwrap();
+    assert_eq!(stop_reply[0], 0);
+    assert!(child2.0.take().unwrap().wait().unwrap().success());
+}
+
+// =========================================================================
+// Clipboard ServerLoop deadline/timeout and backpressure ordering tests
+// =========================================================================
+
+#[allow(
+    clippy::unwrap_used,
+    reason = "test helper encoding v2 Request frames up to MAX_FRAME_V2"
+)]
+fn encode_req_v2(object: ObjectId, req: Request) -> Vec<u8> {
+    let mut buf = [0_u8; MAX_FRAME_V2];
+    let len = encode_message(object, &Message::Request(req), &mut buf).unwrap();
+    buf[..len].to_vec()
+}
+
+#[allow(
+    clippy::unwrap_used,
+    reason = "test helper building v2 headless ServerRunner with configurable transport"
+)]
+fn setup_v2_clipboard_runner(
+    outbound_event_capacity: usize,
+) -> (ServerRunner<FullscreenPolicy>, ConnId, ServerSessionId) {
+    let mut base_config = ServerConfig::v0_v2(Epoch::new(1));
+    base_config.output_width = 64;
+    base_config.output_height = 64;
+    let cfg = ServerLoopConfig {
+        base_config,
+        ..ServerLoopConfig::default()
+    };
+    let pt = PolicyTable::new(cfg.base_config.quotas).with_peer(
+        PeerId(1),
+        SessionRole::APPLICATION,
+        None,
+    );
+    let host = HeadlessServerHost::new(
+        vec![HeadlessDisplayDevice::new(DisplayDeviceConfig::new(64, 64))],
+        vec![HeadlessInputDevice::default_keyboard(DEFAULT_STOP_KEY)],
+        HeadlessSessionTransport::with_capacities(C_R, outbound_event_capacity),
+        HeadlessStopPort::default(),
+    );
+    let mut runner = ServerRunner::new(cfg, pt, FullscreenPolicy::new(64, 64), host).unwrap();
+    let conn = runner.host_mut().transport_mut().connect_client(PeerId(1));
+
+    for req in [
+        Request::Hello {
+            queued_before: 0,
+            major: PROTOCOL_MAJOR,
+            session_version: 2,
+        },
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(2),
+            version: 2,
+        },
+        Request::CreateAppView {
+            queued_before: 0,
+            new_id: oid(3),
+            surface: oid(2),
+            version: 2,
+        },
+        Request::Bind {
+            queued_before: 0,
+            interface: InterfaceId::Clipboard.number(),
+            version: 1,
+            new_id: oid(4),
+        },
+    ] {
+        let frame = encode_req_v2(ObjectId::SESSION, req);
+        runner
+            .host_mut()
+            .transport_mut()
+            .client_send_call(conn, &frame, None)
+            .unwrap();
+    }
+    runner.run_until_idle();
+    let mut reply_count = 0_usize;
+    while runner
+        .host_mut()
+        .transport_mut()
+        .client_recv_reply(conn)
+        .is_some()
+    {
+        reply_count += 1;
+    }
+    assert_eq!(reply_count, 4);
+    while runner
+        .host_mut()
+        .transport_mut()
+        .client_recv_event(conn)
+        .is_some()
+    {}
+    let _ = runner.step_round();
+    let sid = runner.server_loop().core().open_session_ids()[0];
+    (runner, conn, sid)
+}
+
+#[test]
+#[allow(
+    clippy::unwrap_used,
+    reason = "integration test asserting ServerLoop::next_deadline and clipboard timeout"
+)]
+fn cb_server_loop_stalled_reader_timeout_and_next_deadline() {
+    let (mut runner, conn, _sid) = setup_v2_clipboard_runner(OUTBOUND_EVENT_CAPACITY);
+    let t0 = MonoTime::from_nanos(10_000_000_000);
+    runner.advance_time(t0);
+
+    let mut types = ClipboardTypeList::new();
+    types
+        .push(ClipboardTypeTag::from_str_checked("text/plain").unwrap())
+        .unwrap();
+    let set_frame = encode_req_v2(
+        oid(4),
+        Request::ClipboardSetSnapshot {
+            queued_before: 0,
+            focus_surface: oid(2),
+            input_serial: 0,
+            types,
+            payload: ClipboardPayload::from_slice(b"stalled").unwrap(),
+        },
+    );
+    runner
+        .host_mut()
+        .transport_mut()
+        .client_send_call(conn, &set_frame, None)
+        .unwrap();
+    runner.run_until_idle();
+    let rep = runner
+        .host_mut()
+        .transport_mut()
+        .client_recv_reply(conn)
+        .unwrap();
+    assert_eq!(decode_reply(&rep), (ReplyStatus::Ok, 0));
+    while runner
+        .host_mut()
+        .transport_mut()
+        .client_recv_event(conn)
+        .is_some()
+    {}
+    let _ = runner.step_round();
+
+    // Issue ReadSnapshot at t0, read only the Reply, and stall on the event queue so
+    // events_taken never advances.
+    let read_frame = encode_req_v2(
+        oid(4),
+        Request::ClipboardReadSnapshot {
+            queued_before: 0,
+            focus_surface: oid(2),
+            input_serial: 0,
+            expected_version: 1,
+            wanted_type: ClipboardTypeTag::from_str_checked("text/plain").unwrap(),
+        },
+    );
+    runner
+        .host_mut()
+        .transport_mut()
+        .client_send_call(conn, &read_frame, None)
+        .unwrap();
+    runner.run_until_idle();
+    let rep = runner
+        .host_mut()
+        .transport_mut()
+        .client_recv_reply(conn)
+        .unwrap();
+    assert_eq!(decode_reply(&rep), (ReplyStatus::Ok, 0));
+    assert_eq!(runner.server_loop().core().clipboard_pending_reads(), 1);
+
+    let expected_due = t0.saturating_add_nanos(CLIPBOARD_DELIVERY_TIMEOUT_NS);
+    assert_eq!(
+        runner.server_loop().next_deadline(t0),
+        Some(expected_due),
+        "ServerLoop::next_deadline must report the stalled clipboard read deadline"
+    );
+
+    // 1 ns before the deadline the stalled read must still remain pending.
+    let just_before = t0.saturating_add_nanos(CLIPBOARD_DELIVERY_TIMEOUT_NS - 1);
+    runner.host_mut().advance_now(just_before);
+    let _ = runner.step_round();
+    assert_eq!(runner.server_loop().core().clipboard_pending_reads(), 1);
+    assert_eq!(
+        runner.server_loop().next_deadline(just_before),
+        Some(expected_due)
+    );
+
+    // Advancing to the deadline expires the stalled read through ServerLoop::step_round.
+    runner.advance_time(expected_due);
+    assert_eq!(runner.server_loop().core().clipboard_pending_reads(), 0);
+    assert_eq!(runner.server_loop().next_deadline(expected_due), None);
+}
+
+#[test]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration test verifying SnapshotData strictly precedes Reply(Ok) under backpressure"
+)]
+fn cb_backpressure_snapshot_data_strictly_precedes_reply() {
+    // (a) ServerLoop + HeadlessSessionTransport: outbound queue full (QueueFull) defers
+    //     Reply(Ok) until SnapshotData is posted into the transport outbound queue.
+    let (mut runner, conn, sid) = setup_v2_clipboard_runner(4);
+    let mut types = ClipboardTypeList::new();
+    types
+        .push(ClipboardTypeTag::from_str_checked("text/plain").unwrap())
+        .unwrap();
+    let set_frame = encode_req_v2(
+        oid(4),
+        Request::ClipboardSetSnapshot {
+            queued_before: 0,
+            focus_surface: oid(2),
+            input_serial: 0,
+            types,
+            payload: ClipboardPayload::from_slice(b"backpressure").unwrap(),
+        },
+    );
+    runner
+        .host_mut()
+        .transport_mut()
+        .client_send_call(conn, &set_frame, None)
+        .unwrap();
+    runner.run_until_idle();
+    let rep = runner
+        .host_mut()
+        .transport_mut()
+        .client_recv_reply(conn)
+        .unwrap();
+    assert_eq!(decode_reply(&rep), (ReplyStatus::Ok, 0));
+    while runner
+        .host_mut()
+        .transport_mut()
+        .client_recv_event(conn)
+        .is_some()
+    {}
+    let _ = runner.step_round();
+
+    // Fill the 4-slot transport outbound event queue completely with ordinary Pings.
+    for _ in 0..4 {
+        assert!(runner.server_loop_mut().core_mut().send_ping(sid));
+    }
+    let _ = runner.step_round();
+    assert_eq!(runner.host().transport().outbound_queued_len(conn), 4);
+
+    // Dispatch ReadSnapshot while transport outbound queue is full -> SnapshotData cannot
+    // be posted yet, so ServerLoop MUST defer Reply(Ok).
+    let read_frame = encode_req_v2(
+        oid(4),
+        Request::ClipboardReadSnapshot {
+            queued_before: 0,
+            focus_surface: oid(2),
+            input_serial: 0,
+            expected_version: 1,
+            wanted_type: ClipboardTypeTag::from_str_checked("text/plain").unwrap(),
+        },
+    );
+    runner
+        .host_mut()
+        .transport_mut()
+        .client_send_call(conn, &read_frame, None)
+        .unwrap();
+    let _ = runner.step_round();
+    assert!(
+        runner
+            .server_loop()
+            .core()
+            .session_has_queued_clipboard_delivery(sid),
+        "SnapshotData must remain queued in ServerCore while transport is full"
+    );
+    assert!(
+        runner
+            .host_mut()
+            .transport_mut()
+            .client_recv_reply(conn)
+            .is_none(),
+        "Reply(Ok) must NOT be delivered before SnapshotData is posted"
+    );
+
+    // Client drains 1 Ping, freeing 1 transport slot; stepping flushes SnapshotData FIRST
+    // and then releases the deferred Reply(Ok).
+    let first_ping = runner
+        .host_mut()
+        .transport_mut()
+        .client_recv_event(conn)
+        .expect("first Ping");
+    assert!(matches!(
+        decode_evt(&first_ping, InterfaceId::Session),
+        Event::Ping { .. }
+    ));
+    let _ = runner.step_round();
+
+    assert!(
+        !runner
+            .server_loop()
+            .core()
+            .session_has_queued_clipboard_delivery(sid)
+    );
+    let mut saw_snapshot = false;
+    while let Some(raw) = runner.host_mut().transport_mut().client_recv_event(conn) {
+        if let Ok((_, Message::Event(Event::ClipboardSnapshotData { payload, .. }))) =
+            decode_with_interface(&raw, InterfaceId::Clipboard, 1, Direction::Event)
+        {
+            assert_eq!(payload.as_slice(), b"backpressure");
+            saw_snapshot = true;
+        }
+    }
+    assert!(
+        saw_snapshot,
+        "SnapshotData must have been posted to transport before Reply(Ok)"
+    );
+    let deferred_rep = runner
+        .host_mut()
+        .transport_mut()
+        .client_recv_reply(conn)
+        .expect("deferred Reply(Ok)");
+    assert_eq!(decode_reply(&deferred_rep), (ReplyStatus::Ok, 0));
+    let _ = runner.step_round();
+    assert_eq!(runner.server_loop().core().clipboard_pending_reads(), 0);
+
+    // (b) HostServerTransport under real AF_UNIX EAGAIN backpressure: KIND_EVENT frames
+    //     posted before reply() MUST appear strictly before KIND_REPLY on the wire.
+    {
+        use std::io::Read as _;
+        use std::time::{Duration, Instant};
+
+        let sock_bp = short_socket_path("cb_bp_host");
+        let _guard_bp = SocketGuard::new(&sock_bp);
+        let mut htransport = HostServerTransport::bind(&sock_bp).unwrap();
+        let mut client = UnixStream::connect(&sock_bp).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let hconn = loop {
+            let _ = htransport.poll_nonblocking();
+            if let Some(acc) = htransport.accept() {
+                break acc.conn;
+            }
+            assert!(Instant::now() < deadline, "timed out accepting bp client");
+            std::thread::yield_now();
+        };
+
+        // Push 48 x 8192 B filler events (384 KiB, well above macOS/Linux AF_UNIX buffers
+        // and below OUTBOUND_EVENT_CAPACITY = 98) so subsequent events queue behind EAGAIN.
+        let filler = [0xEE_u8; MAX_FRAME_V2];
+        for _ in 0..48 {
+            assert!(htransport.post(hconn, &filler).is_ok());
+        }
+        let snap_marker = b"SNAPSHOT_BEFORE_REPLY";
+        let reply_marker = b"REPLY_AFTER_SNAPSHOT";
+        assert!(htransport.post(hconn, snap_marker).is_ok());
+        assert!(htransport.reply(hconn, reply_marker).is_ok());
+
+        // Drain wire frames on a reader thread while polling HostServerTransport.
+        let reader = std::thread::spawn(move || {
+            let mut order: Vec<(u8, Vec<u8>)> = Vec::new();
+            loop {
+                let mut hdr = [0_u8; TRANSPORT_HEADER_LEN];
+                client.read_exact(&mut hdr).unwrap();
+                let kind = hdr[0];
+                let len = u16::from_le_bytes([hdr[2], hdr[3]]) as usize;
+                let mut body = vec![0_u8; len];
+                if len > 0 {
+                    client.read_exact(&mut body).unwrap();
+                }
+                let is_reply = kind == 4;
+                if is_reply || body == snap_marker {
+                    order.push((kind, body));
+                }
+                if is_reply {
+                    break;
+                }
+            }
+            order
+        });
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !reader.is_finished() {
+            let _ = htransport.poll_nonblocking();
+            assert!(Instant::now() < deadline, "timed out draining bp socket");
+            std::thread::yield_now();
+        }
+        let observed = reader.join().unwrap();
+        assert_eq!(
+            observed,
+            vec![(5, snap_marker.to_vec()), (4, reply_marker.to_vec())],
+            "KIND_EVENT SnapshotData must strictly precede KIND_REPLY under AF_UNIX EAGAIN"
+        );
     }
 }
