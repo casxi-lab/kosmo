@@ -1,6 +1,9 @@
-//! The 8 scene goldens and 5 format conversion goldens of `kosmo-compositor`.
+//! The scene, format conversion, and output transform/scale matrix goldens of `kosmo-compositor`.
 
-use kosmo_compositor::{FrameBuffer, PrivateCopies, compose_tree_scene};
+use kosmo_compositor::{
+    FrameBuffer, OutputScale, OutputTransform, PrivateCopies, compose_tree_scene,
+    transform_and_scale_framebuffer,
+};
 use kosmo_scene::{
     Input, Layer, Limits, Outcome, OutputKey, Rect, SessionKey, Size, ViewKey, ViewKind, ViewTree,
 };
@@ -75,6 +78,38 @@ pub fn all() -> Checked<Vec<Scene>> {
         Scene {
             name: "convert-rgba8-opaque-roundtrip",
             render_fn: render_rgba8_opaque_roundtrip,
+        },
+        Scene {
+            name: "output-matrix-64x48-normal-1x",
+            render_fn: || render_output_matrix(64, 48, OutputTransform::Normal, 120, 120),
+        },
+        Scene {
+            name: "output-matrix-64x48-rot90-1x",
+            render_fn: || render_output_matrix(64, 48, OutputTransform::Rotate90, 120, 120),
+        },
+        Scene {
+            name: "output-matrix-64x48-rot180-1x",
+            render_fn: || render_output_matrix(64, 48, OutputTransform::Rotate180, 120, 120),
+        },
+        Scene {
+            name: "output-matrix-64x48-rot270-1x",
+            render_fn: || render_output_matrix(64, 48, OutputTransform::Rotate270, 120, 120),
+        },
+        Scene {
+            name: "output-matrix-80x48-normal-150pct",
+            render_fn: || render_output_matrix(80, 48, OutputTransform::Normal, 180, 120),
+        },
+        Scene {
+            name: "output-matrix-80x48-rot90-150pct",
+            render_fn: || render_output_matrix(80, 48, OutputTransform::Rotate90, 180, 120),
+        },
+        Scene {
+            name: "output-matrix-48x32-rot180-2x",
+            render_fn: || render_output_matrix(48, 32, OutputTransform::Rotate180, 240, 120),
+        },
+        Scene {
+            name: "output-matrix-96x64-rot270-2x",
+            render_fn: || render_output_matrix(96, 64, OutputTransform::Rotate270, 240, 120),
         },
     ])
 }
@@ -908,4 +943,112 @@ fn render_rgba8_opaque_roundtrip() -> Checked<(BufferDesc, Vec<u8>)> {
     .map_err(failed)?;
 
     Ok((rgba_desc, result))
+}
+
+fn render_output_matrix(
+    logical_width: u32,
+    logical_height: u32,
+    transform: OutputTransform,
+    scale_num: u32,
+    scale_den: u32,
+) -> Checked<(BufferDesc, Vec<u8>)> {
+    let mut tree = ViewTree::new(
+        &[Size::new(logical_width, logical_height)],
+        Limits {
+            views: 16,
+            views_per_session: 16,
+        },
+    )
+    .map_err(failed)?;
+
+    let out = OutputKey::new(0);
+    let bar_h = 8_u32.min(logical_height / 4).max(4);
+    let app_h = logical_height.saturating_sub(bar_h).max(1);
+    let (s_shell, s_app) = (SessionKey::new(1), SessionKey::new(2));
+    let (v_strip, v_app, v_ov) = (ViewKey::new(1), ViewKey::new(2), ViewKey::new(3));
+
+    register_and_place(
+        &mut tree,
+        s_shell,
+        v_strip,
+        ViewKind::Shell,
+        Rect::new(0, 0, logical_width, bar_h),
+    )?;
+    register_and_place(
+        &mut tree,
+        s_app,
+        v_app,
+        ViewKind::Application,
+        Rect::new(0, bar_h, logical_width, app_h),
+    )?;
+    let ov_w = (logical_width / 2).max(8);
+    let ov_h = (app_h / 2).max(6);
+    match tree.step(Input::Register {
+        view: v_ov,
+        session: s_shell,
+        kind: ViewKind::Shell,
+    }) {
+        Outcome::Accepted => {}
+        Outcome::Rejected(err) => return Err(format!("register overlay rejected: {err:?}")),
+    }
+    match tree.step(Input::Place {
+        view: v_ov,
+        output: out,
+        layer: Layer::Overlay,
+        rect: Rect::new(logical_width / 3, bar_h + app_h / 4, ov_w, ov_h),
+    }) {
+        Outcome::Accepted => {}
+        Outcome::Rejected(err) => return Err(format!("place overlay rejected: {err:?}")),
+    }
+
+    let mut copies = PrivateCopies::new();
+    // Asymmetric top strip: bright red top-left marker, bright green top-right marker.
+    copies.insert(
+        v_strip,
+        fill_pattern_buffer(logical_width, bar_h, |x, y| {
+            if x < 6 && y < 4 {
+                [240, 40, 40, 255]
+            } else if x + 6 >= logical_width && y < 4 {
+                [40, 220, 60, 255]
+            } else {
+                [36, 48, 72, 255]
+            }
+        })?,
+    );
+    // Asymmetric application body: bright blue bottom-left, amber bottom-right, diagonal stripe.
+    copies.insert(
+        v_app,
+        fill_pattern_buffer(logical_width, app_h, |x, y| {
+            if x < 6 && y + 4 >= app_h {
+                [40, 90, 245, 255]
+            } else if x + 6 >= logical_width && y + 4 >= app_h {
+                [245, 195, 30, 255]
+            } else if (x + y * 2) % 12 < 3 {
+                [210, 220, 235, 255]
+            } else {
+                [56, 74, 98, 255]
+            }
+        })?,
+    );
+    // Semi-transparent premultiplied overlay in the middle region (offset right and down).
+    copies.insert(
+        v_ov,
+        fill_pattern_buffer(ov_w, ov_h, |x, y| {
+            if x == 0 || y == 0 || x + 1 == ov_w || y + 1 == ov_h {
+                [180, 120, 220, 224]
+            } else {
+                [96, 32, 128, 160]
+            }
+        })?,
+    );
+
+    let mut logical =
+        FrameBuffer::new_opaque_black(logical_width, logical_height).map_err(failed)?;
+    let whole = logical.whole();
+    compose_tree_scene(&tree, out, &copies, [16, 20, 28, 255], &whole, &mut logical)
+        .map_err(failed)?;
+
+    let scale = OutputScale::new(scale_num, scale_den).map_err(failed)?;
+    let projected = transform_and_scale_framebuffer(&logical, transform, scale).map_err(failed)?;
+    Ok((projected.desc(), projected.into_bytes()))
 }

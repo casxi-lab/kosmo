@@ -71,6 +71,7 @@ mod buffer;
 mod compose;
 #[cfg(feature = "call-probes")]
 pub mod probes;
+mod transform;
 
 /// Records a call of the entry named by the literal, `"<crate>::<entry>"`.
 #[cfg(feature = "call-probes")]
@@ -90,4 +91,8 @@ pub use buffer::{
 pub use compose::{
     ComposeError, ComposeOptions, blend_source_over, compose_scene, compose_scene_with_options,
     compose_tree_scene, compose_tree_scene_with_options, dim_shell_pixel,
+};
+pub use transform::{
+    OutputScale, OutputTransform, TransformError, physical_dimensions,
+    transform_and_scale_framebuffer,
 };

@@ -74,6 +74,46 @@ fn rgba8_opaque_roundtrip_matches_golden() -> Checked {
 }
 
 #[test]
+fn output_matrix_64x48_normal_1x_matches_golden() -> Checked {
+    matches_golden("output-matrix-64x48-normal-1x")
+}
+
+#[test]
+fn output_matrix_64x48_rot90_1x_matches_golden() -> Checked {
+    matches_golden("output-matrix-64x48-rot90-1x")
+}
+
+#[test]
+fn output_matrix_64x48_rot180_1x_matches_golden() -> Checked {
+    matches_golden("output-matrix-64x48-rot180-1x")
+}
+
+#[test]
+fn output_matrix_64x48_rot270_1x_matches_golden() -> Checked {
+    matches_golden("output-matrix-64x48-rot270-1x")
+}
+
+#[test]
+fn output_matrix_80x48_normal_150pct_matches_golden() -> Checked {
+    matches_golden("output-matrix-80x48-normal-150pct")
+}
+
+#[test]
+fn output_matrix_80x48_rot90_150pct_matches_golden() -> Checked {
+    matches_golden("output-matrix-80x48-rot90-150pct")
+}
+
+#[test]
+fn output_matrix_48x32_rot180_2x_matches_golden() -> Checked {
+    matches_golden("output-matrix-48x32-rot180-2x")
+}
+
+#[test]
+fn output_matrix_96x64_rot270_2x_matches_golden() -> Checked {
+    matches_golden("output-matrix-96x64-rot270-2x")
+}
+
+#[test]
 fn the_helper_fails_without_a_named_scene() {
     let name = String::from("nowhere");
     assert_eq!(

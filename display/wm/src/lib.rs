@@ -173,6 +173,18 @@ pub enum PolicyEvent {
         /// Logical height in pixels.
         height: u32,
     },
+    /// A logical output was removed; views on it migrate to the lowest surviving output.
+    OutputRemoved {
+        /// Removed output identifier.
+        output: PolicyOutputId,
+    },
+    /// Assigns or moves an existing view onto a live logical output.
+    ViewOutputChanged {
+        /// Live view identifier.
+        view: PolicyViewId,
+        /// Target live output identifier.
+        output: PolicyOutputId,
+    },
     /// A new view was registered by `session`.
     ViewCreated {
         /// Owning session.

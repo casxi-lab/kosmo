@@ -354,6 +354,84 @@ impl<W: HostWindow> NestedDisplayDevice<W> {
         }
     }
 
+    /// Dynamically opens a new preview window for `out_cfg`, appends it to the
+    /// advertised output list (up to [`MAX_OUTPUTS`]), advances the device
+    /// epoch, and queues [`DisplayEvent::EpochChanged`].
+    pub fn add_output(&mut self, out_cfg: NestedOutputConfig) -> Result<WindowId, HostWindowError> {
+        if self.outputs.len() >= MAX_OUTPUTS {
+            return Err(HostWindowError::InvalidSpec);
+        }
+        let mode = out_cfg.info.mode;
+        if mode.width == 0 || mode.height == 0 || mode.refresh_mhz == 0 {
+            return Err(HostWindowError::InvalidSpec);
+        }
+        if out_cfg.info.formats.is_empty()
+            || !out_cfg
+                .info
+                .transforms
+                .contains(kosmo_server::Transform::Identity)
+        {
+            return Err(HostWindowError::InvalidSpec);
+        }
+        if self
+            .outputs
+            .iter()
+            .any(|slot| slot.info.id == out_cfg.info.id)
+        {
+            return Err(HostWindowError::InvalidSpec);
+        }
+        let spec = WindowSpec::new(mode.width, mode.height, out_cfg.scale, out_cfg.title)?;
+        let scratch_len = mode
+            .width
+            .checked_mul(PixelFormat::Xrgb8888.bytes_per_pixel())
+            .and_then(|stride| {
+                BufferDesc::new(mode.width, mode.height, stride, PixelFormat::Xrgb8888).ok()
+            })
+            .and_then(|desc| usize::try_from(desc.byte_len()).ok())
+            .ok_or(HostWindowError::InvalidSpec)?;
+        let window_id = self.window.open(spec)?;
+        let next_vblank = if self.commit_timing == NestedCommitTiming::TimerDriven {
+            mode.frame_period_ns()
+                .map(|p| self.clock_now.saturating_add_nanos(p))
+        } else {
+            None
+        };
+        self.outputs.push(OutputSlot {
+            info: out_cfg.info,
+            window_id,
+            power: PanelPower::On,
+            next_vblank,
+            xrgb_scratch: vec![0; scratch_len],
+        });
+        let next_ep = DeviceEpoch::new(self.epoch.get().checked_add(1).unwrap_or(1))
+            .unwrap_or(DEFAULT_DEVICE_EPOCH);
+        self.trigger_epoch_changed(next_ep);
+        Ok(window_id)
+    }
+
+    /// Dynamically closes the preview window backing `output` (preserving at
+    /// least one surviving window), removes it from the advertised output list,
+    /// advances the device epoch, and queues [`DisplayEvent::EpochChanged`].
+    pub fn remove_output(&mut self, output: OutputId) -> Result<(), HostWindowError> {
+        if self.outputs.len() <= 1 {
+            return Err(HostWindowError::InvalidSpec);
+        }
+        let Some(pos) = self.outputs.iter().position(|slot| slot.info.id == output) else {
+            return Err(HostWindowError::InvalidSpec);
+        };
+        let window_id = self.outputs[pos].window_id;
+        self.window.close(window_id)?;
+        self.outputs.remove(pos);
+        self.in_flight.remove(&output);
+        self.committed_scanouts.remove(&output);
+        self.committed_digests.remove(&output);
+        self.scanouts.retain(|_, buf| buf.info.output != output);
+        let next_ep = DeviceEpoch::new(self.epoch.get().checked_add(1).unwrap_or(1))
+            .unwrap_or(DEFAULT_DEVICE_EPOCH);
+        self.trigger_epoch_changed(next_ep);
+        Ok(())
+    }
+
     /// Updates the current backend clock reading without firing timers.
     pub const fn set_clock(&mut self, now: MonoTime) {
         self.clock_now = now;

@@ -2535,27 +2535,35 @@ fn shell_v2_layer_placement_and_switch() {
         assert!(core.take_scene_dirty_outputs().contains(&OutputKey::new(0)));
     }
 
-    // Logical output requests from shell v2 return CallError::Unsupported without closing session.
-    send_call_err(
-        &mut core,
+    // Logical output add and remove from shell v2 succeed with monotonic IDs and clean state.
+    let add_step = core.send_request(
         shell,
-        oid(2),
-        Request::Shell(ShellRequest::AddLogicalOutput {
-            queued_before: 0,
-            x: 800,
-            y: 0,
-            width: 800,
-            height: 480,
-            transform: OutputTransform::Normal,
-            scale_num: 1,
-            scale_den: 1,
-        }),
+        &encode_req(
+            oid(2),
+            Request::Shell(ShellRequest::AddLogicalOutput {
+                queued_before: 0,
+                x: 800,
+                y: 0,
+                width: 800,
+                height: 480,
+                transform: OutputTransform::Normal,
+                scale_num: 1,
+                scale_den: 1,
+            }),
+        ),
         0,
         0,
-        CallError::Unsupported,
-        u32::from(InterfaceId::ShellManager.number()),
     );
-    send_call_err(
+    assert!(!add_step.closed);
+    assert_eq!(
+        decode_session_evt(&add_step.reply.expect("AddLogicalOutput reply")),
+        Event::Reply {
+            status: ReplyStatus::Ok,
+            detail: 1,
+        }
+    );
+    assert_eq!(core.logical_outputs().len(), 2);
+    send_call_ok(
         &mut core,
         shell,
         oid(2),
@@ -2565,9 +2573,8 @@ fn shell_v2_layer_placement_and_switch() {
         }),
         0,
         0,
-        CallError::Unsupported,
-        u32::from(InterfaceId::ShellManager.number()),
     );
+    assert_eq!(core.logical_outputs().len(), 1);
     assert!(!core.session_is_closed(shell));
 }
 
@@ -9367,4 +9374,1222 @@ fn policy_set_focus_none_clears_pre_shell_focus_before_shell_destroy_fallback() 
         Some(kosmo_focus::ViewKey::new(2)),
         "clearing focus via PolicyDecision::SetFocus(None) must clear stale pre_shell_focus"
     );
+}
+
+fn send_call_ok_detail<P: WindowPolicy>(
+    core: &mut ServerCore<P>,
+    sess: ServerSessionId,
+    target: ObjectId,
+    req: Request,
+) -> u32 {
+    let frame = encode_req(target, req);
+    let step = core.send_request(sess, &frame, 0, 0);
+    assert!(!step.closed, "unexpected session close on call");
+    match decode_session_evt(&step.reply.expect("Reply")) {
+        Event::Reply {
+            status: ReplyStatus::Ok,
+            detail,
+        } => detail,
+        other => panic!("expected Reply::Ok, got {other:?}"),
+    }
+}
+
+fn pop_all_events<P: WindowPolicy>(
+    core: &mut ServerCore<P>,
+    sess: ServerSessionId,
+) -> Vec<(ObjectId, Event)> {
+    let mut out = Vec::new();
+    while let Some(raw) = core.pop_event(sess) {
+        let table = *core.session(sess).unwrap().object_table();
+        if let Ok(decoded) = decode_event(&raw, &table) {
+            out.push((decoded.object, decoded.event));
+        }
+    }
+    out
+}
+
+#[test]
+fn output_bind_snapshot_broadcast_destroy_and_capacity_limit_bounds() {
+    let mut cfg = ServerConfig::v0_v2(Epoch::new(1));
+    cfg.output_width = 480;
+    cfg.output_height = 200;
+    let pt = PolicyTable::new(cfg.quotas)
+        .with_peer(PeerId(3), SessionRole::SHELL, None)
+        .with_peer(PeerId(4), SessionRole::APPLICATION, None);
+    let out_cfg = OutputConfig::new(Size::new(480, 200), Some(Rect::new(0, 0, 480, 24)));
+    let mut core = ServerCore::new_with_output_configs(
+        cfg,
+        &[out_cfg],
+        8,
+        &[],
+        pt,
+        FullscreenPolicy::new(480, 200).with_trusted_reserved_height(24),
+    )
+    .unwrap();
+
+    let shell = core.open_session(PeerId(3)).unwrap();
+    let _ = establish_version(&mut core, shell, 2);
+    let app = core.open_session(PeerId(4)).unwrap();
+    let _ = establish_version(&mut core, app, 2);
+
+    // Shell binds ShellManager v2 (id=2) and Output v1 (id=3).
+    send_call_ok(
+        &mut core,
+        shell,
+        ObjectId::SESSION,
+        Request::Bind {
+            queued_before: 0,
+            interface: InterfaceId::ShellManager.number(),
+            new_id: oid(2),
+            version: 2,
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        shell,
+        ObjectId::SESSION,
+        Request::Bind {
+            queued_before: 0,
+            interface: InterfaceId::Output.number(),
+            new_id: oid(3),
+            version: 1,
+        },
+        0,
+        0,
+    );
+    // App binds two independent Output handles (multi-instance allowed, id=2 and id=3).
+    send_call_ok(
+        &mut core,
+        app,
+        ObjectId::SESSION,
+        Request::Bind {
+            queued_before: 0,
+            interface: InterfaceId::Output.number(),
+            new_id: oid(2),
+            version: 1,
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        app,
+        ObjectId::SESSION,
+        Request::Bind {
+            queued_before: 0,
+            interface: InterfaceId::Output.number(),
+            new_id: oid(3),
+            version: 1,
+        },
+        0,
+        0,
+    );
+
+    // Initial bind snapshot delivers OutputGeometry + OutputModeChanged + OutputDone for output 0.
+    let app_snap = pop_all_events(&mut core, app);
+    let obj2_snap: Vec<Event> = app_snap
+        .iter()
+        .filter(|(obj, _)| *obj == oid(2))
+        .map(|(_, ev)| *ev)
+        .collect();
+    assert_eq!(obj2_snap.len(), 3);
+    assert!(matches!(
+        obj2_snap[0],
+        Event::OutputGeometry {
+            output_id: 0,
+            logical_width: 480,
+            logical_height: 200,
+            transform: OutputTransform::Normal,
+            scale_num: 1,
+            scale_den: 1,
+            ..
+        }
+    ));
+    assert!(matches!(
+        obj2_snap[1],
+        Event::OutputModeChanged {
+            output_id: 0,
+            logical_width: 480,
+            logical_height: 200,
+            ..
+        }
+    ));
+    assert_eq!(obj2_snap[2], Event::OutputDone { output_id: 0 });
+    let _ = pop_all_events(&mut core, shell);
+
+    // Destroy app's second Output handle (id=3) -> unsubscribed; subsequent request fails with UnknownObject.
+    send_queued(&mut core, app, oid(3), Request::OutputDestroy);
+
+    // Parameter bounds: downscaling (num < den), >4x scale, logical/physical BufferDesc overflow,
+    // and MIN_RESERVED_WIDTH / MIN_RESERVED_HEIGHT / empty-safe-area violations return InvalidArgument.
+    for (w, h, sn, sd) in [
+        (320_u32, 200_u32, 1_u32, 2_u32),
+        (320, 200, 5, 1),
+        (16_384, 16_384, 1, 1),
+        (8_192, 100, 2, 1),
+        (4_096, 4_096, 2, 1),
+        (16, 64, 1, 1),
+        (64, 8, 1, 1),
+        (64, 1, 1, 1),
+    ] {
+        send_call_err(
+            &mut core,
+            shell,
+            oid(2),
+            Request::Shell(ShellRequest::AddLogicalOutput {
+                queued_before: 0,
+                x: 480,
+                y: 0,
+                width: w,
+                height: h,
+                transform: OutputTransform::Normal,
+                scale_num: sn,
+                scale_den: sd,
+            }),
+            0,
+            0,
+            CallError::InvalidArgument,
+            0,
+        );
+    }
+    assert_eq!(core.logical_outputs().len(), 1);
+    assert!(pop_all_events(&mut core, app).is_empty());
+
+    // At-limit: add 3 logical outputs (ids 1, 2, 3) reaching MAX_OUTPUTS = 4.
+    for (idx, (w, h, tr, sn, sd)) in [
+        (320_u32, 240_u32, OutputTransform::Rotate90, 3_u32, 2_u32),
+        (640, 480, OutputTransform::Rotate180, 2, 1),
+        (400, 300, OutputTransform::Rotate270, 1, 1),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let assigned = send_call_ok_detail(
+            &mut core,
+            shell,
+            oid(2),
+            Request::Shell(ShellRequest::AddLogicalOutput {
+                queued_before: 0,
+                x: (idx as u32 + 1) * 480,
+                y: 0,
+                width: w,
+                height: h,
+                transform: tr,
+                scale_num: sn,
+                scale_den: sd,
+            }),
+        );
+        assert_eq!(assigned, (idx as u32) + 1);
+    }
+    assert_eq!(core.logical_outputs().len(), kosmo_server::MAX_OUTPUTS);
+    assert_eq!(core.scene().output_count(), kosmo_server::MAX_OUTPUTS);
+    for id in 0..4_u64 {
+        assert!(
+            core.indicator()
+                .output_rect(kosmo_indicator::OutputKey::new(id))
+                .is_some(),
+            "output {id} must have reserved indicator rect"
+        );
+    }
+
+    // Subscribed live Output object (id=2) received all 3 broadcasts; destroyed id=3 received 0.
+    let app_evts = pop_all_events(&mut core, app);
+    assert_eq!(app_evts.iter().filter(|(obj, _)| *obj == oid(3)).count(), 0);
+    assert_eq!(app_evts.iter().filter(|(obj, _)| *obj == oid(2)).count(), 9);
+    let _ = pop_all_events(&mut core, shell);
+
+    // Over-limit: 5th AddLogicalOutput returns CallError::QuotaExceeded(detail=InterfaceId::Output=14) with zero mutation.
+    send_call_err(
+        &mut core,
+        shell,
+        oid(2),
+        Request::Shell(ShellRequest::AddLogicalOutput {
+            queued_before: 0,
+            x: 2000,
+            y: 0,
+            width: 320,
+            height: 200,
+            transform: OutputTransform::Normal,
+            scale_num: 1,
+            scale_den: 1,
+        }),
+        0,
+        0,
+        CallError::QuotaExceeded,
+        u32::from(InterfaceId::Output.number()),
+    );
+    assert_eq!(core.logical_outputs().len(), kosmo_server::MAX_OUTPUTS);
+    assert!(
+        pop_all_events(&mut core, app).is_empty(),
+        "over-limit rejection must not broadcast Output events"
+    );
+
+    // Unknown output removal returns InvalidArgument with zero mutation.
+    send_call_err(
+        &mut core,
+        shell,
+        oid(2),
+        Request::Shell(ShellRequest::RemoveLogicalOutput {
+            queued_before: 0,
+            output_id: 99,
+        }),
+        0,
+        0,
+        CallError::InvalidArgument,
+        0,
+    );
+    assert_eq!(core.logical_outputs().len(), kosmo_server::MAX_OUTPUTS);
+
+    // Remove output 3 -> broadcasts OutputRemoved + OutputDone and frees capacity.
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(2),
+        Request::Shell(ShellRequest::RemoveLogicalOutput {
+            queued_before: 0,
+            output_id: 3,
+        }),
+        0,
+        0,
+    );
+    assert_eq!(core.logical_outputs().len(), 3);
+    let rem_evts = pop_all_events(&mut core, app);
+    assert_eq!(
+        rem_evts,
+        vec![
+            (oid(2), Event::OutputRemoved { output_id: 3 }),
+            (oid(2), Event::OutputDone { output_id: 3 }),
+        ]
+    );
+
+    // Re-add after removal gets strictly monotonic ID 4 (never reusing removed ID 3).
+    let readded_id = send_call_ok_detail(
+        &mut core,
+        shell,
+        oid(2),
+        Request::Shell(ShellRequest::AddLogicalOutput {
+            queued_before: 0,
+            x: 1920,
+            y: 0,
+            width: 320,
+            height: 200,
+            transform: OutputTransform::Normal,
+            scale_num: 1,
+            scale_den: 1,
+        }),
+    );
+    assert_eq!(readded_id, 4);
+    assert_eq!(core.logical_outputs().len(), kosmo_server::MAX_OUTPUTS);
+
+    // Post-destroy request on destroyed Output handle (id=3) triggers UnknownObject(68).
+    send_expect_violation(
+        &mut core,
+        app,
+        &encode_req(oid(3), Request::OutputDestroy),
+        ViolationReason::UnknownObject,
+        "OutputDestroy on destroyed Output handle",
+    );
+
+    // Removing primary output_id=0 triggers protocol OutOfRange(66) violation on shell.
+    let zero_out_remove = raw_wire_frame(oid(2).get(), 6, &[0, 0, 0]);
+    send_expect_violation(
+        &mut core,
+        shell,
+        &zero_out_remove,
+        ViolationReason::OutOfRange,
+        "RemoveLogicalOutput output_id == 0",
+    );
+    assert!(core.logical_outputs().contains_key(&0));
+}
+
+#[test]
+fn logical_output_migration_preserves_focus_clamps_safe_area_and_enforces_shell_privilege() {
+    let mut cfg = ServerConfig::v0_v2(Epoch::new(1));
+    cfg.output_width = 320;
+    cfg.output_height = 200;
+    let pt = PolicyTable::new(cfg.quotas)
+        .with_peer(PeerId(3), SessionRole::SHELL, None)
+        .with_peer(PeerId(4), SessionRole::APPLICATION, None)
+        .with_peer(PeerId(5), SessionRole::APPLICATION, None);
+    let out_cfg = OutputConfig::new(Size::new(320, 200), Some(Rect::new(0, 0, 320, 24)));
+    let mut core = ServerCore::new_with_output_configs(
+        cfg,
+        &[out_cfg],
+        8,
+        &[],
+        pt,
+        FullscreenPolicy::new(320, 200).with_trusted_reserved_height(24),
+    )
+    .unwrap();
+
+    let shell = core.open_session(PeerId(3)).unwrap();
+    let _ = establish_version(&mut core, shell, 2);
+    let app_a = core.open_session(PeerId(4)).unwrap();
+    let _ = establish_version(&mut core, app_a, 2);
+    let app_b = core.open_session(PeerId(5)).unwrap();
+    let _ = establish_version(&mut core, app_b, 2);
+
+    // Non-shell app_a cannot bind ShellManager or mutate outputs (negative privilege check).
+    send_call_err(
+        &mut core,
+        app_a,
+        ObjectId::SESSION,
+        Request::Bind {
+            queued_before: 0,
+            interface: InterfaceId::ShellManager.number(),
+            new_id: oid(2),
+            version: 2,
+        },
+        0,
+        0,
+        CallError::PermissionDenied,
+        u32::from(InterfaceId::ShellManager.number()),
+    );
+    assert_eq!(core.logical_outputs().len(), 1);
+
+    // Shell binds ShellManager v2 (id=2).
+    send_call_ok(
+        &mut core,
+        shell,
+        ObjectId::SESSION,
+        Request::Bind {
+            queued_before: 0,
+            interface: InterfaceId::ShellManager.number(),
+            new_id: oid(2),
+            version: 2,
+        },
+        0,
+        0,
+    );
+    // app_a binds Output (id=3) to watch output changes.
+    send_call_ok(
+        &mut core,
+        app_a,
+        ObjectId::SESSION,
+        Request::Bind {
+            queued_before: 0,
+            interface: InterfaceId::Output.number(),
+            new_id: oid(3),
+            version: 1,
+        },
+        0,
+        0,
+    );
+    let _ = pop_all_events(&mut core, app_a);
+
+    // Create app_a view (view_key 1) on primary output 0.
+    send_call_ok(
+        &mut core,
+        app_a,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(4),
+            version: 2,
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        app_a,
+        ObjectId::SESSION,
+        Request::CreateAppView {
+            queued_before: 0,
+            new_id: oid(5),
+            version: 2,
+            surface: oid(4),
+        },
+        0,
+        0,
+    );
+    let gen_before_add = core.focus_generation();
+    let holder_before_add = core.focus_holder();
+    assert_eq!(holder_before_add, Some(kosmo_focus::ViewKey::new(1)));
+
+    // Add larger secondary output 1 (800x480) -> primary app_a focus & FocusGen untouched.
+    let out1 = send_call_ok_detail(
+        &mut core,
+        shell,
+        oid(2),
+        Request::Shell(ShellRequest::AddLogicalOutput {
+            queued_before: 0,
+            x: 320,
+            y: 0,
+            width: 800,
+            height: 480,
+            transform: OutputTransform::Normal,
+            scale_num: 1,
+            scale_den: 1,
+        }),
+    );
+    assert_eq!(out1, 1);
+    assert_eq!(core.focus_generation(), gen_before_add);
+    assert_eq!(core.focus_holder(), holder_before_add);
+
+    // Create app_b view (view_key 2) and assign it onto output 1, plus popup (view_key 3) on output 1.
+    send_call_ok(
+        &mut core,
+        app_b,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(2),
+            version: 2,
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        app_b,
+        ObjectId::SESSION,
+        Request::CreateAppView {
+            queued_before: 0,
+            new_id: oid(3),
+            version: 2,
+            surface: oid(2),
+        },
+        0,
+        0,
+    );
+    assert!(core.assign_view_output(2, 1));
+    let b_on_1 = core
+        .scene()
+        .view(kosmo_scene::ViewKey::new(2))
+        .unwrap()
+        .placement
+        .unwrap();
+    assert_eq!(b_on_1.output, OutputKey::new(1));
+    assert_eq!(b_on_1.rect.width, 800);
+
+    // Open a popup anchored to focused app_b on output 1.
+    send_call_ok(
+        &mut core,
+        app_b,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(4),
+            version: 2,
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        app_b,
+        ObjectId::SESSION,
+        Request::CreatePopup {
+            queued_before: 0,
+            new_id: oid(5),
+            version: 1,
+            surface: oid(4),
+            parent: oid(2),
+            anchor_x: 10,
+            anchor_y: 10,
+            anchor_width: 20,
+            anchor_height: 16,
+            width: 100,
+            height: 60,
+        },
+        0,
+        0,
+    );
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(3)));
+    let gen_with_popup = core.focus_generation();
+    let _ = pop_all_events(&mut core, app_b);
+
+    // Remove output 1 -> popup dismissed (PopupDismissed), focus restored to app_b with bumped FocusGen,
+    // app_b migrated and clamped strictly below output 0 reserved strip (y >= 24, 320x176),
+    // and AppViewConfigureV2 sent for the clamped size!
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(2),
+        Request::Shell(ShellRequest::RemoveLogicalOutput {
+            queued_before: 0,
+            output_id: 1,
+        }),
+        0,
+        0,
+    );
+    assert_eq!(core.logical_outputs().len(), 1);
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(2)));
+    assert!(core.focus_generation() > gen_with_popup);
+    assert_eq!(
+        core.focus().foreground(),
+        Some(kosmo_focus::SessionKey::new(app_b.0))
+    );
+    let b_migrated = core
+        .scene()
+        .view(kosmo_scene::ViewKey::new(2))
+        .unwrap()
+        .placement
+        .unwrap();
+    assert_eq!(b_migrated.output, OutputKey::new(0));
+    assert!(b_migrated.rect.y >= 24);
+    assert_eq!(b_migrated.rect.width, 320);
+    assert_eq!(b_migrated.rect.height, 176);
+    // Server-level Layer::Application z-order: focused migrated app_b (view 2) is stacked above app_a (view 1).
+    let app_stack_after_rem = core
+        .scene()
+        .stacking_order(OutputKey::new(0), Layer::Application)
+        .unwrap();
+    let pos_a_after_rem = app_stack_after_rem
+        .iter()
+        .position(|&vk| vk == kosmo_scene::ViewKey::new(1))
+        .expect("app_a on output 0");
+    let pos_b_after_rem = app_stack_after_rem
+        .iter()
+        .position(|&vk| vk == kosmo_scene::ViewKey::new(2))
+        .expect("app_b on output 0");
+    assert!(
+        pos_b_after_rem > pos_a_after_rem,
+        "focused migrated app_b must be stacked above app_a on output 0 (pos_b={pos_b_after_rem}, pos_a={pos_a_after_rem})"
+    );
+
+    let b_evts = pop_all_events(&mut core, app_b);
+    assert!(
+        b_evts
+            .iter()
+            .any(|(obj, ev)| *obj == oid(5) && matches!(ev, Event::PopupDismissed)),
+        "popup on removed output must receive PopupDismissed"
+    );
+    assert!(
+        b_evts.iter().any(|(obj, ev)| *obj == oid(3)
+            && matches!(
+                ev,
+                Event::AppViewConfigureV2 {
+                    width: 320,
+                    height: 176,
+                    ..
+                }
+            )),
+        "migrated app resized onto smaller destination must receive AppViewConfigureV2(320, 176)"
+    );
+
+    // Additional server-level migration cases:
+    // 1. Background app on removed output does not steal focus from focused app on remaining output.
+    // 2. Task-modal dialog + parent migrate together while preserving modal focus.
+    // 3. ShellOverlay + Shell status bar migrate cleanly below reserved area and preserve overlay opener restore.
+    // 4. Three outputs -> remove 1 -> remove 2 -> next AddLogicalOutput allocates monotonic ID.
+    let out2 = send_call_ok_detail(
+        &mut core,
+        shell,
+        oid(2),
+        Request::Shell(ShellRequest::AddLogicalOutput {
+            queued_before: 0,
+            x: 320,
+            y: 0,
+            width: 640,
+            height: 400,
+            transform: OutputTransform::Normal,
+            scale_num: 1,
+            scale_den: 1,
+        }),
+    );
+    assert_eq!(out2, 2);
+    let out3 = send_call_ok_detail(
+        &mut core,
+        shell,
+        oid(2),
+        Request::Shell(ShellRequest::AddLogicalOutput {
+            queued_before: 0,
+            x: 960,
+            y: 0,
+            width: 640,
+            height: 400,
+            transform: OutputTransform::Normal,
+            scale_num: 1,
+            scale_den: 1,
+        }),
+    );
+    assert_eq!(out3, 3);
+
+    // Place app_a (background, view 1) onto out2 while app_b (view 2) holds focus on output 0.
+    assert!(core.assign_view_output(1, out2));
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(2)));
+    let gen_bg = core.focus_generation();
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(2),
+        Request::Shell(ShellRequest::RemoveLogicalOutput {
+            queued_before: 0,
+            output_id: out2,
+        }),
+        0,
+        0,
+    );
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(2)));
+    assert_eq!(core.focus_generation(), gen_bg);
+    assert_eq!(
+        core.scene()
+            .view(kosmo_scene::ViewKey::new(1))
+            .unwrap()
+            .placement
+            .unwrap()
+            .output,
+        OutputKey::new(0)
+    );
+    // Server-level Layer::Application z-order: focused app_b (view 2) remains stacked above migrated bg app_a (view 1).
+    let app_stack_bg = core
+        .scene()
+        .stacking_order(OutputKey::new(0), Layer::Application)
+        .unwrap();
+    let pos_a = app_stack_bg
+        .iter()
+        .position(|&vk| vk == kosmo_scene::ViewKey::new(1))
+        .expect("app_a on output 0");
+    let pos_b = app_stack_bg
+        .iter()
+        .position(|&vk| vk == kosmo_scene::ViewKey::new(2))
+        .expect("app_b on output 0");
+    assert!(
+        pos_b > pos_a,
+        "focused app_b must remain stacked above migrated background app_a (pos_b={pos_b}, pos_a={pos_a})"
+    );
+
+    // Move app_b (view 2) + a task-modal dialog (view 4) + shell status bar (view 5) + shell overlay (view 6)
+    // onto out3, focus the shell overlay BEFORE removing out3 so overlay focus + pre_shell_overlay_focus
+    // survive removal intact.
+    assert!(core.assign_view_output(2, out3));
+    send_call_ok(
+        &mut core,
+        app_b,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(6),
+            version: 2,
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        app_b,
+        ObjectId::SESSION,
+        Request::CreateDialog {
+            queued_before: 0,
+            new_id: oid(7),
+            version: 2,
+            surface: oid(6),
+            parent: oid(3).get(),
+            modal: true,
+        },
+        0,
+        0,
+    );
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(4)));
+
+    // Shell creates StatusBar (surf=3, sh=4 -> view 5) and Overlay (surf=5, sh=6 -> view 6) on out3.
+    for (s_id, sh_id, role, layer, y, h) in [
+        (
+            oid(3),
+            oid(4),
+            ShellSurfaceRole::StatusBar,
+            ShellLayer::Shell,
+            24,
+            24,
+        ),
+        (
+            oid(5),
+            oid(6),
+            ShellSurfaceRole::Overlay,
+            ShellLayer::Overlay,
+            60,
+            200,
+        ),
+    ] {
+        send_call_ok(
+            &mut core,
+            shell,
+            ObjectId::SESSION,
+            Request::CreateSurface {
+                queued_before: 0,
+                new_id: s_id,
+                version: 2,
+            },
+            0,
+            0,
+        );
+        send_call_ok(
+            &mut core,
+            shell,
+            oid(2),
+            Request::Shell(ShellRequest::CreateShellSurface {
+                queued_before: 0,
+                new_id: sh_id,
+                version: 2,
+                surface: s_id,
+                role,
+            }),
+            0,
+            0,
+        );
+        send_call_ok(
+            &mut core,
+            shell,
+            sh_id,
+            Request::Shell(ShellRequest::SetPlacementV2 {
+                queued_before: 0,
+                layer,
+                x: 0,
+                y,
+                width: 640,
+                height: h,
+                output_id: out3,
+            }),
+            0,
+            0,
+        );
+    }
+
+    // Focus the ShellOverlay (view 6) on out3 BEFORE removing out3 (opener is modal dialog view 4).
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(2),
+        Request::Shell(ShellRequest::FocusView {
+            queued_before: 0,
+            view_id: 6,
+        }),
+        0,
+        0,
+    );
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(6)));
+
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(2),
+        Request::Shell(ShellRequest::RemoveLogicalOutput {
+            queued_before: 0,
+            output_id: out3,
+        }),
+        0,
+        0,
+    );
+    // Parent + modal dialog + shell surfaces all migrated to output 0, preserving visibility,
+    // layer, safe-area clamping, centered modal dialog geometry, and overlay focus!
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(6)));
+    let visible_scene_views: Vec<kosmo_scene::ViewKey> = core
+        .scene()
+        .scene(OutputKey::new(0))
+        .map(|p| p.view)
+        .collect();
+    for vk in [2_u64, 4, 5, 6] {
+        let key = kosmo_scene::ViewKey::new(vk);
+        assert!(
+            visible_scene_views.contains(&key),
+            "migrated view {vk} must remain visible in output 0 scene"
+        );
+        let pl = core.scene().view(key).unwrap().placement.unwrap();
+        assert_eq!(pl.output, OutputKey::new(0));
+        assert!(pl.rect.y >= 24, "view {vk} must stay below reserved strip");
+        assert!(pl.rect.y + pl.rect.height <= 200);
+        assert!(pl.rect.x + pl.rect.width <= 320);
+    }
+    // Verify modal dialog (view 4) is stacked above parent app_b (view 2) and centered in output 0's app area.
+    let app_stack_after = core
+        .scene()
+        .stacking_order(OutputKey::new(0), Layer::Application)
+        .unwrap();
+    let pos_parent = app_stack_after
+        .iter()
+        .position(|&vk| vk == kosmo_scene::ViewKey::new(2))
+        .expect("parent app_b on output 0");
+    let pos_modal = app_stack_after
+        .iter()
+        .position(|&vk| vk == kosmo_scene::ViewKey::new(4))
+        .expect("modal dialog on output 0");
+    assert!(
+        pos_modal > pos_parent,
+        "task-modal dialog must stay stacked above its parent after migration (pos_modal={pos_modal}, pos_parent={pos_parent})"
+    );
+    let parent_rect = core
+        .scene()
+        .view(kosmo_scene::ViewKey::new(2))
+        .unwrap()
+        .placement
+        .unwrap()
+        .rect;
+    let modal_rect = core
+        .scene()
+        .view(kosmo_scene::ViewKey::new(4))
+        .unwrap()
+        .placement
+        .unwrap()
+        .rect;
+    assert_eq!(
+        modal_rect.x,
+        parent_rect.x + (parent_rect.width - modal_rect.width) / 2,
+        "migrated modal dialog must be horizontally centered inside output 0 app area"
+    );
+    assert_eq!(
+        modal_rect.y,
+        parent_rect.y + (parent_rect.height - modal_rect.height) / 2,
+        "migrated modal dialog must be vertically centered inside output 0 app area"
+    );
+    assert_eq!(
+        core.scene()
+            .view(kosmo_scene::ViewKey::new(5))
+            .unwrap()
+            .placement
+            .unwrap()
+            .layer,
+        Layer::Shell
+    );
+    assert_eq!(
+        core.scene()
+            .view(kosmo_scene::ViewKey::new(6))
+            .unwrap()
+            .placement
+            .unwrap()
+            .layer,
+        Layer::Overlay
+    );
+
+    // Destroy the migrated focused overlay (view 6) -> focus returns to opener (view 4) with strictly incremented FocusGen.
+    let gen_before_overlay_close = core.focus_generation();
+    send_queued(
+        &mut core,
+        shell,
+        oid(6),
+        Request::Shell(ShellRequest::DestroySurface),
+    );
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(4)));
+    assert!(
+        core.focus_generation() > gen_before_overlay_close,
+        "closing migrated ShellOverlay must strictly increment FocusGen"
+    );
+
+    // Shell RemoveLogicalOutput against a device-backed secondary output (!is_virtual) fails with InvalidArgument.
+    let dev_out = core
+        .add_device_output(320, 200, 60_000)
+        .expect("add secondary device output");
+    assert_eq!(dev_out.output_id, 4);
+    send_call_err(
+        &mut core,
+        shell,
+        oid(2),
+        Request::Shell(ShellRequest::RemoveLogicalOutput {
+            queued_before: 1,
+            output_id: dev_out.output_id,
+        }),
+        0,
+        0,
+        CallError::InvalidArgument,
+        0,
+    );
+    assert!(core.logical_outputs().contains_key(&dev_out.output_id));
+    assert!(core.remove_device_output(dev_out.output_id));
+
+    // Monotonic ID check after removing out2, out3, and dev_out(4): next AddLogicalOutput gets ID 5.
+    let out5 = send_call_ok_detail(
+        &mut core,
+        shell,
+        oid(2),
+        Request::Shell(ShellRequest::AddLogicalOutput {
+            queued_before: 1,
+            x: 320,
+            y: 0,
+            width: 320,
+            height: 200,
+            transform: OutputTransform::Normal,
+            scale_num: 1,
+            scale_den: 1,
+        }),
+    );
+    assert_eq!(out5, 5);
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(2),
+        Request::Shell(ShellRequest::RemoveLogicalOutput {
+            queued_before: 1,
+            output_id: out5,
+        }),
+        0,
+        0,
+    );
+
+    // Removing the last remaining output via device removal API is rejected cleanly.
+    assert!(!core.remove_device_output(0));
+    assert_eq!(core.logical_outputs().len(), 1);
+
+    // Direct AddLogicalOutput and RemoveLogicalOutput frames sent by non-shell app sessions to
+    // unbound object IDs (apps cannot bind ShellManager) trigger ViolationReason::UnknownObject
+    // with zero mutation to live outputs, Indicator reserved rects, or Output event streams.
+    // Bind Output on shell (oid(10)) so an open surviving subscriber watches for spurious Output events.
+    send_call_ok(
+        &mut core,
+        shell,
+        ObjectId::SESSION,
+        Request::Bind {
+            queued_before: 1,
+            interface: InterfaceId::Output.number(),
+            new_id: oid(10),
+            version: 1,
+        },
+        0,
+        0,
+    );
+    let _ = pop_all_events(&mut core, app_a);
+    let _ = pop_all_events(&mut core, app_b);
+    let _ = pop_all_events(&mut core, shell);
+    let ind_rect_before = core
+        .indicator()
+        .output_rect(kosmo_indicator::OutputKey::new(0));
+    let app_a_unbound_add = encode_req(
+        oid(2),
+        Request::Shell(ShellRequest::AddLogicalOutput {
+            queued_before: 0,
+            x: 320,
+            y: 0,
+            width: 320,
+            height: 200,
+            transform: OutputTransform::Normal,
+            scale_num: 1,
+            scale_den: 1,
+        }),
+    );
+    let app_b_unbound_remove = encode_req(
+        oid(99),
+        Request::Shell(ShellRequest::RemoveLogicalOutput {
+            queued_before: 0,
+            output_id: 1,
+        }),
+    );
+    send_expect_violation(
+        &mut core,
+        app_a,
+        &app_a_unbound_add,
+        ViolationReason::UnknownObject,
+        "non-shell app_a raw AddLogicalOutput to unbound ShellManager id",
+    );
+    send_expect_violation(
+        &mut core,
+        app_b,
+        &app_b_unbound_remove,
+        ViolationReason::UnknownObject,
+        "non-shell app_b raw RemoveLogicalOutput to unbound object id",
+    );
+    assert_eq!(core.logical_outputs().len(), 1);
+    assert_eq!(core.scene().output_count(), 1);
+    assert_eq!(
+        core.indicator()
+            .output_rect(kosmo_indicator::OutputKey::new(0)),
+        ind_rect_before
+    );
+    // Neither the surviving Output subscriber (shell) nor the closed app sessions received any Output events.
+    assert!(
+        !pop_all_events(&mut core, shell)
+            .iter()
+            .any(|(_, ev)| matches!(
+                ev,
+                Event::OutputGeometry { .. }
+                    | Event::OutputModeChanged { .. }
+                    | Event::OutputRemoved { .. }
+                    | Event::OutputDone { .. }
+            )),
+        "non-shell output mutation attempts must not broadcast Output events to surviving subscribers"
+    );
+    assert!(core.pop_event(app_a).is_none());
+    assert!(core.pop_event(app_b).is_none());
+}
+
+#[test]
+fn primary_device_output_removal_migrates_views_dismisses_popup_and_preserves_status_bar_reflow() {
+    let mut cfg = ServerConfig::v0_v2(Epoch::new(1));
+    cfg.output_width = 320;
+    cfg.output_height = 200;
+    let pt = PolicyTable::new(cfg.quotas)
+        .with_peer(PeerId(3), SessionRole::SHELL, None)
+        .with_peer(PeerId(4), SessionRole::APPLICATION, None);
+    let out_cfg = OutputConfig::new(Size::new(320, 200), Some(Rect::new(0, 0, 320, 24)));
+    let mut core = ServerCore::new_with_output_configs(
+        cfg,
+        &[out_cfg],
+        8,
+        &[],
+        pt,
+        FullscreenPolicy::new(320, 200).with_trusted_reserved_height(24),
+    )
+    .unwrap();
+
+    let shell = core.open_session(PeerId(3)).unwrap();
+    let _ = establish_version(&mut core, shell, 2);
+    let app = core.open_session(PeerId(4)).unwrap();
+    let _ = establish_version(&mut core, app, 2);
+
+    // Attach larger secondary device output 1 (640x480).
+    let out1 = core
+        .add_device_output(640, 480, 60_000)
+        .expect("secondary device output");
+    assert_eq!(out1.output_id, 1);
+
+    // Create app view (view 1) and focused popup (view 2) on primary output 0.
+    send_call_ok(
+        &mut core,
+        app,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(2),
+            version: 2,
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        app,
+        ObjectId::SESSION,
+        Request::CreateAppView {
+            queued_before: 0,
+            new_id: oid(3),
+            version: 2,
+            surface: oid(2),
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        app,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(4),
+            version: 2,
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        app,
+        ObjectId::SESSION,
+        Request::CreatePopup {
+            queued_before: 0,
+            new_id: oid(5),
+            version: 1,
+            surface: oid(4),
+            parent: oid(2),
+            anchor_x: 10,
+            anchor_y: 10,
+            anchor_width: 20,
+            anchor_height: 16,
+            width: 80,
+            height: 60,
+        },
+        0,
+        0,
+    );
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(2)));
+    let gen_before = core.focus_generation();
+    let _ = pop_all_events(&mut core, app);
+
+    // Remove primary device output 0 -> output 1 promoted, popup dismissed with PopupDismissed,
+    // focus restored to app view 1 with bumped FocusGen, and app view placed & configured at 640x456.
+    assert!(core.remove_device_output(0));
+    assert_eq!(core.focus_holder(), Some(kosmo_focus::ViewKey::new(1)));
+    assert!(core.focus_generation() > gen_before);
+    let pl = core
+        .scene()
+        .view(kosmo_scene::ViewKey::new(1))
+        .unwrap()
+        .placement
+        .unwrap();
+    assert_eq!(pl.output, OutputKey::new(1));
+    assert_eq!(pl.rect, Rect::new(0, 24, 640, 456));
+    let app_evts = pop_all_events(&mut core, app);
+    assert!(
+        app_evts
+            .iter()
+            .any(|(obj, ev)| *obj == oid(5) && matches!(ev, Event::PopupDismissed)),
+        "popup on removed primary output 0 must receive PopupDismissed"
+    );
+    assert!(
+        app_evts.iter().any(|(obj, ev)| *obj == oid(3)
+            && matches!(
+                ev,
+                Event::AppViewConfigureV2 {
+                    width: 640,
+                    height: 456,
+                    ..
+                }
+            )),
+        "app migrated from removed primary output 0 must receive AppViewConfigureV2(640, 456)"
+    );
+
+    // Placing a full-width StatusBar (height 32) on promoted primary output 1 reflows app view to height 424.
+    send_call_ok(
+        &mut core,
+        shell,
+        ObjectId::SESSION,
+        Request::Bind {
+            queued_before: 0,
+            interface: InterfaceId::ShellManager.number(),
+            new_id: oid(2),
+            version: 2,
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        shell,
+        ObjectId::SESSION,
+        Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(3),
+            version: 2,
+        },
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(2),
+        Request::Shell(ShellRequest::CreateShellSurface {
+            queued_before: 0,
+            new_id: oid(4),
+            version: 2,
+            surface: oid(3),
+            role: ShellSurfaceRole::StatusBar,
+        }),
+        0,
+        0,
+    );
+    send_call_ok(
+        &mut core,
+        shell,
+        oid(4),
+        Request::Shell(ShellRequest::SetPlacementV2 {
+            queued_before: 0,
+            layer: ShellLayer::Shell,
+            x: 0,
+            y: 24,
+            width: 640,
+            height: 32,
+            output_id: 1,
+        }),
+        0,
+        0,
+    );
+    let app_after_bar = core
+        .scene()
+        .view(kosmo_scene::ViewKey::new(1))
+        .unwrap()
+        .placement
+        .unwrap();
+    assert_eq!(app_after_bar.output, OutputKey::new(1));
+    assert_eq!(app_after_bar.rect, Rect::new(0, 56, 640, 424));
 }

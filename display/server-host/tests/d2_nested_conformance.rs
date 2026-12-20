@@ -665,3 +665,414 @@ fn enforces_output_bounds_disclaimer_and_propagates_window_errors() {
     input.query_state(&mut state).unwrap();
     assert_eq!(state.len(), MAX_PRESSED);
 }
+
+#[test]
+#[allow(
+    clippy::unwrap_used,
+    reason = "multi-window nested backend integration test"
+)]
+fn multi_window_stand_in_isolation_dynamic_add_remove_and_per_window_events() {
+    use kosmo_proto::{DamageRectList, RawDamageRect};
+
+    // 1. Multi-window startup with 2 outputs -> 2 independent StandInWindow handles.
+    let mut cfg = NestedDisplayConfig::new(48, 32, 1)
+        .with_commit_timing(NestedCommitTiming::Immediate)
+        .with_formats(
+            PixelFormatSet::from_format(PixelFormat::Xrgb8888).with(PixelFormat::Rgba8Premul),
+        );
+    cfg.outputs
+        .push(NestedOutputConfig::new(OutputId(1), 64, 48, 1));
+    let disp = NestedDisplayDevice::new(cfg, StandInWindow::new()).unwrap();
+    assert_eq!(disp.window().open_windows().len(), 2);
+    let win0 = disp.window_id(OutputId(0)).unwrap();
+    let win1 = disp.window_id(OutputId(1)).unwrap();
+    assert_ne!(win0, win1);
+
+    let mut loop_cfg = ServerLoopConfig::default().with_protocol_v2();
+    loop_cfg.base_config.output_width = 48;
+    loop_cfg.base_config.output_height = 32;
+    let pt = PolicyTable::new(loop_cfg.base_config.quotas)
+        .with_peer(PeerId(1), SessionRole::APPLICATION, None)
+        .with_peer(PeerId(2), SessionRole::APPLICATION, None)
+        .with_peer(PeerId(3), SessionRole::SHELL, None);
+
+    let mut host = NestedServerHost::new(
+        vec![disp],
+        vec![NestedInputDevice::new(DEFAULT_STOP_KEY)],
+        HeadlessSessionTransport::new(),
+        HeadlessStopPort::new(4),
+    );
+    let mut server =
+        ServerLoop::new(loop_cfg, pt, FullscreenPolicy::new(48, 32), &mut host).unwrap();
+    assert_eq!(server.live_output_ids(), vec![0, 1]);
+
+    // Connect two apps: app 1 on output 0 (red), app 2 on output 1 (green) -> independent PixelDigests.
+    let c1 = host.transport_mut().connect_client(PeerId(1));
+    let c2 = host.transport_mut().connect_client(PeerId(2));
+    for (c, w, h, color) in [
+        (c1, 48_u32, 32_u32, [220_u8, 30, 30, 255]),
+        (c2, 64_u32, 48_u32, [30_u8, 220, 40, 255]),
+    ] {
+        host.transport_mut()
+            .client_send_call(
+                c,
+                &encode_req(
+                    ObjectId::SESSION,
+                    Request::Hello {
+                        queued_before: 0,
+                        major: PROTOCOL_MAJOR,
+                        session_version: 2,
+                    },
+                ),
+                None,
+            )
+            .unwrap();
+        host.transport_mut()
+            .client_send_call(
+                c,
+                &encode_req(
+                    ObjectId::SESSION,
+                    Request::Bind {
+                        queued_before: 0,
+                        interface: InterfaceId::Output.number(),
+                        new_id: oid(2),
+                        version: 1,
+                    },
+                ),
+                None,
+            )
+            .unwrap();
+        host.transport_mut()
+            .client_send_call(
+                c,
+                &encode_req(
+                    ObjectId::SESSION,
+                    Request::CreateSurface {
+                        queued_before: 0,
+                        new_id: oid(3),
+                        version: 1,
+                    },
+                ),
+                None,
+            )
+            .unwrap();
+        host.transport_mut()
+            .client_send_call(
+                c,
+                &encode_req(
+                    ObjectId::SESSION,
+                    Request::CreateAppView {
+                        queued_before: 0,
+                        new_id: oid(4),
+                        version: 2,
+                        surface: oid(3),
+                    },
+                ),
+                None,
+            )
+            .unwrap();
+        let bytes = color.repeat((w * h) as usize);
+        host.transport_mut()
+            .client_send_call(
+                c,
+                &encode_req(
+                    ObjectId::SESSION,
+                    Request::CreateBuffer {
+                        queued_before: 0,
+                        new_id: oid(5),
+                        version: 1,
+                        width: w,
+                        height: h,
+                        stride: w * 4,
+                        format: PixelFormat::Rgba8Premul,
+                    },
+                ),
+                Some(&bytes),
+            )
+            .unwrap();
+    }
+    server.run_until_idle(&mut host, 256);
+    // Assign app 2's view (view_key 2) onto output 1 before committing.
+    assert!(server.core_mut().assign_view_output(2, 1));
+    for (c, w, h) in [(c1, 48_u32, 32_u32), (c2, 64_u32, 48_u32)] {
+        let mut dmg = DamageRectList::new();
+        dmg.push(RawDamageRect {
+            x: 0,
+            y: 0,
+            width: w,
+            height: h,
+        })
+        .unwrap();
+        host.transport_mut()
+            .client_send_queued(
+                c,
+                &encode_req(
+                    oid(3),
+                    Request::SurfaceCommit {
+                        seq: 1,
+                        buffer: oid(5),
+                        damage: dmg,
+                    },
+                ),
+            )
+            .unwrap();
+    }
+    server.run_until_idle(&mut host, 256);
+
+    let d0 = host.displays()[0].committed_digest(OutputId(0)).unwrap();
+    let d1 = host.displays()[0].committed_digest(OutputId(1)).unwrap();
+    assert_ne!(
+        d0.sha256(),
+        d1.sha256(),
+        "multi-window outputs must stay isolated"
+    );
+    let f0 = host.displays()[0].window().last_frame(win0).unwrap();
+    let f1 = host.displays()[0].window().last_frame(win1).unwrap();
+    assert_eq!((f0.width, f0.height), (48, 32));
+    assert_eq!((f1.width, f1.height), (64, 48));
+    // Direct pixel isolation check (Xrgb8888 [B, G, R, 0xFF]): window 0 is red, window 1 is green,
+    // and window 0 contains zero green pixels.
+    let expected_red_xrgb = [30_u8, 30, 220, 0xFF];
+    let expected_green_xrgb = [40_u8, 220, 30, 0xFF];
+    assert!(
+        f0.pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|&px| px == expected_red_xrgb),
+        "window 0 must hold only app 1 red pixels"
+    );
+    assert!(
+        f1.pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|&px| px == expected_green_xrgb),
+        "window 1 must hold only app 2 green pixels"
+    );
+    assert!(!f0.pixels.as_chunks::<4>().0.contains(&expected_green_xrgb));
+
+    // Shell cannot remove a device-backed secondary output via RemoveLogicalOutput -> InvalidArgument,
+    // leaving StandInWindow and live outputs untouched.
+    let shell_c = host.transport_mut().connect_client(PeerId(3));
+    for req in [
+        Request::Hello {
+            queued_before: 0,
+            major: PROTOCOL_MAJOR,
+            session_version: 2,
+        },
+        Request::Bind {
+            queued_before: 0,
+            interface: InterfaceId::ShellManager.number(),
+            new_id: oid(2),
+            version: 2,
+        },
+    ] {
+        host.transport_mut()
+            .client_send_call(shell_c, &encode_req(ObjectId::SESSION, req), None)
+            .unwrap();
+    }
+    server.run_until_idle(&mut host, 256);
+    while host.transport_mut().client_recv_reply(shell_c).is_some() {}
+    host.transport_mut()
+        .client_send_call(
+            shell_c,
+            &encode_req(
+                oid(2),
+                Request::Shell(kosmo_proto::ShellRequest::RemoveLogicalOutput {
+                    queued_before: 0,
+                    output_id: 1,
+                }),
+            ),
+            None,
+        )
+        .unwrap();
+    server.run_until_idle(&mut host, 256);
+    let rem_dev_reply = host
+        .transport_mut()
+        .client_recv_reply(shell_c)
+        .expect("RemoveLogicalOutput reply");
+    assert_eq!(
+        decode_with_interface(&rem_dev_reply, InterfaceId::Session, 2, Direction::Event)
+            .unwrap()
+            .1,
+        Message::Event(Event::Reply {
+            status: kosmo_proto::ReplyStatus::Error(kosmo_proto::CallError::InvalidArgument),
+            detail: 0,
+        })
+    );
+    assert_eq!(host.displays()[0].window().open_windows().len(), 2);
+    assert_eq!(server.live_output_ids(), vec![0, 1]);
+
+    // Drain initial Output events from c1.
+    while host.transport_mut().client_recv_event(c1).is_some() {}
+
+    // 2. Dynamic add_output up to MAX_OUTPUTS=4, reject 5th without opening a 5th window.
+    let win2 = host.displays_mut()[0]
+        .add_output(NestedOutputConfig::new(OutputId(2), 48, 32, 1))
+        .unwrap();
+    let win3 = host.displays_mut()[0]
+        .add_output(NestedOutputConfig::new(OutputId(3), 48, 32, 1))
+        .unwrap();
+    assert_ne!(win2, win3);
+    assert_eq!(
+        host.displays()[0].window().open_windows().len(),
+        MAX_OUTPUTS
+    );
+    assert_eq!(
+        host.displays_mut()[0].add_output(NestedOutputConfig::new(OutputId(4), 48, 32, 1)),
+        Err(HostWindowError::InvalidSpec)
+    );
+    assert_eq!(
+        host.displays()[0].window().open_windows().len(),
+        MAX_OUTPUTS
+    );
+    server.run_until_idle(&mut host, 256);
+    assert_eq!(server.live_output_ids(), vec![0, 1, 2, 3]);
+
+    // 2b. 1-for-1 device output swap at MAX_OUTPUTS=4 in a single run_until_idle reconciles
+    //     removal before addition and assigns strictly monotonic logical output ID 4.
+    host.displays_mut()[0].remove_output(OutputId(3)).unwrap();
+    let win4 = host.displays_mut()[0]
+        .add_output(NestedOutputConfig::new(OutputId(4), 48, 32, 1))
+        .unwrap();
+    assert_ne!(win4, win3);
+    server.run_until_idle(&mut host, 256);
+    assert_eq!(server.live_output_ids(), vec![0, 1, 2, 4]);
+    assert!(server.is_display_held(0));
+
+    // 3. StandInWindow host events (FocusGained, FocusLost, CloseRequested) drain cleanly.
+    host.displays_mut()[0]
+        .window_mut()
+        .push_event(HostEvent::FocusGained);
+    host.displays_mut()[0]
+        .window_mut()
+        .push_event(HostEvent::FocusLost);
+    host.displays_mut()[0]
+        .window_mut()
+        .push_event(HostEvent::CloseRequested);
+    let mut host_evts = Vec::new();
+    assert_eq!(
+        host.displays_mut()[0].drain_window_events(&mut host_evts),
+        3
+    );
+    assert_eq!(
+        host_evts,
+        vec![
+            HostEvent::FocusGained,
+            HostEvent::FocusLost,
+            HostEvent::CloseRequested,
+        ]
+    );
+    assert_eq!(
+        host.displays()[0].window().open_windows().len(),
+        MAX_OUTPUTS
+    );
+
+    // 4. Dynamic remove_output closes its StandInWindow, reconciles ServerLoop, migrates app 2 to output 0,
+    //    and broadcasts OutputRemoved; removing the last remaining window is rejected cleanly.
+    host.displays_mut()[0].remove_output(OutputId(4)).unwrap();
+    host.displays_mut()[0].remove_output(OutputId(2)).unwrap();
+    host.displays_mut()[0].remove_output(OutputId(1)).unwrap();
+    assert_eq!(host.displays()[0].window().open_windows().len(), 1);
+    assert_eq!(
+        host.displays()[0].window().closed_windows(),
+        &[win3, win4, win2, win1]
+    );
+    assert_eq!(
+        host.displays_mut()[0].remove_output(OutputId(0)),
+        Err(HostWindowError::InvalidSpec)
+    );
+    assert_eq!(host.displays()[0].window().open_windows().len(), 1);
+    server.run_until_idle(&mut host, 256);
+
+    assert_eq!(server.live_output_ids(), vec![0]);
+    assert!(server.core().focus_holder().is_some());
+    // App 2 (green, focused) migrated onto output 0, updating output 0's committed pixels from red to green.
+    let d0_after = host.displays()[0].committed_digest(OutputId(0)).unwrap();
+    assert_ne!(
+        d0_after.sha256(),
+        d0.sha256(),
+        "migrated focused app must composite onto remaining output 0"
+    );
+    let mut saw_removed = false;
+    while let Some(raw) = host.transport_mut().client_recv_event(c1) {
+        if let Ok((_, Message::Event(Event::OutputRemoved { .. }))) =
+            decode_with_interface(&raw, InterfaceId::Output, 1, Direction::Event)
+        {
+            saw_removed = true;
+        }
+    }
+    assert!(
+        saw_removed,
+        "removing nested window must broadcast OutputRemoved"
+    );
+
+    // 5. Sole-output 1-for-1 primary replacement in one run_until_idle: add_output(OutputId(5)) +
+    //    remove_output(OutputId(0)) promotes new logical output 5, migrates views, keeps display held,
+    //    sends AppViewConfigureV2(64, 48) to focused app 2, and renders its committed green pixels
+    //    onto promoted window 5.
+    while host.transport_mut().client_recv_event(c2).is_some() {}
+    let win5 = host.displays_mut()[0]
+        .add_output(NestedOutputConfig::new(OutputId(5), 64, 48, 1))
+        .unwrap();
+    host.displays_mut()[0].remove_output(OutputId(0)).unwrap();
+    server.run_until_idle(&mut host, 256);
+    assert!(server.is_display_held(0));
+    assert_eq!(server.live_output_ids(), vec![5]);
+    assert_eq!(server.core().focus_holder().map(|k| k.get()), Some(2));
+    let mut cfg_serial = None;
+    while let Some(raw) = host.transport_mut().client_recv_event(c2) {
+        if let Ok((
+            obj_id,
+            Message::Event(Event::AppViewConfigureV2 {
+                width: 64,
+                height: 48,
+                serial,
+            }),
+        )) = decode_with_interface(&raw, InterfaceId::AppView, 2, Direction::Event)
+            && obj_id == oid(4)
+        {
+            cfg_serial = Some(serial);
+        }
+    }
+    let serial = cfg_serial.expect("focused app 2 must receive AppViewConfigureV2(64, 48)");
+    host.transport_mut()
+        .client_send_queued(
+            c2,
+            &encode_req(oid(4), Request::AppViewAckConfigure { serial }),
+        )
+        .unwrap();
+    let mut dmg5 = DamageRectList::new();
+    dmg5.push(RawDamageRect {
+        x: 0,
+        y: 0,
+        width: 64,
+        height: 48,
+    })
+    .unwrap();
+    host.transport_mut()
+        .client_send_queued(
+            c2,
+            &encode_req(
+                oid(3),
+                Request::SurfaceCommit {
+                    seq: 2,
+                    buffer: oid(5),
+                    damage: dmg5,
+                },
+            ),
+        )
+        .unwrap();
+    server.run_until_idle(&mut host, 256);
+    let f5 = host.displays()[0].window().last_frame(win5).unwrap();
+    assert_eq!((f5.width, f5.height), (64, 48));
+    assert!(
+        f5.pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|&px| px == expected_green_xrgb),
+        "sole-output 1-for-1 replacement must migrate focused app onto promoted window 5"
+    );
+}
