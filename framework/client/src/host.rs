@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
-use kosmo_proto::{C_R, MAX_FRAME};
+use kosmo_proto::{C_R, MAX_FRAME_V2};
 use kosmo_types::{MAX_BUFFER_BYTES, MonoTime};
 
 use crate::host_sys::{
@@ -205,7 +205,7 @@ impl HostClientTransport {
         if self.peer_eof {
             return;
         }
-        let mut buf = [0_u8; 4096];
+        let mut buf = [0_u8; MAX_FRAME_V2];
         loop {
             match recv_nonblocking(self.stream.as_fd(), &mut buf) {
                 Ok(Some(0)) => {
@@ -247,7 +247,7 @@ impl HostClientTransport {
             let valid_len = match kind {
                 KIND_SERVER_ACK => payload_len == 0,
                 KIND_CANCEL => payload_len == 4,
-                KIND_REPLY | KIND_EVENT => payload_len <= MAX_FRAME,
+                KIND_REPLY | KIND_EVENT => payload_len <= MAX_FRAME_V2,
                 _ => false,
             };
             if !valid_kind || !valid_flags || !valid_len {
@@ -326,7 +326,7 @@ impl ClientTransport for HostClientTransport {
         if self.closed {
             return Err(TransportError::Closed);
         }
-        if frame.len() > MAX_FRAME {
+        if frame.len() > MAX_FRAME_V2 {
             return Err(TransportError::TooLarge);
         }
         let attach_fd = match mem {
@@ -433,7 +433,7 @@ impl ClientTransport for HostClientTransport {
         if self.closed {
             return Err(TransportError::Closed);
         }
-        if frame.len() > MAX_FRAME {
+        if frame.len() > MAX_FRAME_V2 {
             return Err(TransportError::TooLarge);
         }
         self.drain_inbound_nonblocking();
@@ -693,7 +693,7 @@ mod tests {
             session_version: 1,
             interfaces: InterfaceList::new(),
         };
-        let mut welcome_buf = [0_u8; MAX_FRAME];
+        let mut welcome_buf = [0_u8; MAX_FRAME_V2];
         let welcome_len = encode_event(ObjectId::SESSION, &welcome, &mut welcome_buf).unwrap();
         send_coalesced_frames(&server_stream, &[(KIND_REPLY, &welcome_buf[..welcome_len])]);
 
@@ -702,7 +702,7 @@ mod tests {
                 .unwrap();
 
         let ping = Event::Ping { serial: 42 };
-        let mut ping_buf = [0_u8; MAX_FRAME];
+        let mut ping_buf = [0_u8; MAX_FRAME_V2];
         let ping_len = encode_event(ObjectId::SESSION, &ping, &mut ping_buf).unwrap();
         let scope_bytes = 1_u32.to_le_bytes();
         send_coalesced_frames(

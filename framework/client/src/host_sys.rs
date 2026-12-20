@@ -138,6 +138,8 @@ mod os {
     use super::{CmsgHdr, MsgHdr, PollFd, c_int, offset_of, size_of};
 
     pub const SOL_SOCKET: c_int = 0xffff;
+    pub const SO_SNDBUF: c_int = 0x1001;
+    pub const SO_RCVBUF: c_int = 0x1002;
     pub const SO_NOSIGPIPE: c_int = 0x1022;
     pub const SCM_RIGHTS: c_int = 0x01;
     pub const MSG_NOSIGNAL: c_int = 0;
@@ -423,6 +425,22 @@ pub fn configure_socket(stream: &UnixStream) -> Result<()> {
         };
         if rc < 0 {
             return Err(Error::last_os_error());
+        }
+        // Best-effort socket buffer raise above `12 + MAX_FRAME_V2` (`8204 B`) so a single
+        // v2 inline frame never stalls on macOS's default 8 KiB AF_UNIX socket buffer.
+        let buf_sz: c_int = 32_768;
+        let buf_ptr: *const c_int = &buf_sz;
+        for opt in [os::SO_SNDBUF, os::SO_RCVBUF] {
+            // SAFETY: `stream` holds a valid socket descriptor and `buf_sz` is a valid `c_int`.
+            let _ = unsafe {
+                setsockopt(
+                    stream.as_raw_fd(),
+                    os::SOL_SOCKET,
+                    opt,
+                    buf_ptr.cast::<c_void>(),
+                    u32::try_from(size_of::<c_int>()).unwrap_or(4),
+                )
+            };
         }
     }
     Ok(())

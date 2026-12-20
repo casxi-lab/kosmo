@@ -7,7 +7,7 @@ use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
-use kosmo_proto::{C_R, MAX_FRAME};
+use kosmo_proto::{C_R, MAX_FRAME, MAX_FRAME_V2};
 use kosmo_types::{MAX_BUFFER_BYTES, MonoTime};
 
 use crate::channel::{ChannelServerEnd, ChannelServerMemory, ChannelTransport};
@@ -642,8 +642,8 @@ pub fn ct02_sync_call_reply_without_memory<R: ConformanceRig>(
     mut unmatched_rig: R,
 ) -> ConformanceResult {
     setup_echo(rig);
-    let oversized = [0x5A_u8; MAX_FRAME + 1];
-    let mut reply = [0_u8; MAX_FRAME];
+    let oversized = [0x5A_u8; MAX_FRAME_V2 + 1];
+    let mut reply = [0_u8; MAX_FRAME_V2];
     check(
         rig.client_mut()
             .call(&oversized, None, &mut reply, None)
@@ -1019,17 +1019,17 @@ pub fn ct07_wait_outcomes<R: ConformanceRig>(
     check(end_ev == WaitEnd::Events, "ct07 wait should return Events")
 }
 
-/// `CT08`: `MAX_FRAME` exact round-trip + undersized `take_event` `TooLarge` preserving event.
+/// `CT08`: `MAX_FRAME_V2` exact round-trip + undersized `take_event` `TooLarge` preserving event.
 pub fn ct08_frame_bounds_and_undersized_event<R: ConformanceRig>(
     rig: &mut R,
     setup_echo: impl FnOnce(&mut R),
 ) -> ConformanceResult {
-    let oversized = [0x42_u8; MAX_FRAME + 1];
+    let oversized = [0x42_u8; MAX_FRAME_V2 + 1];
     check(
         rig.client_mut().send(&oversized).err() == Some(TransportError::TooLarge),
         "ct08 oversized send must return TooLarge",
     )?;
-    let mut reply = [0_u8; MAX_FRAME];
+    let mut reply = [0_u8; MAX_FRAME_V2];
     check(
         rig.client_mut()
             .call(&oversized, None, &mut reply, None)
@@ -1039,18 +1039,18 @@ pub fn ct08_frame_bounds_and_undersized_event<R: ConformanceRig>(
     )?;
 
     setup_echo(rig);
-    let exact = [0x7A_u8; MAX_FRAME];
+    let exact = [0x7A_u8; MAX_FRAME_V2];
     let n = rig
         .client_mut()
         .call(&exact, None, &mut reply, None)
-        .map_err(|e| format!("ct08 MAX_FRAME call failed: {e:?}"))?;
+        .map_err(|e| format!("ct08 MAX_FRAME_V2 call failed: {e:?}"))?;
     check(
-        n == MAX_FRAME && reply == exact,
-        "ct08 MAX_FRAME call/reply round-trip mismatch",
+        n == MAX_FRAME_V2 && reply == exact,
+        "ct08 MAX_FRAME_V2 call/reply round-trip mismatch",
     )?;
 
     rig.server_post(&exact)
-        .map_err(|e| format!("ct08 post MAX_FRAME event failed: {e:?}"))?;
+        .map_err(|e| format!("ct08 post MAX_FRAME_V2 event failed: {e:?}"))?;
     let now = rig.now();
     let _ = rig.client_mut().wait(Some(now));
     let mut small = [0_u8; 64];
@@ -1058,26 +1058,26 @@ pub fn ct08_frame_bounds_and_undersized_event<R: ConformanceRig>(
         rig.client_mut().take_event(&mut small).err() == Some(TransportError::TooLarge),
         "ct08 undersized take_event must return Err(TooLarge)",
     )?;
-    let mut full = [0_u8; MAX_FRAME];
+    let mut full = [0_u8; MAX_FRAME_V2];
     let ev_len = rig
         .client_mut()
         .take_event(&mut full)
         .map_err(|e| format!("ct08 retry take_event failed: {e:?}"))?
         .ok_or_else(|| "ct08 undersized take_event dropped queued event".to_owned())?;
     check(
-        ev_len == MAX_FRAME && full == exact,
-        "ct08 retried MAX_FRAME event mismatch",
+        ev_len == MAX_FRAME_V2 && full == exact,
+        "ct08 retried MAX_FRAME_V2 event mismatch",
     )
 }
 
-/// `CT08` (Host wire guards): Malformed headers (`kind`, `flags`, `payload_len > MAX_FRAME`) and truncated frames.
+/// `CT08` (Host wire guards): Malformed headers (`kind`, `flags`, `payload_len > MAX_FRAME_V2`) and truncated frames.
 pub fn ct08_host_wire_guards() -> ConformanceResult {
-    let mut rep = [0_u8; MAX_FRAME];
+    let mut rep = [0_u8; MAX_FRAME_V2];
 
     // 1. Invalid header kind
     let mut bad_kind = HostPipeRig::with_event_cap(kosmo_proto::C_E)?;
     bad_kind.set_step_hook(|srv| {
-        let mut buf = [0_u8; MAX_FRAME];
+        let mut buf = [0_u8; MAX_FRAME_V2];
         if srv.take_call(&mut buf).is_some() {
             let _ = srv.send_raw_header(99, 0, 0, &[]);
         }
@@ -1091,7 +1091,7 @@ pub fn ct08_host_wire_guards() -> ConformanceResult {
     // 2. Invalid header flags on server frame
     let mut bad_flags = HostPipeRig::with_event_cap(kosmo_proto::C_E)?;
     bad_flags.set_step_hook(|srv| {
-        let mut buf = [0_u8; MAX_FRAME];
+        let mut buf = [0_u8; MAX_FRAME_V2];
         if srv.take_call(&mut buf).is_some() {
             let _ = srv.send_raw_header(KIND_REPLY, 1, 2, b"ok");
         }
@@ -1105,24 +1105,24 @@ pub fn ct08_host_wire_guards() -> ConformanceResult {
         "ct08 invalid header flags must close cleanly",
     )?;
 
-    // 3. Oversized payload_len > MAX_FRAME in header
+    // 3. Oversized payload_len > MAX_FRAME_V2 in header
     let mut bad_len = HostPipeRig::with_event_cap(kosmo_proto::C_E)?;
     bad_len.set_step_hook(|srv| {
-        let mut buf = [0_u8; MAX_FRAME];
+        let mut buf = [0_u8; MAX_FRAME_V2];
         if srv.take_call(&mut buf).is_some() {
-            let len_u16 = u16::try_from(MAX_FRAME + 1).unwrap_or(u16::MAX);
+            let len_u16 = u16::try_from(MAX_FRAME_V2 + 1).unwrap_or(u16::MAX);
             let _ = srv.send_raw_header(KIND_REPLY, 0, len_u16, &[]);
         }
     });
     check(
         bad_len.client_mut().call(b"l", None, &mut rep, None).err() == Some(TransportError::Closed),
-        "ct08 payload_len > MAX_FRAME must close cleanly",
+        "ct08 payload_len > MAX_FRAME_V2 must close cleanly",
     )?;
 
     // 4. Truncated wire frame followed by peer close
     let mut trunc = HostPipeRig::with_event_cap(kosmo_proto::C_E)?;
     trunc.set_step_hook(|srv| {
-        let mut buf = [0_u8; MAX_FRAME];
+        let mut buf = [0_u8; MAX_FRAME_V2];
         if srv.take_call(&mut buf).is_some() {
             let _ = srv.send_truncated_frame(KIND_REPLY, 32, b"half");
             srv.close();

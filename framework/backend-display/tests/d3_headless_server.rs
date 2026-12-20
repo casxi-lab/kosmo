@@ -21,9 +21,9 @@ use kosmo_backend_display::DisplayBackend;
 use kosmo_client::{HostClientTransport, ReconnectPolicy, TransportError};
 use kosmo_platform::accesskit::{NodeId, TreeId, TreeUpdate};
 use kosmo_platform::{
-    AccessibilitySink, Capabilities, Clock, EventSource, PixelSize, Platform, PlatformError,
-    PlatformEvent, Presenter, ResourceId, ResourceProvider, SurfacePort, SurfaceRequest,
-    SurfaceRole, WaitEnd,
+    AccessibilitySink, Capabilities, ClipboardData, ClipboardPort, ClipboardSnapshot, Clock,
+    EventSource, MAX_CLIPBOARD_BYTES, PixelSize, Platform, PlatformError, PlatformEvent, Presenter,
+    ResourceId, ResourceProvider, SurfacePort, SurfaceRequest, SurfaceRole, WaitEnd,
 };
 use kosmo_testkit::pixels::PixelDigest;
 use kosmo_types::{
@@ -1865,4 +1865,563 @@ fn db08_trusted_bar_shell_overlay_fallback_and_oversized_rejection() {
     });
 
     assert!(srv.stop().success());
+}
+
+#[test]
+fn db09_clipboard_v1_unsupported_and_v2_reconnect_rebind() {
+    let mut srv1 = ServerProcess::spawn(64, 48, 1);
+    let sock_path = srv1.sock_path.clone();
+    let ctrl_path = srv1.ctrl_path.clone();
+    let clock_ns = Arc::new(AtomicU64::new(1_000));
+
+    let (tx_v1_done, rx_v1_done) = std::sync::mpsc::channel::<()>();
+    let (tx_v2_up, rx_v2_up) = std::sync::mpsc::channel::<()>();
+    let (tx_v2_focused, rx_v2_focused) = std::sync::mpsc::channel::<()>();
+    let (tx_key_injected, rx_key_injected) = std::sync::mpsc::channel::<()>();
+    let (tx_done, rx_done) = std::sync::mpsc::channel::<()>();
+
+    let srv2 = std::thread::scope(|scope| {
+        let sock_for_client = sock_path.clone();
+        let clk = Arc::clone(&clock_ns);
+        let handle = scope.spawn(move || {
+            let clk_t = Arc::clone(&clk);
+            let transport = HostClientTransport::connect(&sock_for_client, move || {
+                MonoTime::from_nanos(clk_t.load(Ordering::Relaxed))
+            })
+            .expect("connect v1 server");
+            let sock_rc = sock_for_client.clone();
+            let clk_rc = Arc::clone(&clk);
+            let clk_wait = Arc::clone(&clk);
+            let mut backend = DisplayBackend::from_transport_with_virtual_clock_and_reconnect(
+                transport,
+                Arc::clone(&clk),
+                BTreeMap::new(),
+                ReconnectPolicy::host_default(),
+                move || {
+                    let c = Arc::clone(&clk_rc);
+                    HostClientTransport::connect(&sock_rc, move || {
+                        MonoTime::from_nanos(c.load(Ordering::Relaxed))
+                    })
+                    .map_err(|_| TransportError::Closed)
+                },
+                move |delay_ns| {
+                    clk_wait.fetch_add(delay_ns, Ordering::Relaxed);
+                },
+            )
+            .expect("v1 DisplayBackend");
+
+            assert_eq!(backend.welcome().session_version, 1);
+            assert_eq!(backend.current_epoch(), Epoch::new(1));
+            let size = PixelSize::new(64, 48).unwrap();
+            let s1 = backend
+                .create_surface(SurfaceRequest {
+                    role: SurfaceRole::Main,
+                    size,
+                    format: PixelFormat::Rgba8Premul,
+                })
+                .expect("create v1 surface");
+            let mut evs = Vec::new();
+            let mut focused = false;
+            for _ in 0..16 {
+                evs.clear();
+                let _ = backend.wait(None, &mut evs).expect("wait v1 focus");
+                if evs
+                    .iter()
+                    .any(|e| matches!(*e, PlatformEvent::FocusIn { surface, .. } if surface == s1))
+                {
+                    focused = true;
+                    break;
+                }
+            }
+            assert!(focused, "v1 main surface must receive FocusIn");
+            assert!(backend.clipboard_offer_types().is_empty());
+            assert_eq!(
+                backend.set_clipboard(
+                    s1,
+                    ClipboardSnapshot::new(vec!["text/plain".into()], b"v1".to_vec()),
+                ),
+                Err(PlatformError::Unsupported)
+            );
+            assert_eq!(
+                backend.get_clipboard(s1, "text/plain"),
+                Err(PlatformError::Unsupported)
+            );
+            tx_v1_done.send(()).unwrap();
+            rx_v2_up.recv().unwrap();
+
+            // Reconnect transparently onto v2 server (epoch 2), rebinding Clipboard and clearing state.
+            evs.clear();
+            assert_eq!(backend.wait(None, &mut evs), Ok(WaitEnd::Events));
+            assert!(
+                evs.contains(&PlatformEvent::SurfaceLost {
+                    surface: s1,
+                    new_epoch: Epoch::new(2),
+                }),
+                "expected SurfaceLost on epoch 2, got {evs:?}"
+            );
+            assert_eq!(backend.current_epoch(), Epoch::new(2));
+            assert_eq!(backend.welcome().session_version, 2);
+            assert_eq!(backend.welcome().has_clipboard(), Some(1));
+            assert!(backend.clipboard_offer_types().is_empty());
+
+            backend
+                .destroy_surface(s1)
+                .expect("destroy lost v1 surface");
+            let s2 = backend
+                .create_surface(SurfaceRequest {
+                    role: SurfaceRole::Main,
+                    size,
+                    format: PixelFormat::Rgba8Premul,
+                })
+                .expect("create v2 surface");
+            let mut focused_v2 = false;
+            for _ in 0..16 {
+                evs.clear();
+                let _ = backend.wait(None, &mut evs).expect("wait v2 focus");
+                if evs
+                    .iter()
+                    .any(|e| matches!(*e, PlatformEvent::FocusIn { surface, .. } if surface == s2))
+                {
+                    focused_v2 = true;
+                    break;
+                }
+            }
+            assert!(focused_v2, "v2 rebuilt surface must receive FocusIn");
+            tx_v2_focused.send(()).unwrap();
+            rx_key_injected.recv().unwrap();
+
+            let mut routed_count = 0_usize;
+            for _ in 0..16 {
+                evs.clear();
+                let _ = backend.wait(None, &mut evs).expect("wait v2 keys");
+                routed_count += evs
+                    .iter()
+                    .filter(|e| matches!(**e, PlatformEvent::Key { surface, .. } if surface == s2))
+                    .count();
+                if routed_count >= 2 {
+                    break;
+                }
+            }
+            assert!(routed_count >= 2, "expected Press+Release after reconnect");
+
+            backend
+                .set_clipboard(
+                    s2,
+                    ClipboardSnapshot::new(vec!["text/plain".into()], b"after-reconnect".to_vec()),
+                )
+                .expect("v2 set_clipboard after reconnect");
+
+            // Clipboard.OfferAvailable updates cached offer metadata without emitting a
+            // PlatformEvent, so wait with a short blocking poll deadline if not yet cached.
+            let mut offer_seen = backend.clipboard_offer_types() == ["text/plain"];
+            for _ in 0..64 {
+                if offer_seen {
+                    break;
+                }
+                evs.clear();
+                let dl = backend.now().saturating_add_nanos(5_000_000);
+                let _ = backend.wait(Some(dl), &mut evs).expect("wait offer");
+                if backend.clipboard_offer_types() == ["text/plain"] {
+                    offer_seen = true;
+                    break;
+                }
+            }
+            assert!(offer_seen, "expected OfferAvailable after v2 set_clipboard");
+            assert_eq!(
+                backend.get_clipboard(s2, "text/plain"),
+                Ok(Some(ClipboardData::new(
+                    "text/plain".into(),
+                    b"after-reconnect".to_vec(),
+                )))
+            );
+            backend.shutdown().expect("shutdown");
+            tx_done.send(()).unwrap();
+        });
+
+        srv1.step_until_recv(&rx_v1_done, "v1 unsupported checks");
+        srv1.kill_now();
+        let mut srv2 = ServerProcess::spawn_on_paths_v2(sock_path, ctrl_path, 64, 48, 2);
+        tx_v2_up.send(()).unwrap();
+
+        srv2.step_until_recv(&rx_v2_focused, "v2 reconnect and focus");
+        srv2.inject_key(0, 10_000, KEY_A_PAGE, KEY_A_USAGE, true);
+        srv2.inject_packet_end(0, 10_000);
+        srv2.inject_key(0, 20_000, KEY_A_PAGE, KEY_A_USAGE, false);
+        srv2.inject_packet_end(0, 20_000);
+        let _ = srv2.step(0);
+        tx_key_injected.send(()).unwrap();
+
+        srv2.step_until_recv(&rx_done, "v2 post-reconnect clipboard mediation");
+        handle.join().unwrap();
+        srv2
+    });
+
+    assert!(srv2.stop().success());
+}
+
+#[test]
+fn db10_clipboard_two_client_cross_process_mediation_and_restart() {
+    let mut srv1 = ServerProcess::spawn_v2(64, 48, 1);
+    let sock_path = srv1.sock_path.clone();
+    let ctrl_path = srv1.ctrl_path.clone();
+
+    let payload_4096: Vec<u8> = (0..MAX_CLIPBOARD_BYTES)
+        .map(|i| u8::try_from((i * 13 + 7) % 251).unwrap())
+        .collect();
+    let expected_types = vec![
+        "application/x-kosmo-math;v=1".to_owned(),
+        "text/plain".to_owned(),
+    ];
+
+    let (tx_c1_ready, rx_c1_ready) = std::sync::mpsc::channel::<()>();
+    let (tx_c1_keys, rx_c1_keys) = std::sync::mpsc::channel::<()>();
+    let (tx_c1_copied, rx_c1_copied) = std::sync::mpsc::channel::<()>();
+    let (tx_c2_start, rx_c2_start) = std::sync::mpsc::channel::<()>();
+    let (tx_c2_focused, rx_c2_focused) = std::sync::mpsc::channel::<()>();
+    let (tx_c1_check_unfocused, rx_c1_check_unfocused) = std::sync::mpsc::channel::<()>();
+    let (tx_c1_done, rx_c1_done) = std::sync::mpsc::channel::<()>();
+    let (tx_c2_keys, rx_c2_keys) = std::sync::mpsc::channel::<()>();
+    let (tx_c2_pasted, rx_c2_pasted) = std::sync::mpsc::channel::<()>();
+    let (tx_srv2_up, rx_srv2_up) = std::sync::mpsc::channel::<()>();
+    let (tx_c2_rebuilt, rx_c2_rebuilt) = std::sync::mpsc::channel::<()>();
+    let (tx_srv2_keys, rx_srv2_keys) = std::sync::mpsc::channel::<()>();
+    let (tx_c2_done, rx_c2_done) = std::sync::mpsc::channel::<()>();
+
+    let srv2 = std::thread::scope(|scope| {
+        let sock_c1 = sock_path.clone();
+        let types_c1 = expected_types.clone();
+        let bytes_c1 = payload_4096.clone();
+        let h1 =
+            scope.spawn(move || {
+                let clk = Arc::new(AtomicU64::new(100));
+                let mut c1 = DisplayBackend::connect(
+                    &sock_c1,
+                    move || MonoTime::from_nanos(clk.load(Ordering::Relaxed)),
+                    BTreeMap::new(),
+                )
+                .expect("connect c1");
+                let size = PixelSize::new(64, 48).unwrap();
+                let s1 = c1
+                    .create_surface(SurfaceRequest {
+                        role: SurfaceRole::Main,
+                        size,
+                        format: PixelFormat::Rgba8Premul,
+                    })
+                    .expect("c1 create_surface");
+
+                let mut evs = Vec::new();
+                let mut focused = false;
+                for _ in 0..16 {
+                    evs.clear();
+                    let _ = c1.wait(None, &mut evs).expect("c1 wait focus");
+                    if evs.iter().any(
+                        |e| matches!(*e, PlatformEvent::FocusIn { surface, .. } if surface == s1),
+                    ) {
+                        focused = true;
+                        break;
+                    }
+                }
+                assert!(focused, "c1 must receive FocusIn");
+                tx_c1_ready.send(()).unwrap();
+                rx_c1_keys.recv().unwrap();
+
+                // Drain Press + Release so Press->Release->Copy carries the Release trace serial.
+                let mut saw_press = false;
+                let mut saw_release = false;
+                for _ in 0..16 {
+                    evs.clear();
+                    let _ = c1.wait(None, &mut evs).expect("c1 wait keys");
+                    for ev in &evs {
+                        if let PlatformEvent::Key { surface, event, .. } = *ev
+                            && surface == s1
+                        {
+                            if event.action == KeyAction::Press {
+                                saw_press = true;
+                            } else if event.action == KeyAction::Release {
+                                saw_release = true;
+                            }
+                        }
+                    }
+                    if saw_press && saw_release {
+                        break;
+                    }
+                }
+                assert!(saw_press && saw_release, "c1 must receive Press+Release");
+
+                c1.set_clipboard(s1, ClipboardSnapshot::new(types_c1, bytes_c1))
+                    .expect("c1 set_clipboard 4096 B");
+                tx_c1_copied.send(()).unwrap();
+
+                // After c2 takes focus, verify server-side AND client-side unfocused rejection.
+                rx_c1_check_unfocused.recv().unwrap();
+                assert_eq!(
+                    c1.get_clipboard(s1, "text/plain"),
+                    Err(PlatformError::InvalidArgument),
+                    "server must reject unfocused c1 read as PermissionDenied -> InvalidArgument"
+                );
+                assert_eq!(
+                    c1.set_clipboard(
+                        s1,
+                        ClipboardSnapshot::new(vec!["text/plain".into()], b"hijack".to_vec()),
+                    ),
+                    Err(PlatformError::InvalidArgument),
+                    "server must reject unfocused c1 write as PermissionDenied -> InvalidArgument"
+                );
+
+                let mut saw_focus_out = false;
+                for _ in 0..16 {
+                    evs.clear();
+                    let _ = c1.wait(None, &mut evs).expect("c1 wait focus_out");
+                    if evs.iter().any(
+                        |e| matches!(*e, PlatformEvent::FocusOut { surface, .. } if surface == s1),
+                    ) {
+                        saw_focus_out = true;
+                        break;
+                    }
+                }
+                assert!(saw_focus_out, "c1 must receive FocusOut when c2 focuses");
+                assert!(c1.clipboard_offer_types().is_empty());
+                assert_eq!(
+                    c1.get_clipboard(s1, "text/plain"),
+                    Err(PlatformError::InvalidArgument),
+                    "local focus gate must reject unfocused c1 after FocusOut"
+                );
+                c1.shutdown().expect("c1 shutdown");
+                tx_c1_done.send(()).unwrap();
+            });
+
+        let sock_c2 = sock_path.clone();
+        let types_c2 = expected_types.clone();
+        let bytes_c2 = payload_4096.clone();
+        let h2 = scope.spawn(move || {
+            rx_c2_start.recv().unwrap();
+            let clk = Arc::new(AtomicU64::new(200));
+            let clk_t = Arc::clone(&clk);
+            let transport = HostClientTransport::connect(&sock_c2, move || {
+                MonoTime::from_nanos(clk_t.load(Ordering::Relaxed))
+            })
+            .expect("connect c2");
+            let sock_rc = sock_c2.clone();
+            let clk_rc = Arc::clone(&clk);
+            let clk_wait = Arc::clone(&clk);
+            let mut c2 = DisplayBackend::from_transport_with_virtual_clock_and_reconnect(
+                transport,
+                Arc::clone(&clk),
+                BTreeMap::new(),
+                ReconnectPolicy::host_default(),
+                move || {
+                    let c = Arc::clone(&clk_rc);
+                    HostClientTransport::connect(&sock_rc, move || {
+                        MonoTime::from_nanos(c.load(Ordering::Relaxed))
+                    })
+                    .map_err(|_| TransportError::Closed)
+                },
+                move |delay_ns| {
+                    clk_wait.fetch_add(delay_ns, Ordering::Relaxed);
+                },
+            )
+            .expect("c2 DisplayBackend");
+
+            let size = PixelSize::new(64, 48).unwrap();
+            let s2 = c2
+                .create_surface(SurfaceRequest {
+                    role: SurfaceRole::Main,
+                    size,
+                    format: PixelFormat::Rgba8Premul,
+                })
+                .expect("c2 create_surface");
+
+            let mut evs = Vec::new();
+            let mut focused = false;
+            for _ in 0..16 {
+                evs.clear();
+                let _ = c2.wait(None, &mut evs).expect("c2 wait focus");
+                if evs
+                    .iter()
+                    .any(|e| matches!(*e, PlatformEvent::FocusIn { surface, .. } if surface == s2))
+                {
+                    focused = true;
+                    break;
+                }
+            }
+            assert!(focused, "c2 must receive FocusIn");
+
+            // Clipboard.OfferAvailable updates cached offer metadata without emitting a
+            // PlatformEvent, so check cache first and otherwise wait with a short blocking deadline.
+            let mut offer_matched = c2.clipboard_offer_types() == types_c2.as_slice();
+            for _ in 0..64 {
+                if offer_matched {
+                    break;
+                }
+                evs.clear();
+                let dl = c2.now().saturating_add_nanos(5_000_000);
+                let _ = c2.wait(Some(dl), &mut evs).expect("c2 wait offer");
+                if c2.clipboard_offer_types() == types_c2.as_slice() {
+                    offer_matched = true;
+                    break;
+                }
+            }
+            assert!(
+                offer_matched,
+                "c2 must receive OfferAvailable upon focus gain, got {:?}",
+                c2.clipboard_offer_types()
+            );
+
+            // Stale serial (0 < server min_fresh_serial from c1 Press) must be rejected as InvalidArgument.
+            assert_eq!(
+                c2.get_clipboard(s2, "text/plain"),
+                Err(PlatformError::InvalidArgument),
+                "read before fresh input serial on c2 must fail with InvalidArgument"
+            );
+            tx_c2_focused.send(()).unwrap();
+            rx_c2_keys.recv().unwrap();
+
+            // Press->Release->Paste: receive fresh input on c2 and read full 4096 B snapshot.
+            let mut saw_press = false;
+            let mut saw_release = false;
+            for _ in 0..16 {
+                evs.clear();
+                let _ = c2.wait(None, &mut evs).expect("c2 wait keys");
+                for ev in &evs {
+                    if let PlatformEvent::Key { surface, event, .. } = *ev
+                        && surface == s2
+                    {
+                        if event.action == KeyAction::Press {
+                            saw_press = true;
+                        } else if event.action == KeyAction::Release {
+                            saw_release = true;
+                        }
+                    }
+                }
+                if saw_press && saw_release {
+                    break;
+                }
+            }
+            assert!(saw_press && saw_release, "c2 must receive Press+Release");
+
+            let math_data = c2
+                .get_clipboard(s2, "application/x-kosmo-math;v=1")
+                .expect("c2 get math")
+                .expect("math snapshot present");
+            assert_eq!(math_data.media_type, "application/x-kosmo-math;v=1");
+            assert_eq!(math_data.bytes, bytes_c2);
+
+            let plain_data = c2
+                .get_clipboard(s2, "text/plain")
+                .expect("c2 get plain")
+                .expect("plain snapshot present");
+            assert_eq!(plain_data.media_type, "text/plain");
+            assert_eq!(plain_data.bytes, bytes_c2);
+            assert_eq!(c2.get_clipboard(s2, "text/html"), Ok(None));
+
+            tx_c2_pasted.send(()).unwrap();
+            rx_srv2_up.recv().unwrap();
+
+            // After server restart (epoch 2), clipboard must start empty.
+            evs.clear();
+            assert_eq!(c2.wait(None, &mut evs), Ok(WaitEnd::Events));
+            assert!(evs.contains(&PlatformEvent::SurfaceLost {
+                surface: s2,
+                new_epoch: Epoch::new(2),
+            }));
+            assert!(c2.clipboard_offer_types().is_empty());
+            c2.destroy_surface(s2).expect("destroy lost s2");
+            let s3 = c2
+                .create_surface(SurfaceRequest {
+                    role: SurfaceRole::Main,
+                    size,
+                    format: PixelFormat::Rgba8Premul,
+                })
+                .expect("c2 rebuild s3");
+            let mut focused_e2 = false;
+            for _ in 0..16 {
+                evs.clear();
+                let _ = c2.wait(None, &mut evs).expect("c2 wait e2 focus");
+                if evs
+                    .iter()
+                    .any(|e| matches!(*e, PlatformEvent::FocusIn { surface, .. } if surface == s3))
+                {
+                    focused_e2 = true;
+                    break;
+                }
+            }
+            assert!(focused_e2, "c2 rebuilt s3 must receive FocusIn");
+            tx_c2_rebuilt.send(()).unwrap();
+            rx_srv2_keys.recv().unwrap();
+
+            let mut routed_count = 0_usize;
+            for _ in 0..16 {
+                evs.clear();
+                let _ = c2.wait(None, &mut evs).expect("c2 wait e2 keys");
+                routed_count += evs
+                    .iter()
+                    .filter(|e| matches!(**e, PlatformEvent::Key { surface, .. } if surface == s3))
+                    .count();
+                if routed_count >= 2 {
+                    break;
+                }
+            }
+            assert!(routed_count >= 2, "c2 must receive fresh e2 input");
+            assert!(c2.clipboard_offer_types().is_empty());
+            assert_eq!(
+                c2.get_clipboard(s3, "text/plain"),
+                Ok(None),
+                "clipboard must be empty after server restart"
+            );
+            c2.shutdown().expect("c2 shutdown");
+
+            #[cfg(feature = "call-probes")]
+            assert_eq!(
+                kosmo_testkit::probes::check(&[
+                    "kosmo-backend-display::set_clipboard",
+                    "kosmo-backend-display::get_clipboard",
+                ]),
+                Ok(())
+            );
+
+            tx_c2_done.send(()).unwrap();
+        });
+
+        srv1.step_until_recv(&rx_c1_ready, "c1 focus");
+        srv1.inject_key(0, 10_000, KEY_A_PAGE, KEY_A_USAGE, true);
+        srv1.inject_packet_end(0, 10_000);
+        srv1.inject_key(0, 20_000, KEY_A_PAGE, KEY_A_USAGE, false);
+        srv1.inject_packet_end(0, 20_000);
+        let _ = srv1.step(0);
+        tx_c1_keys.send(()).unwrap();
+
+        srv1.step_until_recv(&rx_c1_copied, "c1 4096 B set_clipboard");
+        tx_c2_start.send(()).unwrap();
+        srv1.step_until_recv(&rx_c2_focused, "c2 focus, offer, and stale serial reject");
+
+        tx_c1_check_unfocused.send(()).unwrap();
+        srv1.step_until_recv(&rx_c1_done, "c1 unfocused rejection and shutdown");
+        h1.join().unwrap();
+
+        srv1.inject_key(0, 30_000, KEY_A_PAGE, KEY_A_USAGE, true);
+        srv1.inject_packet_end(0, 30_000);
+        srv1.inject_key(0, 40_000, KEY_A_PAGE, KEY_A_USAGE, false);
+        srv1.inject_packet_end(0, 40_000);
+        let _ = srv1.step(0);
+        tx_c2_keys.send(()).unwrap();
+
+        srv1.step_until_recv(&rx_c2_pasted, "c2 cross-client 4096 B paste");
+        srv1.kill_now();
+        let mut srv2 = ServerProcess::spawn_on_paths_v2(sock_path, ctrl_path, 64, 48, 2);
+        tx_srv2_up.send(()).unwrap();
+
+        srv2.step_until_recv(&rx_c2_rebuilt, "c2 reconnect on restarted server");
+        srv2.inject_key(0, 50_000, KEY_A_PAGE, KEY_A_USAGE, true);
+        srv2.inject_packet_end(0, 50_000);
+        srv2.inject_key(0, 60_000, KEY_A_PAGE, KEY_A_USAGE, false);
+        srv2.inject_packet_end(0, 60_000);
+        let _ = srv2.step(0);
+        tx_srv2_keys.send(()).unwrap();
+
+        srv2.step_until_recv(&rx_c2_done, "c2 empty clipboard check after restart");
+        h2.join().unwrap();
+        srv2
+    });
+
+    assert!(srv2.stop().success());
 }

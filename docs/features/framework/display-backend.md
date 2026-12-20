@@ -79,9 +79,9 @@ behind the `test-hooks` feature, which is off by default):
 | `Capabilities` | `caps` returns the `PlatformCaps` initialized from `Welcome`'s output dimensions and accepted `FormatSet` in canonical pixel-format order, and updated when `EventSource::wait` delivers `PlatformEvent::CapsChanged` |
 | `Clock` | `now` reads the injected monotonic clock (or shared virtual clock) without advancing it during waits or port calls |
 | `ResourceProvider` | `resource` serves read-only bytes from the `BTreeMap<ResourceId, Vec<u8>>` table given at construction, or returns `PlatformError::NotFound` |
-| `SurfacePort` | `create_surface` supports `SurfaceRole::Main`, `SurfaceRole::Popup` (on `Session` v2+, validating parent liveness and anchor bounds within the parent buffer and wiring `Popup`), `SurfaceRole::Dialog` (on `Session` v2+, rejecting `Overlay` or popup parents and wiring `AppView` v2 with automatic `AppView.AckConfigure`), and `SurfaceRole::Overlay` on privileged shell sessions whose `Welcome` advertises `ShellManager` v2 (binding `ShellManager` v2 and creating a `ShellSurface` v2 `Overlay` with `SetPlacementV2(ShellLayer::Overlay)` at `(0, 0)`, retrying once at bottom `y = output_height - height` when `InvalidArgument` is returned for a top reserved trusted strip and `retry_y > 0`, and destroying all allocated wire objects while returning `Err` if placement still fails; non-shell v2 application sessions receive `PlatformError::Backend` without closing the session, while v1 peers or v2 sessions offering only `ShellManager` v1 receive `PlatformError::Unsupported`). If transport closure occurs on a reconnecting backend during creation, it runs `reconnect()` and retries once on the new epoch (re-validating format, limits, and parent liveness). `destroy_surface` removes the surface, drops backend-queued events for it, destroys its wire role/`Surface`/`Buffer` (deferring busy buffers until `Buffer.Released` and reconnecting/cleaning up locally if transport closes mid-destroy), and queues `PlatformEvent::SurfaceClosed` for any live descendant popups along popup-only parent links; for surfaces invalidated by a server reconnect (`SurfaceLost`), `destroy_surface` reclaims local metadata with zero wire frames once and returns `StaleHandle` if repeated |
+| `SurfacePort` | `create_surface` supports `SurfaceRole::Main`, `SurfaceRole::Popup` (on `Session` v2+, validating parent liveness and anchor bounds within the parent buffer and wiring `Popup`), `SurfaceRole::Dialog` (on `Session` v2+, rejecting `Overlay` or popup parents and wiring `AppView` v2 with automatic `AppView.AckConfigure`), and `SurfaceRole::Overlay` on privileged shell sessions whose `Welcome` advertises `ShellManager` v2 (binding `ShellManager` v2 and creating a `ShellSurface` v2 `Overlay` with `SetPlacementV2(ShellLayer::Overlay)` at `(0, 0)`, retrying once at bottom `y = output_height - height` when `InvalidArgument` is returned for a top reserved trusted strip and `retry_y > 0`, and destroying all allocated wire objects while returning `Err` if placement still fails; non-shell v2 application sessions receive `PlatformError::Backend` without closing the session, while v1 peers or v2 sessions offering only `ShellManager` v1 receive `PlatformError::Unsupported`). On `Session` v2+ peers advertising `Clipboard`, the first `create_surface` also binds the singleton `Clipboard` global so `Clipboard.OfferAvailable` arrives immediately upon focus. If transport closure occurs on a reconnecting backend during creation, it runs `reconnect()` and retries once on the new epoch (re-validating format, limits, and parent liveness). `destroy_surface` removes the surface, drops backend-queued events for it, destroys its wire role/`Surface`/`Buffer` (deferring busy buffers until `Buffer.Released` and reconnecting/cleaning up locally if transport closes mid-destroy), and queues `PlatformEvent::SurfaceClosed` for any live descendant popups along popup-only parent links; for surfaces invalidated by a server reconnect (`SurfaceLost`), `destroy_surface` reclaims local metadata with zero wire frames once and returns `StaleHandle` if repeated |
 | `Presenter` | `buffer` lends mutable access directly to the surface's shared-memory buffer while not in flight (`Busy` otherwise, including for surfaces lost mid-round before `destroy_surface` — single-surface rounds do not re-enter `buffer` after a mid-round `present` reconnect, whereas multi-surface callers drawing another lost surface in that round receive `Busy`); `present` checks `MAX_RECTS_PER_PRESENT` (`Exhausted`) and rectangle bounds (`InvalidArgument`), binds a fresh per-commit `PresentationFeedback` object when the server advertises it, sends `Surface.Commit` (propagating the latest active input `trace: u64` when present), and holds the buffer `Busy` until `wait` delivers `PlatformEvent::Released`; `request_frame` binds a persistent per-surface `FrameCredit` mirror on v2+ servers and sends `Surface.RequestFrame` (returning `PlatformError::Unsupported` cleanly on v1 peers that do not advertise `FrameCredit`). If transport closure occurs on a reconnecting backend during `present` or `request_frame`, `DisplayBackend` runs `reconnect()`, queues `PlatformEvent::SurfaceLost` for the next `wait()`, and returns `Ok(())`; until `destroy_surface` reclaims the lost `SurfaceId`, `present`, `request_frame`, and `AccessibilitySink::update` treat it as inert (`Ok(())`, zero wire frames) so the current round finishes cleanly |
-| `ClipboardPort` | `set_clipboard` and `get_clipboard` check shutdown/fault injection and return `PlatformError::Unsupported` without mutating state until client-side clipboard protocol wiring lands |
+| `ClipboardPort` | `set_clipboard` and `get_clipboard` bind the singleton `Clipboard` global on `Session` v2+ peers (returning `PlatformError::Unsupported` cleanly on `Session` v1 peers), enforce local focus and snapshot/type validation, forward `Clipboard.SetSnapshot` and `Clipboard.ReadSnapshot` carrying the session's active input trace, map server `PermissionDenied` to `PlatformError::InvalidArgument`, and synchronize `Clipboard.OfferAvailable` into `clipboard_offer_types()` |
 | `EventSource` | `wait` drains and translates wire `AppView.Configure` (v1/v2, automatically acknowledging v2 configure serials), `Popup.Configure`, `Popup.Dismissed` (`PlatformEvent::SurfaceClosed`), `ShellSurface.Configure` (for privileged shell `Overlay` surfaces), `Buffer.Released`, `FrameCredit.Grant` (`PlatformEvent::Frame` carrying `FrameHint`), `PresentationFeedback.Presented` / `Discarded` (`PlatformEvent::PresentationFeedback`), `Output.{Geometry, ModeChanged, Removed, Done}` (staged per output and committed on `Output.Done` into `PlatformEvent::CapsChanged`), `Keyboard.Enter`, `Keyboard.Leave`, and `Keyboard.Key` events (carrying server `Epoch` and `FocusGen` as `Stamp`), caps each wait at `MAX_EVENTS_PER_WAIT`, and on `Session.Lost` or transport closure runs `reconnect()` when a connector is attached (queuing `PlatformEvent::SurfaceLost` for each live surface) or returns `PlatformError::Disconnected` when reconnect is unconfigured or exhausted |
 | `AccessibilitySink` | `update` validates and applies AccessKit `TreeUpdate`s to each surface's local `AccessibilityTree`, enforcing the whole-first-update (`InvalidArgument`) and `MAX_A11Y_NODES` (`Exhausted`) contracts |
 | `PlatformTestHooks` (`test-hooks`) | Implements `inject` (`MAX_INJECTED`), `advance_to`, `read_back` (snapshot of the last presented buffer and damage rectangles), `inject_fault` (one-shot per `FaultPort`, including `RequestFrame`, `SetClipboard`, and `GetClipboard`, returning `Busy` if already armed), and `a11y_tree` |
@@ -98,26 +98,24 @@ wire-protocol peer over `ChannelServerEnd`
 that decodes every `kosmo-proto` request, reads client memory snapshots, and
 encodes `Welcome`, `Reply`, `AppViewConfigure`, and `BufferReleased` frames.
 
-All 24 supported platform conformance requirements (`1..=18`, `21..=26`,
-including frame-request pacing, presentation feedback, auxiliary surface
-roles, `SurfaceClosed` delivery/cleanup, and `CapsChanged`) pass via
+All 26 platform conformance requirements (`1..=26`, including frame-request
+pacing, presentation feedback, clipboard sealing/bounds/focus gating, auxiliary
+surface roles, `SurfaceClosed` delivery/cleanup, and `CapsChanged`) pass via
 `kosmo_testkit::conformance::check_with_support` and
 `conformance::run_subset_with_support` under `DISPLAY_SUPPORT` (`overlay_role:
-true`, `request_frame: true`, `clipboard: false`), and all 24 single-defect
-negative wrappers (`defect_01`–`18`, `21`–`26`) fail their target requirement
-alone — matching `kosmo-backend-headless`.
+true`, `request_frame: true`, `clipboard: true`), and all 26 single-defect
+negative wrappers (`defect_01`–`26`) fail their target requirement alone —
+matching `kosmo-backend-headless`.
 
-### Unsupported-extension placeholders
+### Protocol v1 compatibility fallbacks
 
-[`framework/backend-display/tests/unsupported.rs`](../../../framework/backend-display/tests/unsupported.rs)
-(reusing the shared wire-protocol peer helper in `tests/support/mod.rs`) verifies
-that every remaining platform extension whose client-side protocol wiring is not yet
-attached returns `PlatformError::Unsupported` cleanly without mutating live
-surfaces or session state: `ClipboardPort::set_clipboard` and
-`ClipboardPort::get_clipboard` (plus v1-peer fallback where
-`Presenter::request_frame` returns `PlatformError::Unsupported` when the server
-does not advertise `FrameCredit`). Each remaining entry is tracked to be
-replaced incrementally as its client-side protocol slice lands.
+All 26 platform interface requirements are wired on `Session` v2+ peers. On
+`Session` v1 peers that do not advertise v2 globals (`FrameCredit`, `Output`, or
+`Clipboard`), `Presenter::request_frame`, `subscribe_output_updates`, and
+`ClipboardPort::{set_clipboard, get_clipboard}` return
+`PlatformError::Unsupported` cleanly without mutating live surfaces or closing
+the session (covered by unit tests and
+[`tests/d3_headless_server.rs`](../../../framework/backend-display/tests/d3_headless_server.rs)).
 
 ### Cross-process step-mode tests
 
@@ -177,6 +175,20 @@ traits:
    overlays (both encroaching on retry and full-height) fail with
    `PlatformError::InvalidArgument`, reclaim all wire objects and buffers, and
    leave the shell session healthy.
+9. **Clipboard v1 `Unsupported` fallback and v2 reconnect upgrade (`db09_clipboard_v1_unsupported_and_v2_reconnect_rebind`):**
+   connects to a `Session` v1 server, verifies `set_clipboard` and
+   `get_clipboard` return `PlatformError::Unsupported`, kills and restarts
+   `kosmo-server-headless --v2` on a newer epoch, reconnects transparently to
+   `Session` v2, rebuilds the surface, and completes clipboard copy,
+   `OfferAvailable` synchronization, and read-back cleanly.
+10. **Two-client cross-process clipboard mediation and server restart (`db10_clipboard_two_client_cross_process_mediation_and_restart`):**
+    drives two independent `DisplayBackend<HostClientTransport>` clients over
+    Unix sockets against `kosmo-server-headless --v2`, copying a full 4,096 B
+    multi-type snapshot after a `Press`–`Release` key sequence, verifying
+    `OfferAvailable` delivery on focus gain, rejecting unfocused client access
+    and stale serials as `PlatformError::InvalidArgument`, pasting the exact
+    sealed snapshot in the second client after provider exit, and verifying an
+    empty clipboard after server restart on a newer epoch.
 
 ### Dynamic logical output updates
 
@@ -201,7 +213,7 @@ output-1-only primary-seed eviction, auto-reconnect on bind, and stale-output
 clearing across `reconnect()`), platform conformance Requirement 25 and
 single-defect wrapper 25 in
 [`framework/backend-display/tests/conformance.rs`](../../../framework/backend-display/tests/conformance.rs)
-(24/26 requirements), and cross-process integration coverage in
+(26/26 requirements), and cross-process integration coverage in
 [`desktop/kosmo/tests/palette_vm.rs`](../../../desktop/kosmo/tests/palette_vm.rs)
 and
 [`desktop/kosmo/tests/logical_outputs_call_relations.rs`](../../../desktop/kosmo/tests/logical_outputs_call_relations.rs).
@@ -215,7 +227,9 @@ and
 - `DisplayBackend::reconnect()` silently refreshes `caps()` from the new
   `Welcome` without queuing `PlatformEvent::CapsChanged` and automatically
   re-binds `InterfaceId::Output` when `subscribe_output_updates()` was active.
-- Clipboard methods (`set_clipboard`, `get_clipboard`) remain
-  `PlatformError::Unsupported` until client-side clipboard protocol wiring lands.
+- Clipboard operations (`set_clipboard`, `get_clipboard`) return
+  `PlatformError::Unsupported` on `Session` v1 peers that do not advertise
+  `Clipboard`, and on `Session` v2+ peers require both local surface focus and
+  a fresh server-routed input trace.
 - Accessibility updates are tracked locally for conformance and test read-back;
   forwarding trees to assistive technology remains `planned`.
