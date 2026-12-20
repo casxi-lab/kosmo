@@ -111,6 +111,7 @@ enum Origin {
     Release(SurfaceId),
     Frame(SurfaceId),
     SurfaceLost(SurfaceId),
+    CapsChanged,
 }
 
 type TransportConnector<T> = Box<dyn FnMut() -> Result<T, TransportError> + Send>;
@@ -166,6 +167,12 @@ pub struct DisplayBackend<T: ClientTransport> {
     clock: ClockSource,
     seat: Option<ObjectId>,
     keyboard: Option<ObjectId>,
+    output_global: Option<ObjectId>,
+    output_updates_subscribed: bool,
+    primary_seed_pending: bool,
+    known_outputs: BTreeMap<u32, kosmo_platform::PixelSize>,
+    staged_output_updates: BTreeMap<u32, Option<kosmo_platform::PixelSize>>,
+    caps_changed_delivered: u64,
     shell_manager: Option<ObjectId>,
     surfaces: BTreeMap<SurfaceId, DisplaySurface>,
     lost_surfaces: BTreeSet<SurfaceId>,
@@ -322,6 +329,12 @@ impl<T: ClientTransport> DisplayBackend<T> {
             clock,
             seat,
             keyboard,
+            output_global: None,
+            output_updates_subscribed: false,
+            primary_seed_pending: false,
+            known_outputs: BTreeMap::new(),
+            staged_output_updates: BTreeMap::new(),
+            caps_changed_delivered: 0,
             shell_manager,
             surfaces: BTreeMap::new(),
             lost_surfaces: BTreeSet::new(),
@@ -387,14 +400,62 @@ impl<T: ClientTransport> DisplayBackend<T> {
         self.surface_by_feedback.len()
     }
 
+    /// Number of [`PlatformEvent::CapsChanged`] events delivered through [`EventSource::wait`].
+    pub const fn caps_changed_delivered(&self) -> u64 {
+        self.caps_changed_delivered
+    }
+
+    /// Number of live logical outputs currently tracked by the active `Output` subscription.
+    pub fn known_output_count(&self) -> usize {
+        self.known_outputs.len()
+    }
+
     /// Subscribes to dynamic logical output capability updates
-    /// ([`PlatformEvent::CapsChanged`]).
+    /// ([`PlatformEvent::CapsChanged`]) by binding `InterfaceId::Output` v1.
     ///
-    /// Dynamic output updates are not yet wired in [`DisplayBackend`] and
-    /// return [`PlatformError::Unsupported`].
+    /// Idempotent while already subscribed on the active session, re-subscribes
+    /// automatically across [`Self::reconnect`], returns
+    /// [`PlatformError::Unsupported`] on peers that do not advertise
+    /// `InterfaceId::Output` (keeping the session live), and returns
+    /// [`PlatformError::Disconnected`] after [`Platform::shutdown`] or transport
+    /// closure.
     pub fn subscribe_output_updates(&mut self) -> Result<(), PlatformError> {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-backend-display::subscribe_output_updates");
         self.live()?;
-        Err(PlatformError::Unsupported)
+        if self.output_global.is_some() {
+            return Ok(());
+        }
+        if self.session.welcome().has_output().is_none() {
+            return Err(PlatformError::Unsupported);
+        }
+        let obj = match self.session.bind_output(None) {
+            Ok(id) => id,
+            Err(err) => {
+                let mapped = self.handle_session_err(err);
+                if mapped == PlatformError::Disconnected && self.connector.is_some() {
+                    self.reconnect()?;
+                    if self.output_global.is_some() {
+                        return Ok(());
+                    }
+                    if self.session.welcome().has_output().is_none() {
+                        return Err(PlatformError::Unsupported);
+                    }
+                    self.session
+                        .bind_output(None)
+                        .map_err(|e| self.handle_session_err(e))?
+                } else {
+                    return Err(mapped);
+                }
+            }
+        };
+        self.output_global = Some(obj);
+        self.output_updates_subscribed = true;
+        self.known_outputs.clear();
+        self.known_outputs.insert(0, self.caps.output());
+        self.primary_seed_pending = true;
+        self.staged_output_updates.clear();
+        Ok(())
     }
 
     /// Reconnects to the display server via the configured transport factory
@@ -466,6 +527,19 @@ impl<T: ClientTransport> DisplayBackend<T> {
                     return Err(err);
                 }
             };
+        let new_output_global =
+            if self.output_updates_subscribed && new_session.welcome().has_output().is_some() {
+                match new_session.bind_output(None) {
+                    Ok(id) => Some(id),
+                    Err(err) => {
+                        self.reconnect_loop.sync_from_session(&new_session);
+                        self.peer_closed = true;
+                        return Err(map_client_error(err));
+                    }
+                }
+            } else {
+                None
+            };
         self.reconnect_loop.sync_from_session(&new_session);
 
         // Preserve both currently live surfaces AND any still-undelivered
@@ -484,6 +558,15 @@ impl<T: ClientTransport> DisplayBackend<T> {
         self.caps = new_caps;
         self.seat = new_seat;
         self.keyboard = new_keyboard;
+        self.output_global = new_output_global;
+        self.known_outputs.clear();
+        if new_output_global.is_some() {
+            self.known_outputs.insert(0, new_caps.output());
+            self.primary_seed_pending = true;
+        } else {
+            self.primary_seed_pending = false;
+        }
+        self.staged_output_updates.clear();
         self.shell_manager = new_shell_manager;
         self.surfaces.clear();
         self.surface_by_obj.clear();
@@ -829,6 +912,87 @@ impl<T: ClientTransport> DisplayBackend<T> {
                         }
                     }
                 }
+                ClientEvent::OutputGeometry {
+                    output,
+                    output_id,
+                    logical_width,
+                    logical_height,
+                    ..
+                } if self.output_global == Some(output) => {
+                    if let Some(size) =
+                        kosmo_platform::PixelSize::new(logical_width, logical_height)
+                    {
+                        self.staged_output_updates.insert(output_id, Some(size));
+                    }
+                }
+                ClientEvent::OutputModeChanged {
+                    output,
+                    output_id,
+                    logical_width,
+                    logical_height,
+                    ..
+                } if self.output_global == Some(output) => {
+                    if let Some(size) =
+                        kosmo_platform::PixelSize::new(logical_width, logical_height)
+                    {
+                        self.staged_output_updates.insert(output_id, Some(size));
+                    }
+                }
+                ClientEvent::OutputRemoved { output, output_id }
+                    if self.output_global == Some(output) =>
+                {
+                    if output_id == 0 {
+                        self.primary_seed_pending = false;
+                    }
+                    self.staged_output_updates.insert(output_id, None);
+                }
+                ClientEvent::OutputDone { output, output_id }
+                    if self.output_global == Some(output) =>
+                {
+                    if let Some(staged) = self.staged_output_updates.remove(&output_id) {
+                        let mut dropped_seed = false;
+                        if self.primary_seed_pending {
+                            if output_id > 0 {
+                                dropped_seed = self.known_outputs.remove(&0).is_some();
+                            }
+                            self.primary_seed_pending = false;
+                        }
+                        let committed = match staged {
+                            Some(size) => self.known_outputs.insert(output_id, size) != Some(size),
+                            None => self.known_outputs.remove(&output_id).is_some(),
+                        };
+                        if dropped_seed || committed {
+                            let bounding = self
+                                .known_outputs
+                                .values()
+                                .copied()
+                                .reduce(|acc, sz| {
+                                    kosmo_platform::PixelSize::new(
+                                        acc.width().max(sz.width()),
+                                        acc.height().max(sz.height()),
+                                    )
+                                    .unwrap_or(acc)
+                                })
+                                .unwrap_or_else(|| self.caps.output());
+                            let formats = self
+                                .queue
+                                .iter()
+                                .rev()
+                                .find_map(|q| match q.event {
+                                    PlatformEvent::CapsChanged { caps } => {
+                                        Some(caps.formats().to_vec())
+                                    }
+                                    _ => None,
+                                })
+                                .unwrap_or_else(|| self.caps.formats().to_vec());
+                            let next_caps = PlatformCaps::new(formats, bounding);
+                            self.queue.push_back(Queued {
+                                event: PlatformEvent::CapsChanged { caps: next_caps },
+                                origin: Origin::CapsChanged,
+                            });
+                        }
+                    }
+                }
                 ClientEvent::SessionLost { .. } => {
                     self.session_lost_received = true;
                     self.peer_closed = true;
@@ -930,6 +1094,7 @@ impl<T: ClientTransport> DisplayBackend<T> {
             self.queue.retain(|queued| match queued.origin {
                 #[cfg(feature = "test-hooks")]
                 Origin::Injected => true,
+                Origin::CapsChanged => true,
                 Origin::Server(of)
                 | Origin::Release(of)
                 | Origin::Frame(of)
@@ -983,7 +1148,7 @@ impl<T: ClientTransport> DisplayBackend<T> {
                 Origin::Injected => {
                     self.injected = self.injected.saturating_sub(1);
                 }
-                Origin::Server(_) | Origin::SurfaceLost(_) => {}
+                Origin::Server(_) | Origin::SurfaceLost(_) | Origin::CapsChanged => {}
                 Origin::Frame(sid) => {
                     if let Some(surface) = self.surfaces.get_mut(&sid) {
                         surface.frame_pending_in_queue = false;
@@ -995,6 +1160,10 @@ impl<T: ClientTransport> DisplayBackend<T> {
                         surface.release_queued = false;
                     }
                 }
+            }
+            if let PlatformEvent::CapsChanged { caps } = queued.event {
+                self.caps = caps;
+                self.caps_changed_delivered = self.caps_changed_delivered.saturating_add(1);
             }
             out.push(queued.event);
             returned += 1;
@@ -1145,6 +1314,9 @@ impl<T: ClientTransport> Platform for DisplayBackend<T> {
             if let Some(mgr) = self.shell_manager.take() {
                 let _ = self.session.destroy_shell_manager(mgr);
             }
+            if let Some(out_obj) = self.output_global.take() {
+                let _ = self.session.destroy_output(out_obj);
+            }
             if let Some(kb) = self.keyboard.take() {
                 let _ = self.session.destroy_keyboard(kb);
             }
@@ -1153,6 +1325,11 @@ impl<T: ClientTransport> Platform for DisplayBackend<T> {
             }
         }
 
+        self.output_global = None;
+        self.output_updates_subscribed = false;
+        self.primary_seed_pending = false;
+        self.known_outputs.clear();
+        self.staged_output_updates.clear();
         self.surfaces.clear();
         self.lost_surfaces.clear();
         self.surface_by_obj.clear();
@@ -3882,5 +4059,739 @@ mod tests {
             backend.destroy_surface(pop_s).expect("destroy popup");
             backend.shutdown().expect("shutdown");
         }
+    }
+
+    #[test]
+    fn subscribe_output_updates_v2_delivers_caps_changed_and_resubscribes_on_reconnect() {
+        use std::sync::Mutex;
+
+        use kosmo_client::ChannelServerEnd;
+        use kosmo_proto::{InterfaceOffer, OutputTransform};
+
+        #[derive(Default)]
+        struct PeerState {
+            epoch: u64,
+            bind_output_count: usize,
+            output_obj: Option<ObjectId>,
+            server_ends: Vec<ChannelServerEnd>,
+        }
+
+        let state = Arc::new(Mutex::new(PeerState::default()));
+        let clock = Arc::new(AtomicU64::new(0));
+
+        let make_transport = {
+            let state = Arc::clone(&state);
+            let clock = Arc::clone(&clock);
+            move || -> Result<ChannelTransport, TransportError> {
+                let clk = Arc::clone(&clock);
+                let (mut transport, srv_end) = ChannelTransport::new_pair(move || {
+                    MonoTime::from_nanos(clk.load(Ordering::Relaxed))
+                });
+                let epoch = {
+                    let mut st = state.lock().unwrap();
+                    st.epoch += 1;
+                    st.server_ends.push(srv_end);
+                    st.epoch
+                };
+                let hook_state = Arc::clone(&state);
+                let mut table = ObjectTable::with_session(1).expect("table");
+                transport.set_step_hook(move |srv| {
+                    let mut frame = [0_u8; MAX_FRAME];
+                    while let Some(len) = srv.take_queued(&mut frame) {
+                        let dec = decode_request(&frame[..len], &table).expect("decode queued");
+                        match dec.request {
+                            Request::OutputDestroy
+                            | Request::KeyboardDestroy
+                            | Request::SeatDestroy => {
+                                let _ = table.remove(dec.object);
+                            }
+                            _ => {}
+                        }
+                    }
+                    while let Some((len, mem)) = srv.take_call(&mut frame) {
+                        if let Some(m) = mem {
+                            srv.drop_memory(m);
+                        }
+                        let dec = decode_request(&frame[..len], &table).expect("decode call");
+                        let mut rep = [0_u8; MAX_FRAME];
+                        match dec.request {
+                            Request::Hello { .. } => {
+                                table = ObjectTable::with_session(2).expect("v2 table");
+                                let mut ifaces = InterfaceList::new();
+                                let _ = ifaces.push(InterfaceOffer {
+                                    interface: InterfaceId::Seat,
+                                    version: 2,
+                                });
+                                let _ = ifaces.push(InterfaceOffer {
+                                    interface: InterfaceId::Output,
+                                    version: 1,
+                                });
+                                let n = encode_event(
+                                    ObjectId::SESSION,
+                                    &Event::Welcome {
+                                        epoch: Epoch::new(epoch),
+                                        formats: FormatSet::EMPTY.with(PixelFormat::Rgba8Premul),
+                                        output_width: 320,
+                                        output_height: 200,
+                                        session_version: 2,
+                                        interfaces: ifaces,
+                                    },
+                                    &mut rep,
+                                )
+                                .unwrap();
+                                srv.reply(&rep[..n]).unwrap();
+                            }
+                            Request::Bind {
+                                interface,
+                                version,
+                                new_id,
+                                ..
+                            } => {
+                                let iface = InterfaceId::from_raw(interface).unwrap();
+                                table.insert_client(new_id, iface, version).unwrap();
+                                let n = encode_event(
+                                    ObjectId::SESSION,
+                                    &Event::Reply {
+                                        status: ReplyStatus::Ok,
+                                        detail: 0,
+                                    },
+                                    &mut rep,
+                                )
+                                .unwrap();
+                                srv.reply(&rep[..n]).unwrap();
+                                if iface == InterfaceId::Output {
+                                    let mut st = hook_state.lock().unwrap();
+                                    st.bind_output_count += 1;
+                                    st.output_obj = Some(new_id);
+                                    for ev in [
+                                        Event::OutputGeometry {
+                                            output_id: 0,
+                                            x: 0,
+                                            y: 0,
+                                            logical_width: 320,
+                                            logical_height: 200,
+                                            transform: OutputTransform::Normal,
+                                            scale_num: 1,
+                                            scale_den: 1,
+                                        },
+                                        Event::OutputModeChanged {
+                                            output_id: 0,
+                                            logical_width: 320,
+                                            logical_height: 200,
+                                            refresh_millihz: 60_000,
+                                        },
+                                        Event::OutputDone { output_id: 0 },
+                                    ] {
+                                        let en = encode_event(new_id, &ev, &mut rep).unwrap();
+                                        srv.post(&rep[..en]).unwrap();
+                                    }
+                                }
+                            }
+                            Request::SeatGetKeyboard {
+                                new_id, version, ..
+                            } => {
+                                table
+                                    .insert_client(new_id, InterfaceId::Keyboard, version)
+                                    .unwrap();
+                                let n = encode_event(
+                                    ObjectId::SESSION,
+                                    &Event::Reply {
+                                        status: ReplyStatus::Ok,
+                                        detail: 0,
+                                    },
+                                    &mut rep,
+                                )
+                                .unwrap();
+                                srv.reply(&rep[..n]).unwrap();
+                            }
+                            other => panic!("unexpected call: {other:?}"),
+                        }
+                    }
+                });
+                Ok(transport)
+            }
+        };
+
+        let initial_transport = make_transport().unwrap();
+        let mut backend = DisplayBackend::from_transport_with_virtual_clock_and_reconnect(
+            initial_transport,
+            Arc::clone(&clock),
+            BTreeMap::new(),
+            ReconnectPolicy::host_default(),
+            make_transport,
+            |_| {},
+        )
+        .expect("connect v2 backend");
+
+        assert_eq!(backend.caps().output(), PixelSize::new(320, 200).unwrap());
+        // Subscribe twice (idempotent: binds InterfaceId::Output exactly once).
+        backend.subscribe_output_updates().expect("subscribe");
+        backend
+            .subscribe_output_updates()
+            .expect("idempotent subscribe");
+        assert_eq!(state.lock().unwrap().bind_output_count, 1);
+
+        // Initial matching single-output snapshot produces no spurious CapsChanged.
+        let mut evs = Vec::new();
+        assert_eq!(backend.wait(None, &mut evs), Ok(WaitEnd::Idle));
+        assert!(evs.is_empty());
+        assert_eq!(backend.caps_changed_delivered(), 0);
+        assert_eq!(backend.known_output_count(), 1);
+
+        // Server adds output 1 (640x480): caps stays 320x200 until wait() delivers CapsChanged.
+        let out_obj1 = state.lock().unwrap().output_obj.unwrap();
+        {
+            let mut st = state.lock().unwrap();
+            let srv = &mut st.server_ends[0];
+            let mut enc = [0_u8; MAX_FRAME];
+            for ev in [
+                Event::OutputGeometry {
+                    output_id: 1,
+                    x: 320,
+                    y: 0,
+                    logical_width: 640,
+                    logical_height: 480,
+                    transform: OutputTransform::Normal,
+                    scale_num: 1,
+                    scale_den: 1,
+                },
+                Event::OutputModeChanged {
+                    output_id: 1,
+                    logical_width: 640,
+                    logical_height: 480,
+                    refresh_millihz: 60_000,
+                },
+                Event::OutputDone { output_id: 1 },
+            ] {
+                let n = encode_event(out_obj1, &ev, &mut enc).unwrap();
+                srv.post(&enc[..n]).unwrap();
+            }
+        }
+        assert_eq!(backend.caps().output(), PixelSize::new(320, 200).unwrap());
+        evs.clear();
+        assert_eq!(
+            backend.wait(Some(MonoTime::ZERO), &mut evs),
+            Ok(WaitEnd::Events)
+        );
+        let expected_640 = PlatformCaps::new(
+            vec![PixelFormat::Rgba8Premul],
+            PixelSize::new(640, 480).unwrap(),
+        );
+        assert_eq!(evs, vec![PlatformEvent::CapsChanged { caps: expected_640 }]);
+        assert_eq!(backend.caps(), expected_640);
+        assert_eq!(backend.caps_changed_delivered(), 1);
+        assert_eq!(backend.known_output_count(), 2);
+
+        // Server removes output 1 -> bounding size shrinks back to 320x200.
+        {
+            let mut st = state.lock().unwrap();
+            let srv = &mut st.server_ends[0];
+            let mut enc = [0_u8; MAX_FRAME];
+            for ev in [
+                Event::OutputRemoved { output_id: 1 },
+                Event::OutputDone { output_id: 1 },
+            ] {
+                let n = encode_event(out_obj1, &ev, &mut enc).unwrap();
+                srv.post(&enc[..n]).unwrap();
+            }
+        }
+        evs.clear();
+        assert_eq!(
+            backend.wait(Some(MonoTime::ZERO), &mut evs),
+            Ok(WaitEnd::Events)
+        );
+        let expected_320 = PlatformCaps::new(
+            vec![PixelFormat::Rgba8Premul],
+            PixelSize::new(320, 200).unwrap(),
+        );
+        assert_eq!(evs, vec![PlatformEvent::CapsChanged { caps: expected_320 }]);
+        assert_eq!(backend.caps(), expected_320);
+        assert_eq!(backend.caps_changed_delivered(), 2);
+        assert_eq!(backend.known_output_count(), 1);
+
+        // Emit Session.Lost -> reconnect() must automatically re-subscribe InterfaceId::Output!
+        {
+            let mut st = state.lock().unwrap();
+            let srv = &mut st.server_ends[0];
+            let mut enc = [0_u8; MAX_FRAME];
+            let n = encode_event(
+                ObjectId::SESSION,
+                &Event::SessionLost {
+                    epoch: Epoch::new(1),
+                },
+                &mut enc,
+            )
+            .unwrap();
+            srv.post(&enc[..n]).unwrap();
+        }
+        backend.reconnect().expect("reconnect");
+        assert_eq!(backend.current_epoch(), Epoch::new(2));
+        assert_eq!(
+            state.lock().unwrap().bind_output_count,
+            2,
+            "reconnect must automatically re-bind InterfaceId::Output"
+        );
+        let out_obj2 = state.lock().unwrap().output_obj.unwrap();
+        {
+            let mut st = state.lock().unwrap();
+            let srv = &mut st.server_ends[1];
+            let mut enc = [0_u8; MAX_FRAME];
+            for ev in [
+                Event::OutputGeometry {
+                    output_id: 1,
+                    x: 320,
+                    y: 0,
+                    logical_width: 800,
+                    logical_height: 480,
+                    transform: OutputTransform::Normal,
+                    scale_num: 1,
+                    scale_den: 1,
+                },
+                Event::OutputDone { output_id: 1 },
+            ] {
+                let n = encode_event(out_obj2, &ev, &mut enc).unwrap();
+                srv.post(&enc[..n]).unwrap();
+            }
+        }
+        evs.clear();
+        assert_eq!(
+            backend.wait(Some(MonoTime::ZERO), &mut evs),
+            Ok(WaitEnd::Events)
+        );
+        let expected_800 = PlatformCaps::new(
+            vec![PixelFormat::Rgba8Premul],
+            PixelSize::new(800, 480).unwrap(),
+        );
+        assert_eq!(evs, vec![PlatformEvent::CapsChanged { caps: expected_800 }]);
+        assert_eq!(backend.caps(), expected_800);
+
+        // Post-shutdown returns Disconnected.
+        backend.shutdown().expect("shutdown");
+        assert_eq!(
+            backend.subscribe_output_updates(),
+            Err(PlatformError::Disconnected)
+        );
+    }
+
+    #[test]
+    fn subscribe_output_updates_v1_peer_returns_unsupported_and_keeps_session_live() {
+        let clock = Arc::new(AtomicU64::new(0));
+        let clk = Arc::clone(&clock);
+        let (mut transport, _srv) =
+            ChannelTransport::new_pair(move || MonoTime::from_nanos(clk.load(Ordering::Relaxed)));
+        let mut table = ObjectTable::with_session(1).expect("v1 table");
+        transport.set_step_hook(move |srv| {
+            let mut frame = [0_u8; MAX_FRAME];
+            while srv.take_queued(&mut frame).is_some() {}
+            while let Some((len, mem)) = srv.take_call(&mut frame) {
+                if let Some(m) = mem {
+                    srv.drop_memory(m);
+                }
+                let dec = decode_request(&frame[..len], &table).expect("decode v1 call");
+                let mut rep = [0_u8; MAX_FRAME];
+                match dec.request {
+                    Request::Hello { .. } => {
+                        let n = encode_event(
+                            ObjectId::SESSION,
+                            &Event::Welcome {
+                                epoch: Epoch::new(1),
+                                formats: FormatSet::EMPTY.with(PixelFormat::Rgba8Premul),
+                                output_width: 64,
+                                output_height: 48,
+                                session_version: 1,
+                                interfaces: InterfaceList::new(),
+                            },
+                            &mut rep,
+                        )
+                        .unwrap();
+                        srv.reply(&rep[..n]).unwrap();
+                    }
+                    Request::CreateBuffer {
+                        new_id, version, ..
+                    } => {
+                        table
+                            .insert_client(new_id, InterfaceId::Buffer, version)
+                            .unwrap();
+                        let n = encode_event(
+                            ObjectId::SESSION,
+                            &Event::Reply {
+                                status: ReplyStatus::Ok,
+                                detail: 0,
+                            },
+                            &mut rep,
+                        )
+                        .unwrap();
+                        srv.reply(&rep[..n]).unwrap();
+                    }
+                    Request::CreateSurface {
+                        new_id, version, ..
+                    } => {
+                        table
+                            .insert_client(new_id, InterfaceId::Surface, version)
+                            .unwrap();
+                        let n = encode_event(
+                            ObjectId::SESSION,
+                            &Event::Reply {
+                                status: ReplyStatus::Ok,
+                                detail: 0,
+                            },
+                            &mut rep,
+                        )
+                        .unwrap();
+                        srv.reply(&rep[..n]).unwrap();
+                    }
+                    Request::CreateAppView {
+                        new_id, version, ..
+                    } => {
+                        table
+                            .insert_client(new_id, InterfaceId::AppView, version)
+                            .unwrap();
+                        let n = encode_event(
+                            ObjectId::SESSION,
+                            &Event::Reply {
+                                status: ReplyStatus::Ok,
+                                detail: 0,
+                            },
+                            &mut rep,
+                        )
+                        .unwrap();
+                        srv.reply(&rep[..n]).unwrap();
+                    }
+                    other => panic!("unexpected v1 call: {other:?}"),
+                }
+            }
+        });
+
+        let mut backend =
+            DisplayBackend::from_transport_with_virtual_clock(transport, clock, BTreeMap::new())
+                .expect("connect v1 backend");
+        assert_eq!(
+            backend.subscribe_output_updates(),
+            Err(PlatformError::Unsupported)
+        );
+        // Session stays live after Unsupported: creating a surface still succeeds.
+        let sid = backend
+            .create_surface(SurfaceRequest {
+                role: SurfaceRole::Main,
+                size: PixelSize::new(32, 24).unwrap(),
+                format: PixelFormat::Rgba8Premul,
+            })
+            .expect("v1 session stays live after Unsupported");
+        backend.destroy_surface(sid).expect("destroy surface");
+        backend.shutdown().expect("shutdown");
+        assert_eq!(
+            backend.subscribe_output_updates(),
+            Err(PlatformError::Disconnected)
+        );
+    }
+
+    #[test]
+    fn subscribe_output_updates_drops_unconfirmed_seed_when_snapshot_omits_output_zero() {
+        use kosmo_proto::{InterfaceOffer, OutputTransform};
+
+        let clock = Arc::new(AtomicU64::new(0));
+        let clk = Arc::clone(&clock);
+        let (mut transport, _srv) =
+            ChannelTransport::new_pair(move || MonoTime::from_nanos(clk.load(Ordering::Relaxed)));
+        let mut table = ObjectTable::with_session(1).expect("table");
+        transport.set_step_hook(move |srv| {
+            let mut frame = [0_u8; MAX_FRAME];
+            while srv.take_queued(&mut frame).is_some() {}
+            while let Some((len, mem)) = srv.take_call(&mut frame) {
+                if let Some(m) = mem {
+                    srv.drop_memory(m);
+                }
+                let dec = decode_request(&frame[..len], &table).expect("decode call");
+                let mut rep = [0_u8; MAX_FRAME];
+                match dec.request {
+                    Request::Hello { .. } => {
+                        table = ObjectTable::with_session(2).expect("v2 table");
+                        let mut ifaces = InterfaceList::new();
+                        let _ = ifaces.push(InterfaceOffer {
+                            interface: InterfaceId::Output,
+                            version: 1,
+                        });
+                        // Stale Welcome advertises deleted output 0's 640x480 dimensions.
+                        let n = encode_event(
+                            ObjectId::SESSION,
+                            &Event::Welcome {
+                                epoch: Epoch::new(1),
+                                formats: FormatSet::EMPTY.with(PixelFormat::Rgba8Premul),
+                                output_width: 640,
+                                output_height: 480,
+                                session_version: 2,
+                                interfaces: ifaces,
+                            },
+                            &mut rep,
+                        )
+                        .unwrap();
+                        srv.reply(&rep[..n]).unwrap();
+                    }
+                    Request::Bind {
+                        interface,
+                        version,
+                        new_id,
+                        ..
+                    } => {
+                        let iface = InterfaceId::from_raw(interface).unwrap();
+                        table.insert_client(new_id, iface, version).unwrap();
+                        let n = encode_event(
+                            ObjectId::SESSION,
+                            &Event::Reply {
+                                status: ReplyStatus::Ok,
+                                detail: 0,
+                            },
+                            &mut rep,
+                        )
+                        .unwrap();
+                        srv.reply(&rep[..n]).unwrap();
+                        if iface == InterfaceId::Output {
+                            // Snapshot contains ONLY output 1 (480x200); output 0 was deleted.
+                            for ev in [
+                                Event::OutputGeometry {
+                                    output_id: 1,
+                                    x: 0,
+                                    y: 0,
+                                    logical_width: 480,
+                                    logical_height: 200,
+                                    transform: OutputTransform::Normal,
+                                    scale_num: 1,
+                                    scale_den: 1,
+                                },
+                                Event::OutputModeChanged {
+                                    output_id: 1,
+                                    logical_width: 480,
+                                    logical_height: 200,
+                                    refresh_millihz: 60_000,
+                                },
+                                Event::OutputDone { output_id: 1 },
+                            ] {
+                                let en = encode_event(new_id, &ev, &mut rep).unwrap();
+                                srv.post(&rep[..en]).unwrap();
+                            }
+                        }
+                    }
+                    other => panic!("unexpected call: {other:?}"),
+                }
+            }
+        });
+
+        let mut backend =
+            DisplayBackend::from_transport_with_virtual_clock(transport, clock, BTreeMap::new())
+                .expect("connect v2 backend");
+        assert_eq!(backend.caps().output(), PixelSize::new(640, 480).unwrap());
+        backend.subscribe_output_updates().expect("subscribe");
+
+        let mut evs = Vec::new();
+        assert_eq!(
+            backend.wait(Some(MonoTime::ZERO), &mut evs),
+            Ok(WaitEnd::Events)
+        );
+        let expected_480 = PlatformCaps::new(
+            vec![PixelFormat::Rgba8Premul],
+            PixelSize::new(480, 200).unwrap(),
+        );
+        assert_eq!(evs, vec![PlatformEvent::CapsChanged { caps: expected_480 }]);
+        assert_eq!(backend.known_output_count(), 1);
+        assert_eq!(backend.caps().output(), PixelSize::new(480, 200).unwrap());
+        assert_eq!(backend.caps_changed_delivered(), 1);
+    }
+
+    #[test]
+    fn subscribe_output_updates_reconnect_clears_live_outputs_and_auto_reconnects_on_bind() {
+        use std::sync::Mutex;
+
+        use kosmo_client::ChannelServerEnd;
+        use kosmo_proto::{InterfaceOffer, OutputTransform};
+
+        #[derive(Default)]
+        struct PeerState {
+            epoch: u64,
+            bind_output_count: usize,
+            output_obj: Option<ObjectId>,
+            server_ends: Vec<ChannelServerEnd>,
+        }
+
+        let state = Arc::new(Mutex::new(PeerState::default()));
+        let clock = Arc::new(AtomicU64::new(0));
+
+        let make_transport = {
+            let state = Arc::clone(&state);
+            let clock = Arc::clone(&clock);
+            move || -> Result<ChannelTransport, TransportError> {
+                let clk = Arc::clone(&clock);
+                let (mut transport, srv_end) = ChannelTransport::new_pair(move || {
+                    MonoTime::from_nanos(clk.load(Ordering::Relaxed))
+                });
+                let epoch = {
+                    let mut st = state.lock().unwrap();
+                    st.epoch += 1;
+                    st.server_ends.push(srv_end);
+                    st.epoch
+                };
+                let hook_state = Arc::clone(&state);
+                let mut table = ObjectTable::with_session(1).expect("table");
+                transport.set_step_hook(move |srv| {
+                    let mut frame = [0_u8; MAX_FRAME];
+                    while srv.take_queued(&mut frame).is_some() {}
+                    while let Some((len, mem)) = srv.take_call(&mut frame) {
+                        if let Some(m) = mem {
+                            srv.drop_memory(m);
+                        }
+                        let dec = decode_request(&frame[..len], &table).expect("decode call");
+                        let mut rep = [0_u8; MAX_FRAME];
+                        match dec.request {
+                            Request::Hello { .. } => {
+                                table = ObjectTable::with_session(2).expect("v2 table");
+                                let mut ifaces = InterfaceList::new();
+                                let _ = ifaces.push(InterfaceOffer {
+                                    interface: InterfaceId::Output,
+                                    version: 1,
+                                });
+                                let n = encode_event(
+                                    ObjectId::SESSION,
+                                    &Event::Welcome {
+                                        epoch: Epoch::new(epoch),
+                                        formats: FormatSet::EMPTY.with(PixelFormat::Rgba8Premul),
+                                        output_width: 320,
+                                        output_height: 200,
+                                        session_version: 2,
+                                        interfaces: ifaces,
+                                    },
+                                    &mut rep,
+                                )
+                                .unwrap();
+                                srv.reply(&rep[..n]).unwrap();
+                            }
+                            Request::Bind {
+                                interface,
+                                version,
+                                new_id,
+                                ..
+                            } => {
+                                let iface = InterfaceId::from_raw(interface).unwrap();
+                                table.insert_client(new_id, iface, version).unwrap();
+                                let n = encode_event(
+                                    ObjectId::SESSION,
+                                    &Event::Reply {
+                                        status: ReplyStatus::Ok,
+                                        detail: 0,
+                                    },
+                                    &mut rep,
+                                )
+                                .unwrap();
+                                srv.reply(&rep[..n]).unwrap();
+                                if iface == InterfaceId::Output {
+                                    let mut st = hook_state.lock().unwrap();
+                                    st.bind_output_count += 1;
+                                    st.output_obj = Some(new_id);
+                                    for ev in [
+                                        Event::OutputGeometry {
+                                            output_id: 0,
+                                            x: 0,
+                                            y: 0,
+                                            logical_width: 320,
+                                            logical_height: 200,
+                                            transform: OutputTransform::Normal,
+                                            scale_num: 1,
+                                            scale_den: 1,
+                                        },
+                                        Event::OutputDone { output_id: 0 },
+                                    ] {
+                                        let en = encode_event(new_id, &ev, &mut rep).unwrap();
+                                        srv.post(&rep[..en]).unwrap();
+                                    }
+                                }
+                            }
+                            other => panic!("unexpected call: {other:?}"),
+                        }
+                    }
+                });
+                Ok(transport)
+            }
+        };
+
+        // Part 1: Auto-reconnect inside subscribe_output_updates() when epoch 1 closes before bind.
+        let initial = make_transport().unwrap();
+        let mut backend = DisplayBackend::from_transport_with_virtual_clock_and_reconnect(
+            initial,
+            Arc::clone(&clock),
+            BTreeMap::new(),
+            ReconnectPolicy::host_default(),
+            make_transport,
+            |_| {},
+        )
+        .expect("connect epoch 1");
+        assert_eq!(backend.current_epoch(), Epoch::new(1));
+        state.lock().unwrap().server_ends[0].close_server();
+        backend
+            .subscribe_output_updates()
+            .expect("subscribe_output_updates must auto-reconnect on closed transport");
+        assert_eq!(backend.current_epoch(), Epoch::new(2));
+        assert_eq!(backend.reconnect_count(), 1);
+        assert_eq!(state.lock().unwrap().bind_output_count, 1);
+
+        let mut evs = Vec::new();
+        assert_eq!(backend.wait(None, &mut evs), Ok(WaitEnd::Idle));
+        assert_eq!(backend.known_output_count(), 1);
+        assert_eq!(backend.caps().output(), PixelSize::new(320, 200).unwrap());
+
+        // Part 2: Add output 1 (640x480) on epoch 2 and keep it LIVE across Session.Lost.
+        let out_obj2 = state.lock().unwrap().output_obj.unwrap();
+        {
+            let mut st = state.lock().unwrap();
+            let srv = &mut st.server_ends[1];
+            let mut enc = [0_u8; MAX_FRAME];
+            for ev in [
+                Event::OutputGeometry {
+                    output_id: 1,
+                    x: 320,
+                    y: 0,
+                    logical_width: 640,
+                    logical_height: 480,
+                    transform: OutputTransform::Normal,
+                    scale_num: 1,
+                    scale_den: 1,
+                },
+                Event::OutputDone { output_id: 1 },
+            ] {
+                let n = encode_event(out_obj2, &ev, &mut enc).unwrap();
+                srv.post(&enc[..n]).unwrap();
+            }
+        }
+        evs.clear();
+        assert_eq!(
+            backend.wait(Some(MonoTime::ZERO), &mut evs),
+            Ok(WaitEnd::Events)
+        );
+        assert_eq!(backend.known_output_count(), 2);
+        assert_eq!(backend.caps().output(), PixelSize::new(640, 480).unwrap());
+
+        // Emit Session.Lost while output 1 is STILL LIVE -> epoch 3 snapshot has ONLY output 0 (320x200).
+        {
+            let mut st = state.lock().unwrap();
+            let srv = &mut st.server_ends[1];
+            let mut enc = [0_u8; MAX_FRAME];
+            let n = encode_event(
+                ObjectId::SESSION,
+                &Event::SessionLost {
+                    epoch: Epoch::new(2),
+                },
+                &mut enc,
+            )
+            .unwrap();
+            srv.post(&enc[..n]).unwrap();
+        }
+        backend.reconnect().expect("reconnect to epoch 3");
+        assert_eq!(backend.current_epoch(), Epoch::new(3));
+        assert_eq!(state.lock().unwrap().bind_output_count, 2);
+        evs.clear();
+        assert_eq!(backend.wait(None, &mut evs), Ok(WaitEnd::Idle));
+        assert_eq!(
+            backend.known_output_count(),
+            1,
+            "live output 1 from prior epoch must be cleared on reconnect"
+        );
+        assert_eq!(backend.caps().output(), PixelSize::new(320, 200).unwrap());
     }
 }

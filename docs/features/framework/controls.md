@@ -590,7 +590,7 @@ clock.
     `disabled`, `toggled`, `keyboard_shortcut`), blink the caret at
     `CARET_BLINK_PERIOD_NS = 500 ms` through `TimerTable` + `FrameClock` with
     zero frames after `FocusOut`, and match 8 additional layout/pixel goldens
-    (`kosmo-controls` 40 goldens, repository total 123). Tests:
+    (`kosmo-controls` 40 goldens, repository total 131). Tests:
     `kosmo-controls` `tests/golden.rs`, `framework/controls/tests/text_input.rs`,
     `framework/controls/tests/command_palette.rs`, and
     `framework/ui/tests/frame_clock.rs`.

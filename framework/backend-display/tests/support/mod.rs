@@ -30,7 +30,7 @@ use kosmo_platform::{
 use kosmo_platform::{PlatformCaps, ResourceId};
 use kosmo_proto::{
     Event, FormatSet, InterfaceId, InterfaceList, InterfaceOffer, MAX_FRAME, ObjectId, ObjectTable,
-    ReplyStatus, Request, ShellEvent, ShellRequest, decode_request, encode_event,
+    OutputTransform, ReplyStatus, Request, ShellEvent, ShellRequest, decode_request, encode_event,
 };
 #[cfg(feature = "test-hooks")]
 use kosmo_testkit::conformance::Setup;
@@ -222,6 +222,7 @@ impl MockPeer {
                 Request::AppViewDestroy
                 | Request::KeyboardDestroy
                 | Request::SeatDestroy
+                | Request::OutputDestroy
                 | Request::Shell(ShellRequest::DestroySurface | ShellRequest::DestroyManager) => {
                     let _ = self.table.remove(decoded.object);
                 }
@@ -248,6 +249,12 @@ impl MockPeer {
                         interface: InterfaceId::Seat,
                         version: negotiated,
                     });
+                    if negotiated >= 2 {
+                        let _ = interfaces.push(InterfaceOffer {
+                            interface: InterfaceId::Output,
+                            version: 1,
+                        });
+                    }
                     if negotiated >= 2 && self.advertise_shell_manager {
                         let _ = interfaces.push(InterfaceOffer {
                             interface: InterfaceId::ShellManager,
@@ -285,6 +292,33 @@ impl MockPeer {
                             detail: 0,
                         },
                     );
+                    if iface == InterfaceId::Output {
+                        Self::post_event(
+                            srv,
+                            new_id,
+                            &Event::OutputGeometry {
+                                output_id: 0,
+                                x: 0,
+                                y: 0,
+                                logical_width: self.output_width,
+                                logical_height: self.output_height,
+                                transform: OutputTransform::Normal,
+                                scale_num: 1,
+                                scale_den: 1,
+                            },
+                        );
+                        Self::post_event(
+                            srv,
+                            new_id,
+                            &Event::OutputModeChanged {
+                                output_id: 0,
+                                logical_width: self.output_width,
+                                logical_height: self.output_height,
+                                refresh_millihz: 60_000,
+                            },
+                        );
+                        Self::post_event(srv, new_id, &Event::OutputDone { output_id: 0 });
+                    }
                 }
                 Request::SeatGetKeyboard {
                     new_id, version, ..
@@ -574,10 +608,11 @@ mod defective {
     use super::*;
 
     /// Wraps [`DisplayBackend<ChannelTransport>`] to inject a single defect
-    /// breaking exactly requirement `defect` (1 through 16, 23, 24, or 26).
+    /// breaking exactly requirement `defect` (1 through 18, or 21 through 26).
     pub struct Defective {
         inner: DisplayBackend<ChannelTransport>,
         defect: usize,
+        initial_caps: PlatformCaps,
         spill: VecDeque<PlatformEvent>,
         last_presented: Option<SurfaceId>,
         previous: BTreeMap<SurfaceId, (BufferDesc, Vec<u8>, Vec<DamageRect>)>,
@@ -589,9 +624,11 @@ mod defective {
 
     impl Defective {
         pub fn new(inner: DisplayBackend<ChannelTransport>, defect: usize) -> Self {
+            let initial_caps = inner.caps();
             Self {
                 inner,
                 defect,
+                initial_caps,
                 spill: VecDeque::new(),
                 last_presented: None,
                 previous: BTreeMap::new(),
@@ -871,7 +908,11 @@ mod defective {
 
     impl Capabilities for Defective {
         fn caps(&self) -> PlatformCaps {
-            self.inner.caps()
+            if self.defect == 25 {
+                self.initial_caps
+            } else {
+                self.inner.caps()
+            }
         }
     }
 

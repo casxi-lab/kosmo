@@ -1,0 +1,30 @@
+checkpoint baseline_single_output
+shell surface 480x24
+shell active view=2 session=2 focus_gen=1
+shell status kosmo | calc-1 [running] view=2 gen=1
+shell apps 1
+shell app calc-1 state=running view=2 session=2
+shell appearance=Standard/Standard shell_palette=closed shell_dialog=closed
+shell outputs 1 [0:(0,0,480x200)]
+calc calc-1 operation eval | input 1+2 cursor 3 | result - | appearance=Standard/Standard palette=closed dialog=closed
+calc calc-1 caps_changed=0 known_outputs=1 caps=480x200
+checkpoint after_add_output_1
+shell surface 480x24
+shell active view=2 session=2 focus_gen=4
+shell status kosmo | calc-1 [running] view=2 gen=4
+shell apps 1
+shell app calc-1 state=running view=2 session=2
+shell appearance=Standard/Standard shell_palette=closed palette_step=executed(shell.AddLogicalOutput) shell_dialog=closed
+shell outputs 2 [0:(0,0,480x200) 1:(480,0,480x200)]
+calc calc-1 operation eval | input 1+2 cursor 3 | result - | appearance=Standard/Standard palette=closed dialog=closed
+calc calc-1 caps_changed=1 known_outputs=2 caps=480x200
+checkpoint after_remove_output_1
+shell surface 480x24
+shell active view=2 session=2 focus_gen=7
+shell status kosmo | calc-1 [running] view=2 gen=7
+shell apps 1
+shell app calc-1 state=running view=2 session=2
+shell appearance=Standard/Standard shell_palette=closed palette_step=executed(shell.RemoveLogicalOutput) shell_dialog=closed
+shell outputs 1 [0:(0,0,480x200)]
+calc calc-1 operation eval | input 1+2+3 cursor 5 | result - | appearance=Standard/Standard palette=closed dialog=closed
+calc calc-1 caps_changed=2 known_outputs=1 caps=480x200

@@ -68,17 +68,3 @@ fn display_backend_get_clipboard_returns_unsupported() {
         Err(PlatformError::Disconnected)
     );
 }
-
-#[test]
-fn display_backend_output_updates_returns_unsupported() {
-    let (mut backend, _server) = connected_backend();
-    assert_eq!(
-        backend.subscribe_output_updates(),
-        Err(PlatformError::Unsupported)
-    );
-    backend.shutdown().unwrap();
-    assert_eq!(
-        backend.subscribe_output_updates(),
-        Err(PlatformError::Disconnected)
-    );
-}

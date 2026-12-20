@@ -4,10 +4,10 @@ use std::collections::VecDeque;
 use std::fmt;
 
 use kosmo_client::{
-    ClientError, ClientEvent, ClientSession, ClientTransport, DamageRectList, InterfaceId,
-    ObjectId, RawDamageRect, ReconnectError, ReconnectLoop, ReconnectOutcome, ReconnectPolicy,
-    SHELL_MANAGER_VERSION, ShellExtensionEvent, ShellLayer, ShellStopScope, ShellSurfaceRole,
-    TransportError,
+    CallError, ClientError, ClientEvent, ClientSession, ClientTransport, DamageRectList,
+    InterfaceId, ObjectId, OutputTransform, RawDamageRect, ReconnectError, ReconnectLoop,
+    ReconnectOutcome, ReconnectPolicy, ReplyStatus, SHELL_MANAGER_VERSION, ShellExtensionEvent,
+    ShellLayer, ShellStopScope, ShellSurfaceRole, TransportError,
 };
 use kosmo_sdk::kosmo_platform::Stamp;
 use kosmo_sdk::kosmo_platform::accesskit::TreeUpdate;
@@ -18,7 +18,8 @@ use kosmo_sdk::kosmo_ui::{
 };
 
 use crate::model::{
-    OPEN_ABOUT_DIALOG, STOP_ACTIVE_APP, SWITCH_APP, SWITCH_APP_CALC, SWITCH_APP_NOTES, ShellAction,
+    ADD_LOGICAL_OUTPUT, MAX_LOGICAL_OUTPUTS, OPEN_ABOUT_DIALOG, REMOVE_LOGICAL_OUTPUT,
+    STOP_ACTIVE_APP, SWITCH_APP, SWITCH_APP_CALC, SWITCH_APP_NOTES, ShellAction,
     ShellActionOutcome, ShellState,
 };
 use crate::notifications::{NoticePushOutcome, NotificationInput};
@@ -78,6 +79,7 @@ pub struct ShellClient<T: ClientTransport> {
     bar_y: u32,
     manager: ObjectId,
     manager_version: u32,
+    output_global: Option<ObjectId>,
     server_epoch: Epoch,
     surface: ObjectId,
     shell_surface: ObjectId,
@@ -130,6 +132,11 @@ impl<T: ClientTransport> ShellClient<T> {
 
         let manager_ver = advertised_ver.clamp(SHELL_MANAGER_VERSION, 2);
         let manager = session.bind_shell_manager(manager_ver, deadline)?;
+        let output_global = if manager_ver >= 2 && welcome.has_output().is_some() {
+            Some(session.bind_output(deadline)?)
+        } else {
+            None
+        };
         if manager_ver >= 2
             && welcome
                 .interfaces
@@ -150,6 +157,9 @@ impl<T: ClientTransport> ShellClient<T> {
         )?;
 
         let mut state = ShellState::new(welcome.output_width, welcome.output_height);
+        if output_global.is_some() {
+            state.mark_output_snapshot_pending();
+        }
         let bar_w = state.surface_width();
         let bar_h = state.surface_height();
         if bar_w == 0 || bar_h == 0 {
@@ -172,7 +182,9 @@ impl<T: ClientTransport> ShellClient<T> {
                 state.apply_extension_event(ev);
             }
         }
-        while session.pop_event().is_some() {}
+        while let Some(ev) = session.pop_event() {
+            let _ = state.apply_output_event(&ev);
+        }
 
         let (pool_w, pool_h) = (state.surface_width(), state.surface_height());
         if pool_w == 0 || pool_h == 0 {
@@ -189,6 +201,7 @@ impl<T: ClientTransport> ShellClient<T> {
             bar_y,
             manager,
             manager_version: manager_ver,
+            output_global,
             server_epoch: welcome.epoch,
             surface,
             shell_surface,
@@ -274,10 +287,12 @@ impl<T: ClientTransport> ShellClient<T> {
         struct ReconnectSetup {
             manager: ObjectId,
             manager_version: u32,
+            output_global: Option<ObjectId>,
             server_epoch: Epoch,
             surface: ObjectId,
             shell_surface: ObjectId,
             initial_events: Vec<ShellExtensionEvent>,
+            initial_output_events: Vec<ClientEvent>,
             pool_size: (u32, u32),
             buffers: [ObjectId; 2],
         }
@@ -296,6 +311,11 @@ impl<T: ClientTransport> ShellClient<T> {
 
             let manager_ver = advertised_ver.clamp(SHELL_MANAGER_VERSION, 2);
             let manager = new_session.bind_shell_manager(manager_ver, deadline)?;
+            let output_global = if manager_ver >= 2 && welcome.has_output().is_some() {
+                Some(new_session.bind_output(deadline)?)
+            } else {
+                None
+            };
             if manager_ver >= 2
                 && welcome
                     .interfaces
@@ -340,7 +360,18 @@ impl<T: ClientTransport> ShellClient<T> {
                     initial_events.push(ev);
                 }
             }
-            while new_session.pop_event().is_some() {}
+            let mut initial_output_events = Vec::new();
+            while let Some(ev) = new_session.pop_event() {
+                if matches!(
+                    ev,
+                    ClientEvent::OutputGeometry { .. }
+                        | ClientEvent::OutputModeChanged { .. }
+                        | ClientEvent::OutputRemoved { .. }
+                        | ClientEvent::OutputDone { .. }
+                ) {
+                    initial_output_events.push(ev);
+                }
+            }
 
             if pool_w == 0 || pool_h == 0 {
                 return Err(ShellError::InvalidDimensions);
@@ -349,10 +380,12 @@ impl<T: ClientTransport> ShellClient<T> {
             Ok(ReconnectSetup {
                 manager,
                 manager_version: manager_ver,
+                output_global,
                 server_epoch: welcome.epoch,
                 surface,
                 shell_surface,
                 initial_events,
+                initial_output_events,
                 pool_size: (pool_w, pool_h),
                 buffers,
             })
@@ -364,10 +397,12 @@ impl<T: ClientTransport> ShellClient<T> {
         let ReconnectSetup {
             manager,
             manager_version,
+            output_global,
             server_epoch,
             surface,
             shell_surface,
             initial_events,
+            initial_output_events,
             pool_size,
             buffers,
         } = setup_result?;
@@ -375,12 +410,19 @@ impl<T: ClientTransport> ShellClient<T> {
         // Commit state and session swap atomically only after all setup succeeded.
         // Dropping the old session immediately unmaps the previous epoch's SHM pool.
         self.state.on_server_reconnected();
+        if output_global.is_some() {
+            self.state.mark_output_snapshot_pending();
+        }
         for ev in initial_events {
             self.state.apply_extension_event(ev);
+        }
+        for ev in &initial_output_events {
+            let _ = self.state.apply_output_event(ev);
         }
         self.session = new_session;
         self.manager = manager;
         self.manager_version = manager_version;
+        self.output_global = output_global;
         self.server_epoch = server_epoch;
         self.surface = surface;
         self.shell_surface = shell_surface;
@@ -553,6 +595,12 @@ impl<T: ClientTransport> ShellClient<T> {
                         }
                     }
                 }
+                ev @ (ClientEvent::OutputGeometry { .. }
+                | ClientEvent::OutputModeChanged { .. }
+                | ClientEvent::OutputRemoved { .. }
+                | ClientEvent::OutputDone { .. }) => {
+                    let _ = self.state.apply_output_event(&ev);
+                }
                 _ => {}
             }
         }
@@ -654,6 +702,58 @@ impl<T: ClientTransport> ShellClient<T> {
         self.bar_y = y;
         self.state.set_surface_size(width, height);
         Ok(())
+    }
+
+    /// Requests creating a secondary logical output via `ShellManager.AddLogicalOutput` (`v2`).
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "mirrors ShellManager.AddLogicalOutput wire arguments directly"
+    )]
+    pub fn add_logical_output(
+        &mut self,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+        transform: OutputTransform,
+        scale_num: u32,
+        scale_den: u32,
+        deadline: Option<MonoTime>,
+    ) -> Result<u32, ShellError> {
+        if self.manager_version < 2 {
+            return Err(ShellError::ExtensionUnavailable);
+        }
+        let output_id = self.session.add_logical_output(
+            self.manager,
+            x,
+            y,
+            width,
+            height,
+            transform,
+            scale_num,
+            scale_den,
+            deadline,
+        )?;
+        Ok(output_id)
+    }
+
+    /// Requests removing a non-primary logical output via `ShellManager.RemoveLogicalOutput` (`v2`).
+    pub fn remove_logical_output(
+        &mut self,
+        output_id: u32,
+        deadline: Option<MonoTime>,
+    ) -> Result<(), ShellError> {
+        if self.manager_version < 2 {
+            return Err(ShellError::ExtensionUnavailable);
+        }
+        self.session
+            .remove_logical_output(self.manager, output_id, deadline)?;
+        Ok(())
+    }
+
+    /// Bound `InterfaceId::Output` global handle, if subscribed on a v2 server.
+    pub const fn output_global(&self) -> Option<ObjectId> {
+        self.output_global
     }
 
     /// Registers a pending launch for `app_id` in [`ShellState`].
@@ -876,8 +976,60 @@ impl<T: ClientTransport> ShellClient<T> {
             let _ = self.toggle_high_contrast(deadline)?;
         } else if cmd_id == CYCLE_FONT_TIER {
             let _ = self.cycle_font_tier(deadline)?;
+        } else if cmd_id == ADD_LOGICAL_OUTPUT || cmd_id == REMOVE_LOGICAL_OUTPUT {
+            return self.execute_output_command(cmd_id, deadline);
         }
         Ok(Ok(target_app))
+    }
+
+    fn execute_output_command(
+        &mut self,
+        cmd_id: CommandId,
+        deadline: Option<MonoTime>,
+    ) -> Result<Result<Option<String>, MenuExecError>, ShellError> {
+        #[cfg(feature = "call-probes")]
+        kosmo_sdk::kosmo_testkit::probe!("kosmo-shell::execute_output_command");
+        if cmd_id == ADD_LOGICAL_OUTPUT {
+            if self.state.output_count() >= MAX_LOGICAL_OUTPUTS {
+                return Ok(Err(MenuExecError::Disabled(ADD_LOGICAL_OUTPUT)));
+            }
+            let (x, y, width, height) = self.state.next_logical_output_geometry();
+            match self.add_logical_output(
+                x,
+                y,
+                width,
+                height,
+                OutputTransform::Normal,
+                1,
+                1,
+                deadline,
+            ) {
+                Ok(_) => Ok(Ok(None)),
+                Err(ShellError::Client(ClientError::CallRejected {
+                    status: ReplyStatus::Error(CallError::QuotaExceeded),
+                    ..
+                })) => Ok(Err(MenuExecError::Disabled(ADD_LOGICAL_OUTPUT))),
+                Err(ShellError::Client(ClientError::CallRejected { .. })) => {
+                    Ok(Err(MenuExecError::NotExecutable))
+                }
+                Err(err) => Err(err),
+            }
+        } else {
+            let Some(target_id) = self.state.highest_removable_output_id() else {
+                return Ok(Err(MenuExecError::Disabled(REMOVE_LOGICAL_OUTPUT)));
+            };
+            match self.remove_logical_output(target_id, deadline) {
+                Ok(()) => Ok(Ok(None)),
+                Err(ShellError::Client(ClientError::CallRejected {
+                    status: ReplyStatus::Error(CallError::QuotaExceeded),
+                    ..
+                })) => Ok(Err(MenuExecError::Disabled(REMOVE_LOGICAL_OUTPUT))),
+                Err(ShellError::Client(ClientError::CallRejected { .. })) => {
+                    Ok(Err(MenuExecError::NotExecutable))
+                }
+                Err(err) => Err(err),
+            }
+        }
     }
 
     /// Opens the shell's interactive context menu on a `ShellSurface` v2

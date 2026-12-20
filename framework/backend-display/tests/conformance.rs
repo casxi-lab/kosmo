@@ -1,6 +1,6 @@
 //! The conformance suite of the platform interface on [`DisplayBackend`]
 //! paired with an in-process protocol peer over [`ChannelTransport`]: each
-//! supported requirement (base 1..=16 plus 17, 18, 21, 22, 23, 24 and 26) holds,
+//! supported requirement (base 1..=16 plus 17, 18, and 21..=26) holds,
 //! and each defective wrapper fails its target requirement alone.
 
 #![cfg(feature = "test-hooks")]
@@ -23,9 +23,10 @@ const DISPLAY_SUPPORT: BackendSupport = BackendSupport {
 /// (`1..=16`) plus frame pacing (`17`), presentation feedback (`18`),
 /// auxiliary surface roles (`21`), `SurfaceClosed` delivery/cleanup (`22`),
 /// multi-surface stamp preservation (`23`), `SurfaceLost` rebuild/epoch
-/// preservation (`24`), and extended fault ports (`26`).
+/// preservation (`24`), dynamic capability updates (`25`), and extended
+/// fault ports (`26`).
 const DISPLAY_REQUIREMENTS: &[usize] = &[
-    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 21, 22, 23, 24, 26,
+    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 21, 22, 23, 24, 25, 26,
 ];
 
 macro_rules! holds {
@@ -101,6 +102,7 @@ holds! {
     requirement_22_surface_closed_delivers_and_drops_backend_queued_on_destroy = 22,
     requirement_23_multi_surface_stamp_preservation = 23,
     requirement_24_surface_lost_rebuild_and_epoch_preservation = 24,
+    requirement_25_caps_changed_updates_caps_and_surface_validation = 25,
     requirement_26_extended_fault_ports_fail_once_and_recover = 26,
 }
 
@@ -127,5 +129,6 @@ fails_alone! {
     defect_22_drops_surface_closed = 22,
     defect_23_rewrites_multi_surface_stamp = 23,
     defect_24_drops_surface_lost_or_rewrites_epoch = 24,
+    defect_25_caps_changed_does_not_update_caps = 25,
     defect_26_ignores_new_fault_ports = 26,
 }

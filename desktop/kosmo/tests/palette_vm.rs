@@ -25,10 +25,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use kosmo_sdk::kosmo_client::HostClientTransport;
+use kosmo_sdk::kosmo_client::{
+    DamageRectList, HostClientTransport, ObjectId, RawDamageRect, ShellLayer, ShellSurfaceRole,
+};
 use kosmo_sdk::kosmo_platform::accesskit::Role;
-use kosmo_sdk::kosmo_platform::{PixelSize, PlatformError, SurfaceId, SurfacePort};
-use kosmo_sdk::kosmo_types::DamageRect;
+use kosmo_sdk::kosmo_platform::{Capabilities, PixelSize, PlatformError, SurfaceId, SurfacePort};
+use kosmo_sdk::kosmo_types::{BufferDesc, DamageRect, PixelFormat};
 use kosmo_sdk::kosmo_ui::{ContrastMode, FontTier, KeyMapProfile, MENU_NEXT, MENU_OPEN_SUBMENU};
 use kosmo_shell::{ShellClient, ShellDialogStep, ShellPaletteStep};
 
@@ -40,13 +42,17 @@ use shell_support::{
 
 const HID_KEY_A: u16 = 0x0004;
 const HID_KEY_B: u16 = 0x0005;
+const HID_KEY_D: u16 = 0x0007;
+const HID_KEY_E: u16 = 0x0008;
 const HID_KEY_F: u16 = 0x0009;
 const HID_KEY_G: u16 = 0x000A;
 const HID_KEY_H: u16 = 0x000B;
 const HID_KEY_I: u16 = 0x000C;
+const HID_KEY_M: u16 = 0x0010;
 const HID_KEY_N: u16 = 0x0011;
 const HID_KEY_O: u16 = 0x0012;
 const HID_KEY_P: u16 = 0x0013;
+const HID_KEY_R: u16 = 0x0015;
 const HID_KEY_T: u16 = 0x0017;
 const HID_KEY_U: u16 = 0x0018;
 
@@ -81,12 +87,16 @@ fn parse_chord(spec: &str) -> (Option<u16>, u16) {
         "esc" => (None, HID_KEY_ESC),
         "a" => (None, HID_KEY_A),
         "b" => (None, HID_KEY_B),
+        "d" => (None, HID_KEY_D),
+        "e" => (None, HID_KEY_E),
         "f" => (None, HID_KEY_F),
         "g" => (None, HID_KEY_G),
         "h" => (None, HID_KEY_H),
         "i" => (None, HID_KEY_I),
+        "m" => (None, HID_KEY_M),
         "n" => (None, HID_KEY_N),
         "o" => (None, HID_KEY_O),
+        "r" => (None, HID_KEY_R),
         "t" => (None, HID_KEY_T),
         "u" => (None, HID_KEY_U),
         other => panic!("unsupported key chord {other:?}"),
@@ -219,6 +229,11 @@ struct CheckpointData {
     calc_palette_matches: Vec<String>,
     calc_palette_selected: Option<(usize, String)>,
     shell_status_bar_height: u32,
+    shell_palette_selected_disabled: bool,
+    shell_output_ids: Vec<u32>,
+    calc_caps_changed: u64,
+    calc_known_outputs: usize,
+    extra_outputs: BTreeMap<u32, (ServerPixels, Option<ServerPixels>)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -249,6 +264,8 @@ fn execute_script(script: &str) -> ScriptRun {
     let mut time_ns: u64 = 1_000_000;
     let mut popup_rejection: Option<PlatformError> = None;
     let mut raw_modal_surface: Option<(String, SurfaceId)> = None;
+    let mut track_outputs = false;
+    let mut secondary_shell_surfaces: Vec<(ObjectId, ObjectId, ObjectId)> = Vec::new();
     let mut record_text = String::new();
     let mut pixels_text = String::new();
     let mut checkpoints = BTreeMap::new();
@@ -339,6 +356,59 @@ fn execute_script(script: &str) -> ScriptRun {
                     .expect("shell open_command_palette");
                 drive_all(s, &mut shell, &mut calcs);
             }
+            "calc_subscribe_outputs" => {
+                let name = tokens[1];
+                let s = srv.as_ref().expect("server spawned");
+                let calc = calcs.get_mut(name).expect("calc exists");
+                calc.subscribe_output_updates()
+                    .expect("calc subscribe_output_updates");
+                track_outputs = true;
+                drive_all(s, &mut shell, &mut calcs);
+            }
+            "shell_place_secondary_on_output" => {
+                let out_id = tokens[1].parse::<u32>().expect("output id u32");
+                let s = srv.as_ref().expect("server spawned");
+                let sh = shell.as_mut().expect("shell connected");
+                let bar_y = sh.bar_y();
+                let mgr = sh.manager();
+                let sec_w = 160_u32;
+                let sec_h = 24_u32;
+                let desc = BufferDesc::new(sec_w, sec_h, sec_w * 4, PixelFormat::Rgba8Premul)
+                    .expect("secondary buffer desc");
+                let (surf, ss, buf) = {
+                    let sess = sh.session_mut();
+                    let surf = sess.create_surface(None).expect("secondary surface");
+                    let ss = sess
+                        .create_shell_surface(mgr, surf, ShellSurfaceRole::StatusBar, None)
+                        .expect("secondary shell surface");
+                    let buf = sess.create_buffer(desc, None).expect("secondary buffer");
+                    let px = sess
+                        .buffer_pixels_mut(buf)
+                        .expect("secondary buffer pixels");
+                    for chunk in px.as_chunks_mut::<4>().0 {
+                        *chunk = [40, 210, 210, 255];
+                    }
+                    sess.set_shell_surface_placement_v2(
+                        ss,
+                        ShellLayer::Shell,
+                        0,
+                        bar_y,
+                        sec_w,
+                        sec_h,
+                        out_id,
+                        None,
+                    )
+                    .expect("place secondary shell surface on target output");
+                    let mut dmg = DamageRectList::new();
+                    dmg.push(RawDamageRect::new(0, 0, sec_w, sec_h)).unwrap();
+                    let _ = sess
+                        .commit(surf, buf, dmg)
+                        .expect("commit secondary surface");
+                    (surf, ss, buf)
+                };
+                secondary_shell_surfaces.push((ss, surf, buf));
+                drive_all(s, &mut shell, &mut calcs);
+            }
             "calc_socket_create_popup_expect_rejected" => {
                 let name = tokens[1];
                 let s = srv.as_ref().expect("server spawned");
@@ -390,6 +460,25 @@ fn execute_script(script: &str) -> ScriptRun {
                         let _ = writeln!(&mut record_text, "shell {rline}");
                     }
                     let _ = writeln!(&mut record_text, "shell {}", shell_overlay_summary(sh));
+                    if track_outputs {
+                        let out_desc: Vec<String> = sh
+                            .state()
+                            .outputs()
+                            .values()
+                            .map(|o| {
+                                format!(
+                                    "{}:({},{},{}x{})",
+                                    o.output_id, o.x, o.y, o.logical_width, o.logical_height
+                                )
+                            })
+                            .collect();
+                        let _ = writeln!(
+                            &mut record_text,
+                            "shell outputs {} [{}]",
+                            sh.state().output_count(),
+                            out_desc.join(" ")
+                        );
+                    }
                 }
 
                 let mut calc_main_overflow = None;
@@ -401,6 +490,8 @@ fn execute_script(script: &str) -> ScriptRun {
                 let mut calc_modal_focus_gen = None;
                 let mut calc_palette_matches = Vec::new();
                 let mut calc_palette_selected = None;
+                let mut calc_caps_changed = 0_u64;
+                let mut calc_known_outputs = 0_usize;
 
                 for (name, calc) in &calcs {
                     let _ = writeln!(
@@ -411,6 +502,19 @@ fn execute_script(script: &str) -> ScriptRun {
                         calc.result_record(),
                         calc_summary(calc),
                     );
+                    if track_outputs {
+                        let cap_out = calc.backend.caps().output();
+                        let _ = writeln!(
+                            &mut record_text,
+                            "calc {name} caps_changed={} known_outputs={} caps={}x{}",
+                            calc.backend.caps_changed_delivered(),
+                            calc.backend.known_output_count(),
+                            cap_out.width(),
+                            cap_out.height(),
+                        );
+                        calc_caps_changed = calc.backend.caps_changed_delivered();
+                        calc_known_outputs = calc.backend.known_output_count();
+                    }
                     if let Some(detail) = calc.layout_overflow_detail(calc.surface) {
                         calc_main_overflow = Some(detail);
                     }
@@ -488,6 +592,16 @@ fn execute_script(script: &str) -> ScriptRun {
                 let shell_focus_gen = shell.as_ref().map_or(0, |sh| sh.state().focus_gen());
                 let shell_status_bar_height =
                     shell.as_ref().map_or(0, |sh| sh.state().surface_height());
+                let shell_palette_selected_disabled = shell
+                    .as_ref()
+                    .and_then(|sh| sh.open_palette())
+                    .and_then(|p| p.selected_state())
+                    .is_some_and(|st| !st.enabled);
+                let shell_output_ids: Vec<u32> = shell
+                    .as_ref()
+                    .map(|sh| sh.state().outputs().keys().copied().collect())
+                    .unwrap_or_default();
+                let mut extra_outputs = BTreeMap::new();
 
                 let _ = writeln!(
                     &mut pixels_text,
@@ -506,6 +620,51 @@ fn execute_script(script: &str) -> ScriptRun {
                         st.stride,
                         st.hex()
                     );
+                }
+                if track_outputs {
+                    for &out_id in &shell_output_ids {
+                        if out_id == 0 {
+                            continue;
+                        }
+                        let out_frame = s
+                            .lock()
+                            .unwrap()
+                            .read_back(0, out_id)
+                            .unwrap_or_else(|| panic!("server read_back for output {out_id}"));
+                        let out_strip = if trusted_bar_h > 0 {
+                            Some(
+                                s.lock()
+                                    .unwrap()
+                                    .read_back_strip(0, out_id, trusted_bar_h)
+                                    .unwrap_or_else(|| {
+                                        panic!("server read_back_strip for output {out_id}")
+                                    }),
+                            )
+                        } else {
+                            None
+                        };
+                        let _ = writeln!(
+                            &mut pixels_text,
+                            "checkpoint {label} output={out_id} frame {}x{} stride={} {} sha256={}",
+                            out_frame.width,
+                            out_frame.height,
+                            out_frame.stride,
+                            out_frame.format_label(),
+                            out_frame.digest_hex()
+                        );
+                        if let Some(ost) = out_strip {
+                            let _ = writeln!(
+                                &mut pixels_text,
+                                "checkpoint {label} output={out_id} strip {}x{} stride={} {} sha256={}",
+                                ost.width,
+                                ost.height,
+                                ost.stride,
+                                ost.format_label(),
+                                ost.digest_hex()
+                            );
+                        }
+                        extra_outputs.insert(out_id, (out_frame, out_strip));
+                    }
                 }
 
                 checkpoints.insert(
@@ -532,6 +691,11 @@ fn execute_script(script: &str) -> ScriptRun {
                         calc_palette_matches,
                         calc_palette_selected,
                         shell_status_bar_height,
+                        shell_palette_selected_disabled,
+                        shell_output_ids,
+                        calc_caps_changed,
+                        calc_known_outputs,
+                        extra_outputs,
                     },
                 );
             }
@@ -564,6 +728,13 @@ fn execute_script(script: &str) -> ScriptRun {
         let _ = dlg_surface;
     }
     if let Some(mut sh) = shell.take() {
+        for (ss, surf, buf) in secondary_shell_surfaces {
+            let _ = sh.session_mut().destroy_shell_surface(ss);
+            let _ = sh.session_mut().destroy_surface(surf);
+            if !sh.session().is_buffer_busy(buf) {
+                let _ = sh.session_mut().destroy_buffer(buf);
+            }
+        }
         sh.close_command_palette();
         sh.close_context_menu();
         sh.close_system_dialog();
@@ -598,13 +769,15 @@ fn verify_fixture(stem: &str, run1: &ScriptRun) {
     }
 }
 
-const ALL_SCRIPTS: [&str; 6] = [
+const ALL_SCRIPTS: [&str; 8] = [
     "calc-palette-query-exec",
     "calc-palette-high-contrast",
     "calc-palette-font-tier",
     "shell-palette-server-focus",
     "shell-palette-appearance",
     "shell-overlay-focus-isolation",
+    "shell-palette-add-remove-output",
+    "shell-palette-output-limit-and-migration",
 ];
 
 #[test]
@@ -1267,4 +1440,126 @@ fn shell_overlay_focus_isolation_rejects_app_popup_and_restores_pending_task_mod
     assert!(run1.record_text.contains("dialog_outcome=confirmed"));
     assert!(run1.record_text.contains("input \u{25a1} cursor 0"));
     verify_fixture("shell-overlay-focus-isolation", &run1);
+}
+
+#[test]
+fn shell_palette_add_remove_output_delivers_caps_changed_and_preserves_strips() {
+    let script =
+        fs::read_to_string(script_dir().join("shell-palette-add-remove-output.script")).unwrap();
+    let run1 = execute_script(&script);
+    let run2 = execute_script(&script);
+    assert_eq!(run1, run2, "two independent runs must be byte-identical");
+
+    let cp0 = &run1.checkpoints["baseline_single_output"];
+    let cp1 = &run1.checkpoints["after_add_output_1"];
+    let cp2 = &run1.checkpoints["after_remove_output_1"];
+
+    assert_eq!(cp0.shell_output_ids, vec![0]);
+    assert_eq!(cp0.calc_known_outputs, 1);
+    assert_eq!(cp0.calc_caps_changed, 0);
+
+    assert_eq!(cp1.shell_output_ids, vec![0, 1]);
+    assert_eq!(cp1.calc_known_outputs, 2);
+    assert_eq!(cp1.calc_caps_changed, 1);
+    let (out1_frame, out1_strip) = &cp1.extra_outputs[&1];
+    assert_eq!((out1_frame.width, out1_frame.height), (480, 200));
+    let out1_strip = out1_strip.expect("output 1 must have a trusted strip");
+    assert_eq!((out1_strip.width, out1_strip.height), (480, 24));
+    assert_eq!(
+        cp1.strip, cp0.strip,
+        "output 0 trusted strip must stay byte-identical after adding output 1"
+    );
+    assert!(!cp1.shell_status_overflow && !cp1.shell_palette_overflow);
+
+    assert_eq!(cp2.shell_output_ids, vec![0]);
+    assert_eq!(cp2.calc_known_outputs, 1);
+    assert_eq!(cp2.calc_caps_changed, 2);
+    assert!(cp2.calc_main_has_focus);
+    assert_eq!(cp2.strip, cp0.strip);
+    assert!(run1.record_text.contains("input 1+2+3 cursor 5"));
+    assert!(
+        run1.record_text
+            .contains("palette_step=executed(shell.AddLogicalOutput)")
+    );
+    assert!(
+        run1.record_text
+            .contains("palette_step=executed(shell.RemoveLogicalOutput)")
+    );
+    verify_fixture("shell-palette-add-remove-output", &run1);
+}
+
+#[test]
+fn shell_palette_output_limit_and_secondary_surface_migration_are_deterministic() {
+    let script =
+        fs::read_to_string(script_dir().join("shell-palette-output-limit-and-migration.script"))
+            .unwrap();
+    let run1 = execute_script(&script);
+    let run2 = execute_script(&script);
+    assert_eq!(run1, run2, "two independent runs must be byte-identical");
+
+    let cp_cap = &run1.checkpoints["at_max_outputs_4"];
+    let cp_disabled = &run1.checkpoints["add_disabled_at_cap"];
+    let cp_sec = &run1.checkpoints["secondary_surface_on_out3"];
+    let cp_mig = &run1.checkpoints["after_remove_out3_migrated"];
+    let cp_mono = &run1.checkpoints["after_monotonic_add_out4"];
+
+    assert_eq!(cp_cap.shell_output_ids, vec![0, 1, 2, 3]);
+    assert_eq!(cp_cap.calc_known_outputs, 4);
+    assert_eq!(cp_cap.calc_caps_changed, 3);
+    let ref_virtual_strip = cp_cap.extra_outputs[&1].1.expect("output 1 trusted strip");
+    assert_eq!(
+        (ref_virtual_strip.width, ref_virtual_strip.height),
+        (480, 24)
+    );
+    for out_id in [1_u32, 2, 3] {
+        let (_, st) = &cp_cap.extra_outputs[&out_id];
+        assert_eq!(
+            *st,
+            Some(ref_virtual_strip),
+            "output {out_id} trusted strip must match virtual reference strip at MAX_OUTPUTS=4"
+        );
+    }
+
+    // At cap=4, Add Logical Output stays disabled and refuses execution without mutating outputs.
+    assert_eq!(cp_disabled.shell_output_ids, vec![0, 1, 2, 3]);
+    assert_eq!(cp_disabled.calc_caps_changed, 3);
+    assert!(
+        cp_disabled.shell_palette_selected_disabled,
+        "Add Logical Output must be disabled in palette at MAX_OUTPUTS=4"
+    );
+    assert!(!cp_disabled.shell_palette_overflow && !cp_disabled.shell_status_overflow);
+    assert!(
+        run1.record_text.contains(
+            "shell_palette=open query=\"add\" server_focused=true keys=8 selected=Add Logical Output"
+        ),
+        "disabled Add Logical Output must keep palette open after Enter without executing"
+    );
+
+    // Secondary shell surface rendered onto output 3 without disturbing its trusted strip.
+    assert_ne!(
+        cp_sec.extra_outputs[&3].0.sha256, cp_cap.extra_outputs[&3].0.sha256,
+        "secondary shell surface must render visibly onto output 3"
+    );
+    assert_eq!(cp_sec.extra_outputs[&3].1, Some(ref_virtual_strip));
+
+    // Removing output 3 migrates secondary shell surface onto output 0 while preserving output 0's trusted strip.
+    assert_eq!(cp_mig.shell_output_ids, vec![0, 1, 2]);
+    assert_eq!(cp_mig.calc_known_outputs, 3);
+    assert_eq!(cp_mig.calc_caps_changed, 4);
+    assert_eq!(
+        cp_mig.strip, cp_cap.strip,
+        "output 0 trusted strip unchanged after migration (safe-area rect.y >= 24 clamping is verified in server migration & property tests)"
+    );
+    assert_ne!(
+        cp_mig.frame.sha256, cp_sec.frame.sha256,
+        "migrated secondary shell surface must composite visibly onto output 0"
+    );
+
+    // Re-adding assigns strictly monotonic output_id=4 (never reusing 3) with intact trusted strip.
+    assert_eq!(cp_mono.shell_output_ids, vec![0, 1, 2, 4]);
+    assert_eq!(cp_mono.calc_known_outputs, 4);
+    assert_eq!(cp_mono.calc_caps_changed, 5);
+    assert_eq!(cp_mono.extra_outputs[&4].1, Some(ref_virtual_strip));
+    assert!(!cp_mono.shell_status_overflow && !cp_mono.shell_palette_overflow);
+    verify_fixture("shell-palette-output-limit-and-migration", &run1);
 }

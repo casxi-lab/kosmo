@@ -1,0 +1,50 @@
+checkpoint at_max_outputs_4
+shell surface 480x24
+shell active view=2 session=2 focus_gen=10
+shell status kosmo | calc-1 [running] view=2 gen=10
+shell apps 1
+shell app calc-1 state=running view=2 session=2
+shell appearance=Standard/Standard shell_palette=closed palette_step=executed(shell.AddLogicalOutput) shell_dialog=closed
+shell outputs 4 [0:(0,0,480x200) 1:(480,0,480x200) 2:(960,0,480x200) 3:(1440,0,480x200)]
+calc calc-1 operation eval | input 1+2 cursor 3 | result - | appearance=Standard/Standard palette=closed dialog=closed
+calc calc-1 caps_changed=3 known_outputs=4 caps=480x200
+checkpoint add_disabled_at_cap
+shell surface 480x24
+shell active view=2 session=2 focus_gen=11
+shell status kosmo | calc-1 [running] view=2 gen=11
+shell apps 1
+shell app calc-1 state=running view=2 session=2
+shell appearance=Standard/Standard shell_palette=open query="add" server_focused=true keys=8 selected=Add Logical Output palette_step=updated shell_dialog=closed overlay_rect=40,24,360x160
+shell outputs 4 [0:(0,0,480x200) 1:(480,0,480x200) 2:(960,0,480x200) 3:(1440,0,480x200)]
+calc calc-1 operation eval | input 1+2 cursor 3 | result - | appearance=Standard/Standard palette=closed dialog=closed
+calc calc-1 caps_changed=3 known_outputs=4 caps=480x200
+checkpoint secondary_surface_on_out3
+shell surface 480x24
+shell active view=2 session=2 focus_gen=13
+shell status kosmo | calc-1 [running] view=2 gen=13
+shell apps 1
+shell app calc-1 state=running view=2 session=2
+shell appearance=Standard/Standard shell_palette=closed palette_step=closed shell_dialog=closed
+shell outputs 4 [0:(0,0,480x200) 1:(480,0,480x200) 2:(960,0,480x200) 3:(1440,0,480x200)]
+calc calc-1 operation eval | input 1+2 cursor 3 | result - | appearance=Standard/Standard palette=closed dialog=closed
+calc calc-1 caps_changed=3 known_outputs=4 caps=480x200
+checkpoint after_remove_out3_migrated
+shell surface 480x24
+shell active view=2 session=2 focus_gen=16
+shell status kosmo | calc-1 [running] view=2 gen=16
+shell apps 1
+shell app calc-1 state=running view=2 session=2
+shell appearance=Standard/Standard shell_palette=closed palette_step=executed(shell.RemoveLogicalOutput) shell_dialog=closed
+shell outputs 3 [0:(0,0,480x200) 1:(480,0,480x200) 2:(960,0,480x200)]
+calc calc-1 operation eval | input 1+2 cursor 3 | result - | appearance=Standard/Standard palette=closed dialog=closed
+calc calc-1 caps_changed=4 known_outputs=3 caps=480x200
+checkpoint after_monotonic_add_out4
+shell surface 480x24
+shell active view=2 session=2 focus_gen=19
+shell status kosmo | calc-1 [running] view=2 gen=19
+shell apps 1
+shell app calc-1 state=running view=2 session=2
+shell appearance=Standard/Standard shell_palette=closed palette_step=executed(shell.AddLogicalOutput) shell_dialog=closed
+shell outputs 4 [0:(0,0,480x200) 1:(480,0,480x200) 2:(960,0,480x200) 4:(1440,0,480x200)]
+calc calc-1 operation eval | input 1+2 cursor 3 | result - | appearance=Standard/Standard palette=closed dialog=closed
+calc calc-1 caps_changed=5 known_outputs=4 caps=480x200

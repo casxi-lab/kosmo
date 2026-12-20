@@ -1,0 +1,43 @@
+# Shell CommandPalette adds outputs up to MAX_OUTPUTS=4, disables Add Logical Output at cap without mutation, migrates a secondary shell surface from removed output 3 onto output 0 strictly below trusted_bar=24, and assigns monotonic output_id=4 on re-add.
+output 480x200 xrgb8888 trusted_bar=24
+connect_shell bar_y=24
+launch_calc calc-1
+calc_subscribe_outputs calc-1
+type calc-1 1+2
+shell_open_palette 40 0 360x160
+key a
+key d
+key d
+key enter
+shell_open_palette 40 0 360x160
+key a
+key d
+key d
+key enter
+shell_open_palette 40 0 360x160
+key a
+key d
+key d
+key enter
+checkpoint at_max_outputs_4
+shell_open_palette 40 0 360x160
+key a
+key d
+key d
+key enter
+checkpoint add_disabled_at_cap
+key esc
+shell_place_secondary_on_output 3
+checkpoint secondary_surface_on_out3
+shell_open_palette 40 0 360x160
+key r
+key e
+key m
+key enter
+checkpoint after_remove_out3_migrated
+shell_open_palette 40 0 360x160
+key a
+key d
+key d
+key enter
+checkpoint after_monotonic_add_out4
