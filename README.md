@@ -237,7 +237,8 @@ by both the headless backend and the display server backend via
 [event scripts](docs/features/framework/platform-interface.md#event-scripts),
 pixel digests, accessibility queries and call probes, and the facade
 `kosmo-sdk`, which re-exports these libraries (re-exporting `kosmo-testkit`
-only with `call-probes` for tests) together with `kosmo-types` for `desktop/`.
+only with `call-probes` for tests) together with the shared types
+`kosmo-types`, and through which the `desktop/` workspace uses them.
 The `desktop/` workspace has `kosmo-shell`, the
 [graphical shell](docs/features/desktop/shell.md) over the privileged display
 protocol shell extension v1/v2 (status bar, application lifecycle

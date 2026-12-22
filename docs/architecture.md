@@ -1527,19 +1527,19 @@ it; their constructors and inherent methods are only for whoever builds them.
 - `kosmo-platform` and both backends read no files and are core libraries; they
   have `#![forbid(unsafe_code)]` and are not pure core. `kosmo-testkit` reads
   script files and is a boundary crate for files.
-- `kosmo-backend-headless` implements all ten traits and passes all 26
-  conformance requirements (`1..=26`), while `kosmo-backend-display` passes 21
-  requirements (`1..=18`, `23`, `24` and `26`, including `FrameCredit` pacing
-  and `PresentationFeedback`) and 21 single-defect wrappers
-  (`defect_01`–`18`, `23`, `24`, `26`) via `check_with_support` and
-  `run_subset_with_support` under `DISPLAY_SUPPORT` (`overlay_role: false`,
-  `request_frame: true`, `clipboard: false`), returning
-  `PlatformError::Unsupported` without mutating state for remaining extensions
-  whose server protocol bridge is not yet attached and tracking each
-  placeholder until the corresponding vertical slice replaces it and the list
-  reaches zero entries. Text input, lifecycle and memory pressure stay out of
-  the 0.1 and 0.2 platform interface; adding a trait, a method or an event kind
-  is a design change.
+- `kosmo-backend-headless` and `kosmo-backend-display` both implement all ten
+  traits and pass all 26 conformance requirements (`1..=26`) and all 26
+  single-defect wrappers (`defect_01`–`26`) via `check_with_support` and
+  `run_subset_with_support` — `kosmo-backend-display` under `DISPLAY_SUPPORT`
+  (`overlay_role: true`, `request_frame: true`, `clipboard: true`) with zero
+  remaining tracked `Unsupported` placeholders. Only on `Session` v1 peers
+  that do not advertise v2 globals do `request_frame`,
+  `subscribe_output_updates`, and `ClipboardPort` return
+  `PlatformError::Unsupported` without mutating state (see
+  [protocol v1 compatibility fallbacks](features/framework/display-backend.md#protocol-v1-compatibility-fallbacks)).
+  Text input, lifecycle and memory pressure stay out of the 0.1 and 0.2
+  platform interface; adding a trait, a method or an event kind is a design
+  change.
 
 ### Headless backend and scripts
 
@@ -1638,17 +1638,18 @@ Scripts hold input only:
 - It may depend on the provisional protocol crate and on `kosmo-client`, never
   on the server crates of `display/`.
 - `DisplayBackend` implements all ten traits of `kosmo-platform`, wiring
-  `FrameCredit` pacing, `PresentationFeedback`, and automatic session
+  `FrameCredit` pacing, `PresentationFeedback`, `ClipboardPort` over
+  `InterfaceId::Clipboard`, `Popup`/`Dialog`/shell-role `Overlay` surfaces,
+  `subscribe_output_updates()` delivering `CapsChanged`, and automatic session
   reconnection (`DisplayBackend::reconnect()`, `from_transport_with_reconnect`,
   bounded `<= 400 ms` real-clock backoff in `connect()`, `SurfaceLost` emission
   and 0-wire-frame `destroy_surface` cleanup, with the connector closure kept
-  outside the six-method `ClientTransport` trait). Remaining extensions whose
-  server protocol bridges are not yet attached (`Clipboard`,
-  `Popup`/`Dialog`/`Overlay` roles, and dynamic `Output` updates) return
-  `PlatformError::Unsupported` without mutating state until their vertical
-  slices land. The shell extension's events do not pass through this backend:
-  `kosmo-client` hands them to a dedicated shell event queue, as [shell
-  extension](#shell-extension) describes.
+  outside the six-method `ClientTransport` trait). Only on `Session` v1 peers
+  that do not advertise v2 globals do those v2 extensions return
+  `PlatformError::Unsupported` without mutating state. The shell extension's
+  events do not pass through this backend: `kosmo-client` hands them to a
+  dedicated shell event queue, as [shell extension](#shell-extension)
+  describes.
 
 ### Accessibility
 
@@ -2185,8 +2186,9 @@ choose the features of skrifa. `cargo tree -e features --all-features
 The display stack is kosmo's display protocol, its display server and the ports
 through which the server reaches devices, clients and krepi's supervisor. Its
 crates are in `display/`: the protocol `kosmo-proto` and the shared types
-`kosmo-types` in layer D0; the pure cores `kosmo-scene`, `kosmo-focus` and
-`kosmo-surface` in layer D1; the compositor `kosmo-compositor` and the window
+`kosmo-types` in layer D0; the pure cores `kosmo-scene`, `kosmo-focus`,
+`kosmo-surface`, `kosmo-clipboard`, `kosmo-indicator` and `kosmo-capture` in
+layer D1; the compositor `kosmo-compositor` and the window
 policy module `kosmo-wm` in layer D2; the server `kosmo-server` with its
 headless backend `kosmo-server-headless` and its nested backend
 `kosmo-server-host` in layer D3; and the protocol's conformance tests
@@ -2565,9 +2567,9 @@ only from calls, and a client always learns them synchronously.
 | --- | --- | --- | --- |
 | 1 | `VersionMismatch` | A | `Hello` has another major version; `detail` is the server's major version, and the connection ends |
 | 2 | `Unsupported` | A | `Bind` names an interface that the server does not support, reserved and unassigned numbers included; a requested `version` is above the one that `Welcome` lists; a creating call needs an interface that `Welcome` does not list |
-| 3 | `PermissionDenied` | A | The server supports the interface but the session's roles do not allow it, as for the shell extension, which is then not listed in its `Welcome`; `CreateAppView` without the application role; a request of the shell extension that would break the core's placement constraints |
+| 3 | `PermissionDenied` | A | The server supports the interface but the session's roles do not allow it, as for the shell extension, which is then not listed in its `Welcome`; `CreateAppView`/`CreateDialog` without the application role; a request of the shell extension that would break the core's placement constraints |
 | 4 | `QuotaExceeded` | A | A session quota or capacity limit would be exceeded; `detail` is the kind of quota or limit (1 surfaces, 2 views, 3 buffers, 4 buffer bytes, 13 `Clipboard` provider byte quota or global pending-read cap, 14 `Output` `MAX_OUTPUTS = 4`) |
-| 5 | `InvalidArgument` | A | Well formed but invalid: a buffer description that fails its checks, a format not in `formats`, a memory object that is too small or not exactly one, a memory object that does not meet the transport's requirements, or a rejected clipboard snapshot/type/version argument (`detail = 13` for `Clipboard`) |
+| 5 | `InvalidArgument` | A | Well formed but invalid: a buffer description that fails its checks, a format not in `formats`, a memory object that is too small or not exactly one, a memory object that does not meet the transport's requirements, a zero-area popup or placement rect, `CreateDialog` with `version < 2`, an unbindable interface, or a rejected clipboard snapshot/type/version argument (`detail = 13` for `Clipboard`) |
 | 6 | `OutOfMemory` | A | The server could not allocate its own state for the call (including clipboard snapshot version exhaustion with `detail = 13`) |
 | 64 | `Truncated` | B | The frame is shorter than its header or than its stated length; the arguments of the target's version run past the end of the frame, a segment's content included |
 | 65 | `TooLong` | B | The frame is longer than the session's frame limit (`MAX_FRAME` on `Session` v1, `MAX_FRAME_V2` on `Session` v2+); bytes remain after the arguments; a segment's count is above its bound |
@@ -2896,11 +2898,11 @@ shell-extension rows (status "shell extension v0 (provisional)") are:
 | --- | --- | --- | --- | --- |
 | Session | 1 | `wl_display` and `wl_registry`, with security-context | Identity comes from the authenticated endpoint, which core Wayland lacks; only protocol violations close a session, while every Wayland protocol error ends the connection; the protocol has a major version, and objects take their versions when they are bound or created, as in Wayland | Low |
 | Buffer | 2 | `wl_buffer`, through `wl_shm` or dma-buf | Exactly one `Released` for each commit, while a Wayland compositor may read the pixels at any time after a commit until it releases the buffer; formats map to DRM fourcc codes | Medium |
-| Surface | 3 | `wl_surface` | Content and damage come in one `Commit` with a sequence number, where Wayland has separate attach, damage and commit requests | Low |
-| AppView | 4 | `xdg_toplevel` | Position and size come only from the window policy; no configuration acknowledgement in the first release | Low |
+| Surface | 3 | `wl_surface` | Content and damage arrive in one `Commit` with a sequence number (plus optional `trace` in v2, `RequestFrame`, and `RequestFeedback`), whereas Wayland uses separate attach, damage, and commit requests | Low |
+| AppView | 4 | `xdg_toplevel` | Position and size come only from the window policy; v1 has no configure acknowledgement, while v2 adds dialogs (`CreateDialog`), `Configure` `serial`, and `AckConfigure` | Low |
 | Seat | 5 | `wl_seat` | One logical seat per session; `Seat` v1 reports no capabilities while `Seat` v2 adds `Capabilities` (setting only the `KEYBOARD` bit in 0.2; live server/client runtime planned) | Medium |
-| Keyboard | 6 | `wl_keyboard` | The server delivers the physical usage and the key meaning and sends no key map, and it produces repeats itself; a compatibility service generates XKB key maps for Linux programs | Medium |
-| ShellManager | 0x0100 (256) | `zwlr_layer_shell_v1` and `ext-foreign-toplevel-list-v1` | Offered only to the singleton privileged shell session; combines shell-surface creation, view-lifecycle notifications, activation requests, and foreground stop forwarding over reserved event slots without exposing raw peer credentials | Medium |
+| Keyboard | 6 | `wl_keyboard` | The server delivers physical usage and resolved key meaning without sending a key map and produces repeats itself (`Keyboard` v2 adds `trace` and scroll `NamedKey 10..=13` with v1 degradation); a compatibility service generates XKB key maps for Linux programs | Medium |
+| ShellManager | 0x0100 (256) | `zwlr_layer_shell_v1` and `ext-foreign-toplevel-list-v1` | Offered only to the singleton privileged shell session; combines shell-surface creation, view-lifecycle and dialog notifications, focus/activation requests, logical output control, and foreground stop forwarding over reserved event slots without exposing raw peer credentials | Medium |
 | ShellSurface | 0x0101 (257) | `zwlr_layer_surface_v1` | v1 `SetPlacement` permits `Shell` only, while v2 `SetLayer` and `SetPlacement` v2 permit `Background`, `Shell`, or `Overlay` and reject `Application` and `Trusted` with `PermissionDenied` without closing the session, alongside `SetVisible` and reserved `Configure` events | Low |
 
 Protocol v0 also defines the 11 additional rows (5 reserved interfaces
@@ -3042,10 +3044,12 @@ Roles:
 
 Placement constraints, enforced by the trusted core:
 
-- Application views are only in the application layer. The shell's views are
-  only in the shell layer and are created only through the shell extension. The
-  overlay layer has no views in the first release. The trusted layer holds only
-  the server's own trusted content.
+- Application views (including application dialogs) go only in the application
+  layer. `Popup` views go only in the overlay layer. Shell views are created
+  only through the shell extension: v1 places them only in the shell layer,
+  while `ShellSurface` v2 via `SetLayer`/`SetPlacement` v2 permits the
+  background, shell, or overlay layer. In the first release the overlay layer
+  had no views. The trusted layer holds only the server's own trusted content.
 - Once a reserved screen area is configured, which comes with the trusted
   indicator area, no layer other than the trusted layer intersects it.
 - A decision that breaks a constraint is rejected and counted, and nothing
@@ -3356,9 +3360,10 @@ Private copies:
    `AppView` private copy initializes to opaque black, `Rgba8Premul`
    `(0, 0, 0, 255)`, whereas translucent roles initialize to fully transparent
    `(0, 0, 0, 0)` until their first commit so unpainted transparent margins
-   never appear as black blocks (`kosmo-compositor` provides
-   `PrivateCopies::allocate_transparent` and `allocate_for_kind`, used by
-   `kosmo-server` for `ShellSurface`, `Popup`, `Dialog`, and `Overlay` views).
+   never appear as black blocks (`kosmo-server` calls
+   `PrivateCopies::allocate_transparent` for `Popup`, `Dialog`, and
+   `ShellSurface` v2 (`version >= 2`), while v1 `ShellSurface` keeps opaque
+   black; `PrivateCopies::allocate_for_kind` is used in compositor tests).
    This is no protocol error.
 4. **Quota.** The bytes of a private copy count toward the session's quota of
    buffer bytes from `CreateAppView`, which otherwise fails with `QuotaExceeded`
@@ -4129,10 +4134,15 @@ not respond.
 4. **What krepi's input driver does.** It passes the reserved key's `Press` on
    at once and never holds it back to judge a long press; otherwise rule 1 could
    not react at once.
-5. **Feedback.** The first release has no trusted presentation; the server
-   forwards the stop request's reports to the shell through the shell extension,
-   which shows them. Later the trusted presentation draws immediate feedback at
-   the same step that sends the request.
+5. **Feedback.** The first release had no trusted presentation; the server
+   forwarded stop-request reports to the shell through the shell extension,
+   which showed them. In 0.2, while the shell is healthy, stop-request reports
+   still go to the shell through the shell extension; when the shell becomes
+   unresponsive, tier A [trusted presentation](#trusted-presentation) draws
+   `DegradedStop` inside the reserved area while Priority-0 `StopPort` cancels
+   the foreground application directly. Drawing dedicated immediate stop-key
+   feedback in trusted presentation at the exact step that sends the request on
+   a healthy shell remains planned.
 
 A long press therefore first sends one short-press cancel, which the receiver
 merges with the emergency path.
@@ -4148,7 +4158,7 @@ a host transport.
 1. **One root port.** The headless backend `kosmo-server-headless` and the
    nested backend `kosmo-server-host` each implement the [root
    port](#port-structure) and the display, input, session transport and
-   stop-request ports it gives. `kosmo-server`, `kosmo-compositor` and the three
+   stop-request ports it gives. `kosmo-server`, `kosmo-compositor` and the six
    pure cores are the same code with both backends, which differ only in the
    ports, so nested runs and headless tests never diverge.
 2. **The host's device model.** Both backends simulate a display device service
@@ -4644,7 +4654,7 @@ A component is a unit with its own role, contract and level.
 | Static localization (compiled-in `.msg` catalogs, completeness validation, `qps-ploc` pseudo-localization, 5-key `LocaleData`, math non-localization) | `kosmo-ui` | Framework core | A0 | [Static localization](features/framework/localization.md); unit tests in `framework/ui/src/l10n.rs` and responsive pseudo-localized layout test in `framework/controls/tests/matrix.rs` |
 | Accessibility tree (AccessKit nodes and tree updates) and test queries | `kosmo-ui`, `kosmo-testkit` | Framework core | A0 | [Accessibility](features/framework/accessibility.md); tests in `framework/ui/src/access/` and `framework/ui/src/shell/tests.rs`, the unit test and the example of `find` in `framework/testkit/src/query.rs` and, on the headless backend, `framework/backend-headless/tests/accessibility.rs` |
 | Rendering (renderer interface, display lists, rasterization with vello_cpu, per-pixel reference implementation, wrapper of transcendental functions) | `kosmo-render` | Presentation | A0 | [Rendering](features/framework/rendering.md); tests in `framework/render/src/` and `framework/render/tests/` |
-| Text (shaping and line breaking with parley, glyph outlines and coverage cache, the two bundled fonts and their asset manifest) | `kosmo-text` | Presentation | A0 | [Text](features/framework/text.md); tests in `framework/text/src/` and `framework/text/tests/` |
+| Text (shaping and line breaking with parley, grapheme segmentation with icu_segmenter, glyph outlines and coverage cache, the two bundled fonts and their asset manifest) | `kosmo-text` | Presentation | A0 | [Text](features/framework/text.md); tests in `framework/text/src/` and `framework/text/tests/` |
 | Platform interface (ten traits, with AccessKit re-exported) and conformance suite | `kosmo-platform`, with the suite in `kosmo-testkit` | Platform contract | A1 | [Platform interface](features/framework/platform-interface.md); the 26-requirement suite in `framework/testkit/src/conformance.rs`, its positive and negative cases on both backends in `framework/backend-headless/tests/conformance.rs` and `framework/backend-display/tests/conformance.rs`, and tests in `framework/platform/src/` |
 | Headless backend (no threads, a virtual clock that only the driver advances) | `kosmo-backend-headless` | Backend | A0, passing the platform conformance suite | [The headless backend](features/framework/platform-interface.md#the-headless-backend); the example of the crate documentation in `framework/backend-headless/src/lib.rs` and tests in `framework/backend-headless/tests/` |
 | Test support (script runner with checkpoint records, clock control, call probes, pixel digests) | `kosmo-testkit` | Tool | A0 | [Platform interface](features/framework/platform-interface.md) for the script runner, pixel digests and call probes, and [call probes](../CONTRIBUTING.md#call-probes) for their rules; tests in `framework/testkit/src/`, `framework/testkit/tests/` and, for the runner and call relations, `framework/backend-headless/tests/` |

@@ -227,9 +227,10 @@ graph view.
 ## Open questions
 
 - **Screen and keyboard.** The device comes in two forms, a landscape handheld
-  and a clamshell. The landscape form fixes a five-row, 60 mm, 65-key layout,
-  whereas the screen and keyboard of the clamshell form have not been chosen;
-  product screen and keyboard integration in kosmo remains planned.
+  and a clamshell. The screen and the keyboard switch technology of the
+  landscape handheld have been chosen, but its key count, key pitch and layout
+  are still open, and the screen and keyboard of the clamshell have not been
+  chosen; product screen and keyboard integration in kosmo remains planned.
 - **Display protocol details.** Protocol v0 is provisional until it is frozen
   at the first pre-release of the kosmo version paired with krepi 0.2, and the
   device port details that krepi still decides until krepi fixes its device
