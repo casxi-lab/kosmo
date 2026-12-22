@@ -94,126 +94,161 @@ calculator](docs/features/desktop/calculator.md), which runs both on the
 framework's headless backend (`kosmo calc`) and as the first client of
 kosmo's display server (`kosmo calc --display <path>`), headlessly against
 `kosmo-server-headless` or inside a host preview window through
-`kosmo-server-host`, verified by cross-process end-to-end, disconnect, and
-display-stack call-relation tests. On a host computer, the
-`kosmo` program computes one line at a time in a terminal: the
-[line-mode terminal](docs/features/desktop/line-mode-terminal.md) reads
-expressions and a few commands from standard input and writes exact results,
-such as `2*x` for the derivative of `x^2`, to standard output. Of the features
-above, the parts that it builds on work, as libraries: the editing structure
-of one-line formula input, its conversion into the text that kalyx reads, the
-job layer that runs that text with kalyx, the display model that renders its
-exact results as one line of text, and the Scratchpad's history of
-submissions with the reuse of their inputs and results. The repository holds
-documentation, the kosmo logo, a commit hook, the repository checks, the
-layout table `layout.toml` and three product workspaces. The `display/`
-workspace has `kosmo-types`, the shared types of the framework and the display
-server: fixed-point geometry, logical time, focus generations and epochs,
-keyboard event records, pixel formats, buffer descriptions with the conversion
-of pixels between them, and damage regions; `kosmo-proto`, the provisional v0
-[display protocol](docs/features/display/proto.md) codec, bounded wire format,
-per-object version negotiation, 15-code wire error model and session state
-validator, and `kosmo-proto-conformance`, its 18-requirement conformance suite
-skeleton with loopback self-tests and the Wayland table check. It also has three pure cores of
-the display server: `kosmo-scene`, the
-[view tree](docs/features/display/view-tree.md), which keeps the views of each
-output in five layers, rejects the window policy's decisions that break the
-placement constraints and answers hit tests from the rectangles and the order
-of the views, `kosmo-focus`, the
+`kosmo-server-host`, with local undo and redo, context menus and submenus,
+modal dialogs, a command palette with in-application appearance switching,
+progress indication, keyboard-scrollable history, cross-client clipboard
+mediation, and automatic server-restart reconnection, verified by
+cross-process end-to-end, crash-recovery, disconnect, and call-relation tests.
+On a host computer, the `kosmo` program also computes one line at a time in a
+terminal: the [line-mode terminal](docs/features/desktop/line-mode-terminal.md)
+reads expressions and a few commands from standard input and writes exact
+results, such as `2*x` for the derivative of `x^2`, to standard output. Of the
+features above, the parts that it builds on work, as libraries: the editing
+structure of one-line formula input with local undo/redo, its conversion into
+the text that kalyx reads, the job layer that runs that text with kalyx, the
+display model that renders its exact results as one line of text, and the
+Scratchpad's history of submissions with per-line undo and reuse of inputs and
+results. The repository holds documentation, the kosmo logo, a commit hook,
+the repository checks, the layout table `layout.toml` and three product
+workspaces. The `display/` workspace has `kosmo-types`, the shared types of
+the framework and the display server: fixed-point geometry, logical time,
+focus generations and epochs, keyboard event records, pixel formats (including
+premultiplied alpha `Rgba8Premul`), buffer descriptions with the conversion of
+pixels between them, and damage regions; `kosmo-proto`, the provisional v0
+[display protocol](docs/features/display/proto.md) codec, bounded wire format
+(`MAX_FRAME = 512` bytes on `Session` v1 and `MAX_FRAME_V2 = 8_192` bytes on
+`Session` v2+), per-object version negotiation, 15-code wire error model,
+session state validator, compatible v2 core objects (`Popup`, `Clipboard`,
+`Output`, `FrameCredit`, `PresentationFeedback`), reserved slots (`7..=11` and
+`17`), and privileged shell extension v1/v2, and `kosmo-proto-conformance`,
+its 36-requirement conformance suite (baseline v1, compatible v2 and shell v2,
+and reconnect/epoch rules) with loopback and server tests and the 1-to-1
+19-row Wayland table check. It also has six pure cores of the display server:
+`kosmo-scene`, the [view tree](docs/features/display/view-tree.md), which
+keeps the views of each logical output in five layers, enforces per-output
+reserved areas, popup/overlay bounds, and role-checked shell placement, and
+answers hit tests and occlusion queries; `kosmo-focus`, the
 [focus routing](docs/features/display/focus.md), which keeps the holder of
 focus and the focus generation, delivers key events only to the holder,
-releases the keys it has pressed when focus leaves it, and looks up device
-records in the reserved key table, where a press of the stop key gives a
-decision to stop the jobs of the foreground session, and `kosmo-surface`, the
+releases pressed keys on focus loss, handles generation-checked shell focus
+transfers and popup focus restoration, and looks up device records in the
+reserved key table (including the stop key and verification key);
+`kosmo-surface`, the
 [surface and buffer lifecycle](docs/features/display/surface.md), which tracks
-sessions, surfaces and their application views, buffer states, damage merging,
-copy-on-latch sealing and per-session resource quotas; `kosmo-compositor`,
-[software compositing](docs/features/display/compositor.md), which seals client
-commits into private `Rgba8Premul` backing copies, composites placed views within
-damage regions using pure integer arithmetic, converts damaged regions to
-scan-out formats and tracks per-output frame budgets and dropped frames;
-`kosmo-wm`, the [window policy](docs/features/display/wm.md), which defines
-`WindowPolicy`, `NoopPolicy`, and single-area `FullscreenPolicy` with a
-reserved top status-bar strip;
-`kosmo-server`, the [display server](docs/features/display/server.md) assembly,
-which combines authenticated peer roles, per-session quotas, the multi-instance
-input pipeline, key maps, the 4-priority single-threaded event loop, device and
-transport ports and the port conformance suite; `kosmo-server-headless`,
-its deterministic headless backend with canonical pixel digests, the
-virtual-clock server runner, the server end of the host Unix-socket and
-shared-memory transport and the step-mode headless server binary; and
-`kosmo-server-host`, its nested host display backend that presents composited
-frames and routes keyboard input inside a host preview window over `winit` and
-`softbuffer`.
-The `framework/` workspace has the
-libraries `kosmo-math-model`, which holds
-[one-line formula input](docs/features/math/one-line-editing.md) while you edit
-it, `kosmo-jobs`, which runs computations as [versioned
-jobs](docs/features/framework/job-layer.md), `kosmo-render`, which holds
-[display lists](docs/features/framework/rendering.md) with their text
-form, the renderer interface, the rasterizer on vello_cpu that draws display
-lists on the CPU and the wrapper of the transcendental functions that
-rendering and layout are to call, `kosmo-text`, which holds the [two
-fonts](docs/features/framework/text.md) that kosmo bundles, Fira Sans and
-Fira Mono, with their license files and
-their asset manifest, the font set that registers their bytes for the text
-stack parley without system fonts, the shaping and line breaking of
-paragraphs into glyph runs of display lists and the glyph cache of their
-coverage masks, `kosmo-platform`, the [platform
-interface](docs/features/framework/platform-interface.md) through which the
-framework reaches surfaces, input, the clipboard, its clock, resources and the
-accessibility tree, with AccessKit re-exported, `kosmo-client`, the exported
+sessions, surfaces and their views, buffer states, damage merging,
+copy-on-latch sealing and per-session resource quotas; `kosmo-clipboard`,
+[clipboard mediation](docs/features/display/clipboard.md), which seals
+immutable snapshots eagerly on copy under focus and fresh-serial gating with
+quota accounting, bounded pending reads, provider-exit survival, and
+restricted-mode boundary clearing; `kosmo-indicator`, the
+[trusted indicator](docs/features/display/indicator.md), which maps trusted
+policy, active-capture, foreground-owner, shell-health, and verification-key
+state deterministically into per-output draw plans with fail-closed `Unknown`
+semantics; and `kosmo-capture`,
+[screenshot authorization](docs/features/display/capture.md), which enforces
+zero grantable roles in release builds, time-bounded grants, uncapturable
+surface masking, and active-capture indicator coupling. Above them sit
+`kosmo-compositor`, [software compositing](docs/features/display/compositor.md),
+which seals client commits into private `Rgba8Premul` backing copies
+(opaque-black for application views and transparent for popup and shell view
+kinds), composites placed views within damage regions using pure integer
+arithmetic, performs pure-integer `OutputTransform` and rational `OutputScale`
+scan-out projection, dims degraded shell layers, converts damaged regions to
+scan-out formats with 21 pixel goldens, and tracks per-output frame budgets
+and dropped frames; `kosmo-wm`, the [window policy](docs/features/display/wm.md),
+which defines `WindowPolicy`, `NoopPolicy`, and `FullscreenPolicy` supporting
+popups, modal dialogs up to depth 2, `Back` navigation, document-declared page
+slots, multi-output view and focus migration, and shell-overlay focus routing;
+`kosmo-server`, the [display server](docs/features/display/server.md)
+assembly, which combines authenticated peer roles, per-session quotas,
+per-client bounded queues and round-robin flood fairness, the multi-instance
+input pipeline and key maps, the 4-priority single-threaded event loop,
+per-output frame scheduling (`FrameCredit`, `PresentationFeedback`, and three
+server trace points), dynamic logical output management (up to 4 outputs),
+privileged shell extension v2, outer clipboard mediation, final-frame
+[trusted presentation](docs/features/display/trusted-presentation.md) (with 27
+pre-generated pure-MIT `.px` bitmaps, stuck-shell degradation controls, and a
+default-off `test-capture` test-build capture harness), `Session.Lost`
+reconnection broadcast, device and transport ports and the port conformance
+suite; `kosmo-server-headless`, its deterministic headless backend with
+canonical pixel digests, virtual outputs, the virtual-clock server runner, the
+server end of the host Unix-socket and shared-memory transport and the
+step-mode headless server binary; and `kosmo-server-host`, its nested host
+display backend that presents composited frames across dynamic host preview
+windows and routes keyboard input over `winit` and `softbuffer`.
+The `framework/` workspace has the libraries `kosmo-math-model`, which holds
+[one-line formula input](docs/features/math/one-line-editing.md) with atomic
+snapshot capture and restore for local undo/redo, `kosmo-jobs`, which runs
+computations as [versioned jobs](docs/features/framework/job-layer.md),
+`kosmo-render`, which holds [display lists](docs/features/framework/rendering.md)
+with their text form, the renderer interface, the rasterizer on `vello_cpu`
+supporting opaque and premultiplied-alpha rendering, and the wrapper of
+transcendental functions that rendering and layout call, `kosmo-text`, which
+holds the [two fonts](docs/features/framework/text.md) that kosmo bundles,
+Fira Sans and Fira Mono, with their license files and asset manifest, the
+font set registering their bytes for `parley` without system fonts,
+replaceable `TextBuffer`, `GraphemeSegmenter` (over `icu_segmenter`), and
+`TextShaper` seams, and the glyph cache of coverage masks, `kosmo-platform`,
+the ten-trait [platform interface](docs/features/framework/platform-interface.md)
+through which the framework reaches surfaces, input, frame pacing, eager-snapshot
+clipboard mediation, its clock, resources and the accessibility tree, with
+AccessKit re-exported, `kosmo-client`, the exported
 [display client and host transport](docs/features/display/client.md) library
 with `ClientTransport`, `ChannelTransport`, `HostClientTransport`,
-`ClientSession` and its 10-requirement transport conformance suite,
-`kosmo-math-kalyx`,
-which [converts](docs/features/math/formula-conversion.md) the input into the
-text that kalyx reads and runs the jobs with kalyx, `kosmo-scratchpad`, the
+`ClientSession` (including v2 `Popup`/`Dialog`, `Output`, `Clipboard` over
+`MAX_FRAME_V2`, and shell extension v2), deterministic
+`ReconnectPolicy`/`ReconnectLoop`, and its 10-requirement transport
+conformance suite, `kosmo-math-kalyx`, which
+[converts](docs/features/math/formula-conversion.md) the input into the text
+that kalyx reads and runs the jobs with kalyx, `kosmo-scratchpad`, the
 [Scratchpad](docs/features/framework/scratchpad.md), which keeps a history of
-the submissions of a line with their results and reuses their inputs and
-results in the line, the framework core `kosmo-ui`, which holds an
-application's [control tree](docs/features/framework/runtime.md) and runs
-the rounds of its event loop with result slots, timers, focus checks and
-the dispatch of commands, with a shell that fetches the two fonts through
-the platform interface, drives rounds through it and presents frames,
-drawing text from the glyph cache of its font set, with a
-[layout](docs/features/framework/layout.md) of rows, columns and scroll
-containers and a drawing pass that each round runs, whose controls take
-their spacings, font sizes and colours from a table of design tokens, and
-with an [accessibility tree](docs/features/framework/accessibility.md) of
-AccessKit nodes, whose updates the shell pushes through the platform
-interface, `kosmo-controls`, the basic
-[controls](docs/features/framework/controls.md) (labels, lists with their
-items, scroll views and stacks of rows and columns) from which applications
-build their views, `kosmo-math-controls`, the math controls (the formula
-editing control, which shows a line of formula input with its holes and
-cursor and turns key presses into edits of the line, and the result view,
-which shows the current or stale result of a result slot), the headless
-backend `kosmo-backend-headless`, which implements
-the platform interface without threads or a display, with a clock and input
-that only its driver gives it, the
+submissions with per-line local undo/redo and reuses their inputs and results,
+the framework core `kosmo-ui`, which holds an application's
+[control tree](docs/features/framework/runtime.md) and runs the rounds of its
+event loop with result slots, local `UndoStack`, unified deterministic
+`FrameClock` and animation scheduling, timers, two-level `EffectiveGen` focus
+with Tab and spatial navigation, `MenuModel`/`CommandState`,
+`CommandPaletteModel`, multi-surface `SurfaceManager` (`Popup`, `Dialog`,
+`Overlay`), separate host and device key maps, clipboard type negotiation,
+[static localization](docs/features/framework/localization.md) (`en`, `de`,
+and `qps-ploc`), a shell that fetches the two fonts through the platform
+interface, drives rounds and presents frames, a
+[layout](docs/features/framework/layout.md) of rows, columns, grids, flex,
+fixed-height and scroll containers taking spacings, font sizes and colours
+from standard and high-contrast × four-font-tier design token tables, and an
+[accessibility tree](docs/features/framework/accessibility.md) of AccessKit
+nodes, `kosmo-controls`, the twenty basic
+[controls](docs/features/framework/controls.md) (labels, lists with items,
+scroll views, stacks, grids, flex, fixed-height boxes, buttons, separators,
+group boxes, progress indicators, menus, submenus, menu rows, modal
+application and system dialogs, single-line `TextInput`, and `CommandPalette`
+with `PaletteList` and `PaletteOption`, verified with 40 goldens and 8 call
+probes), `kosmo-math-controls`, the math controls (the formula editing control
+and the result view), the headless backend `kosmo-backend-headless`, which
+implements all ten traits of the platform interface without threads or a
+display, the
 [display server backend](docs/features/framework/display-backend.md)
 `kosmo-backend-display`, which implements all ten traits of the platform
-interface over `kosmo-client`, `kosmo-testkit`, test support with the
-26-requirement conformance suite of the platform interface (passed in full by
-the headless backend, with 19 requirements — 1 to 16, 23, 24 and 26 — passed by
-the display server backend via `check_with_support` and
-`run_subset_with_support`), with the runner of
+interface over `kosmo-client` and passes all 26 conformance requirements with
+zero remaining `Unsupported` placeholders, `kosmo-testkit`, test support with
+the 26-requirement conformance suite of the platform interface (passed in full
+by both the headless backend and the display server backend via
+`check_with_support` and `run_subset_with_support`), the runner of
 [event scripts](docs/features/framework/platform-interface.md#event-scripts),
-which drives the framework on the headless backend and writes view model
-records, display lists and pixel digests at each checkpoint, with the digests
-of presented buffers, with queries that find the nodes of an accessibility
-tree by role and name and with call probes for tests of call relations, and
-the facade `kosmo-sdk`, which re-exports these libraries, but for
-`kosmo-testkit`, which it re-exports only with its feature `call-probes`
-for tests, together with the shared types `kosmo-types`, and through which
-the `desktop/` workspace uses them. The
-`desktop/` workspace has `kosmo-shell`, the [graphical shell](docs/features/desktop/shell.md)
-skeleton over the privileged display protocol shell extension, the one-line
-calculator `kosmo-calc`, an application of the framework, and the `kosmo`
-program, which runs it with `kosmo calc`. CI runs the repository checks on every pull request to
-`main` and every push to `main`, and a weekly job audits the lock files
-against the RustSec advisory database. These commands run from the
+pixel digests, accessibility queries and call probes, and the facade
+`kosmo-sdk`, which re-exports these libraries (re-exporting `kosmo-testkit`
+only with `call-probes` for tests) together with `kosmo-types` for `desktop/`.
+The `desktop/` workspace has `kosmo-shell`, the
+[graphical shell](docs/features/desktop/shell.md) over the privileged display
+protocol shell extension v1/v2 (status bar, application lifecycle
+presentation, non-trusted switch/stop entries, bounded notification queue,
+interactive overlay context menus and submenus, command palette with
+appearance switching and logical output management, capability-gated system
+modal dialog, and server-restart reconnection paired with server-drawn trusted
+presentation), the one-line calculator `kosmo-calc`, and the `kosmo` program,
+which runs it with `kosmo calc`. CI runs the repository checks on every pull
+request to `main` and every push to `main`, and a weekly job audits the lock
+files against the RustSec advisory database. These commands run from the
 repository root:
 
 ```sh
@@ -243,6 +278,9 @@ cargo test --locked --manifest-path display/Cargo.toml -p kosmo-proto-conformanc
 cargo test --locked --manifest-path display/Cargo.toml -p kosmo-scene
 cargo test --locked --manifest-path display/Cargo.toml -p kosmo-focus
 cargo test --locked --manifest-path display/Cargo.toml -p kosmo-surface
+cargo test --locked --manifest-path display/Cargo.toml -p kosmo-clipboard
+cargo test --locked --manifest-path display/Cargo.toml -p kosmo-indicator
+cargo test --locked --manifest-path display/Cargo.toml -p kosmo-capture
 cargo test --locked --manifest-path display/Cargo.toml -p kosmo-compositor
 cargo test --locked --manifest-path display/Cargo.toml -p kosmo-wm
 cargo test --locked --manifest-path display/Cargo.toml -p kosmo-server
@@ -256,54 +294,56 @@ The first runs two derivatives and lists the history in the terminal; without
 the pipe, `cargo run --quiet --locked --manifest-path desktop/Cargo.toml -p kosmo`
 reads the lines that you type. The second prints `kosmo` and its version. The
 third runs the one-line calculator on the headless backend until it is idle
-and writes its view model record. The next twenty-nine run the tests of the
-terminal, of the graphical shell skeleton with its cross-process headless
-scripts and checked-in records and pixel digests, of the one-line calculator, with its event scripts, their
-expected records and the queries of its accessibility tree, which need
-the call probes and test hooks that its two features turn on, of the
-editing structure, of
-the job layer, of rendering, with its pixel goldens and the wrapper of
-transcendental functions, of the text crate, with its font set, shaping,
-line breaking, glyph cache, pixel goldens and the coverage of the interface
-strings, of the platform interface
-with its test hooks, of the display client library, with its channel and host
-transport conformance suite and cross-process step-mode tests, of formula
-conversion with the kalyx runner, of the
-Scratchpad, of the framework core, with its layout tree and pixel
-goldens, of the basic controls, with their layout tree and pixel goldens,
-of the math controls, with the event scripts and pixel goldens of the
-formula editing control and the pixel goldens of the result view,
-of the headless backend with its test hooks, the 26-requirement conformance
-suite, clipboard tests, the shell and the extended script runner, of the
-display server backend with its test hooks, its 19-requirement conformance
-subset, unsupported-placeholder tests and cross-process step-mode tests, of the
-event scripts, the pixel
-digests and the call probes of the test support, of the facade, of the
+and writes its view model record. The next thirty-two run the tests of the
+terminal, of the graphical shell with its cross-process headless scripts and
+checked-in records and pixel digests, of the one-line calculator, with its
+event scripts, their expected records and the queries of its accessibility
+tree, which need the call probes and test hooks that its two features turn on,
+of the editing structure, of the job layer, of rendering, with its pixel
+goldens and the wrapper of transcendental functions, of the text crate, with
+its font set, shaping, line breaking, grapheme segmentation, glyph cache,
+pixel goldens and the coverage of the interface strings, of the platform
+interface with its test hooks, of the display client library, with its channel
+and host transport conformance suite, reconnect loop and cross-process
+step-mode tests, of formula conversion with the kalyx runner, of the
+Scratchpad, of the framework core, with its layout tree, two-level focus
+frozen vectors and pixel goldens, of the twenty basic controls, with their
+layout tree and pixel goldens, of the math controls, with the event scripts
+and pixel goldens of the formula editing control and the pixel goldens of the
+result view, of the headless backend with its test hooks, the 26-requirement
+conformance suite, clipboard tests, the shell and the extended script runner,
+of the display server backend with its test hooks, all 26 conformance
+requirements and cross-process step-mode tests, of the event scripts, the
+pixel digests and the call probes of the test support, of the facade, of the
 display protocol codec, with its round-trip, negotiation, error-code,
 zero-allocation and deterministic fuzz tests, of the display protocol
-conformance suite skeleton, with its 18-requirement loopback tests and
-Wayland table check, of the
-view tree, with its generated input sequences, of the focus routing, with
-its generated input sequences and its bounded exhaustive test, which
-compares its frozen vectors byte for byte, of the surface and buffer
-lifecycle, with its transition, sealing and quota tests and its bounded
-exhaustive test, which compares its frozen vectors byte for byte, of software
-compositing, with its twenty-one pixel goldens, transparent private backing
-copies, 1,000-seed damage-versus-full check,
-copy-on-latch sealing and frame-budget tests, of the window policy module
-with its fullscreen layout, switching, focus fallback and no-op policy tests, of
-the display server assembly,
-with its session, input, port conformance, loop fairness, handover and
-fixed-seed inbound fuzz tests, of the headless server backend, with its
-port conformance, subset degraded-mode, handover, determinism, slow-reader
-isolation, flood fairness and window policy stand-in replacement tests, of the
-nested host display backend,
-with its stand-in port conformance, scaling, keycode and CLI tests, and of the
-shared types, and the
-last runs the repository checks. `v0.1.0-dev.1` and `v0.1.0` were released at
-tagged commits; `main` now carries version `0.2.0` (`kosmo --version` prints
-`kosmo 0.2.0`). Releases remain tagged commits only, so `main` is not itself a
-release until it is tagged.
+conformance suite, with its 36-requirement conformance tests and 19-row
+Wayland table check, of the view tree, with its generated input sequences, of
+the focus routing, with its generated input sequences and its bounded
+exhaustive test, which compares its frozen vectors byte for byte, of the
+surface and buffer lifecycle, with its transition, sealing and quota tests and
+its bounded exhaustive test, which compares its frozen vectors byte for byte,
+of the clipboard mediation pure core, with its snapshot, quota and bounded
+exhaustive frozen vector tests, of the trusted indicator pure core, with its
+fail-closed draw-plan and bounded exhaustive frozen vector tests, of the
+screenshot authorization pure core, with its release-zero-role, grant-expiry
+and bounded exhaustive frozen vector tests, of software compositing, with its
+twenty-one pixel goldens, transparent private backing copies, 1,000-seed
+damage-versus-full check, output transform/scale projection, copy-on-latch
+sealing and frame-budget tests, of the window policy module with its
+fullscreen, popup/dialog, multi-output migration, 52-cell matrix and no-op
+policy tests, of the display server assembly, with its session, input, port
+conformance, loop fairness, frame scheduling, trace points, trusted
+presentation, clipboard mediation, handover, activation freshness and
+fixed-seed inbound fuzz tests, of the headless server backend, with its port
+conformance, subset degraded-mode, handover, determinism, slow-reader
+isolation, flood fairness, frame scheduling and window policy stand-in
+replacement tests, of the nested host display backend, with its stand-in port
+conformance, dynamic multi-window outputs, scaling, keycode and CLI tests, and
+of the shared types, and the last runs the repository checks. `v0.1.0-dev.1`
+and `v0.1.0` were released at tagged commits; `main` now carries version
+`0.2.0` (`kosmo --version` prints `kosmo 0.2.0`). Releases remain tagged
+commits only, so `main` is not itself a release until it is tagged.
 
 What kosmo on a host cannot do yet: there is no two-dimensional formula
 editing, no approximate result display, and no running on the target device.
