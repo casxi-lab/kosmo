@@ -2375,6 +2375,8 @@ fn db10_clipboard_two_client_cross_process_mediation_and_restart() {
                 kosmo_testkit::probes::check(&[
                     "kosmo-backend-display::set_clipboard",
                     "kosmo-backend-display::get_clipboard",
+                    "kosmo-client::clipboard_set",
+                    "kosmo-client::clipboard_read",
                 ]),
                 Ok(())
             );

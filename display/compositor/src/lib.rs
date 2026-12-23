@@ -69,12 +69,12 @@
 mod budget;
 mod buffer;
 mod compose;
-#[cfg(feature = "call-probes")]
+#[cfg(any(test, feature = "call-probes"))]
 pub mod probes;
 mod transform;
 
 /// Records a call of the entry named by the literal, `"<crate>::<entry>"`.
-#[cfg(feature = "call-probes")]
+#[cfg(any(test, feature = "call-probes"))]
 #[macro_export]
 macro_rules! probe {
     ($entry:literal) => {

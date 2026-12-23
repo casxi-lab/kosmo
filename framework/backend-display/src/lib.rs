@@ -5415,15 +5415,6 @@ mod tests {
             Err(PlatformError::InvalidArgument)
         );
 
-        #[cfg(feature = "call-probes")]
-        assert_eq!(
-            kosmo_testkit::probes::check(&[
-                "kosmo-backend-display::set_clipboard",
-                "kosmo-backend-display::get_clipboard",
-            ]),
-            Ok(())
-        );
-
         backend.shutdown().expect("shutdown");
     }
 }
