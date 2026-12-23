@@ -1,16 +1,17 @@
 //! Reading answers back: the answers of the answer vectors of kalyx 0.2.0
 //! whose result is `ok` are read back into lines, converted, and read by
 //! kalyx 0.2.0 as the same terms as the answers. The two answers longer
-//! than one insertion are not reusable. The display text of the value of
-//! every such case, as kalyx 0.2.0 computes it, reads back the same way.
+//! than one insertion are not reusable, and neither is a value nested deeper
+//! than a line may be. The display text of the value of every such case, as
+//! kalyx 0.2.0 computes it, reads back the same way.
 
 mod support;
 
 use kalyx::command::serialize;
 use kalyx::{Limits, Request, execute};
 use kosmo_math_kalyx::{NotReusable, convert, read_back};
-use kosmo_math_model::{Completeness, MAX_INSERT_BYTES, Rejected};
-use support::{Checked, TOO_LONG, answers, context, equal_terms, line, text, wide};
+use kosmo_math_model::{Completeness, MAX_INSERT_BYTES, MAX_PARSE_DEPTH, Rejected};
+use support::{Checked, TOO_LONG, answers, context, equal_terms, eval_line, line, text, wide};
 
 #[test]
 fn the_answer_vectors_hold_forty_nine_ok_answers() -> Checked {
@@ -79,6 +80,30 @@ fn answers_longer_than_one_insertion_are_not_reusable() -> Checked {
     assert_eq!(rejected, TOO_LONG);
     // Nothing was inserted into the line being edited.
     assert_eq!(edited, before);
+    Ok(())
+}
+
+#[test]
+fn a_value_nested_deeper_than_a_line_is_not_reusable() -> Checked {
+    // kalyx writes `1/pi` as `pi^(-1)`, whose bracket and minus sign nest
+    // two levels deeper.
+    let displayed = |calls: usize| -> Checked<String> {
+        let typed = format!("{}1/pi{}", "sin(".repeat(calls), ")".repeat(calls));
+        let value_line = eval_line(&convert(&line(&typed)?.snapshot())?)?;
+        let display = value_line
+            .strip_prefix("value\t0\t0\t0\t")
+            .ok_or("a value line")?;
+        assert!(display.contains("(pi^(-1))"), "{display}");
+        Ok(display.to_string())
+    };
+    let deepest = displayed(MAX_PARSE_DEPTH - 2)?;
+    assert_eq!(convert(&read_back(&deepest)?)?, deepest);
+    let deeper = displayed(MAX_PARSE_DEPTH - 1)?;
+    assert!(deeper.len() < MAX_INSERT_BYTES);
+    assert_eq!(
+        read_back(&deeper).err(),
+        Some(NotReusable::Rejected(Rejected::TooDeep))
+    );
     Ok(())
 }
 

@@ -291,11 +291,11 @@ history and of reuse, and finds them unchanged.
   two-dimensional editing.
 - The variable of a submission holds at most 4,096 bytes.
 - Only a value can be reused as a result, and only when its display text
-  fits one insertion of 4,096 bytes. A value of kalyx 0.2.0 reads back as
-  the same term: its text holds a comma, which a line cannot hold, only when
-  the input held one. A later kalyx version is checked again when kosmo moves
-  to it, as [formula conversion](../math/formula-conversion.md#limits)
-  describes.
+  fits one insertion of 4,096 bytes and its brackets and unary minus signs
+  nest at most 64 deep. Such a value of kalyx 0.2.0 reads back as the same
+  term: its text holds a comma, which a line cannot hold, only when the input
+  held one. A later kalyx version is checked again when kosmo moves to it, as
+  [formula conversion](../math/formula-conversion.md#limits) describes.
 - The history keeps the last 32 submissions and evicts older ones without
   asking. It is lost when the Scratchpad is dropped.
 

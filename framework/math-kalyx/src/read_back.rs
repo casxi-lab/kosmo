@@ -39,7 +39,7 @@ impl std::error::Error for NotReusable {}
 /// when the input had one. A line cannot hold a comma, so kosmo reads the
 /// value of every line that it converts as a complete line, and only a text
 /// that the editing structure rejects, such as one longer than one insertion
-/// may be, is not reusable; the reason says why.
+/// or nested deeper than a line may be, is not reusable; the reason says why.
 ///
 /// With the feature `call-probes`, which only the command line turns on,
 /// each call records the call probe `kosmo-math-kalyx::read_back` of

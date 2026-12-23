@@ -129,7 +129,8 @@ kalyx 0.2.0 reads it as the same term.
 
 A value whose text the editing structure rejects, or whose line is not
 complete, cannot be reused, and the reason says why: for example a text
-longer than the 4,096 bytes of one insertion. Nothing is inserted anywhere.
+longer than the 4,096 bytes of one insertion, or one whose brackets and unary
+minus signs nest more than 64 deep. Nothing is inserted anywhere.
 
 ## Limits
 
@@ -144,6 +145,9 @@ longer than the 4,096 bytes of one insertion. Nothing is inserted anywhere.
   insertion holds at most 4,096 bytes and a line at most 4,096 items. Of the
   49 answers of kalyx 0.2.0's answer vectors that are values, two, of 4,749
   and 10,567 bytes, are too long to be reused; the other 47 read back.
+  Brackets and unary minus signs nest at most 64 deep in a line. kalyx writes
+  `1/pi` as `pi^(-1)`, which nests two levels deeper, so the value of a line
+  near that limit can be nested too deep to be reused.
 - Conversion adds one byte for each number that starts with a point, so the
   text of a full line of 4,096 items has at most 5,461 bytes, far within
   kalyx's default limit of 65,536 input bytes. kalyx counts exponents and
@@ -264,7 +268,8 @@ are in `xtask/src/layout/tests.rs`.
    `read_back::tests::display_text_reads_back_into_a_complete_line`.
 10. A value that does not read back into a complete line is not reusable,
     with the reason, and nothing is inserted. Tests: `tests/read_back.rs`:
-    `answers_longer_than_one_insertion_are_not_reusable`;
+    `answers_longer_than_one_insertion_are_not_reusable`,
+    `a_value_nested_deeper_than_a_line_is_not_reusable`;
     `read_back::tests::text_longer_than_one_insertion_is_not_reusable`,
     `read_back::tests::text_that_the_editing_structure_rejects_is_not_reusable`,
     `read_back::tests::text_that_is_not_a_complete_line_is_not_reusable`.
