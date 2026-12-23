@@ -467,6 +467,23 @@ attribute of a library root, do not. It checks:
   well as each use, comments and string literals do not match, and
   `SystemTime` used as a type is not a use. Each use is reported with its
   file and line, and so is a doc test whose tokens cannot be read;
+- decoding without allocation: `kosmo-proto`, which decodes the frames of the
+  display protocol, does so without heap memory. No Rust file under its
+  `src/`, unit tests included, names the crates `alloc` and `std`, a type of
+  theirs that owns heap memory, such as `Vec`, `String` or `Box`, or a method
+  that may allocate, such as `to_vec`, `to_owned`, `sort` or `collect`, nor
+  calls `vec!` or `format!`; `include` and `macro_use`, which would hide a
+  use, are rejected as well. `NAMES` and `MACROS` in
+  `xtask/src/layout/decoding.rs` are the full lists. A name counts wherever it
+  stands, in the bodies and arguments of macros too, and also as a field or a
+  function that allocates nothing, such as `core::mem::replace`; comments and
+  strings do not match. Only the statement `extern crate alloc;` and the
+  function `encode_message_vec` in `src/lib.rs` are exempt; nothing else in
+  the crate names that function, and it holds no `impl`, `macro_rules!` or
+  `include!`. The crate is marked `pure-core`, so all its code lies in
+  these files. The check counts no allocation at run time, and it does not
+  read `kosmo-types`, the only dependency of the crate, which is `no_std`
+  without `alloc`;
 - call probes and test hooks: in every manifest of the product workspaces,
   a dependency on `kosmo-testkit` other than a dev-dependency is optional
   and turned on only by the crate's feature `call-probes`, as

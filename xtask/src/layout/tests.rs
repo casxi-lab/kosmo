@@ -6320,3 +6320,337 @@ fn test_capture_stays_off_by_default_and_never_enabled_by_product_crates() {
         );
     }
 }
+
+// Decoding without allocation.
+
+/// The function of the library root of `kosmo-proto` that may allocate, on
+/// the lines 7 to 12 of a root that ends with it.
+const ENCODING: &str = "/// Encodes `message` into a new `Vec`.
+pub fn encode_message_vec(message: &Message) -> Result<alloc::vec::Vec<u8>, EncodeError> {
+    let mut scratch = alloc::vec![0_u8; 512];
+    let len = encode_message(message, &mut scratch)?;
+    Ok(scratch.get(..len).unwrap_or(&[]).to_vec())
+}
+";
+
+/// The problem of the names `names` at `at` under the `src/` of
+/// `kosmo-proto`.
+fn allocates(at: &str, names: &str) -> String {
+    format!(
+        "display/proto/src/{at}: may not use {names}; kosmo-proto decodes without allocating, and only `extern crate alloc;` and the function encode_message_vec in display/proto/src/lib.rs are exempt"
+    )
+}
+
+/// The problems of the valid layout where the library root of `kosmo-proto`
+/// ends with `text`.
+fn protocol_root_with(text: &str) -> Vec<String> {
+    problems_with(|files| append(files, "display/proto/src/lib.rs", text))
+}
+
+/// The problems of the valid layout where `kosmo-proto` has [`ENCODING`] and
+/// a file `src/codec.rs` with `text`.
+fn protocol_codec_with(text: &str) -> Vec<String> {
+    problems_with(|files| {
+        append(files, "display/proto/src/lib.rs", ENCODING);
+        add(files, "display/proto/src/codec.rs", text);
+    })
+}
+
+#[test]
+fn a_decoder_that_does_not_allocate_passes() {
+    let found = protocol_codec_with(
+        "//! Decodes into no `Vec`, with no `format!` and no `.to_vec()`.
+/* use alloc::vec::Vec; */
+/// Adds a tag to `list`, which is no `String`.
+pub fn decode(reader: &mut WireReader<'_>, list: &mut TypeList) -> Result<(), CallError> {
+    list.push(reader.read()?)?;
+    // A field and an operator, not the macro `format!`.
+    if list.format != FORMAT {
+        return Err(CallError::new(concat!(\"alloc::vec::Vec\", \".collect()\")));
+    }
+    list.last = core::mem::take(&mut list.next);
+    Ok(())
+}
+",
+    );
+    assert_eq!(found, Vec::<String>::new());
+}
+
+#[test]
+fn a_decoder_with_a_vec_is_rejected() {
+    let found = protocol_codec_with(
+        "use alloc::vec::Vec;
+pub fn decode(bytes: &[u8]) -> Vec<u8> {
+    let mut copy = Vec::new();
+    copy.extend_from_slice(bytes);
+    copy
+}
+",
+    );
+    assert_eq!(
+        found,
+        [
+            "display/proto/src/codec.rs:1: may not use alloc, Vec; kosmo-proto decodes without allocating, and only `extern crate alloc;` and the function encode_message_vec in display/proto/src/lib.rs are exempt",
+            "display/proto/src/codec.rs:2: may not use Vec; kosmo-proto decodes without allocating, and only `extern crate alloc;` and the function encode_message_vec in display/proto/src/lib.rs are exempt",
+            "display/proto/src/codec.rs:3: may not use Vec; kosmo-proto decodes without allocating, and only `extern crate alloc;` and the function encode_message_vec in display/proto/src/lib.rs are exempt",
+        ]
+    );
+}
+
+#[test]
+fn every_name_that_may_allocate_is_rejected() {
+    let items = [
+        "alloc",
+        "std",
+        "Vec",
+        "VecDeque",
+        "String",
+        "Box",
+        "Rc",
+        "Arc",
+        "BTreeMap",
+        "BTreeSet",
+        "BinaryHeap",
+        "LinkedList",
+        "Cow",
+    ]
+    .map(|name| (format!("use m::{name};\n"), name.to_string()));
+    let macros = ["vec", "format", "include"]
+        .map(|name| (format!("const M: M = {name}!(x);\n"), format!("{name}!")));
+    let methods = [
+        "sort",
+        "sort_by",
+        "sort_by_key",
+        "sort_by_cached_key",
+        "to_vec",
+        "to_vec_in",
+        "into_vec",
+        "repeat",
+        "concat",
+        "join",
+        "connect",
+        "replace",
+        "replacen",
+        "to_lowercase",
+        "to_uppercase",
+        "to_ascii_lowercase",
+        "to_ascii_uppercase",
+        "word_to_titlecase",
+        "to_casefold_unnormalized",
+        "to_owned",
+        "clone_into",
+        "into_owned",
+        "to_string",
+        "to_string_lossy",
+        "into_string",
+        "into_c_string",
+        "into_boxed_slice",
+        "into_boxed_str",
+        "into_boxed_bytes",
+        "collect",
+        "collect_into",
+        "try_collect",
+        "partition",
+        "unzip",
+        "from_iter",
+        "extend",
+    ]
+    .map(|name| (format!("const F: F = x.{name}();\n"), name.to_string()));
+    let uses: Vec<(String, String)> = items.into_iter().chain(macros).chain(methods).collect();
+    let text: String = uses.iter().map(|(line, _)| line.as_str()).collect();
+    let expected: Vec<String> = uses
+        .iter()
+        .enumerate()
+        .map(|(at, (_, name))| allocates(&format!("codec.rs:{}", at + 1), name))
+        .collect();
+    assert_eq!(protocol_codec_with(&text), expected);
+}
+
+#[test]
+fn no_other_form_hides_an_allocation() {
+    for (text, names) in [
+        // Renames and glob imports.
+        ("use alloc::vec as v;", "alloc"),
+        ("use alloc::*;", "alloc"),
+        ("use crate::{alloc as heap};", "alloc"),
+        ("extern crate alloc as heap;", "alloc"),
+        ("use core::include as bring;", "include"),
+        // Paths from the root and raw identifiers.
+        ("type Bytes = ::alloc::vec::Vec<u8>;", "alloc, Vec"),
+        ("type Bytes = r#alloc::vec::r#Vec<u8>;", "alloc, Vec"),
+        // A name that a line holds twice is reported once.
+        ("pub fn decode(bytes: Vec<u8>) -> Vec<u8> {}", "Vec"),
+        // Methods as functions and with their type arguments.
+        ("const F: F = <[u8]>::to_vec;", "to_vec"),
+        ("const F: F = ToOwned::to_owned;", "to_owned"),
+        ("const F: F = bytes.iter().collect::<Bytes>();", "collect"),
+        // The bodies and the arguments of macros.
+        (
+            "macro_rules! copy { ($x:expr) => { $x.to_vec() }; }",
+            "to_vec",
+        ),
+        ("const F: F = call!(bytes, to_vec);", "to_vec"),
+        ("const F: F = call!(alloc ! (), bytes);", "alloc!"),
+        ("#[macro_use] mod macros {}", "macro_use"),
+        // Unit tests, which other pure-core crates may build with `std`.
+        ("#[cfg(test)] extern crate std;", "std"),
+        (
+            "#[cfg(test)] mod tests { use std::string::String; }",
+            "std, String",
+        ),
+        // A path that is no literal, which no other check finds.
+        ("include!(concat!(\"../\", \"tests/copy.rs\"));", "include!"),
+    ] {
+        assert_eq!(
+            protocol_codec_with(text),
+            [allocates("codec.rs:1", names)],
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn only_two_parts_of_the_protocol_root_may_allocate() {
+    assert_eq!(protocol_root_with(ENCODING), Vec::<String>::new());
+    let second = "encode_message_vec, alloc, Vec";
+    for (text, line, names) in [
+        ("extern crate alloc as heap;\n", 13, "alloc"),
+        ("mod inner {\n    extern crate alloc;\n}\n", 14, "alloc"),
+        (
+            "pub fn decode() {\n    let _ = alloc::vec![0_u8; 4];\n}\n",
+            14,
+            "alloc, vec!",
+        ),
+        // The function has no caller and no other name in the crate.
+        (
+            "pub fn decode() {\n    let _ = encode_message_vec(&MESSAGE);\n}\n",
+            14,
+            "encode_message_vec",
+        ),
+        (
+            "pub use self::encode_message_vec as encode;\n",
+            13,
+            "encode_message_vec",
+        ),
+        // Only the first function of the name outside modules is exempt.
+        (
+            "#[cfg(unix)]\npub fn encode_message_vec() -> alloc::vec::Vec<u8> {}\n",
+            14,
+            second,
+        ),
+        (
+            "mod inner {\n    pub fn encode_message_vec() -> alloc::vec::Vec<u8> {}\n}\n",
+            14,
+            second,
+        ),
+    ] {
+        assert_eq!(
+            protocol_root_with(&format!("{ENCODING}{text}")),
+            [allocates(&format!("lib.rs:{line}"), names)],
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn a_renamed_moved_or_open_encoder_may_not_allocate() {
+    let renamed = ENCODING.replace("encode_message_vec", "encode_to_vec");
+    assert_eq!(
+        protocol_root_with(&renamed),
+        [
+            allocates("lib.rs:8", "alloc, Vec"),
+            allocates("lib.rs:9", "alloc, vec!"),
+            allocates("lib.rs:11", "to_vec"),
+        ]
+    );
+    let moved = problems_with(|files| add(files, "display/proto/src/codec.rs", ENCODING));
+    assert_eq!(
+        moved,
+        [
+            allocates("codec.rs:2", "encode_message_vec, alloc, Vec"),
+            allocates("codec.rs:3", "alloc, vec!"),
+            allocates("codec.rs:5", "to_vec"),
+        ]
+    );
+    // Other code can call the methods of an `impl` inside the function.
+    let open = "pub fn encode_message_vec() {
+    impl Decoder {
+        fn copy(&self) -> Bytes {
+            self.0.to_vec()
+        }
+    }
+}
+";
+    assert_eq!(
+        protocol_root_with(open),
+        [
+            allocates("lib.rs:7", "encode_message_vec"),
+            allocates("lib.rs:10", "to_vec"),
+        ]
+    );
+    // So it can a macro that the function defines and exports.
+    let open = "pub fn encode_message_vec() {
+    #[macro_export]
+    macro_rules! copy {
+        ($bytes:expr) => { $bytes.to_vec() };
+    }
+}
+";
+    assert_eq!(
+        protocol_root_with(open),
+        [
+            allocates("lib.rs:7", "encode_message_vec"),
+            allocates("lib.rs:10", "to_vec"),
+        ]
+    );
+    // And what the function brings in from a file that the check does not read.
+    let open = "pub fn encode_message_vec() {
+    include!(concat!(\"../tests/\", \"copy.rs\"));
+}
+";
+    assert_eq!(
+        protocol_root_with(open),
+        [
+            allocates("lib.rs:7", "encode_message_vec"),
+            allocates("lib.rs:8", "include!"),
+        ]
+    );
+}
+
+#[test]
+fn a_renamed_crate_alloc_is_rejected() {
+    let found = problems_with(|files| {
+        edit(
+            files,
+            "display/proto/src/lib.rs",
+            "extern crate alloc;\n",
+            "extern crate alloc as heap;\n",
+        );
+    });
+    assert_eq!(found, [allocates("lib.rs:4", "alloc")]);
+}
+
+#[test]
+fn the_crate_of_the_decoder_is_pure_core() {
+    let outside = protocol_codec_with("#[path = \"../tests/copy.rs\"]\nmod copy;\n");
+    assert_eq!(
+        outside,
+        [
+            "display/proto/src/codec.rs:1: the pure-core crate kosmo-proto brings in Rust code only from .rs files under display/proto/src/, not ../tests/copy.rs"
+        ]
+    );
+    let unmarked = problems_with(|files| {
+        edit(
+            files,
+            TABLE,
+            "pure-core = true\nprovisional = ",
+            "pure-core = false\nprovisional = ",
+        );
+    });
+    assert_eq!(
+        unmarked,
+        [
+            "layout.toml: crates.kosmo-proto: must set pure-core = true; the check that it decodes without allocating relies on the rules of pure-core crates"
+        ]
+    );
+}

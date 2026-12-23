@@ -12,18 +12,19 @@
 //! configuration, pure-core crates, build scripts and procedural macros,
 //! versions and publishing, provisional and export crates, the platform
 //! boundary of library crates, the lint attributes of deterministic crates,
-//! the test clock of test code, the features that turn on call probes and
-//! test hooks, the tests that need them and the passes that run these tests,
-//! the number of integration tests, the shape of the workspace roots and the
-//! workspaces that the other steps cover. It
-//! collects every problem and reports them one per line, as
-//! `<path>[:<line>]: <message>`, sorted by path, then by line number and
-//! then by message. When the table does not parse or is not consistent,
+//! the test clock of test code, the decoding of the display protocol, which
+//! does not allocate, the features that turn on call probes and test hooks,
+//! the tests that need them and the passes that run these tests, the number
+//! of integration tests, the shape of the workspace roots and the workspaces
+//! that the other steps cover. It collects every problem and reports them one
+//! per line, as `<path>[:<line>]: <message>`, sorted by path, then by line
+//! number and then by message. When the table does not parse or is not consistent,
 //! only the checks that need no table run: the repository root has no
 //! manifest, there is no submodule, no symbolic link leaves the repository,
 //! the Cargo configuration and the Clippy configuration.
 
 mod clock;
+mod decoding;
 mod lints;
 mod platform;
 mod probe_tests;
@@ -1155,6 +1156,7 @@ fn check_crates(
     check_source_paths(tree, index, problems);
     clock::check(tree, index, problems);
     tokens::check(tree, index, problems);
+    decoding::check(tree, index, problems);
     check_coverage(index, covered, problems);
     check_feature_gated_tests(
         tree,
