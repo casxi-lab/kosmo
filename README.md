@@ -186,8 +186,8 @@ supporting opaque and premultiplied-alpha rendering, and the wrapper of
 transcendental functions that rendering and layout call, `kosmo-text`, which
 holds the [fonts](docs/features/framework/text.md) that kosmo bundles, Fira
 Sans, Fira Mono and Fira Math, with their license files and asset manifest,
-the font set registering the bytes of the first two for `parley` without
-system fonts,
+the font set registering their bytes for `parley` without system fonts, the
+values of the `MATH` table of the math font,
 replaceable `TextBuffer`, `GraphemeSegmenter` (over `icu_segmenter`), and
 `TextShaper` seams, and the glyph cache of coverage masks, `kosmo-platform`,
 the ten-trait [platform interface](docs/features/framework/platform-interface.md)
@@ -212,7 +212,7 @@ with Tab and spatial navigation, `MenuModel`/`CommandState`,
 `CommandPaletteModel`, multi-surface `SurfaceManager` (`Popup`, `Dialog`,
 `Overlay`), separate host and device key maps, clipboard type negotiation,
 [static localization](docs/features/framework/localization.md) (`en`, `de`,
-and `qps-ploc`), a shell that fetches the two fonts through the platform
+and `qps-ploc`), a shell that fetches the bundled fonts through the platform
 interface, drives rounds and presents frames, a
 [layout](docs/features/framework/layout.md) of rows, columns, grids, flex,
 fixed-height and scroll containers taking spacings, font sizes and colours

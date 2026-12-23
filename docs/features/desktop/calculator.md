@@ -183,8 +183,8 @@ its place in the tree or its identifier.
 
 The main surface is 480 by 200 pixels, in the format `Xrgb8888`
 (`SURFACE_WIDTH`, `SURFACE_HEIGHT` and `SURFACE_FORMAT`), and the backend
-gets the two fonts of `kosmo-text` as its resources from the constants
-`SANS_BYTES` and `MONO_BYTES`, which embed the files of its asset
+gets the three fonts of `kosmo-text` as its resources from the constants
+`SANS_BYTES`, `MONO_BYTES` and `MATH_BYTES`, which embed the files of its asset
 directory.
 
 ## Keys

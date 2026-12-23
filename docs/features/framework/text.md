@@ -3,15 +3,16 @@
 The library `kosmo-text` in the `framework/` workspace holds the fonts that
 kosmo bundles, the interface fonts Fira Sans and Fira Mono and the math font
 Fira Math, with their license files and their asset manifest; the font set
-`FontSet`, which registers the bytes of the two interface fonts for the text
-stack parley, without system fonts; the layout of
-paragraphs into lines and glyph runs of display lists; and the glyph cache
-`GlyphCache`, which holds the coverage masks that the rasterizer of
-`kosmo-render` draws glyphs from. The same text in the same style gives the
-same glyphs, the same lines and the same pixels on every run and every host,
-and the tests pin them as text and as pixel goldens.
+`FontSet`, which registers their bytes for the text stack parley, without
+system fonts; the layout of paragraphs into lines and glyph runs of display
+lists; the glyphs of formulas with their fallback and the values of the math
+font's `MATH` table; and the glyph cache `GlyphCache`, which holds the
+coverage masks that the rasterizer of `kosmo-render` draws glyphs from. The
+same text in the same style gives the same glyphs, the same lines and the
+same pixels on every run and every host, and the tests pin them as text and
+as pixel goldens.
 
-The shell of `kosmo-ui` fetches the two fonts through the platform interface
+The shell of `kosmo-ui` fetches the three fonts through the platform interface
 before its first round, builds its font set from their bytes, and prepares
 the glyph runs of each frame in the glyph cache before the rasterizer draws
 it, as [the shell](runtime.md#the-shell) describes; the layout pass of
@@ -23,13 +24,14 @@ re-exports it as `kosmo_sdk::kosmo_text`. The design rules that it
 follows are in the [glyphs](../../architecture.md#glyphs),
 [text stack](../../architecture.md#text-stack),
 [fonts](../../architecture.md#fonts),
+[math font](../../architecture.md#math-font),
 [numeric representation](../../architecture.md#numeric-representation) and
 [determinism rules](../../architecture.md#determinism-rules) sections of the
 architecture.
 
 ## Using it
 
-`FontSet::new` takes the bytes of the two fonts. `FontSet::layout` lays a
+`FontSet::new` takes the bytes of the three fonts. `FontSet::layout` lays a
 paragraph out, `Paragraph::run` makes a glyph command of it,
 `FontSet::prepare` fills the coverage masks of a display list, and
 `FontSet::glyphs` hands them to the rasterizer. This is an example of the
@@ -45,7 +47,8 @@ use kosmo_types::{BufferDesc, Fx, PixelFormat, Point};
 
 let sans = include_bytes!("../assets/fonts/firasans/FiraSans-Regular.ttf");
 let mono = include_bytes!("../assets/fonts/firamono/FiraMono-Regular.ttf");
-let mut set = FontSet::new(sans, mono).unwrap();
+let math = include_bytes!("../assets/fonts/firamath/FiraMath-Regular.otf");
+let mut set = FontSet::new(sans, mono, math).unwrap();
 let style = TextStyle::new(SANS, Fx::from_units(16 * 64)).unwrap();
 let paragraph = set.layout("1 + 2 = 3", style, None).unwrap();
 assert_eq!(paragraph.lines().len(), 1);
@@ -79,7 +82,7 @@ directory of its own beside its original license file:
 | --- | --- | --- |
 | `firasans/FiraSans-Regular.ttf` | Fira Sans 4.203 | The proportional interface font, for labels, results and the status area |
 | `firamono/FiraMono-Regular.ttf` | Fira Mono 3.206 | The monospaced font, for the optional style of the one-line input and for aligned columns of numbers |
-| `firamath/FiraMath-Regular.otf` | Fira Math 0.3.4 | The math font, for formulas; nothing draws with it yet |
+| `firamath/FiraMath-Regular.otf` | Fira Math 0.3.4 | The math font, for the characters, the stretched glyphs and the constants of formulas |
 
 The interface fonts are the static Regular styles from google/fonts at commit
 `29b4ec6`, and the math font is the file of the release `v0.3.4` of
@@ -96,11 +99,10 @@ file outside the directory, as [the font
 assets](../../../CONTRIBUTING.md#the-font-assets) describes. There is no CJK
 font; adding, removing or replacing a font is a design change.
 
-`SANS_FILE` and `MONO_FILE` are the files of the interface fonts in the
-manifest, `"firasans/FiraSans-Regular.ttf"` and
-`"firamono/FiraMono-Regular.ttf"`, which name them as resources of the
-platform interface. `SANS_BYTES` and
-`MONO_BYTES` are the bytes of the two files, which the crate embeds with
+`SANS_FILE`, `MONO_FILE` and `MATH_FILE` are the files of the fonts in the
+manifest, such as `"firasans/FiraSans-Regular.ttf"`, which name them as
+resources of the platform interface. `SANS_BYTES`, `MONO_BYTES` and
+`MATH_BYTES` are the bytes of the three files, which the crate embeds with
 `include_bytes!` when it is compiled, for a program or test driver outside
 `framework/` that builds the resource table of a backend: such a crate
 cannot embed the files itself, since the literal path of `include_bytes!`
@@ -108,22 +110,121 @@ stays inside its own workspace.
 
 ## The font set
 
-`FontSet::new(sans, mono)` copies the bytes of Fira Sans and Fira Mono and
-registers only them with parley's font collection, fontique, in a collection
-with system fonts off, without generic families and without fallback, so
-text that the set lays out uses only these two fonts. `SANS` and `MONO` are
-the `FontId`s of the two fonts, 0 and 1, and `FontSet::family_name` gives
-their family names, `Fira Sans` and `Fira Mono`. `FontSet::new` refuses
-bytes with a `FontSetError`:
+`FontSet::new(sans, mono, math)` copies the bytes of Fira Sans, Fira Mono and
+Fira Math and registers only them with parley's font collection, fontique, in
+a collection with system fonts off, without generic families and without
+fallback. Paragraphs are laid out in the two interface fonts alone; formulas
+take their glyphs from [the math font](#the-math-font). `SANS`, `MONO` and
+`MATH` are the `FontId`s of the three fonts, 0, 1 and 2, and
+`FontSet::family_name` gives their family names, `Fira Sans`, `Fira Mono` and
+`Fira Math`. `FontSet::new` refuses bytes with a `FontSetError`:
 
 | Error | When |
 | --- | --- |
 | `UnsupportedOutlines(font)` | The bytes of `font` are not one font with TrueType or CFF outlines: not a font file, a collection of fonts, outlines that skrifa takes from another table than `glyf` or `CFF `, such as `CFF2`, no outlines, as in a font with bitmaps only, 0 units per em, or not registered as one font by fontique, which skips a font without a `name` table |
-| `SameFamily` | Both fonts belong to the same family |
+| `SameFamily` | Two of the fonts belong to the same family |
+| `NoMathTable(font)` | The font given as the math font has no `MATH` table that can be read whole, as [the math font](#the-math-font) describes, or no `sxHeight` in its `OS/2` table |
 
 The font set does not check which fonts the bytes are, nor does it take
 digests: the asset manifest and the tests of whoever builds a font set keep
 its bytes those of the bundled files.
+
+## The math font
+
+`FontSet::math` gives a `MathFont`, which has the glyphs of formulas and the
+values by which they are placed and stretched. This example of its
+documentation finds an italic x, a letter that only Fira Sans has, a
+character that no bundled font has, and the glyphs of a parenthesis for
+greater heights:
+
+```rust
+let math = set.math();
+assert_eq!(math.constants().axis_height, 280);
+let x = math.glyph('\u{1d465}', 0);
+assert_eq!((x.font, x.missing), (MATH, false));
+assert_eq!(math.glyph('\u{108}', 0).font, SANS);
+assert!(math.glyph('\u{4e2d}', 0).missing);
+let parenthesis = math.glyph('(', 0);
+assert_eq!(math.variants(parenthesis).len(), 16);
+assert_eq!(math.assembly(parenthesis).len(), 3);
+```
+
+- `glyph(c, level)` takes the glyph of a character from Fira Math, then from
+  Fira Sans, and is otherwise the glyph `.notdef` of Fira Math with the mark
+  `missing`. It asks neither Fira Mono nor a font of the system, and the
+  answer does not depend on what was asked before or on the order in which
+  the fonts were registered. The levels 1 and 2 are those of a script and of
+  a script in a script, for which the feature `ssty` of a font may have other
+  glyphs; in Fira Math only the primes do. The 162 characters that formulas
+  can contain,
+  [`framework/text/tests/data/math-characters.tsv`](../../../framework/text/tests/data/math-characters.tsv),
+  are all in Fira Math.
+- `advance` is the width of a glyph, and `units_per_em` the design units that
+  make the size of its font, 1,000 for both fonts. `constants` has the 56
+  constants of the `MATH` table, by the names of the OpenType specification,
+  `x_height` the height of the letter x and `min_connector_overlap` the least
+  overlap of two parts. Every value is in design units, except the three
+  constants that are percentages.
+- `italics_correction` and `kern` are 0 for a glyph without one. Fira Math has
+  244 italic corrections and no kerns.
+- `variants` has the glyphs of a character that stretches upwards, from the
+  lowest, each with its height, and `assembly` the parts that make it as high
+  as is wanted, from the bottom.
+
+`FontSet::new` reads all of this once, so nothing that a `MathFont` gives can
+fail later. It refuses a `MATH` table whose version is not 1.0, that has an
+offset out of the table, or that has a list with fewer entries than its count
+says, which the library that reads fonts, read-fonts, takes for an empty list.
+It does not read the places of accents, the extended shapes, the
+constructions to a width and the corrections for certain sizes, which nothing
+uses, and does not notice errors in them.
+
+The outlines of Fira Math are CFF outlines. Unhinted, their points are
+multiples of 1/64 pixel at every size, as those of TrueType outlines are, so
+they enter the fixed point of `kosmo-types` unchanged.
+
+A test compares these values with
+[`framework/text/tests/data/fira-math.tsv`](../../../framework/text/tests/data/fira-math.tsv),
+418 rows that another program, fontTools 4.55.0, read from the same file: the
+56 constants, the least overlap, the 244 italic corrections, and the 96
+variants and 21 parts of the six characters that stretch, `(`, `)`, `{`, `|`,
+`}` and `√`. This program, given the path of the font, writes the file to its
+standard output:
+
+```python
+import sys
+from fontTools.ttLib import TTFont
+
+font = TTFont(sys.argv[1])
+math = font["MATH"].table
+info, variants, cmap = math.MathGlyphInfo, math.MathVariants, font.getBestCmap()
+
+
+def row(kind, value, of="", index="", glyph=None, start="", end="", extender=""):
+    number = "" if glyph is None else font.getGlyphID(glyph)
+    print(kind, of, index, number, glyph or "", start, end, extender, value, sep="\t")
+
+
+print("kind", "of", "index", "glyph", "name", "start", "end", "extender", "value", sep="\t")
+constants = math.MathConstants
+for index, field in enumerate(constants.getConverters()):
+    value = getattr(constants, field.name)
+    row("constant", getattr(value, "Value", value), field.name, index)
+row("overlap", variants.MinConnectorOverlap)
+italics = info.MathItalicsCorrectionInfo
+for glyph, value in zip(italics.Coverage.glyphs, italics.ItalicsCorrection):
+    row("italics", value.Value, glyph=glyph)
+of_glyph = dict(zip(variants.VertGlyphCoverage.glyphs, variants.VertGlyphConstruction))
+for character in "(){|}√":
+    construction = of_glyph[cmap[ord(character)]]
+    of = f"U+{ord(character):04X}"
+    for index, variant in enumerate(construction.MathGlyphVariantRecord):
+        row("variant", variant.AdvanceMeasurement, of, index, variant.VariantGlyph)
+    for index, part in enumerate(construction.GlyphAssembly.PartRecords):
+        start, end = part.StartConnectorLength, part.EndConnectorLength
+        extender = part.PartFlags & 1
+        row("part", part.FullAdvance, of, index, part.glyph, start, end, extender)
+```
 
 ## Layout and line breaking
 
@@ -168,13 +269,13 @@ assert_eq!(lines, ["The result is 1/3 and ", "the error is 0"]);
 `Paragraph::run(origin, color)` makes the glyphs of every line one
 `Command::Glyphs` of a display list, in the paragraph's font and size and in
 `color`, each origin moved by `origin`. `TextError` reports a font other
-than the two (`UnknownFont`), a size or a width out of range
+than the two interface fonts (`UnknownFont`), a size or a width out of range
 (`SizeOutOfRange`, `WidthOutOfRange`) and a position, or an origin moved by
 `run`, that does not fit in an `Fx` (`OutOfRange`).
 
 ## The glyph cache
 
-Each font set holds a `GlyphCache` for its two fonts, built with the set and
+Each font set holds a `GlyphCache` for its three fonts, built with the set and
 dropped with it. Its key is the `GlyphKey` of `kosmo-render`: the font, the
 size, the glyph identifier and the horizontal step of 0, 1/4, 1/2 or 3/4
 pixel at which the rasterizer places the glyph. The `FontId` of a key stands
@@ -226,7 +327,7 @@ The interface strings are listed in
 grouped by the bundled font that shows them: the characters that the
 interface may use, by Unicode block, and the strings that it shows. The
 comments at the start of the file describe its format. The test
-`tests/coverage.rs` of `kosmo-text` reads both fonts from the asset
+`tests/coverage.rs` of `kosmo-text` reads both interface fonts from the asset
 directory and checks, with skrifa's character map, that the font of each
 group maps every character of the strings of that group. If a font lacks a
 character, the test fails and lists every missing character with its
@@ -253,7 +354,7 @@ short, is not reported.
 
 A change that adds a string to the interface, or a character to a string,
 also adds the string to the group of the font that shows it in this file,
-in the same change. There is no fallback, so a character that the font
+in the same change. Text has no fallback, so a character that the font
 lacks would be drawn as the font's `.notdef` glyph. Fira Sans has no `□`
 (U+25A1), so no interface string contains `□`; the formula editing control
 lays its line out in Fira Mono and draws its own mark for each hole, never
@@ -331,24 +432,25 @@ font back end `system` is not built and the transcendental functions inside
 them come from the same `libm` as those of `kosmo-render`. The deps step
 compares their features with the allow entries of `kosmo-text` and the
 allowlist of `framework/`, so a change that turns on `std` or `system`
-fails until those entries record it. A test lays the strings out again in a
-process of its own and compares the result with that of the first process,
-which covers the hash containers inside the text stack.
+fails until those entries record it. A test lays the strings out and fills
+the masks of 40 glyphs of the math font at 30 sizes again in a process of its
+own and compares the results with those of the first process, which covers
+the hash containers inside the text stack.
 
 ## Limits
 
-- There is no font fallback and no bidirectional text: a paragraph runs
-  from left to right in one font, and a character that the font lacks is
-  drawn as its `.notdef` glyph. Neither font has right-to-left letters;
-  Fira Sans maps only the right-to-left mark U+200F, which shaping draws as
-  a glyph without advance, and parley still orders a run of right-to-left
-  characters by the Unicode bidirectional algorithm.
+- Paragraphs have no font fallback and no bidirectional text: a paragraph
+  runs from left to right in one font, and a character that the font lacks is
+  drawn as its `.notdef` glyph. Neither interface font has right-to-left
+  letters; Fira Sans maps only the right-to-left mark U+200F, which shaping
+  draws as a glyph without advance, and parley still orders a run of
+  right-to-left characters by the Unicode bidirectional algorithm.
 - parley's feature `complex-scripts`, which adds dictionary-based line
   breaking for scripts written without spaces between words, such as Thai
-  or Chinese, is off; neither font has those scripts.
-- Text is set in the two bundled interface fonts only, at sizes from 1 to
-  256 pixels per em. The math font is bundled but not yet registered, and
-  there is no OpenType MATH layout.
+  or Chinese, is off; no bundled font has those scripts.
+- Paragraphs are set in the two interface fonts only, at sizes from 1 to
+  256 pixels per em. The math font gives the glyphs and the measures of
+  formulas; nothing sets formulas with them yet.
 - Glyphs are not hinted; vertically a glyph has one position, and
   horizontally four steps.
 - parley's hit testing and caret geometry are not offered yet; they come
@@ -356,10 +458,11 @@ which covers the hash containers inside the text stack.
 - Rounds lay text out and draw it with the shell's font set. A frame that
   a driver hands straight to the shell's presentation, with text laid out
   by a font set of its own, matches the shell's glyph cache only when that
-  font set holds the same two fonts in the same places, as the
+  font set holds the same three fonts in the same places, as the
   [limits](runtime.md#limits) of the framework runtime state.
-- Each font set holds a copy of both fonts, 631,592 bytes, besides its glyph
-  cache; the time of layout and of filling masks has not been measured.
+- Each font set holds a copy of the three fonts, 811,432 bytes, besides what
+  it reads of the math font and its glyph cache; the time of layout and of
+  filling masks has not been measured.
 
 ## Requirements
 
@@ -372,18 +475,20 @@ the examples of the crate documentation; those of the checks are in
 `framework/backend-headless`, as [the framework
 runtime](runtime.md#requirements) lists them.
 
-1. The font set has only the two bundled families, takes fonts with
-   TrueType and with CFF outlines, refuses bytes that are not one such
-   font, a font without a `name` table and the same family twice, its file
-   names are those of the asset manifest, and the bytes that the crate
-   embeds are the two fonts. Tests:
+1. The font set has only the three bundled families, whatever the order in
+   which they are registered, takes fonts with TrueType and with CFF
+   outlines, refuses bytes that are not one such font, a font without a
+   `name` table and the same family twice, its file names are those of the
+   asset manifest, and the bytes that the crate embeds are the three fonts.
+   Tests:
    `fonts::tests::`
-   `the_font_set_has_only_the_two_bundled_families`,
+   `the_font_set_has_only_the_three_bundled_families`,
    `fonts_with_true_type_and_with_cff_outlines_are_taken`,
    `bytes_that_are_not_one_font_with_outlines_name_their_font`,
    `cff2_outlines_bitmaps_alone_and_collections_are_refused_by_font`,
    `a_font_without_a_name_table_is_not_registered`,
    `the_same_family_twice_is_rejected`,
+   `the_order_of_registration_changes_nothing`,
    `the_file_names_are_those_of_the_asset_manifest`; the example of
    `SANS_BYTES`.
 2. Each of the 13 strings shapes into its pinned glyphs: ASCII, digits and
@@ -436,8 +541,9 @@ runtime](runtime.md#requirements) lists them.
    `a_golden_file_one_byte_off_its_drawing_fails`,
    `a_drawing_of_another_canvas_or_length_fails_with_both`,
    `the_helper_of_the_comparisons_fails_without_a_string`.
-6. One font set lays the same text out alike twice, and another process
-   lays it out alike. Tests: `tests/determinism.rs`:
+6. One font set lays the same text out alike twice and fills the masks of
+   the glyphs of formulas alike, and so does another process. Tests:
+   `tests/determinism.rs`:
    `one_font_set_lays_the_same_text_out_alike_twice`,
    `this_process_writes_its_layout`,
    `another_process_lays_the_same_text_out_alike`.
@@ -518,6 +624,39 @@ runtime](runtime.md#requirements) lists them.
     implementations. Tests: `kosmo-text` unit tests in
     `framework/text/src/seams.rs`, `framework/text/tests/text_seams.rs`, and
     `framework/ui/tests/text_model.rs`.
+13. The constants, the least overlap, the italic corrections, the variants
+    and the parts of the math font are those that another program exported,
+    in the same order; a table that is cut, has an offset out of it or is of
+    another version, and a font without the table or without the height of
+    the letter x, are refused as the math font; a table cut at any length is
+    refused or gives the values of the whole table; and the kerns, which the
+    bundled font does not have, are those of the corner and the height.
+    Tests: `tests/math_font.rs`:
+    `the_values_of_the_math_table_are_those_that_another_program_exports`;
+    `math::tests::`
+    `a_cut_table_a_wrong_offset_and_another_version_are_refused`,
+    `a_font_without_a_math_table_or_an_x_height_is_refused`,
+    `a_table_cut_at_any_length_is_refused_or_read_whole`,
+    `a_list_that_is_not_what_its_table_states_is_an_error`,
+    `kerns_are_those_of_the_corner_and_the_height`.
+14. Every one of the 162 characters of formulas is in the math font; a
+    character comes from it, then from Fira Sans, and is otherwise marked as
+    missing, for each order in which the fonts are registered; the glyphs of
+    the script levels are those of the feature `ssty`. Tests:
+    `tests/math_font.rs`:
+    `every_character_of_formulas_is_in_the_math_font`,
+    `a_character_is_taken_from_the_math_font_then_from_the_sans_font`;
+    `math::tests::`
+    `the_order_of_registration_changes_no_glyph`,
+    `the_glyphs_and_their_advances_are_those_of_the_character_maps`,
+    `script_glyphs_are_those_of_the_feature_by_the_kind_of_its_lookups`,
+    `a_script_level_gives_the_glyph_of_the_feature`.
+15. Every coordinate of the outlines of 40 glyphs of formulas at 30 sizes is
+    a multiple of 1/64 pixel and enters the fixed point unchanged, and the
+    glyphs are drawn at each of these sizes with the same pixels each time.
+    Tests: `tests/math_font.rs`:
+    `every_coordinate_of_an_outline_is_a_whole_number_of_units`,
+    `the_glyphs_are_set_and_drawn_at_every_size`.
 
 These commands, from the repository root, run the tests of the text crate,
 draw its goldens again and compare their digests, and run the repository

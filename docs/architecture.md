@@ -3012,9 +3012,9 @@ pub trait Rasterizer {
   lacks becomes the font's `.notdef` glyph. The characters of formulas are not
   laid out as paragraphs and have a fallback of their own, in a [fixed
   order](#math-font).
-- The tests of `kosmo-text` pin the glyphs of strings of both fonts, with
-  mathematical symbols, combining characters, the four steps and three
-  sizes, as the text of their display lists, and the lines of cases of line
+- The tests of `kosmo-text` pin the glyphs of strings of both interface
+  fonts, with mathematical symbols, combining characters, the four steps and
+  three sizes, as the text of their display lists, and the lines of cases of line
   breaking as text. Each string also has a pixel golden, drawn through the
   glyph cache. Every run of the tests compares its drawings with the
   goldens, and one test lays the strings out again in a process of its own,
@@ -3051,17 +3051,17 @@ pub trait Rasterizer {
   in Fira Mono and where it sets a formula in the math font. Fira Mono has no
   `∆` (U+2206) and no `⋅` (U+22C5), and monospaced interface strings do not use
   them. The math font covers alone the 162 characters that formulas can
-  contain, a fixed list that a test of `kosmo-text` will check against it.
+  contain, a fixed list that a test of `kosmo-text` checks against it.
 
 Fonts are loaded through the platform interface:
 
 - `ResourceProvider::resource` returns the bytes of a resource. `ResourceId` is
   a kosmo value type that names a font by its file name in the asset manifest,
-  which `kosmo-text` exports for every font that the font set takes, such as
-  `SANS_FILE` and `MONO_FILE`.
+  which `kosmo-text` exports for every font, such as `SANS_FILE` and
+  `MATH_FILE`.
 - Before the first round, `run` and the single-round entry obtain the fonts of
-  the manifest in a fixed order, Fira Sans, Fira Mono and, once the font set
-  takes it, Fira Math, and hand them to the font set constructor of `kosmo-text`,
+  the manifest in a fixed order, Fira Sans, Fira Mono and Fira Math, and hand
+  them to the font set constructor of `kosmo-text`,
   `FontSet::new`, which registers only them with fontique, with system fonts
   off. `kosmo-text` accepts only bytes, does not depend on `kosmo-platform`
   other than indirectly (with the feature `call-probes` only, through
@@ -3078,9 +3078,9 @@ Fonts are loaded through the platform interface:
   assembly, takes the bytes from the asset directory, with `include_bytes!`
   inside its workspace or by reading the files in a boundary crate; the expected
   digests are those of the asset manifest. The tests that run the shell on the
-  headless backend embed the two files with `include_bytes!`, and a builder
+  headless backend embed the three files with `include_bytes!`, and a builder
   outside `framework/` takes the bytes that `kosmo-text` embeds and exports as
-  `SANS_BYTES` and `MONO_BYTES`.
+  `SANS_BYTES`, `MONO_BYTES` and `MATH_BYTES`.
 - A resource missing from the table, or injected as missing through
   `inject_fault`, gives `NotFound` and changes nothing. If `run` meets one at
   start-up, it calls `shutdown` and returns a distinct exit status. The

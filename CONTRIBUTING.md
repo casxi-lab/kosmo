@@ -670,7 +670,7 @@ its tests and have no goldens. Those of `kosmo-ui` hold the layout trees
 of its layout cases, each a control tree of rows, columns, scroll
 containers, text leaves and fixed-size leaves laid out under the
 constraint of its root with the table of design tokens and the font set of
-the two bundled fonts, and the layout tree and the drawing of a scene that
+the bundled fonts, and the layout tree and the drawing of a scene that
 uses every design token, which a round lays out and draws on a surface of
 240 by 160 pixels and vello_cpu draws from the coverage masks of the glyph
 cache over the background colour of the tokens. Those of `kosmo-controls`
@@ -1508,10 +1508,10 @@ following the paragraph of the architecture that it links:
    ([color](docs/architecture.md#determinism-rules)).
 7. Fonts come only from the asset directory of `kosmo-text` through
    `ResourceProvider`, with system font discovery off: the shell of
-   `kosmo-ui` fetches the two fonts by their files `SANS_FILE` and
-   `MONO_FILE` before its first round, and tests that run it give the
+   `kosmo-ui` fetches the three fonts by their files `SANS_FILE`, `MONO_FILE`
+   and `MATH_FILE` before its first round, and tests that run it give the
    headless backend the files of the asset directory with `include_bytes!`;
-   the font set of `kosmo-text` registers only the bytes of the two fonts, in
+   the font set of `kosmo-text` registers only the bytes of these fonts, in
    a collection without system fonts, and parley's default features, which
    would turn on its system font back end `system`, stay off; the deps step
    compares them as rule 2 states
