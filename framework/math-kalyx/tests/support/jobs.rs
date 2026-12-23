@@ -342,8 +342,8 @@ pub struct Typed {
 }
 
 impl Typed {
-    /// A job of one `eval` request of the linear text in `session`, with the
-    /// default limits and no time limit.
+    /// A job of one `eval` request of the linear text in `session`, with
+    /// kosmo's default limits and no time limit.
     pub fn eval(&self, session: SessionId) -> Submission {
         let request = Request::new(Operation::Eval, "", self.text.as_str());
         Submission::new(session, self.versions, request)

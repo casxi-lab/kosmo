@@ -15,7 +15,7 @@
 //!   line, and neither result changes the line or its cursor.
 //!
 //! The jobs run on the controllable backend of `kosmo-jobs`. The plan of
-//! each job, by its submission order, reports the output line of kalyx 0.1.0
+//! each job, by its submission order, reports the output line of kalyx 0.2.0
 //! that the tests of the Scratchpad record, and the release plan of each
 //! test opens the gate of job 1 once a number of key events has been
 //! handled. Neither plan looks at virtual time, so the scripts hold only the

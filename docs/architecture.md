@@ -39,16 +39,16 @@ types, traits and constants (`NodeId`, `JobRunner`, `MAX_LIVE_JOBS` and the
 others) are provisional. Changing a rule is a design change, not an
 implementation choice.
 
-kalyx here means kalyx 0.1.0 from crates.io, which the first release builds on.
-Function calls with a value, operands, approximations, sessions and value
-encodings need a later version of kalyx; the rules for them are checked against
-that version when kosmo locks it, before the code that uses them. The job-layer
-thread is the thread that holds the job layer and calls its API. The layout
-table is `layout.toml` at the repository root, which lists the workspaces,
-their layers and every crate that exists (see [Source layout](#source-layout));
-its platform boundary column registers the platform categories of the crates at
-the [platform boundary](#platform-boundary). [Scope](scope.md) describes what
-kosmo will provide.
+kalyx here means kalyx 0.2.0 from crates.io, the version that kosmo locks.
+Function calls with a value and operands are part of it. Approximations,
+sessions and value encodings need a later version of kalyx; the rules for them
+are checked against that version when kosmo locks it, before the code that uses
+them. The job-layer thread is the thread that holds the job layer and calls its
+API. The layout table is `layout.toml` at the repository root, which lists the
+workspaces, their layers and every crate that exists (see [Source
+layout](#source-layout)); its platform boundary column registers the platform
+categories of the crates at the [platform boundary](#platform-boundary).
+[Scope](scope.md) describes what kosmo will provide.
 
 ## Editing structure
 
@@ -171,10 +171,12 @@ contains no kalyx type.
   - writings that cannot form a number (`1.2.3`, a lone `.`) and surplus right
     brackets are invalid;
   - a call (a name directly followed by `(`, whitespace allowed between) and
-    reserved names are operands and complete; kalyx reports them as
-    Unsupported, with the range of a call from its name through its left
-    bracket and the range of a reserved name as the name itself, also when a
-    bracket follows it.
+    reserved names are operands and complete, whatever the name; whether the
+    name of a call is that of a function is for kalyx to judge. kalyx reads
+    `pi`, `i` and the calls of its functions. It reports a call of a name that
+    it does not know, a reserved name included, as `Syntax`, and `undefined`,
+    when it is evaluated, as `OutsideDomain`, both with the range of the name
+    alone.
 - Whether input is supported is decided by conversion against the grammar of
   the locked kalyx version.
 - `□` appears only on the screen and is never sent to kalyx.
@@ -515,7 +517,7 @@ pub const MAX_DISPLAY_BYTES: usize = 65_536;
   comparison.
 - Settings version: semantic settings count, options that only change the
   presentation do not. The holder increases it by 1 for every accepted
-  operation that changes a semantic setting. kalyx 0.1.0 has no settings, so
+  operation that changes a semantic setting. kalyx 0.2.0 has no settings, so
   it is always 0 outside tests.
 - Tests change the settings version by constructing region state, and the
   context version also through the operations that change the context.
@@ -647,9 +649,10 @@ The rules, in which G3 is the third group:
 10. **A back-computation does not count as a running job.** While only one is
     running, undo, paste, clear and evaluate are available.
 11. **A back-computation never raises the limits.** The first approximation,
-    more digits and polar form all run with `max_work` 10,000,000 and the other
-    default limits; exact jobs keep the default of 100,000. At the limit the
-    old value stays, and nothing is tried again with more.
+    more digits and polar form all run with `max_work` 10,000,000 and otherwise
+    kosmo's default limits; exact jobs keep the default `max_work` of
+    1,000,000. At the limit the old value stays, and nothing is tried again
+    with more.
 
 **Display modes.** Both modes submit the same jobs and differ in what they
 show. Exact and approximate, the default, shows the exact value above the
@@ -817,7 +820,7 @@ kosmo gives kalyx a formula as linear text, together with the
 [operands](#requests-groups-and-sessions) of the operation in a fixed order,
 each of them linear text too, and takes every result that it shows from kalyx's
 output line. Conversion runs before submission, so a job carries only text.
-These rules hold for kalyx 0.1.0, the version that the first release locks.
+These rules hold for kalyx 0.2.0, the version that kosmo locks.
 When kosmo moves to a later kalyx version, they are checked again, and revised
 where needed, against that version's grammar and output lines. [Formula
 conversion](features/math/formula-conversion.md) describes how
@@ -827,19 +830,24 @@ conversion](features/math/formula-conversion.md) describes how
   invalid structure, so no job is submitted; it returns the holes or the
   position that makes the structure invalid instead, as
   [holes and completeness](#holes-and-completeness) defines them.
-- **Only the locked grammar.** Conversion writes only forms that kalyx 0.1.0's
+- **Only the locked grammar.** Conversion writes only forms that kalyx 0.2.0's
   grammar accepts, with one exception that the last item names:
   - no juxtaposition, and no digit directly followed by a name: kosmo treats
     `2x` as a juxtaposition, and kalyx reads it as one invalid number literal,
     never as a product;
   - no unary plus and no character outside ASCII;
   - `.5` and `1.` are written as `0.5` and `1`;
-  - the exception is function-call syntax and reserved names: conversion
-    passes them on unchanged, and kalyx reports them as `Unsupported`.
-- **The grammar only grows.** Text that kalyx 0.1.0 accepts reads the same in
-  every later kalyx version. Writings that it rejects, such as calls and
-  reserved names, may later get a value or a different error, so they are
-  judged again when kosmo moves to a later version.
+  - the exception is a call that kalyx does not take: conversion passes every
+    call on unchanged, whatever its name. kalyx reports a call of a name that
+    it does not know, a reserved name included, as `Syntax` with the range of
+    the name, and a call that lacks arguments, such as `rootn(x)`, as `Syntax`
+    too. The calls of its functions and the reserved names are in the grammar:
+    `pi` and `i` are constants, and `undefined` gives the error
+    `OutsideDomain` when it is evaluated.
+- **The grammar only grows.** Text that kalyx 0.2.0 accepts reads the same in
+  every later kalyx version. Writings that it rejects, such as calls of names
+  that it does not know, may later get a value or a different error, so they
+  are judged again when kosmo moves to a later version.
 - **Results only through output lines.** The submitter reads a result only from
   the output line that `kalyx::command::serialize` writes, and parses it with
   the display model. A report of a value can also carry its canonical encoding
@@ -868,13 +876,15 @@ conversion](features/math/formula-conversion.md) describes how
   block](#display-block-of-a-result) made of its display text, never from an
   editing structure. For reuse, a value whose display text the input grammar
   reads back as the same term is read into a separate editing structure, from
-  which copies are inserted into the buffer. The text of every value of kalyx
-  0.1.0 is of this kind; of the values of a later version only the four kinds
-  that [the parser](#one-parser) reads as input are, and the others cannot be
-  inserted. That structure is checked against the editing structure's own
-  limits, as [node identity](#node-identity) states. When the text is submitted
-  again, kalyx reads it under the limits of that request like any other input,
-  so the text of a term near those limits is read only under larger limits.
+  which copies are inserted into the buffer. The text of every value that
+  `eval`, `expand` and `diff` give in kalyx 0.2.0 is of this kind; it holds a
+  comma, which one-line input does not have, only when the input held one. Of
+  the values of the other operations only the four kinds that [the
+  parser](#one-parser) reads as input are, and the others cannot be inserted.
+  That structure is checked against the editing structure's own limits, as
+  [node identity](#node-identity) states. When the text is submitted again,
+  kalyx reads it under the limits of that request like any other input, so the
+  text of a term near those limits is read only under larger limits.
 
 ## Math typesetting
 
@@ -1390,9 +1400,10 @@ job at a time in the order it receives them.
   CPU time, a limit that the [job
   layer](features/framework/job-layer.md#limits) states. The representative
   workload is the derivative example of the [first integration
-  target](scope.md#first-integration-target). kalyx 0.1.0's resource profile
-  measured a stack of at most 9,728 bytes and a largest heap peak of 901,176
-  bytes among its cases, as measurements, not bounds.
+  target](scope.md#first-integration-target). kalyx 0.2.0's resource profile
+  measured a stack of at most 10,944 bytes and a largest heap peak of 966,792
+  bytes among its cases, which run under kalyx's default limits or tighter
+  ones, as measurements, not bounds.
 
 ### Cancellation and deadlines
 
@@ -1451,13 +1462,13 @@ job at a time in the order it receives them.
   The encoding of a value counts towards the same `max_output_bytes` as its
   line, so pending lines and encodings together are at most
   $8 \times 4 \times m$ bytes, where $m$ is the largest of 65,536 and every
-  request's `max_output_bytes`; under the default limits this is 2 MiB.
+  request's `max_output_bytes`; under kosmo's default limits this is 2 MiB.
 - The values 8 and 4 are part of this design.
 - Fallback line: when the error line of an `Err` outcome fails under the
   request's context, kalyx's contract has the host write it again under
-  `Context::new(Limits::new(), CancelFlag::new())`, with a fresh flag and no
-  deadline, and `Context::new` builds a real clock. The kalyx runner writes
-  the fallback line under
+  `Context::new(Limits::new(), CancelFlag::new())`, with kalyx's default
+  limits, a fresh flag and no deadline, and `Context::new` builds a real clock.
+  The kalyx runner writes the fallback line under
   `Context::with_observers(Limits::new(), job clock fork, new CancelFlag)`
   without a deadline: limits, flag and deadline as in the contract, but no
   real clock, so `kosmo-math-kalyx` stays a core library.
@@ -1473,7 +1484,8 @@ job at a time in the order it receives them.
   variable of these three, the linear text, the ordered
   [operands](#requests-groups-and-sessions) of the later operations,
   `Versions { source, context, settings }` from `kosmo-math-model`, nine-field
-  limits defaulting to kalyx 0.1.0's `Limits::new()`, and the job deadline. The
+  limits, and the job deadline. The limits default to kosmo's own: `max_work`
+  1,000,000, and the other eight as in kalyx 0.2.0's `Limits::new()`. The
   cancel flag is not in it; the work item carries the handle.
 - Reports are `Started(id)` and `Finished(id, request reports, stop)`. The stop
   is the one the backend saw: a cancellation or a passed deadline between
@@ -1501,7 +1513,7 @@ job at a time in the order it receives them.
 | `input` | The linear text, unchanged; mapping ranges back, those of operands included, stays with the submitter |
 | `input_version` | `versions.source`, unchanged, checked against the echo |
 | `context_version` | `versions.context`, which the runner translates into the version of the kalyx session and checks against the echo; 0 without a session |
-| `settings` | Always `Settings::new()`, the only value kalyx 0.1.0 can build |
+| `settings` | Always `Settings::new()`, the only value kalyx 0.2.0 can build |
 | `settings_version` | `versions.settings`, unchanged, checked against the echo |
 
 The job identity stays in the job layer, and the session reaches the runner
@@ -2288,7 +2300,7 @@ impl<A: App, S> Context<'_, A, S> {
   in the high-contrast one. It is drawn behind the characters, which then use
   only `Text` and `TextSecondary`, and the contrast of these two on it is
   checked; an error in a selection has its underline but not its colour.
-- Planned: a disabled command can state why:
+- A disabled command can state why:
 
   ```rust
   pub struct CommandState { /* … */ pub reason: Option<String> }       // `None` in `new`; ignored while enabled
@@ -2297,9 +2309,12 @@ impl<A: App, S> Context<'_, A, S> {
 
   `disabled_because` also sets `enabled` to false. Menus and the command
   palette write the reason on a second line and accessibility nodes in
-  `description`; without a reason the text of a snapshot is the same as before.
-  Executing a disabled command still gives `Disabled`, without text. Submenus
-  carry no reason.
+  `description`; the name of the command never contains it, and a snapshot has
+  it only while the command is disabled. Executing a disabled command gives
+  `Disabled`, without text. Submenus carry no reason. The [framework
+  runtime](features/framework/runtime.md#menus-and-command-states) and
+  [controls](features/framework/controls.md#menus-submenus-and-modal-dialogs)
+  describe them.
 
 ### Control tree
 
@@ -5982,7 +5997,7 @@ A component is a unit with its own role, contract and level.
 | Platform interface (ten traits, with AccessKit re-exported) and conformance suite | `kosmo-platform`, with the suite in `kosmo-testkit` | Platform contract | A1 | [Platform interface](features/framework/platform-interface.md); the 26-requirement suite in `framework/testkit/src/conformance.rs`, its positive and negative cases on both backends in `framework/backend-headless/tests/conformance.rs` and `framework/backend-display/tests/conformance.rs`, and tests in `framework/platform/src/` |
 | Headless backend (no threads, a virtual clock that only the driver advances) | `kosmo-backend-headless` | Backend | A0, passing the platform conformance suite | [The headless backend](features/framework/platform-interface.md#the-headless-backend); the example of the crate documentation in `framework/backend-headless/src/lib.rs` and tests in `framework/backend-headless/tests/` |
 | Test support (script runner with checkpoint records, clock control, call probes, digests of pixels and data files) | `kosmo-testkit` | Tool | A0 | [Platform interface](features/framework/platform-interface.md) for the script runner, pixel digests and call probes, and [call probes](../CONTRIBUTING.md#call-probes) for their rules; tests in `framework/testkit/src/`, `framework/testkit/tests/` and, for the runner and call relations, `framework/backend-headless/tests/` |
-| Basic controls (20 controls including buttons, separators, group boxes, progress indicators, grids, flex, fixed-height boxes, menus, 1-level submenus, menu rows, modal dialogs, single-line `TextInput`, and `CommandPalette` / `PaletteList` / `PaletteOption`) | `kosmo-controls` | Controls | A0 | [Controls](features/framework/controls.md#basic-controls); 40 goldens, accessibility, appearance, menu/dialog, text-input/command-palette, and responsive matrix tests in `framework/controls/tests/`, optional `call-probes` (8 probes), and zero-literal static check in `xtask/src/layout/tokens.rs` |
+| Basic controls (20 controls including buttons, separators, group boxes, progress indicators, grids, flex, fixed-height boxes, menus, 1-level submenus, menu rows, modal dialogs, single-line `TextInput`, and `CommandPalette` / `PaletteList` / `PaletteOption`) | `kosmo-controls` | Controls | A0 | [Controls](features/framework/controls.md#basic-controls); 40 goldens, accessibility, appearance, menu/dialog, text-input/command-palette, and responsive matrix tests in `framework/controls/tests/`, optional `call-probes` (9 probes), and zero-literal static check in `xtask/src/layout/tokens.rs` |
 | Math controls (one-line formula editing, result view) | `kosmo-math-controls` | Controls | A0 | [The formula editing control](features/framework/controls.md#the-formula-editing-control) and [the result view](features/framework/controls.md#the-result-view); tests in `framework/math-controls/src/` and `framework/math-controls/tests/`, and the static check of literals in `xtask/src/layout/tokens.rs` |
 | One-line calculator | `kosmo-calc` | Application | A0 | [One-line calculator](features/desktop/calculator.md); tests in `desktop/calc/src/` (including `app/clipboard_tests.rs`), `desktop/calc/tests/` (including `display_server_e2e.rs` with `desktop/calc/tests/data/{cancel,late,undo,undo-isolation}-server.pixels`, `focus_nav.rs`, `reconnect_kill.rs`, `call_relations.rs`, `undo_call_relations.rs`, `grid_call_relations.rs`, `frame_clock_call_relations.rs`, `display_call_relations.rs`, and `reconnect_call_relations.rs` with `call-probes`), and, for `kosmo calc`, `kosmo calc --display <path>`, three-frontend keymap consistency, interactive menu/dialog/palette VM, two-calculator cross-client clipboard VM, and call-relation tests, `desktop/kosmo/src/calculator.rs`, `desktop/kosmo/tests/calculator.rs`, `desktop/kosmo/tests/display_disconnect.rs`, `desktop/kosmo/tests/frontend_key_meaning.rs`, `desktop/kosmo/tests/menus_dialogs_vm.rs`, `desktop/kosmo/tests/menus_dialogs_call_relations.rs`, `desktop/kosmo/tests/palette_vm.rs`, `desktop/kosmo/tests/palette_call_relations.rs`, `desktop/kosmo/tests/clipboard_vm.rs`, and `desktop/kosmo/tests/clipboard_call_relations.rs` |
 | Display protocol v0 (provisional) codec and conformance suite | `kosmo-proto`, `kosmo-proto-conformance` | Parsing of untrusted input | A1, with fuzz tests | [Display protocol](features/display/proto.md); unit tests in `display/proto/src/`, deterministic fuzz tests in `display/proto/tests/fuzz_zero_alloc.rs`, and 36-requirement conformance self-tests (including reconnect and epoch checks `31..=36`) and the Wayland table check in `display/proto-conformance/tests/` |

@@ -6,7 +6,7 @@ on a host, the example of the
 the derivative of `x^2` with respect to `x` is requested, the input is
 changed to `x^3` and submitted again. The input goes through the
 [Scratchpad](scratchpad.md) and the [job layer](job-layer.md), and the jobs
-run with kalyx 0.1.0 on the host stub's worker thread. The test
+run with kalyx 0.2.0 on the host stub's worker thread. The test
 runs the example in two orders: the old job is cancelled before kalyx runs
 it, or its result arrives after the new one. In both, only the new result,
 `3*x^2`, is shown, and whatever the old job delivers goes only into the
@@ -33,7 +33,7 @@ cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-math-kalyx --t
 The first command runs both orders, compares their record with the
 checked-in one and repeats each order 100 times. The second runs the new
 job's derivative on its own and compares its value by structure, with kalyx
-0.1.0, since `kosmo-scratchpad` does not depend on kalyx. `cargo xtask check`
+0.2.0, since `kosmo-scratchpad` does not depend on kalyx. `cargo xtask check`
 runs both with the other tests.
 
 ## The two orders
@@ -42,9 +42,9 @@ Each run uses a new Scratchpad, with context and settings versions 0, and a
 new job layer on the host stub with the kalyx runner and a clock that always
 reads 0. The test types `x`, `^` and `2` one character at a time, so the
 line is `x^2` at source version 3, and submits its derivative with respect
-to `x`, with the default limits and no time limit: the old job. It then
+to `x`, with kosmo's default limits and no time limit: the old job. It then
 deletes the `2` and types `3`, so the line is `x^3` at source version 5, and
-submits the new job the same way. kalyx 0.1.0 answers the new job with the
+submits the new job the same way. kalyx 0.2.0 answers the new job with the
 output line of the value `3*x^2` at the versions 5, 0 and 0, and the old job,
 when it runs, with the value `2*x` at the versions 3, 0 and 0.
 
@@ -132,7 +132,7 @@ change of the expected record is a change of the file under review.
 ## Limits
 
 - The example runs only on a host, on the host stub's single worker thread
-  and with kalyx 0.1.0 as `framework/Cargo.lock` pins it. On the device it
+  and with kalyx 0.2.0 as `framework/Cargo.lock` pins it. On the device it
   will run with the display server holding krepi's display and input device
   services, as the
   [first integration target](../../scope.md#first-integration-target)
@@ -141,7 +141,7 @@ change of the expected record is a change of the file under review.
   and its event record, nor through the `kosmo` program or a display
   server: the test holds the Scratchpad and the job layer and keeps its own
   shown result.
-- The display bytes of the checked-in record hold for kalyx 0.1.0 only. A
+- The display bytes of the checked-in record hold for kalyx 0.2.0 only. A
   change that moves kosmo to another kalyx version checks them again.
 - The late order holds a report: on the host stub the old job still runs
   first on the worker thread, and only the job layer sees it finish after
@@ -160,7 +160,7 @@ test sleeps or reads the wall clock.
 
 1. The derivative of `x^3` with respect to `x`, typed as `x^2` one character
    at a time and changed to `x^3`, has the output line of the value `3*x^2`
-   at the versions 5, 0 and 0, and kalyx 0.1.0 reads that value as a term
+   at the versions 5, 0 and 0, and kalyx 0.2.0 reads that value as a term
    equal by structure to `3*x^2`; the new job of both orders has the same
    line byte for byte. Tests: `tests/derivative_by_structure.rs`:
    `the_derivative_of_x_cubed_equals_three_x_squared_by_structure`;

@@ -279,8 +279,8 @@ pub enum ErrorClass {
     /// Writing the line under the request's context failed with this
     /// failure. A value or a state is not written again, so the request
     /// has no line. The error line of an error outcome is written again as
-    /// the fallback line, under the default limits, a fresh cancel flag and
-    /// no deadline; the request has no line only when that failed too.
+    /// the fallback line, under kalyx's default limits, a fresh cancel flag
+    /// and no deadline; the request has no line only when that failed too.
     Serialize(SerializeFailure),
 }
 

@@ -1913,7 +1913,9 @@ mod tests {
 
     type CallLog = std::sync::Arc<std::sync::Mutex<Vec<(u32, u16)>>>;
 
-    fn mock_shell_transport_with_version(
+    /// A transport to a display server that accepts every request, that
+    /// server's end, and the object and opcode of each call.
+    pub(crate) fn mock_shell_transport_with_version(
         width: u32,
         height: u32,
         manager_ver: u32,

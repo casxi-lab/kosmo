@@ -33,7 +33,7 @@
 //! entry's input, or of its value read back into a line, at the cursor.
 //!
 //! The example runs one job on the controllable backend of the job layer,
-//! which answers with the line that kalyx 0.1.0 writes for differentiating
+//! which answers with the line that kalyx 0.2.0 writes for differentiating
 //! `x^2` with respect to `x`, and reuses the result in the hole of `1/`:
 //!
 //! ```

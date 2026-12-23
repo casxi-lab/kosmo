@@ -358,7 +358,7 @@ string, its font and its code point, such as
 | `greek` | U+0391 to U+03A9 without U+03A2, and U+03B1 to U+03C9 | The same |
 | `operators-and-arrows` | `−∕√∞∑∫∂∆≈≠≤≥⋅←↑→↓` | `−∕√∞∑∫∂≈≠≤≥←↑→↓` |
 
-The Fira Sans group also holds the names of the kinds of errors that kalyx
+The Fira Sans group also holds the names of the kinds of errors that a job
 reports, the annotation of a stale result, and the lifecycle states of an
 application with the stop and switch entries of the graphical shell, whose
 wording the planned crate `kosmo-shell` fixes. The Fira Sans group holds 257

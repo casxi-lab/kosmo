@@ -1,9 +1,11 @@
 //! The parser of a block: its tokens, holes, completeness and parse depth.
 //!
-//! The parser reads the grammar of kalyx 0.1.0, with two readings of
-//! kosmo's own: function-call syntax is an operand, and a number is a run of
-//! digits and points with at most one point and at least one digit, so `.5`
-//! and `1.` are numbers (conversion writes them as `0.5` and `1`):
+//! The parser reads the part of the grammar of kalyx 0.2.0 that has no
+//! commas, with two readings of kosmo's own: a call has exactly one argument
+//! and any name, since only kalyx looks up which functions there are, and a
+//! number is a run of digits and points with at most one point and at least
+//! one digit, so `.5` and `1.` are numbers (conversion writes them as `0.5`
+//! and `1`):
 //!
 //! ```text
 //! expression = term , { ( "+" | "-" ) , term } ;

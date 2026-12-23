@@ -15,7 +15,7 @@
 
 mod support;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
@@ -38,9 +38,9 @@ const CORPUS: &str = include_str!("data/replay-0.1.0.tsv");
 const CORPUS_SHA256: &str = "117d0f9b7fe16e60d49d2e5c62c85c975e3315039c100ad240d000ae7fbc7d82";
 
 /// The rows of the corpus: those of the answer vectors, of the complete
-/// inputs, of the error spans, of the random lines, of the inputs near the
-/// default limits, of the names of functions and constants and of the signs
-/// that kosmo does not type.
+/// inputs, of the error spans, of the random lines, of the inputs near
+/// kalyx's default limits, of the names of functions and constants and of the
+/// signs that kosmo does not type.
 const ROWS: [(&str, usize); 7] = [
     ("r02/", 58),
     ("complete/", 69),
@@ -50,6 +50,15 @@ const ROWS: [(&str, usize); 7] = [
     ("names/", 20),
     ("signs/", 5),
 ];
+
+/// The rows whose old value the locked kalyx does not give under the default
+/// limits of kosmo, with the output line that it writes instead. The larger
+/// `max_work` of kosmo does not help here: scaling the sum needs integers
+/// longer than `max_integer_bits`.
+const LOST: [(&str, &str); 1] = [(
+    "limits/07",
+    "error\t0\t0\t0\tResourceLimit\t0..35\tField(max_integer_bits)\t-\t4096\tRequired(4203)\tresource limit exceeded: max_integer_bits",
+)];
 
 /// The columns of a corpus. The last one is the output line as kalyx writes
 /// it, whose own fields are separated by tabs too, without its line feed.
@@ -326,21 +335,21 @@ impl Replay {
         Ok(Reading {
             term: term(row.text)?,
             reuse: reuse(&row.reading.output)?.to_string(),
-            output: self.output(row)?,
+            output: self.output(row, limits(row.limits)?)?,
         })
     }
 
-    /// The output of the locked kalyx for the input of `row`. When the line
-    /// was typed, kosmo reads the output line as an answer to it. The
-    /// versions are 0, as those of kalyx's own program.
-    fn output(&mut self, row: &Row) -> Checked<String> {
+    /// The output of the locked kalyx for the input of `row` under `limits`.
+    /// When the line was typed, kosmo reads the output line as an answer to
+    /// it. The versions are 0, as those of kalyx's own program.
+    fn output(&mut self, row: &Row, limits: Limits) -> Checked<String> {
         let operation = [Operation::Eval, Operation::Expand, Operation::Diff]
             .into_iter()
             .find(|operation| operation.name() == row.operation)
             .ok_or("an operation that kosmo submits")?;
         let request = Request::new(operation, row.variable, row.text);
         let submission = Submission::new(self.session, Versions::default(), request);
-        let submission = submission.with_limits(limits(row.limits)?);
+        let submission = submission.with_limits(limits);
         let id = self.jobs.layer.submit(submission)?;
         let terminal = self.jobs.layer.wait(id).ok_or("no terminal state")?;
         let written = match terminal.record().lines() {
@@ -457,6 +466,43 @@ fn each_input_gives_the_frozen_output_or_a_listed_difference() -> Checked {
         }
     }
     assert!(found.is_empty(), "{}", found.join("\n"));
+    Ok(())
+}
+
+#[test]
+fn the_default_limits_of_kosmo_keep_every_old_value_but_one() -> Checked {
+    let mut replay = Replay::new()?;
+    let mut lost = Vec::new();
+    for row in &rows(CORPUS)? {
+        if !row.reading.output.starts_with("value\t") {
+            continue;
+        }
+        let output = replay
+            .output(row, Limits::new())
+            .map_err(|error| format!("{}: {error}", row.id))?;
+        if output != row.reading.output {
+            lost.push((row.id, output));
+        }
+    }
+    assert_eq!(lost, LOST.map(|(id, output)| (id, output.to_string())));
+    Ok(())
+}
+
+#[test]
+fn the_operations_of_kosmo_write_only_values_and_errors() -> Checked {
+    let mut replay = Replay::new()?;
+    let mut kinds = BTreeSet::new();
+    for row in &rows(CORPUS)? {
+        let output = replay
+            .output(row, limits(row.limits)?)
+            .map_err(|error| format!("{}: {error}", row.id))?;
+        kinds.extend(output.split('\t').next().map(str::to_string));
+    }
+    // A value that does not fit the limits of its request has no line.
+    assert_eq!(
+        kinds,
+        BTreeSet::from([NONE, "error", "value"].map(str::to_string))
+    );
     Ok(())
 }
 
@@ -609,7 +655,7 @@ fn the_comparison_finds_each_kind_of_problem() -> Checked {
 /// makes of it.
 fn completed(replay: &mut Replay, row: &Row) -> Checked<String> {
     check_line(row)?;
-    let output = replay.output(row)?;
+    let output = replay.output(row, limits(row.limits)?)?;
     let reuse = reuse(&output)?;
     if reuse == ANOTHER {
         return Err("the value reads back as another one".into());

@@ -118,9 +118,10 @@ pub const WORKER_NAME: &str = "kosmo-jobs-worker";
 
 /// The stack size of the worker thread in bytes: 2 MiB.
 ///
-/// kalyx 0.1.0's resource profile measured a stack of at most 9,728 bytes
-/// for its cases; that is a measurement on one host, not a bound, so the
-/// stack is set well above it.
+/// kalyx 0.2.0's resource profile measured a stack of at most 10,944 bytes
+/// for its cases, which run under kalyx's default limits or tighter ones;
+/// that is a measurement on one host, not a bound, so the stack is set well
+/// above it.
 pub const WORKER_STACK_SIZE: usize = 2 * 1024 * 1024;
 
 /// The worker thread of a host stub could not be created.

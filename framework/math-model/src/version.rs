@@ -90,7 +90,7 @@ impl ContextVersion {
 ///
 /// The holder increases it by 1 for every accepted operation that changes a
 /// semantic setting; options that only change the presentation do not
-/// count. kalyx 0.1.0 has no settings, so it stays at 0 outside tests,
+/// count. kalyx 0.2.0 has no settings, so it stays at 0 outside tests,
 /// which build other values to stand for changed settings.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SettingsVersion(u64);
