@@ -1,6 +1,6 @@
 //! Output framebuffers, private view backing copies and sliced copy sealing.
 
-use std::collections::BTreeMap;
+use alloc::collections::BTreeMap;
 
 use kosmo_surface::{CopyError, copy_rect_rows, copy_rows};
 use kosmo_types::{BufferDesc, ConvertError, Damage, DamageRect, PixelFormat, convert};

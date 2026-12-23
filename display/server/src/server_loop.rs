@@ -5,7 +5,7 @@
 //! fallbacks when a display device lacks a capability, and "Holder handover" for
 //! losing and regaining one.
 
-use std::collections::BTreeMap;
+use alloc::collections::BTreeMap;
 
 use kosmo_compositor::{
     BudgetError, ComposeOptions, DEFAULT_FRAME_PERIOD_NS, FrameBuffer, FrameError,
@@ -1456,7 +1456,7 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
                 continue;
             }
             out.in_flight_commit = None;
-            presented = std::mem::take(&mut out.in_flight_commits);
+            presented = core::mem::take(&mut out.in_flight_commits);
             presented_output_id = out.output_id.0;
             out.frame_state.complete_device_commit();
             out.next_frame_due = if !vblank_supported && out.frame_state.has_pending_damage() {
@@ -1544,13 +1544,13 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
                 out.frame_state.complete_device_commit();
                 out.schedule.reset_transient();
                 out.next_frame_due = None;
-                for tc in std::mem::take(&mut out.in_flight_commits) {
+                for tc in core::mem::take(&mut out.in_flight_commits) {
                     discarded.push((tc, out_id, commit_id));
                 }
-                for tc in std::mem::take(&mut out.compositing_commits) {
+                for tc in core::mem::take(&mut out.compositing_commits) {
                     discarded.push((tc, out_id, None));
                 }
-                for tc in std::mem::take(&mut out.pending_commits) {
+                for tc in core::mem::take(&mut out.pending_commits) {
                     discarded.push((tc, out_id, None));
                 }
             }
@@ -2734,7 +2734,7 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
                 return;
             }
             out.schedule.clear_input_urgent();
-            let latched_commits = std::mem::take(&mut out.pending_commits);
+            let latched_commits = core::mem::take(&mut out.pending_commits);
             out.compositing_commits.extend(latched_commits);
             if !vblank_supported {
                 out.next_frame_due = out.frame_state.in_flight_deadline();
@@ -2791,7 +2791,7 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
                 out.in_flight_capture_active = false;
                 out.committed_capture_active = self.core.indicator().trusted_state().capture_active;
             }
-            let presented_commits = std::mem::take(&mut out.compositing_commits);
+            let presented_commits = core::mem::take(&mut out.compositing_commits);
             let out_id = out.logical_output_id;
             for tc in presented_commits {
                 self.core.resolve_commit_presented(
@@ -2898,7 +2898,7 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
         if let Some(err) = write_err {
             out.frame_state.complete_device_commit();
             out.next_frame_due = None;
-            let failed_commits = std::mem::take(&mut out.compositing_commits);
+            let failed_commits = core::mem::take(&mut out.compositing_commits);
             let lost_display =
                 matches!(err, DeviceError::NotHolder | DeviceError::StaleHandle).then_some(d_idx);
             if let Some(d_idx) = lost_display {
@@ -2950,7 +2950,7 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
                         self.core.indicator().trusted_state().capture_active;
                 }
                 out.schedule.consume_sync_slot(now);
-                let submitted_commits = std::mem::take(&mut out.compositing_commits);
+                let submitted_commits = core::mem::take(&mut out.compositing_commits);
                 out.in_flight_commits = submitted_commits.clone();
                 out.next_scanout_cursor = (slot_idx + 1) % out.scanouts.len().max(1);
                 out.next_frame_due = None;
@@ -2973,7 +2973,7 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
             Err(DeviceError::NotHolder | DeviceError::StaleHandle) => {
                 out.frame_state.complete_device_commit();
                 out.next_frame_due = None;
-                let failed_commits = std::mem::take(&mut out.compositing_commits);
+                let failed_commits = core::mem::take(&mut out.compositing_commits);
                 #[cfg(feature = "test-capture")]
                 {
                     out.in_flight_capture_active = false;
@@ -3009,7 +3009,7 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
             Err(_) => {
                 out.frame_state.complete_device_commit();
                 out.next_frame_due = None;
-                let failed_commits = std::mem::take(&mut out.compositing_commits);
+                let failed_commits = core::mem::take(&mut out.compositing_commits);
                 for tc in failed_commits {
                     self.core.resolve_commit_discarded(
                         tc.session,

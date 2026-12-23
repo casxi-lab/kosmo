@@ -69,6 +69,8 @@
 
 #![forbid(unsafe_code)]
 
+extern crate alloc;
+
 pub mod controllable;
 mod layer;
 pub mod machine;

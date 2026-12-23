@@ -37,60 +37,32 @@ device = "`core`: nothing beyond the language"
 path = "std::collections::BTreeMap"
 crates = [
     "kosmo-backend-display",
-    "kosmo-backend-headless",
     "kosmo-calc",
-    "kosmo-client",
-    "kosmo-compositor",
-    "kosmo-jobs",
     "kosmo-math-model",
-    "kosmo-platform",
-    "kosmo-server",
     "kosmo-shell",
     "kosmo-ui",
-    "kosmo-wm",
 ]
-purpose = "maps with a fixed order: sessions, surfaces, nodes, jobs and resources by identifier"
+purpose = "maps with a fixed order: surfaces, controls, nodes, outputs, applications, timers and resources by their key"
 device = "`alloc`: the heap of the program"
 
 [[paths]]
 path = "std::collections::BTreeSet"
-crates = [
-    "kosmo-backend-display",
-    "kosmo-calc",
-    "kosmo-client",
-    "kosmo-jobs",
-    "kosmo-platform",
-    "kosmo-server",
-    "kosmo-shell",
-    "kosmo-ui",
-]
-purpose = "sets with a fixed order: identifiers, held keys, and what changed"
+crates = ["kosmo-backend-display", "kosmo-calc", "kosmo-shell", "kosmo-ui"]
+purpose = "sets with a fixed order: identifiers, held keys and the placeholders of a message"
 device = "`alloc`: the heap of the program"
 
 [[paths]]
 path = "std::collections::VecDeque"
-crates = [
-    "kosmo-backend-display",
-    "kosmo-backend-headless",
-    "kosmo-calc",
-    "kosmo-client",
-    "kosmo-jobs",
-    "kosmo-server",
-    "kosmo-shell",
-    "kosmo-ui",
-]
-purpose = "queues in order of arrival: events, messages, reports, edits to undo and drawn frames"
+crates = ["kosmo-backend-display", "kosmo-calc", "kosmo-shell", "kosmo-ui"]
+purpose = "queues in order of arrival: events, submissions, notifications, edits to undo and drawn frames"
 device = "`alloc`: the heap of the program"
 
 [[paths]]
 path = "std::error::Error"
 crates = [
     "kosmo-calc",
-    "kosmo-jobs",
     "kosmo-math-kalyx",
     "kosmo-math-model",
-    "kosmo-platform",
-    "kosmo-scratchpad",
     "kosmo-shell",
     "kosmo-ui",
 ]
@@ -99,13 +71,7 @@ device = "`core`: nothing beyond the language"
 
 [[paths]]
 path = "std::fmt::Debug"
-crates = [
-    "kosmo-jobs",
-    "kosmo-math-controls",
-    "kosmo-math-kalyx",
-    "kosmo-platform",
-    "kosmo-ui",
-]
+crates = ["kosmo-math-controls", "kosmo-math-kalyx", "kosmo-ui"]
 purpose = "bounds and hand-written debug output"
 device = "`core`: nothing beyond the language"
 
@@ -113,11 +79,8 @@ device = "`core`: nothing beyond the language"
 path = "std::fmt::Display"
 crates = [
     "kosmo-calc",
-    "kosmo-jobs",
     "kosmo-math-kalyx",
     "kosmo-math-model",
-    "kosmo-platform",
-    "kosmo-scratchpad",
     "kosmo-shell",
     "kosmo-ui",
 ]
@@ -128,12 +91,9 @@ device = "`core`: nothing beyond the language"
 path = "std::fmt::Formatter"
 crates = [
     "kosmo-calc",
-    "kosmo-jobs",
     "kosmo-math-controls",
     "kosmo-math-kalyx",
     "kosmo-math-model",
-    "kosmo-platform",
-    "kosmo-scratchpad",
     "kosmo-shell",
     "kosmo-ui",
 ]
@@ -144,12 +104,9 @@ device = "`core`: nothing beyond the language"
 path = "std::fmt::Result"
 crates = [
     "kosmo-calc",
-    "kosmo-jobs",
     "kosmo-math-controls",
     "kosmo-math-kalyx",
     "kosmo-math-model",
-    "kosmo-platform",
-    "kosmo-scratchpad",
     "kosmo-shell",
     "kosmo-ui",
 ]
@@ -200,18 +157,13 @@ device = "`core`: nothing beyond the language"
 
 [[paths]]
 path = "std::mem::take"
-crates = ["kosmo-calc", "kosmo-jobs", "kosmo-server", "kosmo-shell", "kosmo-ui"]
-purpose = "taking a queue, a buffer or a flag out of a field and leaving it empty"
+crates = ["kosmo-calc", "kosmo-shell", "kosmo-ui"]
+purpose = "taking a value, such as a queue or a flag, out of a field and leaving its default"
 device = "`core`: nothing beyond the language"
 
 [[paths]]
 path = "std::ops::Range"
-crates = [
-    "kosmo-math-kalyx",
-    "kosmo-math-model",
-    "kosmo-scratchpad",
-    "kosmo-ui",
-]
+crates = ["kosmo-math-kalyx", "kosmo-math-model", "kosmo-ui"]
 purpose = "ranges of bytes of a text and of items of a line"
 device = "`core`: nothing beyond the language"
 
@@ -223,8 +175,8 @@ device = "`core`: nothing beyond the language"
 
 [[paths]]
 path = "std::sync::Arc"
-crates = ["kosmo-backend-display", "kosmo-calc", "kosmo-jobs", "kosmo-ui"]
-purpose = "shared ownership of a clock, a cancel signal, what a job cancels through, and the content and boxes of a measured leaf"
+crates = ["kosmo-backend-display", "kosmo-calc", "kosmo-ui"]
+purpose = "shared ownership of a clock, of a cancel signal, and of the content and the boxes of a measured leaf"
 device = "`alloc`: the heap of the program, and atomic instructions"
 
 [[paths]]

@@ -66,6 +66,8 @@
 
 #![forbid(unsafe_code)]
 
+extern crate alloc;
+
 mod budget;
 mod buffer;
 mod compose;

@@ -1,7 +1,7 @@
 //! Surfaces, their buffers, the capabilities of a backend and resource
 //! identities.
 
-use std::fmt;
+use core::fmt;
 
 use kosmo_types::{BufferDesc, DamageRect, MAX_BUFFER_SIDE, PixelFormat};
 

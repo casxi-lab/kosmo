@@ -1676,6 +1676,7 @@ fn db08_trusted_bar_shell_overlay_fallback_and_oversized_rejection() {
         let (tx_overlay_gone, rx_overlay_gone) = std::sync::mpsc::channel::<()>();
         let (tx_sync_app, rx_sync_app) = std::sync::mpsc::channel::<()>();
         let (tx_app_synced, rx_app_synced) = std::sync::mpsc::channel::<()>();
+        let (tx_app_close, rx_app_close) = std::sync::mpsc::channel::<()>();
 
         let app_handle =
             scope.spawn(move || {
@@ -1728,9 +1729,15 @@ fn db08_trusted_bar_shell_overlay_fallback_and_oversized_rejection() {
                         break;
                     }
                 }
+                let _ = tx_app_synced.send(());
+
+                // Main stays until the test has read the frame back. Once the server has
+                // taken its removal, the frames that follow lack it.
+                if rx_app_close.recv().is_err() {
+                    return;
+                }
                 app.destroy_surface(main_s).expect("destroy Main");
                 app.shutdown().expect("app shutdown");
-                let _ = tx_app_synced.send(());
             });
 
         let shell_handle = scope.spawn(move || {
@@ -1861,13 +1868,14 @@ fn db08_trusted_bar_shell_overlay_fallback_and_oversized_rejection() {
         shell_handle.join().unwrap();
         tx_sync_app.send(()).unwrap();
         srv.step_until_recv(&rx_app_synced, "post-teardown sync frame");
-        app_handle.join().unwrap();
         let (_, _, _, _, strip_after) = srv
             .read_back_strip(0, 0, 24)
             .expect("strip read_back after Overlay destroy");
         let (_, _, _, _, frame_after) = srv
             .read_back(0, 0)
             .expect("frame read_back after Overlay destroy");
+        tx_app_close.send(()).unwrap();
+        app_handle.join().unwrap();
         assert_eq!(strip_after, strip_before);
         assert_eq!(frame_after, frame_before);
     });

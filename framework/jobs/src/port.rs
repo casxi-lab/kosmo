@@ -6,8 +6,8 @@
 //! and the traits only gain methods with defaults, so a backend that krepi
 //! provides later implements the same ports.
 
-use std::fmt;
-use std::sync::Arc;
+use alloc::sync::Arc;
+use core::fmt;
 
 use crate::machine::CancelCount;
 use crate::{JobId, JobRequest, Report, RequestReport, SessionId, StopReason};
