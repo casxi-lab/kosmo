@@ -6,7 +6,7 @@
 //! The contents of the leaves are a tally, whose marks fill the lines of
 //! the width that there is and which counts how often it is measured, and a
 //! plate, whose size, baseline and filled rectangle are the numbers of its
-//! value.
+//! value; one test has a caption, which lays its text out itself.
 
 mod support;
 
@@ -18,7 +18,7 @@ use kosmo_render::{
     Command, DisplayList, ImageStore, ListBuilder, NoGlyphs, Rasterizer, RenderTarget,
     VelloRasterizer,
 };
-use kosmo_text::FontSet;
+use kosmo_text::{FontSet, SANS, TextStyle};
 use kosmo_types::{BufferDesc, Fx, MonoTime, PixelFormat, Point, Rect, Size};
 use kosmo_ui::{
     App, ColorToken, Column, Constraint, Control, DrawContext, Font, FontSize, Input, Key, Kind,
@@ -157,13 +157,46 @@ impl Measure for Plate {
     }
 }
 
+/// A text in Fira Sans that its content lays out itself, with the font set
+/// of the context and as wide as the box can be. Its boxes are the
+/// baselines of its lines.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Caption(&'static str);
+
+impl Measure for Caption {
+    type Boxes = Vec<Fx>;
+
+    #[allow(
+        clippy::expect_used,
+        reason = "the size is a token, the width is within the limits, and the text is short"
+    )]
+    fn measure(&self, font: FontSize, cx: &mut MeasureContext<'_>) -> Measured<Vec<Fx>> {
+        let width = cx.max_width();
+        let style = TextStyle::new(SANS, cx.font_size(font)).expect("a token is a font size");
+        let paragraph = cx
+            .fonts()
+            .layout(self.0, style, Some(width))
+            .expect("the caption fits into the numbers");
+        let baselines: Vec<Fx> = paragraph
+            .lines()
+            .iter()
+            .map(|line| line.baseline())
+            .collect();
+        Measured {
+            size: extent(paragraph.width(), paragraph.height()),
+            baseline: baselines.first().copied().unwrap_or(Fx::ZERO),
+            boxes: baselines,
+        }
+    }
+}
+
 /// A control of the board.
 #[derive(Clone, Debug)]
 enum Piece {
     Column(Column),
     Row(Row),
-    /// The text "Ag" in Fira Sans at size `Body`, which draws no glyphs.
-    Word,
+    /// This text in Fira Sans at size `Body`, which draws no glyphs.
+    Word(&'static str),
     /// A measured leaf at size `Body`, with the counts of a tally.
     Leaf(Leaf, Arc<Calls>),
 }
@@ -175,7 +208,7 @@ impl Control<Board> for Piece {
         Kind::new(match self {
             Piece::Column(_) => "column",
             Piece::Row(_) => "row",
-            Piece::Word => "word",
+            Piece::Word(_) => "word",
             Piece::Leaf(..) => "leaf",
         })
     }
@@ -184,7 +217,7 @@ impl Control<Board> for Piece {
         match self {
             Piece::Column(column) => Node::Column(*column),
             Piece::Row(row) => Node::Row(*row),
-            Piece::Word => Node::Text(Text::new("Ag", Font::Sans, FontSize::Body)),
+            Piece::Word(text) => Node::Text(Text::new(text, Font::Sans, FontSize::Body)),
             Piece::Leaf(leaf, _) => Node::Measured {
                 leaf,
                 size: FontSize::Body,
@@ -244,7 +277,7 @@ fn row(key: u64) -> View<Piece> {
 }
 
 fn word(key: u64) -> View<Piece> {
-    node(key, Piece::Word)
+    node(key, Piece::Word("Ag"))
 }
 
 /// A leaf of a new allocation that holds the tally of `marks`, counted in
@@ -423,7 +456,7 @@ fn a_leaf_narrower_than_the_width_there_is_takes_its_natural_size() -> Checked {
     Ok(())
 }
 
-/// A content exactly as wide as the column fits without overflow.
+/// Content exactly as wide as the column fits without overflow.
 #[test]
 fn a_leaf_as_wide_as_the_width_there_is_does_not_overflow() -> Checked {
     let leaf = tally_in(40, &[40])?;
@@ -444,7 +477,7 @@ fn a_leaf_one_pixel_wider_than_the_width_there_is_overflows_in_x() -> Checked {
     Ok(())
 }
 
-/// A content is measured at the width zero too: each mark is on a line of
+/// Content is measured at the width zero too: each mark is on a line of
 /// its own, and the box has no width, the height of both lines and the
 /// mark of the overflow along `x`.
 #[test]
@@ -458,7 +491,7 @@ fn a_leaf_without_any_width_keeps_its_height_and_overflows_in_x() -> Checked {
     Ok(())
 }
 
-/// A content whose sides and baseline are beyond `MAX_LAYOUT_INPUT` does
+/// Content whose sides and baseline are beyond `MAX_LAYOUT_INPUT` does
 /// not fail the layout, as a fixed-size leaf of that size does: the box
 /// takes the largest size of its constraint and marks the overflow of both
 /// axes, also under the largest constraint that there is, and the baseline
@@ -614,6 +647,40 @@ fn the_same_input_laid_out_twice_from_scratch_is_equal_field_by_field() -> Check
     Ok(())
 }
 
+/// Content lays text out with the font set of the context. Its size and
+/// its baseline are those of a text leaf with the same text beside it, on
+/// one line and broken into several, and the layout after a change of the
+/// width is the one from scratch.
+#[test]
+fn a_leaf_lays_text_out_with_the_font_set_of_the_context() -> Checked {
+    const TEXT: &str = "Ag Ag Ag Ag";
+    let view = || {
+        let caption = Piece::Leaf(Leaf::new(Caption(TEXT)), Arc::default());
+        column()
+            .child(node(0, caption))
+            .child(node(1, Piece::Word(TEXT)))
+    };
+    let mut stage = Stage::of(view())?;
+    let mut heights = Vec::new();
+    for width in [300, 50] {
+        stage.round(width, 200)?;
+        let laid = stage.laid()?;
+        let [_, caption, word] = laid.boxes() else {
+            return Err(format!("{} boxes instead of three", laid.boxes().len()));
+        };
+        assert_eq!(caption.size, word.size);
+        assert_eq!(caption.baseline, word.baseline);
+        assert_eq!(caption.overflow, Overflow::default());
+        heights.push(caption.size.height());
+        let (tree, _) = fresh(view(), width, 200)?;
+        assert_eq!(laid, tree);
+        assert_eq!(laid.text(), tree.text());
+    }
+    // The text is broken at the smaller width alone.
+    assert!(heights.first() < heights.last());
+    Ok(())
+}
+
 /// A round after which only the content differs measures it once, and the
 /// layout and the frame are those of a new runtime with that content; also
 /// when the new content has the size and the baseline of the one before,
@@ -684,7 +751,7 @@ fn a_changed_width_is_measured_once_and_gives_the_layout_from_scratch() -> Check
 
 /// A round in which nothing changed measures nothing and keeps the layout,
 /// which is that of a new runtime. The value of the content is its
-/// identity: a view with an equal content in a new allocation measures
+/// identity: a view with equal content in a new allocation measures
 /// nothing either.
 #[test]
 fn an_unchanged_leaf_is_not_measured_again() -> Checked {

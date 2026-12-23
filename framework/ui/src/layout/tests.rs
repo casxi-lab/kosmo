@@ -37,7 +37,7 @@ fn fonts() -> FontSet {
 #[derive(Debug, PartialEq, Eq)]
 struct Note(Vec<u16>);
 
-/// Another content with the same field and the same type of boxes: a tally,
+/// Other content with the same field and the same type of boxes: a tally,
 /// whose words are columns of strokes. A column is a font size wide, and a
 /// quarter of a font size high for each stroke.
 #[derive(Debug, PartialEq, Eq)]
@@ -88,7 +88,7 @@ impl Measure for Tally {
     }
 }
 
-/// A line of the words of a content, from the end of the line before to
+/// A line of the words of such content, from the end of the line before to
 /// the word `end`, with its size in units.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Line {
@@ -170,7 +170,7 @@ impl Lines {
         }
     }
 
-    /// What a content with these lines gives the layout: as wide as its
+    /// What content with these lines gives the layout: as wide as its
     /// widest line and as high as all of them, with its baseline three
     /// quarters down the first.
     fn measured(self) -> Measured<Lines> {

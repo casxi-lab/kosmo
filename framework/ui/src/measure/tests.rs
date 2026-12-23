@@ -16,18 +16,18 @@ const _: fn() = || {
     moved_and_shared::<LaidLeaf>();
 };
 
-/// A content of a number of units: a square with sides of that length,
+/// Content of a number of units: a square with sides of that length,
 /// without the sign, and with its baseline at the number.
 #[derive(Debug, PartialEq, Eq)]
 struct Note(i32);
 
-/// Another content with the same field, which measures as [`Note`] does and
+/// Other content with the same field, which measures as [`Note`] does and
 /// keeps the same type of boxes.
 #[derive(Debug, PartialEq, Eq)]
 struct Card(i32);
 
 /// The boxes of both: the width there was, and the width that the leaf of
-/// the layout before had, when the content was given one. A content of a
+/// the layout before had, when the content was given one. The content of a
 /// control does not keep the latter; the tests read from it which leaf the
 /// content was given.
 #[derive(Debug, PartialEq, Eq)]
@@ -65,7 +65,7 @@ impl Measure for Card {
     }
 }
 
-/// A content that counts in `compared` how often it is compared.
+/// Content that counts in `compared` how often it is compared.
 #[derive(Debug)]
 struct Counted {
     value: i32,
@@ -189,13 +189,13 @@ fn laid_leaves_are_equal_when_their_contents_and_boxes_are() {
     assert_eq!(laid, laid.clone());
     assert_eq!(laid, measured(&leaf, 640, None).laid);
     assert_eq!(laid, measured(&Leaf::new(Note(7)), 640, None).laid);
-    // The same content in another width, and another content in the same.
+    // The same content in another width, and other content in the same.
     assert_ne!(laid, measured(&leaf, 320, None).laid);
     assert_ne!(laid, measured(&Leaf::new(Note(8)), 640, None).laid);
     assert_ne!(laid, measured(&Leaf::new(Card(7)), 640, None).laid);
 }
 
-/// The boxes of a content are given for its own type and not for another
+/// The boxes of content are given for its own type and not for another
 /// one that keeps the same type of boxes, both to a reader of the layout and
 /// to the content that is measured next.
 #[test]

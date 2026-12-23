@@ -59,7 +59,7 @@ enum Note {
     Typed(char),
     /// The line loses its last character.
     Erased,
-    /// An eager line is about to look at its boxes.
+    /// The line has not looked at its boxes yet.
     Tried,
     /// The line handled `MoveLeft` and saw this content with these edges.
     Moved(String, Vec<Fx>),
@@ -67,11 +67,29 @@ enum Note {
     Taken,
     /// The application handled `EvaluateSelection`.
     Asked,
+    /// A control received a focus change or a timer.
+    Told,
 }
 
 /// The message of a line that saw `words` and their edges.
 fn moved(words: &str) -> Note {
     Note::Moved(words.to_string(), edges(words))
+}
+
+/// What the controls of a pad do besides what every pad does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Way {
+    #[default]
+    Plain,
+    /// Before the line looks at its boxes, it changes its presentation
+    /// state, requests a frame and outputs a message, a job and a timer.
+    Eager,
+    /// The line outputs a message for `MoveLeft` and leaves the key to the
+    /// sheet, which puts it off.
+    Passing,
+    /// The sheet and the line output a message for each focus change and
+    /// timer.
+    Telling,
 }
 
 /// A control of the pad. Its presentation state counts the focus changes
@@ -81,12 +99,23 @@ fn moved(words: &str) -> Note {
 enum Part {
     /// The root, a column, which handles `MoveLeft` after the line when it
     /// `takes` it.
-    Sheet { takes: bool },
+    Sheet { takes: bool, way: Way },
     /// The focused line. For `MoveLeft` and `FocusNext` it needs its boxes
     /// and puts the key off without them, though it says that it handled
-    /// the key; an `eager` line outputs a message, a job and a timer before
-    /// it looks.
-    Line { words: Leaf, eager: bool },
+    /// the key.
+    Line { words: Leaf, way: Way },
+}
+
+impl Part {
+    /// Counts a focus change or a timer, for which it cannot wait.
+    fn told(&self, cx: &mut Context<'_, Pad, u32>) {
+        let (Part::Sheet { way, .. } | Part::Line { way, .. }) = self;
+        *cx.state_mut() += 1;
+        if *way == Way::Telling {
+            cx.message(Note::Told);
+        }
+        cx.defer();
+    }
 }
 
 impl Control<Pad> for Part {
@@ -101,13 +130,27 @@ impl Control<Pad> for Part {
 
     fn handle(&self, _: Phase, command: &Command, cx: &mut Context<'_, Pad, u32>) -> Handling {
         match self {
-            Part::Sheet { takes: true } if command.id == MOVE_LEFT => cx.message(Note::Taken),
+            Part::Sheet { takes, way } if command.id == MOVE_LEFT => {
+                if *way == Way::Passing {
+                    cx.defer();
+                } else if *takes {
+                    cx.message(Note::Taken);
+                } else {
+                    return Handling::Unhandled;
+                }
+            }
             Part::Sheet { .. } => return Handling::Unhandled,
-            Part::Line { eager, .. } => match (command.id, command.text) {
+            Part::Line { way, .. } => match (command.id, command.text) {
                 (INSERT_TEXT, Some(character)) => cx.message(Note::Typed(character)),
                 (DELETE_BACKWARD, _) => cx.message(Note::Erased),
+                (MOVE_LEFT, _) if *way == Way::Passing => {
+                    cx.message(Note::Tried);
+                    return Handling::Unhandled;
+                }
                 (MOVE_LEFT | FOCUS_NEXT, _) => {
-                    if *eager {
+                    if *way == Way::Eager {
+                        *cx.state_mut() += 1;
+                        cx.request_frame();
                         cx.message(Note::Tried);
                         cx.submit("try");
                         cx.timer(MonoTime::from_nanos(1_000), TimerLabel::new(5));
@@ -127,13 +170,11 @@ impl Control<Pad> for Part {
     }
 
     fn focus(&self, _: bool, cx: &mut Context<'_, Pad, u32>) {
-        *cx.state_mut() += 1;
-        cx.defer();
+        self.told(cx);
     }
 
     fn timer(&self, _: TimerLabel, cx: &mut Context<'_, Pad, u32>) {
-        *cx.state_mut() += 1;
-        cx.defer();
+        self.told(cx);
     }
 
     fn layout(&self, _: &u32) -> Node<'_> {
@@ -165,7 +206,7 @@ struct Pad {
     line: String,
     aside: Option<String>,
     taker: Taker,
-    eager: bool,
+    way: Way,
     log: Vec<Note>,
 }
 
@@ -174,10 +215,11 @@ impl Pad {
     fn sheet(&self, words: &str) -> View<Part> {
         let sheet = Part::Sheet {
             takes: self.taker == Taker::Sheet,
+            way: self.way,
         };
         let line = Part::Line {
             words: Leaf::new(Words(words.to_string())),
-            eager: self.eager,
+            way: self.way,
         };
         View::new(Key::new(0), sheet).child(View::new(Key::new(1), line).focused())
     }
@@ -233,6 +275,17 @@ fn pad() -> Pad {
     }
 }
 
+/// What a batch of keys gave over the rounds until none waited.
+#[derive(Default)]
+struct Settled {
+    /// The record lines of the keys, in the order of their outcomes.
+    decided: Vec<String>,
+    /// How many times a key waited.
+    waits: usize,
+    /// How many parts of the batch came while a key waited.
+    behind: usize,
+}
+
 /// A pad with its runtime, its font set and the surfaces that have a size.
 struct Desk {
     runtime: Runtime<Pad>,
@@ -282,27 +335,44 @@ impl Desk {
         (key_lines(&output), deadline)
     }
 
-    /// Runs a round with `events` and then rounds without events until no
-    /// key waits. Returns the lines of the keys that these rounds decided
-    /// and how many times a key waited.
-    fn settle(&mut self, mut events: Vec<Event>) -> (Vec<String>, usize) {
-        let (mut decided, mut waits) = (Vec::new(), 0);
-        // Each round decides at least one key.
-        let rounds = events.len();
-        for _ in 0..rounds {
-            let (lines, deadline) = self.keys(10, std::mem::take(&mut events));
+    /// Runs a round with each of the `parts` of a batch of keys, none of
+    /// them empty, and then rounds without events until no key waits. Each
+    /// of these rounds has to decide a key.
+    fn settle(&mut self, parts: Vec<Vec<Event>>) -> Settled {
+        let mut settled = Settled::default();
+        let mut parts = parts.into_iter();
+        let mut waiting = false;
+        while waiting || parts.len() > 0 {
+            let part = parts.next().unwrap_or_default();
+            settled.behind += usize::from(waiting && !part.is_empty());
+            let decided = settled.decided.len();
+            let (lines, deadline) = self.keys(10, part);
             for line in lines {
                 if line.starts_with("deferred ") {
-                    waits += 1;
+                    settled.waits += 1;
                 } else {
-                    decided.push(line);
+                    settled.decided.push(line);
                 }
             }
-            if deadline.is_none() {
-                return (decided, waits);
-            }
+            assert!(settled.decided.len() > decided, "a round decided no key");
+            waiting = deadline.is_some();
         }
-        panic!("a key still waits after {rounds} rounds");
+        settled
+    }
+
+    /// Gives the test surface a focus manager in which `focused`, the sheet
+    /// or its line, has the focus and the other can get it.
+    fn attach_manager(&mut self, focused: WidgetId) {
+        let sheet = self.runtime.tree().root().unwrap();
+        let line = self.runtime.tree().focused().unwrap();
+        let (page, region, scope) = (PageId::new(1), RegionId::new(1), ScopeId::new(1));
+        let node = |id, key, parent| FocusNode::new(id, Key::new(key), parent, page, region, scope);
+        let mut tree = FocusTree::new();
+        tree.push(node(sheet, 0, None)).unwrap();
+        tree.push(node(line, 1, Some(sheet))).unwrap();
+        let mut manager = FocusManager::new(page, scope, stamp(1, 1));
+        manager.request_focus(&tree, sheet, focused).unwrap();
+        self.runtime.attach_focus_nav(SURFACE, tree, manager);
     }
 }
 
@@ -344,6 +414,20 @@ fn typed(character: char) -> Event {
 fn left() -> Event {
     press(NamedKey::LEFT, stamp(1, 1))
 }
+
+/// The key for `FocusNext`, `]` with a modifier, on the test surface.
+fn next() -> Event {
+    let mut event = key_event(KeyMeaning::Char(']'), KeyAction::Press);
+    event.mods = ModSet::from_bits(0x01);
+    Event::Key {
+        surface: SURFACE,
+        stamp: stamp(1, 1),
+        event,
+    }
+}
+
+/// The record form of [`next`], without an outcome.
+const NEXT: &str = "key surface 1 epoch 1 generation 1 char ']' press mods 0x0001 time 0";
 
 /// The record form of [`left`], without an outcome.
 const LEFT: &str = "key surface 1 epoch 1 generation 1 named 1 press mods 0x0000 time 0";
@@ -481,6 +565,31 @@ fn keys_that_wait_come_before_new_ones_and_keep_their_order() {
     );
 }
 
+/// A new key may wait as any other, also in a round in which a key that
+/// had waited was decided: only that key may not wait again.
+#[test]
+fn a_new_key_behind_a_key_that_has_waited_waits_for_its_own_boxes() {
+    let mut desk = Desk::new(pad(), &[SURFACE]);
+    assert_eq!(
+        desk.keys(10, vec![typed('x'), left()]),
+        (vec![inserted('x'), waits(LEFT)], Some(10))
+    );
+    assert_eq!(
+        desk.keys(20, vec![typed('y'), left()]),
+        (vec![left_moved(), inserted('y'), waits(LEFT)], Some(20))
+    );
+    assert_eq!(desk.keys(30, Vec::new()), (vec![left_moved()], None));
+    assert_eq!(
+        desk.app.log,
+        [
+            Note::Typed('x'),
+            moved("abx"),
+            Note::Typed('y'),
+            moved("abxy"),
+        ]
+    );
+}
+
 /// On a surface without a layout a key waits once. Then it goes on as one
 /// that the line did not handle: to the sheet, to the application, or into
 /// the record as unhandled; and the key behind it is decided too.
@@ -543,24 +652,8 @@ fn a_focus_command_that_may_not_wait_again_reaches_the_default_navigation() {
     let mut desk = Desk::new(pad(), &[]);
     let sheet = desk.runtime.tree().root().unwrap();
     let line = desk.runtime.tree().focused().unwrap();
-    let (page, region, scope) = (PageId::new(1), RegionId::new(1), ScopeId::new(1));
-    let node = |id, key, parent| FocusNode::new(id, Key::new(key), parent, page, region, scope);
-    let mut tree = FocusTree::new();
-    tree.push(node(sheet, 0, None)).unwrap();
-    tree.push(node(line, 1, Some(sheet))).unwrap();
-    let mut manager = FocusManager::new(page, scope, stamp(1, 1));
-    manager.request_focus(&tree, sheet, line).unwrap();
-    desk.runtime.attach_focus_nav(SURFACE, tree, manager);
-
-    let mut next = key_event(KeyMeaning::Char(']'), KeyAction::Press);
-    next.mods = ModSet::from_bits(0x01);
-    let next = Event::Key {
-        surface: SURFACE,
-        stamp: stamp(1, 1),
-        event: next,
-    };
-    let key = "key surface 1 epoch 1 generation 1 char ']' press mods 0x0001 time 0";
-    assert_eq!(desk.keys(10, vec![next]), (vec![waits(key)], Some(10)));
+    desk.attach_manager(line);
+    assert_eq!(desk.keys(10, vec![next()]), (vec![waits(NEXT)], Some(10)));
     let output = desk.round(20, Vec::new());
     assert_eq!(
         output.record.lines(),
@@ -627,8 +720,55 @@ fn only_the_message_of_an_earlier_key_puts_the_boxes_out_of_date() {
     assert_eq!(desk.app.log, [moved("ab")]);
 }
 
+/// The messages of focus changes and timers do not make a key of the same
+/// round wait, whether the platform or an earlier key moved the focus.
+#[test]
+fn the_messages_of_focus_changes_and_timers_leave_the_boxes_as_they_are() {
+    let telling = || {
+        let way = Way::Telling;
+        Desk::new(Pad { way, ..pad() }, &[SURFACE])
+    };
+    let mut desk = telling();
+    assert!(desk.app.log.is_empty());
+    let line = desk.runtime.tree().focused().unwrap();
+    desk.runtime
+        .timers
+        .register(TimerRequest {
+            deadline: MonoTime::from_nanos(10),
+            label: TimerLabel::new(1),
+            requester: Requester::Control(line),
+        })
+        .unwrap();
+    let handled = "key surface 1 epoch 1 generation 2 named 1 press mods 0x0000 time 0 handled kosmo.MoveLeft by control 1:0";
+    let left_again = press(NamedKey::LEFT, stamp(1, 2));
+    assert_eq!(
+        desk.keys(10, vec![focus_out(), focus_in(2), left_again]),
+        (vec![handled.to_string()], None)
+    );
+    assert_eq!(
+        desk.app.log,
+        [moved("ab"), Note::Told, Note::Told, Note::Told]
+    );
+
+    let mut desk = telling();
+    let sheet = desk.runtime.tree().root().unwrap();
+    desk.attach_manager(sheet);
+    assert_eq!(
+        desk.keys(10, vec![next(), left()]),
+        (
+            vec![
+                format!("{NEXT} handled kosmo.FocusNext by framework-nav"),
+                left_moved(),
+            ],
+            None
+        )
+    );
+    assert_eq!(desk.app.log, [moved("ab"), Note::Told, Note::Told]);
+}
+
 /// A round that runs no layout pass leaves the boxes of the round before
-/// out of date, so a key of the next round waits instead of seeing them.
+/// out of date, so a key of the next round waits instead of seeing them,
+/// whether a key or the driver changed the application.
 #[test]
 fn after_a_round_without_a_layout_pass_a_key_waits_for_the_next_one() {
     let mut desk = Desk::new(pad(), &[SURFACE]);
@@ -640,6 +780,16 @@ fn after_a_round_without_a_layout_pass_a_key_waits_for_the_next_one() {
     assert_eq!(desk.keys(20, vec![left()]), (vec![waits(LEFT)], Some(20)));
     assert_eq!(desk.keys(30, Vec::new()), (vec![left_moved()], None));
     assert_eq!(desk.app.log, [Note::Typed('x'), moved("abx")]);
+
+    let mut desk = Desk::new(pad(), &[SURFACE]);
+    desk.app.line.push_str("cd");
+    desk.runtime.mark_view_dirty();
+    let input = Input::new(MonoTime::from_nanos(10));
+    let output = desk.runtime.round(&mut desk.app, input).finish(&desk.app);
+    assert_eq!(output.view, ViewPass::Rebuilt);
+    assert_eq!(desk.keys(20, vec![left()]), (vec![waits(LEFT)], Some(20)));
+    assert_eq!(desk.keys(30, Vec::new()), (vec![left_moved()], None));
+    assert_eq!(desk.app.log, [moved("abcd")]);
 }
 
 /// A key that waits may wait once more in a round that starts with the view
@@ -737,11 +887,8 @@ fn while_a_key_waits_the_next_deadline_is_the_time_of_the_round() {
 /// comes once from the round that decides the key.
 #[test]
 fn what_a_handler_outputs_before_it_puts_the_key_off_is_discarded() {
-    let app = Pad {
-        eager: true,
-        ..pad()
-    };
-    let mut desk = Desk::new(app, &[SURFACE]);
+    let way = Way::Eager;
+    let mut desk = Desk::new(Pad { way, ..pad() }, &[SURFACE]);
     let output = desk.round(10, vec![left(), left()]);
     assert_eq!(
         output.record.lines(),
@@ -775,6 +922,43 @@ fn what_a_handler_outputs_before_it_puts_the_key_off_is_discarded() {
     );
     assert_eq!(desk.app.log, [Note::Tried, moved("ab")]);
     assert_eq!(desk.runtime.timers.len(), 2);
+}
+
+/// A change of the presentation state and a request for a frame stay when
+/// the handler puts its key off afterwards, unlike what it outputs.
+#[test]
+fn a_changed_state_and_a_requested_frame_stay_when_the_key_is_put_off() {
+    let way = Way::Eager;
+    let mut desk = Desk::new(Pad { way, ..pad() }, &[SURFACE]);
+    let line = desk.runtime.tree().focused().unwrap();
+    assert_eq!(desk.runtime.tree().state(line), Some(&0));
+    let mut input = Input::new(MonoTime::from_nanos(10));
+    input.events = vec![typed('x'), left()];
+    let mut round = desk.runtime.round(&mut desk.app, input);
+    let requests = round.take_frame_requests();
+    assert_eq!(requests, (BTreeSet::from([SURFACE]), false));
+    let output = round.finish(&desk.app);
+    assert_eq!(key_lines(&output), [inserted('x'), waits(LEFT)]);
+    assert_eq!(desk.app.log, [Note::Typed('x')]);
+    assert_eq!(desk.runtime.tree().state(line), Some(&1));
+}
+
+/// A control above the focused one puts a key off as that one does, and
+/// what the focused control has output for the key is discarded too. When
+/// the key may not wait again it goes on, and the output stays.
+#[test]
+fn a_control_above_the_focused_one_puts_a_key_off() {
+    let app = Pad {
+        way: Way::Passing,
+        taker: Taker::App,
+        ..pad()
+    };
+    let mut desk = Desk::new(app, &[SURFACE]);
+    assert_eq!(desk.keys(10, vec![left()]), (vec![waits(LEFT)], Some(10)));
+    assert!(desk.app.log.is_empty());
+    let handled = format!("{LEFT} handled kosmo.MoveLeft by app");
+    assert_eq!(desk.keys(20, Vec::new()), (vec![handled], None));
+    assert_eq!(desk.app.log, [Note::Tried, Note::Taken]);
 }
 
 /// Outside the handling of a key, `Context::defer` does nothing: a focus
@@ -863,7 +1047,8 @@ fn a_key_that_waits_is_dropped_when_the_focus_left_meanwhile() {
 
 /// A key that waits keeps the region generation of the round that took it,
 /// so it is dropped when the region advances meanwhile, through an event of
-/// that round or between the rounds.
+/// that round or between the rounds; also a key that came after the event
+/// and only waits behind another.
 #[test]
 fn a_key_that_waits_is_dropped_when_the_region_advanced_meanwhile() {
     let counts = Counts {
@@ -884,6 +1069,23 @@ fn a_key_that_waits_is_dropped_when_the_region_advanced_meanwhile() {
         "region-generation",
         counts,
     );
+
+    let mut desk = Desk::new(pad(), &[SURFACE]);
+    let changed = Event::RegionFocusChanged { surface: SURFACE };
+    assert_eq!(
+        desk.keys(10, vec![typed('x'), left(), changed, typed('y')]),
+        (
+            vec![inserted('x'), waits(LEFT), waits(&char_line('y'))],
+            Some(10)
+        )
+    );
+    let dropped = |key: &str| format!("{key} dropped region-generation");
+    assert_eq!(
+        desk.keys(20, Vec::new()),
+        (vec![dropped(LEFT), dropped(&char_line('y'))], None)
+    );
+    assert_eq!(desk.runtime.counts().dropped_region_generation, 2);
+    assert_eq!(desk.app.log, [Note::Typed('x')]);
 }
 
 /// A key that waits is dropped when its surface was closed meanwhile, by
@@ -1064,7 +1266,8 @@ fn random_key(rng: &mut SplitMix64, time: u64) -> Event {
     }
 }
 
-/// Random keys given as one batch, with rounds until no key waits, leave
+/// Random keys given in a batch, whose parts come in one round after
+/// another whether a key waits or not, with rounds until none waits, leave
 /// the same model, the same boxes seen and the same outcomes in the same
 /// order as the keys given one in each round, where none ever waits.
 #[test]
@@ -1072,21 +1275,26 @@ fn a_batch_of_random_keys_ends_like_one_key_in_each_round() {
     let mut rng = SplitMix64::new(SEED);
     let mut together = Desk::new(pad(), &[SURFACE]);
     let mut apart = Desk::new(pad(), &[SURFACE]);
-    let mut waited = 0;
+    let (mut waited, mut behind) = (0, 0);
     for batch in 0..BATCHES {
-        let mut keys = Vec::new();
-        for time in 0..=rng.below(MOST_KEYS) {
-            keys.push(random_key(&mut rng, time as u64));
+        let mut parts = vec![vec![random_key(&mut rng, 0)]];
+        for time in 1..=rng.below(MOST_KEYS) {
+            let key = random_key(&mut rng, time as u64);
+            match parts.last_mut() {
+                Some(part) if rng.below(8) > 0 => part.push(key),
+                _ => parts.push(vec![key]),
+            }
         }
-        let (at_once, waits) = together.settle(keys.clone());
-        waited += waits;
         let mut one_by_one = Vec::new();
-        for key in keys {
-            let (lines, waits) = apart.settle(vec![key]);
-            assert_eq!(waits, 0, "batch {batch}");
-            one_by_one.extend(lines);
+        for key in parts.iter().flatten() {
+            let settled = apart.settle(vec![vec![key.clone()]]);
+            assert_eq!(settled.waits, 0, "batch {batch}");
+            one_by_one.extend(settled.decided);
         }
-        assert_eq!(at_once, one_by_one, "batch {batch}");
+        let settled = together.settle(parts);
+        waited += settled.waits;
+        behind += settled.behind;
+        assert_eq!(settled.decided, one_by_one, "batch {batch}");
         assert_eq!(together.app.line, apart.app.line, "batch {batch}");
         assert_eq!(together.app.log, apart.app.log, "batch {batch}");
         assert_eq!(
@@ -1102,6 +1310,7 @@ fn a_batch_of_random_keys_ends_like_one_key_in_each_round() {
         together.app.log.clear();
         apart.app.log.clear();
     }
-    // The batches are long enough for keys to wait.
+    // Keys waited, and some of the parts came while one did.
     assert!(waited > 0);
+    assert!(behind > 0);
 }
