@@ -467,16 +467,16 @@ memory.
     server sees that taking when it reads the request or receives the call. The
     server uses the read position to count the free slots of the event queue and
     to end an overflow.
-59. **The capacity of the event queue.** Each session's event queue holds `C_E +
-    R` frames, where `R` is the part kept for events that must arrive, with a
-    capacity that the server gives when the session is set up. krepi never drops
-    or overwrites a frame that has been put and not yet taken, and putting a
-    frame never blocks the server: when the queue is full, it fails at once and
-    leaves the queue as it was. The server itself counts the slots that ordinary
-    events and events that must arrive use, and which kind of queue carries them
-    is krepi's decision. So far `C_E` is 64 and `R` is `B_max + 2`, where
-    `B_max` is the session's quota of buffers: one slot for the `Released` of
-    each buffer, one for an `Overflow` and one for a `Violation`, as the
+59. **The capacity of the event queue.** Each session's event queue holds
+    `C_E + R` frames, where `R` is the part kept for events that must arrive,
+    with a capacity that the server gives when the session is set up. krepi
+    never drops or overwrites a frame that has been put and not yet taken, and
+    putting a frame never blocks the server: when the queue is full, it fails at
+    once and leaves the queue as it was. The server itself counts the slots that
+    ordinary events and events that must arrive use, and which kind of queue
+    carries them is krepi's decision. So far `C_E` is 64 and `R` is `B_max + 2`,
+    where `B_max` is the session's quota of buffers: one slot for the `Released`
+    of each buffer, one for an `Overflow` and one for a `Violation`, as the
     [transport rules](../architecture.md#transport-rules) state. krepi provides
     no slots beyond these. A frame that finds the queue full stays in the
     server's own memory, and the server puts it again later or drops it. Events
