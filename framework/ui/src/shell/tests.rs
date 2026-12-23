@@ -1941,3 +1941,37 @@ fn present_projects_clamped_configure_damage_and_rejects_oversized_damage() {
         .unwrap_err();
     assert_eq!(err, ShellError::Render(RenderError::DamageMismatch));
 }
+
+/// A scratch case, not for merging: the size of the surface is larger than
+/// its buffer.
+#[test]
+fn scratch_a_size_beyond_the_buffer() {
+    for (width, height) in [(64, 32), (80, 40)] {
+        let log = Log::default();
+        let mut fake = Fake::new(&log, 64, 32, PixelFormat::Rgba8Premul);
+        let mut shell = Shell::new(Labels, TestPort::default());
+        fake.batches.push_back(vec![PlatformEvent::Configure {
+            surface: SURFACE,
+            size: PixelSize::new(width, height).unwrap(),
+        }]);
+        let first = shell
+            .run_round(&mut fake, None)
+            .map(|end| end.output.frames.len());
+        let _ = release(&mut shell, &mut fake);
+        shell.runtime_mut().mark_view_dirty();
+        let rebuilt = shell
+            .run_round(&mut fake, None)
+            .map(|end| end.output.frames.len());
+        let _ = release(&mut shell, &mut fake);
+        fake.batches
+            .push_back(vec![PlatformEvent::PresentationFeedback {
+                surface: SURFACE,
+                commit_seq: 0,
+                outcome: PresentationOutcome::Discarded,
+            }]);
+        let overflow = shell
+            .run_round(&mut fake, None)
+            .map(|end| end.output.frames.len());
+        println!("SIZE {width}x{height}: first {first:?}, rebuilt {rebuilt:?}, whole {overflow:?}");
+    }
+}
