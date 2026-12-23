@@ -1,5 +1,5 @@
-//! The same text gives the same glyphs and lines, and the glyphs of
-//! formulas the same masks: laid out twice by one font set, by two font
+//! The same text gives the same glyphs and lines, and the characters of
+//! formulas the same glyphs of the same fonts and the same masks: laid out twice by one font set, by two font
 //! sets and in two processes. The hash containers inside parley and its
 //! dependencies take seeds that change from process to process, so the
 //! second process is a run of this test binary of its own, which writes
@@ -16,7 +16,8 @@ use kosmo_render::{
 use kosmo_text::{FontSet, MATH};
 use kosmo_types::Point;
 use support::{
-    BLACK, BREAKS, Checked, STRINGS, failed, font_set, lay_out, math_glyphs, math_sizes, runs,
+    BLACK, BREAKS, Checked, STRINGS, failed, font_set, lay_out, math_characters, math_glyphs,
+    math_sizes, runs,
 };
 
 /// The line that starts what [`this_process_writes_its_layout`] writes.
@@ -24,6 +25,24 @@ const BEGIN: &str = "--- the layout of this process ---\n";
 
 /// The line that ends it.
 const END: &str = "--- end of the layout ---\n";
+
+/// The glyphs that `set` chooses at each script level for the characters of
+/// formulas and for one that only Fira Math has, one that only Fira Sans has
+/// and one that no font has, as text: for each of them its font, its number
+/// and whether it is missing.
+fn choices(set: &mut FontSet) -> Checked<String> {
+    let mut text = String::new();
+    let math = set.math();
+    let others = ['\u{1d465}', '\u{108}', '\u{4e2d}'];
+    for c in math_characters()?.into_iter().chain(others) {
+        for level in 0..=2 {
+            let glyph = math.glyph(c, level);
+            let (font, id) = (glyph.font.get(), glyph.id.get());
+            writeln!(text, "{c:?} {level} {font} {id} {}", glyph.missing).map_err(failed)?;
+        }
+    }
+    Ok(text)
+}
 
 /// The masks of the glyphs of formulas at each of their sizes, as `set`
 /// fills them, as text: for each mask its place, its sides and its bytes.
@@ -69,7 +88,8 @@ fn masks(set: &mut FontSet) -> Checked<String> {
 
 /// The runs of every string and the lines of every case of line breaking,
 /// laid out by `set`, as text: the display lists of the runs, and for each
-/// line its bytes, its baseline and its glyphs; then the [`masks`].
+/// line its bytes, its baseline and its glyphs; then the [`choices`] and the
+/// [`masks`].
 fn layout(set: &mut FontSet) -> Checked<String> {
     let mut text = String::new();
     for shaped in &STRINGS {
@@ -108,11 +128,14 @@ fn layout(set: &mut FontSet) -> Checked<String> {
             text.push('\n');
         }
     }
-    let masks = masks(set)?;
+    let (choices, masks) = (choices(set)?, masks(set)?);
+    if choices.lines().count() != 165 * 3 {
+        return Err("not 165 characters at 3 levels".into());
+    }
     if masks.lines().count() != 40 * 30 {
         return Err("not 40 glyphs at 30 sizes".into());
     }
-    Ok(text + &masks)
+    Ok(text + &choices + &masks)
 }
 
 #[test]

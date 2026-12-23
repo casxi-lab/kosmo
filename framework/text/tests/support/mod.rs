@@ -179,6 +179,24 @@ pub const MATH_CHARACTERS: &str = "0123456789+=<>(){|,.\
     \u{1d44e}\u{1d44f}\u{1d450}\u{1d451}\u{1d452}\u{1d453}\u{1d454}\u{210e}\u{1d456}\u{1d457}\
     \u{2212}\u{d7}\u{22c5}\u{b1}\u{2248}\u{2260}\u{2264}\u{2265}\u{221a}\u{22ef}";
 
+/// The 162 characters that formulas are made of, in the order of
+/// `data/math-characters.tsv`.
+pub fn math_characters() -> Checked<Vec<char>> {
+    include_str!("../data/math-characters.tsv")
+        .lines()
+        .skip(1)
+        .map(|line| character(line.split('\t').next().unwrap_or_default()))
+        .collect()
+}
+
+/// The character that `code`, such as `U+0041`, names.
+pub fn character(code: &str) -> Checked<char> {
+    code.strip_prefix("U+")
+        .and_then(|hex| u32::from_str_radix(hex, 16).ok())
+        .and_then(char::from_u32)
+        .ok_or_else(|| format!("{code:?} names no character"))
+}
+
 /// The glyphs of [`MATH_CHARACTERS`].
 pub fn math_glyphs(set: &mut FontSet) -> Vec<FontGlyph> {
     let math = set.math();

@@ -19,13 +19,13 @@ use skrifa::instance::{LocationRef, Size};
 use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::raw::TableProvider;
 use skrifa::{FontRef, MetadataProvider};
-use support::{BLACK, Checked, MATH_BYTES, SANS_BYTES, failed, font_set, math_glyphs, math_sizes};
+use support::{
+    BLACK, Checked, MATH_BYTES, SANS_BYTES, character, failed, font_set, math_characters,
+    math_glyphs, math_sizes,
+};
 
 /// The exported table.
 const TABLE: &str = include_str!("data/fira-math.tsv");
-
-/// The characters of formulas.
-const CHARACTERS: &str = include_str!("data/math-characters.tsv");
 
 /// A row of the exported table: its columns after the first one. An empty
 /// column is 0.
@@ -78,14 +78,6 @@ fn math_glyph(id: u32) -> FontGlyph {
         id: GlyphId::new(id),
         missing: false,
     }
-}
-
-/// The character that `code`, such as `U+0041`, names.
-fn character(code: &str) -> Checked<char> {
-    code.strip_prefix("U+")
-        .and_then(|hex| u32::from_str_radix(hex, 16).ok())
-        .and_then(char::from_u32)
-        .ok_or_else(|| format!("{code:?} names no character"))
 }
 
 /// Each constant with its name in the format of the table, in the order of
@@ -304,8 +296,7 @@ fn every_character_of_formulas_is_in_the_math_font() -> Checked {
     let charmap = FontRef::new(MATH_BYTES).map_err(failed)?.charmap();
     let mut characters = BTreeSet::new();
     let mut missing = 0;
-    for line in CHARACTERS.lines().skip(1) {
-        let c = character(line.split('\t').next().unwrap_or_default())?;
+    for c in math_characters()? {
         characters.insert(c);
         let glyph = math.glyph(c, 0);
         missing += usize::from(glyph.missing);
