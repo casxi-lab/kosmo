@@ -998,6 +998,55 @@ fn shell_palette_server_focus_routes_keys_hands_off_to_about_and_restores_opener
     verify_fixture("shell-palette-server-focus", &run1);
 }
 
+/// Keys change the picture of the shell's palette on the output: the
+/// selection that they move, and the query that they type.
+#[test]
+fn shell_palette_shows_a_moved_selection_and_a_typed_character() {
+    let trusted_bar_h = 24_u32;
+    let srv = Arc::new(Mutex::new(ServerProcess::spawn_v2_with_trusted_bar(
+        480,
+        200,
+        1,
+        trusted_bar_h,
+        0,
+    )));
+    let shell_path = srv.lock().unwrap().shell_path.clone();
+    let mut shell = connect_shell_at(&srv, &shell_path, trusted_bar_h);
+    sync_shell_and_commit(&srv, &mut shell);
+    shell
+        .open_command_palette(KeyMapProfile::Host, (40, 0), (360, 160), None)
+        .expect("open shell palette");
+    drive_quiescent(&srv, Some(&mut shell), &mut [], 0);
+    assert!(shell.palette_server_focused());
+
+    let screen = || srv.lock().unwrap().read_back(0, 0).unwrap().sha256;
+    let selected = |shell: &ShellClient<HostClientTransport>| {
+        shell.open_palette().and_then(|open| open.selected_index())
+    };
+    // All keys come within one blink of the caret, so it never changes the
+    // picture.
+    let mut time = 1_000_000;
+    let mut press = |shell: &mut ShellClient<HostClientTransport>, key| {
+        time = inject_key_chord(&srv, Some(shell), &mut [], 0, time, None, key);
+    };
+
+    let (opened, first) = (screen(), selected(&shell));
+    press(&mut shell, HID_KEY_DOWN);
+    assert_ne!(selected(&shell), first);
+    assert_ne!(screen(), opened);
+    press(&mut shell, HID_KEY_UP);
+    assert_eq!(selected(&shell), first);
+    assert_eq!(screen(), opened);
+
+    press(&mut shell, HID_KEY_A);
+    assert_eq!(shell.palette_query(), Some("a"));
+    assert_ne!(screen(), opened);
+
+    shell.close_command_palette();
+    drop(shell);
+    assert!(srv.lock().unwrap().stop().success());
+}
+
 #[test]
 fn shell_palette_appearance_switches_contrast_and_font_tier_without_overflow() {
     let script = fs::read_to_string(script_dir().join("shell-palette-appearance.script")).unwrap();

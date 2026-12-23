@@ -7,7 +7,9 @@
 //!   `tests/scripts/late.script`, and `tests/scripts/undo.script` projected
 //!   to raw input records, verified field-for-field against delivered key
 //!   events, checkpoint view records, and server-composited scanout pixel
-//!   digests across two independent runs.
+//!   digests across two independent runs. After each presentation of these
+//!   and of the next script, the buffer is what drawing the whole display
+//!   list gives, byte for byte.
 //! - End-to-end replay of `tests/scripts/undo-isolation.script` across two
 //!   independent calculator clients with focus switching via `ActivateView`,
 //!   verifying per-line undo/redo isolation, focus-out group boundaries,
@@ -58,10 +60,15 @@ use kosmo_sdk::kosmo_platform::{
     PlatformTestHooks, Presenter, ResourceId, ResourceProvider, Stamp, SurfaceId, SurfacePort,
     SurfaceRequest, WaitEnd,
 };
+use kosmo_sdk::kosmo_render::{
+    DisplayList, ImageStore, Rasterizer as _, RenderTarget, VelloRasterizer,
+};
 use kosmo_sdk::kosmo_testkit::query::find;
 use kosmo_sdk::kosmo_testkit::script::{Line, Script};
+use kosmo_sdk::kosmo_text::{FontSet, MONO_BYTES, SANS_BYTES};
 use kosmo_sdk::kosmo_types::{
-    DamageRect, FocusGen, HidUsage, KeyAction, KeyEvent, KeyMeaning, ModSet, MonoTime,
+    BufferDesc, DamageRect, FocusGen, HidUsage, KeyAction, KeyEvent, KeyMeaning, ModSet, MonoTime,
+    PixelFormat,
 };
 use kosmo_sdk::kosmo_ui::Shell;
 use support::{CalcDriver, MAIN, NEW_LINE, OLD_LINE, Step, backend, reporting};
@@ -476,11 +483,62 @@ impl JobClock for NoTimeLimits {
     }
 }
 
+/// A buffer as a client presented it.
+struct PresentedBuffer {
+    surface: SurfaceId,
+    desc: BufferDesc,
+    bytes: Vec<u8>,
+    /// Whether the presentation named only a part of the surface.
+    partial: bool,
+}
+
+/// Draws whole display lists, to compare presented buffers with.
+struct WholeRedraw {
+    fonts: FontSet,
+    rasterizer: VelloRasterizer,
+}
+
+impl WholeRedraw {
+    fn new() -> Self {
+        Self {
+            fonts: FontSet::new(SANS_BYTES, MONO_BYTES).expect("font set"),
+            rasterizer: VelloRasterizer::new(),
+        }
+    }
+
+    /// The bytes of a buffer of `desc` into which all of `list` was drawn.
+    fn bytes(&mut self, list: &DisplayList, desc: BufferDesc) -> Vec<u8> {
+        let (width, height) = (desc.width(), desc.height());
+        let frame = BufferDesc::new(width, height, width * 4, PixelFormat::Rgba8Premul);
+        let mut target = RenderTarget::new(frame.expect("frame desc")).expect("frame");
+        let whole = target.whole();
+        self.fonts
+            .prepare(list, &mut self.rasterizer)
+            .expect("prepare glyphs");
+        self.rasterizer
+            .render(
+                list,
+                &whole,
+                self.fonts.glyphs(),
+                &ImageStore::EMPTY,
+                &mut target,
+            )
+            .expect("render");
+        let mut bytes = vec![0; usize::try_from(desc.byte_len()).unwrap()];
+        target
+            .convert_into(&whole, desc, &mut bytes)
+            .expect("convert");
+        bytes
+    }
+}
+
 /// Observing wrapper around `DisplayBackend<HostClientTransport>` that records
-/// every `PlatformEvent::Key` delivered by the server verbatim.
+/// every `PlatformEvent::Key` delivered by the server verbatim, and every
+/// buffer as it is presented.
 struct ObservingPlatform<'a> {
     inner: &'a mut DisplayBackend<HostClientTransport>,
     observed_keys: &'a mut Vec<KeyEvent>,
+    presented: Vec<PresentedBuffer>,
 }
 
 impl Platform for ObservingPlatform<'_> {
@@ -528,6 +586,14 @@ impl Presenter for ObservingPlatform<'_> {
     }
 
     fn present(&mut self, s: SurfaceId, damage: &[DamageRect]) -> Result<(), PlatformError> {
+        let buffer = self.inner.buffer(s)?;
+        let named: u32 = damage.iter().map(|r| r.width() * r.height()).sum();
+        self.presented.push(PresentedBuffer {
+            surface: s,
+            desc: buffer.desc,
+            bytes: buffer.bytes.to_vec(),
+            partial: named < buffer.desc.width() * buffer.desc.height(),
+        });
         self.inner.present(s, damage)
     }
 
@@ -590,6 +656,8 @@ struct ClientHarness {
     applied_reports: usize,
     deliveries_kept_line: Vec<bool>,
     record_lines: Vec<String>,
+    whole_redraw: WholeRedraw,
+    partial_presentations: usize,
 }
 
 impl ClientHarness {
@@ -659,6 +727,8 @@ impl ClientHarness {
             applied_reports: 0,
             deliveries_kept_line: Vec::new(),
             record_lines: Vec::new(),
+            whole_redraw: WholeRedraw::new(),
+            partial_presentations: 0,
         }
     }
 
@@ -684,11 +754,24 @@ impl ClientHarness {
         let mut platform = ObservingPlatform {
             inner: &mut self.backend,
             observed_keys: &mut self.observed_keys,
+            presented: Vec::new(),
         };
         let end = self
             .shell
             .run_round(&mut platform, deadline)
             .expect("shell.run_round");
+        for buffer in platform.presented {
+            let (_, list, _) = end
+                .output
+                .frames
+                .iter()
+                .find(|(surface, ..)| *surface == buffer.surface)
+                .expect("a presentation shows a frame of its round");
+            let whole = self.whole_redraw.bytes(list, buffer.desc);
+            let differs = buffer.bytes.iter().zip(&whole).position(|(a, b)| a != b);
+            assert_eq!(differs, None, "the buffer is not a whole redraw");
+            self.partial_presentations += usize::from(buffer.partial);
+        }
         let lines = end.output.record.lines();
         self.record_lines.extend(lines.iter().cloned());
         self.keys_handled += lines.iter().filter(|l| l.starts_with("key ")).count();
@@ -919,6 +1002,7 @@ fn run_script_over_server(
             "key event {i} mismatch in {script_name}: actual={actual:?}, expected={expected:?}"
         );
     }
+    assert!(client.partial_presentations > 0);
 
     let _ = client.backend.destroy_surface(client.surface);
     let _ = client.backend.shutdown();
@@ -1714,6 +1798,9 @@ fn run_undo_isolation_over_server() -> (String, String) {
             );
         }
     }
+
+    assert!(c1.partial_presentations > 0);
+    assert!(c2.partial_presentations > 0);
 
     // Verify Client 1's submitted history entry stayed immutable while Client 2 kept empty history.
     assert_eq!(c1.shell.app().scratchpad().history().len(), 1);
