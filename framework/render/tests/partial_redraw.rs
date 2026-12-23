@@ -116,7 +116,7 @@ const SCENE_SEED: u64 = 0x6B6F_736D_6F01_0000;
 /// The groups whose update region is smaller than the canvas, and those of
 /// them whose region is empty, as one run counted them. The seeds decide
 /// them, so other numbers mean that `update_region` or the scenes changed.
-const PARTIAL_GROUPS: (usize, usize) = (0, 0);
+const PARTIAL_GROUPS: (usize, usize) = (994, 95);
 
 /// The color of `red`, `green`, `blue` and `alpha`, premultiplied.
 const fn translucent(red: u8, green: u8, blue: u8, alpha: u8) -> Color {
@@ -834,10 +834,10 @@ fn a_region_without_the_old_box_leaves_the_old_drawing_behind() -> Checked {
 fn a_curve_that_leaves_the_box_of_its_points_is_redrawn_whole() -> Checked {
     let mut canvas = Canvas::new()?;
     let at = |x, y| Point::new(Fx::from_units(x), Fx::from_units(16 * 64 + y));
-    let mut path = Path::new(at(8439, 0));
-    path.cubic_to(at(8438, 0), at(13712, 0), at(24244, 265))
-        .line_to(at(24244, 1024))
-        .line_to(at(8439, 1024))
+    let mut path = Path::new(at(13914, 0));
+    path.cubic_to(at(8807, 0), at(11456, 0), at(21823, 897))
+        .line_to(at(21823, 1024))
+        .line_to(at(13914, 1024))
         .close();
     let color = Color::opaque(0, 0, 0);
     let (without, with) = (
