@@ -276,7 +276,8 @@ computation jobs and the fields of kalyx's `Request`:
 
 ## Host stub
 
-The host stub creates its worker thread when it is built, named
+The host stub, the module `stub` of `kosmo-jobs`, compiles only on Linux and
+macOS. It creates its worker thread when it is built, named
 `kosmo-jobs-worker` and with a stack of 2 MiB; if the thread cannot be
 created, `HostStub::new` returns `WorkerNotStarted`. Jobs reach the worker
 through a channel of 8 places and reports return through one of 16, so

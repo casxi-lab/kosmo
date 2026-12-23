@@ -10,7 +10,7 @@ use kosmo_text::FontSet;
 use kosmo_types::{Fx, Size};
 
 use crate::layout::MAX_LAYOUT_INPUT;
-use crate::tokens::{FontSize, Tokens};
+use crate::tokens::{FontSize, Reduction, Tokens};
 
 /// The content of a measured leaf together with the way it is measured.
 ///
@@ -257,6 +257,17 @@ impl<'a> MeasureContext<'a> {
     /// The value of the font size token `size`.
     pub fn font_size(&self, size: FontSize) -> Fx {
         self.tokens.font_size(size)
+    }
+
+    /// The value of the font size token `size` reduced by `step`: 72% or
+    /// 58% of [`MeasureContext::font_size`], rounded to the nearest 1/64
+    /// pixel, and at least 8 pixels.
+    ///
+    /// The control of the leaf can draw glyphs at the reduced size of every
+    /// font size token, besides the font sizes themselves; the drawing pass
+    /// refuses these sizes from any other control.
+    pub fn reduced_size(&self, size: FontSize, step: Reduction) -> Fx {
+        self.tokens.reduced_size(size, step)
     }
 
     /// The leaf that was at this place in the last layout, with its boxes,

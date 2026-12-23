@@ -140,8 +140,10 @@
 //! `kosmo-ui::appearance_switch`, `kosmo-ui::undo`, `kosmo-ui::redo`,
 //! `kosmo-ui::surface_open`, `kosmo-ui::focus_check`, `kosmo-ui::focus_nav`,
 //! `kosmo-ui::menu_execute`, `kosmo-ui::palette_execute`,
-//! `kosmo-ui::l10n_format` and `kosmo-ui::clipboard_negotiate`. Ordinary
-//! builds and tests compile no probe code.
+//! `kosmo-ui::l10n_format` and `kosmo-ui::clipboard_negotiate`. With it,
+//! `Runtime::layout_visits` also counts the controls that the layout passes
+//! of a runtime visit. Ordinary builds and tests compile neither the probes
+//! nor the count.
 //!
 //! The control tree holds at most [`MAX_WIDGETS`] controls and is at most
 //! [`MAX_DEPTH`] deep; a view beyond either leaves the tree as it was and
@@ -191,10 +193,15 @@
 //! compile in their place. [`Tokens::for_appearance`] builds a [`Tokens`]
 //! table for any [`Appearance`] ([`ContrastMode`] × [`FontTier`]), with
 //! [`TOKENS`] as the standard 100% default: four spacings, three font sizes
-//! across four discrete tiers, five component size tokens and ten opaque
-//! colours meeting WCAG 2.2 contrast thresholds. Controls draw with token
-//! values from [`DrawContext`], and the drawing pass refuses any colour or
-//! glyph size outside the round's token table with [`PaintError::Untokened`].
+//! across four discrete tiers, five component size tokens and eleven opaque
+//! colours meeting WCAG 2.2 contrast thresholds, one of them
+//! [`ColorToken::Selection`], the background of selected content. The
+//! content of a measured leaf also has two smaller sizes for each font size,
+//! the steps of a [`Reduction`], which [`MeasureContext::reduced_size`]
+//! gives. Controls draw with token values from [`DrawContext`], and the
+//! drawing pass refuses any colour or glyph size outside the round's token
+//! table with [`PaintError::Untokened`]; the reduced sizes pass only in a
+//! measured leaf.
 //!
 //! Static shell localization lives alongside layout and tokens: [`Catalog`]
 //! parses compiled-in `.msg` catalogs addressed by [`MessageId`], validates
@@ -303,7 +310,8 @@ pub use text_model::{
 pub use timer::{TIMER_CAPACITY, TimerLabel};
 pub use tokens::{
     Appearance, ColorToken, ContrastMode, DEFAULT_SCROLL_LINE_STEP, DEFAULT_SCROLL_PAGE_STEP,
-    FontSize, FontTier, SizeToken, Space, TOKENS, Tokens, contrast_ratio, relative_luminance,
+    FontSize, FontTier, Reduction, SizeToken, Space, TOKENS, Tokens, contrast_ratio,
+    relative_luminance,
 };
 pub use tree::{Key, Kind, MAX_DEPTH, MAX_WIDGETS, RebuildError, Tree, View, WidgetId};
 pub use undo::{

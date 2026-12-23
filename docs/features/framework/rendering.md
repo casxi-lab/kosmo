@@ -152,7 +152,8 @@ coverage as the share of a pixel's area inside a shape; compositing with
 source over on premultiplied 8-bit values; the edges of rectangles, rounded
 corners, the nonzero rule, the joins and caps of strokes, the placement of
 glyphs and their masks; and the order of clipping and moving in groups,
-whose clips intersect.
+whose clips are cut with each other to one rectangle before its coverage
+counts.
 
 For each rectangle of the damage region, in order, the pixels inside it start
 as transparent black, the commands are drawn in order, and the rectangle is
@@ -248,10 +249,11 @@ match that is missed only makes the region larger.
 | `Glyphs` | The effective clip; a list does not hold the size of a glyph |
 
 Outside every group the surface takes the place of the clip. The effective
-clip is also the box of an outline that is longer than 8,192 pixels or
-reaches farther than 16,384 pixels from the origin, where the 1 pixel is not
-certain. Offsets of nested groups that do not fit in an `Fx`, which `render`
-refuses, give the whole surface.
+clip also replaces the box of a rounded rectangle, a path or a stroke that,
+with the pixels added around it, is longer than 8,192 pixels or reaches
+farther than 16,384 pixels from the origin, where the 1 pixel is not certain.
+Offsets of nested groups that do not fit in an `Fx`, which `render` refuses,
+give the whole surface.
 
 A command is compared as it is written. One with other coordinates in a group
 of another offset counts as changed even when both come to the same place, and
@@ -562,8 +564,9 @@ in `display/types`, and those of the checks in `xtask`.
     `golden::tests::a_golden_without_a_file_is_reported`.
 19. The update region of two display lists holds the boxes of the commands
     that changed, or their clips for glyphs and for outlines that are too
-    large, and is empty when nothing visible changed. Its rectangles share no
-    pixel and are at most 16, with a pending region and without one. Tests:
+    large, and is empty when the lists are equal or every change is clipped
+    away. Its rectangles share no pixel and are at most 16, with a pending
+    region and without one. Tests:
     `diff::tests::` `equal_lists_give_no_region`,
     `a_new_caret_gives_its_rectangle`,
     `a_caret_that_is_gone_gives_its_rectangle`,
@@ -596,7 +599,8 @@ in `display/types`, and those of the checks in `xtask`.
     `drawing_only_the_update_region_of_random_changes_equals_a_whole_redraw`,
     `a_region_without_the_old_box_leaves_the_old_drawing_behind`,
     `a_curve_that_leaves_the_box_of_its_points_is_redrawn_whole`,
-    `a_clip_that_covers_the_canvas_is_a_change`.
+    `a_clip_that_covers_the_canvas_is_a_change`,
+    `a_clip_inside_an_equal_clip_is_no_change`.
 
 These commands, from the repository root, run the tests of rendering and of
 the shared types, and the repository checks:

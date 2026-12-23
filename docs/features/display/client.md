@@ -33,9 +33,9 @@ architecture.
 The display wire protocol (`kosmo-proto`), the `ClientTransport` wire framing
 over host sockets, and the step-mode control channel format remain
 **`v0 (provisional)`** until display protocol v0 is frozen. Per-frame bounds
-(`MAX_FRAME = 512`), queue capacities (`C_R = 64`, `C_E = 64`), and host
-transport headers are reviewed alongside device transport measurements at v0
-freeze.
+(`MAX_FRAME = 512` and, from `Session` v2, `MAX_FRAME_V2 = 8_192`), queue
+capacities (`C_R = 64`, `C_E = 64`), and host transport headers are reviewed
+alongside device transport measurements at v0 freeze.
 
 ## Using it
 
@@ -44,7 +44,7 @@ freeze.
 - `ClientTransport`, `WaitEnd`, and `TransportError` in
   [`transport.rs`](../../../framework/client/src/transport.rs);
 - `ChannelTransport`, `ChannelMemory`, `ChannelServerEnd`, and
-  `ChannelServerMemory` in
+  `ChannelServerMemory` (on Linux and macOS, for tests) in
   [`channel.rs`](../../../framework/client/src/channel.rs);
 - `HostClientTransport` and `HostClientMemory` (on Linux and macOS) in
   [`host.rs`](../../../framework/client/src/host.rs);
@@ -57,7 +57,7 @@ freeze.
 - `ReconnectPolicy`, `ReconnectLoop`, `ReconnectOutcome`, and `ReconnectError`
   in [`reconnect.rs`](../../../framework/client/src/reconnect.rs);
 - The shared conformance harness (`ConformanceRig`, `ChannelRig`,
-  `HostPipeRig`, and checks `1..=10`) in
+  `HostPipeRig`, and checks `1..=10`; on Linux and macOS) in
   [`conformance.rs`](../../../framework/client/src/conformance.rs).
 
 `kosmo-sdk` also re-exports `kosmo_client` for crates in `desktop/`.
@@ -97,13 +97,14 @@ identically on both `ChannelTransport` and `HostClientTransport` via
    oversized requests return `TooLarge`, and handles belonging to a different
    transport instance are rejected with `InvalidMemory`.
 2. **Synchronous `call` without memory:** a valid request frame returns the
-   exact server reply bytes; frames larger than `MAX_FRAME` return `TooLarge`
-   and undersized reply slices return `TooLarge` without panicking.
+   exact server reply bytes; frames larger than `MAX_FRAME_V2`, in a session
+   of any version, and undersized reply slices return `TooLarge` without
+   panicking.
 3. **Synchronous `call` with attached memory:** attaching a `Memory` handle
    transfers the exact client-written bytes to the server side; attaching a
    foreign memory handle is rejected with `InvalidMemory`.
 4. **Asynchronous `send` FIFO and `C_R` backpressure:** queued frames arrive in
-   exact FIFO order; frames larger than `MAX_FRAME` return `TooLarge`, and
+   exact FIFO order; frames larger than `MAX_FRAME_V2` return `TooLarge`, and
    exceeding `C_R` (`64`) in-flight requests returns `QueueFull` without closing
    the connection.
 5. **Event FIFO and monotonic `events_taken` cursor:** `take_event` delivers

@@ -20,5 +20,8 @@ kosmo-jobs.workspace = true
 kosmo-math-model.workspace = true
 kosmo-testkit = { workspace = true, optional = true }
 
+[dev-dependencies]
+kosmo-testkit.workspace = true
+
 [lints]
 workspace = true

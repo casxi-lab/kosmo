@@ -20,11 +20,12 @@ const LOOK_AHEAD: usize = 64;
 /// them all by their outer box, which bounds the work.
 const MAX_WORKING_RECTS: usize = 64;
 
-/// The longest side, in pixels, of an outline whose box is trusted.
+/// The longest side, in pixels, of the box of an outline, with what is added
+/// around it, that is trusted.
 const MAX_OUTLINE_SIDE: i64 = 8_192;
 
-/// The farthest edge from the origin, in pixels, of an outline whose box is
-/// trusted.
+/// The farthest edge from the origin, in pixels, of the box of an outline,
+/// with what is added around it, that is trusted.
 const MAX_OUTLINE_EDGE: i64 = 16_384;
 
 /// The region of a surface that has to be drawn again when the display list
@@ -54,10 +55,11 @@ const MAX_OUTLINE_EDGE: i64 = 16_384;
 ///   size of a glyph.
 ///
 /// Each box is cut with the effective clip, or with the surface outside
-/// every group, and grown to whole pixels. The effective clip is also the
-/// box of an outline that is longer than 8,192 pixels or reaches farther
-/// than 16,384 pixels from the origin. When the offsets of nested groups do
-/// not fit in an [`Fx`], the region is the whole surface.
+/// every group, and grown to whole pixels. The effective clip also replaces
+/// the box of a rounded rectangle, a path or a stroke that, with the pixels
+/// added around it, is longer than 8,192 pixels or reaches farther than
+/// 16,384 pixels from the origin. When the offsets of nested groups do not
+/// fit in an [`Fx`], the region is the whole surface.
 ///
 /// The rectangles of the region share no pixel, are at most
 /// [`MAX_DAMAGE_RECTS`] and are ordered by their top and then their left
@@ -250,7 +252,9 @@ fn units(value: Fx) -> i64 {
 }
 
 /// A command that draws, with what the groups around it add. Two equal
-/// items draw the same on the same surface with the same glyph masks.
+/// items draw the same on the same surface with the same glyph masks: the
+/// clips around a command count only as the one rectangle that they leave,
+/// as [`Rasterizer`](crate::Rasterizer) states.
 ///
 /// The parts are compared as they are written: a command at other
 /// coordinates in a group of another offset is not equal, even where both
@@ -637,6 +641,7 @@ mod tests {
         let sixteen: Vec<Area> = (0..16).map(|index| (5 * index, 8, 2, 16)).collect();
         assert_eq!(region(&carets(0), &carets(16)), sixteen);
         assert_eq!(region(&carets(0), &carets(17)), [(0, 8, 82, 16)]);
+        assert_eq!(region(&carets(0), &carets(18)), [(0, 8, 87, 16)]);
     }
 
     #[test]

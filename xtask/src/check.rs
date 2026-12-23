@@ -103,6 +103,7 @@ pub const PROBE_TEST_TARGETS: [(&str, &[&str]); 2] = [
             "command_palette",
             "d3_headless_server",
             "frame_clock",
+            "layout_visits",
             "palette_model",
             "runner",
             "text_input",

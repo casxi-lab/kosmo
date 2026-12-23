@@ -2,7 +2,8 @@
 //! [`conformance`] suite of the platform interface, which every backend
 //! passes with its test hooks on, the [`script`] runner, which replays
 //! event scripts through a driver of the framework and writes records at
-//! their checkpoints, the digests of presented buffers in [`pixels`], the
+//! their checkpoints, the digests of presented buffers in [`pixels`] and of
+//! frozen data files in [`digest`], the
 //! [`query`] that finds a node of an accessibility tree by role and name,
 //! and the call [`probes`] that a crate places at its entries for tests of
 //! call relations. Such a test checks the record of the whole
@@ -26,6 +27,7 @@
 #![forbid(unsafe_code)]
 
 pub mod conformance;
+pub mod digest;
 pub mod pixels;
 pub mod probes;
 pub mod query;

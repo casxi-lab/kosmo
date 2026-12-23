@@ -274,6 +274,9 @@ pub struct Runtime<A: App> {
     pending_closed: Vec<(SurfaceId, crate::focus::SurfaceClosedOutcome)>,
     timers: TimerTable,
     counts: Counts,
+    /// How many controls the layouts of the layout passes visited so far.
+    #[cfg(feature = "call-probes")]
+    layout_visits: u64,
     rounds: u64,
     built: bool,
     layouts: BTreeMap<SurfaceId, Kept>,
@@ -324,6 +327,8 @@ impl<A: App> Default for Runtime<A> {
             pending_closed: Vec::new(),
             timers: TimerTable::default(),
             counts: Counts::default(),
+            #[cfg(feature = "call-probes")]
+            layout_visits: 0,
             rounds: 0,
             built: false,
             layouts: BTreeMap::new(),
@@ -754,6 +759,26 @@ impl<A: App> Runtime<A> {
     /// What the runtime dropped or refused so far.
     pub fn counts(&self) -> Counts {
         self.counts
+    }
+
+    /// How many controls the layout passes of this runtime visited so far,
+    /// over all its surfaces. The first layout of a surface visits each of
+    /// its controls once. A later one visits a control when it comes to its
+    /// box, to lay it out again or to take it from the layout before; a
+    /// subtree that it takes whole counts once, for its root. So the
+    /// difference over a round tells how far the round's layout pass went.
+    ///
+    /// Only layouts that were completed count: the visits of a layout that
+    /// failed are lost. The comparison of every control's layout node with
+    /// the one before, with which each layout starts, is no visit, and no
+    /// runtime counts a call of [`layout`](crate::layout()). The count is
+    /// not in the event handling record.
+    ///
+    /// It exists only with the feature `call-probes`, which only the
+    /// command line turns on, for tests; without it nothing is counted.
+    #[cfg(feature = "call-probes")]
+    pub fn layout_visits(&self) -> u64 {
+        self.layout_visits
     }
 
     /// The focus stamp of the latest focus in of `surface` that a round
@@ -1262,6 +1287,10 @@ impl<A: App> Runtime<A> {
                 });
             match laid {
                 Ok((kept, work)) => {
+                    #[cfg(feature = "call-probes")]
+                    {
+                        self.layout_visits = self.layout_visits.saturating_add(kept.visits());
+                    }
                     record.push(format!(
                         "layout surface {} boxes {} laid {} texts {}",
                         surface.get(),
