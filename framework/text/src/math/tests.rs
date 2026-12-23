@@ -339,11 +339,12 @@ fn a_list_that_glyphs_share_counts_for_each_of_them() {
         variants.extend([2, 1, 0, glyphs - 1, 0]);
         variants.extend([0, count]);
         variants.extend(core::iter::repeat_n([7, 900], count).flatten());
-        let variants: Vec<i32> = variants.into_iter().map(|word| word as i32).collect();
-        read_variants(&variants)
+        let variants = variants.into_iter().map(|word| word as i32);
+        variants.collect::<Vec<i32>>()
     };
     assert_eq!(1387 + 1 + 1387 + 1387 * 187, MAX_ENTRIES);
-    let table = constructions(1387, 187).unwrap();
+    let most = constructions(1387, 187);
+    let table = read_variants(&most).unwrap();
     assert_eq!(table.constructions.len(), 1387);
     assert!(
         table
@@ -351,7 +352,16 @@ fn a_list_that_glyphs_share_counts_for_each_of_them() {
             .values()
             .all(|c| c.variants.len() == 187)
     );
-    assert_eq!(constructions(1387, 188).err(), Some(ENTRIES));
+    let more = constructions(1387, 188);
+    assert_eq!(read_variants(&more).err(), Some(ENTRIES));
+    // The lists of a table count together: here an italic correction or the
+    // kerns of two glyphs more.
+    let italics = words(&[8, 0, 0, 0, 8, 1, 10, 0, 1, 1, 5]);
+    let kerns = [words(&[0, 0, 0, 8]), kerns(5)].concat();
+    for info in [italics, kerns] {
+        assert!(read(&math(&info, &words(&NO_VARIANTS))).is_ok());
+        assert_eq!(read(&math(&info, &words(&most))).err(), Some(ENTRIES));
+    }
 
     // A kern with 100 heights, which the four corners of 1,000 glyphs share.
     let (coverage, shared) = (4 + 8 * 1000, 14 + 8 * 1000);
@@ -701,14 +711,16 @@ fn a_list_of_the_feature_with_fewer_entries_than_its_count_is_an_error() {
         more[at..at + 2].fill(0xff);
         assert_eq!(scripts_of(&more), Err(LIST), "{at}");
     }
-    // The offset of the feature, after its tag, and the version 2.0.
+    // The offset of the feature, after its tag, and the versions 0.0 and 2.0.
     assert_eq!(table[14..18], *b"ssty");
     let mut other = table.clone();
     other[18..20].fill(0xff);
     assert_eq!(scripts_of(&other), out);
-    let mut other = table;
-    other[1] = 2;
-    assert!(scripts_of(&other).is_err());
+    for major in [0, 2] {
+        let mut other = table.clone();
+        other[1] = major;
+        assert!(scripts_of(&other).is_err(), "{major}");
+    }
 }
 
 #[test]
