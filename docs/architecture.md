@@ -2329,7 +2329,7 @@ impl<A: App, S> Context<'_, A, S> {
   ```
 
   The identity and the versions in the slot stay, and with them the judgement.
-  When G4 is asked for 12 digits in the place of 10 and gets them:
+  When G4 is asked for 12 digits in the place of 6 and gets them:
 
   - the slot holds the result of G4, which is current: both show 12 digits, and
     the slot stays current;
