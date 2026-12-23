@@ -379,7 +379,7 @@ dependencies = [
 
 [[package]]
 name = "kosmo"
-version = "0.2.0"
+version = "0.3.0-dev.1"
 dependencies = [
  "kosmo-calc",
  "kosmo-sdk",
@@ -388,7 +388,7 @@ dependencies = [
 
 [[package]]
 name = "kosmo-backend-display"
-version = "0.2.0"
+version = "0.3.0-dev.1"
 dependencies = [
  "kosmo-client",
  "kosmo-platform",
@@ -399,7 +399,7 @@ dependencies = [
 
 [[package]]
 name = "kosmo-backend-headless"
-version = "0.2.0"
+version = "0.3.0-dev.1"
 dependencies = [
  "kosmo-platform",
  "kosmo-types",
@@ -407,14 +407,14 @@ dependencies = [
 
 [[package]]
 name = "kosmo-calc"
-version = "0.2.0"
+version = "0.3.0-dev.1"
 dependencies = [
  "kosmo-sdk",
 ]
 
 [[package]]
 name = "kosmo-client"
-version = "0.2.0"
+version = "0.3.0-dev.1"
 dependencies = [
  "kosmo-proto",
  "kosmo-testkit",
@@ -423,7 +423,7 @@ dependencies = [
 
 [[package]]
 name = "kosmo-controls"
-version = "0.2.0"
+version = "0.3.0-dev.1"
 dependencies = [
  "kosmo-platform",
  "kosmo-testkit",
@@ -433,14 +433,14 @@ dependencies = [
 
 [[package]]
 name = "kosmo-jobs"
-version = "0.2.0"
+version = "0.3.0-dev.1"
 dependencies = [
  "kosmo-math-model",
 ]
 
 [[package]]
 name = "kosmo-math-controls"
-version = "0.2.0"
+version = "0.3.0-dev.1"
 dependencies = [
  "kosmo-controls",
  "kosmo-math-model",
@@ -452,7 +452,7 @@ dependencies = [
 
 [[package]]
 name = "kosmo-math-kalyx"
-version = "0.2.0"
+version = "0.3.0-dev.1"
 dependencies = [
  "kalyx",
  "kosmo-jobs",
@@ -461,11 +461,11 @@ dependencies = [
 
 [[package]]
 name = "kosmo-math-model"
-version = "0.2.0"
+version = "0.3.0-dev.1"
 
 [[package]]
 name = "kosmo-platform"
-version = "0.2.0"
+version = "0.3.0-dev.1"
 dependencies = [
  "accesskit",
  "kosmo-types",
@@ -473,14 +473,14 @@ dependencies = [
 
 [[package]]
 name = "kosmo-proto"
-version = "0.2.0"
+version = "0.3.0-dev.1"
 dependencies = [
  "kosmo-types",
 ]
 
 [[package]]
 name = "kosmo-render"
-version = "0.2.0"
+version = "0.3.0-dev.1"
 dependencies = [
  "kosmo-testkit",
  "kosmo-types",
@@ -490,7 +490,7 @@ dependencies = [
 
 [[package]]
 name = "kosmo-scratchpad"
-version = "0.2.0"
+version = "0.3.0-dev.1"
 dependencies = [
  "kosmo-jobs",
  "kosmo-math-kalyx",
@@ -501,7 +501,7 @@ dependencies = [
 
 [[package]]
 name = "kosmo-sdk"
-version = "0.2.0"
+version = "0.3.0-dev.1"
 dependencies = [
  "kosmo-backend-display",
  "kosmo-backend-headless",
@@ -522,7 +522,7 @@ dependencies = [
 
 [[package]]
 name = "kosmo-shell"
-version = "0.2.0"
+version = "0.3.0-dev.1"
 dependencies = [
  "kosmo-client",
  "kosmo-sdk",
@@ -530,7 +530,7 @@ dependencies = [
 
 [[package]]
 name = "kosmo-testkit"
-version = "0.2.0"
+version = "0.3.0-dev.1"
 dependencies = [
  "kosmo-platform",
  "kosmo-types",
@@ -539,7 +539,7 @@ dependencies = [
 
 [[package]]
 name = "kosmo-text"
-version = "0.2.0"
+version = "0.3.0-dev.1"
 dependencies = [
  "icu_segmenter",
  "kosmo-render",
@@ -551,11 +551,11 @@ dependencies = [
 
 [[package]]
 name = "kosmo-types"
-version = "0.2.0"
+version = "0.3.0-dev.1"
 
 [[package]]
 name = "kosmo-ui"
-version = "0.2.0"
+version = "0.3.0-dev.1"
 dependencies = [
  "kosmo-math-model",
  "kosmo-platform",
