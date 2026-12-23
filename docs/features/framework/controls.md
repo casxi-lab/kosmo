@@ -49,28 +49,34 @@ slot; a scroll view asks for the offset that its value gives.
 
 ## Basic controls
 
-| Control | Value | Kind | Layout node | Accessibility node |
-| --- | --- | --- | --- | --- |
-| `Button` | `Button::new(label)`; `default_action`, `cancel`, `disabled`, `focused` select visual/semantic states | `button` | A padded painted `Frame` over its label | `Role::Button`, named by its label (with disabled flag when disabled) |
-| `CommandPalette` | `CommandPalette::new(title)`; `padding`, `spacing` | `command-palette` | A titled painted `Frame` over the query `TextInput` and a `PaletteList` | `Role::Dialog`, modal, named by its title |
-| `Dialog` | `Dialog::application(title)` or `Dialog::system(cap, title)` | `dialog` | A framed modal dialog surface composing `GroupBox`, `Separator`, and `Button` | `Role::Dialog` (`"application dialog"`) or `Role::AlertDialog` (`"system dialog"`), modal |
-| `FixedBox` | `FixedBox::lines(size, lines)` or `FixedBox::token(size_token)` | `fixed-box` | A `FixedHeight` container over its first child | `Role::GenericContainer`, without a name |
-| `Flex` | `Flex::row()` or `Flex::column()`; `weights`, `spacing`, `padding`, `align` | `flex` | A `Flex` container of fixed and weighted children | `Role::GenericContainer`, without a name |
-| `Grid` | `Grid::columns(n)` or `Grid::weighted(&[...])`; `with_name`, `col_gap`, `row_gap`, `padding` | `grid` | A weighted `Grid` of its children | `Role::Grid`, optionally named |
-| `GroupBox` | `GroupBox::new(title)`; `padding`, `spacing` | `group-box` | A titled, bordered painted `Frame` over its children | `Role::Group`, named by its title |
-| `Label` | `Label::new(text)`, in Fira Sans at `FontSize::Body` in `ColorToken::Text`; `font`, `size` and `color` change them | `label` | A text leaf | `Role::Label`, named by its text |
-| `List` | `List::new(name)`, without spacing; `spacing` gives a spacing token | `list` | A column of its children, usually list items | `Role::List`, named by its name |
-| `ListItem` | `ListItem::new(text)` | `list-item` | A text leaf in Fira Sans at `FontSize::Body` | `Role::ListItem`, named by its text |
-| `Menu` | `Menu::new(name)`; renders `MenuRow` / `Separator` children | `menu` | A bordered painted `Frame` over its items | `Role::Menu`, named by its name |
-| `MenuRow` | `MenuRow::from_command_state(&CommandState)` or `MenuRow::submenu_trigger(label, enabled)` | `menu-row` | A padded painted row with label, optional check/submenu mark, and shortcut | `Role::MenuItem` (disabled / `HasPopup::Menu`) or `Role::MenuItemCheckBox` (`Toggled`) |
-| `PaletteList` | `PaletteList::new(name)`; `spacing` | `palette-list` | A column of its `PaletteOption` children | `Role::ListBox`, named by its name |
-| `PaletteOption` | `PaletteOption::from_command_state(&CommandState)` or `PaletteOption::new(label)`; `disabled`, `checked`, `shortcut`, `highlighted` | `palette-option` | A padded `Frame` over its label and shortcut children, painted when highlighted | `Role::ListBoxOption`, named by its label (selected, disabled, `Toggled`, shortcut) |
-| `ProgressIndicator` | `ProgressIndicator::determinate(name, pct)`, `steps(name, cur, total)`, `indeterminate(name, phase)` | `progress-indicator` | A horizontal painted `Band` sized by `SizeToken::ProgressHeight` | `Role::ProgressIndicator`, named (with `min`/`max`/`value` when determinate) |
-| `ScrollView` | `ScrollView::new(axis, name)`, asking for the offset 0; `request` and `steps` | `scroll` | A scroll container over its first child | `Role::ScrollView`, named by its name |
-| `Separator` | `Separator::horizontal()` or `Separator::vertical()` | `separator` | A painted `Band` sized by `SizeToken::SeparatorThickness` | `Role::Splitter` without a name, with `Orientation` |
-| `Stack` | `Stack::row()` or `Stack::column()`, without spacing or padding; `spacing` and `padding` give spacing tokens | `stack` | A row or a column of its children | `Role::GenericContainer`, without a name |
-| `Submenu` | `Submenu::new(name)`; depth-1 submenu panel beside a parent `Menu` | `submenu` | A bordered painted `Frame` over submenu `MenuRow` / `Separator` children | `Role::Menu`, named by its name |
-| `TextInput` | `TextInput::new(name, text)`; `caret`, `selection`, `placeholder`, `focused`, `font` | `text-input` | A padded painted `Frame` of one line that fills the width | `Role::TextInput`, named by its name, with its text as the value, its selection, and a `Role::TextRun` child to which the selection refers |
+The column of tokens names the variants of `Space`, `FontSize`, `SizeToken`
+and `ColorToken` that a control lays out and draws with, in this order;
+"unless set" marks a default that a builder method changes. The tokens of its
+children are not among them, except for the labels that a `MenuRow` or a
+`PaletteOption` gives its view.
+
+| Control | Value | Kind | Layout node | Tokens | Accessibility node |
+| --- | --- | --- | --- | --- | --- |
+| `Button` | `Button::new(label)`; `default_action`, `cancel`, `disabled`, `focused` select visual/semantic states | `button` | A padded painted `Frame` over its label | `S`; `Body`; `CornerRadius`, `BorderWidth`, `FocusRingWidth`; `Text`, `TextSecondary`, `TextDisabled`, `Accent`, `AccentText`, `Background`, `Surface`, `Border`, `FocusRing` | `Role::Button`, named by its label (with disabled flag when disabled) |
+| `CommandPalette` | `CommandPalette::new(title)`; `padding`, `spacing` | `command-palette` | A titled painted `Frame` over the query `TextInput` and a `PaletteList` | `S` for the padding and `Xs` for the spacing unless set; `Small`; `CornerRadius`, `FocusRingWidth`; `TextSecondary`, `Surface`, `FocusRing` | `Role::Dialog`, modal, named by its title |
+| `Dialog` | `Dialog::application(title)` or `Dialog::system(cap, title)` | `dialog` | A framed modal dialog surface composing `GroupBox`, `Separator`, and `Button` | `M` for the padding and `S` for the spacing unless set; `Body`; `CornerRadius`; an application dialog also `BorderWidth`; `Text`, `Surface`, `Border`; a system dialog `FocusRingWidth`; `AccentText`, `Background`, `Accent`, `FocusRing` | `Role::Dialog` (`"application dialog"`) or `Role::AlertDialog` (`"system dialog"`), modal |
+| `FixedBox` | `FixedBox::lines(size, lines)` or `FixedBox::token(size_token)` | `fixed-box` | A `FixedHeight` container over its first child | The font size given to `lines`, or the size given to `token` | `Role::GenericContainer`, without a name |
+| `Flex` | `Flex::row()` or `Flex::column()`; `weights`, `spacing`, `padding`, `align` | `flex` | A `Flex` container of fixed and weighted children | None unless set: a space each for `spacing` and `padding` | `Role::GenericContainer`, without a name |
+| `Grid` | `Grid::columns(n)` or `Grid::weighted(&[...])`; `with_name`, `col_gap`, `row_gap`, `padding` | `grid` | A weighted `Grid` of its children | None unless set: a space each for `col_gap`, `row_gap` and `padding` | `Role::Grid`, optionally named |
+| `GroupBox` | `GroupBox::new(title)`; `padding`, `spacing` | `group-box` | A titled, bordered painted `Frame` over its children | `M` for the padding and `S` for the spacing unless set; `Small`; `CornerRadius`, `BorderWidth`; `TextSecondary`, `Surface`, `Border` | `Role::Group`, named by its title |
+| `Label` | `Label::new(text)`, in Fira Sans at `FontSize::Body` in `ColorToken::Text`; `font`, `size` and `color` change them | `label` | A text leaf | `Body` and `Text` unless set | `Role::Label`, named by its text |
+| `List` | `List::new(name)`, without spacing; `spacing` gives a spacing token | `list` | A column of its children, usually list items | None unless set: a space for `spacing` | `Role::List`, named by its name |
+| `ListItem` | `ListItem::new(text)` | `list-item` | A text leaf in Fira Sans at `FontSize::Body` | `Body`; `Text` | `Role::ListItem`, named by its text |
+| `Menu` | `Menu::new(name)`; renders `MenuRow` / `Separator` children | `menu` | A bordered painted `Frame` over its items | `S` for the padding and `Xs` for the spacing unless set; `Small`; `CornerRadius`, `BorderWidth`; `TextSecondary`, `Surface`, `Border` | `Role::Menu`, named by its name |
+| `MenuRow` | `MenuRow::from_command_state(&CommandState)` or `MenuRow::submenu_trigger(label, enabled)` | `menu-row` | A padded painted row with label, optional check/submenu mark, and shortcut, over the reason of a disabled row | `S`; `CornerRadius`, `BorderWidth`, `FocusRingWidth`; `Accent`, `AccentText`, `Border`, `FocusRing`; its labels `Body`, `Small`; `Text`, `TextSecondary`, `TextDisabled`, `AccentText` | `Role::MenuItem` (disabled / `HasPopup::Menu`) or `Role::MenuItemCheckBox` (`Toggled`), named by its label and described by the reason that it shows |
+| `PaletteList` | `PaletteList::new(name)`; `spacing` | `palette-list` | A column of its `PaletteOption` children | `Xs` for the spacing unless set | `Role::ListBox`, named by its name |
+| `PaletteOption` | `PaletteOption::from_command_state(&CommandState)` or `PaletteOption::new(label)`; `disabled`, `checked`, `shortcut`, `reason`, `highlighted` | `palette-option` | A padded `Frame` over its label and shortcut children and the reason of a disabled option, painted when highlighted | `Xs`; `CornerRadius`, `BorderWidth`, `FocusRingWidth`; `Accent`, `AccentText`, `Border`, `FocusRing`; its labels `Body`, `Small`; `Text`, `TextSecondary`, `TextDisabled`, `AccentText` | `Role::ListBoxOption`, named by its label and described by the reason that it shows (selected, disabled, `Toggled`, shortcut) |
+| `ProgressIndicator` | `ProgressIndicator::determinate(name, pct)`, `steps(name, cur, total)`, `indeterminate(name, phase)` | `progress-indicator` | A horizontal painted `Band` sized by `SizeToken::ProgressHeight` | `ProgressHeight`, `CornerRadius`, `BorderWidth`; `Surface`, `Accent`, `Border` | `Role::ProgressIndicator`, named (with `min`/`max`/`value` when determinate) |
+| `ScrollView` | `ScrollView::new(axis, name)`, asking for the offset 0; `request` and `steps` | `scroll` | A scroll container over its first child | None | `Role::ScrollView`, named by its name |
+| `Separator` | `Separator::horizontal()` or `Separator::vertical()` | `separator` | A painted `Band` sized by `SizeToken::SeparatorThickness` | `SeparatorThickness`; `Border` | `Role::Splitter` without a name, with `Orientation` |
+| `Stack` | `Stack::row()` or `Stack::column()`, without spacing or padding; `spacing` and `padding` give spacing tokens | `stack` | A row or a column of its children | None unless set: a space each for `spacing` and `padding` | `Role::GenericContainer`, without a name |
+| `Submenu` | `Submenu::new(name)`; depth-1 submenu panel beside a parent `Menu` | `submenu` | A bordered painted `Frame` over submenu `MenuRow` / `Separator` children | `S` for the padding and `Xs` for the spacing unless set; `Small`; `CornerRadius`, `BorderWidth`; `TextSecondary`, `Background`, `FocusRing` | `Role::Menu`, named by its name |
+| `TextInput` | `TextInput::new(name, text)`; `caret`, `selection`, `placeholder`, `focused`, `font` | `text-input` | A padded painted `Frame` of one line that fills the width | `S`; `Body`; `CornerRadius`, `BorderWidth`, `FocusRingWidth`; `Text`, `TextSecondary`, `Accent`, `AccentText`, `Background`, `Border`, `FocusRing` | `Role::TextInput`, named by its name, with its text as the value, its selection, and a `Role::TextRun` child to which the selection refers |
 
 - These basic controls handle commands, through `Control::handle`: `Button`
   handles `DIALOG_ACTIVATE`, `Dialog` handles `DISMISS_OVERLAY`, `ScrollView`
@@ -110,11 +116,9 @@ slot; a scroll view asks for the offset that its value gives.
   `CONVERSIONS` in `xtask/src/layout/tokens.rs` permits two literals that are
   no size, each for one use: half a pixel in
   `framework/math-controls/src/formula.rs`, and one pixel in
-  `desktop/calc/src/app.rs`. The rule looks only at the direct argument, so a
-  number of pixels that comes through a variable, a constant, a function, a
-  cast or another type is not found: `formula.rs` draws its marks one pixel
-  wide in this way, and `app.rs` estimates the heights of the rows of its menu
-  and its palette.
+  `desktop/calc/src/app.rs`. [The layout
+  step](../../../CONTRIBUTING.md#the-layout-step) states what both rules leave
+  to review.
 - The roles of the label, the scroll view and the stack, and the names of
   the label and the list item, are the defaults that the accessibility
   pass gives their layout nodes. A control's accessibility entry changes
@@ -161,6 +165,18 @@ own constraint.
   shortcut text) up to submenu depth 1 using semantic tokens exclusively.
   Keyboard navigation uses inner `MENU_NAV_BINDINGS` so navigation keys do not
   leak to background controls.
+- **The reason of a disabled command:** a `MenuRow` and a `PaletteOption` take
+  it from the [`CommandState`](runtime.md#menus-and-command-states), or from
+  their `reason` method. While the row is disabled, `reason_label()` gives it
+  as a `Label` at `FontSize::Small` in `ColorToken::TextSecondary`, for the
+  application's view to put on a line of its own under the title and the
+  shortcut, in a `Flex::column()`; a long reason wraps. The border of a
+  highlighted disabled row and hit testing take in this line. In the
+  accessibility tree the reason is the description of the row, whose name stays
+  the label alone, and the line is a `Role::Label` below it. Without a reason,
+  or while the row is enabled, `reason_label()` is `None`, the node has no
+  description and the row keeps its one line. A row made by
+  `MenuRow::submenu_trigger` has no reason.
 - **`Dialog`** composes `GroupBox`, `Separator`, and `Button` with a modal
   focus trap (`ModalFocusTrap` / `ScopeWrap::Wrap`) returning focus to the
   opener on Cancel or close. `DialogKind::Application` (`Dialog::application`)
@@ -190,9 +206,21 @@ own constraint.
   dependencies), which turns on the probes of `kosmo-ui` as well, recording
   eight probes when drawing interactive controls: `kosmo-controls::button`,
   `separator`, `group_box`, `menu`, `submenu`, `dialog`, `text_input`, and
-  `command_palette`. The same feature of `kosmo-math-controls` records the
+  `command_palette`; and `kosmo-controls::command_reason` when a row gives the
+  label of its reason. The same feature of `kosmo-math-controls` records the
   drawing of its two controls (see
   [call probes](../../../CONTRIBUTING.md#call-probes)).
+
+## Math controls
+
+The tokens are named as in the table of the [basic controls](#basic-controls).
+The linear text is the value of the accessibility node, the content of the
+control as one line of text.
+
+| Control | Tokens | Role | Name | Linear text |
+| --- | --- | --- | --- | --- |
+| [`Formula`](#the-formula-editing-control) | `Xs`, read from `TOKENS`, for the width of the cursor; `Body`; `Text`, `TextSecondary`, `Accent` | `Role::TextInput` | The name given to `Formula::new` | The characters of the line, with `□` (U+25A1) for each hole and U+FFFD for an item without a character |
+| [`ResultView`](#the-result-view) | `Body`; `Text`, `TextSecondary`, `Error` | `Role::Status` | The name given to `ResultView::new` | The text that the view shows, such as `value (source 1, settings 0): 1/2`; none for an empty slot |
 
 ## The formula editing control
 
@@ -598,8 +626,9 @@ clock.
 20. All 16 responsive (`4 FontTier × 4 container`) layout cells lay out
     without root or horizontal overflow at `640 × 360`, `1024 × 600` and
     `960 × 480` across both contrast modes with bounded positive scroll
-    offsets inside `Flex` and `FixedBox`, and all 18 pseudo-localized shell
-    strings lay out without horizontal overflow at `640 × 360`. Tests:
+    offsets inside `Flex` and `FixedBox`, and all [externalized
+    messages](localization.md), pseudo-localized, lay out without horizontal
+    overflow at `640 × 360`. Tests:
     `kosmo-controls` `tests/matrix.rs`:
     `sixteen_cell_font_tier_and_container_matrix_is_overflow_free`,
     `pseudo_localized_strings_lay_out_without_overflow_at_minimum_viewport`.
@@ -650,6 +679,20 @@ clock.
     `kosmo-controls` `tests/golden.rs`, `framework/controls/tests/text_input.rs`,
     `framework/controls/tests/command_palette.rs`, and
     `framework/ui/tests/frame_clock.rs`.
+24. A `MenuRow` and a `PaletteOption` show the reason of a disabled command,
+    and only of a disabled one, on a line under the title at each font tier and
+    in both contrast modes; the border of the highlighted row and hit testing
+    take the line in; a reason wider than the row wraps without losing text;
+    without a reason to show, the row keeps its one line; and the reason is the
+    description of the row's accessibility node, whose name stays the label.
+    Tests: `kosmo-controls` `tests/values.rs`:
+    `a_row_has_the_label_of_its_reason_only_while_it_is_disabled`,
+    `a_reason_is_a_line_of_small_secondary_text_under_the_name_of_its_command`,
+    `the_highlight_and_the_hits_of_a_row_take_in_the_line_of_its_reason`,
+    `a_command_without_a_reason_to_show_keeps_a_row_of_one_line`,
+    `a_reason_wider_than_its_row_wraps_and_loses_no_text`;
+    `tests/accessibility.rs`:
+    `the_reason_of_a_disabled_command_describes_its_row_and_leaves_its_name`.
 
 The examples of the documentation of both crates, and of `ResultView`,
 `Formula`, `Edit` and `DisplayItem::render_within`, are tests too, which

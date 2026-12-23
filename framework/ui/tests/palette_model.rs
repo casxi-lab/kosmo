@@ -1,8 +1,8 @@
 //! Command palette model tests: deterministic `(query, label)` subsequence
 //! scoring with `CommandId` tie-breaking, target capture and focus return on
 //! execute or cancel, stale focus-generation rejection, disabled-entry
-//! visibility and refusal, exclusion predicates, and shell appearance-switch
-//! whole-surface repainting.
+//! visibility, reasons and refusal, exclusion predicates, and shell
+//! appearance-switch whole-surface repainting.
 
 #![allow(
     clippy::unwrap_used,
@@ -347,6 +347,77 @@ fn disabled_entry_remains_listed_and_refuses_execution_with_zero_dispatch() {
         Err(MenuExecError::Disabled(SHELL_STOP_ACTIVE_APP))
     );
     assert!(!shell_open.is_closed());
+}
+
+#[test]
+fn palette_snapshot_ends_a_line_with_the_reason_only_while_the_entry_is_disabled() {
+    let model = CommandPaletteModel::new(
+        "Command Palette",
+        vec![
+            CommandState::new(CALC_CLEAR_LINE, "Clear Line")
+                .disabled_because("The line is empty")
+                .enabled(true),
+            CommandState::new(REDO, "Redo").enabled(false),
+            CommandState::new(UNDO, "Undo")
+                .checked(false)
+                .shortcut(Some("Ctrl+Z".to_string()))
+                .disabled_because("Nothing to undo"),
+        ],
+    );
+    assert_eq!(
+        model.snapshot_text(KeyMapProfile::Host),
+        r#"palette "Command Palette" profile=Host
+  command calc.ClearLine "Clear Line" enabled=true checked=none shortcut=none
+  command kosmo.Redo "Redo" enabled=false checked=none shortcut=none
+  command kosmo.Undo "Undo" enabled=false checked=false shortcut=Ctrl+Z reason="Nothing to undo"
+"#
+    );
+}
+
+#[test]
+fn filter_matches_and_scores_the_label_without_the_reason() {
+    let clear = CommandState::new(CALC_CLEAR_LINE, "Clear Line");
+    let evaluate = CommandState::new(EVALUATE_SELECTION, "Evaluate");
+    let plain = CommandPaletteModel::new("Command Palette", vec![clear.clone(), evaluate.clone()]);
+    let blocked = evaluate.disabled_because("The line is empty");
+    let model = CommandPaletteModel::new("Command Palette", vec![clear, blocked.clone()]);
+
+    // "line" is in the name of one command and in the reason of the other.
+    let ids: Vec<CommandId> = model.filter("line").iter().map(|m| m.state.id).collect();
+    assert_eq!(ids, [CALC_CLEAR_LINE]);
+    assert!(model.filter("empty").is_empty());
+
+    // The reason changes neither the match of the name nor its score, and the
+    // match carries it for the row.
+    let found = model.filter("eval");
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].state, blocked);
+    assert_eq!(found[0].score, plain.filter("eval")[0].score);
+}
+
+#[test]
+fn palette_entry_with_a_reason_refuses_execution_until_it_is_enabled_again() {
+    let surface = SurfaceId::new(1);
+    let eff_gen = EffectiveGen::new(Epoch::new(1), FocusGen::new(2), RegionGen::new(1));
+    let target = MenuTarget::new(surface, None, eff_gen);
+    let state = CommandState::new(UNDO, "Undo").disabled_because("Nothing to undo");
+    let open_with = |state: CommandState| {
+        OpenPalette::open(
+            CommandPaletteModel::new("Command Palette", vec![state]),
+            target,
+        )
+    };
+
+    let mut open = open_with(state.clone());
+    let refusal = open.execute_selected(surface, eff_gen).unwrap_err();
+    assert_eq!(refusal, MenuExecError::Disabled(UNDO));
+    assert_eq!(refusal.to_string(), "disabled:kosmo.Undo");
+    assert!(!open.is_closed());
+    assert_eq!(open.selected_state(), Some(&state));
+
+    let mut open = open_with(state.enabled(true));
+    assert_eq!(open.execute_selected(surface, eff_gen), Ok((UNDO, target)));
+    assert!(open.is_closed());
 }
 
 #[test]

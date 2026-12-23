@@ -23,10 +23,14 @@ pub struct CommandState {
     pub checked: Option<bool>,
     /// Optional shortcut string derived from the active key map.
     pub shortcut: Option<String>,
+    /// Why the command cannot execute, as text for the user. It has a meaning
+    /// only while the entry is disabled: an enabled entry that still carries a
+    /// reason does not show it. The label never contains the reason.
+    pub reason: Option<String>,
 }
 
 impl CommandState {
-    /// Constructs an enabled, unchecked command state.
+    /// Constructs an enabled, unchecked command state without a reason.
     pub fn new(id: CommandId, label: impl Into<String>) -> Self {
         Self {
             id,
@@ -34,12 +38,26 @@ impl CommandState {
             enabled: true,
             checked: None,
             shortcut: None,
+            reason: None,
         }
     }
 
     /// Sets whether this command is enabled.
     pub fn enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
+        self
+    }
+
+    /// Disables this command and keeps `reason` as [`CommandState::reason`],
+    /// which menus and palettes show with the label.
+    ///
+    /// A later [`enabled(true)`](CommandState::enabled) enables the command
+    /// again, and the reason is then no longer shown.
+    pub fn disabled_because(mut self, reason: impl Into<String>) -> Self {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-ui::disabled_because");
+        self.enabled = false;
+        self.reason = Some(reason.into());
         self
     }
 
@@ -59,6 +77,16 @@ impl CommandState {
     pub fn with_profile_shortcut(mut self, profile: KeyMapProfile, extra: &[Binding]) -> Self {
         self.shortcut = shortcut_for_profile(self.id, profile, extra);
         self
+    }
+
+    /// The reason to show with this entry: the one it carries while it is
+    /// disabled, and none while it is enabled.
+    pub(crate) fn shown_reason(&self) -> Option<&str> {
+        if self.enabled {
+            None
+        } else {
+            self.reason.as_deref()
+        }
     }
 }
 
@@ -179,11 +207,15 @@ fn write_item_snapshot(out: &mut String, item: &MenuItem, indent: usize) {
                 .checked
                 .map_or("none", |b| if b { "true" } else { "false" });
             let shortcut = st.shortcut.as_deref().unwrap_or("none");
-            let _ = writeln!(
+            let _ = write!(
                 out,
                 "{pad}action {} {:?} enabled={} checked={} shortcut={}",
                 st.id, st.label, st.enabled, checked, shortcut
             );
+            if let Some(reason) = st.shown_reason() {
+                let _ = write!(out, " reason={reason:?}");
+            }
+            out.push('\n');
         }
         MenuItem::Submenu {
             label,

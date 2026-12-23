@@ -805,14 +805,24 @@ never leak to background controls.
 framework's menu and command-state model (re-exported by `kosmo-ui` and
 `kosmo-sdk`):
 
-- `CommandState` carries `id`, `label`, `enabled`, `checked: Option<bool>`, and
-  optional formatted `shortcut`, computed in `update` or the view model (never
-  during `Control::draw`).
+- `CommandState` carries `id`, `label`, `enabled`, `checked: Option<bool>`, an
+  optional formatted `shortcut` and an optional `reason`, computed in `update`
+  or the view model (never during `Control::draw`).
+- `CommandState::disabled_because(reason)` disables a command and keeps, as
+  text for the user, why it cannot execute. The reason has a meaning only
+  while the command is disabled: after a later `enabled(true)` nothing shows
+  it. The label never contains it, `CommandPaletteModel::filter` does not
+  search it, and a line of `MenuModel::snapshot_text` or
+  `CommandPaletteModel::snapshot_text` ends with ` reason="…"` only when there
+  is one to show. A submenu has no reason.
+  [Controls](controls.md#menus-submenus-and-modal-dialogs) describes how the
+  rows of a menu and of the palette show it.
 - `MenuModel` holds `MenuItem` entries (`Action`, 1-level `Submenu`, and
   `Separator`). `OpenMenu::open` captures a `MenuTarget { surface, widget,
   effective_gen }` at open time.
-- Disabled entries remain visible and return `Err(MenuExecError::Disabled)` on
-  activation; separators and submenus return `NotExecutable`.
+- Disabled entries remain visible and return `Err(MenuExecError::Disabled)`,
+  which holds the command but not its reason, on activation; separators and
+  submenus return `NotExecutable`.
 - Before executing any entry, `OpenMenu::execute_at` validates the live
   `EffectiveGen` against `MenuTarget::effective_gen`; any `Epoch`, `FocusGen`,
   or `RegionGen` change returns `Err(MenuExecError::StaleFocusGen)` so the
@@ -1036,8 +1046,9 @@ command line turns on, as `--features kosmo-ui/call-probes`, `kosmo-ui`
 records its probes through `kosmo-testkit` (`run_round`, `deliver`,
 `finish_with`, `grid`, `measured_leaf`, `frame_clock`, `request_frame`,
 `timer_fire`, `appearance_switch`, `undo`, `redo`, `surface_open`,
-`focus_check`, `focus_nav`, `menu_execute`, `palette_execute`, `l10n_format`
-and `clipboard_negotiate`), which tests of call relations check (see [call
+`focus_check`, `focus_nav`, `disabled_because`, `menu_execute`,
+`palette_execute`, `l10n_format` and `clipboard_negotiate`), which tests of
+call relations check (see [call
 probes](../../../CONTRIBUTING.md#call-probes)).
 The feature turns on an optional dependency on `kosmo-testkit` and compiles
 one count, that of [layout visits](#the-count-of-layout-visits), which is no
@@ -1771,7 +1782,9 @@ wall clock.
     overlay-only minting, and per-surface `App::surface_view` trees pass
     deterministically, including 8 frozen command-state snapshots in
     `framework/ui/tests/data/command-states/` verified twice byte-identically
-    with zero orphan files. Tests: `framework/ui/tests/menu_model.rs`,
+    with zero orphan files. The reason of a disabled command leaves its label as
+    it is, ends its snapshot line only while the command is disabled, and is
+    kept but not shown once the command is enabled again. Tests: `framework/ui/tests/menu_model.rs`,
     `framework/ui/tests/key_map.rs`, `framework/ui/src/surfaces.rs`, and
     `framework/ui/src/round.rs`.
 33. Single-line `TextModel<B, G>` (generic over `TextBuffer` and
@@ -1780,7 +1793,8 @@ wall clock.
     `U+2029` while keeping `U+0009`, and time-grouped local undo/redo via
     `UndoStack`), `CommandPaletteModel` / `OpenPalette` / `PaletteMatch` /
     `PaletteNavOutcome` / `score_command` (case-folded subsequence filtering,
-    `(query, label)`-only scoring with `CommandId` tie-breaking, and
+    `(query, label)`-only scoring, which ignores the reason of a disabled
+    command, with `CommandId` tie-breaking, and
     `MenuTarget`-checked execution with `kosmo-ui::palette_execute`),
     `OPEN_COMMAND_PALETTE` (`Ctrl+P` Host / `Alt+P` Device),
     `PALETTE_NAV_BINDINGS`, `TOGGLE_HIGH_CONTRAST` / `CYCLE_FONT_TIER` with
