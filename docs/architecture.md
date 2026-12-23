@@ -549,11 +549,12 @@ submission identity, judges a result:
 ### Results that are not current
 
 - A result that is not current is not written into the current result slot and
-  does not change its display. It goes into the record of its own submission,
-  the Scratchpad history entry found by the identity of the group, which has a
-  column for the exact result and one for the approximate one. If that record
-  was evicted, or the region keeps no record per submission, it counts toward
-  the region's discard count.
+  does not change its display, except that a slot that still holds the result
+  of the same entry [follows the entry](#effects-and-the-result-slot). It goes
+  into the record of its own submission, the Scratchpad history entry found by
+  the identity of the group, which has a column for the exact result and one
+  for the approximate one. If that record was evicted, or the region keeps no
+  record per submission, it counts toward the region's discard count.
 - A current result goes into the slot and into its record.
 - A result already in the slot is shown as stale once the region's versions or
   latest submission change, until the next current result arrives.
@@ -613,7 +614,8 @@ The rules, in which G3 is the third group:
 5. **A back-computation leaves the group's versions alone, and only a value
    replaces a value.** G4 has 6 digits and is asked for 12: a value replaces
    the whole column; no convergence, an error or a cancellation keeps the 6
-   digits and states the reason.
+   digits and states the reason. The result slot [follows the
+   entry](#effects-and-the-result-slot) while it holds the result of G4.
 6. **At most one back-computation has not ended; the others queue.** The next
    one is submitted when the one before has ended. Those started automatically
    go from the newest entry to the oldest, also when they join the queue later;
@@ -2307,12 +2309,34 @@ impl<A: App, S> Context<'_, A, S> {
   over the result value and the submission identity. It holds at most one
   result with its three versions and its submission identity. Each region has
   one slot; in the first release that is the calculator's input region. The
-  value that the calculator keeps in it has a column for the exact and one for
-  the approximate result of the latest [group](#submission-groups): when the
-  second result of the group arrives, the calculator delivers the value again
-  with both columns, under the same identity and versions. The results of
-  back-computations go into the history entry only. The slot is part of the
-  application model, beside the region's holder.
+  slot is part of the application model, beside the region's holder.
+- The value that the calculator keeps in the slot has the columns of a history
+  entry, the exact result, the approximate one and the polar form. When the
+  second result of the latest [group](#submission-groups) arrives, the
+  calculator delivers the value again with both columns, under the same
+  identity and versions.
+- **The slot follows the entry.** As long as the slot holds the result of a
+  group, its value is the same as the columns of the history entry of that
+  group. The result of a back-computation goes into the entry that it was asked
+  for. When a column of the entry changes later, by a back-computation or by a
+  result of the group that arrives when it is no longer current, the calculator
+  puts the columns as they are now into the slot with `ResultSlot::replace`; a
+  delivery would not write them.
+
+  ```rust
+  // kosmo-ui: puts `value` in the place of the held one, if that is the result of `submission`, and answers whether it did
+  impl<T, S: PartialEq> ResultSlot<T, S> { pub fn replace(&mut self, submission: &S, value: T) -> bool; }
+  ```
+
+  The identity and the versions in the slot stay, and with them the judgement.
+  When G4 is asked for 12 digits in the place of 10 and gets them:
+
+  - the slot holds the result of G4, which is current: both show 12 digits, and
+    the slot stays current;
+  - the line has been edited since: both show 12 digits, and the slot stays
+    stale;
+  - the slot holds the result of another group, or none: only the entry
+    changes, and `replace` answers `false`.
 - The region's holder, expected to be the Scratchpad, keeps the region's current
   versions and latest accepted submission and passes them to the slot at
   delivery and at display.
