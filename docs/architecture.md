@@ -695,20 +695,20 @@ would give the value of the function, not of its derivative. The expression is
 taken when the computation is submitted, not when it is queued, and one that no
 longer has any leaves the queue with its reason.
 
-**Polar form** is a back-computation too: one approximate job computes
-`abs(z) + log(z) - log(abs(z))`, where `z` is the expression chosen above,
-whose real part is the modulus and whose imaginary part is the argument in
-radians. The result has its own column and does not replace the Cartesian
-value. It is written $r \cdot e^{\theta i}$; without an imaginary part the
-argument is 0. Without convergence, at zero or at a limit the Cartesian form
-stays, with the reason. Only an entry whose value is not real is queued, under
-the same four conditions, read for the polar column, and at the same two
-moments: for every entry when polar form is switched on, and for one entry when
-the last job of its group ends while it is on. Submitting `-1+i` with polar
-form on thus gives one polar job after both jobs of the group have ended. For a
-result that is not a number polar form is disabled, with the reason. With both
-approximate-only and polar on, an entry that is not real queues only its polar
-column and a real one only its approximate column.
+**Polar form** is a back-computation too. With `z` the expression chosen above,
+one approximate job computes `abs(z) + log(z) - log(abs(z))`; the real part of
+its result is the modulus and the imaginary part the argument in radians. The
+result has its own column and does not replace the Cartesian value. It is
+written $r \cdot e^{\theta i}$; without an imaginary part the argument is 0.
+Without convergence, at zero or at a limit the Cartesian form stays, with the
+reason. Only an entry whose value is not real is queued, under the same four
+conditions, read for the polar column, and at the same two moments: for every
+entry when polar form is switched on, and for one entry when the last job of
+its group ends while it is on. Submitting `-1+i` with polar form on thus gives
+one polar job after both jobs of the group have ended. For a result that is not
+a number polar form is disabled, with the reason. With both approximate-only
+and polar on, an entry that is not real queues only its polar column and a real
+one only its approximate column.
 
 ### The context of a page
 
@@ -806,7 +806,7 @@ already requested no longer counts, so a second press goes one line further.
 While `a = 2` runs and `a+1` waits, the first press takes `a+1` back and the
 second cancels `a = 2`; after that nothing is submitted by itself. When `a = 2`
 is queued behind a slow G1, the first press cancels `a = 2`, which ends only
-after G1 has ended, and every new submission waits until then; the second press
+after G1 has ended, and a new submission waits until then; the second press
 cancels G1, and both end soon.
 
 ## Formula conversion
@@ -1059,16 +1059,17 @@ not read.
 t    = radicalRuleThickness
 g    = radicalDisplayStyleVerticalGap in display style, radicalVerticalGap in compact style
 need = asc + desc + g + t           asc, desc: the ink of the radicand
-e    = max(0, H - need)             H: the height of the sign that was chosen
+e    = max(0, H - need)             H: the ink height of the sign that was chosen
 top  = asc + g + floor(e / 2) + t   the top of the sign above the baseline of the radicand
 ```
 
-- To choose the sign, `need` is converted to design units and rounded up.
+- `g + t` is added in design units and converted once. To choose the sign,
+  `need` is converted to design units and rounded up.
 - The sign stands with the top of its ink at `top`, its baseline shift rounded
   up to a whole pixel; from here on `top` is where the ink then ends. The
-  overbar has its top there and the thickness `t`, starts $1/4$ pixel inside
-  the sign, and is as wide as the radicand with the italic correction of its
-  last item.
+  overbar has its top there and the thickness `t`. It reaches from $1/4$ pixel
+  inside the sign to the end of the radicand, the italic correction of its last
+  item included.
 - The box ends `radicalExtraAscender` above `top`, and below at the larger of
   `desc` and `H - top`.
 - A degree starts at max(0, `radicalKernBeforeDegree`), and the sign follows it
@@ -1308,10 +1309,10 @@ job at a time in the order it receives them.
 - **Channels.** Jobs reach the worker through a dispatch channel,
   `sync_channel(MAX_LIVE_JOBS)`. Every job in it is live, and live jobs never
   exceed `MAX_LIVE_JOBS`, so dispatch never blocks. When the notices of [closed
-  sessions](#requests-groups-and-sessions) use this channel too, it still keeps
-  room for `MAX_LIVE_JOBS` jobs. Reports return through
-  `sync_channel(2 * MAX_LIVE_JOBS)`. A live job sends at most two reports and
-  keeps its slot until `Finished`, so no report blocks either.
+  sessions](#requests-groups-and-sessions) use this channel too, it is made
+  larger, so that it still keeps room for `MAX_LIVE_JOBS` jobs. Reports return
+  through `sync_channel(2 * MAX_LIVE_JOBS)`. A live job sends at most two
+  reports and keeps its slot until `Finished`, so no report blocks either.
 - **Reports.** The backend reports `Started` for every job that starts and
   exactly one `Finished` for every job it receives, carrying each request's
   report and the stop that the backend saw, as
@@ -2231,10 +2232,10 @@ impl<A: App, S> Context<'_, A, S> {
   ```
 
   `disabled_because` also sets `enabled` to false. Menus and the command
-  palette write it on a second line and accessibility nodes in `description`;
-  without a reason the text of a snapshot is the same as before. Executing a
-  disabled command still gives `Disabled`, without text. Submenus carry no
-  reason.
+  palette write the reason on a second line and accessibility nodes in
+  `description`; without a reason the text of a snapshot is the same as before.
+  Executing a disabled command still gives `Disabled`, without text. Submenus
+  carry no reason.
 
 ### Control tree
 
