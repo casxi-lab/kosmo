@@ -859,17 +859,18 @@ fn a_curve_that_leaves_the_box_of_its_points_is_redrawn_whole() -> Checked {
     Ok(())
 }
 
-/// A rasterizer may round a translucent edge differently under a clip that
-/// covers the canvas than without one, so the two are a change.
+/// The rasterizer rounds a translucent color differently in the last rows of
+/// tiles under a clip that covers the canvas than without a clip, so the two
+/// are a change.
 #[test]
 fn a_clip_that_covers_the_canvas_is_a_change() -> Checked {
     let mut canvas = Canvas::new()?;
     let at = |x, y| Point::new(scenes::fx(x, 21), scenes::fx(y, 43));
     let mut path = Path::new(at(100, 8));
     path.cubic_to(at(190, 2), at(150, 60), at(240, 30))
-        .line_to(at(120, 40))
+        .line_to(at(120, 60))
         .close();
-    let color = TRANSLUCENT[3];
+    let color = TRANSLUCENT[0];
     let path = Command::FillPath { path, color };
     let clip = Command::PushClip {
         rect: scenes::rect(0, 0, WIDTH, HEIGHT),
@@ -879,12 +880,61 @@ fn a_clip_that_covers_the_canvas_is_a_change() -> Checked {
         grounded(std::slice::from_ref(&path))?,
         grounded(&[clip, path, Command::PopClip])?,
     );
+    assert_ne!(canvas.whole(&open)?, canvas.whole(&clipped)?);
     for (old, new) in [(&open, &clipped), (&clipped, &open)] {
         let region = canvas.region(old, new);
         assert!(!region.is_empty());
         let (before, whole) = (canvas.whole(old)?, canvas.whole(new)?);
         let redrawn = canvas.over(&before, new, &region)?;
         assert_eq!(Canvas::difference(&redrawn, &whole), None);
+    }
+    Ok(())
+}
+
+/// A clip inside an equal one leaves the same rectangle, so the two lists
+/// are no change, and the edges inside a pixel must not count twice.
+#[test]
+fn a_clip_inside_an_equal_clip_is_no_change() -> Checked {
+    let mut canvas = Canvas::new()?;
+    let at = |x, y| Point::new(scenes::fx(x, 32), scenes::fx(y, 32));
+    let size = Size::new(scenes::fx(60, 0), scenes::fx(30, 0)).ok_or_else(|| failed("a size"))?;
+    let clip = Command::PushClip {
+        rect: Rect::new(at(10, 6), size),
+        offset: Point::default(),
+    };
+    let mut path = Path::new(at(4, 2));
+    path.cubic_to(at(40, 2), at(30, 40), at(90, 30))
+        .line_to(at(4, 45))
+        .close();
+    let drawn = [
+        Command::FillPath {
+            path,
+            color: TRANSLUCENT[0],
+        },
+        Command::FillRect {
+            rect: scenes::rect(0, 20, WIDTH, 10),
+            color: TRANSLUCENT[1],
+        },
+    ];
+    let within = |depth| {
+        let mut commands = vec![clip.clone(); depth];
+        commands.extend(drawn.iter().cloned());
+        commands.extend(vec![Command::PopClip; depth]);
+        grounded(&commands)
+    };
+    let (once, twice) = (within(1)?, within(2)?);
+    assert!(canvas.region(&once, &twice).is_empty());
+    let frame = canvas.whole(&once)?;
+    assert_eq!(Canvas::difference(&canvas.whole(&twice)?, &frame), None);
+    // The left edge of the clip covers half of the pixels of column 10, in
+    // the row of the path alone and in the row of both.
+    for y in [15, 25] {
+        let pixel = |x: usize| {
+            let start = (y * WIDTH as usize + x) * 4;
+            &frame[start..start + 4]
+        };
+        assert_ne!(pixel(10), pixel(9), "row {y}");
+        assert_ne!(pixel(10), pixel(12), "row {y}");
     }
     Ok(())
 }
