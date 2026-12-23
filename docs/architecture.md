@@ -2104,9 +2104,10 @@ against the new version instead of being shown as current and at once as stale.
   colour or glyph size is not in the round's token table, the reduced sizes in
   a measured leaf excepted, and `xtask` statically enforces zero raw
   colour/size literals and zero direct `TOKENS` reads in
-  `framework/controls/src/`, and in `kosmo-math-controls` and `kosmo-calc` no
-  raw colour and no length written as an integer literal, two listed
-  conversions excepted ([the layout step](../CONTRIBUTING.md#the-layout-step)).
+  `framework/controls/src/`, and in the math controls and the calculator no
+  raw colour and no `Fx::from_pixels` or `Fx::from_units` of integer literals
+  alone, two listed conversions excepted ([the layout
+  step](../CONTRIBUTING.md#the-layout-step)).
   Static compiled-in shell UI localization
   (`kosmo-ui::l10n`) keeps messages and 5-key locale data in the binary with
   zero external dependencies and leaves mathematical expressions unlocalized

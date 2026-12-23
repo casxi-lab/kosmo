@@ -459,7 +459,7 @@ The first 21 are layout trees of the layout cases, each a control tree laid
 out by `layout` under the constraint of its root with `TOKENS` and the font
 set of the two bundled fonts; the cases are in
 `framework/ui/src/layout/tests/cases.rs`, which the unit tests share. The
-scene of the design tokens uses all twelve: a column with the padding
+scene of the design tokens uses twelve of the tokens: a column with the padding
 `Space::L` and the spacing `Space::M` of the title "Result" at
 `FontSize::Large`; a row aligned by baseline with the spacing `Space::Xs`
 of "x = 1/3" in Fira Mono at `FontSize::Body` and "stale" at
@@ -547,7 +547,8 @@ errors.
 - The drawing pass does not compare the size of a glyph run with the font size
   token of its measured leaf: a leaf at `Body` can also draw at the reduced
   sizes of `Small` and `Large`.
-- No control draws `ColorToken::Selection` yet.
+- No control draws `ColorToken::Selection` yet. `TextInput` marks its selection
+  with `Accent` and draws the text in it in `AccentText`.
 - A leaf's children, and the children of a scroll or fixed-height container
   after its first, are laid out under the tight constraint of size zero and
   placed at the origin of their parent: they take no room, and the layout
@@ -560,8 +561,8 @@ errors.
 - `Appearance` (`ContrastMode` × `FontTier`) switching is in-application only;
   platform or protocol system-theme channels remain planned.
 - The drawing pass checks the values of colours and glyph sizes, not where
-  they come from; static source-level enforcement for `kosmo-controls`, and a
-  narrower one for `kosmo-math-controls` and `kosmo-calc`, live in
+  they come from; static source-level enforcement for the basic controls, and a
+  narrower one for the math controls and the calculator, live in
   `xtask/src/layout/tokens.rs` ([controls](controls.md)).
 - The groups of the drawing pass count toward the limit of the display list,
   `MAX_COMMANDS` of `kosmo-render`, 16,384 commands. In a layout tree only

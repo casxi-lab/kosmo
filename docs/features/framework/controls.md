@@ -111,8 +111,10 @@ slot; a scroll view asks for the offset that its value gives.
   no size, each for one use: half a pixel in
   `framework/math-controls/src/formula.rs`, and one pixel in
   `desktop/calc/src/app.rs`. The rule looks only at the direct argument, so a
-  number of pixels that comes through a constant or a local function is not
-  found: `formula.rs` draws its marks one pixel wide in this way.
+  number of pixels that comes through a variable, a constant, a function, a
+  cast or another type is not found: `formula.rs` draws its marks one pixel
+  wide in this way, and `app.rs` estimates the heights of the rows of its menu
+  and its palette.
 - The roles of the label, the scroll view and the stack, and the names of
   the label and the list item, are the defaults that the accessibility
   pass gives their layout nodes. A control's accessibility entry changes
@@ -618,10 +620,12 @@ clock.
     `conversions_token_reads_and_test_code_are_no_literals`,
     `colours_and_lengths_written_as_literals_are_found_under_the_names_of_their_types`,
     `an_exception_permits_one_use_and_no_second`,
+    `an_exception_permits_no_use_in_another_file`,
     `an_exception_without_its_use_is_reported`,
     `an_exception_for_a_file_that_the_tree_lacks_is_no_problem`,
     `this_repository_has_the_file_of_each_listed_conversion`;
     `xtask/src/layout/tests.rs`:
+    `rejects_a_literal_colour_in_the_basic_controls`,
     `rejects_a_literal_colour_in_the_math_controls`,
     `rejects_a_literal_length_in_the_calculator`.
 22. `Menu`, `Submenu`, `MenuRow`, and `Dialog` (`Dialog::application` vs

@@ -499,14 +499,17 @@ attribute of a library root, do not. It checks:
   rule holds for them: they use no constructor or constant of `Color` either,
   and do not call the two functions of `Fx` with an argument that is written
   with integer literals alone, such as `12` or `10 * 64`, but they may read
-  `TOKENS`. Aliases by `use` and `type` and qualified paths are followed;
-  comments and strings do not match. `CONVERSIONS` in
-  `xtask/src/layout/tokens.rs` lists the literals that the second rule permits
-  because they only convert between pixels and units, today two, each with its
-  file, its call and the reason, and each for one use; an entry whose file no
-  longer has that use fails the step. The second rule looks only at the direct
-  argument, so review covers a number of pixels that reaches the two functions
-  through a constant, a local function or another type;
+  `TOKENS`. Aliases by `use` and `type` in the same file and qualified paths
+  are followed; comments and strings do not match. `CONVERSIONS` in
+  `xtask/src/layout/tokens.rs` lists the literals that the second rule
+  permits because they only convert between pixels and units, today two, each
+  with its file, its call and the reason, and each for one use; an entry
+  whose file no longer has that use fails the step. The second rule looks
+  only at the direct argument, so review covers a number of pixels that
+  reaches the two functions through a variable, a constant, a function, a
+  method, a cast or another type, and the two functions where they are passed
+  as values. For both rules review covers a `Default::default()` that is
+  inferred to be a colour and an alias that another file defines;
 - call probes and test hooks: in every manifest of the product workspaces,
   a dependency on `kosmo-testkit` other than a dev-dependency is optional
   and turned on only by the crate's feature `call-probes`, as
