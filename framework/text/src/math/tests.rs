@@ -234,13 +234,13 @@ fn a_list_that_is_not_what_its_table_states_is_an_error() {
     );
 
     // The coverage has a glyph too few or too many, two in the wrong order,
-    // a range with another index or a format for glyphs beyond 16 bits.
+    // a range with another index or the format for glyphs of 24 bits.
     for coverage in [
         &[1, 1, 5][..],
         &[1, 3, 5, 6, 7],
         &[1, 2, 6, 5],
         &[2, 1, 5, 6, 1],
-        &[3, 0, 0x200, 5, 0x100, 0x600],
+        &[3, 0, 0x200, 5, 0, 0x600],
     ] {
         let mut info = [8, 0, 0, 0, 12, 2, 10, 0, 20, 0].to_vec();
         info.extend(coverage);
@@ -627,6 +627,9 @@ fn script_glyphs_are_glyphs_of_the_font_within_the_limit() {
         let table = gsub(&[(b"ssty", &[0])], &[(kind, [table].to_vec())]);
         assert_eq!(scripts_in(&table, 16).unwrap().len(), 1);
         assert_eq!(scripts_in(&table, 15), Err(LIST));
+        for length in 0..table.len() {
+            assert!(scripts_of(&table[..length]).is_err(), "{length} bytes");
+        }
     }
 
     // 40 lookups at one place, each with 40 subtables at one place, which
