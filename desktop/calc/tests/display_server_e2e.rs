@@ -1971,7 +1971,7 @@ mod discarded_during_overflow {
 
         // A first frame is always drawn whole: this is what a whole redraw of
         // the unflipped window looks like.
-        assert_eq!(client.run_until_quiet(), [whole.clone()]);
+        assert_eq!(client.run_until_quiet(), std::slice::from_ref(&whole));
         let unflipped = screen();
         client.flip();
         assert_eq!(client.run_until_quiet().len(), 1);
