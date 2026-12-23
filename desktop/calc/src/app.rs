@@ -234,8 +234,6 @@ pub struct ClipboardReadRequest {
 /// does nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Blocked {
-    /// A job runs.
-    JobRunning,
     /// No job runs that could be cancelled.
     NoJob,
     /// The undo stack is empty.
@@ -249,19 +247,17 @@ enum Blocked {
 }
 
 impl Blocked {
-    /// The message that tells the user why, with its English text, or `None`
-    /// when the command is only shown disabled.
-    const fn reason(self) -> Option<(MessageId, &'static str)> {
+    /// The message that tells the user why, with its English text.
+    const fn reason(self) -> (MessageId, &'static str) {
         match self {
-            Blocked::JobRunning => None,
-            Blocked::NoJob => Some((MessageId::ReasonNoJob, "No calculation is running")),
-            Blocked::NothingToUndo => Some((MessageId::ReasonNothingToUndo, "Nothing to undo")),
-            Blocked::NothingToRedo => Some((MessageId::ReasonNothingToRedo, "Nothing to redo")),
-            Blocked::LineEmpty => Some((MessageId::ReasonLineEmpty, "The line is empty")),
-            Blocked::LineIncomplete => Some((
+            Blocked::NoJob => (MessageId::ReasonNoJob, "No calculation is running"),
+            Blocked::NothingToUndo => (MessageId::ReasonNothingToUndo, "Nothing to undo"),
+            Blocked::NothingToRedo => (MessageId::ReasonNothingToRedo, "Nothing to redo"),
+            Blocked::LineEmpty => (MessageId::ReasonLineEmpty, "The line is empty"),
+            Blocked::LineIncomplete => (
                 MessageId::ReasonLineIncomplete,
                 "The line is incomplete or invalid",
-            )),
+            ),
         }
     }
 }
@@ -1128,21 +1124,15 @@ impl<B: JobBackend> Calculator<B> {
     }
 
     /// Validates a queued [`ClipboardWriteRequest`] immediately before calling
-    /// `ClipboardPort::set_clipboard`: for `Cut`, rejects if a job started or
-    /// the source buffer/selection mutated later in the same event batch.
+    /// `ClipboardPort::set_clipboard`: for `Cut`, rejects if the source
+    /// buffer/selection mutated later in the same event batch.
     pub fn validate_clipboard_write(
         &mut self,
         request: &ClipboardWriteRequest,
     ) -> Result<(), CopyError> {
-        if request.cut_on_success {
-            if self.blocked(CUT).is_some() {
-                self.last_copy_error = Some(CopyError::Busy);
-                return Err(CopyError::Busy);
-            }
-            if !self.clipboard_guard_matches(request.target, request.guard) {
-                self.last_copy_error = Some(CopyError::Stale);
-                return Err(CopyError::Stale);
-            }
+        if request.cut_on_success && !self.clipboard_guard_matches(request.target, request.guard) {
+            self.last_copy_error = Some(CopyError::Stale);
+            return Err(CopyError::Stale);
         }
         Ok(())
     }
@@ -1213,12 +1203,9 @@ impl<B: JobBackend> Calculator<B> {
         !self.pad.line().items().is_empty()
     }
 
-    /// Whether `CUT` is currently enabled (active source is editable, non-empty,
-    /// and no calculation job is running).
+    /// Whether `CUT` is currently enabled (active source is editable and
+    /// non-empty).
     pub fn can_cut(&self) -> bool {
-        if self.blocked(CUT).is_some() {
-            return false;
-        }
         if let Some(palette) = self.active_palette.as_ref() {
             return !palette.query.is_empty();
         }
@@ -1241,13 +1228,9 @@ impl<B: JobBackend> Calculator<B> {
         !self.pad.line().items().is_empty()
     }
 
-    /// Whether `PASTE` is currently enabled (no calculation job is running and
-    /// the live clipboard offer includes a media type supported by the active
-    /// target control).
+    /// Whether `PASTE` is currently enabled (the live clipboard offer includes
+    /// a media type supported by the active target control).
     pub fn can_paste(&self) -> bool {
-        if self.blocked(PASTE).is_some() {
-            return false;
-        }
         if self.active_palette.is_some() {
             self.clipboard_offer.supports_any(&[MIME_TEXT_PLAIN])
         } else {
@@ -1263,9 +1246,6 @@ impl<B: JobBackend> Calculator<B> {
         time: MonoTime,
     ) -> Result<ClipboardWriteRequest, CopyError> {
         if explicit_palette || self.active_palette.is_some() {
-            if cut && self.blocked(CUT).is_some() {
-                return Err(CopyError::Busy);
-            }
             let Some(palette) = self.active_palette.as_ref() else {
                 return Err(CopyError::NothingToCopy);
             };
@@ -1309,9 +1289,6 @@ impl<B: JobBackend> Calculator<B> {
         if let Some(sel) = self.pad.line().selection()
             && !sel.fragment().is_empty()
         {
-            if cut && self.blocked(CUT).is_some() {
-                return Err(CopyError::Busy);
-            }
             let text = formula_items_text(&self.pad.line().items()[sel.fragment().range()]);
             let guard = self.capture_clipboard_guard(ClipboardTarget::Formula);
             return build_formula_write_request(text, cut, guard, time);
@@ -1341,9 +1318,6 @@ impl<B: JobBackend> Calculator<B> {
             });
         }
         if !self.pad.line().items().is_empty() {
-            if cut && self.blocked(CUT).is_some() {
-                return Err(CopyError::Busy);
-            }
             let text = formula_items_text(self.pad.line().items());
             let guard = self.capture_clipboard_guard(ClipboardTarget::Formula);
             return build_formula_write_request(text, cut, guard, time);
@@ -1373,10 +1347,6 @@ impl<B: JobBackend> Calculator<B> {
         }
         if !cut_on_success {
             self.last_copy_error = None;
-            return false;
-        }
-        if self.blocked(CUT).is_some() {
-            self.last_copy_error = Some(CopyError::Busy);
             return false;
         }
         if !self.clipboard_guard_matches(target, guard) {
@@ -1417,10 +1387,6 @@ impl<B: JobBackend> Calculator<B> {
         &mut self,
         request: ClipboardPasteRequest,
     ) -> Result<ClipboardReadRequest, PasteError> {
-        if self.blocked(PASTE).is_some() {
-            self.last_paste_error = Some(PasteError::Busy);
-            return Err(PasteError::Busy);
-        }
         if !self.clipboard_guard_matches(request.target, Some(request.guard)) {
             self.last_paste_error = Some(PasteError::Stale);
             return Err(PasteError::Stale);
@@ -1523,24 +1489,11 @@ impl<B: JobBackend> Calculator<B> {
 
     /// Why the command `id` cannot run now, or `None` when it can.
     ///
-    /// Cut, Paste and the commands of a history entry have further conditions,
-    /// which depend on their source or target and not on the command.
+    /// A running job blocks no command, because the line can be edited and
+    /// submitted again while it runs. The commands of the clipboard and of a
+    /// history entry have conditions of their own, which depend on their source
+    /// or target.
     fn blocked(&self, id: CommandId) -> Option<Blocked> {
-        if self.has_running_job()
-            && matches!(
-                id,
-                UNDO | REDO
-                    | SWITCH_OPERATION
-                    | OP_EVAL
-                    | OP_DIFF
-                    | CUT
-                    | PASTE
-                    | CLEAR_LINE
-                    | OPEN_CONTEXT_MENU
-            )
-        {
-            return Some(Blocked::JobRunning);
-        }
         let line = self.pad.line();
         match id {
             EVALUATE_SELECTION | CLEAR_LINE if line.items().is_empty() => Some(Blocked::LineEmpty),
@@ -1596,8 +1549,7 @@ impl<B: JobBackend> Calculator<B> {
         let state = |id: CommandId, label: String| {
             let state = CommandState::new(id, label).with_profile_shortcut(profile, BINDINGS);
             match self.blocked(id).map(Blocked::reason) {
-                Some(Some((message, english))) => state.disabled_because(text(message, english)),
-                Some(None) => state.enabled(false),
+                Some((message, english)) => state.disabled_because(text(message, english)),
                 None => state,
             }
         };
@@ -1679,53 +1631,35 @@ impl<B: JobBackend> Calculator<B> {
     }
 
     /// Builds the primary context [`MenuModel`] directly from
-    /// [`Self::command_states`] (idle or running job) for `profile`.
+    /// [`Self::command_states`] for `profile`.
     pub fn menu_model(&self, profile: KeyMapProfile) -> MenuModel {
-        let running = self.has_running_job();
         let text = texts(self.locale);
         let states = self.command_states(profile);
         let act = |id: CommandId| MenuItem::action(take_command_state(&states, id));
-        let items = if running {
-            vec![
-                act(EVALUATE_SELECTION),
-                act(CANCEL_JOB),
-                act(UNDO),
-                act(REDO),
-                act(SWITCH_OPERATION),
-                MenuItem::Separator,
-                act(SCROLL_UP),
-                act(SCROLL_DOWN),
-            ]
-        } else {
-            vec![
-                act(EVALUATE_SELECTION),
-                act(CANCEL_JOB),
-                act(UNDO),
-                act(REDO),
-                act(OPEN_CONTEXT_MENU),
-                MenuItem::Separator,
-                MenuItem::submenu(
-                    text(MessageId::MenuOperation, "Operation"),
-                    true,
-                    vec![act(OP_EVAL), act(OP_DIFF)],
-                ),
-                MenuItem::Separator,
-                act(SCROLL_UP),
-                act(SCROLL_DOWN),
-            ]
-        };
+        let items = vec![
+            act(EVALUATE_SELECTION),
+            act(CANCEL_JOB),
+            act(UNDO),
+            act(REDO),
+            act(OPEN_CONTEXT_MENU),
+            MenuItem::Separator,
+            MenuItem::submenu(
+                text(MessageId::MenuOperation, "Operation"),
+                true,
+                vec![act(OP_EVAL), act(OP_DIFF)],
+            ),
+            MenuItem::Separator,
+            act(SCROLL_UP),
+            act(SCROLL_DOWN),
+        ];
         titled_menu(text(MessageId::CalcWindowTitle, "Calculator"), items)
     }
 
     /// Builds the interactive popup context [`MenuModel`] directly from
     /// [`Self::command_states`] for `profile`, replacing the redundant
     /// `Context Menu` action with `Clear Line` (which opens the modal
-    /// `"Clear Input"` dialog) when idle.
+    /// `"Clear Input"` dialog).
     pub fn popup_menu_model(&self, profile: KeyMapProfile) -> MenuModel {
-        let running = self.has_running_job();
-        if running {
-            return self.menu_model(profile);
-        }
         let text = texts(self.locale);
         let states = self.command_states(profile);
         let act = |id: CommandId| MenuItem::action(take_command_state(&states, id));
@@ -1787,7 +1721,7 @@ impl<B: JobBackend> Calculator<B> {
             MenuItem::Separator,
             MenuItem::submenu(
                 text(MessageId::MenuOperation, "Operation"),
-                self.blocked(SWITCH_OPERATION).is_none(),
+                true,
                 vec![act(OP_EVAL), act(OP_DIFF)],
             ),
         ];

@@ -778,8 +778,8 @@ fn the_palette_scrolls_by_the_options_and_the_reasons_down_to_the_selected_optio
 /// The entries of an open list are those of the moment when it opened, so a
 /// command that they show enabled can be blocked when the user chooses it.
 #[test]
-fn undo_from_a_palette_that_opened_before_a_job_started_does_nothing_while_it_runs() {
-    let (mut app, mut jobs) = calculator();
+fn clear_line_from_a_palette_that_opened_before_the_line_was_emptied_does_nothing() {
+    let (mut app, _jobs) = calculator();
     app.pad.insert_text("1").unwrap();
     let stamp = Stamp::new(Epoch::new(1), FocusGen::new(1));
     app.attach_command_palette(
@@ -791,10 +791,10 @@ fn undo_from_a_palette_that_opened_before_a_job_started_does_nothing_while_it_ru
         ),
         KeyMapProfile::Host,
     );
-    app.active_palette.as_mut().unwrap().open.set_query("undo");
-    submit(&mut app, &mut jobs, "1", value("1"), Some(Gate::Between(0)));
-    app.pad.insert_text("+2").unwrap();
-    assert!(app.scratchpad().can_undo());
+    let list = &mut app.active_palette.as_mut().unwrap().open;
+    list.set_query("clear line");
+    assert!(list.selected_state().unwrap().enabled);
+    app.pad.clear().unwrap();
 
     let mut runtime = Runtime::new();
     let mut run = |app: &mut Calc, id: CommandId| {
@@ -802,11 +802,10 @@ fn undo_from_a_palette_that_opened_before_a_job_started_does_nothing_while_it_ru
         runtime.dispatch_command(app, &command, MonoTime::ZERO)
     };
     assert!(run(&mut app, MENU_ACTIVATE).is_some());
-    assert_eq!(app.last_palette_command(), Some(UNDO));
-    assert_eq!(app.record()[1], "input 1+2 cursor 3");
+    assert_eq!(app.last_palette_command(), Some(CLEAR_LINE));
+    assert!(!app.take_dialog_open_request());
 
-    jobs.layer_mut().controllable().release(0, Gate::Between(0));
-    deliver(&mut app, &mut jobs);
-    assert!(run(&mut app, UNDO).is_some());
-    assert_eq!(app.record()[1], "input 1 cursor 1");
+    app.pad.insert_text("1").unwrap();
+    assert!(run(&mut app, CLEAR_LINE).is_some());
+    assert!(app.take_dialog_open_request());
 }

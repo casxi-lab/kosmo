@@ -111,14 +111,17 @@ fn calc_running_menu(p: KeyMapProfile) -> MenuModel {
         vec![
             act(EVALUATE_SELECTION, "Evaluate", true, p, CALC_EXTRA),
             act(CANCEL_JOB, "Cancel", true, p, CALC_EXTRA),
-            act(UNDO, "Undo", false, p, CALC_EXTRA),
-            act(REDO, "Redo", false, p, CALC_EXTRA),
-            act(
-                CALC_SWITCH_OPERATION,
-                "Switch Operation",
-                false,
-                p,
-                CALC_EXTRA,
+            blocked(UNDO, "Undo", "Nothing to undo", p),
+            blocked(REDO, "Redo", "Nothing to redo", p),
+            act(OPEN_CONTEXT_MENU, "Context Menu", true, p, CALC_EXTRA),
+            MenuItem::Separator,
+            MenuItem::submenu(
+                "Operation",
+                true,
+                vec![
+                    chk(CALC_OP_EVAL, "Evaluate", true),
+                    chk(CALC_OP_DIFF, "Differentiate x", false),
+                ],
             ),
             MenuItem::Separator,
             act(SCROLL_UP, "Scroll Up", true, p, CALC_EXTRA),

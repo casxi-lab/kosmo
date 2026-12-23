@@ -306,9 +306,9 @@ grid interactively from the keyboard.
 `Calculator::popup_menu_model(profile)` compute menu enabled, checked, and
 active-keymap shortcut state from the model as a single source of truth. The
 interactive popup context menu (`popup_menu_model`) exposes `Evaluate`,
-`Cancel`, `Undo`, `Redo`, `Clear Line` (enabled when idle with non-empty input),
-the 1-level `Operation` submenu (`Evaluate` / `Differentiate x`), `Scroll Up`,
-and `Scroll Down`. The production auxiliary surface driver
+`Cancel`, `Undo`, `Redo`, `Clear Line` (enabled with non-empty input), the
+1-level `Operation` submenu (`Evaluate` / `Differentiate x`), `Scroll Up`, and
+`Scroll Down`, the same while a job runs. The production auxiliary surface driver
 (`CalcAuxSurfaces`, `preferred_popup_size`, and `step_aux_surfaces` in
 `desktop/calc/src/run.rs`, wired into `step_animated_round`, `run_animated`,
 and `run_to_idle` with a caller-owned `CalcAuxSurfaces` and main surface ID)
@@ -355,10 +355,12 @@ row](../framework/controls.md#menus-submenus-and-modal-dialogs):
 | `Redo` | There is no undone edit to redo | `Nothing to redo` |
 | `Clear Line` | The line is empty | `The line is empty` |
 
-- Any other disabled command, such as `Cut`, `Paste`, `Reuse Input` or
-  `Reuse Result`, shows no reason.
-- `Evaluate` stays enabled while a job runs, since several jobs can run at
-  once, as Execute does.
+- `Copy`, `Cut` and `Paste`, which depend on what they would copy or on the
+  clipboard, and `Reuse Input` and `Reuse Result` show no reason when they are
+  disabled. No other command is ever disabled.
+- A running job disables no command: the line can be edited, and submitted
+  again, while it runs. Right after a submission there is nothing to undo or to
+  redo, since a submission clears that history.
 - The names of the commands, the titles of the menus and the reasons come from
   the [message catalog](../framework/localization.md) in the locale that
   `Calculator::set_locale` sets, English by default; `kosmo calc` has no option
@@ -726,14 +728,14 @@ subprocess startup and shutdown timeouts.
     `desktop/kosmo/tests/clipboard_call_relations.rs`.
 23. In six states of the line and its jobs, a command runs by its key, from
     the menus and from the command palette exactly when they show it enabled,
-    `Evaluate` also while a job runs; each reason of a disabled command shows
+    and a running job disables none; each reason of a disabled command shows
     in both lists, where choosing the command is refused; and in the
     pseudo-locale every name of a command, title of a menu and reason comes
     from the message catalog. Tests: `tests/palette.rs`:
     `a_command_runs_by_key_and_from_each_list_exactly_when_the_lists_show_it_enabled`,
     `a_disabled_command_says_why_in_both_lists_and_does_nothing_there_or_by_key`,
     `every_name_title_and_reason_comes_from_the_message_catalog`;
-    `app::tests::undo_from_a_palette_that_opened_before_a_job_started_does_nothing_while_it_runs`.
+    `app::tests::clear_line_from_a_palette_that_opened_before_the_line_was_emptied_does_nothing`.
 24. The first, the sixth and the last entry of the context menu and of the
     command palette are whole in view when they are selected, each with its
     reason, at every font tier, in English and in German; a text that wraps

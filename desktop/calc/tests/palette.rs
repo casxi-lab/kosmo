@@ -288,8 +288,9 @@ fn calculator_palette_matches_command_states_menus_and_shortcuts_across_profiles
         );
     }
 
-    // A running job enables Cancel, leaves Evaluate enabled, because several jobs
-    // can run at once, and disables the edit and operation commands.
+    // A running job enables Cancel and disables nothing: several jobs can run at
+    // once, and the line can be edited meanwhile. A submission ends the undo
+    // history, so there is nothing to undo or redo yet.
     let plan = Plan::new().request(RequestReport::new(
         OutcomeKind::Value,
         ErrorClass::NoError,
@@ -319,11 +320,13 @@ fn calculator_palette_matches_command_states_menus_and_shortcuts_across_profiles
     assert_palette_consistent_with_states_and_menus(&running_calc, KeyMapProfile::Host);
     assert_palette_consistent_with_states_and_menus(&running_calc, KeyMapProfile::Device);
     for state in running_calc.palette_model(KeyMapProfile::Host).commands() {
-        let enabled = matches!(
-            state.id,
-            EVALUATE_SELECTION | CANCEL_JOB | TOGGLE_HIGH_CONTRAST | CYCLE_FONT_TIER
-        );
-        assert_eq!(state.enabled, enabled, "{}", state.id);
+        let reason = match state.id {
+            UNDO => Some("Nothing to undo"),
+            REDO => Some("Nothing to redo"),
+            _ => None,
+        };
+        assert_eq!(state.reason.as_deref(), reason, "{}", state.id);
+        assert_eq!(state.enabled, reason.is_none(), "{}", state.id);
     }
 }
 
@@ -535,8 +538,8 @@ fn a_command_runs_by_key_and_from_each_list_exactly_when_the_lists_show_it_enabl
         OP_EVAL,
         OP_DIFF,
     ];
-    // What a calculator can do in every state in which no job runs.
-    let idle = [PASTE, OPEN_CONTEXT_MENU, SWITCH_OPERATION, OP_EVAL, OP_DIFF];
+    // What a calculator can do in every state.
+    let always = [PASTE, OPEN_CONTEXT_MENU, SWITCH_OPERATION, OP_EVAL, OP_DIFF];
     let cases: [(Case, &[CommandId]); 6] = [
         (Case::Fresh, &[]),
         (
@@ -548,21 +551,24 @@ fn a_command_runs_by_key_and_from_each_list_exactly_when_the_lists_show_it_enabl
         // A submission ends the undo history, and Cut would take the result,
         // which is read-only.
         (Case::Result, &[EVALUATE_SELECTION, COPY, CLEAR_LINE]),
-        // Several jobs can run at once.
-        (Case::Running, &[EVALUATE_SELECTION, CANCEL_JOB, COPY]),
+        // A running job blocks nothing: the line that was edited after its
+        // submission can do what it can do without a job.
+        (
+            Case::Running,
+            &[EVALUATE_SELECTION, CANCEL_JOB, UNDO, COPY, CUT, CLEAR_LINE],
+        ),
     ];
     for (case, more) in cases {
         let running = matches!(case, Case::Running);
         for id in COMMANDS {
-            let enabled = more.contains(&id) || (!running && idle.contains(&id));
+            let enabled = more.contains(&id) || always.contains(&id);
             let (mut calc, _jobs, mut rt) = calculator_in(case, id);
             assert_eq!(calc.has_running_job(), running, "{case:?}");
             let states = calc.command_states(KeyMapProfile::Host);
             let state = states.iter().find(|state| state.id == id).unwrap();
             assert_eq!(state.enabled, enabled, "{case:?}: {id}");
-            if running || matches!(id, CUT | PASTE) {
-                assert_eq!(state.reason, None, "{case:?}: {id}");
-            }
+            let says_why = !enabled && !matches!(id, COPY | CUT | PASTE);
+            assert_eq!(state.reason.is_some(), says_why, "{case:?}: {id}");
 
             // Every menu and the palette show the same state.
             let menus = [
@@ -578,11 +584,11 @@ fn a_command_runs_by_key_and_from_each_list_exactly_when_the_lists_show_it_enabl
                 .chain(calc.palette_commands(KeyMapProfile::Host))
                 .filter(|shown| shown.id == id)
                 .collect();
-            assert_eq!(shown.is_empty(), running && id == OPEN_CONTEXT_MENU);
+            assert!(!shown.is_empty(), "{case:?}: {id}");
             assert!(shown.iter().all(|shown| shown == state), "{shown:?}");
             for item in menus.iter().flat_map(MenuModel::items) {
                 if let MenuItem::Submenu { enabled, .. } = item {
-                    assert_eq!(*enabled, !running, "{case:?}: {item:?}");
+                    assert!(*enabled, "{case:?}: {item:?}");
                 }
             }
 
