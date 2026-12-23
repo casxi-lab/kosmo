@@ -22,9 +22,9 @@
 //! space. A message that is not UTF-8 fails.
 
 use std::path::Path;
-use std::process::Command;
 
 use crate::check::Facts;
+use crate::repo;
 
 /// The environment variable that names the base commit.
 pub const BASE_VARIABLE: &str = "CHECK_BASE";
@@ -117,9 +117,8 @@ fn check_range(root: &Path, given: Option<&str>, facts: &mut Facts) -> Result<()
 /// Runs git in `root` and returns its standard output, or its standard
 /// error as the error.
 fn git(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
-    let output = Command::new("git")
+    let output = repo::git(root)
         .args(args)
-        .current_dir(root)
         .output()
         .map_err(|error| format!("cannot run git: {error}"))?;
     if output.status.success() {
@@ -253,9 +252,10 @@ mod tests {
     use std::fs;
     use std::io::Write;
     use std::path::PathBuf;
-    use std::process::Stdio;
+    use std::process::{Command, Stdio};
 
     use super::*;
+    use crate::receipt::GitState;
 
     #[test]
     fn accepts_conventional_headers() {
@@ -527,9 +527,8 @@ mod tests {
         }
 
         fn git(&self, args: &[&str], input: Option<&str>) -> String {
-            let mut child = Command::new("git")
+            let mut child = repo::git(&self.dir)
                 .args(args)
-                .current_dir(&self.dir)
                 .env("GIT_CONFIG_GLOBAL", "/dev/null")
                 .env("GIT_CONFIG_NOSYSTEM", "1")
                 .env("GIT_AUTHOR_NAME", "Test")
@@ -626,6 +625,29 @@ mod tests {
         let (result, facts) = checked(&scratch, Some(&merge));
         assert_eq!(result, Ok(()));
         assert_eq!(fact(&facts, "commits"), Some("0"));
+
+        // The receipt names the commit of the same directory.
+        assert_eq!(GitState::read(&scratch.dir).commit, Some(merge));
+    }
+
+    #[test]
+    fn a_git_directory_in_the_environment_is_left_alone() {
+        // Git hooks set GIT_DIR, and Git then works on that repository from
+        // any directory. The test above runs once more in such a process.
+        let other = Scratch::new("other");
+        other.commit(None, "docs: initialize the repository\n");
+        let refs = other.git(&["for-each-ref"], None);
+        let run = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "commits::tests::checks_the_commits_after_the_base",
+            ])
+            .env("GIT_DIR", other.dir.join(".git"))
+            .output()
+            .unwrap();
+        assert_eq!(other.git(&["for-each-ref"], None), refs);
+        let text = String::from_utf8_lossy(&run.stdout);
+        assert!(text.contains("test result: ok. 1 passed"), "{text}");
     }
 
     #[test]

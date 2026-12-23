@@ -25,6 +25,7 @@ use std::process::Command;
 use serde_json::{Map, Value, json};
 
 use crate::check::{Outcome, Status};
+use crate::repo;
 
 /// The version of the receipt format.
 pub const FORMAT: u32 = 1;
@@ -54,7 +55,7 @@ pub struct GitState {
 impl GitState {
     /// Reads the state of the working copy at `root`.
     pub fn read(root: &Path) -> GitState {
-        let git = |args: &[&str]| output_of(root, "git", args);
+        let git = |args: &[&str]| output_of(repo::git(root).args(args));
         let commit = git(&["rev-parse", "HEAD"]).map(|out| out.trim().to_string());
         let clean = git(&["status", "--porcelain", "--untracked-files=all"])
             .map(|out| out.trim().is_empty());
@@ -73,7 +74,8 @@ impl Tools {
     /// Runs `rustc --version` in `root`, where rustup selects the toolchain
     /// of `rust-toolchain.toml`.
     pub fn read(root: &Path) -> Tools {
-        let rustc = output_of(root, "rustc", &["--version"]).and_then(|out| first_line(&out));
+        let rustc = output_of(Command::new("rustc").arg("--version").current_dir(root))
+            .and_then(|out| first_line(&out));
         Tools { rustc }
     }
 }
@@ -85,14 +87,10 @@ fn first_line(output: &str) -> Option<String> {
     (!line.is_empty()).then(|| line.to_string())
 }
 
-/// The standard output of `program` run in `root`, if it exits with status 0
-/// and prints UTF-8.
-fn output_of(root: &Path, program: &str, args: &[&str]) -> Option<String> {
-    let output = Command::new(program)
-        .args(args)
-        .current_dir(root)
-        .output()
-        .ok()?;
+/// The standard output of `command`, if it exits with status 0 and prints
+/// UTF-8.
+fn output_of(command: &mut Command) -> Option<String> {
+    let output = command.output().ok()?;
     if output.status.success() {
         String::from_utf8(output.stdout).ok()
     } else {
