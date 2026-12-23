@@ -1286,8 +1286,8 @@ fn a_batch_of_random_keys_ends_like_one_key_in_each_round() {
             }
         }
         let mut one_by_one = Vec::new();
-        for key in parts.iter().flatten() {
-            let settled = apart.settle(vec![vec![key.clone()]]);
+        for &key in parts.iter().flatten() {
+            let settled = apart.settle(vec![vec![key]]);
             assert_eq!(settled.waits, 0, "batch {batch}");
             one_by_one.extend(settled.decided);
         }
