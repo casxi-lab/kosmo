@@ -53,9 +53,9 @@ pub struct Shaped {
 
 /// The strings: ASCII letters and punctuation, digits and ASCII operators,
 /// kerning and ligatures, the operators of the calculator, mathematical
-/// values and symbols, Greek letters, combining characters in both of them,
-/// monospaced input and operators, the four quarter-pixel steps and three
-/// sizes.
+/// values and symbols, Greek letters, combining characters in both
+/// interface fonts, monospaced input and operators, the four quarter-pixel
+/// steps and three sizes.
 pub const STRINGS: [Shaped; 13] = [
     shaped(
         "text-ascii",

@@ -133,9 +133,9 @@ its bytes those of the bundled files.
 
 `FontSet::math` gives a `MathFont`, which has the glyphs of formulas and the
 values by which they are placed and stretched. This example of its
-documentation finds an italic x, a letter that only Fira Sans has, a
-character that no bundled font has, and the glyphs of a parenthesis for
-greater heights:
+documentation finds an italic x, a letter that Fira Math lacks and Fira Sans
+has, a character that no bundled font has, and the glyphs of a parenthesis
+for greater heights:
 
 ```rust
 let math = set.math();
@@ -449,10 +449,11 @@ font back end `system` is not built and the transcendental functions inside
 them come from the same `libm` as those of `kosmo-render`. The deps step
 compares their features with the allow entries of `kosmo-text` and the
 allowlist of `framework/`, so a change that turns on `std` or `system`
-fails until those entries record it. A test lays the strings out and fills
-the masks of 40 glyphs of the math font at 30 sizes again in a process of its
-own and compares the results with those of the first process, which covers
-the hash containers inside the text stack.
+fails until those entries record it. A test lays the strings out, chooses the
+glyphs of the characters of formulas and fills the masks of 40 glyphs of the
+math font at 30 sizes again in a process of its own and compares the results
+with those of the first process, which covers the hash containers inside the
+text stack.
 
 ## Limits
 
@@ -477,9 +478,9 @@ the hash containers inside the text stack.
   by a font set of its own, matches the shell's glyph cache only when that
   font set holds the same three fonts in the same places, as the
   [limits](runtime.md#limits) of the framework runtime state.
-- Each font set holds a copy of the three fonts, 811,432 bytes, besides what
-  it reads of the math font and its glyph cache; the time of layout and of
-  filling masks has not been measured.
+- Each font set holds a copy of the three fonts, 811,432 bytes, besides its
+  glyph cache and what it reads of the math font and of Fira Sans, its
+  fallback; the time of layout and of filling masks has not been measured.
 
 ## Requirements
 
@@ -515,8 +516,8 @@ runtime](runtime.md#requirements) lists them.
 2. Each of the 13 strings shapes into its pinned glyphs: ASCII, digits and
    operators, kerning and ligatures, the operators of the calculator,
    mathematical values and symbols, Greek letters, combining characters in
-   both fonts, monospaced input and operators, the four steps and three
-   sizes. Tests: `tests/shaping.rs`: `ascii_letters_and_punctuation`,
+   both interface fonts, monospaced input and operators, the four steps and
+   three sizes. Tests: `tests/shaping.rs`: `ascii_letters_and_punctuation`,
    `digits_and_ascii_operators`, `kerning_and_ligatures`,
    `operators_of_the_calculator`, `mathematical_values`,
    `mathematical_symbols`, `greek_letters`, `combining_characters`,
@@ -562,8 +563,9 @@ runtime](runtime.md#requirements) lists them.
    `a_golden_file_one_byte_off_its_drawing_fails`,
    `a_drawing_of_another_canvas_or_length_fails_with_both`,
    `the_helper_of_the_comparisons_fails_without_a_string`.
-6. One font set lays the same text out alike twice and fills the masks of
-   the glyphs of formulas alike, and so does another process. Tests:
+6. One font set lays the same text out alike twice, chooses the same glyphs
+   for the characters of formulas and fills the same masks of them, and so
+   does another process. Tests:
    `tests/determinism.rs`:
    `one_font_set_lays_the_same_text_out_alike_twice`,
    `this_process_writes_its_layout`,
@@ -601,7 +603,7 @@ runtime](runtime.md#requirements) lists them.
    `sizes_and_fonts_outside_the_set_are_refused`,
    `an_error_of_a_key_comes_before_any_fill_and_before_the_bytes`,
    `a_mask_that_the_rasterizer_cannot_fill_leaves_the_cache_as_it_was`.
-9. The bundled fonts cover every interface string, and the group of each
+9. The interface fonts cover every interface string, and the group of each
    font holds the four strings by Unicode block and at least 257 distinct
    characters for Fira Sans and 255 for Fira Mono; a hole `□` in a string
    of Fira Sans fails the check, which lists every missing character once

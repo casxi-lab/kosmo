@@ -1,9 +1,9 @@
 //! The same text gives the same glyphs and lines, and the characters of
-//! formulas the same glyphs of the same fonts and the same masks: laid out twice by one font set, by two font
-//! sets and in two processes. The hash containers inside parley and its
-//! dependencies take seeds that change from process to process, so the
-//! second process is a run of this test binary of its own, which writes
-//! what it laid out to its standard output.
+//! formulas the same glyphs of the same fonts and the same masks: laid out
+//! twice by one font set, by two font sets and in two processes. The hash
+//! containers inside parley and its dependencies take seeds that change from
+//! process to process, so the second process is a run of this test binary of
+//! its own, which writes what it laid out to its standard output.
 
 pub mod support;
 
@@ -27,9 +27,9 @@ const BEGIN: &str = "--- the layout of this process ---\n";
 const END: &str = "--- end of the layout ---\n";
 
 /// The glyphs that `set` chooses at each script level for the characters of
-/// formulas and for one that only Fira Math has, one that only Fira Sans has
-/// and one that no font has, as text: for each of them its font, its number
-/// and whether it is missing.
+/// formulas and for one of Fira Math, one that Fira Math lacks and Fira Sans
+/// has and one that no font has, as text: for each of them its font, its
+/// number and whether it is missing.
 fn choices(set: &mut FontSet) -> Checked<String> {
     let mut text = String::new();
     let math = set.math();

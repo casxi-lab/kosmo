@@ -18,8 +18,10 @@ use super::table::Limits;
 /// its first glyph for level 1 and its second one, or the first when it has
 /// no more, for level 2, and a single substitution gives its glyph for both.
 /// The lookups are those of every script and language that lists the
-/// feature, and the first one that covers a glyph replaces it. The formats
-/// for fonts of more than 65,536 glyphs are left out.
+/// feature, and the first one that covers a glyph replaces it. A shaper
+/// would hand the new glyph on to the later lookups, which is left out, as
+/// the feature of Fira Math has one lookup. So are the formats for fonts of
+/// more than 65,536 glyphs.
 ///
 /// The feature is read whole or not at all: it is an error when an offset
 /// leads out of the table, when a list is not what the table states or the

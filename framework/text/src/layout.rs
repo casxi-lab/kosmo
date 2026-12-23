@@ -250,11 +250,11 @@ impl FontSet {
     /// the program. The font is the style's font alone: there is no fallback,
     /// so a character that it lacks becomes its glyph `.notdef`. The base
     /// direction of the paragraph is left to right whatever its first
-    /// character. Neither font has right-to-left letters, which become
-    /// `.notdef`; Fira Sans maps only the right-to-left mark U+200F, which
-    /// shaping draws as a glyph without advance. parley still orders a run of
-    /// right-to-left characters by the Unicode bidirectional algorithm. The
-    /// size and the width reach parley as exact `f32` values, its alignment
+    /// character. Neither interface font has right-to-left letters, which
+    /// become `.notdef`; Fira Sans maps only the right-to-left mark U+200F,
+    /// which shaping draws as a glyph without advance. parley still orders a
+    /// run of right-to-left characters by the Unicode bidirectional algorithm.
+    /// The size and the width reach parley as exact `f32` values, its alignment
     /// to pixels is off, and each position it gives is rounded once into an
     /// [`Fx`]. The width is between 0 and [`MAX_WIDTH`]; a word longer than
     /// it stays on a line of its own.
