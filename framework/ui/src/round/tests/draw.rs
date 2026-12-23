@@ -596,7 +596,7 @@ fn every_kind_of_handler_that_changes_the_picture_draws_what_changed() {
         panic!("not one rectangle: {region:?}");
     };
     assert_eq!((moved.x(), moved.y()), (4, 0));
-    let right = label.position.x + label.size.width();
+    let right = label.position.x.checked_add(label.size.width()).unwrap();
     assert!(Fx::from_pixels((moved.x() + moved.width()) as i32).unwrap() >= right);
 
     // The swatch counts `d` and declines it, and nothing else handles it:
