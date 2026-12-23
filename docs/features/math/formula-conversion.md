@@ -145,9 +145,10 @@ minus signs nest more than 64 deep. Nothing is inserted anywhere.
   insertion holds at most 4,096 bytes and a line at most 4,096 items. Of the
   49 answers of kalyx 0.2.0's answer vectors that are values, two, of 4,749
   and 10,567 bytes, are too long to be reused; the other 47 read back.
-  Brackets and unary minus signs nest at most 64 deep in a line. kalyx writes
-  `1/pi` as `pi^(-1)`, which nests two levels deeper, so the value of a line
-  near that limit can be nested too deep to be reused.
+  Brackets and unary minus signs nest at most 64 deep in a line. A value can
+  be nested deeper than the line that it was computed from, since kalyx
+  writes `1/pi` as `pi^(-1)` and `sin(1)-exp(1)` as `-exp(1) + sin(1)`, so
+  the value of a deeply nested line can be nested too deep to be reused.
 - Conversion adds one byte for each number that starts with a point, so the
   text of a full line of 4,096 items has at most 5,461 bytes, far within
   kalyx's default limit of 65,536 input bytes. kalyx counts exponents and

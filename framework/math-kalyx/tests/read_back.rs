@@ -1,9 +1,9 @@
 //! Reading answers back: the answers of the answer vectors of kalyx 0.2.0
 //! whose result is `ok` are read back into lines, converted, and read by
 //! kalyx 0.2.0 as the same terms as the answers. The two answers longer
-//! than one insertion are not reusable, and neither is a value nested deeper
-//! than a line may be. The display text of the value of every such case, as
-//! kalyx 0.2.0 computes it, reads back the same way.
+//! than one insertion are not reusable. The display text of the value of
+//! every such case, as kalyx 0.2.0 computes it, reads back the same way. A
+//! value nested deeper than a line may be is not reusable either.
 
 mod support;
 
