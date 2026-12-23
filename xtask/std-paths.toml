@@ -10,6 +10,18 @@
 #   or `alloc` has the same item there, and goes when its crates name that one.
 
 [[paths]]
+path = "std::any::Any"
+crates = ["kosmo-ui"]
+purpose = "the content and the boxes of a measured leaf, of any type, and the way back to their own type"
+device = "`core`: nothing beyond the language"
+
+[[paths]]
+path = "std::any::TypeId"
+crates = ["kosmo-ui"]
+purpose = "the type of the content of a measured leaf, which stands for it in a hash"
+device = "`core`: nothing beyond the language"
+
+[[paths]]
 path = "std::borrow::Cow"
 crates = ["kosmo-math-model", "kosmo-ui"]
 purpose = "text that is borrowed when it is in one piece and built otherwise"
@@ -151,6 +163,18 @@ purpose = "formatting into a string that the program holds"
 device = "`core`: nothing beyond the language"
 
 [[paths]]
+path = "std::hash::Hash"
+crates = ["kosmo-ui"]
+purpose = "the hand-written hash of a measured leaf"
+device = "`core`: nothing beyond the language"
+
+[[paths]]
+path = "std::hash::Hasher"
+crates = ["kosmo-ui"]
+purpose = "the argument of that hash function"
+device = "`core`: nothing beyond the language"
+
+[[paths]]
 path = "std::iter::from_fn"
 crates = ["kosmo-ui"]
 purpose = "the walk over the children of a box of the layout tree"
@@ -199,8 +223,8 @@ device = "`core`: nothing beyond the language"
 
 [[paths]]
 path = "std::sync::Arc"
-crates = ["kosmo-backend-display", "kosmo-calc", "kosmo-jobs"]
-purpose = "shared ownership of a clock, a cancel signal and what a job cancels through"
+crates = ["kosmo-backend-display", "kosmo-calc", "kosmo-jobs", "kosmo-ui"]
+purpose = "shared ownership of a clock, a cancel signal, what a job cancels through, and the content and boxes of a measured leaf"
 device = "`alloc`: the heap of the program, and atomic instructions"
 
 [[paths]]

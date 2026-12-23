@@ -6,6 +6,7 @@ use crate::port::execute;
 use crate::testing::{Logged, Note, Reply, SURFACE, TestApp, TestPort, Widget, node, press, stamp};
 use crate::tree::{Key, View};
 
+mod defer;
 mod draw;
 mod layout;
 
