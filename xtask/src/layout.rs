@@ -1944,10 +1944,34 @@ fn check_crate<'a>(
 const ALLOWED_TEST_REQUIRED_FEATURES: [(&str, &str, &[&str]); 1] =
     [("kosmo-text", "trusted_assets", &["trusted-asset-gen"])];
 
-/// The `[[test]]` targets of a manifest: each is the file under `tests/`
+/// The targets of a manifest. Each `[[test]]` is the file under `tests/`
 /// that has its name, where Cargo and this step find integration tests, and
-/// none has `required-features` outside the allowlist.
+/// has no `required-features` outside the allowlist. No other target needs
+/// call probes, since a narrowed probe pass runs none of its unit tests.
 fn check_test_targets(manifest: &str, name: &str, table: &Table, problems: &mut Problems) {
+    for kind in ["bin", "example", "bench"] {
+        let targets = table.get(kind).and_then(Value::as_array);
+        for target in targets.into_iter().flatten().filter_map(Value::as_table) {
+            let needs_probes = target
+                .get("required-features")
+                .and_then(Value::as_array)
+                .is_some_and(|features| {
+                    // Also the feature of a dependency, `<crate>/<feature>`.
+                    features
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .any(|feature| feature.rsplit('/').next() == Some(probe_tests::FEATURE))
+                });
+            if needs_probes {
+                let target = target.get("name").and_then(Value::as_str);
+                problems.insert(format!(
+                    "{manifest}: [[{kind}]] {}: required-features may not name {}, since a probe pass that runs only listed integration tests runs none of its tests",
+                    target.unwrap_or("<unnamed>"),
+                    probe_tests::FEATURE
+                ));
+            }
+        }
+    }
     let Some(tests) = table.get("test").and_then(Value::as_array) else {
         return;
     };

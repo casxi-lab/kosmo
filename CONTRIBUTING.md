@@ -517,14 +517,17 @@ attribute of a library root, do not. It checks:
   no unit test or doc test anywhere else in a crate, its examples included,
   names it; and no condition that names it leaves out such tests when the
   feature is off, whether it is that of a `cfg`, of an arm of `cfg_select!`,
-  or of a `cfg_attr` that adds a `cfg`, the `path` of a module, or docs. So
-  the module that holds the probes of `kosmo-compositor`, with its unit
-  tests, is under `any(test, feature = "call-probes")`. Comments, other
-  strings and variables do not match. The step expands no macro and does not
-  follow values, so review covers a test that depends on the feature through
-  the expansion of a macro defined outside test code, through an item outside
-  test code whose value the feature changes, or in docs that `include_str!`
-  brings in;
+  or of a `cfg_attr` that adds a `cfg`, the `path` of a module, neither file
+  of which may then have tests, or docs. So the module that holds the probes
+  of `kosmo-compositor`, with its unit tests, is under
+  `any(test, feature = "call-probes")`. Nor do the `required-features` of a
+  program, an example or a benchmark name it, in any workspace. Comments,
+  other strings and variables do not match. The step expands no macro and
+  does not follow values, so review covers a test that depends on the feature
+  through the expansion of a macro defined outside test code, through an item
+  outside test code whose value the feature changes, or in docs that
+  `include_str!` brings in or whose code is an indented block without a
+  fence;
 - the integration tests: a `[[test]]` of a manifest is the file
   `tests/<name>.rs` or `tests/<name>/main.rs` of its name, and `framework/`
   and `desktop/` have at most the number of them that [the time

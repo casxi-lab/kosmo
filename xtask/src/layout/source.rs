@@ -126,7 +126,8 @@ pub fn source_paths(stream: TokenStream, stem: Option<&str>, found: &mut Vec<Sou
 /// [`source_paths`], brings in at any depth: the literal paths of Rust
 /// code, and the modules declared with `mod name;`, each with the files
 /// that rustc may read it from, `name.rs` and `name/mod.rs` in each
-/// directory that the module around it may have.
+/// directory that the module around it may have. A module whose file a
+/// `#[path]` names on every target is read from no other.
 pub fn code_files(stream: TokenStream, stem: Option<&str>) -> Vec<SourcePath> {
     let mut all = Vec::new();
     scan(stream, &[], stem, &mut all);
@@ -171,6 +172,9 @@ fn scan(
                 let Some(TokenTree::Ident(name)) = trees.get(at + 1) else {
                     continue;
                 };
+                if has_path(&trees, at) {
+                    continue;
+                }
                 let name = unraw(name);
                 let mut candidates = Vec::new();
                 for file in [format!("{name}.rs"), format!("{name}/mod.rs")] {
@@ -305,6 +309,28 @@ fn attribute_paths(stream: TokenStream, conditional: bool, found: &mut Vec<(Lite
         }
         _ => {}
     }
+}
+
+/// Whether an outer attribute of the module whose `mod` is at `at` names its
+/// file with a `#[path]` outside `cfg_attr`.
+fn has_path(trees: &[TokenTree], at: usize) -> bool {
+    let mut before = &trees[..at];
+    if let [rest @ .., pub_, TokenTree::Group(_)] | [rest @ .., pub_] = before
+        && is_ident(Some(pub_), "pub")
+    {
+        before = rest;
+    }
+    while let [rest @ .., hash, TokenTree::Group(attribute)] = before
+        && is_punct(Some(hash), '#')
+    {
+        let mut literals = Vec::new();
+        attribute_paths(attribute.stream(), false, &mut literals);
+        if literals.iter().any(|(_, conditional)| !conditional) {
+            return true;
+        }
+        before = rest;
+    }
+    false
 }
 
 /// Whether the item after the attribute that ends before `at`, past further

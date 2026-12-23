@@ -5701,6 +5701,13 @@ fn no_other_condition_with_call_probes_leaves_tests_out() {
             2,
             format!("#[cfg_attr(feature = \"call-probes\", doc = \"```\")]\n{documented}"),
         ),
+        // rustdoc builds the doc tests without `test`.
+        (
+            2,
+            format!(
+                "#[cfg_attr(any(test, feature = \"call-probes\"), doc = \"```\")]\n{documented}"
+            ),
+        ),
         (
             3,
             format!(
@@ -5801,6 +5808,17 @@ fn a_module_of_the_same_name_is_not_test_code() {
         );
         add(files, "framework/x/src/checks.rs", PROBED_HELPER);
         add(files, "framework/x/src/lib/checks.rs", "");
+        // A module whose file a `#[path]` names has no other, unless only
+        // some targets have the `#[path]`.
+        add(
+            files,
+            "framework/x/src/faked.rs",
+            "#[cfg(test)]\n#[path = \"fake_clock.rs\"]\npub(crate) mod clock;\n#[path = \"fake_clock.rs\"]\n#[cfg(test)]\npub mod timer;\n#[cfg(test)]\n#[cfg_attr(unix, path = \"fake_clock.rs\")]\nmod watch;\n",
+        );
+        add(files, "framework/x/src/fake_clock.rs", "");
+        for file in ["clock", "timer", "watch"] {
+            add(files, &format!("framework/x/src/{file}.rs"), PROBED_HELPER);
+        }
     });
     assert_eq!(
         found,
@@ -5808,6 +5826,32 @@ fn a_module_of_the_same_name_is_not_test_code() {
             in_test_code("framework/x/src/checks.rs:2"),
             in_test_code("framework/x/src/named/layout.rs:2"),
             in_test_code("framework/x/src/round/tests/layout.rs:3"),
+            in_test_code("framework/x/src/watch.rs:2"),
+        ]
+    );
+}
+
+#[test]
+fn no_target_but_a_test_requires_call_probes() {
+    let found = problems_with(|files| {
+        with_probes(files);
+        append(
+            files,
+            "framework/x/Cargo.toml",
+            "\n[[bin]]\nname = \"dump\"\npath = \"src/bin/dump.rs\"\nrequired-features = [\"call-probes\"]\n\n[[example]]\nname = \"demo\"\nrequired-features = [\"other\", \"call-probes\"]\n\n[[bench]]\nname = \"speed\"\nrequired-features = [\"kosmo-ui/call-probes\"]\n\n[[bench]]\nname = \"size\"\nrequired-features = [\"other\"]\n",
+        );
+    });
+    let message = |target: &str| {
+        format!(
+            "framework/x/Cargo.toml: {target}: required-features may not name call-probes, since a probe pass that runs only listed integration tests runs none of its tests"
+        )
+    };
+    assert_eq!(
+        found,
+        [
+            message("[[bench]] speed"),
+            message("[[bin]] dump"),
+            message("[[example]] demo"),
         ]
     );
 }

@@ -30,7 +30,9 @@
 //! review covers a test that depends on the feature through something else:
 //! a macro defined outside test code whose expansion holds the test or its
 //! `cfg`, an item outside test code whose value the feature changes, as a
-//! constant that holds `cfg!`, or docs that `include_str!` brings in.
+//! constant that holds `cfg!`, or docs that `include_str!` brings in or
+//! whose code is an indented block without a fence. The step rejects
+//! elsewhere a target whose `required-features` name the feature.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -117,7 +119,7 @@ impl Reading {
             self.test = true;
         }
         // Without the feature, the module may have the tests of another
-        // file.
+        // file. The files are not told apart, so neither may have tests.
         if meta.path().is_ident("path") {
             let changes = |test| {
                 outcomes(outer, test)
