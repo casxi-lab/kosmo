@@ -296,6 +296,17 @@ fn reuse(output: &str) -> Checked<&'static str> {
     }
 }
 
+/// Checks that the line of `row`, when it was typed, converts to its text.
+fn check_line(row: &Row) -> Checked {
+    if row.line != NONE {
+        let text = convert(&line(row.line)?.snapshot())?;
+        if text != row.text {
+            return Err(format!("the line converts to {text:?}").into());
+        }
+    }
+    Ok(())
+}
+
 /// The job layer on which the rows run, with its session.
 struct Replay {
     jobs: KalyxJobs,
@@ -412,11 +423,9 @@ fn the_corpus_is_the_frozen_file() -> Checked {
 #[test]
 fn each_typed_line_converts_to_the_text_of_its_row() -> Checked {
     let mut found = Vec::new();
-    for row in rows(CORPUS)?.iter().filter(|row| row.line != NONE) {
-        let converted = line(row.line).and_then(|line| Ok(convert(&line.snapshot())?));
-        match converted {
-            Ok(text) if text == row.text => {}
-            other => found.push(format!("{}: {other:?}", row.id)),
+    for row in &rows(CORPUS)? {
+        if let Err(error) = check_line(row) {
+            found.push(format!("{}: {error}", row.id));
         }
     }
     assert!(found.is_empty(), "{}", found.join("\n"));
@@ -596,6 +605,29 @@ fn the_comparison_finds_each_kind_of_problem() -> Checked {
     Ok(())
 }
 
+/// The row of a corpus for the input of `row`, with what the locked kalyx
+/// makes of it.
+fn completed(replay: &mut Replay, row: &Row) -> Checked<String> {
+    check_line(row)?;
+    let output = replay.output(row)?;
+    let reuse = reuse(&output)?;
+    if reuse == ANOTHER {
+        return Err("the value reads back as another one".into());
+    }
+    let columns = [
+        row.id,
+        row.line,
+        row.operation,
+        row.variable,
+        row.text,
+        row.limits,
+        &term(row.text)?,
+        reuse,
+        &output,
+    ];
+    Ok(columns.join("\t"))
+}
+
 #[test]
 #[ignore = "writes a corpus for the locked kalyx; data/README.md says how to run it"]
 fn write_corpus() -> Checked {
@@ -606,25 +638,8 @@ fn write_corpus() -> Checked {
     let mut replay = Replay::new()?;
     let mut written = format!("{COLUMNS}\n");
     for row in rows(&inputs)? {
-        let output = replay
-            .output(&row)
-            .map_err(|error| format!("{}: {error}", row.id))?;
-        let reuse = reuse(&output).map_err(|error| format!("{}: {error}", row.id))?;
-        if reuse == ANOTHER {
-            return Err(format!("{}: the value reads back as another one", row.id).into());
-        }
-        let columns = [
-            row.id,
-            row.line,
-            row.operation,
-            row.variable,
-            row.text,
-            row.limits,
-            &term(row.text)?,
-            reuse,
-            &output,
-        ];
-        written.push_str(&columns.join("\t"));
+        let row = completed(&mut replay, &row).map_err(|error| format!("{}: {error}", row.id))?;
+        written.push_str(&row);
         written.push('\n');
     }
     fs::write(directory.join("replay.tsv"), written)?;
