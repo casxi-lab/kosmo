@@ -2057,8 +2057,6 @@ fn production_run_animated_survives_mid_job_kill_over_real_display_backend() {
 
         srv1.advance_time(10_000_000);
         srv1.inject_key(10_000_000, HID_KEY_ENTER, true);
-        srv1.advance_time(11_000_000);
-        srv1.inject_key(11_000_000, HID_KEY_ENTER, false);
 
         // Step epoch-1 server until the gated job is submitted and the busy
         // progress frame is composited on epoch 1.
