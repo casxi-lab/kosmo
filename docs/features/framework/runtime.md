@@ -1611,8 +1611,8 @@ wall clock.
     with a region that waited, has a surface drawn whole when the clock takes
     no more animations and the pulse that would draw a change does not start,
     throttles by
-    skipping intermediate ticks on `PresentationOutcome::Discarded` or target
-    overruns and recovers after consecutive on-time frames, falls back cleanly
+    skipping intermediate ticks on `PresentationOutcome::Discarded` of a commit
+    or target overruns and recovers after consecutive on-time frames, falls back cleanly
     to unpaced virtual-clock deadlines when `Presenter::request_frame` returns
     `PlatformError::Unsupported` (such as on v1 peers), preserves byte-identical
     pixels (zero tolerance) between multi-step partial-damage retained redraws
