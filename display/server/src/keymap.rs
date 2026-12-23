@@ -4,7 +4,7 @@
 //! The rules are in `docs/architecture.md` under "Key maps", "Layer keys and
 //! layer state" and "Host key map".
 
-use std::collections::{BTreeMap, BTreeSet};
+use alloc::collections::{BTreeMap, BTreeSet};
 
 use kosmo_focus::ReservedKey;
 use kosmo_types::{HidUsage, KeyMeaning, ModSet, NamedKey};

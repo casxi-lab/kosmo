@@ -1,6 +1,6 @@
 //! The accessibility tree that a backend keeps for a surface.
 
-use std::collections::{BTreeMap, BTreeSet};
+use alloc::collections::{BTreeMap, BTreeSet};
 
 use accesskit::{Node, NodeId, TreeId, TreeInfo, TreeUpdate};
 

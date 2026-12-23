@@ -6,6 +6,8 @@
 
 #![deny(unsafe_code)]
 
+extern crate alloc;
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod channel;
 #[cfg(any(target_os = "linux", target_os = "macos"))]

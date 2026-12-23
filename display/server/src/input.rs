@@ -6,7 +6,7 @@
 //! "Input device port", "Key maps", "Layer keys and layer state" and "Repeat and
 //! long press".
 
-use std::collections::{BTreeMap, BTreeSet};
+use alloc::collections::{BTreeMap, BTreeSet};
 
 use kosmo_focus::ReservedKey;
 use kosmo_types::{
@@ -318,7 +318,7 @@ impl InputPipeline {
                     }
                     RecordBody::PacketEnd => {
                         let packet = if let Some(inst) = self.instances.get_mut(idx) {
-                            std::mem::take(&mut inst.pending_packet)
+                            core::mem::take(&mut inst.pending_packet)
                         } else {
                             Vec::new()
                         };

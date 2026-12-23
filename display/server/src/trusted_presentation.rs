@@ -12,7 +12,7 @@
 //! rectangle, and the framebuffer bounds, guaranteeing zero writes outside the
 //! reserved area.
 
-use std::collections::BTreeMap;
+use alloc::collections::BTreeMap;
 
 use kosmo_compositor::FrameBuffer;
 use kosmo_indicator::{AppId, AssetKey, GlyphKey, OutputDrawPlan, ReservedRect};

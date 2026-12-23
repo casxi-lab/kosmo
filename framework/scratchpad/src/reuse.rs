@@ -1,6 +1,6 @@
 //! Reusing the input or the result of a history entry in the current line.
 
-use std::fmt;
+use core::fmt;
 
 use kosmo_jobs::{JobId, TerminalState};
 use kosmo_math_kalyx::{NotReusable, read_back};
@@ -64,7 +64,7 @@ impl fmt::Display for NotReused {
     }
 }
 
-impl std::error::Error for NotReused {}
+impl core::error::Error for NotReused {}
 
 /// The value of `entry` read back into a line of its own.
 pub(crate) fn read_result(entry: &Entry) -> Result<Snapshot, NotReused> {

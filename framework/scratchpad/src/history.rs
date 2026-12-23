@@ -2,7 +2,7 @@
 //! preparing and accepting a submission and delivering a terminal state
 //! give.
 
-use std::fmt;
+use core::fmt;
 
 use kosmo_jobs::{JobId, Operation, StopReason, Terminal, TerminalState};
 use kosmo_math_kalyx::{NotConverted, read_output_line};
@@ -244,7 +244,7 @@ impl fmt::Display for NotPrepared {
     }
 }
 
-impl std::error::Error for NotPrepared {}
+impl core::error::Error for NotPrepared {}
 
 /// Why [`Scratchpad::accept`](crate::Scratchpad::accept) appended no entry.
 /// Nothing of the Scratchpad changed.
@@ -281,4 +281,4 @@ impl fmt::Display for NotAccepted {
     }
 }
 
-impl std::error::Error for NotAccepted {}
+impl core::error::Error for NotAccepted {}
