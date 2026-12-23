@@ -1365,3 +1365,50 @@ fn an_overflow_does_not_slow_animations_down() {
         harness.backend.shutdown().unwrap();
     }
 }
+
+/// A scratch case, not for merging: one discarded frame slows an animation
+/// down; does it become fast again when the session has a second window?
+#[test]
+fn scratch_a_throttled_animation_with_a_second_window() {
+    for windows in [1, 2] {
+        let mut harness = DisplayHarness::new(2, BTreeSet::new(), BTreeMap::new());
+        let surface = harness.surface;
+        if windows == 2 {
+            harness
+                .backend
+                .create_surface(SurfaceRequest {
+                    role: SurfaceRole::Main,
+                    size: PixelSize::new(WIDTH, HEIGHT).unwrap(),
+                    format: PixelFormat::Rgba8Premul,
+                })
+                .expect("second surface");
+        }
+        let mut shell = Shell::new(AnimatedApp::default(), NoopPort);
+        harness.run_until_quiet(&mut shell);
+        let spec = AnimationSpec::repeating(MonoTime::ZERO, 1_000 * FRAME_INTERVAL_NS);
+        let id = shell.frame_clock_mut().start(surface, spec).unwrap();
+        shell.app_mut().slots.push(id);
+        shell.schedule_frame_requests(&mut harness.backend).unwrap();
+        harness
+            .backend
+            .inject(PlatformEvent::PresentationFeedback {
+                surface,
+                commit_seq: 900,
+                outcome: PresentationOutcome::Discarded,
+            })
+            .unwrap();
+        let mut strides = Vec::new();
+        for vblank in 1..=64 {
+            let now = MonoTime::from_nanos(vblank * FRAME_INTERVAL_NS);
+            harness.backend.advance_to(now).unwrap();
+            harness.emit_vblank();
+            harness.run_until_quiet(&mut shell);
+            strides.push(shell.frame_clock().throttle_stride(surface));
+        }
+        println!(
+            "WINDOWS {windows}: {:?}, strides {strides:?}",
+            shell.frame_clock().metrics()
+        );
+        harness.backend.shutdown().unwrap();
+    }
+}
