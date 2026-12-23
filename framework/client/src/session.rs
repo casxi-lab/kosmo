@@ -212,7 +212,13 @@ pub enum ClientEvent {
         /// End-to-end latency correlation token (`0` when unattributed).
         trace: u64,
     },
-    /// Keyboard input queue overflowed; client should re-query pressed state on next `Enter`.
+    /// The server dropped ordinary events because the client had left too many
+    /// of them untaken. Until the next `KeyboardEnter` the client treats every
+    /// key as released and focus as left. The feedback of a commit or a
+    /// `Configure` may be among the dropped events, so it also draws its
+    /// surfaces whole again. The server then sends the current `Configure` to
+    /// each application view that lost one, and `KeyboardEnter` if focus is on
+    /// a view of the session.
     KeyboardOverflow,
     /// Server granted a frame credit on a `FrameCredit` object (`Surface` v2).
     FrameCredit {

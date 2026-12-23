@@ -16,17 +16,17 @@ use std::sync::{Arc, Mutex};
 
 use kosmo_proto::{
     Event, FormatSet, InterfaceId, InterfaceList, InterfaceOffer, MAX_FRAME_V2, ObjectId,
-    ObjectTable, ReplyStatus, Request, decode_request, encode_event,
+    ObjectTable, RawDamageRect, ReplyStatus, Request, decode_request, encode_event,
 };
 use kosmo_sdk::kosmo_backend_display::DisplayBackend;
 use kosmo_sdk::kosmo_backend_headless::HeadlessBackend;
 use kosmo_sdk::kosmo_client::{ChannelServerEnd, ChannelServerMemory, ChannelTransport};
 use kosmo_sdk::kosmo_platform::{
     PixelSize, Platform, PlatformCaps, PlatformEvent, PlatformTestHooks, PresentationOutcome,
-    ResourceId, SurfaceId, SurfacePort, SurfaceRequest, SurfaceRole,
+    ResourceId, SurfaceId, SurfacePort, SurfaceRequest, SurfaceRole, WaitEnd,
 };
 use kosmo_sdk::kosmo_text::{MATH_BYTES, MATH_FILE, MONO_BYTES, MONO_FILE, SANS_BYTES, SANS_FILE};
-use kosmo_sdk::kosmo_types::{Epoch, Fx, MonoTime, PixelFormat, Point, Rect, Size};
+use kosmo_sdk::kosmo_types::{DamageRect, Epoch, Fx, MonoTime, PixelFormat, Point, Rect, Size};
 use kosmo_sdk::kosmo_ui::{
     AnimationId, AnimationSpec, App, ColorToken, Command, Control, DEFAULT_FRAME_INTERVAL_NS,
     DrawContext, FrameMetrics, FrameTick, JobPort, Key, Kind, Message, Node, Out,
@@ -183,6 +183,11 @@ struct MockProtocolPeer {
     table: ObjectTable,
     clock: Arc<AtomicU64>,
     formats: FormatSet,
+    keyboard: Option<ObjectId>,
+    /// The application views, in the order the client created them.
+    views: Vec<ObjectId>,
+    /// The damage of each `Surface.Commit` v2, in order.
+    commit_damage: Vec<(ObjectId, Vec<RawDamageRect>)>,
     buffers: BTreeMap<ObjectId, (ChannelServerMemory, usize)>,
     frame_credits: BTreeMap<ObjectId, ObjectId>,
     surface_credits: BTreeMap<ObjectId, u32>,
@@ -205,6 +210,9 @@ impl MockProtocolPeer {
             table: ObjectTable::with_session(1).expect("initial table"),
             clock,
             formats: FormatSet::EMPTY.with(PixelFormat::Rgba8Premul),
+            keyboard: None,
+            views: Vec::new(),
+            commit_damage: Vec::new(),
             buffers: BTreeMap::new(),
             frame_credits: BTreeMap::new(),
             surface_credits: BTreeMap::new(),
@@ -288,9 +296,14 @@ impl MockProtocolPeer {
                     }
                 }
                 Request::SurfaceCommitV2 {
-                    seq, buffer, trace, ..
+                    seq,
+                    buffer,
+                    damage,
+                    trace,
                 } => {
                     self.commits += 1;
+                    self.commit_damage
+                        .push((decoded.object, damage.as_slice().to_vec()));
                     if let Some((mem, byte_len)) = self.buffers.get(&buffer) {
                         let mut scratch = vec![0_u8; *byte_len];
                         srv.read_memory(mem, &mut scratch).expect("read shm");
@@ -440,6 +453,7 @@ impl MockProtocolPeer {
                     self.table
                         .insert_client(new_id, InterfaceId::Keyboard, version)
                         .expect("insert kb");
+                    self.keyboard = Some(new_id);
                     Self::send_reply(
                         srv,
                         ObjectId::SESSION,
@@ -493,6 +507,7 @@ impl MockProtocolPeer {
                     self.table
                         .insert_client(new_id, InterfaceId::AppView, version)
                         .expect("insert view");
+                    self.views.push(new_id);
                     Self::send_reply(
                         srv,
                         ObjectId::SESSION,
@@ -601,6 +616,35 @@ impl DisplayHarness {
         let mut peer = self.peer.lock().unwrap();
         peer.step(&mut self.srv);
         peer.emit_vblank(&mut self.srv)
+    }
+
+    /// Tells the client that its event queue has overflowed.
+    fn overflow(&mut self) {
+        let keyboard = self.peer.lock().unwrap().keyboard.expect("keyboard");
+        MockProtocolPeer::post_event(&mut self.srv, keyboard, &Event::KeyboardOverflow);
+    }
+
+    /// Runs rounds until one takes no event and draws nothing, and returns the
+    /// region of each frame.
+    fn run_until_quiet(
+        &mut self,
+        shell: &mut Shell<AnimatedApp>,
+    ) -> Vec<(SurfaceId, Vec<DamageRect>)> {
+        let mut drawn = Vec::new();
+        for _ in 0..16 {
+            let end = shell
+                .step_frame_round(&mut self.backend, Some(MonoTime::ZERO), |app, ticks| {
+                    app.apply_ticks(ticks);
+                })
+                .expect("round");
+            if end.wait != WaitEnd::Events && end.output.frames.is_empty() {
+                return drawn;
+            }
+            for (surface, _, damage) in &end.output.frames {
+                drawn.push((*surface, damage.rects().to_vec()));
+            }
+        }
+        panic!("the rounds do not end: {drawn:?}");
     }
 }
 
@@ -1255,4 +1299,70 @@ fn discarded_non_animated_commit_re_dirties_and_redraws_next_round() {
     assert_eq!(harness.peer.lock().unwrap().commits, 2);
     assert_eq!(harness.backend.pending_feedback_count(), 0);
     harness.backend.shutdown().unwrap();
+}
+
+/// The server gives a surface another size and then the first one again, while
+/// the client takes no event. It drops both, so what the client sees after the
+/// overflow is only the size that it knows, although the server has thrown the
+/// surface's picture away.
+#[test]
+fn an_overflow_has_every_surface_drawn_whole_once_after_a_size_and_back() {
+    let mut harness = DisplayHarness::new(2, BTreeSet::new(), BTreeMap::new());
+    let first = harness.surface;
+    let second = harness
+        .backend
+        .create_surface(SurfaceRequest {
+            role: SurfaceRole::Main,
+            size: PixelSize::new(WIDTH, HEIGHT).unwrap(),
+            format: PixelFormat::Rgba8Premul,
+        })
+        .expect("second surface");
+    let mut shell = Shell::new(AnimatedApp::default(), NoopPort);
+    assert_eq!(harness.run_until_quiet(&mut shell).len(), 2);
+    harness.peer.lock().unwrap().commit_damage.clear();
+
+    harness.overflow();
+    let view = harness.peer.lock().unwrap().views[0];
+    MockProtocolPeer::post_event(
+        &mut harness.srv,
+        view,
+        &Event::AppViewConfigure {
+            width: WIDTH,
+            height: HEIGHT,
+        },
+    );
+    let whole = DamageRect::new(0, 0, WIDTH, HEIGHT).unwrap();
+    assert_eq!(
+        harness.run_until_quiet(&mut shell),
+        [(first, vec![whole]), (second, vec![whole])]
+    );
+    {
+        let peer = harness.peer.lock().unwrap();
+        let [(one, one_damage), (other, other_damage)] = &peer.commit_damage[..] else {
+            panic!("one commit for each surface: {:?}", peer.commit_damage);
+        };
+        assert_ne!(one, other);
+        assert_eq!(one_damage[..], [RawDamageRect::from(whole)]);
+        assert_eq!(other_damage[..], [RawDamageRect::from(whole)]);
+    }
+    harness.backend.shutdown().unwrap();
+}
+
+/// An overflow says nothing about how fast frames can be drawn, so it slows no
+/// animation down. A session of version 1 gets no presentation feedback, so
+/// there nothing would make it fast again.
+#[test]
+fn an_overflow_does_not_slow_animations_down() {
+    for version in [1, 2] {
+        let mut harness = DisplayHarness::new(version, BTreeSet::new(), BTreeMap::new());
+        let mut shell = Shell::new(AnimatedApp::default(), NoopPort);
+        assert_eq!(harness.run_until_quiet(&mut shell).len(), 1);
+        for _ in 0..2 {
+            harness.overflow();
+            assert_eq!(harness.run_until_quiet(&mut shell).len(), 1);
+        }
+        assert_eq!(shell.frame_clock().throttle_stride(harness.surface), 1);
+        assert_eq!(shell.frame_clock().metrics().discarded_frames, 0);
+        harness.backend.shutdown().unwrap();
+    }
 }

@@ -20,6 +20,7 @@
 //! - [`EventSource::wait`] drains and translates wire `Configure`,
 //!   `Buffer.Released`, `Keyboard.Enter`, `Keyboard.Leave`, and `Keyboard.Key`
 //!   events (carrying the active epoch and focus generation as [`Stamp`]),
+//!   turns `Keyboard.Overflow` into a `FocusOut` and a redraw of every surface,
 //!   enforces `MAX_EVENTS_PER_WAIT`, automatically reconnects via
 //!   [`DisplayBackend::reconnect`] on `Session.Lost` or transport closure when
 //!   a reconnect factory is configured (emitting [`PlatformEvent::SurfaceLost`]
@@ -65,6 +66,9 @@ use kosmo_types::{BufferDesc, DamageRect, Epoch, MAX_BUFFER_BYTES, MonoTime, Pix
 const PROTOCOL_SESSION_VERSION: u32 = 2;
 const MAX_LOCAL_FRAME_CREDITS: u32 = 2;
 const FALLBACK_FRAME_INTERVAL_NS: u64 = 16_666_667;
+/// The commit number of a `Discarded` that is about no one commit. A
+/// [`ClientSession`] numbers its commits from 1.
+const NO_COMMIT: u64 = 0;
 
 const CANONICAL_FORMATS: [PixelFormat; 4] = [
     PixelFormat::Rgba8Premul,
@@ -176,6 +180,10 @@ pub struct DisplayBackend<T: ClientTransport> {
     clipboard: Option<ObjectId>,
     shell_manager: Option<ObjectId>,
     focused_surface: Option<SurfaceId>,
+    /// The surface and stamp of the latest `Keyboard.Enter` that no
+    /// `Keyboard.Leave` has followed on the wire. `focused_surface` is what
+    /// `wait` has told the caller, so it lags behind by the queued events.
+    entered: Option<(SurfaceId, Stamp)>,
     last_input_trace: u64,
     clipboard_offer: Option<(u64, Vec<String>)>,
     surfaces: BTreeMap<SurfaceId, DisplaySurface>,
@@ -347,6 +355,7 @@ impl<T: ClientTransport> DisplayBackend<T> {
             clipboard: None,
             shell_manager,
             focused_surface: None,
+            entered: None,
             last_input_trace: 0,
             clipboard_offer: None,
             surfaces: BTreeMap::new(),
@@ -596,6 +605,7 @@ impl<T: ClientTransport> DisplayBackend<T> {
         self.clipboard = None;
         self.shell_manager = new_shell_manager;
         self.focused_surface = None;
+        self.entered = None;
         self.last_input_trace = 0;
         self.clipboard_offer = None;
         self.surfaces.clear();
@@ -823,10 +833,12 @@ impl<T: ClientTransport> DisplayBackend<T> {
                     focus_gen,
                 } => {
                     if let Some(&sid) = self.surface_by_obj.get(&surface) {
+                        let stamp = Stamp::new(epoch, focus_gen);
+                        self.entered = Some((sid, stamp));
                         self.queue.push_back(Queued {
                             event: PlatformEvent::FocusIn {
                                 surface: sid,
-                                stamp: Stamp::new(epoch, focus_gen),
+                                stamp,
                             },
                             origin: Origin::Server(sid),
                         });
@@ -839,10 +851,14 @@ impl<T: ClientTransport> DisplayBackend<T> {
                 } => {
                     self.clipboard_offer = None;
                     if let Some(&sid) = self.surface_by_obj.get(&surface) {
+                        let stamp = Stamp::new(epoch, focus_gen);
+                        if self.entered == Some((sid, stamp)) {
+                            self.entered = None;
+                        }
                         self.queue.push_back(Queued {
                             event: PlatformEvent::FocusOut {
                                 surface: sid,
-                                stamp: Stamp::new(epoch, focus_gen),
+                                stamp,
                             },
                             origin: Origin::Server(sid),
                         });
@@ -1088,7 +1104,7 @@ impl<T: ClientTransport> DisplayBackend<T> {
                     self.session_lost_received = true;
                     self.peer_closed = true;
                 }
-                ClientEvent::KeyboardOverflow => {}
+                ClientEvent::KeyboardOverflow => self.assume_after_overflow(),
                 _ => {}
             }
         }
@@ -1200,6 +1216,37 @@ impl<T: ClientTransport> DisplayBackend<T> {
                 self.focused_surface = None;
                 self.clipboard_offer = None;
             }
+            if self.entered.is_some_and(|(entered, _)| entered == s) {
+                self.entered = None;
+            }
+        }
+    }
+
+    /// Queues what the client has to assume after `Keyboard.Overflow`: focus
+    /// has left, and no surface is known to show its latest frame. The held
+    /// keys need no event of their own, because the caller releases them when
+    /// focus leaves.
+    fn assume_after_overflow(&mut self) {
+        self.clipboard_offer = None;
+        if let Some((surface, stamp)) = self.entered.take() {
+            self.queue.push_back(Queued {
+                event: PlatformEvent::FocusOut { surface, stamp },
+                origin: Origin::Server(surface),
+            });
+        }
+        for (&surface, entry) in &self.surfaces {
+            // The queue already tells the caller that this one is closed.
+            if entry.close_queued {
+                continue;
+            }
+            self.queue.push_back(Queued {
+                event: PlatformEvent::PresentationFeedback {
+                    surface,
+                    commit_seq: NO_COMMIT,
+                    outcome: PresentationOutcome::Discarded,
+                },
+                origin: Origin::Server(surface),
+            });
         }
     }
 
@@ -1450,6 +1497,7 @@ impl<T: ClientTransport> Platform for DisplayBackend<T> {
         self.known_outputs.clear();
         self.staged_output_updates.clear();
         self.focused_surface = None;
+        self.entered = None;
         self.last_input_trace = 0;
         self.clipboard_offer = None;
         self.surfaces.clear();
@@ -5416,5 +5464,428 @@ mod tests {
         );
 
         backend.shutdown().expect("shutdown");
+    }
+
+    /// What `Keyboard.Overflow` makes of the focus, the clipboard offer and
+    /// the surfaces. Each case compares every event of the backend, so that no
+    /// made-up key event goes unseen.
+    mod overflow {
+        use std::sync::Mutex;
+
+        use kosmo_client::ChannelServerEnd;
+        use kosmo_proto::{ClipboardTypeList, ClipboardTypeTag, InterfaceOffer, MAX_FRAME_V2};
+        use kosmo_types::{FocusGen, HidUsage, KeyAction, KeyEvent, KeyMeaning, ModSet};
+
+        use super::*;
+
+        /// The objects that the client has made, in the order it made them.
+        #[derive(Default)]
+        struct Objects {
+            keyboard: Option<ObjectId>,
+            clipboard: Option<ObjectId>,
+            surfaces: Vec<ObjectId>,
+            popups: Vec<ObjectId>,
+        }
+
+        /// A backend, and the server end that accepts each of its calls and
+        /// sends only what a case posts.
+        struct Peer {
+            backend: DisplayBackend<ChannelTransport>,
+            server: ChannelServerEnd,
+            objects: Arc<Mutex<Objects>>,
+        }
+
+        fn stamp(generation: u64) -> Stamp {
+            Stamp::new(Epoch::new(1), FocusGen::new(generation))
+        }
+
+        fn key_down() -> KeyEvent {
+            KeyEvent {
+                usage: HidUsage::new(0x07, 0x04),
+                meaning: KeyMeaning::Char('a'),
+                mods: ModSet::EMPTY,
+                action: KeyAction::Press,
+                time: MonoTime::ZERO,
+                synthetic: false,
+            }
+        }
+
+        fn focus_in(surface: SurfaceId, generation: u64) -> PlatformEvent {
+            let stamp = stamp(generation);
+            PlatformEvent::FocusIn { surface, stamp }
+        }
+
+        fn focus_out(surface: SurfaceId, generation: u64) -> PlatformEvent {
+            let stamp = stamp(generation);
+            PlatformEvent::FocusOut { surface, stamp }
+        }
+
+        /// The event that has the shell draw `surface` whole.
+        fn redraw(surface: SurfaceId) -> PlatformEvent {
+            PlatformEvent::PresentationFeedback {
+                surface,
+                commit_seq: 0,
+                outcome: PresentationOutcome::Discarded,
+            }
+        }
+
+        impl Peer {
+            fn new() -> Self {
+                let objects = Arc::new(Mutex::new(Objects::default()));
+                let made = Arc::clone(&objects);
+                let clock = Arc::new(AtomicU64::new(0));
+                let (mut transport, server) = ChannelTransport::new_pair(|| MonoTime::ZERO);
+                let mut table = ObjectTable::with_session(2).expect("v2 table");
+                transport.set_step_hook(move |srv| {
+                    let mut frame = [0_u8; MAX_FRAME_V2];
+                    while let Some(len) = srv.take_queued(&mut frame) {
+                        let queued = decode_request(&frame[..len], &table).expect("queued");
+                        if matches!(
+                            queued.request,
+                            Request::BufferDestroy
+                                | Request::SurfaceDestroy
+                                | Request::AppViewDestroy
+                                | Request::PopupDestroy
+                                | Request::ClipboardDestroy
+                                | Request::KeyboardDestroy
+                                | Request::SeatDestroy
+                        ) {
+                            let _ = table.remove(queued.object);
+                        }
+                    }
+                    while let Some((len, memory)) = srv.take_call(&mut frame) {
+                        if let Some(memory) = memory {
+                            srv.drop_memory(memory);
+                        }
+                        let call = decode_request(&frame[..len], &table).expect("call");
+                        let mut answer = Event::Reply {
+                            status: ReplyStatus::Ok,
+                            detail: 0,
+                        };
+                        let mut made = made.lock().expect("objects");
+                        let object = match call.request {
+                            Request::Hello { .. } => {
+                                let mut interfaces = InterfaceList::new();
+                                for (interface, version) in
+                                    [(InterfaceId::Seat, 2), (InterfaceId::Clipboard, 1)]
+                                {
+                                    let offer = InterfaceOffer { interface, version };
+                                    interfaces.push(offer).expect("offer");
+                                }
+                                answer = Event::Welcome {
+                                    epoch: Epoch::new(1),
+                                    formats: FormatSet::EMPTY.with(PixelFormat::Rgba8Premul),
+                                    output_width: 64,
+                                    output_height: 48,
+                                    session_version: 2,
+                                    interfaces,
+                                };
+                                None
+                            }
+                            Request::Bind {
+                                interface,
+                                version,
+                                new_id,
+                                ..
+                            } => {
+                                let interface = InterfaceId::from_raw(interface).expect("global");
+                                if interface == InterfaceId::Clipboard {
+                                    made.clipboard = Some(new_id);
+                                }
+                                Some((new_id, interface, version))
+                            }
+                            Request::SeatGetKeyboard {
+                                new_id, version, ..
+                            } => {
+                                made.keyboard = Some(new_id);
+                                Some((new_id, InterfaceId::Keyboard, version))
+                            }
+                            Request::CreateBuffer {
+                                new_id, version, ..
+                            } => Some((new_id, InterfaceId::Buffer, version)),
+                            Request::CreateSurface {
+                                new_id, version, ..
+                            } => {
+                                made.surfaces.push(new_id);
+                                Some((new_id, InterfaceId::Surface, version))
+                            }
+                            Request::CreateAppView {
+                                new_id, version, ..
+                            } => Some((new_id, InterfaceId::AppView, version)),
+                            Request::CreatePopup {
+                                new_id, version, ..
+                            } => {
+                                made.popups.push(new_id);
+                                Some((new_id, InterfaceId::Popup, version))
+                            }
+                            other => panic!("unexpected call: {other:?}"),
+                        };
+                        if let Some((id, interface, version)) = object {
+                            table.insert_client(id, interface, version).expect("object");
+                        }
+                        let len =
+                            encode_event(ObjectId::SESSION, &answer, &mut frame).expect("answer");
+                        srv.reply(&frame[..len]).expect("reply");
+                    }
+                });
+                let backend = DisplayBackend::from_transport_with_virtual_clock(
+                    transport,
+                    clock,
+                    BTreeMap::new(),
+                )
+                .expect("connect");
+                Self {
+                    backend,
+                    server,
+                    objects,
+                }
+            }
+
+            /// Creates a surface and returns it with its object.
+            fn surface(&mut self, role: SurfaceRole) -> (SurfaceId, ObjectId) {
+                let surface = self
+                    .backend
+                    .create_surface(SurfaceRequest {
+                        role,
+                        size: PixelSize::new(64, 48).expect("size"),
+                        format: PixelFormat::Rgba8Premul,
+                    })
+                    .expect("surface");
+                let objects = self.objects.lock().expect("objects");
+                (surface, *objects.surfaces.last().expect("made"))
+            }
+
+            fn post(&mut self, object: ObjectId, event: &Event) {
+                let mut frame = [0_u8; MAX_FRAME_V2];
+                let len = encode_event(object, event, &mut frame).expect("event");
+                self.server.post(&frame[..len]).expect("post");
+            }
+
+            fn keyboard(&mut self, event: &Event) {
+                let keyboard = self.objects.lock().expect("objects").keyboard;
+                self.post(keyboard.expect("keyboard"), event);
+            }
+
+            fn enter(&mut self, surface: ObjectId, generation: u64) {
+                self.keyboard(&Event::KeyboardEnter {
+                    surface,
+                    epoch: Epoch::new(1),
+                    focus_gen: FocusGen::new(generation),
+                });
+            }
+
+            fn leave(&mut self, surface: ObjectId, generation: u64) {
+                self.keyboard(&Event::KeyboardLeave {
+                    surface,
+                    epoch: Epoch::new(1),
+                    focus_gen: FocusGen::new(generation),
+                });
+            }
+
+            fn press(&mut self, surface: ObjectId, generation: u64) {
+                self.keyboard(&Event::KeyboardKeyV2 {
+                    surface,
+                    epoch: Epoch::new(1),
+                    focus_gen: FocusGen::new(generation),
+                    event: key_down(),
+                    trace: 1,
+                });
+            }
+
+            fn overflow(&mut self) {
+                self.keyboard(&Event::KeyboardOverflow);
+            }
+
+            /// Offers `text/plain`.
+            fn offer(&mut self) {
+                let clipboard = self.objects.lock().expect("objects").clipboard;
+                let mut types = ClipboardTypeList::new();
+                types
+                    .push(ClipboardTypeTag::from_str_checked("text/plain").expect("type"))
+                    .expect("types");
+                self.post(
+                    clipboard.expect("clipboard"),
+                    &Event::ClipboardOfferAvailable { version: 1, types },
+                );
+            }
+
+            /// Every event that the backend has, until a wait gives none.
+            fn events(&mut self) -> Vec<PlatformEvent> {
+                let mut events = Vec::new();
+                while self
+                    .backend
+                    .wait(Some(MonoTime::ZERO), &mut events)
+                    .expect("wait")
+                    == WaitEnd::Events
+                {}
+                events
+            }
+        }
+
+        #[test]
+        fn a_focused_surface_loses_the_focus_once_and_gets_it_back_with_the_next_enter() {
+            let mut peer = Peer::new();
+            let (main, object) = peer.surface(SurfaceRole::Main);
+            peer.enter(object, 1);
+            peer.offer();
+            peer.press(object, 1);
+            let pressed = PlatformEvent::Key {
+                surface: main,
+                stamp: stamp(1),
+                event: key_down(),
+            };
+            assert_eq!(peer.events(), [focus_in(main, 1), pressed]);
+            assert_eq!(peer.backend.clipboard_offer_types(), ["text/plain"]);
+
+            peer.overflow();
+            assert_eq!(peer.events(), [focus_out(main, 1), redraw(main)]);
+            assert!(peer.backend.clipboard_offer_types().is_empty());
+
+            // The server sends the current focus again, with the same stamp.
+            // Until it sends its offer too, the one from before is not back.
+            peer.enter(object, 1);
+            assert_eq!(peer.events(), [focus_in(main, 1)]);
+            assert!(peer.backend.clipboard_offer_types().is_empty());
+            peer.offer();
+            assert!(peer.events().is_empty());
+            assert_eq!(peer.backend.clipboard_offer_types(), ["text/plain"]);
+        }
+
+        #[test]
+        fn a_focus_that_does_not_come_back_leaves_no_focus_and_no_offer() {
+            let mut peer = Peer::new();
+            let (main, object) = peer.surface(SurfaceRole::Main);
+            peer.enter(object, 1);
+            peer.offer();
+            peer.press(object, 1);
+            assert_eq!(peer.events().len(), 2);
+            assert!(peer.backend.clipboard_offer.is_some());
+
+            peer.overflow();
+            assert_eq!(peer.events(), [focus_out(main, 1), redraw(main)]);
+            assert!(peer.events().is_empty());
+            // Without focus the types are empty anyway, so look at the field.
+            assert_eq!(peer.backend.clipboard_offer, None);
+            assert!(peer.backend.clipboard_offer_types().is_empty());
+            assert_eq!(
+                peer.backend.get_clipboard(main, "text/plain"),
+                Err(PlatformError::InvalidArgument)
+            );
+        }
+
+        #[test]
+        fn a_client_that_never_had_the_focus_loses_none() {
+            let mut peer = Peer::new();
+            let (main, _) = peer.surface(SurfaceRole::Main);
+            peer.offer();
+            assert!(peer.events().is_empty());
+            assert!(peer.backend.clipboard_offer.is_some());
+
+            peer.overflow();
+            assert_eq!(peer.events(), [redraw(main)]);
+            assert_eq!(peer.backend.clipboard_offer, None);
+        }
+
+        #[test]
+        fn a_focus_that_left_before_the_overflow_does_not_leave_again() {
+            let mut peer = Peer::new();
+            let (main, object) = peer.surface(SurfaceRole::Main);
+            peer.enter(object, 1);
+            assert_eq!(peer.events(), [focus_in(main, 1)]);
+
+            peer.leave(object, 1);
+            peer.overflow();
+            assert_eq!(peer.events(), [focus_out(main, 1), redraw(main)]);
+
+            // A leave with another stamp than the latest enter does not end
+            // that focus, as the framework reads it too.
+            peer.enter(object, 3);
+            peer.leave(object, 2);
+            peer.overflow();
+            assert_eq!(
+                peer.events(),
+                [
+                    focus_in(main, 3),
+                    focus_out(main, 2),
+                    focus_out(main, 3),
+                    redraw(main)
+                ]
+            );
+        }
+
+        #[test]
+        fn a_focus_that_moved_without_a_leave_leaves_where_it_moved_to() {
+            // The server sends no leave for a popup that it closes.
+            let mut peer = Peer::new();
+            let (first, first_object) = peer.surface(SurfaceRole::Main);
+            let (second, second_object) = peer.surface(SurfaceRole::Main);
+            peer.enter(first_object, 1);
+            peer.enter(second_object, 2);
+            peer.overflow();
+            assert_eq!(
+                peer.events(),
+                [
+                    focus_in(first, 1),
+                    focus_in(second, 2),
+                    focus_out(second, 2),
+                    redraw(first),
+                    redraw(second)
+                ]
+            );
+        }
+
+        #[test]
+        fn a_destroyed_surface_loses_no_focus() {
+            let mut peer = Peer::new();
+            let (main, object) = peer.surface(SurfaceRole::Main);
+            let (second, second_object) = peer.surface(SurfaceRole::Main);
+            peer.enter(object, 1);
+            assert_eq!(peer.events(), [focus_in(main, 1)]);
+            peer.backend.destroy_surface(main).expect("destroy");
+            peer.overflow();
+            assert_eq!(peer.events(), [redraw(second)]);
+
+            // The same when the overflow has arrived and is not taken yet.
+            let (third, _) = peer.surface(SurfaceRole::Main);
+            peer.enter(second_object, 2);
+            assert_eq!(peer.events(), [focus_in(second, 2)]);
+            peer.overflow();
+            peer.backend.destroy_surface(second).expect("destroy");
+            assert_eq!(peer.events(), [redraw(third)]);
+        }
+
+        #[test]
+        fn a_focus_that_arrives_with_the_overflow_enters_and_then_leaves() {
+            let mut peer = Peer::new();
+            let (main, object) = peer.surface(SurfaceRole::Main);
+            peer.enter(object, 1);
+            peer.overflow();
+            assert_eq!(
+                peer.events(),
+                [focus_in(main, 1), focus_out(main, 1), redraw(main)]
+            );
+        }
+
+        #[test]
+        fn every_live_surface_is_drawn_again_and_a_closed_one_is_not() {
+            let mut peer = Peer::new();
+            let (main, _) = peer.surface(SurfaceRole::Main);
+            let (closed, _) = peer.surface(SurfaceRole::Popup {
+                parent: main,
+                anchor: DamageRect::new(0, 0, 8, 8).expect("anchor"),
+            });
+            let (second, _) = peer.surface(SurfaceRole::Main);
+            let popup = peer.objects.lock().expect("objects").popups[0];
+            peer.post(popup, &Event::PopupDismissed);
+            peer.overflow();
+            assert_eq!(
+                peer.events(),
+                [
+                    PlatformEvent::SurfaceClosed { surface: closed },
+                    redraw(main),
+                    redraw(second)
+                ]
+            );
+        }
     }
 }

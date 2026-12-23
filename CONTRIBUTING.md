@@ -686,13 +686,15 @@ way on a surface of 160 by 24 pixels, and the drawings, named
 current error and a stale value, on a surface of 440 by 24 pixels. Those of
 `kosmo-compositor` hold the pixel goldens of eight software compositing scenes,
 named `compose-<case>`, and five scan-out format conversions, named
-`format-<format>` and `convert-<case>`, on a surface of 64 by 48 pixels. Those
-of `kosmo-server` hold six `320x96` `Rgba8Premul` trusted-presentation and
-test-capture pixel goldens (`tp-*`). A layout
-tree is UTF-8 text as `LayoutTree::text` writes it: the line
-`layout-tree 1`, the format and its version, and then one line for each box
-in preorder, with its index, its parent's index, the kind and key of its
-control, the smallest and largest size of its constraint, its position, its
+`format-<format>` and `convert-<case>`, on a surface of 64 by 48 pixels, and of
+eight outputs, named `output-matrix-<size>-<rotation>-<scale>`, each drawn at
+the logical size of its name, rotated and scaled. Those of `kosmo-server` hold
+nine `320x96` `Rgba8Premul` pixel goldens: six of the trusted presentation and
+of test captures (`tp-*`) and three of translucent popups, dialogs and overlays
+(`server-alpha-*`). A layout tree is UTF-8 text as `LayoutTree::text` writes
+it: the line `layout-tree 1`, the format and its version, and then one line for
+each box in preorder, with its index, its parent's index, the kind and key of
+its control, the smallest and largest size of its constraint, its position, its
 size, its baseline, its scroll offset, the axes along which it overflows and
 whether it draws, every number an integer, a count, a key or a value in 1/64
 pixel.
@@ -1665,7 +1667,7 @@ build turns them on. kosmo uses no coverage tools, neither
 
   The directions of the layout step reject a dependency of a pure-core
   crate on `kosmo-testkit` and of `display/` on `framework/`. So far the
-  92 probes are these, each named after its crate and entry:
+  93 probes are these, each named after its crate and entry:
 
   | Probe | Entry |
   | --- | --- |
@@ -1673,6 +1675,7 @@ build turns them on. kosmo uses no coverage tools, neither
   | `kosmo-ui::deliver` | `ResultSlot::deliver`, the delivery of a result into a result slot |
   | `kosmo-ui::finish_with` | `Round::finish_with`, the second step of a round with its layout pass |
   | `kosmo-ui::grid` | `layout::lay_grid` (via `Round::finish_with`), laying out grid containers |
+  | `kosmo-ui::measured_leaf` | `Leaf::measure` (via `Round::finish_with` or `layout`), measuring the content of a measured leaf |
   | `kosmo-ui::frame_clock` | `FrameClock::on_frame_hint`, advancing active animations on a platform frame hint |
   | `kosmo-ui::request_frame` | `Shell::schedule_frame_requests` (via internal `schedule_frame_requests_at`), requesting the next platform frame for active animations |
   | `kosmo-ui::timer_fire` | `Runtime::round` firing a due `TimerTable` entry into `Control::timer` |

@@ -86,9 +86,10 @@ struct ControlEntry {
 }
 
 /// The identifier of the accessibility node of the control `id`: its
-/// identity as one `u64`. Nodes and controls correspond one to one, a
-/// control keeps its node's identifier while it keeps its identity, and
-/// the identifier of a removed control is never used again.
+/// identity as one `u64`. Each control has one such node, besides the node
+/// of the text run that a text input can give. A control keeps its node's
+/// identifier while it keeps its identity, and the identifier of a removed
+/// control is never used again.
 pub(crate) fn node_id(id: WidgetId) -> NodeId {
     NodeId(id.to_bits())
 }
@@ -125,7 +126,8 @@ pub(crate) struct Pushed {
 ///
 /// A control's node starts from its layout node: a text leaf is a
 /// `Role::Label` named by its text, a scroll container a `Role::ScrollView`,
-/// and any other node a `Role::GenericContainer` without a name. The
+/// and any other node a `Role::GenericContainer` without a name; a new kind
+/// of layout node does not compile before its role is chosen here. The
 /// control's entry may change it; then its children are those of the
 /// control in the tree, in order, and the transform, the actions and child
 /// actions, the tree identifier and every property that the layout of a
@@ -143,7 +145,16 @@ pub(crate) fn controls<A: App>(tree: &Tree<A>) -> Controls {
                 (node, None)
             }
             LayoutNode::Scroll(scroll) => (Node::new(Role::ScrollView), Some(scroll.axis())),
-            _ => (Node::new(Role::GenericContainer), None),
+            LayoutNode::Empty
+            | LayoutNode::Fixed(_)
+            | LayoutNode::Measured { .. }
+            | LayoutNode::Row(_)
+            | LayoutNode::Column(_)
+            | LayoutNode::Grid(_)
+            | LayoutNode::Flex(_)
+            | LayoutNode::FixedHeight(_)
+            | LayoutNode::Band(_)
+            | LayoutNode::Frame(_) => (Node::new(Role::GenericContainer), None),
         };
         entry.control.accessibility(&entry.state, &mut node);
         let text_run = if node.role() == Role::TextInput {

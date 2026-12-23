@@ -1,10 +1,11 @@
 //! Random trees under random constraints from fixed seeds. Each group lays
-//! out a random tree of rows, columns, scroll containers, text leaves and
-//! fixed-size leaves under a random root constraint, twice, with one font
-//! set for all groups. One group in `OUT_OF_RANGE_EVERY` has one input out
-//! of its range: a side of the root constraint or of a fixed-size leaf one
-//! unit beyond `MAX_LAYOUT_INPUT`, a root constraint whose smallest size
-//! exceeds its largest, or a scroll request one unit beyond its range.
+//! out a random tree of rows, columns, scroll containers, text leaves,
+//! measured leaves and fixed-size leaves under a random root constraint,
+//! twice, with one font set for all groups. One group in
+//! `OUT_OF_RANGE_EVERY` has one input out of its range: a side of the root
+//! constraint or of a fixed-size leaf one unit beyond `MAX_LAYOUT_INPUT`, a
+//! root constraint whose smallest size exceeds its largest, or a scroll
+//! request one unit beyond its range.
 //!
 //! Nothing panics. A group out of range gives
 //! `LayoutError::InputOutOfRange` and no tree. In every other group, every
@@ -15,21 +16,25 @@
 //! where its natural size exceeds its largest size; the child of a scroll
 //! container lies within the content's range along the axis and within
 //! the viewport across it, and the offset is the request brought into 0 to
-//! the content's length less the viewport's; and the two layouts write the
-//! same text. A failure names the seed and the group.
+//! the content's length less the viewport's; a measured leaf keeps the lines
+//! that its content gives at the largest width of its constraint, and one
+//! larger than `MAX_LAYOUT_INPUT` is cut to its constraint and marks
+//! overflow, where a fixed-size leaf is refused; and the two layouts write
+//! the same text. A failure names the seed and the group.
 //!
 //! Each group in range is also changed twice at random, one change after
 //! the other: a control's value, the children of a control, the scroll
 //! request in a control's presentation state, or the root constraint.
 //! After each change the tree laid out against the layout before equals
-//! the tree laid out whole, byte for byte.
+//! the tree laid out whole, byte for byte. That holds for the lines of the
+//! measured leaves too, which take over what they can of the lines before.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use kosmo_text::FontSet;
 use kosmo_types::{Fx, Size};
 
-use super::{Layouts, Part, Spec, build, fonts, rebuild};
+use super::{Layouts, Part, Slips, Spec, build, changed_slip, fonts, random_slip, rebuild};
 use crate::hit::LayoutError;
 use crate::layout::{
     Align, Axis, Column, Constraint, Font, LayoutTree, MAX_LAYOUT_INPUT, Overflow, Row, RowAlign,
@@ -160,8 +165,8 @@ fn fragment(rng: &mut SplitMix64, font: Font) -> String {
 }
 
 /// A random node: a row 20%, a column 20%, a scroll container 10%, a text
-/// leaf 25% while the tree has fewer than `MAX_TEXTS`, and otherwise a
-/// fixed-size leaf.
+/// leaf 25% while the tree has fewer than `MAX_TEXTS`, a measured leaf 10%,
+/// and otherwise a fixed-size leaf.
 fn part(rng: &mut SplitMix64, texts: &mut usize) -> Part {
     match rng.below(100) {
         0..20 => {
@@ -190,6 +195,7 @@ fn part(rng: &mut SplitMix64, texts: &mut usize) -> Part {
             let size = [FontSize::Small, FontSize::Body, FontSize::Large][rng.below(3)];
             Part::Text(fragment(rng, font), font, size, ColorToken::Text)
         }
+        75..85 => Part::Measured(random_slip(rng)),
         _ => Part::Fixed(Size::new(side(rng), side(rng)).unwrap()),
     }
 }
@@ -215,6 +221,7 @@ fn tree(rng: &mut SplitMix64) -> Vec<Draft> {
                         Part::Scroll(..) => draft.children.is_empty(),
                         Part::Text(..)
                         | Part::Fixed(_)
+                        | Part::Measured(_)
                         | Part::Grid(_)
                         | Part::Flex { .. }
                         | Part::FixedHeight(_) => false,
@@ -383,8 +390,9 @@ fn expected_overflow(natural: (i64, i64), constraint: Constraint) -> Overflow {
 
 /// Checks that each box is within its constraint, that each child lies
 /// in its parent's content, that overflow is marked exactly where a
-/// natural size exceeds the largest size, and that each scroll offset is
-/// the request brought into its range. `parts` are the nodes of the boxes.
+/// natural size exceeds the largest size, that each measured leaf keeps the
+/// lines of its content, and that each scroll offset is the request brought
+/// into its range. `parts` are the nodes of the boxes.
 fn check(tree: &LayoutTree, parts: &[&Part]) -> Result<(), String> {
     let boxes = tree.boxes();
     if boxes.len() != parts.len() {
@@ -431,6 +439,12 @@ fn check(tree: &LayoutTree, parts: &[&Part]) -> Result<(), String> {
                 }
                 None => Err("no paragraph".to_string()),
             },
+            Part::Measured(slip) => slip.natural(laid, &TOKENS).and_then(|natural| {
+                let natural = lengths(natural, Axis::X);
+                (laid.overflow == expected_overflow(natural, constraint))
+                    .then_some(())
+                    .ok_or_else(|| "wrong overflow".to_string())
+            }),
             Part::Grid(_) | Part::Flex { .. } | Part::FixedHeight(_) => {
                 Err("unexpected container in legacy random suite".to_string())
             }
@@ -619,6 +633,7 @@ fn change(
                     Part::Text(fragment(rng, *font), *font, *size, *color)
                 }
                 (Part::Scroll(axis, _), 0) => Part::Scroll(*axis, request(rng)),
+                (Part::Measured(slip), 0) => Part::Measured(changed_slip(rng, slip)),
                 _ => part(rng, &mut texts),
             };
             Change::Value
@@ -663,10 +678,15 @@ fn change(
     }
 }
 
-/// Runs the changes of group `number`, a group in range, and says what
-/// they changed. Each change is laid out against the layout before and
-/// laid out whole, and the two must give the same tree, or the same error.
-fn changed_group(number: u64, fonts: &mut FontSet) -> Result<Vec<Change>, String> {
+/// Runs the changes of group `number`, a group in range, says what they
+/// changed, and counts in `slips` what became of the measured leaves. Each
+/// change is laid out against the layout before and laid out whole, and the
+/// two must give the same tree, or the same error.
+fn changed_group(
+    number: u64,
+    fonts: &mut FontSet,
+    slips: &mut Slips,
+) -> Result<Vec<Change>, String> {
     let mut rng = SplitMix64::new(SEED + number);
     let mut drafts = tree(&mut rng);
     let mut constraint = root(&mut rng);
@@ -695,6 +715,7 @@ fn changed_group(number: u64, fonts: &mut FontSet) -> Result<Vec<Change>, String
                         "{change:?}: the layout against the one before differs from the whole layout"
                     ));
                 }
+                slips.count(&kept, &again);
                 kept = again;
             }
             // A change may make a sum of lengths too large for the numeric
@@ -718,9 +739,10 @@ fn changed_group(number: u64, fonts: &mut FontSet) -> Result<Vec<Change>, String
 fn layouts_against_the_layout_before_equal_whole_layouts_after_random_changes() {
     let mut fonts = fonts();
     let mut seen = Vec::new();
+    let mut slips = Slips::default();
     for number in (0..GROUPS).filter(|number| number % OUT_OF_RANGE_EVERY != OUT_OF_RANGE_EVERY - 1)
     {
-        match changed_group(number, &mut fonts) {
+        match changed_group(number, &mut fonts, &mut slips) {
             Ok(changes) => seen.extend(changes),
             Err(why) => panic!("seed {:#x}, group {number}: {why}", SEED + number),
         }
@@ -736,4 +758,5 @@ fn layouts_against_the_layout_before_equal_whole_layouts_after_random_changes() 
             "no group made a change of {change:?}"
         );
     }
+    assert!(slips.all_seen(), "{slips:?}");
 }

@@ -288,8 +288,9 @@ impl<A: App> Shell<A> {
     }
 
     /// The deadline for the next round's wait: the round's time while
-    /// receipts wait, so that the wait does not block; otherwise the earliest
-    /// of the last round's timer/job deadline and [`FrameClock::next_deadline`].
+    /// receipts or deferred keys wait, so that the wait does not block;
+    /// otherwise the earliest of the last round's timer/job deadline and
+    /// [`FrameClock::next_deadline`].
     /// Paced surfaces with an in-flight `request_frame` contribute no deadline
     /// so the loop wakes on `PlatformEvent::Frame` rather than spinning on a
     /// stale timestamp. Before the first round it is `MonoTime::ZERO`, so the
@@ -337,7 +338,9 @@ impl<A: App> Shell<A> {
     ///    focus, layout, previous-frame, frame-clock and accessibility state,
     ///    `Frame`, which advances [`FrameClock`] and marks animated surfaces
     ///    dirty on non-skipped ticks, and `PresentationFeedback`, which updates
-    ///    [`FrameClock`] throttling state; other platform events are ignored.
+    ///    [`FrameClock`] throttling state, except for commit 0, and makes the
+    ///    whole surface its pending region when the frame was discarded; other
+    ///    platform events are ignored.
     ///    Note: `run_round` discards the coalesced [`FrameTick`] slice passed
     ///    to the application callback; applications driving animations should
     ///    call [`Shell::step_frame_round`] instead;
@@ -484,8 +487,13 @@ impl<A: App> Shell<A> {
                     commit_seq,
                     outcome,
                 } => {
-                    self.frame_clock
-                        .on_presentation_feedback(surface, commit_seq, outcome);
+                    // Commit 0 is no commit: the backend lost events and does
+                    // not know what the surface shows. That says nothing about
+                    // how fast its frames can be drawn.
+                    if commit_seq != 0 {
+                        self.frame_clock
+                            .on_presentation_feedback(surface, commit_seq, outcome);
+                    }
                     if matches!(outcome, PresentationOutcome::Discarded)
                         && let Some(known) = self.surfaces.get_mut(&surface)
                         && let Some(size) = known.size
