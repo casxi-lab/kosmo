@@ -421,6 +421,10 @@ pub(crate) mod tests {
         }
     }
 
+    /// A `cmap` table with a map of format 12 that has no group.
+    const NO_CHARACTERS: &[u8] =
+        b"\0\0\0\x01\0\x03\0\x0a\0\0\0\x0c\0\x0c\0\0\0\0\0\x10\0\0\0\0\0\0\0\0";
+
     #[test]
     fn a_font_without_advance_widths_or_without_characters_is_refused() {
         for (font, bytes) in [(SANS, SANS_BYTES), (MONO, MONO_BYTES), (MATH, MATH_BYTES)] {
@@ -431,8 +435,7 @@ pub(crate) mod tests {
             for (tag, data) in [
                 (b"hmtx", &table(b"hmtx")[..widths - 1]),
                 (b"cmap", &maps[..maps.len() - 1]),
-                // Version 0, without a map.
-                (b"cmap", &[0; 4]),
+                (b"cmap", NO_CHARACTERS),
             ] {
                 let changed = with_table(bytes, tag, Some(data));
                 assert!(outlines(&changed).is_some());
