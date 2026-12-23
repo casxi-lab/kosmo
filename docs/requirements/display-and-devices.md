@@ -449,10 +449,11 @@ memory.
     on receipt and does not rely on the kernel copying it. The transport copies
     each frame, those of the two queues included, into memory of the receiver
     before the frame is checked and decoded, as the [transport
-    rules](../architecture.md#transport-rules) state, so a frame may change once
-    it has been copied. In version 1 the longest message is 292 bytes long. In
-    version 2 only three messages, all of the clipboard, can be longer than 512
-    bytes, and the longest is at most 4,676 bytes long. The [wire
+    rules](../architecture.md#transport-rules) state. krepi need not keep the
+    sender from changing a frame after sending it: only the copy is checked and
+    decoded. In version 1 the longest message is 292 bytes long. In version 2
+    only three messages, all of the clipboard, can be longer than 512 bytes, and
+    the longest is at most 4,676 bytes long. The [wire
     format](../architecture.md#wire-format) states the bounds.
 57. **The request queue.** Each session's request queue lies in memory that the
     client and the server share, and the server can read its write position. The
