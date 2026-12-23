@@ -51,11 +51,11 @@ use kosmo_sdk::kosmo_ui::Shell;
 /// its surfaces from 1.
 pub const MAIN: SurfaceId = SurfaceId::new(1);
 
-/// The output line of kalyx 0.1.0 for the derivative of `x^2` with respect
+/// The output line of kalyx 0.2.0 for the derivative of `x^2` with respect
 /// to `x` at the source version 3, as the tests of the Scratchpad record it.
 pub const OLD_LINE: &str = "value\t3\t0\t0\t2*x";
 
-/// The output line of kalyx 0.1.0 for the derivative of `x^3` with respect
+/// The output line of kalyx 0.2.0 for the derivative of `x^3` with respect
 /// to `x` at the source version 5, as the tests of the Scratchpad record it.
 pub const NEW_LINE: &str = "value\t5\t0\t0\t3*x^2";
 

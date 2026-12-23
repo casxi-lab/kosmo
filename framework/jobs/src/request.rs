@@ -127,22 +127,23 @@ impl Request {
 ///
 /// Each request of a job gets its own copy: the limits of one request are
 /// not shared with the next, and nothing scales them by the number of
-/// requests. The defaults, [`Limits::DEFAULT`], are the values of
-/// `Limits::new()` in kalyx 0.1.0. Change single fields of
-/// [`Limits::new`]:
+/// requests. The defaults, [`Limits::DEFAULT`], are kosmo's own: `max_work`
+/// is 1,000,000, where `Limits::new()` in kalyx 0.2.0 has 100,000, and the
+/// other eight are the values of `Limits::new()` there. Change single
+/// fields of [`Limits::new`]:
 ///
 /// ```
 /// use kosmo_jobs::Limits;
 ///
 /// let mut limits = Limits::new();
 /// limits.max_input_bytes = 4;
-/// assert_eq!(limits.max_work, 100_000);
+/// assert_eq!(limits.max_work, 1_000_000);
 /// assert_eq!(Limits::default(), Limits::DEFAULT);
 /// ```
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Limits {
-    /// The work units that the request may charge. Default 100,000.
+    /// The work units that the request may charge. Default 1,000,000.
     pub max_work: u64,
     /// The bytes of the request's input. Default 65,536.
     pub max_input_bytes: u64,
@@ -165,9 +166,10 @@ pub struct Limits {
 }
 
 impl Limits {
-    /// The default limits, equal to `Limits::new()` of kalyx 0.1.0.
+    /// The default limits of kosmo: `max_work` is 1,000,000, and the other
+    /// eight are equal to those of `Limits::new()` in kalyx 0.2.0.
     pub const DEFAULT: Limits = Limits {
-        max_work: 100_000,
+        max_work: 1_000_000,
         max_input_bytes: 65_536,
         max_output_bytes: 65_536,
         max_depth: 128,
@@ -416,7 +418,7 @@ mod tests {
     }
 
     #[test]
-    fn the_default_limits_are_those_of_kalyx() {
+    fn the_default_limits_are_those_of_kalyx_except_max_work() {
         let limits = Limits::new();
         assert_eq!(
             [
@@ -431,7 +433,7 @@ mod tests {
                 limits.max_frames,
             ],
             [
-                100_000, 65_536, 65_536, 128, 8_192, 262_144, 4_096, 4_096, 32
+                1_000_000, 65_536, 65_536, 128, 8_192, 262_144, 4_096, 4_096, 32
             ]
         );
     }

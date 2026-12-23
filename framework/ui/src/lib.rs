@@ -139,11 +139,11 @@
 //! `kosmo-ui::request_frame`, `kosmo-ui::timer_fire`,
 //! `kosmo-ui::appearance_switch`, `kosmo-ui::undo`, `kosmo-ui::redo`,
 //! `kosmo-ui::surface_open`, `kosmo-ui::focus_check`, `kosmo-ui::focus_nav`,
-//! `kosmo-ui::menu_execute`, `kosmo-ui::palette_execute`,
-//! `kosmo-ui::l10n_format` and `kosmo-ui::clipboard_negotiate`. With it,
-//! `Runtime::layout_visits` also counts the controls that the layout passes
-//! of a runtime visit. Ordinary builds and tests compile neither the probes
-//! nor the count.
+//! `kosmo-ui::disabled_because`, `kosmo-ui::menu_execute`,
+//! `kosmo-ui::palette_execute`, `kosmo-ui::l10n_format` and
+//! `kosmo-ui::clipboard_negotiate`. With it, `Runtime::layout_visits` also
+//! counts the controls that the layout passes of a runtime visit. Ordinary
+//! builds and tests compile neither the probes nor the count.
 //!
 //! The control tree holds at most [`MAX_WIDGETS`] controls and is at most
 //! [`MAX_DEPTH`] deep; a view beyond either leaves the tree as it was and

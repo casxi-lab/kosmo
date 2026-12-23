@@ -1,7 +1,7 @@
 //! The derivative of `x^3` with respect to `x` on the job layer's host stub
 //! with the kalyx runner, for a line typed one character at a time as `x^2`
 //! and changed to `x^3`: its output line is the one that the Scratchpad's
-//! test of a resubmitted input checks byte for byte, and kalyx 0.1.0 reads
+//! test of a resubmitted input checks byte for byte, and kalyx 0.2.0 reads
 //! its value as a term equal by structure to `3*x^2`. The Scratchpad does
 //! not depend on kalyx, so the comparison by structure is made here.
 

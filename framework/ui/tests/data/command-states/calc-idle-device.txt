@@ -1,8 +1,8 @@
 menu "Calculator" profile=Device
   action kosmo.EvaluateSelection "Evaluate" enabled=true checked=none shortcut=Enter
-  action kosmo.CancelJob "Cancel" enabled=false checked=none shortcut=Esc
+  action kosmo.CancelJob "Cancel" enabled=false checked=none shortcut=Esc reason="No calculation is running"
   action kosmo.Undo "Undo" enabled=true checked=none shortcut=Alt+Z
-  action kosmo.Redo "Redo" enabled=false checked=none shortcut=Alt+Y
+  action kosmo.Redo "Redo" enabled=false checked=none shortcut=Alt+Y reason="Nothing to redo"
   action kosmo.OpenContextMenu "Context Menu" enabled=true checked=none shortcut=Alt+M
   separator
   submenu "Operation" enabled=true

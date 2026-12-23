@@ -114,9 +114,9 @@ fn errors_name_their_kind_and_place() {
             "NotPolynomial on the whole line",
         ),
         (
-            ErrorKind::Other("OutsideDomain".to_string()),
+            ErrorKind::Other("Later".to_string()),
             Place::Line,
-            "OutsideDomain on the whole line",
+            "Later on the whole line",
         ),
     ];
     for (kind, place, text) in cases {

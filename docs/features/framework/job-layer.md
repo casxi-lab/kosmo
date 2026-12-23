@@ -13,7 +13,7 @@ describes.
 The backend of the first release is a protocol stub on the host: the host
 stub of `kosmo-jobs`, which runs one job at a time on one worker thread, and
 the kalyx runner of `kosmo-math-kalyx`, which executes the requests of each
-job with kalyx 0.1.0 on that thread. `kosmo-jobs` depends on no computation
+job with kalyx 0.2.0 on that thread. `kosmo-jobs` depends on no computation
 library: it defines the ports, and `kosmo-math-kalyx` implements the runner
 port. A controllable backend in `kosmo-jobs` implements the same backend port
 for tests, which arrange its reports and the order of its events. On the
@@ -86,7 +86,14 @@ state has been taken and its backend has finished it.
   wrap. After the last job identity, `submit` refuses with
   `Rejected::Exhausted`; after the last session identity, `open_session`
   does.
-- The nine limits default to `Limits::new()` of kalyx 0.1.0.
+- The nine limits default to kosmo's own values, `Limits::DEFAULT`:
+  `max_work` is 1,000,000, and the other eight are those of `Limits::new()`
+  in kalyx 0.2.0. kalyx's own default of `max_work` is 100,000. kalyx charges
+  products, quotients and powers of long integers by their length, so exact
+  computations with such integers can need more than that: the expansion of
+  `(x+1)^210` in `x` does, and it has its value under kosmo's default. The
+  [limits of formula conversion](../math/formula-conversion.md#limits)
+  describe these inputs.
 
 ## Ports
 
@@ -171,9 +178,9 @@ the job has one. It then writes the outcome's output line with `serialize`
 under the same context.
 
 - A line that fails under the request's context is written again for an
-  error outcome, as the fallback line, under the default limits, a fork of
-  the clock, a new flag and no deadline. A value or a state is never written
-  again, so the request has no line.
+  error outcome, as the fallback line, under kalyx's default limits, a fork
+  of the clock, a new flag and no deadline. A value or a state is never
+  written again, so the request has no line.
 - A request whose outcome or line stopped at the cancellation or the
   deadline is the job's last request.
 - The report of a request holds the kind of its outcome, the class of the
@@ -259,8 +266,8 @@ computation jobs and the fields of kalyx's `Request`:
 | `versions.source` | Input or context version | `input_version` | The version of the converted snapshot, at least 1; passed on unchanged and checked against the echo |
 | `versions.context` | Input or context version; document or context version | `context_version` | 0 in the first release; passed on unchanged and checked against the echo |
 | `versions.settings` | Input or context version | `settings_version` | Passed on unchanged and checked against the echo |
-| No field | None | `settings` | Always `Settings::new()`, the only value that kalyx 0.1.0 can build |
-| Nine limits of a `JobRequest`, defaulting to kalyx's `Limits::new()` | Algorithm budget and system resource scope | None | Each request gets its own `kalyx::Limits` in its own context; there is no resource scope field yet |
+| No field | None | `settings` | Always `Settings::new()`, the only value that kalyx 0.2.0 can build |
+| Nine limits of a `JobRequest`, defaulting to `max_work` 1,000,000 and otherwise kalyx's `Limits::new()` | Algorithm budget and system resource scope | None | Each request gets its own `kalyx::Limits` in its own context; there is no resource scope field yet |
 | Job deadline, an absolute reading of the injected clock | Monotonic deadline | None | Computed from the time limit on acceptance; each request's context gets `with_deadline(job deadline)`, and the runner checks it between requests |
 | Cancel handle of the work item (`CancelHandle`, not in `JobRequest`) | Cancellation checkpoint | None | The runner makes and keeps a kalyx `CancelFlag` for each job, and the handle only sets it; within a request kalyx checks the flag at its charge points, between requests the runner checks it first |
 | `JobBackend::cancel(id)` and `SessionCancel::cancel_session` | Cancellation checkpoint | None | Set only after the job layer accepted the cancellation; a queued job is `cancelled` at once |
@@ -305,18 +312,19 @@ request, and joins the worker; `HostStub::live_threads` is 0 afterwards.
   input in the first release: there is no resource scope, the terminal
   function has no stop for them, and a forced stop does not stand in for
   them. krepi's job contract will define them.
-- The worker thread's stack is 2 MiB. kalyx 0.1.0's resource profile measured
-  a stack of at most 9,728 bytes for its cases, which is a measurement on one
-  host, not a bound.
+- The worker thread's stack is 2 MiB. kalyx 0.2.0's resource profile measured
+  a stack of at most 10,944 bytes for its cases, which run under kalyx's
+  default limits or tighter ones; this is a measurement on one host, not a
+  bound.
 - The host stub produces neither forced stops nor exhausted CPU budgets; only
-  the controllable backend produces them, in tests. kalyx 0.1.0 has no
-  operation that ends in a state, so state lines too come only from the
-  controllable backend.
+  the controllable backend produces them, in tests. The operations that
+  kosmo submits, `eval`, `expand` and `diff`, never end in a state in kalyx
+  0.2.0, so state lines too come only from the controllable backend.
 - kalyx reads its flag with relaxed ordering, so a cancellation set on the
   job-layer thread is seen at the first charge point after it becomes
   visible on the worker thread. The tests make that order definite with a
   gate at a reading of the worker thread's clock.
-- In kalyx 0.1.0 the fallback line always fits. If it failed, the request
+- In kalyx 0.2.0 the fallback line always fits. If it failed, the request
   would have no line and its class would record the failed line; the job
   would end by the last row of the table, not as a backend internal error.
 - A terminal record lists the lines of the requests that have one, in order,
@@ -355,12 +363,13 @@ test runner, or by a gate at a reading of a fake clock.
    `request::tests::an_accepted_job_keeps_the_submission_and_its_deadline`;
    `kosmo-jobs` `tests/shell.rs`:
    `an_accepted_job_carries_its_limits_and_a_deadline_read_once_from_the_clock`.
-3. The default limits are those of kalyx 0.1.0, field by field; each limit
-   of a job reaches its own field of kalyx's limits, and each request of a
-   job gets its own copy of them. Tests:
-   `kosmo-jobs` `request::tests::the_default_limits_are_those_of_kalyx`;
+3. The default `max_work` is 1,000,000, and each of the other eight default
+   limits is that of kalyx 0.2.0; each limit of a job reaches its own field
+   of kalyx's limits, and each request of a job gets its own copy of them.
+   Tests: `kosmo-jobs`
+   `request::tests::the_default_limits_are_those_of_kalyx_except_max_work`;
    `kosmo-math-kalyx`
-   `runner::tests::the_default_limits_of_a_job_are_those_of_kalyx_field_by_field`,
+   `runner::tests::the_default_limits_of_a_job_are_those_of_kalyx_except_max_work`,
    `runner::tests::each_limit_of_a_job_goes_into_its_own_kalyx_field`;
    `kosmo-math-kalyx` `tests/job_requests.rs`:
    `each_request_of_a_job_gets_its_own_copy_of_the_limits`,
@@ -442,8 +451,8 @@ test runner, or by a gate at a reading of a fake clock.
     `report::tests::an_echo_keeps_its_three_numbers`.
 11. A line is delivered as kalyx wrote it. A value line that fails under the
     request's context is not written again; an error line that fails is
-    written again as the fallback line under the default limits, a new flag
-    and no deadline; a line that fails with a fault or a limit fails the
+    written again as the fallback line under kalyx's default limits, a new
+    flag and no deadline; a line that fails with a fault or a limit fails the
     request without stopping the job, and one that saw the cancellation or
     the deadline stops it. Tests: `kosmo-jobs`
     `report::tests::a_report_gives_back_its_line_bytes_unchanged`,

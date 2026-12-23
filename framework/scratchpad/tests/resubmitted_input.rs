@@ -1,6 +1,6 @@
 //! A resubmitted input on the host: the derivative of `x^2` with respect to
 //! `x` is submitted, the line is changed to `x^3` and submitted again,
-//! through the Scratchpad and the job layer with kalyx 0.1.0 on the host
+//! through the Scratchpad and the job layer with kalyx 0.2.0 on the host
 //! stub's worker thread. In one order the old job is cancelled while it
 //! waits at a gate before the kalyx runner; in the other, its `Finished` is
 //! held until the new job's result has been delivered, so the old result
@@ -79,7 +79,7 @@ impl Run {
         Ok(())
     }
 
-    /// Submits the derivative of the line with respect to `x`, with the
+    /// Submits the derivative of the line with respect to `x`, with kosmo's
     /// default limits and no time limit.
     fn submit(&mut self) -> Checked<JobId> {
         let session = self.jobs.session;

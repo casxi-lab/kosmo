@@ -368,9 +368,9 @@ checksum = "ae293c039020f9ec10710af98d29ce6aa2051486638b49c9a6409f3b4a9e98ad"
 
 [[package]]
 name = "kalyx"
-version = "0.1.0"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "14c8d563a7a676feed2c8063293cfe0c9e592a4ee797e9a038e5faecd1041b97"
+checksum = "b54df6a082cdcbace7116e5b2dcb67b2d08ce68c0f4d20d22b9ca6153b0eaa0c"
 dependencies = [
  "num-bigint",
  "num-rational",

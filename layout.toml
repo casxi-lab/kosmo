@@ -417,7 +417,7 @@ publish = false
 
 [[crates.kosmo-math-kalyx.external]]
 name = "kalyx"
-version = "=0.1.0"
+version = "=0.2.0"
 default-features = true
 features = []
 resolved-features = []

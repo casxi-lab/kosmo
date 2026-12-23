@@ -1,8 +1,9 @@
 //! End-to-end call-relation verification for single-line `TextInput` caret
 //! blink (`TimerTable` + `FrameClock`), `CommandPalette` filtering and
-//! execution, in-application `Tokens` appearance switching, externalized
-//! localization formatting, and server-side shell overlay focus routing
-//! (`kosmo-focus::step`) over `kosmo-server-headless`.
+//! execution, the reasons of disabled commands, in-application `Tokens`
+//! appearance switching, externalized localization formatting, and server-side
+//! shell overlay focus routing (`kosmo-focus::step`) over
+//! `kosmo-server-headless`.
 //!
 //! Because probe records are process-wide, this test owns its test binary:
 //! it is the only test in this file.
@@ -51,16 +52,26 @@ const HID_KEY_I: u16 = 0x000C;
 const HID_KEY_O: u16 = 0x0012;
 const HID_KEY_P: u16 = 0x0013;
 
-/// The six new framework and controls call probes covering single-line text
-/// input, command palette rendering and execution, timer-driven caret blink,
-/// appearance token switching, and localization formatting, in sorted order.
-const NEW_PALETTE_PROBES: [&str; 6] = [
+/// The eight framework and controls call probes covering single-line text
+/// input, command palette rendering and execution, the reasons of disabled
+/// commands, timer-driven caret blink, appearance token switching, and
+/// localization formatting, in sorted order.
+const NEW_PALETTE_PROBES: [&str; 8] = [
     "kosmo-controls::command_palette",
+    "kosmo-controls::command_reason",
     "kosmo-controls::text_input",
     "kosmo-ui::appearance_switch",
+    "kosmo-ui::disabled_because",
     "kosmo-ui::l10n_format",
     "kosmo-ui::palette_execute",
     "kosmo-ui::timer_fire",
+];
+
+/// The probes of a disabled command's reason: given by the application, and
+/// shown in a row.
+const COMMAND_REASON_PROBES: [&str; 2] = [
+    "kosmo-controls::command_reason",
+    "kosmo-ui::disabled_because",
 ];
 
 /// Existing framework frame-clock probe exercised by `TextInput` caret blink.
@@ -93,7 +104,8 @@ fn palette_text_input_appearance_blink_and_shell_overlay_focus_reach_all_probes(
 
     // 2. Exercise Calculator CommandPalette caret blink through TimerTable and
     //    FrameClock on the deterministic headless backend (`text_input`,
-    //    `command_palette`, `l10n_format`, `timer_fire`, `frame_clock`, `request_frame`).
+    //    `command_palette`, `disabled_because`, `command_reason`, `l10n_format`,
+    //    `timer_fire`, `frame_clock`, `request_frame`).
     let jobs = Jobs::new(JobLayer::new(
         ControllableBackend::new(),
         Box::new(StillClock),
@@ -122,7 +134,12 @@ fn palette_text_input_appearance_blink_and_shell_overlay_focus_reach_all_probes(
     step_animated_round(&mut calc_shell, &mut backend, main, None, &mut progress)
         .expect("focus round");
 
-    // Open Calculator CommandPalette via Ctrl+P.
+    // Open Calculator CommandPalette via Ctrl+P. The line is empty and no job
+    // runs, so the palette lists disabled commands with their reasons.
+    assert_eq!(
+        probes::check(&COMMAND_REASON_PROBES).unwrap_err().entries,
+        COMMAND_REASON_PROBES
+    );
     let open_t = backend.now().saturating_add_nanos(10_000_000);
     backend.advance_to(open_t).expect("advance to open");
     backend
@@ -164,6 +181,7 @@ fn palette_text_input_appearance_blink_and_shell_overlay_focus_reach_all_probes(
         ]),
         Ok(())
     );
+    assert_eq!(probes::check(&COMMAND_REASON_PROBES), Ok(()));
     assert!(
         probes::check(&["kosmo-ui::timer_fire"]).is_err(),
         "timer_fire must not trigger before caret blink period elapses"
@@ -288,7 +306,7 @@ fn palette_text_input_appearance_blink_and_shell_overlay_focus_reach_all_probes(
     calc1.shutdown_cleanly();
     assert!(srv.lock().unwrap().stop().success());
 
-    // 4. Assert every new palette/text/appearance/blink probe fired.
+    // 4. Assert every new palette/reason/text/appearance/blink probe fired.
     assert_eq!(probes::check(&NEW_PALETTE_PROBES), Ok(()));
     assert_eq!(probes::check(&FRAME_CLOCK_PROBES), Ok(()));
 }

@@ -1,7 +1,7 @@
-//! End-to-end call-relation verification for interactive menus, 1-level
-//! submenus, modal application/system dialogs, two-level focus gating and
-//! navigation, auxiliary popup/dialog/overlay surfaces, and shell-layer
-//! integration over `kosmo-server-headless`.
+//! End-to-end call-relation verification for interactive menus, the reasons
+//! of disabled commands, 1-level submenus, modal application/system dialogs,
+//! two-level focus gating and navigation, auxiliary popup/dialog/overlay
+//! surfaces, and shell-layer integration over `kosmo-server-headless`.
 //!
 //! Because probe records are process-wide, this test owns its test binary:
 //! it is the only test in this file.
@@ -42,21 +42,30 @@ use shell_support::{
     sync_shell_and_commit, type_expression,
 };
 
-/// The 10 new framework probes covering auxiliary surface opening, two-level
-/// focus validation and navigation, menu execution, and the six interactive
-/// controls (`Button`, `Separator`, `GroupBox`, `Menu`, `Submenu`, `Dialog`),
-/// in lexicographical order.
-const NEW_FRAMEWORK_ENTRIES: [&str; 10] = [
+/// The 12 framework probes covering auxiliary surface opening, two-level
+/// focus validation and navigation, menu execution, the reasons of disabled
+/// commands, and the six interactive controls (`Button`, `Separator`,
+/// `GroupBox`, `Menu`, `Submenu`, `Dialog`), in lexicographical order.
+const NEW_FRAMEWORK_ENTRIES: [&str; 12] = [
     "kosmo-controls::button",
+    "kosmo-controls::command_reason",
     "kosmo-controls::dialog",
     "kosmo-controls::group_box",
     "kosmo-controls::menu",
     "kosmo-controls::separator",
     "kosmo-controls::submenu",
+    "kosmo-ui::disabled_because",
     "kosmo-ui::focus_check",
     "kosmo-ui::focus_nav",
     "kosmo-ui::menu_execute",
     "kosmo-ui::surface_open",
+];
+
+/// The probes of a disabled command's reason: given by the application, and
+/// shown in a row.
+const COMMAND_REASON_ENTRIES: [&str; 2] = [
+    "kosmo-controls::command_reason",
+    "kosmo-ui::disabled_because",
 ];
 
 /// All 10 existing `kosmo-shell` layer probes, in lexicographical order.
@@ -134,16 +143,6 @@ fn menus_dialogs_focus_and_shell_layer_reach_all_required_call_probes() {
     let mut calc2 = CalcClient::connect(&srv, &sock_path, Vec::new());
     calc2.set_dialog_size(360, 91);
     drive_quiescent(&srv, Some(&mut shell), &mut [&mut calc1, &mut calc2], 0);
-
-    t = type_expression(
-        &srv,
-        Some(&mut shell),
-        &mut [&mut calc1, &mut calc2],
-        0,
-        t,
-        "3*4",
-        false,
-    );
 
     // 4. Exercise Shell overlay context menu + 1-level Switch App submenu FIRST
     //    (before any Calculator menu executes) to prove `kosmo-ui::menu_execute`
@@ -307,9 +306,46 @@ fn menus_dialogs_focus_and_shell_layer_reach_all_required_call_probes() {
 
     // 6. Switch focus to `calc-2` and exercise Calculator context menu Popup +
     //    1-level Operation submenu (`surface_open`, `menu`, `submenu`,
-    //    `separator`, `focus_check`).
+    //    `separator`, `focus_check`). First open and dismiss the menu on the
+    //    still empty line, where it lists disabled commands with their reasons
+    //    (`disabled_because`, `command_reason`), as no menu of the Shell did.
     assert!(shell.activate_app("calc-2", None).expect("activate calc-2"));
     drive_quiescent(&srv, Some(&mut shell), &mut [&mut calc1, &mut calc2], 0);
+    assert_eq!(
+        probes::check(&COMMAND_REASON_ENTRIES).unwrap_err().entries,
+        COMMAND_REASON_ENTRIES
+    );
+    t = inject_key_chord(
+        &srv,
+        Some(&mut shell),
+        &mut [&mut calc1, &mut calc2],
+        0,
+        t,
+        Some(HID_KEY_LEFT_CTRL),
+        HID_KEY_M,
+    );
+    assert!(calc2.shell.app().active_menu().is_some());
+    assert_eq!(probes::check(&COMMAND_REASON_ENTRIES), Ok(()));
+    t = inject_key_chord(
+        &srv,
+        Some(&mut shell),
+        &mut [&mut calc1, &mut calc2],
+        0,
+        t,
+        None,
+        HID_KEY_ESC,
+    );
+    assert!(calc2.shell.app().active_menu().is_none());
+
+    t = type_expression(
+        &srv,
+        Some(&mut shell),
+        &mut [&mut calc1, &mut calc2],
+        0,
+        t,
+        "3*4",
+        false,
+    );
     t = inject_key_chord(
         &srv,
         Some(&mut shell),

@@ -113,7 +113,7 @@ fn reply(args: &[OsString]) -> Reply {
 ///
 /// Without arguments it runs the terminal on `input` and `output`, with the
 /// monotonic clock of the host and no time limit, so each job is bounded
-/// only by the default limits of its request. The exit code is then 0 when
+/// only by kosmo's default limits. The exit code is then 0 when
 /// the input ended or `:quit` was read and 1 when reading or writing
 /// failed. With the single argument `--version` it writes the program name
 /// and version to `output`, with the exit code 0, or 1 when that fails.

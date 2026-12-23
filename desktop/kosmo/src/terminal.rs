@@ -61,7 +61,7 @@ impl Ended {
 /// and answers it before it reads the next. The line syntax gives what a
 /// line asks for: an expression is entered into the current line one
 /// character at a time through the insert operation, as [`enter`](crate::enter) does,
-/// prepared with the default limits and `time_limit`, in nanoseconds when
+/// prepared with kosmo's default limits and `time_limit`, in nanoseconds when
 /// it is given, submitted on `layer`, and waited for until its job reaches
 /// its terminal state, which is delivered to `pad` and written. So at most
 /// one job is live at a time. After the line for an expression is written,
