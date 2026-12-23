@@ -408,9 +408,10 @@ fn block_end(trees: &[TokenTree], mut at: usize) -> Option<usize> {
 const BEFORE_TYPE: [&str; 3] = ["mut", "const", "dyn"];
 
 /// Whether the `<` at `at` in an expression opens generic arguments: after
-/// `::`; where no value stands before it to compare, as in `<T as A>::B`; and
-/// after the path of a type, which follows `as`, `:` or `->`, behind pointers
-/// too. Rust reads no `<` after the type of a cast as a comparison.
+/// `::`; after a mark that ends no value, as in `=> <T as A>::B`, but not
+/// after a keyword; and after the path of a type, which follows `as`, `:` or
+/// `->`, behind pointers too. Rust reads no `<` after the type of a cast as a
+/// comparison.
 fn opens_arguments(trees: &[TokenTree], at: usize) -> bool {
     let mark = |at: Option<usize>| match at.and_then(|at| trees.get(at)) {
         Some(TokenTree::Punct(punct)) => Some(punct.as_char()),

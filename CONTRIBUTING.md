@@ -660,16 +660,26 @@ it find what no path in the source names: the names of the standard prelude, as
 `Mutex::lock` returns; and methods that only `std` gives to a type of `core`,
 as `f64::floor`. It takes every feature as off, a default feature too, and does
 not see a dependency's own use of `std`. It does not find a marked module that
-code reaches through a macro, or through an item of its own crate that stands
-under the condition of the marked modules, as a function or a re-export in a
-module for the host. A field or a variant that a condition leaves out takes
-those after it with it, up to the next `>`, when a `<` in its value is a
-comparison or a shift. Review covers these. The other way round, the step
-reports a name that an import under the condition of the marked modules brings
-in wherever code outside the condition uses it, also when another import brings
-it in on other targets: take such a name from a module of its own that exports
-it under both conditions. And it takes `super::host` in any file of a crate for
-the marked module `host` of that crate; another name resolves that.
+code reaches through a macro, or through an item, of its own crate or another,
+that stands under the condition of the marked modules, as
+`DisplayBackend::connect` does. And it finds the end of what a condition leaves
+out by its marks and keywords. A field or a variant takes those after it with
+it, mostly to the end of the list, when a `<` in its value is a comparison or a
+shift, or when it is a field without a name and its type is a function pointer.
+Review covers these.
+
+The other way round, the step reports some code that is not on the device. A
+name that an import under the condition of the marked modules brings in counts
+wherever code outside the condition uses it, also when another import brings it
+in on other targets: take such a name from a module of its own that exports it
+under both conditions. `super::host` in any file of a crate counts as the marked
+module `host` of that crate; another name resolves that. Where `x.rs` and
+`a/x.rs` both exist, `mod x;` in `a.rs` counts for both, so that a file that only
+code for the host brings in is checked all the same; another name resolves that
+too. And a field or an arm that a condition leaves out ends too early when its
+value is a closure with several parameters, or names a type with several
+arguments right after a keyword, as in `return <S<u8, u8>>::f()`; a function or
+a `use` in its place resolves that.
 
 To use a path of `std` in code on the device, first write the path of the same
 name in `core` or `alloc` if there is one; `alloc` needs `extern crate alloc;`
