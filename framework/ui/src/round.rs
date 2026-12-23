@@ -84,7 +84,7 @@ impl<P: JobPort> Input<P> {
 pub struct LayoutInput<'f> {
     /// The font set that lays text out.
     pub fonts: &'f mut FontSet,
-    /// Which font set `fonts` is. Font sets that do not hold the same two
+    /// Which font set `fonts` is. Font sets that do not hold the same three
     /// fonts in the same places need different numbers: a round whose
     /// number equals the round before takes the subtrees that did not
     /// change, their text included, from the layout before, which the font

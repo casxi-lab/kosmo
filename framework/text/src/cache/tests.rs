@@ -428,25 +428,27 @@ fn a_frame_beyond_the_capacity_is_refused_before_its_masks_are_allocated() {
 
 #[test]
 fn masks_are_measured_from_the_bounds_of_their_points() {
-    let font = FontRef::new(SANS_BYTES).unwrap();
     // The measure of a mask is the mask that the outline allocates.
-    for size in [SIZE, MAX_SIZE] {
-        for glyph in 2..40 {
-            for step in Step::ALL {
-                let key = GlyphKey {
-                    font: SANS,
-                    size,
-                    glyph: GlyphId::new(glyph),
-                    step,
-                };
-                let (_, mask) = outline(&font, key).unwrap();
-                let area = measure(&font, key).unwrap();
-                assert_eq!(
-                    (area.left, area.top, area.width, area.height),
-                    (mask.left(), mask.top(), mask.width(), mask.height()),
-                    "{key:?}"
-                );
-                assert_eq!(area.bytes(), mask.coverage().len());
+    for (id, bytes) in [(SANS, SANS_BYTES), (MATH, MATH_BYTES)] {
+        let font = FontRef::new(bytes).unwrap();
+        for size in [SIZE, MAX_SIZE] {
+            for glyph in 2..40 {
+                for step in Step::ALL {
+                    let key = GlyphKey {
+                        font: id,
+                        size,
+                        glyph: GlyphId::new(glyph),
+                        step,
+                    };
+                    let (_, mask) = outline(&font, key).unwrap();
+                    let area = measure(&font, key).unwrap();
+                    assert_eq!(
+                        (area.left, area.top, area.width, area.height),
+                        (mask.left(), mask.top(), mask.width(), mask.height()),
+                        "{key:?}"
+                    );
+                    assert_eq!(area.bytes(), mask.coverage().len());
+                }
             }
         }
     }
@@ -484,6 +486,36 @@ fn masks_are_measured_from_the_bounds_of_their_points() {
     let mut beyond = Bounds::new(Fx::ZERO);
     beyond.out_of_range = true;
     assert_eq!(beyond.area(), Err(GlyphError::OutOfRange));
+}
+
+#[test]
+fn a_cubic_curve_is_drawn_and_measured_by_all_its_points() {
+    // The first control point is the leftmost one, the second the highest
+    // one and the farthest to the right, and the end the lowest one.
+    fn curve(pen: &mut impl OutlinePen) {
+        pen.move_to(1.0, 2.0);
+        pen.curve_to(0.0, 3.0, 5.0, 9.0, 4.0, 1.0);
+        pen.close();
+    }
+    let point = |x, y| Point::new(px(x), px(y));
+    let mut expected = Path::new(point(1, -2));
+    expected.cubic_to(point(0, -3), point(5, -9), point(4, -1));
+    expected.close();
+    let mut pen = Pen {
+        bounds: Bounds::new(Fx::ZERO),
+        path: None,
+    };
+    curve(&mut pen);
+    assert_eq!(pen.path, Some(expected));
+    let mut bounds = Bounds::new(Fx::ZERO);
+    curve(&mut bounds);
+    let area = Area {
+        left: 0,
+        top: -9,
+        width: 5,
+        height: 8,
+    };
+    assert_eq!((pen.bounds.area(), bounds.area()), (Ok(area), Ok(area)));
 }
 
 #[test]
@@ -688,6 +720,10 @@ fn sizes_and_fonts_outside_the_set_are_refused() {
             Err(crate::TextError::UnknownFont(font))
         );
     }
+    assert_eq!(
+        crate::TextError::UnknownFont(MATH).to_string(),
+        "font 2 is not an interface font"
+    );
     let missing = key(60_000, Step::Whole);
     assert_eq!(
         set.prepare(&frame(&[60_000]), &mut rasterizer),

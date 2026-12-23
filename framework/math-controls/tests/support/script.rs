@@ -108,7 +108,7 @@ impl Driver<HeadlessBackend> for LineDriver {
     }
 }
 
-/// A headless backend for a 160 by 24 output in `Xrgb8888`, with the two
+/// A headless backend for a 160 by 24 output in `Xrgb8888`, with the three
 /// fonts of `kosmo-text` from its asset directory as resources, which the
 /// shell fetches before its first round.
 pub fn backend() -> Checked<HeadlessBackend> {

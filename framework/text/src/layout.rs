@@ -85,7 +85,9 @@ pub enum TextError {
 impl fmt::Display for TextError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            TextError::UnknownFont(font) => write!(f, "font {} is not in the font set", font.get()),
+            TextError::UnknownFont(font) => {
+                write!(f, "font {} is not an interface font", font.get())
+            }
             TextError::SizeOutOfRange(size) => write!(
                 f,
                 "size {} is outside {} to {} units",

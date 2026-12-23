@@ -180,7 +180,7 @@ impl JobPort for NoJobs {
     }
 }
 
-/// A headless backend for an 8 by 4 output in `Xrgb8888`, with the two
+/// A headless backend for an 8 by 4 output in `Xrgb8888`, with the three
 /// fonts as resources.
 #[allow(clippy::unwrap_used, reason = "a fixed size that is valid")]
 fn backend() -> HeadlessBackend {
