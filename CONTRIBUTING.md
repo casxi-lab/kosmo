@@ -679,7 +679,7 @@ code for the host brings in is checked all the same; another name resolves that
 too. And a field or an arm that a condition leaves out ends too early when its
 value is a closure with several parameters, or names a type with several
 arguments right after a keyword, as in `return <S<u8, u8>>::f()`; a function or
-a `use` in its place resolves that.
+a type alias in its place resolves that.
 
 To use a path of `std` in code on the device, first write the path of the same
 name in `core` or `alloc` if there is one; `alloc` needs `extern crate alloc;`
