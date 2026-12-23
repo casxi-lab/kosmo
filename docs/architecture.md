@@ -3101,12 +3101,12 @@ pub trait Rasterizer {
 - The tests of `kosmo-text` pin the glyphs of strings of both interface
   fonts, with mathematical symbols, combining characters, the four steps and
   three sizes, as the text of their display lists, and the lines of cases of
-  line breaking as text. Each string also has a pixel golden, drawn through the
-  glyph cache. Every run of the tests compares its drawings with the
-  goldens, and one test lays the strings out again in a process of its own,
-  so separate processes are compared, which covers the hash containers
-  inside the text stack as the [hash containers](#determinism-rules) rule
-  states.
+  line breaking as text. Each string also has a pixel golden, drawn through
+  the glyph cache, and so have the characters of formulas together. Every run
+  of the tests compares its drawings with the goldens, and one test lays the
+  strings out again in a process of its own, so separate processes are
+  compared, which covers the hash containers inside the text stack as the
+  [hash containers](#determinism-rules) rule states.
 
 ### Fonts
 
@@ -5992,7 +5992,7 @@ A component is a unit with its own role, contract and level.
 | Static localization (compiled-in `.msg` catalogs, completeness validation, `qps-ploc` pseudo-localization, 5-key `LocaleData`, math non-localization) | `kosmo-ui` | Framework core | A0 | [Static localization](features/framework/localization.md); unit tests in `framework/ui/src/l10n.rs` and responsive pseudo-localized layout test in `framework/controls/tests/matrix.rs` |
 | Accessibility tree (AccessKit nodes and tree updates) and test queries | `kosmo-ui`, `kosmo-testkit` | Framework core | A0 | [Accessibility](features/framework/accessibility.md); tests in `framework/ui/src/access/` and `framework/ui/src/shell/tests.rs`, the unit test and the example of `find` in `framework/testkit/src/query.rs` and, on the headless backend, `framework/backend-headless/tests/accessibility.rs` |
 | Rendering (renderer interface, display lists and the update region of two of them, rasterization with vello_cpu, per-pixel reference implementation, wrapper of transcendental functions) | `kosmo-render` | Presentation | A0 | [Rendering](features/framework/rendering.md); tests in `framework/render/src/` and `framework/render/tests/` |
-| Text (shaping and line breaking with parley, grapheme segmentation with icu_segmenter, glyph outlines and coverage cache, the bundled fonts and their asset manifest) | `kosmo-text` | Presentation | A0 | [Text](features/framework/text.md); tests in `framework/text/src/` and `framework/text/tests/` |
+| Text (shaping and line breaking with parley, grapheme segmentation with icu_segmenter, glyph outlines and coverage cache, the math font with the values of its `MATH` table, the bundled fonts and their asset manifest) | `kosmo-text` | Presentation | A0 | [Text](features/framework/text.md); tests in `framework/text/src/` and `framework/text/tests/` |
 | Platform interface (ten traits, with AccessKit re-exported) and conformance suite | `kosmo-platform`, with the suite in `kosmo-testkit` | Platform contract | A1 | [Platform interface](features/framework/platform-interface.md); the 26-requirement suite in `framework/testkit/src/conformance.rs`, its positive and negative cases on both backends in `framework/backend-headless/tests/conformance.rs` and `framework/backend-display/tests/conformance.rs`, and tests in `framework/platform/src/` |
 | Headless backend (no threads, a virtual clock that only the driver advances) | `kosmo-backend-headless` | Backend | A0, passing the platform conformance suite | [The headless backend](features/framework/platform-interface.md#the-headless-backend); the example of the crate documentation in `framework/backend-headless/src/lib.rs` and tests in `framework/backend-headless/tests/` |
 | Test support (script runner with checkpoint records, clock control, call probes, digests of pixels and data files) | `kosmo-testkit` | Tool | A0 | [Platform interface](features/framework/platform-interface.md) for the script runner, pixel digests and call probes, and [call probes](../CONTRIBUTING.md#call-probes) for their rules; tests in `framework/testkit/src/`, `framework/testkit/tests/` and, for the runner and call relations, `framework/backend-headless/tests/` |

@@ -1051,10 +1051,14 @@ records its probes through `kosmo-testkit` (`run_round`, `deliver`,
 `palette_execute`, `l10n_format` and `clipboard_negotiate`), which tests of
 call relations check (see [call
 probes](../../../CONTRIBUTING.md#call-probes)).
-The feature turns on an optional dependency on `kosmo-testkit` and compiles
-one count, that of [layout visits](#the-count-of-layout-visits), which is no
-probe. Ordinary builds and tests of `kosmo-ui` compile neither the probes nor
-the count and do not depend on `kosmo-testkit`.
+The feature turns on an optional dependency on `kosmo-testkit` and the
+feature `call-probes` of `kosmo-text`, and compiles counts that are no
+probes: that of [layout visits](#the-count-of-layout-visits), and
+`Shell::layout_counts`, which gives how often the shell's font set shaped text
+and broke it into lines since the first round, as [text
+layout](text.md#layout-and-line-breaking) describes, by which a test sees what
+a round lays out again. Ordinary builds and tests of `kosmo-ui` compile
+neither the probes nor the counts and do not depend on `kosmo-testkit`.
 
 `run(platform, app, port, main)` creates the main surface from `main`
 through `SurfacePort::create_surface`, runs a shell until it stops,
