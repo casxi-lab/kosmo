@@ -1089,14 +1089,16 @@ fn a_key_in_the_input_line_draws_no_more_than_the_line() {
         let before = line(&calc);
         let ends = calc.press(usage, digit, ModSet::EMPTY);
         let after = line(&calc);
-        // The line grew to the right, and nothing below it moved.
-        assert_eq!(before[..2], after[..2]);
-        assert_eq!(before[3], after[3]);
-        assert!(after[2] > before[2]);
+        // The line keeps its height, so nothing below it moves. The first
+        // digit takes the place of the box of the empty line, and the second
+        // makes the line wider.
+        let [left, top, right, bottom] = before;
+        assert_eq!([left, top, bottom], [after[0], after[1], after[3]]);
+        let both = [left, top, right.max(after[2]), bottom];
 
-        let pixels = drawn_inside(&ends, calc.main, after);
+        let pixels = drawn_inside(&ends, calc.main, both);
         assert!(pixels > 0);
-        assert!(pixels <= area(after));
+        assert!(pixels <= area(both));
     }
 }
 
