@@ -2055,8 +2055,9 @@ impl ActiveShellPalette {
             {
                 self.last_a11y = Some(update);
             }
-            self.overlay.commit_kept(session, renderer)?;
         }
+        // A key that scrolls has a frame although the application is as before.
+        self.overlay.commit_kept(session, renderer)?;
         Ok(ShellPaletteStep::Updated)
     }
 
@@ -2547,6 +2548,28 @@ mod tests {
         assert!(hidden(highlighted_option(&palette)));
         stage.press(&mut palette, NamedKey::DOWN);
         assert!(shown(highlighted_option(&palette)));
+    }
+
+    #[test]
+    fn palette_commits_the_picture_that_a_page_key_scrolls_to() {
+        let mut stage = Stage::new();
+        let mut palette =
+            stage.open_palette(commands(Locale::En), (480, 160), Appearance::STANDARD);
+        let opened = stage.committed(&palette);
+        stage.press(&mut palette, NamedKey::PAGE_DOWN);
+        let scrolled = stage.committed(&palette);
+        assert!(scrolled != opened);
+        stage.press(&mut palette, NamedKey::PAGE_UP);
+        assert!(stage.committed(&palette) == opened);
+
+        // At the top the key changes nothing, so there is nothing to commit.
+        let last = palette.overlay.last_commit_seq();
+        stage.press(&mut palette, NamedKey::PAGE_UP);
+        assert_eq!(palette.overlay.last_commit_seq(), last);
+
+        stage.press(&mut palette, NamedKey::PAGE_DOWN);
+        assert!(stage.committed(&palette) == scrolled);
+        assert!(stage.redrawn(&mut palette) == scrolled);
     }
 
     #[test]
