@@ -4,14 +4,21 @@
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
-use kosmo_render::{FontId, GlyphId};
+use kosmo_render::{FontId, GlyphId, Path};
+use kosmo_types::{Fx, Point, Rect};
+use parley::fontique::Blob;
+use skrifa::instance::{LocationRef, Size};
+use skrifa::outline::{DrawSettings, OutlineGlyphCollection};
 use skrifa::raw::tables::cmap::Cmap;
 use skrifa::raw::{FontRead, TableProvider};
 use skrifa::{FontRef, MetadataProvider, Tag};
 
 use crate::fonts::{FontSet, MATH, SANS};
+use crate::layout::{MAX_SIZE, MIN_SIZE};
+use outline::{Outline, Side};
 use table::{Construction, MathTable};
 
+mod outline;
 mod scripts;
 mod table;
 #[cfg(test)]
@@ -81,6 +88,20 @@ pub struct GlyphPart {
     pub advance: i32,
     /// Whether it may be repeated or left out.
     pub extender: bool,
+}
+
+/// A part of a stretched character in its place, cut at two heights. Its
+/// coordinates are those of the drawing, in which `y` grows down.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct GlyphPiece {
+    /// The glyph.
+    pub glyph: FontGlyph,
+    /// The origin of the glyph, on its baseline.
+    pub origin: Point,
+    /// The height above which nothing of the glyph is kept.
+    pub top: Fx,
+    /// The height below which nothing of it is kept.
+    pub bottom: Fx,
 }
 
 /// What the font set reads of the math font and of the font of its fallback
@@ -186,9 +207,11 @@ fn whole_maps(font: &FontRef<'_>) -> Option<()> {
 /// `MATH` table by which they are placed and stretched.
 ///
 /// Every value is in design units, of which [`MathFont::units_per_em`] make
-/// the size of the font, except the three constants that are percentages.
-/// The font set reads all of them once when it is built, so nothing here
-/// fails and nothing depends on what was asked before. Constants, italic
+/// the size of the font, except the three constants that are percentages and
+/// where it is an [`Fx`]. The font set reads the values once when it is
+/// built, and the outlines when they are asked for; a glyph whose outline
+/// cannot be read counts as one that draws nothing. So nothing here fails,
+/// and nothing depends on what was asked before. Constants, italic
 /// corrections, kerns, variants and parts come from the math font alone: a
 /// glyph of the fallback has none.
 ///
@@ -208,6 +231,10 @@ fn whole_maps(font: &FontRef<'_>) -> Option<()> {
 /// ```
 pub struct MathFont<'a> {
     data: &'a MathData,
+    /// The bytes of the fonts of the set, by their [`FontId`].
+    fonts: &'a [Blob<u8>; 3],
+    /// The outlines of each of them, read when a glyph first needs them.
+    outlines: [Option<OutlineGlyphCollection<'a>>; 3],
 }
 
 impl FontSet {
@@ -215,6 +242,8 @@ impl FontSet {
     pub fn math(&mut self) -> MathFont<'_> {
         MathFont {
             data: &self.math_data,
+            fonts: self.glyphs.fonts(),
+            outlines: [const { None }; 3],
         }
     }
 }
@@ -318,6 +347,72 @@ impl MathFont<'_> {
     /// The least length by which two parts of an assembly overlap.
     pub fn min_connector_overlap(&self) -> i32 {
         self.data.table.min_connector_overlap
+    }
+
+    /// The smallest rectangle around all control points of the outline of
+    /// `glyph` at the size `size`, unhinted, with the origin of the glyph at
+    /// (0, 0) and `y` growing down.
+    ///
+    /// The points are multiples of 1/64 pixel, so the rectangle is exact. It
+    /// is empty at the origin for a glyph that draws nothing, such as a space
+    /// or one whose outline cannot be read, and for a size that the font set
+    /// does not draw, one outside [`MIN_SIZE`](crate::MIN_SIZE) to
+    /// [`MAX_SIZE`](crate::MAX_SIZE).
+    pub fn ink(&mut self, glyph: FontGlyph, size: Fx) -> Rect {
+        self.outline(glyph, size).bounds()
+    }
+
+    /// The pieces of a stretched character at the size `size` as one path,
+    /// to be filled once.
+    ///
+    /// Each piece is the part of the unhinted outline of its glyph between
+    /// its two heights, where straight edges close it. Two pieces that share
+    /// a height within their overlap meet there without a seam, and nothing
+    /// is covered twice. A glyph without an outline at this size, as for
+    /// [`MathFont::ink`], adds nothing, and a path without a piece is empty
+    /// at (0, 0). A coordinate beyond the range of [`Fx`] becomes the nearest
+    /// end of that range.
+    pub fn assembly_path(&mut self, pieces: &[GlyphPiece], size: Fx) -> Path {
+        let mut path = None;
+        for piece in pieces {
+            let mut outline = self.outline(piece.glyph, size);
+            outline.translate(piece.origin);
+            outline.keep(Side::Below, piece.top);
+            outline.keep(Side::Above, piece.bottom);
+            outline.add_to(&mut path);
+        }
+        path.unwrap_or_else(|| Path::new(Point::default()))
+    }
+
+    /// The outline of `glyph` at the size `size`, without a contour when it
+    /// has none.
+    fn outline(&mut self, glyph: FontGlyph, size: Fx) -> Outline {
+        self.drawn(glyph, size).unwrap_or_default()
+    }
+
+    fn drawn(&mut self, glyph: FontGlyph, size: Fx) -> Option<Outline> {
+        if size < MIN_SIZE || size > MAX_SIZE {
+            return None;
+        }
+        let font = if glyph.font == SANS { SANS } else { MATH };
+        let index = font.get() as usize;
+        let glyphs = match &mut self.outlines[index] {
+            Some(glyphs) => glyphs,
+            slot => slot.insert(
+                FontRef::new(self.fonts[index].data())
+                    .ok()?
+                    .outline_glyphs(),
+            ),
+        };
+        // The size is within 2^14 units, so it converts exactly.
+        let ppem = Size::new(size.units() as f32 / 64.0);
+        let settings = DrawSettings::unhinted(ppem, LocationRef::default());
+        let mut outline = Outline::default();
+        glyphs
+            .get(glyph.id.get().into())?
+            .draw(settings, &mut outline)
+            .ok()?;
+        Some(outline)
     }
 
     fn construction(&self, glyph: FontGlyph) -> Option<&Construction> {

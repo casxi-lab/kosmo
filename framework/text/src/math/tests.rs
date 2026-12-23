@@ -941,6 +941,35 @@ fn the_values_of_a_glyph_are_those_of_its_font() {
 }
 
 #[test]
+fn a_glyph_whose_outline_breaks_off_draws_nothing() {
+    // The outline of the left parenthesis ends with the operators of a curve
+    // and of the end. In place of the curve, a call of a subroutine that the
+    // font does not have breaks it off after a curve and a line.
+    let mut cff = table_of_the_font(b"CFF ");
+    let end = 32_910 + 51;
+    assert_eq!(cff[end - 2..end], [8, 14]);
+    cff[end - 2] = 29;
+    let mut whole = set_of(MATH_BYTES).unwrap();
+    let mut broken = set_of(&with_table(MATH_BYTES, b"CFF ", Some(&cff))).unwrap();
+    let size = Fx::from_units(1024);
+    let drawn = |set: &mut FontSet, c| {
+        let mut math = set.math();
+        let glyph = math.glyph(c, 0);
+        let piece = GlyphPiece {
+            glyph,
+            origin: Point::default(),
+            bottom: Fx::from_units(i32::MAX),
+            top: Fx::from_units(i32::MIN),
+        };
+        (math.ink(glyph, size), math.assembly_path(&[piece], size))
+    };
+    assert_eq!(drawn(&mut whole, ')'), drawn(&mut broken, ')'));
+    let nothing = (Rect::default(), Path::new(Point::default()));
+    assert_ne!(drawn(&mut whole, '('), nothing);
+    assert_eq!(drawn(&mut broken, '('), nothing);
+}
+
+#[test]
 fn the_order_of_registration_changes_no_glyph() {
     let characters: Vec<char> = CHARACTERS
         .lines()

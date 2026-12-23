@@ -167,7 +167,6 @@ impl GlyphCache {
     }
 
     /// The bytes of the fonts of the cache, by their [`FontId`].
-    #[cfg(test)]
     pub(crate) fn fonts(&self) -> &[Blob<u8>; 3] {
         &self.fonts
     }

@@ -113,7 +113,9 @@
 //! are not laid out as paragraphs: the glyph of a character with the
 //! fallback to Fira Sans, and the constants, the italic corrections, the
 //! variants for greater heights and the other values of the `MATH` table
-//! that typesetting uses, all read when the font set is built.
+//! that typesetting uses, all read when the font set is built. It also gives
+//! the box of a glyph's outline, [`MathFont::ink`], and a stretched character
+//! of several parts as one path, [`MathFont::assembly_path`].
 //!
 //! The crate also exposes replaceable text seams: [`TextBuffer`] (with default
 //! [`StringBuffer`]), [`GraphemeSegmenter`] (with default
@@ -150,7 +152,7 @@ pub use fonts::{
     SANS_BYTES, SANS_FILE,
 };
 pub use layout::{Line, MAX_SIZE, MAX_WIDTH, MIN_SIZE, Paragraph, TextError, TextStyle};
-pub use math::{Corner, FontGlyph, GlyphPart, GlyphVariant, MathConstants, MathFont};
+pub use math::{Corner, FontGlyph, GlyphPart, GlyphPiece, GlyphVariant, MathConstants, MathFont};
 pub use seams::{
     GraphemeSegmenter, IcuGraphemeSegmenter, StringBuffer, TextBuffer, TextBufferError, TextShaper,
 };
