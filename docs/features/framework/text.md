@@ -171,8 +171,9 @@ assert_eq!(math.assembly(parenthesis).len(), 3);
   lowest, each with its height, and `assembly` the parts that make it as high
   as is wanted, from the bottom.
 
-`FontSet::new` reads all of this once, so a `MathFont` never fails. A
-character that a font maps to its glyph 0, or to a glyph that it does not
+`FontSet::new` reads all of this once, so a `MathFont` never fails.
+
+A character that a font maps to its glyph 0, or to a glyph that it does not
 have, is not in that font. `FontSet::new` refuses a `MATH` table:
 
 - whose version is not 1.0;
@@ -680,6 +681,7 @@ runtime](runtime.md#requirements) lists them.
     `the_values_of_a_glyph_are_those_of_its_font`,
     `script_glyphs_are_those_of_the_feature_by_the_kind_of_its_lookups`,
     `script_glyphs_are_glyphs_of_the_font_within_the_limit`,
+    `a_list_of_the_feature_with_fewer_entries_than_its_count_is_an_error`,
     `a_script_level_gives_the_glyph_of_the_feature`.
 15. Every coordinate of the outlines of 40 glyphs of formulas at 30 sizes is
     a multiple of 1/64 pixel and enters the fixed point unchanged, and the

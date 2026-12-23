@@ -648,6 +648,30 @@ fn script_glyphs_are_glyphs_of_the_font_within_the_limit() {
 }
 
 #[test]
+fn a_list_of_the_feature_with_fewer_entries_than_its_count_is_an_error() {
+    // The last word of each list is not there, while its coverage is whole:
+    // it overlaps the list of a single substitution and that of the sets of
+    // an alternate one, and lies before the alternates of a set.
+    for (kind, table) in [
+        (1, words(&[2, 6, 6, 2, 1, 5, 10, 0])),
+        (3, words(&[1, 6, 6, 2, 1, 5, 10, 0])),
+        (3, words(&[1, 8, 1, 14, 1, 1, 5, 2, 7])),
+    ] {
+        let table = gsub(&[(b"ssty", &[0])], &[(kind, [table].to_vec())]);
+        assert_eq!(scripts_of(&table), Err(LIST));
+    }
+    // The numbers of features and of the lookups of the first one.
+    let table = gsub(&[(b"ssty", &[0])], &[(1, [shifted(&[5], 1)].to_vec())]);
+    assert_eq!(scripts_of(&table).unwrap().len(), 1);
+    for at in [12, 22] {
+        assert_eq!(word(&table, at), 1);
+        let mut more = table.clone();
+        more[at..at + 2].fill(0xff);
+        assert_eq!(scripts_of(&more), Err(LIST), "{at}");
+    }
+}
+
+#[test]
 fn a_script_level_gives_the_glyph_of_the_feature() {
     let glyphs: Vec<i32> = FontRef::new(MATH_BYTES)
         .map(|font| {
