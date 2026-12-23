@@ -1,25 +1,24 @@
 # Controls
 
 Two libraries of the `framework/` workspace hold the controls from which
-applications build their views. `kosmo-controls` holds the sixteen basic
-controls: buttons, dialogs, fixed-height boxes, flex containers, weighted
-grids, group boxes, labels, lists with their items, menus, menu rows, progress
-indicators, scroll views, separators, stacks of rows and columns, and submenus.
-`kosmo-math-controls` holds the
-math controls: the one-line
-formula editing control, which shows a line of [one-line formula
+applications build their views. `kosmo-controls` holds the 20 basic controls:
+buttons, command palettes, dialogs, fixed-height boxes, flex containers,
+weighted grids, group boxes, labels, lists with their items, menus, menu
+rows, palette lists with their options, progress indicators, scroll views,
+separators, stacks of rows and columns, submenus, and single-line text
+inputs. `kosmo-math-controls` holds the math controls: the one-line formula
+editing control, which shows a line of [one-line formula
 input](../math/one-line-editing.md) with its holes and cursor and turns key
-presses into edits of the line, and the result view, which shows the
-current or stale result of a result slot. Both build on the control
-interface of the framework core `kosmo-ui`, whose rounds lay the controls
-out, draw them and give them their accessibility nodes, as the [framework
-runtime](runtime.md), [layout](layout.md) and
-[accessibility](accessibility.md) describe. The design rules are in the
-[application model and passes](../../architecture.md#application-model-and-passes),
-[results that are not
-current](../../architecture.md#results-that-are-not-current) and [holes and
-completeness](../../architecture.md#holes-and-completeness) sections of the
-architecture.
+presses into edits of the line, and the result view, which shows the current
+or stale result of a result slot. Both build on the control interface of the
+framework core `kosmo-ui`, whose rounds lay the controls out, draw them and
+give them their accessibility nodes, as the [framework runtime](runtime.md),
+[layout](layout.md) and [accessibility](accessibility.md) describe. The
+design rules are in the [application model and
+passes](../../architecture.md#application-model-and-passes), [results that
+are not current](../../architecture.md#results-that-are-not-current) and
+[holes and completeness](../../architecture.md#holes-and-completeness)
+sections of the architecture.
 
 The math controls depend on the editing structure, the versions and the
 display model of `kosmo-math-model`, but on neither the job layer
@@ -53,6 +52,7 @@ slot; a scroll view asks for the offset that its value gives.
 | Control | Value | Kind | Layout node | Accessibility node |
 | --- | --- | --- | --- | --- |
 | `Button` | `Button::new(label)`; `default_action`, `cancel`, `disabled`, `focused` select visual/semantic states | `button` | A padded painted `Frame` over its label | `Role::Button`, named by its label (with disabled flag when disabled) |
+| `CommandPalette` | `CommandPalette::new(title)`; `padding`, `spacing` | `command-palette` | A titled painted `Frame` over the query `TextInput` and a `PaletteList` | `Role::Dialog`, modal, named by its title |
 | `Dialog` | `Dialog::application(title)` or `Dialog::system(cap, title)` | `dialog` | A framed modal dialog surface composing `GroupBox`, `Separator`, and `Button` | `Role::Dialog` (`"application dialog"`) or `Role::AlertDialog` (`"system dialog"`), modal |
 | `FixedBox` | `FixedBox::lines(size, lines)` or `FixedBox::token(size_token)` | `fixed-box` | A `FixedHeight` container over its first child | `Role::GenericContainer`, without a name |
 | `Flex` | `Flex::row()` or `Flex::column()`; `weights`, `spacing`, `padding`, `align` | `flex` | A `Flex` container of fixed and weighted children | `Role::GenericContainer`, without a name |
@@ -63,22 +63,29 @@ slot; a scroll view asks for the offset that its value gives.
 | `ListItem` | `ListItem::new(text)` | `list-item` | A text leaf in Fira Sans at `FontSize::Body` | `Role::ListItem`, named by its text |
 | `Menu` | `Menu::new(name)`; renders `MenuRow` / `Separator` children | `menu` | A bordered painted `Frame` over its items | `Role::Menu`, named by its name |
 | `MenuRow` | `MenuRow::from_command_state(&CommandState)` or `MenuRow::submenu_trigger(label, enabled)` | `menu-row` | A padded painted row with label, optional check/submenu mark, and shortcut | `Role::MenuItem` (disabled / `HasPopup::Menu`) or `Role::MenuItemCheckBox` (`Toggled`) |
+| `PaletteList` | `PaletteList::new(name)`; `spacing` | `palette-list` | A column of its `PaletteOption` children | `Role::ListBox`, named by its name |
+| `PaletteOption` | `PaletteOption::from_command_state(&CommandState)` or `PaletteOption::new(label)`; `disabled`, `checked`, `shortcut`, `highlighted` | `palette-option` | A padded `Frame` over its label and shortcut children, painted when highlighted | `Role::ListBoxOption`, named by its label (selected, disabled, `Toggled`, shortcut) |
 | `ProgressIndicator` | `ProgressIndicator::determinate(name, pct)`, `steps(name, cur, total)`, `indeterminate(name, phase)` | `progress-indicator` | A horizontal painted `Band` sized by `SizeToken::ProgressHeight` | `Role::ProgressIndicator`, named (with `min`/`max`/`value` when determinate) |
-| `ScrollView` | `ScrollView::new(axis, name)`, asking for the offset 0; `request`, `line_step`, `page_step`, and `on_scroll` | `scroll` | A scroll container over its first child | `Role::ScrollView`, named by its name |
+| `ScrollView` | `ScrollView::new(axis, name)`, asking for the offset 0; `request` and `steps` | `scroll` | A scroll container over its first child | `Role::ScrollView`, named by its name |
 | `Separator` | `Separator::horizontal()` or `Separator::vertical()` | `separator` | A painted `Band` sized by `SizeToken::SeparatorThickness` | `Role::Splitter` without a name, with `Orientation` |
 | `Stack` | `Stack::row()` or `Stack::column()`, without spacing or padding; `spacing` and `padding` give spacing tokens | `stack` | A row or a column of its children | `Role::GenericContainer`, without a name |
 | `Submenu` | `Submenu::new(name)`; depth-1 submenu panel beside a parent `Menu` | `submenu` | A bordered painted `Frame` over submenu `MenuRow` / `Separator` children | `Role::Menu`, named by its name |
+| `TextInput` | `TextInput::new(name, text)`; `caret`, `selection`, `placeholder`, `focused`, `font` | `text-input` | A padded painted `Frame` of one line that fills the width | `Role::TextInput`, named by its name, with its text as the value, its selection, and a `Role::TextRun` child to which the selection refers |
 
-- Most basic controls use only the layout, accessibility and drawing entries;
-  `ScrollView` also implements `Control::scrolled` and handles scroll commands
-  (`SCROLL_UP`, `SCROLL_DOWN`, `SCROLL_PAGE_UP`, `SCROLL_PAGE_DOWN`) when
-  configured with `on_scroll`.
+- These basic controls handle commands, through `Control::handle`: `Button`
+  handles `DIALOG_ACTIVATE`, `Dialog` handles `DISMISS_OVERLAY`, `ScrollView`
+  handles `SCROLL_UP`, `SCROLL_DOWN`, `SCROLL_PAGE_UP` and `SCROLL_PAGE_DOWN`,
+  and `TextInput` shows its caret again at each editing command, which the
+  application applies to its text. `ScrollView` also implements
+  `Control::scrolled`, and `TextInput` implements `Control::focus` and
+  `Control::timer`, which blink the caret.
 - `Label` and `ListItem` draw their laid-out text in its colour token, while
-  `Button`, `Dialog`, `GroupBox`, `Menu`, `MenuRow`, `ProgressIndicator`,
-  `Separator`, and `Submenu` draw their token-driven surfaces, rounded borders,
-  fills, focus rings and headers through `DrawContext` helpers. Pure layout
-  containers (`FixedBox`, `Flex`, `Grid`, `List`, `ScrollView`, `Stack`) draw
-  nothing themselves; their children draw themselves.
+  `Button`, `CommandPalette`, `Dialog`, `GroupBox`, `Menu`, `MenuRow`,
+  `PaletteOption`, `ProgressIndicator`, `Separator`, `Submenu`, and `TextInput`
+  draw their token-driven surfaces, rounded borders, fills, focus rings and
+  headers through `DrawContext` helpers. Pure layout containers (`FixedBox`,
+  `Flex`, `Grid`, `List`, `PaletteList`, `ScrollView`, `Stack`) draw nothing
+  themselves; their children draw themselves.
 - Focused `ButtonKind::Default` buttons render an outer `FocusRingWidth`
   rounded ring in `ColorToken::FocusRing` plus an inset `BorderWidth`
   separation ring in `ColorToken::AccentText` so focus visibility exceeds
@@ -130,11 +137,9 @@ own constraint.
 - A request whose absolute value exceeds `MAX_LAYOUT_INPUT` makes the
   layout of the whole surface fail with `LayoutError::InputOutOfRange`.
 - `ScrollView::handle` consumes `SCROLL_UP`, `SCROLL_DOWN`, `SCROLL_PAGE_UP`,
-  and `SCROLL_PAGE_DOWN` (emitting `ScrollStep` messages when `on_scroll` is
-  configured), stepping from the clamped offset written back by
-  `Control::scrolled` so requests beyond the range do not accumulate, and
-  deriving page steps from the viewport length when no explicit `page_step` is
-  supplied.
+  and `SCROLL_PAGE_DOWN`, stepping from the clamped offset written back by
+  `Control::scrolled` so requests beyond the range do not accumulate. A page
+  step is the length of the viewport.
 
 ### Menus, submenus, and modal dialogs
 
@@ -172,7 +177,8 @@ own constraint.
   dependencies), which turns on the probes of `kosmo-ui` as well, recording
   eight probes when drawing interactive controls: `kosmo-controls::button`,
   `separator`, `group_box`, `menu`, `submenu`, `dialog`, `text_input`, and
-  `command_palette` (see
+  `command_palette`. The same feature of `kosmo-math-controls` records the
+  drawing of its two controls (see
   [call probes](../../../CONTRIBUTING.md#call-probes)).
 
 ## The formula editing control
@@ -302,13 +308,19 @@ line of text:
 
 ## Goldens
 
-The goldens of `kosmo-controls` hold the layout tree, `layout-<kind>`, and
-the drawing, `<kind>`, of a scene of each basic control (32 goldens total in
-`framework/controls/tests/golden/MANIFEST`, 115 across the repository), on a
-surface of 120 × 80 pixels, except `button` (180 × 84), `group-box` (140 × 80),
-`progress-indicator` (140 × 60), `scroll` (100 × 50 for the vertical scroll
-view over a list of six items that asks for 30 pixels), `menu` (220 × 120),
-`submenu` (320 × 140), and `dialog-app` / `dialog-system` (260 × 140). Those of `kosmo-math-controls` hold the
+The goldens of `kosmo-controls` hold the layout tree, `layout-<scene>`, and
+the drawing, `<scene>`, of its scenes: 40 goldens in
+`framework/controls/tests/golden/MANIFEST`, of 131 goldens across the
+repository. A scene has the name of its control's kind, and a control with two
+scenes adds what tells them apart. `MenuRow` is drawn in the scenes of the
+menus, and `PaletteList` and `PaletteOption` in those of the command palette;
+they have no scenes of their own. The surface has 120 × 80 pixels, except for
+`button` (180 × 84), `command-palette` and `command-palette-high-contrast`
+(340 × 480), `dialog-app` and `dialog-system` (240 × 150), `group-box`
+(140 × 80), `menu` (200 × 220), `progress-indicator` (140 × 60), `scroll`
+(100 × 50 for the vertical scroll view over a list of six items that asks for
+30 pixels), `submenu` (260 × 150), `text-input-caret` (180 × 48) and
+`text-input-selection` (200 × 48). Those of `kosmo-math-controls` hold the
 drawings of the formula editing control over a line with each kind of
 hole or with the cursor between two items, `formula-<case>`, on a surface
 of 160 × 24 pixels, and of the result view over a current value, a current
@@ -341,7 +353,7 @@ describes the files and the commands that write and verify them.
   when it needs a bounded viewport.
 - Every control of an application shares `kosmo_controls::State`, so a
   control with presentation state of its own adds it to that type.
-- There are no general text fields yet, a list item holds only text, and
+- There is no multi-line text field yet, a list item holds only text, and
   trusted-path system dialogs remain planned.
 - The accessibility nodes have no actions, as
   [accessibility](accessibility.md#limits) states for every control.
@@ -356,14 +368,16 @@ The tests are in the `tests/` directories of `framework/controls` and
 math controls take as dev-dependencies. No test sleeps or reads the wall
 clock.
 
-1. The layout tree and the drawing of the scene of each basic control
-   match their goldens byte for byte: the label `1+2 = 3`; the list
-   `History` of two items with the spacing `Space::S`; the list `History`
-   of one item; the vertical scroll view `History` of 100 × 50 pixels over
-   a list of six items, asking for 30 pixels; and a row of two labels with
-   the spacing `Space::S`. Laying out and drawing each scene twice through
-   one font set gives its goldens, and a golden that differs fails with
-   the first difference. Tests: `kosmo-controls` `tests/golden.rs`:
+1. The layout tree and the drawing of the scenes of `Label`, `List`,
+   `ListItem`, `ScrollView` and `Stack` match their goldens byte for byte, as
+   requirements 19 and 23 state for the other controls: the label `1+2 = 3`;
+   the list `History` of two items with the spacing `Space::S`; the list
+   `History` of one item; the vertical scroll view `History` of 100 × 50
+   pixels over a list of six items, asking for 30 pixels; and a row of two
+   labels with the spacing `Space::S`. Laying out and drawing each scene
+   twice through one font set gives its goldens, and a golden that differs
+   fails with the first difference. Tests: `kosmo-controls`
+   `tests/golden.rs`:
    `the_layout_tree_of_a_label_matches_its_golden`,
    `the_drawing_of_a_label_matches_its_golden`,
    `the_layout_tree_of_a_list_matches_its_golden`,
@@ -376,12 +390,14 @@ clock.
    `the_drawing_of_a_stack_matches_its_golden`,
    `every_scene_laid_out_and_drawn_twice_through_one_font_set_gives_its_goldens`,
    `a_golden_that_differs_from_its_scene_fails_with_the_first_difference`.
-2. Each basic control has its role and name in the first round's
-   accessibility pass: a label is a `Role::Label` named by its text, a
-   list a `Role::List` named by its name, a list item a `Role::ListItem`
-   named by its text below a list, a scroll view a `Role::ScrollView`
-   named by its name, and a stack a `Role::GenericContainer` without a
-   name. Tests: `kosmo-controls` `tests/accessibility.rs`:
+2. `Label`, `List`, `ListItem`, `ScrollView` and `Stack` have their roles and
+   names in the first round's accessibility pass, as requirements 19, 22 and
+   23 state for the other controls: a label is a `Role::Label` named by its
+   text, a list a `Role::List` named by its name, a list item a
+   `Role::ListItem` named by its text below a list, a scroll view a
+   `Role::ScrollView` named by its name, and a stack a
+   `Role::GenericContainer` without a name. Tests: `kosmo-controls`
+   `tests/accessibility.rs`:
    `a_label_is_a_label_named_by_its_text`,
    `a_list_is_a_list_named_by_its_name`,
    `a_list_item_is_a_list_item_named_by_its_text_under_a_list`,
@@ -545,13 +561,12 @@ clock.
     `rejects_a_math_crate_in_the_build_dependencies_of_the_basic_controls`,
     `the_math_controls_reach_through_optional_and_build_dependencies_but_not_dev_ones`.
 19. `Grid`, `Flex`, `FixedBox`, `Button`, `Separator`, `GroupBox`,
-    `ProgressIndicator`, `Menu`, `Submenu`, `MenuRow`, and `Dialog` match their
-    layout tree and pixel goldens (32 goldens total in
-    `framework/controls/tests/golden/MANIFEST`), expose their expected
-    AccessKit roles, names, disabled/checked/has-popup/modal states,
-    orientation, and numeric progress bounds, clamp out-of-range progress
-    inputs, and render all six button visual states distinctly across contrast
-    modes. Tests:
+    `ProgressIndicator`, `Menu`, `Submenu`, `MenuRow`, and `Dialog` match
+    their layout tree and pixel goldens, `MenuRow` in the scenes of the
+    menus, expose their expected AccessKit roles, names,
+    disabled/checked/has-popup/modal states, orientation, and numeric
+    progress bounds, clamp out-of-range progress inputs, and render all six
+    button visual states distinctly across contrast modes. Tests:
     `kosmo-controls` `tests/golden.rs` (`the_layout_tree_of_a_*_matches_its_golden`,
     `the_drawing_of_a_*_matches_its_golden`), `tests/accessibility.rs`
     (`a_grid_is_a_grid_named_by_its_name`,
@@ -600,8 +615,8 @@ clock.
     (modal), `Role::ListBox`, and `Role::ListBoxOption` (`selected`,
     `disabled`, `toggled`, `keyboard_shortcut`), blink the caret at
     `CARET_BLINK_PERIOD_NS = 500 ms` through `TimerTable` + `FrameClock` with
-    zero frames after `FocusOut`, and match 8 additional layout/pixel goldens
-    (`kosmo-controls` 40 goldens, repository total 131). Tests:
+    zero frames after `FocusOut`, and match the layout tree and pixel goldens
+    of the scenes of the command palette and the text input. Tests:
     `kosmo-controls` `tests/golden.rs`, `framework/controls/tests/text_input.rs`,
     `framework/controls/tests/command_palette.rs`, and
     `framework/ui/tests/frame_clock.rs`.

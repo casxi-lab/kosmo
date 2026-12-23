@@ -154,12 +154,18 @@ pub enum Judgement {
 /// latest submission when a later one is rejected, and does not go back to
 /// an earlier one when the latest is cancelled or fails; the function only
 /// compares what it is given.
+///
+/// With the feature `call-probes`, which only the command line turns on,
+/// each call records the call probe `kosmo-math-model::judge` of
+/// `kosmo-testkit`; without it no probe code is compiled.
 pub fn judge<S: PartialEq>(
     result: Versions,
     submission: &S,
     current: Versions,
     latest: Option<&S>,
 ) -> Judgement {
+    #[cfg(feature = "call-probes")]
+    kosmo_testkit::probe!("kosmo-math-model::judge");
     if result != current {
         Judgement::Stale
     } else if latest == Some(submission) {

@@ -39,7 +39,13 @@ impl std::error::Error for NotReusable {}
 /// as a complete line, so only a text that the editing structure rejects,
 /// such as one longer than one insertion may be, is not reusable; the
 /// reason says why.
+///
+/// With the feature `call-probes`, which only the command line turns on,
+/// each call records the call probe `kosmo-math-kalyx::read_back` of
+/// `kosmo-testkit`; without it no probe code is compiled.
 pub fn read_back(display_text: &str) -> Result<Snapshot, NotReusable> {
+    #[cfg(feature = "call-probes")]
+    kosmo_testkit::probe!("kosmo-math-kalyx::read_back");
     let mut buffer = EditBuffer::new();
     buffer
         .insert_text(display_text)

@@ -12,18 +12,19 @@
 //! configuration, pure-core crates, build scripts and procedural macros,
 //! versions and publishing, provisional and export crates, the platform
 //! boundary of library crates, the lint attributes of deterministic crates,
-//! the test clock of test code, the features that turn on call probes and
-//! test hooks, the tests that need them and the passes that run these tests,
-//! the number of integration tests, the shape of the workspace roots and the
-//! workspaces that the other steps cover. It
-//! collects every problem and reports them one per line, as
-//! `<path>[:<line>]: <message>`, sorted by path, then by line number and
-//! then by message. When the table does not parse or is not consistent,
+//! the test clock of test code, the decoding of the display protocol, which
+//! does not allocate, the features that turn on call probes and test hooks,
+//! the tests that need them and the passes that run these tests, the number
+//! of integration tests, the shape of the workspace roots and the workspaces
+//! that the other steps cover. It collects every problem and reports them one
+//! per line, as `<path>[:<line>]: <message>`, sorted by path, then by line
+//! number and then by message. When the table does not parse or is not consistent,
 //! only the checks that need no table run: the repository root has no
 //! manifest, there is no submodule, no symbolic link leaves the repository,
 //! the Cargo configuration and the Clippy configuration.
 
 mod clock;
+mod decoding;
 mod lints;
 mod platform;
 mod probe_tests;
@@ -1155,6 +1156,7 @@ fn check_crates(
     check_source_paths(tree, index, problems);
     clock::check(tree, index, problems);
     tokens::check(tree, index, problems);
+    decoding::check(tree, index, problems);
     check_coverage(index, covered, problems);
     check_feature_gated_tests(
         tree,
@@ -1942,10 +1944,34 @@ fn check_crate<'a>(
 const ALLOWED_TEST_REQUIRED_FEATURES: [(&str, &str, &[&str]); 1] =
     [("kosmo-text", "trusted_assets", &["trusted-asset-gen"])];
 
-/// The `[[test]]` targets of a manifest: each is the file under `tests/`
+/// The targets of a manifest. Each `[[test]]` is the file under `tests/`
 /// that has its name, where Cargo and this step find integration tests, and
-/// none has `required-features` outside the allowlist.
+/// has no `required-features` outside the allowlist. No other target needs
+/// call probes, since a narrowed probe pass runs none of its unit tests.
 fn check_test_targets(manifest: &str, name: &str, table: &Table, problems: &mut Problems) {
+    for kind in ["bin", "example", "bench"] {
+        let targets = table.get(kind).and_then(Value::as_array);
+        for target in targets.into_iter().flatten().filter_map(Value::as_table) {
+            let needs_probes = target
+                .get("required-features")
+                .and_then(Value::as_array)
+                .is_some_and(|features| {
+                    // Also the feature of a dependency, `<crate>/<feature>`.
+                    features
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .any(|feature| feature.rsplit('/').next() == Some(probe_tests::FEATURE))
+                });
+            if needs_probes {
+                let target = target.get("name").and_then(Value::as_str);
+                problems.insert(format!(
+                    "{manifest}: [[{kind}]] {}: required-features may not name {}, since a probe pass that runs only listed integration tests runs none of its tests",
+                    target.unwrap_or("<unnamed>"),
+                    probe_tests::FEATURE
+                ));
+            }
+        }
+    }
     let Some(tests) = table.get("test").and_then(Value::as_array) else {
         return;
     };
@@ -2933,7 +2959,8 @@ fn target_paths(table: &Table) -> Vec<&str> {
 
 /// The literal paths of every tracked Rust file stay inside its workspace,
 /// or inside the repository for a file outside the workspaces, for every
-/// candidate path that each may name.
+/// candidate path that each may name. The code that one brings in is in a
+/// `.rs` file, since the steps read no other as Rust.
 fn check_source_paths(tree: &Tree, index: &Index, problems: &mut Problems) {
     for (path, text) in tree.texts().filter(|(path, _)| path.ends_with(".rs")) {
         let (_, found) = match read_rust(path, text) {
@@ -2946,6 +2973,12 @@ fn check_source_paths(tree: &Tree, index: &Index, problems: &mut Problems) {
         let dir = repo::parent(path);
         let boundary = index.boundary(path);
         for found in found {
+            if found.kind == source::Kind::Code && !found.path.ends_with(".rs") {
+                problems.insert(format!(
+                    "{path}:{}: the source path {} brings in code from a file without the ending .rs, which the check does not read",
+                    found.line, found.path
+                ));
+            }
             let problem = found
                 .candidates
                 .iter()

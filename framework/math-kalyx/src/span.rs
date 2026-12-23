@@ -54,7 +54,13 @@ impl std::error::Error for SpanOutside {}
 /// piece that holds the byte at its offset, which is the position between
 /// two pieces when the span lies between them, or the end of the line at
 /// the end of the text.
+///
+/// With the feature `call-probes`, which only the command line turns on,
+/// each call records the call probe `kosmo-math-kalyx::map_span` of
+/// `kosmo-testkit`; without it no probe code is compiled.
 pub fn map_span(snapshot: &Snapshot, span: Option<Range<usize>>) -> Result<Place, SpanOutside> {
+    #[cfg(feature = "call-probes")]
+    kosmo_testkit::probe!("kosmo-math-kalyx::map_span");
     let Some(span) = span else {
         return Ok(Place::Line);
     };

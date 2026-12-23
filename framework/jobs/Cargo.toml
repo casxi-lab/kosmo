@@ -7,8 +7,15 @@ license.workspace = true
 rust-version.workspace = true
 publish = false
 
+[features]
+# The call probes of the operations of the job layer, for tests of call
+# relations. Off by default; only the command line turns it on, as
+# `--features kosmo-jobs/call-probes`.
+call-probes = ["dep:kosmo-testkit"]
+
 [dependencies]
 kosmo-math-model.workspace = true
+kosmo-testkit = { workspace = true, optional = true }
 
 [lints]
 workspace = true

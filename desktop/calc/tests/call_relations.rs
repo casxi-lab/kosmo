@@ -1,7 +1,7 @@
 //! The call relations of the calculator: a run of the checked-in script
 //! `tests/scripts/calls.script` on the headless backend, and a query of the
-//! accessibility tree that it leaves, reach the ten public entries of the
-//! framework that have call probes, and no other entry with a probe.
+//! accessibility tree that it leaves, reach the public entries with call
+//! probes that `ENTRIES` lists, and no other entry with a probe.
 //!
 //! The script switches the operation to differentiating with respect to
 //! `x` with `Ctrl+D`, types `x^2` and submits it with Execute. The plan of
@@ -28,14 +28,41 @@ use kosmo_sdk::kosmo_testkit::script::Script;
 use support::{CalcDriver, MAIN, OLD_LINE, backend, reporting};
 
 /// The public entries that the run and the query reach, in the order of
-/// their names: the end of a display list and the rasterizer in
-/// `kosmo-render`, the query by role and name and the script runner in
-/// `kosmo-testkit`, the preparation of glyph masks in `kosmo-text`, and the
-/// delivery into a result slot, the second step of a round with its layout
-/// pass, grid layout computation and the single-round entry in `kosmo-ui`.
-const ENTRIES: [&str; 10] = [
+/// their names: in `kosmo-jobs` the opening of the session and the
+/// submission, polling and taking of the job; in `kosmo-math-controls` the
+/// drawing of both controls; in `kosmo-math-kalyx` the conversion of the
+/// line and the reading of the output line; in `kosmo-math-model` the edits
+/// of the line, its completeness, the judgement of the result and its
+/// rendering; in `kosmo-render` the end of a display list and the
+/// rasterizer; in `kosmo-scratchpad` the edits and the preparation,
+/// acceptance and delivery of the submission; in `kosmo-testkit` the query
+/// by role and name and the script runner; in `kosmo-text` the preparation
+/// of glyph masks; and in `kosmo-ui` the delivery into a result slot, the
+/// second step of a round with its layout pass, the check of the focus that
+/// a key names, grid layout computation and the single-round entry.
+///
+/// The controllable backend runs no kalyx, the output line is a value and
+/// so has no span to map, and the job layer is still in use when the record
+/// is read, so the runner, `map_span` and `shutdown` are not among them.
+const ENTRIES: [&str; 26] = [
+    "kosmo-jobs::open_session",
+    "kosmo-jobs::poll",
+    "kosmo-jobs::submit",
+    "kosmo-jobs::take",
+    "kosmo-math-controls::formula",
+    "kosmo-math-controls::result_view",
+    "kosmo-math-kalyx::convert",
+    "kosmo-math-kalyx::read_output_line",
+    "kosmo-math-model::completeness",
+    "kosmo-math-model::edit",
+    "kosmo-math-model::judge",
+    "kosmo-math-model::render",
     "kosmo-render::finish",
     "kosmo-render::render",
+    "kosmo-scratchpad::accept",
+    "kosmo-scratchpad::deliver",
+    "kosmo-scratchpad::edit",
+    "kosmo-scratchpad::prepare",
     "kosmo-testkit::find",
     "kosmo-testkit::run",
     "kosmo-text::prepare",
@@ -57,7 +84,7 @@ const VIEW: [&str; 5] = [
 ];
 
 #[test]
-fn a_calculation_and_a_query_reach_the_nine_entries_with_probes() {
+fn a_calculation_and_a_query_reach_exactly_the_listed_entries_with_probes() {
     let before = probes::check(&ENTRIES).unwrap_err();
     assert_eq!(before.entries, ENTRIES);
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/scripts/calls.script");

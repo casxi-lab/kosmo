@@ -41,7 +41,11 @@ pub const C_E: usize = 64;
 /// Request-queue slot capacity per session.
 pub const C_R: usize = 64;
 
-/// Maximum heap bytes that decoding a frame may allocate.
+/// Heap bytes that decoding a frame may allocate: none.
+///
+/// Nothing counts allocations at run time. Instead, the `layout` step of the
+/// repository's check rejects names that may allocate in the sources of this
+/// crate, except in [`encode_message_vec`](crate::encode_message_vec).
 pub const DECODE_MAX_HEAP_ALLOC: usize = 0;
 
 /// Number of random byte-stream cases for deterministic fuzz testing.

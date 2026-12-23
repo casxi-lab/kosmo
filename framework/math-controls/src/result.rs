@@ -169,6 +169,8 @@ impl<A: App> Control<A> for ResultView {
     }
 
     fn draw(&self, cx: &mut DrawContext<'_, State>) {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-math-controls::result_view");
         let Some(text) = cx.text() else {
             return;
         };

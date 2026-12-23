@@ -54,7 +54,13 @@ impl std::error::Error for NotConverted {}
 /// them as unsupported. A complete line has no juxtaposition, no unary
 /// plus and only ASCII characters, so the text uses only the grammar of
 /// kalyx 0.1.0.
+///
+/// With the feature `call-probes`, which only the command line turns on,
+/// each call records the call probe `kosmo-math-kalyx::convert` of
+/// `kosmo-testkit`; without it no probe code is compiled.
 pub fn convert(snapshot: &Snapshot) -> Result<String, NotConverted> {
+    #[cfg(feature = "call-probes")]
+    kosmo_testkit::probe!("kosmo-math-kalyx::convert");
     match snapshot.completeness() {
         Completeness::Complete => Ok(Linear::of(snapshot).text),
         Completeness::Incomplete(holes) => Err(NotConverted::Incomplete(holes)),

@@ -1,8 +1,9 @@
 //! Call relations for grid layout through the calculator's history view:
 //! running `tests/scripts/calls.script` on the headless backend and querying
-//! the accessibility tree that it leaves reaches all ten public framework
-//! entries with call probes, including `kosmo-ui::grid`, and exposes the
-//! calculator history inside a scrollable `Role::Grid`.
+//! the accessibility tree that it leaves reaches the public framework
+//! entries with call probes that `ENTRIES` lists, `kosmo-ui::grid` among
+//! them, and no other entry with a probe, and exposes the calculator history
+//! inside a scrollable `Role::Grid`.
 //!
 //! Because probe records are process-wide, this test owns its test binary:
 //! it is the only test in this file.
@@ -24,12 +25,28 @@ use kosmo_sdk::kosmo_testkit::query::find;
 use kosmo_sdk::kosmo_testkit::script::Script;
 use support::{CalcDriver, MAIN, OLD_LINE, backend, reporting};
 
-/// The ten public framework entries that laying out the calculator's
+/// The public framework entries that laying out the calculator's
 /// flex/scroll/grid view, evaluating a submission, and querying the
 /// accessibility tree reach, in lexicographical order.
-const ENTRIES: [&str; 10] = [
+const ENTRIES: [&str; 26] = [
+    "kosmo-jobs::open_session",
+    "kosmo-jobs::poll",
+    "kosmo-jobs::submit",
+    "kosmo-jobs::take",
+    "kosmo-math-controls::formula",
+    "kosmo-math-controls::result_view",
+    "kosmo-math-kalyx::convert",
+    "kosmo-math-kalyx::read_output_line",
+    "kosmo-math-model::completeness",
+    "kosmo-math-model::edit",
+    "kosmo-math-model::judge",
+    "kosmo-math-model::render",
     "kosmo-render::finish",
     "kosmo-render::render",
+    "kosmo-scratchpad::accept",
+    "kosmo-scratchpad::deliver",
+    "kosmo-scratchpad::edit",
+    "kosmo-scratchpad::prepare",
     "kosmo-testkit::find",
     "kosmo-testkit::run",
     "kosmo-text::prepare",

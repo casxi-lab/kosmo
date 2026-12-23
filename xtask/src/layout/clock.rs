@@ -15,7 +15,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use proc_macro2::{Delimiter, Group, TokenStream, TokenTree};
+use proc_macro2::{Delimiter, Group, Ident, Punct, Spacing, Span, TokenStream, TokenTree};
 
 use super::source::{self, is_punct};
 use super::{Index, Problems, platform, resolve};
@@ -43,6 +43,10 @@ const BRACED: [&str; 9] = [
     "extern",
     "macro_rules",
 ];
+
+/// The keywords of the expressions that end with their `{ ... }`, as a
+/// statement also without a `;`.
+const BLOCKS: [&str; 5] = ["if", "match", "for", "while", "loop"];
 
 /// The tags of a fenced code block that rustdoc runs as Rust, besides
 /// those that start with `rust`, `edition` or `ignore-` and error codes
@@ -225,11 +229,17 @@ fn end_line(tree: &TokenTree) -> usize {
 fn test_lines(stream: TokenStream, found: &mut Vec<(usize, usize)>) {
     let trees: Vec<TokenTree> = stream.into_iter().collect();
     let mut at = 0;
+    // The line of the first of the attributes right before `at`.
+    let mut attributes = None;
     while at < trees.len() {
-        if let Some((attribute, after)) = attribute_at(&trees, at)
-            && is_test_attribute(attribute)
-        {
-            let first = trees[at].span().start().line;
+        if let Some((attribute, after)) = attribute_at(&trees, at) {
+            let line = trees[at].span().start().line;
+            let first = attributes.take().unwrap_or(line);
+            if !is_test_attribute(attribute) {
+                attributes = Some(first);
+                at = after;
+                continue;
+            }
             if is_punct(trees.get(at + 1), '!') {
                 let last = trees.last().map_or(first, end_line);
                 found.push((trees[0].span().start().line, last));
@@ -240,6 +250,7 @@ fn test_lines(stream: TokenStream, found: &mut Vec<(usize, usize)>) {
             at = end + 1;
             continue;
         }
+        attributes = None;
         if let TokenTree::Group(group) = &trees[at] {
             test_lines(group.stream(), found);
         }
@@ -248,37 +259,55 @@ fn test_lines(stream: TokenStream, found: &mut Vec<(usize, usize)>) {
 }
 
 /// The index of the last token of the item, field or statement whose
-/// further attributes start at `at`: a `;`; unless it is a `let`
-/// statement, for an item of [`BRACED`] or a macro call, the first
-/// `{ ... }` outside angle brackets, and otherwise a `,` outside angle
-/// brackets; or the last token of `trees`.
+/// further attributes start at `at`: that of [`block_end`]; a `;`; unless
+/// it is a `let` statement, for an item of [`BRACED`] or a macro call the
+/// first `{ ... }` outside angle brackets, for an arm of a `match` the end of
+/// a block after its `=>`, and otherwise a `,` outside angle brackets; or the
+/// last token of `trees`.
 pub(super) fn item_end(trees: &[TokenTree], mut at: usize) -> usize {
     while let Some((_, after)) = attribute_at(trees, at) {
         at = after;
+    }
+    if let Some(end) = block_end(trees, at) {
+        return end;
     }
     // The pattern and the value of a `let` statement may hold `,` and
     // `{ ... }`.
     let statement = matches!(trees.get(at), Some(TokenTree::Ident(ident)) if ident == "let");
     let mut braced = false;
+    // After a `:`, as in the type of a field, a keyword starts no item.
+    let mut typed = false;
     let mut angles = 0_usize;
+    let follows = |index: usize, wanted: char| {
+        is_punct(index.checked_sub(1).and_then(|i| trees.get(i)), wanted)
+    };
     for (index, tree) in trees.iter().enumerate().skip(at) {
         match tree {
             TokenTree::Punct(punct) => match punct.as_char() {
                 ';' => return index,
                 ',' if angles == 0 && !braced && !statement => return index,
                 '<' => angles += 1,
+                // The arrow of a function type closes no angle bracket.
+                '>' if follows(index, '-') => {}
+                '>' if follows(index, '=') => {
+                    // An arm: a `<` in its guard opened no angle bracket.
+                    angles = 0;
+                    if let Some(end) = block_end(trees, index + 1) {
+                        return end;
+                    }
+                }
                 '>' => angles = angles.saturating_sub(1),
+                ':' => typed = true,
                 _ => {}
             },
-            TokenTree::Ident(ident) if angles == 0 => {
+            TokenTree::Ident(ident) if angles == 0 && !typed => {
                 braced |= BRACED.contains(&ident.to_string().as_str());
             }
             TokenTree::Group(group)
                 if group.delimiter() == Delimiter::Brace
                     && angles == 0
                     && !statement
-                    && (braced
-                        || is_punct(index.checked_sub(1).and_then(|i| trees.get(i)), '!')) =>
+                    && (braced || follows(index, '!')) =>
             {
                 return index;
             }
@@ -286,6 +315,56 @@ pub(super) fn item_end(trees: &[TokenTree], mut at: usize) -> usize {
         }
     }
     trees.len().saturating_sub(1)
+}
+
+/// The index of the last token of the expression at `at` that ends with a
+/// `{ ... }` as a statement: one of [`BLOCKS`], an `if` with every `else`,
+/// or a block, also with a label or after `unsafe` or `const`; a `;` if a
+/// method call or a `?` follows it.
+fn block_end(trees: &[TokenTree], mut at: usize) -> Option<usize> {
+    let is_block = |at: usize| {
+        matches!(trees.get(at), Some(TokenTree::Group(group))
+            if group.delimiter() == Delimiter::Brace)
+    };
+    // The label of a loop or of a block, `'name:`.
+    if is_punct(trees.get(at), '\'') {
+        at += 3;
+    }
+    let starts = match trees.get(at) {
+        Some(TokenTree::Ident(word)) => {
+            let word = word.to_string();
+            BLOCKS.contains(&word.as_str())
+                || (["unsafe", "const"].contains(&word.as_str()) && is_block(at + 1))
+        }
+        _ => is_block(at),
+    };
+    if !starts {
+        return None;
+    }
+    // A block in the condition of an `if` or a `while` or in the value of a
+    // `match` does not end it: one right after the keyword, after a later
+    // `unsafe` or `const`, or after an operator.
+    let in_head = |index: usize| {
+        index > at
+            && match &trees[index - 1] {
+                TokenTree::Ident(word) => {
+                    ["if", "while", "match"].contains(&word.to_string().as_str())
+                        || index - 1 > at && (word == "unsafe" || word == "const")
+                }
+                TokenTree::Punct(punct) => !['.', '?'].contains(&punct.as_char()),
+                _ => false,
+            }
+    };
+    // Nor do braces in the pattern of a `let` or of a `for`.
+    let goes_on = |after: Option<&TokenTree>| match after {
+        Some(TokenTree::Ident(word)) => word == "else" || word == "in",
+        Some(TokenTree::Punct(punct)) => ['=', '|', '.', '?'].contains(&punct.as_char()),
+        _ => false,
+    };
+    (at..trees.len()).find(|index| {
+        is_punct(trees.get(*index), ';')
+            || is_block(*index) && !in_head(*index) && !goes_on(trees.get(index + 1))
+    })
 }
 
 /// The doc tests of the file `path` with the tokens `stream`: the uses in
@@ -322,7 +401,8 @@ fn check_doc_tests(path: &str, stream: TokenStream, problems: &mut Problems) {
 
 /// The Rust code blocks of the doc comments in `stream`, at any depth, as
 /// their lines with the line of each in the file. `holds` says of the
-/// condition of a `cfg_attr` whether to read the docs that it adds.
+/// condition of a `cfg_attr`, which inside another is `all` of both,
+/// whether to read the docs that it adds.
 pub(super) fn doc_blocks(
     stream: TokenStream,
     holds: &dyn Fn(TokenStream) -> bool,
@@ -335,7 +415,7 @@ pub(super) fn doc_blocks(
     let mut at = 0;
     while at < trees.len() {
         if let Some((attribute, after)) = attribute_at(&trees, at) {
-            doc_lines(attribute.stream(), holds, &mut lines);
+            doc_lines(attribute.stream(), None, holds, &mut lines);
             at = after;
             continue;
         }
@@ -349,10 +429,16 @@ pub(super) fn doc_blocks(
 }
 
 /// The lines of the doc attribute `attribute`, `doc = "..."`, also inside
-/// a `cfg_attr` whose condition `holds`, with the line of each. In a block
+/// a `cfg_attr`, with the line of each. `outer` is the condition of the
+/// `cfg_attr` around it, without which `holds` it adds no lines. In a block
 /// doc comment whose later lines all start with `*`, that `*` is not part
 /// of them.
-fn doc_lines(attribute: TokenStream, holds: &dyn Fn(TokenStream) -> bool, lines: &mut Lines) {
+fn doc_lines(
+    attribute: TokenStream,
+    outer: Option<&TokenStream>,
+    holds: &dyn Fn(TokenStream) -> bool,
+    lines: &mut Lines,
+) {
     let inner: Vec<TokenTree> = attribute.into_iter().collect();
     if let [TokenTree::Ident(name), TokenTree::Group(arguments)] = inner.as_slice()
         && source::unraw(name) == "cfg_attr"
@@ -363,10 +449,15 @@ fn doc_lines(attribute: TokenStream, holds: &dyn Fn(TokenStream) -> bool, lines:
         let mut arguments = arguments
             .split(|tree| is_punct(Some(tree), ','))
             .map(|argument| argument.iter().cloned().collect::<TokenStream>());
-        if arguments.next().is_some_and(holds) {
-            for attribute in arguments {
-                doc_lines(attribute, holds, lines);
-            }
+        let Some(condition) = arguments.next() else {
+            return;
+        };
+        let condition = match outer {
+            Some(outer) => all(outer.clone(), condition),
+            None => condition,
+        };
+        for attribute in arguments {
+            doc_lines(attribute, Some(&condition), holds, lines);
         }
         return;
     }
@@ -382,6 +473,9 @@ fn doc_lines(attribute: TokenStream, holds: &dyn Fn(TokenStream) -> bool, lines:
     else {
         return;
     };
+    if outer.is_some_and(|condition| !holds(condition.clone())) {
+        return;
+    }
     // A literal on one line writes its line breaks as escapes.
     let (line, last) = (literal.span().start().line, literal.span().end().line);
     let parts: Vec<&str> = text.split('\n').collect();
@@ -396,6 +490,16 @@ fn doc_lines(attribute: TokenStream, holds: &dyn Fn(TokenStream) -> bool, lines:
         };
         lines.push(((line + offset).min(last), part.to_string()));
     }
+}
+
+/// The condition `all(first, second)`.
+fn all(first: TokenStream, second: TokenStream) -> TokenStream {
+    let comma = TokenTree::from(Punct::new(',', Spacing::Alone));
+    let both = first.into_iter().chain([comma]).chain(second).collect();
+    let name = TokenTree::from(Ident::new("all", Span::call_site()));
+    [name, Group::new(Delimiter::Parenthesis, both).into()]
+        .into_iter()
+        .collect()
 }
 
 /// The Rust code blocks among the fenced code blocks of the document

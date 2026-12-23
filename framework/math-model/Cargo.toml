@@ -7,5 +7,15 @@ license.workspace = true
 rust-version.workspace = true
 publish = false
 
+[features]
+# The call probes of the edits and the restoring of a line, of its
+# completeness, of the judgement of a result and of the rendering of a
+# display item, for tests of call relations. Off by default; only the
+# command line turns it on, as `--features kosmo-math-model/call-probes`.
+call-probes = ["dep:kosmo-testkit"]
+
+[dependencies]
+kosmo-testkit = { workspace = true, optional = true }
+
 [lints]
 workspace = true

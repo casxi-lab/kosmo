@@ -2923,7 +2923,36 @@ fn a_deterministic_crate_brings_in_code_only_from_its_rust_files() {
         found,
         [
             brought_in("framework/render/src/lib.rs:2", "lowered.in"),
+            not_rust("framework/render/src/lib.rs:2", "lowered.in"),
             brought_in("framework/render/src/lib.rs:4", "included.in"),
+            not_rust("framework/render/src/lib.rs:4", "included.in"),
+        ]
+    );
+}
+
+/// The problem of a literal path `literal` at `at` that brings in code from
+/// a file that is not a `.rs` file.
+fn not_rust(at: &str, literal: &str) -> String {
+    format!(
+        "{at}: the source path {literal} brings in code from a file without the ending .rs, which the check does not read"
+    )
+}
+
+#[test]
+fn code_comes_only_from_rust_files() {
+    let found = problems_with(|files| {
+        files.insert(
+            "desktop/kosmo/src/main.rs".to_string(),
+            "#![forbid(unsafe_code)] fn main() {}\ninclude!(\"code.inc\");\n#[path = \"module.in\"]\nmod module;\n#[cfg_attr(unix, path = \"unix\")]\nmod os;\nconst DATA: &str = include_str!(\"data.txt\");\n#[path = \"dir\"]\nmod inline {\n    #[path = \"other.rs\"]\n    mod other;\n}\n".to_string(),
+        );
+    });
+    let at = |line: usize| format!("desktop/kosmo/src/main.rs:{line}");
+    assert_eq!(
+        found,
+        [
+            not_rust(&at(2), "code.inc"),
+            not_rust(&at(3), "module.in"),
+            not_rust(&at(5), "unix"),
         ]
     );
 }
@@ -4562,15 +4591,69 @@ fn the_files_of_test_modules_are_test_code() {
     );
 }
 
+/// Each item, field or statement ends before the word `next`.
+#[test]
+fn an_item_ends_with_its_last_token() {
+    for text in [
+        "if a < b { 1 } next;",
+        "if a { 1 } else if let S { c } = d { 2 } else { 3 } next;",
+        "if let S { a } | T { a } = b { a } next;",
+        "match a { 1 => {}, _ => {} } next;",
+        "match a { _ => b }.run(|| {}); next;",
+        "match a { _ => b }?; next { c }",
+        "for S { a } in b { a } next;",
+        "while a { b } next;",
+        "'name: loop { break } next;",
+        "'name: { a } next;",
+        "{ a; b } next;",
+        "unsafe { a } next;",
+        "const { a } next;",
+        "async { a }; next;",
+        "if unsafe { a } < b { c } next;",
+        "if a && const { b } { c } next;",
+        "if { a } { b } else if unsafe { c } { d } next;",
+        "while { a } != b { c } next;",
+        "match { a } { _ => {} } next;",
+        "while let S { a } = { b } { c } next;",
+        "if a && { b } { c } next;",
+        "if a? { b } next;",
+        "for a in 0.. { b } next;",
+        "S { a } if a < b => { c } next => {}",
+        "S { a } if a < b => c, next => {}",
+        "S { a } if a <= b => if c { d } else { e } next => {}",
+        "S { a } => unsafe { a } next => {}",
+        "S { a } => T { a }, next => {}",
+        "a: b > { c }, next: d",
+        "#[allow(x)] #[allow(y)] { a } next;",
+        "unsafe fn f<T>() -> S<T> { a } next",
+        "pub(crate) struct A { a: u8 } next",
+        "impl a::B for C { a } next",
+        "const A: S = S { a: 1 }; next",
+        "let a = if b { 1 } else { 2 }; next;",
+        "vec! { 1 } next;",
+        "a: fn(u8) -> S<u8, u8>, next: u8",
+        "a: Box<dyn Fn(u8)>, next: u8",
+        "a: S<fn() -> u8, u8>, next: u8",
+    ] {
+        let trees: Vec<_> = source::tokens(text).into_iter().flatten().collect();
+        let next = trees.get(clock::item_end(&trees, 0) + 1);
+        assert_eq!(
+            next.map(ToString::to_string).as_deref(),
+            Some("next"),
+            "{text}"
+        );
+    }
+}
+
 #[test]
 fn files_that_tests_bring_in_by_path_are_test_code() {
     let found = problems_with(|files| {
         append(
             files,
             "framework/jobs/src/lib.rs",
-            "#[cfg(test)]\n#[path = \"fixtures/clock.rs\"]\nmod clock;\n#[test]\nfn waits() {\n    include!(\"waits.rs\");\n}\n",
+            "#[cfg(test)]\n#[path = \"fixtures/clock.rs\"]\nmod clock;\n#[path = \"fixtures/timer.rs\"]\n#[cfg(test)]\nmod timer;\n#[test]\nfn waits() {\n    include!(\"waits.rs\");\n}\n",
         );
-        for name in ["fixtures/clock.rs", "waits.rs"] {
+        for name in ["fixtures/clock.rs", "fixtures/timer.rs", "waits.rs"] {
             files.insert(
                 format!("framework/jobs/src/{name}"),
                 "std::thread::sleep(core::time::Duration::ZERO);\n".to_string(),
@@ -4582,6 +4665,11 @@ fn files_that_tests_bring_in_by_path_are_test_code() {
         [
             clock_read(
                 "framework/jobs/src/fixtures/clock.rs",
+                1,
+                "std::thread::sleep"
+            ),
+            clock_read(
+                "framework/jobs/src/fixtures/timer.rs",
                 1,
                 "std::thread::sleep"
             ),
@@ -5701,6 +5789,13 @@ fn no_other_condition_with_call_probes_leaves_tests_out() {
             2,
             format!("#[cfg_attr(feature = \"call-probes\", doc = \"```\")]\n{documented}"),
         ),
+        // rustdoc builds the doc tests without `test`.
+        (
+            2,
+            format!(
+                "#[cfg_attr(any(test, feature = \"call-probes\"), doc = \"```\")]\n{documented}"
+            ),
+        ),
         (
             3,
             format!(
@@ -5714,6 +5809,17 @@ fn no_other_condition_with_call_probes_leaves_tests_out() {
         (
             1,
             "#[cfg_attr(all(windows, feature = \"call-probes\"), doc = \"```\\nassert!(true);\\n```\")]\npub fn documented() {}\n".to_string(),
+        ),
+        (
+            3,
+            "#[cfg_attr(\n    any(unix, not(feature = \"call-probes\")),\n    cfg_attr(feature = \"call-probes\", doc = \"```\\nassert!(true);\\n```\")\n)]\npub fn documented() {}\n".to_string(),
+        ),
+        // Docs whose condition never holds.
+        (
+            3,
+            format!(
+                "#[cfg_attr(any(), doc = \"```text\")]\n#[cfg_attr(feature = \"call-probes\", doc = \"```\")]\n{documented}"
+            ),
         ),
         // The arms of `cfg_select!`, the later ones where no earlier one
         // holds.
@@ -5746,6 +5852,7 @@ fn no_other_condition_with_call_probes_leaves_tests_out() {
 fn conditions_with_call_probes_that_leave_no_tests_out_pass() {
     let module = "mod m {\n    #[test]\n    fn t() {}\n}\n";
     let probed = "#[cfg(feature = \"call-probes\")]\nfn record() {}\n";
+    let probe = "#[cfg(feature = \"call-probes\")]\n    kosmo_testkit::probe!(\"kosmo-x::entry\");";
     for text in [
         // Other conditions, in a file that names the feature.
         format!("#[cfg(unix)]\n{module}{probed}"),
@@ -5760,7 +5867,15 @@ fn conditions_with_call_probes_that_leave_no_tests_out_pass() {
         format!("#[cfg(all(unix, any(test, feature = \"call-probes\")))]\n{module}"),
         format!("#[cfg_attr(any(), cfg(feature = \"call-probes\"))]\n{module}"),
         format!("#[cfg_attr(any(), cfg_attr(unix, cfg(feature = \"call-probes\")))]\n{module}"),
+        "#[cfg_attr(any(), cfg_attr(feature = \"call-probes\", doc = \"```\\nassert!(true);\\n```\"))]\npub fn documented() {}\n".to_string(),
+        "#[cfg_attr(not(feature = \"call-probes\"), cfg_attr(feature = \"call-probes\", doc = \"```\\nassert!(true);\\n```\"))]\npub fn documented() {}\n".to_string(),
         "#[cfg_attr(feature = \"call-probes\", path = \"case/other.rs\")]\nmod state;\n".to_string(),
+        // Attributes at the end of a pattern.
+        format!("macro_rules! pair {{\n    (#[$a:meta] #![$b:meta]) => {{}};\n}}\n{probed}"),
+        // Test code ends with its block, before the probe.
+        format!("pub fn entry(flag: bool) {{\n    #[cfg(test)]\n    if flag {{\n        debug_assert!(flag);\n    }}\n    {probe}\n}}\n"),
+        format!("pub fn entry() {{\n    #[cfg(test)]\n    {{\n        debug_assert!(true);\n    }}\n    {probe}\n}}\n"),
+        "pub struct Entry {\n    #[cfg(test)]\n    hook: fn() -> u32,\n    #[cfg(feature = \"call-probes\")]\n    calls: u32,\n}\n".to_string(),
         // Docs that only a build with the feature has, but no doc test, and
         // a doc test that only a build without it has.
         "/// ```\n/// assert!(true);\n/// ```\n#[cfg_attr(feature = \"call-probes\", doc = \"It records its calls.\")]\npub fn documented() {}\n".to_string(),
@@ -5801,6 +5916,17 @@ fn a_module_of_the_same_name_is_not_test_code() {
         );
         add(files, "framework/x/src/checks.rs", PROBED_HELPER);
         add(files, "framework/x/src/lib/checks.rs", "");
+        // A module whose file a `#[path]` names has no other, unless only
+        // some targets have the `#[path]`.
+        add(
+            files,
+            "framework/x/src/faked.rs",
+            "#[cfg(test)]\n#[path = \"fake_clock.rs\"]\npub(crate) mod clock;\n#[path = \"fake_clock.rs\"]\n#[cfg(test)]\npub mod timer;\n#[cfg(test)]\n#[cfg_attr(unix, path = \"fake_clock.rs\")]\nmod watch;\n",
+        );
+        add(files, "framework/x/src/fake_clock.rs", "");
+        for file in ["clock", "timer", "watch"] {
+            add(files, &format!("framework/x/src/{file}.rs"), PROBED_HELPER);
+        }
     });
     assert_eq!(
         found,
@@ -5808,6 +5934,32 @@ fn a_module_of_the_same_name_is_not_test_code() {
             in_test_code("framework/x/src/checks.rs:2"),
             in_test_code("framework/x/src/named/layout.rs:2"),
             in_test_code("framework/x/src/round/tests/layout.rs:3"),
+            in_test_code("framework/x/src/watch.rs:2"),
+        ]
+    );
+}
+
+#[test]
+fn no_target_but_a_test_requires_call_probes() {
+    let found = problems_with(|files| {
+        with_probes(files);
+        append(
+            files,
+            "framework/x/Cargo.toml",
+            "\n[[bin]]\nname = \"dump\"\npath = \"src/bin/dump.rs\"\nrequired-features = [\"call-probes\"]\n\n[[example]]\nname = \"demo\"\nrequired-features = [\"other\", \"call-probes\"]\n\n[[bench]]\nname = \"speed\"\nrequired-features = [\"kosmo-ui/call-probes\"]\n\n[[bench]]\nname = \"size\"\nrequired-features = [\"other\"]\n",
+        );
+    });
+    let message = |target: &str| {
+        format!(
+            "framework/x/Cargo.toml: {target}: required-features may not name call-probes, since a probe pass that runs only listed integration tests runs none of its tests"
+        )
+    };
+    assert_eq!(
+        found,
+        [
+            message("[[bench]] speed"),
+            message("[[bin]] dump"),
+            message("[[example]] demo"),
         ]
     );
 }
@@ -6319,4 +6471,338 @@ fn test_capture_stays_off_by_default_and_never_enabled_by_product_crates() {
             "missing expected diagnostic `{expected}` in {found:?}"
         );
     }
+}
+
+// Decoding without allocation.
+
+/// The function of the library root of `kosmo-proto` that may allocate, on
+/// the lines 7 to 12 of a root that ends with it.
+const ENCODING: &str = "/// Encodes `message` into a new `Vec`.
+pub fn encode_message_vec(message: &Message) -> Result<alloc::vec::Vec<u8>, EncodeError> {
+    let mut scratch = alloc::vec![0_u8; 512];
+    let len = encode_message(message, &mut scratch)?;
+    Ok(scratch.get(..len).unwrap_or(&[]).to_vec())
+}
+";
+
+/// The problem of the names `names` at `at` under the `src/` of
+/// `kosmo-proto`.
+fn allocates(at: &str, names: &str) -> String {
+    format!(
+        "display/proto/src/{at}: may not use {names}; kosmo-proto decodes without allocating, and only `extern crate alloc;` and the function encode_message_vec in display/proto/src/lib.rs are exempt"
+    )
+}
+
+/// The problems of the valid layout where the library root of `kosmo-proto`
+/// ends with `text`.
+fn protocol_root_with(text: &str) -> Vec<String> {
+    problems_with(|files| append(files, "display/proto/src/lib.rs", text))
+}
+
+/// The problems of the valid layout where `kosmo-proto` has [`ENCODING`] and
+/// a file `src/codec.rs` with `text`.
+fn protocol_codec_with(text: &str) -> Vec<String> {
+    problems_with(|files| {
+        append(files, "display/proto/src/lib.rs", ENCODING);
+        add(files, "display/proto/src/codec.rs", text);
+    })
+}
+
+#[test]
+fn a_decoder_that_does_not_allocate_passes() {
+    let found = protocol_codec_with(
+        "//! Decodes into no `Vec`, with no `format!` and no `.to_vec()`.
+/* use alloc::vec::Vec; */
+/// Adds a tag to `list`, which is no `String`.
+pub fn decode(reader: &mut WireReader<'_>, list: &mut TypeList) -> Result<(), CallError> {
+    list.push(reader.read()?)?;
+    // A field and an operator, not the macro `format!`.
+    if list.format != FORMAT {
+        return Err(CallError::new(concat!(\"alloc::vec::Vec\", \".collect()\")));
+    }
+    list.last = core::mem::take(&mut list.next);
+    Ok(())
+}
+",
+    );
+    assert_eq!(found, Vec::<String>::new());
+}
+
+#[test]
+fn a_decoder_with_a_vec_is_rejected() {
+    let found = protocol_codec_with(
+        "use alloc::vec::Vec;
+pub fn decode(bytes: &[u8]) -> Vec<u8> {
+    let mut copy = Vec::new();
+    copy.extend_from_slice(bytes);
+    copy
+}
+",
+    );
+    assert_eq!(
+        found,
+        [
+            "display/proto/src/codec.rs:1: may not use alloc, Vec; kosmo-proto decodes without allocating, and only `extern crate alloc;` and the function encode_message_vec in display/proto/src/lib.rs are exempt",
+            "display/proto/src/codec.rs:2: may not use Vec; kosmo-proto decodes without allocating, and only `extern crate alloc;` and the function encode_message_vec in display/proto/src/lib.rs are exempt",
+            "display/proto/src/codec.rs:3: may not use Vec; kosmo-proto decodes without allocating, and only `extern crate alloc;` and the function encode_message_vec in display/proto/src/lib.rs are exempt",
+        ]
+    );
+}
+
+#[test]
+fn every_name_that_may_allocate_is_rejected() {
+    let items = [
+        "alloc",
+        "std",
+        "Vec",
+        "VecDeque",
+        "String",
+        "Box",
+        "Rc",
+        "Arc",
+        "BTreeMap",
+        "BTreeSet",
+        "BinaryHeap",
+        "LinkedList",
+        "Cow",
+    ]
+    .map(|name| (format!("use m::{name};\n"), name.to_string()));
+    let macros = ["vec", "format", "include"]
+        .map(|name| (format!("const M: M = {name}!(x);\n"), format!("{name}!")));
+    let methods = [
+        "sort",
+        "sort_by",
+        "sort_by_key",
+        "sort_by_cached_key",
+        "to_vec",
+        "to_vec_in",
+        "into_vec",
+        "repeat",
+        "concat",
+        "join",
+        "connect",
+        "replace",
+        "replacen",
+        "to_lowercase",
+        "to_uppercase",
+        "to_ascii_lowercase",
+        "to_ascii_uppercase",
+        "word_to_titlecase",
+        "to_casefold_unnormalized",
+        "to_owned",
+        "clone_into",
+        "into_owned",
+        "to_string",
+        "to_string_lossy",
+        "into_string",
+        "into_c_string",
+        "into_boxed_slice",
+        "into_boxed_str",
+        "into_boxed_bytes",
+        "collect",
+        "collect_into",
+        "try_collect",
+        "partition",
+        "unzip",
+        "from_iter",
+        "extend",
+    ]
+    .map(|name| (format!("const F: F = x.{name}();\n"), name.to_string()));
+    let uses: Vec<(String, String)> = items.into_iter().chain(macros).chain(methods).collect();
+    let text: String = uses.iter().map(|(line, _)| line.as_str()).collect();
+    let expected: Vec<String> = uses
+        .iter()
+        .enumerate()
+        .map(|(at, (_, name))| allocates(&format!("codec.rs:{}", at + 1), name))
+        .collect();
+    assert_eq!(protocol_codec_with(&text), expected);
+}
+
+#[test]
+fn no_other_form_hides_an_allocation() {
+    for (text, names) in [
+        // Renames and glob imports.
+        ("use alloc::vec as v;", "alloc"),
+        ("use alloc::*;", "alloc"),
+        ("use crate::{alloc as heap};", "alloc"),
+        ("extern crate alloc as heap;", "alloc"),
+        ("use core::include as bring;", "include"),
+        // Paths from the root and raw identifiers.
+        ("type Bytes = ::alloc::vec::Vec<u8>;", "alloc, Vec"),
+        ("type Bytes = r#alloc::vec::r#Vec<u8>;", "alloc, Vec"),
+        // A name that a line holds twice is reported once.
+        ("pub fn decode(bytes: Vec<u8>) -> Vec<u8> {}", "Vec"),
+        // Methods as functions and with their type arguments.
+        ("const F: F = <[u8]>::to_vec;", "to_vec"),
+        ("const F: F = ToOwned::to_owned;", "to_owned"),
+        ("const F: F = bytes.iter().collect::<Bytes>();", "collect"),
+        // The bodies and the arguments of macros.
+        (
+            "macro_rules! copy { ($x:expr) => { $x.to_vec() }; }",
+            "to_vec",
+        ),
+        ("const F: F = call!(bytes, to_vec);", "to_vec"),
+        ("const F: F = call!(alloc ! (), bytes);", "alloc!"),
+        ("#[macro_use] mod macros {}", "macro_use"),
+        // Unit tests, which other pure-core crates may build with `std`.
+        ("#[cfg(test)] extern crate std;", "std"),
+        (
+            "#[cfg(test)] mod tests { use std::string::String; }",
+            "std, String",
+        ),
+        // A path that is no literal, which no other check finds.
+        ("include!(concat!(\"../\", \"tests/copy.rs\"));", "include!"),
+    ] {
+        assert_eq!(
+            protocol_codec_with(text),
+            [allocates("codec.rs:1", names)],
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn only_two_parts_of_the_protocol_root_may_allocate() {
+    assert_eq!(protocol_root_with(ENCODING), Vec::<String>::new());
+    let second = "encode_message_vec, alloc, Vec";
+    for (text, line, names) in [
+        ("extern crate alloc as heap;\n", 13, "alloc"),
+        ("mod inner {\n    extern crate alloc;\n}\n", 14, "alloc"),
+        (
+            "pub fn decode() {\n    let _ = alloc::vec![0_u8; 4];\n}\n",
+            14,
+            "alloc, vec!",
+        ),
+        // The function has no caller and no other name in the crate.
+        (
+            "pub fn decode() {\n    let _ = encode_message_vec(&MESSAGE);\n}\n",
+            14,
+            "encode_message_vec",
+        ),
+        (
+            "pub use self::encode_message_vec as encode;\n",
+            13,
+            "encode_message_vec",
+        ),
+        // Only the first function of the name outside modules is exempt.
+        (
+            "#[cfg(unix)]\npub fn encode_message_vec() -> alloc::vec::Vec<u8> {}\n",
+            14,
+            second,
+        ),
+        (
+            "mod inner {\n    pub fn encode_message_vec() -> alloc::vec::Vec<u8> {}\n}\n",
+            14,
+            second,
+        ),
+    ] {
+        assert_eq!(
+            protocol_root_with(&format!("{ENCODING}{text}")),
+            [allocates(&format!("lib.rs:{line}"), names)],
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn a_renamed_moved_or_open_encoder_may_not_allocate() {
+    let renamed = ENCODING.replace("encode_message_vec", "encode_to_vec");
+    assert_eq!(
+        protocol_root_with(&renamed),
+        [
+            allocates("lib.rs:8", "alloc, Vec"),
+            allocates("lib.rs:9", "alloc, vec!"),
+            allocates("lib.rs:11", "to_vec"),
+        ]
+    );
+    let moved = problems_with(|files| add(files, "display/proto/src/codec.rs", ENCODING));
+    assert_eq!(
+        moved,
+        [
+            allocates("codec.rs:2", "encode_message_vec, alloc, Vec"),
+            allocates("codec.rs:3", "alloc, vec!"),
+            allocates("codec.rs:5", "to_vec"),
+        ]
+    );
+    // Other code can call the methods of an `impl` inside the function.
+    let open = "pub fn encode_message_vec() {
+    impl Decoder {
+        fn copy(&self) -> Bytes {
+            self.0.to_vec()
+        }
+    }
+}
+";
+    assert_eq!(
+        protocol_root_with(open),
+        [
+            allocates("lib.rs:7", "encode_message_vec"),
+            allocates("lib.rs:10", "to_vec"),
+        ]
+    );
+    // So it can a macro that the function defines and exports.
+    let open = "pub fn encode_message_vec() {
+    #[macro_export]
+    macro_rules! copy {
+        ($bytes:expr) => { $bytes.to_vec() };
+    }
+}
+";
+    assert_eq!(
+        protocol_root_with(open),
+        [
+            allocates("lib.rs:7", "encode_message_vec"),
+            allocates("lib.rs:10", "to_vec"),
+        ]
+    );
+    // And what the function brings in from a file that the check does not read.
+    let open = "pub fn encode_message_vec() {
+    include!(concat!(\"../tests/\", \"copy.rs\"));
+}
+";
+    assert_eq!(
+        protocol_root_with(open),
+        [
+            allocates("lib.rs:7", "encode_message_vec"),
+            allocates("lib.rs:8", "include!"),
+        ]
+    );
+}
+
+#[test]
+fn a_renamed_crate_alloc_is_rejected() {
+    let found = problems_with(|files| {
+        edit(
+            files,
+            "display/proto/src/lib.rs",
+            "extern crate alloc;\n",
+            "extern crate alloc as heap;\n",
+        );
+    });
+    assert_eq!(found, [allocates("lib.rs:4", "alloc")]);
+}
+
+#[test]
+fn the_crate_of_the_decoder_is_pure_core() {
+    let outside = protocol_codec_with("#[path = \"../tests/copy.rs\"]\nmod copy;\n");
+    assert_eq!(
+        outside,
+        [
+            "display/proto/src/codec.rs:1: the pure-core crate kosmo-proto brings in Rust code only from .rs files under display/proto/src/, not ../tests/copy.rs"
+        ]
+    );
+    let unmarked = problems_with(|files| {
+        edit(
+            files,
+            TABLE,
+            "pure-core = true\nprovisional = ",
+            "pure-core = false\nprovisional = ",
+        );
+    });
+    assert_eq!(
+        unmarked,
+        [
+            "layout.toml: crates.kosmo-proto: must set pure-core = true; the check that it decodes without allocating relies on the rules of pure-core crates"
+        ]
+    );
 }

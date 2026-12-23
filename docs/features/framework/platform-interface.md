@@ -7,15 +7,11 @@ backend `kosmo-backend-headless`, in layer F1, implements them without
 threads or a display, with a clock and input that only its driver gives it;
 the [display server backend](display-backend.md) `kosmo-backend-display`, also
 in layer F1, implements them over `kosmo-client`.
-`kosmo-testkit`, in layer F0, holds the conformance suite of the interface
-(26 requirements, passed in full by the headless backend, with 19 requirements
-— 1 to 16, 23, 24 and 26 — passed by the display server backend via
-`check_with_support` and `run_subset_with_support` under `DISPLAY_SUPPORT`
-while staged extensions await protocol attachment), the script runner, which
-drives the
-framework on the headless backend from event scripts, the query that finds a
-node of an accessibility tree by role and name, and the call probes of
-tests of call relations. `kosmo-platform` depends only on `kosmo-types` and
+`kosmo-testkit`, in layer F0, holds the conformance suite of the interface,
+whose [numbered requirements](#numbered-requirements) both backends pass in
+full, the script runner, which drives the framework on the headless backend
+from event scripts, the query that finds a node of an accessibility tree by
+role and name, and the call probes of tests of call relations. `kosmo-platform` depends only on `kosmo-types` and
 on AccessKit 0.25.2, which it re-exports as `kosmo_platform::accesskit` so
 that every crate uses the same version. `kosmo-platform` and the headless
 backend are core libraries with `#![forbid(unsafe_code)]` that read no
@@ -214,28 +210,26 @@ The other value types:
 ## Numbered requirements
 
 The module `conformance` of `kosmo-testkit`, in
-`framework/testkit/src/conformance.rs`, states 26 numbered requirements
-(`1..=16` base, `BASE_REQUIREMENTS = 16`, and `17..=26` extended platform
-capabilities) that backends keep and checks them through the test hooks,
-generic over `P: PlatformTestHooks`. `BackendSupport` declares which optional
-staged capabilities (`overlay_role`, `request_frame`, `clipboard`) a backend
-implements (`BackendSupport::ALL` enables all three). `check(n, new)` and
-`check_with_support(n, support, new)` check requirement `n` on a new backend
-that `new` builds from the suite's `Setup`, and when the backend does not keep
-it, return a `Failure` with the number and what the check observed; `run(new)`
-checks all 26 requirements in order (`1..=26`, passed by
-`kosmo-backend-headless`), and `run_subset_with_support(requirements, support,
-new)` checks an explicit requirement slice under `support` (used by
-`kosmo-backend-display` under `DISPLAY_SUPPORT`, where all three flags are
-`false`, covering the 19 requirements `1..=16`, `23`, `24` and `26`), each
-returning a `Report` whose `failing` lists the numbers of the requirements that
-failed. `Setup` holds the capabilities,
-the formats `Rgba8Premul` and `Xrgb8888` on an output of 64 by 48 pixels,
-and a resource table of two resources; `TITLES` holds the title of each
-requirement. A requirement about a bound checks it exactly at the bound and
-one over it. Before injecting events, a requirement takes the events that
-the backend queued itself, such as those of a new surface, by waiting until
-a wait returns none.
+`framework/testkit/src/conformance.rs`, states 26 numbered requirements that
+backends keep, the first `BASE_REQUIREMENTS` of them on the base interface
+and the others on its extended capabilities, and checks them through the test
+hooks, generic over `P: PlatformTestHooks`. `BackendSupport` declares which
+optional capabilities (`overlay_role`, `request_frame`, `clipboard`) a
+backend implements (`BackendSupport::FULL` enables all three).
+`check(n, new)` and `check_with_support(n, support, new)` check requirement
+`n` on a new backend that `new` builds from the suite's `Setup`, and when the
+backend does not keep it, return a `Failure` with the number and what the check
+observed; `run(new)` checks every requirement in order under
+`BackendSupport::FULL`, as `kosmo-backend-headless` does, and
+`run_subset_with_support(requirements, support, new)` checks an explicit
+requirement slice under `support`, as `kosmo-backend-display` does; each
+returns a `Report` whose `failing` lists the numbers of the requirements that
+failed. `Setup` holds the capabilities, the formats `Rgba8Premul` and
+`Xrgb8888` on an output of 64 by 48 pixels, and a resource table of two
+resources; `TITLES` holds the title of each requirement. A requirement about
+a bound checks it exactly at the bound and one over it. Before injecting
+events, a requirement takes the events that the backend queued itself, such
+as those of a new surface, by waiting until a wait returns none.
 
 The tests are in `framework/backend-headless/tests/conformance.rs`. For each
 requirement, its positive test checks it on the headless backend, and its
@@ -245,7 +239,7 @@ requirement alone, and checks that the report lists that requirement and no
 other. The defect wrappers are tests of the backend because `kosmo-testkit`,
 in layer F0, cannot depend on a backend of layer F1.
 `every_requirement_has_a_test` and `every_requirement_has_a_defect` check
-that both lists hold the requirements 1 to 26.
+that both lists hold every requirement once and in order.
 
 1. A wait returns injected events in the order they were injected, each
    once and as injected, whatever their focus stamps. Positive:
@@ -385,12 +379,14 @@ that both lists hold the requirements 1 to 26.
     Positive: `requirement_26_extended_fault_ports_fail_once_and_recover`;
     negative: `defect_26_ignores_new_fault_ports`.
 
-The [display server backend](display-backend.md) passes 19 requirements
-(`1..=16`, `23`, `24` and `26`) and 19 single-defect wrappers (`defect_01`–`16`,
-`23`, `24`, `26`) via `check_with_support` and `run_subset_with_support` under
-`DISPLAY_SUPPORT` (all three flags `false`), and tracks its unattached
-extensions in its unsupported-operations test suite until each protocol bridge
-replaces them.
+The [display server backend](display-backend.md) passes requirements `1..=26`
+under `DISPLAY_SUPPORT` (`overlay_role: true`, `request_frame: true`,
+`clipboard: true`), through `check_with_support` and
+`run_subset_with_support` in
+`framework/backend-display/tests/conformance.rs`. There, too, each
+requirement has a wrapper with a defect against it that fails that
+requirement alone, and `every_display_requirement_has_a_test` and
+`every_display_requirement_has_a_defect` check both lists.
 
 ## Bounds
 
@@ -666,7 +662,7 @@ The tests of scripts are in `framework/testkit`, in the module
 
 1. Every kind of line is read with its fields, at the largest values too,
    both forms of a character give the same meaning, each named key and
-   format has its name, and the names cover the nine named keys of
+   format has its name, and the names cover the thirteen named keys of
    `kosmo-types` once each. Tests:
    `every_kind_of_line_is_read_with_its_fields`,
    `every_named_key_and_format_has_its_name`,
@@ -891,37 +887,29 @@ and the tests of digests in the module `pixels::tests` of
 
 ## Call probes
 
-With the feature `call-probes` of `kosmo-testkit`, each run of the script
-runner records the call probe `kosmo-testkit::run` and each query
-`kosmo-testkit::find`; with the feature `call-probes` of `kosmo-ui`, each
-call of the single-round entry `Shell::run_round` records
-`kosmo-ui::run_round`, of the second step of a round with its layout pass
-`kosmo-ui::finish_with`, of the delivery into a result slot
-`kosmo-ui::deliver`, and of local undo/redo steps `kosmo-ui::undo` and
-`kosmo-ui::redo`; with that of `kosmo-render`, the end of a display list
-records `kosmo-render::finish` and the rasterizer `kosmo-render::render`;
-and with that of `kosmo-text`, the preparation of glyph masks records
-`kosmo-text::prepare`. Only the command line
+With the feature `call-probes` of a crate, each call of an entry with a call
+probe records the name of the probe: with that of `kosmo-testkit`, for
+example, each run of the script runner records `kosmo-testkit::run`. The
+table of [call probes](../../../CONTRIBUTING.md#call-probes) in the
+contribution guide lists every probe with its entry. Only the command line
 turns these features on, as `--features kosmo-ui/call-probes`, directly or
 through the feature `call-probes` of another crate, such as that of the
 headless backend or of the facade `kosmo-sdk`, which also re-exports
 `kosmo-testkit` for the tests of `desktop/`; no dependency declaration turns
-them on, dev-dependencies
-included, so ordinary builds and tests compile no probe code. A probe is the
-statement
+them on, dev-dependencies included, so ordinary builds and tests compile no
+probe code. A probe is the statement
 `kosmo_testkit::probe!("<crate>::<entry>")` under
-`#[cfg(feature = "call-probes")]` at the start of an entry. It adds the
-name to an ordered record of the whole process, and
-`kosmo_testkit::probes::check`, given the entries of a test, returns those
-that no probe recorded as `Missing`. A crate of layer F0 reaches
-`kosmo-testkit` through an optional dependency in its own layer and a crate
-of layers F1 to F3 through one on layer F0, so `kosmo-render` and
-`kosmo-text` list `kosmo-testkit` in their `same-layer` of `layout.toml`;
-`kosmo-platform` and the facade
-have no probes, and the entries of pure-core crates count through probes in
-the crates that call them. [Call probes](../../../CONTRIBUTING.md#call-probes)
-states these rules in full, with the checks of the layout step that keep
-probes out of ordinary builds and the probe pass of `cargo xtask check`
+`#[cfg(feature = "call-probes")]` at the start of an entry. It adds the name to an ordered
+record of the whole process, and `kosmo_testkit::probes::check`, given the
+entries of a test, returns those that no probe recorded as `Missing`. A crate
+of layer F0 reaches `kosmo-testkit` through an optional dependency in its own
+layer and a crate of layers F1 to F3 through one on layer F0, so
+`kosmo-math-model`, `kosmo-jobs`, `kosmo-render`, `kosmo-text` and
+`kosmo-client` list `kosmo-testkit` in their `same-layer` of `layout.toml`;
+`kosmo-platform` and the facade have no probes, and the entries of pure-core
+crates count through probes in the crates that call them. The section with
+the table states these rules in full, with the checks of the layout step that
+keep probes out of ordinary builds and the probe pass of `cargo xtask check`
 with its time in CI.
 
 The test of call relations owns its test binary, `tests/call_relations.rs`
@@ -941,12 +929,14 @@ and `a_missing_entry_is_listed`.
 
 ## Limits
 
-- The headless backend passes all 26 conformance requirements (`1..=26`),
-  while the [display server backend](display-backend.md) passes 19 requirements
-  (`1..=16`, `23`, `24` and `26`) via `check_with_support` and
-  `run_subset_with_support` under `DISPLAY_SUPPORT` (all three flags `false`)
-  and returns `PlatformError::Unsupported` for extensions whose display
-  protocol wire bridges are not yet attached.
+- On `Session` v1 peers, which do not advertise the globals of v2, the
+  creation of `Popup`, `Dialog` and `Overlay` surfaces, `request_frame` and
+  the clipboard methods of the display server backend return
+  `PlatformError::Unsupported` and change nothing, as the [trait
+  mapping](display-backend.md#platform-trait-mapping) and the [protocol v1
+  compatibility
+  fallbacks](display-backend.md#protocol-v1-compatibility-fallbacks) state;
+  the conformance suite runs on a v2 peer.
 - Each surface of the headless backend has one buffer, so a driver waits for
   its release before it draws the next frame, and the backend keeps only
   the last presentation of each surface. No backend repaints by buffer age
@@ -969,18 +959,16 @@ and `a_missing_entry_is_listed`.
   `src/` of `kosmo-platform` and the headless backend, which are core
   libraries, as the [platform boundary](../../architecture.md#platform-boundary)
   states, and review covers the rest.
-- Eight public entries have call probes, those that [call
-  probes](../../../CONTRIBUTING.md#call-probes) lists. Only `framework/`
-  has crates with probes; the headless backend in `framework/` and the
-  calculator `kosmo-calc` in `desktop/` have tests of call relations, and
-  the crates of `display/` have neither yet.
-  Other public entries get probes with the tests of call relations that
-  cover them. A test of call relations checks that its entries were
-  reached, not how often or in which order, and the record holds the calls
-  of its whole test binary.
-- The probe passes run the tests of `framework/` that depend on call probes
-  and every test of `desktop/` once more, with the probes compiled in, so
-  their time adds to the check.
+- Only the public entries that [call
+  probes](../../../CONTRIBUTING.md#call-probes) lists have call probes. Each
+  of `display/`, `framework/` and `desktop/` has crates with probes and tests
+  that check which probes a run reached. Other public entries get probes with
+  the tests of call relations that cover them. A test of call relations
+  checks that its entries were reached, not how often or in which order, and
+  the record holds the calls of its whole test binary.
+- The probe passes run the tests of `display/` and `framework/` that depend
+  on call probes and every test of `desktop/` once more, with the probes
+  compiled in, so their time adds to the check.
 
 ## Running the tests
 
@@ -991,26 +979,26 @@ root, offline, with `CARGO_NET_OFFLINE=true` after its fetch step:
 ```sh
 cargo test --workspace --locked --manifest-path framework/Cargo.toml
 cargo test --locked --package kosmo-backend-headless --features test-hooks --manifest-path framework/Cargo.toml
-cargo test --locked --workspace --features kosmo-testkit/call-probes,kosmo-render/call-probes,kosmo-text/call-probes,kosmo-client/call-probes,kosmo-ui/call-probes,kosmo-controls/call-probes,kosmo-backend-headless/test-hooks,kosmo-backend-headless/call-probes,kosmo-backend-display/call-probes,kosmo-sdk/call-probes --manifest-path framework/Cargo.toml --test call_relations --test command_palette --test d3_headless_server --test frame_clock --test palette_model --test runner --test text_input
+cargo test --locked --workspace --features kosmo-testkit/call-probes,kosmo-render/call-probes,kosmo-text/call-probes,kosmo-client/call-probes,kosmo-ui/call-probes,kosmo-controls/call-probes,kosmo-math-model/call-probes,kosmo-math-kalyx/call-probes,kosmo-math-controls/call-probes,kosmo-scratchpad/call-probes,kosmo-jobs/call-probes,kosmo-backend-headless/test-hooks,kosmo-backend-headless/call-probes,kosmo-backend-display/call-probes,kosmo-sdk/call-probes --manifest-path framework/Cargo.toml --test call_relations --test command_palette --test d3_headless_server --test frame_clock --test palette_model --test runner --test text_input
 ```
 
 The first runs the tests of every crate of `framework/` without features
 from the command line, among them the tests of `kosmo-platform` with its
 test hooks, which `kosmo-testkit` turns on, the tests of scripts, digests,
-probes and queries of `kosmo-testkit` and the example of its query, and
-`tests/headless.rs` and `tests/clipboard.rs` of the headless backend without
-its test hooks. The second builds the headless backend with its test hooks and
-runs, without call probes, the suite in `tests/conformance.rs`, the runner's
-tests in `tests/runner.rs`, `tests/frozen.rs` and `tests/scripts_extended.rs`,
-and the tests of `tests/hooks.rs`, `tests/shell.rs`, `tests/accessibility.rs`,
-`tests/clipboard.rs` and `tests/headless.rs`. The
+probes and queries of `kosmo-testkit` and the example of its query, and the
+tests of both backends with their test hooks, which the dev-dependencies of
+`kosmo-sdk` turn on. The second builds the headless backend with its test
+hooks by itself and runs, without call probes, the suite in
+`tests/conformance.rs`, the runner's tests in `tests/runner.rs`,
+`tests/frozen.rs` and `tests/scripts_extended.rs`, and the tests of
+`tests/hooks.rs`, `tests/shell.rs`, `tests/focus_nav_vm.rs`,
+`tests/accessibility.rs`, `tests/clipboard.rs` and `tests/headless.rs`. The
 third, the probe pass, runs the tests of `framework/` that depend on call
 probes, as `PROBE_TEST_TARGETS` in `xtask/src/check.rs` lists them, once more
-with every call probe on, the test of call
-relations in `tests/call_relations.rs` among them. The `clippy` step lints
-the same three builds with `--all-targets`, and `framework/` once more
-without `kosmo-testkit` and without test targets, as ordinary builds
-compile it.
+with every call probe on, the test of call relations in
+`tests/call_relations.rs` among them. The `clippy` step lints the same three
+builds with `--all-targets`, and `framework/` once more without
+`kosmo-testkit` and without test targets, as ordinary builds compile it.
 
 `--test` runs one test file alone; these commands run the suite and the test
 of call relations:

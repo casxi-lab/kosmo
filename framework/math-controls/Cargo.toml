@@ -7,11 +7,18 @@ license.workspace = true
 rust-version.workspace = true
 publish = false
 
+[features]
+# The call probes of the drawing of the formula editing control and of the
+# result view, for tests of call relations. Off by default; only the command
+# line turns it on, as `--features kosmo-math-controls/call-probes`.
+call-probes = ["dep:kosmo-testkit"]
+
 [dependencies]
 kosmo-controls.workspace = true
 kosmo-math-model.workspace = true
 kosmo-platform.workspace = true
 kosmo-render.workspace = true
+kosmo-testkit = { workspace = true, optional = true }
 kosmo-types.workspace = true
 kosmo-ui.workspace = true
 

@@ -113,8 +113,8 @@ impl ServerProcess {
         let seq = SOCKET_SEQ.fetch_add(1, Ordering::Relaxed);
         let pid = std::process::id();
         let dir = std::env::temp_dir();
-        let sock = dir.join(format!("k-t04-{pid}-{seq}.sock"));
-        let ctrl = dir.join(format!("k-t04-{pid}-{seq}.ctrl"));
+        let sock = dir.join(format!("kosmo-client-{pid}-{seq}.sock"));
+        let ctrl = dir.join(format!("kosmo-client-{pid}-{seq}.ctrl"));
         let sock_path = sock.to_str().expect("utf8 sock path").to_owned();
         let ctrl_path = ctrl.to_str().expect("utf8 ctrl path").to_owned();
         Self::spawn_on_paths(sock_path, ctrl_path, width, height, epoch, v2)

@@ -20,16 +20,22 @@ library (`kosmo-client`) wire live IPC frames and memory objects through
 `kosmo-proto-conformance` (paired with `LoopbackClient` for the client-side
 checks), while `kosmo-client` runs its own 10-requirement transport conformance
 suite and cross-process tests against `kosmo-server-headless`, in addition to
-`kosmo-proto`'s unit tests, deterministic zero-allocation fuzz tests, and full
-36-requirement loopback conformance self-tests.
+`kosmo-proto`'s unit tests, deterministic fuzz tests, and full 36-requirement
+loopback conformance self-tests.
 
 `kosmo-proto` is pure core: `#![no_std]` with `alloc`, `#![forbid(unsafe_code)]`,
 no build script, no interior mutability, and no external crates.io
 dependencies, depending only on `kosmo-types`. Decoding performs zero heap
-allocations (`DECODE_MAX_HEAP_ALLOC = 0`), and inline stack-allocated message
-types stay bounded (`size_of::<Request>() <= 5_120` bytes and
-`size_of::<Event>() <= 4_352` bytes). The design rules that it follows are in
-the [protocol v0](../../architecture.md#protocol-v0),
+allocations (`DECODE_MAX_HEAP_ALLOC = 0`). The `layout` step of
+[the check](../../../CONTRIBUTING.md#the-layout-step) verifies this on the
+source text, without counting allocations at run time: no file under
+`display/proto/src/` names `alloc`, `std`, or a type, macro or method that may
+allocate, apart from the statement `extern crate alloc;` and the convenience
+function `encode_message_vec` in `lib.rs`, which nothing else in the crate
+uses. Inline stack-allocated message types stay bounded
+(`size_of::<Request>() <= 5_120` bytes and `size_of::<Event>() <= 4_352`
+bytes). The design rules that it follows are in the
+[protocol v0](../../architecture.md#protocol-v0),
 [wire format](../../architecture.md#wire-format),
 [version negotiation](../../architecture.md#version-negotiation),
 [protocol errors](../../architecture.md#protocol-errors),
@@ -283,23 +289,24 @@ Key shell-extension rules:
   `Reply(InvalidArgument, detail = 0)` without closing the session.
 - **Manager destruction**: `ShellManager.Destroy` releases the manager global
   while leaving existing `ShellSurface` objects alive and usable.
-- **Reserved shell-extension event slots**: all 9 shell-extension events (`ViewAppeared`,
+- **Shell-extension events**: all 9 shell-extension events (`ViewAppeared`,
   `ViewDisappeared`, `ActiveViewChanged`, `StopReported`, `ViewReady`,
   `ViewUnresponsive`, `ViewRecovered`, `AppDialogRequested`, and
-  `ShellSurface.Configure`) use a bounded 64-entry reserved shell-extension
-  queue (`MAX_RESERVED_SHELL_EVENTS = 64`) separate from ordinary event queue
-  slots (`C_E = 64`), so ordinary event overflow never drops shell control
-  state. Once the 64-entry shell-extension queue is full, newly arriving
-  non-`Configure` notifications are dropped directly while an incoming
-  `ShellSurface.Configure` evicts the oldest non-`Configure` notification so
-  `Configure` is retained (or is itself dropped if all 64 slots already hold
-  `Configure` events), and overflow is recorded until `ShellManager` rebinds.
-- **Deterministic zero-allocation fuzzing**: `kosmo-proto` tests run fixed-seed
-  random (`FUZZ_RANDOM_BYTES = 10_000`) and mutated-frame
+  `ShellSurface.Configure`) go through the session's event queue as events that
+  must arrive, not as ordinary ones (`C_E = 64`), so ordinary event overflow
+  never drops shell control state. While they wait for a free slot, the server
+  keeps at most 64 of them (`MAX_RESERVED_SHELL_EVENTS = 64`). Once it holds
+  64, newly arriving non-`Configure` notifications are dropped directly while
+  an incoming `ShellSurface.Configure` evicts the oldest non-`Configure`
+  notification so `Configure` is retained (or is itself dropped if all 64
+  entries already hold `Configure` events), and overflow is recorded until
+  `ShellManager` rebinds.
+- **Deterministic fuzzing**: `kosmo-proto` tests run fixed-seed random
+  (`FUZZ_RANDOM_BYTES = 10_000`) and mutated-frame
   (`FUZZ_MUTATED_FRAMES = 1_000`) wire fuzz sweeps across all baseline core,
-  v2 core, shell-extension v1/v2, and reserved skeleton messages under
-  `DECODE_MAX_HEAP_ALLOC = 0`, verifying zero panics and canonical round-trip
-  equality (`encode(decode(bytes)) == bytes`).
+  v2 core, shell-extension v1/v2, and reserved skeleton messages, verifying
+  zero panics and canonical round-trip equality
+  (`encode(decode(bytes)) == bytes`).
 
 ## Canonical wire format and frozen bounds
 
@@ -395,15 +402,19 @@ belong to the client transport port rather than the wire error table.
 Transport rules split operations into synchronous low-frequency calls
 (carrying `queued_before: u64` and keeping at most one in-flight call) and
 bounded per-frame request/event queues (`C_R = 64` requests; `C_E = 64`
-ordinary events plus reserved slots `R`: baseline `B_max + 2` slots for
-`Buffer.Released`, `Keyboard.Overflow`, and `Session.Violation`, extended with
-reserved slots for `Session.Lost`, `Clipboard.SnapshotData`, and—on privileged
-shell sessions—a bounded 64-entry reserved queue for the 9 shell-extension
-events where full-queue overflow drops newly arriving non-`Configure`
-notifications directly while letting incoming `ShellSurface.Configure` evict
-the oldest non-`Configure` entry, or dropping `Configure` if all 64 slots
-already hold `Configure`). The server never
-synchronously waits on clients when writing replies or events.
+ordinary events plus `R = B_max + 2` reserved slots, where `B_max` is the
+session's quota of buffers: one slot for the `Buffer.Released` of each buffer,
+one for a `Keyboard.Overflow`, and one for a `Session.Violation`).
+`Session.Lost` and `Clipboard.SnapshotData` may also use the reserved slots,
+and the 9 shell-extension events go through the same event queue; none of them
+adds a slot, so `R` is the same with and without the shell role. A frame that
+finds the queue full stays in the server's own memory until the server puts it
+again or drops it. Of the shell-extension events that wait there, the server
+keeps at most 64 (`MAX_RESERVED_SHELL_EVENTS`): beyond them it drops newly
+arriving non-`Configure` notifications directly, while an incoming
+`ShellSurface.Configure` evicts the oldest non-`Configure` entry, or is dropped
+if all 64 entries already hold `Configure`. The server never synchronously
+waits on clients when writing replies or events.
 
 ## Conformance requirements
 

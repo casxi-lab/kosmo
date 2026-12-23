@@ -208,8 +208,11 @@ impl Drop for HostMemory {
     }
 }
 
-/// Cross-thread wake-up handle backed by the writing end of a local socket pair
-/// (ADR-0051 Decision 54 item 6).
+/// Cross-thread wake-up handle backed by the writing end of a local socket pair.
+///
+/// The server has a single blocking wait, so another thread, such as the window
+/// thread of the nested backend, ends it by writing one byte to this end; see
+/// "Host transport" in `docs/architecture.md`.
 #[derive(Clone, Debug)]
 pub struct WakeHandle {
     writer: Arc<UnixStream>,

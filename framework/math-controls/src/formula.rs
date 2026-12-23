@@ -328,6 +328,8 @@ impl<A: App> Control<A> for Formula<A::Message> {
     }
 
     fn draw(&self, cx: &mut DrawContext<'_, State>) {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-math-controls::formula");
         let Some(text) = cx.text() else {
             return;
         };

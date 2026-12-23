@@ -1,7 +1,7 @@
 //! Server-side D3 port conformance suite (`DP01`–`DP10`, 10 checks / 20 cases).
 //!
 //! Each check in [`run_port_conformance`] executes one positive case and one
-//! negative/boundary case matching `f08-t03-d3-ports.tsv`.
+//! negative/boundary case.
 
 use kosmo_proto::MAX_FRAME_V2;
 use kosmo_types::{HidUsage, InputRecord, KeyState, MonoTime, PixelFormat, RecordBody};

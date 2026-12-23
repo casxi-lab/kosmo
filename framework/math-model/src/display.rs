@@ -316,6 +316,10 @@ impl DisplayItem {
     /// fewer bytes than the display model holds renders with its own
     /// bound.
     ///
+    /// With the feature `call-probes`, which only the command line turns on,
+    /// each call records the call probe `kosmo-math-model::render` of
+    /// `kosmo-testkit`; without it no probe code is compiled.
+    ///
     /// ```
     /// use kosmo_math_model::display::{Content, DisplayItem, Freshness};
     /// use kosmo_math_model::version::Versions;
@@ -331,6 +335,8 @@ impl DisplayItem {
     /// assert_eq!(item.render_within(Freshness::Current, 10), item.render(Freshness::Current));
     /// ```
     pub fn render_within(&self, freshness: Freshness, bound: usize) -> String {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-math-model::render");
         let head = match self.content {
             Content::Value(_) => "value",
             Content::State(_) => "state",

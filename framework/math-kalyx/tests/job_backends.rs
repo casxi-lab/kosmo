@@ -129,8 +129,12 @@ fn the_job_layer_runs_alike_on_the_kalyx_runner_and_the_controllable_backend() -
         }
     );
 
-    // The job layer depends on neither kalyx nor this crate.
-    assert_eq!(dependencies(JOBS_MANIFEST), ["kosmo-math-model"]);
+    // The job layer depends on neither kalyx nor this crate; the second is
+    // the optional dependency of its call probes.
+    assert_eq!(
+        dependencies(JOBS_MANIFEST),
+        ["kosmo-math-model", "kosmo-testkit"]
+    );
     Ok(())
 }
 

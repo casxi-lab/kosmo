@@ -60,10 +60,12 @@ order and stops at the first one that fails:
    build each package that `FEATURE_PASSES` lists once more with its
    features on: `kosmo-server` with `test-capture`, and
    `kosmo-backend-headless` and `kosmo-backend-display` with `test-hooks`.
-   The workspace's command builds them without those features (so ordinary
-   and release builds of `kosmo-server` compile zero capture roles or
-   entrypoints, and `#![cfg(feature = ...)]` tests compile empty), and this
-   pass builds and runs those tests without call probes (linting all targets in
+   The workspace's command builds `kosmo-server` without its feature (so
+   ordinary and release builds of it compile zero capture roles or
+   entrypoints, and its `#![cfg(feature = "test-capture")]` tests compile
+   empty), but both backends with theirs, which the dev-dependencies of
+   `kosmo-sdk` turn on in the whole workspace. This pass builds each package
+   by itself and runs those tests without call probes (linting all targets in
    `clippy`, while narrowing the `test` step targets listed in
    `FEATURE_TEST_TARGETS` so `kosmo-server` under `test-capture` runs its
    capture-harness and golden tests without the library unit tests (none is
@@ -76,7 +78,9 @@ order and stops at the first one that fails:
    `kosmo-testkit/call-probes`, `kosmo-render/call-probes`,
    `kosmo-text/call-probes`, `kosmo-client/call-probes`,
    `kosmo-ui/call-probes`, `kosmo-controls/call-probes`,
-   `kosmo-backend-headless/test-hooks`,
+   `kosmo-math-model/call-probes`, `kosmo-math-kalyx/call-probes`,
+   `kosmo-math-controls/call-probes`, `kosmo-scratchpad/call-probes`,
+   `kosmo-jobs/call-probes`, `kosmo-backend-headless/test-hooks`,
    `kosmo-backend-headless/call-probes`,
    `kosmo-backend-display/call-probes`, and `kosmo-sdk/call-probes`; and
    `desktop` with `kosmo-calc/call-probes`, `kosmo-calc/test-hooks`,
@@ -356,10 +360,12 @@ attribute of a library root, do not. It checks:
   module written out in the source and names written as raw identifiers such
   as `r#path` included, and the target paths and `build` of manifests stay
   inside their workspace, or inside the repository outside the workspaces; an
-  absolute path leaves the repository. A `#[path]` inside an inline module is
-  resolved from the module's directory, and a `#![path]` like a `#[path]` on
-  the module; in a file other than a `mod.rs` file, which may be a crate root
-  or a module file, both of the directories that rustc may use are checked.
+  absolute path leaves the repository. A literal path that brings in code
+  ends with `.rs`, since the steps read no other file as Rust. A `#[path]`
+  inside an inline module is resolved from the module's directory, and a
+  `#![path]` like a `#[path]` on the module; in a file other than a `mod.rs`
+  file, which may be a crate root or a module file, both of the directories
+  that rustc may use are checked.
   The `workspace`, `readme` and `license-file` of `[package]` and the `readme`
   and `license-file` of `[workspace.package]` do not leave the repository.
   Paths are joined as written, without following symbolic links, so none of
@@ -465,6 +471,23 @@ attribute of a library root, do not. It checks:
   well as each use, comments and string literals do not match, and
   `SystemTime` used as a type is not a use. Each use is reported with its
   file and line, and so is a doc test whose tokens cannot be read;
+- decoding without allocation: `kosmo-proto`, which decodes the frames of the
+  display protocol, does so without heap memory. No Rust file under its
+  `src/`, unit tests included, names the crates `alloc` and `std`, a type of
+  theirs that owns heap memory, such as `Vec`, `String` or `Box`, or a method
+  that may allocate, such as `to_vec`, `to_owned`, `sort` or `collect`, nor
+  calls `vec!` or `format!`; `include` and `macro_use`, which would hide a
+  use, are rejected as well. `NAMES` and `MACROS` in
+  `xtask/src/layout/decoding.rs` are the full lists. A name counts wherever it
+  stands, in the bodies and arguments of macros too, and also as a field or a
+  function that allocates nothing, such as `core::mem::replace`; comments and
+  strings do not match. Only the statement `extern crate alloc;` and the
+  function `encode_message_vec` in `src/lib.rs` are exempt; nothing else in
+  the crate names that function, and it holds no `impl`, `macro_rules!` or
+  `include!`. The crate is marked `pure-core`, so all its code lies in
+  these files. The check counts no allocation at run time, and it does not
+  read `kosmo-types`, the only dependency of the crate, which is `no_std`
+  without `alloc`;
 - call probes and test hooks: in every manifest of the product workspaces,
   a dependency on `kosmo-testkit` other than a dev-dependency is optional
   and turned on only by the crate's feature `call-probes`, as
@@ -496,14 +519,18 @@ attribute of a library root, do not. It checks:
   no unit test or doc test anywhere else in a crate, its examples included,
   names it; and no condition that names it leaves out such tests when the
   feature is off, whether it is that of a `cfg`, of an arm of `cfg_select!`,
-  or of a `cfg_attr` that adds a `cfg`, the `path` of a module, or docs. So
-  the module that holds the probes of `kosmo-compositor`, with its unit
-  tests, is under `any(test, feature = "call-probes")`. Comments, other
-  strings and variables do not match. The step expands no macro and does not
-  follow values, so review covers a test that depends on the feature through
-  the expansion of a macro defined outside test code, through an item outside
-  test code whose value the feature changes, or in docs that `include_str!`
-  brings in;
+  or of a `cfg_attr` that adds a `cfg`, the `path` of a module, neither file
+  of which may then have tests, or docs. So the module that holds the probes
+  of `kosmo-compositor`, with its unit tests, is under
+  `any(test, feature = "call-probes")`. Nor do the `required-features` of a
+  program, an example or a benchmark name it or the same feature of a
+  dependency, in any workspace. Comments, other strings and variables do not
+  match. The step expands no macro and does not follow values, so review
+  covers a test that depends on the feature through the expansion of a macro
+  defined outside test code, through an item outside test code whose value the
+  feature changes, or in docs that `include_str!` brings in, whose code is an
+  indented block without a fence, or whose fences stand under a condition
+  besides the feature, as that of a platform;
 - the integration tests: a `[[test]]` of a manifest is the file
   `tests/<name>.rs` or `tests/<name>/main.rs` of its name, and `framework/`
   and `desktop/` have at most the number of them that [the time
@@ -647,10 +674,10 @@ the two bundled fonts, and the layout tree and the drawing of a scene that
 uses every design token, which a round lays out and draws on a surface of
 240 by 160 pixels and vello_cpu draws from the coverage masks of the glyph
 cache over the background colour of the tokens. Those of `kosmo-controls`
-hold the layout tree, named `layout-<kind>`, and the drawing, named
-`<kind>`, of a scene of each of its controls, `<kind>` being the control's
-kind, which a round lays out and draws in the same way on a surface of 120
-by 80 pixels, or of 100 by 50 for the scroll view. Those of
+hold the layout tree, named `layout-<scene>`, and the drawing, named
+`<scene>`, of each of its scenes, which a round lays out and draws in the
+same way on a surface of the size that [the page on
+controls](docs/features/framework/controls.md#goldens) lists. Those of
 `kosmo-math-controls` hold the drawings, named `formula-<case>`, of scenes
 of the formula editing control over a line with each kind of hole or with
 the cursor between two items, which a round lays out and draws in the same
@@ -966,7 +993,7 @@ An allowlist has one `[[package]]` table for each package, for example:
 ```toml
 [[package]]
 name = "serde"
-version = "1.0.229"
+version = "1.0.230"
 source = "crates.io"
 license = "MIT OR Apache-2.0"
 build-script = true
@@ -1525,12 +1552,14 @@ build turns them on. kosmo uses no coverage tools, neither
 - The feature: in `framework/`, a crate with probes has the feature
   `call-probes`, off by default, which turns on an optional dependency on
   `kosmo-testkit` and nothing else, as `call-probes = ["dep:kosmo-testkit"]`
-  does in `kosmo-render`, `kosmo-text`, `kosmo-client`, and `kosmo-ui`. Two
-  turn on the `call-probes` of another crate as well, because a test checks
-  entries of both: the one of `kosmo-controls` those of `kosmo-ui`, for the
-  blinking caret in `tests/text_input.rs`, and the one of
-  `kosmo-backend-display` those of `kosmo-client`, for a clipboard transfer
-  in `tests/d3_headless_server.rs`. Only the command line turns it on, as
+  does in `kosmo-render`, `kosmo-text`, `kosmo-client`, `kosmo-ui`,
+  `kosmo-math-model`, `kosmo-math-kalyx`, `kosmo-math-controls`,
+  `kosmo-scratchpad`, and `kosmo-jobs`. Two turn on the `call-probes` of
+  another crate as well, because a test checks entries of both: the one of
+  `kosmo-controls` those of `kosmo-ui`, for the blinking caret in
+  `tests/text_input.rs`, and the one of `kosmo-backend-display` those of
+  `kosmo-client`, for a clipboard transfer in `tests/d3_headless_server.rs`.
+  Only the command line turns it on, as
   `--features kosmo-ui/call-probes`: no dependency declaration of any
   manifest turns on the `call-probes` of a crate, dev-dependencies
   included, because Cargo's resolver also merges the features of
@@ -1597,9 +1626,10 @@ build turns them on. kosmo uses no coverage tools, neither
   - in `framework/`, a crate of layer F0 other than `kosmo-testkit`
     depends on `kosmo-testkit` through an optional dependency in its own
     layer, which its `same-layer` in `layout.toml` lists, as
-    `kosmo-render`, `kosmo-text`, and `kosmo-client` do, and a crate of
-    layers F1 to F3 through an optional dependency on layer F0, as
-    `kosmo-ui` and `kosmo-backend-display` do;
+    `kosmo-render`, `kosmo-text`, `kosmo-client`, `kosmo-math-model`, and
+    `kosmo-jobs` do, and a crate of layers F1 to F3 through an optional
+    dependency on layer F0, as `kosmo-ui`, `kosmo-backend-display`,
+    `kosmo-math-kalyx`, `kosmo-math-controls`, and `kosmo-scratchpad` do;
   - `kosmo-platform` and the facade `kosmo-sdk` have no probes:
     `kosmo-testkit` depends on `kosmo-platform`, so a dependency the other
     way would close a cycle, and the facade only re-exports;
@@ -1623,7 +1653,7 @@ build turns them on. kosmo uses no coverage tools, neither
 
   The directions of the layout step reject a dependency of a pure-core
   crate on `kosmo-testkit` and of `display/` on `framework/`. So far the
-  65 probes are these, each named after its crate and entry:
+  92 probes are these, each named after its crate and entry:
 
   | Probe | Entry |
   | --- | --- |
@@ -1652,6 +1682,33 @@ build turns them on. kosmo uses no coverage tools, neither
   | `kosmo-controls::dialog` | `<Dialog as Control>::draw`, painting an application or system modal dialog |
   | `kosmo-controls::text_input` | `<TextInput as Control>::draw`, painting a token-driven single-line text input with selection and caret |
   | `kosmo-controls::command_palette` | `<CommandPalette as Control>::draw`, painting a modal command palette container |
+  | `kosmo-math-model::edit` | `EditBuffer::{insert_char, insert_text, insert_fragment, delete_backward, delete_forward, clear}`, editing the content of a line |
+  | `kosmo-math-model::restore` | `EditBuffer::restore`, restoring a line's content, cursor and selection for undo and redo |
+  | `kosmo-math-model::completeness` | `EditBuffer::completeness` and `Snapshot::completeness`, parsing a line to find its holes or its invalid part |
+  | `kosmo-math-model::judge` | `version::judge`, judging a result against the versions and the latest submission of its region |
+  | `kosmo-math-model::render` | `DisplayItem::render_within` (also via `DisplayItem::render`), rendering a display item as one line of text |
+  | `kosmo-math-kalyx::convert` | `convert`, converting a complete line into linear text for kalyx |
+  | `kosmo-math-kalyx::map_span` | `map_span`, mapping the span of a kalyx error back into the line |
+  | `kosmo-math-kalyx::read_back` | `read_back`, reading the display text of a value back into a line |
+  | `kosmo-math-kalyx::read_output_line` | `read_output_line`, reading an output line of kalyx into a display item |
+  | `kosmo-math-kalyx::run` | `<KalyxRunner as JobRunner>::run`, running the requests of a job with kalyx on the worker thread of the host stub |
+  | `kosmo-math-controls::formula` | `<Formula as Control>::draw`, painting the one-line formula editing control |
+  | `kosmo-math-controls::result_view` | `<ResultView as Control>::draw`, painting the result view |
+  | `kosmo-scratchpad::edit` | the editing operations of `Scratchpad`: `insert_char`, `insert_text`, `delete_backward`, `delete_forward` and `clear`, their `_at` forms and `insert_fragment_at` (via internal `record_edit`, which `reuse_at` reaches too), editing the current line with local undo |
+  | `kosmo-scratchpad::undo` | `Scratchpad::undo`, undoing the latest local edit of the current line |
+  | `kosmo-scratchpad::redo` | `Scratchpad::redo`, redoing the latest undone edit of the current line |
+  | `kosmo-scratchpad::reuse` | `Scratchpad::reuse_at` (also via `Scratchpad::reuse`), copying the input or the result of a history entry into the current line |
+  | `kosmo-scratchpad::prepare` | `Scratchpad::prepare`, the first step of a submission, which converts the current line into a job |
+  | `kosmo-scratchpad::accept` | `Scratchpad::accept`, the second step of a submission, which takes the job layer's answer |
+  | `kosmo-scratchpad::deliver` | `Scratchpad::deliver`, the delivery of a job's terminal state into its history entry |
+  | `kosmo-jobs::open_session` | `JobLayer::open_session`, opening a session for a submitter |
+  | `kosmo-jobs::submit` | `JobLayer::submit`, submitting a job and handing it to the backend |
+  | `kosmo-jobs::cancel` | `JobLayer::cancel`, cancelling one job |
+  | `kosmo-jobs::cancel_session` | `JobLayer::cancel_session` (also via `SessionCancel::cancel_session`), cancelling every unfinished job of a session |
+  | `kosmo-jobs::poll` | `JobLayer::poll`, applying the reports that have arrived without waiting |
+  | `kosmo-jobs::take` | `JobLayer::take`, taking the terminal state of a job |
+  | `kosmo-jobs::wait` | `JobLayer::wait`, waiting for the terminal state of a job and taking it |
+  | `kosmo-jobs::shutdown` | `JobLayer::shutdown` (also when a `JobLayer` is dropped), cancelling the unfinished jobs and stopping the backend |
   | `kosmo-render::finish` | `ListBuilder::finish`, which ends a display list |
   | `kosmo-render::render` | `Rasterizer::render` of `VelloRasterizer`, which rasterizes a display list |
   | `kosmo-text::prepare` | `FontSet::prepare`, which fills the glyph cache for a display list |
@@ -1724,8 +1781,10 @@ build turns them on. kosmo uses no coverage tools, neither
   `kosmo-compositor`, `kosmo-server`, `kosmo-server-headless`, and the
   crates that depend on them, in `framework/` `kosmo-testkit`,
   `kosmo-render`, `kosmo-text`, `kosmo-client`, `kosmo-ui`,
-  `kosmo-controls`, `kosmo-backend-display`, and the crates that depend on
-  them, and in `desktop/` these framework crates together with both backends with their
+  `kosmo-controls`, `kosmo-math-model`, `kosmo-math-kalyx`,
+  `kosmo-math-controls`, `kosmo-scratchpad`, `kosmo-jobs`,
+  `kosmo-backend-display`, and the crates that depend on them, and in
+  `desktop/` these framework crates together with both backends with their
   test hooks, the facade, `kosmo-shell`, `kosmo-calc`, and `kosmo` — and
   runs the tests again that it covers, so its time adds to the check;
   the receipt records it as `<workspace>_call-probes_ms` in both steps.

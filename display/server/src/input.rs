@@ -1,5 +1,10 @@
 //! Server-side multi-instance input pipeline, layer state machines,
-//! packetization, resync, and repeat/long-press timers (ADR-0051 Decisions 35, 39–42).
+//! packetization, resync, and repeat/long-press timers.
+//!
+//! Judgements of time use only the times of records and the `now` that callers
+//! pass in, never a real clock. The rules are in `docs/architecture.md` under
+//! "Input device port", "Key maps", "Layer keys and layer state" and "Repeat and
+//! long press".
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -751,7 +756,8 @@ impl InputPipeline {
 
         let mods = self.current_mods();
 
-        // Catch up timers up to `time` BEFORE emitting Release (Decision 42.4).
+        // Deliver a repeat or long press planned no later than `time` BEFORE the
+        // Release: planned times decide the order, not when the record is read.
         if let Some(rt) = self.active_repeat
             && rt.usage == usage
         {

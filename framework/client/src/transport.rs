@@ -1,4 +1,4 @@
-//! Client-side display transport port trait and error types (ADR-0051 Decision 48).
+//! Client-side display transport port trait and error types.
 //!
 //! `ClientTransport` defines the 6-method OS-neutral interface shared between
 //! the deterministic in-process `ChannelTransport` and the production Unix
@@ -35,7 +35,7 @@ pub enum TransportError {
     InvalidMemory,
 }
 
-/// Client-side display transport port (ADR-0051 Decision 48).
+/// Client end of the client transport port: the connection of one session.
 pub trait ClientTransport {
     /// Opaque handle to a client-allocated shared memory object.
     type Memory;

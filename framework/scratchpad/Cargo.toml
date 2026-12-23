@@ -7,10 +7,18 @@ license.workspace = true
 rust-version.workspace = true
 publish = false
 
+[features]
+# The call probes of the edits, undo and redo of the current line, of the
+# reuse of an entry and of the preparation, acceptance and delivery of a
+# submission, for tests of call relations. Off by default; only the command
+# line turns it on, as `--features kosmo-scratchpad/call-probes`.
+call-probes = ["dep:kosmo-testkit"]
+
 [dependencies]
 kosmo-jobs.workspace = true
 kosmo-math-kalyx.workspace = true
 kosmo-math-model.workspace = true
+kosmo-testkit = { workspace = true, optional = true }
 kosmo-types.workspace = true
 kosmo-ui.workspace = true
 
