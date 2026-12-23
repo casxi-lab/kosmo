@@ -214,13 +214,10 @@ fn is_inner(trees: &[TokenTree], at: usize) -> bool {
     is_punct(trees.get(at), '#') && is_punct(trees.get(at + 1), '!')
 }
 
-/// The outer attributes, `#[...]`, that start at `at` and the index after
-/// them.
+/// The attributes that start at `at` and the index after them.
 fn attributes(trees: &[TokenTree], mut at: usize) -> (Vec<&Group>, usize) {
     let mut found = Vec::new();
-    while !is_inner(trees, at)
-        && let Some((attribute, after)) = attribute_at(trees, at)
-    {
+    while let Some((attribute, after)) = attribute_at(trees, at) {
         found.push(attribute);
         at = after;
     }

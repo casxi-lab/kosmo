@@ -4630,13 +4630,16 @@ fn an_item_ends_with_its_last_token() {
         "if a > { b } { c } next;",
         "if a < b && c > { d } { e } next;",
         "if a >> { b } == c { d } next;",
+        "if a::<u8>() > { b } { c } next;",
+        "if a as s<u8, u8> == b { c } next;",
         "S { a } if a < b => { c } next => {}",
         "S { a } if a < b => c, next => {}",
         "S { a } if a <= b => if c { d } else { e } next => {}",
         "S { a } => unsafe { a } next => {}",
-        "S { a } => { b }.c(), next => {}",
+        "S { a } => { b }.c(), next => if d { e }",
         "S { a } => { b }?, next => {}",
-        "S { a } => match b { _ => c }.d::<u8, u8>(), next => {}",
+        "S { a } => { b }.c() < d, next => if e { f }",
+        "S { a } => match b { _ => c }.d::<u8, u8>(), next => if e { f }",
         "S { a } => T { a }, next => {}",
         "a: b > { c }, next: d",
         "#[allow(x)] #[allow(y)] { a } next;",
@@ -6913,6 +6916,22 @@ fn rejects_a_path_of_std_that_the_table_does_not_list() {
             "kosmo-ui"
         )]
     );
+    // The table lists the path only for kosmo-ui.
+    let found = device_with(|files| {
+        append(
+            files,
+            "framework/render/src/lib.rs",
+            "use std::collections::BTreeMap;\n",
+        );
+    });
+    assert_eq!(
+        found,
+        [unlisted(
+            "framework/render/src/lib.rs:2",
+            "std::collections::BTreeMap",
+            "kosmo-render"
+        )]
+    );
 }
 
 #[test]
@@ -7074,7 +7093,7 @@ fn code_that_never_compiles_without_tests_and_features_is_not_device_code() {
         append(
             files,
             UI_LIB,
-            "#[cfg(test)]\nmod tests;\n#[cfg(feature = \"call-probes\")]\nmod probes {\n    use std::rc::Rc;\n}\n#[cfg(any(test, feature = \"test-hooks\"))]\npub fn hook() -> Result<std::rc::Rc<u8>, ()> {\n    Err(())\n}\n#[test]\nfn t() { std::mem::drop(1) }\nmod kept;\n",
+            "#[cfg(test)]\nmod tests;\n#[cfg(feature = \"call-probes\")]\nmod probes {\n    use std::rc::Rc;\n}\n#[cfg(any(test, feature = \"test-hooks\"))]\npub fn hook() -> Result<std::rc::Rc<u8>, ()> {\n    Err(())\n}\n#[test]\nfn t() { std::mem::drop(1) }\n#[bench]\nfn b() { std::mem::forget(1) }\n#[allow(dead_code)]\n#[cfg(test)]\nfn u() { std::mem::needs_drop::<u8>(); }\nmod kept;\n",
         );
         files.insert(
             "framework/ui/src/tests.rs".to_string(),
@@ -7086,7 +7105,7 @@ fn code_that_never_compiles_without_tests_and_features_is_not_device_code() {
         );
         files.insert(
             "framework/ui/src/kept.rs".to_string(),
-            "//! Kept.\n#[cfg(test)]\nuse std::rc::Weak;\n#[cfg(not(test))]\nuse std::rc::Rc;\n#[cfg(unix)]\nuse std::cell::Cell;\n#[cfg(not(feature = \"call-probes\"))]\nuse std::cell::RefCell;\n".to_string(),
+            "//! Kept.\n#[cfg(test)]\nuse std::rc::Weak;\n#[cfg(not(test))]\nuse std::rc::Rc;\n#[cfg(unix)]\nuse std::cell::Cell;\n#[cfg(not(feature = \"call-probes\"))]\nuse std::cell::RefCell;\npub fn f() {\n    #[cfg(test)]\n    std::any::type_name::<u8>();\n}\n".to_string(),
         );
         // No file brings this one in, so it counts.
         files.insert(
@@ -7095,7 +7114,7 @@ fn code_that_never_compiles_without_tests_and_features_is_not_device_code() {
         );
         files.insert(
             "framework/ui/src/whole.rs".to_string(),
-            "#![cfg(test)]\nuse std::sync::Mutex;\n".to_string(),
+            "#![cfg(test)]\nuse std::sync::RwLock;\n".to_string(),
         );
     });
     let at = |file: &str, line: usize, path: &str| {
@@ -7110,6 +7129,23 @@ fn code_that_never_compiles_without_tests_and_features_is_not_device_code() {
             at("kept.rs", 9, "std::cell::RefCell"),
         ]
     );
+}
+
+#[test]
+fn a_crate_without_a_library_runs_on_the_device_too() {
+    let found = device_with(|files| {
+        let root = files.remove(JOBS_LIB).unwrap_or_default();
+        files.insert(
+            "framework/jobs/src/main.rs".to_string(),
+            format!("{root}fn main() {{\n    let _ = std::fs::read(\"x\");\n}}\n"),
+        );
+    });
+    for wanted in [
+        "framework/jobs/src/main.rs:5: std::fs in code that runs on the device; only what the layout table marks host-only may use the platform boundary",
+        "layout.toml: crates.kosmo-jobs: host-only-modules lists stub, which framework/jobs/src/lib.rs does not declare",
+    ] {
+        assert!(found.iter().any(|problem| problem == wanted), "{found:#?}");
+    }
 }
 
 #[test]
@@ -7204,6 +7240,10 @@ fn a_host_only_module_stands_under_the_condition_of_the_host() {
             )]
         );
     }
+    for declaration in ["mod stub;", "pub(crate) mod stub;"] {
+        let found = device_with(|files| edit(files, JOBS_LIB, "pub mod stub;", declaration));
+        assert_eq!(found, Vec::<String>::new());
+    }
 }
 
 #[test]
@@ -7272,7 +7312,7 @@ fn the_table_of_std_is_read_and_its_rows_are_well_formed() {
             row("std::cell::Cell", "\"kosmo-ui\", \"kosmo\", \"kosmo-none\""),
             row("std::rc::Rc::new", "\"kosmo-ui\""),
             row("std::rc::Rc", "\"kosmo-ui\""),
-            row("std::rc::Rc", "\"kosmo-ui\""),
+            row("std::rc::Rc", "\"kosmo-ui\", \"kosmo-ui\""),
             row("core::rc::Rc", ""),
         ] {
             append(files, std_paths::TABLE, &row);
@@ -7313,6 +7353,10 @@ fn the_table_of_std_is_read_and_its_rows_are_well_formed() {
                 "std::rc::Rc comes after std::rc::Rc::new; the paths are in ascending order"
             ),
             at(26, "std::rc::Rc is listed twice"),
+            at(
+                26,
+                "std::rc::Rc: crates is not in ascending order without repeats"
+            ),
             at(
                 32,
                 "core::rc::Rc comes after std::rc::Rc; the paths are in ascending order"
