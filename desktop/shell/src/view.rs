@@ -8,7 +8,7 @@ use kosmo_sdk::kosmo_platform::accesskit;
 use kosmo_sdk::kosmo_render::{
     Color, Command, DisplayList, ImageStore, ListBuilder, Rasterizer, RenderTarget, VelloRasterizer,
 };
-use kosmo_sdk::kosmo_text::{FontSet, MONO_BYTES, SANS_BYTES};
+use kosmo_sdk::kosmo_text::{FontSet, MATH_BYTES, MONO_BYTES, SANS_BYTES};
 use kosmo_sdk::kosmo_types::{BufferDesc, Fx, MonoTime, PixelFormat, Point, Rect, Size};
 use kosmo_sdk::kosmo_ui::{
     App, Appearance, ColorToken, ContrastMode, Control, DrawContext, Font, FontSize, FontTier,
@@ -302,9 +302,9 @@ pub struct ShellRenderer {
 }
 
 impl ShellRenderer {
-    /// Initializes the renderer with the two bundled framework fonts.
+    /// Initializes the renderer with the bundled framework fonts.
     pub fn new() -> Result<Self, String> {
-        let fonts = FontSet::new(SANS_BYTES, MONO_BYTES)
+        let fonts = FontSet::new(SANS_BYTES, MONO_BYTES, MATH_BYTES)
             .map_err(|err| format!("failed to initialize bundled font set: {err:?}"))?;
         Ok(Self {
             fonts,
@@ -525,7 +525,7 @@ mod tests {
 
     #[test]
     fn layout_has_overflow_detects_deliberate_overflow_and_clean_fit() {
-        let mut fonts = FontSet::new(SANS_BYTES, MONO_BYTES).expect("bundled fonts");
+        let mut fonts = FontSet::new(SANS_BYTES, MONO_BYTES, MATH_BYTES).expect("bundled fonts");
         let tokens = Tokens::for_appearance(Appearance::STANDARD);
         let mut app = StatusBarApp {
             text: "kosmo | deliberate overflow test string that is much wider than 32 pixels"

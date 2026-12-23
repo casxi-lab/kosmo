@@ -13,7 +13,7 @@ use kosmo_render::{
     DisplayList, GlyphCoverage, ImageStore, NoGlyphs, Rasterizer, RenderError, RenderTarget,
     VelloRasterizer, WorkCount,
 };
-use kosmo_text::{FontSet, FontSetError, GlyphError, MONO_FILE, SANS_FILE};
+use kosmo_text::{FontSet, FontSetError, GlyphError, MATH_FILE, MONO_FILE, SANS_FILE};
 use kosmo_types::{BufferDesc, ConvertError, Damage, Epoch, MonoTime, PixelFormat};
 
 use crate::app::App;
@@ -30,6 +30,10 @@ const SANS_RESOURCE: ResourceId = ResourceId::new(SANS_FILE);
 /// Fira Mono, the second resource that the shell fetches before its first
 /// round, named by its file in the asset manifest of `kosmo-text`.
 const MONO_RESOURCE: ResourceId = ResourceId::new(MONO_FILE);
+
+/// Fira Math, the third resource that the shell fetches before its first
+/// round, named by its file in the asset manifest of `kosmo-text`.
+const MATH_RESOURCE: ResourceId = ResourceId::new(MATH_FILE);
 
 /// The number that names the shell's font set in the layout input of its
 /// rounds. A shell builds one font set and keeps it, so the number never
@@ -116,7 +120,7 @@ pub enum ShellError {
     MissingResource(ResourceId),
     /// The bytes that the platform returned for the fonts before the first
     /// round were refused by the font set of `kosmo-text`: one of them is
-    /// not one font with TrueType or CFF outlines, or both are of one
+    /// not one font with TrueType or CFF outlines, or two are of one
     /// family. The shell does not check which fonts they are; whoever builds
     /// the platform's resource table keeps them those of the asset directory.
     Fonts(FontSetError),
@@ -305,11 +309,11 @@ impl<A: App> Shell<A> {
 
     /// The single-round entry: runs one round through `platform`.
     ///
-    /// Before its first round the shell fetches the two fonts through
-    /// `ResourceProvider`, first Fira Sans and then Fira Mono, named by
-    /// their files `SANS_FILE` and `MONO_FILE` in the asset manifest of
-    /// `kosmo-text`, and builds its font set from their bytes with
-    /// `FontSet::new`. A font that does not exist gives
+    /// Before its first round the shell fetches the three fonts through
+    /// `ResourceProvider`, Fira Sans, then Fira Mono and then Fira Math,
+    /// named by their files `SANS_FILE`, `MONO_FILE` and `MATH_FILE` in the
+    /// asset manifest of `kosmo-text`, and builds its font set from their
+    /// bytes with `FontSet::new`. A font that does not exist gives
     /// [`ShellError::MissingResource`], and bytes that the font set refuses
     /// give [`ShellError::Fonts`]; then no round runs, and the next
     /// call fetches the fonts again. Then the round:
@@ -647,7 +651,8 @@ impl<A: App> Shell<A> {
             })
         };
         let (sans, mono) = (fetch(SANS_RESOURCE)?, fetch(MONO_RESOURCE)?);
-        self.fonts = Some(FontSet::new(sans, mono).map_err(ShellError::Fonts)?);
+        let math = fetch(MATH_RESOURCE)?;
+        self.fonts = Some(FontSet::new(sans, mono, math).map_err(ShellError::Fonts)?);
         Ok(())
     }
 
@@ -737,7 +742,7 @@ impl<A: App> Shell<A> {
     /// set, and glyph runs fail with a missing glyph. The frames of rounds
     /// lay their text out with the shell's font set; a frame that a driver
     /// builds from text laid out with a font set of its own matches the
-    /// glyph cache only when that font set holds the same two fonts in the
+    /// glyph cache only when that font set holds the same fonts in the
     /// same places. An empty `damage` presents nothing, prepares nothing
     /// and returns no work.
     ///
@@ -912,7 +917,7 @@ impl ExitStatus {
 /// [`PlatformError::Disconnected`] it shuts the platform down at once and
 /// returns [`ExitReason::Disconnected`], and any other surface error shuts
 /// down and returns [`ExitReason::Failed`] with [`ShellError::Platform`].
-/// Before the first round it fetches the two fonts through
+/// Before the first round it fetches the three fonts through
 /// `ResourceProvider`, as [`Shell::run_round`] states; when one does not
 /// exist, it destroys the main surface, shuts the platform down at once and
 /// returns [`ExitReason::MissingResource`], and when the font set refuses

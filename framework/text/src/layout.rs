@@ -1,4 +1,4 @@
-//! Shaping and line breaking: a paragraph of one of the two fonts, laid out
+//! Shaping and line breaking: a paragraph of an interface font, laid out
 //! by parley and rounded once into the 26.6 fixed point of `kosmo-types`.
 
 use alloc::vec::Vec;
@@ -24,8 +24,8 @@ pub const MAX_SIZE: Fx = Fx::from_units(16_384);
 /// a width converts to `f32` exactly.
 pub const MAX_WIDTH: Fx = Fx::from_units(1 << 24);
 
-/// The style of a paragraph: one of the two fonts, [`SANS`] or [`MONO`], at
-/// a size from [`MIN_SIZE`] to [`MAX_SIZE`].
+/// The style of a paragraph: an interface font, [`SANS`] or [`MONO`], at a
+/// size from [`MIN_SIZE`] to [`MAX_SIZE`].
 ///
 /// ```
 /// use kosmo_text::{MAX_SIZE, SANS, TextError, TextStyle};

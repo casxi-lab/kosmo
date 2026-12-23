@@ -390,7 +390,8 @@ fn runtime_integrated_focus_nav_moves_focus_bubbles_and_isolates_background_page
     let mut rt = Runtime::new();
     const SANS: &[u8] = include_bytes!("../../text/assets/fonts/firasans/FiraSans-Regular.ttf");
     const MONO: &[u8] = include_bytes!("../../text/assets/fonts/firamono/FiraMono-Regular.ttf");
-    let mut fonts = FontSet::new(SANS, MONO).unwrap();
+    const MATH: &[u8] = include_bytes!("../../text/assets/fonts/firamath/FiraMath-Regular.otf");
+    let mut fonts = FontSet::new(SANS, MONO, MATH).unwrap();
     let size = PixelSize::new(300, 100).unwrap();
 
     // Round 1: build control tree and real layout via finish_with, gain focus.

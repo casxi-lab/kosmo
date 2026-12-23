@@ -15,15 +15,17 @@ mod random;
 
 use cases::*;
 
-/// The bytes of the two fonts, from the asset directory of `kosmo-text`.
+/// The bytes of the three fonts, from the asset directory of `kosmo-text`.
 const SANS_BYTES: &[u8] =
     include_bytes!("../../../text/assets/fonts/firasans/FiraSans-Regular.ttf");
 const MONO_BYTES: &[u8] =
     include_bytes!("../../../text/assets/fonts/firamono/FiraMono-Regular.ttf");
+const MATH_BYTES: &[u8] =
+    include_bytes!("../../../text/assets/fonts/firamath/FiraMath-Regular.otf");
 
-/// A font set of the two fonts.
+/// A font set of the three fonts.
 fn fonts() -> FontSet {
-    FontSet::new(SANS_BYTES, MONO_BYTES).unwrap()
+    FontSet::new(SANS_BYTES, MONO_BYTES, MATH_BYTES).unwrap()
 }
 
 /// A control of the layout tests: a node of each kind. A scroll

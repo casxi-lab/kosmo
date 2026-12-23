@@ -1,5 +1,5 @@
-//! The font set: the two bundled fonts, registered from their bytes for the
-//! text stack, without system fonts.
+//! The font set: the bundled fonts, registered from their bytes for the text
+//! stack, without system fonts.
 
 use alloc::string::String;
 use core::fmt;
@@ -19,6 +19,9 @@ pub const SANS: FontId = FontId::new(0);
 /// Fira Mono, the monospaced font.
 pub const MONO: FontId = FontId::new(1);
 
+/// Fira Math, the math font.
+pub const MATH: FontId = FontId::new(2);
+
 /// The file of Fira Sans in the asset manifest, relative to the asset
 /// directory, which names the font as a resource of the platform
 /// interface.
@@ -29,6 +32,11 @@ pub const SANS_FILE: &str = "firasans/FiraSans-Regular.ttf";
 /// interface.
 pub const MONO_FILE: &str = "firamono/FiraMono-Regular.ttf";
 
+/// The file of Fira Math in the asset manifest, relative to the asset
+/// directory, which names the font as a resource of the platform
+/// interface.
+pub const MATH_FILE: &str = "firamath/FiraMath-Regular.otf";
+
 /// The bytes of Fira Sans, the file [`SANS_FILE`] of the asset directory,
 /// embedded when the crate is compiled. A program or test driver outside
 /// this workspace, which cannot embed the file itself, builds the resource
@@ -36,11 +44,12 @@ pub const MONO_FILE: &str = "firamono/FiraMono-Regular.ttf";
 /// platform interface.
 ///
 /// ```
-/// use kosmo_text::{FontSet, MONO, MONO_BYTES, SANS, SANS_BYTES};
+/// use kosmo_text::{FontSet, MATH, MATH_BYTES, MONO, MONO_BYTES, SANS, SANS_BYTES};
 ///
-/// let mut set = FontSet::new(SANS_BYTES, MONO_BYTES).unwrap();
+/// let mut set = FontSet::new(SANS_BYTES, MONO_BYTES, MATH_BYTES).unwrap();
 /// assert_eq!(set.family_name(SANS), Some("Fira Sans"));
 /// assert_eq!(set.family_name(MONO), Some("Fira Mono"));
+/// assert_eq!(set.family_name(MATH), Some("Fira Math"));
 /// ```
 pub const SANS_BYTES: &[u8] = include_bytes!("../assets/fonts/firasans/FiraSans-Regular.ttf");
 
@@ -48,6 +57,11 @@ pub const SANS_BYTES: &[u8] = include_bytes!("../assets/fonts/firasans/FiraSans-
 /// embedded when the crate is compiled, as [`SANS_BYTES`] are for Fira
 /// Sans.
 pub const MONO_BYTES: &[u8] = include_bytes!("../assets/fonts/firamono/FiraMono-Regular.ttf");
+
+/// The bytes of Fira Math, the file [`MATH_FILE`] of the asset directory,
+/// embedded when the crate is compiled, as [`SANS_BYTES`] are for Fira
+/// Sans.
+pub const MATH_BYTES: &[u8] = include_bytes!("../assets/fonts/firamath/FiraMath-Regular.otf");
 
 /// Why [`FontSet::new`] cannot build a font set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,7 +72,7 @@ pub enum FontSetError {
     /// are not registered as one font by fontique, which skips a font without
     /// a `name` table.
     UnsupportedOutlines(FontId),
-    /// Both fonts belong to the same family.
+    /// Two of the fonts belong to the same family.
     SameFamily,
 }
 
@@ -70,21 +84,22 @@ impl fmt::Display for FontSetError {
                 "the bytes of font {} are not one font with TrueType or CFF outlines",
                 font.get()
             ),
-            FontSetError::SameFamily => f.write_str("both fonts belong to the same family"),
+            FontSetError::SameFamily => f.write_str("two fonts belong to the same family"),
         }
     }
 }
 
 impl core::error::Error for FontSetError {}
 
-/// The two fonts of the framework, [`SANS`] and [`MONO`], registered from
-/// their bytes, with what lays text out in them and the [`GlyphCache`] of
-/// their glyphs.
+/// The three fonts of the framework, the interface fonts [`SANS`] and
+/// [`MONO`] and the math font [`MATH`], registered from their bytes, with
+/// what lays text out in the interface fonts and the [`GlyphCache`] of the
+/// glyphs of all three.
 ///
 /// The set holds a copy of the bytes and reads no files. Its collection of
 /// fonts has system fonts off, no generic families and no fallback, so text
-/// that it lays out uses only these two fonts. [`FontSet::layout`] lays a
-/// paragraph out, [`FontSet::prepare`] fills the coverage masks that a
+/// that it lays out uses only the two interface fonts. [`FontSet::layout`]
+/// lays a paragraph out, [`FontSet::prepare`] fills the coverage masks that a
 /// display list needs, and [`FontSet::glyphs`] hands them to the rasterizer.
 pub struct FontSet {
     pub(crate) context: FontContext,
@@ -92,22 +107,36 @@ pub struct FontSet {
     /// The family names of [`SANS`] and [`MONO`], in this order.
     pub(crate) names: [String; 2],
     pub(crate) glyphs: GlyphCache,
-    sans: FamilyId,
-    mono: FamilyId,
+    /// The families of [`SANS`], [`MONO`] and [`MATH`], in this order.
+    families: [FamilyId; 3],
 }
 
 impl FontSet {
-    /// The font set of Fira Sans with the bytes `sans` and Fira Mono with
-    /// the bytes `mono`, the files [`SANS_FILE`] and [`MONO_FILE`] of the
-    /// asset directory.
-    pub fn new(sans: &[u8], mono: &[u8]) -> Result<FontSet, FontSetError> {
+    /// The font set of Fira Sans with the bytes `sans`, Fira Mono with the
+    /// bytes `mono` and Fira Math with the bytes `math`, the files
+    /// [`SANS_FILE`], [`MONO_FILE`] and [`MATH_FILE`] of the asset
+    /// directory.
+    pub fn new(sans: &[u8], mono: &[u8], math: &[u8]) -> Result<FontSet, FontSetError> {
+        FontSet::registered([(SANS, sans), (MONO, mono), (MATH, math)])
+    }
+
+    /// The font set of the three fonts `fonts`, registered in this order,
+    /// which changes nothing of the set.
+    fn registered(fonts: [(FontId, &[u8]); 3]) -> Result<FontSet, FontSetError> {
         let mut collection = Collection::new(CollectionOptions {
             shared: false,
             system_fonts: false,
         });
-        let sans = register(&mut collection, SANS, sans)?;
-        let mono = register(&mut collection, MONO, mono)?;
-        if sans.family == mono.family {
+        let [first, second, third] = fonts;
+        let mut fonts = [
+            register(&mut collection, first)?,
+            register(&mut collection, second)?,
+            register(&mut collection, third)?,
+        ];
+        fonts.sort_by_key(|registered| registered.font);
+        let [sans, mono, math] = fonts;
+        let families = [sans.family, mono.family, math.family];
+        if sans.family == mono.family || math.family == sans.family || math.family == mono.family {
             return Err(FontSetError::SameFamily);
         }
         Ok(FontSet {
@@ -117,9 +146,12 @@ impl FontSet {
             },
             layout_context: LayoutContext::new(),
             names: [sans.name, mono.name],
-            glyphs: GlyphCache::new([sans.bytes, mono.bytes], MAX_GLYPH_ENTRIES, MAX_GLYPH_BYTES),
-            sans: sans.family,
-            mono: mono.family,
+            glyphs: GlyphCache::new(
+                [sans.bytes, mono.bytes, math.bytes],
+                MAX_GLYPH_ENTRIES,
+                MAX_GLYPH_BYTES,
+            ),
+            families,
         })
     }
 
@@ -154,19 +186,16 @@ impl FontSet {
     }
 
     /// The family name of `font`, as its font file names it, or `None` for
-    /// a font other than [`SANS`] and [`MONO`].
+    /// a font other than [`SANS`], [`MONO`] and [`MATH`].
     pub fn family_name(&mut self, font: FontId) -> Option<&str> {
-        let family = match font {
-            SANS => self.sans,
-            MONO => self.mono,
-            _ => return None,
-        };
+        let family = *self.families.get(font.get() as usize)?;
         self.context.collection.family_name(family)
     }
 }
 
 /// A font registered in a collection.
 struct Registered {
+    font: FontId,
     family: FamilyId,
     /// The name of the family.
     name: String,
@@ -174,12 +203,12 @@ struct Registered {
     bytes: Blob<u8>,
 }
 
-/// Registers the bytes of `font` in `collection`, once skrifa takes its
-/// outlines from a `glyf` or a `CFF ` table and its units per em are not 0.
+/// Registers the bytes `bytes` of `font` in `collection`, once skrifa takes
+/// its outlines from a `glyf` or a `CFF ` table and its units per em are not
+/// 0.
 fn register(
     collection: &mut Collection,
-    font: FontId,
-    bytes: &[u8],
+    (font, bytes): (FontId, &[u8]),
 ) -> Result<Registered, FontSetError> {
     let unsupported = FontSetError::UnsupportedOutlines(font);
     let parsed = FontRef::new(bytes).map_err(|_| unsupported)?;
@@ -201,6 +230,7 @@ fn register(
         .map(String::from)
         .ok_or(unsupported)?;
     Ok(Registered {
+        font,
         family,
         name,
         bytes,
@@ -214,10 +244,6 @@ pub(crate) mod tests {
     use skrifa::Tag;
 
     use super::*;
-
-    const SANS_BYTES: &[u8] = include_bytes!("../assets/fonts/firasans/FiraSans-Regular.ttf");
-    const MONO_BYTES: &[u8] = include_bytes!("../assets/fonts/firamono/FiraMono-Regular.ttf");
-    const MATH_BYTES: &[u8] = include_bytes!("../assets/fonts/firamath/FiraMath-Regular.otf");
 
     /// The font file `bytes` with its table `tag` replaced by `data`, added
     /// when it has none, or left out when `data` is `None`.
@@ -281,19 +307,32 @@ pub(crate) mod tests {
         FontRef::new(bytes).unwrap().outline_glyphs().format()
     }
 
+    /// Checks that a font set with `bytes` in the place of each font is
+    /// refused with the outlines of that font.
+    fn refused_by_font(bytes: &[u8]) {
+        for (set, font) in [
+            (FontSet::new(bytes, MONO_BYTES, MATH_BYTES), SANS),
+            (FontSet::new(SANS_BYTES, bytes, MATH_BYTES), MONO),
+            (FontSet::new(SANS_BYTES, MONO_BYTES, bytes), MATH),
+        ] {
+            assert_eq!(set.err(), Some(FontSetError::UnsupportedOutlines(font)));
+        }
+    }
+
     #[test]
-    fn the_font_set_has_only_the_two_bundled_families() {
-        assert_eq!((SANS.get(), MONO.get()), (0, 1));
-        let mut set = FontSet::new(SANS_BYTES, MONO_BYTES).unwrap();
+    fn the_font_set_has_only_the_three_bundled_families() {
+        assert_eq!((SANS.get(), MONO.get(), MATH.get()), (0, 1, 2));
+        let mut set = FontSet::new(SANS_BYTES, MONO_BYTES, MATH_BYTES).unwrap();
         let mut families: Vec<&str> = set.context.collection.family_names().collect();
         families.sort_unstable();
-        assert_eq!(families, ["Fira Mono", "Fira Sans"]);
+        assert_eq!(families, ["Fira Math", "Fira Mono", "Fira Sans"]);
         assert_eq!(set.family_name(SANS), Some("Fira Sans"));
         assert_eq!(set.family_name(MONO), Some("Fira Mono"));
-        assert_eq!(set.family_name(FontId::new(2)), None);
+        assert_eq!(set.family_name(MATH), Some("Fira Math"));
+        assert_eq!(set.family_name(FontId::new(3)), None);
         let collection = &mut set.context.collection;
-        assert_eq!(collection.family_ids().count(), 2);
-        for family in [set.sans, set.mono] {
+        assert_eq!(collection.family_ids().count(), 3);
+        for family in set.families {
             let fonts = collection.family(family).unwrap().fonts().len();
             assert_eq!(fonts, 1);
         }
@@ -303,8 +342,11 @@ pub(crate) mod tests {
     fn fonts_with_true_type_and_with_cff_outlines_are_taken() {
         assert_eq!(outlines(SANS_BYTES), Some(OutlineGlyphFormat::Glyf));
         assert_eq!(outlines(MATH_BYTES), Some(OutlineGlyphFormat::Cff));
-        for (sans, mono) in [(SANS_BYTES, MATH_BYTES), (MATH_BYTES, MONO_BYTES)] {
-            assert!(FontSet::new(sans, mono).is_ok());
+        for (sans, mono, math) in [
+            (SANS_BYTES, MONO_BYTES, MATH_BYTES),
+            (MONO_BYTES, SANS_BYTES, MATH_BYTES),
+        ] {
+            assert!(FontSet::new(sans, mono, math).is_ok());
         }
     }
 
@@ -324,14 +366,7 @@ pub(crate) mod tests {
         head[units].fill(0);
         let without_units = with_table(MONO_BYTES, b"head", Some(&head));
         for bytes in [&b""[..], license, &without_outlines, &without_units] {
-            assert_eq!(
-                FontSet::new(bytes, MONO_BYTES).err(),
-                Some(FontSetError::UnsupportedOutlines(SANS))
-            );
-            assert_eq!(
-                FontSet::new(SANS_BYTES, bytes).err(),
-                Some(FontSetError::UnsupportedOutlines(MONO))
-            );
+            refused_by_font(bytes);
         }
         assert_eq!(
             alloc::format!("{}", FontSetError::UnsupportedOutlines(MONO)),
@@ -356,14 +391,7 @@ pub(crate) mod tests {
         let first = fonts[0].as_ref().unwrap().outline_glyphs().format();
         assert_eq!(first, Some(OutlineGlyphFormat::Cff));
         for bytes in [&cff2, &both, &bitmaps, &collection] {
-            assert_eq!(
-                FontSet::new(bytes, MONO_BYTES).err(),
-                Some(FontSetError::UnsupportedOutlines(SANS))
-            );
-            assert_eq!(
-                FontSet::new(SANS_BYTES, bytes).err(),
-                Some(FontSetError::UnsupportedOutlines(MONO))
-            );
+            refused_by_font(bytes);
         }
     }
 
@@ -373,24 +401,57 @@ pub(crate) mod tests {
         // without a `name` table and registers nothing.
         let nameless = with_table(MONO_BYTES, b"name", None);
         assert_eq!(outlines(&nameless), Some(OutlineGlyphFormat::Glyf));
-        assert_eq!(
-            FontSet::new(SANS_BYTES, &nameless).err(),
-            Some(FontSetError::UnsupportedOutlines(MONO))
-        );
+        refused_by_font(&nameless);
     }
 
     #[test]
     fn the_same_family_twice_is_rejected() {
+        for (sans, mono, math) in [
+            (SANS_BYTES, SANS_BYTES, MATH_BYTES),
+            (SANS_BYTES, MONO_BYTES, SANS_BYTES),
+            (SANS_BYTES, MONO_BYTES, MONO_BYTES),
+        ] {
+            assert_eq!(
+                FontSet::new(sans, mono, math).err(),
+                Some(FontSetError::SameFamily)
+            );
+        }
         assert_eq!(
-            FontSet::new(SANS_BYTES, SANS_BYTES).err(),
-            Some(FontSetError::SameFamily)
+            alloc::format!("{}", FontSetError::SameFamily),
+            "two fonts belong to the same family"
         );
+    }
+
+    #[test]
+    fn the_order_of_registration_changes_nothing() {
+        let fonts = [(SANS, SANS_BYTES), (MONO, MONO_BYTES), (MATH, MATH_BYTES)];
+        for order in [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ] {
+            let mut set = FontSet::registered(order.map(|index| fonts[index])).unwrap();
+            for (font, name) in [
+                (SANS, "Fira Sans"),
+                (MONO, "Fira Mono"),
+                (MATH, "Fira Math"),
+            ] {
+                assert_eq!(set.family_name(font), Some(name), "{order:?}");
+            }
+            assert_eq!(set.names, ["Fira Sans", "Fira Mono"], "{order:?}");
+            for (blob, (_, bytes)) in set.glyphs.fonts().iter().zip(fonts) {
+                assert_eq!(blob.data(), bytes, "{order:?}");
+            }
+        }
     }
 
     #[test]
     fn the_file_names_are_those_of_the_asset_manifest() {
         let manifest = include_str!("../assets/fonts/MANIFEST.toml");
-        for file in [SANS_FILE, MONO_FILE] {
+        for file in [SANS_FILE, MONO_FILE, MATH_FILE] {
             let line = alloc::format!("file = \"{file}\"\n");
             assert_eq!(manifest.matches(&line).count(), 1, "{file}");
         }

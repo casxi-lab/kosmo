@@ -16,7 +16,7 @@
 //!   jobs, with its host stub and its controllable backend;
 //! - [`kosmo_render`]: display lists, the renderer interface and the
 //!   rasterizer on vello_cpu;
-//! - [`kosmo_text`]: the two bundled fonts with their bytes, the font set,
+//! - [`kosmo_text`]: the bundled fonts with their bytes, the font set,
 //!   shaping, line breaking and the glyph cache;
 //! - [`kosmo_platform`]: the platform interface, with AccessKit
 //!   re-exported;

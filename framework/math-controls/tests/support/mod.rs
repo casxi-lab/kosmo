@@ -8,7 +8,7 @@
 //! below it, and it names both controls by the names that the model holds.
 //! The module also builds lines directly, runs rounds that lay a surface
 //! out and draw it with the table of design tokens and the font set of the
-//! two bundled fonts, and gives key events. The module `script` runs the
+//! bundled fonts, and gives key events. The module `script` runs the
 //! event scripts, the module `results` builds the results that the result
 //! view shows, and the module `golden` holds the pixel goldens.
 
@@ -48,9 +48,13 @@ pub const SANS_BYTES: &[u8] =
 pub const MONO_BYTES: &[u8] =
     include_bytes!("../../../text/assets/fonts/firamono/FiraMono-Regular.ttf");
 
-/// A font set of the two bundled fonts.
+/// The bytes of Fira Math from the asset directory of `kosmo-text`.
+pub const MATH_BYTES: &[u8] =
+    include_bytes!("../../../text/assets/fonts/firamath/FiraMath-Regular.otf");
+
+/// A font set of the bundled fonts.
 pub fn font_set() -> Checked<FontSet> {
-    FontSet::new(SANS_BYTES, MONO_BYTES).map_err(failed)
+    FontSet::new(SANS_BYTES, MONO_BYTES, MATH_BYTES).map_err(failed)
 }
 
 /// The surface of the rounds.

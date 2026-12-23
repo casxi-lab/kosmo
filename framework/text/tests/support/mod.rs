@@ -1,4 +1,4 @@
-//! Support of the integration tests: the font set of the two bundled fonts,
+//! Support of the integration tests: the font set of the bundled fonts,
 //! the strings whose glyphs the tests pin, the cases of line breaking and
 //! the pixel goldens of the strings.
 //! Each test file declares it `pub`, so the parts that it does not use are
@@ -24,9 +24,12 @@ pub const SANS_BYTES: &[u8] = include_bytes!("../../assets/fonts/firasans/FiraSa
 /// The bytes of Fira Mono from the asset directory.
 pub const MONO_BYTES: &[u8] = include_bytes!("../../assets/fonts/firamono/FiraMono-Regular.ttf");
 
-/// The font set of the two bundled fonts.
+/// The bytes of Fira Math from the asset directory.
+pub const MATH_BYTES: &[u8] = include_bytes!("../../assets/fonts/firamath/FiraMath-Regular.otf");
+
+/// The font set of the bundled fonts.
 pub fn font_set() -> Checked<FontSet> {
-    FontSet::new(SANS_BYTES, MONO_BYTES).map_err(failed)
+    FontSet::new(SANS_BYTES, MONO_BYTES, MATH_BYTES).map_err(failed)
 }
 
 /// Opaque black, the color in which the tests draw text.
@@ -50,7 +53,7 @@ pub struct Shaped {
 
 /// The strings: ASCII letters and punctuation, digits and ASCII operators,
 /// kerning and ligatures, the operators of the calculator, mathematical
-/// values and symbols, Greek letters, combining characters in both fonts,
+/// values and symbols, Greek letters, combining characters in both of them,
 /// monospaced input and operators, the four quarter-pixel steps and three
 /// sizes.
 pub const STRINGS: [Shaped; 13] = [

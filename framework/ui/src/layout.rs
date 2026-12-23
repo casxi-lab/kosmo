@@ -227,7 +227,7 @@ impl Scroll {
     }
 }
 
-/// The font of a text leaf: one of the two fonts of `kosmo-text`.
+/// The font of a text leaf: one of the two interface fonts of `kosmo-text`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Font {
     /// Fira Sans, `kosmo_text::SANS`.

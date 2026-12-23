@@ -5,10 +5,11 @@ use kosmo_render::{Color, GlyphId, ImageStore, ListBuilder, RenderTarget, Step, 
 use kosmo_types::{BufferDesc, PixelFormat, Rect, Size};
 
 use super::*;
-use crate::{FontSet, MONO, SANS, TextStyle};
+use crate::{FontSet, MATH, MONO, SANS, TextStyle};
 
 const SANS_BYTES: &[u8] = include_bytes!("../../assets/fonts/firasans/FiraSans-Regular.ttf");
 const MONO_BYTES: &[u8] = include_bytes!("../../assets/fonts/firamono/FiraMono-Regular.ttf");
+const MATH_BYTES: &[u8] = include_bytes!("../../assets/fonts/firamath/FiraMath-Regular.otf");
 
 /// 16 pixels per em.
 const SIZE: Fx = Fx::from_units(1024);
@@ -17,10 +18,10 @@ fn px(pixels: i32) -> Fx {
     Fx::from_pixels(pixels).unwrap()
 }
 
-/// The font set of the two fonts, with a cache of `max_entries` entries and
+/// The font set of the three fonts, with a cache of `max_entries` entries and
 /// `max_bytes` bytes.
 fn font_set(max_entries: usize, max_bytes: usize) -> FontSet {
-    let mut set = FontSet::new(SANS_BYTES, MONO_BYTES).unwrap();
+    let mut set = FontSet::new(SANS_BYTES, MONO_BYTES, MATH_BYTES).unwrap();
     set.glyphs = GlyphCache::new(set.glyphs.fonts.clone(), max_entries, max_bytes);
     set
 }
@@ -164,7 +165,7 @@ fn draw(set: &mut FontSet, text: &str) -> (Prepared, Vec<u8>) {
 fn the_capacity_is_4096_entries_and_4_mib() {
     assert_eq!(MAX_GLYPH_ENTRIES, 4_096);
     assert_eq!(MAX_GLYPH_BYTES, 4_194_304);
-    let set = FontSet::new(SANS_BYTES, MONO_BYTES).unwrap();
+    let set = FontSet::new(SANS_BYTES, MONO_BYTES, MATH_BYTES).unwrap();
     let cache = set.glyphs();
     assert_eq!(
         (cache.max_entries, cache.max_bytes),
@@ -671,22 +672,29 @@ fn sizes_and_fonts_outside_the_set_are_refused() {
         );
         assert!(TextStyle::new(MONO, size).is_ok());
     }
-    let other = FontId::new(2);
+    let other = FontId::new(3);
     assert_eq!(
         set.prepare(&frame_of(other, SIZE, &[3]), &mut rasterizer),
         Err(GlyphError::UnknownFont(other))
     );
-    assert_eq!(
-        TextStyle::new(other, SIZE),
-        Err(crate::TextError::UnknownFont(other))
+    // The math font has masks, but no paragraph is set in it.
+    assert!(
+        set.prepare(&frame_of(MATH, SIZE, &[3]), &mut rasterizer)
+            .is_ok()
     );
+    for font in [MATH, other] {
+        assert_eq!(
+            TextStyle::new(font, SIZE),
+            Err(crate::TextError::UnknownFont(font))
+        );
+    }
     let missing = key(60_000, Step::Whole);
     assert_eq!(
         set.prepare(&frame(&[60_000]), &mut rasterizer),
         Err(GlyphError::NoOutline(missing))
     );
-    assert_eq!(set.glyphs().frame(), 2);
-    assert_eq!(rasterizer.fills, 2);
+    assert_eq!(set.glyphs().frame(), 3);
+    assert_eq!(rasterizer.fills, 3);
 }
 
 #[test]

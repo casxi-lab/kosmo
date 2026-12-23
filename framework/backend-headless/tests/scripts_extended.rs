@@ -23,7 +23,7 @@ use kosmo_platform::{
 use kosmo_render::Command;
 use kosmo_testkit::pixels::format_name;
 use kosmo_testkit::script::{Driver, Problem, Record, Script};
-use kosmo_text::{MONO_FILE, SANS_FILE};
+use kosmo_text::{MATH_FILE, MONO_FILE, SANS_FILE};
 use kosmo_types::{DamageRect, Fx, MonoTime, NamedKey, PixelFormat, Point, Rect, Size};
 use kosmo_ui::{
     App, Binding, ColorToken, CommandId, Context, Control, DELETE_BACKWARD, DrawContext, Handling,
@@ -217,9 +217,11 @@ impl ObservingBackend {
         );
         let sans = include_bytes!("../../text/assets/fonts/firasans/FiraSans-Regular.ttf");
         let mono = include_bytes!("../../text/assets/fonts/firamono/FiraMono-Regular.ttf");
+        let math = include_bytes!("../../text/assets/fonts/firamath/FiraMath-Regular.otf");
         let resources = BTreeMap::from([
             (ResourceId::new(SANS_FILE), sans.to_vec()),
             (ResourceId::new(MONO_FILE), mono.to_vec()),
+            (ResourceId::new(MATH_FILE), math.to_vec()),
         ]);
         ObservingBackend {
             inner: HeadlessBackend::new(caps, resources),

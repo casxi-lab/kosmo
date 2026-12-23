@@ -188,7 +188,12 @@ fn calculator_history_scrolls_on_four_scroll_commands() {
             kosmo_sdk::kosmo_text::MONO_FILE,
         ))
         .unwrap();
-    let mut fonts = kosmo_sdk::kosmo_text::FontSet::new(sans, mono).unwrap();
+    let math = res
+        .get(&kosmo_sdk::kosmo_platform::ResourceId::new(
+            kosmo_sdk::kosmo_text::MATH_FILE,
+        ))
+        .unwrap();
+    let mut fonts = kosmo_sdk::kosmo_text::FontSet::new(sans, mono, math).unwrap();
     // Use a 320x150 viewport so 8 shown history entries exceed the viewport by
     // more than one full page + line step, exercising both in-range viewport
     // page stepping and over-end clamping without accumulation.

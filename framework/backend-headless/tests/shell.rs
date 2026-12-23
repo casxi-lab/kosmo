@@ -21,30 +21,33 @@ use kosmo_render::{
     Color, Command, ImageStore, ListBuilder, NoGlyphs, Rasterizer, RenderTarget, VelloRasterizer,
 };
 use kosmo_testkit::pixels::PixelDigest;
-use kosmo_text::{MONO_FILE, SANS_FILE};
+use kosmo_text::{MATH_FILE, MONO_FILE, SANS_FILE};
 use kosmo_types::{BufferDesc, Damage, DamageRect, Fx, PixelFormat, Point, Rect, Size};
 use kosmo_ui::{
     App, ColorToken, Column, Control, DrawContext, ExitReason, Font, FontSize, JobPort, Key, Kind,
     Message, Node, Out, Row, Shell, ShellError, Space, TOKENS, Text, View, run,
 };
 
-/// The two fonts as resources, named by their files in the asset manifest
+/// The three fonts as resources, named by their files in the asset manifest
 /// of `kosmo-text`, and their bytes from its asset directory.
 const SANS_RESOURCE: ResourceId = ResourceId::new(SANS_FILE);
 const MONO_RESOURCE: ResourceId = ResourceId::new(MONO_FILE);
+const MATH_RESOURCE: ResourceId = ResourceId::new(MATH_FILE);
 const SANS_BYTES: &[u8] = include_bytes!("../../text/assets/fonts/firasans/FiraSans-Regular.ttf");
 const MONO_BYTES: &[u8] = include_bytes!("../../text/assets/fonts/firamono/FiraMono-Regular.ttf");
+const MATH_BYTES: &[u8] = include_bytes!("../../text/assets/fonts/firamath/FiraMath-Regular.otf");
 
 /// The pixel golden of the ASCII string of `kosmo-text` and the manifest
 /// of its goldens.
 const TEXT_ASCII: &[u8] = include_bytes!("../../text/tests/golden/text-ascii.px");
 const MANIFEST: &str = include_str!("../../text/tests/golden/MANIFEST");
 
-/// The resource table of the two fonts.
+/// The resource table of the three fonts.
 fn fonts() -> BTreeMap<ResourceId, Vec<u8>> {
     BTreeMap::from([
         (SANS_RESOURCE, SANS_BYTES.to_vec()),
         (MONO_RESOURCE, MONO_BYTES.to_vec()),
+        (MATH_RESOURCE, MATH_BYTES.to_vec()),
     ])
 }
 
