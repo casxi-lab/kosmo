@@ -826,31 +826,35 @@ which a test of xtask checks with `git check-attr`.
 
 ### The font assets
 
-`kosmo-text` bundles the two [fonts](docs/architecture.md#fonts) of the
+`kosmo-text` bundles the [fonts](docs/architecture.md#fonts) of the
 framework in its asset directory `framework/text/assets/fonts/`, each in a
-directory of its own, `firamono/` and `firasans/` as in the google/fonts
-repository, beside its original license file `OFL.txt`, with the asset
-manifest `MANIFEST.toml`. The manifest has one `[[font]]` table for each
-font, sorted by `file`, with these fields, its paths relative to the asset
+directory of its own, such as `firasans/`, beside its original license file,
+stored as `OFL.txt`, with the asset manifest `MANIFEST.toml`. The manifest
+alone says which fonts these are. It has one `[[font]]` table for each font,
+sorted by `file`, with these fields, its paths relative to the asset
 directory:
 
 - `file`, the path of the font, `bytes`, its size in bytes, and `sha256`, its
   SHA-256 digest in 64 lowercase hexadecimal digits;
-- `source`, the repository, commit and path from which it was copied, and
-  `upstream`, the commit of the font's own repository that the source
-  records;
+- `source`, the repository, commit and path or the address of the release
+  file from which it was copied, and `upstream`, the commit of the font's own
+  repository that the file was built from;
 - `version`, the version of the font, and `role`, what kosmo uses it for;
 - `license`, which is `OFL-1.1`, `license-file`, the path of its license
-  file `OFL.txt`, in the directory of the font, and `license-sha256`, the
-  SHA-256 digest of the license file.
+  file `OFL.txt`, in the directory of the font, `license-sha256`, the
+  SHA-256 digest of the license file, and `license-source`, the repository,
+  commit and path from which it was copied, where it may have another name;
+- `reserved-names`, the font names that the copyright notice at the start of
+  the license file reserves, an empty list when it reserves none. A reserved
+  name may not be used by a changed version of the font.
 
-The fonts and their license files are copied byte for byte from the commit of
-`source` and never subset, instanced or changed in any other way, and
+The fonts and their license files are copied byte for byte from `source` and
+`license-source` and never subset, instanced or changed in any other way, and
 `.gitattributes` marks them binary, so no checkout converts them and their
-digests stay the same. Neither a third font, nor a CJK font, nor a font with
-a license other than OFL-1.1 is bundled: adding, removing or replacing a font,
-with another version of one of the two among the replacements, changes the
-fonts that the architecture fixes and is a design change. Because the crate
+digests stay the same. Neither a CJK font nor a font with a license other
+than OFL-1.1 is bundled. Adding, removing or replacing a font, with another
+version of the same font among the replacements, changes the fonts that the
+architecture fixes and is a design change. Because the crate
 tracks font files, the deps step requires its license to be
 `MIT AND OFL-1.1`, as [the fetch and deps steps](#the-fetch-and-deps-steps)
 describes.
@@ -863,18 +867,26 @@ of a font with the line of its `[[font]]` table:
 - a manifest that is missing, is not a regular UTF-8 file or does not parse
   into the fields above, with the line where parsing failed; nothing else of
   the asset directory is checked then;
-- a font that the manifest lists other than `firamono/FiraMono-Regular.ttf`
-  and `firasans/FiraSans-Regular.ttf`, the two fonts that `FONTS` in
-  `xtask/src/assets.rs` lists, either of them missing from the manifest, a
-  file listed twice and fonts out of order;
-- a path that is not relative to the asset directory, a digest that is not
+- a manifest that lists no font, a file listed twice and fonts out of order;
+- a path that is not relative to the asset directory, a `file` that is not a
+  font in a directory of the asset directory, a digest that is not
   64 lowercase hexadecimal digits, a license other than `OFL-1.1`, a license
   file that is not another file in the directory of its font or is not named
-  `OFL.txt`, and an empty `source`, `upstream`, `version` or `role`;
-- a file of the manifest that is not tracked or not a regular file, and a
-  tracked file of the asset directory, other than the manifest, that the
-  manifest does not list, so neither a third font nor a CJK font enters the
-  directory;
+  `OFL.txt`, and an empty `source`, `upstream`, `version`, `role` or
+  `license-source`;
+- a file of the manifest that is not tracked or not a regular file, such as a
+  missing license file, and a tracked file of the asset directory, other than
+  the manifest, that the manifest does not list, so no font enters the
+  directory unlisted;
+- a license file without the title line of the license, a name of
+  `reserved-names` that the copyright notice before that line does not
+  reserve, and a name that it reserves and `reserved-names` leaves out. The
+  reserved names are what a sentence of the notice says after the words
+  "Reserved Font Name", unless "no" or "without" comes right before them,
+  separated by commas, quotation marks and the word "and", without a colon
+  or a full stop at their ends. A sentence that has no name there, or says
+  more, is reported too, so a font with such a notice needs a change of this
+  check;
 - a file whose SHA-256 digest differs from the manifest, with both digests,
   and a font whose size differs from `bytes`;
 - a tracked font file, a `.ttf`, `.otf`, `.ttc`, `.woff` or `.woff2` file in
@@ -882,12 +894,12 @@ of a font with the line of its `[[font]]` table:
 
 The step compares the files with the manifest: a font changed together with
 its digest and size in the manifest passes it, and so does a license file
-changed together with its digest, even into the bytes of a font. A test of
-`xtask` keeps the sizes and digests of both fonts and the digests of their
-license files as those of the google/fonts files at commit `29b4ec6`, their
-`upstream` as google/fonts records it and their `version` as their name
-tables give it, so such a change also changes that test, and review
-compares it with the files of `source`. The step does not read the fonts
+changed together with its digest. A font added together with its table in the
+manifest passes it too. A test of `xtask` keeps the fonts of the manifest,
+with their sizes, digests, sources, versions and reserved names and the
+digests of their license files, as those of the upstream files, so such a
+change also changes that test, and review compares it with the files of
+`source` and `license-source`. The step does not read the fonts
 themselves, neither their tables nor the characters that they cover; a test
 of `kosmo-text` checks the characters, as [the coverage of the interface
 strings](docs/features/framework/text.md#the-coverage-of-the-interface-strings)

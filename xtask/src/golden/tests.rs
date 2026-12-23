@@ -666,7 +666,12 @@ fn the_check_runs_the_goldens_step_on_this_repository() {
         .collect();
     let bytes: u64 = sizes.iter().sum();
     let largest = sizes.iter().max().unwrap();
-    let fonts = crate::assets::FONTS.fonts.len();
+    let manifest = format!("{}/{}", crate::assets::FONTS.dir, crate::assets::MANIFEST);
+    let fonts = fs::read_to_string(repo::root().join(manifest))
+        .unwrap()
+        .lines()
+        .filter(|line| *line == "[[font]]")
+        .count();
     let trusted = crate::trusted_assets::SPECS.len();
     assert_eq!(
         facts,

@@ -3056,22 +3056,22 @@ pub trait Rasterizer {
 
 ### Fonts
 
-- kosmo bundles two unmodified OFL-1.1 interface fonts, without subsetting, in
-  the asset directory of `kosmo-text`, `framework/text/assets/fonts/`, each in
-  a directory of its own with its original license file: Fira Sans, the
-  proportional interface font for labels, results and the status area, and Fira
-  Mono, the monospaced font for the optional style of the one-line input and
-  for aligned columns of numbers. The [math font](#math-font), Fira Math, will
-  be bundled in the same way with two-dimensional typesetting. There is no CJK
-  font.
+- kosmo bundles unmodified OFL-1.1 fonts, without subsetting, in the asset
+  directory of `kosmo-text`, `framework/text/assets/fonts/`, each in a
+  directory of its own with its original license file: two interface fonts,
+  Fira Sans, the proportional font for labels, results and the status area, and
+  Fira Mono, the monospaced font for the optional style of the one-line input
+  and for aligned columns of numbers, and the [math font](#math-font), Fira
+  Math. There is no CJK font.
 - The files of the interface fonts are the static Regular styles
   `FiraSans-Regular.ttf`, version 4.203, and `FiraMono-Regular.ttf`, version
   3.206, from the google/fonts repository at commit `29b4ec6`; that of the math
-  font will be `FiraMath-Regular.otf`, version 0.3.4, from the release `v0.3.4`
-  of the firamath/firamath repository. The asset manifest of `kosmo-text`,
+  font is `FiraMath-Regular.otf`, version 0.3.4, from the release `v0.3.4` of
+  the firamath/firamath repository. The asset manifest of `kosmo-text`,
   `MANIFEST.toml` in the asset directory, records the size, the SHA-256 digest,
-  the source and the license of each font and the SHA-256 digest of its license
-  file, and the goldens step of `cargo xtask check` compares the directory with
+  the source and the license of each font, the SHA-256 digest and the source of
+  its license file and the font names that its copyright notice reserves, and
+  the goldens step of `cargo xtask check` compares the directory with
   it, as [the font assets](../CONTRIBUTING.md#the-font-assets) describes.
   Variable fonts are not used, because taking an instance rewrites the file.
 - Without fallback, each interface font covers every character of its role: the
@@ -3089,11 +3089,11 @@ Fonts are loaded through the platform interface:
 
 - `ResourceProvider::resource` returns the bytes of a resource. `ResourceId` is
   a kosmo value type that names a font by its file name in the asset manifest,
-  which `kosmo-text` exports for every font, such as `SANS_FILE` and
-  `MONO_FILE`.
+  which `kosmo-text` exports for every font that the font set takes, such as
+  `SANS_FILE` and `MONO_FILE`.
 - Before the first round, `run` and the single-round entry obtain the fonts of
-  the manifest in a fixed order, Fira Sans, Fira Mono and, once it is bundled,
-  Fira Math, and hand them to the font set constructor of `kosmo-text`,
+  the manifest in a fixed order, Fira Sans, Fira Mono and, once the font set
+  takes it, Fira Math, and hand them to the font set constructor of `kosmo-text`,
   `FontSet::new`, which registers only them with fontique, with system fonts
   off. `kosmo-text` accepts only bytes, does not depend on `kosmo-platform`
   other than indirectly (with the feature `call-probes` only, through
@@ -3123,8 +3123,8 @@ Fonts are loaded through the platform interface:
 
 ### Math font
 
-Formulas use Fira Math 0.3.4, which will be bundled unmodified under the
-OFL-1.1 with its license file. A character of a formula is taken from Fira
+Formulas use Fira Math 0.3.4, which is bundled unmodified under the OFL-1.1
+with its license file. A character of a formula is taken from Fira
 Math, then from the bundled Fira Sans, and is otherwise drawn as the `.notdef`
 glyph of Fira Math. System fonts are never consulted and the order does not
 depend on loading. Stretched glyphs, constants and spacing come from the math
@@ -5932,7 +5932,7 @@ A component is a unit with its own role, contract and level.
 | Static localization (compiled-in `.msg` catalogs, completeness validation, `qps-ploc` pseudo-localization, 5-key `LocaleData`, math non-localization) | `kosmo-ui` | Framework core | A0 | [Static localization](features/framework/localization.md); unit tests in `framework/ui/src/l10n.rs` and responsive pseudo-localized layout test in `framework/controls/tests/matrix.rs` |
 | Accessibility tree (AccessKit nodes and tree updates) and test queries | `kosmo-ui`, `kosmo-testkit` | Framework core | A0 | [Accessibility](features/framework/accessibility.md); tests in `framework/ui/src/access/` and `framework/ui/src/shell/tests.rs`, the unit test and the example of `find` in `framework/testkit/src/query.rs` and, on the headless backend, `framework/backend-headless/tests/accessibility.rs` |
 | Rendering (renderer interface, display lists, rasterization with vello_cpu, per-pixel reference implementation, wrapper of transcendental functions) | `kosmo-render` | Presentation | A0 | [Rendering](features/framework/rendering.md); tests in `framework/render/src/` and `framework/render/tests/` |
-| Text (shaping and line breaking with parley, grapheme segmentation with icu_segmenter, glyph outlines and coverage cache, the two bundled fonts and their asset manifest) | `kosmo-text` | Presentation | A0 | [Text](features/framework/text.md); tests in `framework/text/src/` and `framework/text/tests/` |
+| Text (shaping and line breaking with parley, grapheme segmentation with icu_segmenter, glyph outlines and coverage cache, the bundled fonts and their asset manifest) | `kosmo-text` | Presentation | A0 | [Text](features/framework/text.md); tests in `framework/text/src/` and `framework/text/tests/` |
 | Platform interface (ten traits, with AccessKit re-exported) and conformance suite | `kosmo-platform`, with the suite in `kosmo-testkit` | Platform contract | A1 | [Platform interface](features/framework/platform-interface.md); the 26-requirement suite in `framework/testkit/src/conformance.rs`, its positive and negative cases on both backends in `framework/backend-headless/tests/conformance.rs` and `framework/backend-display/tests/conformance.rs`, and tests in `framework/platform/src/` |
 | Headless backend (no threads, a virtual clock that only the driver advances) | `kosmo-backend-headless` | Backend | A0, passing the platform conformance suite | [The headless backend](features/framework/platform-interface.md#the-headless-backend); the example of the crate documentation in `framework/backend-headless/src/lib.rs` and tests in `framework/backend-headless/tests/` |
 | Test support (script runner with checkpoint records, clock control, call probes, pixel digests) | `kosmo-testkit` | Tool | A0 | [Platform interface](features/framework/platform-interface.md) for the script runner, pixel digests and call probes, and [call probes](../CONTRIBUTING.md#call-probes) for their rules; tests in `framework/testkit/src/`, `framework/testkit/tests/` and, for the runner and call relations, `framework/backend-headless/tests/` |

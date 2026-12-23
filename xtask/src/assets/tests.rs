@@ -4,6 +4,7 @@ use crate::golden::digest;
 
 const DIR: &str = "framework/text/assets/fonts";
 const MANIFEST_PATH: &str = "framework/text/assets/fonts/MANIFEST.toml";
+const MATH: &str = "firamath/FiraMath-Regular.otf";
 const MONO: &str = "firamono/FiraMono-Regular.ttf";
 const MONO_LICENSE: &str = "firamono/OFL.txt";
 const SANS: &str = "firasans/FiraSans-Regular.ttf";
@@ -12,9 +13,26 @@ const SANS_LICENSE: &str = "firasans/OFL.txt";
 /// The four files of the fixtures, by path in the asset directory.
 const FILES: [&str; 4] = [MONO, MONO_LICENSE, SANS, SANS_LICENSE];
 
-/// The bytes of the fixture file `file` of the asset directory.
+/// The bytes of the fixture file `file` of the asset directory: some bytes
+/// for a font, and for a license file a text that reserves no font name.
 fn bytes_of(file: &str) -> Vec<u8> {
-    format!("bytes of {file}").into_bytes()
+    if is_font(file) {
+        format!("bytes of {file}").into_bytes()
+    } else {
+        license_text(&format!("Copyright (c) the authors of {file}"))
+    }
+}
+
+/// A license file with the copyright notice `notice`. The license after it
+/// uses the words that reserve a name in a notice, as the original does.
+fn license_text(notice: &str) -> Vec<u8> {
+    format!(
+        "{notice}\n\nThis Font Software is licensed under the SIL Open Font License, Version 1.1.\n\n\
+         -----\n{LICENSE_TITLE}\n-----\n\n\
+         \"Reserved Font Name\" refers to any names specified as such after the\n\
+         copyright statement(s).\n"
+    )
+    .into_bytes()
 }
 
 /// The repository path of the file `file` of the asset directory.
@@ -23,7 +41,7 @@ fn at(file: &str) -> String {
 }
 
 /// The `[[font]]` table of the font `file` with the license file
-/// `license_file`, with the sizes and digests of the fixtures: 11 lines.
+/// `license_file`, with the sizes and digests of the fixtures: 13 lines.
 fn table(file: &str, license_file: &str) -> String {
     format!(
         "[[font]]\n\
@@ -36,7 +54,9 @@ fn table(file: &str, license_file: &str) -> String {
          role = \"The role of {file}\"\n\
          license = \"OFL-1.1\"\n\
          license-file = \"{license_file}\"\n\
-         license-sha256 = \"{}\"\n",
+         license-sha256 = \"{}\"\n\
+         license-source = \"google/fonts@29b4ec6df2522a8aee279414b78a07910b065874:ofl/{license_file}\"\n\
+         reserved-names = []\n",
         bytes_of(file).len(),
         digest(&bytes_of(file)),
         digest(&bytes_of(license_file)),
@@ -44,7 +64,7 @@ fn table(file: &str, license_file: &str) -> String {
 }
 
 /// A manifest of both fonts: a comment and a blank line, the table of Fira
-/// Mono from line 3 and that of Fira Sans from line 15.
+/// Mono from line 3 and that of Fira Sans from line 17.
 fn manifest() -> String {
     format!(
         "# The asset manifest.\n\n{}\n{}",
@@ -108,27 +128,28 @@ fn a_font_changed_by_one_byte_is_reported_with_both_digests() {
 }
 
 #[test]
-fn the_bundled_fira_sans_changed_by_one_byte_is_reported_with_both_digests() {
-    // The tracked files of this repository, with one byte of the bundled
-    // Fira Sans flipped; its manifest lists the digest of the google/fonts
-    // file.
-    let mut tree = Tree::load(&repo::root()).expect("the repository is a Git working copy");
-    let path = at(SANS);
-    let Some(Entry::File(mut bytes)) = tree.entry(&path).cloned() else {
-        panic!("{path} is a regular file");
-    };
-    bytes[0] ^= 1;
-    let changed = digest(&bytes);
-    tree.insert(&path, Entry::File(bytes));
-    assert_eq!(
-        problems(&tree),
-        (
-            vec![format!(
-                "{path}: SHA-256 {changed} differs from c29556a2719bf613ef3d5e070e40d903a8965d9c081beca1375dc1e6e0f93c23, which MANIFEST.toml lists; bundled fonts and their license files are unmodified"
-            )],
-            2
-        )
-    );
+fn each_bundled_font_changed_by_one_byte_is_reported_with_both_digests() {
+    // The tracked files of this repository, with one byte of one bundled
+    // font flipped; the manifest lists the digest of the upstream file.
+    let tree = Tree::load(&repo::root()).expect("the repository is a Git working copy");
+    let fonts = read(&tree, MANIFEST_PATH, &mut Problems::default()).expect("the manifest reads");
+    for (_, font) in &fonts {
+        let path = at(&font.file);
+        let Some(Entry::File(mut bytes)) = tree.entry(&path).cloned() else {
+            panic!("{path} is a regular file");
+        };
+        bytes[0] ^= 1;
+        let changed = digest(&bytes);
+        let mut tree = tree.clone();
+        tree.insert(&path, Entry::File(bytes));
+        assert_eq!(
+            problems(&tree).0,
+            [format!(
+                "{path}: SHA-256 {changed} differs from {}, which MANIFEST.toml lists; bundled fonts and their license files are unmodified",
+                font.sha256
+            )]
+        );
+    }
 }
 
 #[test]
@@ -188,7 +209,8 @@ fn a_second_manifest_in_the_asset_directory_is_reported() {
 }
 
 #[test]
-fn a_third_font_is_reported_even_when_the_manifest_lists_it() {
+fn a_third_font_that_the_manifest_lists_passes() {
+    // The manifest alone says which fonts there are and how many.
     let (font, license) = (
         "notosanscjk/NotoSansCJKsc-Regular.otf",
         "notosanscjk/OFL.txt",
@@ -198,15 +220,7 @@ fn a_third_font_is_reported_even_when_the_manifest_lists_it() {
         &manifest,
         &[MONO, MONO_LICENSE, SANS, SANS_LICENSE, font, license],
     );
-    assert_eq!(
-        problems(&tree),
-        (
-            vec![format!(
-                "{MANIFEST_PATH}:27: `{font}` is not one of the fonts that kosmo bundles, {MONO}, {SANS}; another font is a design change"
-            )],
-            3
-        )
-    );
+    assert_eq!(problems(&tree), (Vec::new(), 3));
 }
 
 #[test]
@@ -329,7 +343,7 @@ fn a_license_other_than_ofl_1_1_is_reported() {
 fn a_license_file_outside_the_directory_of_its_font_is_reported() {
     let message = |license: &str| {
         format!(
-            "{MANIFEST_PATH}:15: the license file `{license}` of `{SANS}` is not another file in the directory of the font"
+            "{MANIFEST_PATH}:17: the license file `{license}` of `{SANS}` is not another file in the directory of the font"
         )
     };
     let tree = valid_with(
@@ -341,7 +355,7 @@ fn a_license_file_outside_the_directory_of_its_font_is_reported() {
     assert_eq!(
         problems(&tree).0,
         [
-            format!("{MANIFEST_PATH}:15: `OFL.txt` has no file"),
+            format!("{MANIFEST_PATH}:17: `OFL.txt` has no file"),
             message("OFL.txt"),
             format!(
                 "{}: is not listed in MANIFEST.toml; the asset directory holds only the manifest and the files it lists",
@@ -382,7 +396,7 @@ fn a_license_file_with_another_name_is_reported() {
         problems(&tree),
         (
             vec![format!(
-                "{MANIFEST_PATH}:15: the license file `{renamed}` of `{SANS}` is not named OFL.txt, as the original license file is"
+                "{MANIFEST_PATH}:17: the license file `{renamed}` of `{SANS}` is not named OFL.txt, as every bundled license file is"
             )],
             2
         )
@@ -412,7 +426,7 @@ fn license_names_that_only_resemble_ofl_txt_are_reported() {
             problems(&tree),
             (
                 vec![format!(
-                    "{MANIFEST_PATH}:15: the license file `{renamed}` of `{SANS}` is not named OFL.txt, as the original license file is"
+                    "{MANIFEST_PATH}:17: the license file `{renamed}` of `{SANS}` is not named OFL.txt, as every bundled license file is"
                 )],
                 2
             ),
@@ -463,6 +477,14 @@ fn a_manifest_that_does_not_parse_is_reported_with_its_line() {
         found[0].starts_with(&format!("{MANIFEST_PATH}:10: unknown field `weight`")),
         "{found:?}"
     );
+    let found = problems(&valid_with("reserved-names = []\n", "")).0;
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0].starts_with(&format!(
+            "{MANIFEST_PATH}:3: missing field `reserved-names`"
+        )),
+        "{found:?}"
+    );
     let tree = valid_with("bytes = ", "bytes = \"many\" # ");
     let found = problems(&tree).0;
     assert_eq!(found.len(), 1, "{found:?}");
@@ -482,7 +504,7 @@ fn fonts_out_of_order_or_listed_twice_are_reported() {
     assert_eq!(
         problems(&tree_of(&swapped, &FILES)).0,
         [format!(
-            "{MANIFEST_PATH}:13: `{MONO}` follows `{SANS}`; the fonts are sorted by `file`"
+            "{MANIFEST_PATH}:15: `{MONO}` follows `{SANS}`; the fonts are sorted by `file`"
         )]
     );
     let twice = format!("{}\n{}", manifest(), table(SANS, SANS_LICENSE));
@@ -490,8 +512,8 @@ fn fonts_out_of_order_or_listed_twice_are_reported() {
         problems(&tree_of(&twice, &FILES)),
         (
             vec![
-                format!("{MANIFEST_PATH}:27: `{SANS}` is listed twice, first on line 15"),
-                format!("{MANIFEST_PATH}:27: `{SANS_LICENSE}` is listed twice, first on line 15"),
+                format!("{MANIFEST_PATH}:31: `{SANS}` is listed twice, first on line 17"),
+                format!("{MANIFEST_PATH}:31: `{SANS_LICENSE}` is listed twice, first on line 17"),
             ],
             3
         )
@@ -500,17 +522,188 @@ fn fonts_out_of_order_or_listed_twice_are_reported() {
 
 #[test]
 fn a_font_that_the_manifest_leaves_out_is_reported() {
-    let manifest = table(SANS, SANS_LICENSE);
-    let tree = tree_of(&manifest, &[SANS, SANS_LICENSE]);
+    let tree = tree_of(&table(SANS, SANS_LICENSE), &FILES);
+    let message = |file: &str| {
+        format!(
+            "{}: is not listed in MANIFEST.toml; the asset directory holds only the manifest and the files it lists",
+            at(file)
+        )
+    };
     assert_eq!(
         problems(&tree),
-        (
-            vec![format!(
-                "{MANIFEST_PATH}: does not list `{MONO}`; the manifest lists every bundled font"
-            )],
-            1
-        )
+        (vec![message(MONO), message(MONO_LICENSE)], 1)
     );
+    // A manifest that lists no font at all is not one.
+    let (found, count) = problems(&tree_of("# The asset manifest.\n", &[]));
+    assert_eq!(count, 0);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].contains("missing field `font`"), "{found:?}");
+    assert_eq!(
+        problems(&tree_of("font = []\n", &[])),
+        (vec![format!("{MANIFEST_PATH}: lists no font")], 0)
+    );
+}
+
+#[test]
+fn a_listed_file_that_is_not_a_font_in_a_directory_is_reported() {
+    for (file, license_file) in [
+        ("FiraMono-Regular.ttf", "OFL.txt"),
+        ("fira/mono/FiraMono-Regular.ttf", "fira/mono/OFL.txt"),
+        ("firamono/notes.md", MONO_LICENSE),
+    ] {
+        let tree = tree_of(&table(file, license_file), &[file, license_file]);
+        assert_eq!(
+            problems(&tree),
+            (
+                vec![format!(
+                    "{MANIFEST_PATH}:1: `{file}` is not a font in a directory of the asset directory"
+                )],
+                1
+            )
+        );
+    }
+}
+
+/// The problems of the fixtures with the copyright notice `notice` in the
+/// license file of Fira Mono and the reserved names `names`, a TOML array,
+/// in its table.
+fn reserved(notice: &str, names: &str) -> Vec<String> {
+    let license = license_text(notice);
+    let manifest = manifest()
+        .replacen(&digest(&bytes_of(MONO_LICENSE)), &digest(&license), 1)
+        .replacen(
+            "reserved-names = []",
+            &format!("reserved-names = {names}"),
+            1,
+        );
+    let mut tree = tree_of(&manifest, &FILES);
+    tree.insert(&at(MONO_LICENSE), Entry::File(license));
+    let (found, count) = problems(&tree);
+    assert_eq!(count, 2);
+    found
+}
+
+#[test]
+fn reserved_names_are_those_of_the_copyright_notice() {
+    let none = "Copyright (c) 2012, A (a@example.org)";
+    let one = "Copyright (c) 2012, A,\nwith Reserved\nFont Name Fira Mono.";
+    let two = "Copyright (c) 2012, A, with reserved font names \"Fira\" and \"Mono\".";
+    let curly = "Copyright (c) 2012, A, with Reserved Font Names \u{201c}Fira\u{201d}, \u{2018}Mono\u{2019}";
+    let colon = "Copyright (c) 2012, A, with Reserved Font Names: \"Fira\", \"Mono.\"";
+    // Two holders, the first without a full stop.
+    let holders = "Copyright (c) 2012, A, with Reserved Font Name 'Fira'\n\
+                   Copyright (c) 2014, B, with Reserved Font Name 'Fira Mono'.";
+    let sentence =
+        "Copyright (c) 2012, A, with Reserved Font Name Fira, and B, with Reserved Font Name Mono.";
+    let no = "Copyright (c) 2012, A\n\nLicensed under the license below (with no Reserved Font Name)\n\
+              This license is copied below.";
+    let without = "Copyright (c) 2012, A, without Reserved Font Names, see the FAQ.";
+    let start = "Copyright (c) 2012, A. No Reserved Font Names are declared.";
+    // Another "without", and a holder without reserved names before one with
+    // a name in the same sentence.
+    let warranty = "Copyright (c) 2012, A, without warranty, with Reserved Font Name Fira.";
+    let second =
+        "Copyright (c) 2012, A (no Reserved Font Name) and B, with Reserved Font Name Fira.";
+    for (notice, names) in [
+        (none, "[]"),
+        (no, "[]"),
+        (without, "[]"),
+        (start, "[]"),
+        (warranty, "[\"Fira\"]"),
+        (second, "[\"Fira\"]"),
+        (one, "[\"Fira Mono\"]"),
+        (two, "[\"Fira\", \"Mono\"]"),
+        (curly, "[\"Fira\", \"Mono\"]"),
+        (colon, "[\"Fira\", \"Mono\"]"),
+        (holders, "[\"Fira\", \"Fira Mono\"]"),
+    ] {
+        assert_eq!(reserved(notice, names), Vec::<String>::new(), "{notice}");
+    }
+
+    for (notice, names, unlisted) in [
+        (one, "[]", "Fira Mono"),
+        (two, "[]", "Fira"),
+        (two, "[\"Fira\"]", "Mono"),
+        (two, "[\"Mono\"]", "Fira"),
+        (holders, "[\"Fira\"]", "Fira Mono"),
+        (holders, "[\"Fira Mono\"]", "Fira"),
+        (sentence, "[\"Fira\", \"Mono\"]", "B"),
+        (warranty, "[]", "Fira"),
+        (second, "[]", "Fira"),
+    ] {
+        assert_eq!(
+            reserved(notice, names),
+            [format!(
+                "{MANIFEST_PATH}:3: the copyright notice of `{MONO_LICENSE}` reserves `{unlisted}`, which the manifest does not list for `{MONO}`"
+            )]
+        );
+    }
+
+    // Neither the holder, what follows the sentence, a part of a name nor
+    // several names together are a reserved name, and each is listed once.
+    for (notice, names, name) in [
+        (none, "[\"Fira Mono\"]", "Fira Mono"),
+        (no, "[\"This license\"]", "This license"),
+        (without, "[\"FAQ\"]", "FAQ"),
+        (one, "[\"Fira Sans\"]", "Fira Sans"),
+        (one, "[\"Fira Mono\", \"Copyright\"]", "Copyright"),
+        (one, "[\"Fira Mono\", \"Fira\"]", "Fira"),
+        (one, "[\"Fira\", \"Mono\"]", "Fira"),
+        (one, "[\"Fira Mono\", \"Fira Mono\"]", "Fira Mono"),
+        (two, "['\"Fira\" and \"Mono\"']", "\"Fira\" and \"Mono\""),
+        (two, "[\"Fira\", \"Mono\", \"and\"]", "and"),
+        (
+            one,
+            "[\"Fira Mono\", \"This Font Software\"]",
+            "This Font Software",
+        ),
+        (holders, "[\"Fira\", \"Fira Mono\", \"B\"]", "B"),
+        (one, "[\"\"]", ""),
+    ] {
+        assert_eq!(
+            reserved(notice, names),
+            [format!(
+                "{MANIFEST_PATH}:3: the manifest lists the reserved name `{name}` for `{MONO}`, which the copyright notice of `{MONO_LICENSE}` does not reserve"
+            )]
+        );
+    }
+
+    // A name before the words is not found, so it is reported and not
+    // passed over, whether the manifest lists it or not.
+    let before = "Copyright (c) 2012, A.\n\"Fira\" is a Reserved Font Name.\nhttps://example.org";
+    for names in ["[]", "[\"Fira\"]"] {
+        assert_eq!(
+            reserved(before, names),
+            [format!(
+                "{MANIFEST_PATH}:3: the copyright notice of `{MONO_LICENSE}` of `{MONO}` has the words `Reserved Font Name` without a name after them"
+            )]
+        );
+    }
+}
+
+#[test]
+fn a_license_file_that_is_not_the_text_of_the_license_is_reported() {
+    for other in [
+        "All rights reserved.\n",
+        "SIL OPEN FONT LICENSE Version 1.0 - 22 November 2005\n",
+    ] {
+        let manifest = manifest().replacen(
+            &digest(&bytes_of(MONO_LICENSE)),
+            &digest(other.as_bytes()),
+            1,
+        );
+        let mut tree = tree_of(&manifest, &FILES);
+        tree.insert(&at(MONO_LICENSE), Entry::File(other.into()));
+        assert_eq!(
+            problems(&tree),
+            (
+                vec![format!(
+                    "{MANIFEST_PATH}:3: the license file `{MONO_LICENSE}` of `{MONO}` has no line `{LICENSE_TITLE}`, as the original text of OFL-1.1 has"
+                )],
+                2
+            )
+        );
+    }
 }
 
 #[test]
@@ -524,8 +717,8 @@ fn malformed_fields_are_reported() {
             digest.to_uppercase()
         )
     );
-    for field in ["source", "upstream", "version", "role"] {
-        let tree = valid_with(&format!("{field} = \""), &format!("{field} = \" \" # "));
+    for field in ["source", "upstream", "version", "role", "license-source"] {
+        let tree = valid_with(&format!("\n{field} = \""), &format!("\n{field} = \" \" # "));
         assert_eq!(
             problems(&tree).0,
             [format!(
@@ -593,21 +786,60 @@ fn every_problem_is_reported_at_once_in_order() {
 #[test]
 fn the_font_assets_of_this_repository_pass() {
     let tree = Tree::load(&repo::root()).expect("the repository is a Git working copy");
-    assert_eq!(problems(&tree), (Vec::new(), FONTS.fonts.len()));
+    assert_eq!(problems(&tree).0, Vec::<String>::new());
 }
 
 #[test]
-fn the_manifest_of_this_repository_lists_the_unmodified_fonts_of_google_fonts() {
-    // The fonts and license files of google/fonts at commit
-    // 29b4ec6df2522a8aee279414b78a07910b065874, with their sizes and
-    // SHA-256 digests, the commit of FiraGFVersion that google/fonts
-    // records for both fonts and the version in the name table of each.
+fn git_converts_none_of_the_font_assets_of_this_repository() {
+    let tree = Tree::load(&repo::root()).expect("the repository is a Git working copy");
+    let paths: Vec<&str> = tree
+        .entries()
+        .map(|(path, _)| path)
+        .filter(|path| repo::is_within(path, DIR))
+        .collect();
+    let mut git = std::process::Command::new("git");
+    for variable in repo::REDIRECTS {
+        git.env_remove(variable);
+    }
+    let output = git
+        .env_remove("GIT_ATTR_SOURCE")
+        .args(["check-attr", "text", "eol", "merge", "--"])
+        .args(&paths)
+        .current_dir(repo::root())
+        .output()
+        .expect("git runs");
+    let expected: String = paths
+        .iter()
+        .flat_map(|path| {
+            let [text, eol, merge] = if *path == MANIFEST_PATH {
+                ["set", "lf", "unspecified"]
+            } else {
+                ["unset", "unspecified", "unset"]
+            };
+            [("text", text), ("eol", eol), ("merge", merge)]
+                .map(|(attribute, value)| format!("{path}: {attribute}: {value}\n"))
+        })
+        .collect();
+    assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+}
+
+#[test]
+fn the_manifest_of_this_repository_lists_the_unmodified_fonts_of_their_sources() {
+    // Fira Math as the release v0.3.4 of firamath/firamath gives it, with
+    // the commit of the tag and the license file at that commit; Fira Mono
+    // and Fira Sans with their license files as in google/fonts at commit
+    // 29b4ec6df2522a8aee279414b78a07910b065874, with the commit of
+    // FiraGFVersion that google/fonts records for both. The sizes and
+    // SHA-256 digests are those of the files, each version is the one in
+    // the name table, and no copyright notice reserves a font name.
     let tree = Tree::load(&repo::root()).expect("the repository is a Git working copy");
     let mut problems = Problems::default();
     let fonts = read(&tree, MANIFEST_PATH, &mut problems).expect("the manifest reads");
     assert_eq!(problems.lines(), Vec::<String>::new());
     let commit = "google/fonts@29b4ec6df2522a8aee279414b78a07910b065874";
     let upstream = "googlefonts/FiraGFVersion@a7d6892325d5b7382e426bea13bd3ef2c32bd53e";
+    let math = "firamath/firamath@9c566d5afa8380b83c5321d136b161d9deeef0d4";
+    let no_names: &[String] = &[];
     let found: Vec<_> = fonts
         .iter()
         .map(|(_, font)| {
@@ -620,12 +852,26 @@ fn the_manifest_of_this_repository_lists_the_unmodified_fonts_of_google_fonts() 
                 font.version.as_str(),
                 font.license_file.as_str(),
                 font.license_sha256.as_str(),
+                font.license_source.as_str(),
+                font.reserved_names.as_slice(),
             )
         })
         .collect();
     assert_eq!(
         found,
         [
+            (
+                MATH,
+                179_840,
+                "2028cbd3dd4d8c0cf1608520eb4759956a83a67931d7b6d8e7c313520186e35b",
+                "https://github.com/firamath/firamath/releases/download/v0.3.4/FiraMath-Regular.otf",
+                math,
+                "0.3.4",
+                "firamath/OFL.txt",
+                "573c14d3ddf557b59bf1fb5537a116a85f264654cdb9ba194ac305acd8ce5dc6",
+                format!("{math}:LICENSE").as_str(),
+                no_names,
+            ),
             (
                 MONO,
                 174_596,
@@ -635,6 +881,8 @@ fn the_manifest_of_this_repository_lists_the_unmodified_fonts_of_google_fonts() 
                 "3.206",
                 MONO_LICENSE,
                 "d1829ff3455bbf3b9d13dfb0a57758a863107c9108aab48558f26f37f1094180",
+                format!("{commit}:ofl/{MONO_LICENSE}").as_str(),
+                no_names,
             ),
             (
                 SANS,
@@ -645,6 +893,8 @@ fn the_manifest_of_this_repository_lists_the_unmodified_fonts_of_google_fonts() 
                 "4.203",
                 SANS_LICENSE,
                 "8f24842e9174beda18a556c2ae7d54f5dc444340c19a3a9ef77e23bca366adbd",
+                format!("{commit}:ofl/{SANS_LICENSE}").as_str(),
+                no_names,
             ),
         ]
     );
