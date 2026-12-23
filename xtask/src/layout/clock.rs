@@ -319,8 +319,9 @@ pub(super) fn item_end(trees: &[TokenTree], mut at: usize) -> usize {
 
 /// The index of the last token of the expression at `at` that ends with a
 /// `{ ... }` as a statement: one of [`BLOCKS`], an `if` with every `else`,
-/// or a block, also with a label or after `unsafe` or `const`; a `;` if a
-/// method call or a `?` follows it.
+/// or a block, also with a label or after `unsafe` or `const`; if a method
+/// call or a `?` follows it, the `;`, or the `,` of an arm or a list, that
+/// ends the whole expression.
 fn block_end(trees: &[TokenTree], mut at: usize) -> Option<usize> {
     let is_block = |at: usize| {
         matches!(trees.get(at), Some(TokenTree::Group(group))
@@ -341,17 +342,22 @@ fn block_end(trees: &[TokenTree], mut at: usize) -> Option<usize> {
     if !starts {
         return None;
     }
-    // A block in the condition of an `if` or a `while` or in the value of a
-    // `match` does not end it: one right after the keyword, after a later
-    // `unsafe` or `const`, or after an operator.
+    // A block in the condition of an `if` or a `while`, in the value of a
+    // `match` or in the iterator of a `for` does not end it: one right after
+    // the keyword or the `in`, after a later `unsafe` or `const`, or after an
+    // operator, which the `>` of generic arguments is not.
     let in_head = |index: usize| {
         index > at
             && match &trees[index - 1] {
                 TokenTree::Ident(word) => {
-                    ["if", "while", "match"].contains(&word.to_string().as_str())
+                    ["if", "while", "match", "in"].contains(&word.to_string().as_str())
                         || index - 1 > at && (word == "unsafe" || word == "const")
                 }
-                TokenTree::Punct(punct) => !['.', '?'].contains(&punct.as_char()),
+                TokenTree::Punct(punct) => match punct.as_char() {
+                    '.' | '?' => false,
+                    '>' => !ends_arguments(trees, at, index - 1),
+                    _ => true,
+                },
                 _ => false,
             }
     };
@@ -361,10 +367,53 @@ fn block_end(trees: &[TokenTree], mut at: usize) -> Option<usize> {
         Some(TokenTree::Punct(punct)) => ['=', '|', '.', '?'].contains(&punct.as_char()),
         _ => false,
     };
-    (at..trees.len()).find(|index| {
-        is_punct(trees.get(*index), ';')
-            || is_block(*index) && !in_head(*index) && !goes_on(trees.get(index + 1))
-    })
+    // Whether a block has come that does not end the expression, and the
+    // generic arguments open since.
+    let mut goes = false;
+    let mut angles = 0_usize;
+    for index in at..trees.len() {
+        if is_block(index) && !in_head(index) {
+            if !goes_on(trees.get(index + 1)) {
+                return Some(index);
+            }
+            goes = true;
+            angles = 0;
+        }
+        if let TokenTree::Punct(punct) = &trees[index] {
+            match punct.as_char() {
+                ';' => return Some(index),
+                ',' if goes && angles == 0 => return Some(index),
+                '<' if opens_arguments(trees, index) => angles += 1,
+                '>' => angles = angles.saturating_sub(1),
+                _ => {}
+            }
+        }
+    }
+    None
+}
+
+/// Whether the `<` at `at` in an expression opens generic arguments: after
+/// `::`, or after the name of a type, which starts with an upper-case letter.
+fn opens_arguments(trees: &[TokenTree], at: usize) -> bool {
+    match at.checked_sub(1).and_then(|before| trees.get(before)) {
+        Some(TokenTree::Punct(punct)) => punct.as_char() == ':',
+        Some(TokenTree::Ident(ident)) => ident.to_string().starts_with(char::is_uppercase),
+        _ => false,
+    }
+}
+
+/// Whether the `>` at `end` in the expression that starts at `at` ends
+/// generic arguments, rather than being a comparison or a shift.
+fn ends_arguments(trees: &[TokenTree], at: usize, end: usize) -> bool {
+    let mut open = 0_usize;
+    for index in at..end {
+        if is_punct(trees.get(index), '<') && opens_arguments(trees, index) {
+            open += 1;
+        } else if is_punct(trees.get(index), '>') {
+            open = open.saturating_sub(1);
+        }
+    }
+    open > 0
 }
 
 /// The doc tests of the file `path` with the tokens `stream`: the uses in
