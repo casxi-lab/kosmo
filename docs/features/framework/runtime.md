@@ -815,8 +815,9 @@ for each round, so a driver keeps its backend between rounds.
 `Shell::new(app, port)` builds it. Before its first round the shell fetches
 the three fonts through `ResourceProvider`, Fira Sans, Fira Mono and then
 Fira Math, as the resources named by their files `SANS_FILE`, `MONO_FILE` and
-`MATH_FILE` in the asset manifest of `kosmo-text`, and builds its font set from their bytes with
-`FontSet::new`. When a font does not exist, `run_round` returns
+`MATH_FILE` in the asset manifest of `kosmo-text`, and builds its font set
+from their bytes with `FontSet::new`. When a font does not exist,
+`run_round` returns
 `ShellError::MissingResource`, and when `FontSet::new` refuses the bytes,
 `ShellError::Fonts`; it then runs no round, and the next call fetches the
 fonts again. Then each round:

@@ -3014,8 +3014,8 @@ pub trait Rasterizer {
   order](#math-font).
 - The tests of `kosmo-text` pin the glyphs of strings of both interface
   fonts, with mathematical symbols, combining characters, the four steps and
-  three sizes, as the text of their display lists, and the lines of cases of line
-  breaking as text. Each string also has a pixel golden, drawn through the
+  three sizes, as the text of their display lists, and the lines of cases of
+  line breaking as text. Each string also has a pixel golden, drawn through the
   glyph cache. Every run of the tests compares its drawings with the
   goldens, and one test lays the strings out again in a process of its own,
   so separate processes are compared, which covers the hash containers
