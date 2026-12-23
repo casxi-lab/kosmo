@@ -168,9 +168,11 @@ its status, duration and the values it observed (for the `fmt`, `clippy` and
 commands of the `deps` step, the duration of each command as
 `<workspace>_<target>_ms`; for the `deps` step also the observations that its
 section lists; for the `layout` step, the number of integration tests of each
-product workspace, as `integration_tests`; for the `goldens` step, the number
-of goldens that the manifests list, as `goldens`, the bytes of their files, all
-together as `golden_bytes` and the largest as `largest_golden_bytes`, and the
+product workspace, as `integration_tests`, and the number of paths of `std`
+that the crates on the device use, as `std_paths`; for the `goldens` step, the
+number of goldens that the manifests list, as `goldens`, the bytes of their
+files, all together as `golden_bytes` and the largest as
+`largest_golden_bytes`, and the
 number of fonts that the asset manifest lists, as `fonts`), the first line of `rustc --version`, the runner
 image (`ImageOS`, `ImageVersion`) and the GitHub Actions run (`GITHUB_RUN_ID`,
 `GITHUB_RUN_ATTEMPT`, `GITHUB_EVENT_NAME`, `GITHUB_REF`, `GITHUB_SHA`); a
@@ -253,9 +255,10 @@ crate that exists with its directory, layer, marks and allow entries. Its
 comments describe each field. The `layout` step reads it and the tracked files,
 without running Cargo, and reports every problem it finds, one per line as
 `<path>[:<line>]: <message>`, sorted by path and then by line number. Problems
-at a place in a Rust file and in a table that does not parse carry a line
-number; problems in manifests and problems of a whole file, such as a missing
-attribute of a library root, do not. It checks:
+at a place in a Rust file, in a table that does not parse and in a row of
+`xtask/std-paths.toml` carry a line number; problems in manifests and problems
+of a whole file, such as a missing attribute of a library root, do not. It
+checks:
 
 - the table: it parses, without unknown keys; layer identifiers are unique
   across workspaces; each crate's layer exists, its directory lies inside the
@@ -428,6 +431,31 @@ attribute of a library root, do not. It checks:
   of a forbidden item, a path that names one or an item inside one, and a
   call of a forbidden macro. Compile-time `env!`, comments, doc comments and string
   literals are not uses;
+- the [standard library on the
+  device](docs/architecture.md#standard-library-on-the-device): the `host-only`
+  and `host-only-modules` marks are those that `HOST_ONLY` in
+  `xtask/src/layout/std_paths.rs` fixes, and each marked module is declared in
+  the library root directly under
+  `#[cfg(any(target_os = "linux", target_os = "macos"))]`. All other code
+  under `src/` is code on the device, except items whose `cfg` condition fails
+  when `test` and every feature are off, such as `#[cfg(test)]` and
+  `#[cfg(feature = "call-probes")]`, and files that only such items or marked
+  modules bring in; an item under a condition on the target counts. In this
+  code every path of `std` is listed for the crate in `xtask/std-paths.toml`,
+  read as the platform boundary check reads paths, up to the first part that
+  starts with an upper-case letter, so `Ordering::Relaxed` counts as
+  `std::sync::atomic::Ordering`; a macro counts with its `!`, and the import
+  of a module only when the crate writes no longer path through it. A glob
+  import of a module of `std` fails, as does every use of an item that the
+  platform boundary forbids, even one that a category of the crate allows.
+  No crate on the device has a normal or build dependency on a host-only
+  crate, `kosmo-testkit` behind `call-probes` excepted, and no code on the
+  device names a marked module, or an item that a library root re-exports from
+  one, outside an item directly under the same `cfg` and the files that only
+  such items bring in. A glob import from a marked module fails outside those
+  files, even under the `cfg`. In the table every row has a path, crates, a
+  purpose and what carries it on the device; the paths, and the crates of a
+  row, are in ascending order; and each crate of a row writes the path;
 - the deterministic path: the crates that the architecture names on the
   path, `kosmo-types`, `kosmo-ui`, `kosmo-render`, `kosmo-text`,
   `kosmo-controls`, `kosmo-math-controls` and `kosmo-compositor`, are marked
@@ -646,6 +674,46 @@ reads nested brackets with one level of recursion for each level of
 nesting, so a file whose brackets nest some thousands of levels deep stops
 the check with a stack overflow, which fails the check rather than passing
 it.
+
+The check of `std` on the device reads the `src/` of a crate without a library
+target too, and has the other limits of the platform boundary check. Nor does
+it find what no path in the source names: the names of the standard prelude, as
+`Vec` and `format!`; types that the compiler infers, as the guard that
+`Mutex::lock` returns; and methods that only `std` gives to a type of `core`,
+as `f64::floor`. It takes every feature as off, a default feature too, and does
+not see a dependency's own use of `std`. It does not find a marked module that
+code reaches through a macro, or through an item, of its own crate or another,
+that stands under the condition of the marked modules, as
+`DisplayBackend::connect` does. And it finds the end of what a condition leaves
+out by its marks and keywords. A field or a variant takes those after it with
+it, mostly to the end of the list, when a `<` in its value is a comparison or a
+shift, or when it is a field without a name and its type is a function pointer.
+Review covers these.
+
+The other way round, the step reports some code that is not on the device. A
+name that an import under the condition of the marked modules brings in counts
+wherever code outside the condition uses it, also when another import brings it
+in on other targets: take such a name from a module of its own that exports it
+under both conditions. `super::host` in any file of a crate counts as the marked
+module `host` of that crate; another name resolves that. Where `x.rs` and
+`a/x.rs` both exist, `mod x;` in `a.rs` counts for both, so that a file that only
+code for the host brings in is checked all the same; another name resolves that
+too. And a field or an arm that a condition leaves out ends too early when its
+value is a closure with several parameters, or names a type with several
+arguments right after a keyword, as in `return <S<u8, u8>>::f()`; a function or
+a type alias in its place resolves that.
+
+To use a path of `std` in code on the device, first write the path of the same
+name in `core` or `alloc` if there is one; `alloc` needs `extern crate alloc;`
+in the library root. No row allows an item of the platform boundary, such as a
+thread, a file or the host clock: code on the device gets those through a port,
+and code for the host belongs in a host-only crate or module. For any other
+path add a row to `xtask/std-paths.toml`, or add the crate to the row of the
+path, and say in `device` what carries the item on a device, such as the heap
+or a lock: each row is something that kosmo asks of the standard library of the
+device. Remove a row, or a crate from a row, with its last use. Code that only
+tests use belongs under `#[cfg(test)]` or in `tests/`. Marking a crate or
+module host-only changes `HOST_ONLY` as well.
 
 The source layout gives the export crates of `display/` no external
 dependency at all, not even through other crates, and the layout step checks

@@ -1,0 +1,246 @@
+# The paths of `std` in the code that runs on the device: what kosmo needs from
+# the standard library of a device. The layout step checks the table against
+# the source; "The layout step" in CONTRIBUTING.md says how to change it.
+#
+# path: the path up to its first part that starts with an upper-case letter,
+#   the paths in ascending order; a macro ends with `!`.
+# crates: the crates that write the path, in ascending order.
+# purpose: what they use it for.
+# device: what carries it on the device. A path whose text starts with `core`
+#   or `alloc` has the same item there, and goes when its crates name that one.
+
+[[paths]]
+path = "std::any::Any"
+crates = ["kosmo-ui"]
+purpose = "the content and the boxes of a measured leaf, of any type, and the way back to their own type"
+device = "`core`: nothing beyond the language"
+
+[[paths]]
+path = "std::any::TypeId"
+crates = ["kosmo-ui"]
+purpose = "the type of the content of a measured leaf, which stands for it in a hash"
+device = "`core`: nothing beyond the language"
+
+[[paths]]
+path = "std::borrow::Cow"
+crates = ["kosmo-math-model", "kosmo-ui"]
+purpose = "text that is borrowed when it is in one piece and built otherwise"
+device = "`alloc`: the heap of the program"
+
+[[paths]]
+path = "std::cmp::Reverse"
+crates = ["kosmo-ui"]
+purpose = "the descending order of the matches of the command palette"
+device = "`core`: nothing beyond the language"
+
+[[paths]]
+path = "std::collections::BTreeMap"
+crates = [
+    "kosmo-backend-display",
+    "kosmo-backend-headless",
+    "kosmo-calc",
+    "kosmo-client",
+    "kosmo-compositor",
+    "kosmo-jobs",
+    "kosmo-math-model",
+    "kosmo-platform",
+    "kosmo-server",
+    "kosmo-shell",
+    "kosmo-ui",
+    "kosmo-wm",
+]
+purpose = "maps with a fixed order: sessions, surfaces, nodes, jobs and resources by identifier"
+device = "`alloc`: the heap of the program"
+
+[[paths]]
+path = "std::collections::BTreeSet"
+crates = [
+    "kosmo-backend-display",
+    "kosmo-calc",
+    "kosmo-client",
+    "kosmo-jobs",
+    "kosmo-platform",
+    "kosmo-server",
+    "kosmo-shell",
+    "kosmo-ui",
+]
+purpose = "sets with a fixed order: identifiers, held keys, and what changed"
+device = "`alloc`: the heap of the program"
+
+[[paths]]
+path = "std::collections::VecDeque"
+crates = [
+    "kosmo-backend-display",
+    "kosmo-backend-headless",
+    "kosmo-calc",
+    "kosmo-client",
+    "kosmo-jobs",
+    "kosmo-server",
+    "kosmo-shell",
+    "kosmo-ui",
+]
+purpose = "queues in order of arrival: events, messages, reports, edits to undo and drawn frames"
+device = "`alloc`: the heap of the program"
+
+[[paths]]
+path = "std::error::Error"
+crates = [
+    "kosmo-calc",
+    "kosmo-jobs",
+    "kosmo-math-kalyx",
+    "kosmo-math-model",
+    "kosmo-platform",
+    "kosmo-scratchpad",
+    "kosmo-shell",
+    "kosmo-ui",
+]
+purpose = "the error types that the crates return"
+device = "`core`: nothing beyond the language"
+
+[[paths]]
+path = "std::fmt::Debug"
+crates = [
+    "kosmo-jobs",
+    "kosmo-math-controls",
+    "kosmo-math-kalyx",
+    "kosmo-platform",
+    "kosmo-ui",
+]
+purpose = "bounds and hand-written debug output"
+device = "`core`: nothing beyond the language"
+
+[[paths]]
+path = "std::fmt::Display"
+crates = [
+    "kosmo-calc",
+    "kosmo-jobs",
+    "kosmo-math-kalyx",
+    "kosmo-math-model",
+    "kosmo-platform",
+    "kosmo-scratchpad",
+    "kosmo-shell",
+    "kosmo-ui",
+]
+purpose = "the text of errors and of values that are shown"
+device = "`core`: nothing beyond the language"
+
+[[paths]]
+path = "std::fmt::Formatter"
+crates = [
+    "kosmo-calc",
+    "kosmo-jobs",
+    "kosmo-math-controls",
+    "kosmo-math-kalyx",
+    "kosmo-math-model",
+    "kosmo-platform",
+    "kosmo-scratchpad",
+    "kosmo-shell",
+    "kosmo-ui",
+]
+purpose = "the argument of the hand-written formatting functions"
+device = "`core`: nothing beyond the language"
+
+[[paths]]
+path = "std::fmt::Result"
+crates = [
+    "kosmo-calc",
+    "kosmo-jobs",
+    "kosmo-math-controls",
+    "kosmo-math-kalyx",
+    "kosmo-math-model",
+    "kosmo-platform",
+    "kosmo-scratchpad",
+    "kosmo-shell",
+    "kosmo-ui",
+]
+purpose = "the result of the hand-written formatting functions"
+device = "`core`: nothing beyond the language"
+
+[[paths]]
+path = "std::fmt::Write"
+crates = ["kosmo-calc", "kosmo-math-controls", "kosmo-ui"]
+purpose = "formatting into a string that the program holds"
+device = "`core`: nothing beyond the language"
+
+[[paths]]
+path = "std::hash::Hash"
+crates = ["kosmo-ui"]
+purpose = "the hand-written hash of a measured leaf"
+device = "`core`: nothing beyond the language"
+
+[[paths]]
+path = "std::hash::Hasher"
+crates = ["kosmo-ui"]
+purpose = "the argument of that hash function"
+device = "`core`: nothing beyond the language"
+
+[[paths]]
+path = "std::iter::from_fn"
+crates = ["kosmo-ui"]
+purpose = "the walk over the children of a box of the layout tree"
+device = "`core`: nothing beyond the language"
+
+[[paths]]
+path = "std::marker::PhantomData"
+crates = ["kosmo-calc"]
+purpose = "the backend as a type parameter that no field holds"
+device = "`core`: nothing beyond the language"
+
+[[paths]]
+path = "std::mem::replace"
+crates = ["kosmo-ui"]
+purpose = "setting a flag and reading its old value in one step"
+device = "`core`: nothing beyond the language"
+
+[[paths]]
+path = "std::mem::size_of"
+crates = ["kosmo-ui"]
+purpose = "the size of the data of a locale, for the count of the bytes it takes"
+device = "`core`: nothing beyond the language"
+
+[[paths]]
+path = "std::mem::take"
+crates = ["kosmo-calc", "kosmo-jobs", "kosmo-server", "kosmo-shell", "kosmo-ui"]
+purpose = "taking a queue, a buffer or a flag out of a field and leaving it empty"
+device = "`core`: nothing beyond the language"
+
+[[paths]]
+path = "std::ops::Range"
+crates = [
+    "kosmo-math-kalyx",
+    "kosmo-math-model",
+    "kosmo-scratchpad",
+    "kosmo-ui",
+]
+purpose = "ranges of bytes of a text and of items of a line"
+device = "`core`: nothing beyond the language"
+
+[[paths]]
+path = "std::str::from_utf8"
+crates = ["kosmo-calc", "kosmo-math-kalyx", "kosmo-ui"]
+purpose = "reading text from bytes that may not be UTF-8"
+device = "`core`: nothing beyond the language"
+
+[[paths]]
+path = "std::sync::Arc"
+crates = ["kosmo-backend-display", "kosmo-calc", "kosmo-jobs", "kosmo-ui"]
+purpose = "shared ownership of a clock, a cancel signal, what a job cancels through, and the content and boxes of a measured leaf"
+device = "`alloc`: the heap of the program, and atomic instructions"
+
+[[paths]]
+path = "std::sync::atomic::AtomicU64"
+crates = ["kosmo-backend-display"]
+purpose = "the reading of a clock that its owner moves while the backend holds it"
+device = "`core`: atomic instructions of the processor"
+
+[[paths]]
+path = "std::sync::atomic::AtomicUsize"
+crates = ["kosmo-calc"]
+purpose = "the cancel signal between the program and its jobs"
+device = "`core`: atomic instructions of the processor"
+
+[[paths]]
+path = "std::sync::atomic::Ordering"
+crates = ["kosmo-backend-display", "kosmo-calc"]
+purpose = "the memory order of those atomic operations"
+device = "`core`: atomic instructions of the processor"

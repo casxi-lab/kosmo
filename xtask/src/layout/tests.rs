@@ -454,7 +454,12 @@ fn the_valid_layout_with_only_the_desktop_passes() {
 #[test]
 fn this_repository_passes() {
     let tree = Tree::load(&repo::root()).expect("the repository is a Git working copy");
-    let report = inspect(&tree, &check::WORKSPACES, &check::PROBE_TEST_TARGETS);
+    let report = inspect(
+        &tree,
+        &check::WORKSPACES,
+        &check::PROBE_TEST_TARGETS,
+        Some(&std_paths::HOST_ONLY),
+    );
     assert_eq!(report.problems, Vec::<String>::new());
 }
 
@@ -3697,6 +3702,13 @@ fn use_trees_renames_and_paths_from_the_root_are_expanded() {
         "pub fn f() -> bool {\n    ::std::path::Path::new(\"x\").is_absolute()\n}\n",
         &[(3, "std::path", Some("files"))],
     );
+    assert_render_uses(
+        "pub fn f(a: &[u8]) {\n    for _ in 0..std::env::args().count() {}\n    let _ = &a[..std::fs::read(\"x\").map_or(0, |b| b.len())];\n    let _ = a.std::<u8>();\n}\n",
+        &[
+            (3, "std::env::args", Some("arguments")),
+            (4, "std::fs", Some("files")),
+        ],
+    );
     assert_render_uses("use std::net::*;\n", &[(2, "std::net", None)]);
     assert_render_uses(
         "use std as s;\npub fn f() {\n    s::thread::spawn(|| {});\n}\n",
@@ -4679,10 +4691,50 @@ fn an_item_ends_with_its_last_token() {
         "if a && { b } { c } next;",
         "if a? { b } next;",
         "for a in 0.. { b } next;",
+        "for a in { b } { c } next;",
+        "for a in unsafe { b }.c() { d } next;",
+        "if a == None::<u8> { b } next;",
+        "if a == None::<S<u8, u8>> { b } next;",
+        "if a > { b } { c } next;",
+        "if a < b && c > { d } { e } next;",
+        "if a >> { b } == c { d } next;",
+        "if a::<u8>() > { b } { c } next;",
+        "if a as s<u8, u8> == b { c } next;",
+        "if <T<u8, u8> as S>::A { b } next;",
+        "if MAX < a && b > { c } { d } next;",
+        "if a == None::<fn() -> u8> { b } next;",
         "S { a } if a < b => { c } next => {}",
         "S { a } if a < b => c, next => {}",
         "S { a } if a <= b => if c { d } else { e } next => {}",
         "S { a } => unsafe { a } next => {}",
+        "S { a } => { b }.c(), next => if d { e }",
+        "S { a } => { b }?, next => {}",
+        "S { a } => { b }.c() < d, next => if e { f }",
+        "S { a } => { b }.c() == 0 && MAX < d, next => if e { f }",
+        "S { a } => { b }.c() as u8 <= d, next => if e { f }",
+        "S { a } => { b }.c() as a::s<u8, u8>, next => if e { f }",
+        "S { a } => { b }.c::<fn() -> u8, u8>(), next => if e { f }",
+        "S { a } => match b { _ => c }.d::<u8, u8>(), next => if e { f }",
+        "S { a } => b < c, next => {}",
+        "S { a } => |b: S<u8, u8>| b, next => {}",
+        "S { a } => |b: &S<u8, u8>| b, next => {}",
+        "S { a } => |b: &'c mut ::s::S<u8, u8>| b, next => {}",
+        "S { a } => |b| -> a::S<u8, u8> { b }, next => {}",
+        "S { a } => <S<u8, u8>>::f(), next => {}",
+        "S { a } => b == <S<u8, u8> as T>::A, next => {}",
+        "S { a } => |b| -> <S<u8, u8> as T>::A { b }, next => {}",
+        "S { a } => b? < c, next => {}",
+        "S { a } => b::<u8> < c, next => {}",
+        "S { a } => 1 << b, next => {}",
+        "S { a } => b as u8 * c < d, next => {}",
+        "S { a } => b > c && d < e, next => {}",
+        "S { a } => ::b::C < d, next => {}",
+        "if a == b as *const S<u8> { c } next;",
+        "if a == b as ::s::S<u8> { c } next;",
+        "if a == b as &dyn S<u8> { c } next;",
+        "if a == b as fn(u8) -> S<u8> { c } next;",
+        "S { a } => b as fn(u8) -> u8, next => {}",
+        "S { a } if b == c as fn(u8) => d, next => {}",
         "S { a } => T { a }, next => {}",
         "a: b > { c }, next: d",
         "#[allow(x)] #[allow(y)] { a } next;",
@@ -5511,7 +5563,7 @@ fn narrowed_with(listed: &[&str], change: impl FnOnce(&mut Files)) -> Vec<String
     let mut files = valid();
     with_probes(&mut files);
     change(&mut files);
-    inspect(&tree(&files), &ALL, &[("framework", listed)]).problems
+    inspect(&tree(&files), &ALL, &[("framework", listed)], None).problems
 }
 
 /// Adds the file `path` with `text`.
@@ -5640,7 +5692,7 @@ fn a_listed_test_exists_and_depends_on_call_probes() {
 
 #[test]
 fn only_workspaces_with_a_probe_pass_list_tests_for_it() {
-    let found = inspect(&tree(&valid()), &ALL, &[("xtask", &["steps"])]).problems;
+    let found = inspect(&tree(&valid()), &ALL, &[("xtask", &["steps"])], None).problems;
     assert_eq!(
         found,
         [
@@ -6053,10 +6105,10 @@ fn a_narrowed_probe_pass_covers_no_test_without_call_probes() {
     );
     let tree = tree(&files);
     assert_eq!(check(&tree, &ALL), Vec::<String>::new());
-    let other = inspect(&tree, &ALL, &[("framework", &[])]).problems;
+    let other = inspect(&tree, &ALL, &[("framework", &[])], None).problems;
     assert_eq!(other, Vec::<String>::new());
     assert_eq!(
-        inspect(&tree, &ALL, &[("desktop", &["both", "inside"])]).problems,
+        inspect(&tree, &ALL, &[("desktop", &["both", "inside"])], None).problems,
         [
             "desktop/calc/tests/hooks.rs:1: #![cfg(...)] gates this integration test on features (test-hooks) that only the probe pass of desktop turns on, which runs only tests that depend on call-probes; check::FEATURE_PASSES must turn them on for kosmo-calc",
             "desktop/calc/tests/missing.rs:1: the integration test missing depends on call-probes, but check::PROBE_TEST_TARGETS does not list it for desktop, so no step runs it with probes",
@@ -6129,7 +6181,7 @@ fn the_step_records_the_integration_tests_of_each_workspace() {
         "framework/ui/tests/draw.rs",
         "#[test]\nfn t() {}\n",
     );
-    let summary = inspect(&tree(&files), &ALL, &[]).summary;
+    let summary = inspect(&tree(&files), &ALL, &[], None).summary;
     assert_eq!(
         summary.map(|summary| summary.integration_tests).as_deref(),
         Some("display 0, framework 1, desktop 3")
@@ -6864,6 +6916,776 @@ fn the_crate_of_the_decoder_is_pure_core() {
         unmarked,
         [
             "layout.toml: crates.kosmo-proto: must set pure-core = true; the check that it decodes without allocating relies on the rules of pure-core crates"
+        ]
+    );
+}
+
+// The standard library on the device.
+
+/// What runs only on the host in the layout of [`with_device`].
+const HOST_ONLY: std_paths::HostOnly = std_paths::HostOnly {
+    crates: &["kosmo", "kosmo-server-headless"],
+    modules: &[("kosmo-jobs", &["stub"])],
+};
+
+/// The library root of `kosmo-ui`, a crate that runs on the device.
+const UI_LIB: &str = "framework/ui/src/lib.rs";
+
+/// The library root of `kosmo-jobs`, whose module `stub` runs only on the
+/// host.
+const JOBS_LIB: &str = "framework/jobs/src/lib.rs";
+
+/// The valid layout with a table of the paths of `std`, whose one row
+/// `kosmo-ui` uses, and with the marks of [`HOST_ONLY`]: the program
+/// `kosmo`, and the module `stub` of `kosmo-jobs`, which uses threads.
+fn with_device(files: &mut Files) {
+    edit(
+        files,
+        TABLE,
+        "[crates.kosmo]\n",
+        "[crates.kosmo]\nhost-only = true\n",
+    );
+    edit(
+        files,
+        TABLE,
+        "[crates.kosmo-jobs]\n",
+        "[crates.kosmo-jobs]\nhost-only-modules = [\"stub\"]\n",
+    );
+    append(
+        files,
+        JOBS_LIB,
+        "#[cfg(any(target_os = \"linux\", target_os = \"macos\"))]\npub mod stub;\n",
+    );
+    files.insert(
+        "framework/jobs/src/stub.rs".to_string(),
+        "use std::thread::Builder;\npub fn f() {\n    let _ = Builder::new();\n}\n".to_string(),
+    );
+    append(files, UI_LIB, "use std::collections::BTreeMap;\n");
+    files.insert(
+        std_paths::TABLE.to_string(),
+        "[[paths]]\npath = \"std::collections::BTreeMap\"\ncrates = [\"kosmo-ui\"]\npurpose = \"maps in a fixed order\"\ndevice = \"the heap\"\n".to_string(),
+    );
+}
+
+/// The problems of the layout of [`with_device`] after `change`.
+fn device_with(change: impl FnOnce(&mut Files)) -> Vec<String> {
+    let mut files = valid();
+    with_device(&mut files);
+    change(&mut files);
+    inspect(&tree(&files), &ALL, &[], Some(&HOST_ONLY)).problems
+}
+
+/// The problem of the path `path`, first used at `at` by the crate `name`,
+/// which the table does not list for it.
+fn unlisted(at: &str, path: &str, name: &str) -> String {
+    format!(
+        "{at}: {path} is not in xtask/std-paths.toml for {name}, which runs on the device; use the path of core or alloc if one of them has the item, and otherwise list it"
+    )
+}
+
+/// The problem of the item `item` of the platform boundary at `at`.
+fn boundary(at: &str, item: &str) -> String {
+    format!(
+        "{at}: {item} in code that runs on the device; only what the layout table marks host-only may use the platform boundary"
+    )
+}
+
+/// The problem of `used`, which runs only on the host, at `at`.
+fn on_the_host(at: &str, used: &str) -> String {
+    format!(
+        "{at}: {used} runs only on the host; code that runs on the device names it only under #[cfg(any(target_os = \"linux\", target_os = \"macos\"))]"
+    )
+}
+
+/// The condition of the host-only modules.
+const HOST: &str = "#[cfg(any(target_os = \"linux\", target_os = \"macos\"))]\n";
+
+/// A row of the table for `path` and `crates`.
+fn row(path: &str, crates: &str) -> String {
+    format!(
+        "\n[[paths]]\npath = \"{path}\"\ncrates = [{crates}]\npurpose = \"a purpose\"\ndevice = \"the heap\"\n"
+    )
+}
+
+#[test]
+fn a_layout_with_listed_paths_of_std_passes() {
+    assert_eq!(device_with(|_| {}), Vec::<String>::new());
+}
+
+// The six cases below are the main failures that the rule on `std` exists
+// to catch: a path that the table does not list, a thread or a file, a
+// dependency on a host-only crate, a row that nothing uses, a path behind a
+// rename or a nested `use`, and a path in a macro call.
+
+#[test]
+fn rejects_a_path_of_std_that_the_table_does_not_list() {
+    let found = device_with(|files| append(files, UI_LIB, "use std::rc::Rc;\n"));
+    assert_eq!(
+        found,
+        [unlisted(
+            "framework/ui/src/lib.rs:3",
+            "std::rc::Rc",
+            "kosmo-ui"
+        )]
+    );
+    let found = device_with(|files| {
+        append(
+            files,
+            UI_LIB,
+            "pub fn f(a: &[u8]) -> &[u8] {\n    &a[..std::cmp::min(1, a.len())]\n}\n",
+        );
+    });
+    assert_eq!(
+        found,
+        [unlisted(
+            "framework/ui/src/lib.rs:4",
+            "std::cmp::min",
+            "kosmo-ui"
+        )]
+    );
+    // The table lists the path only for kosmo-ui.
+    let found = device_with(|files| {
+        append(
+            files,
+            "framework/render/src/lib.rs",
+            "use std::collections::BTreeMap;\n",
+        );
+    });
+    assert_eq!(
+        found,
+        [unlisted(
+            "framework/render/src/lib.rs:2",
+            "std::collections::BTreeMap",
+            "kosmo-render"
+        )]
+    );
+}
+
+#[test]
+fn rejects_threads_and_files_on_the_device_even_in_the_table() {
+    // The categories of kosmo-jobs stand for its module `stub` only.
+    let found = device_with(|files| {
+        edit(
+            files,
+            TABLE,
+            "platform = [\"threads\"]\n",
+            "platform = [\"threads\", \"files\"]\n",
+        );
+        append(
+            files,
+            JOBS_LIB,
+            "pub fn f() {\n    std::thread::yield_now();\n    let _ = std::fs::read(\"x\");\n}\n",
+        );
+        append(
+            files,
+            std_paths::TABLE,
+            &row("std::thread::yield_now", "\"kosmo-jobs\""),
+        );
+    });
+    assert_eq!(
+        found,
+        [
+            boundary("framework/jobs/src/lib.rs:5", "std::thread"),
+            boundary("framework/jobs/src/lib.rs:6", "std::fs"),
+            "xtask/std-paths.toml:8: std::thread::yield_now: belongs to the platform boundary, which code that runs on the device never uses".to_string(),
+            "xtask/std-paths.toml:8: std::thread::yield_now: no crate of the row writes it in code that runs on the device; remove the row".to_string(),
+        ]
+    );
+}
+
+#[test]
+fn rejects_a_device_crate_that_depends_on_a_host_only_crate() {
+    let depends = |kind: &str| {
+        device_with(|files| {
+            add_crate(
+                files,
+                "kosmo-server-headless",
+                "display",
+                "D3",
+                "host-only = true\n",
+            );
+            edit(
+                files,
+                "display/server-headless/src/lib.rs",
+                "forbid",
+                "deny",
+            );
+            declare(
+                files,
+                "display",
+                "kosmo-server-headless = { path = \"server-headless\", version = \"=0.1.0-dev.1\" }",
+            );
+            edit(
+                files,
+                TABLE,
+                "[crates.kosmo-server]\n",
+                "[crates.kosmo-server]\nsame-layer = [\"kosmo-server-headless\"]\n",
+            );
+            append(
+                files,
+                "display/server/Cargo.toml",
+                &format!("\n[{kind}]\nkosmo-server-headless.workspace = true\n"),
+            );
+        })
+    };
+    for kind in ["target.'cfg(unix)'.dependencies", "build-dependencies"] {
+        assert_eq!(
+            depends(kind),
+            [format!(
+                "display/server/Cargo.toml: [{kind}] kosmo-server-headless: is host-only; a crate that runs on the device depends on it only for its tests"
+            )]
+        );
+    }
+    assert_eq!(depends("dev-dependencies"), Vec::<String>::new());
+}
+
+#[test]
+fn rejects_a_row_or_a_crate_of_a_row_that_nothing_uses() {
+    let found = device_with(|files| {
+        append(files, std_paths::TABLE, &row("std::rc::Rc", "\"kosmo-ui\""));
+    });
+    assert_eq!(
+        found,
+        [
+            "xtask/std-paths.toml:8: std::rc::Rc: no crate of the row writes it in code that runs on the device; remove the row"
+        ]
+    );
+    let found = device_with(|files| {
+        edit(
+            files,
+            std_paths::TABLE,
+            "crates = [\"kosmo-ui\"]",
+            "crates = [\"kosmo-render\", \"kosmo-ui\"]",
+        );
+    });
+    assert_eq!(
+        found,
+        [
+            "xtask/std-paths.toml:2: std::collections::BTreeMap: kosmo-render does not write it in code that runs on the device; remove the crate from the row"
+        ]
+    );
+}
+
+#[test]
+fn rejects_paths_of_std_behind_renames_and_nested_imports() {
+    let found = device_with(|files| {
+        append(
+            files,
+            UI_LIB,
+            "use std::{cell::{self, RefCell as Shared}, rc as counted};\npub fn f(a: &Shared<u8>, b: cell::Cell<u8>, c: counted::Rc<u8>) {}\n",
+        );
+    });
+    let at = |line: usize, path: &str| {
+        unlisted(&format!("framework/ui/src/lib.rs:{line}"), path, "kosmo-ui")
+    };
+    assert_eq!(
+        found,
+        [
+            at(3, "std::cell::RefCell"),
+            at(4, "std::cell::Cell"),
+            at(4, "std::rc::Rc"),
+        ]
+    );
+}
+
+#[test]
+fn rejects_paths_of_std_in_macro_calls() {
+    let found = device_with(|files| {
+        append(
+            files,
+            UI_LIB,
+            "macro_rules! made {\n    ($value:expr) => {\n        std::rc::Rc::new($value)\n    };\n}\npub fn f() {\n    let _ = made!(std::cell::Cell::new(1));\n    let _ = std::format!(\"{}\", 1);\n    let _ = format!(\"{}\", 1);\n}\n",
+        );
+    });
+    let at = |line: usize, path: &str| {
+        unlisted(&format!("framework/ui/src/lib.rs:{line}"), path, "kosmo-ui")
+    };
+    assert_eq!(
+        found,
+        [
+            at(5, "std::rc::Rc"),
+            at(9, "std::cell::Cell"),
+            at(10, "std::format!"),
+        ]
+    );
+}
+
+#[test]
+fn a_macro_of_std_counts_once_and_one_of_the_boundary_never() {
+    let found = device_with(|files| {
+        append(
+            files,
+            UI_LIB,
+            "use std::format as text;\nuse std::println;\npub fn f() {\n    let _ = text!(\"x\");\n}\n",
+        );
+        append(
+            files,
+            std_paths::TABLE,
+            &row("std::println", "\"kosmo-ui\""),
+        );
+    });
+    assert_eq!(
+        found,
+        [
+            boundary("framework/ui/src/lib.rs:4", "println!"),
+            unlisted("framework/ui/src/lib.rs:6", "std::format!", "kosmo-ui"),
+            "xtask/std-paths.toml:8: std::println: belongs to the platform boundary, which code that runs on the device never uses".to_string(),
+            "xtask/std-paths.toml:8: std::println: no crate of the row writes it in code that runs on the device; remove the row".to_string(),
+        ]
+    );
+    // What only tests define hides nothing on the device.
+    let found = device_with(|files| {
+        append(
+            files,
+            UI_LIB,
+            "#[cfg(test)]\nmacro_rules! println {\n    ($($any:tt)*) => {};\n}\npub fn f() {\n    println!(\"x\");\n}\n",
+        );
+    });
+    assert_eq!(found, [boundary("framework/ui/src/lib.rs:8", "println!")]);
+}
+
+#[test]
+fn code_that_never_compiles_without_tests_and_features_is_not_device_code() {
+    let found = device_with(|files| {
+        append(
+            files,
+            UI_LIB,
+            "#[cfg(test)]\nmod tests;\n#[cfg(feature = \"call-probes\")]\nmod probes {\n    use std::rc::Rc;\n}\n#[cfg(any(test, feature = \"test-hooks\"))]\npub fn hook() -> Result<std::rc::Rc<u8>, ()> {\n    Err(())\n}\n#[test]\nfn t() { std::mem::drop(1) }\n#[bench]\nfn b() { std::mem::forget(1) }\n#[allow(dead_code)]\n#[cfg(test)]\nfn u() { std::mem::needs_drop::<u8>(); }\nmod kept;\n",
+        );
+        files.insert(
+            "framework/ui/src/tests.rs".to_string(),
+            "mod deep;\nuse std::rc::Rc;\n".to_string(),
+        );
+        files.insert(
+            "framework/ui/src/tests/deep.rs".to_string(),
+            "use std::rc::Rc;\n".to_string(),
+        );
+        files.insert(
+            "framework/ui/src/kept.rs".to_string(),
+            "//! Kept.\n#[cfg(test)]\nuse std::rc::Weak;\n#[cfg(not(test))]\nuse std::rc::Rc;\n#[cfg(unix)]\nuse std::cell::Cell;\n#[cfg(not(feature = \"call-probes\"))]\nuse std::cell::RefCell;\npub fn f() {\n    #[cfg(test)]\n    std::any::type_name::<u8>();\n}\n".to_string(),
+        );
+        // No file brings this one in, so it counts.
+        files.insert(
+            "framework/ui/src/alone.rs".to_string(),
+            "use std::sync::Mutex;\n".to_string(),
+        );
+        files.insert(
+            "framework/ui/src/whole.rs".to_string(),
+            "#![cfg(test)]\nuse std::sync::RwLock;\n".to_string(),
+        );
+    });
+    let at = |file: &str, line: usize, path: &str| {
+        unlisted(&format!("framework/ui/src/{file}:{line}"), path, "kosmo-ui")
+    };
+    assert_eq!(
+        found,
+        [
+            at("alone.rs", 1, "std::sync::Mutex"),
+            at("kept.rs", 5, "std::rc::Rc"),
+            at("kept.rs", 7, "std::cell::Cell"),
+            at("kept.rs", 9, "std::cell::RefCell"),
+        ]
+    );
+}
+
+#[test]
+fn a_crate_without_a_library_runs_on_the_device_too() {
+    let found = device_with(|files| {
+        files.remove("desktop/calc/src/lib.rs");
+        files.insert(
+            "desktop/calc/src/main.rs".to_string(),
+            "#![forbid(unsafe_code)]\nuse std::rc::Rc;\nfn main() {\n    let _: Option<Rc<u8>> = None;\n    let _ = std::fs::read(\"x\");\n}\n".to_string(),
+        );
+    });
+    assert_eq!(
+        found,
+        [
+            unlisted("desktop/calc/src/main.rs:2", "std::rc::Rc", "kosmo-calc"),
+            boundary("desktop/calc/src/main.rs:5", "std::fs"),
+        ]
+    );
+    // Nor do marks without a library root pass.
+    let found = device_with(|files| {
+        let root = files.remove(JOBS_LIB).unwrap_or_default();
+        files.insert(
+            "framework/jobs/src/main.rs".to_string(),
+            format!("{root}fn main() {{}}\n"),
+        );
+    });
+    let undeclared = "layout.toml: crates.kosmo-jobs: host-only-modules lists stub, which framework/jobs/src/lib.rs does not declare";
+    assert!(
+        found.iter().any(|problem| problem == undeclared),
+        "{found:#?}"
+    );
+}
+
+#[test]
+fn a_path_of_std_ends_with_its_item() {
+    let found = device_with(|files| {
+        append(
+            files,
+            UI_LIB,
+            "use std::fmt;\nuse std::mem;\nuse std::cmp::Ordering::*;\nuse std::hash;\npub fn f(w: &mut fmt::Formatter) -> f64 {\n    let _ = std::sync::atomic::Ordering::Relaxed;\n    let _ = mem::take(w);\n    std::f64::consts::PI\n}\n",
+        );
+    });
+    let at = |line: usize, path: &str| {
+        unlisted(&format!("framework/ui/src/lib.rs:{line}"), path, "kosmo-ui")
+    };
+    assert_eq!(
+        found,
+        [
+            at(5, "std::cmp::Ordering"),
+            at(6, "std::hash"),
+            at(7, "std::fmt::Formatter"),
+            at(8, "std::sync::atomic::Ordering"),
+            at(9, "std::mem::take"),
+            at(10, "std::f64::consts::PI"),
+        ]
+    );
+}
+
+#[test]
+fn a_glob_import_of_a_module_of_std_is_rejected_on_the_device() {
+    let found = device_with(|files| append(files, UI_LIB, "use std::rc::*;\nfn f(a: Rc<u8>) {}\n"));
+    assert_eq!(
+        found,
+        [
+            "framework/ui/src/lib.rs:3: a glob import of std::rc in code that runs on the device; name the items, which xtask/std-paths.toml lists"
+        ]
+    );
+}
+
+#[test]
+fn the_marks_of_the_layout_table_are_those_that_the_check_fixes() {
+    let fixed = "HOST_ONLY in xtask/src/layout/std_paths.rs";
+    let found = device_with(|files| {
+        edit(
+            files,
+            TABLE,
+            "[crates.kosmo]\nhost-only = true\n",
+            "[crates.kosmo]\n",
+        );
+        edit(
+            files,
+            TABLE,
+            "[crates.kosmo-calc]\n",
+            "[crates.kosmo-calc]\nhost-only = true\nhost-only-modules = [\"run\"]\n",
+        );
+        edit(
+            files,
+            TABLE,
+            "host-only-modules = [\"stub\"]\n",
+            "host-only-modules = [\"stub\", \"more\"]\n",
+        );
+    });
+    assert_eq!(
+        found,
+        [
+            "desktop/kosmo/Cargo.toml: [dependencies] kosmo-calc: is host-only; a crate that runs on the device depends on it only for its tests".to_string(),
+            "layout.toml: crates.kosmo-calc: a host-only crate lists no host-only-modules; all of it runs only on the host".to_string(),
+            format!("layout.toml: crates.kosmo-calc: host-only-modules lists [run], against {fixed}, which fixes []"),
+            format!("layout.toml: crates.kosmo-calc: is marked host-only, against {fixed}, which fixes what runs only on the host"),
+            format!("layout.toml: crates.kosmo-jobs: host-only-modules lists [stub, more], against {fixed}, which fixes [stub]"),
+            "layout.toml: crates.kosmo-jobs: host-only-modules lists more, which framework/jobs/src/lib.rs does not declare".to_string(),
+            format!("layout.toml: crates.kosmo: is not marked host-only, against {fixed}, which fixes what runs only on the host"),
+        ]
+    );
+}
+
+#[test]
+fn a_host_only_module_stands_under_the_condition_of_the_host() {
+    for condition in ["", "#[cfg(unix)]\n", "#[cfg(target_os = \"linux\")]\n"] {
+        let found = device_with(|files| {
+            edit(
+                files,
+                JOBS_LIB,
+                "#[cfg(any(target_os = \"linux\", target_os = \"macos\"))]\n",
+                condition,
+            );
+        });
+        let line = if condition.is_empty() { 2 } else { 3 };
+        assert_eq!(
+            found,
+            [format!(
+                "framework/jobs/src/lib.rs:{line}: the host-only module stub is not under #[cfg(any(target_os = \"linux\", target_os = \"macos\"))]"
+            )]
+        );
+    }
+    for declaration in [
+        "mod stub;",
+        "pub(crate) mod stub;",
+        "pub(in crate) mod stub;",
+        "pub mod r#stub;",
+    ] {
+        let found = device_with(|files| edit(files, JOBS_LIB, "pub mod stub;", declaration));
+        assert_eq!(found, Vec::<String>::new());
+    }
+    let inline = device_with(|files| {
+        files.remove("framework/jobs/src/stub.rs");
+        edit(
+            files,
+            JOBS_LIB,
+            "pub mod stub;",
+            "pub mod stub {\n    pub fn f() {\n        std::thread::yield_now();\n    }\n}",
+        );
+    });
+    assert_eq!(inline, Vec::<String>::new());
+    let ungated = |line: usize| {
+        format!(
+            "framework/jobs/src/lib.rs:{line}: the host-only module stub is not under #[cfg(any(target_os = \"linux\", target_os = \"macos\"))]"
+        )
+    };
+    let twice = device_with(|files| {
+        append(
+            files,
+            JOBS_LIB,
+            "#[cfg(not(any(target_os = \"linux\", target_os = \"macos\")))]\npub mod stub;\n",
+        );
+    });
+    assert_eq!(twice, [ungated(5)]);
+    // The condition of the whole file is not that of the module.
+    let whole = device_with(|files| {
+        let root = files.remove(JOBS_LIB).unwrap_or_default();
+        let inner = HOST.replace("#[", "#![");
+        files.insert(
+            JOBS_LIB.to_string(),
+            format!("{inner}{}", root.replace(HOST, "")),
+        );
+    });
+    assert_eq!(whole, [ungated(3)]);
+}
+
+#[test]
+fn a_name_that_a_gated_import_brings_in_counts_outside_the_gate() {
+    let found = device_with(|files| {
+        append(
+            files,
+            JOBS_LIB,
+            &format!(
+                "{HOST}pub use stub::f as run;\npub fn a() {{\n    run()\n}}\n{HOST}pub fn b() {{\n    run()\n}}\n{HOST}pub use stub as host;\n"
+            ),
+        );
+        append(
+            files,
+            "framework/math-kalyx/src/lib.rs",
+            &format!(
+                "{HOST}use kosmo_jobs::{{stub, run as go}};\npub fn a() {{\n    go();\n    stub::f()\n}}\n{HOST}impl S {{\n    pub fn b() {{\n        go()\n    }}\n}}\npub fn c() {{\n    kosmo_jobs::host::f()\n}}\n#[cfg(unix)]\npub fn d() {{\n    go()\n}}\n"
+            ),
+        );
+    });
+    assert_eq!(
+        found,
+        [
+            on_the_host("framework/jobs/src/lib.rs:7", "kosmo_jobs::stub"),
+            on_the_host("framework/math-kalyx/src/lib.rs:5", "kosmo_jobs::run"),
+            on_the_host("framework/math-kalyx/src/lib.rs:6", "kosmo_jobs::stub"),
+            on_the_host("framework/math-kalyx/src/lib.rs:15", "kosmo_jobs::host"),
+            on_the_host("framework/math-kalyx/src/lib.rs:19", "kosmo_jobs::run"),
+        ]
+    );
+}
+
+#[test]
+fn a_file_that_only_gated_items_bring_in_may_name_host_only_modules() {
+    let with = |more: &str| {
+        device_with(|files| {
+            let src = "framework/math-kalyx/src";
+            append(
+                files,
+                &format!("{src}/lib.rs"),
+                &format!("{HOST}mod wire;\n#[cfg(unix)]\nmod other;\n{more}"),
+            );
+            for (file, text) in [
+                (
+                    "wire.rs",
+                    "mod deep;\nuse kosmo_jobs::stub;\nuse std::rc::Rc;\npub fn f() { stub::f() }\n",
+                ),
+                ("wire/deep.rs", "pub fn f() { kosmo_jobs::stub::f() }\n"),
+                ("other.rs", "pub fn f() { kosmo_jobs::stub::f() }\n"),
+            ] {
+                files.insert(format!("{src}/{file}"), text.to_string());
+            }
+        })
+    };
+    let other = on_the_host("framework/math-kalyx/src/other.rs:1", "kosmo_jobs::stub");
+    let listed = unlisted(
+        "framework/math-kalyx/src/wire.rs:3",
+        "std::rc::Rc",
+        "kosmo-math-kalyx",
+    );
+    assert_eq!(with(""), [other.clone(), listed.clone()]);
+    // Another item brings the file in on every target.
+    let wire = |at: &str| {
+        on_the_host(
+            &format!("framework/math-kalyx/src/{at}"),
+            "kosmo_jobs::stub",
+        )
+    };
+    assert_eq!(
+        with("#[path = \"wire.rs\"]\nmod again;\n"),
+        [
+            other,
+            wire("wire.rs:2"),
+            listed,
+            wire("wire.rs:4"),
+            wire("wire/deep.rs:1"),
+        ]
+    );
+}
+
+#[test]
+fn a_glob_import_from_a_host_only_module_is_rejected() {
+    let found = device_with(|files| append(files, JOBS_LIB, &format!("{HOST}pub use stub::*;\n")));
+    assert_eq!(
+        found,
+        [
+            "framework/jobs/src/lib.rs:5: a glob import from kosmo_jobs::stub, which runs only on the host; name the items"
+        ]
+    );
+    let found = device_with(|files| {
+        append(files, JOBS_LIB, &format!("{HOST}pub use stub::f as run;\n"));
+        append(
+            files,
+            "framework/math-kalyx/src/lib.rs",
+            &format!(
+                "{HOST}use kosmo_jobs::stub::*;\nuse kosmo_jobs::*;\npub fn a(b: Vec<u8>) {{\n    run()\n}}\n"
+            ),
+        );
+    });
+    assert_eq!(
+        found,
+        [
+            "framework/math-kalyx/src/lib.rs:3: a glob import from kosmo_jobs::stub, which runs only on the host; name the items".to_string(),
+            on_the_host("framework/math-kalyx/src/lib.rs:6", "kosmo_jobs::run"),
+        ]
+    );
+    // What only tests import is not on the device.
+    let found = device_with(|files| {
+        append(
+            files,
+            JOBS_LIB,
+            "#[cfg(test)]\nuse stub::*;\n#[cfg(test)]\npub use stub::f as run;\n#[cfg(not(test))]\npub fn run() {}\n",
+        );
+        append(
+            files,
+            "framework/math-kalyx/src/lib.rs",
+            "pub fn a() {\n    kosmo_jobs::run()\n}\n",
+        );
+    });
+    assert_eq!(found, Vec::<String>::new());
+}
+
+#[test]
+fn device_code_names_no_host_only_module() {
+    let found = device_with(|files| {
+        append(
+            files,
+            JOBS_LIB,
+            &format!(
+                "{HOST}pub use stub::{{f as run, g}};\nmod layer;\npub use stub::f;\nfn a(stub: u8) -> u8 {{ stub }}\n"
+            ),
+        );
+        files.insert(
+            "framework/jobs/src/layer.rs".to_string(),
+            format!(
+                "use crate::stub::f;\nuse super::stub;\n{HOST}use crate::stub::g;\nfn a() {{ crate::run() }}\nfn b() {{ self::stub::g() }}\nfn c(stub: u8) -> u8 {{ stub }}\n"
+            ),
+        );
+        append(
+            files,
+            "framework/math-kalyx/src/lib.rs",
+            "use kosmo_jobs as jobs;\nfn a() { jobs::stub::f() }\nfn b() { kosmo_jobs::g() }\nfn c() { kosmo_jobs::layer::a() }\n",
+        );
+        append(
+            files,
+            "desktop/shell/src/lib.rs",
+            "use kosmo_sdk::kosmo_jobs::{self, stub::f};\nfn a() { kosmo_jobs::stub::g() }\n",
+        );
+    });
+    assert_eq!(
+        found,
+        [
+            on_the_host("desktop/shell/src/lib.rs:2", "kosmo_jobs::stub"),
+            on_the_host("desktop/shell/src/lib.rs:3", "kosmo_jobs::stub"),
+            on_the_host("framework/jobs/src/layer.rs:1", "kosmo_jobs::stub"),
+            on_the_host("framework/jobs/src/layer.rs:2", "kosmo_jobs::stub"),
+            on_the_host("framework/jobs/src/layer.rs:5", "kosmo_jobs::run"),
+            on_the_host("framework/jobs/src/layer.rs:6", "kosmo_jobs::stub"),
+            on_the_host("framework/jobs/src/lib.rs:7", "kosmo_jobs::stub"),
+            on_the_host("framework/math-kalyx/src/lib.rs:3", "kosmo_jobs::stub"),
+            on_the_host("framework/math-kalyx/src/lib.rs:4", "kosmo_jobs::g"),
+        ]
+    );
+}
+
+#[test]
+fn the_table_of_std_is_read_and_its_rows_are_well_formed() {
+    let found = device_with(|files| {
+        files.remove(std_paths::TABLE);
+    });
+    assert_eq!(
+        found,
+        ["xtask/std-paths.toml: missing or not a UTF-8 regular file; the layout step reads it"]
+    );
+    let found = device_with(|files| append(files, std_paths::TABLE, "note = \"x\"\n"));
+    assert_problems(&found, &["xtask/std-paths.toml:6: unknown field `note`"]);
+    let found = device_with(|files| {
+        append(files, UI_LIB, "use std::rc::Rc;\nuse std::cell::Cell;\n");
+        for row in [
+            row("std::cell::Cell", "\"kosmo-ui\", \"kosmo\", \"kosmo-none\""),
+            row("std::rc::Rc::new", "\"kosmo-ui\""),
+            row("std::rc::Rc", "\"kosmo-ui\""),
+            row("std::rc::Rc", "\"kosmo-ui\", \"kosmo-ui\""),
+            row("core::rc::Rc", ""),
+        ] {
+            append(files, std_paths::TABLE, &row);
+        }
+        edit(
+            files,
+            std_paths::TABLE,
+            "purpose = \"maps in a fixed order\"\ndevice = \"the heap\"\n",
+            "purpose = \"\"\ndevice = \" \"\n",
+        );
+    });
+    let at = |line: usize, wrong: &str| format!("xtask/std-paths.toml:{line}: {wrong}");
+    assert_eq!(
+        found,
+        [
+            at(2, "std::collections::BTreeMap: device is empty"),
+            at(2, "std::collections::BTreeMap: purpose is empty"),
+            at(
+                8,
+                "std::cell::Cell comes after std::collections::BTreeMap; the paths are in ascending order"
+            ),
+            at(
+                8,
+                "std::cell::Cell: crates is not in ascending order without repeats"
+            ),
+            at(
+                8,
+                "std::cell::Cell: kosmo is host-only; the table lists what runs on the device"
+            ),
+            at(8, "std::cell::Cell: layout.toml has no crate kosmo-none"),
+            at(14, "std::rc::Rc::new: list std::rc::Rc instead"),
+            at(
+                14,
+                "std::rc::Rc::new: no crate of the row writes it in code that runs on the device; remove the row"
+            ),
+            at(
+                20,
+                "std::rc::Rc comes after std::rc::Rc::new; the paths are in ascending order"
+            ),
+            at(26, "std::rc::Rc is listed twice"),
+            at(
+                26,
+                "std::rc::Rc: crates is not in ascending order without repeats"
+            ),
+            at(
+                32,
+                "core::rc::Rc comes after std::rc::Rc; the paths are in ascending order"
+            ),
+            at(32, "core::rc::Rc: crates is empty"),
+            at(32, "core::rc::Rc: is not a path of std to an item"),
         ]
     );
 }
