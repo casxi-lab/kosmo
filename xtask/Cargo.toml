@@ -69,3 +69,9 @@ panic = "deny"
 todo = "deny"
 unimplemented = "deny"
 allow_attributes_without_reason = "deny"
+
+# The check reads and scans every tracked file, and its tests do so many
+# times, which dominates their run time without optimization. Overflow
+# checks and debug assertions stay on, as in every dev build.
+[profile.dev]
+opt-level = 1
