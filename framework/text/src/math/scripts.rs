@@ -63,6 +63,8 @@ pub(super) fn read(font: &FontRef<'_>, glyphs: u16) -> Result<BTreeMap<u16, [u16
                     }
                 }
             }
+            // Without a subtable, or with none whose head can be read.
+            SubstitutionSubtables::EmptyExtension => limits.count(0, count.into())?,
             _ => {}
         }
     }

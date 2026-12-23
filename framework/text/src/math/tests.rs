@@ -623,6 +623,8 @@ fn script_glyphs_are_glyphs_of_the_font_within_the_limit() {
         (1, replaced(&[5], &[15])),
         (3, alternates(&[5], &[&[15, 6]])),
         (3, alternates(&[5], &[&[6, 15]])),
+        (7, extended(1, shifted(&[5], 10))),
+        (7, extended(3, alternates(&[5], &[&[15]]))),
     ] {
         let table = gsub(&[(b"ssty", &[0])], &[(kind, [table].to_vec())]);
         assert_eq!(scripts_in(&table, 16).unwrap().len(), 1);
@@ -660,6 +662,14 @@ fn a_list_of_the_feature_with_fewer_entries_than_its_count_is_an_error() {
         let table = gsub(&[(b"ssty", &[0])], &[(kind, [table].to_vec())]);
         assert_eq!(scripts_of(&table), Err(LIST));
     }
+    // An extension with no subtable gives nothing, but one with a subtable
+    // out of the table is no such extension.
+    let kept = || (1, [shifted(&[20], 100)].to_vec());
+    let table = gsub(&[(b"ssty", &[0, 1])], &[kept(), (7, Vec::new())]);
+    assert_eq!(scripts_of(&table).unwrap().len(), 1);
+    let list = [list_of(&[1, 0], &kept().1), words(&[7, 0, 1, 0xffff])];
+    let table = gsub_of(&[(b"ssty", &[0, 1])], &list_of(&[], &list));
+    assert_eq!(scripts_of(&table), Err(LIST));
     // The numbers of features and of the lookups of the first one.
     let table = gsub(&[(b"ssty", &[0])], &[(1, [shifted(&[5], 1)].to_vec())]);
     assert_eq!(scripts_of(&table).unwrap().len(), 1);
