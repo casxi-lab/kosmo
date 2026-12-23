@@ -1946,32 +1946,45 @@ fn present_projects_clamped_configure_damage_and_rejects_oversized_damage() {
 /// its buffer.
 #[test]
 fn scratch_a_size_beyond_the_buffer() {
-    for (width, height) in [(64, 32), (80, 40)] {
-        let log = Log::default();
-        let mut fake = Fake::new(&log, 64, 32, PixelFormat::Rgba8Premul);
-        let mut shell = Shell::new(Labels, TestPort::default());
-        fake.batches.push_back(vec![PlatformEvent::Configure {
+    let released = || vec![PlatformEvent::Released { surface: SURFACE }];
+    let discarded = || {
+        vec![PlatformEvent::PresentationFeedback {
             surface: SURFACE,
-            size: PixelSize::new(width, height).unwrap(),
-        }]);
-        let first = shell
-            .run_round(&mut fake, None)
-            .map(|end| end.output.frames.len());
-        let _ = release(&mut shell, &mut fake);
-        shell.runtime_mut().mark_view_dirty();
-        let rebuilt = shell
-            .run_round(&mut fake, None)
-            .map(|end| end.output.frames.len());
-        let _ = release(&mut shell, &mut fake);
-        fake.batches
-            .push_back(vec![PlatformEvent::PresentationFeedback {
-                surface: SURFACE,
-                commit_seq: 0,
-                outcome: PresentationOutcome::Discarded,
-            }]);
-        let overflow = shell
-            .run_round(&mut fake, None)
-            .map(|end| end.output.frames.len());
-        println!("SIZE {width}x{height}: first {first:?}, rebuilt {rebuilt:?}, whole {overflow:?}");
+            commit_seq: 0,
+            outcome: PresentationOutcome::Discarded,
+        }]
+    };
+    for (width, height) in [(64, 32), (80, 40)] {
+        for (name, dirty, then) in [
+            ("rebuilt view", true, Vec::new()),
+            ("whole redraw", false, discarded()),
+        ] {
+            let log = Log::default();
+            let mut fake = Fake::new(&log, 64, 32, PixelFormat::Rgba8Premul);
+            let mut shell = Shell::new(Labels, TestPort::default());
+            let mut round = |shell: &mut Shell<Labels>, events: Vec<PlatformEvent>| {
+                fake.in_flight = false;
+                fake.batches.push_back(events);
+                shell
+                    .run_round(&mut fake, None)
+                    .map(|end| end.output.frames.len())
+            };
+            let size = PixelSize::new(width, height).unwrap();
+            let first = round(
+                &mut shell,
+                vec![PlatformEvent::Configure {
+                    surface: SURFACE,
+                    size,
+                }],
+            );
+            let release = round(&mut shell, released());
+            if dirty {
+                shell.runtime_mut().mark_view_dirty();
+            }
+            let second = round(&mut shell, then);
+            println!(
+                "SIZE {width}x{height}, {name}: first {first:?}, release {release:?}, second {second:?}"
+            );
+        }
     }
 }

@@ -1934,6 +1934,54 @@ mod discarded_during_overflow {
         }
     }
 
+    /// A scratch case, not for merging: the window is smaller than the output.
+    #[test]
+    fn scratch_a_window_smaller_than_the_output() {
+        for (width, height) in [(WIDTH, HEIGHT), (32, 24)] {
+            let server = Arc::new(Mutex::new(ServerProcess::spawn_with(
+                WIDTH,
+                HEIGHT,
+                1,
+                &["--v2"],
+            )));
+            let sock_path = server.lock().unwrap().sock_path.clone();
+            let mut transport =
+                HostClientTransport::connect(&sock_path, || MonoTime::ZERO).expect("connect");
+            let stepped = Arc::clone(&server);
+            transport.set_step_hook(move || {
+                stepped.lock().unwrap().step(0);
+            });
+            let mut backend =
+                DisplayBackend::from_transport(transport, || MonoTime::ZERO, resources())
+                    .expect("handshake");
+            backend
+                .create_surface(SurfaceRequest {
+                    role: SurfaceRole::Main,
+                    size: PixelSize::new(width, height).unwrap(),
+                    format: PixelFormat::Xrgb8888,
+                })
+                .expect("surface");
+            let port = FloodPort {
+                server: Arc::clone(&server),
+                armed: false,
+            };
+            let mut shell = Shell::new(Flip::default(), port);
+            for round in 0..6 {
+                if round == 3 {
+                    let flip = UiCommand {
+                        id: FLIP,
+                        text: None,
+                    };
+                    assert!(shell.dispatch_command(&flip, MonoTime::ZERO));
+                }
+                let end = shell
+                    .run_round(&mut backend, Some(MonoTime::ZERO))
+                    .map(|end| end.output.frames.len());
+                println!("WINDOW {width}x{height} on {WIDTH}x{HEIGHT}, round {round}: {end:?}");
+            }
+        }
+    }
+
     #[test]
     fn a_frame_discarded_during_an_overflow_is_drawn_again_whole() {
         let server = Arc::new(Mutex::new(ServerProcess::spawn_with(
