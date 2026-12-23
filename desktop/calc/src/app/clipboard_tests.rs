@@ -869,7 +869,7 @@ fn clipboard_command_states_track_clipboard_content() {
     h.settle();
     assert!(h.command_state(PASTE, KeyMapProfile::Host).enabled);
 
-    // Running job disables CUT and PASTE while leaving COPY available for Formula.
+    // A running job leaves COPY, CUT and PASTE available for Formula.
     h.platform
         .set_clipboard(
             h.main,
@@ -917,8 +917,20 @@ fn clipboard_command_states_track_clipboard_content() {
     h.step_once();
     assert!(h.shell.app().has_running_job());
     assert!(h.command_state(COPY, KeyMapProfile::Host).enabled);
-    assert!(!h.command_state(CUT, KeyMapProfile::Host).enabled);
-    assert!(!h.command_state(PASTE, KeyMapProfile::Host).enabled);
+    assert!(h.command_state(CUT, KeyMapProfile::Host).enabled);
+    assert!(h.command_state(PASTE, KeyMapProfile::Host).enabled);
+
+    let length = h.shell.app().pad.line().items().len();
+    assert!(length > 0);
+    for (key, left) in [('x', 0), ('v', length)] {
+        h.inject_char(h.main, key, 0x01);
+        h.step_once();
+        h.step_once();
+        assert_eq!(h.shell.app().pad.line().items().len(), left, "{key}");
+    }
+    assert_eq!(h.shell.app().last_copy_error(), None);
+    assert_eq!(h.shell.app().last_paste_error(), None);
+    assert!(h.shell.app().has_running_job());
 }
 
 #[test]

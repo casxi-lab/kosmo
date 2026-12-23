@@ -183,7 +183,9 @@ wrote there:
 - it clears the transform, the actions and child actions and the node's
   tree identifier: there are no action requests and no subtrees.
 
-Everything else of the node passes as the entry wrote it. Relation
+Everything else of the node passes as the entry wrote it, such as the
+description of a disabled menu row, which is [the reason of its
+command](controls.md#menus-submenus-and-modal-dialogs). Relation
 attributes are pushed as written: neither the framework nor the platform
 checks that they name nodes of the tree. The focus is not a property of a
 node but of the update, as [focus](#focus) describes.

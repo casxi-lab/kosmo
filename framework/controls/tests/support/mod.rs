@@ -475,7 +475,8 @@ pub fn system_dialog_fixture() -> (SurfaceManager, SystemDialogCap) {
 
 /// Builds a [`View`] for `row` wrapping a weighted horizontal [`Flex`] of its
 /// title and optional shortcut child labels inside `row`'s painted frame so
-/// rows stretch to the menu's inner width and right-align shortcuts.
+/// rows stretch to the menu's inner width and right-align shortcuts. The reason
+/// of a disabled row is a second line under them.
 pub fn menu_row_view(key: u64, row: MenuRow) -> View<Piece> {
     let title = row.title_label();
     let shortcut = row.shortcut_label();
@@ -488,10 +489,17 @@ pub fn menu_row_view(key: u64, row: MenuRow) -> View<Piece> {
         .child(node(1, Piece::Label(sc))),
         None => node(0, Piece::Flex(Flex::row().weights([1]))).child(node(0, Piece::Label(title))),
     };
+    let inner = match row.reason_label() {
+        Some(reason) => node(0, Piece::Flex(Flex::column()))
+            .child(inner)
+            .child(node(1, Piece::Label(reason))),
+        None => inner,
+    };
     node(key, Piece::MenuRow(row)).child(inner)
 }
 
-/// Builds a [`View`] for one [`PaletteOption`] row.
+/// Builds a [`View`] for one [`PaletteOption`] row, as [`menu_row_view`] does
+/// for a menu row.
 pub fn palette_option_view(key: u64, option: PaletteOption) -> View<Piece> {
     let title = option.title_label();
     let shortcut = option.shortcut_label();
@@ -503,6 +511,12 @@ pub fn palette_option_view(key: u64, option: PaletteOption) -> View<Piece> {
         .child(node(0, Piece::Label(title)))
         .child(node(1, Piece::Label(sc))),
         None => node(0, Piece::Flex(Flex::row().weights([1]))).child(node(0, Piece::Label(title))),
+    };
+    let inner = match option.reason_label() {
+        Some(reason) => node(0, Piece::Flex(Flex::column()))
+            .child(inner)
+            .child(node(1, Piece::Label(reason))),
+        None => inner,
     };
     node(key, Piece::PaletteOption(option)).child(inner)
 }

@@ -8,7 +8,7 @@ use kosmo_ui::{
     Kind, Node, PALETTE_NAV_BINDINGS, SizeToken, Space, Text,
 };
 
-use crate::{Label, State};
+use crate::{Label, State, reason_label, shown_reason};
 
 /// A token-driven command palette dialog container hosting a query
 /// [`TextInput`](crate::TextInput) and a [`PaletteList`] of [`PaletteOption`]
@@ -155,12 +155,18 @@ impl<A: App> Control<A> for PaletteList {
 /// One matched command row inside a [`PaletteList`], exposing AccessKit
 /// `Role::ListBoxOption` with `selected`, `disabled`, `toggled`, and
 /// `keyboard_shortcut` attributes derived from [`CommandState`].
+///
+/// A disabled option with a [reason](PaletteOption::reason) says why its
+/// command cannot execute: its view puts [`PaletteOption::reason_label`] on a
+/// line under the title and the shortcut, and its accessibility node, still
+/// named by the label alone, has the reason as its description.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct PaletteOption {
     label: String,
     disabled: bool,
     checked: Option<bool>,
     shortcut: Option<String>,
+    reason: Option<String>,
     highlighted: bool,
 }
 
@@ -172,6 +178,7 @@ impl PaletteOption {
             disabled: false,
             checked: None,
             shortcut: None,
+            reason: None,
             highlighted: false,
         }
     }
@@ -183,6 +190,7 @@ impl PaletteOption {
             disabled: !state.enabled,
             checked: state.checked,
             shortcut: state.shortcut.clone(),
+            reason: state.reason.clone(),
             highlighted: false,
         }
     }
@@ -200,6 +208,12 @@ impl PaletteOption {
     /// Sets the formatted shortcut hint string.
     pub fn shortcut(self, shortcut: Option<String>) -> PaletteOption {
         PaletteOption { shortcut, ..self }
+    }
+
+    /// Sets why the command cannot execute, as text for the user. An option
+    /// that is not disabled keeps the reason and does not show it.
+    pub fn reason(self, reason: Option<String>) -> PaletteOption {
+        PaletteOption { reason, ..self }
     }
 
     /// Sets whether this option is the currently highlighted palette selection.
@@ -256,6 +270,14 @@ impl PaletteOption {
         };
         Some(Label::new(text).size(FontSize::Small).color(color))
     }
+
+    /// Child label for the reason, at `FontSize::Small` in
+    /// `ColorToken::TextSecondary`, for a line of its own under the title and
+    /// the shortcut. It is `None` for an option without a reason and for one
+    /// that is not disabled.
+    pub fn reason_label(&self) -> Option<Label> {
+        reason_label(self.disabled, self.reason.as_deref())
+    }
 }
 
 impl<A: App> Control<A> for PaletteOption {
@@ -275,6 +297,9 @@ impl<A: App> Control<A> for PaletteOption {
         node.set_selected(self.highlighted);
         if self.disabled {
             node.set_disabled();
+        }
+        if let Some(reason) = shown_reason(self.disabled, self.reason.as_deref()) {
+            node.set_description(reason);
         }
         if let Some(checked) = self.checked {
             node.set_toggled(Toggled::from(checked));

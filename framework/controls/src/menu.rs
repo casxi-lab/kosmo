@@ -7,7 +7,7 @@ use kosmo_ui::{
     MENU_NAV_BINDINGS, Node, SizeToken, Space, Text,
 };
 
-use crate::{Label, State};
+use crate::{Label, State, reason_label, shown_reason};
 
 fn menu_frame_layout(title: &str, padding: Space, spacing: Space) -> Node<'_> {
     let title = Text::new(title, Font::Sans, FontSize::Small).color(ColorToken::TextSecondary);
@@ -180,12 +180,18 @@ impl<A: App> Control<A> for Submenu {
 /// One interactive row inside a [`Menu`] or [`Submenu`] rendering enabled,
 /// disabled, checked/unchecked, shortcut, and submenu-trigger states with
 /// AccessKit `Role::MenuItem` / `Role::MenuItemCheckBox`.
+///
+/// A disabled row with a [reason](MenuRow::reason) says why its command cannot
+/// execute: its view puts [`MenuRow::reason_label`] on a line under the title
+/// and the shortcut, and its accessibility node, still named by the label
+/// alone, has the reason as its description.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct MenuRow {
     label: String,
     disabled: bool,
     checked: Option<bool>,
     shortcut: Option<String>,
+    reason: Option<String>,
     submenu_trigger: bool,
     highlighted: bool,
 }
@@ -198,6 +204,7 @@ impl MenuRow {
             disabled: false,
             checked: None,
             shortcut: None,
+            reason: None,
             submenu_trigger: false,
             highlighted: false,
         }
@@ -210,6 +217,7 @@ impl MenuRow {
             disabled: !state.enabled,
             checked: state.checked,
             shortcut: state.shortcut.clone(),
+            reason: state.reason.clone(),
             submenu_trigger: false,
             highlighted: false,
         }
@@ -222,6 +230,7 @@ impl MenuRow {
             disabled: !enabled,
             checked: None,
             shortcut: None,
+            reason: None,
             submenu_trigger: true,
             highlighted: false,
         }
@@ -240,6 +249,12 @@ impl MenuRow {
     /// Sets the formatted shortcut display string derived from the key map.
     pub fn shortcut(self, shortcut: Option<String>) -> MenuRow {
         MenuRow { shortcut, ..self }
+    }
+
+    /// Sets why the command cannot execute, as text for the user. A row that is
+    /// not disabled keeps the reason and does not show it.
+    pub fn reason(self, reason: Option<String>) -> MenuRow {
+        MenuRow { reason, ..self }
     }
 
     /// Sets whether this row currently holds keyboard menu highlight.
@@ -295,6 +310,14 @@ impl MenuRow {
         };
         Some(Label::new(text).size(FontSize::Small).color(color))
     }
+
+    /// Child label for the reason, at `FontSize::Small` in
+    /// `ColorToken::TextSecondary`, for a line of its own under the title and
+    /// the shortcut. It is `None` for a row without a reason and for one that
+    /// is not disabled.
+    pub fn reason_label(&self) -> Option<Label> {
+        reason_label(self.disabled, self.reason.as_deref())
+    }
 }
 
 impl<A: App> Control<A> for MenuRow {
@@ -318,6 +341,9 @@ impl<A: App> Control<A> for MenuRow {
         node.set_label(self.label.as_str());
         if self.disabled {
             node.set_disabled();
+        }
+        if let Some(reason) = shown_reason(self.disabled, self.reason.as_deref()) {
+            node.set_description(reason);
         }
         if self.submenu_trigger {
             node.set_has_popup(HasPopup::Menu);

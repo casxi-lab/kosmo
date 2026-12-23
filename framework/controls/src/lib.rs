@@ -27,9 +27,9 @@
 //! | [`List`] | `list` | A column of its children | `Role::List`, named by its name |
 //! | [`ListItem`] | `list-item` | A text leaf in Fira Sans at `FontSize::Body` | `Role::ListItem`, named by its text |
 //! | [`Menu`] | `menu` | A titled, bordered menu panel | `Role::Menu`, named by its title |
-//! | [`MenuRow`] | `menu-row` | A padded painted menu-item frame with highlight chrome | `Role::MenuItem` or `Role::MenuItemCheckBox` (with disabled, toggled, popup, and shortcut state) |
+//! | [`MenuRow`] | `menu-row` | A padded painted menu-item frame with highlight chrome | `Role::MenuItem` or `Role::MenuItemCheckBox` (with disabled, toggled, popup, and shortcut state, and described by the reason of a disabled row) |
 //! | [`PaletteList`] | `palette-list` | A column of matched [`PaletteOption`] rows | `Role::ListBox`, named by its title |
-//! | [`PaletteOption`] | `palette-option` | A padded painted command row with highlight chrome | `Role::ListBoxOption` (with selected, disabled, toggled, and shortcut state) |
+//! | [`PaletteOption`] | `palette-option` | A padded painted command row with highlight chrome | `Role::ListBoxOption` (with selected, disabled, toggled, and shortcut state, and described by the reason of a disabled option) |
 //! | [`ProgressIndicator`] | `progress-indicator` | A horizontal painted band sized by `SizeToken::ProgressHeight` | `Role::ProgressIndicator`, named (with numeric bounds when determinate) |
 //! | [`ScrollView`] | `scroll` | A scroll container over its first child | `Role::ScrollView`, named by its name |
 //! | [`Separator`] | `separator` | A painted band sized by `SizeToken::SeparatorThickness` | `Role::Splitter`, without a name |
@@ -179,7 +179,7 @@ pub use stack::Stack;
 pub use text_input::{CARET_BLINK_PERIOD_NS, TextEdit, TextInput, TextInputMetrics};
 
 use kosmo_types::{Fx, Point};
-use kosmo_ui::DrawContext;
+use kosmo_ui::{ColorToken, DrawContext, FontSize};
 
 /// The presentation state of the controls of this crate.
 ///
@@ -338,4 +338,24 @@ fn draw_text(cx: &mut DrawContext<'_, State>) {
     if let Ok(run) = text.paragraph.run(Point::default(), color) {
         cx.draw(run);
     }
+}
+
+/// The reason that a row for a command shows, of the `reason` that it holds:
+/// a row that is not disabled shows none.
+fn shown_reason(disabled: bool, reason: Option<&str>) -> Option<&str> {
+    reason.filter(|_| disabled)
+}
+
+/// The label of the reason that a row for a command shows. It has one colour,
+/// also in the highlighted row, because a disabled row is never filled with
+/// `ColorToken::Accent`.
+fn reason_label(disabled: bool, reason: Option<&str>) -> Option<Label> {
+    let reason = shown_reason(disabled, reason)?;
+    #[cfg(feature = "call-probes")]
+    kosmo_testkit::probe!("kosmo-controls::command_reason");
+    Some(
+        Label::new(reason)
+            .size(FontSize::Small)
+            .color(ColorToken::TextSecondary),
+    )
 }

@@ -306,7 +306,7 @@ fn sixteen_cell_font_tier_and_container_matrix_is_overflow_free() -> Checked {
     Ok(())
 }
 
-/// Renders all 18 externalized shell UI messages under pseudo-localization
+/// Renders all externalized shell UI messages under pseudo-localization
 /// (`qps-ploc`, >= 35% expanded with Latin-1 accented characters) inside a
 /// 640x360 viewport across every font tier and contrast mode, verifying zero
 /// root overflow and zero horizontal overflow on any control.

@@ -1,21 +1,26 @@
 //! What the values of the controls do in a round, beyond the scenes of the
 //! goldens: the spacing and padding of a stack, or none, place its children,
-//! and the font, font size and colour of a label lay its text out and draw it.
+//! the font, font size and colour of a label lay its text out and draw it, and
+//! the reason of a disabled command adds lines to its menu row and its palette
+//! option.
 
 mod support;
 
 use kosmo_controls::{
-    Button, FixedBox, Flex, Grid, GroupBox, Label, List, ListItem, ProgressIndicator, ScrollView,
-    Separator, Stack,
+    Button, FixedBox, Flex, Grid, GroupBox, Label, List, ListItem, Menu, MenuRow, PaletteList,
+    PaletteOption, ProgressIndicator, ScrollView, Separator, Stack,
 };
-use kosmo_render::{Color, Command};
+use kosmo_render::{Color, Command, Path, PathElement};
 use kosmo_text::FontSet;
 use kosmo_types::{Fx, Point, Size};
 use kosmo_ui::{
-    Appearance, Axis, ColorToken, ContrastMode, Font, FontSize, FontTier, SizeToken, Space, TOKENS,
-    Tokens, View,
+    Appearance, Axis, ColorToken, CommandState, ContrastMode, EVALUATE_SELECTION, Font, FontSize,
+    FontTier, Overflow, REDO, SizeToken, Space, TOKENS, Tokens, TreeBox, UNDO, View, WidgetId,
+    hit_test,
 };
-use support::{Checked, HEIGHT, Piece, Ran, WIDTH, font_set, node};
+use support::{
+    Checked, HEIGHT, Piece, Ran, WIDTH, failed, font_set, menu_row_view, node, palette_option_view,
+};
 
 /// The labels "1+2" and "= 3" in `stack`.
 fn two_labels(stack: Stack) -> View<Piece> {
@@ -382,6 +387,386 @@ fn progress_indicator_clamps_boundary_values_without_errors() -> Checked {
             kosmo_ui::Overflow::default()
         );
         let _ = support::draw(&output, 120, 20, &mut fonts)?;
+    }
+    Ok(())
+}
+
+/// A list of rows that show commands: a menu of menu rows, or the list of a
+/// palette with its options.
+struct CommandRows {
+    /// The kind of a row.
+    kind: &'static str,
+    /// The padding of a row, in 1/64 pixel: `Space::S` or `Space::Xs`.
+    padding: i32,
+    /// The view of one row for each state, the second of them highlighted.
+    view: fn(&[CommandState]) -> View<Piece>,
+}
+
+const COMMAND_ROWS: [CommandRows; 2] = [
+    CommandRows {
+        kind: "menu-row",
+        padding: 256,
+        view: menu_rows,
+    },
+    CommandRows {
+        kind: "palette-option",
+        padding: 128,
+        view: palette_options,
+    },
+];
+
+fn menu_rows(states: &[CommandState]) -> View<Piece> {
+    let mut menu = node(0, Piece::Menu(Menu::new("Edit")));
+    for (key, state) in (0..).zip(states) {
+        let row = MenuRow::from_command_state(state).highlighted(key == 1);
+        menu.push(menu_row_view(key, row));
+    }
+    menu
+}
+
+fn palette_options(states: &[CommandState]) -> View<Piece> {
+    let mut list = node(0, Piece::PaletteList(PaletteList::new("Commands")));
+    for (key, state) in (0..).zip(states) {
+        let option = PaletteOption::from_command_state(state).highlighted(key == 1);
+        list.push(palette_option_view(key, option));
+    }
+    list
+}
+
+/// A font tier with what it makes of the lines of a row, in 1/64 pixel. A line
+/// is 1.2 times as high as its font size, and the height of several lines is
+/// rounded once.
+struct Tier {
+    tier: FontTier,
+    /// The value of `FontSize::Small`.
+    small: i32,
+    /// The height of a line at `FontSize::Body`.
+    body_line: i32,
+    /// The height of a line at `FontSize::Small`.
+    small_line: i32,
+    /// The height of three lines at `FontSize::Small`.
+    three_small_lines: i32,
+    /// The width of a surface, in pixels, whose rows are about 8 times as
+    /// wide inside as `FontSize::Small`.
+    narrow: u32,
+}
+
+const TIERS: [Tier; 4] = [
+    Tier {
+        tier: FontTier::Standard,
+        small: 768,
+        body_line: 1_229,
+        small_line: 922,
+        three_small_lines: 2_765,
+        narrow: 106,
+    },
+    Tier {
+        tier: FontTier::Large,
+        small: 960,
+        body_line: 1_536,
+        small_line: 1_152,
+        three_small_lines: 3_456,
+        narrow: 130,
+    },
+    Tier {
+        tier: FontTier::ExtraLarge,
+        small: 1_152,
+        body_line: 1_843,
+        small_line: 1_382,
+        three_small_lines: 4_147,
+        narrow: 154,
+    },
+    Tier {
+        tier: FontTier::Double,
+        small: 1_536,
+        body_line: 2_458,
+        small_line: 1_843,
+        three_small_lines: 5_530,
+        narrow: 202,
+    },
+];
+
+/// An enabled command, one that is disabled because of `reason`, and one that
+/// is disabled without a reason.
+fn commands(reason: &str) -> [CommandState; 3] {
+    [
+        CommandState::new(EVALUATE_SELECTION, "Evaluate"),
+        CommandState::new(UNDO, "Undo")
+            .shortcut(Some("Ctrl+Z".to_string()))
+            .disabled_because(reason),
+        CommandState::new(REDO, "Redo").enabled(false),
+    ]
+}
+
+/// The rows of `states`, laid out with `tokens` on a surface of `width` × 400
+/// pixels, and the commands of the frame that draws them.
+fn lay_rows(
+    rows: &CommandRows,
+    states: &[CommandState],
+    width: u32,
+    tokens: Tokens,
+    fonts: &mut FontSet,
+) -> Checked<(Ran, Vec<Command>)> {
+    let view = (rows.view)(states);
+    let (ran, output) = Ran::first_with_tokens(view, width, 400, tokens, Vec::new(), fonts)?;
+    let errors = &output.paint_errors;
+    assert!(errors.is_empty(), "{errors:?}");
+    let [(_, frame, _)] = output.frames.as_slice() else {
+        return Err(format!("not one frame: {:?}", output.record.lines()));
+    };
+    let drawn = frame.commands().to_vec();
+    Ok((ran, drawn))
+}
+
+/// The box of the control at `path` in the latest layout of `ran`.
+fn box_of<'a>(ran: &'a Ran, path: &[usize]) -> Checked<&'a TreeBox> {
+    let id = ran.control(path)?;
+    let mut boxes = ran.laid()?.boxes().iter();
+    boxes
+        .find(|laid| laid.widget == id)
+        .ok_or_else(|| format!("no box of the control at {path:?}"))
+}
+
+/// The left, top, right and bottom edges on the surface of the box of the
+/// control at `path`, none of whose ancestors scrolls, in 1/64 pixel.
+fn edges(ran: &Ran, path: &[usize]) -> Checked<[i32; 4]> {
+    let (mut x, mut y) = (0, 0);
+    for depth in 0..=path.len() {
+        let position = box_of(ran, &path[..depth])?.position;
+        x += position.x.units();
+        y += position.y.units();
+    }
+    let size = box_of(ran, path)?.size;
+    Ok([x, y, x + size.width().units(), y + size.height().units()])
+}
+
+/// The left, top, right and bottom ends of the points of `path`, in 1/64
+/// pixel.
+fn ends(path: &Path) -> [i32; 4] {
+    let (mut left, mut top) = (i32::MAX, i32::MAX);
+    let (mut right, mut bottom) = (i32::MIN, i32::MIN);
+    for element in path.elements() {
+        let points = match *element {
+            PathElement::MoveTo(to) | PathElement::LineTo(to) => vec![to],
+            PathElement::QuadTo(control, to) => vec![control, to],
+            PathElement::CubicTo(first, second, to) => vec![first, second, to],
+            PathElement::Close => Vec::new(),
+        };
+        for point in points {
+            left = left.min(point.x.units());
+            top = top.min(point.y.units());
+            right = right.max(point.x.units());
+            bottom = bottom.max(point.y.units());
+        }
+    }
+    [left, top, right, bottom]
+}
+
+/// The path from the root to the control that a hit at `x` and `y`, in 1/64
+/// pixel, reaches in the latest layout of `ran`.
+fn hit(ran: &Ran, x: i32, y: i32) -> Checked<Vec<WidgetId>> {
+    let laid = ran.laid()?.result().map_err(failed)?;
+    let point = Point::new(Fx::from_units(x), Fx::from_units(y));
+    let path = hit_test(&laid, point).map_err(failed)?;
+    path.ok_or_else(|| format!("no control is hit at {point:?}"))
+}
+
+#[test]
+fn a_row_has_the_label_of_its_reason_only_while_it_is_disabled() {
+    let reason = Some("Nothing to undo".to_string());
+    let label = Label::new("Nothing to undo")
+        .size(FontSize::Small)
+        .color(ColorToken::TextSecondary);
+
+    let row = MenuRow::new("Undo").reason(reason.clone());
+    assert_eq!(row.reason_label(), None);
+    let row = row.disabled(true);
+    assert_eq!(row.reason_label(), Some(label.clone()));
+    assert_eq!(row.reason(None).reason_label(), None);
+    let trigger = MenuRow::submenu_trigger("Operation", false);
+    assert_eq!(trigger.reason_label(), None);
+
+    let option = PaletteOption::new("Undo").reason(reason);
+    assert_eq!(option.reason_label(), None);
+    let option = option.disabled(true);
+    assert_eq!(option.reason_label(), Some(label));
+    assert_eq!(option.reason(None).reason_label(), None);
+}
+
+#[test]
+fn a_reason_is_a_line_of_small_secondary_text_under_the_name_of_its_command() -> Checked {
+    let mut fonts = font_set()?;
+    let secondary_text = [
+        (ContrastMode::Standard, Color::opaque(0x59, 0x59, 0x59)),
+        (ContrastMode::HighContrast, Color::opaque(0xE0, 0xE0, 0xE0)),
+    ];
+    for rows in &COMMAND_ROWS {
+        for at in &TIERS {
+            for (contrast, secondary) in secondary_text {
+                let case = format!("{} {:?} {contrast:?}", rows.kind, at.tier);
+                let tokens = Tokens::for_appearance(Appearance::new(contrast, at.tier));
+                let states = commands("Nothing to undo");
+                let (ran, drawn) = lay_rows(rows, &states, 320, tokens, &mut fonts)?;
+
+                // The row with the reason is higher by its line, the rows
+                // around it are not, and `Space::Xs` stays between them.
+                let one_line = 2 * rows.padding + at.body_line;
+                let [_, first_top, _, first_bottom] = edges(&ran, &[0])?;
+                let [left, top, _, bottom] = edges(&ran, &[1])?;
+                let [_, last_top, _, last_bottom] = edges(&ran, &[2])?;
+                assert_eq!(first_bottom - first_top, one_line, "{case}");
+                assert_eq!(bottom - top, one_line + at.small_line, "{case}");
+                assert_eq!(last_bottom - last_top, one_line, "{case}");
+                assert_eq!(top - first_bottom, 128, "{case}");
+                assert_eq!(last_top - bottom, 128, "{case}");
+
+                let [title_left, title_top, _, title_bottom] = edges(&ran, &[1, 0, 0, 0])?;
+                assert_eq!(title_left, left + rows.padding, "{case}");
+                assert_eq!(title_top, top + rows.padding, "{case}");
+                let [reason_left, reason_top, _, reason_bottom] = edges(&ran, &[1, 0, 1])?;
+                assert_eq!(reason_left, title_left, "{case}");
+                assert_eq!(reason_top, title_bottom, "{case}");
+                assert_eq!(reason_bottom, bottom - rows.padding, "{case}");
+
+                let line = box_of(&ran, &[1, 0, 1])?;
+                let text = line.text.as_ref().ok_or("the reason has no text")?;
+                assert_eq!(text.paragraph.style().size().units(), at.small, "{case}");
+                assert_eq!(text.color, ColorToken::TextSecondary, "{case}");
+
+                let runs: Vec<(Fx, Color)> = drawn
+                    .iter()
+                    .filter_map(|command| match command {
+                        Command::Glyphs { size, color, .. } => Some((*size, *color)),
+                        _ => None,
+                    })
+                    .collect();
+                let body = tokens.font_size(FontSize::Body);
+                let small = Fx::from_units(at.small);
+                let disabled = tokens.color(ColorToken::TextDisabled);
+                let expected = [
+                    (body, tokens.color(ColorToken::Text)),
+                    (body, disabled),
+                    (small, disabled),
+                    (small, secondary),
+                    (body, disabled),
+                ];
+                assert!(runs.ends_with(&expected), "{case}: {runs:?}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn the_highlight_and_the_hits_of_a_row_take_in_the_line_of_its_reason() -> Checked {
+    let mut fonts = font_set()?;
+    for rows in &COMMAND_ROWS {
+        for at in &TIERS {
+            let case = format!("{} {:?}", rows.kind, at.tier);
+            let tokens = Tokens::for_appearance(Appearance::new(ContrastMode::Standard, at.tier));
+            let states = commands("Nothing to undo");
+            let (ran, drawn) = lay_rows(rows, &states, 320, tokens, &mut fonts)?;
+            let [left, _, right, _] = edges(&ran, &[1])?;
+
+            // A disabled row has a ring for its highlight, a stroke of 1 pixel
+            // whose middle lies half a pixel inside the row, in the
+            // coordinates of the row. The rows after it have none.
+            let ring = drawn
+                .iter()
+                .rev()
+                .find_map(|command| match command {
+                    Command::StrokePath { path, .. } => Some(ends(path)),
+                    _ => None,
+                })
+                .ok_or("the highlighted row has no ring")?;
+            let height = 2 * rows.padding + at.body_line + at.small_line;
+            assert_eq!(ring, [32, 32, right - left - 32, height - 32], "{case}");
+
+            let (root, row) = (ran.control(&[])?, ran.control(&[1])?);
+            let lines: [&[usize]; 3] = [&[1, 0, 0, 0], &[1, 0, 0, 1], &[1, 0, 1]];
+            for line in lines {
+                let [left, top, right, bottom] = edges(&ran, line)?;
+                let path = hit(&ran, (left + right) / 2, (top + bottom) / 2)?;
+                assert_eq!(path[..2], [root, row], "{case} {line:?}");
+                let label = ran.control(line)?;
+                assert_eq!(path.last(), Some(&label), "{case} {line:?}");
+            }
+            // The line of the reason belongs to the row past its text too.
+            let [_, top, text_end, bottom] = edges(&ran, &[1, 0, 1])?;
+            let line_end = right - rows.padding - 1;
+            assert!(text_end < line_end, "{case}");
+            let path = hit(&ran, line_end, (top + bottom) / 2)?;
+            assert_eq!(path, [root, row], "{case}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_command_without_a_reason_to_show_keeps_a_row_of_one_line() -> Checked {
+    let mut fonts = font_set()?;
+    let undo = CommandState::new(UNDO, "Undo").shortcut(Some("Ctrl+Z".to_string()));
+    let states = [
+        undo.clone(),
+        undo.clone().enabled(false),
+        // An enabled command keeps its reason and does not show it.
+        undo.disabled_because("Nothing to undo").enabled(true),
+    ];
+    for rows in &COMMAND_ROWS {
+        for at in &TIERS {
+            let case = format!("{} {:?}", rows.kind, at.tier);
+            let tokens = Tokens::for_appearance(Appearance::new(ContrastMode::Standard, at.tier));
+            let (ran, _) = lay_rows(rows, &states, 320, tokens, &mut fonts)?;
+            let boxes = ran.laid()?.boxes().iter().skip(1);
+            let kinds: Vec<&str> = boxes.map(|laid| laid.kind.name()).collect();
+            let one_row = [rows.kind, "flex", "label", "label"];
+            assert_eq!(kinds, one_row.repeat(3), "{case}");
+            for row in 0..3 {
+                let [_, top, _, bottom] = edges(&ran, &[row])?;
+                assert_eq!(bottom - top, 2 * rows.padding + at.body_line, "{case}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_reason_wider_than_its_row_wraps_and_loses_no_text() -> Checked {
+    const REASON: &str = "The line is incomplete or invalid";
+    let mut fonts = font_set()?;
+    for rows in &COMMAND_ROWS {
+        for at in &TIERS {
+            let case = format!("{} {:?}", rows.kind, at.tier);
+            let tokens = Tokens::for_appearance(Appearance::new(ContrastMode::Standard, at.tier));
+            let states = commands(REASON);
+            let (ran, _) = lay_rows(rows, &states, at.narrow, tokens, &mut fonts)?;
+            for laid in ran.laid()?.boxes() {
+                assert_eq!(laid.overflow, Overflow::default(), "{case}: {laid:?}");
+            }
+
+            let reason = box_of(&ran, &[1, 0, 1])?;
+            let text = reason.text.as_ref().ok_or("the reason has no text")?;
+            let lines: Vec<&str> = text
+                .paragraph
+                .lines()
+                .iter()
+                .map(|line| &REASON[line.text()])
+                .collect();
+            let expected = ["The line is ", "incomplete or ", "invalid"];
+            assert_eq!(lines, expected, "{case}");
+
+            // The row takes in the three lines, and the next row lies below
+            // them with `Space::Xs` between the two.
+            let [_, top, right, bottom] = edges(&ran, &[1])?;
+            let [_, reason_top, reason_right, reason_bottom] = edges(&ran, &[1, 0, 1])?;
+            let height = reason_bottom - reason_top;
+            assert_eq!(height, at.three_small_lines, "{case}");
+            assert_eq!(reason_top, top + rows.padding + at.body_line, "{case}");
+            assert_eq!(reason_bottom, bottom - rows.padding, "{case}");
+            assert!(reason_right <= right - rows.padding, "{case}");
+            let [_, last_top, _, _] = edges(&ran, &[2])?;
+            assert_eq!(last_top, bottom + 128, "{case}");
+        }
     }
     Ok(())
 }

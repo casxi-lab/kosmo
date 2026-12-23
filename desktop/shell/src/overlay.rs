@@ -368,6 +368,12 @@ fn overlay_menu_row(key: u64, row: MenuRow) -> View<OverlayPart> {
         None => View::new(Key::new(0), OverlayPart::Flex(Flex::row().weights([1])))
             .child(View::new(Key::new(0), OverlayPart::Label(title))),
     };
+    let inner = match row.reason_label() {
+        Some(reason) => View::new(Key::new(0), OverlayPart::Flex(Flex::column()))
+            .child(inner)
+            .child(View::new(Key::new(1), OverlayPart::Label(reason))),
+        None => inner,
+    };
     View::new(Key::new(key), OverlayPart::MenuRow(row)).child(inner)
 }
 
@@ -405,38 +411,70 @@ fn box_surface_px_rect(tree: &LayoutTree, idx: usize) -> Option<(i32, i32, i32, 
     Some((x0, y0, x1, y1))
 }
 
-fn scroll_offset_to_reveal_box(tree: &LayoutTree, idx: usize) -> Fx {
-    let boxes = tree.boxes();
-    let Some(target) = boxes.get(idx) else {
-        return Fx::ZERO;
-    };
-    let mut rel_y = target.position.y.units();
-    let mut cur = idx;
-    let mut viewport_h = None;
-    while let Some(parent_idx) = boxes[cur].parent {
-        let Some(p) = boxes.get(parent_idx) else {
-            break;
-        };
-        if p.kind.name() == "scroll" {
-            viewport_h = Some(p.size.height().units());
-            break;
+/// A box in the content of the scroll container that holds it, along `y` and
+/// in layout units.
+struct ScrollExtent {
+    top: i32,
+    bottom: i32,
+    /// The container's offset.
+    offset: i32,
+    /// The container's height.
+    viewport: i32,
+}
+
+impl ScrollExtent {
+    /// The box at `idx`, or `None` when no scroll container holds it.
+    fn of_box(tree: &LayoutTree, idx: usize) -> Option<ScrollExtent> {
+        let boxes = tree.boxes();
+        let target = boxes.get(idx)?;
+        let mut top = target.position.y.units();
+        let mut ancestor = target.parent;
+        while let Some(parent) = ancestor.and_then(|parent_idx| boxes.get(parent_idx)) {
+            if parent.kind.name() == "scroll" {
+                return Some(ScrollExtent {
+                    top,
+                    bottom: top.saturating_add(target.size.height().units()),
+                    offset: parent.scroll.y.units(),
+                    viewport: parent.size.height().units(),
+                });
+            }
+            top = top.saturating_add(parent.position.y.units());
+            ancestor = parent.parent;
         }
-        rel_y = rel_y.saturating_add(p.position.y.units());
-        cur = parent_idx;
+        None
     }
-    let Some(vp_h) = viewport_h else {
-        return Fx::ZERO;
-    };
-    let target_top = rel_y;
-    let target_bot = rel_y.saturating_add(target.size.height().units());
-    if target_bot <= vp_h {
-        return Fx::ZERO;
+
+    /// The offset, in whole pixels, that shows the box down to its bottom, or
+    /// from its top when it is taller than the container.
+    fn offset_to_bottom(&self) -> Option<Fx> {
+        let unit = fx_unit();
+        let need_px = self
+            .bottom
+            .saturating_sub(self.viewport)
+            .saturating_add(unit - 1)
+            .div_euclid(unit);
+        Fx::from_pixels(need_px.min(self.top.div_euclid(unit)).max(0))
     }
-    let unit = fx_unit();
-    let need_units = target_bot.saturating_sub(vp_h).min(target_top).max(0);
-    let need_px = need_units.saturating_add(unit - 1).div_euclid(unit);
-    let max_px = target_top.max(0).div_euclid(unit);
-    Fx::from_pixels(need_px.min(max_px)).unwrap_or(Fx::ZERO)
+}
+
+fn scroll_offset_to_reveal_box(tree: &LayoutTree, idx: usize) -> Fx {
+    ScrollExtent::of_box(tree, idx)
+        .filter(|extent| extent.bottom > extent.viewport)
+        .and_then(|extent| extent.offset_to_bottom())
+        .unwrap_or(Fx::ZERO)
+}
+
+/// The offset that brings the box at `idx` into view with the smallest move
+/// from the one that `tree` has, or `None` when the whole box is in view.
+fn scroll_offset_to_uncover_box(tree: &LayoutTree, idx: usize) -> Option<Fx> {
+    let extent = ScrollExtent::of_box(tree, idx)?;
+    if extent.top < extent.offset {
+        Fx::from_pixels(extent.top.div_euclid(fx_unit()).max(0))
+    } else if extent.bottom > extent.offset.saturating_add(extent.viewport) {
+        extent.offset_to_bottom()
+    } else {
+        None
+    }
 }
 
 fn nth_descendant_of_kind(
@@ -1505,9 +1543,21 @@ struct ShellPaletteApp {
     appearance: Appearance,
     locale: Locale,
     viewport_height: u32,
+    /// The offset measured by [`reveal_highlighted_option`], which replaces
+    /// the estimate until the highlight or the appearance changes.
+    measured_scroll: Option<Fx>,
     activate_requested: bool,
     dismissed: bool,
     changed: bool,
+}
+
+impl ShellPaletteApp {
+    fn set_appearance(&mut self, appearance: Appearance) {
+        if self.appearance != appearance {
+            self.appearance = appearance;
+            self.measured_scroll = None;
+        }
+    }
 }
 
 impl App for ShellPaletteApp {
@@ -1521,11 +1571,13 @@ impl App for ShellPaletteApp {
             Message::Own(PaletteMsg::Edit(edit)) => {
                 if edit.apply(&mut self.query, time) {
                     self.open.set_query(self.query.text());
+                    self.measured_scroll = None;
                     self.changed = true;
                 }
             }
             Message::Own(PaletteMsg::Nav(cmd)) => match self.open.handle_nav(cmd) {
                 PaletteNavOutcome::Moved => {
+                    self.measured_scroll = None;
                     self.changed = true;
                 }
                 PaletteNavOutcome::Activate(_) => {
@@ -1582,6 +1634,12 @@ impl App for ShellPaletteApp {
                     None => View::new(Key::new(0), PalettePart::Flex(Flex::row().weights([1])))
                         .child(View::new(Key::new(0), PalettePart::Label(title))),
                 };
+                let inner = match opt.reason_label() {
+                    Some(reason) => View::new(Key::new(0), PalettePart::Flex(Flex::column()))
+                        .child(inner)
+                        .child(View::new(Key::new(1), PalettePart::Label(reason))),
+                    None => inner,
+                };
                 list.push(View::new(Key::new(idx as u64), PalettePart::Option(opt)).child(inner));
             }
         }
@@ -1591,8 +1649,9 @@ impl App for ShellPaletteApp {
         )
         .child(View::new(Key::new(0), PalettePart::Query(query_input)).focused())
         .child(list);
-        let scroll_y =
-            shell_palette_scroll_offset(&self.open, self.appearance, self.viewport_height);
+        let scroll_y = self.measured_scroll.unwrap_or_else(|| {
+            shell_palette_scroll_offset(&self.open, self.appearance, self.viewport_height)
+        });
         View::new(
             Key::new(0),
             PalettePart::Scroll(
@@ -1617,6 +1676,8 @@ impl App for ShellPaletteApp {
     }
 }
 
+/// The offset that shows the highlighted option, estimated before there is a
+/// layout to measure: each label counts as one line.
 fn shell_palette_scroll_offset(open: &OpenPalette, appearance: Appearance, viewport_h: u32) -> Fx {
     let Some(sel) = open.selected_index() else {
         return Fx::ZERO;
@@ -1636,12 +1697,51 @@ fn shell_palette_scroll_offset(open: &OpenPalette, appearance: Appearance, viewp
         .saturating_add(gap_xs);
     let row_stride = body_h.saturating_add(gap_xs.saturating_mul(3)).max(24);
     let sel_i32 = i32::try_from(sel).unwrap_or(0);
+    let reasons = open
+        .matches()
+        .iter()
+        .take(sel.saturating_add(1))
+        .filter(|matched| {
+            PaletteOption::from_command_state(&matched.state)
+                .reason_label()
+                .is_some()
+        })
+        .count();
+    let reasons_i32 = i32::try_from(reasons).unwrap_or(0);
     let row_bottom = header_px
         .saturating_add(sel_i32.saturating_add(1).saturating_mul(row_stride))
+        .saturating_add(reasons_i32.saturating_mul(small_h))
         .saturating_add(pad_s);
     let vp_i32 = i32::try_from(viewport_h).unwrap_or(i32::MAX);
     let offset_px = row_bottom.saturating_sub(vp_i32).max(0);
     Fx::from_pixels(offset_px).unwrap_or(Fx::ZERO)
+}
+
+/// Replaces the estimated offset by a measured one, for the next round, when
+/// the latest layout cuts the highlighted option off, as it does below labels
+/// that wrap. Returns whether it did.
+///
+/// It is for the round that follows a change of the highlight and no other, so
+/// that an offset the user scrolls to afterwards stays.
+fn reveal_highlighted_option(
+    runtime: &mut Runtime<ShellPaletteApp>,
+    app: &mut ShellPaletteApp,
+    surface_id: SurfaceId,
+) -> bool {
+    let measured = app.open.selected_index().and_then(|selected| {
+        let tree = runtime.layout(surface_id)?;
+        let idx = nth_descendant_of_kind(tree, "palette-list", "palette-option", selected)?;
+        scroll_offset_to_uncover_box(tree, idx)
+    });
+    if measured.is_none() {
+        return false;
+    }
+    app.measured_scroll = measured;
+    runtime.mark_view_dirty();
+    // The next round's accessibility update takes the place of this round's,
+    // so it has to hold the whole tree.
+    runtime.push_failed(surface_id);
+    true
 }
 
 pub(crate) struct ActiveShellPalette {
@@ -1686,6 +1786,7 @@ impl ActiveShellPalette {
             appearance,
             locale,
             viewport_height: height,
+            measured_scroll: None,
             activate_requested: false,
             dismissed: false,
             changed: false,
@@ -1698,10 +1799,18 @@ impl ActiveShellPalette {
             surface: surface_id,
             stamp: initial_stamp,
         });
-        let out = runtime.round(&mut app, init).finish_with(
+        let mut out = runtime.round(&mut app, init).finish_with(
             &app,
             LayoutInput::new(renderer.fonts_mut(), 0, tokens).surface(surface_id, px),
         );
+        if reveal_highlighted_option(&mut runtime, &mut app, surface_id) {
+            out = runtime
+                .round(&mut app, Input::new(MonoTime::ZERO))
+                .finish_with(
+                    &app,
+                    LayoutInput::new(renderer.fonts_mut(), 0, tokens).surface(surface_id, px),
+                );
+        }
         let last_layout_overflow = runtime
             .layout(surface_id)
             .is_none_or(|tree| layout_has_overflow(tree, width, height));
@@ -1796,7 +1905,7 @@ impl ActiveShellPalette {
         if holds {
             self.stamp = stamp;
         }
-        self.app.appearance = appearance;
+        self.app.set_appearance(appearance);
         let (width, height) = self.overlay.size();
         let px = PixelSize::new(width, height).ok_or(ShellError::InvalidDimensions)?;
         let tokens = Tokens::for_appearance(appearance);
@@ -1859,7 +1968,7 @@ impl ActiveShellPalette {
     ) -> Result<ShellPaletteStep, ShellError> {
         let (width, height) = self.overlay.size();
         let px = PixelSize::new(width, height).ok_or(ShellError::InvalidDimensions)?;
-        self.app.appearance = appearance;
+        self.app.set_appearance(appearance);
         self.app.activate_requested = false;
         self.app.dismissed = false;
         self.app.changed = false;
@@ -1907,6 +2016,7 @@ impl ActiveShellPalette {
         }
 
         if self.app.changed {
+            reveal_highlighted_option(&mut self.runtime, &mut self.app, self.surface_id);
             self.runtime.mark_view_dirty();
             let redraw = self
                 .runtime
@@ -1949,5 +2059,458 @@ impl ActiveShellPalette {
         retired_buffers: &mut Vec<ObjectId>,
     ) {
         self.overlay.destroy(session, retired_buffers);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kosmo_client::{ChannelServerEnd, ChannelTransport};
+    use kosmo_sdk::kosmo_types::{HidUsage, KeyAction, KeyMeaning, ModSet, NamedKey};
+    use kosmo_sdk::kosmo_ui::{CommandState, FontTier, MENU_OPEN_SUBMENU, MenuModel, UNDO};
+
+    use super::*;
+
+    /// Each font size with the height of a menu row and of a palette option
+    /// whose title and reason take one line each, in pixels rounded up: the
+    /// padding of 4 or 2 above and below, 1.2 times 16 and 1.2 times 12, both
+    /// scaled.
+    const ROW_HEIGHTS: [(FontTier, i32, i32); 4] = [
+        (FontTier::Standard, 42, 38),
+        (FontTier::Large, 50, 46),
+        (FontTier::ExtraLarge, 59, 55),
+        (FontTier::Double, 76, 72),
+    ];
+
+    /// Eight commands in the order of their identifiers. The first, the sixth
+    /// and the last are disabled with a reason; the second is enabled again
+    /// after it was given one, and the third is disabled without one.
+    fn commands(locale: Locale) -> Vec<CommandState> {
+        let catalog = Catalog::builtin(locale).expect("built-in catalog");
+        let blocked = |name, label: &str, reason| {
+            let reason = catalog.format(reason, &[]).expect("reason text");
+            CommandState::new(CommandId::new("test", name, false), label).disabled_because(reason)
+        };
+        vec![
+            blocked("1", "First", MessageId::ReasonNoJob),
+            blocked("2", "Second", MessageId::ReasonLineEmpty).enabled(true),
+            CommandState::new(CommandId::new("test", "3", false), "Third").enabled(false),
+            blocked("4", "Fourth", MessageId::ReasonLineEmpty),
+            blocked("5", "Fifth", MessageId::ReasonNothingToRedo),
+            blocked("6", "Sixth", MessageId::ReasonLineIncomplete),
+            blocked("7", "Seventh", MessageId::ReasonNothingToUndo),
+            blocked("8", "Eighth", MessageId::ReasonLineIncomplete),
+        ]
+    }
+
+    /// The commands of [`commands`], all disabled with the longest reason.
+    fn long_reasons(locale: Locale) -> Vec<CommandState> {
+        let reason = Catalog::builtin(locale)
+            .and_then(|catalog| catalog.format(MessageId::ReasonLineIncomplete, &[]))
+            .expect("reason text");
+        commands(locale)
+            .into_iter()
+            .map(|state| state.disabled_because(reason.as_str()))
+            .collect()
+    }
+
+    /// A shell session with a display server that accepts every request.
+    struct Stage {
+        session: ClientSession<ChannelTransport>,
+        manager: ObjectId,
+        renderer: ShellRenderer,
+        now: u64,
+        _server: ChannelServerEnd,
+    }
+
+    impl Stage {
+        fn new() -> Stage {
+            let (transport, server, _) =
+                crate::tests::mock_shell_transport_with_version(640, 480, 2);
+            let mut session = ClientSession::connect(transport, 2, None).expect("connect");
+            let manager = session.bind_shell_manager(2, None).expect("shell manager");
+            Stage {
+                session,
+                manager,
+                renderer: ShellRenderer::new().expect("renderer"),
+                now: 0,
+                _server: server,
+            }
+        }
+
+        fn overlay(&mut self, size: (u32, u32)) -> OverlaySurface {
+            OverlaySurface::open(&mut self.session, self.manager, (0, 0), size, None)
+                .expect("overlay")
+                .0
+        }
+
+        fn open_menu(
+            &mut self,
+            items: Vec<MenuItem>,
+            size: (u32, u32),
+            appearance: Appearance,
+        ) -> ActiveShellMenu {
+            let overlay = self.overlay(size);
+            ActiveShellMenu::from_overlay(
+                overlay,
+                &mut self.session,
+                &mut self.renderer,
+                MenuModel::new("Test menu", items).expect("menu model"),
+                KeyMapProfile::Host,
+                appearance,
+                None,
+                Epoch::new(1),
+                1,
+                false,
+            )
+            .expect("menu")
+        }
+
+        /// Moves the highlight down `rows` times and draws the menu.
+        fn step_menu(&mut self, menu: &mut ActiveShellMenu, rows: usize, appearance: Appearance) {
+            for _ in 0..rows {
+                assert_eq!(menu.handle_nav(MENU_NEXT), MenuNavOutcome::Moved);
+            }
+            menu.render_and_commit(&mut self.session, &mut self.renderer, appearance)
+                .expect("draw menu");
+        }
+
+        fn open_palette(
+            &mut self,
+            commands: Vec<CommandState>,
+            size: (u32, u32),
+            appearance: Appearance,
+        ) -> ActiveShellPalette {
+            let overlay = self.overlay(size);
+            ActiveShellPalette::from_overlay(
+                overlay,
+                &mut self.session,
+                &mut self.renderer,
+                CommandPaletteModel::new("Test palette", commands),
+                KeyMapProfile::Host,
+                appearance,
+                Locale::En,
+                None,
+                Stamp::new(Epoch::new(1), FocusGen::new(1)),
+                false,
+            )
+            .expect("palette")
+        }
+
+        fn press(&mut self, palette: &mut ActiveShellPalette, key: NamedKey) -> ShellPaletteStep {
+            self.now += 1_000_000;
+            let event = KeyEvent {
+                usage: HidUsage::new(0x07, 0x51),
+                meaning: KeyMeaning::Named(key),
+                mods: ModSet::EMPTY,
+                action: KeyAction::Press,
+                time: MonoTime::from_nanos(self.now),
+                synthetic: false,
+            };
+            let appearance = palette.app.appearance;
+            palette
+                .dispatch_key(
+                    &mut self.session,
+                    &mut self.renderer,
+                    appearance,
+                    Epoch::new(1),
+                    1,
+                    event,
+                )
+                .expect("key")
+        }
+    }
+
+    /// The first and the last row of pixels of the highlighted option, the
+    /// last one excluded.
+    fn highlighted_option(palette: &ActiveShellPalette) -> (i32, i32) {
+        let tree = palette
+            .runtime
+            .layout(palette.surface_id)
+            .expect("palette layout");
+        let idx = tree
+            .boxes()
+            .iter()
+            .position(|laid| {
+                matches!(
+                    palette.runtime.tree().control(laid.widget),
+                    Some(PalettePart::Option(option)) if option.is_highlighted()
+                )
+            })
+            .expect("highlighted option");
+        let (_, top, _, bottom) = box_surface_px_rect(tree, idx).expect("option rectangle");
+        (top, bottom)
+    }
+
+    /// The controls of `view` as text: a label as its text, any other control
+    /// as its kind, with its children in parentheses.
+    fn outline<C>(view: &View<C>, name: &impl Fn(&C) -> String) -> String {
+        let own = name(view.control());
+        if view.children().is_empty() {
+            return own;
+        }
+        let children: Vec<String> = view
+            .children()
+            .iter()
+            .map(|child| outline(child, name))
+            .collect();
+        format!("{own}({})", children.join(", "))
+    }
+
+    /// One command in each of the four states a row can be in, with a
+    /// shortcut, and the outline of what stands inside its row.
+    fn rows_and_outlines() -> Vec<(CommandState, &'static str)> {
+        let undo = || CommandState::new(UNDO, "Undo").shortcut(Some("Z".to_owned()));
+        vec![
+            (undo(), r#"flex("Undo", "Z")"#),
+            (undo().enabled(false), r#"flex("Undo", "Z")"#),
+            (
+                undo().disabled_because("Nothing to undo"),
+                r#"flex(flex("Undo", "Z"), "Nothing to undo")"#,
+            ),
+            (
+                undo().disabled_because("Nothing to undo").enabled(true),
+                r#"flex("Undo", "Z")"#,
+            ),
+        ]
+    }
+
+    #[test]
+    fn menu_row_puts_the_reason_of_a_disabled_command_under_an_otherwise_unchanged_row() {
+        let name = |part: &OverlayPart| match part {
+            OverlayPart::Label(label) => format!("{:?}", label.text()),
+            other => Control::<ShellMenuApp>::kind(other).name().to_owned(),
+        };
+        for (state, inside) in rows_and_outlines() {
+            let row = overlay_menu_row(0, MenuRow::from_command_state(&state));
+            assert_eq!(outline(&row, &name), format!("menu-row({inside})"));
+        }
+        let trigger = overlay_menu_row(0, MenuRow::submenu_trigger("More", false));
+        assert_eq!(outline(&trigger, &name), r#"menu-row(flex("More", ">"))"#);
+    }
+
+    #[test]
+    fn palette_puts_the_reason_of_a_disabled_command_under_an_otherwise_unchanged_option() {
+        let name = |part: &PalettePart| match part {
+            PalettePart::Label(label) => format!("{:?}", label.text()),
+            other => Control::<ShellPaletteApp>::kind(other).name().to_owned(),
+        };
+        let mut stage = Stage::new();
+        for (state, inside) in rows_and_outlines() {
+            let mut palette =
+                stage.open_palette(vec![state.clone()], (480, 160), Appearance::STANDARD);
+            assert_eq!(
+                outline(&palette.app.view(), &name),
+                format!(
+                    "scroll(command-palette(text-input, palette-list(palette-option({inside}))))"
+                )
+            );
+            let step = stage.press(&mut palette, NamedKey::EXECUTE);
+            if state.enabled {
+                assert!(matches!(step, ShellPaletteStep::Executed { .. }));
+            } else {
+                assert_eq!(
+                    step,
+                    ShellPaletteStep::Rejected(MenuExecError::Disabled(state.id))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn menu_shows_the_whole_highlighted_row_with_its_reason_at_every_font_size() {
+        let mut stage = Stage::new();
+        for locale in [Locale::En, Locale::De] {
+            for (tier, height, _) in ROW_HEIGHTS {
+                let appearance = Appearance::STANDARD.font_tier(tier);
+                let actions = commands(locale).into_iter().map(MenuItem::action);
+                let mut items: Vec<MenuItem> = actions.collect();
+                items.insert(3, MenuItem::Separator);
+                let mut menu = stage.open_menu(items, (480, 160), appearance);
+                for (rows, label) in [(0, "First"), (5, "Sixth"), (2, "Eighth")] {
+                    stage.step_menu(&mut menu, rows, appearance);
+                    let selected = menu.open_menu().selected_state().expect("command");
+                    assert_eq!(selected.label, label);
+                    let (top, bottom) = menu.last_selected_y_range().expect("row");
+                    assert!(
+                        top >= 0 && bottom <= 160,
+                        "{label} in {locale:?} at {tier:?} covers {top}..{bottom} of 0..160"
+                    );
+                    assert!(
+                        (height..=height + 1).contains(&(bottom - top)),
+                        "{label} in {locale:?} at {tier:?} covers {top}..{bottom}, not {height}"
+                    );
+                    assert!(!menu.last_layout_overflow());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn submenu_shows_the_whole_highlighted_row_where_its_reason_wraps() {
+        let mut stage = Stage::new();
+        // The pane of the submenu leaves 160 pixels for the text of a row, so
+        // the reason takes two lines at the first size and three at the other.
+        for (tier, height) in [(FontTier::Standard, 56), (FontTier::Double, 133)] {
+            let appearance = Appearance::STANDARD.font_tier(tier);
+            let children = long_reasons(Locale::De)
+                .into_iter()
+                .map(MenuItem::action)
+                .collect();
+            let items = vec![MenuItem::submenu("More", true, children)];
+            let mut menu = stage.open_menu(items, (360, 180), appearance);
+            assert_eq!(
+                menu.handle_nav(MENU_OPEN_SUBMENU),
+                MenuNavOutcome::SubmenuOpened(0)
+            );
+            for (rows, label) in [(0, "First"), (5, "Sixth"), (2, "Eighth")] {
+                stage.step_menu(&mut menu, rows, appearance);
+                let selected = menu.open_menu().selected_state().expect("command");
+                assert_eq!(selected.label, label);
+                let (top, bottom) = menu.last_selected_y_range().expect("row");
+                assert!(
+                    top >= 0 && bottom <= 180,
+                    "{label} at {tier:?} covers {top}..{bottom} of 0..180"
+                );
+                // Whole pixels add up to two to a height with a fraction.
+                assert!(
+                    (height..=height + 2).contains(&(bottom - top)),
+                    "{label} at {tier:?} covers {top}..{bottom}, not {height}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn palette_shows_the_whole_highlighted_option_with_its_reason_at_every_font_size() {
+        let mut stage = Stage::new();
+        for locale in [Locale::En, Locale::De] {
+            for (tier, _, height) in ROW_HEIGHTS {
+                let appearance = Appearance::STANDARD.font_tier(tier);
+                let mut palette = stage.open_palette(commands(locale), (480, 160), appearance);
+                for (presses, label) in [(0, "First"), (5, "Sixth"), (2, "Eighth")] {
+                    for _ in 0..presses {
+                        stage.press(&mut palette, NamedKey::DOWN);
+                    }
+                    let selected = palette.open_palette().selected_state().expect("command");
+                    assert_eq!(selected.label, label);
+                    let (top, bottom) = highlighted_option(&palette);
+                    assert!(
+                        top >= 0 && bottom <= 160,
+                        "{label} in {locale:?} at {tier:?} covers {top}..{bottom} of 0..160"
+                    );
+                    assert!(
+                        (height..=height + 1).contains(&(bottom - top)),
+                        "{label} in {locale:?} at {tier:?} covers {top}..{bottom}, not {height}"
+                    );
+                    assert!(!palette.last_layout_overflow());
+                    // Without a label that wraps, the estimate suffices.
+                    assert_eq!(palette.app.measured_scroll, None);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn palette_measures_the_offset_where_a_reason_wraps() {
+        let mut stage = Stage::new();
+        for tier in [FontTier::Standard, FontTier::Double] {
+            let appearance = Appearance::STANDARD.font_tier(tier);
+            let mut palette = stage.open_palette(long_reasons(Locale::De), (200, 160), appearance);
+            for (presses, label) in [(0, "First"), (5, "Sixth"), (2, "Eighth")] {
+                for _ in 0..presses {
+                    stage.press(&mut palette, NamedKey::DOWN);
+                }
+                let selected = palette.open_palette().selected_state().expect("command");
+                assert_eq!(selected.label, label);
+                let (top, bottom) = highlighted_option(&palette);
+                assert!(
+                    top >= 0 && bottom <= 160,
+                    "{label} at {tier:?} covers {top}..{bottom} of 0..160"
+                );
+                let update = palette.last_accessibility().expect("accessibility update");
+                assert!(
+                    update.tree.is_some(),
+                    "the update for {label} at {tier:?} does not hold the whole tree"
+                );
+            }
+        }
+
+        // An option of 129 pixels in an overlay of 120 shows from its top.
+        let mut palette = stage.open_palette(
+            long_reasons(Locale::De),
+            (200, 120),
+            Appearance::STANDARD.font_tier(FontTier::Double),
+        );
+        let assert_from_the_top = |palette: &ActiveShellPalette| {
+            let (top, bottom) = highlighted_option(palette);
+            assert_eq!(top, 0);
+            assert!(bottom > 120, "the option ends at {bottom}");
+        };
+        assert_from_the_top(&palette);
+        for key in [NamedKey::DOWN, NamedKey::DOWN, NamedKey::UP] {
+            stage.press(&mut palette, key);
+            assert_from_the_top(&palette);
+        }
+    }
+
+    #[test]
+    fn palette_keeps_an_offset_scrolled_to_by_hand_until_the_highlight_moves() {
+        let mut stage = Stage::new();
+        let mut palette =
+            stage.open_palette(commands(Locale::En), (480, 160), Appearance::STANDARD);
+        let hidden = |(top, bottom): (i32, i32)| bottom <= 0 || top >= 160;
+        let shown = |(top, bottom): (i32, i32)| top >= 0 && bottom <= 160;
+
+        // The estimate is zero for the first two options, so the scroll view
+        // keeps the offset that it was scrolled to, and only a measured one
+        // brings the second option back.
+        stage.press(&mut palette, NamedKey::PAGE_DOWN);
+        assert!(hidden(highlighted_option(&palette)));
+        stage.press(&mut palette, NamedKey::DOWN);
+        assert!(shown(highlighted_option(&palette)));
+
+        for _ in 0..4 {
+            stage.press(&mut palette, NamedKey::DOWN);
+        }
+        assert!(shown(highlighted_option(&palette)));
+        stage.press(&mut palette, NamedKey::PAGE_UP);
+        assert!(hidden(highlighted_option(&palette)));
+        stage.press(&mut palette, NamedKey::DOWN);
+        assert!(shown(highlighted_option(&palette)));
+    }
+
+    #[test]
+    fn palette_estimate_adds_a_line_for_each_reason_down_to_the_highlight() {
+        let sixth_of = |commands: Vec<CommandState>| {
+            let effective = EffectiveGen::from_stamp(
+                Stamp::new(Epoch::new(1), FocusGen::new(1)),
+                Default::default(),
+            );
+            let mut open = OpenPalette::open(
+                CommandPaletteModel::new("Test palette", commands),
+                MenuTarget::new(SurfaceId::new(1), None, effective),
+            );
+            for _ in 0..5 {
+                assert_eq!(open.handle_nav(MENU_NEXT), PaletteNavOutcome::Moved);
+            }
+            open
+        };
+        let with_reasons = sixth_of(commands(Locale::En));
+        let without = sixth_of(
+            commands(Locale::En)
+                .into_iter()
+                .map(|state| state.enabled(true))
+                .collect(),
+        );
+        // 51 pixels to the first option, 26 for each option and 4 below, less
+        // the 160 of the overlay; at the double size 84, 45 and 4. A reason
+        // adds 15 or 29, and four of the first six commands have one.
+        for (tier, plain, reasons) in [(FontTier::Standard, 51, 111), (FontTier::Double, 198, 314)]
+        {
+            let appearance = Appearance::STANDARD.font_tier(tier);
+            let offset = |open: &OpenPalette| shell_palette_scroll_offset(open, appearance, 160);
+            assert_eq!(Some(offset(&without)), Fx::from_pixels(plain));
+            assert_eq!(Some(offset(&with_reasons)), Fx::from_pixels(reasons));
+        }
     }
 }
