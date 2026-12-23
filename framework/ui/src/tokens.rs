@@ -30,6 +30,21 @@ pub enum FontSize {
     Large,
 }
 
+/// A step by which a measured leaf makes text smaller than a font size
+/// token.
+///
+/// The reduced size is a percentage of the value of the token, rounded to
+/// the nearest 1/64 pixel with ties rounded up, and at least 8 pixels.
+/// [`MeasureContext::reduced_size`](crate::MeasureContext::reduced_size)
+/// gives it, and the drawing pass accepts it from a measured leaf only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Reduction {
+    /// 72% of the font size.
+    First,
+    /// 58% of the font size.
+    Second,
+}
+
 /// A colour token.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ColorToken {
@@ -54,6 +69,10 @@ pub enum ColorToken {
     TextDisabled,
     /// Foreground text over [`ColorToken::Accent`] (`#FFFFFF` standard, `#000000` high contrast).
     AccentText,
+    /// The background of selected content (`#CCE0FF` standard, `#003A8C`
+    /// high contrast). Text over it uses only [`ColorToken::Text`] and
+    /// [`ColorToken::TextSecondary`].
+    Selection,
 }
 
 /// A size token for control strokes, radii and heights.
@@ -200,7 +219,9 @@ impl Appearance {
 /// The fields are public, so such a copy is written as
 /// `Tokens { space_m: Fx::from_units(640), ..TOKENS }`. Spacings, font
 /// sizes and component sizes are `Fx` values in 1/64 pixel, and colours
-/// are opaque 8-bit sRGB constants.
+/// are opaque 8-bit sRGB constants. The reduced sizes of measured leaves
+/// (see [`Reduction`]) are computed from the font sizes and have no fields
+/// of their own.
 ///
 /// ```
 /// use kosmo_ui::{
@@ -251,6 +272,8 @@ pub struct Tokens {
     pub text_disabled: Color,
     /// The value of [`ColorToken::AccentText`].
     pub accent_text: Color,
+    /// The value of [`ColorToken::Selection`].
+    pub selection: Color,
     /// The value of [`SizeToken::BorderWidth`].
     pub border_width: Fx,
     /// The value of [`SizeToken::FocusRingWidth`].
@@ -274,6 +297,9 @@ pub const DEFAULT_SCROLL_LINE_STEP: Fx = px(16);
 /// Default page scroll increment along a scroll container's axis
 /// (64 pixels, four standard line steps).
 pub const DEFAULT_SCROLL_PAGE_STEP: Fx = px(64);
+
+/// The smallest size that a [`Reduction`] gives: 8 pixels.
+const MIN_REDUCED_SIZE: Fx = px(8);
 
 /// Converts whole pixels to `Fx` units in const contexts.
 const fn px(pixels: i32) -> Fx {
@@ -308,6 +334,7 @@ impl Tokens {
                 focus_ring: Color::opaque(0x1F, 0x5F, 0xBF),
                 text_disabled: Color::opaque(0x73, 0x73, 0x73),
                 accent_text: Color::opaque(0xFF, 0xFF, 0xFF),
+                selection: Color::opaque(0xCC, 0xE0, 0xFF),
                 border_width: px(1),
                 focus_ring_width: px(2),
                 separator_thickness: px(1),
@@ -332,6 +359,7 @@ impl Tokens {
                 focus_ring: Color::opaque(0xFF, 0xE6, 0x00),
                 text_disabled: Color::opaque(0xA6, 0xA6, 0xA6),
                 accent_text: Color::opaque(0x00, 0x00, 0x00),
+                selection: Color::opaque(0x00, 0x3A, 0x8C),
                 border_width: px(2),
                 focus_ring_width: px(3),
                 separator_thickness: px(2),
@@ -358,6 +386,24 @@ impl Tokens {
             FontSize::Body => self.font_body,
             FontSize::Large => self.font_large,
         }
+    }
+
+    /// The value of the font size token `size` reduced by `step`: 72% or
+    /// 58% of it, rounded to the nearest 1/64 pixel with ties rounded up,
+    /// and at least [`MIN_REDUCED_SIZE`].
+    pub(crate) const fn reduced_size(&self, size: FontSize, step: Reduction) -> Fx {
+        let percent: i64 = match step {
+            Reduction::First => 72,
+            Reduction::Second => 58,
+        };
+        let full = self.font_size(size).units() as i64;
+        // The floor of `percent * full / 100 + 1 / 2`.
+        let units = (2 * percent * full + 100).div_euclid(200);
+        if units < MIN_REDUCED_SIZE.units() as i64 {
+            return MIN_REDUCED_SIZE;
+        }
+        // It is positive and less than `full`, so it fits.
+        Fx::from_units(units as i32)
     }
 
     /// The nominal line height (`1.20 * font_size`, rounded to the nearest
@@ -389,6 +435,7 @@ impl Tokens {
             ColorToken::FocusRing => self.focus_ring,
             ColorToken::TextDisabled => self.text_disabled,
             ColorToken::AccentText => self.accent_text,
+            ColorToken::Selection => self.selection,
         }
     }
 
@@ -404,11 +451,13 @@ impl Tokens {
     }
 
     /// Whether every colour of `command` is the value of a colour token
-    /// and the size of a glyph run the value of a font size token. Groups
-    /// have neither; a kind of command that a later version adds is not
-    /// admitted until this check knows it. Only values are compared, so a
-    /// literal equal to a token's value is admitted.
-    pub(crate) fn admits(&self, command: &Command) -> bool {
+    /// and the size of a glyph run the value of a font size token or, with
+    /// `reduced`, which the drawing pass sets for a measured leaf, a reduced
+    /// size of any of them. Groups have neither; a kind of command that a
+    /// later version adds is not admitted until this check knows it. Only
+    /// values are compared, so a literal equal to a token's value is
+    /// admitted.
+    pub(crate) fn admits(&self, command: &Command, reduced: bool) -> bool {
         let color = |color: &Color| {
             [
                 self.background,
@@ -421,6 +470,7 @@ impl Tokens {
                 self.focus_ring,
                 self.text_disabled,
                 self.accent_text,
+                self.selection,
             ]
             .contains(color)
         };
@@ -429,12 +479,22 @@ impl Tokens {
             | Command::FillRoundedRect { color: c, .. }
             | Command::FillPath { color: c, .. }
             | Command::StrokePath { color: c, .. } => color(c),
-            Command::Glyphs { size, color: c, .. } => {
-                color(c) && [self.font_small, self.font_body, self.font_large].contains(size)
-            }
+            Command::Glyphs { size, color: c, .. } => color(c) && self.admits_size(*size, reduced),
             Command::PushClip { .. } | Command::PopClip => true,
             _ => false,
         }
+    }
+
+    /// Whether `value` is the value of a font size token or, with
+    /// `reduced`, a reduced size of one. A measured leaf can read every
+    /// font size, so its own font size token does not limit the sizes.
+    fn admits_size(&self, value: Fx, reduced: bool) -> bool {
+        let sizes = [FontSize::Small, FontSize::Body, FontSize::Large];
+        let steps = [Reduction::First, Reduction::Second];
+        sizes.into_iter().any(|size| {
+            let is_reduced = |step| self.reduced_size(size, step) == value;
+            self.font_size(size) == value || (reduced && steps.into_iter().any(is_reduced))
+        })
     }
 }
 
@@ -721,6 +781,35 @@ pub const fn contrast_ratio(a: Color, b: Color) -> f64 {
 mod tests {
     use super::*;
 
+    /// The reduced sizes of the font tiers in 1/64 pixel: for small, body
+    /// and large text, those of the first and the second step.
+    const REDUCED: [(FontTier, [[i32; 2]; 3]); 4] = [
+        (FontTier::Standard, [[553, 512], [737, 594], [1106, 891]]),
+        (FontTier::Large, [[691, 557], [922, 742], [1382, 1114]]),
+        (
+            FontTier::ExtraLarge,
+            [[829, 668], [1106, 891], [1659, 1336]],
+        ),
+        (FontTier::Double, [[1106, 891], [1475, 1188], [2212, 1782]]),
+    ];
+
+    /// The reduced sizes of `table` in the order of [`REDUCED`].
+    fn reduced_sizes(table: &Tokens) -> [[Fx; 2]; 3] {
+        [FontSize::Small, FontSize::Body, FontSize::Large].map(|size| {
+            [Reduction::First, Reduction::Second].map(|step| table.reduced_size(size, step))
+        })
+    }
+
+    /// A glyph run at `size` in the colour of text of `table`.
+    fn glyphs(table: &Tokens, size: Fx) -> Command {
+        Command::Glyphs {
+            font: kosmo_render::FontId::new(0),
+            size,
+            color: table.color(ColorToken::Text),
+            glyphs: Vec::new(),
+        }
+    }
+
     #[test]
     fn the_table_holds_the_values_of_the_tokens() {
         let spaces = [Space::Xs, Space::S, Space::M, Space::L].map(|space| TOKENS.space(space));
@@ -739,6 +828,7 @@ mod tests {
             ColorToken::FocusRing,
             ColorToken::TextDisabled,
             ColorToken::AccentText,
+            ColorToken::Selection,
         ]
         .map(|color| TOKENS.color(color).to_bytes());
         assert_eq!(
@@ -754,6 +844,7 @@ mod tests {
                 [0x1F, 0x5F, 0xBF, 0xFF],
                 [0x73, 0x73, 0x73, 0xFF],
                 [0xFF, 0xFF, 0xFF, 0xFF],
+                [0xCC, 0xE0, 0xFF, 0xFF],
             ]
         );
         let metrics = [
@@ -819,6 +910,7 @@ mod tests {
             ColorToken::FocusRing,
             ColorToken::TextDisabled,
             ColorToken::AccentText,
+            ColorToken::Selection,
         ]
         .map(|color| hc.color(color).to_bytes());
         assert_eq!(
@@ -834,6 +926,7 @@ mod tests {
                 [0xFF, 0xE6, 0x00, 0xFF],
                 [0xA6, 0xA6, 0xA6, 0xFF],
                 [0x00, 0x00, 0x00, 0xFF],
+                [0x00, 0x3A, 0x8C, 0xFF],
             ]
         );
     }
@@ -852,20 +945,66 @@ mod tests {
         assert_eq!(body_heights, [1229, 1536, 1843, 2458]);
     }
 
+    /// The reduced sizes are those of [`REDUCED`], whatever the contrast.
     #[test]
-    fn the_font_sizes_are_sizes_that_kosmo_text_lays_out() {
-        for tier in FontTier::ALL {
-            let table = Tokens::for_appearance(Appearance::new(ContrastMode::Standard, tier));
-            for size in [FontSize::Small, FontSize::Body, FontSize::Large] {
-                let value = table.font_size(size);
-                assert!(kosmo_text::MIN_SIZE <= value && value <= kosmo_text::MAX_SIZE);
+    fn the_reduced_sizes_have_the_same_values_in_both_themes() {
+        for (tier, expected) in REDUCED {
+            for mode in [ContrastMode::Standard, ContrastMode::HighContrast] {
+                let table = Tokens::for_appearance(Appearance::new(mode, tier));
+                let units = reduced_sizes(&table).map(|steps| steps.map(Fx::units));
+                assert_eq!(units, expected, "{mode:?} {tier:?}");
             }
         }
     }
 
+    /// 58% of 1,025 units is 594.5, which is rounded up. A result below 8
+    /// pixels is raised to 8 pixels, also for a font size that a layout
+    /// refuses, and the largest `Fx` does not overflow.
     #[test]
-    fn all_fourteen_color_pairs_meet_wcag_contrast_thresholds() {
-        let pairs: [(ColorToken, ColorToken, f64, f64); 14] = [
+    fn a_reduced_size_is_rounded_to_the_nearest_unit_and_not_below_the_smallest_one() {
+        for (full, expected) in [
+            (1_025, [738, 595]),
+            (kosmo_text::MIN_SIZE.units(), [512, 512]),
+            (0, [512, 512]),
+            (i32::MIN, [512, 512]),
+            (i32::MAX, [1_546_188_226, 1_245_540_515]),
+        ] {
+            let table = Tokens {
+                font_body: Fx::from_units(full),
+                ..TOKENS
+            };
+            let [_, body, _] = reduced_sizes(&table);
+            assert_eq!(body.map(Fx::units), expected, "{full}");
+        }
+    }
+
+    /// So are the reduced sizes, those of every font tier and those of the
+    /// smallest and the largest font size that a layout accepts.
+    #[test]
+    fn the_font_sizes_are_sizes_that_kosmo_text_lays_out() {
+        let lays_out = |value: Fx| kosmo_text::MIN_SIZE <= value && value <= kosmo_text::MAX_SIZE;
+        for tier in FontTier::ALL {
+            let table = Tokens::for_appearance(Appearance::new(ContrastMode::Standard, tier));
+            for size in [FontSize::Small, FontSize::Body, FontSize::Large] {
+                assert!(lays_out(table.font_size(size)), "{tier:?} {size:?}");
+            }
+            for value in reduced_sizes(&table).into_iter().flatten() {
+                assert!(lays_out(value), "{tier:?} {value:?}");
+            }
+        }
+        let bounds = Tokens {
+            font_small: kosmo_text::MIN_SIZE,
+            font_large: kosmo_text::MAX_SIZE,
+            ..TOKENS
+        };
+        for value in reduced_sizes(&bounds).into_iter().flatten() {
+            assert!(lays_out(value), "{value:?}");
+        }
+    }
+
+    #[test]
+    fn the_color_pairs_meet_wcag_contrast_thresholds() {
+        let pairs: [(ColorToken, ColorToken, f64, f64); 16] = [
             // Text pairs: AA >= 4.5:1 standard, AAA >= 7.0:1 high contrast.
             (ColorToken::Text, ColorToken::Background, 4.5, 7.0),
             (ColorToken::Text, ColorToken::Surface, 4.5, 7.0),
@@ -875,6 +1014,11 @@ mod tests {
             (ColorToken::AccentText, ColorToken::Accent, 4.5, 7.0),
             (ColorToken::Error, ColorToken::Background, 4.5, 7.0),
             (ColorToken::Error, ColorToken::Surface, 4.5, 7.0),
+            // `Selection` lies only behind these two. `Error` on it would
+            // have 4.36:1 in high contrast, so an error in a selection
+            // keeps its underline and not its colour.
+            (ColorToken::Text, ColorToken::Selection, 4.5, 7.0),
+            (ColorToken::TextSecondary, ColorToken::Selection, 4.5, 7.0),
             // Non-text UI pairs: >= 3.0:1 standard, >= 7.0:1 high contrast.
             (ColorToken::Border, ColorToken::Background, 3.0, 7.0),
             (ColorToken::Border, ColorToken::Surface, 3.0, 7.0),
@@ -909,7 +1053,7 @@ mod tests {
     }
 
     #[test]
-    fn admits_accepts_all_ten_color_tokens_and_rejects_untokened_values() {
+    fn admits_accepts_the_values_of_the_tokens_and_rejects_untokened_values() {
         let rect = kosmo_types::Rect::new(
             kosmo_types::Point::default(),
             kosmo_types::Size::new(Fx::from_units(64), Fx::from_units(64)).unwrap(),
@@ -927,41 +1071,69 @@ mod tests {
                 ColorToken::FocusRing,
                 ColorToken::TextDisabled,
                 ColorToken::AccentText,
+                ColorToken::Selection,
             ] {
                 let cmd = Command::FillRect {
                     rect,
                     color: table.color(token),
                 };
-                assert!(table.admits(&cmd), "{mode:?} did not admit {token:?}");
+                assert!(
+                    table.admits(&cmd, false),
+                    "{mode:?} did not admit {token:?}"
+                );
             }
+            // A measured leaf takes its colours from the tokens too.
             let untokened = Command::FillRect {
                 rect,
                 color: Color::opaque(0x12, 0x34, 0x56),
             };
-            assert!(!table.admits(&untokened));
+            assert!(!table.admits(&untokened, false));
+            assert!(!table.admits(&untokened, true));
         }
         // Check glyph font-size admission across all four font tiers and
         // rejection of another tier's font size.
         for tier in FontTier::ALL {
             let table = Tokens::for_appearance(Appearance::new(ContrastMode::Standard, tier));
             for size in [FontSize::Small, FontSize::Body, FontSize::Large] {
-                let glyphs = Command::Glyphs {
-                    font: kosmo_render::FontId::new(0),
-                    size: table.font_size(size),
-                    color: table.color(ColorToken::Text),
-                    glyphs: Vec::new(),
-                };
-                assert!(table.admits(&glyphs), "{tier:?} did not admit {size:?}");
+                let run = glyphs(&table, table.font_size(size));
+                for reduced in [false, true] {
+                    assert!(
+                        table.admits(&run, reduced),
+                        "{tier:?} did not admit {size:?}"
+                    );
+                }
             }
         }
         let double =
             Tokens::for_appearance(Appearance::new(ContrastMode::Standard, FontTier::Double));
-        let standard_small = Command::Glyphs {
-            font: kosmo_render::FontId::new(0),
-            size: TOKENS.font_size(FontSize::Small),
-            color: double.color(ColorToken::Text),
-            glyphs: Vec::new(),
-        };
-        assert!(!double.admits(&standard_small));
+        let standard_small = glyphs(&double, TOKENS.font_size(FontSize::Small));
+        assert!(!double.admits(&standard_small, false));
+    }
+
+    /// Without the flag every reduced size is refused, since none equals a
+    /// font size of its tier.
+    #[test]
+    fn a_reduced_size_is_admitted_only_when_reduced_sizes_are_allowed() {
+        for (tier, expected) in REDUCED {
+            for mode in [ContrastMode::Standard, ContrastMode::HighContrast] {
+                let table = Tokens::for_appearance(Appearance::new(mode, tier));
+                for units in expected.into_iter().flatten() {
+                    let run = glyphs(&table, Fx::from_units(units));
+                    assert!(!table.admits(&run, false), "{mode:?} {tier:?} {units}");
+                    assert!(table.admits(&run, true), "{mode:?} {tier:?} {units}");
+                }
+            }
+        }
+    }
+
+    /// 737 units is the first reduced size of body text. The units beside it
+    /// and a reduced size of the next font tier are sizes of no token.
+    #[test]
+    fn a_size_beside_a_reduced_size_is_refused_when_reduced_sizes_are_allowed() {
+        assert!(TOKENS.admits(&glyphs(&TOKENS, Fx::from_units(737)), true));
+        for units in [736, 738, 691] {
+            let run = glyphs(&TOKENS, Fx::from_units(units));
+            assert!(!TOKENS.admits(&run, true), "{units}");
+        }
     }
 }

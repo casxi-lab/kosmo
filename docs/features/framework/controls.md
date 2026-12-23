@@ -100,8 +100,21 @@ slot; a scroll view asks for the offset that its value gives.
   `cargo xtask check` that non-test code under `framework/controls/src/`
   contains zero raw `Color` or `Fx` pixel/unit constructors and zero direct
   reads of the global `TOKENS` constant (including import/type aliases and
-  qualified paths). Existing `framework/math-controls/src/formula.rs` remains
-  outside this check.
+  qualified paths).
+- The math controls in `framework/math-controls/src/`, and the calculator in
+  `desktop/calc/src/`, follow a narrower rule of the same check, because they
+  also convert between pixels and units. Their non-test code contains no raw
+  `Color` constructor either, and no `Fx::from_pixels` or `Fx::from_units`
+  whose argument is written with integer literals alone, such as `12` or
+  `10 * 64`; other arguments and reads of `TOKENS` are permitted. The list
+  `CONVERSIONS` in `xtask/src/layout/tokens.rs` permits two literals that are
+  no size, each for one use: half a pixel in
+  `framework/math-controls/src/formula.rs`, and one pixel in
+  `desktop/calc/src/app.rs`. The rule looks only at the direct argument, so a
+  number of pixels that comes through a variable, a constant, a function, a
+  cast or another type is not found: `formula.rs` draws its marks one pixel
+  wide in this way, and `app.rs` estimates the heights of the rows of its menu
+  and its palette.
 - The roles of the label, the scroll view and the stack, and the names of
   the label and the list item, are the defaults that the accessibility
   pass gives their layout nodes. A control's accessibility entry changes
@@ -594,10 +607,27 @@ clock.
     or fixed-point literals and zero direct `TOKENS` reads; synthetic
     violations (including renamed imports, type aliases, qualified paths and
     `#[cfg(any(test, ...))]`) fail the check while comments and `#[cfg(test)]`
-    modules are excluded. Tests: `xtask/src/layout/tokens.rs`:
+    modules are excluded. In `framework/math-controls/src/` and
+    `desktop/calc/src/`, a raw colour and a length written with integer
+    literals alone fail the check, under an alias too, while conversions of
+    other values and reads of `TOKENS` pass; each listed exception permits
+    one use, and one without its use fails the check. Tests:
+    `xtask/src/layout/tokens.rs`:
     `negative_synthetic_control_literals_and_global_tokens_fail_check`,
     `negative_import_renames_type_aliases_qualified_paths_and_any_cfg_are_caught`,
-    `comments_doc_comments_and_cfg_test_modules_are_excluded`.
+    `comments_doc_comments_and_cfg_test_modules_are_excluded`,
+    `the_default_colour_is_refused_like_the_other_constructors`,
+    `conversions_token_reads_and_test_code_are_no_literals`,
+    `colours_and_lengths_written_as_literals_are_found_under_the_names_of_their_types`,
+    `an_exception_permits_one_use_and_no_second`,
+    `an_exception_permits_no_use_in_another_file`,
+    `an_exception_without_its_use_is_reported`,
+    `an_exception_for_a_file_that_the_tree_lacks_is_no_problem`,
+    `this_repository_has_the_file_of_each_listed_conversion`;
+    `xtask/src/layout/tests.rs`:
+    `rejects_a_literal_colour_in_the_basic_controls`,
+    `rejects_a_literal_colour_in_the_math_controls`,
+    `rejects_a_literal_length_in_the_calculator`.
 22. `Menu`, `Submenu`, `MenuRow`, and `Dialog` (`Dialog::application` vs
     `Dialog::system` with `SystemDialogCap` gating, modal focus trapping,
     visual and AccessKit `Role::Dialog` vs `Role::AlertDialog` differentiation)

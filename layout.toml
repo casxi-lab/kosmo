@@ -138,6 +138,15 @@ lock-allowlist = "xtask/allowlist.toml"
 # It does not see paths that macros assemble or items that a crate reaches
 # through re-exports; CONTRIBUTING.md states these and its other limits.
 #
+# `host-only`: the crate runs only on the host, for development and tests,
+# and never on the device. `host-only-modules` lists the modules in the
+# library root of another crate that do. HOST_ONLY in
+# xtask/src/layout/std_paths.rs fixes both, and the layout step compares
+# them. Every other crate and module runs on the device: it writes only the
+# paths of `std` that xtask/std-paths.toml lists for its crate, uses nothing
+# that the platform boundary forbids, whatever its categories are, and does
+# not depend on what runs only on the host.
+#
 # `external` lists the allowed direct dependencies of the crate on crates.io
 # packages, for the targets of its workspace, as `[[crates.<name>.external]]`
 # tables: the package `name`; the requirement `version`, `=x.y.z`; `kind`,
@@ -173,6 +182,7 @@ layer = "D4"
 export = false
 pure-core = false
 publish = false
+host-only = true
 
 [crates.kosmo-scene]
 path = "display/scene"
@@ -244,6 +254,7 @@ layer = "D3"
 export = false
 pure-core = false
 publish = false
+host-only = true
 same-layer = ["kosmo-server"]
 platform = ["local-sockets", "shared-memory", "arguments", "exit-code"]
 
@@ -267,6 +278,7 @@ layer = "D3"
 export = false
 pure-core = false
 publish = false
+host-only = true
 same-layer = ["kosmo-server", "kosmo-server-headless"]
 platform = ["window-library", "threads", "real-clock", "arguments", "environment", "exit-code", "child-processes"]
 
@@ -298,6 +310,7 @@ layer = "F0"
 export = false
 pure-core = false
 publish = false
+host-only-modules = ["stub"]
 same-layer = ["kosmo-math-model", "kosmo-testkit"]
 platform = ["threads"]
 
@@ -344,6 +357,7 @@ layer = "F0"
 export = false
 pure-core = false
 publish = false
+host-only = true
 same-layer = ["kosmo-platform"]
 platform = ["files"]
 
@@ -390,6 +404,7 @@ layer = "F0"
 export = true
 pure-core = false
 publish = false
+host-only-modules = ["channel", "conformance", "host", "host_sys"]
 same-layer = ["kosmo-testkit"]
 platform = ["local-sockets", "shared-memory"]
 
@@ -483,4 +498,5 @@ layer = "S2"
 export = false
 pure-core = false
 publish = false
+host-only = true
 platform = ["standard-streams", "arguments", "exit-code", "real-clock"]

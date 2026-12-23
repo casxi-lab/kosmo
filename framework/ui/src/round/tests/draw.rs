@@ -4,11 +4,12 @@
 //! handles and a handler that only reads its state give no frame; a
 //! pending region is drawn by itself, and a drawing pass that fails, also
 //! beyond the command limit of the display list, gives no frame and is
-//! recorded.
+//! recorded. Glyphs at a reduced font size are drawn for a measured leaf
+//! and refused for every other control.
 
 use kosmo_platform::PixelSize;
 use kosmo_render::{Color, Command, DisplayList, ListError, MAX_COMMANDS};
-use kosmo_text::FontSet;
+use kosmo_text::{FontSet, Paragraph, SANS, TextStyle};
 use kosmo_types::{BufferDesc, DamageRect, Fx, MonoTime, NamedKey, PixelFormat, Point, Rect, Size};
 
 use super::super::*;
@@ -17,9 +18,12 @@ use crate::command::{
     CANCEL_JOB, Command as KeyCommand, DELETE_BACKWARD, INSERT_TEXT, MOVE_LEFT, MOVE_RIGHT,
 };
 use crate::layout::{Column, Font, Node, Row, Text};
+use crate::measure::{Leaf, Measure, MeasureContext, Measured};
 use crate::testing::{SURFACE, TestPort, font_set, key_event, press, stamp};
 use crate::timer::TimerLabel;
-use crate::tokens::{ColorToken, FontSize, TOKENS};
+use crate::tokens::{
+    Appearance, ColorToken, ContrastMode, FontSize, FontTier, Reduction, TOKENS, Tokens,
+};
 use crate::tree::{Key, Kind, MAX_DEPTH, MAX_WIDGETS, View};
 
 fn px(pixels: i32) -> Fx {
@@ -38,8 +42,10 @@ fn px(pixels: i32) -> Fx {
 /// count mutably, and counts a due timer labelled 2 while it only reads
 /// the count for one labelled 1; a text leaf that draws the
 /// text that the layout laid out; a fixed-size leaf that fills its box
-/// with a colour given as a value; or a fixed-size leaf of 1 by 1 pixel
-/// that fills its box a number of times.
+/// with a colour given as a value; a fixed-size leaf of 1 by 1 pixel that
+/// fills its box a number of times; a leaf that measures a [`Small`] and
+/// draws its text; or a fixed-size leaf of 4 by 4 pixels or a text leaf that
+/// draws a glyph run at a size given as a value.
 #[derive(Clone, Debug, PartialEq)]
 enum Part {
     Row,
@@ -48,6 +54,32 @@ enum Part {
     Label(&'static str),
     Literal(Color),
     Many(usize),
+    Measured(Leaf),
+    Glyphs(Fx),
+    TextGlyphs(Fx),
+}
+
+/// The content of a measured leaf: "Ag" in one line at the font size of the
+/// leaf reduced by `step`, and `more` units beyond that.
+#[derive(Debug, PartialEq, Eq)]
+struct Small {
+    step: Reduction,
+    more: i32,
+}
+
+impl Measure for Small {
+    type Boxes = Paragraph;
+
+    fn measure(&self, size: FontSize, cx: &mut MeasureContext<'_>) -> Measured<Paragraph> {
+        let reduced = cx.reduced_size(size, self.step).units() + self.more;
+        let style = TextStyle::new(SANS, Fx::from_units(reduced)).unwrap();
+        let text = cx.fonts().layout("Ag", style, None).unwrap();
+        Measured {
+            size: Size::new(text.width(), text.height()).unwrap(),
+            baseline: text.lines()[0].baseline(),
+            boxes: text,
+        }
+    }
 }
 
 impl Control<Scene> for Part {
@@ -59,6 +91,9 @@ impl Control<Scene> for Part {
             Part::Column => "column",
             Part::Swatch(_) | Part::Literal(_) | Part::Many(_) => "swatch",
             Part::Label(_) => "label",
+            Part::Measured(_) => "measured",
+            Part::Glyphs(_) => "glyphs",
+            Part::TextGlyphs(_) => "text-glyphs",
         })
     }
 
@@ -103,9 +138,16 @@ impl Control<Scene> for Part {
         match self {
             Part::Row => Node::Row(Row::new()),
             Part::Column => Node::Column(Column::new()),
-            Part::Swatch(_) | Part::Literal(_) => Node::Fixed(Size::new(px(4), px(4)).unwrap()),
+            Part::Swatch(_) | Part::Literal(_) | Part::Glyphs(_) => {
+                Node::Fixed(Size::new(px(4), px(4)).unwrap())
+            }
             Part::Label(text) => Node::Text(Text::new(text, Font::Sans, FontSize::Body)),
+            Part::TextGlyphs(_) => Node::Text(Text::new("Ag", Font::Sans, FontSize::Body)),
             Part::Many(_) => Node::Fixed(Size::new(px(1), px(1)).unwrap()),
+            Part::Measured(leaf) => Node::Measured {
+                leaf,
+                size: FontSize::Body,
+            },
         }
     }
 
@@ -132,6 +174,21 @@ impl Control<Scene> for Part {
                 for _ in 0..*times {
                     cx.draw(Command::FillRect { rect, color });
                 }
+            }
+            Part::Measured(_) => {
+                if let Some(text) = cx.measured::<Small>() {
+                    let color = cx.color(ColorToken::Text);
+                    cx.draw(text.run(Point::default(), color).unwrap());
+                }
+            }
+            Part::Glyphs(size) | Part::TextGlyphs(size) => {
+                let color = cx.color(ColorToken::Text);
+                cx.draw(Command::Glyphs {
+                    font: SANS,
+                    size: *size,
+                    color,
+                    glyphs: Vec::new(),
+                });
             }
         }
     }
@@ -603,6 +660,99 @@ fn a_drawing_pass_that_fails_gives_no_frame_and_is_recorded() {
         output.paint_errors,
         [(SURFACE, PaintError::Untokened(literal))]
     );
+}
+
+/// A measured leaf of a [`Small`] with `step` and `more`.
+fn small(step: Reduction, more: i32) -> Part {
+    Part::Measured(Leaf::new(Small { step, more }))
+}
+
+/// The sizes of the glyph runs in the frames of `output`, in 1/64 pixel.
+fn glyph_sizes(output: &Output) -> Vec<i32> {
+    output
+        .frames
+        .iter()
+        .flat_map(|(_, list, _)| list.commands())
+        .filter_map(|command| match command {
+            Command::Glyphs { size, .. } => Some(size.units()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The reduced sizes are those of the table of tokens of the round, here
+/// of body text in the standard and in the largest font tier.
+#[test]
+fn a_measured_leaf_that_draws_glyphs_at_its_reduced_sizes_gives_a_frame() {
+    let double = Tokens::for_appearance(Appearance::new(ContrastMode::Standard, FontTier::Double));
+    let mut fonts = font_set();
+    for (tokens, expected) in [(TOKENS, [737, 594]), (double, [1_475, 1_188])] {
+        let mut app = Scene {
+            view: View::new(Key::new(0), Part::Row)
+                .child(View::new(Key::new(1), small(Reduction::First, 0)))
+                .child(View::new(Key::new(2), small(Reduction::Second, 0))),
+        };
+        let mut runtime = Runtime::new();
+        let input = LayoutInput::new(&mut fonts, 0, tokens).surface(SURFACE, size(120, 40));
+        let output = drawn(&mut runtime, &mut app, Vec::new(), input);
+        assert!(output.paint_errors.is_empty());
+        assert_eq!(regions(&output), [(SURFACE, vec![rect(0, 0, 120, 40)])]);
+        assert_eq!(glyph_sizes(&output), expected);
+    }
+}
+
+/// Beside a measured leaf that draws glyphs of 737 units, a fixed-size leaf
+/// and a text leaf draw glyphs at the font size of body text, and each is
+/// refused at 737 units: what a control can draw comes from its own box.
+#[test]
+fn a_control_that_is_no_measured_leaf_is_refused_at_a_reduced_size() {
+    let mut fonts = font_set();
+    let mut frame = |part: Part| {
+        let mut app = Scene {
+            view: View::new(Key::new(0), Part::Row)
+                .child(View::new(Key::new(1), small(Reduction::First, 0)))
+                .child(View::new(Key::new(2), part)),
+        };
+        let mut runtime = Runtime::new();
+        let input = LayoutInput::new(&mut fonts, 0, TOKENS).surface(SURFACE, size(120, 40));
+        let output = drawn(&mut runtime, &mut app, Vec::new(), input);
+        let control = runtime.tree().children(runtime.tree().root().unwrap())[1];
+        (output, control)
+    };
+    for part in [Part::Glyphs as fn(Fx) -> Part, Part::TextGlyphs] {
+        let (output, _) = frame(part(TOKENS.font_body));
+        assert!(output.paint_errors.is_empty());
+        assert_eq!(glyph_sizes(&output), [737, 1_024]);
+
+        let (output, control) = frame(part(Fx::from_units(737)));
+        assert!(output.frames.is_empty());
+        assert_eq!(
+            output.paint_errors,
+            [(SURFACE, PaintError::Untokened(control))]
+        );
+    }
+}
+
+/// One unit less and one unit more than a reduced size are sizes of no
+/// token, which a measured leaf cannot draw either.
+#[test]
+fn a_measured_leaf_is_refused_at_a_size_of_no_token() {
+    let mut fonts = font_set();
+    for more in [-1, 1] {
+        let mut app = Scene {
+            view: View::new(Key::new(0), small(Reduction::First, more)),
+        };
+        let mut runtime = Runtime::new();
+        let input = LayoutInput::new(&mut fonts, 0, TOKENS).surface(SURFACE, size(120, 40));
+        let output = drawn(&mut runtime, &mut app, Vec::new(), input);
+        let leaf = runtime.tree().root().unwrap();
+        assert!(output.frames.is_empty(), "{more}");
+        assert_eq!(
+            output.paint_errors,
+            [(SURFACE, PaintError::Untokened(leaf))],
+            "{more}"
+        );
+    }
 }
 
 /// The command count of a frame: in a layout of the layout pass only
