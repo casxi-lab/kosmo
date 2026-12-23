@@ -107,12 +107,6 @@ integration tests in `desktop/calc/tests/`:
   (10 on the server, 2 on the client) together with the framework probes
   exercised by the calculator, those of the job layer, the formula crates and
   the Scratchpad among them;
-- cross-process interactive menu, submenu, and modal dialog VM and call-relation
-  tests in `desktop/kosmo/tests/` (`menus_dialogs_vm.rs` and
-  `menus_dialogs_call_relations.rs`), exercising context menus (`Popup`),
-  1-level `Operation` submenus, modal application dialogs (`Dialog::application`
-  for clearing input), focus-generation stale-menu invalidation, and framework +
-  controls + shell call probes over `kosmo-server-headless`;
 - cross-process server-kill and reconnect tests (`reconnect_kill.rs`), driving
   `DisplayBackend<HostClientTransport>` across six `SIGKILL` moments against
   `kosmo-server-headless` (idle after initial frame, mid-buffer in flight,
@@ -141,7 +135,13 @@ only the unit tests, the examples and the three files that need neither,
 `focus_nav.rs`, `palette.rs` and `reconnect_kill.rs`. The second command of
 the two above runs the tests of the program `kosmo`, including
 `tests/calculator.rs` for `kosmo calc` and `tests/display_disconnect.rs` for
-clean exit on server termination and unreachable sockets.
+clean exit on server termination and unreachable sockets. Two more files of
+`desktop/kosmo/tests/`, `menus_dialogs_vm.rs` and
+`menus_dialogs_call_relations.rs`, test the menus of the calculator, their
+submenus and its modal dialog for clearing the input over
+`kosmo-server-headless`, with the call probes of the framework, the controls
+and the shell; they need both features of `kosmo`, so they run only in the
+probe pass below.
 `cargo xtask check` runs all of them: the tests of `desktop/` without
 features, and then its probe pass,
 
