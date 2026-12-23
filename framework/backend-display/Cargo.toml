@@ -11,7 +11,7 @@ publish = false
 # Call probe for surface presentation, for tests of call relations.
 # Off by default; only the command line turns it on, as
 # `--features kosmo-backend-display/call-probes`.
-call-probes = ["dep:kosmo-testkit"]
+call-probes = ["dep:kosmo-testkit", "kosmo-client/call-probes"]
 # The test hooks of the platform interface, implemented for this backend.
 # Off by default; only test builds turn it on.
 test-hooks = ["kosmo-platform/test-hooks"]

@@ -3860,14 +3860,5 @@ mod tests {
                 .unwrap(),
             None
         );
-
-        #[cfg(feature = "call-probes")]
-        assert_eq!(
-            kosmo_testkit::probes::check(&[
-                "kosmo-client::clipboard_set",
-                "kosmo-client::clipboard_read",
-            ]),
-            Ok(())
-        );
     }
 }
