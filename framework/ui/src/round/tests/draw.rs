@@ -931,11 +931,11 @@ fn a_measured_leaf_that_draws_glyphs_at_its_reduced_sizes_gives_a_frame() {
     let double = Tokens::for_appearance(Appearance::new(ContrastMode::Standard, FontTier::Double));
     let mut fonts = font_set();
     for (tokens, expected) in [(TOKENS, [737, 594]), (double, [1_475, 1_188])] {
-        let mut app = Scene {
-            view: View::new(Key::new(0), Part::Row)
+        let mut app = Scene::new(
+            View::new(Key::new(0), Part::Row)
                 .child(View::new(Key::new(1), small(Reduction::First, 0)))
                 .child(View::new(Key::new(2), small(Reduction::Second, 0))),
-        };
+        );
         let mut runtime = Runtime::new();
         let input = LayoutInput::new(&mut fonts, 0, tokens).surface(SURFACE, size(120, 40));
         let output = drawn(&mut runtime, &mut app, Vec::new(), input);
@@ -952,11 +952,11 @@ fn a_measured_leaf_that_draws_glyphs_at_its_reduced_sizes_gives_a_frame() {
 fn a_control_that_is_no_measured_leaf_is_refused_at_a_reduced_size() {
     let mut fonts = font_set();
     let mut frame = |part: Part| {
-        let mut app = Scene {
-            view: View::new(Key::new(0), Part::Row)
+        let mut app = Scene::new(
+            View::new(Key::new(0), Part::Row)
                 .child(View::new(Key::new(1), small(Reduction::First, 0)))
                 .child(View::new(Key::new(2), part)),
-        };
+        );
         let mut runtime = Runtime::new();
         let input = LayoutInput::new(&mut fonts, 0, TOKENS).surface(SURFACE, size(120, 40));
         let output = drawn(&mut runtime, &mut app, Vec::new(), input);
@@ -983,9 +983,7 @@ fn a_control_that_is_no_measured_leaf_is_refused_at_a_reduced_size() {
 fn a_measured_leaf_is_refused_at_a_size_of_no_token() {
     let mut fonts = font_set();
     for more in [-1, 1] {
-        let mut app = Scene {
-            view: View::new(Key::new(0), small(Reduction::First, more)),
-        };
+        let mut app = Scene::new(View::new(Key::new(0), small(Reduction::First, more)));
         let mut runtime = Runtime::new();
         let input = LayoutInput::new(&mut fonts, 0, TOKENS).surface(SURFACE, size(120, 40));
         let output = drawn(&mut runtime, &mut app, Vec::new(), input);
