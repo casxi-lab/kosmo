@@ -3098,10 +3098,10 @@ Fonts are loaded through the platform interface:
   off. `kosmo-text` accepts only bytes, does not depend on `kosmo-platform`
   other than indirectly (with the feature `call-probes` only, through
   `kosmo-testkit`), holds no platform handle and stays a core library. Bytes
-  that `FontSet::new` refuses, those that are not one font with the outlines
-  that it takes, two fonts of one family, or a math font without the [tables
-  that typesetting reads](#math-font), stop the shell with a distinct error
-  before the first round; the shell does not check which fonts they are.
+  that `FontSet::new` refuses, those that are not one whole font with the
+  outlines that it takes, two fonts of one family, or a math font without the
+  [tables that typesetting reads](#math-font), stop the shell with a distinct
+  error before the first round; the shell does not check which fonts they are.
 - The shell keeps the font set. Before it rasterizes a frame, it prepares the
   coverage masks of the frame's glyph runs in the glyph cache of the set and
   hands the cache to the rasterizer as the frame's glyph coverage.
@@ -3160,8 +3160,10 @@ impl MathFont<'_> {
   CFF outlines (`CFF `). CFF2, fonts with bitmaps only and font collections are
   refused with `UnsupportedOutlines`, "the bytes of font {} are not one font
   with TrueType or CFF outlines", and so are bytes that are not exactly one
-  font. A math font without a readable MATH table or without `sxHeight` is
-  refused with `NoMathTable`.
+  font and a font without advance widths or whole character maps. A math font
+  without a readable MATH table or without `sxHeight` is refused with
+  `NoMathTable`, and so is one whose table states more entries than the limit
+  that [text](features/framework/text.md#the-math-font) gives.
 - Without hinting, the locked font library gives the points of both kinds of
   outline as multiples of $1/64$ pixel at every size, so they enter `Fx`
   unchanged. For CFF it scales to 26.6 integers first and widens them to 16.16

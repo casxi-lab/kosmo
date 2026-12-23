@@ -125,11 +125,12 @@ pub(crate) struct Face {
 
 impl Face {
     /// The glyphs of `font`, or `None` when it has a glyph without an advance
-    /// width or no glyph for any character. A character that it maps to its
-    /// glyph 0, or to a glyph that it does not have, is not among them. The
-    /// library that reads the widths finds none in a table that ends before
-    /// their count.
+    /// width, a character map that is cut or no glyph for any character. A
+    /// character that it maps to its glyph 0, or to a glyph that it does not
+    /// have, is not among them. The library that reads the widths finds none
+    /// in a table that ends before their count.
     pub(crate) fn read(font: &FontRef<'_>) -> Option<Face> {
+        whole_maps(font)?;
         let count = font.maxp().ok()?.num_glyphs();
         let hmtx = font.hmtx().ok()?;
         // The mappings leave out the characters of glyph 0.
@@ -147,6 +148,27 @@ impl Face {
                 .collect::<Option<Vec<u16>>>()?,
         })
     }
+}
+
+/// `None` when a character map of `font` is longer, by the length that it
+/// states, than what its `cmap` table has of it. The library that reads the
+/// maps leaves out the characters of the part that is cut, or takes another
+/// map, without an error.
+fn whole_maps(font: &FontRef<'_>) -> Option<()> {
+    let cmap = font.cmap().ok()?;
+    for record in cmap.encoding_records() {
+        let offset = usize::try_from(record.subtable_offset().to_u32()).ok()?;
+        let map = cmap.offset_data().split_off(offset)?;
+        // The length has 16 bits up to format 7, and 32 bits after a word
+        // that is reserved or, from format 14, without one.
+        let length = match map.read_at::<u16>(0).ok()? {
+            0..=7 => map.read_at::<u16>(2).ok()?.into(),
+            8..=13 => map.read_at::<u32>(4).ok()?,
+            _ => map.read_at::<u32>(2).ok()?,
+        };
+        map.slice(..usize::try_from(length).ok()?)?;
+    }
+    Some(())
 }
 
 /// The math font [`MATH`] of a [`FontSet`], with the fallback to the

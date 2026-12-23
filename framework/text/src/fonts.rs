@@ -71,9 +71,9 @@ pub enum FontSetError {
     /// outlines: they are not a font file, hold a collection of fonts, have
     /// other outlines, such as those of a `CFF2` table, or bitmaps only,
     /// state 0 units per em, have a glyph without an advance width, as when
-    /// the `hmtx` table is cut, or no glyph for any character, or are not
-    /// registered as one font by fontique, which skips a font without a
-    /// `name` table.
+    /// the `hmtx` table is cut, a character map that is cut or no glyph for
+    /// any character, or are not registered as one font by fontique, which
+    /// skips a font without a `name` table.
     UnsupportedOutlines(FontId),
     /// The font cannot be the math font: it has no `MATH` table that can be
     /// read whole, or no `sxHeight` above 0 in its `OS/2` table. A `MATH`
@@ -423,25 +423,26 @@ pub(crate) mod tests {
 
     #[test]
     fn a_font_without_advance_widths_or_without_characters_is_refused() {
-        // Each `cmap` table is cut after the head of the map that skrifa
-        // reads, of format 4 in Fira Sans and of format 12 in the others.
-        for (font, bytes, map) in [
-            (SANS, SANS_BYTES, 28 + 14),
-            (MONO, MONO_BYTES, 3358 + 16),
-            (MATH, MATH_BYTES, 1204 + 16),
-        ] {
+        for (font, bytes) in [(SANS, SANS_BYTES), (MONO, MONO_BYTES), (MATH, MATH_BYTES)] {
             let parsed = FontRef::new(bytes).unwrap();
             let table = |tag| parsed.table_data(Tag::new(tag)).unwrap().as_bytes();
             let widths = 4 * usize::from(parsed.hhea().unwrap().number_of_h_metrics());
-            for (tag, length) in [(b"hmtx", widths - 1), (b"cmap", map + 20)] {
-                let cut = with_table(bytes, tag, Some(&table(tag)[..length]));
-                assert!(outlines(&cut).is_some());
+            let maps = table(b"cmap");
+            for (tag, data) in [
+                (b"hmtx", &table(b"hmtx")[..widths - 1]),
+                (b"cmap", &maps[..maps.len() - 1]),
+                // Version 0, without a map.
+                (b"cmap", &[0; 4]),
+            ] {
+                let changed = with_table(bytes, tag, Some(data));
+                assert!(outlines(&changed).is_some());
                 let mut fonts = [(SANS, SANS_BYTES), (MONO, MONO_BYTES), (MATH, MATH_BYTES)];
-                fonts[font.get() as usize].1 = &cut;
+                fonts[font.get() as usize].1 = &changed;
                 assert_eq!(
                     FontSet::registered(fonts).err(),
                     Some(FontSetError::UnsupportedOutlines(font)),
-                    "{tag:?}"
+                    "{tag:?} of {} bytes",
+                    data.len()
                 );
             }
         }

@@ -735,6 +735,66 @@ fn the_glyphs_and_their_advances_are_those_of_the_character_maps() {
 }
 
 #[test]
+fn a_character_map_that_is_cut_is_refused() {
+    // The formats and the place of the low word of their length.
+    const LENGTHS: [(usize, usize); 9] = [
+        (0, 2),
+        (2, 2),
+        (4, 2),
+        (6, 2),
+        (8, 6),
+        (10, 6),
+        (12, 6),
+        (13, 6),
+        (14, 4),
+    ];
+    for bytes in [SANS_BYTES, MONO_BYTES, MATH_BYTES] {
+        let font = FontRef::new(bytes).unwrap();
+        let cmap = font.table_data(Tag::new(b"cmap")).unwrap().as_bytes();
+        // A smaller font, without tables that no face is read from.
+        let font = [b"CFF ", b"glyf", b"GPOS", b"GSUB", b"MATH"]
+            .iter()
+            .fold(bytes.to_vec(), |font, tag| with_table(&font, tag, None));
+        let characters = |cmap: &[u8]| {
+            let font = with_table(&font, b"cmap", Some(cmap));
+            Face::read(&FontRef::new(&font).unwrap()).map(|face| face.glyphs)
+        };
+        let whole = characters(cmap);
+        assert!(whole.is_some());
+        for length in 0..cmap.len() {
+            assert_eq!(characters(&cmap[..length]), None, "{length} bytes");
+        }
+
+        // A map may state a length up to the end of the table and no more:
+        // each map of the font and, in place of the last one, which is for
+        // old systems, an empty one of each format.
+        let maps: BTreeSet<usize> = (0..word(cmap, 2))
+            .map(|record| word(cmap, 4 + 8 * record + 6))
+            .collect();
+        let last = *maps.last().unwrap();
+        let mut tables = Vec::new();
+        for map in maps {
+            tables.push((map, word(cmap, map), cmap.to_vec()));
+        }
+        for (format, _) in LENGTHS {
+            let mut table = cmap.to_vec();
+            table[last..last + 16].fill(0);
+            table[last + 1] = format as u8;
+            tables.push((last, format, table));
+        }
+        for (map, format, mut table) in tables {
+            let (_, place) = LENGTHS.into_iter().find(|(of, _)| *of == format).unwrap();
+            let rest = table.len() - map;
+            for (length, expected) in [(rest, &whole), (rest + 1, &None)] {
+                let length = (length as u16).to_be_bytes();
+                table[map + place..map + place + 2].copy_from_slice(&length);
+                assert_eq!(&characters(&table), expected, "format {format} at {map}");
+            }
+        }
+    }
+}
+
+#[test]
 fn a_character_mapped_to_glyph_0_or_beyond_the_glyphs_is_not_in_the_font() {
     // The font has the glyphs 0 to 2,093.
     let map = [('a', 0), ('b', 7), ('c', 2093), ('d', 2094)];

@@ -121,7 +121,7 @@ take their glyphs from [the math font](#the-math-font). `SANS`, `MONO` and
 
 | Error | When |
 | --- | --- |
-| `UnsupportedOutlines(font)` | The bytes of `font` are not one font with TrueType or CFF outlines: not a font file, a collection of fonts, outlines that skrifa takes from another table than `glyf` or `CFF `, such as `CFF2`, no outlines, as in a font with bitmaps only, 0 units per em, a glyph without an advance width, as when the `hmtx` table is cut, no glyph for any character, or not registered as one font by fontique, which skips a font without a `name` table |
+| `UnsupportedOutlines(font)` | The bytes of `font` are not one font with TrueType or CFF outlines: not a font file, a collection of fonts, outlines that skrifa takes from another table than `glyf` or `CFF `, such as `CFF2`, no outlines, as in a font with bitmaps only, 0 units per em, a glyph without an advance width, as when the `hmtx` table is cut, a character map longer than what the `cmap` table has of it, no glyph for any character, or not registered as one font by fontique, which skips a font without a `name` table |
 | `SameFamily` | Two of the fonts belong to the same family |
 | `NoMathTable(font)` | The font given as the math font has no `MATH` table that can be read whole, as [the math font](#the-math-font) describes, or no `sxHeight` above 0 in its `OS/2` table |
 
@@ -495,9 +495,10 @@ runtime](runtime.md#requirements) lists them.
 1. The font set has only the three bundled families, whatever the order in
    which they are registered, takes fonts with TrueType and with CFF
    outlines, refuses bytes that are not one such font, a font without
-   advance widths, without characters or without a `name` table and the
-   same family twice, its file names are those of the asset manifest, and
-   the bytes that the crate embeds are the three fonts.
+   advance widths, without characters or without a `name` table, one whose
+   character maps are cut anywhere and the same family twice, its file names
+   are those of the asset manifest, and the bytes that the crate embeds are
+   the three fonts.
    Tests:
    `fonts::tests::`
    `the_font_set_has_only_the_three_bundled_families`,
@@ -508,7 +509,8 @@ runtime](runtime.md#requirements) lists them.
    `a_font_without_a_name_table_is_not_registered`,
    `the_same_family_twice_is_rejected`,
    `the_order_of_registration_changes_nothing`,
-   `the_file_names_are_those_of_the_asset_manifest`; the example of
+   `the_file_names_are_those_of_the_asset_manifest`;
+   `math::tests::a_character_map_that_is_cut_is_refused`; the example of
    `SANS_BYTES`.
 2. Each of the 13 strings shapes into its pinned glyphs: ASCII, digits and
    operators, kerning and ligatures, the operators of the calculator,
