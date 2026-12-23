@@ -398,7 +398,7 @@ The bounds are constants of `kosmo-platform`:
 | `MAX_RECTS_PER_PRESENT` | 16, `MAX_DAMAGE_RECTS` of `kosmo-types` | The update rectangles of one presentation; more return `Exhausted` |
 | `MAX_SURFACES` | 8 | The surfaces that exist at once across `Main`, `Popup`, `Dialog` and `Overlay`; one more returns `Exhausted` |
 | `MAX_INJECTED` | 1,024 | The injected events that wait to be returned; one more returns `Exhausted` |
-| `MAX_A11Y_NODES` | 4,096 | The nodes of the accessibility tree of one surface, one for each control of the control tree, whose bound `MAX_WIDGETS` of `kosmo-ui` is the same; an update beyond it returns `Exhausted` and leaves the tree as it was |
+| `MAX_A11Y_NODES` | 4,096 | The nodes of the accessibility tree of one surface, one for each control of the control tree, whose bound `MAX_WIDGETS` of `kosmo-ui` is the same, and one for each text run that still fits; an update beyond it returns `Exhausted` and leaves the tree as it was |
 | `MAX_CLIPBOARD_BYTES` | 4,096 | The payload bytes of a `ClipboardSnapshot`; more return `Exhausted` |
 | `MAX_CLIPBOARD_TYPES` | 8 | The distinct media type tags in a `ClipboardSnapshot`; more return `Exhausted` |
 | `MAX_CLIPBOARD_TYPE_LEN` | 64 | The length in bytes of a single media type tag; more return `Exhausted` |

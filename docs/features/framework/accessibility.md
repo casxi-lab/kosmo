@@ -1,15 +1,15 @@
 # Accessibility tree and test queries
 
 The framework core `kosmo-ui` describes its controls as an accessibility
-tree: in each round in which a surface has a layout, its accessibility
-pass gives every control an AccessKit node and works out, for each
-surface, the update from the tree that the platform last took to the new
-one. The shell pushes the updates through the platform interface, the
-headless backend keeps the whole tree of each surface, and tests find the
-nodes of that tree by role and name with the query of `kosmo-testkit`, so
-they query what the platform received rather than positions on the screen.
-The tree is connected to no assistive technology of the system, and there
-are no action requests.
+tree: in each round in which a surface has a layout, its accessibility pass
+gives every control an AccessKit node, and a text input one more for the run
+of its text, and works out, for each surface, the update from the tree that
+the platform last took to the new one. The shell pushes the updates through
+the platform interface, the headless backend keeps the whole tree of each
+surface, and tests find the nodes of that tree by role and name with the
+query of `kosmo-testkit`, so they query what the platform received rather
+than positions on the screen. The tree is connected to no assistive
+technology of the system, and there are no action requests.
 
 AccessKit 0.25.2 is the node model: `kosmo-platform` depends on it, without
 any of its features, and re-exports it as `kosmo_platform::accesskit`, and
@@ -101,23 +101,48 @@ assert_eq!(
 
 ## Nodes and identifiers
 
-The tree of a surface has one node for each control of the control tree,
-and the root of the control tree is its root; the framework adds no
-window node, since the bound of nodes of a tree, `MAX_A11Y_NODES`, 4,096,
-equals the bound of controls, `MAX_WIDGETS`, and one node more than the
-controls could pass it. A node is an AccessKit `Node`, without a schema of
-its own. The identifier of a control's node is its `WidgetId` as one
-`u64`, `NodeId(id.to_bits())`: nodes and controls correspond one to one, a
-control keeps its node's identifier while it keeps its identity, and the
-identifier of a removed control never comes back, since removing a control
-increases its slot's generation and a slot at its last generation is
-retired, as [the control tree](runtime.md#the-control-tree) describes. The
-tree identifier of every update is `TreeId::ROOT`, and the tree
-information that an update holds names only the root, no toolkit.
+The tree of a surface has one node for each control of the control tree, and
+the root of the control tree is its root. A text input that gives its [text
+run](#text-runs) has one node more, which stands below its own. The
+framework adds no window node, since the bound of nodes of a tree,
+`MAX_A11Y_NODES`, 4,096, equals the bound of controls, `MAX_WIDGETS`, and
+one node more than the controls could pass it. A node is an AccessKit
+`Node`, without a schema of its own. The identifier of a control's node is
+its `WidgetId` as one `u64`, `NodeId(id.to_bits())`: these nodes and the
+controls correspond one to one, a control keeps its node's identifier while
+it keeps its identity, and the identifier of a removed control never comes
+back, since removing a control increases its slot's generation and a slot at
+its last generation is retired, as [the control
+tree](runtime.md#the-control-tree) describes. The tree identifier of every
+update is `TreeId::ROOT`, and the tree information that an update holds
+names only the root, no toolkit.
 
 The runtime has one control tree for all surfaces, so the trees of two
 surfaces have the same nodes, which differ only in what the layout of each
 surface gives them: their bounding boxes and scroll offsets and ranges.
+
+### Text runs
+
+A control whose entry gives its node the role `Role::TextInput` can also
+return a `TextRunA11y` from `Control::accessibility_text_run(&self, state)`:
+its text, the length in bytes of each grapheme cluster, and the anchor and the
+focus of its selection as indices of clusters. The pass then adds a node with
+the role `Role::TextRun` as the last child of the control's node:
+
+- its identifier is `text_run_node_id(id)`, the identifier of the control's
+  node with bit 63, `TEXT_RUN_NODE_ID_BIT`, set. That bit is never set in the
+  identifier of a control, so no two nodes share one;
+- its value is the text, its `character_lengths` are the lengths of the
+  clusters, and its bounding box is that of the control. A cluster of more
+  than 255 bytes is split, and lengths that do not divide the text at its
+  characters are replaced by the length of each character;
+- the `text_selection` of the control's node refers to it.
+
+Text runs only take the room that the controls leave: the pass adds them, in
+preorder, while the tree stays within `MAX_A11Y_NODES`. A text input beyond
+that has its node without a text run and without a selection. For a control of
+another role the pass does not ask for a text run. By default a control gives
+none.
 
 ## The entry and the default mapping
 
@@ -134,7 +159,14 @@ A control's node starts from its layout node:
 | --- | --- | --- |
 | A text leaf | `Role::Label` | The leaf's text, as the drawing pass draws it |
 | A scroll container | `Role::ScrollView` | None |
-| A row, a column, a fixed-size leaf or an empty leaf | `Role::GenericContainer` | None |
+| A row, a column, a grid, a flex container, a fixed-height container, a band or a frame | `Role::GenericContainer` | None |
+| A measured leaf, a fixed-size leaf or an empty leaf | `Role::GenericContainer` | None |
+
+The mapping names every kind of layout node, so a new kind does not compile
+before its default is chosen. A title of a frame is not taken as its name, and
+nothing of the content of a [measured leaf](layout.md#measured-leaves) is in
+its default node: the control's entry gives the role, the name and the value
+that say what the leaf shows.
 
 The entry may then change the role, the name, which is the node's
 `label`, the value, the description and the state flags, such as
@@ -144,9 +176,10 @@ After the entry the framework sets what the control tree and the layout
 give and clears what the first release does not use, whatever the entry
 wrote there:
 
-- it sets the children, those of the control in the control tree, in
-  their order, and the bounding box, the scroll offset and range and
-  whether the node clips its children, as the next section describes;
+- it sets the children, those of the control in the control tree, in their
+  order, with the [text run](#text-runs) after them, and the bounding box,
+  the scroll offset and range and whether the node clips its children, as
+  the next section describes;
 - it clears the transform, the actions and child actions and the node's
   tree identifier: there are no action requests and no subtrees.
 
@@ -283,10 +316,10 @@ feature `call-probes`, which only the command line turns on.
 - A push that keeps failing keeps the frames of every round waiting in the
   pending regions of their surfaces, and nothing is presented until a push
   succeeds.
-- Rows, columns and other containers have no name unless their control
-  gives one, and the framework does not check that every control of an
-  application has a role and a name: the application's tests do. Those of
-  the one-line calculator `kosmo-calc`, in
+- Rows, columns and other containers and measured leaves have no name unless
+  their control gives one, and the framework does not check that every
+  control of an application has a role and a name: the application's tests
+  do. Those of the one-line calculator `kosmo-calc`, in
   `desktop/calc/tests/resubmitted_line.rs`, check every node of every tree
   that the runs of its scripts `cancel.script` and `late.script` leave.
 - Relation attributes are pushed as the entry wrote them, and nothing
@@ -301,7 +334,7 @@ feature `call-probes`, which only the command line turns on.
 
 The tests are in `framework/ui` and `framework/testkit`, the unit tests in
 the `tests` modules under `src/` (named here with their module, such as
-`access::tests::…`), and in
+`access::tests::…`), in `framework/ui/tests/text_model.rs`, and in
 `framework/backend-headless/tests/accessibility.rs`, whose tests run
 the shell on the headless backend and need its test hooks. No test sleeps
 or reads the wall clock.
@@ -338,14 +371,15 @@ or reads the wall clock.
    controls, their names, values, states, scroll requests, focus and
    region marks, nothing panics, and after every round each update was
    taken by an `AccessibilityTree`, the tree of each surface with a layout
-   has a node for each control and no other, with children in order, the
-   control tree's root and no identifier of a removed control, equals the
-   whole tree built anew, has the focused control or the root as its
-   focus, and has the bounding boxes and scroll values of the layout; each
-   update held every node when it was the first, came after a dropped one
-   or had another root, was left out when nothing changed and otherwise
-   held exactly the nodes that changed; and two runs of each group give
-   the same updates byte for byte. Test:
+   has a node for each control and no other, since no control of this test
+   gives a text run, with children in order, the control tree's root and
+   no identifier of a removed control, equals the whole tree built anew,
+   has the focused control or the root as its focus, and has the bounding
+   boxes and scroll values of the layout; each update held every node when
+   it was the first, came after a dropped one or had another root, was
+   left out when nothing changed and otherwise held exactly the nodes that
+   changed; and two runs of each group give the same updates byte for
+   byte. Test:
    `access::tests::random::random_rounds_keep_the_accessibility_trees_in_step_with_the_controls`.
 4. The shell pushes the updates of an output before it presents the
    frames, in their order; when a push fails, the frames of the round
@@ -396,6 +430,24 @@ or reads the wall clock.
    interface](platform-interface.md#numbered-requirements) and the tests
    of `AccessibilityTree` in [the headless
    backend](platform-interface.md#the-headless-backend) state.
+9. The node of a measured leaf is a generic container without a name, a
+   value or children, with the box that the content gave, until the entry of
+   its control gives it a role and a name. Test:
+   `access::tests::a_measured_leaf_has_no_role_or_name_but_those_that_its_control_gives`.
+   That the mapping names every other kind of layout node is checked by the
+   compiler, since its `match` in `framework/ui/src/access.rs` has no arm for
+   the rest.
+10. A text input that gives a text run has a text run node below its own,
+    with the text, the lengths of its clusters and the selection; a changed
+    selection or text updates only the nodes concerned; the node goes with
+    its control; it is left out when the controls fill the bound of nodes;
+    and a control of another role gets none. Tests: `tests/text_model.rs`,
+    module `a11y_text_run`:
+    `text_input_emits_deterministic_text_run_child_and_selection`,
+    `overlong_grapheme_clusters_split_into_u8_chunks_and_adjust_selection`,
+    `text_run_updates_incrementally_and_cleans_up_on_removal`,
+    `synthetic_text_run_respects_max_a11y_nodes_cap`,
+    `non_text_input_role_does_not_emit_synthetic_text_run`.
 
 The layout and deps steps of `cargo xtask check` keep the dependencies
 as this page states them: the allow entries of `layout.toml` give AccessKit

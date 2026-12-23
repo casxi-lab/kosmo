@@ -2,16 +2,16 @@
 
 The framework core `kosmo-ui` lays out its control tree with rows, columns,
 weighted grids, flex containers, token-derived fixed-height containers,
-painted bands and frames, and scroll containers, aligns text by baseline, and
-finds the control at a point of a layout after scrolling. Controls take their
-spacings, font sizes, component sizes and colours from an `Appearance` table
-of design tokens (`ContrastMode` × `FontTier`). The layout is a pure function
-of the controls with their presentation states, the constraint of the root,
-the table of tokens and the text metrics of a font set, and the layout pass
-of each round lays every surface out with it, laying out again only what
-changed. The same input gives the same layout tree byte for byte on every
-run and every host, and the tests pin layout trees and rendered scenes as
-goldens.
+painted bands and frames, scroll containers and leaves whose content
+measures itself, aligns text by baseline, and finds the control at a point
+of a layout after scrolling. Controls take their spacings, font sizes,
+component sizes and colours from an `Appearance` table of design tokens
+(`ContrastMode` × `FontTier`). The layout is a pure function of the controls
+with their presentation states, the constraint of the root, the table of
+tokens and the text metrics of a font set, and the layout pass of each round
+lays every surface out with it, laying out again only what changed. The same
+input gives the same layout tree byte for byte on every run and every host,
+and the tests pin layout trees and rendered scenes as goldens.
 
 The layout uses the font set of [`kosmo-text`](text.md) for text and the
 fixed-point geometry of `kosmo-types`, and it is written in kosmo without a
@@ -84,22 +84,24 @@ are:
 | `Node::Frame(Frame)` | A padded painted container with an optional laid-out title header above vertically stacked children |
 | `Node::Band(Band)` | A painted 1D band along `Axis::X` or `Axis::Y` with cross-axis thickness from a `SizeToken` |
 | `Node::Text(Text)` | A paragraph in one of the two fonts at a font size token, drawn in a colour token |
+| `Node::Measured { leaf, size }` | A leaf whose content measures itself at a font size token, as [measured leaves](#measured-leaves) describes |
 | `Node::Fixed(Size)` | A leaf of this size |
 | `Node::Empty` | A leaf of size zero, the node of a control that gives none |
 
-Text, fixed-size, band and frame nodes draw; rows, columns, grids, flex
-containers, fixed-height containers, scroll containers and empty leaves do
-not, so the drawing pass does not call their `Control::draw` and hit testing
-never finds them. A leaf's children, and the children of a scroll or
+Text, measured, fixed-size, band and frame nodes draw; rows, columns, grids,
+flex containers, fixed-height containers, scroll containers and empty leaves
+do not, so the drawing pass does not call their `Control::draw` and hit
+testing never finds them. A leaf's children, and the children of a scroll or
 fixed-height container after its first, are laid out with the tight
 constraint of size zero and placed at the origin of their parent, so they
 take no room.
 
 All coordinates are `Fx` values in 1/64 pixel. A constraint, the size of a
-fixed-size leaf or of a paragraph and the absolute value of a scroll
-request are at most `MAX_LAYOUT_INPUT`, $2^{18}$ pixels, and so are the
-spacings of the table of tokens, whose font sizes must be sizes that
-`kosmo-text` lays out. An input beyond its range, a constraint whose
+fixed-size leaf or of a paragraph and the absolute value of a scroll request
+are at most `MAX_LAYOUT_INPUT`, $2^{18}$ pixels, and so are the spacings of
+the table of tokens, whose font sizes must be sizes that `kosmo-text` lays
+out. The size and the baseline that the content of a measured leaf gives are
+cut to this bound instead. An input beyond its range, a constraint whose
 smallest size exceeds its largest, or a table of tokens out of its range
 makes the whole layout return `LayoutError::InputOutOfRange`, and a sum of
 lengths, or a position that the text layout gives, that does not fit makes
@@ -123,14 +125,16 @@ Children are aligned across a row by `RowAlign::Start`, the default,
 
 ## Baselines
 
-A text leaf has the baseline of its first line. A row or column has the
+A text leaf has the baseline of its first line, and a measured leaf the
+baseline that its content gives. A row or column has the
 baseline of its first child that has one, moved by the child's position;
 fixed-size and empty leaves have none. A row aligned by
 `RowAlign::Baseline` puts the baselines of its children at one height, and
 a child without a baseline puts its bottom edge there; its content is then
 as tall as the largest height above the baseline and the largest height
 below it together. Text of two sizes or two fonts, a column of lines and a
-paragraph of several lines thus share the baseline of their first lines.
+paragraph of several lines thus share the baseline of their first lines, and
+measured leaves stand on it with theirs.
 
 ## Text leaves
 
@@ -141,6 +145,138 @@ paragraph breaks its lines at the largest width of the leaf's constraint
 and at the line breaks of its text, and its natural size is the size of the
 paragraph. The layout tree keeps the paragraph, as a `LaidText`, for the
 drawing pass, and `DrawContext::text` hands it to the control.
+
+## Measured leaves
+
+A control whose content is neither a text nor a box of a known size gives
+`Node::Measured { leaf, size }`: a `Leaf`, which holds a value that implements
+`Measure`, and the `FontSize` token to measure it at. The layout pass measures
+the content and keeps the result, and the control draws from what was kept, so
+nothing is computed twice. This control shows a tally of strokes, broken into
+rows at the width that there is:
+
+```rust
+use kosmo_types::{Fx, Point, Rect, Size};
+use kosmo_ui::{
+    App, ColorToken, Control, DrawContext, FontSize, Kind, Leaf, Measure, MeasureContext,
+    Measured, Node,
+};
+
+#[derive(Debug, PartialEq, Eq)]
+struct Tally {
+    strokes: u8,
+}
+
+impl Measure for Tally {
+    /// The top-left corner of each stroke.
+    type Boxes = Vec<Point>;
+
+    fn measure(&self, size: FontSize, cx: &mut MeasureContext<'_>) -> Measured<Vec<Point>> {
+        let height = cx.font_size(size).units();
+        let step = height / 4;
+        let in_a_row = (cx.max_width().units() / step).max(1);
+        let strokes = i32::from(self.strokes);
+        let boxes = (0..strokes)
+            .map(|at| Point::new(
+                Fx::from_units(at % in_a_row * step),
+                Fx::from_units(at / in_a_row * height),
+            ))
+            .collect();
+        let rows = (strokes + in_a_row - 1) / in_a_row;
+        Measured {
+            size: Size::new(
+                Fx::from_units(strokes.min(in_a_row) * step),
+                Fx::from_units(rows * height),
+            )
+            .unwrap_or(Size::ZERO),
+            baseline: Fx::from_units(height),
+            boxes,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Strokes(Leaf);
+
+impl<A: App> Control<A> for Strokes {
+    type State = usize;
+
+    fn kind(&self) -> Kind {
+        Kind::new("strokes")
+    }
+
+    fn layout(&self, _: &usize) -> Node<'_> {
+        Node::Measured { leaf: &self.0, size: FontSize::Body }
+    }
+
+    fn draw(&self, cx: &mut DrawContext<'_, usize>) {
+        let Some(strokes) = cx.measured::<Tally>() else {
+            return;
+        };
+        let bar = Size::new(Fx::from_units(64), Fx::from_units(12 * 64)).unwrap_or(Size::ZERO);
+        for &at in strokes {
+            cx.fill_rect(Rect::new(at, bar), ColorToken::Text);
+        }
+    }
+}
+```
+
+A view gives the control as `Strokes(Leaf::new(Tally { strokes: 7 }))`.
+
+**What the content gets.** `Measure::measure(&self, size, cx)` reads only the
+content, the token `size` and its `MeasureContext`:
+
+- `max_width()` is the largest width that the box can take: the largest width
+  of the leaf's constraint. It is `MAX_LAYOUT_INPUT` where the parent sets no
+  limit, as a row does, and can be zero.
+- `font_size(size)` is the value of a font size token in the round's table.
+- `fonts()` is the font set of the round, to lay text out with.
+- `previous::<T>()` is the content and the boxes that the control had in the
+  last layout, when they are of the same type and were measured with the same
+  font set. That layout may have had other content, another font size token,
+  width or table of tokens, so content that takes parts of the old boxes over
+  stores in its boxes what they were measured from and compares. `previous`
+  only saves work: the result has to be the same with it and without it.
+
+A measure reads no clock, no presentation state and no data of the
+application, so that the same input gives the same boxes; nothing checks this.
+
+**What it returns.** `Measured` holds the natural `size`, the `baseline` from
+the top of the box, and the `boxes`, a value of the type `Measure::Boxes`.
+
+- A side of the size beyond `MAX_LAYOUT_INPUT` is cut to it, and the baseline
+  to `MAX_LAYOUT_INPUT` above or below the top. This does not fail the layout.
+- The box takes the size brought into its constraint. An axis along which the
+  size that the content returned exceeds the largest size is marked as
+  overflow, so a side that was cut to the bound is marked too.
+- What the control draws outside its box is clipped, as for every control, so
+  the size includes everything that has to be seen.
+- A row with `RowAlign::Baseline` aligns the leaf by its baseline.
+
+**When it is measured again.** The value of the content is its identity: there
+is no version number. A layout compares the content with that of the layout
+before, by `Eq`, and two clones of one `Leaf` are equal without a comparison.
+The leaf is measured again when the content or the font size token differs,
+when its constraint differs, and when the whole surface is laid out again. So
+`Eq` has to see everything of the content that `measure` reads. A leaf of
+another content type is never equal, and never gets the boxes of the old type.
+
+**Where the boxes are.** The layout tree keeps the leaf and its boxes with the
+`TreeBox` of the control until a later layout replaces them. Two layout trees
+are equal only when their contents and boxes are, so changed boxes draw the
+surface again. `DrawContext::measured::<T>()` gives the boxes to the drawing
+entry, and `Context::measured::<T>()` the content and the boxes to a key
+handler, which puts its key off while they may be out of date, as [keys that
+wait](runtime.md#keys-that-wait) describes. Both return `None` for a leaf that
+holds another type. `LayoutTree::text` writes the size, the baseline and the
+overflow of a measured leaf as for any box, but neither its content nor its
+boxes, so a test that compares two layouts compares the trees with `==` as
+well.
+
+`Measure` and `Measure::Boxes` are `Debug + Eq + Send + Sync + 'static`,
+because the shell of an application holds the layout and may move to another
+thread. With `--features call-probes`, measuring a leaf records the
+`kosmo-ui::measured_leaf` call probe.
 
 ## Scroll containers
 
@@ -280,8 +416,9 @@ A layout tree is written as UTF-8 text by `LayoutTree::text`: the line
 in preorder, with its index, its parent's index, the kind and key of its
 control, the smallest and largest size of its constraint, its position, its
 size, its baseline, its scroll offset, the axes along which it overflows and
-whether it draws. Every number is an integer, a count, a key or a value in
-1/64 pixel, so a layout tree holds no NaN and no infinity.
+whether it draws. The texts of text leaves and the contents and boxes of
+measured leaves are not in it. Every number is an integer, a count, a key or
+a value in 1/64 pixel, so a layout tree holds no NaN and no infinity.
 
 The goldens of `kosmo-ui` are in `framework/ui/tests/golden/`, listed in
 `MANIFEST` with their SHA-256 digests:
@@ -352,7 +489,8 @@ against it:
 
 - a control is dirty when it is new, when the layout node that it gives
   differs from the round before other than in a scroll request, or when its
-  children differ;
+  children differ; the node of a measured leaf differs when the value of its
+  content or its font size token does;
 - a subtree without a dirty control whose root gets the constraint of the
   round before keeps its layout whole;
 - a box whose control is not dirty keeps its size and its children's
@@ -375,7 +513,17 @@ errors.
 
 - Pure layout containers (`Row`, `Column`, `Grid`, `Flex`, `FixedHeight`,
   `Scroll`) do not draw themselves; painted controls use `Node::Frame`,
-  `Node::Band`, `Node::Text`, or `Node::Fixed`.
+  `Node::Band`, `Node::Text`, `Node::Measured`, or `Node::Fixed`.
+- A round compares the content of every measured leaf with the content of the
+  layout before, by `Eq`, unless both share one allocation, so an application
+  keeps the `Leaf` in its model and gives clones of it in its views rather than
+  building an equal one in each.
+- `paint` draws from a `LayoutResult`, which holds no boxes of leaves, so
+  `DrawContext::measured` returns `None` there. The drawing pass of a round
+  reads the layout tree and gives them.
+- The drawing pass takes glyphs of a measured leaf only at the sizes of the
+  font size tokens, as for every control. Reduced sizes are
+  [planned](../../architecture.md#reduced-sizes-selection-and-disabled-commands).
 - A leaf's children, and the children of a scroll or fixed-height container
   after its first, are laid out under the tight constraint of size zero and
   placed at the origin of their parent: they take no room, and the layout
@@ -390,12 +538,12 @@ errors.
 - The drawing pass checks the values of colours and glyph sizes, not where
   they come from; static source-level enforcement for `kosmo-controls` lives in
   `xtask/src/layout/tokens.rs` ([controls](controls.md)).
-- The groups of the drawing pass count toward the limit of the display
-  list, `MAX_COMMANDS` of `kosmo-render`, 16,384 commands. In a layout tree
-  only `Text`, `Fixed`, `Band` and `Frame` nodes draw, so a frame in which
-  `n` drawing nodes emit `c` commands in all and `m` boxes have a child
-  visible in the damage holds `c + 2n + 2m` commands; beyond the limit the
-  round gives the surface no frame and records `too-many-commands`, as
+- The groups of the drawing pass count toward the limit of the display list,
+  `MAX_COMMANDS` of `kosmo-render`, 16,384 commands. In a layout tree only
+  `Text`, `Measured`, `Fixed`, `Band` and `Frame` nodes draw, so a frame in
+  which `n` drawing nodes emit `c` commands in all and `m` boxes have a
+  child visible in the damage holds `c + 2n + 2m` commands; beyond the limit
+  the round gives the surface no frame and records `too-many-commands`, as
   [rounds](runtime.md#rounds) state.
 - The update region of a surface is the whole surface or nothing: rounds
   do not work out which part of a surface changed, so a change of one
@@ -609,17 +757,77 @@ is tested in `xtask/`. No test sleeps or reads the wall clock.
     fill fallbacks, and rounded-border strokes deterministically. Tests:
     `app::tests::scale_ratio_handles_zero_negative_and_saturation`,
     `app::tests::inset_rect_and_stroke_helpers_handle_normal_and_small_rects`.
+19. A measured leaf takes the natural size of its content within its
+    constraint, also at the width zero, and marks the overflow. A size and a
+    baseline beyond `MAX_LAYOUT_INPUT` are cut and fail no layout, and a row
+    aligns the leaf by its baseline. What it draws outside its box is
+    clipped. Text that the content lays out with the font set of the round
+    has the size and the baseline of a text leaf. Tests:
+    `tests/measured_leaf.rs`:
+    `a_leaf_narrower_than_the_width_there_is_takes_its_natural_size`,
+    `a_leaf_as_wide_as_the_width_there_is_does_not_overflow`,
+    `a_leaf_one_pixel_wider_than_the_width_there_is_overflows_in_x`,
+    `a_leaf_without_any_width_keeps_its_height_and_overflows_in_x`,
+    `a_leaf_beyond_the_largest_layout_input_is_cut_to_its_constraint`,
+    `a_row_aligns_a_leaf_whose_baseline_is_beyond_the_largest_layout_input`,
+    `what_a_leaf_draws_outside_its_box_is_clipped`,
+    `a_leaf_lays_text_out_with_the_font_set_of_the_context`,
+    `a_leaf_taller_than_the_text_moves_the_text_down_to_its_baseline`,
+    `a_leaf_shorter_than_the_text_moves_down_to_the_baseline_of_the_text`,
+    `a_leaf_with_the_deeper_descent_makes_the_row_higher_below_the_baseline`;
+    `measure::tests::the_baseline_is_cut_at_both_bounds_and_the_size_is_not`.
+20. The same input gives equal layouts, the contents and boxes of measured
+    leaves included. Rounds measure a leaf once when its content or its width
+    changed and never when nothing changed, also when equal content is in a
+    new allocation, and each layout is that of a new runtime. Drawing reads
+    the boxes that the layout kept and measures nothing. The random trees of
+    requirements 6, 9 and 16 hold measured leaves whose contents take parts
+    of the boxes before over. Tests: `tests/measured_leaf.rs`:
+    `the_same_input_laid_out_twice_from_scratch_is_equal_field_by_field`,
+    `a_changed_content_is_measured_once_and_gives_the_layout_from_scratch`,
+    `a_changed_width_is_measured_once_and_gives_the_layout_from_scratch`,
+    `an_unchanged_leaf_is_not_measured_again`,
+    `drawing_reads_the_boxes_that_the_layout_kept`,
+    `drawing_an_unchanged_surface_again_measures_nothing`;
+    `layout::tests::the_work_of_a_layout_counts_a_measured_leaf_only_when_it_is_measured`;
+    and the tests of `layout::tests::random` and
+    `layout::tests::containers` that those requirements name.
+21. The content of a leaf is given the content and the boxes of the layout
+    before as `previous`, also under another constraint or table of tokens,
+    but not with another font set and not those of another content type. Tests:
+    `layout::tests::`
+    `a_changed_measured_leaf_takes_over_the_lines_before_the_change`,
+    `a_measured_leaf_is_given_the_layout_before_under_another_constraint`,
+    `a_measured_leaf_is_given_the_layout_before_with_other_tokens`,
+    `a_measured_leaf_is_not_given_a_layout_with_another_font_set`,
+    `a_measured_leaf_is_not_given_the_boxes_of_another_type`.
+22. Leaves are equal when they share an allocation or when their contents
+    have the same type and value, their hash covers only the type, a clone
+    shares the content, and boxes are given only for the type of their
+    content. A leaf and what a layout keeps of it are `Send` and `Sync`,
+    which a constant of `measure::tests` checks when it compiles. Tests:
+    `measure::tests::`
+    `leaves_of_one_allocation_are_equal_without_comparing_the_content`,
+    `leaves_are_equal_when_their_contents_have_the_same_type_and_value`,
+    `the_hash_of_a_leaf_covers_only_the_type_of_its_content`,
+    `a_clone_of_a_leaf_shares_its_content`,
+    `laid_leaves_are_equal_when_their_contents_and_boxes_are`,
+    `boxes_are_given_only_for_the_type_of_their_content`,
+    `the_debug_form_shows_the_content_and_the_boxes`;
+    `tests/measured_leaf.rs`:
+    `a_leaf_gives_its_boxes_only_for_the_type_of_its_content`.
 
 ## Running the tests
 
-From the repository root, the first command runs every test of
-`kosmo-ui`, the next two the goldens and the scrolling tests alone, and
-the last lays out and draws the goldens again and compares their digests
-with `MANIFEST`:
+From the repository root, the first command runs every test of `kosmo-ui`,
+the next three the goldens, the scrolling tests and the tests of measured
+leaves alone, and the last lays out and draws the goldens again and compares
+their digests with `MANIFEST`:
 
 ```sh
 cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-ui
 cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-ui --test golden
 cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-ui --test scroll
+cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-ui --test measured_leaf
 cargo xtask golden --verify
 ```
