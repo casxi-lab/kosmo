@@ -816,3 +816,65 @@ fn clearing_keeps_the_number_of_the_frame() {
     let cache = set.glyphs();
     assert_eq!((cache.entries(), cache.bytes(), cache.frame()), (0, 0, 1));
 }
+
+extern crate std;
+
+/// Scratch: which glyphs have an outline with points inside a mask but get
+/// a mask of zeros.
+#[test]
+fn scratch_glyphs_that_vanish() {
+    const MATH_BYTES: &[u8] = include_bytes!("../../assets/fonts/firamath/FiraMath-Regular.otf");
+    let mut rasterizer = VelloRasterizer::new();
+    for (name, bytes) in [
+        ("sans", SANS_BYTES),
+        ("mono", MONO_BYTES),
+        ("math", MATH_BYTES),
+    ] {
+        let font = FontRef::new(bytes).unwrap();
+        let (mut filled, mut zero, mut blank, mut glyphs) = (0, 0, 0, 0);
+        let mut found = alloc::vec::Vec::new();
+        for glyph in 0..=u16::MAX {
+            let glyph = u32::from(glyph);
+            if font
+                .outline_glyphs()
+                .get(skrifa::GlyphId::new(glyph))
+                .is_none()
+            {
+                break;
+            }
+            glyphs += 1;
+            for half in 16..=96 {
+                for step in Step::ALL {
+                    let key = GlyphKey {
+                        font: SANS,
+                        size: Fx::from_units(half * 32),
+                        glyph: GlyphId::new(glyph),
+                        step,
+                    };
+                    let Ok((outline, mut mask)) = outline(&font, key) else {
+                        continue;
+                    };
+                    if mask.coverage().is_empty() {
+                        blank += 1;
+                        continue;
+                    }
+                    rasterizer.fill_coverage(&outline, &mut mask).unwrap();
+                    filled += 1;
+                    if mask.coverage().iter().all(|&value| value == 0) {
+                        zero += 1;
+                        found.push((glyph, half, step, mask.width(), mask.height()));
+                    }
+                }
+            }
+        }
+        std::println!(
+            "{name}: {glyphs} glyphs, {filled} masks, {zero} of zeros, {blank} without a pixel"
+        );
+        for (glyph, half, step, width, height) in found.iter().take(400) {
+            std::println!(
+                "vanished {name} glyph {glyph} at {} px, {step:?}, mask {width} by {height}",
+                f64::from(*half) / 2.0
+            );
+        }
+    }
+}
