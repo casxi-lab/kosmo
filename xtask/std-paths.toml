@@ -42,7 +42,7 @@ crates = [
     "kosmo-shell",
     "kosmo-ui",
 ]
-purpose = "maps with a fixed order: surfaces, widgets, nodes, outputs, applications, timers and resources by their key"
+purpose = "maps with a fixed order: surfaces, controls, nodes, outputs, applications, timers and resources by their key"
 device = "`alloc`: the heap of the program"
 
 [[paths]]
