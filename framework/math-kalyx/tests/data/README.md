@@ -110,8 +110,8 @@ with an error, and 6 values that no longer fit the limits of their requests.
 
 The requests of a corpus keep the default limits of its kalyx version, so that
 both versions answer the same request. kosmo's own default limits allow more
-work. Another test runs the inputs that had a value under them: all give the
-old value again except `limits/07`, whose integers are too long.
+work. Another test runs, under those limits, the inputs that had a value: all
+give the old value again except `limits/07`, whose integers are too long.
 
 A change that moves kosmo to another kalyx version is made in two steps.
 First, with the old version still locked, it freezes a corpus of the inputs

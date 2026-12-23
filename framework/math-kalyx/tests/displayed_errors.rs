@@ -166,12 +166,12 @@ const CASES: [Case; 12] = [
     },
     Case {
         kind: "OutsideDomain",
-        obtained: Obtained::Run("eval", "", "2*log(0)"),
-        typed: "2*log(0)",
+        obtained: Obtained::Run("eval", "", "1+undefined"),
+        typed: "1+undefined",
         versions: [0, 0, 0],
-        line: "error\t0\t0\t0\tOutsideDomain\t2..8\t-\t-\t-\t-\tthe argument is outside the domain of the function",
-        place: Expected::Items(2..8, "log(0)"),
-        rendered: "error (source 0, settings 0): OutsideDomain at items 2..8",
+        line: "error\t0\t0\t0\tOutsideDomain\t2..11\t-\t-\t-\t-\t`undefined` has no value",
+        place: Expected::Items(2..11, "undefined"),
+        rendered: "error (source 0, settings 0): OutsideDomain at items 2..11",
     },
     Case {
         kind: "Later",
