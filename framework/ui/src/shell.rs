@@ -116,9 +116,9 @@ pub enum ShellError {
     MissingResource(ResourceId),
     /// The bytes that the platform returned for the fonts before the first
     /// round were refused by the font set of `kosmo-text`: one of them is
-    /// not one TrueType font, or both are of one family. The shell does not
-    /// check which fonts they are; whoever builds the platform's resource
-    /// table keeps them those of the asset directory.
+    /// not one font with TrueType or CFF outlines, or both are of one
+    /// family. The shell does not check which fonts they are; whoever builds
+    /// the platform's resource table keeps them those of the asset directory.
     Fonts(FontSetError),
     /// The glyph cache could not prepare the coverage masks of the glyph
     /// runs of a frame, so nothing was drawn: a font or a size outside the

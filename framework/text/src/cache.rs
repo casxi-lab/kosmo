@@ -453,9 +453,9 @@ impl Bounds {
         }
     }
 
-    /// The point of skrifa's (`x`, `y`): TrueType outlines are scaled in
-    /// units of 1/64 pixel, so the products are whole numbers and the
-    /// rounding changes nothing.
+    /// The point of skrifa's (`x`, `y`): TrueType and CFF outlines are
+    /// scaled in units of 1/64 pixel, so the products are whole numbers and
+    /// the rounding changes nothing.
     fn point(&mut self, x: f32, y: f32) -> Point {
         let moved = round(x * 64.0)
             .and_then(|x| x.checked_add(self.step))

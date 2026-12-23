@@ -23,9 +23,10 @@
 //! through the platform interface, and reads no files. [`FontSet::new`]
 //! takes the bytes of the two interface fonts and registers only them with
 //! parley's font collection, fontique, with system fonts off; it checks with
-//! skrifa that each is one TrueType font. [`SANS`] and [`MONO`] are the fonts
-//! of the set, and [`SANS_FILE`] and [`MONO_FILE`] their files in the asset
-//! manifest, which name them as resources of the platform interface:
+//! skrifa that each is one font with TrueType or CFF outlines. [`SANS`] and
+//! [`MONO`] are the fonts of the set, and [`SANS_FILE`] and [`MONO_FILE`]
+//! their files in the asset manifest, which name them as resources of the
+//! platform interface:
 //!
 //! ```
 //! use kosmo_text::{FontSet, MONO, MONO_FILE, SANS, SANS_FILE};

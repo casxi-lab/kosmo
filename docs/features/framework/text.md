@@ -118,7 +118,7 @@ bytes with a `FontSetError`:
 
 | Error | When |
 | --- | --- |
-| `NotTrueType(font)` | The bytes of `font` are not one TrueType font: not a font file, a collection of fonts, no TrueType outlines, which skrifa looks for in the tables `glyf` and `loca`, or not registered as one font by fontique, which skips a font without a `name` table |
+| `UnsupportedOutlines(font)` | The bytes of `font` are not one font with TrueType or CFF outlines: not a font file, a collection of fonts, outlines that skrifa takes from another table than `glyf` or `CFF `, such as `CFF2`, no outlines, as in a font with bitmaps only, 0 units per em, or not registered as one font by fontique, which skips a font without a `name` table |
 | `SameFamily` | Both fonts belong to the same family |
 
 The font set does not check which fonts the bytes are, nor does it take
@@ -372,13 +372,16 @@ the examples of the crate documentation; those of the checks are in
 `framework/backend-headless`, as [the framework
 runtime](runtime.md#requirements) lists them.
 
-1. The font set has only the two bundled families, refuses bytes that are
-   not one TrueType font, a font without a `name` table and the same family
-   twice, its file names are those of the asset manifest, and the bytes
-   that the crate embeds are the two fonts. Tests:
+1. The font set has only the two bundled families, takes fonts with
+   TrueType and with CFF outlines, refuses bytes that are not one such
+   font, a font without a `name` table and the same family twice, its file
+   names are those of the asset manifest, and the bytes that the crate
+   embeds are the two fonts. Tests:
    `fonts::tests::`
    `the_font_set_has_only_the_two_bundled_families`,
-   `bytes_that_are_not_one_true_type_font_name_their_font`,
+   `fonts_with_true_type_and_with_cff_outlines_are_taken`,
+   `bytes_that_are_not_one_font_with_outlines_name_their_font`,
+   `cff2_outlines_bitmaps_alone_and_collections_are_refused_by_font`,
    `a_font_without_a_name_table_is_not_registered`,
    `the_same_family_twice_is_rejected`,
    `the_file_names_are_those_of_the_asset_manifest`; the example of

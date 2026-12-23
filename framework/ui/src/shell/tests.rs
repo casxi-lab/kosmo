@@ -444,7 +444,7 @@ fn bytes_that_are_not_the_fonts_stop_the_first_round_before_its_wait() {
     fake.resources.insert(SANS_RESOURCE, vec![1, 2, 3]);
     assert_eq!(
         shell.run_round(&mut fake, None),
-        Err(ShellError::Fonts(FontSetError::NotTrueType(SANS)))
+        Err(ShellError::Fonts(FontSetError::UnsupportedOutlines(SANS)))
     );
     assert_eq!(taken(&log), [FETCHES, FETCHES].concat());
     assert!(shell.fonts.is_none());
@@ -1383,7 +1383,7 @@ fn run_shuts_down_and_reports_a_missing_resource_before_any_wait() {
         TestPort::default(),
         main_request(),
     );
-    let fonts = ShellError::Fonts(FontSetError::NotTrueType(MONO));
+    let fonts = ShellError::Fonts(FontSetError::UnsupportedOutlines(MONO));
     assert_eq!(status.reason, ExitReason::Failed(fonts));
     assert_eq!(
         taken(&log),
