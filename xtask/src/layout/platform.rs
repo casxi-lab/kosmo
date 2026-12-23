@@ -536,8 +536,8 @@ pub(super) struct Import {
     rooted: bool,
     /// The name it brings in; `None` for `_` and for a glob import.
     pub(super) name: Option<String>,
-    pub(super) glob: bool,
-    pub(super) line: usize,
+    glob: bool,
+    line: usize,
 }
 
 /// What the items of one module or block declare.

@@ -4656,6 +4656,24 @@ fn an_item_ends_with_its_last_token() {
         "S { a } => match b { _ => c }.d::<u8, u8>(), next => if e { f }",
         "S { a } => b < c, next => {}",
         "S { a } => |b: S<u8, u8>| b, next => {}",
+        "S { a } => |b: &S<u8, u8>| b, next => {}",
+        "S { a } => |b: &'c mut ::s::S<u8, u8>| b, next => {}",
+        "S { a } => |b| -> a::S<u8, u8> { b }, next => {}",
+        "S { a } => <S<u8, u8>>::f(), next => {}",
+        "S { a } => b == <S<u8, u8> as T>::A, next => {}",
+        "S { a } => |b| -> <S<u8, u8> as T>::A { b }, next => {}",
+        "S { a } => b? < c, next => {}",
+        "S { a } => b::<u8> < c, next => {}",
+        "S { a } => 1 << b, next => {}",
+        "S { a } => b as u8 * c < d, next => {}",
+        "S { a } => b > c && d < e, next => {}",
+        "S { a } => ::b::C < d, next => {}",
+        "if a == b as *const S<u8> { c } next;",
+        "if a == b as ::s::S<u8> { c } next;",
+        "if a == b as &dyn S<u8> { c } next;",
+        "if a == b as fn(u8) -> S<u8> { c } next;",
+        "S { a } => b as fn(u8) -> u8, next => {}",
+        "S { a } if b == c as fn(u8) => d, next => {}",
         "S { a } => T { a }, next => {}",
         "a: b > { c }, next: d",
         "#[allow(x)] #[allow(y)] { a } next;",
@@ -7407,14 +7425,93 @@ fn a_name_that_a_gated_import_brings_in_counts_outside_the_gate() {
 }
 
 #[test]
-fn a_library_root_takes_the_items_of_a_host_only_module_by_name() {
+fn a_file_that_only_gated_items_bring_in_may_name_host_only_modules() {
+    let with = |more: &str| {
+        device_with(|files| {
+            let src = "framework/math-kalyx/src";
+            append(
+                files,
+                &format!("{src}/lib.rs"),
+                &format!("{HOST}mod wire;\n#[cfg(unix)]\nmod other;\n{more}"),
+            );
+            for (file, text) in [
+                (
+                    "wire.rs",
+                    "mod deep;\nuse kosmo_jobs::stub;\nuse std::rc::Rc;\npub fn f() { stub::f() }\n",
+                ),
+                ("wire/deep.rs", "pub fn f() { kosmo_jobs::stub::f() }\n"),
+                ("other.rs", "pub fn f() { kosmo_jobs::stub::f() }\n"),
+            ] {
+                files.insert(format!("{src}/{file}"), text.to_string());
+            }
+        })
+    };
+    let other = on_the_host("framework/math-kalyx/src/other.rs:1", "kosmo_jobs::stub");
+    let listed = unlisted(
+        "framework/math-kalyx/src/wire.rs:3",
+        "std::rc::Rc",
+        "kosmo-math-kalyx",
+    );
+    assert_eq!(with(""), [other.clone(), listed.clone()]);
+    // Another item brings the file in on every target.
+    let wire = |at: &str| {
+        on_the_host(
+            &format!("framework/math-kalyx/src/{at}"),
+            "kosmo_jobs::stub",
+        )
+    };
+    assert_eq!(
+        with("#[path = \"wire.rs\"]\nmod again;\n"),
+        [
+            other,
+            wire("wire.rs:2"),
+            listed,
+            wire("wire.rs:4"),
+            wire("wire/deep.rs:1"),
+        ]
+    );
+}
+
+#[test]
+fn a_glob_import_from_a_host_only_module_is_rejected() {
     let found = device_with(|files| append(files, JOBS_LIB, &format!("{HOST}pub use stub::*;\n")));
     assert_eq!(
         found,
         [
-            "framework/jobs/src/lib.rs:5: a glob import of the host-only module stub in the library root; name the items, which code that runs on the device may not use"
+            "framework/jobs/src/lib.rs:5: a glob import from kosmo_jobs::stub, which runs only on the host; name the items"
         ]
     );
+    let found = device_with(|files| {
+        append(files, JOBS_LIB, &format!("{HOST}pub use stub::f as run;\n"));
+        append(
+            files,
+            "framework/math-kalyx/src/lib.rs",
+            &format!(
+                "{HOST}use kosmo_jobs::stub::*;\nuse kosmo_jobs::*;\npub fn a(b: Vec<u8>) {{\n    run()\n}}\n"
+            ),
+        );
+    });
+    assert_eq!(
+        found,
+        [
+            "framework/math-kalyx/src/lib.rs:3: a glob import from kosmo_jobs::stub, which runs only on the host; name the items".to_string(),
+            on_the_host("framework/math-kalyx/src/lib.rs:6", "kosmo_jobs::run"),
+        ]
+    );
+    // What only tests import is not on the device.
+    let found = device_with(|files| {
+        append(
+            files,
+            JOBS_LIB,
+            "#[cfg(test)]\nuse stub::*;\n#[cfg(test)]\npub use stub::f as run;\n#[cfg(not(test))]\npub fn run() {}\n",
+        );
+        append(
+            files,
+            "framework/math-kalyx/src/lib.rs",
+            "pub fn a() {\n    kosmo_jobs::run()\n}\n",
+        );
+    });
+    assert_eq!(found, Vec::<String>::new());
 }
 
 #[test]

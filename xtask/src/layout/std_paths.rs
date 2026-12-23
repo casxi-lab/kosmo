@@ -152,13 +152,13 @@ pub fn check(
 ) {
     check_marks(index, host_only, problems);
     check_dependencies(index, edges, problems);
-    let marked = Marked::read(tree, index, problems);
+    let marked = Marked::read(tree, index);
     let mut written = Written::new();
     for place in index.places().filter(|place| !place.krate.host_only) {
         let device = device_code(tree, place, problems);
-        check_platform(place, &device, problems);
+        check_platform(place, &device.files, problems);
         marked.check(place.name, &device, problems);
-        written.insert(place.name, std_paths(&device, problems));
+        written.insert(place.name, std_paths(&device.files, problems));
     }
     match read(tree) {
         Ok((text, rows)) => check_table(index, text, &rows, &written, problems),
@@ -256,10 +256,10 @@ fn is_host(attribute: &Group) -> bool {
     })
 }
 
-/// `stream` without every item, field, arm and statement that [`is_off`]
-/// leaves out, at any depth. An inner attribute, as `#![cfg(test)]`, stands
-/// on all of the file, module or block it is in.
-fn without_off(stream: TokenStream) -> TokenStream {
+/// `stream` without every item, field, arm and statement on which an
+/// attribute of `left_out` stands, at any depth. An inner attribute, as
+/// `#![cfg(test)]`, stands on all of the file, module or block it is in.
+fn without(stream: TokenStream, left_out: fn(&Group) -> bool) -> TokenStream {
     let trees: Vec<TokenTree> = stream.into_iter().collect();
     let mut kept = Vec::with_capacity(trees.len());
     let mut at = 0;
@@ -267,7 +267,7 @@ fn without_off(stream: TokenStream) -> TokenStream {
         if is_inner(&trees, at)
             && let Some((attribute, after)) = attribute_at(&trees, at)
         {
-            if is_off(attribute) {
+            if left_out(attribute) {
                 return TokenStream::new();
             }
             kept.extend_from_slice(&trees[at..after]);
@@ -275,7 +275,7 @@ fn without_off(stream: TokenStream) -> TokenStream {
             continue;
         }
         let (found, after) = attributes(&trees, at);
-        if found.iter().any(|attribute| is_off(attribute)) {
+        if found.iter().any(|attribute| left_out(attribute)) {
             at = item_end(&trees, after) + 1;
             continue;
         }
@@ -283,7 +283,7 @@ fn without_off(stream: TokenStream) -> TokenStream {
         at = after;
         match trees.get(at) {
             Some(TokenTree::Group(group)) => {
-                let mut inner = Group::new(group.delimiter(), without_off(group.stream()));
+                let mut inner = Group::new(group.delimiter(), without(group.stream(), left_out));
                 inner.set_span(group.span());
                 kept.push(TokenTree::Group(inner));
             }
@@ -348,23 +348,30 @@ fn library_root(place: Place) -> String {
     format!("{}/src/lib.rs", place.krate.path)
 }
 
-/// The device code of the crate `place`: its files with their tokens,
-/// without what never compiles when `test` and every feature are off and
-/// without the marked modules, each of which its library root declares under
-/// the condition [`HOST`]. A file counts unless only what is left out
-/// brings it in. A file whose tokens cannot be read is reported by the
-/// repository boundary instead.
-fn device_code(
-    tree: &Tree,
-    place: Place,
-    problems: &mut Problems,
-) -> BTreeMap<String, TokenStream> {
+/// The device code of a crate.
+struct Device {
+    /// Its files, with their tokens.
+    files: BTreeMap<String, TokenStream>,
+    /// Those that only items under the condition [`HOST`] bring in: all of
+    /// each compiles only under it.
+    host: BTreeSet<String>,
+}
+
+/// The device code of the crate `place`: its files, without what never
+/// compiles when `test` and every feature are off and without the marked
+/// modules, each of which its library root declares under the condition
+/// [`HOST`]. A file counts unless only what is left out brings it in. A
+/// file whose tokens cannot be read is reported by the repository boundary
+/// instead.
+fn device_code(tree: &Tree, place: Place, problems: &mut Problems) -> Device {
     let src = format!("{}/src", place.krate.path);
     let root = library_root(place);
     let mut kept: BTreeMap<String, TokenStream> = BTreeMap::new();
-    // The files that each file brings in, as written and in device code.
+    // The files that each file brings in: as written, in device code, and in
+    // device code outside the condition of the host.
     let mut all: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut device: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut outside: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for (path, text) in tree
         .texts()
         .filter(|(path, _)| super::is_rust_under(path, &src))
@@ -381,11 +388,15 @@ fn device_code(
                 .collect()
         };
         all.insert(path.to_string(), brings_in(&stream));
-        let mut stream = without_off(stream);
+        let mut stream = without(stream, is_off);
         if path == root {
             stream = without_marked(place, &root, stream, problems);
         }
         device.insert(path.to_string(), brings_in(&stream));
+        outside.insert(
+            path.to_string(),
+            brings_in(&without(stream.clone(), is_host)),
+        );
         kept.insert(path.to_string(), stream);
     }
     if !kept.contains_key(&root) {
@@ -394,21 +405,33 @@ fn device_code(
         }
     }
     let brought: BTreeSet<&String> = all.values().flatten().collect();
-    let mut work: Vec<&String> = kept
+    let first: BTreeSet<&String> = kept
         .keys()
         .filter(|path| !brought.contains(path) || **path == root || path.ends_with("/src/main.rs"))
         .collect();
-    let mut reached: BTreeSet<&String> = work.iter().copied().collect();
+    let on_device = reached(&first, &device);
+    let outside_host = reached(&first, &outside);
+    let host = on_device.difference(&outside_host).cloned().collect();
+    kept.retain(|path, _| on_device.contains(path));
+    Device { files: kept, host }
+}
+
+/// The files `first` and those that they bring in, directly or through
+/// others, when each file brings in those of `brings_in`.
+fn reached(
+    first: &BTreeSet<&String>,
+    brings_in: &BTreeMap<String, BTreeSet<String>>,
+) -> BTreeSet<String> {
+    let mut reached = first.clone();
+    let mut work: Vec<&String> = first.iter().copied().collect();
     while let Some(path) = work.pop() {
-        for target in device.get(path).into_iter().flatten() {
+        for target in brings_in.get(path).into_iter().flatten() {
             if reached.insert(target) {
                 work.push(target);
             }
         }
     }
-    let reached: BTreeSet<String> = reached.into_iter().cloned().collect();
-    kept.retain(|path, _| reached.contains(path));
-    kept
+    reached.into_iter().cloned().collect()
 }
 
 /// The tokens `stream` of the library root `root` without the marked
@@ -487,7 +510,7 @@ struct Marked {
 }
 
 impl Marked {
-    fn read(tree: &Tree, index: &Index, problems: &mut Problems) -> Marked {
+    fn read(tree: &Tree, index: &Index) -> Marked {
         let mut marked = Marked {
             names: BTreeMap::new(),
             crates: BTreeSet::new(),
@@ -500,11 +523,10 @@ impl Marked {
                 continue;
             }
             let modules: BTreeSet<String> = place.krate.host_only_modules.iter().cloned().collect();
-            let root = library_root(place);
             let taken = tree
-                .text(&root)
+                .text(&library_root(place))
                 .and_then(|text| source::tokens(text).ok())
-                .map(|stream| names_from(&modules, &root, stream, problems))
+                .map(|stream| names_from(&modules, without(stream, is_off)))
                 .unwrap_or_default();
             marked.crates.insert(ident(place.name));
             marked.names.insert(ident(place.name), (modules, taken));
@@ -512,13 +534,28 @@ impl Marked {
         marked
     }
 
+    /// What `path` uses that runs only on the host: a marked module, or
+    /// something that a library root takes out of one. Code uses a module
+    /// through its items, so a path that ends with the name of one names
+    /// something else, as a variable, unless it is `imported`.
+    fn used(&self, path: &[String], imported: bool) -> Option<String> {
+        path.windows(2).enumerate().find_map(|(at, pair)| {
+            let (modules, taken) = self.names.get(&pair[0])?;
+            let module = modules.contains(&pair[1]) && (imported || path.len() > at + 2);
+            (module || taken.contains(&pair[1])).then(|| pair.join("::"))
+        })
+    }
+
     /// The device code `device` of the crate `name` names no marked module,
     /// and nothing that a library root takes out of one, except in an item
-    /// under the condition [`HOST`].
-    fn check(&self, name: &str, device: &BTreeMap<String, TokenStream>, problems: &mut Problems) {
+    /// under the condition [`HOST`] and in a file that only such items bring
+    /// in. A glob import does not say which names it takes, so it is a
+    /// problem under the condition too.
+    fn check(&self, name: &str, device: &Device, problems: &mut Problems) {
         let own = ident(name);
         let crates: Vec<&str> = self.crates.iter().map(String::as_str).collect();
-        for (path, stream) in device {
+        let files = device.files.iter();
+        for (path, stream) in files.filter(|(path, _)| !device.host.contains(*path)) {
             // In the library root, the name of a module stands for it.
             let names: Vec<(String, Vec<String>)> = match self.names.get(&own) {
                 Some((modules, _)) if path.ends_with("/src/lib.rs") => modules
@@ -530,6 +567,7 @@ impl Marked {
             let mut finder = Uses {
                 marked: self,
                 found: BTreeSet::new(),
+                globs: BTreeSet::new(),
             };
             platform::visit(stream.clone(), &crates, Some(&own), &names, &mut finder);
             // The imports under the condition count too: a name that one
@@ -541,6 +579,11 @@ impl Marked {
                     .iter()
                     .any(|(first, last)| (first..=last).contains(&line))
             });
+            for (line, used) in finder.globs {
+                problems.insert(format!(
+                    "{path}:{line}: a glob import from {used}, which runs only on the host; name the items"
+                ));
+            }
             for (line, used) in finder.found {
                 problems.insert(format!(
                     "{path}:{line}: {used} runs only on the host; code that runs on the device names it only under #[cfg({HOST})]"
@@ -550,61 +593,46 @@ impl Marked {
     }
 }
 
-/// The names that the `use` declarations among the items `stream` of the
-/// library root `root` take out of `modules`. A glob import does not say
-/// which names it takes.
-fn names_from(
-    modules: &BTreeSet<String>,
-    root: &str,
-    stream: TokenStream,
-    problems: &mut Problems,
-) -> BTreeSet<String> {
+/// The names that the `use` declarations among the items `stream` of a
+/// library root take out of `modules`: those of their items, and of a module
+/// itself under another name.
+fn names_from(modules: &BTreeSet<String>, stream: TokenStream) -> BTreeSet<String> {
     let trees: Vec<TokenTree> = stream.into_iter().collect();
-    let mut names = BTreeSet::new();
-    for import in platform::imports(&trees) {
-        let mut segments = import
-            .segments
-            .iter()
-            .skip_while(|segment| *segment == "crate" || *segment == "self");
-        let Some(module) = segments.next().filter(|module| modules.contains(*module)) else {
-            continue;
-        };
-        if import.glob {
-            problems.insert(format!(
-                "{root}:{}: a glob import of the host-only module {module} in the library root; name the items, which code that runs on the device may not use",
-                import.line
-            ));
-        } else {
-            // The module itself under another name is one of them.
-            names.extend(import.name);
-        }
-    }
-    names
+    platform::imports(&trees)
+        .into_iter()
+        .filter(|import| {
+            import
+                .segments
+                .iter()
+                .find(|segment| *segment != "crate" && *segment != "self")
+                .is_some_and(|module| modules.contains(module))
+        })
+        .filter_map(|import| import.name)
+        .collect()
 }
 
-/// The uses of marked modules in a file: the line and the path of each.
+/// The uses of marked modules in a file, and the glob imports from them: the
+/// line and the path of each.
 struct Uses<'a> {
     marked: &'a Marked,
     found: BTreeSet<(usize, String)>,
+    globs: BTreeSet<(usize, String)>,
 }
 
 impl Finder for Uses<'_> {
-    fn takes_glob(&self, _: &[String]) -> bool {
-        false
+    fn takes_glob(&self, module: &[String]) -> bool {
+        self.marked.used(module, true).is_some()
     }
 
     fn found(&mut self, path: &[String], how: Use, line: usize) {
-        for (at, pair) in path.windows(2).enumerate() {
-            let Some((modules, taken)) = self.marked.names.get(&pair[0]) else {
-                continue;
+        let imported = matches!(how, Use::Import | Use::Glob);
+        if let Some(used) = self.marked.used(path, imported) {
+            let found = if how == Use::Glob {
+                &mut self.globs
+            } else {
+                &mut self.found
             };
-            // Code uses a module through its items, so a path that ends with
-            // the name of one names something else, as a variable.
-            let module = modules.contains(&pair[1])
-                && (path.len() > at + 2 || matches!(how, Use::Import | Use::Glob));
-            if module || taken.contains(&pair[1]) {
-                self.found.insert((line, pair.join("::")));
-            }
+            found.insert((line, used));
         }
     }
 }

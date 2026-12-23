@@ -296,8 +296,11 @@ pub(super) fn item_end(trees: &[TokenTree], mut at: usize) -> usize {
                 // The arrow of a function type closes no angle bracket.
                 '>' if follows(index, '-') => {}
                 '>' if follows(index, '=') => {
-                    // An arm: a `<` in its guard opened no angle bracket.
+                    // An arm: a `<` in its guard opened no angle bracket,
+                    // and a keyword in its guard or value, as in a cast to
+                    // a function pointer, starts no item.
                     angles = 0;
+                    braced = false;
                     arm = true;
                     if let Some(end) = block_end(trees, index + 1) {
                         return end;
@@ -307,7 +310,7 @@ pub(super) fn item_end(trees: &[TokenTree], mut at: usize) -> usize {
                 ':' => typed = true,
                 _ => {}
             },
-            TokenTree::Ident(ident) if angles == 0 && !typed => {
+            TokenTree::Ident(ident) if angles == 0 && !typed && !arm => {
                 braced |= BRACED.contains(&ident.to_string().as_str());
             }
             TokenTree::Group(group)
@@ -401,33 +404,63 @@ fn block_end(trees: &[TokenTree], mut at: usize) -> Option<usize> {
     None
 }
 
+/// The words that come before the path of a type behind a pointer.
+const BEFORE_TYPE: [&str; 3] = ["mut", "const", "dyn"];
+
 /// Whether the `<` at `at` in an expression opens generic arguments: after
-/// `::`, or after the path of a type, which follows `as` or a `:`. Rust reads
-/// no `<` after the type of a cast as a comparison.
+/// `::`; where no value stands before it to compare, as in `<T as A>::B`; and
+/// after the path of a type, which follows `as`, `:` or `->`, behind pointers
+/// too. Rust reads no `<` after the type of a cast as a comparison.
 fn opens_arguments(trees: &[TokenTree], at: usize) -> bool {
-    let colon = |at: Option<usize>| is_punct(at.and_then(|at| trees.get(at)), ':');
-    if is_punct(trees.get(at + 1), '=') {
+    let mark = |at: Option<usize>| match at.and_then(|at| trees.get(at)) {
+        Some(TokenTree::Punct(punct)) => Some(punct.as_char()),
+        _ => None,
+    };
+    let word = |at: Option<usize>| match at.and_then(|at| trees.get(at)) {
+        Some(TokenTree::Ident(word)) => Some(word.to_string()),
+        _ => None,
+    };
+    let before_type =
+        |at: Option<usize>| word(at).is_some_and(|word| BEFORE_TYPE.contains(&word.as_str()));
+    let arrow = |at: Option<usize>, stem: char| {
+        mark(at) == Some('>') && mark(at.and_then(|at| at.checked_sub(1))) == Some(stem)
+    };
+    if mark(Some(at + 1)) == Some('=') {
         return false;
     }
-    if colon(at.checked_sub(1)) {
-        return true;
+    let before = at.checked_sub(1);
+    match mark(before) {
+        // The second `<` of a shift, and what follows a value.
+        Some('<' | '?') => return false,
+        Some('>') => return arrow(before, '=') || arrow(before, '-'),
+        Some(_) => return true,
+        None => {}
     }
-    // The last segment of the path, and each one before a `::`.
-    let mut segment = at.checked_sub(1);
-    while let Some(index) = segment {
-        if !matches!(trees[index], TokenTree::Ident(_)) {
+    // The first token of the path, and then of the pointers before it.
+    let mut first = before;
+    loop {
+        if word(first).is_none() {
             return false;
         }
-        if !colon(index.checked_sub(1)) {
-            return matches!(index.checked_sub(1).map(|before| &trees[before]),
-                Some(TokenTree::Ident(word)) if word == "as");
+        let back = |by: usize| first.and_then(|at| at.checked_sub(by));
+        if mark(back(1)) != Some(':') || mark(back(2)) != Some(':') {
+            break;
         }
-        if !colon(index.checked_sub(2)) {
-            return true;
+        let segment = back(3);
+        if word(segment).is_none_or(|word| word == "as") {
+            first = back(2);
+            break;
         }
-        segment = index.checked_sub(3);
+        first = segment;
     }
-    false
+    let mut before = first.and_then(|at| at.checked_sub(1));
+    while matches!(mark(before), Some('&' | '*' | '\''))
+        || before_type(before)
+        || word(before).is_some() && mark(before.and_then(|at| at.checked_sub(1))) == Some('\'')
+    {
+        before = before.and_then(|at| at.checked_sub(1));
+    }
+    mark(before) == Some(':') || word(before).is_some_and(|word| word == "as") || arrow(before, '-')
 }
 
 /// The doc tests of the file `path` with the tokens `stream`: the uses in

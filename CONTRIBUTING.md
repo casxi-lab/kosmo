@@ -450,10 +450,11 @@ checks:
   No crate on the device has a normal or build dependency on a host-only
   crate, `kosmo-testkit` behind `call-probes` excepted, and no code on the
   device names a marked module, or an item that a library root re-exports from
-  one, outside an item directly under the same `cfg`. In the table every row
-  has a path, crates, a purpose and what carries it on the device; the paths,
-  and the crates of a row, are in ascending order; and each crate of a row
-  writes the path;
+  one, outside an item directly under the same `cfg` and the files that only
+  such items bring in. A glob import from a marked module fails outside those
+  files, even under the `cfg`. In the table every row has a path, crates, a
+  purpose and what carries it on the device; the paths, and the crates of a
+  row, are in ascending order; and each crate of a row writes the path;
 - the deterministic path: the crates that the architecture names on the
   path, `kosmo-types`, `kosmo-ui`, `kosmo-render`, `kosmo-text`,
   `kosmo-controls`, `kosmo-math-controls` and `kosmo-compositor`, are marked
@@ -659,13 +660,14 @@ it find what no path in the source names: the names of the standard prelude, as
 `Mutex::lock` returns; and methods that only `std` gives to a type of `core`,
 as `f64::floor`. It takes every feature as off, a default feature too, and does
 not see a dependency's own use of `std`. It does not find a marked module that
-code reaches through a macro. A field that a condition leaves out takes the
-next field with it when a `<` in its value is a comparison or a shift. Review
-covers these. The other way round, the step reports a name that an import under
-the condition of the marked modules brings in wherever code outside the
-condition uses it, also when another import brings it in on other targets, and
-it takes `super::host` in any file of a crate for the marked module `host` of
-that crate. Another name resolves both.
+code reaches through a macro. A field or a variant that a condition leaves out
+takes those after it with it, up to the next `>`, when a `<` in its value is a
+comparison or a shift. Review covers these. The other way round, the step
+reports a name that an import under the condition of the marked modules brings
+in wherever code outside the condition uses it, also when another import brings
+it in on other targets: take such a name from a module of its own that exports
+it under both conditions. And it takes `super::host` in any file of a crate for
+the marked module `host` of that crate; another name resolves that.
 
 To use a path of `std` in code on the device, first write the path of the same
 name in `core` or `alloc` if there is one; `alloc` needs `extern crate alloc;`
