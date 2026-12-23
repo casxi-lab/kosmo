@@ -1900,8 +1900,10 @@ external dependency and no interior mutability), provisional (with the
 condition that ends it), publishable, and whether it may have a build script
 or be a procedural-macro library, for a library crate at the platform
 boundary, its platform categories (see [Platform boundary](#platform-boundary)),
-and whether it is on the deterministic path (see [Transcendental
-functions](#transcendental-functions)).
+whether it is on the deterministic path (see [Transcendental
+functions](#transcendental-functions)), and whether it, or which of its
+modules, runs only on the host (see [Standard library on the
+device](#standard-library-on-the-device)).
 The allowed direct external dependencies of
 each crate are listed in its entry, and the allowed packages of each
 workspace's `Cargo.lock`, with the license exceptions of the workspace, in the
@@ -1956,8 +1958,9 @@ steps](../CONTRIBUTING.md#the-fetch-and-deps-steps) and their limits.
   through `sha2` of `kosmo-testkit`. `HashMap` and `HashSet`
   with the default hasher are not listed; determinism belongs to the
   [rendering and determinism rules](#rendering-text-and-determinism). The
-  list forbids; it is not an allow-list of `std` interfaces. Adding
-  frontends adds no external dependencies to core libraries.
+  list forbids; what code on the device may take from `std` is a list of its
+  own, under [Standard library on the device](#standard-library-on-the-device).
+  Adding frontends adds no external dependencies to core libraries.
 - Capabilities are injected. Time comes from an injected clock (job deadlines
   in the job layer, the framework clock in the framework); real clocks are
   built only in boundary crates. Computation goes through the job layer. Fonts
@@ -1995,6 +1998,35 @@ steps](../CONTRIBUTING.md#the-fetch-and-deps-steps) and their limits.
   and items reached through other crates, are stated with [the layout
   step](../CONTRIBUTING.md#the-layout-step). The column does not change the
   workspace's layering rules.
+
+### Standard library on the device
+
+The device has the standard library that krepi supplies for its user space.
+kosmo states what it needs from it, and keeps that small.
+
+- Every crate runs on the device unless the layout table marks it `host-only`,
+  and so does every module of such a crate unless `host-only-modules` names
+  it. Host-only are the protocol conformance suite `kosmo-proto-conformance`,
+  the headless and the nested server `kosmo-server-headless` and
+  `kosmo-server-host`, the test support `kosmo-testkit` and the program
+  `kosmo`, a front end in a host terminal; in `kosmo-client` the host
+  transport (`host` and `host_sys`), the in-process transport `channel` and
+  the suite `conformance`; and in `kosmo-jobs` the host stub `stub`. These
+  modules compile only on Linux and macOS. The check fixes the marks as well,
+  so that no change takes code out of these rules by marking it.
+- Code on the device writes a path of `std` only when `xtask/std-paths.toml`
+  lists it for its crate. A row gives the path, the crates, what they use it
+  for and what carries it on the device, so the table is what kosmo needs from
+  the standard library of a device. An item that `core` or `alloc` also has is
+  taken from there; its path through `std` stays in the table only until the
+  crates that write it are changed.
+- Code on the device uses nothing that the platform boundary forbids, listed
+  or not. The platform categories of a crate stand for its host-only modules.
+- A crate on the device depends on a host-only crate only for its tests, and
+  names a host-only module only in items that compile only on Linux and macOS.
+
+The layout step checks these rules and states [how far it
+sees](../CONTRIBUTING.md#the-layout-step).
 
 ## Framework
 
@@ -5766,8 +5798,9 @@ Placement:
   server end through a same-layer dependency listed in the layout table.
   `kosmo-server` has no host transport.
 - The client end is in `kosmo-client`, in layer F0 and exported, compiled only
-  on Linux and macOS and without external dependencies; its trait and its
-  in-process implementation are unchanged.
+  on Linux and macOS and without external dependencies, as are the in-process
+  implementation and the conformance suite, which only tests use; the trait
+  compiles everywhere.
 - `kosmo-backend-display` remains a core library with `#![forbid(unsafe_code)]`,
   generic over the transport and without the host transport.
 - The program `kosmo` builds the client end of the host transport with a
@@ -5929,7 +5962,7 @@ A component is a unit with its own role, contract and level.
 
 | Component | Crates | Role | Level | Evidence |
 | --- | --- | --- | --- | --- |
-| Workspace base, layout and supply-chain checks | `xtask/` | Tool | A0 | [Building and checking](../CONTRIBUTING.md#building-and-checking) for the steps of `cargo xtask check`, and [dependencies](../CONTRIBUTING.md#dependencies) for their rules and the weekly security advisory job; tests in `xtask/src/` |
+| Workspace base, layout and supply-chain checks | `xtask/` | Tool | A0 | [Building and checking](../CONTRIBUTING.md#building-and-checking) for the steps of `cargo xtask check`, the table of [`std` on the device](#standard-library-on-the-device) in `xtask/std-paths.toml`, and [dependencies](../CONTRIBUTING.md#dependencies) for their rules and the weekly security advisory job; tests in `xtask/src/` |
 | Line-mode terminal frontend | `kosmo` | Frontend | A0 | [Line-mode terminal](features/desktop/line-mode-terminal.md); tests in `desktop/kosmo/src/` and `desktop/kosmo/tests/` |
 | One-line editing structure | `kosmo-math-model` | Data-structure core | A1 | [One-line editing](features/math/one-line-editing.md); tests in `framework/math-model/src/` and `framework/math-model/tests/` |
 | Exact display | `kosmo-math-model`, `kosmo-math-kalyx` | Presentation | A0 | [The result view](features/framework/controls.md#the-result-view) for the rendering of a result; tests in `framework/math-model/src/display/` and, for the display items read from kalyx's output lines, `framework/math-kalyx/src/output/` and `tests/displayed_values.rs`, `tests/displayed_states.rs`, `tests/displayed_errors.rs`, `tests/stale_results.rs` and `tests/bounded_display.rs` in `framework/math-kalyx/` |

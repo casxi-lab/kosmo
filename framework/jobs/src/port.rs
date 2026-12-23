@@ -116,6 +116,7 @@ pub struct WorkItem {
 }
 
 impl WorkItem {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) fn new(request: JobRequest, cancel: CancelHandle) -> WorkItem {
         WorkItem { request, cancel }
     }
@@ -192,6 +193,7 @@ impl RunReport {
         RunReport { requests, stop }
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) fn into_parts(self) -> (Vec<RequestReport>, Option<StopReason>) {
         (self.requests, self.stop)
     }

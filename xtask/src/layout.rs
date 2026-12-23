@@ -11,8 +11,9 @@
 //! layer nor kalyx for the math controls, the repository boundary, the Cargo
 //! configuration, pure-core crates, build scripts and procedural macros,
 //! versions and publishing, provisional and export crates, the platform
-//! boundary of library crates, the lint attributes of deterministic crates,
-//! the literal colours and sizes in the control crates and the calculator,
+//! boundary of library crates, the paths of `std` that the crates on the
+//! device use, the lint attributes of deterministic crates, the literal
+//! colours and sizes in the control crates and the calculator,
 //! the test clock of test code, the decoding of the display protocol, which
 //! does not allocate, the features that turn on call probes and test hooks,
 //! the tests that need them and the passes that run these tests, the number
@@ -31,6 +32,7 @@ mod platform;
 mod probe_tests;
 mod probes;
 mod source;
+mod std_paths;
 mod tokens;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque, btree_map};
@@ -280,6 +282,13 @@ pub struct Crate {
     /// a library crate without them is a core library.
     #[serde(default)]
     platform: Option<Vec<String>>,
+    /// Whether the crate runs only on the host, never on the device.
+    #[serde(default)]
+    host_only: bool,
+    /// The modules in the library root of the crate that run only on the
+    /// host.
+    #[serde(default)]
+    host_only_modules: Vec<String>,
     /// Whether the crate is on the deterministic path, where no lint
     /// attribute turns off the determinism lints.
     #[serde(default)]
@@ -310,24 +319,37 @@ struct Summary {
     /// The number of integration tests of each of these workspaces, as
     /// `<workspace> <number>`.
     integration_tests: String,
+    /// The number of paths of `std` that the crates on the device use, when
+    /// their table parses.
+    std_paths: Option<usize>,
 }
 
 /// The layout step.
 pub fn run(root: &Path, facts: &mut Facts) -> Result<(), String> {
     let tree = Tree::load(root)?;
     facts.push(("table".to_string(), TABLE.to_string()));
-    let report = inspect(&tree, &check::WORKSPACES, &check::PROBE_TEST_TARGETS);
+    let report = inspect(
+        &tree,
+        &check::WORKSPACES,
+        &check::PROBE_TEST_TARGETS,
+        Some(&std_paths::HOST_ONLY),
+    );
     if let Some(summary) = report.summary {
         let Summary {
             workspaces,
             crates,
             integration_tests,
+            std_paths,
         } = summary;
         println!("layout: workspaces {workspaces}; crates {crates}");
         println!("layout: integration tests: {integration_tests}");
         facts.push(("workspaces".to_string(), workspaces));
         facts.push(("crates".to_string(), crates));
         facts.push(("integration_tests".to_string(), integration_tests));
+        if let Some(paths) = std_paths {
+            println!("layout: paths of std on the device: {paths}");
+            facts.push(("std_paths".to_string(), paths.to_string()));
+        }
     }
     if report.problems.is_empty() {
         Ok(())
@@ -337,17 +359,25 @@ pub fn run(root: &Path, facts: &mut Facts) -> Result<(), String> {
 }
 
 /// Every layout problem of `tree`, as the tests compare them, when every
-/// probe pass runs all the tests of its workspace.
+/// probe pass runs all the tests of its workspace and no rule tells the
+/// device from the host.
 #[cfg(test)]
 pub fn check(tree: &Tree, covered: &[&str]) -> Vec<String> {
-    inspect(tree, covered, &[]).problems
+    inspect(tree, covered, &[], None).problems
 }
 
 /// What the layout step finds in `tree`. `covered` are the workspace
 /// directories in which the format, Clippy and test steps run, and
 /// `probe_targets` are the tests of the narrowed probe passes, as
-/// `check::PROBE_TEST_TARGETS` lists them.
-fn inspect(tree: &Tree, covered: &[&str], probe_targets: &[(&str, &[&str])]) -> Report {
+/// `check::PROBE_TEST_TARGETS` lists them. `host_only` are the crates and
+/// modules that run only on the host; without them the use of `std` on the
+/// device is not checked.
+fn inspect(
+    tree: &Tree,
+    covered: &[&str],
+    probe_targets: &[(&str, &[&str])],
+    host_only: Option<&std_paths::HostOnly>,
+) -> Report {
     let mut problems = Problems::new();
     let layout = match read_table(tree) {
         Ok(layout) => Some(layout),
@@ -371,6 +401,7 @@ fn inspect(tree: &Tree, covered: &[&str], probe_targets: &[(&str, &[&str])]) -> 
             workspaces: workspaces.join(", "),
             crates: crates.join(", "),
             integration_tests: tests.join(", "),
+            std_paths: std_paths::count(tree),
         }
     });
     let index = index.filter(|index| {
@@ -381,7 +412,14 @@ fn inspect(tree: &Tree, covered: &[&str], probe_targets: &[(&str, &[&str])]) -> 
     });
     check_repository(tree, index.as_ref(), &mut problems);
     if let Some(index) = &index {
-        check_crates(tree, index, covered, probe_targets, &mut problems);
+        check_crates(
+            tree,
+            index,
+            covered,
+            probe_targets,
+            host_only,
+            &mut problems,
+        );
     }
     let mut problems: Vec<String> = problems.into_iter().collect();
     problems.sort_by(|a, b| report_order(a).cmp(&report_order(b)));
@@ -1088,6 +1126,7 @@ fn check_crates(
     index: &Index,
     covered: &[&str],
     probe_targets: &[(&str, &[&str])],
+    host_only: Option<&std_paths::HostOnly>,
     problems: &mut Problems,
 ) {
     let manifests = read_manifests(tree, problems);
@@ -1158,6 +1197,10 @@ fn check_crates(
     clock::check(tree, index, problems);
     tokens::check(tree, index, problems);
     decoding::check(tree, index, problems);
+    if let Some(host_only) = host_only {
+        let edges = &dependencies.edges;
+        std_paths::check(tree, index, edges, host_only, problems);
+    }
     check_coverage(index, covered, problems);
     check_feature_gated_tests(
         tree,
@@ -2442,45 +2485,54 @@ fn check_platform(
         }
         return;
     }
-    let registered = krate.platform.as_deref().unwrap_or_default();
-    let categories: Vec<platform::Category> = registered
+    let categories: Vec<platform::Category> = krate
+        .platform
         .iter()
+        .flatten()
         .filter_map(|category| platform::Category::named(category))
         .collect();
-    let who = if registered.is_empty() {
-        format!("the core library {name}")
-    } else {
-        format!(
-            "the crate {name}, registered for {},",
-            registered.join(", ")
-        )
-    };
     let src = format!("{}/src", krate.path);
     for (path, text) in tree.texts().filter(|(path, _)| is_rust_under(path, &src)) {
         let Ok(stream) = source::tokens(text) else {
             continue;
         };
         for hit in platform::scan(stream, &categories) {
-            let allowed_by = match hit.categories {
-                [] => "no platform category allows it".to_string(),
-                [category] => format!(
-                    "only a crate registered for the platform category {} may",
-                    category.name()
-                ),
-                categories => {
-                    let names: Vec<&str> = categories.iter().map(|c| c.name()).collect();
-                    format!(
-                        "only a crate registered for one of the platform categories {} may",
-                        names.join(", ")
-                    )
-                }
-            };
-            problems.insert(format!(
-                "{path}:{}: {who} may not use {}; {allowed_by}",
-                hit.line, hit.item
-            ));
+            problems.insert(platform_problem(place, path, &hit));
         }
     }
+}
+
+/// The problem of the forbidden item `hit` in the file `path` of the library
+/// crate `place`.
+fn platform_problem(place: Place, path: &str, hit: &platform::Hit) -> String {
+    let registered = place.krate.platform.as_deref().unwrap_or_default();
+    let who = if registered.is_empty() {
+        format!("the core library {}", place.name)
+    } else {
+        format!(
+            "the crate {}, registered for {},",
+            place.name,
+            registered.join(", ")
+        )
+    };
+    let allowed_by = match hit.categories {
+        [] => "no platform category allows it".to_string(),
+        [category] => format!(
+            "only a crate registered for the platform category {} may",
+            category.name()
+        ),
+        categories => {
+            let names: Vec<&str> = categories.iter().map(|c| c.name()).collect();
+            format!(
+                "only a crate registered for one of the platform categories {} may",
+                names.join(", ")
+            )
+        }
+    };
+    format!(
+        "{path}:{}: {who} may not use {}; {allowed_by}",
+        hit.line, hit.item
+    )
 }
 
 /// The lint attributes of a crate on the deterministic path: no Rust file

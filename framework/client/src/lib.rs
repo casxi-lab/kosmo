@@ -6,7 +6,9 @@
 
 #![deny(unsafe_code)]
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod channel;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod conformance;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod host;
@@ -16,6 +18,7 @@ pub mod reconnect;
 pub mod session;
 pub mod transport;
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use channel::{ChannelMemory, ChannelServerEnd, ChannelServerMemory, ChannelTransport};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use host::{HostClientMemory, HostClientTransport, host_backoff_wait};
