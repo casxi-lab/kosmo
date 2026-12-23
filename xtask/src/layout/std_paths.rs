@@ -574,7 +574,8 @@ fn names_from(
                 "{root}:{}: a glob import of the host-only module {module} in the library root; name the items, which code that runs on the device may not use",
                 import.line
             ));
-        } else if segments.next().is_some() {
+        } else {
+            // The module itself under another name is one of them.
             names.extend(import.name);
         }
     }

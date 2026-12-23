@@ -7383,14 +7383,14 @@ fn a_name_that_a_gated_import_brings_in_counts_outside_the_gate() {
             files,
             JOBS_LIB,
             &format!(
-                "{HOST}pub use stub::f as run;\npub fn a() {{\n    run()\n}}\n{HOST}pub fn b() {{\n    run()\n}}\n"
+                "{HOST}pub use stub::f as run;\npub fn a() {{\n    run()\n}}\n{HOST}pub fn b() {{\n    run()\n}}\n{HOST}pub use stub as host;\n"
             ),
         );
         append(
             files,
             "framework/math-kalyx/src/lib.rs",
             &format!(
-                "{HOST}use kosmo_jobs::{{stub, run as go}};\npub fn a() {{\n    go();\n    stub::f()\n}}\n{HOST}impl S {{\n    pub fn b() {{\n        go()\n    }}\n}}\n"
+                "{HOST}use kosmo_jobs::{{stub, run as go}};\npub fn a() {{\n    go();\n    stub::f()\n}}\n{HOST}impl S {{\n    pub fn b() {{\n        go()\n    }}\n}}\npub fn c() {{\n    kosmo_jobs::host::f()\n}}\n#[cfg(unix)]\npub fn d() {{\n    go()\n}}\n"
             ),
         );
     });
@@ -7400,6 +7400,8 @@ fn a_name_that_a_gated_import_brings_in_counts_outside_the_gate() {
             on_the_host("framework/jobs/src/lib.rs:7", "kosmo_jobs::stub"),
             on_the_host("framework/math-kalyx/src/lib.rs:5", "kosmo_jobs::run"),
             on_the_host("framework/math-kalyx/src/lib.rs:6", "kosmo_jobs::stub"),
+            on_the_host("framework/math-kalyx/src/lib.rs:15", "kosmo_jobs::host"),
+            on_the_host("framework/math-kalyx/src/lib.rs:19", "kosmo_jobs::run"),
         ]
     );
 }
