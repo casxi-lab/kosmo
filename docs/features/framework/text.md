@@ -121,7 +121,7 @@ take their glyphs from [the math font](#the-math-font). `SANS`, `MONO` and
 
 | Error | When |
 | --- | --- |
-| `UnsupportedOutlines(font)` | The bytes of `font` are not one font with TrueType or CFF outlines: not a font file, a collection of fonts, outlines that skrifa takes from another table than `glyf` or `CFF `, such as `CFF2`, no outlines, as in a font with bitmaps only, 0 units per em, a glyph without an advance width, as when the `hmtx` table is cut, a character map longer than what the `cmap` table has of it, no glyph for any character, or not registered as one font by fontique, which skips a font without a `name` table |
+| `UnsupportedOutlines(font)` | The bytes of `font` are not one font with TrueType or CFF outlines: not a font file, a collection of fonts, outlines that skrifa takes from another table than `glyf` or `CFF `, such as `CFF2`, no outlines, as in a font with bitmaps only, 0 units per em, a glyph without an advance width, as when the `hmtx` table is cut, a character map longer than what its table, `cmap` or `DMAP`, has of it, no glyph for any character, or not registered as one font by fontique, which skips a font without a `name` table |
 | `SameFamily` | Two of the fonts belong to the same family |
 | `NoMathTable(font)` | The font given as the math font has no `MATH` table that can be read whole, as [the math font](#the-math-font) describes, or no `sxHeight` above 0 in its `OS/2` table |
 

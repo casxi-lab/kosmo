@@ -5,7 +5,8 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 use kosmo_render::{FontId, GlyphId};
-use skrifa::raw::TableProvider;
+use skrifa::raw::tables::cmap::Cmap;
+use skrifa::raw::{FontRead, TableProvider};
 use skrifa::{FontRef, MetadataProvider, Tag};
 
 use crate::fonts::{FontSet, MATH, SANS};
@@ -151,22 +152,31 @@ impl Face {
 }
 
 /// `None` when a character map of `font` is longer, by the length that it
-/// states, than what its `cmap` table has of it. The library that reads the
-/// maps leaves out the characters of the part that is cut, or takes another
-/// map, without an error.
+/// states, than what its table has of it. The maps are in the `cmap` table
+/// and in the `DMAP` table, which few fonts have and which comes first. The
+/// library that reads them leaves out the characters of the part that is cut,
+/// or takes another map, without an error.
 fn whole_maps(font: &FontRef<'_>) -> Option<()> {
-    let cmap = font.cmap().ok()?;
-    for record in cmap.encoding_records() {
-        let offset = usize::try_from(record.subtable_offset().to_u32()).ok()?;
-        let map = cmap.offset_data().split_off(offset)?;
-        // The length has 16 bits up to format 7, and 32 bits after a word
-        // that is reserved or, from format 14, without one.
-        let length = match map.read_at::<u16>(0).ok()? {
-            0..=7 => map.read_at::<u16>(2).ok()?.into(),
-            8..=13 => map.read_at::<u32>(4).ok()?,
-            _ => map.read_at::<u32>(2).ok()?,
+    for tag in [b"cmap", b"DMAP"] {
+        let Some(data) = font.table_data(Tag::new(tag)) else {
+            continue;
         };
-        map.slice(..usize::try_from(length).ok()?)?;
+        let maps = Cmap::read(data).ok()?;
+        if maps.encoding_records().len() != usize::from(maps.num_tables()) {
+            return None;
+        }
+        for record in maps.encoding_records() {
+            let offset = usize::try_from(record.subtable_offset().to_u32()).ok()?;
+            let map = data.split_off(offset)?;
+            // The length has 16 bits up to format 7, and 32 bits after a word
+            // that is reserved or, from format 14, without one.
+            let length = match map.read_at::<u16>(0).ok()? {
+                0..=7 => map.read_at::<u16>(2).ok()?.into(),
+                8..=13 => map.read_at::<u32>(4).ok()?,
+                _ => map.read_at::<u32>(2).ok()?,
+            };
+            map.slice(..usize::try_from(length).ok()?)?;
+        }
     }
     Some(())
 }

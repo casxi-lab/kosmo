@@ -824,7 +824,31 @@ fn a_character_map_that_is_cut_is_refused() {
                 table[map + place..map + place + 2].copy_from_slice(&length);
                 assert_eq!(&characters(&table), expected, "format {format} at {map}");
             }
+            // A length of 65,536 bytes, whose low word is 0.
+            if format >= 8 {
+                table[map + place - 2..map + place + 2].copy_from_slice(&[0, 1, 0, 0]);
+                assert_eq!(characters(&table), None, "format {format} at {map}");
+            }
         }
+
+        // The offset of the last map, which the records of a table name.
+        let mut table = cmap.to_vec();
+        let record = 4 + 8 * (word(cmap, 2) - 1);
+        table[record + 6..record + 8].fill(0xff);
+        assert_eq!(characters(&table), None);
+    }
+
+    // A `DMAP` table of format 12 with one character.
+    let map = [
+        0, 1, 3, 10, 0, 12, 12, 0, 0, 28, 0, 0, 0, 1, 0, 0x4e2d, 0, 0x4e2d, 0, 7,
+    ];
+    let map = words(&map);
+    let set = |map: &[u8]| set_of(&with_table(MATH_BYTES, b"DMAP", Some(map)));
+    let glyph = set(&map).unwrap().math().glyph('\u{4e2d}', 0);
+    assert_eq!(glyph, FontGlyph::math(7));
+    let refused = Some(FontSetError::UnsupportedOutlines(MATH));
+    for length in 0..map.len() {
+        assert_eq!(set(&map[..length]).err(), refused, "{length} bytes");
     }
 }
 
