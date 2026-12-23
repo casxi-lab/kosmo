@@ -1,6 +1,6 @@
 //! Clipboard snapshot and read-back value types with validation helpers.
 
-use std::collections::BTreeSet;
+use alloc::collections::BTreeSet;
 
 use crate::error::PlatformError;
 use crate::{MAX_CLIPBOARD_BYTES, MAX_CLIPBOARD_TYPE_LEN, MAX_CLIPBOARD_TYPES};

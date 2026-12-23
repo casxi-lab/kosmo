@@ -1,6 +1,6 @@
 //! What a submitter gives the job layer and what a backend receives.
 
-use std::fmt;
+use core::fmt;
 
 use kosmo_math_model::version::Versions;
 
@@ -386,7 +386,7 @@ impl fmt::Display for Rejected {
     }
 }
 
-impl std::error::Error for Rejected {}
+impl core::error::Error for Rejected {}
 
 #[cfg(test)]
 mod tests {

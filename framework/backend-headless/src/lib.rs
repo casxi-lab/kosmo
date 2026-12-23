@@ -103,9 +103,11 @@
 
 #![forbid(unsafe_code)]
 
+extern crate alloc;
+
+use alloc::collections::{BTreeMap, VecDeque};
 #[cfg(feature = "test-hooks")]
-use std::cell::Cell;
-use std::collections::{BTreeMap, VecDeque};
+use core::cell::Cell;
 
 use kosmo_platform::accesskit::TreeUpdate;
 use kosmo_platform::{

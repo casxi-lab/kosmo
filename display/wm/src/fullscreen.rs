@@ -1,7 +1,7 @@
 //! Fullscreen-first window and focus policy with popups, dialogs, keyboard
 //! navigation, and document-declared page layouts.
 
-use std::collections::BTreeMap;
+use alloc::collections::BTreeMap;
 
 use crate::{
     DialogModality, MAX_MODAL_DEPTH, MAX_POPUP_DEPTH, NavigationAction, PageLayoutSpec,

@@ -46,7 +46,7 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::{Finished, JobBackend, JobId, JobRequest, Report, RequestReport, StopReason};
 
@@ -201,7 +201,7 @@ impl Job {
                     if self.closed(&plan, Gate::Finished) {
                         return;
                     }
-                    let ran = std::mem::take(&mut self.ran);
+                    let ran = core::mem::take(&mut self.ran);
                     out.push(Report::Finished(Finished::new(id, ran, stop)));
                     self.place = Place::Done;
                 }

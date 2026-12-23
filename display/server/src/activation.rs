@@ -8,7 +8,7 @@
 //! latest user input serial. Any failure degrades to
 //! [`ActivationOutcome::HighlightOnly`] without stealing keyboard focus.
 
-use std::collections::{BTreeMap, VecDeque};
+use alloc::collections::{BTreeMap, VecDeque};
 
 use kosmo_types::FocusGen;
 

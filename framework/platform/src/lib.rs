@@ -63,6 +63,8 @@
 
 #![forbid(unsafe_code)]
 
+extern crate alloc;
+
 mod a11y;
 mod clipboard;
 mod error;

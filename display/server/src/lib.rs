@@ -4,6 +4,8 @@
 
 #![forbid(unsafe_code)]
 
+extern crate alloc;
+
 pub mod activation;
 pub mod capture_gate;
 pub mod frame_schedule;

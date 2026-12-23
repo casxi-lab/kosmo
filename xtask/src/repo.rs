@@ -33,6 +33,17 @@ pub const REDIRECTS: [&str; 5] = [
     "GIT_COMMON_DIR",
 ];
 
+/// Git in `root` without the variables of [`REDIRECTS`], so that `root` alone
+/// names the repository, also inside a Git hook.
+pub fn git(root: &Path) -> Command {
+    let mut git = Command::new("git");
+    for variable in REDIRECTS {
+        git.env_remove(variable);
+    }
+    git.current_dir(root);
+    git
+}
+
 /// A tracked entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Entry {
@@ -53,17 +64,10 @@ pub struct Tree {
 
 impl Tree {
     /// Reads the tracked entries of the working copy at `root`. The content
-    /// of a regular file is read from the working tree. Git runs without the
-    /// variables of [`REDIRECTS`], so `root` alone names the repository, also
-    /// inside a Git hook.
+    /// of a regular file is read from the working tree.
     pub fn load(root: &Path) -> Result<Tree, String> {
-        let mut git = Command::new("git");
-        for variable in REDIRECTS {
-            git.env_remove(variable);
-        }
-        let output = git
+        let output = git(root)
             .args(["ls-files", "--stage", "-z"])
-            .current_dir(root)
             .output()
             .map_err(|error| format!("cannot run git ls-files: {error}"))?;
         if !output.status.success() {

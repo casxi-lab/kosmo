@@ -76,7 +76,7 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
-use std::collections::BTreeMap;
+use alloc::collections::BTreeMap;
 
 use kosmo_math_model::version::Versions;
 

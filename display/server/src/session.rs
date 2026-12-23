@@ -1,7 +1,7 @@
 //! Server assembly: policy grants, per-session quotas, view-tree integration
 //! under per-session view quotas, protocol dispatch, and conformance adapter.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 
 #[cfg(feature = "test-capture")]
 use kosmo_capture::{CaptureId, CaptureScope, CaptureTarget};
@@ -2025,7 +2025,7 @@ impl<P: WindowPolicy> ServerCore<P> {
 
     /// Drains outputs whose trusted indicator strip changed and requires redraw.
     pub fn take_indicator_dirty_outputs(&mut self) -> BTreeSet<kosmo_scene::OutputKey> {
-        std::mem::take(&mut self.indicator_dirty_outputs)
+        core::mem::take(&mut self.indicator_dirty_outputs)
     }
 
     /// Read-only access to the [`PrivateCopies`] store.
@@ -2055,7 +2055,7 @@ impl<P: WindowPolicy> ServerCore<P> {
 
     /// Drains outputs dirtied by scene layout/stacking/teardown changes.
     pub fn take_scene_dirty_outputs(&mut self) -> BTreeSet<kosmo_scene::OutputKey> {
-        std::mem::take(&mut self.scene_dirty_outputs)
+        core::mem::take(&mut self.scene_dirty_outputs)
     }
 
     /// Takes the `(session, buffer_key)` of the most recently created client buffer, if any.
@@ -2067,7 +2067,7 @@ impl<P: WindowPolicy> ServerCore<P> {
 
     /// Drains [`kosmo_surface::BufferKey`]s whose backing memory handles should be dropped.
     pub fn drain_dropped_buffers(&mut self) -> Vec<kosmo_surface::BufferKey> {
-        std::mem::take(&mut self.dropped_buffer_keys)
+        core::mem::take(&mut self.dropped_buffer_keys)
     }
 
     /// Drains supervisor [`StopRequest`]s submitted via `ShellManager.RequestStop`.
@@ -8297,12 +8297,12 @@ impl<P: WindowPolicy> ServerCore<P> {
 
     /// Drains `(session, surface)` pairs destroyed since the last call.
     pub fn drain_destroyed_surfaces(&mut self) -> Vec<(ServerSessionId, ObjectId)> {
-        std::mem::take(&mut self.destroyed_surfaces)
+        core::mem::take(&mut self.destroyed_surfaces)
     }
 
     /// Drains `(session, surface)` pairs that received an input-triggered (`trace != 0`) commit.
     pub fn drain_urgent_commit_surfaces(&mut self) -> Vec<(ServerSessionId, ObjectId)> {
-        std::mem::take(&mut self.urgent_commit_surfaces)
+        core::mem::take(&mut self.urgent_commit_surfaces)
     }
 
     /// Looks up the output key currently hosting `(session, surface)`, if placed.

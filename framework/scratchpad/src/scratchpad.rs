@@ -1,7 +1,7 @@
 //! The Scratchpad: its current line, versions, submissions, deliveries
 //! and reuse.
 
-use std::ops::Range;
+use core::ops::Range;
 
 use kosmo_jobs::{JobId, Limits, Operation, Request, SessionId, Submission, Terminal};
 use kosmo_math_kalyx::convert;

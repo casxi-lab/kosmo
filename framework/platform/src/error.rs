@@ -1,7 +1,7 @@
 //! The errors of the platform interface.
 
-use std::error::Error;
-use std::fmt;
+use core::error::Error;
+use core::fmt;
 
 /// Why an operation of the platform interface did nothing.
 ///

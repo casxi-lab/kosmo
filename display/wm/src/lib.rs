@@ -7,6 +7,8 @@
 
 #![forbid(unsafe_code)]
 
+extern crate alloc;
+
 use kosmo_types::{HidUsage, MonoTime};
 
 pub mod fullscreen;

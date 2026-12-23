@@ -1,6 +1,6 @@
 //! High-level stateful [`ClientSession`] over a [`ClientTransport`].
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use kosmo_proto::{
     CLIENT_ID_MAX, CLIENT_ID_MIN, ClipboardPayload, ClipboardTypeList, ClipboardTypeTag,
