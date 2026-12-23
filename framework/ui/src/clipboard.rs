@@ -115,7 +115,7 @@ pub enum CopyError {
     NothingToCopy,
     /// Cut was attempted on a read-only source (such as a result or history row).
     ReadOnly,
-    /// Operation is disallowed while a calculation job is running.
+    /// The application refuses the operation while one of its jobs runs.
     Busy,
     /// Serialized payload exceeded [`MAX_CLIPBOARD_BYTES`]; nothing was truncated.
     TooLarge {
@@ -162,7 +162,7 @@ pub enum PasteError {
     ReadBackFailed,
     /// Target buffer rejected the insertion (for example, line capacity bound).
     Rejected,
-    /// Operation is disallowed while a calculation job is running.
+    /// The application refuses the operation while one of its jobs runs.
     Busy,
     /// Target buffer or selection changed before a deferred paste executed;
     /// target content was left intact.

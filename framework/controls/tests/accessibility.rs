@@ -1,12 +1,14 @@
 //! The accessibility node of each control in the first round's
 //! accessibility pass over its scene: the role, and the name, which the
-//! default mapping of its layout node or its accessibility entry gives.
+//! default mapping of its layout node or its accessibility entry gives; and
+//! the description that the reason of a disabled command gives its row.
 
 mod support;
 
+use kosmo_controls::{MenuRow, PaletteOption};
 use kosmo_platform::accesskit::{Node, NodeId, Role, TreeUpdate};
-use kosmo_ui::WidgetId;
-use support::{Checked, Ran, SURFACE, font_set, scene};
+use kosmo_ui::{CommandState, UNDO, WidgetId};
+use support::{Checked, Ran, SURFACE, font_set, menu_row_view, palette_option_view, scene};
 
 /// The scene of `kind` after its first round and the round's one
 /// accessibility update, which holds the whole tree.
@@ -258,6 +260,42 @@ fn a_progress_indicator_exposes_role_name_and_determinate_or_indeterminate_value
         assert_eq!(node.min_numeric_value(), Some(min_v));
         assert_eq!(node.max_numeric_value(), Some(max_v));
         assert_eq!(node.numeric_value(), Some(val));
+    }
+    Ok(())
+}
+
+#[test]
+fn the_reason_of_a_disabled_command_describes_its_row_and_leaves_its_name() -> Checked {
+    const REASON: &str = "Nothing to undo";
+    let undo = CommandState::new(UNDO, "Undo");
+    let cases = [
+        (undo.clone().disabled_because(REASON), Some(REASON)),
+        // An enabled command keeps its reason and does not show it.
+        (undo.clone().disabled_because(REASON).enabled(true), None),
+        (undo.clone().enabled(false), None),
+        (undo, None),
+    ];
+    let mut fonts = font_set()?;
+    for (state, description) in &cases {
+        let row = menu_row_view(0, MenuRow::from_command_state(state));
+        let option = palette_option_view(0, PaletteOption::from_command_state(state));
+        for (view, role) in [(row, Role::MenuItem), (option, Role::ListBoxOption)] {
+            let (ran, output) = Ran::first(view, 200, 80, Vec::new(), &mut fonts)?;
+            let [(_, update)] = output.accessibility.as_slice() else {
+                return Err(format!("not one update: {:?}", output.accessibility));
+            };
+            let node = node_of(update, ran.control(&[])?)?;
+            assert_eq!(node.role(), role);
+            assert_eq!(node.label(), Some("Undo"), "{role:?} {state:?}");
+            assert_eq!(node.is_disabled(), !state.enabled, "{role:?} {state:?}");
+            assert_eq!(node.description(), *description, "{role:?} {state:?}");
+            if let Some(reason) = description {
+                // The second line is a label of its own, named by its text.
+                let line = node_of(update, ran.control(&[0, 1])?)?;
+                assert_eq!(line.role(), Role::Label);
+                assert_eq!(line.label(), Some(*reason));
+            }
+        }
     }
     Ok(())
 }

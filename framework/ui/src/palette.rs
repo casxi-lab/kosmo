@@ -203,10 +203,10 @@ impl CommandPaletteModel {
     /// Filters and ranks commands against `query`.
     ///
     /// Only case-folded subsequence matches of [`CommandState::label`] are
-    /// returned. Disabled commands remain listed when matched. Results are
-    /// ordered by descending [`PaletteMatch::score`] and then ascending
-    /// [`CommandId`] `Ord`; an empty query lists every included command in
-    /// [`CommandId`] order.
+    /// returned; [`CommandState::reason`] is never searched. Disabled commands
+    /// remain listed when matched. Results are ordered by descending
+    /// [`PaletteMatch::score`] and then ascending [`CommandId`] `Ord`; an empty
+    /// query lists every included command in [`CommandId`] order.
     pub fn filter(&self, query: &str) -> Vec<PaletteMatch> {
         let mut out: Vec<PaletteMatch> = self
             .commands
@@ -232,11 +232,15 @@ impl CommandPaletteModel {
                 .checked
                 .map_or("none", |b| if b { "true" } else { "false" });
             let shortcut = st.shortcut.as_deref().unwrap_or("none");
-            let _ = writeln!(
+            let _ = write!(
                 out,
                 "  command {} {:?} enabled={} checked={} shortcut={}",
                 st.id, st.label, st.enabled, checked, shortcut
             );
+            if let Some(reason) = st.shown_reason() {
+                let _ = write!(out, " reason={reason:?}");
+            }
+            out.push('\n');
         }
         out
     }

@@ -227,6 +227,77 @@ pub struct ClipboardReadRequest {
     pub time: MonoTime,
 }
 
+/// Why the calculator does not take a command now.
+///
+/// [`Calculator::blocked`] is the only place that decides it, for the menus and
+/// the palette, which show the command disabled, and for its key, which then
+/// does nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Blocked {
+    /// No job runs that could be cancelled.
+    NoJob,
+    /// The undo stack is empty.
+    NothingToUndo,
+    /// The redo stack is empty.
+    NothingToRedo,
+    /// The line holds no item.
+    LineEmpty,
+    /// The line has a hole or is not an expression.
+    LineIncomplete,
+}
+
+impl Blocked {
+    /// The message that tells the user why, with its English text.
+    const fn reason(self) -> (MessageId, &'static str) {
+        match self {
+            Blocked::NoJob => (MessageId::ReasonNoJob, "No calculation is running"),
+            Blocked::NothingToUndo => (MessageId::ReasonNothingToUndo, "Nothing to undo"),
+            Blocked::NothingToRedo => (MessageId::ReasonNothingToRedo, "Nothing to redo"),
+            Blocked::LineEmpty => (MessageId::ReasonLineEmpty, "The line is empty"),
+            Blocked::LineIncomplete => (
+                MessageId::ReasonLineIncomplete,
+                "The line is incomplete or invalid",
+            ),
+        }
+    }
+}
+
+/// What the layout said about the scroll offset of a list that follows its
+/// selection.
+///
+/// The view is built before the layout, so it scrolls by an estimate that
+/// counts one line for each text, and a text that wraps makes it too small.
+/// The driver compares the selected row with the layout once for each value of
+/// `S`, which holds all that the offset follows. After that the list stays
+/// where it is, so that the driver never undoes the user's own scrolling.
+#[derive(Clone, Debug)]
+struct Reveal<S> {
+    /// What was compared, with the offset that shows the whole row, or `None`
+    /// when the estimate shows it.
+    compared: Option<(S, Option<Fx>)>,
+}
+
+impl<S: PartialEq> Reveal<S> {
+    const fn new() -> Reveal<S> {
+        Reveal { compared: None }
+    }
+
+    /// Whether the row at `place` has not been compared yet.
+    fn is_due(&self, place: &S) -> bool {
+        self.compared
+            .as_ref()
+            .is_none_or(|(compared, _)| compared != place)
+    }
+
+    /// The offset that replaces the estimate at `place`.
+    fn offset(&self, place: &S) -> Option<Fx> {
+        self.compared
+            .as_ref()
+            .filter(|(compared, _)| compared == place)?
+            .1
+    }
+}
+
 /// Active interactive context menu bound to a popup surface.
 #[derive(Clone, Debug)]
 pub struct ActiveMenu {
@@ -234,9 +305,21 @@ pub struct ActiveMenu {
     open: OpenMenu,
     profile: KeyMapProfile,
     viewport_height: u32,
+    reveal: Reveal<(Option<usize>, bool, u32, Appearance)>,
 }
 
 impl ActiveMenu {
+    /// The highlighted root row, whether an open submenu takes half of the
+    /// width, the height of the viewport, and the appearance.
+    fn place(&self, appearance: Appearance) -> (Option<usize>, bool, u32, Appearance) {
+        (
+            self.open.selected_root(),
+            self.open.open_submenu().is_some(),
+            self.viewport_height,
+            appearance,
+        )
+    }
+
     /// Popup surface rendering this menu.
     pub const fn surface(&self) -> SurfaceId {
         self.surface
@@ -266,9 +349,21 @@ pub struct ActivePalette {
     query: TextModel,
     profile: KeyMapProfile,
     viewport_height: u32,
+    reveal: Reveal<(Option<usize>, String, u32, Appearance)>,
 }
 
 impl ActivePalette {
+    /// The highlighted option, the query that chose the options, the height of
+    /// the viewport, and the appearance.
+    fn place(&self, appearance: Appearance) -> (Option<usize>, String, u32, Appearance) {
+        (
+            self.open.selected_index(),
+            self.open.query().to_owned(),
+            self.viewport_height,
+            appearance,
+        )
+    }
+
     /// Popup surface rendering this command palette.
     pub const fn surface(&self) -> SurfaceId {
         self.surface
@@ -353,7 +448,9 @@ impl ActiveDialog {
 ///   slot, judged against the Scratchpad's versions and latest submission,
 ///   so that only a current result replaces the one that the result view
 ///   shows. A job without a result, such as a cancelled one, goes only to
-///   its entry. Neither changes the line or its cursor.
+///   its entry. Neither changes the line or its cursor;
+/// - a command that the menus and the command palette show disabled does
+///   nothing, also when its key is pressed.
 pub struct Calculator<B> {
     pad: Scratchpad,
     slot: ResultSlot<DisplayItem, JobId>,
@@ -643,6 +740,49 @@ impl<B: JobBackend> Calculator<B> {
         false
     }
 
+    /// The highlighted root row of the context menu, until the driver has
+    /// compared it with the layout.
+    pub(crate) fn menu_row_to_compare(&self) -> Option<usize> {
+        let menu = self.active_menu.as_ref()?;
+        if menu.reveal.is_due(&menu.place(self.appearance)) {
+            menu.open.selected_root()
+        } else {
+            None
+        }
+    }
+
+    /// Keeps the offset that shows the whole of that row, or `None` when the
+    /// layout shows it already. Returns `true` if the menu has to scroll.
+    pub(crate) fn menu_row_compared(&mut self, offset: Option<Fx>) -> bool {
+        let Some(menu) = self.active_menu.as_mut() else {
+            return false;
+        };
+        menu.reveal.compared = Some((menu.place(self.appearance), offset));
+        offset.is_some()
+    }
+
+    /// The highlighted option of the command palette, until the driver has
+    /// compared it with the layout.
+    pub(crate) fn palette_row_to_compare(&self) -> Option<usize> {
+        let palette = self.active_palette.as_ref()?;
+        if palette.reveal.is_due(&palette.place(self.appearance)) {
+            palette.open.selected_index()
+        } else {
+            None
+        }
+    }
+
+    /// Keeps the offset that shows the whole of that option, or `None` when
+    /// the layout shows it already. Returns `true` if the palette has to
+    /// scroll.
+    pub(crate) fn palette_row_compared(&mut self, offset: Option<Fx>) -> bool {
+        let Some(palette) = self.active_palette.as_mut() else {
+            return false;
+        };
+        palette.reveal.compared = Some((palette.place(self.appearance), offset));
+        offset.is_some()
+    }
+
     /// Currently open interactive context menu, if any.
     pub const fn active_menu(&self) -> Option<&ActiveMenu> {
         self.active_menu.as_ref()
@@ -741,6 +881,7 @@ impl<B: JobBackend> Calculator<B> {
             query: TextModel::new(),
             profile,
             viewport_height: crate::DEFAULT_PALETTE_SIZE.1,
+            reveal: Reveal::new(),
         });
     }
 
@@ -801,6 +942,7 @@ impl<B: JobBackend> Calculator<B> {
             open,
             profile,
             viewport_height: crate::DEFAULT_POPUP_SIZE.1,
+            reveal: Reveal::new(),
         });
     }
 
@@ -982,21 +1124,15 @@ impl<B: JobBackend> Calculator<B> {
     }
 
     /// Validates a queued [`ClipboardWriteRequest`] immediately before calling
-    /// `ClipboardPort::set_clipboard`: for `Cut`, rejects if a job started or
-    /// the source buffer/selection mutated later in the same event batch.
+    /// `ClipboardPort::set_clipboard`: for `Cut`, rejects if the source
+    /// buffer/selection mutated later in the same event batch.
     pub fn validate_clipboard_write(
         &mut self,
         request: &ClipboardWriteRequest,
     ) -> Result<(), CopyError> {
-        if request.cut_on_success {
-            if self.has_running_job() {
-                self.last_copy_error = Some(CopyError::Busy);
-                return Err(CopyError::Busy);
-            }
-            if !self.clipboard_guard_matches(request.target, request.guard) {
-                self.last_copy_error = Some(CopyError::Stale);
-                return Err(CopyError::Stale);
-            }
+        if request.cut_on_success && !self.clipboard_guard_matches(request.target, request.guard) {
+            self.last_copy_error = Some(CopyError::Stale);
+            return Err(CopyError::Stale);
         }
         Ok(())
     }
@@ -1067,12 +1203,9 @@ impl<B: JobBackend> Calculator<B> {
         !self.pad.line().items().is_empty()
     }
 
-    /// Whether `CUT` is currently enabled (active source is editable, non-empty,
-    /// and no calculation job is running).
+    /// Whether `CUT` is currently enabled (active source is editable and
+    /// non-empty).
     pub fn can_cut(&self) -> bool {
-        if self.has_running_job() {
-            return false;
-        }
         if let Some(palette) = self.active_palette.as_ref() {
             return !palette.query.is_empty();
         }
@@ -1095,13 +1228,9 @@ impl<B: JobBackend> Calculator<B> {
         !self.pad.line().items().is_empty()
     }
 
-    /// Whether `PASTE` is currently enabled (no calculation job is running and
-    /// the live clipboard offer includes a media type supported by the active
-    /// target control).
+    /// Whether `PASTE` is currently enabled (the live clipboard offer includes
+    /// a media type supported by the active target control).
     pub fn can_paste(&self) -> bool {
-        if self.has_running_job() {
-            return false;
-        }
         if self.active_palette.is_some() {
             self.clipboard_offer.supports_any(&[MIME_TEXT_PLAIN])
         } else {
@@ -1117,9 +1246,6 @@ impl<B: JobBackend> Calculator<B> {
         time: MonoTime,
     ) -> Result<ClipboardWriteRequest, CopyError> {
         if explicit_palette || self.active_palette.is_some() {
-            if cut && self.has_running_job() {
-                return Err(CopyError::Busy);
-            }
             let Some(palette) = self.active_palette.as_ref() else {
                 return Err(CopyError::NothingToCopy);
             };
@@ -1163,9 +1289,6 @@ impl<B: JobBackend> Calculator<B> {
         if let Some(sel) = self.pad.line().selection()
             && !sel.fragment().is_empty()
         {
-            if cut && self.has_running_job() {
-                return Err(CopyError::Busy);
-            }
             let text = formula_items_text(&self.pad.line().items()[sel.fragment().range()]);
             let guard = self.capture_clipboard_guard(ClipboardTarget::Formula);
             return build_formula_write_request(text, cut, guard, time);
@@ -1195,9 +1318,6 @@ impl<B: JobBackend> Calculator<B> {
             });
         }
         if !self.pad.line().items().is_empty() {
-            if cut && self.has_running_job() {
-                return Err(CopyError::Busy);
-            }
             let text = formula_items_text(self.pad.line().items());
             let guard = self.capture_clipboard_guard(ClipboardTarget::Formula);
             return build_formula_write_request(text, cut, guard, time);
@@ -1208,11 +1328,10 @@ impl<B: JobBackend> Calculator<B> {
     /// Completes a clipboard write after `ClipboardPort::set_clipboard` returns.
     ///
     /// For `Cut` (`cut_on_success == true`), deletes the source range as a
-    /// single atomic undoable edit ONLY when `result` is `Ok(())`, no job is
-    /// running, and `guard` still matches the source buffer/selection captured
-    /// when `Cut` was queued. Any error or mismatch records `last_copy_error`
-    /// and leaves source text intact. Returns `true` when the calculator model
-    /// was mutated.
+    /// single atomic undoable edit ONLY when `result` is `Ok(())` and `guard`
+    /// still matches the source buffer/selection captured when `Cut` was
+    /// queued. Any error or mismatch records `last_copy_error` and leaves source
+    /// text intact. Returns `true` when the calculator model was mutated.
     pub fn commit_clipboard_write(
         &mut self,
         target: ClipboardTarget,
@@ -1227,10 +1346,6 @@ impl<B: JobBackend> Calculator<B> {
         }
         if !cut_on_success {
             self.last_copy_error = None;
-            return false;
-        }
-        if self.has_running_job() {
-            self.last_copy_error = Some(CopyError::Busy);
             return false;
         }
         if !self.clipboard_guard_matches(target, guard) {
@@ -1271,10 +1386,6 @@ impl<B: JobBackend> Calculator<B> {
         &mut self,
         request: ClipboardPasteRequest,
     ) -> Result<ClipboardReadRequest, PasteError> {
-        if self.has_running_job() {
-            self.last_paste_error = Some(PasteError::Busy);
-            return Err(PasteError::Busy);
-        }
         if !self.clipboard_guard_matches(request.target, Some(request.guard)) {
             self.last_paste_error = Some(PasteError::Stale);
             return Err(PasteError::Stale);
@@ -1375,11 +1486,31 @@ impl<B: JobBackend> Calculator<B> {
         }
     }
 
-    /// Whether the current input line can be submitted for evaluation right now.
+    /// Why the command `id` cannot run now, or `None` when it can.
+    ///
+    /// A running job blocks no command, because the line can be edited and
+    /// submitted again while it runs. The commands of the clipboard and of a
+    /// history entry have conditions of their own, which depend on their source
+    /// or target.
+    fn blocked(&self, id: CommandId) -> Option<Blocked> {
+        let line = self.pad.line();
+        match id {
+            EVALUATE_SELECTION | CLEAR_LINE if line.items().is_empty() => Some(Blocked::LineEmpty),
+            EVALUATE_SELECTION if convert(&line.snapshot()).is_err() => {
+                Some(Blocked::LineIncomplete)
+            }
+            CANCEL_JOB if !self.has_running_job() => Some(Blocked::NoJob),
+            UNDO if !self.pad.can_undo() => Some(Blocked::NothingToUndo),
+            REDO if !self.pad.can_redo() => Some(Blocked::NothingToRedo),
+            _ => None,
+        }
+    }
+
+    /// Whether the current input line can be submitted for evaluation right
+    /// now. A running job does not prevent it, because several jobs can run at
+    /// once.
     pub fn can_evaluate(&self) -> bool {
-        !self.has_running_job()
-            && !self.pad.line().items().is_empty()
-            && convert(&self.pad.line().snapshot()).is_ok()
+        self.blocked(EVALUATE_SELECTION).is_none()
     }
 
     /// Whether the input expression of history entry `id` is non-empty and reusable.
@@ -1405,70 +1536,59 @@ impl<B: JobBackend> Calculator<B> {
     }
 
     /// Derives the live [`CommandState`] table of the calculator for `profile`
-    /// directly from the current Scratchpad, job, and operation state.
+    /// directly from the current Scratchpad, job, and operation state, with the
+    /// names of the commands and the reasons of the disabled ones in the active
+    /// [`Locale`].
     ///
     /// This table is the single source of truth consumed by [`Self::menu_model`],
     /// [`Self::edit_menu_model`], [`Self::operation_menu_model`], and the scroll
     /// submenu of [`Self::history_entry_menu_model`].
     pub fn command_states(&self, profile: KeyMapProfile) -> Vec<CommandState> {
-        let running = self.has_running_job();
-        let line_non_empty = !self.pad.line().items().is_empty();
-        let with_sc = |st: CommandState| st.with_profile_shortcut(profile, BINDINGS);
-        let (toggle_hc_label, cycle_font_label, copy_label, cut_label, paste_label) =
-            match Catalog::builtin(self.locale) {
-                Ok(cat) => (
-                    cat.format(MessageId::CmdToggleHighContrast, &[])
-                        .unwrap_or_else(|_| "Toggle High Contrast".to_owned()),
-                    cat.format(MessageId::CmdCycleFontTier, &[])
-                        .unwrap_or_else(|_| "Next Font Size".to_owned()),
-                    cat.format(MessageId::CmdCopy, &[])
-                        .unwrap_or_else(|_| "Copy".to_owned()),
-                    cat.format(MessageId::CmdCut, &[])
-                        .unwrap_or_else(|_| "Cut".to_owned()),
-                    cat.format(MessageId::CmdPaste, &[])
-                        .unwrap_or_else(|_| "Paste".to_owned()),
-                ),
-                Err(_) => (
-                    "Toggle High Contrast".to_owned(),
-                    "Next Font Size".to_owned(),
-                    "Copy".to_owned(),
-                    "Cut".to_owned(),
-                    "Paste".to_owned(),
-                ),
-            };
+        let text = texts(self.locale);
+        let state = |id: CommandId, label: String| {
+            let state = CommandState::new(id, label).with_profile_shortcut(profile, BINDINGS);
+            match self.blocked(id).map(Blocked::reason) {
+                Some((message, english)) => state.disabled_because(text(message, english)),
+                None => state,
+            }
+        };
         vec![
-            with_sc(CommandState::new(EVALUATE_SELECTION, "Evaluate").enabled(self.can_evaluate())),
-            with_sc(CommandState::new(CANCEL_JOB, "Cancel").enabled(running)),
-            with_sc(CommandState::new(UNDO, "Undo").enabled(!running && self.pad.can_undo())),
-            with_sc(CommandState::new(REDO, "Redo").enabled(!running && self.pad.can_redo())),
-            with_sc(CommandState::new(COPY, copy_label).enabled(self.can_copy())),
-            with_sc(CommandState::new(CUT, cut_label).enabled(self.can_cut())),
-            with_sc(CommandState::new(PASTE, paste_label).enabled(self.can_paste())),
-            with_sc(CommandState::new(OPEN_CONTEXT_MENU, "Context Menu").enabled(!running)),
-            with_sc(CommandState::new(SWITCH_OPERATION, "Switch Operation").enabled(!running)),
-            with_sc(
-                CommandState::new(CLEAR_LINE, "Clear Line").enabled(!running && line_non_empty),
+            state(EVALUATE_SELECTION, text(MessageId::CmdEvaluate, "Evaluate")),
+            state(CANCEL_JOB, text(MessageId::CmdCancel, "Cancel")),
+            state(UNDO, text(MessageId::CmdUndo, "Undo")),
+            state(REDO, text(MessageId::CmdRedo, "Redo")),
+            state(COPY, text(MessageId::CmdCopy, "Copy")).enabled(self.can_copy()),
+            state(CUT, text(MessageId::CmdCut, "Cut")).enabled(self.can_cut()),
+            state(PASTE, text(MessageId::CmdPaste, "Paste")).enabled(self.can_paste()),
+            state(
+                OPEN_CONTEXT_MENU,
+                text(MessageId::CmdContextMenu, "Context Menu"),
             ),
-            with_sc(
-                CommandState::new(OP_EVAL, "Evaluate")
-                    .enabled(!running)
-                    .checked(self.operation == Operation::Eval),
+            state(
+                SWITCH_OPERATION,
+                text(MessageId::CmdSwitchOperation, "Switch Operation"),
             ),
-            with_sc(
-                CommandState::new(OP_DIFF, "Differentiate x")
-                    .enabled(!running)
-                    .checked(self.operation == Operation::DiffX),
+            state(CLEAR_LINE, text(MessageId::CmdClearLine, "Clear Line")),
+            state(OP_EVAL, text(MessageId::CmdEvaluate, "Evaluate"))
+                .checked(self.operation == Operation::Eval),
+            state(
+                OP_DIFF,
+                text(MessageId::CmdDifferentiateX, "Differentiate x"),
+            )
+            .checked(self.operation == Operation::DiffX),
+            state(SCROLL_UP, text(MessageId::CmdScrollUp, "Scroll Up")),
+            state(SCROLL_DOWN, text(MessageId::CmdScrollDown, "Scroll Down")),
+            state(SCROLL_PAGE_UP, text(MessageId::CmdPageUp, "Page Up")),
+            state(SCROLL_PAGE_DOWN, text(MessageId::CmdPageDown, "Page Down")),
+            state(
+                TOGGLE_HIGH_CONTRAST,
+                text(MessageId::CmdToggleHighContrast, "Toggle High Contrast"),
+            )
+            .checked(self.appearance.contrast == ContrastMode::HighContrast),
+            state(
+                CYCLE_FONT_TIER,
+                text(MessageId::CmdCycleFontTier, "Next Font Size"),
             ),
-            with_sc(CommandState::new(SCROLL_UP, "Scroll Up").enabled(true)),
-            with_sc(CommandState::new(SCROLL_DOWN, "Scroll Down").enabled(true)),
-            with_sc(CommandState::new(SCROLL_PAGE_UP, "Page Up").enabled(true)),
-            with_sc(CommandState::new(SCROLL_PAGE_DOWN, "Page Down").enabled(true)),
-            with_sc(
-                CommandState::new(TOGGLE_HIGH_CONTRAST, toggle_hc_label)
-                    .enabled(true)
-                    .checked(self.appearance.contrast == ContrastMode::HighContrast),
-            ),
-            with_sc(CommandState::new(CYCLE_FONT_TIER, cycle_font_label).enabled(true)),
         ]
     }
 
@@ -1510,48 +1630,36 @@ impl<B: JobBackend> Calculator<B> {
     }
 
     /// Builds the primary context [`MenuModel`] directly from
-    /// [`Self::command_states`] (idle or running job) for `profile`.
+    /// [`Self::command_states`] for `profile`.
     pub fn menu_model(&self, profile: KeyMapProfile) -> MenuModel {
-        let running = self.has_running_job();
+        let text = texts(self.locale);
         let states = self.command_states(profile);
         let act = |id: CommandId| MenuItem::action(take_command_state(&states, id));
-        let items = if running {
-            vec![
-                act(EVALUATE_SELECTION),
-                act(CANCEL_JOB),
-                act(UNDO),
-                act(REDO),
-                act(SWITCH_OPERATION),
-                MenuItem::Separator,
-                act(SCROLL_UP),
-                act(SCROLL_DOWN),
-            ]
-        } else {
-            vec![
-                act(EVALUATE_SELECTION),
-                act(CANCEL_JOB),
-                act(UNDO),
-                act(REDO),
-                act(OPEN_CONTEXT_MENU),
-                MenuItem::Separator,
-                MenuItem::submenu("Operation", true, vec![act(OP_EVAL), act(OP_DIFF)]),
-                MenuItem::Separator,
-                act(SCROLL_UP),
-                act(SCROLL_DOWN),
-            ]
-        };
-        MenuModel::new("Calculator", items).unwrap_or_else(|_| MenuModel::empty("Calculator"))
+        let items = vec![
+            act(EVALUATE_SELECTION),
+            act(CANCEL_JOB),
+            act(UNDO),
+            act(REDO),
+            act(OPEN_CONTEXT_MENU),
+            MenuItem::Separator,
+            MenuItem::submenu(
+                text(MessageId::MenuOperation, "Operation"),
+                true,
+                vec![act(OP_EVAL), act(OP_DIFF)],
+            ),
+            MenuItem::Separator,
+            act(SCROLL_UP),
+            act(SCROLL_DOWN),
+        ];
+        titled_menu(text(MessageId::CalcWindowTitle, "Calculator"), items)
     }
 
     /// Builds the interactive popup context [`MenuModel`] directly from
     /// [`Self::command_states`] for `profile`, replacing the redundant
     /// `Context Menu` action with `Clear Line` (which opens the modal
-    /// `"Clear Input"` dialog) when idle.
+    /// `"Clear Input"` dialog).
     pub fn popup_menu_model(&self, profile: KeyMapProfile) -> MenuModel {
-        let running = self.has_running_job();
-        if running {
-            return self.menu_model(profile);
-        }
+        let text = texts(self.locale);
         let states = self.command_states(profile);
         let act = |id: CommandId| MenuItem::action(take_command_state(&states, id));
         let items = vec![
@@ -1561,26 +1669,34 @@ impl<B: JobBackend> Calculator<B> {
             act(REDO),
             act(CLEAR_LINE),
             MenuItem::Separator,
-            MenuItem::submenu("Operation", true, vec![act(OP_EVAL), act(OP_DIFF)]),
+            MenuItem::submenu(
+                text(MessageId::MenuOperation, "Operation"),
+                true,
+                vec![act(OP_EVAL), act(OP_DIFF)],
+            ),
             MenuItem::Separator,
             act(SCROLL_UP),
             act(SCROLL_DOWN),
         ];
-        MenuModel::new("Calculator", items).unwrap_or_else(|_| MenuModel::empty("Calculator"))
+        titled_menu(text(MessageId::CalcWindowTitle, "Calculator"), items)
     }
 
     /// Builds the clipboard [`MenuModel`] (`Copy`, `Cut`, `Paste`) directly
     /// from [`Self::command_states`] for `profile`.
     pub fn clipboard_menu_model(&self, profile: KeyMapProfile) -> MenuModel {
+        let text = texts(self.locale);
         let states = self.command_states(profile);
         let act = |id: CommandId| MenuItem::action(take_command_state(&states, id));
-        MenuModel::new("Clipboard", vec![act(COPY), act(CUT), act(PASTE)])
-            .unwrap_or_else(|_| MenuModel::empty("Clipboard"))
+        titled_menu(
+            text(MessageId::MenuClipboard, "Clipboard"),
+            vec![act(COPY), act(CUT), act(PASTE)],
+        )
     }
 
     /// Builds the edit [`MenuModel`] (Evaluate, Cancel, Undo, Redo, Clear Line)
     /// directly from [`Self::command_states`] for `profile`.
     pub fn edit_menu_model(&self, profile: KeyMapProfile) -> MenuModel {
+        let text = texts(self.locale);
         let states = self.command_states(profile);
         let act = |id: CommandId| MenuItem::action(take_command_state(&states, id));
         let items = vec![
@@ -1590,30 +1706,32 @@ impl<B: JobBackend> Calculator<B> {
             act(REDO),
             act(CLEAR_LINE),
         ];
-        MenuModel::new("Calculator", items).unwrap_or_else(|_| MenuModel::empty("Calculator"))
+        titled_menu(text(MessageId::CalcWindowTitle, "Calculator"), items)
     }
 
     /// Builds the operation-selector [`MenuModel`] directly from
     /// [`Self::command_states`] for `profile`.
     pub fn operation_menu_model(&self, profile: KeyMapProfile) -> MenuModel {
+        let text = texts(self.locale);
         let states = self.command_states(profile);
         let act = |id: CommandId| MenuItem::action(take_command_state(&states, id));
         let items = vec![
             act(EVALUATE_SELECTION),
             MenuItem::Separator,
             MenuItem::submenu(
-                "Operation",
-                !self.has_running_job(),
+                text(MessageId::MenuOperation, "Operation"),
+                true,
                 vec![act(OP_EVAL), act(OP_DIFF)],
             ),
         ];
-        MenuModel::new("Calculator", items).unwrap_or_else(|_| MenuModel::empty("Calculator"))
+        titled_menu(text(MessageId::CalcWindowTitle, "Calculator"), items)
     }
 
     /// Builds the history-entry context [`MenuModel`] for `entry_id`, deriving
     /// `ReuseInput` and `ReuseResult` (via [`read_back`]) from the real history
     /// entry alongside the `Scroll` submenu sourced from [`Self::command_states`].
     pub fn history_entry_menu_model(&self, entry_id: JobId, profile: KeyMapProfile) -> MenuModel {
+        let text = texts(self.locale);
         let states = self.command_states(profile);
         let act = |id: CommandId| MenuItem::action(take_command_state(&states, id));
         let entry_act = |id, label, enabled| {
@@ -1624,15 +1742,19 @@ impl<B: JobBackend> Calculator<B> {
             )
         };
         let items = vec![
-            entry_act(REUSE_INPUT, "Reuse Input", self.can_reuse_input(entry_id)),
+            entry_act(
+                REUSE_INPUT,
+                text(MessageId::CmdReuseInput, "Reuse Input"),
+                self.can_reuse_input(entry_id),
+            ),
             entry_act(
                 REUSE_RESULT,
-                "Reuse Result",
+                text(MessageId::CmdReuseResult, "Reuse Result"),
                 self.can_reuse_result(entry_id),
             ),
             MenuItem::Separator,
             MenuItem::submenu(
-                "Scroll",
+                text(MessageId::MenuScroll, "Scroll"),
                 true,
                 vec![
                     act(SCROLL_UP),
@@ -1642,7 +1764,7 @@ impl<B: JobBackend> Calculator<B> {
                 ],
             ),
         ];
-        MenuModel::new("History Entry", items).unwrap_or_else(|_| MenuModel::empty("History Entry"))
+        titled_menu(text(MessageId::MenuHistoryEntry, "History Entry"), items)
     }
 
     /// Whether any accepted job is still awaiting its terminal outcome.
@@ -1806,26 +1928,19 @@ impl<B: JobBackend> App for Calculator<B> {
                 self.edit(edit, time);
             }
             kosmo_ui::Message::Own(Action::SwitchOperation) => {
-                self.operation = self.operation.switched();
+                self.dispatch_menu_command(SWITCH_OPERATION, time, out);
             }
             kosmo_ui::Message::Own(Action::Execute) => {
-                self.focused_history_entry = None;
-                if let Some(submission) = self.submission() {
-                    out.submit(submission);
-                }
+                self.dispatch_menu_command(EVALUATE_SELECTION, time, out);
             }
             kosmo_ui::Message::Own(Action::Cancel) => {
-                if let Some(id) = self.running() {
-                    out.cancel(id);
-                }
+                self.dispatch_menu_command(CANCEL_JOB, time, out);
             }
             kosmo_ui::Message::Own(Action::Undo) => {
-                self.focused_history_entry = None;
-                let _ = self.pad.undo();
+                self.dispatch_menu_command(UNDO, time, out);
             }
             kosmo_ui::Message::Own(Action::Redo) => {
-                self.focused_history_entry = None;
-                let _ = self.pad.redo();
+                self.dispatch_menu_command(REDO, time, out);
             }
             kosmo_ui::Message::Own(Action::FocusLost) => {
                 self.focused_history_entry = None;
@@ -1844,14 +1959,7 @@ impl<B: JobBackend> App for Calculator<B> {
                 self.push_history_scroll_step(ScrollStep::PageDown);
             }
             kosmo_ui::Message::Own(Action::OpenContextMenu) => {
-                self.focused_history_entry = None;
-                if !self.has_running_job()
-                    && self.active_menu.is_none()
-                    && self.active_palette.is_none()
-                    && self.active_dialog.is_none()
-                {
-                    self.menu_open_requested = true;
-                }
+                self.dispatch_menu_command(OPEN_CONTEXT_MENU, time, out);
             }
             kosmo_ui::Message::Own(Action::OpenCommandPalette) => {
                 self.focused_history_entry = None;
@@ -2039,16 +2147,14 @@ impl<B: JobBackend> App for Calculator<B> {
                 }
             }
             kosmo_ui::Message::Own(Action::ClearLine) => {
-                self.focused_history_entry = None;
-                if !self.has_running_job()
-                    && !self.pad.line().items().is_empty()
-                    && self.active_dialog.is_none()
-                {
-                    self.dialog_open_requested = true;
-                }
+                self.dispatch_menu_command(CLEAR_LINE, time, out);
             }
             kosmo_ui::Message::Own(Action::SelectOperation(op)) => {
-                self.operation = op;
+                let select = match op {
+                    Operation::Eval => OP_EVAL,
+                    Operation::DiffX => OP_DIFF,
+                };
+                self.dispatch_menu_command(select, time, out);
             }
             kosmo_ui::Message::Own(Action::ToggleHighContrast) => {
                 self.dispatch_menu_command(TOGGLE_HIGH_CONTRAST, time, out);
@@ -2125,7 +2231,7 @@ impl<B: JobBackend> App for Calculator<B> {
         if let Some(menu) = self.active_menu.as_ref()
             && menu.surface == surface
         {
-            return Some(build_menu_view(menu));
+            return Some(build_menu_view(menu, self.appearance, self.locale));
         }
         if let Some(dlg) = self.active_dialog.as_ref()
             && dlg.surface == surface
@@ -2177,10 +2283,21 @@ impl<B: JobBackend> App for Calculator<B> {
 }
 
 impl<B: JobBackend> Calculator<B> {
+    /// Runs `cmd_id`, chosen in a menu or the palette or by its key, unless it
+    /// is [blocked](Calculator::blocked).
     fn dispatch_menu_command(&mut self, cmd_id: CommandId, _time: MonoTime, out: &mut Out<Self>) {
+        // These return the focus to the line, also when they cannot run.
+        if matches!(
+            cmd_id,
+            EVALUATE_SELECTION | UNDO | REDO | CLEAR_LINE | OPEN_CONTEXT_MENU
+        ) {
+            self.focused_history_entry = None;
+        }
+        if self.blocked(cmd_id).is_some() {
+            return;
+        }
         match cmd_id {
             EVALUATE_SELECTION => {
-                self.focused_history_entry = None;
                 if let Some(submission) = self.submission() {
                     out.submit(submission);
                 }
@@ -2191,11 +2308,9 @@ impl<B: JobBackend> Calculator<B> {
                 }
             }
             UNDO => {
-                self.focused_history_entry = None;
                 let _ = self.pad.undo();
             }
             REDO => {
-                self.focused_history_entry = None;
                 let _ = self.pad.redo();
             }
             SWITCH_OPERATION => {
@@ -2208,17 +2323,15 @@ impl<B: JobBackend> Calculator<B> {
                 self.operation = Operation::DiffX;
             }
             CLEAR_LINE => {
-                self.focused_history_entry = None;
-                if !self.has_running_job()
-                    && !self.pad.line().items().is_empty()
-                    && self.active_dialog.is_none()
-                {
+                if self.active_dialog.is_none() {
                     self.dialog_open_requested = true;
                 }
             }
             OPEN_CONTEXT_MENU => {
-                self.focused_history_entry = None;
-                if !self.has_running_job() {
+                if self.active_menu.is_none()
+                    && self.active_palette.is_none()
+                    && self.active_dialog.is_none()
+                {
                     self.menu_open_requested = true;
                 }
             }
@@ -2250,37 +2363,103 @@ fn menu_row_part(key: u64, row: MenuRow) -> View<Part> {
         None => View::new(Key::new(0), Part::Flex(Flex::row().weights([1])))
             .child(View::new(Key::new(0), Part::Label(title))),
     };
+    let inner = match row.reason_label() {
+        Some(reason) => View::new(Key::new(0), Part::Flex(Flex::column()))
+            .child(inner)
+            .child(View::new(Key::new(1), Part::Label(reason))),
+        None => inner,
+    };
     View::new(Key::new(key), Part::MenuRow(row)).child(inner)
 }
 
-fn menu_scroll_offset(model: &MenuModel, selected: Option<usize>, viewport_h: u32) -> Fx {
+/// `length` in whole pixels, rounded up.
+fn whole_px(length: Fx) -> u32 {
+    let unit = Fx::from_pixels(1).map_or(64, Fx::units).max(1);
+    let px = length.units().saturating_add(unit - 1) / unit;
+    u32::try_from(px).unwrap_or(0)
+}
+
+/// Whether the row of `state` has a second line that says why the command is
+/// disabled.
+fn shows_reason(state: &CommandState) -> bool {
+    !state.enabled && state.reason.is_some()
+}
+
+/// Heights of the context menu in whole pixels, each rounded up and with one
+/// line for each text. The size and the scroll offset of its popup are needed
+/// before the layout, so they are estimated from these.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct MenuHeights {
+    /// From the top edge of the menu to its first row.
+    pub(crate) header: u32,
+    /// A row without a reason, and the gap after it.
+    row: u32,
+    /// The second line of a row with a reason.
+    reason: u32,
+    /// A separator, of at most 2 pixels, and the gap after it.
+    separator: u32,
+    /// The bottom padding.
+    pub(crate) footer: u32,
+}
+
+impl MenuHeights {
+    pub(crate) fn new(appearance: Appearance) -> MenuHeights {
+        let tokens = Tokens::for_appearance(appearance);
+        let padding = whole_px(tokens.space(Space::S));
+        let gap = whole_px(tokens.space(Space::Xs));
+        let small = tokens.line_height(FontSize::Small).map_or(15, whole_px);
+        let body = tokens.line_height(FontSize::Body).map_or(20, whole_px);
+        MenuHeights {
+            header: padding + small + gap,
+            row: body + 2 * padding + gap,
+            reason: small,
+            separator: 2 + gap,
+            footer: padding,
+        }
+    }
+
+    /// The height that `item` takes, with the gap after it.
+    pub(crate) fn item(self, item: &MenuItem) -> u32 {
+        match item {
+            MenuItem::Separator => self.separator,
+            MenuItem::Action(state) if shows_reason(state) => self.row + self.reason,
+            MenuItem::Action(_) | MenuItem::Submenu { .. } => self.row,
+        }
+    }
+}
+
+/// The estimated offset that shows the whole row `selected` in a viewport of
+/// the height `viewport_h`.
+fn menu_scroll_offset(
+    model: &MenuModel,
+    selected: Option<usize>,
+    appearance: Appearance,
+    viewport_h: u32,
+) -> Fx {
     let Some(sel) = selected else {
         return Fx::ZERO;
     };
-    // Conservative layout metrics matching `Menu` (`Space::S` padding,
-    // `Space::Xs` spacing, small title ~21 px, row height ~27.2 px / stride ~29.2 px,
-    // separator stride ~3 px).
-    let mut y_px: u32 = 21;
-    for (idx, item) in model.items().iter().enumerate() {
-        if idx == sel {
-            let row_bottom_px = y_px.saturating_add(34);
-            let offset_px = row_bottom_px.saturating_sub(viewport_h);
-            return Fx::from_pixels(i32::try_from(offset_px).unwrap_or(0)).unwrap_or(Fx::ZERO);
-        }
-        y_px = y_px.saturating_add(match item {
-            MenuItem::Separator => 4,
-            MenuItem::Action(_) | MenuItem::Submenu { .. } => 30,
-        });
+    let heights = MenuHeights::new(appearance);
+    let mut bottom_px = heights.header.saturating_add(heights.footer);
+    for item in model.items().iter().take(sel.saturating_add(1)) {
+        bottom_px = bottom_px.saturating_add(heights.item(item));
     }
-    Fx::ZERO
+    let offset_px = bottom_px.saturating_sub(viewport_h);
+    Fx::from_pixels(i32::try_from(offset_px).unwrap_or(0)).unwrap_or(Fx::ZERO)
 }
 
-fn build_menu_view(menu: &ActiveMenu) -> View<Part> {
+fn build_menu_view(menu: &ActiveMenu, appearance: Appearance, locale: Locale) -> View<Part> {
     let open = &menu.open;
     let model = open.model();
     let selected_root = open.selected_root();
     let open_sub = open.open_submenu();
-    let scroll_y = menu_scroll_offset(model, selected_root, menu.viewport_height);
+    let scroll_y = menu
+        .reveal
+        .offset(&menu.place(appearance))
+        .unwrap_or_else(|| {
+            menu_scroll_offset(model, selected_root, appearance, menu.viewport_height)
+        });
+    let name = texts(locale)(MessageId::MenuCalculator, "Calculator menu");
     let mut root_menu = View::new(Key::new(0), Part::Menu(Menu::new(model.title())));
     for (idx, item) in model.items().iter().enumerate() {
         let key = idx as u64;
@@ -2308,7 +2487,7 @@ fn build_menu_view(menu: &ActiveMenu) -> View<Part> {
     }
     let root_scroll = View::new(
         Key::new(0),
-        Part::MenuScroll(ScrollView::new(Axis::Y, "Calculator menu").request(scroll_y)),
+        Part::MenuScroll(ScrollView::new(Axis::Y, name).request(scroll_y)),
     )
     .child(if open_sub.is_some() {
         root_menu
@@ -2367,6 +2546,12 @@ fn palette_option_part(key: u64, option: PaletteOption) -> View<Part> {
         None => View::new(Key::new(0), Part::Flex(Flex::row().weights([1])))
             .child(View::new(Key::new(0), Part::Label(title))),
     };
+    let inner = match option.reason_label() {
+        Some(reason) => View::new(Key::new(0), Part::Flex(Flex::column()))
+            .child(inner)
+            .child(View::new(Key::new(1), Part::Label(reason))),
+        None => inner,
+    };
     View::new(Key::new(key), Part::PaletteOption(option)).child(inner)
 }
 
@@ -2375,12 +2560,10 @@ fn palette_scroll_offset(open: &OpenPalette, appearance: Appearance, viewport_h:
         return Fx::ZERO;
     };
     let tokens = Tokens::for_appearance(appearance);
-    let unit = Fx::from_pixels(1).map_or(64, Fx::units).max(1);
-    let to_px = |fx: Fx| fx.units().saturating_add(unit - 1) / unit;
-    let pad_s = to_px(tokens.space(Space::S));
-    let gap_xs = to_px(tokens.space(Space::Xs));
-    let small_h = tokens.line_height(FontSize::Small).map_or(16, to_px);
-    let body_h = tokens.line_height(FontSize::Body).map_or(20, to_px);
+    let pad_s = whole_px(tokens.space(Space::S));
+    let gap_xs = whole_px(tokens.space(Space::Xs));
+    let small_h = tokens.line_height(FontSize::Small).map_or(16, whole_px);
+    let body_h = tokens.line_height(FontSize::Body).map_or(20, whole_px);
     let header_px = pad_s
         .saturating_add(small_h)
         .saturating_add(gap_xs)
@@ -2388,13 +2571,15 @@ fn palette_scroll_offset(open: &OpenPalette, appearance: Appearance, viewport_h:
         .saturating_add(pad_s.saturating_mul(2))
         .saturating_add(gap_xs);
     let row_stride = body_h.saturating_add(gap_xs.saturating_mul(3)).max(24);
-    let sel_i32 = i32::try_from(sel).unwrap_or(0);
-    let row_bottom = header_px
-        .saturating_add(sel_i32.saturating_add(1).saturating_mul(row_stride))
-        .saturating_add(pad_s);
-    let vp_i32 = i32::try_from(viewport_h).unwrap_or(i32::MAX);
-    let offset_px = row_bottom.saturating_sub(vp_i32).max(0);
-    Fx::from_pixels(offset_px).unwrap_or(Fx::ZERO)
+    let mut bottom_px = header_px.saturating_add(pad_s);
+    for matched in open.matches().iter().take(sel.saturating_add(1)) {
+        bottom_px = bottom_px.saturating_add(row_stride);
+        if shows_reason(&matched.state) {
+            bottom_px = bottom_px.saturating_add(small_h);
+        }
+    }
+    let offset_px = bottom_px.saturating_sub(viewport_h);
+    Fx::from_pixels(i32::try_from(offset_px).unwrap_or(0)).unwrap_or(Fx::ZERO)
 }
 
 fn build_palette_view(
@@ -2441,7 +2626,10 @@ fn build_palette_view(
     )
     .child(View::new(Key::new(0), Part::PaletteQuery(query_input)).focused())
     .child(list);
-    let scroll_y = palette_scroll_offset(open, appearance, palette.viewport_height);
+    let scroll_y = palette
+        .reveal
+        .offset(&palette.place(appearance))
+        .unwrap_or_else(|| palette_scroll_offset(open, appearance, palette.viewport_height));
     View::new(
         Key::new(0),
         Part::MenuScroll(ScrollView::new(Axis::Y, "Command palette scroll").request(scroll_y)),
@@ -2523,6 +2711,25 @@ fn build_formula_write_request(
         guard,
         time,
     })
+}
+
+/// The texts of the message catalog of `locale`, each with the English text
+/// that stands in when the catalog does not give it.
+fn texts(locale: Locale) -> impl Fn(MessageId, &str) -> String {
+    let catalog = Catalog::builtin(locale);
+    move |id: MessageId, english: &str| {
+        catalog
+            .as_ref()
+            .ok()
+            .and_then(|catalog| catalog.format(id, &[]).ok())
+            .unwrap_or_else(|| english.to_owned())
+    }
+}
+
+/// The menu of `items`, or an empty one of the same title when a submenu
+/// holds another submenu.
+fn titled_menu(title: String, items: Vec<MenuItem>) -> MenuModel {
+    MenuModel::new(title.clone(), items).unwrap_or_else(|_| MenuModel::empty(title))
 }
 
 fn take_command_state(states: &[CommandState], id: CommandId) -> CommandState {
