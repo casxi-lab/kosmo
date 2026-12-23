@@ -71,23 +71,29 @@ row and these tab-separated columns:
 | Rows | Inputs |
 | --- | --- |
 | `r02/`, 58 | The answer vectors, by their `id`, with their operation, variable and limits |
-| `complete/`, 69 | The lines, readings and misreadings of `tests/complete_inputs.rs`, each once, in order |
+| `complete/`, 69 | The lines, readings and misreadings of `tests/complete_inputs.rs`, each once, in order, except that `pi(x)`, `2*i`, `-undefined` and `f(x)` come last |
 | `span/`, 14 | The lines of `tests/error_spans.rs`, evaluated as that test does, in order |
 | `random/`, 300 | The first lines of the generator of complete lines in `tests/random_lines.rs`, from its first seed |
-| `limits/`, 13 | Inputs near the default limits, most of them just below or just above one |
+| `limits/`, 13 | Nine values within the default limits, most of them near one by the count of kalyx 0.1.0 or of 0.2.0, which charges some of the same work differently, and four inputs above the default `max_integer_bits` |
 | `names/`, 20 | Calls of functions and uses of constants that kalyx 0.1.0 rejects and a later version may know, a reserved name as the variable, and names such as `sin` and `true` as ordinary symbols |
 | `signs/`, 5 | Comparison signs and a comma, which kosmo does not type and kalyx 0.1.0 does not read |
 
 A text of `complete/` or `random/` without a symbol is evaluated. One with
 symbols is expanded and differentiated in its first symbol, a random line
-only one of the two in turn. The columns `term` and `reuse` come from the
-library; the output lines are those that kalyx's own program writes too.
-Where `kalyx` is the program that `cargo install --locked kalyx@0.1.0`
-installs, this command, run in this directory, prints nothing:
+only expanded in an even row and only differentiated in an odd one. No row
+holds an input that kalyx 0.1.0 itself ended at `max_work` or
+`max_storage_bytes`, or a value that did not fit its limits, so for such an
+input the replay does not show which limit a later version reports.
+
+The columns `term` and `reuse` come from the library; the output lines are
+those that kalyx's own program writes too. Where `kalyx` is the program that
+`cargo install --locked kalyx@0.1.0` installs, these commands, run in this
+directory, print nothing:
 
 ```sh
-tail -n +2 replay-0.1.0.tsv | cut -f3-6 | kalyx |
-  cmp - <(tail -n +2 replay-0.1.0.tsv | cut -f9-)
+tail -n +2 replay-0.1.0.tsv | cut -f9- > expected
+tail -n +2 replay-0.1.0.tsv | cut -f3-6 | kalyx | cmp - expected
+rm expected
 ```
 
 `replay-0.1.0-differences.tsv` lists every input whose output line on the
@@ -102,9 +108,19 @@ another value or an error other than a resource limit. While kosmo locks
 kalyx 0.1.0 the table has no rows.
 
 A change that moves kosmo to another kalyx version is made in two steps.
-First, on the old version, it freezes a corpus of the inputs that only that
-version reads: with the first six columns in place and `-` in the others, the
-ignored test `write_corpus` in `tests/replay.rs` writes the whole file for
-the locked kalyx to `replay.tsv` in the temporary directory of the target
-directory. Then, with the new version locked, it lists the differences of
-every corpus.
+First, with the old version still locked, it freezes a corpus of the inputs
+that the old version reads and that no earlier corpus holds with a value. The
+file `framework/target/tmp/replay-inputs.tsv` takes the header row and one
+row for each of these inputs, with `-` in the last three columns. This
+command, run in `framework`, writes the same rows with all columns to
+`replay.tsv` beside it:
+
+```sh
+cargo test --locked -p kosmo-math-kalyx --test replay -- --ignored --exact write_corpus
+```
+
+It becomes `replay-<old version>.tsv` here, with a table of differences that
+has only its header row. `tests/replay.rs` then names both files, with the
+digest of the corpus, its rows by source and the limits of the requests that
+name none; until it does, the new corpus is not replayed. Second, with the
+new version locked, the change lists the differences of every corpus.

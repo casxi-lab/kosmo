@@ -302,9 +302,19 @@ impl Replay {
         Ok(Replay { jobs, session })
     }
 
-    /// The output of the locked kalyx for the input of `row`. A line that was
-    /// typed converts to the text of the row first, and kosmo reads its
-    /// output line. The versions are 0, as those of kalyx's own program.
+    /// What the locked kalyx makes of the input of `row`, and whether the
+    /// old value of `row` still reads back.
+    fn reading(&mut self, row: &Row) -> Checked<Reading> {
+        Ok(Reading {
+            term: term(row.text)?,
+            reuse: reuse(&row.reading.output)?.to_string(),
+            output: self.output(row)?,
+        })
+    }
+
+    /// The output of the locked kalyx for the input of `row`. When the line
+    /// was typed, kosmo reads the output line as an answer to it. The
+    /// versions are 0, as those of kalyx's own program.
     fn output(&mut self, row: &Row) -> Checked<String> {
         let operation = [Operation::Eval, Operation::Expand, Operation::Diff]
             .into_iter()
@@ -315,14 +325,6 @@ impl Replay {
         let submission = submission.with_limits(limits(row.limits)?);
         let id = self.jobs.layer.submit(submission)?;
         let terminal = self.jobs.layer.wait(id).ok_or("no terminal state")?;
-        let typed = match row.line {
-            NONE => None,
-            typed => {
-                let snapshot = line(typed)?.snapshot();
-                assert_eq!(convert(&snapshot)?, row.text, "{}", row.id);
-                Some(snapshot)
-            }
-        };
         let written = match terminal.record().lines() {
             [written] => written,
             [] => {
@@ -330,15 +332,18 @@ impl Replay {
                     return Err("not one report".into());
                 };
                 let unfit = ErrorClass::Serialize(SerializeFailure::ResourceLimit);
-                assert_eq!(report.error(), unfit, "{}", row.id);
+                if report.error() != unfit {
+                    return Err(format!("no output line: {:?}", report.error()).into());
+                }
                 return Ok(NONE.to_string());
             }
             _ => return Err("several output lines".into()),
         };
-        if let Some(snapshot) = typed {
+        if row.line != NONE {
+            let snapshot = line(row.line)?.snapshot();
             let item = read_output_line(written, Versions::default(), &snapshot);
             if let Content::Unreadable(reason) = item.content {
-                return Err(format!("{}: {reason:?}", row.id).into());
+                return Err(format!("kosmo cannot read the output line: {reason:?}").into());
             }
         }
         let output = std::str::from_utf8(written)?
@@ -358,9 +363,20 @@ fn the_corpus_is_the_frozen_file() -> Checked {
         *counts.entry(source).or_insert(0) += 1;
     }
     assert_eq!(counts, BTreeMap::from(ROWS));
-    // The limits written out are the default limits under which its outputs
-    // were written.
-    assert_eq!(frozen_limits(), Limits::new());
+    // The limits written out are the default limits of the locked kalyx too;
+    // those of kosmo may differ. When a kalyx version has other defaults,
+    // this comparison goes, and the limits written out stay.
+    let ours = frozen_limits();
+    let theirs = kalyx::Limits::new();
+    assert_eq!(ours.max_work, theirs.max_work);
+    assert_eq!(ours.max_input_bytes, theirs.max_input_bytes);
+    assert_eq!(ours.max_output_bytes, theirs.max_output_bytes);
+    assert_eq!(ours.max_depth, theirs.max_depth);
+    assert_eq!(ours.max_nodes, theirs.max_nodes);
+    assert_eq!(ours.max_storage_bytes, theirs.max_storage_bytes);
+    assert_eq!(ours.max_integer_bits, theirs.max_integer_bits);
+    assert_eq!(ours.max_exponent, theirs.max_exponent);
+    assert_eq!(ours.max_frames, theirs.max_frames);
     // No two rows share a name, and no output line holds a backslash, so
     // writing its tabs as `\t` loses nothing.
     let names: BTreeMap<&str, &Row> = rows.iter().map(|row| (row.id, row)).collect();
@@ -388,16 +404,32 @@ fn the_corpus_is_the_frozen_file() -> Checked {
 }
 
 #[test]
+fn each_typed_line_converts_to_the_text_of_its_row() -> Checked {
+    let mut found = Vec::new();
+    for row in rows(CORPUS)?.iter().filter(|row| row.line != NONE) {
+        let converted = line(row.line).and_then(|line| Ok(convert(&line.snapshot())?));
+        match converted {
+            Ok(text) if text == row.text => {}
+            other => found.push(format!("{}: {other:?}", row.id)),
+        }
+    }
+    assert!(found.is_empty(), "{}", found.join("\n"));
+    Ok(())
+}
+
+#[test]
 fn each_input_gives_the_frozen_output_or_a_listed_difference() -> Checked {
     let rows = rows(CORPUS)?;
     let entries = differences(DIFFERENCES)?;
     let mut replay = Replay::new()?;
     let mut found = Vec::new();
     for row in &rows {
-        let now = Reading {
-            term: term(row.text)?,
-            reuse: reuse(&row.reading.output)?.to_string(),
-            output: replay.output(row)?,
+        let now = match replay.reading(row) {
+            Ok(now) => now,
+            Err(error) => {
+                found.push(format!("{}: {error}", row.id));
+                continue;
+            }
         };
         let entries: Vec<&Difference> = entries.iter().filter(|entry| entry.id == row.id).collect();
         for problem in problems(row, &now, &entries) {
@@ -431,7 +463,7 @@ fn sample(output: &str, reuse: &str) -> Row<'static> {
 }
 
 #[test]
-fn the_comparison_finds_each_kind_of_problem() {
+fn the_comparison_finds_each_kind_of_problem() -> Checked {
     let value = sample("value\t0\t0\t0\t2", SAME);
     let error = sample("error\tA\t0..1", NONE);
     let entry = Difference {
@@ -489,6 +521,10 @@ fn the_comparison_finds_each_kind_of_problem() {
             ["the value became something else"]
         );
     }
+
+    // A display text that reads as another term than the one it shows.
+    assert_eq!(reuse("value\t0\t0\t0\t2")?, SAME);
+    assert_eq!(reuse("value\t0\t0\t0\t1+1")?, "another value");
 
     // A value that the limits of its request end now is a listed change.
     for locked in [NONE, "error\t0\t0\t0\tResourceLimit\t0..1"] {
@@ -548,13 +584,16 @@ fn the_comparison_finds_each_kind_of_problem() {
         problems(&error, &other, &[&entry, &entry]),
         ["several entries list it"]
     );
+    Ok(())
 }
 
 #[test]
-#[ignore = "writes a corpus for the locked kalyx; data/README.md says when to run it"]
+#[ignore = "writes a corpus for the locked kalyx; data/README.md says how to run it"]
 fn write_corpus() -> Checked {
-    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/replay-0.1.0.tsv");
-    let inputs = fs::read_to_string(data)?;
+    let directory = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let inputs = directory.join("replay-inputs.tsv");
+    let inputs =
+        fs::read_to_string(&inputs).map_err(|error| format!("{}: {error}", inputs.display()))?;
     let mut replay = Replay::new()?;
     let mut written = format!("{COLUMNS}\n");
     for row in rows(&inputs)? {
@@ -573,9 +612,6 @@ fn write_corpus() -> Checked {
         written.push_str(&columns.join("\t"));
         written.push('\n');
     }
-    fs::write(
-        Path::new(env!("CARGO_TARGET_TMPDIR")).join("replay.tsv"),
-        written,
-    )?;
+    fs::write(directory.join("replay.tsv"), written)?;
     Ok(())
 }
