@@ -1,12 +1,12 @@
 //! Leaves and the boxes that a layout keeps of them: when two are equal and
 //! what their hash covers, which content is given the boxes, the bounds of
-//! the baseline, and the debug form.
+//! the baseline, the debug form, and the font sizes that content reads.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::*;
 use crate::testing::font_set;
-use crate::tokens::TOKENS;
+use crate::tokens::{Appearance, ContrastMode, FontTier, TOKENS};
 
 /// A leaf and what a layout keeps of it can move to another thread and be
 /// shared by threads: this does not compile otherwise.
@@ -257,4 +257,50 @@ fn the_debug_form_shows_the_content_and_the_boxes() {
         "LaidLeaf { leaf: Leaf(Note(7)), \
          boxes: BoxesOf(Widths { now: Fx(640), before: None }) }"
     );
+}
+
+/// Content that keeps the sizes of text that it can use, in 1/64 pixel: the
+/// font size and its two reductions, for small, body and large text.
+#[derive(Debug, PartialEq, Eq)]
+struct Sizes;
+
+impl Measure for Sizes {
+    type Boxes = [[i32; 3]; 3];
+
+    fn measure(&self, _: FontSize, cx: &mut MeasureContext<'_>) -> Measured<[[i32; 3]; 3]> {
+        Measured {
+            size: Size::ZERO,
+            baseline: Fx::ZERO,
+            boxes: [FontSize::Small, FontSize::Body, FontSize::Large].map(|size| {
+                [
+                    cx.font_size(size),
+                    cx.reduced_size(size, Reduction::First),
+                    cx.reduced_size(size, Reduction::Second),
+                ]
+                .map(Fx::units)
+            }),
+        }
+    }
+}
+
+/// The font sizes and the reduced sizes that content reads are those of the
+/// table of tokens that the layout has, in a larger font tier too.
+#[test]
+fn content_reads_the_reduced_sizes_of_the_table_of_the_layout() {
+    let large = Tokens::for_appearance(Appearance::new(ContrastMode::Standard, FontTier::Large));
+    for (tokens, sizes) in [
+        (
+            TOKENS,
+            [[768, 553, 512], [1024, 737, 594], [1536, 1106, 891]],
+        ),
+        (
+            large,
+            [[960, 691, 557], [1280, 922, 742], [1920, 1382, 1114]],
+        ),
+    ] {
+        let mut fonts = font_set();
+        let mut cx = MeasureContext::new(Fx::from_units(640), &tokens, &mut fonts, None);
+        let laid = Leaf::new(Sizes).measure(FontSize::Body, &mut cx).laid;
+        assert_eq!(laid.get::<Sizes>(), Some((&Sizes, &sizes)));
+    }
 }

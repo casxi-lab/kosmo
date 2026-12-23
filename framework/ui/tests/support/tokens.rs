@@ -1,6 +1,7 @@
 //! The scene of the design tokens: a column of text leaves and a rule that
-//! together use every token of a table, laid out and drawn by a round on
-//! a surface of [`WIDTH`] × [`HEIGHT`] pixels.
+//! together use the spacings, the font sizes and five of the colours of a
+//! table, laid out and drawn by a round on a surface of [`WIDTH`] ×
+//! [`HEIGHT`] pixels.
 //!
 //! The scene is a column with padding `L` and spacing `M` of the title
 //! "Result" in Fira Sans at size `Large`; a row aligned by baseline with

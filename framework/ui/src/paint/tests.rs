@@ -5,7 +5,7 @@ use super::*;
 use crate::app::{Message, Out};
 use crate::hit::LayoutBox;
 use crate::testing::TestPort;
-use crate::tokens::{ColorToken, TOKENS};
+use crate::tokens::{ColorToken, FontSize, Reduction, TOKENS};
 use crate::tree::{Key, Kind, View};
 
 /// A control that fills its box with the colour of a token, fills it a
@@ -343,6 +343,8 @@ fn a_colour_outside_the_table_of_tokens_is_refused() {
 
 /// A glyph run at a size that is the value of no font size token is
 /// refused like a colour outside the table; the sizes of the tokens pass.
+/// A layout result does not say that a box is a measured leaf, so a reduced
+/// size is refused too.
 #[test]
 fn a_glyph_run_at_a_size_outside_the_font_size_tokens_is_refused() {
     let glyphs = |size| {
@@ -363,7 +365,12 @@ fn a_glyph_run_at_a_size_outside_the_font_size_tokens_is_refused() {
     for size in [TOKENS.font_small, TOKENS.font_large] {
         assert_eq!(glyphs(size), Ok(root));
     }
-    for size in [px(10), px(14), Fx::from_units(TOKENS.font_body.units() + 1)] {
+    for size in [
+        px(10),
+        px(14),
+        Fx::from_units(TOKENS.font_body.units() + 1),
+        TOKENS.reduced_size(FontSize::Body, Reduction::First),
+    ] {
         assert_eq!(glyphs(size), Err(PaintError::Untokened(root)));
     }
 }
