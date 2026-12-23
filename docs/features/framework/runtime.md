@@ -513,8 +513,8 @@ synthesize `(Epoch, FocusGen, RegionGen)` from window and region focus:
   `RegionGen` of the round that first took it.
 
 A key event is checked in one place before dispatch, one that
-[waits](#keys-that-wait) again in each round, and is dropped with its reason
-when:
+[waits](#keys-that-wait) again each time its turn comes, and is dropped with
+its reason when:
 
 | Reason in the record | When |
 | --- | --- |
@@ -629,16 +629,23 @@ date or do not exist:
 - the control's leaf holds no content of the type `T`, or its node is not a
   measured leaf.
 
-Messages of receipts, reports, timers and focus changes do not count: `update`
-handles them after the last key of the round. That holds for a focus change
-that an earlier key of the round made, too. An earlier key that changed only a
-presentation state does not count either, nor does the callback of
-`Shell::step_frame_round`, which changes the application on a frame tick before
-the keys of the round. A control whose content can change in these ways
-compares it with the content that `measured` returns. When a new size of the
-surface arrives with the key, the boxes are those of the size before, in which
-the key was pressed; the layout pass at the end of the round applies the new
-one.
+Messages of receipts, reports, timers and focus changes do not count, those of
+a focus change that an earlier key of the round made included: `update` runs
+after the last key of the round, and it handles all of them but the receipts
+after the messages of the keys. Other changes that `measured` does not notice
+are:
+
+- An earlier key of the round changed only a presentation state. A control
+  whose content depends on that state compares it with the content that
+  `measured` returns.
+- The callback of `Shell::step_frame_round` changed the application on a frame
+  tick, before the keys of the round. The control still holds the content of
+  the last view, so it cannot see that. Where a tick or a receipt can change
+  the content, the message of the key says for which content it was made, and
+  `update` compares that with the model.
+- A new size of the surface arrived with the key. The boxes are those of the
+  size before, in which the key was pressed; the layout pass at the end of the
+  round applies the new one.
 
 A handler that cannot go on without the boxes calls `Context::defer`, which
 puts the key off to the next round. This is the handler of the control of the
@@ -685,9 +692,9 @@ fn handle(&self, _: Phase, command: &Command, cx: &mut Context<'_, A, usize>) ->
   the first key may wait for the next round as well. It waits longer only when
   the driver marks the view again.
 - A waiting key keeps its focus stamp and the `RegionGen` of the round that
-  first took it. Each round checks it anew, so it is dropped and counted like
-  any other key when its surface has lost the focus or has closed, or its
-  region has advanced, meanwhile.
+  first took it. It is checked anew each time its turn comes, so it is dropped
+  and counted like any other key when its surface has lost the focus or has
+  closed, or its region has advanced, meanwhile.
 - Each round in which the key waits records a line `deferred key …`, and the
   round that decides it the usual `key …` line with its outcome.
 - While a key waits, `Output::next_deadline` is the round's own time, so the
@@ -1232,8 +1239,9 @@ time; review checks these, as the
   before the call of `Context::defer` stay, and so does a frame that they
   requested with `Context::request_frame`.
 - `Context::measured` does not notice that an earlier key of the round changed
-  only a presentation state, nor that a frame tick changed the application
-  before the keys of the round.
+  only a presentation state, that a frame tick changed the application before
+  the keys of the round, or that a new size of the surface arrived with the
+  key.
 - The event handling record has no format version, and the debug form of
   an application's values is part of it.
 - The timer table holds 64 timers and refuses more.

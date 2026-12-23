@@ -594,14 +594,19 @@ impl<A: App, S> Context<'_, A, S> {
     /// handler that cannot go on without the boxes puts the key off with
     /// [`Context::defer`].
     ///
-    /// Some changes are not noticed here: an earlier key that changed only
-    /// a presentation state; the messages of a focus change, also when an
-    /// earlier key of the round moved the focus; and a frame tick, which
-    /// changes the application before the keys of its round and may come in
-    /// every round while something moves. A control whose content can change
-    /// in these ways compares it with the content that this gives. A new
-    /// size of the surface that arrives with the key is not noticed either:
-    /// the boxes are those of the size before, in which the key was pressed.
+    /// Some changes are not noticed here. After an earlier key that changed
+    /// only a presentation state, a control whose content depends on that
+    /// state compares it with the content that this gives. A frame tick
+    /// changes the application before the keys of its round, and may come in
+    /// every round while something moves; the control still holds the
+    /// content of the last view, so it cannot see that. Where a tick or a
+    /// receipt can change the content, the message of the key says for which
+    /// content it was made, and `update` compares that with the model. The
+    /// messages of a focus change need no such care, also when an earlier
+    /// key of the round moved the focus: `update` handles them after the
+    /// messages of the keys. A new size of the surface that arrives with the
+    /// key is not noticed either: the boxes are those of the size before, in
+    /// which the key was pressed.
     pub fn measured<T: Measure>(&self) -> Option<(&T, &T::Boxes)> {
         self.laid?.measured.as_ref()?.get()
     }

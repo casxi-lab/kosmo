@@ -2206,19 +2206,22 @@ impl<A: App, S> Context<'_, A, S> {
   out of date is deferred with `defer`: it is not handled at an old position,
   and it is lost only when it no longer belongs to its focus. A waiting key
   keeps its focus stamp and the region generation of the round that first took
-  it, and each round checks it like any other key: when its surface has lost
-  the focus or has closed, or its region has advanced meanwhile, it is dropped
-  and counted.
+  it, and is checked like any other key each time its turn comes: when its
+  surface has lost the focus or has closed, or its region has advanced
+  meanwhile, it is dropped and counted.
 - Deferred keys come first among the keys of the next round, in their order.
   Only keys wait: the focus and surface events after them are taken in their
   own round. The event loop does not block while a key waits. Every round
   decides at least the first of the waiting keys, except a round that starts
   with the view marked to be rebuilt, so the first waiting key waits longer
   only when the driver marks the view again.
-- `Context::measured` does not notice a change of a presentation state by an
-  earlier key, the messages of a focus change, or a frame tick that changed
-  the application before the keys of its round. A control whose content can
-  change in these ways compares it with the content that `measured` returns.
+- `Context::measured` does not notice that an earlier key changed only a
+  presentation state; a control whose content depends on that state compares
+  it with the content that `measured` returns. Nor does it notice that a frame
+  tick changed the application before the keys of its round, and the control,
+  which holds the content of the last view, cannot see that. Where a tick can
+  change the content, the message of the key says for which content it was
+  made, and `update` compares that with the model.
 - By default the accessibility node of a measured leaf is a generic container
   without a name. The default mapping lists every kind of layout node and has
   no fallback arm.
