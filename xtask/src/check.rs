@@ -62,10 +62,11 @@ pub const FEATURE_TEST_TARGETS: [(&str, &str, &[&str]); 1] = [(
 /// `tests/call_relations.rs` and `tests/display_call_relations.rs` as well as
 /// `kosmo`'s `tests/desktop_call_relations.rs` and cross-process shell
 /// integration tests. Only the command line turns these
-/// features on, so the workspace's command and the other passes build no
-/// probe code; this pass, run last, lints the probe code and runs every
-/// test of the workspace with the probes compiled in, the tests of call
-/// relations among them.
+/// features on, so the workspace's command and the other passes compile no
+/// probe into an entry; this pass, run last, lints the probe code of every
+/// target and runs, with the probes compiled in, the tests that
+/// [`PROBE_TEST_TARGETS`] lists for the workspace, or every test of a
+/// workspace that it does not list.
 pub const PROBE_PASSES: [(&str, &str); 3] = [
     (
         "display",
@@ -78,6 +79,32 @@ pub const PROBE_PASSES: [(&str, &str); 3] = [
     (
         "desktop",
         "kosmo-calc/call-probes,kosmo-calc/test-hooks,kosmo-shell/call-probes,kosmo/call-probes,kosmo/test-hooks",
+    ),
+];
+
+/// The integration tests that the `test` step runs with call probes on, as
+/// `(workspace, tests)`: the files under `tests/` whose content depends on
+/// the feature `call-probes`. The workspace's own command has already run
+/// every other test without probes, and `clippy` still compiles them all
+/// with probes. A workspace that is not listed runs all its tests again.
+/// The layout step checks that no test that depends on the feature is
+/// missing here and that every test listed here depends on it.
+pub const PROBE_TEST_TARGETS: [(&str, &[&str]); 2] = [
+    (
+        "display",
+        &["d4_clipboard_mediation", "quota_and_flood", "socket_guard"],
+    ),
+    (
+        "framework",
+        &[
+            "call_relations",
+            "command_palette",
+            "d3_headless_server",
+            "frame_clock",
+            "palette_model",
+            "runner",
+            "text_input",
+        ],
     ),
 ];
 
@@ -258,8 +285,9 @@ fn feature_passes(args: &[&str], trailing: &[&str]) -> Vec<Cmd> {
 }
 
 /// The same Cargo command for each workspace of `PROBE_PASSES`, over the
-/// whole workspace with its features on, offline; its time is recorded as
-/// `<workspace>_call-probes_ms`.
+/// whole workspace with its features on, offline; `cargo test` runs only
+/// the tests of [`PROBE_TEST_TARGETS`] where that lists the workspace. Its
+/// time is recorded as `<workspace>_call-probes_ms`.
 fn probe_passes(args: &[&str], trailing: &[&str]) -> Vec<Cmd> {
     PROBE_PASSES
         .iter()
@@ -272,6 +300,15 @@ fn probe_passes(args: &[&str], trailing: &[&str]) -> Vec<Cmd> {
                 "--manifest-path".to_string(),
                 format!("{workspace}/Cargo.toml"),
             ]);
+            if args.first().copied() == Some("test")
+                && let Some((_, tests)) = PROBE_TEST_TARGETS
+                    .iter()
+                    .find(|(listed, _)| listed == workspace)
+            {
+                for test in *tests {
+                    all.extend(["--test".to_string(), test.to_string()]);
+                }
+            }
             all.extend(trailing.iter().map(|arg| arg.to_string()));
             Cmd {
                 program: cargo(),
@@ -836,6 +873,18 @@ mod tests {
                 assert_eq!(probes.timing, format!("{workspace}_call-probes_ms"));
                 let targets = probes.args.iter().any(|arg| arg == "--all-targets");
                 assert_eq!(targets, step.name == "clippy", "{}", probes.shown());
+                // Clippy compiles every target; only the tests are narrowed.
+                let named: Vec<&str> = probes
+                    .args
+                    .windows(2)
+                    .filter(|args| args[0] == "--test")
+                    .map(|args| args[1].as_str())
+                    .collect();
+                let listed: &[&str] = PROBE_TEST_TARGETS
+                    .iter()
+                    .find(|(listed, _)| step.name == "test" && *listed == workspace)
+                    .map_or(&[], |(_, tests)| *tests);
+                assert_eq!(named, listed, "{}", probes.shown());
             }
         }
     }

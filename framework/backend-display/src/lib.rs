@@ -4985,7 +4985,7 @@ mod tests {
     }
 
     #[test]
-    fn clipboard_focus_serial_offer_sync_permission_mapping_and_probes() {
+    fn clipboard_focus_serial_offer_sync_and_permission_mapping() {
         use std::sync::Mutex;
 
         use kosmo_proto::{ClipboardPayload, ClipboardTypeList, InterfaceOffer, MAX_FRAME_V2};
@@ -5413,15 +5413,6 @@ mod tests {
         assert_eq!(
             backend.get_clipboard(main, "text/plain"),
             Err(PlatformError::InvalidArgument)
-        );
-
-        #[cfg(feature = "call-probes")]
-        assert_eq!(
-            kosmo_testkit::probes::check(&[
-                "kosmo-backend-display::set_clipboard",
-                "kosmo-backend-display::get_clipboard",
-            ]),
-            Ok(())
         );
 
         backend.shutdown().expect("shutdown");

@@ -3,10 +3,11 @@
 //! coverage tools or dependencies outside `display/`.
 //!
 //! `kosmo-compositor` hosts the process-wide probe record behind its optional
-//! `call-probes` feature (off by default), and `kosmo-server` re-exports both
-//! this module and [`crate::probe!`] behind its own `call-probes` feature so
-//! `kosmo-server-headless` can record and query entries without adding a new
-//! internal dependency edge.
+//! `call-probes` feature (off by default), and also compiles it into its own
+//! unit tests, which test the record without the feature. `kosmo-server`
+//! re-exports both this module and [`crate::probe!`] behind its own
+//! `call-probes` feature so `kosmo-server-headless` can record and query
+//! entries without adding a new internal dependency edge.
 
 use std::collections::BTreeSet;
 use std::sync::{Mutex, PoisonError};

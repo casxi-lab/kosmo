@@ -293,7 +293,7 @@ pub(super) fn item_end(trees: &[TokenTree], mut at: usize) -> usize {
 /// cannot be read.
 fn check_doc_tests(path: &str, stream: TokenStream, problems: &mut Problems) {
     let mut blocks = Vec::new();
-    doc_blocks(stream, &mut blocks);
+    doc_blocks(stream, &|_| true, &mut blocks);
     for block in blocks {
         let Some(&(start, _)) = block.first() else {
             continue;
@@ -321,8 +321,13 @@ fn check_doc_tests(path: &str, stream: TokenStream, problems: &mut Problems) {
 }
 
 /// The Rust code blocks of the doc comments in `stream`, at any depth, as
-/// their lines with the line of each in the file.
-fn doc_blocks(stream: TokenStream, found: &mut Vec<Lines>) {
+/// their lines with the line of each in the file. `holds` says of the
+/// condition of a `cfg_attr` whether to read the docs that it adds.
+pub(super) fn doc_blocks(
+    stream: TokenStream,
+    holds: &dyn Fn(TokenStream) -> bool,
+    found: &mut Vec<Lines>,
+) {
     let trees: Vec<TokenTree> = stream.into_iter().collect();
     // The lines of the doc attributes of one run of attributes, which
     // rustdoc reads as one document.
@@ -330,13 +335,13 @@ fn doc_blocks(stream: TokenStream, found: &mut Vec<Lines>) {
     let mut at = 0;
     while at < trees.len() {
         if let Some((attribute, after)) = attribute_at(&trees, at) {
-            doc_lines(attribute.stream(), &mut lines);
+            doc_lines(attribute.stream(), holds, &mut lines);
             at = after;
             continue;
         }
         code_blocks(&std::mem::take(&mut lines), found);
         if let TokenTree::Group(group) = &trees[at] {
-            doc_blocks(group.stream(), found);
+            doc_blocks(group.stream(), holds, found);
         }
         at += 1;
     }
@@ -344,9 +349,10 @@ fn doc_blocks(stream: TokenStream, found: &mut Vec<Lines>) {
 }
 
 /// The lines of the doc attribute `attribute`, `doc = "..."`, also inside
-/// `cfg_attr`, with the line of each. In a block doc comment whose later
-/// lines all start with `*`, that `*` is not part of them.
-fn doc_lines(attribute: TokenStream, lines: &mut Lines) {
+/// a `cfg_attr` whose condition `holds`, with the line of each. In a block
+/// doc comment whose later lines all start with `*`, that `*` is not part
+/// of them.
+fn doc_lines(attribute: TokenStream, holds: &dyn Fn(TokenStream) -> bool, lines: &mut Lines) {
     let inner: Vec<TokenTree> = attribute.into_iter().collect();
     if let [TokenTree::Ident(name), TokenTree::Group(arguments)] = inner.as_slice()
         && source::unraw(name) == "cfg_attr"
@@ -354,8 +360,13 @@ fn doc_lines(attribute: TokenStream, lines: &mut Lines) {
     {
         let arguments: Vec<TokenTree> = arguments.stream().into_iter().collect();
         // The condition comes first; the attributes follow it.
-        for attribute in arguments.split(|tree| is_punct(Some(tree), ',')).skip(1) {
-            doc_lines(attribute.iter().cloned().collect(), lines);
+        let mut arguments = arguments
+            .split(|tree| is_punct(Some(tree), ','))
+            .map(|argument| argument.iter().cloned().collect::<TokenStream>());
+        if arguments.next().is_some_and(holds) {
+            for attribute in arguments {
+                doc_lines(attribute, holds, lines);
+            }
         }
         return;
     }

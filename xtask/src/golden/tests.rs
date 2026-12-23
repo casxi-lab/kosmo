@@ -62,8 +62,8 @@ const RENDER: [Goldens; 1] = [SETS[0]];
 /// many goldens its manifests list.
 fn problems(tree: &Tree) -> (Vec<String>, usize) {
     let mut problems = Problems::default();
-    let count = check(tree, &RENDER, &mut problems);
-    (problems.lines(), count)
+    let counted = check(tree, &RENDER, &mut problems);
+    (problems.lines(), counted.listed)
 }
 
 #[test]
@@ -423,7 +423,7 @@ fn every_problem_is_reported_in_order() {
 fn the_goldens_of_this_repository_pass() {
     let tree = Tree::load(&repo::root()).expect("the repository is a Git working copy");
     let mut problems = Problems::default();
-    let count = check(&tree, &SETS, &mut problems);
+    let count = check(&tree, &SETS, &mut problems).listed;
     assert_eq!(problems.lines(), Vec::<String>::new());
     assert!(count > 0);
 }
@@ -495,7 +495,7 @@ fn a_crate_with_goldens_without_its_test_file_is_reported() {
     // crate of `SETS` the test files of kosmo-text, kosmo-ui,
     // kosmo-controls, kosmo-math-controls and kosmo-compositor are missing.
     let mut problems = Problems::default();
-    assert_eq!(check(&valid(), &SETS, &mut problems), 2);
+    assert_eq!(check(&valid(), &SETS, &mut problems).listed, 2);
     let missing = |tests: &str| {
         [
             format!(
@@ -520,6 +520,92 @@ fn a_crate_with_goldens_without_its_test_file_is_reported() {
     );
 }
 
+/// The first two of [`SETS`].
+const TWO: [Goldens; 2] = [SETS[0], SETS[1]];
+
+/// Two crates whose goldens have `sizes` in bytes, spread over the crates
+/// and over pixel and layout tree goldens.
+fn tree_of_sizes(sizes: &[usize]) -> Tree {
+    let mut tree = Tree::from_files(&[]);
+    for (at, set) in TWO.iter().enumerate() {
+        let mut manifest = String::new();
+        let mut names = Vec::new();
+        for (golden, size) in sizes
+            .iter()
+            .enumerate()
+            .filter(|(golden, _)| golden % 2 == at)
+        {
+            let name = format!("g{golden}");
+            let bytes = vec![b'x'; *size];
+            manifest.push_str(&format!("{}  {name}\n", digest(&bytes)));
+            let extension = if golden % 3 == 0 { "tree" } else { "px" };
+            let path = format!("{}/{name}.{extension}", set.golden_dir());
+            tree.insert(&path, Entry::File(bytes));
+            names.push(name);
+        }
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        for (path, text) in [
+            (format!("{}/MANIFEST", set.golden_dir()), manifest),
+            (format!("{}/tests/golden.rs", set.dir), tests_of(&names)),
+        ] {
+            tree.insert(&path, Entry::File(text.into_bytes()));
+        }
+    }
+    tree
+}
+
+/// The problems of the goldens of [`tree_of_sizes`], and what the step
+/// counted.
+fn problems_of_sizes(sizes: &[usize]) -> (Vec<String>, Counted) {
+    let mut problems = Problems::default();
+    let counted = check(&tree_of_sizes(sizes), &TWO, &mut problems);
+    (problems.lines(), counted)
+}
+
+#[test]
+fn a_golden_has_at_most_a_million_bytes() {
+    let counted = |listed, bytes, largest| Counted {
+        listed,
+        bytes,
+        largest,
+    };
+    assert_eq!(
+        problems_of_sizes(&[1_000_000, 1_000_000, 5]),
+        (Vec::new(), counted(3, 2_000_005, 1_000_000))
+    );
+    let message = |set: &Goldens, file: &str| {
+        format!(
+            "{}/{file}: has 1000001 bytes; the time budget of the check allows 1000000 for one golden",
+            set.golden_dir()
+        )
+    };
+    assert_eq!(
+        problems_of_sizes(&[1_000_001, 1_000_001, 5]),
+        (
+            vec![message(&TWO[0], "g0.tree"), message(&TWO[1], "g1.px")],
+            counted(3, 2_000_007, 1_000_001)
+        )
+    );
+}
+
+#[test]
+fn all_goldens_together_have_at_most_their_share_of_bytes() {
+    let mut sizes = [1_000_000; 9];
+    sizes[8] = 590_271;
+    let (found, counted) = problems_of_sizes(&sizes);
+    assert_eq!(found, Vec::<String>::new());
+    assert_eq!(counted.bytes, 8_590_271);
+    sizes[8] += 1;
+    let (found, counted) = problems_of_sizes(&sizes);
+    assert_eq!(
+        found,
+        [
+            "xtask/src/golden.rs: the goldens have 8590272 bytes together; the time budget of the check allows 8590271"
+        ]
+    );
+    assert_eq!(counted.bytes, 8_590_272);
+}
+
 #[test]
 fn the_step_fails_with_its_problems_and_counts_the_goldens() {
     let mut tree = valid();
@@ -533,7 +619,13 @@ fn the_step_fails_with_its_problems_and_counts_the_goldens() {
         error.starts_with(&format!("{DIR}/fill-rect.px: SHA-256 ")),
         "{error}"
     );
-    let counts = [("goldens", "2"), ("fonts", "0")];
+    // `edited` and `pixels of glyphs`.
+    let counts = [
+        ("goldens", "2"),
+        ("golden_bytes", "22"),
+        ("largest_golden_bytes", "16"),
+        ("fonts", "0"),
+    ];
     assert_eq!(
         facts,
         counts.map(|(key, value)| (key.to_string(), value.to_string()))
@@ -565,12 +657,23 @@ fn the_check_runs_the_goldens_step_on_this_repository() {
                 .count()
         })
         .sum();
+    let sizes: Vec<u64> = SETS
+        .iter()
+        .flat_map(|set| fs::read_dir(repo::root().join(set.golden_dir())).unwrap())
+        .map(|entry| entry.unwrap())
+        .filter(|entry| golden_name(&entry.file_name().to_string_lossy()).is_some())
+        .map(|entry| entry.metadata().unwrap().len())
+        .collect();
+    let bytes: u64 = sizes.iter().sum();
+    let largest = sizes.iter().max().unwrap();
     let fonts = crate::assets::FONTS.fonts.len();
     let trusted = crate::trusted_assets::SPECS.len();
     assert_eq!(
         facts,
         [
             ("goldens".to_string(), listed.to_string()),
+            ("golden_bytes".to_string(), bytes.to_string()),
+            ("largest_golden_bytes".to_string(), largest.to_string()),
             ("fonts".to_string(), fonts.to_string()),
             ("trusted_assets".to_string(), trusted.to_string()),
         ]

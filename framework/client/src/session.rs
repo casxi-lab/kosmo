@@ -3547,7 +3547,7 @@ mod tests {
     }
 
     #[test]
-    fn clipboard_max_bounds_roundtrip_unmatched_rejections_and_probes() {
+    fn clipboard_max_bounds_roundtrip_and_unmatched_rejections() {
         use kosmo_proto::{
             CallError, ClipboardPayload, ClipboardTypeList, MAX_CLIPBOARD_BYTES,
             MAX_CLIPBOARD_TYPE_LEN, MAX_CLIPBOARD_TYPES, decode_request,
@@ -3859,15 +3859,6 @@ mod tests {
                 .clipboard_read_snapshot(clip, surf, 1, 0, wanted, None)
                 .unwrap(),
             None
-        );
-
-        #[cfg(feature = "call-probes")]
-        assert_eq!(
-            kosmo_testkit::probes::check(&[
-                "kosmo-client::clipboard_set",
-                "kosmo-client::clipboard_read",
-            ]),
-            Ok(())
         );
     }
 }

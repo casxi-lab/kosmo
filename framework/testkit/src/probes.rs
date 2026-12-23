@@ -2,7 +2,7 @@
 //! a fixed list of public entries, without coverage tools.
 //!
 //! A crate with probes has the feature `call-probes`, off by default, which
-//! turns on an optional dependency on this crate and nothing else:
+//! turns on an optional dependency on this crate:
 //!
 //! ```toml
 //! [features]
@@ -11,6 +11,10 @@
 //! [dependencies]
 //! kosmo-testkit = { workspace = true, optional = true }
 //! ```
+//!
+//! It turns on the `call-probes` of another crate as well only where the
+//! tests of the crate check the probes of both, as those of
+//! `kosmo-backend-display` check the probes of `kosmo-client`.
 //!
 //! Each probe is a statement behind that feature, at the start of the
 //! entry, and names the crate and the entry:
@@ -30,9 +34,11 @@
 //! and test steps of the check cover the `framework/` workspace once more
 //! with the call probes of every crate that has them and the test hooks of
 //! `kosmo-backend-headless`, and the `desktop/` workspace once more with
-//! the features `call-probes` and `test-hooks` of `kosmo-calc`, as
-//! `PROBE_PASSES` in `xtask/src/check.rs` lists, and so lint the probe
-//! code and run the tests of call relations.
+//! the call probes and test hooks that its tests need, as `PROBE_PASSES` in
+//! `xtask/src/check.rs` lists, and so lint the probe code and run the tests
+//! of call relations. In `framework/` the test step then runs only the
+//! integration tests that depend on `call-probes`, which
+//! `PROBE_TEST_TARGETS` there lists.
 //!
 //! This crate's own probes, at the entry of the script runner and of the
 //! query, are behind its feature `call-probes`, which turns on nothing,

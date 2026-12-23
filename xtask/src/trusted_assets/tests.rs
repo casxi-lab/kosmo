@@ -266,6 +266,8 @@ fn the_trusted_assets_of_this_repository_pass_and_keep_git_attributes() {
         ),
         Ok(())
     );
+    // The bytes of the goldens change with every golden that is drawn anew.
+    facts.retain(|(key, _)| !key.ends_with("golden_bytes"));
     assert_eq!(
         facts,
         [

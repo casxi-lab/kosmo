@@ -8,10 +8,12 @@ rust-version.workspace = true
 publish = false
 
 [features]
-# Call probe for surface presentation, for tests of call relations.
-# Off by default; only the command line turns it on, as
-# `--features kosmo-backend-display/call-probes`.
-call-probes = ["dep:kosmo-testkit"]
+# The call probes of presentation, reconnection, output updates and the
+# clipboard, for tests of call relations, and the call probes of
+# `kosmo-client`, some of which `tests/d3_headless_server.rs` checks together
+# with those of the clipboard. Off by default; only the command line turns it
+# on, as `--features kosmo-backend-display/call-probes`.
+call-probes = ["dep:kosmo-testkit", "kosmo-client/call-probes"]
 # The test hooks of the platform interface, implemented for this backend.
 # Off by default; only test builds turn it on.
 test-hooks = ["kosmo-platform/test-hooks"]

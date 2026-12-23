@@ -10,7 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::str::FromStr;
 
-use proc_macro2::{Delimiter, Group, Literal, TokenStream, TokenTree};
+use proc_macro2::{Delimiter, Group, Ident, Literal, TokenStream, TokenTree};
 use syn::punctuated::Punctuated;
 
 /// Macros whose first argument is a path to a file.
@@ -383,6 +383,32 @@ pub(super) fn unraw(ident: &proc_macro2::Ident) -> String {
     }
 }
 
+/// `stream` as [`syn::Meta`] reads it: a raw identifier without its `r#`,
+/// and the conditions `true` and `false`, which are no paths, as `all()` and
+/// `any()`, which mean the same.
+pub(super) fn plain(stream: TokenStream) -> TokenStream {
+    let mut trees: Vec<TokenTree> = Vec::new();
+    for tree in stream {
+        match tree {
+            TokenTree::Ident(ident) if ident == "true" || ident == "false" => {
+                let name = if ident == "true" { "all" } else { "any" };
+                trees.push(Ident::new(name, ident.span()).into());
+                trees.push(Group::new(Delimiter::Parenthesis, TokenStream::new()).into());
+            }
+            TokenTree::Ident(ident) => {
+                trees.push(Ident::new(&unraw(&ident), ident.span()).into());
+            }
+            TokenTree::Group(group) => {
+                let mut inner = Group::new(group.delimiter(), plain(group.stream()));
+                inner.set_span(group.span());
+                trees.push(inner.into());
+            }
+            tree => trees.push(tree),
+        }
+    }
+    trees.into_iter().collect()
+}
+
 /// The names of [`INTERIOR_MUTABILITY`] that `stream` uses, by line, in the
 /// order they first appear on the line. A raw identifier counts without its
 /// `r#`.
@@ -559,12 +585,20 @@ pub enum CfgFeatureExpr {
     All(Vec<CfgFeatureExpr>),
     Any(Vec<CfgFeatureExpr>),
     Not(Box<CfgFeatureExpr>),
+    /// The predicate `test`, which holds in builds of unit tests.
+    Test,
     NonFeature,
 }
 
 impl CfgFeatureExpr {
-    fn from_meta(meta: &syn::Meta) -> Result<Self, syn::Error> {
+    /// The condition `stream`, as written in a `cfg`.
+    pub(super) fn read(stream: TokenStream) -> Result<Self, syn::Error> {
+        Self::from_meta(&syn::parse2(plain(stream))?)
+    }
+
+    pub(super) fn from_meta(meta: &syn::Meta) -> Result<Self, syn::Error> {
         match meta {
+            syn::Meta::Path(path) if path.is_ident("test") => Ok(Self::Test),
             syn::Meta::NameValue(nv) if nv.path.is_ident("feature") => {
                 if let syn::Expr::Lit(syn::ExprLit {
                     lit: syn::Lit::Str(s),
@@ -611,7 +645,7 @@ impl CfgFeatureExpr {
             Self::Feature(_) => true,
             Self::All(items) | Self::Any(items) => items.iter().any(Self::mentions_feature),
             Self::Not(inner) => inner.mentions_feature(),
-            Self::NonFeature => false,
+            Self::Test | Self::NonFeature => false,
         }
     }
 
@@ -624,7 +658,7 @@ impl CfgFeatureExpr {
                 .iter()
                 .any(|item| item.mentions_positive_feature(negated)),
             Self::Not(inner) => inner.mentions_positive_feature(!negated),
-            Self::NonFeature => false,
+            Self::Test | Self::NonFeature => false,
         }
     }
 
@@ -632,18 +666,26 @@ impl CfgFeatureExpr {
     /// predicates treated as [`Tri::Unknown`] and exactly `enabled` features
     /// active.
     pub fn eval_tri(&self, enabled: &BTreeSet<&str>) -> Tri {
-        match self {
-            Self::Feature(name) => {
-                if enabled.contains(name.as_str()) {
-                    Tri::True
-                } else {
-                    Tri::False
-                }
+        let feature = |name: &str| {
+            if enabled.contains(name) {
+                Tri::True
+            } else {
+                Tri::False
             }
+        };
+        self.eval_with(&feature, Tri::Unknown)
+    }
+
+    /// Evaluates the expression in Kleene 3-valued logic with the outcome of
+    /// `feature` for each feature, `test` for the predicate `test`, and
+    /// [`Tri::Unknown`] for every other predicate.
+    pub(super) fn eval_with(&self, feature: &dyn Fn(&str) -> Tri, test: Tri) -> Tri {
+        match self {
+            Self::Feature(name) => feature(name),
             Self::All(items) => {
                 let mut acc = Tri::True;
                 for item in items {
-                    match item.eval_tri(enabled) {
+                    match item.eval_with(feature, test) {
                         Tri::False => return Tri::False,
                         Tri::Unknown => acc = Tri::Unknown,
                         Tri::True => {}
@@ -654,7 +696,7 @@ impl CfgFeatureExpr {
             Self::Any(items) => {
                 let mut acc = Tri::False;
                 for item in items {
-                    match item.eval_tri(enabled) {
+                    match item.eval_with(feature, test) {
                         Tri::True => return Tri::True,
                         Tri::Unknown => acc = Tri::Unknown,
                         Tri::False => {}
@@ -662,11 +704,12 @@ impl CfgFeatureExpr {
                 }
                 acc
             }
-            Self::Not(inner) => match inner.eval_tri(enabled) {
+            Self::Not(inner) => match inner.eval_with(feature, test) {
                 Tri::True => Tri::False,
                 Tri::False => Tri::True,
                 Tri::Unknown => Tri::Unknown,
             },
+            Self::Test => test,
             Self::NonFeature => Tri::Unknown,
         }
     }
@@ -706,7 +749,7 @@ impl CfgFeatureExpr {
                 }
             }
             Self::Not(inner) => inner.collect_features(out),
-            Self::NonFeature => {}
+            Self::Test | Self::NonFeature => {}
         }
     }
 }

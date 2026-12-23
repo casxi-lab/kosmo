@@ -144,7 +144,7 @@ unreachable sockets. `cargo xtask check` runs all of them: the tests of
 `desktop/` without features, and then its probe pass,
 
 ```sh
-cargo test --locked --workspace --features kosmo-calc/call-probes,kosmo-calc/test-hooks --manifest-path desktop/Cargo.toml
+cargo test --locked --workspace --features kosmo-calc/call-probes,kosmo-calc/test-hooks,kosmo-shell/call-probes,kosmo/call-probes,kosmo/test-hooks --manifest-path desktop/Cargo.toml
 ```
 
 which [call probes](../../../CONTRIBUTING.md#call-probes) describes.

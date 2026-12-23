@@ -8,11 +8,10 @@ rust-version.workspace = true
 publish = false
 
 [features]
-# The call probes of the single-round entry, of the second step of a round
-# with its layout pass, of the delivery into a result slot and of local
-# undo/redo steps (`kosmo-ui::undo`, `kosmo-ui::redo`), for tests of call
-# relations. Off by default; only the command line turns it on, as
-# `--features kosmo-ui/call-probes`.
+# The call probes of the entries of the framework core, from a round to undo
+# and redo, which the section on call probes of CONTRIBUTING.md lists, for
+# tests of call relations. Off by default; only the command line turns it on,
+# as `--features kosmo-ui/call-probes`.
 call-probes = ["dep:kosmo-testkit"]
 
 [dependencies]

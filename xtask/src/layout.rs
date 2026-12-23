@@ -13,8 +13,9 @@
 //! versions and publishing, provisional and export crates, the platform
 //! boundary of library crates, the lint attributes of deterministic crates,
 //! the test clock of test code, the features that turn on call probes and
-//! test hooks, the shape of the workspace roots and the workspaces that the
-//! other steps cover. It
+//! test hooks, the tests that need them and the passes that run these tests,
+//! the number of integration tests, the shape of the workspace roots and the
+//! workspaces that the other steps cover. It
 //! collects every problem and reports them one per line, as
 //! `<path>[:<line>]: <message>`, sorted by path, then by line number and
 //! then by message. When the table does not parse or is not consistent,
@@ -25,6 +26,7 @@
 mod clock;
 mod lints;
 mod platform;
+mod probe_tests;
 mod probes;
 mod source;
 mod tokens;
@@ -85,6 +87,11 @@ pub const ALIAS: &str = "xtask";
 /// Where the list of workspaces that the format, Clippy and test steps
 /// cover is defined.
 const COVERAGE_SOURCE: &str = "xtask/src/check.rs";
+/// The most integration tests that a workspace may have: 48 and 16 more
+/// than when the time budget of the check was last set. Cargo builds and
+/// links a binary for each, so they are the share of the budget that grows
+/// with every crate; `display/` is only counted.
+const MOST_INTEGRATION_TESTS: [(&str, usize); 2] = [("framework", 99 + 48), ("desktop", 33 + 16)];
 /// The Clippy lints that the root of every product workspace denies: six
 /// lints of the `restriction` group, and the two determinism lints of the
 /// `style` group, whose lists the root Clippy configuration holds.
@@ -288,20 +295,37 @@ type Problems = BTreeSet<String>;
 struct Report {
     /// Every problem, in the order of [`report_order`].
     problems: Vec<String>,
-    /// The product workspaces with crates and the crates, when the table
-    /// parses.
-    summary: Option<(String, String)>,
+    /// What the step prints and records, when the table parses.
+    summary: Option<Summary>,
+}
+
+/// What the layout step prints and records.
+struct Summary {
+    /// The product workspaces with crates.
+    workspaces: String,
+    /// The crates.
+    crates: String,
+    /// The number of integration tests of each of these workspaces, as
+    /// `<workspace> <number>`.
+    integration_tests: String,
 }
 
 /// The layout step.
 pub fn run(root: &Path, facts: &mut Facts) -> Result<(), String> {
     let tree = Tree::load(root)?;
     facts.push(("table".to_string(), TABLE.to_string()));
-    let report = inspect(&tree, &check::WORKSPACES);
-    if let Some((workspaces, crates)) = report.summary {
+    let report = inspect(&tree, &check::WORKSPACES, &check::PROBE_TEST_TARGETS);
+    if let Some(summary) = report.summary {
+        let Summary {
+            workspaces,
+            crates,
+            integration_tests,
+        } = summary;
         println!("layout: workspaces {workspaces}; crates {crates}");
+        println!("layout: integration tests: {integration_tests}");
         facts.push(("workspaces".to_string(), workspaces));
         facts.push(("crates".to_string(), crates));
+        facts.push(("integration_tests".to_string(), integration_tests));
     }
     if report.problems.is_empty() {
         Ok(())
@@ -310,15 +334,18 @@ pub fn run(root: &Path, facts: &mut Facts) -> Result<(), String> {
     }
 }
 
-/// Every layout problem of `tree`, as the tests compare them.
+/// Every layout problem of `tree`, as the tests compare them, when every
+/// probe pass runs all the tests of its workspace.
 #[cfg(test)]
 pub fn check(tree: &Tree, covered: &[&str]) -> Vec<String> {
-    inspect(tree, covered).problems
+    inspect(tree, covered, &[]).problems
 }
 
 /// What the layout step finds in `tree`. `covered` are the workspace
-/// directories in which the format, Clippy and test steps run.
-fn inspect(tree: &Tree, covered: &[&str]) -> Report {
+/// directories in which the format, Clippy and test steps run, and
+/// `probe_targets` are the tests of the narrowed probe passes, as
+/// `check::PROBE_TEST_TARGETS` lists them.
+fn inspect(tree: &Tree, covered: &[&str], probe_targets: &[(&str, &[&str])]) -> Report {
     let mut problems = Problems::new();
     let layout = match read_table(tree) {
         Ok(layout) => Some(layout),
@@ -334,7 +361,15 @@ fn inspect(tree: &Tree, covered: &[&str]) -> Report {
             .map(|workspace| index.workspaces[workspace].0)
             .collect();
         let crates: Vec<&str> = index.layout.crates.keys().map(String::as_str).collect();
-        (workspaces.join(", "), crates.join(", "))
+        let tests: Vec<String> = integration_tests(tree, index)
+            .iter()
+            .map(|(workspace, tests)| format!("{workspace} {tests}"))
+            .collect();
+        Summary {
+            workspaces: workspaces.join(", "),
+            crates: crates.join(", "),
+            integration_tests: tests.join(", "),
+        }
     });
     let index = index.filter(|index| {
         let found = index.validate();
@@ -344,7 +379,7 @@ fn inspect(tree: &Tree, covered: &[&str]) -> Report {
     });
     check_repository(tree, index.as_ref(), &mut problems);
     if let Some(index) = &index {
-        check_crates(tree, index, covered, &mut problems);
+        check_crates(tree, index, covered, probe_targets, &mut problems);
     }
     let mut problems: Vec<String> = problems.into_iter().collect();
     problems.sort_by(|a, b| report_order(a).cmp(&report_order(b)));
@@ -1046,7 +1081,13 @@ fn read_manifests<'a>(tree: &'a Tree, problems: &mut Problems) -> Manifests<'a> 
 }
 
 /// The checks that need a valid table.
-fn check_crates(tree: &Tree, index: &Index, covered: &[&str], problems: &mut Problems) {
+fn check_crates(
+    tree: &Tree,
+    index: &Index,
+    covered: &[&str],
+    probe_targets: &[(&str, &[&str])],
+    problems: &mut Problems,
+) {
     let manifests = read_manifests(tree, problems);
     check_manifests(index, &manifests, problems);
     check_locks(tree, index, problems);
@@ -1121,8 +1162,11 @@ fn check_crates(tree: &Tree, index: &Index, covered: &[&str], problems: &mut Pro
         &check::FEATURE_PASSES,
         &check::FEATURE_TEST_TARGETS,
         &check::PROBE_PASSES,
+        probe_targets,
         problems,
     );
+    probe_tests::check(tree, index, &check::PROBE_PASSES, probe_targets, problems);
+    check_integration_tests(&integration_tests(tree, index), problems);
 }
 
 /// Every tracked manifest is the root of a workspace that exists, the
@@ -1898,6 +1942,9 @@ fn check_crate<'a>(
 const ALLOWED_TEST_REQUIRED_FEATURES: [(&str, &str, &[&str]); 1] =
     [("kosmo-text", "trusted_assets", &["trusted-asset-gen"])];
 
+/// The `[[test]]` targets of a manifest: each is the file under `tests/`
+/// that has its name, where Cargo and this step find integration tests, and
+/// none has `required-features` outside the allowlist.
 fn check_test_targets(manifest: &str, name: &str, table: &Table, problems: &mut Problems) {
     let Some(tests) = table.get("test").and_then(Value::as_array) else {
         return;
@@ -1906,6 +1953,14 @@ fn check_test_targets(manifest: &str, name: &str, table: &Table, problems: &mut 
         let Some(entry) = entry.as_table() else {
             continue;
         };
+        if let Some(path) = entry.get("path").and_then(Value::as_str) {
+            let target = integration_test_target(path, "tests/");
+            if target.is_none() || target != entry.get("name").and_then(Value::as_str) {
+                problems.insert(format!(
+                    "{manifest}: [[test]] {path}: an integration test is the file tests/<name>.rs or tests/<name>/main.rs of its name"
+                ));
+            }
+        }
         let Some(req) = entry.get("required-features").and_then(Value::as_array) else {
             continue;
         };
@@ -2952,17 +3007,57 @@ fn integration_test_target<'a>(path: &'a str, tests_prefix: &str) -> Option<&'a 
     (!dir.contains('/')).then_some(dir)
 }
 
+/// The number of integration tests of each product workspace with crates:
+/// the files of its crates that are integration-test targets, each of which
+/// Cargo builds into a test binary of its own. [`check_test_targets`] keeps
+/// the targets that manifests name to the same files.
+fn integration_tests<'a>(tree: &Tree, index: &Index<'a>) -> Vec<(&'a str, usize)> {
+    let mut tests = [0; 3];
+    for place in index.places() {
+        let prefix = format!("{}/tests/", place.krate.path);
+        tests[place.workspace] += tree
+            .entries()
+            .filter(|(path, _)| integration_test_target(path, &prefix).is_some())
+            .count();
+    }
+    (0..index.workspaces.len())
+        .filter(|&workspace| index.exists(workspace))
+        .map(|workspace| (index.workspaces[workspace].0, tests[workspace]))
+        .collect()
+}
+
+/// No workspace has more integration tests than [`MOST_INTEGRATION_TESTS`]
+/// allows.
+fn check_integration_tests(tests: &[(&str, usize)], problems: &mut Problems) {
+    for (workspace, tests) in tests {
+        let most = MOST_INTEGRATION_TESTS
+            .iter()
+            .find(|(limited, _)| limited == workspace);
+        if let Some((_, most)) = most
+            && tests > most
+        {
+            problems.insert(format!(
+                "{workspace}: has {tests} integration tests, each a test binary of its own; the time budget of the check allows {most}"
+            ));
+        }
+    }
+}
+
 /// Every tracked integration test file (`tests/**/*.rs`) gated by an inner
 /// `#![cfg(...)]` feature attribute that compiles empty under default features
 /// must be covered by a pass in `check::FEATURE_PASSES` (and listed in
 /// `check::FEATURE_TEST_TARGETS` when that pass narrows its test targets) or
-/// by `check::PROBE_PASSES`.
+/// by `check::PROBE_PASSES`. The probe pass of a workspace that `probe_targets`
+/// lists runs only the tests listed there, so it covers no other test;
+/// [`probe_tests::check`] reports one that depends on `call-probes` and is not
+/// listed.
 fn check_feature_gated_tests(
     tree: &Tree,
     index: &Index,
     feature_passes: &[(&str, &str, &str)],
     feature_test_targets: &[(&str, &str, &[&str])],
     probe_passes: &[(&str, &str)],
+    probe_targets: &[(&str, &[&str])],
     problems: &mut Problems,
 ) {
     let mut crates: Vec<(&str, &str, &str)> = Vec::new();
@@ -3035,6 +3130,29 @@ fn check_feature_gated_tests(
                 gates.iter().all(|(_, expr)| expr.covered_by_pass(&enabled))
             });
 
+            let mut names = BTreeSet::new();
+            for (_, expr) in &gates {
+                expr.collect_features(&mut names);
+            }
+            let listed: Vec<&str> = names.iter().map(String::as_str).collect();
+            let left_out = probe_targets.iter().any(|(workspace, tests)| {
+                *workspace == workspace_dir
+                    && !target_name.is_some_and(|name| tests.contains(&name))
+            });
+            if !covered_by_feature_pass
+                && covered_by_probe_pass
+                && left_out
+                && !names.contains(probe_tests::FEATURE)
+            {
+                let first_line = gates.first().map_or(1, |(line, _)| *line);
+                problems.insert(format!(
+                    "{path}:{first_line}: #![cfg(...)] gates this integration test on features ({}) that only the probe pass of {workspace_dir} turns on, which runs only tests that depend on {}; check::FEATURE_PASSES must turn them on for {crate_name}",
+                    listed.join(", "),
+                    probe_tests::FEATURE
+                ));
+                continue;
+            }
+
             if !covered_by_feature_pass && !covered_by_probe_pass {
                 let first_line = gates.first().map_or(1, |(line, _)| *line);
                 if matched_feature_pass_missing_target {
@@ -3044,11 +3162,6 @@ fn check_feature_gated_tests(
                     ));
                     continue;
                 }
-                let mut names = BTreeSet::new();
-                for (_, expr) in &gates {
-                    expr.collect_features(&mut names);
-                }
-                let listed: Vec<&str> = names.iter().map(String::as_str).collect();
                 problems.insert(format!(
                     "{path}:{first_line}: #![cfg(...)] gates this integration test on features ({}) that neither check::FEATURE_PASSES nor check::PROBE_PASSES turns on for {crate_name} in {workspace_dir}",
                     listed.join(", ")
