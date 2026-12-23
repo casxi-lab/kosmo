@@ -823,8 +823,13 @@ of a font with the line of its `[[font]]` table:
   directory unlisted;
 - a license file without the title line of the license, a name of
   `reserved-names` that the copyright notice before that line does not
-  reserve, and anything else that the notice says in a sentence after the
-  words "Reserved Font Name", unless "no" or "without" comes before them;
+  reserve, and a name that it reserves and `reserved-names` leaves out. The
+  reserved names are what a sentence of the notice says after the words
+  "Reserved Font Name", unless "no" or "without" comes right before them,
+  separated by commas, quotation marks and the word "and", without a colon
+  or a full stop at their ends. A sentence that has no name there, or says
+  more, is reported too, so a font with such a notice needs a change of this
+  check;
 - a file whose SHA-256 digest differs from the manifest, with both digests,
   and a font whose size differs from `bytes`;
 - a tracked font file, a `.ttf`, `.otf`, `.ttc`, `.woff` or `.woff2` file in

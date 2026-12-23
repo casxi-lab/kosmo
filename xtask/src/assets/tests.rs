@@ -477,6 +477,14 @@ fn a_manifest_that_does_not_parse_is_reported_with_its_line() {
         found[0].starts_with(&format!("{MANIFEST_PATH}:10: unknown field `weight`")),
         "{found:?}"
     );
+    let found = problems(&valid_with("reserved-names = []\n", "")).0;
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0].starts_with(&format!(
+            "{MANIFEST_PATH}:3: missing field `reserved-names`"
+        )),
+        "{found:?}"
+    );
     let tree = valid_with("bytes = ", "bytes = \"many\" # ");
     let found = problems(&tree).0;
     assert_eq!(found.len(), 1, "{found:?}");
@@ -581,6 +589,7 @@ fn reserved_names_are_those_of_the_copyright_notice() {
     let one = "Copyright (c) 2012, A,\nwith Reserved\nFont Name Fira Mono.";
     let two = "Copyright (c) 2012, A, with reserved font names \"Fira\" and \"Mono\".";
     let curly = "Copyright (c) 2012, A, with Reserved Font Names \u{201c}Fira\u{201d}, \u{2018}Mono\u{2019}";
+    let colon = "Copyright (c) 2012, A, with Reserved Font Names: \"Fira\", \"Mono.\"";
     // Two holders, the first without a full stop.
     let holders = "Copyright (c) 2012, A, with Reserved Font Name 'Fira'\n\
                    Copyright (c) 2014, B, with Reserved Font Name 'Fira Mono'.";
@@ -589,13 +598,23 @@ fn reserved_names_are_those_of_the_copyright_notice() {
     let no = "Copyright (c) 2012, A\n\nLicensed under the license below (with no Reserved Font Name)\n\
               This license is copied below.";
     let without = "Copyright (c) 2012, A, without Reserved Font Names, see the FAQ.";
+    let start = "Copyright (c) 2012, A. No Reserved Font Names are declared.";
+    // Another "without", and a holder without reserved names before one with
+    // a name in the same sentence.
+    let warranty = "Copyright (c) 2012, A, without warranty, with Reserved Font Name Fira.";
+    let second =
+        "Copyright (c) 2012, A (no Reserved Font Name) and B, with Reserved Font Name Fira.";
     for (notice, names) in [
         (none, "[]"),
         (no, "[]"),
         (without, "[]"),
+        (start, "[]"),
+        (warranty, "[\"Fira\"]"),
+        (second, "[\"Fira\"]"),
         (one, "[\"Fira Mono\"]"),
         (two, "[\"Fira\", \"Mono\"]"),
         (curly, "[\"Fira\", \"Mono\"]"),
+        (colon, "[\"Fira\", \"Mono\"]"),
         (holders, "[\"Fira\", \"Fira Mono\"]"),
     ] {
         assert_eq!(reserved(notice, names), Vec::<String>::new(), "{notice}");
@@ -603,14 +622,14 @@ fn reserved_names_are_those_of_the_copyright_notice() {
 
     for (notice, names, unlisted) in [
         (one, "[]", "Fira Mono"),
-        (one, "[\"Fira\"]", "Mono"),
-        (one, "[\"o\"]", "Fira M n"),
-        (two, "[]", "Fira Mono"),
+        (two, "[]", "Fira"),
         (two, "[\"Fira\"]", "Mono"),
         (two, "[\"Mono\"]", "Fira"),
-        (holders, "[\"Fira\"]", "Mono"),
+        (holders, "[\"Fira\"]", "Fira Mono"),
         (holders, "[\"Fira Mono\"]", "Fira"),
-        (sentence, "[\"Mono\"]", "Fira B with Reserved Font Name"),
+        (sentence, "[\"Fira\", \"Mono\"]", "B"),
+        (warranty, "[]", "Fira"),
+        (second, "[]", "Fira"),
     ] {
         assert_eq!(
             reserved(notice, names),
@@ -620,8 +639,8 @@ fn reserved_names_are_those_of_the_copyright_notice() {
         );
     }
 
-    // Neither the holder nor what follows the sentence is a reserved name,
-    // and a part of a listed name is not another one.
+    // Neither the holder, what follows the sentence, a part of a name nor
+    // several names together are a reserved name, and each is listed once.
     for (notice, names, name) in [
         (none, "[\"Fira Mono\"]", "Fira Mono"),
         (no, "[\"This license\"]", "This license"),
@@ -629,18 +648,34 @@ fn reserved_names_are_those_of_the_copyright_notice() {
         (one, "[\"Fira Sans\"]", "Fira Sans"),
         (one, "[\"Fira Mono\", \"Copyright\"]", "Copyright"),
         (one, "[\"Fira Mono\", \"Fira\"]", "Fira"),
+        (one, "[\"Fira\", \"Mono\"]", "Fira"),
+        (one, "[\"Fira Mono\", \"Fira Mono\"]", "Fira Mono"),
+        (two, "['\"Fira\" and \"Mono\"']", "\"Fira\" and \"Mono\""),
+        (two, "[\"Fira\", \"Mono\", \"and\"]", "and"),
         (
             one,
             "[\"Fira Mono\", \"This Font Software\"]",
             "This Font Software",
         ),
         (holders, "[\"Fira\", \"Fira Mono\", \"B\"]", "B"),
-        (one, "[\" \"]", " "),
+        (one, "[\"\"]", ""),
     ] {
         assert_eq!(
             reserved(notice, names),
             [format!(
                 "{MANIFEST_PATH}:3: the manifest lists the reserved name `{name}` for `{MONO}`, which the copyright notice of `{MONO_LICENSE}` does not reserve"
+            )]
+        );
+    }
+
+    // A name before the words is not found, so it is reported and not
+    // passed over, whether the manifest lists it or not.
+    let before = "Copyright (c) 2012, A.\n\"Fira\" is a Reserved Font Name.\nhttps://example.org";
+    for names in ["[]", "[\"Fira\"]"] {
+        assert_eq!(
+            reserved(before, names),
+            [format!(
+                "{MANIFEST_PATH}:3: the copyright notice of `{MONO_LICENSE}` of `{MONO}` has the words `Reserved Font Name` without a name after them"
             )]
         );
     }

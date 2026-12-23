@@ -28,7 +28,6 @@
 #[cfg(test)]
 mod tests;
 
-use std::cmp::Reverse;
 use std::collections::BTreeMap;
 
 use serde::Deserialize;
@@ -69,8 +68,8 @@ const LICENSE_TITLE: &str = "SIL OPEN FONT LICENSE Version 1.1 - 26 February 200
 /// names under the license: "with Reserved Font Name" and the names.
 const RESERVED: &str = "reserved font name";
 
-/// What may stand between the reserved names of a copyright notice, besides
-/// white space and the word "and".
+/// What separates the reserved names of a copyright notice, besides the word
+/// "and". A colon before them and a full stop after one belong to no name.
 const BETWEEN_NAMES: [char; 7] = [
     ',', '"', '\'', '\u{201c}', '\u{201d}', '\u{2018}', '\u{2019}',
 ];
@@ -187,7 +186,12 @@ fn read(tree: &Tree, path: &str, problems: &mut Problems) -> Option<Vec<(usize, 
 /// What is wrong with the reserved names of `font` for the bytes `license`
 /// of its license file: the file has no title line of the license, the
 /// manifest lists a name that the notice before that line does not reserve,
-/// or the notice reserves something that the manifest does not list.
+/// or the notice reserves a name that the manifest does not list.
+///
+/// A sentence of the notice reserves the names after the words "Reserved
+/// Font Name", unless "no" or "without" comes right before them. Whatever
+/// else stands there counts as a name and a sentence without one is a
+/// problem, so a notice in other words is reported and not passed over.
 fn reserved_names_problem(font: &Font, license: &[u8]) -> Option<String> {
     let (file, license_file) = (&font.file, &font.license_file);
     let text = String::from_utf8_lossy(license);
@@ -208,44 +212,46 @@ fn reserved_names_problem(font: &Font, license: &[u8]) -> Option<String> {
             notice.push(' ');
         }
     }
-    // What each sentence reserves is all that it says after the words that
-    // reserve a name, unless it says that there is no such name. ASCII
-    // letters keep their length in lowercase, so the place is the same.
-    let mut reserved: Vec<String> = notice
-        .split(". ")
-        .filter_map(|sentence| {
-            let lowercase = sentence.to_ascii_lowercase();
-            let at = lowercase.find(RESERVED)?;
-            let names = &sentence[at + RESERVED.len()..];
+    let mut reserved: Vec<&str> = Vec::new();
+    for sentence in notice.split(". ") {
+        // ASCII letters keep their length in lowercase, so the places of
+        // the words are the same.
+        let lowercase = sentence.to_ascii_lowercase();
+        for (at, words) in lowercase.match_indices(RESERVED) {
+            let before = lowercase[..at].split_whitespace().next_back();
+            let before = before.map(|word| word.trim_matches(|c: char| !c.is_alphanumeric()));
+            if matches!(before, Some("no" | "without")) {
+                continue;
+            }
+            let names = &sentence[at + words.len()..];
             let names = names.strip_prefix(['s', 'S']).unwrap_or(names);
-            let none = [" no ", " without "]
-                .iter()
-                .any(|no| lowercase[..at].ends_with(no));
-            (!none).then(|| names.to_string())
-        })
-        .collect();
-    // The longest first, so that no name is taken for a part of another.
-    let mut names: Vec<&str> = font.reserved_names.iter().map(String::as_str).collect();
-    names.sort_by_key(|name| Reverse(name.len()));
-    for name in names {
-        if name.trim().is_empty() || !reserved.iter().any(|names| names.contains(name)) {
+            let count = reserved.len();
+            reserved.extend(
+                names
+                    .split(BETWEEN_NAMES)
+                    .flat_map(|names| names.split(" and "))
+                    .map(|name| name.trim_matches([' ', ':', '.']))
+                    .filter(|name| !name.is_empty()),
+            );
+            if reserved.len() == count {
+                return Some(format!(
+                    "the copyright notice of `{license_file}` of `{file}` has the words `Reserved Font Name` without a name after them"
+                ));
+            }
+        }
+    }
+    for name in &font.reserved_names {
+        let count = reserved.len();
+        reserved.retain(|reserved| reserved != name);
+        if reserved.len() == count {
             return Some(format!(
                 "the manifest lists the reserved name `{name}` for `{file}`, which the copyright notice of `{license_file}` does not reserve"
             ));
         }
-        for names in &mut reserved {
-            *names = names.replace(name, ",");
-        }
     }
-    let unlisted: Vec<&str> = reserved
-        .iter()
-        .flat_map(|names| names.split(|c: char| c.is_whitespace() || BETWEEN_NAMES.contains(&c)))
-        .filter(|word| !word.is_empty() && *word != "and")
-        .collect();
-    (!unlisted.is_empty()).then(|| {
+    reserved.first().map(|name| {
         format!(
-            "the copyright notice of `{license_file}` reserves `{}`, which the manifest does not list for `{file}`",
-            unlisted.join(" ")
+            "the copyright notice of `{license_file}` reserves `{name}`, which the manifest does not list for `{file}`"
         )
     })
 }
