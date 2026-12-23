@@ -1935,9 +1935,7 @@ impl<B: JobBackend> App for Calculator<B> {
                 self.dispatch_menu_command(EVALUATE_SELECTION, time, out);
             }
             kosmo_ui::Message::Own(Action::Cancel) => {
-                if let Some(id) = self.running() {
-                    out.cancel(id);
-                }
+                self.dispatch_menu_command(CANCEL_JOB, time, out);
             }
             kosmo_ui::Message::Own(Action::Undo) => {
                 self.dispatch_menu_command(UNDO, time, out);
