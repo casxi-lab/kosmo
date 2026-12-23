@@ -1,9 +1,11 @@
-use kosmo_types::{MonoTime, NamedKey};
+use kosmo_types::{KeyAction, KeyMeaning, MonoTime, NamedKey};
 
 use super::*;
 use crate::command::{EVALUATE_SELECTION, MOVE_LEFT};
 use crate::port::execute;
-use crate::testing::{Logged, Note, Reply, SURFACE, TestApp, TestPort, Widget, node, press, stamp};
+use crate::testing::{
+    Logged, Note, Reply, SURFACE, TestApp, TestPort, Widget, key_event, node, press, stamp,
+};
 use crate::tree::{Key, View};
 
 mod draw;
@@ -1081,6 +1083,78 @@ fn ghost_repeat_long_press_and_orphan_release_drop_after_region_advance() {
             .count()
             == 2
     );
+}
+
+/// A backend that lost events, a key release among them, says so with a focus
+/// out that carries the stamp of the latest focus in, and gives the focus back
+/// with the same stamp.
+#[test]
+fn a_key_held_when_the_focus_leaves_does_nothing_until_it_is_pressed_again() {
+    let mut app = TestApp {
+        view: Some(focused_view(Reply::Message)),
+        ..TestApp::default()
+    };
+    let mut runtime = Runtime::new();
+    let key = |action| Event::Key {
+        surface: SURFACE,
+        stamp: stamp(1, 1),
+        event: key_event(KeyMeaning::Named(NamedKey::LEFT), action),
+    };
+    let late = || {
+        vec![
+            key(KeyAction::Repeat),
+            key(KeyAction::LongPress),
+            key(KeyAction::Release),
+        ]
+    };
+    let enter = || Event::FocusIn {
+        surface: SURFACE,
+        stamp: stamp(1, 1),
+    };
+    let handled = |app: &TestApp| {
+        app.log
+            .iter()
+            .filter(|entry| **entry == Logged::Own(Note::Handled(MOVE_LEFT)))
+            .count()
+    };
+
+    round(&mut runtime, &mut app, 0, vec![enter()]);
+    round(&mut runtime, &mut app, 1, vec![key(KeyAction::Press)]);
+    assert_eq!(handled(&app), 1);
+    assert_eq!(runtime.held_keys(SURFACE).len(), 1);
+
+    let left = round(
+        &mut runtime,
+        &mut app,
+        2,
+        vec![Event::FocusOut {
+            surface: SURFACE,
+            stamp: stamp(1, 1),
+        }],
+    );
+    assert!(runtime.held_keys(SURFACE).is_empty());
+    assert!(
+        left.record
+            .lines()
+            .contains(&"synthetic-release surface 1 usage 7:4".to_string())
+    );
+
+    // Without the focus, and with it again under the same stamp.
+    round(&mut runtime, &mut app, 3, late());
+    assert_eq!(runtime.counts().dropped_no_focus, 3);
+    round(&mut runtime, &mut app, 4, vec![enter()]);
+    round(&mut runtime, &mut app, 5, late());
+    assert_eq!(runtime.counts().dropped_region_generation, 3);
+    assert_eq!(handled(&app), 1);
+
+    round(
+        &mut runtime,
+        &mut app,
+        6,
+        vec![key(KeyAction::Press), key(KeyAction::Repeat)],
+    );
+    assert_eq!(handled(&app), 3);
+    assert_eq!(runtime.held_keys(SURFACE).len(), 1);
 }
 
 #[test]

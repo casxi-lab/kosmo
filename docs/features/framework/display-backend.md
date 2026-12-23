@@ -82,9 +82,42 @@ behind the `test-hooks` feature, which is off by default):
 | `SurfacePort` | `create_surface` supports `SurfaceRole::Main`, `SurfaceRole::Popup` (on `Session` v2+, validating parent liveness and anchor bounds within the parent buffer and wiring `Popup`), `SurfaceRole::Dialog` (on `Session` v2+, rejecting `Overlay` or popup parents and wiring `AppView` v2 with automatic `AppView.AckConfigure`), and `SurfaceRole::Overlay` on privileged shell sessions whose `Welcome` advertises `ShellManager` v2 (binding `ShellManager` v2 and creating a `ShellSurface` v2 `Overlay` with `SetPlacementV2(ShellLayer::Overlay)` at `(0, 0)`, retrying once at bottom `y = output_height - height` when `InvalidArgument` is returned for a top reserved trusted strip and `retry_y > 0`, and destroying all allocated wire objects while returning `Err` if placement still fails; non-shell v2 application sessions receive `PlatformError::Backend` without closing the session, while v1 peers or v2 sessions offering only `ShellManager` v1 receive `PlatformError::Unsupported`). On `Session` v2+ peers advertising `Clipboard`, the first `create_surface` also binds the singleton `Clipboard` global so `Clipboard.OfferAvailable` arrives immediately upon focus. If transport closure occurs on a reconnecting backend during creation, it runs `reconnect()` and retries once on the new epoch (re-validating format, limits, and parent liveness). `destroy_surface` removes the surface, drops backend-queued events for it, destroys its wire role/`Surface`/`Buffer` (deferring busy buffers until `Buffer.Released` and reconnecting/cleaning up locally if transport closes mid-destroy), and queues `PlatformEvent::SurfaceClosed` for any live descendant popups along popup-only parent links; for surfaces invalidated by a server reconnect (`SurfaceLost`), `destroy_surface` reclaims local metadata with zero wire frames once and returns `StaleHandle` if repeated |
 | `Presenter` | `buffer` lends mutable access directly to the surface's shared-memory buffer while not in flight (`Busy` otherwise, including for surfaces lost mid-round before `destroy_surface` — single-surface rounds do not re-enter `buffer` after a mid-round `present` reconnect, whereas multi-surface callers drawing another lost surface in that round receive `Busy`); `present` checks `MAX_RECTS_PER_PRESENT` (`Exhausted`) and rectangle bounds (`InvalidArgument`), binds a fresh per-commit `PresentationFeedback` object when the server advertises it, sends `Surface.Commit` (propagating the latest active input `trace: u64` when present), and holds the buffer `Busy` until `wait` delivers `PlatformEvent::Released`; `request_frame` binds a persistent per-surface `FrameCredit` mirror on v2+ servers and sends `Surface.RequestFrame` (returning `PlatformError::Unsupported` cleanly on v1 peers that do not advertise `FrameCredit`). If transport closure occurs on a reconnecting backend during `present` or `request_frame`, `DisplayBackend` runs `reconnect()`, queues `PlatformEvent::SurfaceLost` for the next `wait()`, and returns `Ok(())`; until `destroy_surface` reclaims the lost `SurfaceId`, `present`, `request_frame`, and `AccessibilitySink::update` treat it as inert (`Ok(())`, zero wire frames) so the current round finishes cleanly |
 | `ClipboardPort` | `set_clipboard` and `get_clipboard` (recording `kosmo-backend-display::set_clipboard` and `kosmo-backend-display::get_clipboard` under `call-probes`) bind the singleton `Clipboard` global on `Session` v2+ peers (returning `PlatformError::Unsupported` cleanly on `Session` v1 peers), enforce local focus and snapshot/type validation, forward `Clipboard.SetSnapshot` and `Clipboard.ReadSnapshot` carrying the session's active input trace, map server `PermissionDenied` to `PlatformError::InvalidArgument`, and synchronize `Clipboard.OfferAvailable` into `clipboard_offer_types()` |
-| `EventSource` | `wait` drains and translates wire `AppView.Configure` (v1/v2, automatically acknowledging v2 configure serials), `Popup.Configure`, `Popup.Dismissed` (`PlatformEvent::SurfaceClosed`), `ShellSurface.Configure` (for privileged shell `Overlay` surfaces), `Buffer.Released`, `FrameCredit.Grant` (`PlatformEvent::Frame` carrying `FrameHint`), `PresentationFeedback.Presented` / `Discarded` (`PlatformEvent::PresentationFeedback`), `Output.{Geometry, ModeChanged, Removed, Done}` (staged per output and committed on `Output.Done` into `PlatformEvent::CapsChanged`), `Keyboard.Enter`, `Keyboard.Leave`, and `Keyboard.Key` events (carrying server `Epoch` and `FocusGen` as `Stamp`), caps each wait at `MAX_EVENTS_PER_WAIT`, and on `Session.Lost` or transport closure runs `reconnect()` when a connector is attached (queuing `PlatformEvent::SurfaceLost` for each live surface) or returns `PlatformError::Disconnected` when reconnect is unconfigured or exhausted |
+| `EventSource` | `wait` drains and translates wire `AppView.Configure` (v1/v2, automatically acknowledging v2 configure serials), `Popup.Configure`, `Popup.Dismissed` (`PlatformEvent::SurfaceClosed`), `ShellSurface.Configure` (for privileged shell `Overlay` surfaces), `Buffer.Released`, `FrameCredit.Grant` (`PlatformEvent::Frame` carrying `FrameHint`), `PresentationFeedback.Presented` / `Discarded` (`PlatformEvent::PresentationFeedback`), `Output.{Geometry, ModeChanged, Removed, Done}` (staged per output and committed on `Output.Done` into `PlatformEvent::CapsChanged`), `Keyboard.Enter`, `Keyboard.Leave`, and `Keyboard.Key` events (carrying server `Epoch` and `FocusGen` as `Stamp`), answers `Keyboard.Overflow` as [Keyboard overflow](#keyboard-overflow) states, caps each wait at `MAX_EVENTS_PER_WAIT`, and on `Session.Lost` or transport closure runs `reconnect()` when a connector is attached (queuing `PlatformEvent::SurfaceLost` for each live surface) or returns `PlatformError::Disconnected` when reconnect is unconfigured or exhausted |
 | `AccessibilitySink` | `update` validates and applies AccessKit `TreeUpdate`s to each surface's local `AccessibilityTree`, enforcing the whole-first-update (`InvalidArgument`) and `MAX_A11Y_NODES` (`Exhausted`) contracts |
 | `PlatformTestHooks` (`test-hooks`) | Implements `inject` (`MAX_INJECTED`), `advance_to`, `read_back` (snapshot of the last presented buffer and damage rectangles), `inject_fault` (one-shot per `FaultPort`, including `RequestFrame`, `SetClipboard`, and `GetClipboard`, returning `Busy` if already armed), and `a11y_tree` |
+
+## Keyboard overflow
+
+`Keyboard.Overflow` says that the server dropped ordinary events, because the
+client had left too many of them untaken. The backend then queues, behind the
+events that it already holds:
+
+1. one `FocusOut` with the stamp of the latest `Keyboard.Enter`, unless a
+   `Keyboard.Leave` has followed it or its surface is gone;
+2. for each live surface, in the order of their numbers, a
+   `PresentationFeedback` with `Discarded` and `commit_seq` 0. The shell then
+   draws the surface whole once and presents it, without waiting for another
+   change, since the notice of a discarded frame, or a `Configure` to another
+   size and one back, may be among the dropped events.
+
+It also empties `clipboard_offer_types()`. It makes up no key release: the
+framework releases the held keys when focus leaves, so a key that stays down
+through an overflow repeats only after it is pressed again. The current
+`Configure`, `Enter` and clipboard offer that the server sends afterwards are
+delivered as usual.
+
+A surface whose buffer has another size than its last `Configure`, such as a
+popup that the server made smaller, may be drawn whole twice: for the overflow,
+and for the `Configure` that follows it.
+
+Unit tests in `framework/backend-display/src/lib.rs` (module `overflow`) check
+the events of each case: with a held key, without focus, after a `Leave`, after
+the focused surface is destroyed, and with the `Enter` in the same wait. The
+redraw is checked with a real server, where a frame is discarded during the
+overflow, in
+[`desktop/calc/tests/display_server_e2e.rs`](../../../desktop/calc/tests/display_server_e2e.rs),
+and with a protocol peer, after a size and back on two surfaces, in
+[`framework/sdk/tests/frame_clock_dual_backend.rs`](../../../framework/sdk/tests/frame_clock_dual_backend.rs).
 
 ## Verification
 
@@ -193,6 +226,11 @@ traits:
     [`desktop/kosmo/tests/clipboard_vm.rs`](../../../desktop/kosmo/tests/clipboard_vm.rs)
     and
     [`desktop/kosmo/tests/clipboard_call_relations.rs`](../../../desktop/kosmo/tests/clipboard_call_relations.rs).
+11. **Keyboard overflow while the focus moves (`db11_overflow_leaves_the_focus_once_when_it_moved_to_another_client`):**
+    a client holds a key and takes no event until its queue overflows; the
+    release of the key and the `Leave` for a second client are dropped, and the
+    client then gets one `FocusOut` with the stamp of its `FocusIn`, no made-up
+    key and no `FocusIn`.
 
 ### Dynamic logical output updates
 

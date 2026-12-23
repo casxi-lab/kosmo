@@ -15,7 +15,7 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use kosmo_backend_display::DisplayBackend;
 use kosmo_client::{HostClientTransport, ReconnectPolicy, TransportError};
@@ -23,8 +23,9 @@ use kosmo_platform::accesskit::{NodeId, TreeId, TreeUpdate};
 use kosmo_platform::{
     AccessibilitySink, Capabilities, ClipboardData, ClipboardPort, ClipboardSnapshot, Clock,
     EventSource, MAX_CLIPBOARD_BYTES, PixelSize, Platform, PlatformError, PlatformEvent, Presenter,
-    ResourceId, ResourceProvider, SurfacePort, SurfaceRequest, SurfaceRole, WaitEnd,
+    ResourceId, ResourceProvider, SurfaceId, SurfacePort, SurfaceRequest, SurfaceRole, WaitEnd,
 };
+use kosmo_proto::C_E;
 use kosmo_testkit::pixels::PixelDigest;
 use kosmo_types::{
     DamageRect, Epoch, FocusGen, HidUsage, KeyAction, KeyMeaning, MonoTime, PixelFormat,
@@ -40,6 +41,7 @@ const MAX_DRIVER_STEPS: u32 = 100_000;
 
 const KEY_A_PAGE: u16 = 0x07;
 const KEY_A_USAGE: u16 = 0x04;
+const KEY_B_USAGE: u16 = 0x05;
 
 static BINARY_PATH: OnceLock<PathBuf> = OnceLock::new();
 static SOCKET_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -325,6 +327,12 @@ impl ServerProcess {
             .read_exact(&mut rep)
             .expect("read key reply");
         assert_eq!(rep[0], 0);
+    }
+
+    /// Injects a packet of one key.
+    fn inject_key_packet(&mut self, time_ns: u64, usage_id: u16, pressed: bool) {
+        self.inject_key(0, time_ns, KEY_A_PAGE, usage_id, pressed);
+        self.inject_packet_end(0, time_ns);
     }
 
     fn inject_packet_end(&mut self, instance: u32, time_ns: u64) {
@@ -2426,4 +2434,130 @@ fn db10_clipboard_two_client_cross_process_mediation_and_restart() {
     });
 
     assert!(srv2.stop().success());
+}
+
+/// Connects a client in this thread. The server takes one step after each call
+/// of the client and in each wait that finds nothing to take.
+fn stepped_client(server: &Arc<Mutex<ServerProcess>>) -> DisplayBackend<HostClientTransport> {
+    let sock_path = server.lock().unwrap().sock_path.clone();
+    let mut transport =
+        HostClientTransport::connect(&sock_path, || MonoTime::ZERO).expect("connect");
+    let stepped = Arc::clone(server);
+    transport.set_step_hook(move || {
+        stepped.lock().unwrap().step(0);
+    });
+    DisplayBackend::from_transport(transport, || MonoTime::ZERO, BTreeMap::new())
+        .expect("handshake")
+}
+
+fn main_surface(client: &mut DisplayBackend<HostClientTransport>) -> SurfaceId {
+    client
+        .create_surface(SurfaceRequest {
+            role: SurfaceRole::Main,
+            size: PixelSize::new(32, 32).unwrap(),
+            format: PixelFormat::Xrgb8888,
+        })
+        .expect("create surface")
+}
+
+/// Takes events until a wait gives none. That wait has told the server how far
+/// the client has read, and the server has answered.
+fn settle(client: &mut DisplayBackend<HostClientTransport>) -> Vec<PlatformEvent> {
+    let mut events = Vec::new();
+    for _ in 0..64 {
+        if client.wait(Some(MonoTime::ZERO), &mut events) != Ok(WaitEnd::Events) {
+            return events;
+        }
+    }
+    panic!("the client did not settle: {events:?}");
+}
+
+#[test]
+fn db11_overflow_leaves_the_focus_once_when_it_moved_to_another_client() {
+    let server = Arc::new(Mutex::new(ServerProcess::spawn_v2(32, 32, 1)));
+    let mut first = stepped_client(&server);
+    let surface = main_surface(&mut first);
+    let stamp = settle(&mut first)
+        .iter()
+        .find_map(|event| match *event {
+            PlatformEvent::FocusIn { surface: of, stamp } if of == surface => Some(stamp),
+            _ => None,
+        })
+        .expect("the first client has the focus");
+
+    // The client takes the press of 'a' and then no event for a while.
+    server
+        .lock()
+        .unwrap()
+        .inject_key_packet(1_000, KEY_A_USAGE, true);
+    let held = settle(&mut first);
+    assert!(
+        matches!(held[..], [PlatformEvent::Key { event, .. }]
+            if event.usage == HidUsage::new(KEY_A_PAGE, KEY_A_USAGE)
+                && event.action == KeyAction::Press),
+        "{held:?}"
+    );
+
+    // 40 presses and releases of 'b' are 80 events: 64 of them fill the queue,
+    // the next one makes it an overflow, and the rest are dropped.
+    {
+        let mut server = server.lock().unwrap();
+        for pair in 0..40 {
+            let time_ns = 2_000 + pair * 200;
+            server.inject_key_packet(time_ns, KEY_B_USAGE, true);
+            server.inject_key_packet(time_ns + 100, KEY_B_USAGE, false);
+        }
+        assert_eq!(server.step(0), (0, C_E as u64 + 1), "64 keys, an overflow");
+        // So the release of 'a' never arrives.
+        server.inject_key_packet(20_000, KEY_A_USAGE, false);
+        assert_eq!(server.step(0), (0, 0), "still in overflow");
+    }
+
+    // Neither does the leave when the focus goes to a second client.
+    let mut second = stepped_client(&server);
+    let _ = main_surface(&mut second);
+    assert!(
+        settle(&mut second)
+            .iter()
+            .any(|event| matches!(event, PlatformEvent::FocusIn { .. })),
+        "the second client has the focus"
+    );
+
+    let after = settle(&mut first);
+    let (keys, rest) = after.split_at(C_E);
+    assert!(
+        keys.iter().all(|event| matches!(
+            *event,
+            PlatformEvent::Key { surface: of, stamp: with, event }
+                if of == surface
+                    && with == stamp
+                    && event.usage == HidUsage::new(KEY_A_PAGE, KEY_B_USAGE)
+                    && !event.synthetic
+        )),
+        "{keys:?}"
+    );
+    let focus_and_keys: Vec<_> = rest
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                PlatformEvent::FocusIn { .. }
+                    | PlatformEvent::FocusOut { .. }
+                    | PlatformEvent::Key { .. }
+            )
+        })
+        .collect();
+    assert_eq!(
+        focus_and_keys,
+        [&PlatformEvent::FocusOut { surface, stamp }]
+    );
+    assert!(settle(&mut first).is_empty(), "no enter follows");
+
+    second.shutdown().expect("shutdown");
+    first.shutdown().expect("shutdown");
+    drop((first, second));
+    let Ok(server) = Arc::try_unwrap(server) else {
+        panic!("a client still holds the server");
+    };
+    assert!(server.into_inner().unwrap().stop().success());
 }

@@ -83,7 +83,8 @@ pub enum PlatformEvent {
         /// The focus stamp.
         stamp: Stamp,
     },
-    /// The surface lost the focus that it gained with this stamp.
+    /// The surface lost the focus that it gained with this stamp, or the
+    /// backend lost events and no longer knows that the surface has it.
     FocusOut {
         /// The surface.
         surface: SurfaceId,
@@ -114,7 +115,10 @@ pub enum PlatformEvent {
     PresentationFeedback {
         /// The surface.
         surface: SurfaceId,
-        /// Monotonic commit sequence assigned by the backend.
+        /// Monotonic commit sequence assigned by the backend, from 1. A
+        /// `Discarded` with 0 is about no one commit: the backend lost events
+        /// and does not know what the surface shows, so the caller draws it
+        /// whole again.
         commit_seq: u64,
         /// Whether the frame was presented or discarded.
         outcome: PresentationOutcome,

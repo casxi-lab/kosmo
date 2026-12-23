@@ -18,6 +18,8 @@
 //!   previously focused client's `EditBuffer` unchanged.
 //! - Client disconnect clearing all surviving server-side child objects for
 //!   that session while leaving another connected client unaffected.
+//! - A frame that the server discards while the client's event queue
+//!   overflows, which the client draws again whole once it takes events again.
 
 #![cfg(all(feature = "test-hooks", feature = "call-probes"))]
 #![forbid(unsafe_code)]
@@ -89,6 +91,7 @@ const CANCEL_PRESSED: usize = 19;
 const SHIFT_PRESSED: usize = 23;
 
 const HID_PAGE_KEYBOARD: u16 = 0x07;
+const HID_KEY_B: u16 = 0x0005;
 const HID_KEY_D: u16 = 0x0007;
 const HID_KEY_X: u16 = 0x001B;
 const HID_KEY_2: u16 = 0x001F;
@@ -241,6 +244,10 @@ struct ServerProcess {
 
 impl ServerProcess {
     fn spawn(width: u32, height: u32, epoch: u64) -> Self {
+        Self::spawn_with(width, height, epoch, &[])
+    }
+
+    fn spawn_with(width: u32, height: u32, epoch: u64, options: &[&str]) -> Self {
         let seq = SOCKET_SEQ.fetch_add(1, Ordering::Relaxed);
         let pid = std::process::id();
         let dir = socket_dir();
@@ -274,6 +281,7 @@ impl ServerProcess {
                 "--format",
                 "xrgb8888",
             ])
+            .args(options)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -1758,4 +1766,239 @@ fn undo_isolation_script_over_headless_server_is_deterministic() {
     }
 
     assert!(diffs.is_empty(), "{}", diffs.join("\n"));
+}
+
+/// A frame that the server discards during an overflow. The notice is lost, so
+/// only the overflow itself can make the client draw the frame again. The
+/// calculator would hide that, because each key makes it draw.
+mod discarded_during_overflow {
+    use kosmo_sdk::kosmo_platform::{PixelSize, SurfaceRole};
+    use kosmo_sdk::kosmo_types::{Fx, PixelFormat, Point, Rect, Size};
+    use kosmo_sdk::kosmo_ui::{
+        App, ColorToken, Command as UiCommand, CommandId, Control, DrawContext, JobPort, Key, Kind,
+        Message, Node, Out, View,
+    };
+
+    use super::*;
+
+    const WIDTH: u32 = 64;
+    const HEIGHT: u32 = 48;
+    const FLIP: CommandId = CommandId::new("kosmo-test", "Flip", false);
+
+    fn size() -> Size {
+        let pixels = |length: u32| Fx::from_pixels(i32::try_from(length).unwrap()).unwrap();
+        Size::new(pixels(WIDTH), pixels(HEIGHT)).unwrap()
+    }
+
+    /// Fills the window with one of two colors.
+    #[derive(Clone, PartialEq)]
+    struct Fill {
+        flipped: bool,
+    }
+
+    impl Control<Flip> for Fill {
+        type State = ();
+
+        fn kind(&self) -> Kind {
+            Kind::new("fill")
+        }
+
+        fn layout(&self, _: &()) -> Node<'_> {
+            Node::Fixed(size())
+        }
+
+        fn draw(&self, ctx: &mut DrawContext<'_, ()>) {
+            let color = if self.flipped {
+                ColorToken::Accent
+            } else {
+                ColorToken::Background
+            };
+            ctx.fill_rect(Rect::new(Point::new(Fx::ZERO, Fx::ZERO), size()), color);
+        }
+    }
+
+    /// Changes its color with [`FLIP`] and handles no key.
+    #[derive(Default)]
+    struct Flip {
+        flipped: bool,
+    }
+
+    impl App for Flip {
+        type Message = ();
+        type Control = Fill;
+        type Port = FloodPort;
+
+        fn update(&mut self, message: Message<Self>, _: &mut Out<Self>) {
+            if matches!(message, Message::Own(())) {
+                self.flipped = !self.flipped;
+            }
+        }
+
+        fn view(&self) -> View<Fill> {
+            View::new(
+                Key::new(1),
+                Fill {
+                    flipped: self.flipped,
+                },
+            )
+        }
+
+        fn command(&self, command: &UiCommand) -> Option<()> {
+            (command.id == FLIP).then_some(())
+        }
+    }
+
+    /// A port without jobs. The shell asks it for reports after a round has
+    /// taken its events and before it presents, and there, once armed, it
+    /// makes the client's event queue overflow.
+    struct FloodPort {
+        server: Arc<Mutex<ServerProcess>>,
+        armed: bool,
+    }
+
+    impl JobPort for FloodPort {
+        type Request = ();
+        type Submission = ();
+        type Rejection = ();
+        type CancelAnswer = ();
+        type Report = ();
+
+        fn submit(&mut self, (): ()) -> Result<(), ()> {
+            Ok(())
+        }
+
+        fn cancel(&mut self, (): &()) {}
+
+        /// 33 presses and releases are 66 events, two more than the queue
+        /// takes. The server knows the last 32 keys, so it still knows the
+        /// last one that the client gets, and accepts the frame that answers
+        /// it without a frame credit.
+        fn take_reports(&mut self, _: &mut Vec<()>) -> usize {
+            if std::mem::take(&mut self.armed) {
+                let mut server = self.server.lock().unwrap();
+                for pair in 0..33 {
+                    for (pressed, time_ns) in
+                        [(true, 1_000 + pair * 200), (false, 1_100 + pair * 200)]
+                    {
+                        server.inject_key(0, time_ns, HID_PAGE_KEYBOARD, HID_KEY_B, pressed);
+                        server.inject_packet_end(0, time_ns);
+                    }
+                }
+                assert_eq!(server.step(0), (0, 65), "64 keys and the overflow");
+            }
+            0
+        }
+    }
+
+    struct Client {
+        backend: DisplayBackend<HostClientTransport>,
+        shell: Shell<Flip>,
+    }
+
+    impl Client {
+        /// Runs one round and returns the region of each frame.
+        fn round(&mut self) -> (WaitEnd, Vec<Vec<DamageRect>>) {
+            let end = self
+                .shell
+                .run_round(&mut self.backend, Some(MonoTime::ZERO))
+                .expect("round");
+            let regions = end
+                .output
+                .frames
+                .iter()
+                .map(|(_, _, damage)| damage.rects().to_vec())
+                .collect();
+            (end.wait, regions)
+        }
+
+        /// Runs rounds until one takes no event and draws nothing. Its wait has
+        /// told the server how far the client has read.
+        fn run_until_quiet(&mut self) -> Vec<Vec<DamageRect>> {
+            let mut drawn = Vec::new();
+            for _ in 0..16 {
+                let (wait, regions) = self.round();
+                if wait != WaitEnd::Events && regions.is_empty() {
+                    return drawn;
+                }
+                drawn.extend(regions);
+            }
+            panic!("the rounds do not end: {drawn:?}");
+        }
+
+        fn flip(&mut self) {
+            let flip = UiCommand {
+                id: FLIP,
+                text: None,
+            };
+            assert!(self.shell.dispatch_command(&flip, MonoTime::ZERO));
+        }
+    }
+
+    #[test]
+    fn a_frame_discarded_during_an_overflow_is_drawn_again_whole() {
+        let server = Arc::new(Mutex::new(ServerProcess::spawn_with(
+            WIDTH,
+            HEIGHT,
+            1,
+            &["--v2"],
+        )));
+        let sock_path = server.lock().unwrap().sock_path.clone();
+        let mut transport =
+            HostClientTransport::connect(&sock_path, || MonoTime::ZERO).expect("connect");
+        let stepped = Arc::clone(&server);
+        transport.set_step_hook(move || {
+            stepped.lock().unwrap().step(0);
+        });
+        let mut backend = DisplayBackend::from_transport(transport, || MonoTime::ZERO, resources())
+            .expect("handshake");
+        let surface = backend
+            .create_surface(SurfaceRequest {
+                role: SurfaceRole::Main,
+                size: PixelSize::new(WIDTH, HEIGHT).unwrap(),
+                format: PixelFormat::Xrgb8888,
+            })
+            .expect("surface");
+        let port = FloodPort {
+            server: Arc::clone(&server),
+            armed: false,
+        };
+        let mut client = Client {
+            backend,
+            shell: Shell::new(Flip::default(), port),
+        };
+        let screen = || server.lock().unwrap().read_back(0, 0).expect("pixels");
+        let whole = vec![DamageRect::new(0, 0, WIDTH, HEIGHT).unwrap()];
+
+        // A first frame is always drawn whole: this is what a whole redraw of
+        // the unflipped window looks like.
+        assert_eq!(client.run_until_quiet(), [whole.clone()]);
+        let unflipped = screen();
+        client.flip();
+        assert_eq!(client.run_until_quiet().len(), 1);
+        let flipped = screen();
+        assert_ne!(flipped, unflipped);
+
+        // From its first request for a frame on, a surface needs a credit for
+        // each frame that answers no key, and this server never gives one.
+        client.backend.request_frame(surface).expect("request");
+        assert!(client.run_until_quiet().is_empty());
+
+        // The frame that turns the window back is discarded. The server takes
+        // one request, the commit, and posts one event, the release of the
+        // buffer: the notice of the discarded frame is lost in the overflow.
+        client.flip();
+        client.shell.port_mut().armed = true;
+        assert_eq!(client.round().1.len(), 1);
+        assert_eq!(server.lock().unwrap().step(0), (1, 1));
+        assert_eq!(screen(), flipped);
+
+        // The client takes events again. Nothing else changes the window.
+        assert_eq!(client.run_until_quiet(), [whole]);
+        assert_eq!(screen(), unflipped);
+        assert_eq!(client.backend.pending_feedback_count(), 0);
+
+        client.backend.shutdown().expect("shutdown");
+        drop(client);
+        assert!(server.lock().unwrap().stop().success());
+    }
 }
