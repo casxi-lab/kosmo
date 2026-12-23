@@ -2159,8 +2159,8 @@ mathematical type.
 
 ```rust
 // kosmo-ui
-pub trait Measure: Debug + Eq + 'static {
-    type Boxes: Debug + Eq + 'static;
+pub trait Measure: Debug + Eq + Send + Sync + 'static {
+    type Boxes: Debug + Eq + Send + Sync + 'static;
     fn measure(&self, size: FontSize, cx: &mut MeasureContext<'_>) -> Measured<Self::Boxes>;
 }
 pub struct Measured<B> { pub size: Size, pub baseline: Fx, pub boxes: B }
@@ -2172,6 +2172,7 @@ impl<'a> MeasureContext<'a> {
     pub fn max_width(&self) -> Fx;
     pub fn fonts(&mut self) -> &mut FontSet;
     pub fn font_size(&self, size: FontSize) -> Fx;
+    /// Planned, with the reduced sizes of the next section.
     pub fn reduced_size(&self, size: FontSize, step: Reduction) -> Fx;
     /// The leaf that was at this place in the last layout, with its boxes, if it is of the same type and was
     /// measured with the same font set.
@@ -2179,27 +2180,48 @@ impl<'a> MeasureContext<'a> {
 }
 impl<'a, S> DrawContext<'a, S> { pub fn measured<T: Measure>(&self) -> Option<&'a T::Boxes>; }
 impl<A: App, S> Context<'_, A, S> {
-    /// The content and the boxes of the last layout. `None` when an earlier key of this round has already
-    /// produced a message, so that the boxes may be out of date, or when the control has no layout yet.
+    /// The content and the boxes of the last layout. `None` while the boxes may be out of date: when an earlier
+    /// key of this round has already produced a message, or when the view is marked to be rebuilt because the
+    /// driver changed the model between two rounds, as after a paste. Also `None` when the control has no layout
+    /// yet.
     pub fn measured<T: Measure>(&self) -> Option<(&T, &T::Boxes)>;
     /// This key and the later ones wait for the next round. A key that has waited and now comes first is not
-    /// put off again: it goes on as one that the control did not handle.
+    /// put off again: it goes on as one that the control did not handle. The exception is a round that starts
+    /// with the view marked to be rebuilt: its end rebuilds the view and lays out, so the key may wait for that.
     pub fn defer(&mut self);
 }
 ```
 
 - The identity of the content is its value. Incremental layout compares the
   values of the leaves and lays out again when they differ; there is no version
-  number to forget. The hash of a layout node covers only the types of a leaf
-  and its boxes; equality is decided by their values.
+  number to forget. The hash of a leaf covers only the type of its content,
+  which also fixes the type of its boxes; equality is decided by their values.
+- The content and its boxes are `Send` and `Sync`: the layout keeps both, and
+  an application's shell, which holds the layout, may move to another thread.
 - `measure` takes everything from `MeasureContext` and reads no clock, control
   state or application data, so the same input gives the same boxes. `previous`
   only saves work.
 - The boxes stay in the layout tree of the surface until drawing and until the
   keys of the next round, and are not computed again. A key whose boxes may be
-  out of date is deferred with `defer`: it is neither lost nor handled at an
-  old position. Deferred keys come first among the keys of the next round, and
-  the event loop does not block while there are any.
+  out of date is deferred with `defer`: it is not handled at an old position,
+  and it is lost only when it no longer belongs to its focus. A waiting key
+  keeps its focus stamp and the region generation of the round that first took
+  it, and is checked like any other key each time its turn comes: when its
+  surface has lost the focus or has closed, or its region has advanced
+  meanwhile, it is dropped and counted.
+- Deferred keys come first among the keys of the next round, in their order.
+  Only keys wait: the focus and surface events after them are taken in their
+  own round. The event loop does not block while a key waits. Every round
+  decides at least the first of the waiting keys, except a round that starts
+  with the view marked to be rebuilt, so the first waiting key waits longer
+  only when the driver marks the view again.
+- `Context::measured` does not notice that an earlier key changed only a
+  presentation state; a control whose content depends on that state compares
+  it with the content that `measured` returns. Nor does it notice that a frame
+  tick changed the application before the keys of its round, and the control,
+  which holds the content of the last view, cannot see that. Where a tick can
+  change the content, the message of the key says for which content it was
+  made, and `update` compares that with the model.
 - By default the accessibility node of a measured leaf is a generic container
   without a name. The default mapping lists every kind of layout node and has
   no fallback arm.
@@ -2428,9 +2450,9 @@ Timers:
   next round reads the new number of jobs whose terminal state has not been
   taken.
 - While that number is above 0, the deadline of the next wait is at most the
-  round's clock reading plus `JOB_POLL_INTERVAL`; when it is 0, only timers set
-  the deadline. `JOB_POLL_INTERVAL` is 16 ms, one frame at 60 Hz rounded down,
-  and is a constant of `kosmo-ui`.
+  round's clock reading plus `JOB_POLL_INTERVAL`; when it is 0, only timers and
+  deferred keys set the deadline. `JOB_POLL_INTERVAL` is 16 ms, one frame at
+  60 Hz rounded down, and is a constant of `kosmo-ui`.
 - A report that arrives after the round's take is taken in the next round. The
   next wait starts only after the round's layout, drawing, rasterization and
   presentation, and it returns at once if its deadline has passed. The delay
@@ -2464,7 +2486,10 @@ Timers:
   the region's root and the application are tried in turn, bubbling, and the
   first that handles it ends dispatch.
 - Every key event has exactly one outcome, written into the event handling
-  record: dropped with its reason, handled with its handler, or unhandled.
+  record: dropped with its reason, handled with its handler, or unhandled. A
+  key that a control [defers](#measured-leaves) gets its outcome in the round
+  that decides it; each round in which it waits records a line that starts with
+  `deferred key` and states no outcome.
 - Controls of the first release receive no raw key events. The enum of dispatch
   phases is `#[non_exhaustive]`; a new phase is a design change, and an existing
   control returns unhandled for a phase it does not know.
@@ -2520,7 +2545,9 @@ Timers:
   generation current at round entry; if an earlier key in the same round
   triggers a focus move that increments `RegionGen`, all remaining buffered key
   events of that round are dropped rather than re-stamped with the new
-  generation. `SurfaceManager` coordinates framework-side `Popup`, `Dialog`,
+  generation. A key that [waits for the next round](#measured-leaves) is not
+  re-stamped either: it keeps the region generation of the round that first
+  took it. `SurfaceManager` coordinates framework-side `Popup`, `Dialog`,
   and `Overlay` positioning, output clamping, cascade closure, and stacking
   queries (`Overlay` strictly above application `Dialog`) inside `kosmo-ui`.
 
@@ -2619,7 +2646,8 @@ it; their constructors and inherent methods are only for whoever builds them.
   - `PresentationFeedback { surface, commit_seq, outcome: PresentationOutcome }`,
     where `#[non_exhaustive] PresentationOutcome` has
     `Presented { time: MonoTime }` and `Discarded` (omitting device-only
-    hardware fields on hosts);
+    hardware fields on hosts); `Discarded` with `commit_seq` 0 is about no one
+    commit and asks for a whole redraw after the backend lost events;
   - `SurfaceClosed { surface: SurfaceId }`, notifying closure or dismissal of a
     surface;
   - `SurfaceLost { surface: SurfaceId, new_epoch: Epoch }`, emitted per
@@ -2819,11 +2847,13 @@ Scripts hold input only:
 ### Accessibility
 
 - Controls produce AccessKit nodes in the accessibility pass, and `kosmo-ui`
-  builds one tree per surface, without a schema of its own. Node identifiers are
-  derived deterministically from control identities, one to one, and are never
-  reused. Bounding boxes, scroll offsets and scroll ranges are converted
-  exactly from the [numeric representation](#numeric-representation) to
-  floating point.
+  builds one tree per surface, without a schema of its own. The tree has one
+  node for each control, whose identifier is derived deterministically from the
+  control's identity, one to one, and is never reused. A text input that gives
+  its text run has a second node, a text run below its own, whose identifier is
+  that of the control with bit 63 set. Bounding boxes, scroll offsets and
+  scroll ranges are converted exactly from the [numeric
+  representation](#numeric-representation) to floating point.
 - `kosmo-platform` is the only crate that depends on AccessKit directly, and it
   re-exports AccessKit; other crates use the same version through the re-export.
 - After the accessibility pass and before presentation, `run` pushes one
@@ -2839,14 +2869,16 @@ Scripts hold input only:
 - The number of nodes per surface is bounded; an update beyond it returns
   `Exhausted` and leaves the tree unchanged.
 - Every control has a role. By default a text leaf is a label named by its
-  text, a scroll container a scroll view, and a row, a column, a measured leaf
-  or another leaf a generic container without a name; a control may set its own
-  role, name, value and state. In the first release, each kind of control whose
-  mapping the tests of the accessibility pass check has a role and a name,
-  while containers may stay unnamed; the tests of an application check that
-  every control of its window has a role and a name, as those of the one-line
-  calculator `kosmo-calc` do. The tree is built but connected to no assistive
-  technology of the system, and there are no action requests.
+  text, a scroll container a scroll view, and a row, a column, a grid, a flex
+  container, a fixed-height container, a band, a frame, a measured leaf, a
+  fixed-size leaf or an empty leaf a generic container without a name; a
+  control may set its own role, name, value and state. In the first release,
+  each kind of control whose mapping the tests of the accessibility pass check
+  has a role and a name, while containers may stay unnamed; the tests of an
+  application check that every control of its window has a role and a name, as
+  those of the one-line calculator `kosmo-calc` do. The tree is built but
+  connected to no assistive technology of the system, and there are no action
+  requests.
 - Test queries are in `kosmo-testkit`. A test reads the tree that the backend
   kept through `a11y_tree(surface)` and queries it by role and name; no match
   and more than one match are distinct failures. Tests thus query the tree that
@@ -3024,22 +3056,22 @@ pub trait Rasterizer {
 
 ### Fonts
 
-- kosmo bundles two unmodified OFL-1.1 interface fonts, without subsetting, in
-  the asset directory of `kosmo-text`, `framework/text/assets/fonts/`, each in
-  a directory of its own with its original license file: Fira Sans, the
-  proportional interface font for labels, results and the status area, and Fira
-  Mono, the monospaced font for the optional style of the one-line input and
-  for aligned columns of numbers. The [math font](#math-font), Fira Math, will
-  be bundled in the same way with two-dimensional typesetting. There is no CJK
-  font.
+- kosmo bundles unmodified OFL-1.1 fonts, without subsetting, in the asset
+  directory of `kosmo-text`, `framework/text/assets/fonts/`, each in a
+  directory of its own with its original license file: two interface fonts,
+  Fira Sans, the proportional font for labels, results and the status area, and
+  Fira Mono, the monospaced font for the optional style of the one-line input
+  and for aligned columns of numbers, and the [math font](#math-font), Fira
+  Math. There is no CJK font.
 - The files of the interface fonts are the static Regular styles
   `FiraSans-Regular.ttf`, version 4.203, and `FiraMono-Regular.ttf`, version
   3.206, from the google/fonts repository at commit `29b4ec6`; that of the math
-  font will be `FiraMath-Regular.otf`, version 0.3.4, from the release `v0.3.4`
-  of the firamath/firamath repository. The asset manifest of `kosmo-text`,
+  font is `FiraMath-Regular.otf`, version 0.3.4, from the release `v0.3.4` of
+  the firamath/firamath repository. The asset manifest of `kosmo-text`,
   `MANIFEST.toml` in the asset directory, records the size, the SHA-256 digest,
-  the source and the license of each font and the SHA-256 digest of its license
-  file, and the goldens step of `cargo xtask check` compares the directory with
+  the source and the license of each font, the SHA-256 digest and the source of
+  its license file and the font names that its copyright notice reserves, and
+  the goldens step of `cargo xtask check` compares the directory with
   it, as [the font assets](../CONTRIBUTING.md#the-font-assets) describes.
   Variable fonts are not used, because taking an instance rewrites the file.
 - Without fallback, each interface font covers every character of its role: the
@@ -3057,11 +3089,11 @@ Fonts are loaded through the platform interface:
 
 - `ResourceProvider::resource` returns the bytes of a resource. `ResourceId` is
   a kosmo value type that names a font by its file name in the asset manifest,
-  which `kosmo-text` exports for every font, such as `SANS_FILE` and
-  `MONO_FILE`.
+  which `kosmo-text` exports for every font that the font set takes, such as
+  `SANS_FILE` and `MONO_FILE`.
 - Before the first round, `run` and the single-round entry obtain the fonts of
-  the manifest in a fixed order, Fira Sans, Fira Mono and, once it is bundled,
-  Fira Math, and hand them to the font set constructor of `kosmo-text`,
+  the manifest in a fixed order, Fira Sans, Fira Mono and, once the font set
+  takes it, Fira Math, and hand them to the font set constructor of `kosmo-text`,
   `FontSet::new`, which registers only them with fontique, with system fonts
   off. `kosmo-text` accepts only bytes, does not depend on `kosmo-platform`
   other than indirectly (with the feature `call-probes` only, through
@@ -3091,8 +3123,8 @@ Fonts are loaded through the platform interface:
 
 ### Math font
 
-Formulas use Fira Math 0.3.4, which will be bundled unmodified under the
-OFL-1.1 with its license file. A character of a formula is taken from Fira
+Formulas use Fira Math 0.3.4, which is bundled unmodified under the OFL-1.1
+with its license file. A character of a formula is taken from Fira
 Math, then from the bundled Fira Sans, and is otherwise drawn as the `.notdef`
 glyph of Fira Math. System fonts are never consulted and the order does not
 depend on loading. Stretched glyphs, constants and spacing come from the math
@@ -3785,7 +3817,9 @@ Seat and Keyboard:
   `PresentationFeedback` (16).
 - A client drops events whose epoch differs from `Welcome.epoch` and events of
   objects or surfaces that it has destroyed. After `Overflow` it treats every
-  key as released and focus as left until the next `Enter`.
+  key as released and focus as left until the next `Enter`, and it draws each
+  of its surfaces whole once, since the feedback of a discarded frame or a
+  `Configure` may be among the dropped events.
 
 #### Protocol errors
 
@@ -3982,20 +4016,21 @@ higher than `Welcome` lists, because the server checks it.
    blocks the server. Synchronous waits go only from client to server and from
    server to device service.
 6. **Event queue.** The event queue is a first-in, first-out ring of `C_E + R`
-   frames. Ordinary events (`Enter`, `Leave`, `Key`, `Configure`, `Ping`) are
-   put only while fewer than `C_E` are queued; events that must arrive
-   (`Released`, `Overflow`, `Violation`, plus `Session.Lost` and
-   `Clipboard.SnapshotData` on `Session` v2+) may use all `C_E + R`. `R` is
-   `B_max + 2` in every session (`B_max` is the session's quota of buffers,
-   each with at most one untaken `Released`, and 2 counts one `Overflow` and
-   one `Violation`): neither the two events of `Session` v2 nor those of the
-   shell extension add a slot. The host transport and the in-process channel
-   hold 98 frames in every session, as for the default quota of 32 buffers. A
-   frame that finds the queue full stays in the server's own memory until the
-   server puts it again or drops it. On privileged shell sessions, the 9
-   shell-extension events go through the same queue, isolated from ordinary
-   `C_E = 64` overflow, and the server keeps at most 64 of them that wait for
-   a free slot (`MAX_RESERVED_SHELL_EVENTS = 64`): when it holds 64, newly
+   frames. Ordinary events, such as `Enter`, `Leave`, `Key`, `Configure`,
+   `Ping` and presentation feedback, are put only while fewer than `C_E` are
+   queued; events that must arrive (`Released`, `Overflow`, `Violation`, plus
+   `Session.Lost` and `Clipboard.SnapshotData` on `Session` v2+) may use all
+   `C_E + R`. `R` is `B_max + 2` in every session (`B_max` is the session's
+   quota of buffers, each with at most one untaken `Released`, and 2 counts one
+   `Overflow` and one `Violation`): neither the two events of `Session` v2 nor
+   those of the shell extension add a slot. The host transport holds 98 frames
+   in every session, as for the default quota of 32 buffers, and so do the
+   in-process implementations by default. A frame that finds the queue full
+   stays in the server's own memory until the server puts it again or drops it. On
+   privileged shell sessions, the 9 shell-extension events go through the same
+   queue, isolated from ordinary `C_E = 64` overflow, and the server keeps at
+   most 64 of them that wait for a free slot
+   (`MAX_RESERVED_SHELL_EVENTS = 64`): when it holds 64, newly
    arriving non-`Configure` notifications are dropped directly while an
    incoming `ShellSurface.Configure` evicts the oldest non-`Configure` entry
    (or is dropped if all 64 entries hold `Configure`), recording overflow
@@ -4029,13 +4064,14 @@ When an ordinary event finds no ordinary slot:
 3. Overflow ends when the server sees that the client has taken the `Overflow`.
    The server then sends the current `Configure` to every view that lost one,
    and the current `Enter` if focus is on one of the session's views; state
-   events are sent again with their current values, while `Key`, `Leave` and
-   `Ping` are not. When the `Overflow` is taken every earlier event has been
-   taken, so there is room for these events. A new overflow starts only after
-   the previous `Overflow` has been taken, so at most one is untaken at any
-   time.
-4. The client handles `Overflow` as the Keyboard rules state, so the `Leave` and
-   the synthetic releases dropped during overflow need not arrive.
+   events are sent again with their current values, while `Key`, `Leave`,
+   `Ping` and presentation feedback are not. When the `Overflow` is taken every
+   earlier event has been taken, so there is room for these events. A new
+   overflow starts only after the previous `Overflow` has been taken, so at
+   most one is untaken at any time.
+4. The client handles `Overflow` as the Keyboard rules state, so the `Leave`,
+   the synthetic releases and the presentation feedback dropped during overflow
+   need not arrive.
 5. For this the server keeps three things per session: whether it is in
    overflow, the position of its `Overflow` in the queue, and which views lost a
    `Configure`.
@@ -5895,17 +5931,18 @@ A component is a unit with its own role, contract and level.
 | Shared types (geometry and the 26.6 fixed-point type, logical time, focus generation and epoch, event records, pixel formats, buffer descriptions and their conversion, damage regions) | `kosmo-types` | Shared types | A0 | [Rendering](features/framework/rendering.md#pixel-formats-buffers-and-damage-regions) for pixel formats, buffer descriptions, conversion and damage regions, and [Framework runtime](features/framework/runtime.md) for the other types; tests in `display/types/src/` and `display/types/tests/` |
 | Framework runtime (control tree and passes, event loop and clock, frame clock and animation scheduling, effects and the execution port, result slot, timers, dispatch, focus checks and key bindings) | `kosmo-ui` | Framework core | A0 | [Framework runtime](features/framework/runtime.md); tests in `framework/ui/src/`, `framework/ui/tests/`, `framework/sdk/tests/client_frame_scheduling.rs`, and, for the shell on the headless backend, `framework/backend-headless/tests/shell.rs` |
 | Layout (rows, columns, grids, flex, fixed-height, bands, frames and scrolling; hit testing; appearance design tokens and WCAG 2.2 contrast) | `kosmo-ui` | Framework core | A0 | [Layout](features/framework/layout.md); tests in `framework/ui/src/layout/`, `framework/ui/src/tokens.rs`, `framework/ui/src/app.rs`, `framework/ui/src/hit/`, `framework/ui/src/paint/`, `framework/ui/src/round/tests/layout.rs`, `framework/ui/tests/golden.rs` (28 goldens, including `surface-lost-rebuild.px`) and `framework/ui/tests/scroll.rs` |
+| Measured leaves (content that measures itself, incremental measuring, boxes kept for drawing and for keys, keys put off to the next round) | `kosmo-ui` | Framework core | A0 | [Measured leaves](features/framework/layout.md#measured-leaves) and [keys that wait](features/framework/runtime.md#keys-that-wait); tests in `framework/ui/src/measure/tests.rs`, `framework/ui/src/layout/tests.rs` and `framework/ui/src/layout/tests/`, `framework/ui/src/round/tests/defer.rs`, `framework/ui/src/access/tests.rs`, `framework/ui/src/shell/tests.rs` and `framework/ui/tests/measured_leaf.rs` |
 | Static localization (compiled-in `.msg` catalogs, completeness validation, `qps-ploc` pseudo-localization, 5-key `LocaleData`, math non-localization) | `kosmo-ui` | Framework core | A0 | [Static localization](features/framework/localization.md); unit tests in `framework/ui/src/l10n.rs` and responsive pseudo-localized layout test in `framework/controls/tests/matrix.rs` |
 | Accessibility tree (AccessKit nodes and tree updates) and test queries | `kosmo-ui`, `kosmo-testkit` | Framework core | A0 | [Accessibility](features/framework/accessibility.md); tests in `framework/ui/src/access/` and `framework/ui/src/shell/tests.rs`, the unit test and the example of `find` in `framework/testkit/src/query.rs` and, on the headless backend, `framework/backend-headless/tests/accessibility.rs` |
 | Rendering (renderer interface, display lists, rasterization with vello_cpu, per-pixel reference implementation, wrapper of transcendental functions) | `kosmo-render` | Presentation | A0 | [Rendering](features/framework/rendering.md); tests in `framework/render/src/` and `framework/render/tests/` |
-| Text (shaping and line breaking with parley, grapheme segmentation with icu_segmenter, glyph outlines and coverage cache, the two bundled fonts and their asset manifest) | `kosmo-text` | Presentation | A0 | [Text](features/framework/text.md); tests in `framework/text/src/` and `framework/text/tests/` |
+| Text (shaping and line breaking with parley, grapheme segmentation with icu_segmenter, glyph outlines and coverage cache, the bundled fonts and their asset manifest) | `kosmo-text` | Presentation | A0 | [Text](features/framework/text.md); tests in `framework/text/src/` and `framework/text/tests/` |
 | Platform interface (ten traits, with AccessKit re-exported) and conformance suite | `kosmo-platform`, with the suite in `kosmo-testkit` | Platform contract | A1 | [Platform interface](features/framework/platform-interface.md); the 26-requirement suite in `framework/testkit/src/conformance.rs`, its positive and negative cases on both backends in `framework/backend-headless/tests/conformance.rs` and `framework/backend-display/tests/conformance.rs`, and tests in `framework/platform/src/` |
 | Headless backend (no threads, a virtual clock that only the driver advances) | `kosmo-backend-headless` | Backend | A0, passing the platform conformance suite | [The headless backend](features/framework/platform-interface.md#the-headless-backend); the example of the crate documentation in `framework/backend-headless/src/lib.rs` and tests in `framework/backend-headless/tests/` |
 | Test support (script runner with checkpoint records, clock control, call probes, pixel digests) | `kosmo-testkit` | Tool | A0 | [Platform interface](features/framework/platform-interface.md) for the script runner, pixel digests and call probes, and [call probes](../CONTRIBUTING.md#call-probes) for their rules; tests in `framework/testkit/src/`, `framework/testkit/tests/` and, for the runner and call relations, `framework/backend-headless/tests/` |
 | Basic controls (20 controls including buttons, separators, group boxes, progress indicators, grids, flex, fixed-height boxes, menus, 1-level submenus, menu rows, modal dialogs, single-line `TextInput`, and `CommandPalette` / `PaletteList` / `PaletteOption`) | `kosmo-controls` | Controls | A0 | [Controls](features/framework/controls.md#basic-controls); 40 goldens, accessibility, appearance, menu/dialog, text-input/command-palette, and responsive matrix tests in `framework/controls/tests/`, optional `call-probes` (8 probes), and zero-literal static check in `xtask/src/layout/tokens.rs` |
 | Math controls (one-line formula editing, result view) | `kosmo-math-controls` | Controls | A0 | [The formula editing control](features/framework/controls.md#the-formula-editing-control) and [the result view](features/framework/controls.md#the-result-view); tests in `framework/math-controls/src/` and `framework/math-controls/tests/` |
 | One-line calculator | `kosmo-calc` | Application | A0 | [One-line calculator](features/desktop/calculator.md); tests in `desktop/calc/src/` (including `app/clipboard_tests.rs`), `desktop/calc/tests/` (including `display_server_e2e.rs` with `desktop/calc/tests/data/{cancel,late,undo,undo-isolation}-server.pixels`, `focus_nav.rs`, `reconnect_kill.rs`, `call_relations.rs`, `undo_call_relations.rs`, `grid_call_relations.rs`, `frame_clock_call_relations.rs`, `display_call_relations.rs`, and `reconnect_call_relations.rs` with `call-probes`), and, for `kosmo calc`, `kosmo calc --display <path>`, three-frontend keymap consistency, interactive menu/dialog/palette VM, two-calculator cross-client clipboard VM, and call-relation tests, `desktop/kosmo/src/calculator.rs`, `desktop/kosmo/tests/calculator.rs`, `desktop/kosmo/tests/display_disconnect.rs`, `desktop/kosmo/tests/frontend_key_meaning.rs`, `desktop/kosmo/tests/menus_dialogs_vm.rs`, `desktop/kosmo/tests/menus_dialogs_call_relations.rs`, `desktop/kosmo/tests/palette_vm.rs`, `desktop/kosmo/tests/palette_call_relations.rs`, `desktop/kosmo/tests/clipboard_vm.rs`, and `desktop/kosmo/tests/clipboard_call_relations.rs` |
-| Display protocol v0 (provisional) codec and conformance suite | `kosmo-proto`, `kosmo-proto-conformance` | Parsing of untrusted input | A1, with fuzz tests | [Display protocol](features/display/proto.md); unit tests in `display/proto/src/`, deterministic zero-allocation fuzz tests in `display/proto/tests/fuzz_zero_alloc.rs`, and 36-requirement conformance self-tests (including reconnect and epoch checks `31..=36`) and the Wayland table check in `display/proto-conformance/tests/` |
+| Display protocol v0 (provisional) codec and conformance suite | `kosmo-proto`, `kosmo-proto-conformance` | Parsing of untrusted input | A1, with fuzz tests | [Display protocol](features/display/proto.md); unit tests in `display/proto/src/`, deterministic fuzz tests in `display/proto/tests/fuzz_zero_alloc.rs`, and 36-requirement conformance self-tests (including reconnect and epoch checks `31..=36`) and the Wayland table check in `display/proto-conformance/tests/` |
 | View tree and stacking order | `kosmo-scene` | Trusted-core pure core | A1 | [View tree](features/display/view-tree.md); tests in `display/scene/src/` and `display/scene/tests/`; bounded exhaustive enumeration `planned` |
 | Focus routing and focus generation (with the server part of the stop key's short press) | `kosmo-focus` | Trusted-core pure core | A1 | [Focus routing](features/display/focus.md); the examples of the crate documentation in `display/focus/src/`, tests in `display/focus/tests/`, and the bounded exhaustive enumeration in `display/focus/tests/exhaustive/` with its frozen vectors in `display/focus/tests/vectors/` |
 | Surface and buffer lifecycle | `kosmo-surface` | Trusted-core pure core | A1 | [Surface and buffer lifecycle](features/display/surface.md); the examples of the crate documentation in `display/surface/src/`, tests in `display/surface/tests/`, and the bounded exhaustive enumeration in `display/surface/tests/exhaustive/` with its frozen vectors in `display/surface/tests/vectors/` |
@@ -5919,7 +5956,7 @@ A component is a unit with its own role, contract and level.
 | Headless server backend, with the server end of the host transport, the headless server program and its step mode (unsafe code only in the read-only mapping and in `copy_rows`) | `kosmo-server-headless` | Backend | A0, passing the session and device port suite | [Display server](features/display/server.md#headless-backend-and-runner) and [display client and host transport](features/display/client.md#step-mode-headless-server-binary); unit tests in `display/server-headless/src/` (including shared-memory unmap cleanup in `host_mmap.rs`), port conformance, subset, handover, determinism, isolation, fairness, quota/flood/cleanup (`quota_and_flood.rs`), frame scheduling and presentation feedback (`frame_scheduling_and_presentation.rs`), and `call-probes` step-mode query tests in `display/server-headless/tests/`, cross-process step-mode and `CMD_EMIT_LOST` reconnect tests in `framework/client/tests/d2_headless_server.rs`, and cross-process step-mode, disconnect, and reconnect tests in `framework/backend-display/tests/d3_headless_server.rs`, `desktop/calc/tests/display_server_e2e.rs`, `desktop/calc/tests/reconnect_kill.rs`, `desktop/calc/tests/display_call_relations.rs`, `desktop/calc/tests/reconnect_call_relations.rs`, `desktop/kosmo/tests/reconnect_vm.rs`, and `desktop/kosmo/tests/display_disconnect.rs` |
 | Nested backend | `kosmo-server-host` | Backend | A0 | [Nested host display backend](features/display/host-backend.md); unit tests in `display/server-host/src/`, port conformance and stand-in window tests in `display/server-host/tests/d2_nested_conformance.rs`, and Linux Xvfb presentation smoke test in `display/server-host/tests/d3_xvfb_smoke.rs` |
 | Client library and client transport, with the client end of the host transport (hand-written system calls in one module, a platform boundary) | `kosmo-client` | Port | A1 | [Display client and host transport](features/display/client.md); `ClientTransport`, `ChannelTransport`, `HostClientTransport`, `ClientSession` (including v2 `Popup`/`Dialog`/shell-extension v2 controls, `InterfaceId::Output` binding/events, `add_logical_output`/`remove_logical_output`, and `InterfaceId::Clipboard` v1 `bind_clipboard`/`destroy_clipboard`/`clipboard_set_snapshot`/`clipboard_read_snapshot`/`clipboard_clear` over `MAX_FRAME_V2`), `ReconnectPolicy` / `ReconnectLoop` (`reconnect.rs`), and 10-requirement conformance suite in `framework/client/src/`, conformance tests in `framework/client/tests/d1_transport_conformance.rs`, and cross-process step-mode, reconnect (`hr01`–`hr03`), clipboard, and `call-probes` tests in `framework/client/tests/d2_headless_server.rs`, `desktop/calc/tests/display_server_e2e.rs`, `desktop/calc/tests/display_call_relations.rs`, `desktop/calc/tests/reconnect_call_relations.rs`, `desktop/kosmo/tests/logical_outputs_call_relations.rs`, and `desktop/kosmo/tests/clipboard_call_relations.rs` |
-| Display server backend (through the client library and the client transport port) | `kosmo-backend-display` | Backend | A1 | [Display server backend](features/framework/display-backend.md); all ten `kosmo-platform` traits (with `FrameCredit` pacing, `PresentationFeedback`, `ClipboardPort` wired to `InterfaceId::Clipboard` with `clipboard_offer_types()`, `DisplayBackend::reconnect()` with `SurfaceLost` rebuild, `DisplayBackend::subscribe_output_updates()` delivering `PlatformEvent::CapsChanged`, and `Popup`/`Dialog`/shell-role `Overlay` surface roles) in `framework/backend-display/src/lib.rs`, full platform conformance suite (26 positive and single-defect negative cases) in `framework/backend-display/tests/conformance.rs`, and cross-process step-mode, reconnect, shell-kill survival, trusted-bar overlay fallback, clipboard mediation, disconnect, and `call-probes` tests in `framework/backend-display/tests/d3_headless_server.rs`, `desktop/calc/tests/display_server_e2e.rs`, `desktop/calc/tests/reconnect_kill.rs`, `desktop/calc/tests/display_call_relations.rs`, `desktop/calc/tests/reconnect_call_relations.rs`, `desktop/kosmo/tests/display_disconnect.rs`, `desktop/kosmo/tests/logical_outputs_call_relations.rs`, and `desktop/kosmo/tests/clipboard_call_relations.rs` |
+| Display server backend (through the client library and the client transport port) | `kosmo-backend-display` | Backend | A1 | [Display server backend](features/framework/display-backend.md); all ten `kosmo-platform` traits (with `FrameCredit` pacing, `PresentationFeedback`, `ClipboardPort` wired to `InterfaceId::Clipboard` with `clipboard_offer_types()`, `DisplayBackend::reconnect()` with `SurfaceLost` rebuild, `DisplayBackend::subscribe_output_updates()` delivering `PlatformEvent::CapsChanged`, and `Popup`/`Dialog`/shell-role `Overlay` surface roles) in `framework/backend-display/src/lib.rs`, full platform conformance suite (26 positive and single-defect negative cases) in `framework/backend-display/tests/conformance.rs`, and cross-process step-mode, keyboard overflow, reconnect, shell-kill survival, trusted-bar overlay fallback, clipboard mediation, disconnect, and `call-probes` tests in `framework/backend-display/tests/d3_headless_server.rs`, `desktop/calc/tests/display_server_e2e.rs`, `desktop/calc/tests/reconnect_kill.rs`, `desktop/calc/tests/display_call_relations.rs`, `desktop/calc/tests/reconnect_call_relations.rs`, `desktop/kosmo/tests/display_disconnect.rs`, `desktop/kosmo/tests/logical_outputs_call_relations.rs`, and `desktop/kosmo/tests/clipboard_call_relations.rs` |
 | Window policy module | `kosmo-wm` | Policy | A0 | [Window policy](features/display/wm.md); `WindowPolicy`, `NoopPolicy`, and `FullscreenPolicy` (popups, dialogs with `MAX_MODAL_DEPTH = 2`, `Back` navigation, document-declared `MAX_PAGE_SLOTS = 4` page layouts, multi-output view and focus migration across `OutputRemoved`/`ViewOutputChanged`, and 52-cell screen × font-scale property matrix in `display/wm/tests/policy_matrix_and_standin.rs`) in `display/wm/src/`, and stand-in replacement plus overprivileged-policy core-rejection tests in `display/server-headless/tests/d2_wm_substitution.rs` |
 | Shell (skeleton, switch and stop entries, lifecycle presentation, status area, notifications, interactive overlay menus/dialogs, logical output management, crash recovery) | `kosmo-shell` | Shell | A0 | [Graphical shell](features/desktop/shell.md); shell state (`on_server_reconnected`, `outputs`, `command_states`, `menu_model`, `palette_commands`), non-trusted switch/stop entry state machine, mock-backed status-area view model, bounded non-focus-stealing notification queue, `ShellSurface` v2 `Overlay` context menu/submenu, command palette (including `Add Logical Output` / `Remove Logical Output`), and capability-gated system modal dialog (`overlay.rs`), status-bar rendering, `ShellClient` (including `ShellClient::reconnect` and `InterfaceId::Output` subscription), and `call-probes` in `desktop/shell/src/`, cross-process headless script tests in `desktop/shell/tests/d3_shell_scripts.rs`, and end-to-end switching, stop, lifecycle fault-injection, `Layer::Trusted` denial, status/notification non-focus-stealing, reserved-area/stuck-shell scripts, crash-recovery scripts, interactive menu/dialog/palette/logical-output VM scripts, and call-relation tests in `desktop/kosmo/tests/shell_switch_stop.rs`, `desktop/kosmo/tests/shell_lifecycle_trusted.rs`, `desktop/kosmo/tests/shell_status_notifications.rs`, `desktop/kosmo/tests/trusted_presentation_vm.rs`, `desktop/kosmo/tests/reconnect_vm.rs`, `desktop/kosmo/tests/menus_dialogs_vm.rs`, `desktop/kosmo/tests/menus_dialogs_call_relations.rs`, `desktop/kosmo/tests/palette_vm.rs`, `desktop/kosmo/tests/palette_call_relations.rs`, `desktop/kosmo/tests/logical_outputs_call_relations.rs`, and `desktop/kosmo/tests/desktop_call_relations.rs` (live status-area data sources, notification protocol, and trusted-path system dialogs planned) |
-| Privileged shell extension (wire definition and codec; role checks, v2 visibility/layer/focus/reports, and activation freshness; client interface) | `kosmo-proto`, `kosmo-server`, `kosmo-client` | Protocol extension | A1, with fuzz tests of extension message decoding | [Display protocol](features/display/proto.md), [display server](features/display/server.md), and [display client and host transport](features/display/client.md); wire codec in `display/proto/src/shell_ext.rs`, zero-allocation extension fuzz tests in `display/proto/tests/fuzz_zero_alloc.rs`, Wayland table check in `display/proto-conformance/tests/wayland_table.rs`, role, v2 dispatch, and activation freshness tests in `display/server/tests/d4_shell_extension.rs` and `display/server/tests/activation_vectors.rs`, and client extension tests in `framework/client/src/session.rs` and `framework/client/tests/d3_shell_extension.rs` |
+| Privileged shell extension (wire definition and codec; role checks, v2 visibility/layer/focus/reports, and activation freshness; client interface) | `kosmo-proto`, `kosmo-server`, `kosmo-client` | Protocol extension | A1, with fuzz tests of extension message decoding | [Display protocol](features/display/proto.md), [display server](features/display/server.md), and [display client and host transport](features/display/client.md); wire codec in `display/proto/src/shell_ext.rs`, extension fuzz tests in `display/proto/tests/fuzz_zero_alloc.rs`, Wayland table check in `display/proto-conformance/tests/wayland_table.rs`, role, v2 dispatch, and activation freshness tests in `display/server/tests/d4_shell_extension.rs` and `display/server/tests/activation_vectors.rs`, and client extension tests in `framework/client/src/session.rs` and `framework/client/tests/d3_shell_extension.rs` |

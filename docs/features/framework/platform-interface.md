@@ -136,11 +136,11 @@ text input, memory pressure and pointer events are not returned:
 | --- | --- |
 | `Key { surface, stamp, event }` | A delivered key event of `kosmo-types` for a surface, with its focus stamp |
 | `FocusIn { surface, stamp }` | The surface gained focus with the stamp |
-| `FocusOut { surface, stamp }` | The surface lost the focus that it gained with the stamp |
+| `FocusOut { surface, stamp }` | The surface lost the focus that it gained with the stamp, or the backend lost events and no longer knows that the surface has it |
 | `Configure { surface, size }` | The surface has the size in pixels |
 | `Released { surface }` | The buffer that the surface presented last is given back, so `buffer` hands it out again |
 | `Frame { surface, hint }` | The backend is ready for the next frame on `surface`, carrying `FrameHint { target_time, interval_ns }` |
-| `PresentationFeedback { surface, commit_seq, outcome }` | Feedback for a committed frame on `surface` with monotonic `commit_seq` and `PresentationOutcome::Presented { time }` or `PresentationOutcome::Discarded` |
+| `PresentationFeedback { surface, commit_seq, outcome }` | Feedback for a committed frame on `surface` with monotonic `commit_seq`, counted from 1, and `PresentationOutcome::Presented { time }` or `PresentationOutcome::Discarded`; `Discarded` with `commit_seq` 0 is about no one commit: the backend lost events and does not know what the surface shows, so the caller draws it whole again |
 | `SurfaceClosed { surface }` | An auxiliary surface was closed by the platform or its parent |
 | `SurfaceLost { surface, new_epoch }` | The surface was lost after a server restart or reconnection under `new_epoch`; the caller destroys it, recreates it and redraws whole |
 | `CapsChanged { caps }` | The backend's output size or accepted pixel formats changed to `caps` |
@@ -398,7 +398,7 @@ The bounds are constants of `kosmo-platform`:
 | `MAX_RECTS_PER_PRESENT` | 16, `MAX_DAMAGE_RECTS` of `kosmo-types` | The update rectangles of one presentation; more return `Exhausted` |
 | `MAX_SURFACES` | 8 | The surfaces that exist at once across `Main`, `Popup`, `Dialog` and `Overlay`; one more returns `Exhausted` |
 | `MAX_INJECTED` | 1,024 | The injected events that wait to be returned; one more returns `Exhausted` |
-| `MAX_A11Y_NODES` | 4,096 | The nodes of the accessibility tree of one surface, one for each control of the control tree, whose bound `MAX_WIDGETS` of `kosmo-ui` is the same; an update beyond it returns `Exhausted` and leaves the tree as it was |
+| `MAX_A11Y_NODES` | 4,096 | The nodes of the accessibility tree of one surface, one for each control of the control tree, whose bound `MAX_WIDGETS` of `kosmo-ui` is the same, and one for each text run that still fits; an update beyond it returns `Exhausted` and leaves the tree as it was |
 | `MAX_CLIPBOARD_BYTES` | 4,096 | The payload bytes of a `ClipboardSnapshot`; more return `Exhausted` |
 | `MAX_CLIPBOARD_TYPES` | 8 | The distinct media type tags in a `ClipboardSnapshot`; more return `Exhausted` |
 | `MAX_CLIPBOARD_TYPE_LEN` | 64 | The length in bytes of a single media type tag; more return `Exhausted` |
@@ -550,7 +550,7 @@ checkpoint
 | Time line | `time <time>` | Moves the clock to the time |
 | Focus line | `focus in <surface> stamp=<epoch>/<generation>` or `focus out <surface> stamp=<epoch>/<generation>` | Injects `FocusIn` or `FocusOut` for the surface with the stamp |
 | Frame request line | `request-frame <surface>` | Calls `Presenter::request_frame` for a live surface |
-| Feedback line | `feedback presented <surface> seq=<u64> at=<time>` or `feedback discarded <surface> seq=<u64>` | Injects `PlatformEvent::PresentationFeedback` (`Presented` or `Discarded`) for a live surface |
+| Feedback line | `feedback presented <surface> seq=<u64> at=<time>` or `feedback discarded <surface> seq=<u64>` | Injects `PlatformEvent::PresentationFeedback` (`Presented` or `Discarded`) for a live surface; `discarded` with `seq=0` is about no commit, as the event in [The contract](#the-contract) states |
 | Surface line | `surface main\|overlay <w>x<h> <fmt>`, `surface popup <parent> <w>x<h> <fmt> anchor=<x>,<y>,<w>,<h>`, `surface dialog <w>x<h> <fmt> [parent=<id>] [modal]`, `surface close\|destroy <id>`, or `surface lost <id> epoch=<u64>` | Creates or destroys a surface (updating the active main surface when creating `Main`), or injects `SurfaceClosed` or `SurfaceLost`; in scripts driving `Shell`, `surface destroy` must follow a settled `surface close` or `surface lost` so the shell drops the surface first |
 | Capabilities line | `caps <width>x<height> <format>[,<format>...]` | Injects `PlatformEvent::CapsChanged` with updated capabilities |
 | Checkpoint line | `checkpoint` | Runs the framework until it is idle and writes a record, as [the next section](#the-script-runner-and-its-records) describes |

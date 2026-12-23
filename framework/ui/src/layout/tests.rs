@@ -1,3 +1,6 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use kosmo_text::FontSet;
 use kosmo_types::{Fx, Point, Size};
 
@@ -5,6 +8,8 @@ use super::*;
 use crate::app::{App, Control, DrawContext, Message, Out};
 use crate::hit::hit_test;
 use crate::layout::{Kept, Work, relayout};
+use crate::measure::{Leaf, Measure, MeasureContext, Measured};
+use crate::random::SplitMix64;
 use crate::testing::{TestApp, TestPort, node};
 use crate::tokens::{ColorToken, FontSize, Space, TOKENS, Tokens};
 use crate::tree::{Key, Kind, Tree, View};
@@ -26,6 +31,290 @@ fn fonts() -> FontSet {
     FontSet::new(SANS_BYTES, MONO_BYTES).unwrap()
 }
 
+/// The content of a measured leaf of the tests: a note, given by the number
+/// of letters of each word. A letter is half a font size wide, and a line a
+/// font size and a quarter high.
+#[derive(Debug, PartialEq, Eq)]
+struct Note(Vec<u16>);
+
+/// Other content with the same field and the same type of boxes: a tally,
+/// whose words are columns of strokes. A column is a font size wide, and a
+/// quarter of a font size high for each stroke.
+#[derive(Debug, PartialEq, Eq)]
+struct Tally(Vec<u16>);
+
+/// The width and the height of a word at a font size, all in units.
+type Cell = fn(i32, i32) -> (i32, i32);
+
+fn note_cell(word: i32, em: i32) -> (i32, i32) {
+    (word * em / 2, em * 5 / 4)
+}
+
+fn tally_cell(word: i32, em: i32) -> (i32, i32) {
+    (em, word * em / 4)
+}
+
+impl Measure for Note {
+    type Boxes = Lines;
+
+    fn measure(&self, size: FontSize, cx: &mut MeasureContext<'_>) -> Measured<Lines> {
+        let before = cx.previous::<Note>();
+        let before = before.map(|(note, lines)| (note.0.as_slice(), lines));
+        Lines::of(
+            &self.0,
+            note_cell,
+            cx.font_size(size),
+            cx.max_width(),
+            before,
+        )
+        .measured()
+    }
+}
+
+impl Measure for Tally {
+    type Boxes = Lines;
+
+    fn measure(&self, size: FontSize, cx: &mut MeasureContext<'_>) -> Measured<Lines> {
+        let before = cx.previous::<Tally>();
+        let before = before.map(|(tally, lines)| (tally.0.as_slice(), lines));
+        Lines::of(
+            &self.0,
+            tally_cell,
+            cx.font_size(size),
+            cx.max_width(),
+            before,
+        )
+        .measured()
+    }
+}
+
+/// A line of the words of such content, from the end of the line before to
+/// the word `end`, with its size in units.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Line {
+    end: usize,
+    width: i32,
+    height: i32,
+}
+
+/// The boxes of a note or a tally: its lines, and the font size and the
+/// width that they were measured from.
+#[derive(Debug)]
+struct Lines {
+    em: Fx,
+    room: Fx,
+    lines: Vec<Line>,
+    /// How many of the lines were taken over from the layout before, and
+    /// `None` when the content was given none. It says how the lines came
+    /// about and not what they are, so it is not compared.
+    taken: Option<usize>,
+}
+
+impl PartialEq for Lines {
+    fn eq(&self, other: &Lines) -> bool {
+        self.em == other.em && self.room == other.room && self.lines == other.lines
+    }
+}
+
+impl Eq for Lines {}
+
+impl Lines {
+    /// Breaks `words`, whose sizes `cell` gives, into lines of at most the
+    /// width `room` at the font size `em`; a wider word has a line of its
+    /// own. From `before`, the words and the lines of the layout before, it
+    /// takes over the first lines that were measured from the same input.
+    fn of(words: &[u16], cell: Cell, em: Fx, room: Fx, before: Option<(&[u16], &Lines)>) -> Lines {
+        let mut lines: Vec<Line> = Vec::new();
+        let mut taken = None;
+        if let Some((old_words, old)) = before {
+            if old.em == em && old.room == room {
+                // A line ends where the next word does not fit, so it stays
+                // as it was while the words up to that one do.
+                let same = words
+                    .iter()
+                    .zip(old_words)
+                    .take_while(|(word, old)| word == old)
+                    .count();
+                let all = same == words.len() && same == old_words.len();
+                let kept = old.lines.iter().take_while(|line| all || line.end < same);
+                lines.extend(kept);
+            }
+            taken = Some(lines.len());
+        }
+        let mut next = lines.last().map_or(0, |line| line.end);
+        while next < words.len() {
+            let mut line = Line {
+                end: next,
+                width: 0,
+                height: 0,
+            };
+            for &word in &words[next..] {
+                let (width, height) = cell(i32::from(word), em.units());
+                if line.end > next && line.width + width > room.units() {
+                    break;
+                }
+                line = Line {
+                    end: line.end + 1,
+                    width: line.width + width,
+                    height: line.height.max(height),
+                };
+            }
+            next = line.end;
+            lines.push(line);
+        }
+        Lines {
+            em,
+            room,
+            lines,
+            taken,
+        }
+    }
+
+    /// What content with these lines gives the layout: as wide as its
+    /// widest line and as high as all of them, with its baseline three
+    /// quarters down the first.
+    fn measured(self) -> Measured<Lines> {
+        let width = self.lines.iter().map(|line| line.width).max().unwrap_or(0);
+        let height: i32 = self.lines.iter().map(|line| line.height).sum();
+        let baseline = self.lines.first().map_or(0, |line| line.height / 4 * 3);
+        Measured {
+            size: Size::new(Fx::from_units(width), Fx::from_units(height)).unwrap(),
+            baseline: Fx::from_units(baseline),
+            boxes: self,
+        }
+    }
+}
+
+/// A measured leaf of a tree: words, as a note or as a tally, the font size
+/// token that they are measured at, and the leaf that holds them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Slip {
+    words: Vec<u16>,
+    tally: bool,
+    size: FontSize,
+    leaf: Leaf,
+}
+
+impl Slip {
+    /// The slip of `words` with a leaf of its own.
+    fn new(words: Vec<u16>, tally: bool, size: FontSize) -> Slip {
+        let leaf = if tally {
+            Leaf::new(Tally(words.clone()))
+        } else {
+            Leaf::new(Note(words.clone()))
+        };
+        Slip {
+            words,
+            tally,
+            size,
+            leaf,
+        }
+    }
+
+    /// The natural size of the leaf in the box `laid`. It is an error when
+    /// the box has other lines or another baseline than the words give by
+    /// themselves at the largest width of its constraint with `tokens`.
+    fn natural(&self, laid: &TreeBox, tokens: &Tokens) -> Result<Size, String> {
+        let cell: Cell = if self.tally { tally_cell } else { note_cell };
+        let (em, room) = (tokens.font_size(self.size), laid.constraint.max.width());
+        let expected = Lines::of(&self.words, cell, em, room, None).measured();
+        if lines_of(laid) != Some((self.tally, &expected.boxes)) {
+            return Err(format!("the wrong lines {:?}", lines_of(laid)));
+        }
+        if laid.baseline != Some(expected.baseline.min(MAX_LAYOUT_INPUT)) {
+            return Err(format!("the wrong baseline {:?}", laid.baseline));
+        }
+        Ok(expected.size)
+    }
+}
+
+/// The lines that the layout keeps of the measured leaf in the box `laid`,
+/// after whether they are those of a tally; `None` for any other box.
+fn lines_of(laid: &TreeBox) -> Option<(bool, &Lines)> {
+    let measured = laid.measured.as_ref()?;
+    let note = measured.get::<Note>().map(|(_, lines)| (false, lines));
+    note.or_else(|| measured.get::<Tally>().map(|(_, lines)| (true, lines)))
+}
+
+/// A random slip of at most six words.
+fn random_slip(rng: &mut SplitMix64) -> Slip {
+    let count = rng.below(7);
+    let words = (0..count).map(|_| random_word(rng)).collect();
+    let size = [FontSize::Small, FontSize::Body, FontSize::Large][rng.below(3)];
+    Slip::new(words, rng.below(2) == 0, size)
+}
+
+/// A random word of a slip: empty, short, or of any length, which may be
+/// wider or higher than the largest layout input.
+fn random_word(rng: &mut SplitMix64) -> u16 {
+    let word = match rng.below(4) {
+        0 => 0,
+        1 | 2 => rng.below(12),
+        _ => rng.below(1 << 16),
+    };
+    word as u16
+}
+
+/// `slip` with one thing changed at random: a word, or one more at the end;
+/// the type of its content; its font size; or nothing but the allocation of
+/// its content.
+fn changed_slip(rng: &mut SplitMix64, slip: &Slip) -> Slip {
+    let mut words = slip.words.clone();
+    let (mut tally, mut size) = (slip.tally, slip.size);
+    match rng.below(4) {
+        0 => {
+            let at = rng.below(words.len() + 1);
+            let word = random_word(rng);
+            if at < words.len() {
+                words[at] = word;
+            } else {
+                words.push(word);
+            }
+        }
+        1 => tally = !tally,
+        2 => size = [FontSize::Small, FontSize::Body, FontSize::Large][rng.below(3)],
+        _ => {}
+    }
+    Slip::new(words, tally, size)
+}
+
+/// How often something happened to a measured leaf over the changes of a
+/// random suite.
+#[derive(Debug, Default)]
+struct Slips {
+    /// A measured leaf was in the tree after a change.
+    present: usize,
+    /// It has other boxes than its control had before the change.
+    changed: usize,
+    /// Its control held content of the other type before the change.
+    retyped: usize,
+    /// It has lines that were taken over from a layout before.
+    reused: usize,
+}
+
+impl Slips {
+    /// Counts the measured leaves of the layout `after` a change against the
+    /// layout `before` it.
+    fn count(&mut self, before: &Kept, after: &Kept) {
+        for laid in after.tree.boxes() {
+            let Some((tally, lines)) = lines_of(laid) else {
+                continue;
+            };
+            self.present += 1;
+            self.reused += usize::from(lines.taken.is_some_and(|taken| taken > 0));
+            if let Some((old_tally, old)) = before.laid(laid.widget).and_then(lines_of) {
+                self.changed += usize::from(old != lines);
+                self.retyped += usize::from(old_tally != tally);
+            }
+        }
+    }
+
+    /// Whether everything happened at least once.
+    fn all_seen(&self) -> bool {
+        self.present > 0 && self.changed > 0 && self.retyped > 0 && self.reused > 0
+    }
+}
+
 /// A control of the layout tests: a node of each kind. A scroll
 /// container's request is its presentation state, which `build` sets from
 /// the value that the view gives.
@@ -45,6 +334,7 @@ enum Part {
     FixedHeight(FixedHeight),
     Text(String, Font, FontSize, ColorToken),
     Fixed(Size),
+    Measured(Slip),
 }
 
 impl Control<Layouts> for Part {
@@ -60,6 +350,7 @@ impl Control<Layouts> for Part {
             Part::FixedHeight(_) => "fixed-height",
             Part::Text(..) => "text",
             Part::Fixed(_) => "fixed",
+            Part::Measured(_) => "measured",
         })
     }
 
@@ -90,6 +381,10 @@ impl Control<Layouts> for Part {
                 Node::Text(Text::new(text, *font, *size).color(*color))
             }
             Part::Fixed(size) => Node::Fixed(*size),
+            Part::Measured(slip) => Node::Measured {
+                leaf: &slip.leaf,
+                size: slip.size,
+            },
         }
     }
 
@@ -241,6 +536,26 @@ fn fixed(width: i32, height: i32) -> Spec {
         part: Part::Fixed(size_px(width, height)),
         children: Vec::new(),
     }
+}
+
+/// The measured leaf `slip`.
+fn measured(slip: Slip) -> Spec {
+    Spec {
+        part: Part::Measured(slip),
+        children: Vec::new(),
+    }
+}
+
+/// A measured leaf that holds a note of `words` at the body size: a letter
+/// is 8 pixels wide and a line 20 pixels high.
+fn note(words: &[u16]) -> Spec {
+    measured(Slip::new(words.to_vec(), false, FontSize::Body))
+}
+
+/// A measured leaf that holds a tally of `words` at the body size: a column
+/// is 16 pixels wide and 4 pixels high for each stroke.
+fn tally(words: &[u16]) -> Spec {
+    measured(Slip::new(words.to_vec(), true, FontSize::Body))
 }
 
 /// A tree and the constraint of its root.
@@ -935,8 +1250,20 @@ fn again(
     kept: &Kept,
     fonts: &mut FontSet,
 ) -> (Kept, Work) {
-    let (again, work) = relayout(tree, constraint, &TOKENS, fonts, 0, Some(kept)).unwrap();
-    let (whole, _) = relayout(tree, constraint, &TOKENS, fonts, 0, None).unwrap();
+    again_with(tree, constraint, &TOKENS, fonts, 0, kept)
+}
+
+/// [`again`] with `tokens` and the font set named by `fonts_id`.
+fn again_with(
+    tree: &Tree<Layouts>,
+    constraint: Constraint,
+    tokens: &Tokens,
+    fonts: &mut FontSet,
+    fonts_id: u64,
+    kept: &Kept,
+) -> (Kept, Work) {
+    let (again, work) = relayout(tree, constraint, tokens, fonts, fonts_id, Some(kept)).unwrap();
+    let (whole, _) = relayout(tree, constraint, tokens, fonts, fonts_id, None).unwrap();
     assert_eq!(again.tree.text(), whole.tree.text());
     assert_eq!(again.tree, whole.tree);
     (again, work)
@@ -1037,6 +1364,194 @@ fn another_constraint_table_of_tokens_or_font_set_lays_out_the_whole_tree() {
         lay(case.constraint, &TOKENS, 0, &mut fonts),
         Work::default()
     );
+}
+
+/// How many lines the measured leaf in the second box of `kept` took over
+/// from the layout before, and `None` when it was given none.
+fn taken(kept: &Kept) -> Option<usize> {
+    lines_of(&kept.tree.boxes()[1]).unwrap().1.taken
+}
+
+/// The work of laying out a container and its measured leaf.
+const CONTAINER_AND_LEAF: Work = Work { laid: 2, texts: 0 };
+
+/// A measured leaf whose content changed takes over the lines before the
+/// change, and comes out as one that was measured without them.
+#[test]
+fn a_changed_measured_leaf_takes_over_the_lines_before_the_change() {
+    let mut fonts = fonts();
+    let up_to = constraint(0, 0, 70, 100);
+    let mut tree = build(&column(Column::new(), vec![note(&[4, 4, 4, 4])]));
+    let (first, _) = relayout(&tree, up_to, &TOKENS, &mut fonts, 0, None).unwrap();
+    assert_eq!(rects(&first.tree)[1], px4(0, 0, 64, 40));
+    assert_eq!(taken(&first), None);
+    rebuild(&mut tree, &column(Column::new(), vec![note(&[4, 4, 4, 6])]));
+    let (second, work) = again(&tree, up_to, &first, &mut fonts);
+    assert_eq!(rects(&second.tree)[1], px4(0, 0, 64, 60));
+    assert_eq!(taken(&second), Some(1));
+    assert_eq!(work, CONTAINER_AND_LEAF);
+}
+
+/// Another constraint of the root lays the whole tree out again, and a
+/// measured leaf is given its boxes of the layout before all the same: at
+/// another width it takes no line over, and where only the height is
+/// another, it takes them all.
+#[test]
+fn a_measured_leaf_is_given_the_layout_before_under_another_constraint() {
+    let mut fonts = fonts();
+    let tree = build(&column(Column::new(), vec![note(&[4, 4, 4])]));
+    let wide = constraint(0, 0, 100, 100);
+    let (first, _) = relayout(&tree, wide, &TOKENS, &mut fonts, 0, None).unwrap();
+    assert_eq!(rects(&first.tree)[1], px4(0, 0, 96, 20));
+    let (narrow, work) = again(&tree, constraint(0, 0, 70, 100), &first, &mut fonts);
+    assert_eq!(rects(&narrow.tree)[1], px4(0, 0, 64, 40));
+    assert_eq!(taken(&narrow), Some(0));
+    assert_eq!(work, CONTAINER_AND_LEAF);
+    let (lower, work) = again(&tree, constraint(0, 0, 70, 90), &narrow, &mut fonts);
+    assert_eq!(rects(&lower.tree)[1], px4(0, 0, 64, 40));
+    assert_eq!(taken(&lower), Some(2));
+    assert_eq!(work, CONTAINER_AND_LEAF);
+}
+
+/// Another table of tokens lays the whole tree out again, and a measured
+/// leaf is given its boxes of the layout before all the same: it takes its
+/// line over while its font size is the same, and none at another one.
+#[test]
+fn a_measured_leaf_is_given_the_layout_before_with_other_tokens() {
+    let mut fonts = fonts();
+    let up_to = constraint(0, 0, 100, 100);
+    let tree = build(&column(Column::new(), vec![note(&[4, 4, 4])]));
+    let (first, _) = relayout(&tree, up_to, &TOKENS, &mut fonts, 0, None).unwrap();
+    let spacing = Tokens {
+        space_s: px(5),
+        ..TOKENS
+    };
+    let (spaced, work) = again_with(&tree, up_to, &spacing, &mut fonts, 0, &first);
+    assert_eq!(rects(&spaced.tree)[1], px4(0, 0, 96, 20));
+    assert_eq!(taken(&spaced), Some(1));
+    assert_eq!(work, CONTAINER_AND_LEAF);
+    let larger = Tokens {
+        font_body: px(20),
+        ..TOKENS
+    };
+    let (large, work) = again_with(&tree, up_to, &larger, &mut fonts, 0, &first);
+    assert_eq!(rects(&large.tree)[1], px4(0, 0, 80, 50));
+    assert_eq!(taken(&large), Some(0));
+    assert_eq!(work, CONTAINER_AND_LEAF);
+}
+
+/// With another font set a measured leaf is not given the layout before,
+/// whose boxes may hold what the other fonts gave.
+#[test]
+fn a_measured_leaf_is_not_given_a_layout_with_another_font_set() {
+    let up_to = constraint(0, 0, 100, 100);
+    let tree = build(&column(Column::new(), vec![note(&[4, 4, 4])]));
+    let (first, _) = relayout(&tree, up_to, &TOKENS, &mut fonts(), 0, None).unwrap();
+    let (second, work) = again_with(&tree, up_to, &TOKENS, &mut fonts(), 1, &first);
+    assert_eq!(second.tree, first.tree);
+    assert_eq!(taken(&second), None);
+    assert_eq!(work, CONTAINER_AND_LEAF);
+}
+
+/// Content of another type in the same control is not given the boxes of
+/// the content before it, though both types keep the same type of boxes;
+/// the next content of its own type is given them again.
+#[test]
+fn a_measured_leaf_is_not_given_the_boxes_of_another_type() {
+    let mut fonts = fonts();
+    let up_to = constraint(0, 0, 100, 100);
+    let mut tree = build(&column(Column::new(), vec![note(&[4, 4, 4])]));
+    let (first, _) = relayout(&tree, up_to, &TOKENS, &mut fonts, 0, None).unwrap();
+    rebuild(&mut tree, &column(Column::new(), vec![tally(&[4, 4, 4])]));
+    let (second, _) = again(&tree, up_to, &first, &mut fonts);
+    assert_eq!(second.tree.boxes()[1].widget, first.tree.boxes()[1].widget);
+    assert_eq!(rects(&second.tree)[1], px4(0, 0, 48, 16));
+    assert_eq!(taken(&second), None);
+    rebuild(&mut tree, &column(Column::new(), vec![tally(&[4, 4, 5])]));
+    let (third, _) = again(&tree, up_to, &second, &mut fonts);
+    assert_eq!(rects(&third.tree)[1], px4(0, 0, 48, 20));
+    assert_eq!(taken(&third), Some(0));
+}
+
+/// A note that counts how often it is measured. The count is no part of
+/// its value.
+#[derive(Debug)]
+struct Counted {
+    note: Note,
+    measures: Arc<AtomicUsize>,
+}
+
+impl PartialEq for Counted {
+    fn eq(&self, other: &Counted) -> bool {
+        self.note == other.note
+    }
+}
+
+impl Eq for Counted {}
+
+impl Measure for Counted {
+    type Boxes = Lines;
+
+    fn measure(&self, size: FontSize, cx: &mut MeasureContext<'_>) -> Measured<Lines> {
+        self.measures.fetch_add(1, Ordering::Relaxed);
+        self.note.measure(size, cx)
+    }
+}
+
+/// A leaf as [`note`] gives it, in an allocation of its own, that counts
+/// its measures in `measures`.
+fn counted(words: &[u16], measures: &Arc<AtomicUsize>) -> Spec {
+    let mut slip = Slip::new(words.to_vec(), false, FontSize::Body);
+    slip.leaf = Leaf::new(Counted {
+        note: Note(words.to_vec()),
+        measures: Arc::clone(measures),
+    });
+    measured(slip)
+}
+
+/// The work of a layout counts a measured leaf among the boxes laid out
+/// when its content is measured and only then, and never among the texts.
+/// Content of the same value is not measured again, whatever its
+/// allocation, and neither is a leaf next to a change.
+#[test]
+fn the_work_of_a_layout_counts_a_measured_leaf_only_when_it_is_measured() {
+    let mut fonts = fonts();
+    let measures = Arc::new(AtomicUsize::new(0));
+    let spec = |words: &[u16], width: i32| {
+        let leaves = vec![
+            counted(words, &measures),
+            counted(&[2], &measures),
+            fixed(width, 10),
+        ];
+        column(Column::new(), leaves)
+    };
+    // A layout, its work, and the measures that it made.
+    let mut lay = |tree: &Tree<Layouts>, constraint: Constraint, kept: Option<&Kept>| {
+        let (kept, work) = relayout(tree, constraint, &TOKENS, &mut fonts, 0, kept).unwrap();
+        (kept, work, measures.swap(0, Ordering::Relaxed))
+    };
+    let tight = constraint(200, 100, 200, 100);
+    let mut tree = build(&spec(&[4, 4], 10));
+    let (kept, work, measured) = lay(&tree, tight, None);
+    assert_eq!((work, measured), (Work { laid: 4, texts: 0 }, 2));
+    let (kept, work, measured) = lay(&tree, tight, Some(&kept));
+    assert_eq!((work, measured), (Work::default(), 0));
+    // A wider fixed-size leaf: the leaf and the column, whose notes are new
+    // allocations of the same values.
+    rebuild(&mut tree, &spec(&[4, 4], 20));
+    let (kept, work, measured) = lay(&tree, tight, Some(&kept));
+    assert_eq!((work, measured), (Work { laid: 2, texts: 0 }, 0));
+    // Another note of the same size: the note alone.
+    rebuild(&mut tree, &spec(&[5, 3], 20));
+    let (kept, work, measured) = lay(&tree, tight, Some(&kept));
+    assert_eq!((work, measured), (Work { laid: 1, texts: 0 }, 1));
+    // A wider note: the note and the column.
+    rebuild(&mut tree, &spec(&[5, 4], 20));
+    let (kept, work, measured) = lay(&tree, tight, Some(&kept));
+    assert_eq!((work, measured), (Work { laid: 2, texts: 0 }, 1));
+    // Another constraint: every box.
+    let (_, work, measured) = lay(&tree, constraint(180, 100, 180, 100), Some(&kept));
+    assert_eq!((work, measured), (Work { laid: 4, texts: 0 }, 2));
 }
 
 #[test]

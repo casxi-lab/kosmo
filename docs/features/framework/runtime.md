@@ -176,7 +176,10 @@ cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-backend-headle
   A handler reads its presentation state with `Context::state` and
   changes it through `Context::state_mut`; only taking it through
   `state_mut` counts as a change for the drawing pass of
-  [rounds](#rounds).
+  [rounds](#rounds). `Context::measured` gives a handler the content of the
+  control's [measured leaf](layout.md#measured-leaves) with the boxes of the
+  last layout, and `Context::defer` puts a key off to the next round, as
+  [keys that wait](#keys-that-wait) describes.
   None of them reaches the model, the execution port or the platform.
   `Control::layout` gives the control's layout node from its value and
   presentation state, and `Control::scrolled` tells a scroll container the
@@ -250,7 +253,9 @@ messages in this order:
 
 1. the receipts: an acceptance or a rejection becomes a message, and the
    answer to a cancellation goes only into the record;
-2. the messages that key events give through [dispatch](#dispatch);
+2. the messages that key events give through [dispatch](#dispatch), the keys
+   that the round before put off first, in their order, and then those of
+   `events`;
 3. the messages of focus changes, which the region's root receives;
 4. the job reports;
 5. the due timers.
@@ -258,33 +263,39 @@ messages in this order:
 Platform events are taken in their order, so a focus change applies to the
 key events after it. A focus change before the first view tree has been
 applied reaches no control, because there is no region's root yet; its
-record line ends with `no-region`. The update pass then calls `update` once
-for each message. The returned `Round` holds the effects of the event
-handlers and of `update` in the order they were produced; `take_effects`
-hands them to the driver.
+record line ends with `no-region`. The keys that the round before put off
+are taken before all platform events of the round, and once a control puts a
+key off, the later keys of the round wait with it while the other events are
+taken, as [keys that wait](#keys-that-wait) describes. The update pass then
+calls `update` once for each message. The returned `Round` holds the effects
+of the event handlers and of `update` in the order they were produced;
+`take_effects` hands them to the driver.
 
 `Round::finish(app)` runs the view pass: in a round that handled a message,
 and in every round until a view tree has been applied, it calls `view` once
-and applies its tree; a round in which only presentation state changed
-skips it. It returns an `Output` with
-the round's record, what the view pass did, as `ViewPass::Rebuilt`,
-`Skipped` or `Rejected`, and the `next_deadline`: the earlier of the
-earliest timer and, while `unfinished_jobs` is above 0, the round's time
-plus `JOB_POLL_INTERVAL`, 16 ms; `None` when there is neither. A driver that
-holds receipts of the round's effects runs the next round at once, without
-waiting for the deadline. Its `accessibility` and `frames` are the tree
-updates and the display lists with their damage regions of each surface,
-which the [shell](#the-shell) hands to the platform; `accessibility` holds
-what the accessibility pass of `Round::finish_with` built, and `frames`
-what its drawing pass drew. Each tree update brings the tree of the
-surface's latest update to the new one, so every update has to reach the
-platform, in order: a driver that hands the updates to the platform itself
-calls `Runtime::push_failed` for the surface of an update that the
-platform did not take, and for the surface of each update after it, so
-that the next update of each holds the whole tree. `Round::finish` runs
-neither the layout pass nor the drawing and accessibility passes: it gives
-no frame and no tree update, and the layouts and trees that the runtime
-keeps stay as they were, also when its view pass rebuilt the tree.
+and applies its tree; a round in which only presentation state changed skips
+it. It returns an `Output` with the round's record, what the view pass did,
+as `ViewPass::Rebuilt`, `Skipped` or `Rejected`, and the `next_deadline`:
+the round's own time while a key waits for the next round; otherwise the
+earlier of the earliest timer and, while `unfinished_jobs` is above 0, the
+round's time plus `JOB_POLL_INTERVAL`, 16 ms; `None` when there is neither.
+A driver has to honour the deadline, since nothing else tells it that a key
+waits: a driver that waits for the next platform event instead leaves the
+key undecided until that event arrives. A driver that holds receipts of the
+round's effects runs the next round at once, without waiting for the
+deadline. Its `accessibility` and `frames` are the tree updates and the
+display lists with their damage regions of each surface, which the
+[shell](#the-shell) hands to the platform; `accessibility` holds what the
+accessibility pass of `Round::finish_with` built, and `frames` what its
+drawing pass drew. Each tree update brings the tree of the surface's latest
+update to the new one, so every update has to reach the platform, in order:
+a driver that hands the updates to the platform itself calls
+`Runtime::push_failed` for the surface of an update that the platform did
+not take, and for the surface of each update after it, so that the next
+update of each holds the whole tree. `Round::finish` runs neither the layout
+pass nor the drawing and accessibility passes: it gives no frame and no tree
+update, and the layouts and trees that the runtime keeps stay as they were,
+also when its view pass rebuilt the tree.
 
 `Round::finish_with(app, input)` runs the view pass of `Round::finish` and
 then the layout, drawing and accessibility passes, before the deadline.
@@ -306,9 +317,11 @@ next layout pass lays out only dirty subtrees against it:
 - a control is dirty when it is new, when the layout node that
   `Control::layout` gives from its value and presentation state differs
   from the round before other than in a scroll request, or when its
-  children differ;
+  children differ; the node of a [measured leaf](layout.md#measured-leaves)
+  differs when the value of its content or its font size token does;
 - a subtree without a dirty control whose root gets the constraint of the
-  round before keeps its layout whole;
+  round before keeps its layout whole, the boxes of its measured leaves
+  included;
 - a box whose control is not dirty keeps its size and its children's
   positions while its children come out with the sizes and baselines of the
   round before, and is laid out again otherwise, so the work goes up from a
@@ -372,7 +385,8 @@ no pending region, a round with only a key whose command neither a
 control of the focus chain nor the application handles rebuilds no view,
 leaves the layout tree as it was and gives no frame. The controls draw
 through `paint`, with the text of each text leaf that the layout pass laid
-out with the round's font set.
+out with the round's font set and the boxes that it keeps of each measured
+leaf, so drawing measures nothing again.
 A drawing pass that fails gives the surface no frame, never a panic: the
 record names the error and `Output::paint_errors` holds the surface with
 its `PaintError`, and the surface's next frame is whole. A surface whose
@@ -381,32 +395,33 @@ fails with `LayoutError::InputOutOfRange`.
 
 The groups of the drawing pass count toward the limit of the display list,
 `MAX_COMMANDS` of `kosmo-render`, 16,384 commands. In a layout tree of the
-layout pass only text and fixed-size leaves draw, so a frame in which `n`
-leaves draw `c` commands in all and `m` boxes have a child visible in the
-damage holds `c + 2n + 2m` commands. A control tree within `MAX_WIDGETS`
-and `MAX_DEPTH` can exceed the limit: below a row, 56 chains of 63 levels,
-each a leaf below 62 columns, are 3,529 controls and 64 levels with
-`n = 56` and `m = 3,473`, so leaves that draw 166 rectangles each give
-16,354 commands and leaves that draw 167 each give 16,410. Beyond the
-limit the round gives the surface no frame and records
+layout pass only text, measured and fixed-size leaves, bands and frames
+draw, so a frame in which `n` of them draw `c` commands in all and `m` boxes
+have a child visible in the damage holds `c + 2n + 2m` commands. A control
+tree within `MAX_WIDGETS` and `MAX_DEPTH` can exceed the limit: below a row,
+56 chains of 63 levels, each a leaf below 62 columns, are 3,529 controls and
+64 levels with `n = 56` and `m = 3,473`, so leaves that draw 166 rectangles
+each give 16,354 commands and leaves that draw 167 each give 16,410. Beyond
+the limit the round gives the surface no frame and records
 `too-many-commands`; no group is left out to stay within it.
 
 Last, in a round in which at least one surface has a layout, the
-accessibility pass calls `Control::accessibility` once for each control
-and builds the tree of each surface that has a layout, in the order of the
+accessibility pass calls `Control::accessibility` once for each control and
+builds the tree of each surface that has a layout, in the order of the
 surfaces: a node for each control, whose identifier is its `WidgetId` as
-`to_bits` writes it, with the control tree's root as the root, the
-children of each control in their order, bounding boxes and scroll values
-from the surface's layout, and the control that the view marks as focused,
-or the root, as the focus. It compares the nodes and the focus with the
-surface's tree as of its latest update, and `Output::accessibility` holds
-an update for each surface where they differ: every node and the tree
-information for the first update of a surface, the first after
-`Runtime::push_failed` and one whose root changed, and otherwise the nodes
-that differ, with the focus. Nodes are compared, not controls, so a change
-through interior mutability is pushed too, although it gives no frame. A
-surface without a layout gets no update and keeps its tree.
-[Accessibility](accessibility.md) states these rules in full.
+`to_bits` writes it, and one more for the text run of a text input that
+gives one, with the control tree's root as the root, the children of each
+control in their order, bounding boxes and scroll values from the surface's
+layout, and the control that the view marks as focused, or the root, as the
+focus. It compares the nodes and the focus with the surface's tree as of its
+latest update, and `Output::accessibility` holds an update for each surface
+where they differ: every node and the tree information for the first update
+of a surface, the first after `Runtime::push_failed` and one whose root
+changed, and otherwise the nodes that differ, with the focus. Nodes are
+compared, not controls, so a change through interior mutability is pushed
+too, although it gives no frame. A surface without a layout gets no update
+and keeps its tree. [Accessibility](accessibility.md) states these rules in
+full.
 
 ## Effects and the execution port
 
@@ -494,9 +509,11 @@ synthesize `(Epoch, FocusGen, RegionGen)` from window and region focus:
   held keys. Every buffered key event taken at the start of a round carries the
   `RegionGen` current at round entry, so advancing region focus during a round
   drops all remaining buffered key events for that surface in the same round as
-  `region-generation`.
+  `region-generation`. A key that [waits](#keys-that-wait) keeps the
+  `RegionGen` of the round that first took it.
 
-A key event is checked once, in one place, before dispatch, and is dropped with
+A key event is checked in one place before dispatch, one that
+[waits](#keys-that-wait) again each time its turn comes, and is dropped with
 its reason when:
 
 | Reason in the record | When |
@@ -589,7 +606,100 @@ control is always in the region, so the chain ends at the region's root and
 never reaches a control above it; without a focused control, it has only
 the application. Controls never receive raw key events. Every key event has
 exactly one outcome in the record: dropped with its reason, handled with its
-handler, or unhandled.
+handler, or unhandled. A key that waits gets its outcome in the round that
+decides it.
+
+### Keys that wait
+
+A handler that moves a caret up or down needs to know where the lines of its
+content are. `Context::measured::<T>()` gives it the content of the control's
+[measured leaf](layout.md#measured-leaves) and its boxes, as the last layout
+of the surface keeps them. It returns `None` when these boxes may be out of
+date or do not exist:
+
+- an earlier key of the round has already produced a message, which `update`
+  handles only after all keys;
+- the view is marked to be rebuilt, because the driver changed the model
+  between two rounds and called `Runtime::mark_view_dirty`, as after a paste,
+  or `Runtime::dispatch_command`, which marks it too;
+- the last round that changed the model or rebuilt the view ran no layout
+  pass, as a round of `Round::finish` does not;
+- the control has no box in the last layout of the surface, or the surface has
+  no layout;
+- the control's leaf holds no content of the type `T`, or its node is not a
+  measured leaf.
+
+Messages of receipts, reports, timers and focus changes do not count, those of
+a focus change that an earlier key of the round made included: `update` runs
+after the last key of the round, and it handles all of them but the receipts
+after the messages of the keys. Other changes that `measured` does not notice
+are:
+
+- An earlier key of the round changed only a presentation state. A control
+  whose content depends on that state compares it with the content that
+  `measured` returns.
+- The callback of `Shell::step_frame_round` changed the application on a frame
+  tick, before the keys of the round. The control still holds the content of
+  the last view, so it cannot see that. Where a tick or a receipt can change
+  the content, the message of the key says for which content it was made, and
+  `update` compares that with the model.
+- A new size of the surface arrived with the key. The boxes are those of the
+  size before, in which the key was pressed; the layout pass at the end of the
+  round applies the new one.
+
+A handler that cannot go on without the boxes calls `Context::defer`, which
+puts the key off to the next round. This is the handler of the control of the
+example in [measured leaves](layout.md#measured-leaves), whose presentation
+state is the index of a stroke:
+
+```rust
+fn handle(&self, _: Phase, command: &Command, cx: &mut Context<'_, A, usize>) -> Handling {
+    if command.id != FOCUS_DOWN {
+        return Handling::Unhandled;
+    }
+    let Some((_, strokes)) = cx.measured::<Tally>() else {
+        cx.defer();
+        return Handling::Unhandled;
+    };
+    // The stroke below the current one, in the next row.
+    let below = strokes
+        .get(*cx.state())
+        .and_then(|at| strokes.iter().position(|to| to.x == at.x && to.y > at.y));
+    let Some(below) = below else {
+        return Handling::Unhandled;
+    };
+    *cx.state_mut() = below;
+    Handling::Handled
+}
+```
+
+- The key and the later keys of the round wait, those of other surfaces
+  included. Focus changes and surface events do not wait. In the next round the
+  waiting keys come first, in their order, before the platform events of that
+  round.
+- What the handler returns does not matter then. The messages, effects and
+  timer requests that the key has given so far are discarded, since the key is
+  dispatched anew. A change of a presentation state and a request for a frame
+  are not taken back, so a handler calls `defer` before it changes anything.
+- A key that has waited and now comes first is not put off again: when a
+  control calls `defer` for it, dispatch goes on as if that control had not
+  handled it, to its ancestors, the default navigation and `App::command`, and
+  what its handler has output stays. The keys after it may wait again. So each
+  round decides at least one of the waiting keys, and a control that never
+  gets a layout holds a key back for one round only.
+- The exception is a round that starts with the view marked to be rebuilt.
+  Its boxes are out of date until its end rebuilds the view and lays out, so
+  the first key may wait for the next round as well. It waits longer only when
+  the driver marks the view again.
+- A waiting key keeps its focus stamp and the `RegionGen` of the round that
+  first took it. It is checked anew each time its turn comes, so it is dropped
+  and counted like any other key when its surface has lost the focus or has
+  closed, or its region has advanced, meanwhile.
+- Each round in which the key waits records a line `deferred key …`, and the
+  round that decides it the usual `key …` line with its outcome.
+- While a key waits, `Output::next_deadline` is the round's own time, so the
+  wait of the shell does not block and the next round runs at once.
+- Outside `Control::handle`, `defer` does nothing.
 
 ## Commands and key bindings
 
@@ -752,26 +862,26 @@ in code.
 ## The drawing entry
 
 `Control::draw` takes the control and a `DrawContext`, which gives the
-control's identity and its presentation state, to read, the size of its
-box, with `DrawContext::text` the text of a text leaf as the layout pass
-laid it out, a `LaidText` whose paragraph is in the coordinates of the
-box, and with `DrawContext::color` the colour of a `ColorToken` in the
-table of design tokens of the drawing pass, and appends commands of
-`kosmo-render`'s display lists with `DrawContext::draw`. The commands are
-relative to the control's box, whose top-left corner is (0, 0), and are
-clipped to the box. A control ends every group that it starts with
-`PushClip` and ends no other; a command that the display list refuses, a
-group left open, or a command whose colour or glyph size is not the value
+control's identity and its presentation state, to read, the size of its box,
+with `DrawContext::text` the text of a text leaf as the layout pass laid it
+out, a `LaidText` whose paragraph is in the coordinates of the box, with
+`DrawContext::measured` the boxes that the layout pass keeps of a [measured
+leaf](layout.md#measured-leaves), and with `DrawContext::color` the colour
+of a `ColorToken` in the table of design tokens of the drawing pass, and
+appends commands of `kosmo-render`'s display lists with `DrawContext::draw`.
+The commands are relative to the control's box, whose top-left corner is
+(0, 0), and are clipped to the box. A control ends every group that it starts
+with `PushClip` and ends no other; a command that the display list refuses,
+a group left open, or a command whose colour or glyph size is not the value
 of a token makes the drawing pass return an error, and the control's later
-commands are dropped. Through its
-parameters the drawing entry reaches neither a mutable model, nor the
-execution port, nor a port of the platform interface. Three examples of the
-documentation of `Control` check this: each tries one of the three in the
-drawing entry and fails to compile, and the same code without that line
-compiles. The third uses a stand-in trait for one of the ports of the
-platform interface rather than a trait of `kosmo-platform`. The toolchain
-does not check the error code of an example that fails to compile, so the
-examples state none.
+commands are dropped. Through its parameters the drawing entry reaches
+neither a mutable model, nor the execution port, nor a port of the platform
+interface. Three examples of the documentation of `Control` check this: each
+tries one of the three in the drawing entry and fails to compile, and the
+same code without that line compiles. The third uses a stand-in trait for
+one of the ports of the platform interface rather than a trait of
+`kosmo-platform`. The toolchain does not check the error code of an example
+that fails to compile, so the examples state none.
 
 ## The drawing pass
 
@@ -869,17 +979,17 @@ fonts again. Then each round:
    that the next round draws them again.
 
 `run_round` returns a `RoundEnd` with how the wait ended, `WaitEnd::Events`,
-`Deadline` or `Idle`, the round's `Output`, whose `frames` are those
-that the round drew, presented or waiting, and `lost_surfaces`, the list of
-`(SurfaceId, Epoch)` pairs invalidated by `PlatformEvent::SurfaceLost` during
-the round so drivers can destroy, recreate, and redraw lost surfaces.
-`Shell::next_deadline` is the
-deadline for the next wait: the round's time while receipts wait,
-`Shell::has_receipts`, so that the wait does not block, and otherwise the
-round's `next_deadline`; before the first round it is 0, so the first round
-runs at once and builds the view. `Shell::runtime`, `app`, `port` and
-`port_mut` give a driver the control tree with the layout of each surface,
-the model and the execution port.
+`Deadline` or `Idle`, the round's `Output`, whose `frames` are those that
+the round drew, presented or waiting, and `lost_surfaces`, the list of
+`(SurfaceId, Epoch)` pairs invalidated by `PlatformEvent::SurfaceLost`
+during the round so drivers can destroy, recreate, and redraw lost surfaces.
+`Shell::next_deadline` is the deadline for the next wait: the round's time
+while receipts wait, `Shell::has_receipts`, so that the wait does not block,
+and otherwise the round's `next_deadline`, which is the round's time as well
+while a key [waits](#keys-that-wait); before the first round it is 0, so the
+first round runs at once and builds the view. `Shell::runtime`, `app`,
+`port` and `port_mut` give a driver the control tree with the layout of each
+surface, the model and the execution port.
 
 `Shell::present(platform, surface, list, damage)` presents a frame: it draws
 `list` inside `damage` with `kosmo-render`'s `VelloRasterizer` into the
@@ -914,10 +1024,12 @@ in the same places.
 
 With the feature `call-probes`, which is off by default and only the
 command line turns on, as `--features kosmo-ui/call-probes`, `kosmo-ui`
-records its probes through `kosmo-testkit` (`run_round`, `finish_with`,
-`deliver`, `grid`, `undo`, `redo`, `frame_clock`, `request_frame`,
-`surface_open`, `focus_check`, `focus_nav`, and `menu_execute`), which tests of
-call relations check (see [call probes](../../../CONTRIBUTING.md#call-probes)).
+records its probes through `kosmo-testkit` (`run_round`, `deliver`,
+`finish_with`, `grid`, `measured_leaf`, `frame_clock`, `request_frame`,
+`timer_fire`, `appearance_switch`, `undo`, `redo`, `surface_open`,
+`focus_check`, `focus_nav`, `menu_execute`, `palette_execute`, `l10n_format`
+and `clipboard_negotiate`), which tests of call relations check (see [call
+probes](../../../CONTRIBUTING.md#call-probes)).
 The feature turns on an optional dependency on `kosmo-testkit` and nothing
 else, so ordinary builds and tests of `kosmo-ui` compile no probe code and do
 not depend on `kosmo-testkit`.
@@ -945,14 +1057,15 @@ rounds give the same record byte for byte. Values of the application's
 types, such as requests and reports, appear in their debug form, with line
 feeds and carriage returns written as `\n` and `\r`. A round's lines come in
 groups, in this order, and within a group in the order of the input or of
-production: the round line; the receipts; the platform events, key and
-focus lines as they were delivered; the job reports; the due timers,
-`timer due` or `timer dropped missing`, by deadline and then by
-registration; the effects; the timer requests, `timer set` or
-`timer refused full`; then the view line, the layout lines, one for each
-surface that the layout pass lays out, in the order of the surfaces, the
-paint lines, one for each surface whose drawing pass failed, in the order
-of the surfaces, and the deadline line. The lines are of these kinds:
+production: the round line; the receipts; the keys that the round before put
+off, in their order; the platform events, key and focus lines as they were
+delivered; the job reports; the due timers, `timer due` or
+`timer dropped missing`, by deadline and then by registration; the effects;
+the timer requests, `timer set` or `timer refused full`; then the view line,
+the layout lines, one for each surface that the layout pass lays out, in the
+order of the surfaces, the paint lines, one for each surface whose drawing
+pass failed, in the order of the surfaces, and the deadline line. The lines
+are of these kinds:
 
 | Line | Meaning |
 | --- | --- |
@@ -961,6 +1074,7 @@ of the surfaces, and the deadline line. The lines are of these kinds:
 | `receipt rejected <rejection>` | A rejection |
 | `cancel answered <answer>` | The answer to a cancellation |
 | `key surface <s> epoch <e> generation <g> <meaning> <action> mods <bits> time <t> <outcome>` | A key event and its outcome |
+| `deferred key surface <s> epoch <e> generation <g> <meaning> <action> mods <bits> time <t>` | A key event that waits for the next round, without an outcome: one that a control put off, or a later key of the round. It has a line in each round in which it waits, and a `key` line in the round that decides it |
 | `focus-in surface <s> epoch <e> generation <g>` | A focus in, followed by `no-region` when no region's root received it |
 | `focus-out surface <s> epoch <e> generation <g>` | A focus out, followed by `no-region` when no region's root received it; `focus-out ignored` for one with another stamp |
 | `region-focus surface <s> region-gen <r>` | A region focus advance, or `region-focus saturated surface <s>` when saturated at `u64::MAX` |
@@ -1120,6 +1234,14 @@ time; review checks these, as the
   for the next focus change.
 - Only key events are dispatched; there are no pointer events and no
   long-press bindings.
+- A key that a control puts off holds back the later keys of every surface
+  until the next round. Changes that handlers made to presentation states
+  before the call of `Context::defer` stay, and so does a frame that they
+  requested with `Context::request_frame`.
+- `Context::measured` does not notice that an earlier key of the round changed
+  only a presentation state, that a frame tick changed the application before
+  the keys of the round, or that a new size of the surface arrived with the
+  key.
 - The event handling record has no format version, and the debug form of
   an application's values is part of it.
 - The timer table holds 64 timers and refuses more.
@@ -1268,7 +1390,8 @@ wall clock.
     full table refuses the next timer distinctly and keeps the others; a
     timer of a removed control is dropped and counted; the next deadline is
     the earlier of the earliest timer and, while jobs are unfinished, the
-    round's time plus 16 ms, and none when there is neither. Tests:
+    round's time plus 16 ms, and none when there is neither; while a key
+    waits it is the round's time, as requirement 35 states. Tests:
     `timer::tests::due_timers_come_by_deadline_then_by_registration_order`,
     `timer::tests::a_full_table_refuses_a_timer_and_keeps_the_others`,
     `round::tests::a_full_timer_table_refuses_the_next_timer_distinctly`,
@@ -1614,3 +1737,48 @@ wall clock.
     edit sequences and property checks. Tests:
     `framework/ui/tests/text_model.rs`, `framework/ui/tests/palette_model.rs`,
     and `framework/ui/tests/frame_clock.rs`.
+34. A key handler sees the content and the boxes of its measured leaf from
+    the last layout, and none while they may be out of date: after the
+    message of an earlier key, in a round that starts with the view marked to
+    be rebuilt, after a round without a layout pass, and without a layout.
+    Receipts, reports, timers, focus changes and keys without a message do
+    not count. Tests: `round::tests::defer::`
+    `a_key_sees_the_boxes_of_the_last_layout_and_its_record_has_no_line_of_a_wait`,
+    `only_the_message_of_an_earlier_key_puts_the_boxes_out_of_date`,
+    `a_receipt_does_not_put_the_boxes_out_of_date`,
+    `the_messages_of_focus_changes_and_timers_leave_the_boxes_as_they_are`,
+    `after_a_round_without_a_layout_pass_a_key_waits_for_the_next_one`,
+    `a_new_key_after_a_change_of_the_driver_waits_for_the_new_view`.
+35. A key that a control puts off waits with the keys behind it, those of
+    other surfaces included, and comes first in the next round, which is due
+    at once. What it had output is discarded, a changed presentation state
+    and a requested frame are not. A key that has waited and comes first is
+    decided, as not handled by the control that would put it off again,
+    except in rounds that start with the view marked. Random keys given in
+    batches, whose parts also come while keys wait, end in the same model
+    and outcomes as keys given one in each round. Tests:
+    `round::tests::defer::`
+    `a_key_behind_a_change_waits_one_round_and_sees_the_new_content`,
+    `keys_that_wait_come_before_new_ones_and_keep_their_order`,
+    `a_new_key_behind_a_key_that_has_waited_waits_for_its_own_boxes`,
+    `without_a_layout_a_key_waits_once_and_then_goes_on_as_not_handled`,
+    `without_a_layout_each_round_decides_the_first_key_that_waits`,
+    `a_focus_command_that_may_not_wait_again_reaches_the_default_navigation`,
+    `a_key_that_waits_sees_what_the_driver_changed_between_the_rounds`,
+    `a_key_waits_in_every_round_that_starts_with_the_view_marked`,
+    `while_a_key_waits_the_next_deadline_is_the_time_of_the_round`,
+    `what_a_handler_outputs_before_it_puts_the_key_off_is_discarded`,
+    `a_changed_state_and_a_requested_frame_stay_when_the_key_is_put_off`,
+    `a_control_above_the_focused_one_puts_a_key_off`,
+    `putting_off_a_focus_change_or_a_timer_does_nothing`,
+    `a_key_of_another_surface_waits_behind_and_sees_the_boxes_of_its_own`,
+    `the_repeat_and_the_release_of_a_key_that_waits_stay_behind_its_press`,
+    `a_batch_of_random_keys_ends_like_one_key_in_each_round`;
+    `shell::tests::a_key_that_waits_for_the_next_round_does_not_block_its_wait`.
+36. A waiting key keeps its focus stamp and the region generation of the
+    round that took it, and is dropped and counted when the focus left, the
+    region advanced or the surface closed or was lost meanwhile. Tests:
+    `round::tests::defer::`
+    `a_key_that_waits_is_dropped_when_the_focus_left_meanwhile`,
+    `a_key_that_waits_is_dropped_when_the_region_advanced_meanwhile`,
+    `a_key_that_waits_is_dropped_when_its_surface_closed_or_was_lost_meanwhile`.

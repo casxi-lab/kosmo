@@ -7,7 +7,8 @@ use kosmo_types::{Fx, MonoTime, Point, Rect, Size};
 
 use crate::access::TextRunA11y;
 use crate::command::{Binding, Command};
-use crate::layout::{LaidText, Node};
+use crate::layout::{LaidText, Node, TreeBox};
+use crate::measure::Measure;
 use crate::nav::{PageId, ScopeId};
 use crate::paint::PaintError;
 use crate::port::{Effect, JobPort};
@@ -365,7 +366,8 @@ pub trait Control<A: App>: Clone {
 
     /// The control's layout node, from its value and its presentation
     /// state `state`: a row, a column or a scroll container, which lays
-    /// out the control's children, or a leaf. [`layout`](crate::layout())
+    /// out the control's children, or a leaf, such as a text or content
+    /// that measures itself. [`layout`](crate::layout())
     /// calls it once for each control it lays out. By default the control
     /// is [`Node::Empty`], a leaf of size zero without a baseline, which
     /// draws nothing.
@@ -450,8 +452,8 @@ pub trait Control<A: App>: Clone {
     /// The drawing entry. The drawing pass calls it in preorder; its
     /// context holds only the control's identity and presentation state,
     /// the size of its box, the text that the layout pass laid out for a
-    /// text leaf, the colours of the design tokens and the display list
-    /// that it draws into.
+    /// text leaf or the boxes that it keeps of a measured leaf, the colours
+    /// of the design tokens and the display list that it draws into.
     fn draw(&self, cx: &mut DrawContext<'_, Self::State>);
 }
 
@@ -556,6 +558,11 @@ pub struct Context<'a, A: App, S> {
     /// Whether the handler requested closing the active modal focus trap via
     /// [`Context::dismiss_modal_dialog`].
     pub(crate) pending_modal_dismiss: bool,
+    /// The control's box in the last layout of the surface of this
+    /// invocation, unless that layout may be out of date.
+    pub(crate) laid: Option<&'a TreeBox>,
+    /// Whether the handler put its key off through [`Context::defer`].
+    pub(crate) deferred: bool,
 }
 
 impl<A: App, S> Context<'_, A, S> {
@@ -572,6 +579,62 @@ impl<A: App, S> Context<'_, A, S> {
     /// The control's presentation state. Reading it is no change of it.
     pub fn state(&self) -> &S {
         self.state
+    }
+
+    /// The content of the control's measured leaf and its boxes, as the last
+    /// layout of the surface of this invocation keeps them, for a handler
+    /// that needs to know where something is, such as one that moves a caret
+    /// up or down.
+    ///
+    /// It is `None` while the boxes may be out of date: when an earlier key
+    /// of this round has already produced a message, which `update` handles
+    /// only after the keys, or when the view is to be rebuilt because of
+    /// something that happened between the rounds. It is also `None` when
+    /// the control has no layout yet, and when its leaf holds no `T`. A
+    /// handler that cannot go on without the boxes puts the key off with
+    /// [`Context::defer`].
+    ///
+    /// Some changes are not noticed here. After an earlier key that changed
+    /// only a presentation state, a control whose content depends on that
+    /// state compares it with the content that this gives. A frame tick
+    /// changes the application before the keys of its round, and may come in
+    /// every round while something moves; the control still holds the
+    /// content of the last view, so it cannot see that. Where a tick or a
+    /// receipt can change the content, the message of the key says for which
+    /// content it was made, and `update` compares that with the model. The
+    /// messages of a focus change need no such care, also when an earlier
+    /// key of the round moved the focus: `update` handles them after the
+    /// messages of the keys. A new size of the surface that arrives with the
+    /// key is not noticed either: the boxes are those of the size before, in
+    /// which the key was pressed.
+    pub fn measured<T: Measure>(&self) -> Option<(&T, &T::Boxes)> {
+        self.laid?.measured.as_ref()?.get()
+    }
+
+    /// Puts the key of this invocation off: it and the later keys of the
+    /// round, those of other surfaces included, wait for the next round,
+    /// where they come first, in their order. The return value of the
+    /// handler does not matter then, and the messages, effects and timers
+    /// that this key has output so far are discarded, since the key is
+    /// dispatched anew. A change of a presentation state and a request for a
+    /// frame are not taken back, so a handler calls this before it changes
+    /// or outputs anything.
+    ///
+    /// A key that has waited and now comes first is not put off again: it
+    /// goes on as one that the control did not handle, to the control's
+    /// ancestors, the default navigation and [`App::command`], and what the
+    /// handler has output stays, as for a control that returns
+    /// [`Handling::Unhandled`]. The one exception is a round that starts with
+    /// the view marked to be rebuilt, as
+    /// [`Runtime::mark_view_dirty`](crate::Runtime::mark_view_dirty) does
+    /// after a paste: its boxes are out of date until it ends, so the key may
+    /// wait for the next one.
+    ///
+    /// A key that waits keeps its stamp and its region, and is dropped like
+    /// any other key when its surface has lost focus or its region has
+    /// changed meanwhile. Outside [`Control::handle`] this does nothing.
+    pub fn defer(&mut self) {
+        self.deferred = true;
     }
 
     /// The control's presentation state, to change it.
@@ -688,31 +751,32 @@ impl<A: App, S> Context<'_, A, S> {
 
 /// What the drawing entry of a control reaches: the control's identity and
 /// its presentation state, which it can only read, the size of its box, the
-/// text that the layout laid out for it, the colours of the design tokens,
-/// and the display list of the drawing pass, to which it appends commands.
+/// text or the boxes that the layout laid out for it, the colours of the
+/// design tokens, and the display list of the drawing pass, to which it
+/// appends commands.
 pub struct DrawContext<'a, S> {
     id: WidgetId,
     state: &'a S,
     size: Size,
-    text: Option<&'a LaidText>,
+    laid: Option<&'a TreeBox>,
     canvas: Canvas<'a>,
 }
 
 impl<'a, S> DrawContext<'a, S> {
     /// The context for drawing the control `id` with `state` into `canvas`,
-    /// with a box of `size` and the laid-out `text` of a text leaf.
+    /// with a box of `size`, which is `laid` in the round's layout tree.
     pub(crate) fn new(
         id: WidgetId,
         state: &'a S,
         size: Size,
-        text: Option<&'a LaidText>,
+        laid: Option<&'a TreeBox>,
         canvas: Canvas<'a>,
     ) -> DrawContext<'a, S> {
         DrawContext {
             id,
             state,
             size,
-            text,
+            laid,
             canvas,
         }
     }
@@ -738,7 +802,17 @@ impl<'a, S> DrawContext<'a, S> {
     /// every control that [`paint`](crate::paint()) draws from a layout result,
     /// which holds no text.
     pub fn text(&self) -> Option<&'a LaidText> {
-        self.text
+        self.laid?.text.as_ref()
+    }
+
+    /// The boxes of the control's measured leaf as the layout pass of a
+    /// round keeps them, so that drawing computes nothing again. It is
+    /// `None` for any other control, for a leaf whose content is not a `T`,
+    /// and for every control that [`paint`](crate::paint()) draws from a
+    /// layout result, which holds no boxes of leaves.
+    pub fn measured<T: Measure>(&self) -> Option<&'a T::Boxes> {
+        let (_, boxes) = self.laid?.measured.as_ref()?.get::<T>()?;
+        Some(boxes)
     }
 
     /// The colour of the colour token `token` in the table of design
