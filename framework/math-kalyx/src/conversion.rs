@@ -1,4 +1,4 @@
-//! Conversion of a complete line into the linear text that kalyx 0.1.0
+//! Conversion of a complete line into the linear text that kalyx 0.2.0
 //! reads, and the pieces of that text.
 
 use std::fmt;
@@ -43,17 +43,23 @@ impl fmt::Display for NotConverted {
 
 impl std::error::Error for NotConverted {}
 
-/// The linear text of a complete line: the text that kalyx 0.1.0 reads for
+/// The linear text of a complete line: the text that kalyx 0.2.0 reads for
 /// it, or the holes or the invalid part of a line that is not complete.
 ///
 /// The text is the line's characters as they were typed, spaces included,
 /// with two changes to numbers: a number that starts with a point gets a
 /// `0` before it, so `.5` is written `0.5`, and a number that ends with a
 /// point loses it, so `1.` is written `1`. Calls and the reserved names
-/// `pi`, `i` and `undefined` are written as they are; kalyx 0.1.0 reports
-/// them as unsupported. A complete line has no juxtaposition, no unary
-/// plus and only ASCII characters, so the text uses only the grammar of
-/// kalyx 0.1.0.
+/// `pi`, `i` and `undefined` are written as they are.
+///
+/// kalyx 0.2.0 reads `pi` and `i` as constants and a call of one of its
+/// functions that take one argument, such as `sin(x)`, as that function. It
+/// reads `undefined` too, and gives an error when it evaluates it. Any other
+/// call is a syntax error: that of a name that kalyx does not know, a
+/// reserved name included, and that of a name that takes more arguments,
+/// since a line cannot hold a comma. A complete line has no juxtaposition,
+/// no unary plus and only ASCII characters, so apart from such calls the
+/// text uses only the grammar of kalyx 0.2.0.
 ///
 /// With the feature `call-probes`, which only the command line turns on,
 /// each call records the call probe `kosmo-math-kalyx::convert` of

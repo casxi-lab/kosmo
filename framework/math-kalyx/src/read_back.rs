@@ -29,16 +29,17 @@ impl fmt::Display for NotReusable {
 
 impl std::error::Error for NotReusable {}
 
-/// Reads the display text of a value of kalyx 0.1.0 back into a separate
+/// Reads the display text of a value of kalyx 0.2.0 back into a separate
 /// line, as a snapshot from which a copy can be inserted into the line
 /// being edited.
 ///
 /// The text is typed into a new editing buffer as one insertion, under the
 /// limits of the editing structure, and the line must be complete. kalyx
-/// 0.1.0 writes every value as text of its own grammar, which kosmo reads
-/// as a complete line, so only a text that the editing structure rejects,
-/// such as one longer than one insertion may be, is not reusable; the
-/// reason says why.
+/// 0.2.0 writes every value as text of its own grammar, with a comma only
+/// when the input had one. A line cannot hold a comma, so kosmo reads the
+/// value of every line that it converts as a complete line, and only a text
+/// that the editing structure rejects, such as one longer than one insertion
+/// may be, is not reusable; the reason says why.
 ///
 /// With the feature `call-probes`, which only the command line turns on,
 /// each call records the call probe `kosmo-math-kalyx::read_back` of

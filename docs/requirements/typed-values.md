@@ -151,13 +151,12 @@ requirements rest on.
 4. **Errors with their places.** An error that a job reports, placed in the
    input that was submitted.
    - Representation: an error is its kind and its place in the snapshot that
-     was submitted. The kind is one of the ten kinds of the locked kalyx
-     version or a later kind kept by its name; a resource limit also carries
-     the name of the limit, its scope, the allowed value and the amount. The
-     place is the whole line, a fragment, which is a block and a half-open
-     item range, or one position between items. kalyx gives a half-open range
-     of bytes of the linear text, which kosmo maps back to the editing
-     structure, as
+     was submitted. The kind is one of those that kosmo names, or any other
+     kind, kept by its name; a resource limit also carries the name of the
+     limit, its scope, the allowed value and the amount. The place is the
+     whole line, a fragment, which is a block and a half-open item range, or
+     one position between items. kalyx gives a half-open range of bytes of
+     the linear text, which kosmo maps back to the editing structure, as
      [error ranges](../features/math/formula-conversion.md#error-ranges)
      describes. The wording of the message is not part of the interface and
      is not read.
@@ -166,9 +165,10 @@ requirements rest on.
      input of another source version.
    - Size bound: the range lies within the linear text, which holds at most
      5,461 bytes for one line; the item index of a position is at most 4,096.
-   - Unknown types: a later kind is kept by its name, and its limit fields are
-     not read. A range that runs backwards or past the end of the text, and a
-     line whose fields are malformed, give unreadable content.
+   - Unknown types: a kind that kosmo does not name is kept by its name, and
+     its limit fields are not read. A range that runs backwards or past the
+     end of the text, and a line whose fields are malformed, give unreadable
+     content.
    - Now: errors are in memory only.
    - Types and tests: in `kosmo-math-model`, `ErrorKind`, `Place` and
      `LimitExceeded`; in `kosmo-math-kalyx`, `map_span`. Tests in

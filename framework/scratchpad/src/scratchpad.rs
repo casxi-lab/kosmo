@@ -21,7 +21,7 @@ use crate::{MAX_HISTORY_ENTRIES, MAX_VARIABLE_BYTES};
 /// shows; every editing operation goes through the Scratchpad, which passes
 /// it on unchanged, so the source version starts at 0 and only increases.
 /// The context and settings versions are fixed when the Scratchpad is
-/// built: no operation changes the context, and kalyx 0.1.0 has no
+/// built: no operation changes the context, and kalyx 0.2.0 has no
 /// settings.
 ///
 /// The history holds the entries of accepted submissions in the order of

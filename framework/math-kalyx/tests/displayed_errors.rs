@@ -1,9 +1,12 @@
-//! Errors: one of each of the ten error kinds of kalyx 0.1.0 and one of a
-//! kind that a later version adds. Each error line is the one that kalyx
-//! 0.1.0 writes for its request, or the one its own tests assert for a kind
-//! that no request of this version can give. Read for its request, it is
-//! placed in the submitted line, on the items or at the position that its
-//! span covers, or on the whole line, and renders with its kind and place.
+//! Errors: one of each of the ten error kinds that kosmo names, one of
+//! `OutsideDomain`, a kind of kalyx 0.2.0 that kosmo keeps by its name, and
+//! one of a kind that no version of kalyx has. Each error line is the one
+//! that kalyx 0.2.0 writes for its request, except for two kinds that no
+//! request gives: the line of `Internal` is the one that kalyx's own tests
+//! assert, and that of the last kind is the same line with another name.
+//! Read for its request, it is placed in the submitted line, on the items or
+//! at the position that its span covers, or on the whole line, and renders
+//! with its kind and place.
 
 mod support;
 
@@ -33,16 +36,17 @@ impl Clock for FixedClock {
 
 /// How the error line of a case is obtained.
 enum Obtained {
-    /// kalyx 0.1.0 runs the request (operation, variable, input) under the
-    /// default limits, as its command-line program does.
+    /// kalyx 0.2.0 runs the request (operation, variable, input) under its
+    /// default limits, as its command-line program does. kosmo can submit
+    /// each of these requests but `1+`, an incomplete line, which it does
+    /// not convert.
     Run(&'static str, &'static str, &'static str),
     /// `eval` of the input with the cancellation flag set before it runs.
     Cancelled(&'static str),
     /// `eval` of the input with a deadline that has passed when it runs.
     Expired(&'static str),
-    /// The line of the case itself, which kalyx 0.1.0's own tests assert
-    /// for a kind that no request of this version gives, or a later kind
-    /// written in its place.
+    /// The line of the case itself: the one that kalyx 0.2.0's own tests
+    /// assert for `Internal`, or that line with a later kind in its place.
     Written,
 }
 
@@ -69,7 +73,7 @@ struct Case {
     rendered: &'static str,
 }
 
-const CASES: [Case; 11] = [
+const CASES: [Case; 12] = [
     Case {
         kind: "ResourceLimit",
         obtained: Obtained::Run("eval", "", "x^5000"),
@@ -144,12 +148,12 @@ const CASES: [Case; 11] = [
     },
     Case {
         kind: "Unsupported",
-        obtained: Obtained::Run("eval", "", "2*f(x)"),
-        typed: "2*f(x)",
+        obtained: Obtained::Run("expand", "pi", "x+1"),
+        typed: "x+1",
         versions: [0, 0, 0],
-        line: "error\t0\t0\t0\tUnsupported\t2..4\t-\t-\t-\t-\tfunction calls are not supported in this release",
-        place: Expected::Items(2..4, "f("),
-        rendered: "error (source 0, settings 0): Unsupported at items 2..4",
+        line: "error\t0\t0\t0\tUnsupported\t-\t-\t-\t-\t-\tthe variable is a reserved name: pi, i and undefined cannot be used as variable names",
+        place: Expected::Line,
+        rendered: "error (source 0, settings 0): Unsupported on the whole line",
     },
     Case {
         kind: "Internal",
@@ -162,16 +166,26 @@ const CASES: [Case; 11] = [
     },
     Case {
         kind: "OutsideDomain",
+        obtained: Obtained::Run("eval", "", "2*log(0)"),
+        typed: "2*log(0)",
+        versions: [0, 0, 0],
+        line: "error\t0\t0\t0\tOutsideDomain\t2..8\t-\t-\t-\t-\tthe argument is outside the domain of the function",
+        place: Expected::Items(2..8, "log(0)"),
+        rendered: "error (source 0, settings 0): OutsideDomain at items 2..8",
+    },
+    Case {
+        kind: "Later",
         obtained: Obtained::Written,
         typed: "1+2",
         versions: [1, 2, 3],
-        line: "error\t1\t2\t3\tOutsideDomain\t-\t-\t-\t-\t-\tfault",
+        line: "error\t1\t2\t3\tLater\t-\t-\t-\t-\t-\tfault",
         place: Expected::Line,
-        rendered: "error (source 1, settings 3): OutsideDomain on the whole line",
+        rendered: "error (source 1, settings 3): Later on the whole line",
     },
 ];
 
-/// The error kinds of kalyx 0.1.0, in the order of the cases.
+/// The error kinds that kosmo names, in the order of the cases. It keeps
+/// the kinds of the cases after them by their names.
 const KINDS: [&str; 10] = [
     "ResourceLimit",
     "Cancelled",
@@ -187,7 +201,7 @@ const KINDS: [&str; 10] = [
 
 /// The fallback line of an outcome whose line cannot be written under the
 /// context of its request: kalyx's command contract writes it under a new
-/// context with the default limits, a new flag and no deadline. kosmo
+/// context with kalyx's default limits, a new flag and no deadline. kosmo
 /// builds that context with an injected clock, which gives the same bytes.
 fn fallback(outcome: &Outcome) -> Checked<Vec<u8>> {
     let mut contract = Context::new(Limits::new(), CancelFlag::new());
@@ -280,7 +294,7 @@ fn place(expected: &Expected, snapshot: &Snapshot) -> Checked<Place> {
 fn each_kind_of_error_is_placed_in_the_line_and_rendered() -> Checked {
     let kinds: Vec<&str> = CASES.iter().map(|case| case.kind).collect();
     assert_eq!(kinds[..10], KINDS);
-    assert!(!KINDS.contains(&kinds[10]));
+    assert!(kinds[10..].iter().all(|kind| !KINDS.contains(kind)));
     for case in &CASES {
         let kind = case.kind;
         let written = obtain(case)?;
@@ -297,6 +311,8 @@ fn each_kind_of_error_is_placed_in_the_line_and_rendered() -> Checked {
             panic!("{kind}: not an error: {:?}", item.content);
         };
         assert_eq!(read.name(), kind);
+        let kept_by_name = matches!(read, kosmo_math_model::display::ErrorKind::Other(_));
+        assert_eq!(kept_by_name, !KINDS.contains(&kind), "{kind}");
         assert_eq!(*placed, place(&case.place, &snapshot)?, "{kind}");
         assert_eq!(item.render(Freshness::Current), case.rendered, "{kind}");
     }

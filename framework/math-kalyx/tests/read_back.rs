@@ -1,8 +1,8 @@
-//! Reading answers back: the answers of the answer vectors of kalyx 0.1.0
+//! Reading answers back: the answers of the answer vectors of kalyx 0.2.0
 //! whose result is `ok` are read back into lines, converted, and read by
-//! kalyx 0.1.0 as the same terms as the answers. The two answers longer
+//! kalyx 0.2.0 as the same terms as the answers. The two answers longer
 //! than one insertion are not reusable. The display text of the value of
-//! every such case, as kalyx 0.1.0 computes it, reads back the same way.
+//! every such case, as kalyx 0.2.0 computes it, reads back the same way.
 
 mod support;
 

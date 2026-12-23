@@ -1,9 +1,9 @@
-//! Bounds: the display bound is the default output limit of kalyx 0.1.0,
+//! Bounds: the display bound is the default output limit of kalyx 0.2.0,
 //! text longer than the bound is cut on a UTF-8 character boundary and
 //! states its length, and an output line with the wrong number of fields is
 //! shown as an internal error instead of panicking.
 //!
-//! No value line under kalyx 0.1.0's default limits is longer than the
+//! No value line under kalyx 0.2.0's default limits is longer than the
 //! bound, so the long value is computed under raised limits. The test checks
 //! the length of its line and compares its rendering with the whole expected
 //! text in `data/long-value.txt`.
@@ -21,7 +21,7 @@ use support::{Checked, context, line};
 /// The request whose value is longer than the bound.
 const LONG: (&str, &str, &str) = ("expand", "x", "(x+1)^600");
 
-/// The default limits of kalyx 0.1.0 with the four raised so far that the
+/// The default limits of kalyx 0.2.0 with the four raised so far that the
 /// value of [`LONG`] is computed and written.
 fn raised() -> Limits {
     Limits::new()

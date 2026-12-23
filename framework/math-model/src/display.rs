@@ -44,8 +44,9 @@ use crate::version::Versions;
 /// The most bytes of an item's text that a rendering shows after its
 /// colon. A longer text is cut and followed by ` ... (L bytes)` with its
 /// length `L`, as [`DisplayItem::render`] describes. The bound is the
-/// default `max_output_bytes` of kalyx 0.1.0, so that the display text of
-/// every value computed under the default limits is shown whole.
+/// default `max_output_bytes` of kalyx 0.2.0, which kosmo's default limits
+/// keep, so that the display text of every value computed under either is
+/// shown whole.
 pub const MAX_DISPLAY_BYTES: usize = 65_536;
 
 /// One result as the display model holds it.
@@ -88,7 +89,9 @@ pub enum Content {
     Unreadable(Unreadable),
 }
 
-/// The kind of an error, as kalyx 0.1.0 names it.
+/// The kind of an error, as kalyx 0.2.0 names it. Ten of its kinds have a
+/// variant of their own here; [`ErrorKind::Other`] holds any other kind by
+/// its name.
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ErrorKind {
@@ -106,14 +109,18 @@ pub enum ErrorKind {
     DivisionByZero,
     /// An exponent that is not an integer.
     NonIntegerExponent,
-    /// The input is not a polynomial in the variable.
+    /// The input is not a polynomial in the variable with rational
+    /// coefficients.
     NotPolynomial,
-    /// A form that this version of kalyx does not support.
+    /// A request that this version of kalyx does not support, such as one
+    /// whose variable is the reserved name `pi`, `i` or `undefined`.
     Unsupported,
     /// A fault of kalyx itself.
     Internal,
-    /// A kind that kalyx 0.1.0 does not have, by the name that the output
-    /// line gives, as a later version of kalyx writes its new kinds.
+    /// A kind that has no variant of its own here, by the name that the
+    /// output line gives: in kalyx 0.2.0 `OutsideDomain`,
+    /// `VariableMismatch`, `InvalidInterval`, `ContradictoryAssumptions` and
+    /// `InvalidBinding`, and any new kind of a later version.
     Other(String),
 }
 
@@ -158,7 +165,7 @@ pub enum LimitId {
     Field(String),
     /// A parameter of the request, by its name as the output line writes
     /// it: escaped, so that it holds no ASCII control character. kalyx
-    /// 0.1.0 writes a backslash as `\\`, the other bytes from `0x00` to
+    /// 0.2.0 writes a backslash as `\\`, the other bytes from `0x00` to
     /// `0x1F` and `0x7F` as escapes, and every other byte as it is.
     Parameter(String),
 }
@@ -187,7 +194,8 @@ pub enum Unreadable {
     /// `0x1F` or `0x7F`, other than the tabs between its fields and the
     /// final line feed.
     ControlCharacter,
-    /// The first field names no kind of line.
+    /// The first field names none of the kinds in [`LineKind`]. kalyx 0.2.0
+    /// also has the kinds `answer` and `error-at`.
     UnknownKind,
     /// The line has the wrong number of fields for its kind.
     FieldCount {
@@ -250,7 +258,8 @@ impl fmt::Display for Unreadable {
     }
 }
 
-/// The kind of an output line, which fixes its number of fields.
+/// The kind of an output line that kosmo reads, which fixes its number of
+/// fields.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum LineKind {

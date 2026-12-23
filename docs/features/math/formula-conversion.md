@@ -4,7 +4,7 @@ The library `kosmo-math-kalyx` in the `framework/` workspace turns a line of
 [one-line formula input](one-line-editing.md) into the text that kalyx reads,
 maps the ranges of kalyx's errors back to the line, and reads the text of a
 value back into a line of its own, from which a copy can be reused. It
-follows kalyx 0.1.0 from crates.io, the version that `framework/Cargo.lock`
+follows kalyx 0.2.0 from crates.io, the version that `framework/Cargo.lock`
 locks, and it is the only crate of kosmo that depends on kalyx directly: the
 layout step of `cargo xtask check` fails when any other crate, or `xtask`,
 declares it.
@@ -42,7 +42,7 @@ invalid line its first invalid part, as
 describes, and neither gives any text, so nothing is computed from them.
 
 The linear text of a complete line is its characters as you typed them,
-spaces included, with two changes to numbers, because kalyx 0.1.0 reads only
+spaces included, with two changes to numbers, because kalyx 0.2.0 reads only
 numbers of the forms `1` and `1.5`: a number that starts with a point gets a
 `0` before it, and a number that ends with a point loses the point.
 
@@ -59,19 +59,26 @@ numbers of the forms `1` and `1.5`: a number that starts with a point gets a
   case-sensitive, and `Pi`, `ii`, `pi2`, `e` and command words such as `diff`
   are ordinary names.
 - Calls, a name followed by a bracket with spaces allowed between, and the
-  reserved names `pi`, `i` and `undefined` are written as typed. kalyx 0.1.0
-  reports them as unsupported: a call with the range from its name to its
-  left bracket, and a reserved name with the range of the name, also when a
-  bracket follows it, as in `pi(x)`.
+  reserved names `pi`, `i` and `undefined` are written as typed. kalyx 0.2.0
+  reads `pi` and `i` as constants, and calls of `sin`, `cos`, `tan`, `asin`,
+  `acos`, `atan`, `exp`, `log`, `sqrt` and `abs`, its functions of one
+  argument, as these functions. A call of a name that it does not know is a
+  syntax error with the range of the name alone, and so is a reserved name
+  before a bracket, as in `pi(x)`. The names `rootn`, `root`, `croot`,
+  `piecewise`, `derivative` and `substitute` take several arguments, and a
+  line holds no comma, so a call of one of them is a syntax error too.
+  `undefined` has no value: evaluating it is an error outside the domain,
+  with the range of the name.
 - A complete line holds no juxtaposition such as `2x`, no unary plus and only
-  ASCII characters, so its text uses only the grammar of kalyx 0.1.0, and
-  kalyx reads it with the precedence and associativity that the editing
-  structure reads: `1+2*3` is 7, `2^3^2` is 512, `-2^2` is $-4$, `2^-1^2` is
-  $1/2$ and `-2^2 + 2^3^2` is 508.
+  ASCII characters, so apart from the calls that are syntax errors its text
+  uses only the grammar of kalyx 0.2.0, and kalyx reads it with the
+  precedence and associativity that the editing structure reads: `1+2*3` is
+  7, `2^3^2` is 512, `-2^2` is $-4$, `2^-1^2` is $1/2$ and `-2^2 + 2^3^2` is
+  508.
 
 ## Error ranges
 
-An error line of kalyx 0.1.0 gives the span of the error: a half-open range
+An error line of kalyx 0.2.0 gives the span of the error: a half-open range
 of bytes of the text, `start..end`, which may be empty, or `-` for an error
 that has no range, such as an unknown symbol in an evaluation. The span maps
 back to the line:
@@ -80,7 +87,7 @@ back to the line:
   A non-empty span maps to the items from the first item of the piece that
   holds its first byte to the end of the piece that holds its last byte. A
   span over a number therefore covers all of the number's items, the point
-  that conversion left out or wrote a `0` before included. kalyx 0.1.0
+  that conversion left out or wrote a `0` before included. kalyx 0.2.0
   reports spans that start and end at the edges of tokens; only a non-empty
   span that starts or ends inside a piece grows to the edges of that piece.
 - An empty span always maps to a position between two items: at the edge of
@@ -97,7 +104,8 @@ In this table, the items are a half-open range of the line, like the span:
 | `.5+1./0` | `0.5+1/0` | division by zero | `4..7` | `3..7`, `1./0` |
 | `2/0.` | `2/0` | division by zero | `0..3` | `0..4`, `2/0.` |
 | `x^.5` | `x^0.5` | exponent not an integer | `2..5` | `2..4`, `.5` |
-| `f (x)` | `f (x)` | unsupported call | `0..3` | `0..3`, `f (` |
+| `f (x)` | `f (x)` | unknown function | `0..1` | `0..1`, `f` |
+| `2*log (0)+1` | `2*log (0)+1` | argument outside the domain | `2..9` | `2..9`, `log (0)` |
 | `x` | `x` | unknown symbol in an evaluation | `-` | the whole line |
 
 The same mapping works on a line that is not complete, with the span taken
@@ -117,7 +125,7 @@ The display text of a value is read back by typing it into a new line as one
 insertion. When that line is complete, its snapshot is returned, and a copy
 of it can be inserted into the line you are editing, with brackets where
 fragment insertion adds them. Its linear text is the display text itself, and
-kalyx 0.1.0 reads it as the same term.
+kalyx 0.2.0 reads it as the same term.
 
 A value whose text the editing structure rejects, or whose line is not
 complete, cannot be reused, and the reason says why: for example a text
@@ -125,14 +133,16 @@ longer than the 4,096 bytes of one insertion. Nothing is inserted anywhere.
 
 ## Limits
 
-- The rules hold for kalyx 0.1.0. When kosmo moves to a later kalyx version,
-  the writing of numbers, calls and reserved names and the meaning of spans
-  are checked again against that version's grammar and output lines, and the
-  outputs of a frozen corpus of old inputs are compared with those of the new
-  version.
+- The rules hold for kalyx 0.2.0 and were checked against its grammar and
+  output lines. It reads the same two forms of numbers as kalyx 0.1.0, and
+  its spans have the same meaning, but it reads `pi`, `i` and the calls of
+  its functions, which kalyx 0.1.0 reported as unsupported. When kosmo moves
+  to a later kalyx version, the writing of numbers, calls and reserved names
+  and the meaning of spans are checked again, and the outputs of a frozen
+  corpus of old inputs are compared with those of the new version.
 - Reading back is bounded by the limits of the editing structure: one
   insertion holds at most 4,096 bytes and a line at most 4,096 items. Of the
-  49 answers of kalyx 0.1.0's answer vectors that are values, two, of 4,749
+  49 answers of kalyx 0.2.0's answer vectors that are values, two, of 4,749
   and 10,567 bytes, are too long to be reused; the other 47 read back.
 - Conversion adds one byte for each number that starts with a point, so the
   text of a full line of 4,096 items has at most 5,461 bytes, far within
@@ -145,18 +155,33 @@ longer than the 4,096 bytes of one insertion. Nothing is inserted anywhere.
   read by kalyx only under larger limits.
 - One-line input holds only characters. Two-dimensional templates are
   converted when two-dimensional editing adds them.
-- The tests read a copy of kalyx 0.1.0's answer vectors in
+- The tests read a copy of kalyx 0.2.0's answer vectors in
   `framework/math-kalyx/tests/data/`, whose README states its source and
   checksum. They check, by term, that each `ok` answer of the copy that fits
   one insertion is what the locked kalyx computes for its input, but not that
   the copy is byte for byte that version's file, nor its error cases.
+- Some inputs that kalyx 0.1.0 computed exceed a resource limit with kalyx
+  0.2.0 and have no value, for three reasons. A product or a quotient of long
+  integers is charged by the product of their lengths in machine words. An
+  integer power is charged in the same way for each step that computes it.
+  And a number times a sum multiplies its numbers in another order, so that a
+  step can need an integer longer than `max_integer_bits`, 4,096 bits. This
+  is not only about expansions with long coefficients, such as that of
+  `(x+1)^210` in `x`: 55 powers `2^4000` subtracted one after another, with
+  no product and no expansion, need more than kalyx's default `max_work` of
+  100,000 as well. The calculator and the line-mode terminal show results
+  under kosmo's own [default
+  limits](../framework/job-layer.md#jobs-and-bounds), whose `max_work` is
+  1,000,000. Under these both inputs have their value. An input that needs
+  still more work, or a longer integer, has none: it reports the resource
+  limit, or its job reports that the result does not fit the limits.
 
 ## Requirements
 
 The tests are in `framework/math-kalyx`: the unit tests in the `tests`
 modules under `src/` (named here with their module, such as
 `conversion::tests::…`) and the integration tests in `tests/` (named with
-their file), which read text with kalyx 0.1.0. The tests of the layout step
+their file), which read text with kalyx 0.2.0. The tests of the layout step
 are in `xtask/src/layout/tests.rs`.
 
 1. Only a complete line is converted: an incomplete line gives exactly its
@@ -179,21 +204,28 @@ are in `xtask/src/layout/tests.rs`.
    `numbers_are_written_as_kalyx_reads_them`;
    `conversion::tests::numbers_with_a_point_at_either_end_are_normalized`,
    `conversion::tests::everything_but_numbers_is_written_as_typed`.
-3. kalyx 0.1.0 reads the text of a complete line as the reading of the
+3. kalyx 0.2.0 reads the text of a complete line as the reading of the
    editing structure: names split as text, the precedence and associativity
    of each operator, and the brackets that fragment insertion adds. Tests:
    `tests/complete_inputs.rs`: `names_are_split_as_text`,
    `precedence_and_associativity_follow_the_grammar`,
    `a_unary_minus_and_a_tower_of_powers_in_one_line`,
    `brackets_added_by_fragment_insertion_are_written`.
-4. Calls and reserved names are written as typed, and kalyx 0.1.0 reports
-   them as unsupported with the range of the call's name and left bracket or
-   of the reserved name. Tests: `tests/complete_inputs.rs`:
+4. Calls and reserved names are written as typed. kalyx 0.2.0 reads `pi`,
+   `i` and the calls of its functions of one argument as terms. It reports a
+   call of a name that it does not know, a reserved name included, as a
+   syntax error with the range of the name, and `undefined` and a call
+   outside the domain of its function as an error outside the domain, with
+   the range of the name or of the whole call. Tests:
+   `tests/complete_inputs.rs`:
    `reserved_names_and_calls_are_passed_on_unchanged`;
    `tests/error_spans.rs`: `reserved_names_and_calls_map_to_their_writing`.
-5. No complete line gives a syntax error in kalyx 0.1.0, and only lines with
-   a call or a reserved name are unsupported. Test: `tests/random_lines.rs`:
-   `random_complete_lines_convert_to_text_that_kalyx_reads`.
+5. Of the random complete lines, whose calls all have names that kalyx 0.2.0
+   does not know, exactly those that hold a call give a syntax error, with
+   the range of the first of these names, and none is unsupported. A line
+   with `undefined` has no term, and no line without it gives an error
+   outside the domain. Test: `tests/random_lines.rs`:
+   `random_complete_lines_convert_to_text_that_kalyx_reads_except_unknown_calls`.
 6. The span of an error maps back by pieces, so a span over a number covers
    all its items; on a line written as typed it covers the same items as its
    bytes. Tests: `tests/error_spans.rs`:
@@ -202,7 +234,7 @@ are in `xtask/src/layout/tests.rs`.
    `spans_over_normalized_numbers_cover_all_their_items`,
    `a_tower_past_the_depth_limit_maps_to_the_operator_that_opens_the_level`;
    `tests/random_lines.rs`:
-   `random_complete_lines_convert_to_text_that_kalyx_reads`;
+   `random_complete_lines_convert_to_text_that_kalyx_reads_except_unknown_calls`;
    `conversion::tests::each_token_and_each_space_is_one_piece`,
    `conversion::tests::the_pieces_cover_every_item_and_byte_in_order`,
    `span::tests::a_span_of_a_line_written_as_typed_covers_the_same_items`,
@@ -222,7 +254,7 @@ are in `xtask/src/layout/tests.rs`.
    maps back to the line: to its missing operand, to the bracket at which its
    missing operator starts, or to its invalid part. Test: `tests/error_spans.rs`:
    `syntax_errors_of_the_line_itself_map_back_to_the_line`.
-9. The answers of kalyx 0.1.0's answer vectors that are values and fit one
+9. The answers of kalyx 0.2.0's answer vectors that are values and fit one
    insertion, 47 of them, read back into complete lines whose text kalyx
    reads as the same terms, and so does the display text of each of those
    values. Tests: `tests/read_back.rs`:
@@ -257,11 +289,16 @@ are in `xtask/src/layout/tests.rs`.
     the corpus frozen with kalyx 0.1.0, each that read as a term reads as the
     same term, each old value reads back as before, and each output line is
     the frozen one, byte for byte, or is listed with the new line and the
-    place in kalyx's contract that states the change. Each typed line still
-    converts to the text that kalyx read. The corpus is the frozen file, by
-    its SHA-256. Tests: `tests/replay.rs`: `the_corpus_is_the_frozen_file`,
+    place in kalyx's contract that states the change. Under kosmo's default
+    limits every old value but one comes out again, byte for byte, and the
+    operations that kosmo submits write only value and error lines. Each
+    typed line still converts to the text that kalyx read. The corpus is the
+    frozen file, by its SHA-256. Tests: `tests/replay.rs`:
+    `the_corpus_is_the_frozen_file`,
     `each_typed_line_converts_to_the_text_of_its_row`,
     `each_input_gives_the_frozen_output_or_a_listed_difference`,
+    `the_default_limits_of_kosmo_keep_every_old_value_but_one`,
+    `the_operations_of_kosmo_write_only_values_and_errors`,
     `the_comparison_finds_each_kind_of_problem`.
 
 The random lines start from a fixed seed: 1,000 complete lines written from

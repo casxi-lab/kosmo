@@ -4,7 +4,7 @@ The `kosmo` program in the `desktop/` workspace, run without arguments, is
 the line-mode terminal of kosmo on a host computer. It reads whole lines
 from standard input, computes each line through the
 [Scratchpad](../framework/scratchpad.md) and the
-[job layer](../framework/job-layer.md) with kalyx 0.1.0, and writes the
+[job layer](../framework/job-layer.md) with kalyx 0.2.0, and writes the
 answer to standard output, one line at a time. It uses only the Rust
 standard library and neither reads nor changes terminal attributes: it
 reads what the host's terminal hands it when you press Enter, and it writes
@@ -77,12 +77,12 @@ cargo test --locked --manifest-path desktop/Cargo.toml -p kosmo
 
 A line that starts with `:` is a command; any other line, an empty one
 included, is an expression. `:` is outside the character set of the line
-and the grammar of kalyx, so a command and an expression never mix; inside
-an expression, words such as `diff` and `expand` are ordinary names.
+and in no expression of kalyx, so a command and an expression never mix;
+inside an expression, words such as `diff` and `expand` are ordinary names.
 
 | Line | What it does | What it writes |
 | --- | --- | --- |
-| An expression | Evaluates it to an exact rational value | One line: the result, or an input error |
+| An expression | Evaluates it to an exact value, such as `1/2`, `pi` or `sqrt(2)` | One line: the result, or an input error |
 | `:expand <variable> <expression>` | Expands the expression as a polynomial in the variable | One line: the result, or an input error |
 | `:diff <variable> <expression>` | Differentiates that polynomial with respect to the variable | One line: the result, or an input error |
 | `:history` | Lists the history, oldest first | One line for each entry, and nothing when the history is empty |
@@ -137,11 +137,11 @@ an expression, words such as `diff` and `expand` are ordinary names.
   `1.2.3`, with the kinds `MalformedNumber` and `SurplusRightBracket`. An
   empty line and a line of spaces are expressions with the hole `EmptyLine`,
   at position 0 and at the end of the spaces.
-- A complete line is submitted on the job layer with the default limits of
-  kalyx 0.1.0 and no time limit, and the terminal waits until the job has
-  reached its terminal state before it reads the next line. So at most one
-  job is live, and the output of an input does not depend on when results
-  arrive.
+- A complete line is submitted on the job layer with kosmo's [default
+  limits](../framework/job-layer.md#jobs-and-bounds) and no time limit, and
+  the terminal waits until the job has reached its terminal state before it
+  reads the next line. So at most one job is live, and the output of an input
+  does not depend on when results arrive.
 - After the line for an expression is written, the current line is cleared
   when it is not empty, which is an edit of its own. So source versions
   count up over a session: above, `x^2` is entered at source version 3,
@@ -315,8 +315,8 @@ cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-sdk
 - It takes whole lines. It has no editing within a line beyond what the
   host's terminal offers before Enter, no recall of earlier lines and no key
   that cancels a running job: a computation runs until its job ends, within
-  the default limits of kalyx 0.1.0. A raw-mode terminal, if one is added,
-  is an adapter crate of its own.
+  kosmo's default limits. A raw-mode terminal, if one is added, is an adapter
+  crate of its own.
 - It waits for each job, so it never cancels one and never gets a late
   result of an older version; the [Scratchpad](../framework/scratchpad.md)
   and the [job layer](../framework/job-layer.md) describe how those are

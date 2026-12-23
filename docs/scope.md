@@ -213,7 +213,7 @@ Two examples will run there:
    it arrives late, belongs to the old source version only and never replaces
    the new result. On a host, the
    [resubmitted input](features/framework/resubmitted-input.md) test runs this
-   example through the Scratchpad and the job layer with kalyx 0.1.0.
+   example through the Scratchpad and the job layer with kalyx 0.2.0.
 2. A job in an isolated worker prints output continuously or loops; a test
    worker comes first, and Python and proof jobs come later. The GUI stays
    editable, output is bounded, the region's stop control first requests
