@@ -317,8 +317,8 @@ conformance suite, clipboard tests, the shell and the extended script runner,
 of the display server backend with its test hooks, all 26 conformance
 requirements and cross-process step-mode tests, of the event scripts, the
 pixel digests and the call probes of the test support, of the facade, of the
-display protocol codec, with its round-trip, negotiation, error-code
-and deterministic fuzz tests, of the display protocol
+display protocol codec, with its round-trip, negotiation, error-code,
+zero-allocation and deterministic fuzz tests, of the display protocol
 conformance suite, with its 36-requirement conformance tests and 19-row
 Wayland table check, of the view tree, with its generated input sequences, of
 the focus routing, with its generated input sequences and its bounded
