@@ -98,14 +98,14 @@ rm expected
 
 `replay-0.1.0-differences.tsv` lists every input whose output line on the
 locked kalyx is not the frozen one, byte for byte, one row each: the `id`,
-both output lines with their tabs written `\t`, and the place in the contract
-of the locked kalyx that states the change. An output of `-` says that the
-value does not fit the limits of its request, so that kalyx writes no line.
-The test fails for a change that is not listed and for a row that lists none.
-It accepts no row for a text that reads as another term or as none, for an
-old value that no longer reads back as itself, or for a value that became
-another value or an error other than a resource limit. While kosmo locks
-kalyx 0.1.0 the table has no rows.
+both output lines with each backslash written `\\` and each tab `\t`, and the
+place in the contract of the locked kalyx that states the change. An output
+of `-` says that the value does not fit the limits of its request, so that
+kalyx writes no line. The test fails for a change that is not listed and for
+a row that lists none. It accepts no row for a text that reads as another
+term or as none, for an old value that no longer reads back as itself, or for
+a value that became another value or an error other than a resource limit.
+While kosmo locks kalyx 0.1.0 the table has no rows.
 
 A change that moves kosmo to another kalyx version is made in two steps.
 First, with the old version still locked, it freezes a corpus of the inputs

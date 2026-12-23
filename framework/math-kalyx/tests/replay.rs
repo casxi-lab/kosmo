@@ -20,7 +20,9 @@ use std::fs;
 use std::path::Path;
 
 use kalyx::parse;
-use kosmo_jobs::{ErrorClass, Limits, Operation, Request, SerializeFailure, SessionId, Submission};
+use kosmo_jobs::{
+    ErrorClass, Limits, Operation, OutcomeKind, Request, SerializeFailure, SessionId, Submission,
+};
 use kosmo_math_kalyx::{NotReusable, convert, read_back, read_output_line};
 use kosmo_math_model::Rejected;
 use kosmo_math_model::display::Content;
@@ -56,8 +58,8 @@ const COLUMNS: &str = "id\tline\toperation\tvariable\ttext\tlimits\tterm\treuse\
 /// The differences between the corpus and the locked kalyx.
 const DIFFERENCES: &str = include_str!("data/replay-0.1.0-differences.tsv");
 
-/// The columns of a table of differences. The tabs of both output lines are
-/// written `\t`.
+/// The columns of a table of differences. Both output lines are written as
+/// [`escaped`] gives them.
 const DIFFERENCE_COLUMNS: &str = "id\tfrozen\tlocked\tcontract";
 
 /// The mark of a column that has nothing to say.
@@ -69,6 +71,9 @@ const SAME: &str = "same";
 
 /// The display text of the value is longer than one insertion.
 const TOO_LONG: &str = "too-long";
+
+/// The display text of the value reads as another term. No corpus holds it.
+const ANOTHER: &str = "another value";
 
 /// A row of a corpus.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -108,8 +113,8 @@ struct Reading {
 struct Difference<'a> {
     /// The row, by its `id`.
     id: &'a str,
-    /// The output line of the corpus and that of the locked kalyx, with
-    /// their tabs written `\t`.
+    /// The output line of the corpus and that of the locked kalyx, as
+    /// [`escaped`] gives them.
     frozen: &'a str,
     locked: &'a str,
     /// Where the contract of the locked kalyx states the change.
@@ -156,6 +161,7 @@ fn rows(corpus: &str) -> Checked<Vec<Row<'_>>> {
 
 /// The entries of the table of differences `table`, in order.
 fn differences(table: &str) -> Checked<Vec<Difference<'_>>> {
+    assert!(table.ends_with('\n') && !table.contains('\r'));
     let mut lines = table.lines();
     assert_eq!(lines.next(), Some(DIFFERENCE_COLUMNS));
     lines
@@ -174,9 +180,10 @@ fn differences(table: &str) -> Checked<Vec<Difference<'_>>> {
         .collect()
 }
 
-/// `output` with its tabs written `\t`, as a table of differences holds it.
+/// `output` with each backslash written `\\` and each tab `\t`, as a table of
+/// differences holds it.
 fn escaped(output: &str) -> String {
-    output.replace('\t', "\\t")
+    output.replace('\\', "\\\\").replace('\t', "\\t")
 }
 
 /// Whether `output` says that the limits of the request ended it: it holds
@@ -280,7 +287,7 @@ fn reuse(output: &str) -> Checked<&'static str> {
         Ok(snapshot) => {
             let converted = convert(&snapshot)?;
             if term(&converted)? != display {
-                return Ok("another value");
+                return Ok(ANOTHER);
             }
             Ok(SAME)
         }
@@ -331,9 +338,10 @@ impl Replay {
                 let [report] = self.jobs.finished(id)?.requests() else {
                     return Err("not one report".into());
                 };
+                let ended = (report.kind(), report.error());
                 let unfit = ErrorClass::Serialize(SerializeFailure::ResourceLimit);
-                if report.error() != unfit {
-                    return Err(format!("no output line: {:?}", report.error()).into());
+                if ended != (OutcomeKind::Value, unfit) {
+                    return Err(format!("no output line: {ended:?}").into());
                 }
                 return Ok(NONE.to_string());
             }
@@ -377,11 +385,9 @@ fn the_corpus_is_the_frozen_file() -> Checked {
     assert_eq!(ours.max_integer_bits, theirs.max_integer_bits);
     assert_eq!(ours.max_exponent, theirs.max_exponent);
     assert_eq!(ours.max_frames, theirs.max_frames);
-    // No two rows share a name, and no output line holds a backslash, so
-    // writing its tabs as `\t` loses nothing.
+    // No two rows share a name.
     let names: BTreeMap<&str, &Row> = rows.iter().map(|row| (row.id, row)).collect();
     assert_eq!(names.len(), rows.len());
-    assert!(rows.iter().all(|row| !row.reading.output.contains('\\')));
     // Both kinds of output lines that kalyx 0.1.0 writes for the operations
     // that kosmo submits are there, and no other.
     for kind in ["value\t", "error\t"] {
@@ -524,7 +530,10 @@ fn the_comparison_finds_each_kind_of_problem() -> Checked {
 
     // A display text that reads as another term than the one it shows.
     assert_eq!(reuse("value\t0\t0\t0\t2")?, SAME);
-    assert_eq!(reuse("value\t0\t0\t0\t1+1")?, "another value");
+    assert_eq!(reuse("value\t0\t0\t0\t1+1")?, ANOTHER);
+
+    // A backslash before a `t` is not a tab in a table of differences.
+    assert_eq!(escaped("a\\tb\tc"), "a\\\\tb\\tc");
 
     // A value that the limits of its request end now is a listed change.
     for locked in [NONE, "error\t0\t0\t0\tResourceLimit\t0..1"] {
@@ -597,7 +606,13 @@ fn write_corpus() -> Checked {
     let mut replay = Replay::new()?;
     let mut written = format!("{COLUMNS}\n");
     for row in rows(&inputs)? {
-        let output = replay.output(&row)?;
+        let output = replay
+            .output(&row)
+            .map_err(|error| format!("{}: {error}", row.id))?;
+        let reuse = reuse(&output).map_err(|error| format!("{}: {error}", row.id))?;
+        if reuse == ANOTHER {
+            return Err(format!("{}: the value reads back as another one", row.id).into());
+        }
         let columns = [
             row.id,
             row.line,
@@ -606,7 +621,7 @@ fn write_corpus() -> Checked {
             row.text,
             row.limits,
             &term(row.text)?,
-            reuse(&output)?,
+            reuse,
             &output,
         ];
         written.push_str(&columns.join("\t"));
