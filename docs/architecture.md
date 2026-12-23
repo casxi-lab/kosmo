@@ -2096,7 +2096,7 @@ against the new version instead of being shown as current and at once as stale.
   length in pixels in their place, and the only sizes derived from a font size
   token are its two [reduced
   sizes](#reduced-sizes-selection-and-disabled-commands);
-  `Tokens::for_appearance` builds a 22-token table for any in-application
+  `Tokens::for_appearance` builds a 23-token table for any in-application
   `Appearance` (`ContrastMode::{Standard, HighContrast}` ×
   `FontTier::{Standard, Large, ExtraLarge, Double}`) meeting WCAG 2.2 contrast
   thresholds, while `TOKENS` remains the standard 100% default. Controls draw
@@ -2104,7 +2104,10 @@ against the new version instead of being shown as current and at once as stale.
   colour or glyph size is not in the round's token table, the reduced sizes in
   a measured leaf excepted, and `xtask` statically enforces zero raw
   colour/size literals and zero direct `TOKENS` reads in
-  `framework/controls/src/`. Static compiled-in shell UI localization
+  `framework/controls/src/`, and in `kosmo-math-controls` and `kosmo-calc` no
+  raw colour and no length written as an integer literal, two listed
+  conversions excepted ([the layout step](../CONTRIBUTING.md#the-layout-step)).
+  Static compiled-in shell UI localization
   (`kosmo-ui::l10n`) keeps messages and 5-key locale data in the binary with
   zero external dependencies and leaves mathematical expressions unlocalized
   ([localization](features/framework/localization.md)).
@@ -2172,7 +2175,7 @@ impl<'a> MeasureContext<'a> {
     pub fn max_width(&self) -> Fx;
     pub fn fonts(&mut self) -> &mut FontSet;
     pub fn font_size(&self, size: FontSize) -> Fx;
-    /// Planned, with the reduced sizes of the next section.
+    /// The value of the font size token reduced by `step`: a size of the next section.
     pub fn reduced_size(&self, size: FontSize, step: Reduction) -> Fx;
     /// The leaf that was at this place in the last layout, with its boxes, if it is of the same type and was
     /// measured with the same font set.
@@ -2242,13 +2245,16 @@ impl<A: App, S> Context<'_, A, S> {
 - The reductions are `Reduction::{First, Second}`: 72% and 58% of the size, the
   script percentages of the math font, and at least 8 pixels, computed as
   max(fx(percentage, size, 100), 512) with the [rounding
-  rule](#units-and-rounding). The drawing pass accepts them for measured leaves
-  only.
+  rule](#units-and-rounding). `MeasureContext::reduced_size` gives them. The
+  drawing pass of a round accepts them for measured leaves only, and there all
+  six of the round's font tier, whatever the font size of the leaf; `paint`,
+  which draws from a layout result and does not know the measured leaves,
+  refuses them.
 - The colour token `Selection` is `#CCE0FF` in the standard theme and `#003A8C`
   in the high-contrast one. It is drawn behind the characters, which then use
-  only `Text` and `TextSecondary`; an error in a selection has its underline
-  but not its colour.
-- A disabled command can state why:
+  only `Text` and `TextSecondary`, and the contrast of these two on it is
+  checked; an error in a selection has its underline but not its colour.
+- Planned: a disabled command can state why:
 
   ```rust
   pub struct CommandState { /* … */ pub reason: Option<String> }       // `None` in `new`; ignored while enabled
@@ -5930,7 +5936,7 @@ A component is a unit with its own role, contract and level.
 | SDK facade (re-exports only, with the features `call-probes` and `test-hooks` for tests) | `kosmo-sdk` | Facade | A0 | [The SDK facade](features/desktop/line-mode-terminal.md#the-sdk-facade); the example of the crate documentation in `framework/sdk/src/lib.rs`, the layout and deps steps of `cargo xtask check`, the probe pass of the framework, which builds it with its call probes, and the probe pass of `desktop/`, whose tests of the calculator, its test of call relations among them, use both features, and review for holding only re-exports |
 | Shared types (geometry and the 26.6 fixed-point type, logical time, focus generation and epoch, event records, pixel formats, buffer descriptions and their conversion, damage regions) | `kosmo-types` | Shared types | A0 | [Rendering](features/framework/rendering.md#pixel-formats-buffers-and-damage-regions) for pixel formats, buffer descriptions, conversion and damage regions, and [Framework runtime](features/framework/runtime.md) for the other types; tests in `display/types/src/` and `display/types/tests/` |
 | Framework runtime (control tree and passes, event loop and clock, frame clock and animation scheduling, effects and the execution port, result slot, timers, dispatch, focus checks and key bindings) | `kosmo-ui` | Framework core | A0 | [Framework runtime](features/framework/runtime.md); tests in `framework/ui/src/`, `framework/ui/tests/`, `framework/sdk/tests/client_frame_scheduling.rs`, and, for the shell on the headless backend, `framework/backend-headless/tests/shell.rs` |
-| Layout (rows, columns, grids, flex, fixed-height, bands, frames and scrolling; hit testing; appearance design tokens and WCAG 2.2 contrast) | `kosmo-ui` | Framework core | A0 | [Layout](features/framework/layout.md); tests in `framework/ui/src/layout/`, `framework/ui/src/tokens.rs`, `framework/ui/src/app.rs`, `framework/ui/src/hit/`, `framework/ui/src/paint/`, `framework/ui/src/round/tests/layout.rs`, `framework/ui/tests/golden.rs` (28 goldens, including `surface-lost-rebuild.px`) and `framework/ui/tests/scroll.rs` |
+| Layout (rows, columns, grids, flex, fixed-height, bands, frames and scrolling; hit testing; appearance design tokens and WCAG 2.2 contrast) | `kosmo-ui` | Framework core | A0 | [Layout](features/framework/layout.md); tests in `framework/ui/src/layout/`, `framework/ui/src/tokens.rs`, `framework/ui/src/app.rs`, `framework/ui/src/hit/`, `framework/ui/src/paint/`, `framework/ui/src/round/tests/layout.rs`, `framework/ui/tests/golden.rs` (28 goldens, including `surface-lost-rebuild.px`), `framework/ui/tests/layout_visits.rs` and `framework/ui/tests/scroll.rs` |
 | Measured leaves (content that measures itself, incremental measuring, boxes kept for drawing and for keys, keys put off to the next round) | `kosmo-ui` | Framework core | A0 | [Measured leaves](features/framework/layout.md#measured-leaves) and [keys that wait](features/framework/runtime.md#keys-that-wait); tests in `framework/ui/src/measure/tests.rs`, `framework/ui/src/layout/tests.rs` and `framework/ui/src/layout/tests/`, `framework/ui/src/round/tests/defer.rs`, `framework/ui/src/access/tests.rs`, `framework/ui/src/shell/tests.rs` and `framework/ui/tests/measured_leaf.rs` |
 | Static localization (compiled-in `.msg` catalogs, completeness validation, `qps-ploc` pseudo-localization, 5-key `LocaleData`, math non-localization) | `kosmo-ui` | Framework core | A0 | [Static localization](features/framework/localization.md); unit tests in `framework/ui/src/l10n.rs` and responsive pseudo-localized layout test in `framework/controls/tests/matrix.rs` |
 | Accessibility tree (AccessKit nodes and tree updates) and test queries | `kosmo-ui`, `kosmo-testkit` | Framework core | A0 | [Accessibility](features/framework/accessibility.md); tests in `framework/ui/src/access/` and `framework/ui/src/shell/tests.rs`, the unit test and the example of `find` in `framework/testkit/src/query.rs` and, on the headless backend, `framework/backend-headless/tests/accessibility.rs` |
@@ -5940,7 +5946,7 @@ A component is a unit with its own role, contract and level.
 | Headless backend (no threads, a virtual clock that only the driver advances) | `kosmo-backend-headless` | Backend | A0, passing the platform conformance suite | [The headless backend](features/framework/platform-interface.md#the-headless-backend); the example of the crate documentation in `framework/backend-headless/src/lib.rs` and tests in `framework/backend-headless/tests/` |
 | Test support (script runner with checkpoint records, clock control, call probes, pixel digests) | `kosmo-testkit` | Tool | A0 | [Platform interface](features/framework/platform-interface.md) for the script runner, pixel digests and call probes, and [call probes](../CONTRIBUTING.md#call-probes) for their rules; tests in `framework/testkit/src/`, `framework/testkit/tests/` and, for the runner and call relations, `framework/backend-headless/tests/` |
 | Basic controls (20 controls including buttons, separators, group boxes, progress indicators, grids, flex, fixed-height boxes, menus, 1-level submenus, menu rows, modal dialogs, single-line `TextInput`, and `CommandPalette` / `PaletteList` / `PaletteOption`) | `kosmo-controls` | Controls | A0 | [Controls](features/framework/controls.md#basic-controls); 40 goldens, accessibility, appearance, menu/dialog, text-input/command-palette, and responsive matrix tests in `framework/controls/tests/`, optional `call-probes` (8 probes), and zero-literal static check in `xtask/src/layout/tokens.rs` |
-| Math controls (one-line formula editing, result view) | `kosmo-math-controls` | Controls | A0 | [The formula editing control](features/framework/controls.md#the-formula-editing-control) and [the result view](features/framework/controls.md#the-result-view); tests in `framework/math-controls/src/` and `framework/math-controls/tests/` |
+| Math controls (one-line formula editing, result view) | `kosmo-math-controls` | Controls | A0 | [The formula editing control](features/framework/controls.md#the-formula-editing-control) and [the result view](features/framework/controls.md#the-result-view); tests in `framework/math-controls/src/` and `framework/math-controls/tests/`, and the static check of literals in `xtask/src/layout/tokens.rs` |
 | One-line calculator | `kosmo-calc` | Application | A0 | [One-line calculator](features/desktop/calculator.md); tests in `desktop/calc/src/` (including `app/clipboard_tests.rs`), `desktop/calc/tests/` (including `display_server_e2e.rs` with `desktop/calc/tests/data/{cancel,late,undo,undo-isolation}-server.pixels`, `focus_nav.rs`, `reconnect_kill.rs`, `call_relations.rs`, `undo_call_relations.rs`, `grid_call_relations.rs`, `frame_clock_call_relations.rs`, `display_call_relations.rs`, and `reconnect_call_relations.rs` with `call-probes`), and, for `kosmo calc`, `kosmo calc --display <path>`, three-frontend keymap consistency, interactive menu/dialog/palette VM, two-calculator cross-client clipboard VM, and call-relation tests, `desktop/kosmo/src/calculator.rs`, `desktop/kosmo/tests/calculator.rs`, `desktop/kosmo/tests/display_disconnect.rs`, `desktop/kosmo/tests/frontend_key_meaning.rs`, `desktop/kosmo/tests/menus_dialogs_vm.rs`, `desktop/kosmo/tests/menus_dialogs_call_relations.rs`, `desktop/kosmo/tests/palette_vm.rs`, `desktop/kosmo/tests/palette_call_relations.rs`, `desktop/kosmo/tests/clipboard_vm.rs`, and `desktop/kosmo/tests/clipboard_call_relations.rs` |
 | Display protocol v0 (provisional) codec and conformance suite | `kosmo-proto`, `kosmo-proto-conformance` | Parsing of untrusted input | A1, with fuzz tests | [Display protocol](features/display/proto.md); unit tests in `display/proto/src/`, deterministic fuzz tests in `display/proto/tests/fuzz_zero_alloc.rs`, and 36-requirement conformance self-tests (including reconnect and epoch checks `31..=36`) and the Wayland table check in `display/proto-conformance/tests/` |
 | View tree and stacking order | `kosmo-scene` | Trusted-core pure core | A1 | [View tree](features/display/view-tree.md); tests in `display/scene/src/` and `display/scene/tests/`; bounded exhaustive enumeration `planned` |

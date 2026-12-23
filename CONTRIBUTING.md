@@ -100,7 +100,8 @@ order and stops at the first one that fails:
    `tests/logical_outputs_call_relations.rs`, and
    `tests/clipboard_call_relations.rs` of `kosmo`, alongside VM suites
    including `tests/clipboard_vm.rs`), as
-   [call probes](#call-probes) describes;
+   [call probes](#call-probes) describes, and those of the count of layout
+   visits (`tests/layout_visits.rs` of `kosmo-ui`);
 5. `docs`: relative links and anchors in the Markdown files;
 6. `commits`: the header of every commit message in `<base>..HEAD` keeps to
    the rules of the commit message hook. The base is the commit that the
@@ -488,6 +489,24 @@ attribute of a library root, do not. It checks:
   these files. The check counts no allocation at run time, and it does not
   read `kosmo-types`, the only dependency of the crate, which is `no_std`
   without `alloc`;
+- colours and sizes from design tokens: three crates write none of their own
+  in the Rust files under their `src/`, test-only items and modules left out.
+  The basic controls `kosmo-controls` use no constructor or constant of
+  `Color`, such as `Color::opaque`, `Color::TRANSPARENT` or `Color::default`,
+  no `Fx::from_pixels` or `Fx::from_units` with any argument, and do not read
+  the constant `TOKENS`. The math controls `kosmo-math-controls` and the
+  calculator `kosmo-calc` also convert between pixels and units, so a second
+  rule holds for them: they use no constructor or constant of `Color` either,
+  and do not call the two functions of `Fx` with an argument that is written
+  with integer literals alone, such as `12` or `10 * 64`, but they may read
+  `TOKENS`. Aliases by `use` and `type` and qualified paths are followed;
+  comments and strings do not match. `CONVERSIONS` in
+  `xtask/src/layout/tokens.rs` lists the literals that the second rule permits
+  because they only convert between pixels and units, today two, each with its
+  file, its call and the reason, and each for one use; an entry whose file no
+  longer has that use fails the step. The second rule looks only at the direct
+  argument, so review covers a number of pixels that reaches the two functions
+  through a constant, a local function or another type;
 - call probes and test hooks: in every manifest of the product workspaces,
   a dependency on `kosmo-testkit` other than a dev-dependency is optional
   and turned on only by the crate's feature `call-probes`, as
@@ -670,8 +689,8 @@ its tests and have no goldens. Those of `kosmo-ui` hold the layout trees
 of its layout cases, each a control tree of rows, columns, scroll
 containers, text leaves and fixed-size leaves laid out under the
 constraint of its root with the table of design tokens and the font set of
-the two bundled fonts, and the layout tree and the drawing of a scene that
-uses every design token, which a round lays out and draws on a surface of
+the two bundled fonts, and the layout tree and the drawing of a scene of the
+design tokens, which a round lays out and draws on a surface of
 240 by 160 pixels and vello_cpu draws from the coverage masks of the glyph
 cache over the background colour of the tokens. Those of `kosmo-controls`
 hold the layout tree, named `layout-<scene>`, and the drawing, named
@@ -1635,6 +1654,14 @@ build turns them on. kosmo uses no coverage tools, neither
   and `tests/clipboard_call_relations.rs` of `kosmo` do with
   `#![cfg(all(feature = "test-hooks", feature = "call-probes"))]`; review
   checks this, the check does not.
+- The count of layout visits: the feature of `kosmo-ui` also compiles one
+  count, `Runtime::layout_visits`, of the controls that the [layout
+  passes](docs/features/framework/runtime.md#the-count-of-layout-visits) of a
+  runtime visit. It is a number of that runtime and no name in the record of
+  the process, so it is not in the table of probes below, and its tests in
+  `tests/layout_visits.rs` of `kosmo-ui` stand together in one file. That file
+  also compares all goldens of `kosmo-ui`, with the feature and without it, so
+  the count changes no layout and no pixel.
 - Where probes go, by layer of the [source
   layout](docs/architecture.md#source-layout):
   - in `framework/`, a crate of layer F0 other than `kosmo-testkit`
