@@ -1068,10 +1068,12 @@ impl<'a, S> DrawContext<'a, S> {
     /// started, and the control ends each group that it starts. Its colours
     /// are values of the table of design tokens, which
     /// [`DrawContext::color`] gives, and the size of a glyph run is the
-    /// value of a font size token. A command with another colour or size,
-    /// a command that the list refuses, or a group left open, makes the
-    /// drawing pass return the error, and the control's later commands are
-    /// dropped.
+    /// value of a font size token. In a round, the control of a measured
+    /// leaf also draws glyph runs at the reduced sizes that
+    /// [`MeasureContext::reduced_size`](crate::MeasureContext::reduced_size)
+    /// gives. A command with another colour or size, a command that the
+    /// list refuses, or a group left open, makes the drawing pass return
+    /// the error, and the control's later commands are dropped.
     pub fn draw(&mut self, command: kosmo_render::Command) {
         self.canvas.push(command);
     }
@@ -1089,6 +1091,8 @@ pub(crate) struct Canvas<'a> {
     list: &'a mut ListBuilder,
     /// The table of design tokens that the commands are checked against.
     tokens: &'a Tokens,
+    /// Whether glyph runs can have the reduced sizes of `tokens`.
+    reduced: bool,
     /// The control.
     id: WidgetId,
     /// The control's box, in the coordinates of the group around it.
@@ -1103,7 +1107,8 @@ pub(crate) struct Canvas<'a> {
 
 impl<'a> Canvas<'a> {
     /// The canvas of the control `id` whose box is `rect` in the
-    /// coordinates of the group around it, checked against `tokens`.
+    /// coordinates of the group around it, checked against `tokens`
+    /// without their reduced sizes.
     pub(crate) fn new(
         list: &'a mut ListBuilder,
         tokens: &'a Tokens,
@@ -1113,6 +1118,7 @@ impl<'a> Canvas<'a> {
         Canvas {
             list,
             tokens,
+            reduced: false,
             id,
             rect,
             started: false,
@@ -1121,11 +1127,19 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// The canvas with the reduced sizes of its tokens admitted when
+    /// `reduced`. The drawing pass passes whether the box holds a measured
+    /// leaf, which it reads from the layout tree; a control cannot change
+    /// it.
+    pub(crate) fn with_reduced_sizes(self, reduced: bool) -> Canvas<'a> {
+        Canvas { reduced, ..self }
+    }
+
     fn push(&mut self, command: kosmo_render::Command) {
         if self.error.is_some() {
             return;
         }
-        if !self.tokens.admits(&command) {
+        if !self.tokens.admits(&command, self.reduced) {
             self.error = Some(PaintError::Untokened(self.id));
             return;
         }
