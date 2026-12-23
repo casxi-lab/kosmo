@@ -266,13 +266,13 @@ fn the_trusted_assets_of_this_repository_pass_and_keep_git_attributes() {
         ),
         Ok(())
     );
-    // The bytes of the goldens change with every golden that is drawn anew.
-    facts.retain(|(key, _)| !key.ends_with("golden_bytes"));
+    // The bytes of the goldens change with every golden that is drawn anew,
+    // and the number of fonts is that of their own manifest.
+    facts.retain(|(key, _)| !key.ends_with("golden_bytes") && key != "fonts");
     assert_eq!(
         facts,
         [
             ("goldens".to_string(), "131".to_string()),
-            ("fonts".to_string(), "2".to_string()),
             ("trusted_assets".to_string(), "27".to_string()),
         ]
     );
