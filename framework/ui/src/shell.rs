@@ -340,9 +340,9 @@ impl<A: App> Shell<A> {
     ///    `Event::SurfaceLost`, `SurfaceClosed`, which drops the closed
     ///    surface and forwards `Event::SurfaceClosed` so the runtime clears
     ///    focus, layout, previous-frame, frame-clock and accessibility state,
-    ///    `Frame`, which advances [`FrameClock`], has the surface presented
-    ///    and, on a tick that the clock does not skip, the view built again,
-    ///    and
+    ///    `Frame`, which advances [`FrameClock`] and, while the surface has
+    ///    an animation, has the surface presented and, on a tick that the
+    ///    clock does not skip, the view built again, and
     ///    `PresentationFeedback`, which updates
     ///    [`FrameClock`] throttling state, except for commit 0, and makes the
     ///    whole surface its pending region when the frame was discarded; other

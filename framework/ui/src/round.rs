@@ -79,9 +79,9 @@ impl<P: JobPort> Input<P> {
 /// latest `Configure`, and, for each surface whose buffer is not presented,
 /// its pending region: the regions of the frames that it could not present,
 /// because the buffer was presented or the presentation failed, and the
-/// whole surface after a new size or a dropped frame. It names the surfaces
-/// whose buffer is not presented and that a frame-clock tick is to draw as
-/// those that must have a frame.
+/// whole surface after a new size or a dropped frame. As those that must
+/// have a frame it names the surfaces whose buffer is not presented and
+/// where a tick of the frame clock, skipped or not, waits to be presented.
 #[non_exhaustive]
 pub struct LayoutInput<'f> {
     /// The font set that lays text out.

@@ -978,9 +978,10 @@ fonts again. Then each round:
    layout and presentation and forwards `Event::SurfaceClosed` to the runtime
    so focus, held keys, layouts, drawn frames, and pushed accessibility state
    are cleared and focus returns along the parent chain. `Frame` advances
-   the `FrameClock`, has the surface presented and, on a tick that the clock
-   does not skip, the view built again; of a skipped tick the application
-   learns nothing. `PresentationFeedback` updates the
+   the `FrameClock` and, while the surface has an animation, has the surface
+   presented and, on a tick that the clock does not skip, the view built
+   again; of a skipped tick the application learns nothing.
+   `PresentationFeedback` updates the
    throttling of the `FrameClock`, except for commit 0, and makes the whole
    surface its pending region when the frame was discarded. `CapsChanged`
    and other platform event variants are ignored;
@@ -1001,7 +1002,7 @@ fonts again. Then each round:
    that their next updates hold the whole tree, presents no frame of the
    round, makes every frame join the pending region of its surface, as a
    frame that fails to present does, and returns the error;
-8. presents each of the output's `frames` with `Shell::present`, in their
+8. presents each of the output's `frames` as `Shell::present` does, in their
    order, except a frame for a surface whose buffer is presented and not
    released: its damage region joins the surface's pending region, a
    `Damage` of at most 16 rectangles, beyond which they merge into their
