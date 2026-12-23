@@ -3057,8 +3057,8 @@ Fonts are loaded through the platform interface:
 
 - `ResourceProvider::resource` returns the bytes of a resource. `ResourceId` is
   a kosmo value type that names a font by its file name in the asset manifest,
-  which `kosmo-text` exports for every font, such as `SANS_FILE` and
-  `MONO_FILE`.
+  which `kosmo-text` exports for every font that the font set takes, such as
+  `SANS_FILE` and `MONO_FILE`.
 - Before the first round, `run` and the single-round entry obtain the fonts of
   the manifest in a fixed order, Fira Sans, Fira Mono and, once the font set
   takes it, Fira Math, and hand them to the font set constructor of `kosmo-text`,

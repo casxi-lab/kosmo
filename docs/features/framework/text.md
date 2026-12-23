@@ -485,7 +485,7 @@ runtime](runtime.md#requirements) lists them.
     of their upstream sources, takes the fonts and their number from the
     manifest alone, and reports a font changed by one byte, a changed or
     missing license file, a font that the manifest does not list, a reserved
-    name that the manifest and the license file do not share and a font
+    name that only one of the manifest and the license file has and a font
     outside the asset directory, among other problems. Tests in `xtask`:
     `assets::tests::`
     `the_font_assets_of_this_repository_pass`,

@@ -810,8 +810,9 @@ of a font with the line of its `[[font]]` table:
 - a manifest that is missing, is not a regular UTF-8 file or does not parse
   into the fields above, with the line where parsing failed; nothing else of
   the asset directory is checked then;
-- a file listed twice and fonts out of order;
-- a path that is not relative to the asset directory, a digest that is not
+- a manifest that lists no font, a file listed twice and fonts out of order;
+- a path that is not relative to the asset directory, a `file` that is not a
+  font in a directory of the asset directory, a digest that is not
   64 lowercase hexadecimal digits, a license other than `OFL-1.1`, a license
   file that is not another file in the directory of its font or is not named
   `OFL.txt`, and an empty `source`, `upstream`, `version`, `role` or
@@ -820,9 +821,10 @@ of a font with the line of its `[[font]]` table:
   missing license file, and a tracked file of the asset directory, other than
   the manifest, that the manifest does not list, so no font enters the
   directory unlisted;
-- a license file without the title line of the license, a copyright notice
-  before that line that reserves a font name when `reserved-names` is empty,
-  and a name of `reserved-names` that the notice does not reserve;
+- a license file without the title line of the license, a name of
+  `reserved-names` that the copyright notice before that line does not
+  reserve, and anything else that the notice says in a sentence after the
+  words "Reserved Font Name", unless "no" or "without" comes before them;
 - a file whose SHA-256 digest differs from the manifest, with both digests,
   and a font whose size differs from `bytes`;
 - a tracked font file, a `.ttf`, `.otf`, `.ttc`, `.woff` or `.woff2` file in

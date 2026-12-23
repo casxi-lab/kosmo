@@ -14,10 +14,10 @@
 //!
 //! All are unmodified OFL-1.1 files, without subsetting, and keep their own
 //! license. The asset manifest `assets/fonts/MANIFEST.toml` records the
-//! size, the SHA-256 digest, the source and the license of each font and
-//! the digest of its license file, and the goldens step of
-//! `cargo xtask check` checks that the directory holds exactly the files
-//! that it lists, unmodified.
+//! size, the SHA-256 digest, the source, the license and the reserved names
+//! of each font and the source and the digest of its license file, and the
+//! goldens step of `cargo xtask check` checks that the directory holds
+//! exactly the files that it lists, unmodified.
 //!
 //! The crate takes the fonts only as bytes, which the framework obtains
 //! through the platform interface, and reads no files. [`FontSet::new`]

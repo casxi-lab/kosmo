@@ -8,15 +8,17 @@
 //! the asset directory. The check reads only tracked files and adds every
 //! problem it finds to those of the goldens step:
 //!
-//! - the manifest lists each font once, sorted, with digests of 64 lowercase
+//! - the manifest lists at least one font, each once, sorted and in a
+//!   directory of the asset directory, with digests of 64 lowercase
 //!   hexadecimal digits, the license [`LICENSE`], a license file named
 //!   [`LICENSE_FILE`] in the directory of the font and a source of each of
 //!   the two files, an upstream commit, a version and a role;
 //! - the asset directory holds, besides the manifest, exactly the files that
 //!   the manifest lists, as regular files, each with the SHA-256 digest that
 //!   the manifest lists for it and each font with its size;
-//! - each license file is the text of the license after a copyright notice
-//!   that reserves the font names that the manifest lists, or none;
+//! - each license file has the title line of the license, and the copyright
+//!   notice before that line reserves exactly the font names that the
+//!   manifest lists, or none;
 //! - no tracked font lies outside the asset directory.
 //!
 //! Which fonts kosmo bundles is written in the manifest alone, and nothing
@@ -26,6 +28,7 @@
 #[cfg(test)]
 mod tests;
 
+use std::cmp::Reverse;
 use std::collections::BTreeMap;
 
 use serde::Deserialize;
@@ -54,7 +57,8 @@ pub const MANIFEST: &str = "MANIFEST.toml";
 /// The license of every bundled font.
 pub const LICENSE: &str = "OFL-1.1";
 
-/// The file name of the original license file of every bundled font.
+/// The file name of the license file of every bundled font, whatever its
+/// name was where it was taken from.
 pub const LICENSE_FILE: &str = "OFL.txt";
 
 /// The title of the license in its original text. The copyright notice of
@@ -64,6 +68,12 @@ const LICENSE_TITLE: &str = "SIL OPEN FONT LICENSE Version 1.1 - 26 February 200
 /// The words, in lowercase, with which a copyright notice reserves font
 /// names under the license: "with Reserved Font Name" and the names.
 const RESERVED: &str = "reserved font name";
+
+/// What may stand between the reserved names of a copyright notice, besides
+/// white space and the word "and".
+const BETWEEN_NAMES: [char; 7] = [
+    ',', '"', '\'', '\u{201c}', '\u{201d}', '\u{2018}', '\u{2019}',
+];
 
 /// The asset manifest.
 #[derive(Debug, Deserialize)]
@@ -82,9 +92,10 @@ struct Font {
     bytes: u64,
     /// Its SHA-256 digest, in 64 lowercase hexadecimal digits.
     sha256: String,
-    /// Where it was taken from: the repository, the commit and the path.
+    /// Where it was taken from: the repository, the commit and the path, or
+    /// the address of the release file.
     source: String,
-    /// The commit of the font's own repository that the source records.
+    /// The commit of the font's own repository that the file was built from.
     upstream: String,
     /// The version of the font.
     version: String,
@@ -174,9 +185,9 @@ fn read(tree: &Tree, path: &str, problems: &mut Problems) -> Option<Vec<(usize, 
 }
 
 /// What is wrong with the reserved names of `font` for the bytes `license`
-/// of its license file: the notice before the text of the license reserves a
-/// name and the manifest lists none, the manifest lists a name that the
-/// notice does not reserve, or the file is not the text of the license.
+/// of its license file: the file has no title line of the license, the
+/// manifest lists a name that the notice before that line does not reserve,
+/// or the notice reserves something that the manifest does not list.
 fn reserved_names_problem(font: &Font, license: &[u8]) -> Option<String> {
     let (file, license_file) = (&font.file, &font.license_file);
     let text = String::from_utf8_lossy(license);
@@ -185,35 +196,58 @@ fn reserved_names_problem(font: &Font, license: &[u8]) -> Option<String> {
             "the license file `{license_file}` of `{file}` has no line `{LICENSE_TITLE}`, as the original text of {LICENSE} has"
         ));
     };
-    // A notice may break its lines anywhere, so they are joined.
-    let words: Vec<&str> = text
-        .lines()
-        .take(end)
-        .flat_map(str::split_whitespace)
-        .collect();
-    let notice = words.join(" ");
-    // ASCII letters keep their length in lowercase, so the place is the same.
-    let Some(at) = notice.to_ascii_lowercase().find(RESERVED) else {
-        return font.reserved_names.first().map(|name| {
-            format!(
-                "the manifest lists the reserved name `{name}` for `{file}`, but the copyright notice of `{license_file}` reserves none"
-            )
-        });
-    };
-    if font.reserved_names.is_empty() {
-        return Some(format!(
-            "the copyright notice of `{license_file}` reserves a font name, but the manifest lists none for `{file}`"
-        ));
+    // A sentence may break its lines anywhere, so they are joined, and may
+    // leave out its full stop before a blank line or the next notice.
+    let mut notice = String::new();
+    for line in text.lines().take(end).map(str::trim) {
+        if line.is_empty() || line.to_ascii_lowercase().starts_with("copyright") {
+            notice.push_str(". ");
+        }
+        for word in line.split_whitespace() {
+            notice.push_str(word);
+            notice.push(' ');
+        }
     }
-    let names = &notice[at + RESERVED.len()..];
-    font.reserved_names
-        .iter()
-        .find(|name| name.trim().is_empty() || !names.contains(name.as_str()))
-        .map(|name| {
-            format!(
-                "the manifest lists the reserved name `{name}` for `{file}`, which the copyright notice of `{license_file}` does not reserve"
-            )
+    // What each sentence reserves is all that it says after the words that
+    // reserve a name, unless it says that there is no such name. ASCII
+    // letters keep their length in lowercase, so the place is the same.
+    let mut reserved: Vec<String> = notice
+        .split(". ")
+        .filter_map(|sentence| {
+            let lowercase = sentence.to_ascii_lowercase();
+            let at = lowercase.find(RESERVED)?;
+            let names = &sentence[at + RESERVED.len()..];
+            let names = names.strip_prefix(['s', 'S']).unwrap_or(names);
+            let none = [" no ", " without "]
+                .iter()
+                .any(|no| lowercase[..at].ends_with(no));
+            (!none).then(|| names.to_string())
         })
+        .collect();
+    // The longest first, so that no name is taken for a part of another.
+    let mut names: Vec<&str> = font.reserved_names.iter().map(String::as_str).collect();
+    names.sort_by_key(|name| Reverse(name.len()));
+    for name in names {
+        if name.trim().is_empty() || !reserved.iter().any(|names| names.contains(name)) {
+            return Some(format!(
+                "the manifest lists the reserved name `{name}` for `{file}`, which the copyright notice of `{license_file}` does not reserve"
+            ));
+        }
+        for names in &mut reserved {
+            *names = names.replace(name, ",");
+        }
+    }
+    let unlisted: Vec<&str> = reserved
+        .iter()
+        .flat_map(|names| names.split(|c: char| c.is_whitespace() || BETWEEN_NAMES.contains(&c)))
+        .filter(|word| !word.is_empty() && *word != "and")
+        .collect();
+    (!unlisted.is_empty()).then(|| {
+        format!(
+            "the copyright notice of `{license_file}` reserves `{}`, which the manifest does not list for `{file}`",
+            unlisted.join(" ")
+        )
+    })
 }
 
 /// Checks the font `font` on `line` of the manifest at `path` and adds its
@@ -229,6 +263,10 @@ fn check_font(
         let message = format!("`{file}` is not a path relative to the asset directory");
         problems.add(path, line, message);
         return;
+    }
+    if !is_font(file) || file.split('/').count() != 2 {
+        let message = format!("`{file}` is not a font in a directory of the asset directory");
+        problems.add(path, line, message);
     }
     for (field, digest) in [
         ("sha256", &font.sha256),
@@ -260,7 +298,7 @@ fn check_font(
     }
     if layout::file_name(license_file) != LICENSE_FILE {
         let message = format!(
-            "the license file `{license_file}` of `{file}` is not named {LICENSE_FILE}, as the original license file is"
+            "the license file `{license_file}` of `{file}` is not named {LICENSE_FILE}, as every bundled license file is"
         );
         problems.add(path, line, message);
     }
@@ -314,6 +352,9 @@ pub fn check(tree: &Tree, assets: &Assets, problems: &mut Problems) -> usize {
     let Some(fonts) = read(tree, &manifest, problems) else {
         return 0;
     };
+    if fonts.is_empty() {
+        problems.add(&manifest, 0, "lists no font".to_string());
+    }
     let mut listed = BTreeMap::new();
     let mut last: Option<&str> = None;
     for font in &fonts {
