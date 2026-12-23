@@ -1,5 +1,8 @@
 //! Client display transport port, deterministic channel transport, Unix socket + shared
-//! memory host transport, and stateful [`ClientSession`] (ADR-0051 Decisions 48, 54).
+//! memory host transport, and stateful [`ClientSession`].
+//!
+//! The rules of the port and of the host transport are in `docs/architecture.md`
+//! under "Client transport port" and "Host transport".
 
 #![deny(unsafe_code)]
 

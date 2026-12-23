@@ -1,5 +1,8 @@
 //! Server-side keymap model, static validation (`I12`), `HOST_US` table,
-//! and `ModSet` layer encoding (ADR-0051 Decisions 39, 41, 43).
+//! and `ModSet` layer encoding.
+//!
+//! The rules are in `docs/architecture.md` under "Key maps", "Layer keys and
+//! layer state" and "Host key map".
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -59,7 +62,10 @@ impl Default for LongPressParams {
     }
 }
 
-/// Seat-wide keyboard repeat and long-press settings (ADR-0051 Decision 42).
+/// Seat-wide keyboard repeat and long-press settings.
+///
+/// Every time is in nanoseconds and above 0, which [`InputSettings::validate`]
+/// checks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct InputSettings {
     /// Repeat parameters, or `None` to disable repeat globally.
@@ -92,7 +98,10 @@ impl InputSettings {
     }
 }
 
-/// Logical modifier layer supported by v0 keymaps (ADR-0051 Decision 40).
+/// Logical modifier layer supported by v0 keymaps.
+///
+/// Shift and Alpha latch for the next normal key, lock when pressed again while
+/// latched, and turn off when pressed while locked. Fn is active only while held.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum LayerKey {
     /// Latch-lock Shift (`2nd`/`shift`) layer.
@@ -103,7 +112,8 @@ pub enum LayerKey {
     Fn,
 }
 
-/// State of a single logical layer in `ModSet` high 8 bits (ADR-0051 Decision 41).
+/// State of a single logical layer; its value is the layer's two bits in the
+/// high 8 bits of `ModSet`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(u8)]
 pub enum LayerMode {
@@ -156,7 +166,10 @@ impl LayerMask {
     }
 }
 
-/// Mutually exclusive timing behavior for a mapped normal key (ADR-0051 Decision 42).
+/// Mutually exclusive timing behavior for a mapped normal key.
+///
+/// A key either repeats or long-presses: [`Keymap::new`] rejects a usage whose
+/// entries mix the two.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TimingKind {
     /// Neither repeat nor long-press is generated.
@@ -259,8 +272,7 @@ pub const fn pc_modifier_info(usage: HidUsage) -> Option<(u8, NamedKey)> {
     Some((bit, named))
 }
 
-/// Encodes low 8-bit HID modifier flags and high 8-bit layer modes into [`ModSet`]
-/// (ADR-0051 Decision 41).
+/// Encodes low 8-bit HID modifier flags and high 8-bit layer modes into [`ModSet`].
 ///
 /// - Bits `0..=7`: HID modifier byte (`0x07:0xE0..=0xE7`).
 /// - Bits `8..=9`: `Shift` (`0` Off, `2` Latched, `3` Locked).
@@ -280,7 +292,11 @@ pub const fn encode_mod_set(
     ModSet::from_bits(low | s | a | f)
 }
 
-/// Statically validated server keymap (ADR-0051 Decision 39).
+/// Statically validated server keymap.
+///
+/// Every normal key has exactly one entry, possibly empty, for each combination
+/// of layers and PC Shift that the keymap can produce, so an exact lookup
+/// needs no fallback to fewer layers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Keymap {
     layer_keys: Vec<LayerKeyDef>,
@@ -471,7 +487,8 @@ fn push_pair(
     entry_map.insert((usage, 0, true), idx1);
 }
 
-/// Constructs the `HOST_US` ANSI keymap (ADR-0051 Decision 43) with zero panics.
+/// Constructs the `HOST_US` keymap, a PC keyboard with the United States ANSI
+/// layout, with zero panics.
 ///
 /// Includes `a-z`, `1-0`, Space, main punctuation (`0x2D..=0x31`, `0x33..=0x38`),
 /// keypad (`0x54..=0x57`, `0x59..=0x63`), `Left`/`Right`/`Delete`/`Execute`/`Cancel`,

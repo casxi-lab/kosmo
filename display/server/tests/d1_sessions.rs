@@ -1,5 +1,5 @@
-//! D1 session, role, quota, `UD-111`, negative self-escalation, and close-cleanup tests
-//! matching `f08-t03-d1-sessions.tsv` (`G01`–`G06`, `SE01`, `CL01`, `UD-111`).
+//! D1 session tests: roles granted by peer identity, quotas, distinct view quotas
+//! of concurrent sessions, no self-escalation of roles, and cleanup on close.
 
 use kosmo_proto::{
     CallError, DamageRectList, Direction, Event, InterfaceId, MAX_FRAME, Message, ObjectId,
@@ -509,7 +509,7 @@ fn g05_custom_tight_quotas_reject_at_exact_boundaries_without_mutation() {
 }
 
 #[test]
-fn g06_and_ud111_concurrent_sessions_enforce_distinct_view_quotas() {
+fn concurrent_sessions_enforce_distinct_view_quotas() {
     let mut cfg = ServerConfig::v0_default(Epoch::new(1));
     cfg.output_width = 32;
     cfg.output_height = 32;
@@ -528,7 +528,8 @@ fn g06_and_ud111_concurrent_sessions_enforce_distinct_view_quotas() {
         .with_peer(peer_b, SessionRole::APPLICATION, Some(qb));
     let mut core = ServerCore::new(cfg, 4, &[], pt, NoopPolicy).unwrap();
 
-    // UD-111: ViewTree uses ceiling views_per_session == 3 and views == 4 * 3 == 12.
+    // ViewTree is built with the largest view quota of any session:
+    // views_per_session == 3 and, for 4 sessions, views == 4 * 3 == 12.
     assert_eq!(core.scene().limits().views_per_session, 3);
     assert_eq!(core.scene().limits().views, 12);
 

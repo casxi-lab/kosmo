@@ -1,9 +1,10 @@
-//! Server-side device, session transport, and stop-port traits (ADR-0051 Decisions 33–38, 46, 47).
+//! Server-side device, session transport, and stop-port traits.
 //!
 //! These traits form the boundary between `kosmo-server` (`forbid(unsafe_code)`)
 //! and platform/backend crates (`kosmo-server-headless`, `kosmo-server-host`, or
 //! krepi integration). Signatures use only types defined here and in
 //! `kosmo-types` (never `kosmo-proto` wire types and never host/krepi OS types).
+//! The rules of each port are in `docs/architecture.md` under "Device ports".
 
 use kosmo_focus::ReservedKind;
 use kosmo_types::{HidUsage, InputRecord, MonoTime, PixelFormat};
@@ -41,7 +42,10 @@ pub struct HostPartsMut<'a, D, I, T, S> {
 }
 
 /// Root server host port bundling the single monotonic clock, unified wait,
-/// and all device/transport/stop ports (ADR-0051 Decision 33).
+/// and all device/transport/stop ports.
+///
+/// The server has one thread and cannot block on several ports, so
+/// [`ServerHost::wait`] is the only method of any port that may block.
 pub trait ServerHost {
     /// Display device port implementation.
     type Display: DisplayDevice;
@@ -93,9 +97,9 @@ pub trait ServerHost {
 
 /// Non-zero epoch of a display or input device service instance.
 ///
-/// Value `0` is invalid and rejected by [`DeviceEpoch::new`]. Per ADR-0051
-/// Decision 34.1, epochs have equality-only semantics (`!=` indicates a
-/// device service restart or handover) and carry no ordering guarantee.
+/// Value `0` is invalid and rejected by [`DeviceEpoch::new`]. Epochs
+/// have equality-only semantics (`!=` indicates a device service restart or
+/// handover) and carry no ordering guarantee.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct DeviceEpoch(u64);
 
@@ -290,7 +294,10 @@ impl DisplayMode {
     }
 }
 
-/// Optional/subset capabilities advertised by a [`DisplayDevice`] (ADR-0051 Decision 36).
+/// Optional/subset capabilities advertised by a [`DisplayDevice`].
+///
+/// The server chooses its fallback for a missing capability from these values,
+/// never by waiting for an event that does not come.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct DisplayCapabilities {
     /// Whether the device delivers [`DisplayEvent::Vblank`] events.
@@ -304,7 +311,8 @@ pub struct DisplayCapabilities {
 }
 
 impl DisplayCapabilities {
-    /// Minimum framebuffer subset profile (ADR-0051 Decision 36 items 7–10 absent).
+    /// Minimum framebuffer subset profile: no vblank or release events, one scanout
+    /// buffer per output, and no panel power.
     pub const SUBSET_PROFILE: DisplayCapabilities = DisplayCapabilities {
         vblank: false,
         released: false,
@@ -506,7 +514,7 @@ pub enum DeviceError {
     Failed,
 }
 
-/// Display device port representing a single display engine service (ADR-0051 Decision 34).
+/// Display device port representing a single display engine service.
 pub trait DisplayDevice {
     /// Returns current epoch, capabilities, and output descriptions.
     fn info(&self) -> DisplayInfo;
@@ -604,7 +612,7 @@ impl InputEvent {
     }
 }
 
-/// Input device port representing a single input device service (ADR-0051 Decision 35).
+/// Input device port representing a single input device service.
 pub trait InputDevice {
     /// Returns the device's epoch, kind, layout hint, and configured reserved keys.
     fn info(&self) -> InputDeviceInfo;
@@ -688,7 +696,7 @@ pub enum TransportError {
     Closed,
 }
 
-/// Server-side client session transport port (ADR-0051 Decision 47).
+/// Server end of the client transport port.
 ///
 /// All 10 methods are non-blocking; waiting is centralized in [`ServerHost::wait`].
 pub trait SessionTransport {
@@ -796,7 +804,7 @@ pub enum StopError {
     Failed,
 }
 
-/// Supervisor stop-request port (ADR-0051 Decision 46).
+/// Supervisor stop-request port.
 pub trait StopPort {
     /// Submits a stop request non-blockingly using reserved control capacity.
     fn request(&mut self, req: StopRequest) -> Result<StopId, StopError>;

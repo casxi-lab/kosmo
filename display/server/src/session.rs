@@ -1,5 +1,5 @@
-//! Server assembly: policy grants, per-session quotas, `UD-111` view-tree
-//! integration, protocol dispatch, and conformance adapter.
+//! Server assembly: policy grants, per-session quotas, view-tree integration
+//! under per-session view quotas, protocol dispatch, and conformance adapter.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -256,7 +256,10 @@ impl PolicyTable {
     }
 
     /// Derives the component-wise ceiling [`kosmo_surface::SessionQuotas`] across
-    /// the default quotas and every registered peer entry (`UD-111`).
+    /// the default quotas and every registered peer entry.
+    ///
+    /// The pure cores are built with this ceiling, so that they have room for the
+    /// largest quotas that the table grants to any session.
     pub fn max_quotas(&self) -> kosmo_surface::SessionQuotas {
         let mut surfaces = self.default_quotas.max_surfaces;
         let mut views = self.default_quotas.max_views;
@@ -3356,7 +3359,8 @@ impl<P: WindowPolicy> ServerCore<P> {
             (sk, sess.quotas)
         };
 
-        // UD-111: Enforce per-session view quota against ViewTree BEFORE Register.
+        // Enforce the session's own view quota BEFORE Register: ViewTree's limit is
+        // the ceiling over all sessions, which may be higher.
         let scene_sess = kosmo_scene::SessionKey::new(session.0);
         if self.scene.session_view_count(scene_sess) >= quotas.max_views as usize {
             return self.reply_error(CallError::QuotaExceeded, QuotaKind::Views.code());

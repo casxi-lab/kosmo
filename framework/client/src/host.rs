@@ -75,7 +75,8 @@ type ClockFn = Box<dyn FnMut() -> MonoTime + Send>;
 type CancelFn = Box<dyn FnMut(u32) + Send>;
 type StepFn = Box<dyn FnMut() + Send>;
 
-/// Unix-socket + `SCM_RIGHTS` + shared-memory [`ClientTransport`] (ADR-0051 Decision 48).
+/// Unix-socket + `SCM_RIGHTS` + shared-memory [`ClientTransport`], the client end
+/// of the host transport.
 pub struct HostClientTransport {
     id: u64,
     stream: UnixStream,

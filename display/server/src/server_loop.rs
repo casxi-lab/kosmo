@@ -1,4 +1,9 @@
-//! Single-threaded 4-priority server event loop (ADR-0051 Decisions 30–32, 36–37).
+//! Single-threaded 4-priority server event loop.
+//!
+//! The rules are in `docs/architecture.md`: "Execution model" for priorities,
+//! slices, rotation and the frame budget, "Minimal frame-buffer subset" for the
+//! fallbacks when a display device lacks a capability, and "Holder handover" for
+//! losing and regaining one.
 
 use std::collections::BTreeMap;
 
@@ -2266,7 +2271,8 @@ impl<P: WindowPolicy, M> ServerLoop<P, M> {
                     self.input.on_focus_changed();
                 }
 
-                // Preemption checkpoint after EVERY client frame (Decision 30.3).
+                // Preemption checkpoint after EVERY client frame, so that the stop key
+                // and other input wait for at most one frame.
                 self.drain_priority_0_and_1(host, report);
             }
         }

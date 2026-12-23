@@ -1,6 +1,6 @@
 //! D2 input pipeline, keymap, layers, timing, multi-instance, resync, stop-key,
-//! focus-change repeat cancellation (`FC01`), and IRQ timestamp (`UD-41`) tests
-//! matching `f08-t03-d2-input.tsv` (`I01`–`I12`, `FC01`, `UD41`).
+//! focus-change repeat cancellation, and device timestamp tests. A key event keeps
+//! the time of its input record, not the time at which the server reads it.
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -1874,7 +1874,7 @@ fn fc01_focus_change_cancels_repeat_and_long_press_and_drops_release_on_new_hold
 }
 
 #[test]
-fn ud41_irq_timestamp_preserved_distinct_from_server_now() {
+fn irq_timestamp_preserved_distinct_from_server_now() {
     let dev = TestInput::new_keyboard(vec![]);
     let mut pipe = InputPipeline::new(
         host_us_keymap(),

@@ -30,7 +30,7 @@ pub struct ObjectEntry {
 
 const UNUSED_SLOT: Option<ObjectEntry> = None;
 
-/// Fixed-capacity stack-allocated object table (`MAX_SESSION_OBJECTS = 32`) mapping live object
+/// Fixed-capacity stack-allocated object table mapping up to [`MAX_SESSION_OBJECTS`] live object
 /// IDs to `(InterfaceId, version)`.
 ///
 /// `last_client_id` advances only when a new client object is successfully allocated into the
@@ -218,7 +218,7 @@ impl SessionRole {
 /// Resource limits for a session.
 ///
 /// Note that [`SessionNegotiator`] stores live surfaces and buffers in fixed `[Option<...>; 32]`
-/// backing arrays (and [`ObjectTable`] holds up to `MAX_SESSION_OBJECTS = 32` live objects), so
+/// backing arrays (and [`ObjectTable`] holds up to [`MAX_SESSION_OBJECTS`] live objects), so
 /// exceeding 32 live surfaces or buffers under custom quotas returns [`CallError::OutOfMemory`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SessionQuotas {
