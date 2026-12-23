@@ -284,8 +284,9 @@ impl<A: App> Shell<A> {
     }
 
     /// The deadline for the next round's wait: the round's time while
-    /// receipts wait, so that the wait does not block; otherwise the earliest
-    /// of the last round's timer/job deadline and [`FrameClock::next_deadline`].
+    /// receipts or deferred keys wait, so that the wait does not block;
+    /// otherwise the earliest of the last round's timer/job deadline and
+    /// [`FrameClock::next_deadline`].
     /// Paced surfaces with an in-flight `request_frame` contribute no deadline
     /// so the loop wakes on `PlatformEvent::Frame` rather than spinning on a
     /// stale timestamp. Before the first round it is `MonoTime::ZERO`, so the

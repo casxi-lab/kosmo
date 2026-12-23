@@ -1,13 +1,13 @@
 //! Property tests for grid, flex and fixed-height containers mixed with rows,
-//! columns, scroll containers, text leaves and fixed-size leaves across all
-//! four font tiers from a fixed SplitMix64 seed.
+//! columns, scroll containers, text leaves, measured leaves and fixed-size
+//! leaves across all four font tiers from a fixed SplitMix64 seed.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use kosmo_text::FontSet;
 use kosmo_types::{Fx, Size};
 
-use super::{Layouts, Part, Spec, build, fonts, rebuild};
+use super::{Layouts, Part, Slips, Spec, build, changed_slip, fonts, random_slip, rebuild};
 use crate::hit::LayoutError;
 use crate::layout::{
     Align, Axis, Column, Constraint, FixedHeight, Font, Grid, HeightSpec, LayoutTree,
@@ -208,6 +208,7 @@ fn part(rng: &mut SplitMix64, texts: &mut usize) -> Part {
             let font = [Font::Sans, Font::Mono][rng.below(2)];
             Part::Text(fragment(rng), font, font_size(rng), ColorToken::Text)
         }
+        86..93 => Part::Measured(random_slip(rng)),
         _ => Part::Fixed(Size::new(side(rng), side(rng)).unwrap()),
     }
 }
@@ -228,7 +229,7 @@ fn tree(rng: &mut SplitMix64) -> Vec<Draft> {
                     && match draft.part {
                         Part::Row(_) | Part::Column(_) | Part::Grid(_) | Part::Flex { .. } => true,
                         Part::Scroll(..) | Part::FixedHeight(_) => draft.children.is_empty(),
-                        Part::Text(..) | Part::Fixed(_) => false,
+                        Part::Text(..) | Part::Fixed(_) | Part::Measured(_) => false,
                     }
             })
             .collect();
@@ -461,6 +462,12 @@ fn check(tree: &LayoutTree, parts: &[&Part], tokens: &Tokens) -> Result<(), Stri
                 }
                 None => Err("no paragraph".to_string()),
             },
+            Part::Measured(slip) => slip.natural(laid, tokens).and_then(|natural| {
+                let natural = lengths(natural, Axis::X);
+                (laid.overflow == expected_overflow(natural, constraint))
+                    .then_some(())
+                    .ok_or_else(|| "wrong overflow".to_string())
+            }),
         };
         checked.map_err(|why| format!("box {index}: {why}"))?;
     }
@@ -778,7 +785,14 @@ fn mutate(
     match rng.below(5) {
         0 => {
             let idx = rng.below(drafts.len());
-            drafts[idx].part = part(rng, &mut texts);
+            drafts[idx].part = match &drafts[idx].part {
+                // Mostly a small change of the content, so that it can take
+                // over some of its lines before.
+                Part::Measured(slip) if rng.below(4) != 0 => {
+                    Part::Measured(changed_slip(rng, slip))
+                }
+                _ => part(rng, &mut texts),
+            };
             Change::Value
         }
         1 if drafts.len() > 1 && rng.below(2) == 0 => {
@@ -831,7 +845,11 @@ fn mutate(
     }
 }
 
-fn changed_group(number: u64, fonts: &mut FontSet) -> Result<Vec<Change>, String> {
+fn changed_group(
+    number: u64,
+    fonts: &mut FontSet,
+    slips: &mut Slips,
+) -> Result<Vec<Change>, String> {
     let mut rng = SplitMix64::new(SEED + number);
     let mut tokens = tokens_for_group(number);
     let mut drafts = tree(&mut rng);
@@ -865,6 +883,7 @@ fn changed_group(number: u64, fonts: &mut FontSet) -> Result<Vec<Change>, String
                 if again.tree.text() != whole.tree.text() || again.tree != whole.tree {
                     return Err(format!("{change:?}: incremental differs from whole layout"));
                 }
+                slips.count(&kept, &again);
                 kept = again;
             }
             (Err(a), Err(w)) if a == w => break,
@@ -884,8 +903,9 @@ fn changed_group(number: u64, fonts: &mut FontSet) -> Result<Vec<Change>, String
 fn container_incremental_relayout_matches_whole_layout() {
     let mut fonts = fonts();
     let mut seen = Vec::new();
+    let mut slips = Slips::default();
     for number in (0..GROUPS).filter(|n| n % OUT_OF_RANGE_EVERY != OUT_OF_RANGE_EVERY - 1) {
-        match changed_group(number, &mut fonts) {
+        match changed_group(number, &mut fonts, &mut slips) {
             Ok(changes) => seen.extend(changes),
             Err(why) => panic!("seed {:#x}, group {number}: {why}", SEED + number),
         }
@@ -899,4 +919,5 @@ fn container_incremental_relayout_matches_whole_layout() {
     ] {
         assert!(seen.contains(&change), "no group hit {change:?}");
     }
+    assert!(slips.all_seen(), "{slips:?}");
 }

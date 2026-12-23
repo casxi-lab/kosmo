@@ -8,6 +8,7 @@ use crate::testing::{
 };
 use crate::tree::{Key, View};
 
+mod defer;
 mod draw;
 mod layout;
 

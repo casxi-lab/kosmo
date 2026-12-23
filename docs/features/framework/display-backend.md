@@ -106,15 +106,15 @@ through an overflow repeats only after it is pressed again. The current
 `Configure`, `Enter` and clipboard offer that the server sends afterwards are
 delivered as usual.
 
-A surface whose buffer has another size than its last `Configure`, such as a
-popup that the server made smaller, may be drawn whole twice: for the overflow,
-and for the `Configure` that follows it.
+A surface whose buffer has another size than the `Configure` that the server
+sends again, such as a dialog that the server made smaller, may be drawn whole
+twice: for the overflow, and for that `Configure`.
 
 Unit tests in `framework/backend-display/src/lib.rs` (module `overflow`) check
 the events of each case: with a held key, without focus, after a `Leave`, after
-the focused surface is destroyed, and with the `Enter` in the same wait. The
-redraw is checked with a real server, where a frame is discarded during the
-overflow, in
+focus moved without one, after the focused surface is destroyed, and with the
+`Enter` in the same wait. The redraw is checked with a real server, where a
+frame is discarded during the overflow, in
 [`desktop/calc/tests/display_server_e2e.rs`](../../../desktop/calc/tests/display_server_e2e.rs),
 and with a protocol peer, after a size and back on two surfaces, in
 [`framework/sdk/tests/frame_clock_dual_backend.rs`](../../../framework/sdk/tests/frame_clock_dual_backend.rs).

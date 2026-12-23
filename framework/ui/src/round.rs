@@ -149,8 +149,11 @@ pub enum ViewPass {
 pub struct Output {
     /// The event handling record of the round.
     pub record: Record,
-    /// The time by which the next round should run: the earlier of the
-    /// earliest timer and, while jobs have not ended, the round's time plus
+    /// The time by which the next round should run: the round's own time
+    /// while a key waits that a control put off through
+    /// [`Context::defer`](crate::Context::defer), so that the next round
+    /// runs without waiting; otherwise the earlier of the earliest timer
+    /// and, while jobs have not ended, the round's time plus
     /// [`JOB_POLL_INTERVAL`]; `None` when there is neither. A driver that
     /// holds receipts of this round's effects runs the next round without
     /// waiting, whatever the deadline.
@@ -209,6 +212,7 @@ struct ControlOutcome<R> {
     region_moved: bool,
     page_switch: Option<(PageId, ScopeId)>,
     modal_dismiss: bool,
+    deferred: bool,
 }
 
 /// Outcome returned by [`Runtime::dispatch`].
@@ -297,6 +301,14 @@ pub struct Runtime<A: App> {
     /// (for example after an external driver opens or closes an auxiliary
     /// surface view).
     dirty_view: bool,
+    /// The key events that wait for the next round because a control put one
+    /// of them off, each with the region generation of its surface when the
+    /// round that first took it started.
+    waiting: Vec<(Event, RegionGen)>,
+    /// Whether the model or the control tree may be newer than the kept
+    /// layouts: a key has produced a message, or a view was rebuilt, since
+    /// the latest layout pass.
+    layouts_stale: bool,
 }
 
 impl<A: App> Default for Runtime<A> {
@@ -322,6 +334,8 @@ impl<A: App> Default for Runtime<A> {
             frame_request_surfaces: BTreeSet::new(),
             frame_request_any: false,
             dirty_view: false,
+            waiting: Vec::new(),
+            layouts_stale: false,
         }
     }
 }
@@ -442,7 +456,8 @@ impl<A: App> Round<'_, A> {
     /// surface that has a layout, in the order of the surfaces: one node
     /// for each control, whose identifier is the control's identity as
     /// [`WidgetId::to_bits`] gives it, with the control tree's root as its
-    /// root. A control's node starts from its layout node and goes through
+    /// root, and one for the text run of a text input that gives one. A
+    /// control's node starts from its layout node and goes through
     /// [`Control::accessibility`], called once for each control; then the
     /// pass sets its children, in the order of the control tree, and its
     /// bounding box, the control's box in the coordinates of the surface,
@@ -483,6 +498,7 @@ impl<A: App> Round<'_, A> {
         let prev_main_focused = runtime.tree.focused();
         let force_view = std::mem::take(&mut runtime.dirty_view);
         let rebuild_views = handled || force_view || !runtime.built;
+        runtime.layouts_stale |= rebuild_views;
         let view = if rebuild_views {
             match runtime.tree.rebuild(&app.view()) {
                 Ok(()) => {
@@ -571,6 +587,7 @@ impl<A: App> Round<'_, A> {
                 }
             }
             runtime.lay_out(fonts, fonts_id, &tokens, &sizes, &mut record);
+            runtime.layouts_stale = false;
             for (surface, drawn) in runtime.draw(&tokens, fonts_id, &sizes, &pending, &present) {
                 match drawn {
                     Ok((list, damage)) => frames.push((surface, list, damage)),
@@ -588,6 +605,7 @@ impl<A: App> Round<'_, A> {
         }
         let polling = (unfinished_jobs > 0).then(|| time.saturating_add_nanos(JOB_POLL_INTERVAL));
         let next_deadline = match (runtime.timers.next_deadline(), polling) {
+            _ if !runtime.waiting.is_empty() => Some(time),
             (Some(timer), Some(polling)) => Some(timer.min(polling)),
             (timer, polling) => timer.or(polling),
         };
@@ -612,6 +630,10 @@ struct Queue<A: App> {
     first: Vec<Message<A>>,
     /// The messages of other platform events.
     platform: Vec<Message<A>>,
+    /// Whether a control may put the key that is being taken off: any key
+    /// but one that has waited and now comes first, unless the view is
+    /// marked to be rebuilt in this round.
+    may_wait: bool,
 }
 
 impl<A: App> Runtime<A> {
@@ -663,6 +685,12 @@ impl<A: App> Runtime<A> {
 
     /// Marks the runtime so the next round rebuilds main and auxiliary surface
     /// views even if no message was handled during the event pass.
+    ///
+    /// The boxes of the last layout are out of date in that round, so a key
+    /// that needs them waits for the round after it, as
+    /// [`Context::defer`](crate::Context::defer) says. So a driver marks the
+    /// view only when something changed: if it did so before every round,
+    /// such a key would never be decided and the event loop never block.
     pub fn mark_view_dirty(&mut self) {
         self.dirty_view = true;
         self.changed = true;
@@ -671,9 +699,9 @@ impl<A: App> Runtime<A> {
     /// Dispatches a semantic [`Command`] (for example a command returned by
     /// [`OpenPalette::execute_selected`](crate::OpenPalette::execute_selected))
     /// directly through [`App::command`] and [`App::update`], registering any
-    /// timers requested by `update`, marking the view dirty, and returning the
-    /// produced job [`Effect`]s (`None` when `app.command` declined the
-    /// command).
+    /// timers requested by `update`, marking the view dirty as
+    /// [`Runtime::mark_view_dirty`] does, and returning the produced job
+    /// [`Effect`]s (`None` when `app.command` declined the command).
     pub fn dispatch_command(
         &mut self,
         app: &mut A,
@@ -1091,6 +1119,9 @@ impl<A: App> Runtime<A> {
     /// each message, in order. Platform events are taken in their order,
     /// so a focus change applies to the key events after it, and the
     /// messages of key events come before those of other platform events.
+    /// The keys that the round before put off come before the platform
+    /// events of this one; once a control puts a key off, the later keys of
+    /// the round wait with it, and other events do not.
     /// The effects of handlers and of `update` are in the returned round;
     /// timer requests are registered once `update` has run.
     pub fn round(&mut self, app: &mut A, input: Input<A::Port>) -> Round<'_, A> {
@@ -1115,6 +1146,7 @@ impl<A: App> Runtime<A> {
         let mut queue = Queue {
             first: Vec::new(),
             platform: Vec::new(),
+            may_wait: true,
         };
         let pending_closed = std::mem::take(&mut self.pending_closed);
         for (surface, outcome) in pending_closed {
@@ -1143,6 +1175,15 @@ impl<A: App> Runtime<A> {
                 .entry(surface)
                 .or_insert_with(|| self.focus.region_gen(surface));
         }
+        for (index, (key, round_region)) in
+            std::mem::take(&mut self.waiting).into_iter().enumerate()
+        {
+            // The view is rebuilt at the end of this round when it is marked,
+            // so a key that waits for that waits once more.
+            queue.may_wait = index > 0 || self.dirty_view;
+            self.event(app, key, round_region, &mut queue, &mut out, &mut record);
+        }
+        queue.may_wait = true;
         for event in input.events {
             let round_region = round_start_regions
                 .get(&event.surface())
@@ -1428,6 +1469,7 @@ impl<A: App> Runtime<A> {
         out: &mut Out<A>,
         record: &mut Record,
     ) {
+        let key = event;
         match event {
             Event::Key {
                 surface,
@@ -1435,6 +1477,12 @@ impl<A: App> Runtime<A> {
                 event,
             } => {
                 let line = describe(surface, stamp, &event);
+                if !self.waiting.is_empty() {
+                    // An earlier key of this round waits, and this one with it.
+                    self.wait(key, round_region, &line, record);
+                    return;
+                }
+                let before = (queue.first.len(), out.effects.len(), out.timers.len());
                 let mut region_moved = false;
                 let mut pending_page_switch = None;
                 let mut pending_modal_dismiss = false;
@@ -1466,8 +1514,17 @@ impl<A: App> Runtime<A> {
                                 self.counts.dropped_region_generation.saturating_add(1);
                             format!("dropped {}", Dropped::RegionGeneration)
                         } else {
-                            let dispatched =
-                                self.dispatch(app, surface, &event, &mut queue.first, out);
+                            let Some(dispatched) = self.dispatch(app, surface, &event, queue, out)
+                            else {
+                                // The key is dispatched anew in the next
+                                // round, so its output so far is discarded.
+                                queue.first.truncate(before.0);
+                                out.effects.truncate(before.1);
+                                out.timers.truncate(before.2);
+                                self.wait(key, round_region, &line, record);
+                                return;
+                            };
+                            self.layouts_stale |= queue.first.len() > before.0;
                             region_moved = dispatched.region_moved;
                             pending_page_switch = dispatched.pending_page_switch;
                             pending_modal_dismiss = dispatched.pending_modal_dismiss;
@@ -1785,20 +1842,31 @@ impl<A: App> Runtime<A> {
         }
     }
 
+    /// Lets `key`, whose record form is `line`, wait for the next round. Its
+    /// record line says no outcome; the round that decides the key records
+    /// that.
+    fn wait(&mut self, key: Event, round_region: RegionGen, line: &str, record: &mut Record) {
+        record.push(format!("deferred {line}"));
+        self.waiting.push((key, round_region));
+    }
+
     /// Resolves a key event to a command along the focus chain and
     /// dispatches it, returning its outcome, whether any handler or default
     /// navigation moved intra-surface region focus, any navigation transition
-    /// or refusal, and any pending page switch requested by a control.
+    /// or refusal, and any pending page switch requested by a control; `None`
+    /// when a control put the key off and `queue` lets it wait.
     fn dispatch(
         &mut self,
         app: &A,
         surface: SurfaceId,
         event: &KeyEvent,
-        messages: &mut Vec<Message<A>>,
+        queue: &mut Queue<A>,
         out: &mut Out<A>,
-    ) -> DispatchOutcome {
+    ) -> Option<DispatchOutcome> {
+        let may_wait = queue.may_wait;
+        let messages = &mut queue.first;
         if self.is_retired_auxiliary(surface) {
-            return DispatchOutcome::unhandled();
+            return Some(DispatchOutcome::unhandled());
         }
         let has_nav = self.nav.contains_key(&surface);
         let chain = self.chain_for(surface);
@@ -1849,7 +1917,7 @@ impl<A: App> Runtime<A> {
             resolve(event, tables)
         };
         let Some(command) = command else {
-            return DispatchOutcome::unhandled();
+            return Some(DispatchOutcome::unhandled());
         };
         let mut region_moved = false;
         let mut pending_page_switch = None;
@@ -1869,22 +1937,28 @@ impl<A: App> Runtime<A> {
                 region_moved: moved,
                 page_switch,
                 modal_dismiss,
+                deferred,
             }) = handled
             {
+                if deferred && may_wait {
+                    return None;
+                }
                 region_moved |= moved;
                 if page_switch.is_some() {
                     pending_page_switch = page_switch;
                 }
                 pending_modal_dismiss |= modal_dismiss;
-                if handling == Handling::Handled {
-                    return DispatchOutcome {
+                // A control that would put a key off that may not wait again
+                // did not handle it.
+                if handling == Handling::Handled && !deferred {
+                    return Some(DispatchOutcome {
                         outcome: format!("handled {command} by control {id}"),
                         region_moved,
                         pending_page_switch,
                         pending_modal_dismiss,
                         nav_transition: None,
                         nav_refused: None,
-                    };
+                    });
                 }
             }
         }
@@ -1897,14 +1971,14 @@ impl<A: App> Runtime<A> {
             match self.try_default_nav(surface, command.id) {
                 Ok(Some(transition)) => {
                     region_moved |= transition.region_changed;
-                    return DispatchOutcome {
+                    return Some(DispatchOutcome {
                         outcome: format!("handled {command} by framework-nav"),
                         region_moved,
                         pending_page_switch,
                         pending_modal_dismiss,
                         nav_transition: Some(transition),
                         nav_refused: None,
-                    };
+                    });
                 }
                 Ok(None) => {}
                 Err(err) => {
@@ -1920,7 +1994,7 @@ impl<A: App> Runtime<A> {
         } else {
             command
         };
-        match app.command(&app_command) {
+        Some(match app.command(&app_command) {
             Some(message) => {
                 messages.push(Message::Own(message));
                 DispatchOutcome {
@@ -1948,7 +2022,7 @@ impl<A: App> Runtime<A> {
                 nav_transition: None,
                 nav_refused,
             },
-        }
+        })
     }
 
     /// Runs default framework Tab/spatial navigation for `FOCUS_*` commands on
@@ -2215,6 +2289,10 @@ impl<A: App> Runtime<A> {
     ) -> Option<ControlOutcome<R>> {
         let can_advance_region =
             active_surface.is_some_and(|surface| self.focus.region_gen(surface).next().is_some());
+        let laid = active_surface
+            .filter(|_| !self.layouts_stale && !self.dirty_view)
+            .and_then(|surface| self.layouts.get(&surface))
+            .and_then(|kept| kept.laid(id));
         let node = match active_surface {
             Some(surface) if self.surface_trees.contains_key(&surface) => self
                 .surface_trees
@@ -2234,6 +2312,8 @@ impl<A: App> Runtime<A> {
             region_focus_moved: false,
             pending_page_switch: None,
             pending_modal_dismiss: false,
+            laid,
+            deferred: false,
         };
         let value = f(&node.control, &mut cx);
         // Only a handler that took its presentation state mutably counts
@@ -2259,6 +2339,7 @@ impl<A: App> Runtime<A> {
             region_moved: cx.region_focus_moved,
             page_switch: cx.pending_page_switch,
             modal_dismiss: cx.pending_modal_dismiss,
+            deferred: cx.deferred,
         })
     }
 }

@@ -31,12 +31,13 @@
 //! compares it with the surface's latest one, and the [`Output`] holds a
 //! frame of each surface with something to show, its whole display list with
 //! the damage region of what changed or waited. Last, its accessibility pass
-//! builds the AccessKit tree of each surface that has a layout, one node for
-//! each control, which [`Control::accessibility`] describes, and the output
-//! holds the update of each surface whose tree changed. Between the two
-//! steps, whoever drives the rounds hands the effects to the execution port,
-//! a [`JobPort`], for example with [`execute`], and passes the receipts to
-//! the next round.
+//! builds the AccessKit tree of each surface that has a layout: one node for
+//! each control, which [`Control::accessibility`] describes, and below the
+//! node of a text input one for the text run that
+//! [`Control::accessibility_text_run`] gives. The output holds the update of
+//! each surface whose tree changed. Between the two steps, whoever drives the
+//! rounds hands the effects to the execution port, a [`JobPort`], for example
+//! with [`execute`], and passes the receipts to the next round.
 //!
 //! ```
 //! use kosmo_types::{Epoch, FocusGen, HidUsage, KeyAction, KeyEvent, KeyMeaning, ModSet, MonoTime};
@@ -131,10 +132,16 @@
 //! previous frame and presents its damage.
 //! [`run`] runs rounds until the platform disconnects and returns an
 //! [`ExitStatus`]. With the feature `call-probes`, off by default and
-//! turned on only from the command line, the entries of this crate record
-//! call probes of `kosmo-testkit` for tests of call relations, which
-//! `docs/features/framework/runtime.md` lists; ordinary builds and tests
-//! compile no probe code.
+//! turned on only from the command line, entries of this crate record call
+//! probes of `kosmo-testkit` for tests of call relations:
+//! `kosmo-ui::run_round`, `kosmo-ui::deliver`, `kosmo-ui::finish_with`,
+//! `kosmo-ui::grid`, `kosmo-ui::measured_leaf`, `kosmo-ui::frame_clock`,
+//! `kosmo-ui::request_frame`, `kosmo-ui::timer_fire`,
+//! `kosmo-ui::appearance_switch`, `kosmo-ui::undo`, `kosmo-ui::redo`,
+//! `kosmo-ui::surface_open`, `kosmo-ui::focus_check`, `kosmo-ui::focus_nav`,
+//! `kosmo-ui::menu_execute`, `kosmo-ui::palette_execute`,
+//! `kosmo-ui::l10n_format` and `kosmo-ui::clipboard_negotiate`. Ordinary
+//! builds and tests compile no probe code.
 //!
 //! The control tree holds at most [`MAX_WIDGETS`] controls and is at most
 //! [`MAX_DEPTH`] deep; a view beyond either leaves the tree as it was and
@@ -151,16 +158,25 @@
 //! text metrics of a font set. Each control gives a [`Node`] through
 //! [`Control::layout`]: a [`Row`], a [`Column`], a [`Grid`], a [`Flex`], a
 //! [`FixedHeight`], a [`Scroll`] or a [`Frame`] container, which lays out the
-//! control's children, a [`Band`], a [`Text`] leaf, a fixed-size leaf, or by
-//! default an empty leaf. A parent passes each child the smallest and the largest size it
-//! may take, the child reports its size and an optional baseline, and the
-//! parent places it; rows can align their children by baseline. A box whose
+//! control's children, a [`Band`], a [`Text`] leaf, a leaf that measures
+//! itself, a fixed-size leaf, or by default an empty leaf. The content of a
+//! leaf that measures itself is a [`Measure`] value in a [`Leaf`]: the
+//! layout keeps the boxes that it gives, the control draws from them, and a
+//! key handler reads them through [`Context::measured`] or puts its key off
+//! with [`Context::defer`] while they may be out of date. A key that is put
+//! off comes first in the next round, which [`Output::next_deadline`] then
+//! asks for at once.
+//!
+//! A parent passes each child the smallest and the largest size it may take,
+//! the child reports its size and an optional baseline, and the parent
+//! places it; rows can align their children by baseline. A box whose
 //! natural size exceeds its largest size takes the largest size and marks
 //! the overflow of that axis, and a scroll container brings the offset that
 //! its control requests into the range of its content. Coordinates are `Fx`
 //! values; an input beyond [`MAX_LAYOUT_INPUT`] gives
-//! [`LayoutError::InputOutOfRange`], and a length beyond the numeric
-//! representation [`LayoutError::Overflow`], for the whole layout.
+//! [`LayoutError::InputOutOfRange`], except for what a measured leaf
+//! measures, which is cut, and a length beyond the numeric representation
+//! gives [`LayoutError::Overflow`], for the whole layout.
 //! [`LayoutTree::result`] gives the [`LayoutResult`] of the tree, and
 //! [`LayoutTree::text`] writes the tree as text, one line for each box.
 //! After the layout pass of a round, the control of each scroll container
@@ -197,6 +213,7 @@ mod frame_clock;
 mod hit;
 mod l10n;
 mod layout;
+mod measure;
 mod menu;
 mod nav;
 mod paint;
@@ -257,6 +274,7 @@ pub use layout::{
     LaidText, LayoutTree, MAX_GRID_COLUMNS, MAX_LAYOUT_INPUT, Node, Overflow, Row, RowAlign,
     Scroll, Text, TreeBox, layout,
 };
+pub use measure::{Leaf, Measure, MeasureContext, Measured};
 pub use menu::{
     CommandState, MenuExecError, MenuItem, MenuModel, MenuModelError, MenuNavOutcome, MenuPath,
     MenuTarget, OpenMenu,
