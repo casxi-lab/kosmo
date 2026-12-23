@@ -691,10 +691,10 @@ eight outputs, named `output-matrix-<size>-<rotation>-<scale>`, each drawn at
 the logical size of its name, rotated and scaled. Those of `kosmo-server` hold
 nine `320x96` `Rgba8Premul` pixel goldens: six of the trusted presentation and
 of test captures (`tp-*`) and three of translucent popups, dialogs and overlays
-(`server-alpha-*`). A layout tree is UTF-8 text as `LayoutTree::text` writes it: the line
-`layout-tree 1`, the format and its version, and then one line for each box
-in preorder, with its index, its parent's index, the kind and key of its
-control, the smallest and largest size of its constraint, its position, its
+(`server-alpha-*`). A layout tree is UTF-8 text as `LayoutTree::text` writes
+it: the line `layout-tree 1`, the format and its version, and then one line for
+each box in preorder, with its index, its parent's index, the kind and key of
+its control, the smallest and largest size of its constraint, its position, its
 size, its baseline, its scroll offset, the axes along which it overflows and
 whether it draws, every number an integer, a count, a key or a value in 1/64
 pixel.

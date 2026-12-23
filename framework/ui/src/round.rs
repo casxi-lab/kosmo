@@ -647,6 +647,12 @@ impl<A: App> Runtime<A> {
 
     /// Marks the runtime so the next round rebuilds main and auxiliary surface
     /// views even if no message was handled during the event pass.
+    ///
+    /// The boxes of the last layout are out of date in that round, so a key
+    /// that needs them waits for the round after it, as
+    /// [`Context::defer`](crate::Context::defer) says. So a driver marks the
+    /// view only when something changed: if it did so before every round,
+    /// such a key would never be decided and the event loop never block.
     pub fn mark_view_dirty(&mut self) {
         self.dirty_view = true;
         self.changed = true;
@@ -655,9 +661,9 @@ impl<A: App> Runtime<A> {
     /// Dispatches a semantic [`Command`] (for example a command returned by
     /// [`OpenPalette::execute_selected`](crate::OpenPalette::execute_selected))
     /// directly through [`App::command`] and [`App::update`], registering any
-    /// timers requested by `update`, marking the view dirty, and returning the
-    /// produced job [`Effect`]s (`None` when `app.command` declined the
-    /// command).
+    /// timers requested by `update`, marking the view dirty as
+    /// [`Runtime::mark_view_dirty`] does, and returning the produced job
+    /// [`Effect`]s (`None` when `app.command` declined the command).
     pub fn dispatch_command(
         &mut self,
         app: &mut A,

@@ -173,8 +173,9 @@
 //! the overflow of that axis, and a scroll container brings the offset that
 //! its control requests into the range of its content. Coordinates are `Fx`
 //! values; an input beyond [`MAX_LAYOUT_INPUT`] gives
-//! [`LayoutError::InputOutOfRange`], and a length beyond the numeric
-//! representation [`LayoutError::Overflow`], for the whole layout.
+//! [`LayoutError::InputOutOfRange`], except for what a measured leaf
+//! measures, which is cut, and a length beyond the numeric representation
+//! gives [`LayoutError::Overflow`], for the whole layout.
 //! [`LayoutTree::result`] gives the [`LayoutResult`] of the tree, and
 //! [`LayoutTree::text`] writes the tree as text, one line for each box.
 //! After the layout pass of a round, the control of each scroll container

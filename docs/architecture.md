@@ -2213,12 +2213,12 @@ impl<A: App, S> Context<'_, A, S> {
   Only keys wait: the focus and surface events after them are taken in their
   own round. The event loop does not block while a key waits. Every round
   decides at least the first of the waiting keys, except a round that starts
-  with the view marked to be rebuilt, so a key waits longer only when the
-  driver marks the view again.
+  with the view marked to be rebuilt, so the first waiting key waits longer
+  only when the driver marks the view again.
 - `Context::measured` does not notice a change of a presentation state by an
-  earlier key, nor a frame tick that changed the application before the keys of
-  its round. A control whose content can change in these ways compares it with
-  the content that `measured` returns.
+  earlier key, the messages of a focus change, or a frame tick that changed
+  the application before the keys of its round. A control whose content can
+  change in these ways compares it with the content that `measured` returns.
 - By default the accessibility node of a measured leaf is a generic container
   without a name. The default mapping lists every kind of layout node and has
   no fallback arm.
@@ -2447,9 +2447,9 @@ Timers:
   next round reads the new number of jobs whose terminal state has not been
   taken.
 - While that number is above 0, the deadline of the next wait is at most the
-  round's clock reading plus `JOB_POLL_INTERVAL`; when it is 0, only timers set
-  the deadline. `JOB_POLL_INTERVAL` is 16 ms, one frame at 60 Hz rounded down,
-  and is a constant of `kosmo-ui`.
+  round's clock reading plus `JOB_POLL_INTERVAL`; when it is 0, only timers and
+  deferred keys set the deadline. `JOB_POLL_INTERVAL` is 16 ms, one frame at
+  60 Hz rounded down, and is a constant of `kosmo-ui`.
 - A report that arrives after the round's take is taken in the next round. The
   next wait starts only after the round's layout, drawing, rasterization and
   presentation, and it returns at once if its deadline has passed. The delay
@@ -4023,7 +4023,8 @@ higher than `Welcome` lists, because the server checks it.
    server's own memory until the server puts it again or drops it. On
    privileged shell sessions, the 9 shell-extension events go through the same
    queue, isolated from ordinary `C_E = 64` overflow, and the server keeps at
-   most 64 of them that wait for a free slot (`MAX_RESERVED_SHELL_EVENTS = 64`): when it holds 64, newly
+   most 64 of them that wait for a free slot
+   (`MAX_RESERVED_SHELL_EVENTS = 64`): when it holds 64, newly
    arriving non-`Configure` notifications are dropped directly while an
    incoming `ShellSurface.Configure` evicts the oldest non-`Configure` entry
    (or is dropped if all 64 entries hold `Configure`), recording overflow

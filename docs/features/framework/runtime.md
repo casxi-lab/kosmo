@@ -512,8 +512,9 @@ synthesize `(Epoch, FocusGen, RegionGen)` from window and region focus:
   `region-generation`. A key that [waits](#keys-that-wait) keeps the
   `RegionGen` of the round that first took it.
 
-A key event is checked once, in one place, before dispatch, and is dropped with
-its reason when:
+A key event is checked in one place before dispatch, one that
+[waits](#keys-that-wait) again in each round, and is dropped with its reason
+when:
 
 | Reason in the record | When |
 | --- | --- |
@@ -619,7 +620,8 @@ date or do not exist:
 - an earlier key of the round has already produced a message, which `update`
   handles only after all keys;
 - the view is marked to be rebuilt, because the driver changed the model
-  between two rounds and called `Runtime::mark_view_dirty`, as after a paste;
+  between two rounds and called `Runtime::mark_view_dirty`, as after a paste,
+  or `Runtime::dispatch_command`, which marks it too;
 - the last round that changed the model or rebuilt the view ran no layout
   pass, as a round of `Round::finish` does not;
 - the control has no box in the last layout of the surface, or the surface has
@@ -628,12 +630,15 @@ date or do not exist:
   measured leaf.
 
 Messages of receipts, reports, timers and focus changes do not count: `update`
-handles them after the last key of the round. Two changes that can make the
-boxes old do not count either: an earlier key that changed only a presentation
-state, and the callback of `Shell::step_frame_round`, which changes the
-application on a frame tick before the keys of the round. A control whose
-content can change in these ways compares it with the content that `measured`
-returns.
+handles them after the last key of the round. That holds for a focus change
+that an earlier key of the round made, too. An earlier key that changed only a
+presentation state does not count either, nor does the callback of
+`Shell::step_frame_round`, which changes the application on a frame tick before
+the keys of the round. A control whose content can change in these ways
+compares it with the content that `measured` returns. When a new size of the
+surface arrives with the key, the boxes are those of the size before, in which
+the key was pressed; the layout pass at the end of the round applies the new
+one.
 
 A handler that cannot go on without the boxes calls `Context::defer`, which
 puts the key off to the next round. This is the handler of the control of the
@@ -667,8 +672,8 @@ fn handle(&self, _: Phase, command: &Command, cx: &mut Context<'_, A, usize>) ->
   round.
 - What the handler returns does not matter then. The messages, effects and
   timer requests that the key has given so far are discarded, since the key is
-  dispatched anew. A change of a presentation state is not taken back, so a
-  handler calls `defer` before it changes anything.
+  dispatched anew. A change of a presentation state and a request for a frame
+  are not taken back, so a handler calls `defer` before it changes anything.
 - A key that has waited and now comes first is not put off again: when a
   control calls `defer` for it, dispatch goes on as if that control had not
   handled it, to its ancestors, the default navigation and `App::command`, and
@@ -1377,7 +1382,8 @@ wall clock.
     full table refuses the next timer distinctly and keeps the others; a
     timer of a removed control is dropped and counted; the next deadline is
     the earlier of the earliest timer and, while jobs are unfinished, the
-    round's time plus 16 ms, and none when there is neither. Tests:
+    round's time plus 16 ms, and none when there is neither; while a key
+    waits it is the round's time, as requirement 35 states. Tests:
     `timer::tests::due_timers_come_by_deadline_then_by_registration_order`,
     `timer::tests::a_full_table_refuses_a_timer_and_keeps_the_others`,
     `round::tests::a_full_timer_table_refuses_the_next_timer_distinctly`,
@@ -1727,22 +1733,26 @@ wall clock.
     the last layout, and none while they may be out of date: after the
     message of an earlier key, in a round that starts with the view marked to
     be rebuilt, after a round without a layout pass, and without a layout.
-    Receipts, reports and keys without a message do not count. Tests:
-    `round::tests::defer::`
+    Receipts, reports, timers, focus changes and keys without a message do
+    not count. Tests: `round::tests::defer::`
     `a_key_sees_the_boxes_of_the_last_layout_and_its_record_has_no_line_of_a_wait`,
     `only_the_message_of_an_earlier_key_puts_the_boxes_out_of_date`,
     `a_receipt_does_not_put_the_boxes_out_of_date`,
+    `the_messages_of_focus_changes_and_timers_leave_the_boxes_as_they_are`,
     `after_a_round_without_a_layout_pass_a_key_waits_for_the_next_one`,
     `a_new_key_after_a_change_of_the_driver_waits_for_the_new_view`.
 35. A key that a control puts off waits with the keys behind it, those of
     other surfaces included, and comes first in the next round, which is due
-    at once. What it had output is discarded. A key that has waited and
-    comes first is decided, as not handled by the control that would put it
-    off again, except in rounds that start with the view marked. Random keys
-    given as one batch end in the same model and outcomes as keys given one
-    in each round. Tests: `round::tests::defer::`
+    at once. What it had output is discarded, a changed presentation state
+    and a requested frame are not. A key that has waited and comes first is
+    decided, as not handled by the control that would put it off again,
+    except in rounds that start with the view marked. Random keys given in
+    batches, whose parts also come while keys wait, end in the same model
+    and outcomes as keys given one in each round. Tests:
+    `round::tests::defer::`
     `a_key_behind_a_change_waits_one_round_and_sees_the_new_content`,
     `keys_that_wait_come_before_new_ones_and_keep_their_order`,
+    `a_new_key_behind_a_key_that_has_waited_waits_for_its_own_boxes`,
     `without_a_layout_a_key_waits_once_and_then_goes_on_as_not_handled`,
     `without_a_layout_each_round_decides_the_first_key_that_waits`,
     `a_focus_command_that_may_not_wait_again_reaches_the_default_navigation`,
@@ -1750,6 +1760,8 @@ wall clock.
     `a_key_waits_in_every_round_that_starts_with_the_view_marked`,
     `while_a_key_waits_the_next_deadline_is_the_time_of_the_round`,
     `what_a_handler_outputs_before_it_puts_the_key_off_is_discarded`,
+    `a_changed_state_and_a_requested_frame_stay_when_the_key_is_put_off`,
+    `a_control_above_the_focused_one_puts_a_key_off`,
     `putting_off_a_focus_change_or_a_timer_does_nothing`,
     `a_key_of_another_surface_waits_behind_and_sees_the_boxes_of_its_own`,
     `the_repeat_and_the_release_of_a_key_that_waits_stay_behind_its_press`,

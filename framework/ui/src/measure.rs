@@ -32,8 +32,8 @@ pub trait Measure: Debug + Eq + Send + Sync + 'static {
     ///
     /// The result depends only on the content, on `size` and on what `cx`
     /// gives: a measure reads no clock, no state of a control and no
-    /// application data, so the same input gives the same boxes. It is
-    /// called with every width from zero to [`MAX_LAYOUT_INPUT`].
+    /// application data, so the same input gives the same boxes. It can be
+    /// called with any width from zero to [`MAX_LAYOUT_INPUT`].
     fn measure(&self, size: FontSize, cx: &mut MeasureContext<'_>) -> Measured<Self::Boxes>;
 }
 
@@ -52,8 +52,7 @@ pub struct Measured<B> {
 }
 
 /// A shared [`Measure`] value whose type is erased, which a control holds in
-/// its value or its presentation state and gives in
-/// [`Node::Measured`](crate::Node::Measured).
+/// its value and gives in [`Node::Measured`](crate::Node::Measured).
 ///
 /// Two leaves are equal when they are the same allocation, or when their
 /// contents have the same type and value; the hash covers only the type.
@@ -146,13 +145,13 @@ impl<T: Measure> Content for T {
     }
 }
 
-/// The boxes of a content of type `T`. Their type names `T`, so the boxes
+/// The boxes of content of type `T`. Their type names `T`, so the boxes
 /// of one content type are never taken for those of another that keeps the
 /// same type of boxes.
 #[derive(Debug)]
 struct BoxesOf<T: Measure>(T::Boxes);
 
-/// The boxes of a content without its type.
+/// The boxes of content without its type.
 trait AnyBoxes: Any + Debug + Send + Sync {
     /// Whether `other` has the type and the value of these boxes.
     fn same(&self, other: &dyn Any) -> bool;
@@ -245,7 +244,7 @@ impl<'a> MeasureContext<'a> {
 
     /// The largest width that the leaf's box can take. It is
     /// [`MAX_LAYOUT_INPUT`] where the parent sets no limit, as a row does,
-    /// and can be zero. A wider content overflows its box.
+    /// and can be zero. Wider content overflows its box.
     pub fn max_width(&self) -> Fx {
         self.max_width
     }
@@ -264,8 +263,8 @@ impl<'a> MeasureContext<'a> {
     /// if it is of the same type and was measured with the same font set.
     ///
     /// It only saves work: the boxes are the same with it and without it.
-    /// The layout before may have had another content, font size, width or
-    /// table of tokens, so a content that takes parts of the old boxes over
+    /// The layout before may have had other content, another font size, width
+    /// or table of tokens, so content that takes parts of the old boxes over
     /// keeps in its boxes what they were measured from, and compares.
     pub fn previous<T: Measure>(&self) -> Option<(&'a T, &'a T::Boxes)> {
         self.previous.and_then(LaidLeaf::get)

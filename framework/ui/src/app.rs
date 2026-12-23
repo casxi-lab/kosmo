@@ -366,7 +366,7 @@ pub trait Control<A: App>: Clone {
 
     /// The control's layout node, from its value and its presentation
     /// state `state`: a row, a column or a scroll container, which lays
-    /// out the control's children, or a leaf, such as a text or a content
+    /// out the control's children, or a leaf, such as a text or content
     /// that measures itself. [`layout`](crate::layout())
     /// calls it once for each control it lays out. By default the control
     /// is [`Node::Empty`], a leaf of size zero without a baseline, which
@@ -592,11 +592,16 @@ impl<A: App, S> Context<'_, A, S> {
     /// something that happened between the rounds. It is also `None` when
     /// the control has no layout yet, and when its leaf holds no `T`. A
     /// handler that cannot go on without the boxes puts the key off with
-    /// [`Context::defer`]. Two changes are not noticed here: an earlier key
-    /// that changed only a presentation state, and a frame tick, which
+    /// [`Context::defer`].
+    ///
+    /// Some changes are not noticed here: an earlier key that changed only
+    /// a presentation state; the messages of a focus change, also when an
+    /// earlier key of the round moved the focus; and a frame tick, which
     /// changes the application before the keys of its round and may come in
     /// every round while something moves. A control whose content can change
-    /// in these ways compares it with the content that this gives.
+    /// in these ways compares it with the content that this gives. A new
+    /// size of the surface that arrives with the key is not noticed either:
+    /// the boxes are those of the size before, in which the key was pressed.
     pub fn measured<T: Measure>(&self) -> Option<(&T, &T::Boxes)> {
         self.laid?.measured.as_ref()?.get()
     }

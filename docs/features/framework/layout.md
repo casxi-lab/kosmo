@@ -233,8 +233,8 @@ content, the token `size` and its `MeasureContext`:
 - `fonts()` is the font set of the round, to lay text out with.
 - `previous::<T>()` is the content and the boxes that the control had in the
   last layout, when they are of the same type and were measured with the same
-  font set. That layout may have had another content, font size token, width
-  or table of tokens, so a content that takes parts of the old boxes over
+  font set. That layout may have had other content, another font size token,
+  width or table of tokens, so content that takes parts of the old boxes over
   stores in its boxes what they were measured from and compares. `previous`
   only saves work: the result has to be the same with it and without it.
 
@@ -515,8 +515,9 @@ errors.
   `Scroll`) do not draw themselves; painted controls use `Node::Frame`,
   `Node::Band`, `Node::Text`, `Node::Measured`, or `Node::Fixed`.
 - A round compares the content of every measured leaf with the content of the
-  layout before, by `Eq`, unless both share one allocation, so a control keeps
-  its `Leaf` and clones it rather than building an equal one in every view.
+  layout before, by `Eq`, unless both share one allocation, so an application
+  keeps the `Leaf` in its model and gives clones of it in its views rather than
+  building an equal one in each.
 - `paint` draws from a `LayoutResult`, which holds no boxes of leaves, so
   `DrawContext::measured` returns `None` there. The drawing pass of a round
   reads the layout tree and gives them.
@@ -760,7 +761,9 @@ is tested in `xtask/`. No test sleeps or reads the wall clock.
     constraint, also at the width zero, and marks the overflow. A size and a
     baseline beyond `MAX_LAYOUT_INPUT` are cut and fail no layout, and a row
     aligns the leaf by its baseline. What it draws outside its box is
-    clipped. Tests: `tests/measured_leaf.rs`:
+    clipped. Text that the content lays out with the font set of the round
+    has the size and the baseline of a text leaf. Tests:
+    `tests/measured_leaf.rs`:
     `a_leaf_narrower_than_the_width_there_is_takes_its_natural_size`,
     `a_leaf_as_wide_as_the_width_there_is_does_not_overflow`,
     `a_leaf_one_pixel_wider_than_the_width_there_is_overflows_in_x`,
@@ -768,13 +771,14 @@ is tested in `xtask/`. No test sleeps or reads the wall clock.
     `a_leaf_beyond_the_largest_layout_input_is_cut_to_its_constraint`,
     `a_row_aligns_a_leaf_whose_baseline_is_beyond_the_largest_layout_input`,
     `what_a_leaf_draws_outside_its_box_is_clipped`,
+    `a_leaf_lays_text_out_with_the_font_set_of_the_context`,
     `a_leaf_taller_than_the_text_moves_the_text_down_to_its_baseline`,
     `a_leaf_shorter_than_the_text_moves_down_to_the_baseline_of_the_text`,
     `a_leaf_with_the_deeper_descent_makes_the_row_higher_below_the_baseline`;
     `measure::tests::the_baseline_is_cut_at_both_bounds_and_the_size_is_not`.
 20. The same input gives equal layouts, the contents and boxes of measured
     leaves included. Rounds measure a leaf once when its content or its width
-    changed and never when nothing changed, also when an equal content is in a
+    changed and never when nothing changed, also when equal content is in a
     new allocation, and each layout is that of a new runtime. Drawing reads
     the boxes that the layout kept and measures nothing. The random trees of
     requirements 6, 9 and 16 hold measured leaves whose contents take parts
@@ -788,9 +792,9 @@ is tested in `xtask/`. No test sleeps or reads the wall clock.
     `layout::tests::the_work_of_a_layout_counts_a_measured_leaf_only_when_it_is_measured`;
     and the tests of `layout::tests::random` and
     `layout::tests::containers` that those requirements name.
-21. A content is given the content and the boxes of the layout before as
-    `previous`, also under another constraint or table of tokens, but not
-    with another font set and not those of another content type. Tests:
+21. The content of a leaf is given the content and the boxes of the layout
+    before as `previous`, also under another constraint or table of tokens,
+    but not with another font set and not those of another content type. Tests:
     `layout::tests::`
     `a_changed_measured_leaf_takes_over_the_lines_before_the_change`,
     `a_measured_leaf_is_given_the_layout_before_under_another_constraint`,
