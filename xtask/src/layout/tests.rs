@@ -2923,7 +2923,36 @@ fn a_deterministic_crate_brings_in_code_only_from_its_rust_files() {
         found,
         [
             brought_in("framework/render/src/lib.rs:2", "lowered.in"),
+            not_rust("framework/render/src/lib.rs:2", "lowered.in"),
             brought_in("framework/render/src/lib.rs:4", "included.in"),
+            not_rust("framework/render/src/lib.rs:4", "included.in"),
+        ]
+    );
+}
+
+/// The problem of a literal path `literal` at `at` that brings in code from
+/// a file that is not a `.rs` file.
+fn not_rust(at: &str, literal: &str) -> String {
+    format!(
+        "{at}: the source path {literal} brings in code from a file without the ending .rs, which the check does not read"
+    )
+}
+
+#[test]
+fn code_comes_only_from_rust_files() {
+    let found = problems_with(|files| {
+        files.insert(
+            "desktop/kosmo/src/main.rs".to_string(),
+            "#![forbid(unsafe_code)] fn main() {}\ninclude!(\"code.inc\");\n#[path = \"module.in\"]\nmod module;\n#[cfg_attr(unix, path = \"unix\")]\nmod os;\nconst DATA: &str = include_str!(\"data.txt\");\n#[path = \"dir\"]\nmod inline {\n    #[path = \"other.rs\"]\n    mod other;\n}\n".to_string(),
+        );
+    });
+    let at = |line: usize| format!("desktop/kosmo/src/main.rs:{line}");
+    assert_eq!(
+        found,
+        [
+            not_rust(&at(2), "code.inc"),
+            not_rust(&at(3), "module.in"),
+            not_rust(&at(5), "unix"),
         ]
     );
 }
@@ -4562,15 +4591,69 @@ fn the_files_of_test_modules_are_test_code() {
     );
 }
 
+/// Each item, field or statement ends before the word `next`.
+#[test]
+fn an_item_ends_with_its_last_token() {
+    for text in [
+        "if a < b { 1 } next;",
+        "if a { 1 } else if let S { c } = d { 2 } else { 3 } next;",
+        "if let S { a } | T { a } = b { a } next;",
+        "match a { 1 => {}, _ => {} } next;",
+        "match a { _ => b }.run(|| {}); next;",
+        "match a { _ => b }?; next { c }",
+        "for S { a } in b { a } next;",
+        "while a { b } next;",
+        "'name: loop { break } next;",
+        "'name: { a } next;",
+        "{ a; b } next;",
+        "unsafe { a } next;",
+        "const { a } next;",
+        "async { a }; next;",
+        "if unsafe { a } < b { c } next;",
+        "if a && const { b } { c } next;",
+        "if { a } { b } else if unsafe { c } { d } next;",
+        "while { a } != b { c } next;",
+        "match { a } { _ => {} } next;",
+        "while let S { a } = { b } { c } next;",
+        "if a && { b } { c } next;",
+        "if a? { b } next;",
+        "for a in 0.. { b } next;",
+        "S { a } if a < b => { c } next => {}",
+        "S { a } if a < b => c, next => {}",
+        "S { a } if a <= b => if c { d } else { e } next => {}",
+        "S { a } => unsafe { a } next => {}",
+        "S { a } => T { a }, next => {}",
+        "a: b > { c }, next: d",
+        "#[allow(x)] #[allow(y)] { a } next;",
+        "unsafe fn f<T>() -> S<T> { a } next",
+        "pub(crate) struct A { a: u8 } next",
+        "impl a::B for C { a } next",
+        "const A: S = S { a: 1 }; next",
+        "let a = if b { 1 } else { 2 }; next;",
+        "vec! { 1 } next;",
+        "a: fn(u8) -> S<u8, u8>, next: u8",
+        "a: Box<dyn Fn(u8)>, next: u8",
+        "a: S<fn() -> u8, u8>, next: u8",
+    ] {
+        let trees: Vec<_> = source::tokens(text).into_iter().flatten().collect();
+        let next = trees.get(clock::item_end(&trees, 0) + 1);
+        assert_eq!(
+            next.map(ToString::to_string).as_deref(),
+            Some("next"),
+            "{text}"
+        );
+    }
+}
+
 #[test]
 fn files_that_tests_bring_in_by_path_are_test_code() {
     let found = problems_with(|files| {
         append(
             files,
             "framework/jobs/src/lib.rs",
-            "#[cfg(test)]\n#[path = \"fixtures/clock.rs\"]\nmod clock;\n#[test]\nfn waits() {\n    include!(\"waits.rs\");\n}\n",
+            "#[cfg(test)]\n#[path = \"fixtures/clock.rs\"]\nmod clock;\n#[path = \"fixtures/timer.rs\"]\n#[cfg(test)]\nmod timer;\n#[test]\nfn waits() {\n    include!(\"waits.rs\");\n}\n",
         );
-        for name in ["fixtures/clock.rs", "waits.rs"] {
+        for name in ["fixtures/clock.rs", "fixtures/timer.rs", "waits.rs"] {
             files.insert(
                 format!("framework/jobs/src/{name}"),
                 "std::thread::sleep(core::time::Duration::ZERO);\n".to_string(),
@@ -4582,6 +4665,11 @@ fn files_that_tests_bring_in_by_path_are_test_code() {
         [
             clock_read(
                 "framework/jobs/src/fixtures/clock.rs",
+                1,
+                "std::thread::sleep"
+            ),
+            clock_read(
+                "framework/jobs/src/fixtures/timer.rs",
                 1,
                 "std::thread::sleep"
             ),
@@ -5722,6 +5810,17 @@ fn no_other_condition_with_call_probes_leaves_tests_out() {
             1,
             "#[cfg_attr(all(windows, feature = \"call-probes\"), doc = \"```\\nassert!(true);\\n```\")]\npub fn documented() {}\n".to_string(),
         ),
+        (
+            3,
+            "#[cfg_attr(\n    any(unix, not(feature = \"call-probes\")),\n    cfg_attr(feature = \"call-probes\", doc = \"```\\nassert!(true);\\n```\")\n)]\npub fn documented() {}\n".to_string(),
+        ),
+        // Docs whose condition never holds.
+        (
+            3,
+            format!(
+                "#[cfg_attr(any(), doc = \"```text\")]\n#[cfg_attr(feature = \"call-probes\", doc = \"```\")]\n{documented}"
+            ),
+        ),
         // The arms of `cfg_select!`, the later ones where no earlier one
         // holds.
         (
@@ -5753,6 +5852,7 @@ fn no_other_condition_with_call_probes_leaves_tests_out() {
 fn conditions_with_call_probes_that_leave_no_tests_out_pass() {
     let module = "mod m {\n    #[test]\n    fn t() {}\n}\n";
     let probed = "#[cfg(feature = \"call-probes\")]\nfn record() {}\n";
+    let probe = "#[cfg(feature = \"call-probes\")]\n    kosmo_testkit::probe!(\"kosmo-x::entry\");";
     for text in [
         // Other conditions, in a file that names the feature.
         format!("#[cfg(unix)]\n{module}{probed}"),
@@ -5767,7 +5867,15 @@ fn conditions_with_call_probes_that_leave_no_tests_out_pass() {
         format!("#[cfg(all(unix, any(test, feature = \"call-probes\")))]\n{module}"),
         format!("#[cfg_attr(any(), cfg(feature = \"call-probes\"))]\n{module}"),
         format!("#[cfg_attr(any(), cfg_attr(unix, cfg(feature = \"call-probes\")))]\n{module}"),
+        "#[cfg_attr(any(), cfg_attr(feature = \"call-probes\", doc = \"```\\nassert!(true);\\n```\"))]\npub fn documented() {}\n".to_string(),
+        "#[cfg_attr(not(feature = \"call-probes\"), cfg_attr(feature = \"call-probes\", doc = \"```\\nassert!(true);\\n```\"))]\npub fn documented() {}\n".to_string(),
         "#[cfg_attr(feature = \"call-probes\", path = \"case/other.rs\")]\nmod state;\n".to_string(),
+        // Attributes at the end of a pattern.
+        format!("macro_rules! pair {{\n    (#[$a:meta] #![$b:meta]) => {{}};\n}}\n{probed}"),
+        // Test code ends with its block, before the probe.
+        format!("pub fn entry(flag: bool) {{\n    #[cfg(test)]\n    if flag {{\n        debug_assert!(flag);\n    }}\n    {probe}\n}}\n"),
+        format!("pub fn entry() {{\n    #[cfg(test)]\n    {{\n        debug_assert!(true);\n    }}\n    {probe}\n}}\n"),
+        "pub struct Entry {\n    #[cfg(test)]\n    hook: fn() -> u32,\n    #[cfg(feature = \"call-probes\")]\n    calls: u32,\n}\n".to_string(),
         // Docs that only a build with the feature has, but no doc test, and
         // a doc test that only a build without it has.
         "/// ```\n/// assert!(true);\n/// ```\n#[cfg_attr(feature = \"call-probes\", doc = \"It records its calls.\")]\npub fn documented() {}\n".to_string(),

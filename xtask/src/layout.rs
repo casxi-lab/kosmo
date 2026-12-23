@@ -2959,7 +2959,8 @@ fn target_paths(table: &Table) -> Vec<&str> {
 
 /// The literal paths of every tracked Rust file stay inside its workspace,
 /// or inside the repository for a file outside the workspaces, for every
-/// candidate path that each may name.
+/// candidate path that each may name. The code that one brings in is in a
+/// `.rs` file, since the steps read no other as Rust.
 fn check_source_paths(tree: &Tree, index: &Index, problems: &mut Problems) {
     for (path, text) in tree.texts().filter(|(path, _)| path.ends_with(".rs")) {
         let (_, found) = match read_rust(path, text) {
@@ -2972,6 +2973,12 @@ fn check_source_paths(tree: &Tree, index: &Index, problems: &mut Problems) {
         let dir = repo::parent(path);
         let boundary = index.boundary(path);
         for found in found {
+            if found.kind == source::Kind::Code && !found.path.ends_with(".rs") {
+                problems.insert(format!(
+                    "{path}:{}: the source path {} brings in code from a file without the ending .rs, which the check does not read",
+                    found.line, found.path
+                ));
+            }
             let problem = found
                 .candidates
                 .iter()

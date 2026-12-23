@@ -360,10 +360,12 @@ attribute of a library root, do not. It checks:
   module written out in the source and names written as raw identifiers such
   as `r#path` included, and the target paths and `build` of manifests stay
   inside their workspace, or inside the repository outside the workspaces; an
-  absolute path leaves the repository. A `#[path]` inside an inline module is
-  resolved from the module's directory, and a `#![path]` like a `#[path]` on
-  the module; in a file other than a `mod.rs` file, which may be a crate root
-  or a module file, both of the directories that rustc may use are checked.
+  absolute path leaves the repository. A literal path that brings in code
+  ends with `.rs`, since the steps read no other file as Rust. A `#[path]`
+  inside an inline module is resolved from the module's directory, and a
+  `#![path]` like a `#[path]` on the module; in a file other than a `mod.rs`
+  file, which may be a crate root or a module file, both of the directories
+  that rustc may use are checked.
   The `workspace`, `readme` and `license-file` of `[package]` and the `readme`
   and `license-file` of `[workspace.package]` do not leave the repository.
   Paths are joined as written, without following symbolic links, so none of
@@ -521,13 +523,14 @@ attribute of a library root, do not. It checks:
   of which may then have tests, or docs. So the module that holds the probes
   of `kosmo-compositor`, with its unit tests, is under
   `any(test, feature = "call-probes")`. Nor do the `required-features` of a
-  program, an example or a benchmark name it, in any workspace. Comments,
-  other strings and variables do not match. The step expands no macro and
-  does not follow values, so review covers a test that depends on the feature
-  through the expansion of a macro defined outside test code, through an item
-  outside test code whose value the feature changes, or in docs that
-  `include_str!` brings in or whose code is an indented block without a
-  fence;
+  program, an example or a benchmark name it or the same feature of a
+  dependency, in any workspace. Comments, other strings and variables do not
+  match. The step expands no macro and does not follow values, so review
+  covers a test that depends on the feature through the expansion of a macro
+  defined outside test code, through an item outside test code whose value the
+  feature changes, or in docs that `include_str!` brings in, whose code is an
+  indented block without a fence, or whose fences stand under a condition
+  besides the feature, as that of a platform;
 - the integration tests: a `[[test]]` of a manifest is the file
   `tests/<name>.rs` or `tests/<name>/main.rs` of its name, and `framework/`
   and `desktop/` have at most the number of them that [the time

@@ -30,9 +30,11 @@
 //! review covers a test that depends on the feature through something else:
 //! a macro defined outside test code whose expansion holds the test or its
 //! `cfg`, an item outside test code whose value the feature changes, as a
-//! constant that holds `cfg!`, or docs that `include_str!` brings in or
-//! whose code is an indented block without a fence. The step rejects
-//! elsewhere a target whose `required-features` name the feature.
+//! constant that holds `cfg!`, or docs that `include_str!` brings in, whose
+//! code is an indented block without a fence, or whose fences stand under a
+//! condition besides the feature, as that of a platform. The step rejects
+//! elsewhere a target whose `required-features` name the feature, and code
+//! in a file without the ending `.rs`, which it would not read.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -219,15 +221,17 @@ fn condition(stream: TokenStream) -> CfgFeatureExpr {
 
 /// The Rust code blocks of the docs in `stream` with or without the
 /// feature. Docs under a `cfg_attr` that the feature may turn on are there
-/// only with it, those that it may turn off only without, and all others
-/// always.
+/// only with it, those that it may turn off only without, those whose
+/// condition never holds not at all, and all others always.
 fn doc_blocks(stream: TokenStream, with: bool) -> Vec<Vec<(usize, String)>> {
     let holds = |stream: TokenStream| {
         let outcomes = outcomes(&condition(stream), false);
         if outcomes.contains(&LEFT_OUT) {
             with
+        } else if outcomes.contains(&(false, true)) {
+            !with
         } else {
-            !with || !outcomes.contains(&(false, true))
+            outcomes.contains(&(true, true))
         }
     };
     let mut blocks = Vec::new();
@@ -288,8 +292,10 @@ impl Read {
             while let Some((attribute, after)) = attribute_at(&trees, at) {
                 if is_punct(trees.get(at + 1), '!') {
                     self.item(attribute, all);
-                    start = after;
                 } else {
+                    if outer.is_empty() {
+                        start = at;
+                    }
                     outer.push(attribute);
                 }
                 at = after;
