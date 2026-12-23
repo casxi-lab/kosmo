@@ -5814,6 +5814,27 @@ mod tests {
         }
 
         #[test]
+        fn a_focus_that_moved_without_a_leave_leaves_where_it_moved_to() {
+            // The server sends no leave for a popup that it closes.
+            let mut peer = Peer::new();
+            let (first, first_object) = peer.surface(SurfaceRole::Main);
+            let (second, second_object) = peer.surface(SurfaceRole::Main);
+            peer.enter(first_object, 1);
+            peer.enter(second_object, 2);
+            peer.overflow();
+            assert_eq!(
+                peer.events(),
+                [
+                    focus_in(first, 1),
+                    focus_in(second, 2),
+                    focus_out(second, 2),
+                    redraw(first),
+                    redraw(second)
+                ]
+            );
+        }
+
+        #[test]
         fn a_destroyed_surface_loses_no_focus() {
             let mut peer = Peer::new();
             let (main, object) = peer.surface(SurfaceRole::Main);

@@ -3985,16 +3985,16 @@ higher than `Welcome` lists, because the server checks it.
    blocks the server. Synchronous waits go only from client to server and from
    server to device service.
 6. **Event queue.** The event queue is a first-in, first-out ring of `C_E + R`
-   frames. Ordinary events (`Enter`, `Leave`, `Key`, `Configure`, `Ping`) are
-   put only while fewer than `C_E` are queued; events that must arrive
-   (`Released`, `Overflow`, `Violation`, plus `Session.Lost` and
-   `Clipboard.SnapshotData` on `Session` v2+) may use all `C_E + R`. `R` is
-   `B_max + 2` in every session (`B_max` is the session's quota of buffers,
-   each with at most one untaken `Released`, and 2 counts one `Overflow` and
-   one `Violation`): neither the two events of `Session` v2 nor those of the
-   shell extension add a slot. The host transport and the in-process channel
-   hold 98 frames in every session, as for the default quota of 32 buffers. A
-   frame that finds the queue full stays in the server's own memory until the
+   frames. Ordinary events, such as `Enter`, `Leave`, `Key`, `Configure`,
+   `Ping` and presentation feedback, are put only while fewer than `C_E` are
+   queued; events that must arrive (`Released`, `Overflow`, `Violation`, plus
+   `Session.Lost` and `Clipboard.SnapshotData` on `Session` v2+) may use all
+   `C_E + R`. `R` is `B_max + 2` in every session (`B_max` is the session's
+   quota of buffers, each with at most one untaken `Released`, and 2 counts one
+   `Overflow` and one `Violation`): neither the two events of `Session` v2 nor
+   those of the shell extension add a slot. The host transport and the
+   in-process channel hold 98 frames in every session, as for the default quota
+   of 32 buffers. A frame that finds the queue full stays in the server's own memory until the
    server puts it again or drops it. On privileged shell sessions, the 9
    shell-extension events go through the same queue, isolated from ordinary
    `C_E = 64` overflow, and the server keeps at most 64 of them that wait for
@@ -4032,11 +4032,11 @@ When an ordinary event finds no ordinary slot:
 3. Overflow ends when the server sees that the client has taken the `Overflow`.
    The server then sends the current `Configure` to every view that lost one,
    and the current `Enter` if focus is on one of the session's views; state
-   events are sent again with their current values, while `Key`, `Leave` and
-   `Ping` are not. When the `Overflow` is taken every earlier event has been
-   taken, so there is room for these events. A new overflow starts only after
-   the previous `Overflow` has been taken, so at most one is untaken at any
-   time.
+   events are sent again with their current values, while `Key`, `Leave`,
+   `Ping` and presentation feedback are not. When the `Overflow` is taken every
+   earlier event has been taken, so there is room for these events. A new
+   overflow starts only after the previous `Overflow` has been taken, so at
+   most one is untaken at any time.
 4. The client handles `Overflow` as the Keyboard rules state, so the `Leave`,
    the synthetic releases and the presentation feedback dropped during overflow
    need not arrive.

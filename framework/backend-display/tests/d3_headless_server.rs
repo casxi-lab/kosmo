@@ -2465,7 +2465,8 @@ fn main_surface(client: &mut DisplayBackend<HostClientTransport>) -> SurfaceId {
 fn settle(client: &mut DisplayBackend<HostClientTransport>) -> Vec<PlatformEvent> {
     let mut events = Vec::new();
     for _ in 0..64 {
-        if client.wait(Some(MonoTime::ZERO), &mut events) != Ok(WaitEnd::Events) {
+        let end = client.wait(Some(MonoTime::ZERO), &mut events);
+        if end.expect("wait") != WaitEnd::Events {
             return events;
         }
     }
