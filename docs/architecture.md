@@ -2678,7 +2678,8 @@ it; their constructors and inherent methods are only for whoever builds them.
   - `PresentationFeedback { surface, commit_seq, outcome: PresentationOutcome }`,
     where `#[non_exhaustive] PresentationOutcome` has
     `Presented { time: MonoTime }` and `Discarded` (omitting device-only
-    hardware fields on hosts);
+    hardware fields on hosts); `Discarded` with `commit_seq` 0 is about no one
+    commit and asks for a whole redraw after the backend lost events;
   - `SurfaceClosed { surface: SurfaceId }`, notifying closure or dismissal of a
     surface;
   - `SurfaceLost { surface: SurfaceId, new_epoch: Epoch }`, emitted per
@@ -3848,7 +3849,9 @@ Seat and Keyboard:
   `PresentationFeedback` (16).
 - A client drops events whose epoch differs from `Welcome.epoch` and events of
   objects or surfaces that it has destroyed. After `Overflow` it treats every
-  key as released and focus as left until the next `Enter`.
+  key as released and focus as left until the next `Enter`, and it draws each
+  of its surfaces whole once, since the feedback of a discarded frame or a
+  `Configure` may be among the dropped events.
 
 #### Protocol errors
 
@@ -4045,17 +4048,17 @@ higher than `Welcome` lists, because the server checks it.
    blocks the server. Synchronous waits go only from client to server and from
    server to device service.
 6. **Event queue.** The event queue is a first-in, first-out ring of `C_E + R`
-   frames. Ordinary events (`Enter`, `Leave`, `Key`, `Configure`, `Ping`) are
-   put only while fewer than `C_E` are queued; events that must arrive
-   (`Released`, `Overflow`, `Violation`, plus `Session.Lost` and
-   `Clipboard.SnapshotData` on `Session` v2+) may use all `C_E + R`. `R` is
-   `B_max + 2` in every session (`B_max` is the session's quota of buffers,
-   each with at most one untaken `Released`, and 2 counts one `Overflow` and
-   one `Violation`): neither the two events of `Session` v2 nor those of the
-   shell extension add a slot. The host transport holds 98 frames in every
-   session, as for the default quota of 32 buffers, and so do the in-process
-   implementations by default. A frame that finds the queue full stays in the
-   server's own memory until the server puts it again or drops it. On
+   frames. Ordinary events, such as `Enter`, `Leave`, `Key`, `Configure`,
+   `Ping` and presentation feedback, are put only while fewer than `C_E` are
+   queued; events that must arrive (`Released`, `Overflow`, `Violation`, plus
+   `Session.Lost` and `Clipboard.SnapshotData` on `Session` v2+) may use all
+   `C_E + R`. `R` is `B_max + 2` in every session (`B_max` is the session's
+   quota of buffers, each with at most one untaken `Released`, and 2 counts one
+   `Overflow` and one `Violation`): neither the two events of `Session` v2 nor
+   those of the shell extension add a slot. The host transport holds 98 frames
+   in every session, as for the default quota of 32 buffers, and so do the
+   in-process implementations by default. A frame that finds the queue full
+   stays in the server's own memory until the server puts it again or drops it. On
    privileged shell sessions, the 9 shell-extension events go through the same
    queue, isolated from ordinary `C_E = 64` overflow, and the server keeps at
    most 64 of them that wait for a free slot
@@ -4093,13 +4096,14 @@ When an ordinary event finds no ordinary slot:
 3. Overflow ends when the server sees that the client has taken the `Overflow`.
    The server then sends the current `Configure` to every view that lost one,
    and the current `Enter` if focus is on one of the session's views; state
-   events are sent again with their current values, while `Key`, `Leave` and
-   `Ping` are not. When the `Overflow` is taken every earlier event has been
-   taken, so there is room for these events. A new overflow starts only after
-   the previous `Overflow` has been taken, so at most one is untaken at any
-   time.
-4. The client handles `Overflow` as the Keyboard rules state, so the `Leave` and
-   the synthetic releases dropped during overflow need not arrive.
+   events are sent again with their current values, while `Key`, `Leave`,
+   `Ping` and presentation feedback are not. When the `Overflow` is taken every
+   earlier event has been taken, so there is room for these events. A new
+   overflow starts only after the previous `Overflow` has been taken, so at
+   most one is untaken at any time.
+4. The client handles `Overflow` as the Keyboard rules state, so the `Leave`,
+   the synthetic releases and the presentation feedback dropped during overflow
+   need not arrive.
 5. For this the server keeps three things per session: whether it is in
    overflow, the position of its `Overflow` in the queue, and which views lost a
    `Configure`.
@@ -5985,7 +5989,7 @@ A component is a unit with its own role, contract and level.
 | Headless server backend, with the server end of the host transport, the headless server program and its step mode (unsafe code only in the read-only mapping and in `copy_rows`) | `kosmo-server-headless` | Backend | A0, passing the session and device port suite | [Display server](features/display/server.md#headless-backend-and-runner) and [display client and host transport](features/display/client.md#step-mode-headless-server-binary); unit tests in `display/server-headless/src/` (including shared-memory unmap cleanup in `host_mmap.rs`), port conformance, subset, handover, determinism, isolation, fairness, quota/flood/cleanup (`quota_and_flood.rs`), frame scheduling and presentation feedback (`frame_scheduling_and_presentation.rs`), and `call-probes` step-mode query tests in `display/server-headless/tests/`, cross-process step-mode and `CMD_EMIT_LOST` reconnect tests in `framework/client/tests/d2_headless_server.rs`, and cross-process step-mode, disconnect, and reconnect tests in `framework/backend-display/tests/d3_headless_server.rs`, `desktop/calc/tests/display_server_e2e.rs`, `desktop/calc/tests/reconnect_kill.rs`, `desktop/calc/tests/display_call_relations.rs`, `desktop/calc/tests/reconnect_call_relations.rs`, `desktop/kosmo/tests/reconnect_vm.rs`, and `desktop/kosmo/tests/display_disconnect.rs` |
 | Nested backend | `kosmo-server-host` | Backend | A0 | [Nested host display backend](features/display/host-backend.md); unit tests in `display/server-host/src/`, port conformance and stand-in window tests in `display/server-host/tests/d2_nested_conformance.rs`, and Linux Xvfb presentation smoke test in `display/server-host/tests/d3_xvfb_smoke.rs` |
 | Client library and client transport, with the client end of the host transport (hand-written system calls in one module, a platform boundary) | `kosmo-client` | Port | A1 | [Display client and host transport](features/display/client.md); `ClientTransport`, `ChannelTransport`, `HostClientTransport`, `ClientSession` (including v2 `Popup`/`Dialog`/shell-extension v2 controls, `InterfaceId::Output` binding/events, `add_logical_output`/`remove_logical_output`, and `InterfaceId::Clipboard` v1 `bind_clipboard`/`destroy_clipboard`/`clipboard_set_snapshot`/`clipboard_read_snapshot`/`clipboard_clear` over `MAX_FRAME_V2`), `ReconnectPolicy` / `ReconnectLoop` (`reconnect.rs`), and 10-requirement conformance suite in `framework/client/src/`, conformance tests in `framework/client/tests/d1_transport_conformance.rs`, and cross-process step-mode, reconnect (`hr01`–`hr03`), clipboard, and `call-probes` tests in `framework/client/tests/d2_headless_server.rs`, `desktop/calc/tests/display_server_e2e.rs`, `desktop/calc/tests/display_call_relations.rs`, `desktop/calc/tests/reconnect_call_relations.rs`, `desktop/kosmo/tests/logical_outputs_call_relations.rs`, and `desktop/kosmo/tests/clipboard_call_relations.rs` |
-| Display server backend (through the client library and the client transport port) | `kosmo-backend-display` | Backend | A1 | [Display server backend](features/framework/display-backend.md); all ten `kosmo-platform` traits (with `FrameCredit` pacing, `PresentationFeedback`, `ClipboardPort` wired to `InterfaceId::Clipboard` with `clipboard_offer_types()`, `DisplayBackend::reconnect()` with `SurfaceLost` rebuild, `DisplayBackend::subscribe_output_updates()` delivering `PlatformEvent::CapsChanged`, and `Popup`/`Dialog`/shell-role `Overlay` surface roles) in `framework/backend-display/src/lib.rs`, full platform conformance suite (26 positive and single-defect negative cases) in `framework/backend-display/tests/conformance.rs`, and cross-process step-mode, reconnect, shell-kill survival, trusted-bar overlay fallback, clipboard mediation, disconnect, and `call-probes` tests in `framework/backend-display/tests/d3_headless_server.rs`, `desktop/calc/tests/display_server_e2e.rs`, `desktop/calc/tests/reconnect_kill.rs`, `desktop/calc/tests/display_call_relations.rs`, `desktop/calc/tests/reconnect_call_relations.rs`, `desktop/kosmo/tests/display_disconnect.rs`, `desktop/kosmo/tests/logical_outputs_call_relations.rs`, and `desktop/kosmo/tests/clipboard_call_relations.rs` |
+| Display server backend (through the client library and the client transport port) | `kosmo-backend-display` | Backend | A1 | [Display server backend](features/framework/display-backend.md); all ten `kosmo-platform` traits (with `FrameCredit` pacing, `PresentationFeedback`, `ClipboardPort` wired to `InterfaceId::Clipboard` with `clipboard_offer_types()`, `DisplayBackend::reconnect()` with `SurfaceLost` rebuild, `DisplayBackend::subscribe_output_updates()` delivering `PlatformEvent::CapsChanged`, and `Popup`/`Dialog`/shell-role `Overlay` surface roles) in `framework/backend-display/src/lib.rs`, full platform conformance suite (26 positive and single-defect negative cases) in `framework/backend-display/tests/conformance.rs`, and cross-process step-mode, keyboard overflow, reconnect, shell-kill survival, trusted-bar overlay fallback, clipboard mediation, disconnect, and `call-probes` tests in `framework/backend-display/tests/d3_headless_server.rs`, `desktop/calc/tests/display_server_e2e.rs`, `desktop/calc/tests/reconnect_kill.rs`, `desktop/calc/tests/display_call_relations.rs`, `desktop/calc/tests/reconnect_call_relations.rs`, `desktop/kosmo/tests/display_disconnect.rs`, `desktop/kosmo/tests/logical_outputs_call_relations.rs`, and `desktop/kosmo/tests/clipboard_call_relations.rs` |
 | Window policy module | `kosmo-wm` | Policy | A0 | [Window policy](features/display/wm.md); `WindowPolicy`, `NoopPolicy`, and `FullscreenPolicy` (popups, dialogs with `MAX_MODAL_DEPTH = 2`, `Back` navigation, document-declared `MAX_PAGE_SLOTS = 4` page layouts, multi-output view and focus migration across `OutputRemoved`/`ViewOutputChanged`, and 52-cell screen × font-scale property matrix in `display/wm/tests/policy_matrix_and_standin.rs`) in `display/wm/src/`, and stand-in replacement plus overprivileged-policy core-rejection tests in `display/server-headless/tests/d2_wm_substitution.rs` |
 | Shell (skeleton, switch and stop entries, lifecycle presentation, status area, notifications, interactive overlay menus/dialogs, logical output management, crash recovery) | `kosmo-shell` | Shell | A0 | [Graphical shell](features/desktop/shell.md); shell state (`on_server_reconnected`, `outputs`, `command_states`, `menu_model`, `palette_commands`), non-trusted switch/stop entry state machine, mock-backed status-area view model, bounded non-focus-stealing notification queue, `ShellSurface` v2 `Overlay` context menu/submenu, command palette (including `Add Logical Output` / `Remove Logical Output`), and capability-gated system modal dialog (`overlay.rs`), status-bar rendering, `ShellClient` (including `ShellClient::reconnect` and `InterfaceId::Output` subscription), and `call-probes` in `desktop/shell/src/`, cross-process headless script tests in `desktop/shell/tests/d3_shell_scripts.rs`, and end-to-end switching, stop, lifecycle fault-injection, `Layer::Trusted` denial, status/notification non-focus-stealing, reserved-area/stuck-shell scripts, crash-recovery scripts, interactive menu/dialog/palette/logical-output VM scripts, and call-relation tests in `desktop/kosmo/tests/shell_switch_stop.rs`, `desktop/kosmo/tests/shell_lifecycle_trusted.rs`, `desktop/kosmo/tests/shell_status_notifications.rs`, `desktop/kosmo/tests/trusted_presentation_vm.rs`, `desktop/kosmo/tests/reconnect_vm.rs`, `desktop/kosmo/tests/menus_dialogs_vm.rs`, `desktop/kosmo/tests/menus_dialogs_call_relations.rs`, `desktop/kosmo/tests/palette_vm.rs`, `desktop/kosmo/tests/palette_call_relations.rs`, `desktop/kosmo/tests/logical_outputs_call_relations.rs`, and `desktop/kosmo/tests/desktop_call_relations.rs` (live status-area data sources, notification protocol, and trusted-path system dialogs planned) |
 | Privileged shell extension (wire definition and codec; role checks, v2 visibility/layer/focus/reports, and activation freshness; client interface) | `kosmo-proto`, `kosmo-server`, `kosmo-client` | Protocol extension | A1, with fuzz tests of extension message decoding | [Display protocol](features/display/proto.md), [display server](features/display/server.md), and [display client and host transport](features/display/client.md); wire codec in `display/proto/src/shell_ext.rs`, extension fuzz tests in `display/proto/tests/fuzz_zero_alloc.rs`, Wayland table check in `display/proto-conformance/tests/wayland_table.rs`, role, v2 dispatch, and activation freshness tests in `display/server/tests/d4_shell_extension.rs` and `display/server/tests/activation_vectors.rs`, and client extension tests in `framework/client/src/session.rs` and `framework/client/tests/d3_shell_extension.rs` |

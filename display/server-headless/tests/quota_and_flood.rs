@@ -190,6 +190,27 @@ fn send_raw_stream(stream: &UnixStream, bytes: &[u8]) {
     }
 }
 
+/// Polls `transport` until the connections of dropped clients are gone. A child
+/// process that another test is starting holds copies of this process's sockets
+/// until it runs its own program, so the end of a dropped client's stream can
+/// come later than the drop. The server does not run meanwhile, so input that
+/// the client left behind stays unread.
+fn wait_for_no_connection(transport: &mut HostServerTransport) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let _ = transport.poll_nonblocking();
+        let live = transport.live_connection_count();
+        if live == 0 {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for the end of {live} dropped connections"
+        );
+        std::thread::yield_now();
+    }
+}
+
 #[allow(
     clippy::unwrap_used,
     reason = "test helper establishing headless application session"
@@ -961,7 +982,7 @@ fn flood_group_1_request_queue_desync_and_object_table() {
     );
     assert!(host.transport().has_pending_server_work());
     drop(at_limit_client);
-    let _ = host.transport_mut().poll_nonblocking();
+    wait_for_no_connection(host.transport_mut());
     server.run_until_idle(&mut host, 8);
     assert_eq!(host.transport().live_connection_count(), 0);
 
@@ -2152,7 +2173,7 @@ fn flood_group_3_large_and_oversized_messages() {
         );
         htransport.close(conn1);
         drop(_c1_keepalive);
-        let _ = htransport.poll_nonblocking();
+        wait_for_no_connection(&mut htransport);
 
         // (b) 64 x 8192 B inbound KIND_QUEUED accepted; 65th disconnects cleanly.
         let c64 = UnixStream::connect(&sock_v2).unwrap();
@@ -3112,7 +3133,7 @@ fn killed_client_case_1_revokes_mappings_and_closes_transport() {
     drop(client);
 
     // Poll inbound EOF (without calling flush_all separately after step_round) and run loop.
-    let _ = host.transport_mut().poll_nonblocking();
+    wait_for_no_connection(host.transport_mut());
     server.run_until_idle(&mut host, 8);
 
     assert_eq!(server.live_connection_count(), 0);

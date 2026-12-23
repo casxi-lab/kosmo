@@ -53,7 +53,9 @@
 //! - A focus line enters or leaves focus of a surface with its stamp.
 //! - A `request-frame` line calls `Presenter::request_frame` on a live surface.
 //! - A `feedback` line injects a `PresentationFeedback` event (`presented` or
-//!   `discarded`) for a live surface.
+//!   `discarded`) for a live surface. Commits are counted from 1;
+//!   `feedback discarded <surface> seq=0` is about no commit and has the
+//!   surface drawn whole again, as the event states.
 //! - A `surface` line creates a surface (`main`, `overlay`, `popup` or
 //!   `dialog`), injects `SurfaceClosed` (`close`) or `SurfaceLost` (`lost`),
 //!   or calls `SurfacePort::destroy_surface` (`destroy`). In scripts driving
