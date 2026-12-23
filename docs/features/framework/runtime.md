@@ -942,8 +942,10 @@ With the feature `call-probes`, which is off by default and only the
 command line turns on, as `--features kosmo-ui/call-probes`, `kosmo-ui`
 records its probes through `kosmo-testkit` (`run_round`, `finish_with`,
 `deliver`, `grid`, `undo`, `redo`, `frame_clock`, `request_frame`,
-`surface_open`, `focus_check`, `focus_nav`, and `menu_execute`), which tests of
-call relations check (see [call probes](../../../CONTRIBUTING.md#call-probes)).
+`surface_open`, `focus_check`, `focus_nav`, `menu_execute`,
+`palette_execute`, `clipboard_negotiate`, `timer_fire`, `appearance_switch`,
+and `l10n_format`), which tests of call relations check
+(see [call probes](../../../CONTRIBUTING.md#call-probes)).
 The feature turns on an optional dependency on `kosmo-testkit` and nothing
 else, so ordinary builds and tests of `kosmo-ui` compile no probe code and do
 not depend on `kosmo-testkit`.
