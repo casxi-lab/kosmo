@@ -434,13 +434,21 @@ memory.
     carries two words of 64 bits in a call and two in its reply, and its [IPC
     rules](https://github.com/casxi-lab/krepi/blob/e099b40/docs/architecture.md#ipc-notifications-and-waits)
     send large data through pre-authorized shared buffers. kosmo needs each call
-    to carry one frame and its reply one frame, each at most 512 bytes, a bound
-    that grows only with a new version of the protocol, and each handed over
-    whole: the frame of a call can be read in full by the server when it
-    receives the call, and the frame of a reply by the client when it receives
-    the reply. Where the frames lie, for example in slots of memory that the
-    session shares, is krepi's decision. Messages of protocol v0 are up to 292
-    bytes long, as the [wire format](../architecture.md#wire-format) states.
+    to carry one frame and its reply one frame, and each handed over whole: the
+    frame of a call can be read in full by the server when it receives the call,
+    and the frame of a reply by the client when it receives the reply. How long a
+    frame can be depends on the version of the session: at most 512 bytes in a
+    session of version 1, and at most 8,192 bytes from version 2 on. The version
+    is agreed once, when the session is set up, and until then the bound of
+    version 1 applies. The bound is never negotiated for a single call, it grows
+    only with a new version of the session, and a session of version 1 needs no
+    more than 512 bytes. Where the frames lie, for example in slots of memory
+    that the session shares, is krepi's decision. kosmo needs only that a frame
+    can be read in full on receipt; it does not rely on the kernel copying the
+    frame. In version 1 the longest message is 292 bytes long. From version 2 on,
+    only messages of the clipboard are longer than 512 bytes, and the longest of
+    them is 4,676 bytes long. The [wire
+    format](../architecture.md#wire-format) states the bounds.
 57. **The request queue.** Each session's request queue lies in memory that the
     client and the server share, and the server can read its write position. The
     frames that the client puts into the request queue before a call are visible
@@ -461,8 +469,24 @@ memory.
     putting a frame never blocks the server. The server itself counts the slots
     that ordinary events and events that must arrive use, and which kind of
     queue carries them is krepi's decision. In the first release `C_E` is 64 and
-    `R` is the session's quota of buffers plus 2, as the [transport
-    rules](../architecture.md#transport-rules) state.
+    `R` is `B_max + 2`, where `B_max` is the session's quota of buffers: one slot
+    for the `Released` of each buffer, one for an `Overflow` and one for a
+    `Violation`, as the [transport rules](../architecture.md#transport-rules)
+    state. The server keeps in its own memory the frames for which the queue has
+    no free slot, and krepi provides no slots for them. `R` is therefore the same
+    in both kinds of session, and what differs is how many events of the shell
+    extension the server itself keeps:
+
+    | Session | `R` in the queue | Shell extension events that the server keeps | With a quota of 32 buffers |
+    | --- | --- | --- | --- |
+    | Without the shell role | `B_max + 2` | None | `R` is 32 + 2 = 34, and the queue holds 64 + 34 = 98 frames |
+    | With the shell role | `B_max + 2` | At most 64 | `R` is 32 + 2 = 34, and the queue holds 64 + 34 = 98 frames; the server keeps up to 64 more |
+
+    The two events that must arrive and that version 2 of the session adds,
+    `Session.Lost` and `Clipboard.SnapshotData`, add no slots either. `R` counts
+    frames, not bytes: each frame is at most as long as requirement 56 allows in
+    the version of the session, 512 bytes in version 1 and 8,192 bytes from
+    version 2 on.
 60. **One memory object with a call.** krepi's IPC carries at most one
     capability with a call, and the message and the capability become visible to
     the receiver together, as its [capability
