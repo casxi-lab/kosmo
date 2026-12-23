@@ -85,6 +85,9 @@ struct Surface {
     /// be presented on this surface. The next round in which its buffer is
     /// not presented must give it a frame.
     pending_animated_draw: Option<(MonoTime, u64)>,
+    /// A tick of the platform that the frame clock skipped waits for a
+    /// presentation on this surface, as a drawn one does.
+    skipped_tick: bool,
 }
 
 /// How a round of [`Shell::run_round`] ended.
@@ -332,8 +335,9 @@ impl<A: App> Shell<A> {
     ///    `Event::SurfaceLost`, `SurfaceClosed`, which drops the closed
     ///    surface and forwards `Event::SurfaceClosed` so the runtime clears
     ///    focus, layout, previous-frame, frame-clock and accessibility state,
-    ///    `Frame`, which advances [`FrameClock`] and, on a tick that it does
-    ///    not skip, has the view built again and the surface presented, and
+    ///    `Frame`, which advances [`FrameClock`], has the surface presented
+    ///    and, on a tick that the clock does not skip, the view built again,
+    ///    and
     ///    `PresentationFeedback`, which updates
     ///    [`FrameClock`] throttling state, except for commit 0, and makes the
     ///    whole surface its pending region when the frame was discarded; other
@@ -469,13 +473,24 @@ impl<A: App> Shell<A> {
                     input.events.push(Event::SurfaceClosed { surface });
                 }
                 PlatformEvent::Frame { surface, hint } => {
-                    if let FrameDecision::Draw(tick) = self.frame_clock.on_frame_hint(surface, hint)
-                    {
-                        if let Some(known) = self.surfaces.get_mut(&surface) {
-                            known.pending_animated_draw =
-                                Some((tick.hint.target_time, tick.hint.interval_ns));
+                    match self.frame_clock.on_frame_hint(surface, hint) {
+                        FrameDecision::Draw(tick) => {
+                            if let Some(known) = self.surfaces.get_mut(&surface) {
+                                known.pending_animated_draw =
+                                    Some((tick.hint.target_time, tick.hint.interval_ns));
+                            }
+                            self.frame_ticks.push(tick);
                         }
-                        self.frame_ticks.push(tick);
+                        // The platform gives a tick for each presentation, so
+                        // without one it would stop. The frame is not
+                        // recorded as an animated one: when it is shown says
+                        // nothing about how fast the animation can be drawn.
+                        FrameDecision::Skipped { .. } => {
+                            if let Some(known) = self.surfaces.get_mut(&surface) {
+                                known.skipped_tick = true;
+                            }
+                        }
+                        FrameDecision::Idle => {}
                     }
                 }
                 PlatformEvent::PresentationFeedback {
@@ -559,9 +574,9 @@ impl<A: App> Shell<A> {
                         if let Some(pending) = known.pending {
                             layout.pending.insert(surface, pending);
                         }
-                        // Each tick that draws ends in one presentation,
-                        // also when it changed nothing.
-                        if known.pending_animated_draw.is_some() {
+                        // Each tick ends in one presentation, also when it
+                        // changed nothing.
+                        if known.skipped_tick || known.pending_animated_draw.is_some() {
                             layout.present.insert(surface);
                         }
                     }
@@ -874,6 +889,7 @@ impl<A: App> Shell<A> {
         }
         platform.present(surface, damage.rects())?;
         known.presented = true;
+        known.skipped_tick = false;
         known.present_seq = known.present_seq.saturating_add(1);
         let commit_seq = known.present_seq;
         if let Some((target_time, interval_ns)) = known.pending_animated_draw.take() {

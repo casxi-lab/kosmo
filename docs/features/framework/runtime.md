@@ -400,11 +400,12 @@ after a driver showed a picture of its own through `Shell::present`.
 A surface whose update and pending regions are both empty has no frame,
 unless `LayoutInput::present` names it: then the region is the pixel at
 (0, 0). The shell names there each surface with a tick of the frame clock to
-present, since each tick that draws ends in exactly one presentation, which
-the pacing of the next frame needs. The controls draw through `paint`, with
-the text of each text leaf that the layout pass laid out with the round's
-font set and the boxes that it keeps of each measured leaf, so drawing
-measures nothing again.
+present: a tick that draws ends in one presentation, and so does a tick of
+the platform that the clock skips, since a server that paces frames gives a
+tick for each presentation and would give no more without it. The controls
+draw through `paint`, with the text of each text leaf that the layout pass
+laid out with the round's font set and the boxes that it keeps of each
+measured leaf, so drawing measures nothing again.
 A drawing pass that fails gives the surface no frame, never a panic: the
 record names the error and `Output::paint_errors` holds the surface with
 its `PaintError`, and the surface's next frame is whole. A surface whose
@@ -967,8 +968,9 @@ fonts again. Then each round:
    layout and presentation and forwards `Event::SurfaceClosed` to the runtime
    so focus, held keys, layouts, drawn frames, and pushed accessibility state
    are cleared and focus returns along the parent chain. `Frame` advances
-   the `FrameClock` and, on a tick that it does not skip, has the view built
-   again and the surface presented. `PresentationFeedback` updates the
+   the `FrameClock`, has the surface presented and, on a tick that the clock
+   does not skip, the view built again; of a skipped tick the application
+   learns nothing. `PresentationFeedback` updates the
    throttling of the `FrameClock`, except for commit 0, and makes the whole
    surface its pending region when the frame was discarded. `CapsChanged`
    and other platform event variants are ignored;
@@ -1733,13 +1735,15 @@ wall clock.
     frame requests and zero frames when idle, advances animations strictly on
     injected `MonoTime` (byte-identical across repeated runs), coalesces
     multiple animations and pending frame requests on a surface into a single
-    `Presenter::request_frame` and a single `present` per tick, of the pixel
+    `Presenter::request_frame` and a single `present` per tick, skipped ones
+    of the platform too, of the pixel
     at (0, 0) when nothing changed and of what changed otherwise, together
     with a region that waited, has a surface drawn whole when the clock takes
     no more animations and the pulse that would draw a change does not start,
     throttles by
     skipping intermediate ticks on `PresentationOutcome::Discarded` of a commit
-    or target overruns and recovers after consecutive on-time frames, falls back cleanly
+    or target overruns and recovers after consecutive on-time frames that the
+    application drew, never stops an animation however few ticks draw, falls back cleanly
     to unpaced virtual-clock deadlines when `Presenter::request_frame` returns
     `PlatformError::Unsupported` (such as on v1 peers), preserves byte-identical
     pixels (zero tolerance) between multi-step partial-damage retained redraws

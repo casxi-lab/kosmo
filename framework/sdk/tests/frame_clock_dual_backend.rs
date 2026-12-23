@@ -26,11 +26,13 @@ use kosmo_sdk::kosmo_platform::{
     ResourceId, SurfaceId, SurfacePort, SurfaceRequest, SurfaceRole, WaitEnd,
 };
 use kosmo_sdk::kosmo_text::{MONO_BYTES, MONO_FILE, SANS_BYTES, SANS_FILE};
-use kosmo_sdk::kosmo_types::{DamageRect, Epoch, Fx, MonoTime, PixelFormat, Point, Rect, Size};
+use kosmo_sdk::kosmo_types::{
+    Damage, DamageRect, Epoch, Fx, MonoTime, PixelFormat, Point, Rect, Size,
+};
 use kosmo_sdk::kosmo_ui::{
     AnimationId, AnimationSpec, App, ColorToken, Command, Control, DEFAULT_FRAME_INTERVAL_NS,
-    DrawContext, FrameMetrics, FrameTick, JobPort, Key, Kind, Message, Node, Out,
-    PROGRESS_COMPLETE_PPM, Shell, View,
+    DrawContext, FrameClock, FrameClockConfig, FrameMetrics, FrameTick, JobPort, Key, Kind,
+    Message, Node, Out, PROGRESS_COMPLETE_PPM, Shell, View,
 };
 
 const WIDTH: u32 = 64;
@@ -666,10 +668,16 @@ fn new_headless() -> (HeadlessBackend, SurfaceId) {
 #[derive(Debug, PartialEq, Eq)]
 struct RunCapture {
     frames: Vec<Vec<u8>>,
+    /// How many of the frames draw a single pixel.
+    one_pixel_frames: usize,
     end_pixels: Vec<u8>,
     tick_log: Vec<TickLogEntry>,
     metrics: FrameMetrics,
     final_deadline: Option<MonoTime>,
+}
+
+fn is_one_pixel(damage: &Damage) -> bool {
+    damage.rects() == [DamageRect::new(0, 0, 1, 1).unwrap()]
 }
 
 fn run_idle_scenario<P: Platform + PlatformTestHooks>(
@@ -743,6 +751,7 @@ fn run_headless_animation(
     assert_eq!(initial_reqs, 1);
 
     let mut frames = Vec::new();
+    let mut one_pixel_frames = 0;
     let mut tick_idx = 0_u64;
     while !shell.frame_clock().is_idle() && tick_idx < 32 {
         tick_idx += 1;
@@ -777,6 +786,7 @@ fn run_headless_animation(
             .expect("animated round");
         if !round.output.frames.is_empty() {
             assert_eq!(round.output.frames.len(), 1);
+            one_pixel_frames += usize::from(is_one_pixel(&round.output.frames[0].2));
             let pixels = platform
                 .read_back(surface)
                 .unwrap()
@@ -801,6 +811,7 @@ fn run_headless_animation(
         .to_vec();
     RunCapture {
         frames,
+        one_pixel_frames,
         end_pixels,
         tick_log: shell.app().tick_log.clone(),
         metrics: shell.frame_clock().metrics(),
@@ -834,6 +845,7 @@ fn run_display_animation(
     assert_eq!(initial_reqs, 1);
 
     let mut frames = Vec::new();
+    let mut one_pixel_frames = 0;
     let mut tick_idx = 0_u64;
     while !shell.frame_clock().is_idle() && tick_idx < 32 {
         // Explicit vblank fires at the start of the interval (matching HeadlessBackend
@@ -847,6 +859,7 @@ fn run_display_animation(
             .expect("animated round");
         if !round.output.frames.is_empty() {
             assert_eq!(round.output.frames.len(), 1);
+            one_pixel_frames += usize::from(is_one_pixel(&round.output.frames[0].2));
             let pixels = harness
                 .backend
                 .read_back(surface)
@@ -881,6 +894,7 @@ fn run_display_animation(
     (
         RunCapture {
             frames,
+            one_pixel_frames,
             end_pixels,
             tick_log: shell.app().tick_log.clone(),
             metrics: shell.frame_clock().metrics(),
@@ -986,6 +1000,23 @@ fn multiple_animations_coalesce_to_one_frame_per_interval_on_both_backends() {
     assert_eq!(cap_d.final_deadline, None);
 }
 
+/// Of the ticks of `throttled`, fewer draw than of `normal`. Each tick still
+/// ends in one frame, and that of a skipped one is a single pixel, unless a
+/// discarded frame is drawn again with it.
+fn assert_fewer_ticks_draw(throttled: &RunCapture, normal: &RunCapture) {
+    for run in [throttled, normal] {
+        let ticks = run.metrics.ticks_drawn + run.metrics.ticks_skipped;
+        assert_eq!(run.frames.len() as u64, ticks);
+    }
+    assert!(throttled.metrics.ticks_drawn < normal.metrics.ticks_drawn);
+    assert_eq!(normal.metrics.ticks_skipped, 0);
+    assert_eq!(normal.one_pixel_frames, 0);
+    let skipped = throttled.metrics.ticks_skipped;
+    let at_least = skipped - throttled.metrics.discarded_frames;
+    assert!(at_least > 0);
+    assert!((at_least..=skipped).contains(&(throttled.one_pixel_frames as u64)));
+}
+
 #[test]
 fn throttled_run_skips_frames_and_matches_unthrottled_end_state_pixels_on_both_backends() {
     let specs = [
@@ -1001,22 +1032,22 @@ fn throttled_run_skips_frames_and_matches_unthrottled_end_state_pixels_on_both_b
     let cap_h_throt = run_headless_animation(&mut h_throt, hst, &specs, true);
     h_throt.shutdown().unwrap();
 
-    assert!(cap_h_throt.metrics.ticks_skipped > 0);
-    assert!(cap_h_throt.frames.len() < cap_h_norm.frames.len());
+    assert_fewer_ticks_draw(&cap_h_throt, &cap_h_norm);
     assert_eq!(
         cap_h_throt.end_pixels, cap_h_norm.end_pixels,
         "headless throttled run must reach byte-identical end-state pixels"
     );
 
     // Display backend: real wire PresentationDiscarded (commit #2) and late
-    // PresentationPresented overrun (commit #3) — no manual PlatformTestHooks::inject!
+    // PresentationPresented overrun (commit #4, after the skipped tick's #3) — no manual
+    // PlatformTestHooks::inject!
     let mut d_norm = DisplayHarness::new(2, BTreeSet::new(), BTreeMap::new());
     let (cap_d_norm, pending_norm) = run_display_animation(&mut d_norm, &specs);
     assert_eq!(pending_norm, 0);
     d_norm.backend.shutdown().unwrap();
 
     let discards = BTreeSet::from([2_u64]);
-    let delays = BTreeMap::from([(3_u64, 4 * FRAME_INTERVAL_NS)]);
+    let delays = BTreeMap::from([(4_u64, 4 * FRAME_INTERVAL_NS)]);
     let mut d_throt = DisplayHarness::new(2, discards, delays);
     let (cap_d_throt, pending_throt) = run_display_animation(&mut d_throt, &specs);
     assert_eq!(pending_throt, 0, "wire Discarded must reclaim feedback map");
@@ -1026,8 +1057,8 @@ fn throttled_run_skips_frames_and_matches_unthrottled_end_state_pixels_on_both_b
         "peer must have delivered real wire PresentationDiscarded"
     );
     assert_eq!(cap_d_throt.metrics.discarded_frames, 1);
-    assert!(cap_d_throt.metrics.ticks_skipped > 0);
-    assert!(cap_d_throt.frames.len() < cap_d_norm.frames.len());
+    assert_eq!(cap_d_throt.metrics.overrun_frames, 1);
+    assert_fewer_ticks_draw(&cap_d_throt, &cap_d_norm);
     assert_eq!(
         cap_d_throt.end_pixels, cap_d_norm.end_pixels,
         "display throttled run must reach byte-identical end-state pixels"
@@ -1099,6 +1130,71 @@ fn delayed_credit_suppresses_stale_deadline_and_bounds_rounds() {
     assert!(shell.frame_clock().is_idle());
     assert_eq!(shell.next_deadline(), None);
     harness.backend.shutdown().unwrap();
+}
+
+/// Runs an animation that never completes for 64 server frames, after
+/// discarded frames have throttled it to every `stride`th tick, and returns
+/// how many server frames came after the last one with a tick, and after the
+/// last one in which it was drawn.
+fn server_frames_after_the_last_tick(stride: u32) -> (u64, u64) {
+    let mut harness = DisplayHarness::new(2, BTreeSet::new(), BTreeMap::new());
+    let surface = harness.surface;
+    let mut shell = Shell::new(AnimatedApp::default(), NoopPort);
+    *shell.frame_clock_mut() = FrameClock::new(FrameClockConfig {
+        max_throttle_stride: stride,
+        ..FrameClockConfig::default()
+    });
+    harness.run_until_quiet(&mut shell);
+
+    let spec = AnimationSpec::repeating(MonoTime::ZERO, 1_000 * FRAME_INTERVAL_NS);
+    let id = shell.frame_clock_mut().start(surface, spec).unwrap();
+    shell.app_mut().slots.push(id);
+    assert_eq!(
+        shell.schedule_frame_requests(&mut harness.backend).unwrap(),
+        1
+    );
+    for commit_seq in 0..u64::from(stride.ilog2()) {
+        let feedback = PlatformEvent::PresentationFeedback {
+            surface,
+            commit_seq: 900 + commit_seq,
+            outcome: PresentationOutcome::Discarded,
+        };
+        harness.backend.inject(feedback).unwrap();
+    }
+
+    let (mut last_tick, mut last_drawn) = (0, 0);
+    for vblank in 1..=64 {
+        let now = MonoTime::from_nanos(vblank * FRAME_INTERVAL_NS);
+        harness.backend.advance_to(now).unwrap();
+        harness.emit_vblank();
+        let before = shell.frame_clock().metrics();
+        harness.run_until_quiet(&mut shell);
+        let after = shell.frame_clock().metrics();
+        if vblank == 1 {
+            // The discards came before the tick, which is skipped.
+            assert_eq!(after.ticks_drawn, 0);
+        }
+        if after.ticks_drawn > before.ticks_drawn {
+            last_drawn = vblank;
+        }
+        if after.ticks_drawn + after.ticks_skipped > before.ticks_drawn + before.ticks_skipped {
+            last_tick = vblank;
+        }
+    }
+    harness.backend.shutdown().unwrap();
+    (64 - last_tick, 64 - last_drawn)
+}
+
+/// The server gives a tick for each commit and keeps at most two. A tick that
+/// the client skipped without a commit would leave its credit unused, and
+/// after two of them the animation would stop.
+#[test]
+fn an_animation_throttled_to_every_4th_or_8th_tick_does_not_stop() {
+    for stride in [4, 8] {
+        let (without_tick, without_drawing) = server_frames_after_the_last_tick(stride);
+        assert_eq!(without_tick, 0, "stride {stride}");
+        assert!(without_drawing < 8, "stride {stride}: {without_drawing}");
+    }
 }
 
 #[test]

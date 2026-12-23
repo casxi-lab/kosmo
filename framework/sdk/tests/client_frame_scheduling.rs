@@ -9,7 +9,9 @@ use kosmo_sdk::kosmo_platform::{
     SurfaceRequest, SurfaceRole,
 };
 use kosmo_sdk::kosmo_text::{MONO_BYTES, MONO_FILE, SANS_BYTES, SANS_FILE};
-use kosmo_sdk::kosmo_types::{BufferDesc, Damage, Fx, MonoTime, PixelFormat, Point, Rect, Size};
+use kosmo_sdk::kosmo_types::{
+    BufferDesc, Damage, DamageRect, Fx, MonoTime, PixelFormat, Point, Rect, Size,
+};
 use kosmo_sdk::kosmo_ui::{
     AnimationSpec, App, ColorToken, Control, DrawContext, FrameClock, FrameClockConfig, JobPort,
     Key, Kind, Message, Node, Out, Shell, View,
@@ -266,8 +268,9 @@ fn client_frame_coalesces_multiple_animations_and_requests_into_one_present() {
 
 /// Client frame skipping: when an animated frame overruns its presentation
 /// target, `PresentationFeedback` raises the frame-clock throttle stride so
-/// the next intermediate frame hint is skipped without drawing, and the
-/// following hint renders the latest animation state directly.
+/// the next intermediate frame hint is skipped: it presents one pixel and the
+/// application does not see it. The following hint renders the latest
+/// animation state directly.
 #[test]
 fn client_frame_skips_under_overrun_throttle_and_draws_latest_state() {
     let (mut backend, surface) = setup_backend(192, 120).expect("setup backend");
@@ -308,7 +311,7 @@ fn client_frame_skips_under_overrun_throttle_and_draws_latest_state() {
 
     // Tick 2 (target = 80_666_667 ns): processes Tick 1's overrun PresentationFeedback
     // (raising throttle stride to 2 and arming `ticks_until_draw = 1`), immediately skips
-    // Frame hint #2 (0 animation ticks delivered, 0 frames drawn), and requests Frame hint #3.
+    // Frame hint #2 (0 animation ticks delivered, 1 pixel presented), and requests Frame hint #3.
     backend
         .advance_to(MonoTime::from_nanos(80_666_667))
         .expect("advance to skipped tick 2");
@@ -325,7 +328,11 @@ fn client_frame_skips_under_overrun_throttle_and_draws_latest_state() {
         !saw_tick_on_skipped,
         "intermediate throttled tick must be skipped"
     );
-    assert!(skipped_end.output.frames.is_empty());
+    assert_eq!(skipped_end.output.frames.len(), 1);
+    assert_eq!(
+        skipped_end.output.frames[0].2.rects(),
+        [DamageRect::new(0, 0, 1, 1).expect("pixel")]
+    );
     assert_eq!(shell.frame_clock().metrics().ticks_skipped, 1);
 
     // Tick 3 (target = 97_333_334 ns): draws directly at latest animation time,

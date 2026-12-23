@@ -161,6 +161,10 @@ pub enum FrameDecision {
     /// Surface has no active animations; no draw or follow-up frame request is needed.
     Idle,
     /// Frame budget throttling skipped this intermediate tick; animations remain active.
+    ///
+    /// The surface should still present once, since a platform that paces its
+    /// ticks by presentations gives no more of them otherwise. That commit is
+    /// not one for [`FrameClock::record_animated_commit`].
     Skipped {
         /// Hint that was skipped.
         hint: FrameHint,

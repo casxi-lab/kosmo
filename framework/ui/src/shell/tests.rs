@@ -15,6 +15,7 @@ use kosmo_types::{DamageRect, Fx, KeyAction, KeyMeaning, NamedKey, Point, Rect, 
 use super::*;
 use crate::app::{Context, Control, DrawContext, Handling, Message, Out, Phase};
 use crate::command::{EVALUATE_SELECTION, INSERT_TEXT, MOVE_LEFT};
+use crate::frame_clock::FrameClockConfig;
 use crate::layout::{self, Column, Constraint, Font, Row, Text};
 use crate::measure::{Leaf, Measure, MeasureContext, Measured};
 use crate::testing::{SURFACE, TestApp, TestPort, Widget, key_event, node, stamp};
@@ -996,6 +997,70 @@ fn a_tick_presents_once_and_only_one_pixel_when_nothing_changed() {
     release(&mut shell, &mut fake);
     assert!(presentations(&log).is_empty());
     assert_eq!(shell.frame_clock().metrics().ticks_drawn, 5);
+}
+
+/// A tick that the throttled clock skips ends in one presentation too, since
+/// the platform gives ticks for presentations. The application does not see
+/// the tick, and the feedback of its frame does not count as an animated frame
+/// on time, of which one ends the throttling here.
+#[test]
+fn a_skipped_tick_presents_once_and_does_not_end_the_throttling() {
+    let log = Log::default();
+    let (mut fake, mut shell) = animated_tiles(&log);
+    *shell.frame_clock_mut() = FrameClock::new(FrameClockConfig {
+        recovery_frames: 1,
+        ..FrameClockConfig::default()
+    });
+    let spec = AnimationSpec::repeating(MonoTime::ZERO, 1_000_000_000);
+    shell.frame_clock_mut().start(SURFACE, spec).unwrap();
+    let feedback = |commit_seq, outcome| PlatformEvent::PresentationFeedback {
+        surface: SURFACE,
+        commit_seq,
+        outcome,
+    };
+    // Runs a round with `events` and returns how many ticks the application
+    // got and what was presented.
+    let mut round = |shell: &mut Shell<Tiles>, events: Vec<PlatformEvent>| {
+        if events.contains(&PlatformEvent::Released { surface: SURFACE }) {
+            fake.in_flight = false;
+        }
+        fake.batches.push_back(events);
+        let mut ticks = 0;
+        shell
+            .step_frame_round(&mut fake, None, |_, drawn| ticks += drawn.len())
+            .unwrap();
+        (ticks, presentations(&log))
+    };
+    let released = || PlatformEvent::Released { surface: SURFACE };
+    let on_time = PresentationOutcome::Presented {
+        time: MonoTime::ZERO,
+    };
+    let one_pixel = ["buffer 1", "present 1 0,0 1x1"].map(String::from).to_vec();
+
+    // Commit 1 is discarded, and commit 2 draws the surface whole.
+    round(
+        &mut shell,
+        vec![feedback(1, PresentationOutcome::Discarded)],
+    );
+    assert_eq!(shell.frame_clock().throttle_stride(SURFACE), 2);
+    // Commit 3 is that of a skipped tick.
+    assert_eq!(
+        round(&mut shell, vec![released(), tick(1)]),
+        (0, one_pixel.clone())
+    );
+    assert_eq!(shell.frame_clock().metrics().ticks_skipped, 1);
+    round(&mut shell, vec![released(), feedback(3, on_time)]);
+    assert_eq!(shell.frame_clock().throttle_stride(SURFACE), 2);
+
+    // Commit 4 is that of a drawn tick. The next one is skipped while the
+    // buffer is presented, and waits for the release.
+    assert_eq!(round(&mut shell, vec![tick(2)]), (1, one_pixel.clone()));
+    assert_eq!(round(&mut shell, vec![tick(3)]), (0, Vec::new()));
+    assert_eq!(shell.frame_clock().metrics().ticks_skipped, 2);
+    assert_eq!(round(&mut shell, vec![released()]), (0, one_pixel));
+    assert_eq!(round(&mut shell, vec![released()]), (0, Vec::new()));
+    round(&mut shell, vec![feedback(4, on_time)]);
+    assert_eq!(shell.frame_clock().throttle_stride(SURFACE), 1);
 }
 
 /// A surface whose platform paces no frames gets its ticks from the clock of
