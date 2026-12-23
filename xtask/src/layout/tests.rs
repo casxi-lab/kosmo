@@ -457,74 +457,29 @@ fn this_repository_passes() {
     assert_eq!(check(&tree, &check::WORKSPACES), Vec::<String>::new());
 }
 
-#[test]
-fn this_repository_rejects_a_pure_core_dependency_on_provisional_kosmo_proto() {
-    let mut tree = Tree::load(&repo::root()).expect("the repository is a Git working copy");
-    let mut scene_manifest = tree
-        .text("display/scene/Cargo.toml")
-        .expect("display/scene/Cargo.toml exists")
-        .to_string();
-    scene_manifest.push_str("\n[dependencies]\nkosmo-proto.workspace = true\n");
-    tree.insert(
-        "display/scene/Cargo.toml",
-        repo::Entry::File(scene_manifest.into_bytes()),
-    );
-    assert_eq!(
-        check(&tree, &check::WORKSPACES),
-        [
-            "display/scene/Cargo.toml: [dependencies] kosmo-proto: the pure-core crate kosmo-scene may not depend on the provisional crate kosmo-proto"
-        ]
-    );
-}
-
-fn repository_version(tree: &Tree) -> String {
-    let manifest = tree
-        .text("desktop/Cargo.toml")
-        .expect("desktop/Cargo.toml exists");
-    let table: Table = toml::from_str(manifest).expect("desktop/Cargo.toml parses as TOML");
-    table
-        .get("workspace")
-        .and_then(|v| v.get("package"))
-        .and_then(|v| v.get("version"))
-        .and_then(Value::as_str)
-        .expect("desktop/Cargo.toml sets [workspace.package].version")
-        .to_string()
+/// The valid layout with the crate `name` of `display/` added, in the
+/// layer of server libraries with the marks `marks`, as in this repository.
+fn valid_with_server_library(name: &'static str, marks: &'static str) -> Files {
+    let mut crates = CRATES.to_vec();
+    crates.push((name, "display", "D2", marks, &["kosmo-types"]));
+    valid_of(&crates)
 }
 
 #[test]
-fn this_repository_rejects_kosmo_client_depending_on_kosmo_compositor() {
-    let mut tree = Tree::load(&repo::root()).expect("the repository is a Git working copy");
-    let version = repository_version(&tree);
-    let mut client_manifest = tree
-        .text("framework/client/Cargo.toml")
-        .expect("framework/client/Cargo.toml exists")
-        .to_string();
-    replace(
-        &mut client_manifest,
-        "kosmo-types.workspace = true\n",
-        "kosmo-types.workspace = true\nkosmo-compositor.workspace = true\n",
+fn rejects_kosmo_client_depending_on_kosmo_compositor() {
+    let mut files = valid_with_server_library("kosmo-compositor", "deterministic = true\n");
+    declare(
+        &mut files,
+        "framework",
+        "kosmo-compositor = { path = \"../display/compositor\", version = \"=0.1.0-dev.1\" }",
     );
-    tree.insert(
+    append(
+        &mut files,
         "framework/client/Cargo.toml",
-        repo::Entry::File(client_manifest.into_bytes()),
-    );
-    let mut framework_root = tree
-        .text("framework/Cargo.toml")
-        .expect("framework/Cargo.toml exists")
-        .to_string();
-    replace(
-        &mut framework_root,
-        &format!("kosmo-types = {{ path = \"../display/types\", version = \"={version}\" }}\n"),
-        &format!(
-            "kosmo-compositor = {{ path = \"../display/compositor\", version = \"={version}\" }}\nkosmo-types = {{ path = \"../display/types\", version = \"={version}\" }}\n"
-        ),
-    );
-    tree.insert(
-        "framework/Cargo.toml",
-        repo::Entry::File(framework_root.into_bytes()),
+        "kosmo-compositor.workspace = true\n",
     );
     assert_eq!(
-        check(&tree, &check::WORKSPACES),
+        check(&tree(&files), &ALL),
         [
             "framework/client/Cargo.toml: [dependencies] kosmo-compositor: kosmo-compositor is not an export crate of the workspace display"
         ]
@@ -532,43 +487,24 @@ fn this_repository_rejects_kosmo_client_depending_on_kosmo_compositor() {
 }
 
 #[test]
-fn this_repository_rejects_kosmo_shell_depending_on_kosmo_server() {
+fn rejects_kosmo_shell_depending_on_kosmo_server_or_kosmo_wm() {
     for (dep_name, dep_path) in [
         ("kosmo-server", "../display/server"),
         ("kosmo-wm", "../display/wm"),
     ] {
-        let mut tree = Tree::load(&repo::root()).expect("the repository is a Git working copy");
-        let version = repository_version(&tree);
-        let mut shell_manifest = tree
-            .text("desktop/shell/Cargo.toml")
-            .expect("desktop/shell/Cargo.toml exists")
-            .to_string();
-        replace(
-            &mut shell_manifest,
-            "kosmo-sdk.workspace = true\n",
-            &format!("kosmo-sdk.workspace = true\n{dep_name}.workspace = true\n"),
+        let mut files = valid_with_server_library("kosmo-wm", "");
+        declare(
+            &mut files,
+            "desktop",
+            &format!("{dep_name} = {{ path = \"{dep_path}\", version = \"=0.1.0-dev.1\" }}"),
         );
-        tree.insert(
+        append(
+            &mut files,
             "desktop/shell/Cargo.toml",
-            repo::Entry::File(shell_manifest.into_bytes()),
-        );
-        let mut desktop_root = tree
-            .text("desktop/Cargo.toml")
-            .expect("desktop/Cargo.toml exists")
-            .to_string();
-        replace(
-            &mut desktop_root,
-            &format!("kosmo-sdk = {{ path = \"../framework/sdk\", version = \"={version}\" }}\n"),
-            &format!(
-                "kosmo-sdk = {{ path = \"../framework/sdk\", version = \"={version}\" }}\n{dep_name} = {{ path = \"{dep_path}\", version = \"={version}\" }}\n"
-            ),
-        );
-        tree.insert(
-            "desktop/Cargo.toml",
-            repo::Entry::File(desktop_root.into_bytes()),
+            &format!("{dep_name}.workspace = true\n"),
         );
         assert_eq!(
-            check(&tree, &check::WORKSPACES),
+            check(&tree(&files), &ALL),
             [format!(
                 "desktop/shell/Cargo.toml: [dependencies] {dep_name}: crates of desktop may not depend on crates of display"
             )]
