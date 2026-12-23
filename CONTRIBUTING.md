@@ -1653,7 +1653,7 @@ build turns them on. kosmo uses no coverage tools, neither
 
   The directions of the layout step reject a dependency of a pure-core
   crate on `kosmo-testkit` and of `display/` on `framework/`. So far the
-  92 probes are these, each named after its crate and entry:
+  93 probes are these, each named after its crate and entry:
 
   | Probe | Entry |
   | --- | --- |
@@ -1661,6 +1661,7 @@ build turns them on. kosmo uses no coverage tools, neither
   | `kosmo-ui::deliver` | `ResultSlot::deliver`, the delivery of a result into a result slot |
   | `kosmo-ui::finish_with` | `Round::finish_with`, the second step of a round with its layout pass |
   | `kosmo-ui::grid` | `layout::lay_grid` (via `Round::finish_with`), laying out grid containers |
+  | `kosmo-ui::measured_leaf` | `Leaf::measure` (via `Round::finish_with` or `layout`), measuring the content of a measured leaf |
   | `kosmo-ui::frame_clock` | `FrameClock::on_frame_hint`, advancing active animations on a platform frame hint |
   | `kosmo-ui::request_frame` | `Shell::schedule_frame_requests` (via internal `schedule_frame_requests_at`), requesting the next platform frame for active animations |
   | `kosmo-ui::timer_fire` | `Runtime::round` firing a due `TimerTable` entry into `Control::timer` |

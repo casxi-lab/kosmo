@@ -2159,8 +2159,8 @@ mathematical type.
 
 ```rust
 // kosmo-ui
-pub trait Measure: Debug + Eq + 'static {
-    type Boxes: Debug + Eq + 'static;
+pub trait Measure: Debug + Eq + Send + Sync + 'static {
+    type Boxes: Debug + Eq + Send + Sync + 'static;
     fn measure(&self, size: FontSize, cx: &mut MeasureContext<'_>) -> Measured<Self::Boxes>;
 }
 pub struct Measured<B> { pub size: Size, pub baseline: Fx, pub boxes: B }
@@ -2172,6 +2172,7 @@ impl<'a> MeasureContext<'a> {
     pub fn max_width(&self) -> Fx;
     pub fn fonts(&mut self) -> &mut FontSet;
     pub fn font_size(&self, size: FontSize) -> Fx;
+    /// Planned, with the reduced sizes of the next section.
     pub fn reduced_size(&self, size: FontSize, step: Reduction) -> Fx;
     /// The leaf that was at this place in the last layout, with its boxes, if it is of the same type and was
     /// measured with the same font set.
@@ -2179,27 +2180,45 @@ impl<'a> MeasureContext<'a> {
 }
 impl<'a, S> DrawContext<'a, S> { pub fn measured<T: Measure>(&self) -> Option<&'a T::Boxes>; }
 impl<A: App, S> Context<'_, A, S> {
-    /// The content and the boxes of the last layout. `None` when an earlier key of this round has already
-    /// produced a message, so that the boxes may be out of date, or when the control has no layout yet.
+    /// The content and the boxes of the last layout. `None` while the boxes may be out of date: when an earlier
+    /// key of this round has already produced a message, or when the view is marked to be rebuilt because the
+    /// driver changed the model between two rounds, as after a paste. Also `None` when the control has no layout
+    /// yet.
     pub fn measured<T: Measure>(&self) -> Option<(&T, &T::Boxes)>;
     /// This key and the later ones wait for the next round. A key that has waited and now comes first is not
-    /// put off again: it goes on as one that the control did not handle.
+    /// put off again: it goes on as one that the control did not handle. The exception is a round that starts
+    /// with the view marked to be rebuilt: its end rebuilds the view and lays out, so the key may wait for that.
     pub fn defer(&mut self);
 }
 ```
 
 - The identity of the content is its value. Incremental layout compares the
   values of the leaves and lays out again when they differ; there is no version
-  number to forget. The hash of a layout node covers only the types of a leaf
-  and its boxes; equality is decided by their values.
+  number to forget. The hash of a leaf covers only the type of its content,
+  which also fixes the type of its boxes; equality is decided by their values.
+- The content and its boxes are `Send` and `Sync`: the layout keeps both, and
+  an application's shell, which holds the layout, may move to another thread.
 - `measure` takes everything from `MeasureContext` and reads no clock, control
   state or application data, so the same input gives the same boxes. `previous`
   only saves work.
 - The boxes stay in the layout tree of the surface until drawing and until the
   keys of the next round, and are not computed again. A key whose boxes may be
-  out of date is deferred with `defer`: it is neither lost nor handled at an
-  old position. Deferred keys come first among the keys of the next round, and
-  the event loop does not block while there are any.
+  out of date is deferred with `defer`: it is not handled at an old position,
+  and it is lost only when it no longer belongs to its focus. A waiting key
+  keeps its focus stamp and the region generation of the round that first took
+  it, and each round checks it like any other key: when its surface has lost
+  the focus or has closed, or its region has advanced meanwhile, it is dropped
+  and counted.
+- Deferred keys come first among the keys of the next round, in their order.
+  Only keys wait: the focus and surface events after them are taken in their
+  own round. The event loop does not block while a key waits. Every round
+  decides at least the first of the waiting keys, except a round that starts
+  with the view marked to be rebuilt, so a key waits longer only when the
+  driver marks the view again.
+- `Context::measured` does not notice a change of a presentation state by an
+  earlier key, nor a frame tick that changed the application before the keys of
+  its round. A control whose content can change in these ways compares it with
+  the content that `measured` returns.
 - By default the accessibility node of a measured leaf is a generic container
   without a name. The default mapping lists every kind of layout node and has
   no fallback arm.
@@ -2464,7 +2483,10 @@ Timers:
   the region's root and the application are tried in turn, bubbling, and the
   first that handles it ends dispatch.
 - Every key event has exactly one outcome, written into the event handling
-  record: dropped with its reason, handled with its handler, or unhandled.
+  record: dropped with its reason, handled with its handler, or unhandled. A
+  key that a control [defers](#measured-leaves) gets its outcome in the round
+  that decides it; each round in which it waits records a line that starts with
+  `deferred key` and states no outcome.
 - Controls of the first release receive no raw key events. The enum of dispatch
   phases is `#[non_exhaustive]`; a new phase is a design change, and an existing
   control returns unhandled for a phase it does not know.
@@ -2520,7 +2542,9 @@ Timers:
   generation current at round entry; if an earlier key in the same round
   triggers a focus move that increments `RegionGen`, all remaining buffered key
   events of that round are dropped rather than re-stamped with the new
-  generation. `SurfaceManager` coordinates framework-side `Popup`, `Dialog`,
+  generation. A key that [waits for the next round](#measured-leaves) is not
+  re-stamped either: it keeps the region generation of the round that first
+  took it. `SurfaceManager` coordinates framework-side `Popup`, `Dialog`,
   and `Overlay` positioning, output clamping, cascade closure, and stacking
   queries (`Overlay` strictly above application `Dialog`) inside `kosmo-ui`.
 
@@ -2819,11 +2843,13 @@ Scripts hold input only:
 ### Accessibility
 
 - Controls produce AccessKit nodes in the accessibility pass, and `kosmo-ui`
-  builds one tree per surface, without a schema of its own. Node identifiers are
-  derived deterministically from control identities, one to one, and are never
-  reused. Bounding boxes, scroll offsets and scroll ranges are converted
-  exactly from the [numeric representation](#numeric-representation) to
-  floating point.
+  builds one tree per surface, without a schema of its own. The tree has one
+  node for each control, whose identifier is derived deterministically from the
+  control's identity, one to one, and is never reused. A text input that gives
+  its text run has a second node, a text run below its own, whose identifier is
+  that of the control with bit 63 set. Bounding boxes, scroll offsets and
+  scroll ranges are converted exactly from the [numeric
+  representation](#numeric-representation) to floating point.
 - `kosmo-platform` is the only crate that depends on AccessKit directly, and it
   re-exports AccessKit; other crates use the same version through the re-export.
 - After the accessibility pass and before presentation, `run` pushes one
@@ -2839,14 +2865,16 @@ Scripts hold input only:
 - The number of nodes per surface is bounded; an update beyond it returns
   `Exhausted` and leaves the tree unchanged.
 - Every control has a role. By default a text leaf is a label named by its
-  text, a scroll container a scroll view, and a row, a column, a measured leaf
-  or another leaf a generic container without a name; a control may set its own
-  role, name, value and state. In the first release, each kind of control whose
-  mapping the tests of the accessibility pass check has a role and a name,
-  while containers may stay unnamed; the tests of an application check that
-  every control of its window has a role and a name, as those of the one-line
-  calculator `kosmo-calc` do. The tree is built but connected to no assistive
-  technology of the system, and there are no action requests.
+  text, a scroll container a scroll view, and a row, a column, a grid, a flex
+  container, a fixed-height container, a band, a frame, a measured leaf, a
+  fixed-size leaf or an empty leaf a generic container without a name; a
+  control may set its own role, name, value and state. In the first release,
+  each kind of control whose mapping the tests of the accessibility pass check
+  has a role and a name, while containers may stay unnamed; the tests of an
+  application check that every control of its window has a role and a name, as
+  those of the one-line calculator `kosmo-calc` do. The tree is built but
+  connected to no assistive technology of the system, and there are no action
+  requests.
 - Test queries are in `kosmo-testkit`. A test reads the tree that the backend
   kept through `a11y_tree(surface)` and queries it by role and name; no match
   and more than one match are distinct failures. Tests thus query the tree that
@@ -5895,6 +5923,7 @@ A component is a unit with its own role, contract and level.
 | Shared types (geometry and the 26.6 fixed-point type, logical time, focus generation and epoch, event records, pixel formats, buffer descriptions and their conversion, damage regions) | `kosmo-types` | Shared types | A0 | [Rendering](features/framework/rendering.md#pixel-formats-buffers-and-damage-regions) for pixel formats, buffer descriptions, conversion and damage regions, and [Framework runtime](features/framework/runtime.md) for the other types; tests in `display/types/src/` and `display/types/tests/` |
 | Framework runtime (control tree and passes, event loop and clock, frame clock and animation scheduling, effects and the execution port, result slot, timers, dispatch, focus checks and key bindings) | `kosmo-ui` | Framework core | A0 | [Framework runtime](features/framework/runtime.md); tests in `framework/ui/src/`, `framework/ui/tests/`, `framework/sdk/tests/client_frame_scheduling.rs`, and, for the shell on the headless backend, `framework/backend-headless/tests/shell.rs` |
 | Layout (rows, columns, grids, flex, fixed-height, bands, frames and scrolling; hit testing; appearance design tokens and WCAG 2.2 contrast) | `kosmo-ui` | Framework core | A0 | [Layout](features/framework/layout.md); tests in `framework/ui/src/layout/`, `framework/ui/src/tokens.rs`, `framework/ui/src/app.rs`, `framework/ui/src/hit/`, `framework/ui/src/paint/`, `framework/ui/src/round/tests/layout.rs`, `framework/ui/tests/golden.rs` (28 goldens, including `surface-lost-rebuild.px`) and `framework/ui/tests/scroll.rs` |
+| Measured leaves (content that measures itself, incremental measuring, boxes kept for drawing and for keys, keys put off to the next round) | `kosmo-ui` | Framework core | A0 | [Measured leaves](features/framework/layout.md#measured-leaves) and [keys that wait](features/framework/runtime.md#keys-that-wait); tests in `framework/ui/src/measure/tests.rs`, `framework/ui/src/layout/tests.rs` and `framework/ui/src/layout/tests/`, `framework/ui/src/round/tests/defer.rs`, `framework/ui/src/access/tests.rs`, `framework/ui/src/shell/tests.rs` and `framework/ui/tests/measured_leaf.rs` |
 | Static localization (compiled-in `.msg` catalogs, completeness validation, `qps-ploc` pseudo-localization, 5-key `LocaleData`, math non-localization) | `kosmo-ui` | Framework core | A0 | [Static localization](features/framework/localization.md); unit tests in `framework/ui/src/l10n.rs` and responsive pseudo-localized layout test in `framework/controls/tests/matrix.rs` |
 | Accessibility tree (AccessKit nodes and tree updates) and test queries | `kosmo-ui`, `kosmo-testkit` | Framework core | A0 | [Accessibility](features/framework/accessibility.md); tests in `framework/ui/src/access/` and `framework/ui/src/shell/tests.rs`, the unit test and the example of `find` in `framework/testkit/src/query.rs` and, on the headless backend, `framework/backend-headless/tests/accessibility.rs` |
 | Rendering (renderer interface, display lists, rasterization with vello_cpu, per-pixel reference implementation, wrapper of transcendental functions) | `kosmo-render` | Presentation | A0 | [Rendering](features/framework/rendering.md); tests in `framework/render/src/` and `framework/render/tests/` |
