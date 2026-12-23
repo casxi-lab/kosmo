@@ -180,7 +180,7 @@ fn read(tree: &Tree, path: &str, problems: &mut Problems) -> Option<Vec<(usize, 
 fn reserved_names_problem(font: &Font, license: &[u8]) -> Option<String> {
     let (file, license_file) = (&font.file, &font.license_file);
     let text = String::from_utf8_lossy(license);
-    let Some(end) = text.lines().position(|line| line.trim() == LICENSE_TITLE) else {
+    let Some(end) = text.lines().position(|line| line == LICENSE_TITLE) else {
         return Some(format!(
             "the license file `{license_file}` of `{file}` has no line `{LICENSE_TITLE}`, as the original text of {LICENSE} has"
         ));
