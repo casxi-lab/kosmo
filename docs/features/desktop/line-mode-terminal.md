@@ -269,10 +269,13 @@ a crate that depends on the facade: `call-probes` turns on the call probes
 of the framework crates that have them and an optional dependency on the
 test support `kosmo-testkit`, which the facade then re-exports as
 `kosmo_sdk::kosmo_testkit`, and `test-hooks` turns on the test hooks of the
-headless backend. They are there for the tests of crates outside
-`framework/`, which reach the framework only through the facade, and
-[call probes](../../../CONTRIBUTING.md#call-probes) states the rules that
-keep them out of ordinary builds; the program `kosmo` has neither.
+headless backend and of the display server backend. They are there for the
+tests of crates outside `framework/`, which reach the framework only through
+the facade, and [call probes](../../../CONTRIBUTING.md#call-probes) states
+the rules that keep them out of ordinary builds. The package `kosmo` has
+features of the same two names for its own tests, which turn on those of the
+facade; they are off by default too, so an ordinary build of the program has
+neither call probes nor test hooks.
 
 Because the facade re-exports these crates, the packages that they bring
 in are packages of `desktop/` too: kalyx and the packages that kalyx
