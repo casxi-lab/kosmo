@@ -1,4 +1,4 @@
-//! The accessibility pass of a round, for eight kinds of control: the
+//! The accessibility pass of a round, for nine kinds of control: the
 //! first update holds the whole tree, in which the control's node has its
 //! role, name and state; after a second round changes that state, or the
 //! view, the update holds only the nodes that changed and the focus. A
@@ -14,6 +14,7 @@ use crate::app::{App, Context, Control, DrawContext, Handling, Message, Out, Pha
 use crate::command::{Binding, Command, CommandId, EVALUATE_SELECTION, Mods, Trigger};
 use crate::focus::Event;
 use crate::layout::{Axis, Column, Font, Node as LayoutNode, Scroll, Text};
+use crate::measure::{Leaf, Measure, MeasureContext, Measured};
 use crate::round::{Input, LayoutInput, Runtime};
 use crate::testing::{SURFACE, TestPort, font_set, key_event, press, stamp};
 use crate::tokens::{FontSize, TOKENS};
@@ -34,6 +35,23 @@ const BINDINGS: &[Binding] = &[Binding {
 
 fn px(pixels: i32) -> Fx {
     Fx::from_pixels(pixels).unwrap()
+}
+
+/// The content of the measured leaf of the tests: a note of this many
+/// lines, each 60 pixels wide and 10 high.
+#[derive(Debug, PartialEq, Eq)]
+struct Note(i32);
+
+impl Measure for Note {
+    type Boxes = ();
+
+    fn measure(&self, _: FontSize, _: &mut MeasureContext<'_>) -> Measured<()> {
+        Measured {
+            size: Size::new(px(60), px(10 * self.0)).unwrap(),
+            baseline: px(8),
+            boxes: (),
+        }
+    }
 }
 
 /// A control of the tests, whose presentation state is off until it
@@ -64,6 +82,9 @@ enum Part {
     /// A fixed-size leaf, the button named `Evaluate`, disabled while it is
     /// on.
     Button,
+    /// A measured leaf whose node it leaves as it is, and while it is on,
+    /// the note named `Remark`.
+    Note(Leaf),
 }
 
 impl Control<Views> for Part {
@@ -81,6 +102,7 @@ impl Control<Views> for Part {
             Part::Line => "line",
             Part::Result(_) => "result",
             Part::Button => "button",
+            Part::Note(_) => "note",
         })
     }
 
@@ -108,6 +130,10 @@ impl Control<Views> for Part {
             }
             Part::Line => LayoutNode::Fixed(Size::new(px(100), px(20)).unwrap()),
             Part::Button => LayoutNode::Fixed(Size::new(px(80), px(20)).unwrap()),
+            Part::Note(leaf) => LayoutNode::Measured {
+                leaf,
+                size: FontSize::Body,
+            },
         }
     }
 
@@ -153,6 +179,12 @@ impl Control<Views> for Part {
                 node.set_label("Evaluate");
                 if *on {
                     node.set_disabled();
+                }
+            }
+            Part::Note(_) => {
+                if *on {
+                    node.set_role(Role::Note);
+                    node.set_label("Remark");
                 }
             }
         }
@@ -509,6 +541,39 @@ fn a_button_is_named_and_becomes_disabled_without_actions() {
     };
     assert_eq!(ids(second), [node_id(button)]);
     assert!(node_of(second, button).is_disabled());
+}
+
+/// The node of a measured leaf is a generic container without a name, a
+/// value or children, at the box that the content gave, until the entry of
+/// its control gives it a role and a name.
+#[test]
+fn a_measured_leaf_has_no_role_or_name_but_those_that_its_control_gives() {
+    let mut app = Views {
+        view: window(node(1, Part::Note(Leaf::new(Note(2)))).focused()),
+        next: None,
+    };
+    let (runtime, first, second) = two_rounds(&mut app, 200, 100, turn_on());
+    let note = control(&runtime, &[0]);
+    let node = node_of(&first[0], note);
+    assert_eq!(node.role(), Role::GenericContainer);
+    assert_eq!(node.label(), None);
+    assert_eq!(node.value(), None);
+    assert!(node.children().is_empty());
+    let bounds = Rect {
+        x0: 0.0,
+        y0: 0.0,
+        x1: 60.0,
+        y1: 20.0,
+    };
+    assert_eq!(node.bounds(), Some(bounds));
+    let [second] = second.as_slice() else {
+        panic!("not one update: {second:?}");
+    };
+    assert_eq!(ids(second), [node_id(note)]);
+    let node = node_of(second, note);
+    assert_eq!(node.role(), Role::Note);
+    assert_eq!(node.label(), Some("Remark"));
+    assert_eq!(node.bounds(), Some(bounds));
 }
 
 /// A round without a layout pass runs no accessibility pass: it gives no

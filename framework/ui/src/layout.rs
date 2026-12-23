@@ -9,14 +9,16 @@ use kosmo_types::{Fx, Point, Rect, Size};
 
 use crate::app::{App, Control};
 use crate::hit::{LayoutBox, LayoutError, LayoutResult};
+use crate::measure::{LaidLeaf, Leaf, MeasureContext};
 use crate::tokens::{ColorToken, FontSize, SizeToken, Space, Tokens};
 use crate::tree::{Key, Kind, Tree, WidgetId};
 
 /// The largest layout input: 2^18 pixels, 2^24 units. The sides of a
 /// constraint and of a leaf and the absolute value of a scroll request are
 /// at most this; [`layout`] refuses a larger one with
-/// [`LayoutError::InputOutOfRange`]. It is the largest width that
-/// `kosmo-text` lays out, so a text leaf always gets a width it accepts.
+/// [`LayoutError::InputOutOfRange`], except that it cuts the size and the
+/// baseline of a measured leaf. It is the largest width that `kosmo-text`
+/// lays out, so a text leaf always gets a width it accepts.
 pub const MAX_LAYOUT_INPUT: Fx = Fx::from_units(1 << 24);
 
 const _: () = assert!(MAX_LAYOUT_INPUT.units() == kosmo_text::MAX_WIDTH.units());
@@ -613,6 +615,14 @@ pub enum Node<'a> {
     Fixed(Size),
     /// A text leaf, which draws and has the baseline of its first line.
     Text(Text<'a>),
+    /// A leaf whose content measures itself, which draws and has the
+    /// baseline that its content gives.
+    Measured {
+        /// The content.
+        leaf: &'a Leaf,
+        /// The font size token that the content is measured at.
+        size: FontSize,
+    },
     /// A row.
     Row(Row),
     /// A column.
@@ -685,11 +695,13 @@ pub struct TreeBox {
     pub scroll: Point,
     /// Which axes overflow.
     pub overflow: Overflow,
-    /// Whether the control draws: true for text, fixed-size, band and frame
-    /// nodes.
+    /// Whether the control draws: true for text, measured, fixed-size, band
+    /// and frame nodes.
     pub draws: bool,
     /// The laid-out text of a text leaf or titled frame.
     pub text: Option<LaidText>,
+    /// The content of a measured leaf and its boxes.
+    pub(crate) measured: Option<LaidLeaf>,
 }
 
 /// The layout tree of a surface: a box for each control, in preorder,
@@ -741,7 +753,8 @@ impl LayoutTree {
     /// - `draws`, `yes` or `no`.
     ///
     /// Every number is an integer: a count, a key, or a value in 1/64
-    /// pixel. The same tree gives the same text byte for byte.
+    /// pixel. The same tree gives the same text byte for byte. The text and
+    /// the boxes of the leaves are not in it.
     pub fn text(&self) -> String {
         let mut text = String::from("layout-tree 1\n");
         for (index, laid) in self.boxes.iter().enumerate() {
@@ -806,6 +819,11 @@ impl LayoutTree {
 ///   constraint, breaking lines there and at the line breaks of its text;
 ///   its natural size is the size of the paragraph, and its baseline that
 ///   of its first line.
+/// - A measured leaf is measured by its content, with the largest width of
+///   its constraint, `tokens` and `fonts`; its natural size and its baseline
+///   are those that the content gives, and the tree keeps the boxes for
+///   drawing. A side beyond [`MAX_LAYOUT_INPUT`] is cut to it like any size
+///   that exceeds the constraint, and does not fail the layout.
 /// - A scroll container passes its first child, the content, a length
 ///   from 0 to [`MAX_LAYOUT_INPUT`] along its axis and up to its own
 ///   largest size across it, and takes the content's size within its
@@ -893,6 +911,10 @@ enum Shape {
     Empty,
     Fixed(Size),
     Text(OwnedText),
+    Measured {
+        leaf: Leaf,
+        size: FontSize,
+    },
     Row(Row),
     Column(Column),
     Scroll(Axis),
@@ -922,6 +944,13 @@ impl Shape {
             Node::Empty => (Shape::Empty, Fx::ZERO),
             Node::Fixed(size) => (Shape::Fixed(size), Fx::ZERO),
             Node::Text(text) => (Shape::Text(OwnedText::from_text(text)), Fx::ZERO),
+            Node::Measured { leaf, size } => (
+                Shape::Measured {
+                    leaf: leaf.clone(),
+                    size,
+                },
+                Fx::ZERO,
+            ),
             Node::Row(row) => (Shape::Row(row), Fx::ZERO),
             Node::Column(column) => (Shape::Column(column), Fx::ZERO),
             Node::Scroll(scroll) => (Shape::Scroll(scroll.axis), scroll.request),
@@ -970,6 +999,11 @@ impl Kept {
     /// The layout tree.
     pub(crate) fn tree(&self) -> &LayoutTree {
         &self.tree
+    }
+
+    /// The box of the control `id`, if the layout has one.
+    pub(crate) fn laid(&self, id: WidgetId) -> Option<&TreeBox> {
+        self.index.get(&id).and_then(|&at| self.tree.boxes.get(at))
     }
 
     /// Each scroll container of the tree with its clamped offset, laid-out
@@ -1083,7 +1117,9 @@ pub(crate) struct Work {
 /// container's offset always follows its current request, so a change of
 /// the request alone moves only the container's content. With another
 /// constraint, other tokens or another font set the whole tree is laid out
-/// again. The result is that of [`layout`] byte for byte.
+/// again. A measured leaf that is measured again is given its content and
+/// boxes of `kept`, unless the font set is another one. The result is that
+/// of [`layout`] byte for byte.
 pub(crate) fn relayout<A: App>(
     tree: &Tree<A>,
     constraint: Constraint,
@@ -1094,9 +1130,8 @@ pub(crate) fn relayout<A: App>(
 ) -> Result<(Kept, Work), LayoutError> {
     check_tokens(tokens)?;
     check_constraint(constraint)?;
-    let kept = kept.filter(|kept| {
-        kept.constraint == constraint && kept.tokens == *tokens && kept.fonts == fonts_id
-    });
+    let last = kept.filter(|kept| kept.fonts == fonts_id);
+    let kept = last.filter(|kept| kept.constraint == constraint && kept.tokens == *tokens);
     let mut marks = marks(tree, kept)?;
     let mut pass = Pass {
         tree,
@@ -1104,6 +1139,7 @@ pub(crate) fn relayout<A: App>(
         fonts,
         marks: &marks,
         kept,
+        last,
         boxes: Vec::with_capacity(tree.len()),
         work: Work::default(),
     };
@@ -1181,13 +1217,16 @@ fn marks<A: App>(
 }
 
 /// A layout in progress: the boxes laid out so far, in preorder, the marks
-/// of the controls, the layout before, if any, and the work so far.
+/// of the controls, the layout before, if any, to take boxes from, the
+/// layout before with the same font set, for measured leaves, and the work
+/// so far.
 struct Pass<'t, 'f, A: App> {
     tree: &'t Tree<A>,
     tokens: &'t Tokens,
     fonts: &'f mut FontSet,
     marks: &'t BTreeMap<WidgetId, Mark>,
     kept: Option<&'t Kept>,
+    last: Option<&'t Kept>,
     boxes: Vec<TreeBox>,
     work: Work,
 }
@@ -1200,6 +1239,7 @@ struct Laid {
     overflow: Overflow,
     draws: bool,
     text: Option<LaidText>,
+    measured: Option<LaidLeaf>,
 }
 
 impl Laid {
@@ -1212,6 +1252,7 @@ impl Laid {
             overflow: constraint.overflow(natural),
             draws,
             text: None,
+            measured: None,
         })
     }
 }
@@ -1284,6 +1325,7 @@ impl<A: App> Pass<'_, '_, A> {
             overflow: Overflow::default(),
             draws: false,
             text: None,
+            measured: None,
         });
         let children = node.children.as_slice();
         // The children that the node places, laid out first.
@@ -1332,7 +1374,7 @@ impl<A: App> Pass<'_, '_, A> {
                 self.unplaced(index, children)?;
                 Vec::new()
             }
-            Shape::Empty | Shape::Text(_) => {
+            Shape::Empty | Shape::Text(_) | Shape::Measured { .. } => {
                 self.unplaced(index, children)?;
                 Vec::new()
             }
@@ -1342,7 +1384,7 @@ impl<A: App> Pass<'_, '_, A> {
             Some(at) => self.keep(at, &placed, mark)?,
             None => {
                 self.work.laid += 1;
-                self.compute(&mark.shape, mark.request, &placed, constraint)?
+                self.compute(id, mark, &placed, constraint)?
             }
         };
         let laid_box = self.boxes.get_mut(index).ok_or(LayoutError::Order)?;
@@ -1352,6 +1394,7 @@ impl<A: App> Pass<'_, '_, A> {
         laid_box.overflow = laid.overflow;
         laid_box.draws = laid.draws;
         laid_box.text = laid.text;
+        laid_box.measured = laid.measured;
         Ok(index)
     }
 
@@ -1450,23 +1493,25 @@ impl<A: App> Pass<'_, '_, A> {
             overflow: old.overflow,
             draws: old.draws,
             text: old.text.clone(),
+            measured: old.measured.clone(),
         })
     }
 
-    /// Computes the result of a box of `shape` with the scroll request
-    /// `request` under `constraint`, whose children `placed` are laid out,
-    /// and places them.
+    /// Computes the result of the box of the control `id`, whose node
+    /// `mark` holds, under `constraint`, with its children `placed` laid
+    /// out, and places them.
     fn compute(
         &mut self,
-        shape: &Shape,
-        request: Fx,
+        id: WidgetId,
+        mark: &Mark,
         placed: &[usize],
         constraint: Constraint,
     ) -> Result<Laid, LayoutError> {
-        match shape {
+        match &mark.shape {
             Shape::Empty => Laid::leaf(Size::ZERO, constraint, false),
             Shape::Fixed(size) => Laid::leaf(*size, constraint, true),
             Shape::Text(text) => self.text(text.as_text(), constraint),
+            Shape::Measured { leaf, size } => self.measured(id, leaf, *size, constraint),
             Shape::Row(row) => self.lane(placed, constraint, &Lane::row(row)),
             Shape::Column(column) => self.lane(placed, constraint, &Lane::column(column)),
             Shape::Grid(grid) => self.grid(placed, constraint, *grid),
@@ -1516,10 +1561,11 @@ impl<A: App> Pass<'_, '_, A> {
                 Ok(Laid {
                     size: taken,
                     baseline: None,
-                    scroll: offset(*axis, request, content, taken),
+                    scroll: offset(*axis, mark.request, content, taken),
                     overflow: Overflow::default(),
                     draws: false,
                     text: None,
+                    measured: None,
                 })
             }
         }
@@ -1594,6 +1640,34 @@ impl<A: App> Pass<'_, '_, A> {
             color: text.color,
             selection_x,
         });
+        Ok(laid)
+    }
+
+    /// Measures the content `leaf` of the control `id` at `size` under
+    /// `constraint`.
+    fn measured(
+        &mut self,
+        id: WidgetId,
+        leaf: &Leaf,
+        size: FontSize,
+        constraint: Constraint,
+    ) -> Result<Laid, LayoutError> {
+        let previous = self
+            .last
+            .and_then(|last| last.laid(id))
+            .and_then(|laid| laid.measured.as_ref());
+        let mut cx = MeasureContext::new(
+            constraint.max.width(),
+            self.tokens,
+            &mut *self.fonts,
+            previous,
+        );
+        let measured = leaf.measure(size, &mut cx);
+        // Every constraint is within `MAX_LAYOUT_INPUT`, so it cuts a larger
+        // side and marks the overflow.
+        let mut laid = Laid::leaf(measured.size, constraint, true)?;
+        laid.baseline = Some(measured.baseline);
+        laid.measured = Some(measured.laid);
         Ok(laid)
     }
 
@@ -1696,6 +1770,7 @@ impl<A: App> Pass<'_, '_, A> {
             overflow: constraint.overflow(natural),
             draws: false,
             text: None,
+            measured: None,
         })
     }
 
@@ -1798,6 +1873,7 @@ impl<A: App> Pass<'_, '_, A> {
                 overflow: constraint.overflow(natural),
                 draws: false,
                 text: None,
+                measured: None,
             });
         }
         let row_gap = self.space(grid.row_gap);
@@ -1839,6 +1915,7 @@ impl<A: App> Pass<'_, '_, A> {
             overflow: constraint.overflow(natural),
             draws: false,
             text: None,
+            measured: None,
         })
     }
 
@@ -2033,6 +2110,7 @@ impl<A: App> Pass<'_, '_, A> {
             overflow: constraint.overflow(natural),
             draws: false,
             text: None,
+            measured: None,
         })
     }
 
@@ -2205,6 +2283,7 @@ impl<A: App> Pass<'_, '_, A> {
             overflow: constraint.overflow(overflow_size),
             draws: true,
             text: laid_text,
+            measured: None,
         })
     }
 }

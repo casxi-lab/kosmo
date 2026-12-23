@@ -1,14 +1,29 @@
-# The asset manifest of kosmo-text: the two fonts that kosmo bundles, sorted
-# by `file`. For each font it records the path of the file in this
-# directory, its size in bytes and SHA-256 digest, where it was taken from,
-# the commit of the font's own repository that google/fonts records for it,
-# its version and role, its license and the path and SHA-256 digest of its
-# license file, which lies in the same directory as the font. The fonts and
-# their license files are unmodified copies of the files of the same names
-# in google/fonts at the commit of `source`. The goldens step of
-# `cargo xtask check` checks that this directory holds, besides this file,
-# exactly the files listed here, each with its digest, as the font assets
-# in CONTRIBUTING.md describe.
+# The asset manifest of kosmo-text: the fonts that kosmo bundles, sorted by
+# `file`. For each font it records the path of the file in this directory,
+# its size in bytes and SHA-256 digest, where it was taken from, the commit
+# of the font's own repository that it was built from, its version and role,
+# its license, the path and SHA-256 digest of its license file, which lies in
+# the same directory as the font, where the license file was taken from and
+# the font names that its copyright notice reserves. The fonts and their
+# license files are unmodified copies of the files that `source` and
+# `license-source` name; the license file of Fira Math is named `LICENSE`
+# there. The goldens step of `cargo xtask check` checks that this directory
+# holds, besides this file, exactly the files listed here, each with its
+# digest, as the font assets in CONTRIBUTING.md describe.
+
+[[font]]
+file = "firamath/FiraMath-Regular.otf"
+bytes = 179840
+sha256 = "2028cbd3dd4d8c0cf1608520eb4759956a83a67931d7b6d8e7c313520186e35b"
+source = "https://github.com/firamath/firamath/releases/download/v0.3.4/FiraMath-Regular.otf"
+upstream = "firamath/firamath@9c566d5afa8380b83c5321d136b161d9deeef0d4"
+version = "0.3.4"
+role = "The math font: the characters, the stretched glyphs and the constants of formulas"
+license = "OFL-1.1"
+license-file = "firamath/OFL.txt"
+license-sha256 = "573c14d3ddf557b59bf1fb5537a116a85f264654cdb9ba194ac305acd8ce5dc6"
+license-source = "firamath/firamath@9c566d5afa8380b83c5321d136b161d9deeef0d4:LICENSE"
+reserved-names = []
 
 [[font]]
 file = "firamono/FiraMono-Regular.ttf"
@@ -21,6 +36,8 @@ role = "The monospaced font: the optional style of the one-line input and aligne
 license = "OFL-1.1"
 license-file = "firamono/OFL.txt"
 license-sha256 = "d1829ff3455bbf3b9d13dfb0a57758a863107c9108aab48558f26f37f1094180"
+license-source = "google/fonts@29b4ec6df2522a8aee279414b78a07910b065874:ofl/firamono/OFL.txt"
+reserved-names = []
 
 [[font]]
 file = "firasans/FiraSans-Regular.ttf"
@@ -33,3 +50,5 @@ role = "The proportional interface font: labels, results and the status area"
 license = "OFL-1.1"
 license-file = "firasans/OFL.txt"
 license-sha256 = "8f24842e9174beda18a556c2ae7d54f5dc444340c19a3a9ef77e23bca366adbd"
+license-source = "google/fonts@29b4ec6df2522a8aee279414b78a07910b065874:ofl/firasans/OFL.txt"
+reserved-names = []
