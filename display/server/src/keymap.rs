@@ -491,8 +491,9 @@ fn push_pair(
 /// layout, with zero panics.
 ///
 /// Includes `a-z`, `1-0`, Space, main punctuation (`0x2D..=0x31`, `0x33..=0x38`),
-/// keypad (`0x54..=0x57`, `0x59..=0x63`), `Left`/`Right`/`Delete`/`Execute`/`Cancel`,
-/// and PC modifiers `0xE0..=0xE7`. Contains no layer keys and no `F12` (`0x45`).
+/// keypad (`0x54..=0x57`, `0x59..=0x63`), `Left`/`Right`/`Up`/`Down`,
+/// `PageUp`/`PageDown`, `Delete`/`Execute`/`Cancel`, and PC modifiers
+/// `0xE0..=0xE7`. Contains no layer keys and no `F12` (`0x45`).
 pub fn host_us_keymap() -> Keymap {
     let mut entries = Vec::with_capacity(140);
     let mut entry_map = BTreeMap::new();
