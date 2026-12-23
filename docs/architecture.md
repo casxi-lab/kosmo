@@ -7,7 +7,7 @@ framework, rendering, text and determinism, and the display stack. It also
 names the two frontends of the first release and lists every component with its
 verification level. The rules for two-dimensional formulas and their
 typesetting, for approximate values and for the variables and functions of a
-page were added after that release.
+page were added after that release, before their code.
 
 The rules are fixed before the code that follows them. Today the product code
 spans all three workspaces: `display/` holds the shared types `kosmo-types`,
@@ -132,8 +132,9 @@ contains no kalyx type.
   are the ends of the root block.
 - Up and down first ask the [layout queries](#layout-interface). Only when the
   answer is that the move leaves the formula does the control leave the key
-  unhandled, and the calculator uses it for its history. Pointing uses the
-  queries too and comes later.
+  unhandled, and the calculator uses it to scroll its history or to select an
+  entry there, never to bring an old line back into the input. Pointing uses
+  the queries too and comes later.
 - Edits elsewhere adjust the cursor's index. When the structure that holds the
   cursor is deleted, the cursor goes to the position the deleted structure
   occupied. Backspace and Delete at the edge of a slot do not delete it with
@@ -151,7 +152,10 @@ contains no kalyx type.
   at the end of the denominator of $1/2$, extending to the right selects the
   whole fraction, and extending to the left then gives an empty selection with
   the cursor before it. A selection that touches a superscript covers its base
-  as well.
+  as well, and the anchor moves in front of the base where needed: with the
+  cursor at the end of the exponent of $x^2$, or between `12` and its
+  superscript, extending to the right selects the base and the superscript
+  together. Without a base only the superscript is covered.
 
 ### Holes and completeness
 
@@ -174,6 +178,8 @@ contains no kalyx type.
 - Whether input is supported is decided by conversion against the grammar of
   the locked kalyx version.
 - `□` appears only on the screen and is never sent to kalyx.
+
+Lines of characters, without templates, have these holes:
 
 | Input | Root items | Holes, as (block, index) |
 | --- | --- | --- |
@@ -319,6 +325,8 @@ Typing `/` takes the operand directly to the left of the cursor as the
 numerator and puts the cursor in the denominator, in one undo step. One pair of
 brackets around exactly the whole operand is dropped, and so are the spaces
 between it and the cursor. With a selection, the selection is the numerator.
+Without an operand there, both slots are empty and the cursor is in the
+numerator.
 
 | Typed | Result |
 | --- | --- |
@@ -420,7 +428,7 @@ Contents are never joined by accident: $1/2$ does not become `12`.
 | `2` before $1/3$ | Backspace at the start of the denominator | `2(1/3)`, not `21/3` |
 | $(1/2)^x$ with a fraction as the base | Backspace at the start of the denominator | `(1/2)` with the superscript $x$ |
 | `y-` before $\sqrt{x+1}$ | Backspace at the start of the radicand | `y-(x+1)` |
-| A piecewise template with only the condition $x > 0$ | Backspace at the start of the condition | `piecewise(x > 0, , )` as characters |
+| A piecewise template with only the condition `x > 0` | Backspace at the start of the condition | `piecewise(x > 0, , )` as characters |
 | `x` before $\sqrt 3$ | Backspace at the start of the radicand | `x(3)`, a call: the exception above |
 | $1/□$ | Backspace in the empty denominator | `1`, with the cursor behind it |
 | $x^2$ | Backspace at the start of the exponent | `x^2` as characters, with the cursor behind `^` |
@@ -592,6 +600,8 @@ The rules, in which G3 is the third group:
    directly: the operation is evaluation, the input is not a definition, and
    every name in it is a function of kalyx, `pi`, `i` or a name of the page. A
    wrong guess does no harm: the approximate column states why it has no value.
+   If kalyx does not take a function of the page inside an expression, both
+   jobs of `f(2)+1` fail, and the calculator suggests `call f(2)`.
 3. **A pair needs two free places.** With 7 of the 8 live jobs taken, `sqrt(2)`
    is refused with `Full { live: 7 }`: neither job is created, and the history
    and the latest group are unchanged. With 6 it is accepted.
@@ -628,10 +638,10 @@ The rules, in which G3 is the third group:
    not.** New digits wait at the front of the queue for the cancelled one to
    end, and the old value stays meanwhile. Deleting an entry removes only its
    own work; the queue goes on.
-9. **The user's cancellation acts on the latest group first.** With the exact
-   job of G5 and a back-computation of G3 running, the first press cancels the
-   jobs of G5, the second the back-computation and the queue. The whole order
-   is in [the cancel key](#the-cancel-key).
+9. **Among the groups, the user's cancellation acts on the latest first.** With
+   the exact job of G5 and a back-computation of G3 running, the first press
+   cancels the jobs of G5, the second the back-computation and the queue. The
+   whole order is in [the cancel key](#the-cancel-key).
 10. **A back-computation does not count as a running job.** While only one is
     running, undo, paste, clear and evaluate are available.
 11. **A back-computation never raises the limits.** The first approximation,
@@ -651,10 +661,11 @@ its group ends, if all of these hold:
 2. there is an expression to compute, as below;
 3. no approximate job of this column is running or queued; one whose
    cancellation is requested does not count as running;
-4. it has not been tried in vain: an approximation of this entry has ended
-   without convergence, at a limit or with an error, or the user has cancelled
-   one. One that rule 7 cancelled, that was removed from the queue, or that a
-   request for more digits replaced was not tried.
+4. this column has not been tried in vain. It counts as tried when an
+   approximation for it has ended without convergence, at a limit or with an
+   error, and as soon as the user has asked to cancel one. One that rule 7
+   cancelled, that was removed from the queue, or that a request for more
+   digits replaced does not count.
 
 A request by the user skips the fourth condition; it is disabled while the
 first approximation runs. For an entry that is not real, while polar form is
@@ -685,19 +696,19 @@ taken when the computation is submitted, not when it is queued, and one that no
 longer has any leaves the queue with its reason.
 
 **Polar form** is a back-computation too: one approximate job computes
-`abs(z) + log(z) - log(abs(z))`, whose real part is the modulus and whose
-imaginary part is the argument in radians. The result has its own column and
-does not replace the Cartesian value. It is written $r \cdot e^{\theta i}$;
-without an imaginary part the argument is 0. Without convergence, at zero or at
-a limit the Cartesian form stays, with the reason. Only an entry whose value is
-not real is queued, under the same four conditions, read for the polar column,
-and at the same two moments: for every entry when polar form is switched on,
-and for one entry when the last job of its group ends while it is on.
-Submitting `-1+i` with polar form on thus gives one polar job after both jobs
-of the group have ended. For a result that is not a number polar form is
-disabled, with the reason. With both approximate-only and polar on, an entry
-that is not real queues only its polar column and a real one only its
-approximate column.
+`abs(z) + log(z) - log(abs(z))`, where `z` is the expression chosen above,
+whose real part is the modulus and whose imaginary part is the argument in
+radians. The result has its own column and does not replace the Cartesian
+value. It is written $r \cdot e^{\theta i}$; without an imaginary part the
+argument is 0. Without convergence, at zero or at a limit the Cartesian form
+stays, with the reason. Only an entry whose value is not real is queued, under
+the same four conditions, read for the polar column, and at the same two
+moments: for every entry when polar form is switched on, and for one entry when
+the last job of its group ends while it is on. Submitting `-1+i` with polar
+form on thus gives one polar job after both jobs of the group have ended. For a
+result that is not a number polar form is disabled, with the reason. With both
+approximate-only and polar on, an entry that is not real queues only its polar
+column and a real one only its approximate column.
 
 ### The context of a page
 
@@ -738,8 +749,8 @@ job.
    before it ends is fixed: judge and advance, submit the waiting line, then
    judge the automatic back-computation of the entry that has ended. In
    approximate-only mode, with `a+1` waiting for `a = sqrt(2)`, the entry of
-   `a` joins the queue, the acceptance of `a+1` empties it (rule 7 of the
-   groups), and no job was submitted for it.
+   `a` joins the queue, and the acceptance of `a+1` empties it (rule 7 of the
+   groups) before any job was submitted for `a`.
 3. **Undo and clearing advance the version too.** `a = 2` (1), `a = 5` (2),
    undo (3, `a` is 2), redo (4, `a` is 5), clear (5). Clearing the history does
    not change the context.
@@ -768,9 +779,9 @@ job.
    - When the record is full, the last clearing in it and everything before it
      are dropped; without a clearing, a new definition or the deletion of a
      name is refused with the reason. Clearing the variables is always
-     accepted; at the limit it is dropped at once like any other, so it cannot
-     be undone, which is said beforehand. The names of a page have a limit of
-     their own, past which definitions are refused.
+     accepted; at the limit its own record is dropped at once, so this clearing
+     cannot be undone, and the interface says so before it runs. The names of a
+     page have a limit of their own, past which definitions are refused.
    - After `a = 2`, `b = 3` and `fn f(x) = x + a` the variables are cleared. If
      the undo of the clearing meets its deadline in the third step,
      `failed_step` is 2, none of the three names is back, the message names the
@@ -793,7 +804,10 @@ already requested no longer counts, so a second press goes one line further.
 | None of these | The command is disabled |
 
 While `a = 2` runs and `a+1` waits, the first press takes `a+1` back and the
-second cancels `a = 2`; after that nothing is submitted by itself.
+second cancels `a = 2`; after that nothing is submitted by itself. When `a = 2`
+is queued behind a slow G1, the first press cancels `a = 2`, which ends only
+after G1 has ended, and every new submission waits until then; the second press
+cancels G1, and both end soon.
 
 ## Formula conversion
 
@@ -863,10 +877,11 @@ conversion](features/math/formula-conversion.md) describes how
 ## Math typesetting
 
 kosmo sets formulas with its own engine, `kosmo-math-layout`
-(`framework/math-layout`), in layer F0. It depends on `kosmo-math-model` and on
-the basic crates of the framework, has no external dependency, is marked
-`deterministic`, and computes in 26.6 fixed point. It does not know fonts, and
-`kosmo-text` does not know formulas; `kosmo-math-controls` connects the two.
+(`framework/math-layout`, planned), in layer F0. It depends on
+`kosmo-math-model`, its only dependency within the layer, and on the basic
+crates of the framework, has no external dependency, is marked `deterministic`,
+and computes in 26.6 fixed point. It does not know fonts, and `kosmo-text` does
+not know formulas; `kosmo-math-controls` connects the two.
 
 ### Presentation tree
 
@@ -919,9 +934,10 @@ written, so that what the screen shows can be typed.
 
 - The editing side rewrites nothing. Its two dimensions come from templates
   only; typed brackets are drawn, and the characters `/`, `^` and `sqrt(` are
-  drawn as characters. One character is one glyph, and only `*` and `-` are
-  drawn as ⋅ and −: a rewriting of several characters would leave no place for
-  the cursor between them.
+  drawn as characters. One character is one glyph. `*` and `-` are drawn as ⋅
+  and −, and a name of one letter in math italic, since only the glyph changes;
+  no other character is drawn differently from what is typed: a rewriting of
+  several characters would leave no place for the cursor between them.
 - An operand of `and` or `or` that is itself an `and` or an `or` is drawn in
   presentation brackets, and so is the operand of `not` when it is a
   comparison, an `and` or an `or`: `and(or(a == 0, b == 0), c == 0)` is drawn
@@ -940,13 +956,16 @@ written, so that what the screen shows can be typed.
 A length in design units becomes 26.6 in one way only, with $d$ in design
 units, the size $s$ in $1/64$ pixel and $u$ units per em:
 
-$$\operatorname{fx}(d, s, u) = \left\lfloor \frac{2 d s + u}{2 u} \right\rfloor$$
+```math
+\operatorname{fx}(d, s, u) = \left\lfloor \frac{2 d s + u}{2 u} \right\rfloor
+```
 
 It is computed in `i64` with `div_euclid`; ties go towards positive infinity,
 as in the [numeric representation](#numeric-representation). So fx(530, 1024,
 1000) is 543, fx(1, 500, 1000) is 1 and fx(−1, 500, 1000) is 0. A result that
-does not fit `Fx` is `None`. A length written as a fraction of an em uses the
-same formula with the denominator as $u$.
+does not fit `Fx` is `None`; with $d$ in the range of `i16` and a size of at
+most 256 pixels nothing overflows. A length written as a fraction of an em uses
+the same formula with the denominator as $u$.
 
 - Several design-unit lengths at one size are added first and converted once. A
   sum with half the rule thickness doubles both sides of the division, so
@@ -971,12 +990,12 @@ rule in each; the tests are named after them.
 | `minus_form` | The tree says whether an operator is prefix, infix or postfix; the engine never infers it from the position |
 | `script_operator_spacing` | At script level 1 and above, the spaces of every drawn operator are 0 |
 | `row_edge_spacing` | The left space of the first item of a row and the right space of its last are 0, and so are the spaces next to the inside of a delimiter |
-| `math_style` | Three properties: display or compact, cramped or not, and the script level, at most 2. A numerator is compact and, if its fraction is, one level deeper; a denominator is also cramped. A superscript is compact and one level deeper; its base keeps the style. A radicand is cramped; a degree is compact, cramped and two levels deeper. The cells of a table are compact. Sizes come from the root size $s_0$ and are not multiplied step by step: level 1 is max(fx(`scriptPercentScaleDown`, $s_0$, 100), 512) and level 2 max(fx(`scriptScriptPercentScaleDown`, $s_0$, 100), 512), where 512 is 8 pixels |
-| `superscript_shift` | The largest of `superscriptShiftUp` (cramped: `superscriptShiftUpCramped`), `superscriptBottomMin` plus the ink descent of the exponent and, only for a base that is a box, its ink ascent less `superscriptBaselineDropMax`; rounded up to a whole pixel. A base is a box when it ends in a fraction, a root, a table, something with a superscript, or a delimiter drawn with a variant or an assembly |
-| `script_horizontal_fit` | The exponent stands at the width of the base plus the italic correction of its last glyph plus the kern. The kern is the smaller of the sums of the two glyph kerns at the bottom of the exponent and at the top of the base, and 0 where the font has none. The width ends with the italic correction of the last item of the exponent and `spaceAfterScript` |
-| `delimiter_size` | With $h$ the larger of the ink above and below the axis, the target is $T = 2h$ and the least accepted height max($\lceil 0.901\,T \rceil$, $T$ less half an em), both in design units. The first that reaches it is taken: the base glyph, the first variant, the assembly; if none does, the largest variant. Both delimiters of a pair use the same height, and each is centered on the axis by its ink |
+| `math_style` | Three properties: display or compact, cramped or not, and the script level, at most 2. A formula starts in display style, not cramped, at level 0; brackets and absolute values keep the style around them. A numerator is compact and, if its fraction is, one level deeper; a denominator is also cramped. A superscript is compact and one level deeper; its base keeps the style. A radicand is cramped; a degree is compact, cramped and two levels deeper. The cells of a table are compact. Sizes come from the root size $s_0$ and are not multiplied step by step: level 1 is max(fx(`scriptPercentScaleDown`, $s_0$, 100), 512) and level 2 max(fx(`scriptScriptPercentScaleDown`, $s_0$, 100), 512), where 512 is 8 pixels |
+| `superscript_shift` | The largest of `superscriptShiftUp` (cramped: `superscriptShiftUpCramped`), `superscriptBottomMin` plus the ink descent of the exponent and, only for a base that is a box, its ink ascent less `superscriptBaselineDropMax`; the constants are converted at the size of the base, and the result is rounded up to a whole pixel. A base is a box when it ends in a fraction, a root, a table, something with a superscript, or a delimiter drawn with a variant or an assembly |
+| `script_horizontal_fit` | The exponent stands at the width of the base plus the italic correction of its last glyph plus the kern. The kern is the smaller of two sums, as stated [below](#scripts-delimiters-and-roots). The width ends with the italic correction of the last item of the exponent and `spaceAfterScript` |
+| `delimiter_size` | Delimiters reach around the axis as far as their content, with the tolerance of TeX, and are chosen in the order of MathML Core, as stated [below](#scripts-delimiters-and-roots) |
 | `large_operator_axis` | Large operators are centered on the axis in both styles; no large operator is drawn yet |
-| `radical_excess` | When the radical sign is higher than needed, half of the excess goes above the radicand. The overbar has its top at the top of the sign, the thickness `radicalRuleThickness`, and starts $1/4$ pixel inside the sign |
+| `radical_excess` | When the radical sign is higher than needed, half of the excess goes above the radicand, as stated [below](#scripts-delimiters-and-roots) |
 | `accent_placement` | Accents align their attachment points and sit on the baseline rule of OpenType; no accent is drawn yet |
 | `script_glyph_alternates` | Level 1 takes the first script alternate of a glyph and level 2 the second, or the only one; delimiters and radical signs take none |
 | `missing_font_constants` | There is no table of defaults: a font without a readable MATH table is refused as a math font. Only the data of a single glyph may be missing: an italic correction or a kern is then 0, and an accent attachment is half the advance |
@@ -1003,12 +1022,66 @@ the lower row, rounded up to a whole pixel, where 1 ex is `sxHeight` of the
 font's `OS/2` table. The table is centered on the axis and has no right
 delimiter. A condition list uses the same distance and no delimiter at all.
 
+### Scripts, delimiters and roots
+
+In the blocks below $a$ is the axis height, $s$ the size and $u$ the units per
+em. Lengths are 26.6; only the height that a glyph is chosen by is in design
+units.
+
+**The kern of a superscript** is the smaller of two sums, one at the height of
+the bottom of the exponent's ink and one at the height of the top of the base's
+ink. Each adds the top right kern of the last glyph of the base at that height
+and the bottom left kern of the first glyph of the exponent at that height less
+the shift. Each side looks the height up in its own design units and is
+converted at its own size; a side that is not a glyph, or whose glyph has no
+kerns, counts 0.
+
+**Delimiters.** The height that a pair of delimiters asks for is
+
+```text
+h    = max(Ua - a, Ud + a)          Ua, Ud: the largest ink ascent and descent of the content, stretchy items left out
+D    = ceil(2 * h * u / s)
+need = max(ceil(901 * D / 1000), D - floor(u / 2))
+```
+
+The first of these that is at least `need` high is taken: the base glyph by its
+ink; the first variant by its advance; a valid [assembly](#stretched-glyphs)
+with `need` as its target. If none is, the largest variant is taken, or the
+base glyph where there is none. Both delimiters of a pair use the same `need`.
+Each one, the base glyph included, is centered on the axis by its ink: it moves
+by half of the difference between $2a$ and the sum of the top and the bottom of
+its ink, rounded to the nearest whole pixel. `delimitedSubFormulaMinHeight` is
+not read.
+
+**Roots.** A radical sign is chosen in the same way, but without a tolerance:
+
+```text
+t    = radicalRuleThickness
+g    = radicalDisplayStyleVerticalGap in display style, radicalVerticalGap in compact style
+need = asc + desc + g + t           asc, desc: the ink of the radicand
+e    = max(0, H - need)             H: the height of the sign that was chosen
+top  = asc + g + floor(e / 2) + t   the top of the sign above the baseline of the radicand
+```
+
+- To choose the sign, `need` is converted to design units and rounded up.
+- The sign stands with the top of its ink at `top`, its baseline shift rounded
+  up to a whole pixel; from here on `top` is where the ink then ends. The
+  overbar has its top there and the thickness `t`, starts $1/4$ pixel inside
+  the sign, and is as wide as the radicand with the italic correction of its
+  last item.
+- The box ends `radicalExtraAscender` above `top`, and below at the larger of
+  `desc` and `H - top`.
+- A degree starts at max(0, `radicalKernBeforeDegree`), and the sign follows it
+  after max(−width of the degree, `radicalKernAfterDegree`). The bottom of the
+  degree's ink is `radicalDegreeBottomRaisePercent` of `H` above the bottom of
+  the sign; its baseline is then rounded up to a whole pixel.
+
 ### Stretched glyphs
 
 A glyph that no variant makes high enough is assembled from parts. All of this
 is in design units and integers. A part is $(start, end, adv, ext)$, $o_{min}$
-is `minConnectorOverlap`, and the target is
-$T = \lceil target \cdot u / s \rceil$.
+is `minConnectorOverlap`, and the target $T$ is the `need` of a [delimiter or a
+root](#scripts-delimiters-and-roots).
 
 ```text
 cap(p,q) = min(p.end, q.start, p.adv, q.adv)     lo(p,q) = min(omin, cap(p,q))
@@ -1022,18 +1095,20 @@ joint k overlaps o_k = min(o, cap_k); y_0 = 0; y_{k+1} = y_k + adv_k - o_k; heig
 ```
 
 - The assembly is valid when it has an extender, every advance is positive,
-  $B > 0$ and rcap ≥ 1. The validity condition of MathML Core is not used: it
-  also asks the outer ends of the end parts for connectors, which OpenType says
-  are 0, and rejects 19 of 20 assemblies of the fonts that were measured.
+  `B > 0` and `rcap >= 1`. The largest number of parts is fixed when the engine
+  is implemented. The validity condition of MathML Core is not used: it also
+  asks the outer ends of the end parts for connectors, which OpenType says are
+  0, and rejects 19 of 20 assemblies of the fonts that were measured.
 - An assembly that is not valid, or that is short and no higher than the
   largest variant, gives way to that variant, or to the base glyph where there
   is none.
 - A connector shorter than the minimum overlap, also one of length 0, still
   joins; that joint overlaps by its cap.
-- $y_k$ is the height of the bottom of the ink of part $k$, so its baseline is
-  at fx($y_k$, $s$, $u$) less the bottom of its ink. The whole is as wide as
-  the widest advance, its ascent is fx($H$, $s$, $u$) and its descent 0; then
-  it is placed as `delimiter_size` or `radical_excess` says.
+- $y_k$ is the height of the bottom of the ink of part $k$ above the bottom of
+  the whole, so its baseline is at fx($y_k$, $s$, $u$) less the bottom of its
+  ink. The whole is as wide as the widest advance, its ascent is fx($H$, $s$,
+  $u$) and its descent 0; then it is placed as `delimiter_size` or
+  `radical_excess` says.
 - To draw it, neighbouring parts are cut at the middle of their overlap, and
   all parts are filled once as one path. Uncut parts would cover the
   antialiased edges twice, and separate glyph commands would round each
@@ -1144,11 +1219,14 @@ pub trait MathMetrics {
   same.
 - Up and Down in a formula ask `vertical` first and keep the x coordinate
   through consecutive presses; any other key clears it. When it answers `None`,
-  the control leaves the key unhandled, and the calculator uses it for the
-  history. Pointing at a formula comes later. The accessibility hook is the
-  AccessKit tree that [accessibility](#accessibility) describes.
-- A tree deeper than 64, which a result of kalyx may be, and a `TooLarge`
-  layout are drawn as one line of the linear text, cut at the width.
+  the control leaves the key unhandled, and the calculator scrolls its history
+  or selects an entry; it never brings an old line back into the input.
+  Pointing at a formula comes later. The accessibility hook is the AccessKit
+  tree that [accessibility](#accessibility) describes.
+- `layout` answers `TooLarge` for a tree with more nodes than a limit that is
+  fixed when the engine is implemented. Such a tree, and one deeper than 64,
+  which a result of kalyx may be, is drawn as one line of the linear text, cut
+  at the width.
 
 ## Completion and cancellation
 
@@ -1183,9 +1261,11 @@ report to the job service. kosmo's job layer decides it by seven rules:
    cancel request is answered "already terminal".
 5. A passed deadline ends a job without an accepted cancel request in
    `resource_exhausted`, and one in `cancel_requested` in `cancelled`.
-6. Every job has exactly one terminal state, which is absorbing, and its
-   report is delivered exactly once. Cancelling a session applies one cancel
-   request to each job of the session that is not terminal.
+6. Every job has exactly one terminal state, which is absorbing, and its report
+   is delivered exactly once, except that nothing is delivered for the jobs of
+   a session that was [closed](#requests-groups-and-sessions). Cancelling a
+   session applies one cancel request to each job of the session that is not
+   terminal.
 7. Tests order these events with a controllable backend and injected probes,
    never with sleeps or the wall clock.
 
@@ -1227,7 +1307,9 @@ job at a time in the order it receives them.
   constructing the job layer returns an error; nothing panics.
 - **Channels.** Jobs reach the worker through a dispatch channel,
   `sync_channel(MAX_LIVE_JOBS)`. Every job in it is live, and live jobs never
-  exceed `MAX_LIVE_JOBS`, so dispatch never blocks. Reports return through
+  exceed `MAX_LIVE_JOBS`, so dispatch never blocks. When the notices of [closed
+  sessions](#requests-groups-and-sessions) use this channel too, it still keeps
+  room for `MAX_LIVE_JOBS` jobs. Reports return through
   `sync_channel(2 * MAX_LIVE_JOBS)`. A live job sends at most two reports and
   keeps its slot until `Finished`, so no report blocks either.
 - **Reports.** The backend reports `Started` for every job that starts and
@@ -1355,7 +1437,7 @@ job at a time in the order it receives them.
 - Jobs in the host stub's dispatch channel are live.
 - Terminal states awaiting delivery never outnumber live jobs: a delivery slot
   is reserved on acceptance, so delivery never blocks and no terminal state is
-  lost.
+  lost; only those of a closed session are dropped.
 - A submission that would bring the live jobs above `MAX_LIVE_JOBS`, a group
   counted with all of its jobs, gets a distinct rejection, "full", with the
   current number of live jobs; no job is created, no identity used, nothing
@@ -1411,7 +1493,7 @@ job at a time in the order it receives them.
 
 | kalyx `Request` field | Filled from |
 | --- | --- |
-| `operation` | The operation as `eval`, `expand` or `diff`; no other name can be submitted |
+| `operation` | The operation by kalyx's name: `eval`, `expand` or `diff`, and later operations as they are added; no other name can be submitted. `restore` is carried out by the runner and never becomes a kalyx request |
 | `variable` | `variable`, unchanged; kalyx judges it. The operations after `diff` take their operands instead, in the order of the request |
 | `input` | The linear text, unchanged; mapping ranges back, those of operands included, stays with the submitter |
 | `input_version` | `versions.source`, unchanged, checked against the echo |
@@ -1485,14 +1567,15 @@ pub trait JobRunner<T> { /* … */ fn close_session(&mut self, _session: Session
 - **Closing** a session cancels all of its jobs that have not ended, then frees
   it on the worker thread after them; later submissions to it get the new
   rejection `Rejected::Closed`. The notice takes no place of a live job and
-  does not block: when the channel is full it stays on the job-layer thread and
-  is sent at the next `poll`. Nobody takes the terminal states of a closed
-  session: the job layer drops them, `poll` no longer returns its jobs, `take`
-  and `wait` answer `None` for them, and each job frees its place when its
-  `Finished` arrives. Closing a session with one running and one queued job
-  answers one queued and one asked to stop, and after both `Finished` reports
-  no job is live. The application's port forgets the terminal states it was
-  still waiting for, or the rounds would go on polling for them.
+  does not block: when the dispatch channel has no room for it beside the jobs,
+  it stays on the job-layer thread and is sent at a later `poll`. Nobody takes
+  the terminal states of a closed session: the job layer drops them, `poll` no
+  longer returns its jobs, `take` and `wait` answer `None` for them, and each
+  job frees its place when its `Finished` arrives. Closing a session with one
+  running and one queued job answers one queued and one asked to stop, and
+  after both `Finished` reports no job is live. The application's port forgets
+  the terminal states it was still waiting for, or the rounds would go on
+  polling for them.
 - When the worker thread has ended abnormally, its sessions are gone with it,
   and every later submission is reported as a backend internal error until the
   job layer is built again.
@@ -1526,7 +1609,7 @@ impl TerminalRecord {
   still never leave the worker thread. The first byte of an encoding is the
   version of its format, equal to `wire_format`.
 - `context_after` is the context version after a request that changed the
-  session. It is present in every terminal state, `cancelled` included, and
+  session. It is kept whatever the terminal state, `cancelled` included, and
   also when writing the output line failed: **a change that was committed is
   not taken back by a later cancellation.** The cancelled job delivers no line;
   the entry says that the definition is in effect and can be undone. A
@@ -1948,7 +2031,8 @@ states the rules of drawing.
 A round runs eight passes in a fixed order:
 
 1. Events: the round's input becomes messages in this order: receipts of the
-   previous round's effects, input events, other platform events (focus and
+   previous round's effects, keys that the previous round
+   [deferred](#measured-leaves), input events, other platform events (focus and
    surface changes), job reports and due timers. Key events reach controls
    through [dispatch](#dispatch-and-hit-testing).
 2. Update: `update` is called once for each message, in order. For a job report,
@@ -2050,14 +2134,14 @@ against the new version instead of being shown as current and at once as stale.
   natural size exceeds its maximum size, never clipped silently; the box then
   takes its maximum size, and its children keep theirs.
 - Coordinates use the [numeric representation](#numeric-representation). Its
-  bound on layout inputs applies to constraints, to the sizes that leaves give,
-  to scroll requests and to the spacings of the table of design tokens, whose
-  font sizes must be sizes that the text layout takes; the sizes that rows,
-  columns and scroll containers add up from their children are checked only
-  for overflow. An input out of its range, a constraint whose minimum exceeds
-  its maximum, a table of tokens out of its range, or a sum or a position of
-  the text layout that does not fit makes the whole layout return a distinct
-  error.
+  bound on layout inputs applies to constraints, to the sizes that leaves give
+  (that of a [measured leaf](#measured-leaves) is cut to the bound instead), to
+  scroll requests and to the spacings of the table of design tokens, whose font
+  sizes must be sizes that the text layout takes; the sizes that rows, columns
+  and scroll containers add up from their children are checked only for
+  overflow. An input out of its range, a constraint whose minimum exceeds its
+  maximum, a table of tokens out of its range, or a sum or a position of the
+  text layout that does not fit makes the whole layout return a distinct error.
 - Layout containers (`Row`, `Column`, `Grid`, `Flex`, `FixedHeight`, `Scroll`,
   `Frame`, `Band`) are written in kosmo in pure fixed-point arithmetic without
   an external layout library. [Layout](features/framework/layout.md) describes
@@ -2111,7 +2195,8 @@ impl<A: App, S> Context<'_, A, S> {
 - The boxes stay in the layout tree of the surface until drawing and until the
   keys of the next round, and are not computed again. A key whose boxes may be
   out of date is deferred with `defer`: it is neither lost nor handled at an
-  old position.
+  old position. Deferred keys come first among the keys of the next round, and
+  the event loop does not block while there are any.
 - By default the accessibility node of a measured leaf is a generic container
   without a name. The default mapping lists every kind of layout node and has
   no fallback arm.
@@ -2145,10 +2230,11 @@ impl<A: App, S> Context<'_, A, S> {
   impl CommandState { pub fn disabled_because(self, reason: impl Into<String>) -> Self; }
   ```
 
-  Menus and the command palette write it on a second line and accessibility
-  nodes in `description`; without a reason the text of a snapshot is the same
-  as before. Executing a disabled command still gives `Disabled`, without text.
-  Submenus carry no reason.
+  `disabled_because` also sets `enabled` to false. Menus and the command
+  palette write it on a second line and accessibility nodes in `description`;
+  without a reason the text of a snapshot is the same as before. Executing a
+  disabled command still gives `Disabled`, without text. Submenus carry no
+  reason.
 
 ### Control tree
 
@@ -2218,12 +2304,14 @@ impl<A: App, S> Context<'_, A, S> {
   calls `wait`. The execution port is not part of the platform interface.
 - The result slot, provisionally `ResultSlot`, is in `kosmo-ui` and generic
   over the result value and the submission identity. It holds at most one
-  result with its three versions and its submission identity. A region has one
-  slot for each role that a job of its submission groups can have, exact and
-  approximate, and every slot judges by the identity of the group; in the first
-  release the only region is the calculator's input region, with exact results.
-  The results of back-computations go into the history entry only. The slot is
-  part of the application model, beside the region's holder.
+  result with its three versions and its submission identity. Each region has
+  one slot; in the first release that is the calculator's input region. The
+  value that the calculator keeps in it has a column for the exact and one for
+  the approximate result of the latest [group](#submission-groups): when the
+  second result of the group arrives, the calculator delivers the value again
+  with both columns, under the same identity and versions. The results of
+  back-computations go into the history entry only. The slot is part of the
+  application model, beside the region's holder.
 - The region's holder, expected to be the Scratchpad, keeps the region's current
   versions and latest accepted submission and passes them to the slot at
   delivery and at display.
@@ -2265,9 +2353,9 @@ impl<A: App, S> Context<'_, A, S> {
   display lists in the glyph cache of the font set, rasterizes them and
   presents them. A single-round entry, provisionally `run_round`, lets a driver
   advance the framework one round at a time.
-- The wait does not block while receipts or messages are pending. Otherwise its
-  deadline is the earlier of the next timer and the [polling
-  deadline](#job-reports); with neither, it blocks without limit.
+- The wait does not block while receipts, messages or deferred keys are
+  pending. Otherwise its deadline is the earlier of the next timer and the
+  [polling deadline](#job-reports); with neither, it blocks without limit.
 - The job-layer thread is the thread of `run`. Through the execution port the
   event loop calls only operations that do not block, so input, editing and the
   stop control stay usable while jobs run.
@@ -2618,10 +2706,11 @@ it; their constructors and inherent methods are only for whoever builds them.
   applies them line by line, advancing the framework round by round through the
   single-round entry; the backend receives only the events injected into it. At
   each checkpoint the runner runs the framework until it is idle: the backend
-  returns `Idle`, and every job report that the test's release plan has let
-  through has been delivered. It then writes three records, the view model
-  record, the display lists and the pixel digests, in a fixed order with ordered
-  containers, so two runs of one script write byte-identical records.
+  returns `Idle`, no key is deferred, and every job report that the test's
+  release plan has let through has been delivered. It then writes three
+  records, the view model record, the display lists and the pixel digests, in a
+  fixed order with ordered containers, so two runs of one script write
+  byte-identical records.
 - The runner is generic over `PlatformTestHooks` and a driver trait.
   `kosmo-testkit` also provides call probes, so it obtains records and display
   lists only through the driver trait and does not depend on `kosmo-render`, and
@@ -2915,14 +3004,14 @@ pub trait Rasterizer {
   a directory of its own with its original license file: Fira Sans, the
   proportional interface font for labels, results and the status area, and Fira
   Mono, the monospaced font for the optional style of the one-line input and
-  for aligned columns of numbers. The [math font](#math-font), Fira Math, is
-  bundled in the same way with two-dimensional typesetting. There is no CJK
+  for aligned columns of numbers. The [math font](#math-font), Fira Math, will
+  be bundled in the same way with two-dimensional typesetting. There is no CJK
   font.
 - The files of the interface fonts are the static Regular styles
   `FiraSans-Regular.ttf`, version 4.203, and `FiraMono-Regular.ttf`, version
   3.206, from the google/fonts repository at commit `29b4ec6`; that of the math
-  font is `FiraMath-Regular.otf`, version 0.3.4, from the release `v0.3.4` of
-  the firamath/firamath repository. The asset manifest of `kosmo-text`,
+  font will be `FiraMath-Regular.otf`, version 0.3.4, from the release `v0.3.4`
+  of the firamath/firamath repository. The asset manifest of `kosmo-text`,
   `MANIFEST.toml` in the asset directory, records the size, the SHA-256 digest,
   the source and the license of each font and the SHA-256 digest of its license
   file, and the goldens step of `cargo xtask check` compares the directory with
@@ -2937,7 +3026,7 @@ pub trait Rasterizer {
   in Fira Mono and where it sets a formula in the math font. Fira Mono has no
   `∆` (U+2206) and no `⋅` (U+22C5), and monospaced interface strings do not use
   them. The math font covers alone the 162 characters that formulas can
-  contain, a fixed list that a test of `kosmo-text` checks against it.
+  contain, a fixed list that a test of `kosmo-text` will check against it.
 
 Fonts are loaded through the platform interface:
 
@@ -2977,12 +3066,13 @@ Fonts are loaded through the platform interface:
 
 ### Math font
 
-Formulas use Fira Math 0.3.4, bundled unmodified under the OFL-1.1 with its
-license file. A character of a formula is taken from Fira Math, then from the
-bundled Fira Sans, and is otherwise drawn as the `.notdef` glyph of Fira Math.
-System fonts are never consulted and the order does not depend on loading.
-Stretched glyphs, constants and spacing come from the math font alone, and the
-two interface fonts take no part in this. Text keeps having no fallback.
+Formulas use Fira Math 0.3.4, which will be bundled unmodified under the
+OFL-1.1 with its license file. A character of a formula is taken from Fira
+Math, then from the bundled Fira Sans, and is otherwise drawn as the `.notdef`
+glyph of Fira Math. System fonts are never consulted and the order does not
+depend on loading. Stretched glyphs, constants and spacing come from the math
+font alone, and the two interface fonts take no part in this. Text keeps having
+no fallback.
 
 ```rust
 // kosmo-text
@@ -3021,6 +3111,10 @@ impl MathFont<'_> {
   afterwards.
 - `level` is the script level, from 0 to 2; the rule `script_glyph_alternates`
   is applied here.
+- `kern` looks the height up in the glyph's table for the corner, with heights
+  $h_0$ to $h_{n-1}$ and values $k_0$ to $k_n$: a height below $h_0$ gives
+  $k_0$, one from $h_i$ up to $h_{i+1}$ gives $k_{i+1}$, and one from $h_{n-1}$
+  on gives $k_n$. Without a table it is 0.
 - A missing glyph carries its mark; whoever draws the formula counts the marks.
   The font set keeps no count, which would change with every new layout.
 
@@ -3109,10 +3203,11 @@ and `kosmo-compositor` private copies and framebuffers, while keeping
   operations that the [transcendental functions](#transcendental-functions)
   rules allow.
 - Layout inputs (constraints, content sizes and scroll offsets) have absolute
-  values of at most $2^{18}$ pixels, that is $2^{24}$ units, and larger ones are
-  rejected at entry. Fixed-point arithmetic checks overflow; a value out of
-  range makes the whole layout or drawing return a distinct error and never
-  panics.
+  values of at most $2^{18}$ pixels, that is $2^{24}$ units, and larger ones
+  are rejected at entry, except the size of a [measured
+  leaf](#measured-leaves), which is cut to the bound. Fixed-point arithmetic
+  checks overflow; a value out of range makes the whole layout or drawing
+  return a distinct error and never panics.
 - Fixed-point values meet external libraries only at these points. Into the
   raster library, `v as f32 / 64.0` is exact up to $2^{24}$ units, and
   conversion to `f64`, the type of vello_cpu's coordinates, is always exact; the
@@ -3254,9 +3349,9 @@ Besides the rules above:
 
 ### External dependencies
 
-The libraries chosen above, and one for writing numbers that follows the table,
-enter as these direct external dependencies, which the layout table lists for
-their crates. The enabled features and those kept off are those of the
+The libraries chosen above enter as these direct external dependencies, which
+the layout table lists for their crates; one more is planned, as stated after
+the table. The enabled features and those kept off are those of the
 declaration, which the `features` of the crate's allow entry lists. The
 features after resolution, which its `resolved-features` lists, can be more:
 they include the features that a package turns on when Cargo lists it only
@@ -3284,12 +3379,13 @@ confirms it as a cross-check.
 | `libm` | `=0.2.16` | Off | None; `arch` and `default` after resolution, because other packages use `libm` with its default features | None | `kosmo-render` |
 | `sha2` | `=0.11.1` | Off | None | `alloc`, `oid`, `zeroize` | `kosmo-testkit` |
 
-`kosmo-math-model` depends directly on `num-bigint =0.4.8`, which the lockfile
-already holds through kalyx. It writes exact rationals as decimals and in
-scientific and engineering notation: the integers of an output line can have a
-thousand digits, and long division, rounding and carrying on them would
-otherwise need code and tests of kosmo's own. Rounding there is to nearest with
-ties to even; coordinates keep the [rounding rule](#units-and-rounding).
+Planned: `kosmo-math-model` will depend directly on `num-bigint =0.4.8`, which
+the lockfile already holds through kalyx, and on no other new package. It
+writes exact rationals as decimals and in scientific and engineering notation:
+the integers of an output line can have a thousand digits, and long division,
+rounding and carrying on them would otherwise need code and tests of kosmo's
+own. Rounding there is to nearest with ties to even; coordinates keep the
+[rounding rule](#units-and-rounding).
 
 - Each row is one direct dependency of one crate; a package that two crates
   depend on takes two rows.
@@ -5709,7 +5805,9 @@ in the core libraries.
 - It reads whole lines with a byte limit per line. An over-long line gives an
   error, is not submitted and never gets a buffer beyond the limit.
 - It enters each accepted line into the current line one character at a time
-  through the insert operation, then submits it through the job layer.
+  through the insert operation, which inserts characters only and applies none
+  of the rules for [typing in two dimensions](#typing-in-two-dimensions), then
+  submits it through the job layer.
 - After each submission it waits for the terminal state of every job of the
   group, takes the results and writes them, the exact one first, then reads the
   next line. It has at most one live group, so its output does not depend on
