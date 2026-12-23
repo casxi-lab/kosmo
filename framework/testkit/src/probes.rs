@@ -2,7 +2,7 @@
 //! a fixed list of public entries, without coverage tools.
 //!
 //! A crate with probes has the feature `call-probes`, off by default, which
-//! turns on an optional dependency on this crate and nothing else:
+//! turns on an optional dependency on this crate:
 //!
 //! ```toml
 //! [features]
@@ -11,6 +11,10 @@
 //! [dependencies]
 //! kosmo-testkit = { workspace = true, optional = true }
 //! ```
+//!
+//! It turns on the `call-probes` of another crate as well only where the
+//! tests of the crate check the probes of both, as those of
+//! `kosmo-backend-display` check the probes of `kosmo-client`.
 //!
 //! Each probe is a statement behind that feature, at the start of the
 //! entry, and names the crate and the entry:

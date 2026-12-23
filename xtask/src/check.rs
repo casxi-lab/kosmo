@@ -62,9 +62,9 @@ pub const FEATURE_TEST_TARGETS: [(&str, &str, &[&str]); 1] = [(
 /// `tests/call_relations.rs` and `tests/display_call_relations.rs` as well as
 /// `kosmo`'s `tests/desktop_call_relations.rs` and cross-process shell
 /// integration tests. Only the command line turns these
-/// features on, so the workspace's command and the other passes build no
-/// probe code; this pass, run last, lints the probe code of every target
-/// and runs, with the probes compiled in, the tests that
+/// features on, so the workspace's command and the other passes compile no
+/// probe into an entry; this pass, run last, lints the probe code of every
+/// target and runs, with the probes compiled in, the tests that
 /// [`PROBE_TEST_TARGETS`] lists for the workspace, or every test of a
 /// workspace that it does not list.
 pub const PROBE_PASSES: [(&str, &str); 3] = [

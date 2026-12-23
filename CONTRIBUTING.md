@@ -86,10 +86,11 @@ order and stops at the first one that fails:
    lists, those that depend on the feature `call-probes`, since the
    workspace's command has run all the others; the `layout` step checks that
    the list leaves out no test that depends on the feature. In `desktop` it
-   runs every test of the workspace again. Among them are the tests of call
-   relations of the headless backend (`tests/call_relations.rs`), of the
-   calculator (`tests/call_relations.rs`, `tests/display_call_relations.rs`,
-   and `tests/reconnect_call_relations.rs`), and of the desktop shell and
+   runs every test of the workspace again. So the probe passes run the tests
+   of call relations of the headless backend (`tests/call_relations.rs` of
+   `kosmo-backend-headless`), of the calculator (`tests/call_relations.rs`,
+   `tests/display_call_relations.rs`, and
+   `tests/reconnect_call_relations.rs`), and of the desktop shell and
    interactive controls (`tests/desktop_call_relations.rs`,
    `tests/menus_dialogs_call_relations.rs`, `tests/palette_call_relations.rs`,
    `tests/logical_outputs_call_relations.rs`, and
@@ -478,26 +479,31 @@ attribute of a library root, do not. It checks:
   `test-hooks`, its default features included, expanded through its feature
   table, turns on its own `call-probes` or `test-hooks` or the
   `call-probes` or `test-hooks` of a dependency; and its default features
-  do not turn on `kosmo-testkit` either. So call probes are compiled only when
-  the command line turns them on, and test hooks only then, in tests and in
-  builds that include `kosmo-testkit`, as every command over the whole
-  `framework/` workspace does; the `clippy` step therefore lints `framework/`
+  do not turn on `kosmo-testkit` either. So the probes at the entries are
+  compiled only when the command line turns them on, and test hooks only
+  then, in tests and in builds that include `kosmo-testkit`, as every command
+  over the whole `framework/` workspace does; the `clippy` step therefore lints `framework/`
   once more without `kosmo-testkit` and without test targets, as step 4 of the
   check describes, so that the platform interface, the backends and the
   framework core build there without the hooks, as ordinary builds do;
 - the tests that need call probes, in the workspaces for which
   `PROBE_TEST_TARGETS` in `xtask/src/check.rs` lists the only tests that the
   probe pass runs: every integration test whose file names the feature, as
-  `feature = "call-probes"` in an attribute or in `cfg!`, also under
-  `not(...)`, is listed, and every listed name has such a file; no other file
-  under `tests/` names it; no unit test or doc test under `src/` names it,
-  nor does a file that test code brings in; and no `cfg` attribute under
-  `src/` that names it leaves out unit tests or doc tests when the feature
-  is off. So the module that holds the probes of `kosmo-compositor`, with
-  its unit tests, is under `any(test, feature = "call-probes")`. Comments
-  and other strings do not match. Review covers a test that depends on the
-  feature through a macro or an item outside test code, which the step does
-  not follow;
+  `feature = "call-probes"` in an attribute or in the arguments of a macro
+  as `cfg!`, also under `not(...)`, is listed, and every listed name has such
+  a file; no other file under `tests/` names it, nor does any file, a listed
+  test included, that a test brings in with `mod`, `#[path]` or `include!`;
+  no unit test or doc test anywhere else in a crate, its examples included,
+  names it; and no condition that names it leaves out such tests when the
+  feature is off, whether it is that of a `cfg`, of an arm of `cfg_select!`,
+  or of a `cfg_attr` that adds a `cfg`, the `path` of a module, or docs. So
+  the module that holds the probes of `kosmo-compositor`, with its unit
+  tests, is under `any(test, feature = "call-probes")`. Comments, other
+  strings and variables do not match. The step expands no macro and does not
+  follow values, so review covers a test that depends on the feature through
+  the expansion of a macro defined outside test code, through an item outside
+  test code whose value the feature changes, or in docs that `include_str!`
+  brings in;
 - the integration tests: a `[[test]]` of a manifest is the file
   `tests/<name>.rs` or `tests/<name>/main.rs` of its name, and `framework/`
   and `desktop/` have at most the number of them that [the time
@@ -1519,8 +1525,11 @@ build turns them on. kosmo uses no coverage tools, neither
 - The feature: in `framework/`, a crate with probes has the feature
   `call-probes`, off by default, which turns on an optional dependency on
   `kosmo-testkit` and nothing else, as `call-probes = ["dep:kosmo-testkit"]`
-  does in `kosmo-render`, `kosmo-text`, `kosmo-client`, `kosmo-ui`, and
-  `kosmo-backend-display`. Only the command line turns it on, as
+  does in `kosmo-render`, `kosmo-text`, `kosmo-client`, and `kosmo-ui`. The
+  one of `kosmo-backend-display` turns on the `call-probes` of
+  `kosmo-client` as well, because its test
+  `tests/d3_headless_server.rs` checks the entries of both crates that a
+  clipboard transfer reaches. Only the command line turns it on, as
   `--features kosmo-ui/call-probes`: no dependency declaration of any
   manifest turns on the `call-probes` of a crate, dev-dependencies
   included, because Cargo's resolver also merges the features of
@@ -1605,8 +1614,8 @@ build turns them on. kosmo uses no coverage tools, neither
   - the server crates of `display/` keep their probes inside `display/`
     itself, because `display/` depends on no other product workspace:
     `kosmo-compositor` hosts the `probes` module and `probe!` macro behind
-    its `call-probes` feature (with zero external dependencies),
-    `kosmo-server` re-exports both behind its `call-probes` feature so
+    its `call-probes` feature (with zero external dependencies) and compiles
+    both into its own unit tests, `kosmo-server` re-exports both behind its `call-probes` feature so
     `kosmo-server-headless` records and queries probes with zero new
     internal dependency edges, and the step-mode `kosmo-server-headless`
     binary answers `CMD_GET_PROBES = 7` over its control socket.
@@ -1684,9 +1693,9 @@ build turns them on. kosmo uses no coverage tools, neither
   | `kosmo-shell::execute_output_command` | `ShellClient::execute_output_command`, executing the Shell command palette `Add Logical Output` or `Remove Logical Output` action |
 - No probe code in ordinary builds: without the feature, the compiler
   removes a probe before it resolves the macro's path, and the crate does
-  not depend on `kosmo-testkit`, so ordinary builds and ordinary tests
-  compile no probe code. The layout step checks the manifests for this,
-  as the bullet on call probes and test hooks of [the layout
+  not depend on `kosmo-testkit`, so ordinary builds compile no probe code
+  and ordinary tests no probe at an entry. The layout step checks the
+  manifests for this, as the bullet on call probes and test hooks of [the layout
   step](#the-layout-step) states: a dependency on `kosmo-testkit` other
   than a dev-dependency is optional and turned on only by the crate's
   `call-probes`; no dependency declaration turns on the `call-probes` of a
@@ -1709,8 +1718,8 @@ build turns them on. kosmo uses no coverage tools, neither
   `xtask/src/check.rs` lists; a test of `xtask` checks that the list names
   exactly the workspaces that have members with the feature `call-probes`
   and, in each, the `call-probes` of exactly the members that have one.
-  The other commands of the step build no probe code. The pass builds
-  again the crates whose features it changes — in `display/`
+  The other commands of the step compile no probe into an entry. The pass
+  builds again the crates whose features it changes — in `display/`
   `kosmo-compositor`, `kosmo-server`, `kosmo-server-headless`, and the
   crates that depend on them, in `framework/` `kosmo-testkit`,
   `kosmo-render`, `kosmo-text`, `kosmo-client`, `kosmo-ui`,
