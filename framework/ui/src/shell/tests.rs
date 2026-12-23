@@ -856,6 +856,50 @@ fn a_discarded_frame_is_drawn_again_whole() {
     assert_eq!(presentations(&log), ["buffer 1", "present 1 0,0 32x2"]);
 }
 
+/// A surface configured larger than its buffer is drawn as far as the
+/// buffer reaches: a change that ends beyond the buffer, a whole redraw, and
+/// a change that lies beyond it, which still ends in one presentation.
+#[test]
+fn a_surface_larger_than_its_buffer_is_drawn_inside_the_buffer() {
+    let log = Log::default();
+    let mut fake = Fake::new(&log, 32, 1, PixelFormat::Rgba8Premul);
+    let mut shell = Shell::new(Tiles, TestPort::default());
+    fake.batches.push_back(vec![configure(32, 2), focus_in()]);
+    shell.run_round(&mut fake, None).unwrap();
+    assert_eq!(presentations(&log), ["buffer 1", "present 1 0,0 32x1"]);
+    release(&mut shell, &mut fake);
+
+    // The tiles are 2 pixels high, the buffer 1.
+    fake.batches.push_back(vec![key(NamedKey::LEFT)]);
+    let changed = shell.run_round(&mut fake, None).unwrap();
+    assert!(is_first_tile(&changed.output.frames[0].2));
+    assert_eq!(presentations(&log), ["buffer 1", "present 1 0,0 8x1"]);
+    assert_eq!(&fake.bytes[0..4], &tile(ColorToken::Error));
+    assert_eq!(&fake.bytes[80..84], &tile(ColorToken::Accent));
+    let partial = fake.bytes.clone();
+    release(&mut shell, &mut fake);
+
+    fake.batches
+        .push_back(vec![PlatformEvent::PresentationFeedback {
+            surface: SURFACE,
+            commit_seq: 2,
+            outcome: PresentationOutcome::Discarded,
+        }]);
+    let whole = shell.run_round(&mut fake, None).unwrap();
+    assert!(is_whole(&whole.output.frames[0].2, 32));
+    assert_eq!(presentations(&log), ["buffer 1", "present 1 0,0 32x1"]);
+    assert_eq!(fake.bytes, partial);
+    release(&mut shell, &mut fake);
+
+    let mut below = whole.output.clone();
+    let surface = BufferDesc::new(32, 2, 128, PixelFormat::Rgba8Premul).unwrap();
+    below.frames[0].2 = Damage::new(surface);
+    below.frames[0].2.add(20, 1, 8, 1);
+    shell.deliver(&mut fake, &below).unwrap();
+    assert_eq!(presentations(&log), ["buffer 1", "present 1 0,0 1x1"]);
+    assert_eq!(fake.bytes, partial);
+}
+
 /// A driver that presents a picture of its own gets no frame over it from
 /// the next round; the first frame that something else asks for is whole,
 /// since the surface does not show the latest frame of a round, and the
@@ -2098,11 +2142,18 @@ fn present_projects_clamped_configure_damage_and_rejects_oversized_damage() {
     );
     let _ = release(&mut shell, &mut fake);
 
+    // A driver's region of the clamped size is projected too.
+    let empty_list = kosmo_render::ListBuilder::new().finish().unwrap();
+    let clamped_damage = r2.output.frames[0].2;
+    shell
+        .present(&mut fake, SURFACE, &empty_list, &clamped_damage)
+        .unwrap();
+    let _ = release(&mut shell, &mut fake);
+
     // Oversized damage exceeding the 64x32 buffer must still fail with DamageMismatch.
     let big_desc = BufferDesc::new(80, 40, 320, PixelFormat::Rgba8Premul).unwrap();
     let mut big_damage = Damage::new(big_desc);
     big_damage.add(0, 0, 80, 40);
-    let empty_list = kosmo_render::ListBuilder::new().finish().unwrap();
     let err = shell
         .present(&mut fake, SURFACE, &empty_list, &big_damage)
         .unwrap_err();

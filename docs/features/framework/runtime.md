@@ -995,7 +995,10 @@ fonts again. Then each round:
    `Damage` of at most 16 rectangles, beyond which they merge into their
    bounding rectangle, and its display list is dropped. The first round
    after the `Released` draws the pending region together with its own
-   update region, and a presented frame empties the pending region. A
+   update region, and a presented frame empties the pending region. Of a
+   surface that is configured larger than its buffer, only the part inside
+   the buffer is drawn and presented, 1 pixel when a frame holds nothing
+   there; the rest is not shown until the surface has a larger buffer. A
    frame that fails to present, and the frames after it, join their
    surfaces' pending regions before `run_round` returns the error, so
    that the next round draws them again.
@@ -1601,9 +1604,11 @@ wall clock.
     a new size while the buffer is presented makes the next frame whole;
     a frame that fails to present, and the frames after it, join the
     pending regions of their surfaces, and the next round draws them again;
-    a frame that the platform discarded is drawn again whole; and the first
-    frame after a driver presented a picture of its own is whole, while no
-    round draws over that picture before something changes.
+    a frame that the platform discarded is drawn again whole; a surface
+    configured larger than its buffer is drawn as far as the buffer
+    reaches; and the first frame after a driver presented a picture of its
+    own is whole, while no round draws over that picture before something
+    changes.
     Tests: `shell::tests::`
     `a_frame_for_a_presented_buffer_is_drawn_again_after_the_release`,
     `a_change_while_the_buffer_is_presented_draws_its_box_after_the_release`,
@@ -1613,6 +1618,7 @@ wall clock.
     `a_frame_presented_before_one_that_fails_is_not_pending`,
     `a_frame_for_a_presented_buffer_after_one_that_fails_is_pending`,
     `a_discarded_frame_is_drawn_again_whole`,
+    `a_surface_larger_than_its_buffer_is_drawn_inside_the_buffer`,
     `the_first_frame_after_a_direct_presentation_is_whole`.
 24. The groups of the drawing pass count toward the command limit of a
     round's frame: below a row, 56 chains of 63 levels, 3,529 controls and

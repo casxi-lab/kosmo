@@ -368,7 +368,9 @@ impl<A: App> Shell<A> {
     ///    region of the surface, at most 16 rectangles and beyond them
     ///    their bounding rectangle, and the first round after the release
     ///    draws that region together with its own update region and
-    ///    presents it. A presented frame ends the pending region. A frame
+    ///    presents it. Of a surface that is configured larger than its
+    ///    buffer, only the part inside the buffer is drawn and presented.
+    ///    A presented frame ends the pending region. A frame
     ///    that fails to present, and the frames after it, join the pending
     ///    regions of their surfaces, so that the next round draws them
     ///    again.
@@ -696,7 +698,8 @@ impl<A: App> Shell<A> {
                 self.defer(*surface, damage);
                 continue;
             }
-            if let Err(error) = self.present_frame(platform, *surface, list, damage) {
+            let inside = self.inside_buffer(*surface, damage);
+            if let Err(error) = self.present_frame(platform, *surface, list, &inside) {
                 for (surface, _, damage) in output.frames.get(index..).unwrap_or(&[]) {
                     self.defer(*surface, damage);
                 }
@@ -708,6 +711,22 @@ impl<A: App> Shell<A> {
             }
         }
         Ok(())
+    }
+
+    /// The part of `damage`, a region of a frame of `surface`, inside the
+    /// surface's buffer, which may be smaller than the surface. When nothing
+    /// is left, 1 pixel: a frame ends in one presentation all the same.
+    fn inside_buffer(&self, surface: SurfaceId, damage: &Damage) -> Damage {
+        // Without a previous frame the buffer is drawn whole.
+        let known = self.surfaces.get(&surface);
+        let Some(frame) = known.and_then(|known| known.frame.as_ref()) else {
+            return *damage;
+        };
+        let mut inside = cut(damage, frame.desc());
+        if inside.is_empty() {
+            inside.add(0, 0, 1, 1);
+        }
+        inside
     }
 
     /// Joins `damage` to the pending region of `surface`, at most 16
@@ -835,11 +854,7 @@ impl<A: App> Shell<A> {
                             <= u64::from(frame.desc().height())
                 });
                 if fits {
-                    let mut projected = Damage::new(frame.desc());
-                    for rect in damage.rects() {
-                        projected.add(rect.x(), rect.y(), rect.width(), rect.height());
-                    }
-                    rebased = projected;
+                    rebased = cut(damage, frame.desc());
                     &rebased
                 } else {
                     damage
@@ -883,6 +898,15 @@ fn whole(size: PixelSize) -> Option<Damage> {
     let mut damage = Damage::new(desc);
     damage.add(0, 0, size.width(), size.height());
     Some(damage)
+}
+
+/// The part of `damage` inside a buffer of `desc`.
+fn cut(damage: &Damage, desc: BufferDesc) -> Damage {
+    let mut inside = Damage::new(desc);
+    for rect in damage.rects() {
+        inside.add(rect.x(), rect.y(), rect.width(), rect.height());
+    }
+    inside
 }
 
 /// A new previous frame for a buffer of `desc`: transparent black, tightly
