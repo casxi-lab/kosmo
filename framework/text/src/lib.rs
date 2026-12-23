@@ -1,28 +1,30 @@
-//! Text of kosmo's framework: the two fonts that kosmo bundles, the shaping
-//! and line breaking of paragraphs, and the glyph cache.
+//! Text of kosmo's framework: the fonts that kosmo bundles, the shaping and
+//! line breaking of paragraphs, and the glyph cache.
 //!
-//! The crate holds the two fonts in its asset directory `assets/fonts/`,
-//! each in a directory of its own with its original license file:
+//! The crate holds the fonts in its asset directory `assets/fonts/`, each in
+//! a directory of its own with its original license file:
 //!
 //! - `firasans/FiraSans-Regular.ttf`, Fira Sans 4.203, the proportional
 //!   interface font for labels, results and the status area;
 //! - `firamono/FiraMono-Regular.ttf`, Fira Mono 3.206, the monospaced font
 //!   for the optional style of the one-line input and for aligned columns of
-//!   numbers.
+//!   numbers;
+//! - `firamath/FiraMath-Regular.otf`, Fira Math 0.3.4, the math font, which
+//!   the font set does not take yet.
 //!
-//! Both are unmodified OFL-1.1 files, without subsetting, and keep their own
+//! All are unmodified OFL-1.1 files, without subsetting, and keep their own
 //! license. The asset manifest `assets/fonts/MANIFEST.toml` records the
-//! size, the SHA-256 digest, the source and the license of each font and
-//! the digest of its license file, and the goldens step of
-//! `cargo xtask check` checks that the directory holds exactly the files
-//! that it lists, unmodified.
+//! size, the SHA-256 digest, the source, the license and the reserved names
+//! of each font and the source and the digest of its license file, and the
+//! goldens step of `cargo xtask check` checks that the directory holds
+//! exactly the files that it lists, unmodified.
 //!
 //! The crate takes the fonts only as bytes, which the framework obtains
 //! through the platform interface, and reads no files. [`FontSet::new`]
-//! takes the bytes of both fonts and registers only them with parley's font
-//! collection, fontique, with system fonts off; it checks with skrifa that
-//! each is one TrueType font. [`SANS`] and [`MONO`] are the fonts of the
-//! set, and [`SANS_FILE`] and [`MONO_FILE`] their files in the asset
+//! takes the bytes of the two interface fonts and registers only them with
+//! parley's font collection, fontique, with system fonts off; it checks with
+//! skrifa that each is one TrueType font. [`SANS`] and [`MONO`] are the fonts
+//! of the set, and [`SANS_FILE`] and [`MONO_FILE`] their files in the asset
 //! manifest, which name them as resources of the platform interface:
 //!
 //! ```

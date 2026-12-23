@@ -184,9 +184,10 @@ computations as [versioned jobs](docs/features/framework/job-layer.md),
 with their text form, the renderer interface, the rasterizer on `vello_cpu`
 supporting opaque and premultiplied-alpha rendering, and the wrapper of
 transcendental functions that rendering and layout call, `kosmo-text`, which
-holds the [two fonts](docs/features/framework/text.md) that kosmo bundles,
-Fira Sans and Fira Mono, with their license files and asset manifest, the
-font set registering their bytes for `parley` without system fonts,
+holds the [fonts](docs/features/framework/text.md) that kosmo bundles, Fira
+Sans, Fira Mono and Fira Math, with their license files and asset manifest,
+the font set registering the bytes of the first two for `parley` without
+system fonts,
 replaceable `TextBuffer`, `GraphemeSegmenter` (over `icu_segmenter`), and
 `TextShaper` seams, and the glyph cache of coverage masks, `kosmo-platform`,
 the ten-trait [platform interface](docs/features/framework/platform-interface.md)
@@ -395,9 +396,10 @@ be checked first when kosmo runs on the device.
 ## License
 
 kosmo is released under the [MIT License](LICENSE). Copyright (c) 2026 The
-casξ Authors; see [AUTHORS](AUTHORS). The two fonts that `kosmo-text`
-bundles in `framework/text/assets/fonts/` are not covered by the MIT License:
-Fira Sans and Fira Mono are distributed under the SIL Open Font License 1.1
+casξ Authors; see [AUTHORS](AUTHORS). The fonts that `kosmo-text` bundles in
+`framework/text/assets/fonts/` are not covered by the MIT License: Fira Sans,
+Fira Mono and Fira Math are distributed under the SIL Open Font License 1.1
 (`OFL-1.1`) with their original license files,
-[`firasans/OFL.txt`](framework/text/assets/fonts/firasans/OFL.txt) and
-[`firamono/OFL.txt`](framework/text/assets/fonts/firamono/OFL.txt).
+[`firasans/OFL.txt`](framework/text/assets/fonts/firasans/OFL.txt),
+[`firamono/OFL.txt`](framework/text/assets/fonts/firamono/OFL.txt) and
+[`firamath/OFL.txt`](framework/text/assets/fonts/firamath/OFL.txt).
