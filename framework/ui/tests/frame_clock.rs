@@ -352,8 +352,8 @@ mod frame_request_blink {
         BufferDesc, DamageRect, Epoch, FocusGen, Fx, MonoTime, PixelFormat, Point, Rect, Size,
     };
     use kosmo_ui::{
-        App, ColorToken, Context, Control, DrawContext, JobPort, Key, Kind, Message, Node, Out,
-        Shell, Stamp, TimerLabel, View,
+        AnimationSpec, App, ColorToken, Context, Control, DrawContext, JobPort, Key, Kind,
+        MAX_ANIMATIONS, Message, Node, Out, Shell, Stamp, TimerLabel, View,
     };
 
     const SANS_BYTES: &[u8] =
@@ -434,8 +434,10 @@ mod frame_request_blink {
             Node::Fixed(Size::new(w, h).unwrap())
         }
 
+        /// The caret, 2 by 8 pixels at the left edge.
         fn draw(&self, cx: &mut DrawContext<'_, BlinkState>) {
-            let rect = Rect::new(Point::new(Fx::ZERO, Fx::ZERO), cx.size());
+            let size = Size::new(Fx::from_pixels(2).unwrap(), cx.size().height()).unwrap();
+            let rect = Rect::new(Point::default(), size);
             let color = if cx.state().caret_visible {
                 ColorToken::Accent
             } else {
@@ -714,6 +716,10 @@ mod frame_request_blink {
                 .step_frame_round(&mut platform, shell.next_deadline(), |_, _| {})
                 .unwrap();
             assert_eq!(frame_round.output.frames.len(), 1);
+            assert_eq!(
+                frame_round.output.frames[0].2.rects(),
+                [DamageRect::new(0, 0, 2, 8).unwrap()]
+            );
             assert_eq!(platform.present_count(), period_before + 1);
             assert!(shell.frame_clock().is_idle());
             assert_eq!(
@@ -741,12 +747,48 @@ mod frame_request_blink {
         }
     }
 
+    /// When the clock takes no more animations, the pulse that would draw the
+    /// caret's change never comes: the round after draws the surface whole.
+    #[test]
+    fn a_pulse_that_does_not_start_has_the_surface_drawn_whole() {
+        let (mut shell, mut platform) = setup_focused_shell(false);
+        let other = SurfaceId::new(9);
+        for _ in 0..MAX_ANIMATIONS {
+            shell
+                .frame_clock_mut()
+                .start(
+                    other,
+                    AnimationSpec::repeating(MonoTime::ZERO, BLINK_PERIOD_NS),
+                )
+                .unwrap();
+        }
+        let before = platform.present_count();
+        let shown = platform.presented_frames.last().unwrap().clone();
+        platform.advance_to(MonoTime::from_nanos(BLINK_PERIOD_NS));
+        let timer_round = shell
+            .step_frame_round(&mut platform, shell.next_deadline(), |_, _| {})
+            .unwrap();
+        assert!(timer_round.output.frames.is_empty());
+        assert!(!shell.frame_clock().has_active_on(SURFACE));
+
+        let next = shell
+            .step_frame_round(&mut platform, shell.next_deadline(), |_, _| {})
+            .unwrap();
+        assert_eq!(next.output.frames.len(), 1);
+        assert_eq!(
+            next.output.frames[0].2.rects(),
+            [DamageRect::new(0, 0, 16, 8).unwrap()]
+        );
+        assert_eq!(platform.present_count(), before + 1);
+        assert_ne!(platform.presented_frames.last(), Some(&shown));
+    }
+
     #[test]
     fn focus_out_ignores_stale_timer_and_stays_idle_until_focus_in() {
         let (mut shell, mut platform) = setup_focused_shell(false);
 
-        // Run 3 normal blink periods.
-        for period in 1_u64..=3 {
+        // Run 2 normal blink periods, after which the caret is visible.
+        for period in 1_u64..=2 {
             let at_period = MonoTime::from_nanos(period * BLINK_PERIOD_NS);
             platform.advance_to(at_period);
             let _ = shell
@@ -761,11 +803,11 @@ mod frame_request_blink {
         assert!(shell.frame_clock().is_idle());
         assert_eq!(
             shell.next_deadline(),
-            Some(MonoTime::from_nanos(4 * BLINK_PERIOD_NS))
+            Some(MonoTime::from_nanos(3 * BLINK_PERIOD_NS))
         );
 
-        // FocusOut at period 3 + 100 ms hides the caret immediately; 1 stale timer remains queued.
-        let focus_out_time = MonoTime::from_nanos(3 * BLINK_PERIOD_NS + 100_000_000);
+        // FocusOut at period 2 + 100 ms hides the caret immediately; 1 stale timer remains queued.
+        let focus_out_time = MonoTime::from_nanos(2 * BLINK_PERIOD_NS + 100_000_000);
         platform.advance_to(focus_out_time);
         let before_focus_out = platform.present_count();
         platform.push(PlatformEvent::FocusOut {
@@ -780,7 +822,7 @@ mod frame_request_blink {
         assert!(shell.frame_clock().is_idle());
         assert_eq!(
             shell.next_deadline(),
-            Some(MonoTime::from_nanos(4 * BLINK_PERIOD_NS))
+            Some(MonoTime::from_nanos(3 * BLINK_PERIOD_NS))
         );
 
         // Settle the FocusOut release before stepping through 10 periods.
@@ -791,10 +833,10 @@ mod frame_request_blink {
         let after_focus_out_presents = platform.present_count();
         let after_focus_out_requests = platform.frame_requests;
 
-        // Elapse 10 periods after FocusOut: period 4 expires the stale queued timer
-        // without state_mut(), request_frame(), or re-registration; periods 5..=13 have
+        // Elapse 10 periods after FocusOut: period 3 expires the stale queued timer
+        // without state_mut(), request_frame(), or re-registration; periods 4..=12 have
         // no timers at all. Zero frames are produced across all 10 periods.
-        for period in 4_u64..=13 {
+        for period in 3_u64..=12 {
             let t = MonoTime::from_nanos(period * BLINK_PERIOD_NS);
             platform.advance_to(t);
             let end = shell
@@ -810,7 +852,7 @@ mod frame_request_blink {
         assert!(shell.frame_clock().is_idle());
 
         // FocusIn re-arms one timer and the next period yields exactly 1 frame.
-        let rearm_time = MonoTime::from_nanos(14 * BLINK_PERIOD_NS);
+        let rearm_time = MonoTime::from_nanos(13 * BLINK_PERIOD_NS);
         platform.advance_to(rearm_time);
         platform.push(PlatformEvent::FocusIn {
             surface: SURFACE,
@@ -822,12 +864,12 @@ mod frame_request_blink {
         assert_eq!(focus_in_end.output.frames.len(), 1);
         assert_eq!(
             shell.next_deadline(),
-            Some(MonoTime::from_nanos(15 * BLINK_PERIOD_NS))
+            Some(MonoTime::from_nanos(14 * BLINK_PERIOD_NS))
         );
         assert!(shell.frame_clock().is_idle());
 
         let before_rearmed_period = platform.present_count();
-        platform.advance_to(MonoTime::from_nanos(15 * BLINK_PERIOD_NS));
+        platform.advance_to(MonoTime::from_nanos(14 * BLINK_PERIOD_NS));
         let timer_end = shell
             .step_frame_round(&mut platform, shell.next_deadline(), |_, _| {})
             .unwrap();
@@ -835,7 +877,7 @@ mod frame_request_blink {
         assert!(!shell.frame_clock().is_idle());
 
         platform.advance_to(MonoTime::from_nanos(
-            15 * BLINK_PERIOD_NS + FRAME_INTERVAL_NS,
+            14 * BLINK_PERIOD_NS + FRAME_INTERVAL_NS,
         ));
         let frame_end = shell
             .step_frame_round(&mut platform, shell.next_deadline(), |_, _| {})
@@ -845,7 +887,7 @@ mod frame_request_blink {
         assert!(shell.frame_clock().is_idle());
         assert_eq!(
             shell.next_deadline(),
-            Some(MonoTime::from_nanos(16 * BLINK_PERIOD_NS))
+            Some(MonoTime::from_nanos(15 * BLINK_PERIOD_NS))
         );
     }
 

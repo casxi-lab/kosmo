@@ -24,17 +24,19 @@
 //! surface sizes of its [`LayoutInput`]: it lays out each surface under its
 //! size against the layout that the runtime kept from the round before,
 //! laying out again only dirty subtrees, and [`Runtime::layout`] gives each
-//! surface's [`LayoutTree`]; then it draws each surface whose layout tree
-//! changed since its latest frame, every surface that has a layout after a
-//! view rebuilt the tree or a handler of a control took its presentation
-//! state through [`Context::state_mut`], and the pending region of each
-//! surface, and the [`Output`] holds the frames, each a display list with
-//! its damage region. Last, its accessibility pass builds the AccessKit
-//! tree of each surface that has a layout, one node for each control, which
-//! [`Control::accessibility`] describes, and the output holds the update of
-//! each surface whose tree changed. Between the two steps, whoever drives
-//! the rounds hands the effects to the execution port, a [`JobPort`], for
-//! example with [`execute`], and passes the receipts to the next round.
+//! surface's [`LayoutTree`]; then it builds the display list of each surface
+//! whose layout tree changed, of every surface after a view rebuilt the tree
+//! or a handler of a control took its presentation state through
+//! [`Context::state_mut`], and of each surface with a pending region, and
+//! compares it with the surface's latest one, and the [`Output`] holds a
+//! frame of each surface with something to show, its whole display list with
+//! the damage region of what changed or waited. Last, its accessibility pass
+//! builds the AccessKit tree of each surface that has a layout, one node for
+//! each control, which [`Control::accessibility`] describes, and the output
+//! holds the update of each surface whose tree changed. Between the two
+//! steps, whoever drives the rounds hands the effects to the execution port,
+//! a [`JobPort`], for example with [`execute`], and passes the receipts to
+//! the next round.
 //!
 //! ```
 //! use kosmo_types::{Epoch, FocusGen, HidUsage, KeyAction, KeyEvent, KeyMeaning, ModSet, MonoTime};

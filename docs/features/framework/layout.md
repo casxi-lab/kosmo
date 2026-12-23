@@ -394,18 +394,18 @@ errors.
   list, `MAX_COMMANDS` of `kosmo-render`, 16,384 commands. In a layout tree
   only `Text`, `Fixed`, `Band` and `Frame` nodes draw, so a frame in which
   `n` drawing nodes emit `c` commands in all and `m` boxes have a child
-  visible in the damage holds `c + 2n + 2m` commands; beyond the limit the
+  visible on the surface holds `c + 2n + 2m` commands; beyond the limit the
   round gives the surface no frame and records `too-many-commands`, as
   [rounds](runtime.md#rounds) state.
-- The update region of a surface is the whole surface or nothing: rounds
-  do not work out which part of a surface changed, so a change of one
-  control draws the whole surface again. A presentation state counts as
-  changed only when a handler takes it through `Context::state_mut`, and
-  what `Control::scrolled` writes back only through the layout tree, as
-  [rounds](runtime.md#rounds) state; so a control that changes its
-  presentation state through interior mutability, such as a `Cell` in its
-  value or its state, without taking it through `Context::state_mut` gives
-  no frame, as the [limits of the runtime](runtime.md#limits) state.
+- A round finds the update region of a surface by comparing its display list
+  with the one before, as [rounds](runtime.md#rounds) state, but it looks for
+  a change only after a handler took a presentation state through
+  `Context::state_mut`, a view was rebuilt or the layout tree changed. What
+  `Control::scrolled` writes back counts only through the layout tree. So a
+  control that changes its presentation state through interior mutability,
+  such as a `Cell` in its value or its state, without taking it through
+  `Context::state_mut` gives no frame, as the
+  [limits of the runtime](runtime.md#limits) state.
 - The layout pass takes the layout node of every control in every round to
   find the dirty ones; only the laying out is limited to dirty subtrees.
 - Text is laid out from left to right in the two bundled fonts, without

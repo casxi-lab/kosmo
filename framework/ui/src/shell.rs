@@ -82,7 +82,8 @@ struct Surface {
     /// `commit_seq` matching backend presentation feedback).
     present_seq: u64,
     /// Scheduled `(target_time, interval_ns)` of an animated tick waiting to
-    /// be presented on this surface.
+    /// be presented on this surface. The next round in which its buffer is
+    /// not presented must give it a frame.
     pending_animated_draw: Option<(MonoTime, u64)>,
 }
 
@@ -330,8 +331,9 @@ impl<A: App> Shell<A> {
     ///    `Event::SurfaceLost`, `SurfaceClosed`, which drops the closed
     ///    surface and forwards `Event::SurfaceClosed` so the runtime clears
     ///    focus, layout, previous-frame, frame-clock and accessibility state,
-    ///    `Frame`, which advances [`FrameClock`] and marks animated surfaces
-    ///    dirty on non-skipped ticks, and `PresentationFeedback`, which updates
+    ///    `Frame`, which advances [`FrameClock`] and, on a tick that it does
+    ///    not skip, has the view built again and the surface presented, and
+    ///    `PresentationFeedback`, which updates
     ///    [`FrameClock`] throttling state, except for commit 0, and makes the
     ///    whole surface its pending region when the frame was discarded; other
     ///    platform events are ignored.
@@ -346,9 +348,11 @@ impl<A: App> Shell<A> {
     ///    [`App::appearance`](crate::App::appearance) (defaulting to
     ///    [`TOKENS`](crate::TOKENS)), the size of each surface whose
     ///    `Configure` it took, so that each such surface is laid out under
-    ///    its size and drawn, and the pending region of each such surface
-    ///    whose buffer is not presented; the round builds no font set of
-    ///    its own, and [`Runtime::layout`] gives the layouts;
+    ///    its size and drawn, and, of each such surface whose buffer is not
+    ///    presented, the pending region and whether a tick waits to be
+    ///    presented, which gives the surface a frame of one pixel when
+    ///    nothing else is to be drawn; the round builds no font set of its
+    ///    own, and [`Runtime::layout`] gives the layouts;
     /// 7. pushes the output's accessibility updates through
     ///    `AccessibilitySink`, in their order. When a push fails, the
     ///    runtime learns through [`Runtime::push_failed`] that the
@@ -357,7 +361,7 @@ impl<A: App> Shell<A> {
     ///    no frame of the round is presented, and every frame joins the
     ///    pending region of its surface, as a frame that fails to present
     ///    does, before the error returns;
-    /// 8. presents each frame of the output with [`Shell::present`], in
+    /// 8. presents each frame of the output as [`Shell::present`] does, in
     ///    their order, except a frame for a surface whose buffer is
     ///    presented and not released: its damage region joins the pending
     ///    region of the surface, at most 16 rectangles and beyond them
@@ -465,11 +469,6 @@ impl<A: App> Shell<A> {
                     if let FrameDecision::Draw(tick) = self.frame_clock.on_frame_hint(surface, hint)
                     {
                         if let Some(known) = self.surfaces.get_mut(&surface) {
-                            if let Some(size) = known.size
-                                && known.pending.is_none()
-                            {
-                                known.pending = whole(size);
-                            }
                             known.pending_animated_draw =
                                 Some((tick.hint.target_time, tick.hint.interval_ns));
                         }
@@ -504,11 +503,6 @@ impl<A: App> Shell<A> {
                 self.frame_clock.synthesize_unpaced_tick(surface, time)
             {
                 if let Some(known) = self.surfaces.get_mut(&surface) {
-                    if let Some(size) = known.size
-                        && known.pending.is_none()
-                    {
-                        known.pending = whole(size);
-                    }
                     known.pending_animated_draw =
                         Some((tick.hint.target_time, tick.hint.interval_ns));
                 }
@@ -556,8 +550,16 @@ impl<A: App> Shell<A> {
                 for (&surface, known) in &self.surfaces {
                     if let Some(size) = known.size {
                         layout = layout.surface(surface, size);
-                        if let (Some(pending), false) = (known.pending, known.presented) {
+                        if known.presented {
+                            continue;
+                        }
+                        if let Some(pending) = known.pending {
                             layout.pending.insert(surface, pending);
+                        }
+                        // Each tick that draws ends in one presentation,
+                        // also when it changed nothing.
+                        if known.pending_animated_draw.is_some() {
+                            layout.present.insert(surface);
                         }
                     }
                 }
@@ -693,7 +695,7 @@ impl<A: App> Shell<A> {
                 self.defer(*surface, damage);
                 continue;
             }
-            if let Err(error) = self.present(platform, *surface, list, damage) {
+            if let Err(error) = self.present_frame(platform, *surface, list, damage) {
                 for (surface, _, damage) in output.frames.get(index..).unwrap_or(&[]) {
                     self.defer(*surface, damage);
                 }
@@ -748,6 +750,10 @@ impl<A: App> Shell<A> {
     /// same places. An empty `damage` presents nothing, prepares nothing
     /// and returns no work.
     ///
+    /// The rounds do not know what `list` drew. So the next frame that a
+    /// round gives for `surface`, once something asks for one, is whole;
+    /// this call asks for none.
+    ///
     /// # Errors
     ///
     /// [`PlatformError::Busy`] for a buffer presented and not released, and
@@ -775,6 +781,20 @@ impl<A: App> Shell<A> {
         {
             return Err(PlatformError::Busy.into());
         }
+        self.runtime.drew_foreign(surface);
+        self.present_frame(platform, surface, list, damage)
+    }
+
+    /// Presents `list` on `surface` inside `damage`, as [`Shell::present`]
+    /// states, for a `damage` that is not empty and a buffer that is not
+    /// presented.
+    fn present_frame<P: Presenter>(
+        &mut self,
+        platform: &mut P,
+        surface: SurfaceId,
+        list: &DisplayList,
+        damage: &Damage,
+    ) -> Result<WorkCount, ShellError> {
         if let Some(fonts) = &mut self.fonts {
             fonts
                 .prepare(list, &mut self.rasterizer)

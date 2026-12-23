@@ -965,7 +965,7 @@ fn vm_surface_closed_focus_and_redraw_cleanup() {
     // Checkpoint 1: Main (1), Popup (2), Dialog (3) all laid out, drawn, and pushed to a11y.
     assert!(cp[0].contains("layouts 1,2,3\n"));
     assert!(cp[0].contains("a11y-full 1:1 2:1 3:1\n"));
-    assert!(cp[0].contains("full-redraws 1:2 2:1 3:1\n"));
+    assert!(cp[0].contains("full-redraws 1:1 2:1 3:1\n"));
     // Checkpoint 2: SurfaceClosed(2) clears FocusTable (key drops no-focus=1), removes layout(2),
     // and returns focus to Main (1) advancing its RegionGen (0 -> 1).
     assert!(cp[1].contains("layouts 1,3\n"));
@@ -976,7 +976,7 @@ fn vm_surface_closed_focus_and_redraw_cleanup() {
     // on same-ID reconfigure is asserted directly below. Main accepts 'b'.
     assert!(cp[2].contains("layouts 1,3,4\n"));
     assert!(cp[2].contains("a11y-full 1:1 2:1 3:1 4:1\n"));
-    assert!(cp[2].contains("full-redraws 1:4 2:1 3:3 4:2\n"));
+    assert!(cp[2].contains("full-redraws 1:1 2:1 3:1 4:1\n"));
     assert!(cp[2].contains("inputs=[k1:b]"));
     assert!(driver.shell.runtime().layout(SurfaceId::new(2)).is_none());
 

@@ -5,8 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use kosmo_platform::PixelSize;
 use kosmo_platform::accesskit::TreeUpdate;
-use kosmo_render::DisplayList;
-use kosmo_render::ListError;
+use kosmo_render::{DisplayList, ListError, update_region};
 use kosmo_text::FontSet;
 use kosmo_types::{
     BufferDesc, Damage, Epoch, FocusGen, Fx, HidUsage, KeyAction, KeyEvent, KeyMeaning, MonoTime,
@@ -69,7 +68,8 @@ impl<P: JobPort> Input<P> {
 /// What the layout and drawing passes of a round read besides the control
 /// tree: the font set that lays text out, the number that names it, the
 /// table of design tokens, the size of each surface to lay out and draw,
-/// and the regions of surfaces that wait to be drawn again.
+/// the regions of surfaces that wait to be drawn again, and the surfaces
+/// that must have a frame.
 ///
 /// The shell gives its own font set, which it builds once before its first
 /// round, the token table derived via
@@ -79,7 +79,9 @@ impl<P: JobPort> Input<P> {
 /// latest `Configure`, and, for each surface whose buffer is not presented,
 /// its pending region: the regions of the frames that it could not present,
 /// because the buffer was presented or the presentation failed, and the
-/// whole surface after a new size or a dropped frame.
+/// whole surface after a new size or a dropped frame. It names the surfaces
+/// whose buffer is not presented and that a frame-clock tick is to draw as
+/// those that must have a frame.
 #[non_exhaustive]
 pub struct LayoutInput<'f> {
     /// The font set that lays text out.
@@ -97,8 +99,15 @@ pub struct LayoutInput<'f> {
     /// The surfaces to lay out and draw, each with its size.
     pub sizes: BTreeMap<SurfaceId, PixelSize>,
     /// For a surface of `sizes`, a region that the drawing pass draws
-    /// besides the round's update region of the surface.
+    /// besides the round's update region of the surface. The next drawing
+    /// pass compares with the latest frame that [`Output::frames`] gave, so
+    /// a driver that did not show a frame puts its damage region here in a
+    /// later round, or shows a later frame whole.
     pub pending: BTreeMap<SurfaceId, Damage>,
+    /// The surfaces of `sizes` that must have a frame in this round. One
+    /// whose picture did not change and that has no pending region gets a
+    /// frame whose damage region is the pixel at (0, 0).
+    pub present: BTreeSet<SurfaceId>,
 }
 
 impl<'f> LayoutInput<'f> {
@@ -111,6 +120,7 @@ impl<'f> LayoutInput<'f> {
             tokens,
             sizes: BTreeMap::new(),
             pending: BTreeMap::new(),
+            present: BTreeSet::new(),
         }
     }
 
@@ -155,10 +165,12 @@ pub struct Output {
     /// [`Runtime::push_failed`], holds the whole tree with the tree
     /// information. A round without a layout pass gives none.
     pub accessibility: Vec<(SurfaceId, TreeUpdate)>,
-    /// The frames of the round: for each surface whose drawing pass ran,
-    /// in the order of the surfaces, its display list and its damage
-    /// region, which the shell presents. A round without a layout pass
-    /// draws nothing.
+    /// The frames of the round: for each surface with something to show, in
+    /// the order of the surfaces, the display list of the whole surface and
+    /// the damage region in which it differs from the surface's latest
+    /// frame or waits to be drawn again, which the shell presents. The
+    /// next round takes each frame as shown, as [`LayoutInput::pending`]
+    /// states. A round without a layout pass draws nothing.
     pub frames: Vec<(SurfaceId, DisplayList, Damage)>,
     /// The surfaces whose drawing pass failed in the round, in the order
     /// of the surfaces, each with its error; they have no frame.
@@ -222,9 +234,27 @@ impl DispatchOutcome {
     }
 }
 
+/// What the runtime keeps of a surface's latest drawing, with which the next
+/// drawing pass compares its own.
+struct LastFrame {
+    /// The layout tree that was drawn.
+    laid: LayoutTree,
+    /// The display list of the whole surface.
+    list: DisplayList,
+    /// The size of the surface.
+    size: PixelSize,
+    /// The tokens that gave the colors and widths.
+    tokens: Tokens,
+    /// The font set, whose glyphs the list names by their numbers only.
+    fonts_id: u64,
+    /// Whether a driver has shown a picture of its own since, so that the
+    /// surface does not show the list and the next frame is whole.
+    foreign: bool,
+}
+
 /// The framework's state between rounds: the control tree, the focus of
-/// each surface, the timer table, the counts and the latest layout of each
-/// surface.
+/// each surface, the timer table, the counts, and the latest layout and the
+/// latest drawing of each surface.
 ///
 /// The runtime never reads a clock, never waits and never calls a port; it
 /// creates no threads. Every surface has one region, and every key event
@@ -243,8 +273,8 @@ pub struct Runtime<A: App> {
     rounds: u64,
     built: bool,
     layouts: BTreeMap<SurfaceId, Kept>,
-    /// The layout tree of each surface's latest frame.
-    drawn: BTreeMap<SurfaceId, LayoutTree>,
+    /// The latest drawing of each surface.
+    drawn: BTreeMap<SurfaceId, LastFrame>,
     /// The accessibility tree of each surface as the runtime last gave it
     /// in an update, which the next update starts from.
     pushed: BTreeMap<SurfaceId, Pushed>,
@@ -382,24 +412,31 @@ impl<A: App> Round<'_, A> {
     /// `input` does not list loses its layout, and so does a surface whose
     /// layout fails; the record names the error.
     ///
-    /// Then the drawing pass draws each surface that has a layout, in the
-    /// order of the surfaces, with the tokens of `input`, and the frames
-    /// of the output hold the display lists. The update region of a
-    /// surface is the whole surface on its first frame and whenever its
-    /// layout tree differs from that of its latest frame, which covers a
-    /// new size and a scroll offset that changed, also through what
-    /// [`Control::scrolled`] writes back; and whenever, since the drawing
-    /// pass before, a view rebuilt the tree, which may change any
-    /// control's value, or a handler of a control took its presentation
-    /// state through [`Context::state_mut`]. Controls and their states are
-    /// not compared, so a handler that only reads its state, or declines a
-    /// command without taking it, counts as no change of its presentation
-    /// state. Otherwise the update region is empty. The pass draws the
-    /// update region together with the pending region of the surface in
-    /// `input`, and a surface with neither has no frame. A drawing pass that
-    /// fails gives the surface no frame;
-    /// the record and [`Output::paint_errors`] name the error, and the next
-    /// frame of the surface is whole.
+    /// Then the drawing pass goes through the surfaces that have a layout,
+    /// in the order of the surfaces. It builds the display list of a whole
+    /// surface, with the tokens of `input`, when its picture may have
+    /// changed: when its layout tree differs from that of its latest
+    /// drawing, which covers a scroll offset that changed, also through
+    /// what [`Control::scrolled`] writes back; when, since the drawing pass
+    /// before, a view rebuilt the tree or a handler of a control took its
+    /// presentation state through [`Context::state_mut`]; and when the
+    /// surface has a pending region or must have a frame. A handler that
+    /// only reads its state, or declines a command without taking it,
+    /// counts as no change of its presentation state.
+    ///
+    /// The update region of the surface is that of
+    /// [`update_region`](kosmo_render::update_region) from the display
+    /// list of its latest drawing to the new one: the boxes of the commands
+    /// that changed. It is the whole surface on the first drawing, with
+    /// another size, other tokens or another font set than the latest, and
+    /// after a driver has shown a picture of its own through
+    /// [`Shell::present`](crate::Shell::present). The frame of the output
+    /// holds the whole list, and as its damage region the update region
+    /// joined with the pending region of the surface in `input`. A surface
+    /// with neither has no frame, or, when `input` says that it must have
+    /// one, a frame of the pixel at (0, 0). A drawing pass that fails gives
+    /// the surface no frame; the record and [`Output::paint_errors`] name
+    /// the error, and the next frame of the surface is whole.
     ///
     /// Last, the accessibility pass builds the AccessKit tree of each
     /// surface that has a layout, in the order of the surfaces: one node
@@ -491,6 +528,7 @@ impl<A: App> Round<'_, A> {
                 tokens,
                 sizes,
                 pending,
+                present,
             } = input;
             for &surface in sizes.keys() {
                 if let Some(surface_view) = app.surface_view(surface) {
@@ -533,7 +571,7 @@ impl<A: App> Round<'_, A> {
                 }
             }
             runtime.lay_out(fonts, fonts_id, &tokens, &sizes, &mut record);
-            for (surface, drawn) in runtime.draw(&tokens, &sizes, &pending) {
+            for (surface, drawn) in runtime.draw(&tokens, fonts_id, &sizes, &pending, &present) {
                 match drawn {
                     Ok((list, damage)) => frames.push((surface, list, damage)),
                     Err(error) => {
@@ -675,6 +713,14 @@ impl<A: App> Runtime<A> {
         self.layouts.remove(&surface);
         self.drawn.remove(&surface);
         self.pushed.remove(&surface);
+    }
+
+    /// Notes that a driver has shown a picture of its own on `surface`, so
+    /// that the next frame of the surface is whole. It asks for no frame.
+    pub(crate) fn drew_foreign(&mut self, surface: SurfaceId) {
+        if let Some(last) = self.drawn.get_mut(&surface) {
+            last.foreign = true;
+        }
     }
 
     /// What the runtime dropped or refused so far.
@@ -1242,15 +1288,19 @@ impl<A: App> Runtime<A> {
         })
     }
 
-    /// The drawing pass: draws each surface that has a layout, in the
-    /// order of the surfaces, inside its update region and its region of
-    /// `pending`, and keeps the layout tree of each frame. A surface whose
-    /// regions are empty is left out.
+    /// The drawing pass: for each surface that has a layout, in the order of
+    /// the surfaces, builds the display list of the whole surface unless
+    /// nothing can have changed, compares it with that of the latest
+    /// drawing, and keeps it for the next comparison. A surface without an
+    /// update region, a pending region and a place in `present` is left
+    /// out.
     fn draw(
         &mut self,
         tokens: &Tokens,
+        fonts_id: u64,
         sizes: &BTreeMap<SurfaceId, PixelSize>,
         pending: &BTreeMap<SurfaceId, Damage>,
+        present: &BTreeSet<SurfaceId>,
     ) -> Vec<(SurfaceId, Drawn)> {
         let changed = std::mem::take(&mut self.changed);
         let mut before = std::mem::take(&mut self.drawn);
@@ -1265,33 +1315,61 @@ impl<A: App> Runtime<A> {
             let Some(&size) = sizes.get(&surface) else {
                 continue;
             };
-            let Some(mut damage) = surface_damage(size) else {
+            let Some(buffer) = surface_buffer(size) else {
                 drawn.push((surface, Err(LayoutError::InputOutOfRange.into())));
                 continue;
             };
-            if changed || last.as_ref() != Some(laid) {
-                damage.add(0, 0, size.width(), size.height());
-            } else if let Some(region) = pending.get(&surface) {
-                for rect in region.rects() {
-                    damage.add(rect.x(), rect.y(), rect.width(), rect.height());
-                }
-            }
-            if damage.is_empty() {
-                if let Some(last) = last {
+            // A list of another size, of other colors or of other glyphs is
+            // not compared.
+            let last = last.filter(|last| {
+                last.size == size && last.tokens == *tokens && last.fonts_id == fonts_id
+            });
+            let waiting = pending.get(&surface).filter(|region| !region.is_empty());
+            let must = present.contains(&surface);
+            let last = match last {
+                Some(last) if !changed && !must && waiting.is_none() && last.laid == *laid => {
                     self.drawn.insert(surface, last);
+                    continue;
                 }
-                continue;
-            }
+                last => last,
+            };
             if let Some(bad_widget) = self.first_unauthorized_widget(surface, laid) {
                 drawn.push((surface, Err(PaintError::UnauthorizedSurface(bad_widget))));
                 continue;
             }
-            let tree = self.tree_for(surface);
-            let frame = paint_tree(tree, laid, &damage, tokens);
-            if frame.is_ok() {
-                self.drawn.insert(surface, laid.clone());
+            let mut whole = Damage::new(buffer);
+            whole.add(0, 0, size.width(), size.height());
+            let list = match paint_tree(self.tree_for(surface), laid, &whole, tokens) {
+                Ok(list) => list,
+                Err(error) => {
+                    drawn.push((surface, Err(error)));
+                    continue;
+                }
+            };
+            let mut region = match &last {
+                Some(last) if !last.foreign => {
+                    let none = Damage::new(buffer);
+                    update_region(&last.list, &list, waiting.unwrap_or(&none), buffer)
+                }
+                _ => whole,
+            };
+            if region.is_empty() && must {
+                region.add(0, 0, 1, 1);
             }
-            drawn.push((surface, frame.map(|list| (list, damage))));
+            if !region.is_empty() {
+                drawn.push((surface, Ok((list.clone(), region))));
+            }
+            // Also without a frame: the next drawing is compared with this
+            // layout tree and list.
+            let last = LastFrame {
+                laid: laid.clone(),
+                list,
+                size,
+                tokens: *tokens,
+                fonts_id,
+                foreign: false,
+            };
+            self.drawn.insert(surface, last);
         }
         drawn
     }
@@ -2224,10 +2302,10 @@ fn surface_size(size: PixelSize) -> Option<Size> {
 /// region, or why it gave none.
 type Drawn = Result<(DisplayList, Damage), PaintError>;
 
-/// The empty damage region of a surface of `size`, of the size of the
-/// frame that the shell keeps for it, 4 bytes per pixel; `None` when such a
-/// frame would exceed the buffer limits of `kosmo-types`.
-fn surface_damage(size: PixelSize) -> Option<Damage> {
+/// The buffer of the frame that the shell keeps for a surface of `size`, 4
+/// bytes per pixel; `None` when such a frame would exceed the buffer limits
+/// of `kosmo-types`.
+fn surface_buffer(size: PixelSize) -> Option<BufferDesc> {
     let stride = size.width().checked_mul(4)?;
     BufferDesc::new(
         size.width(),
@@ -2236,7 +2314,6 @@ fn surface_damage(size: PixelSize) -> Option<Damage> {
         PixelFormat::Rgba8Premul,
     )
     .ok()
-    .map(Damage::new)
 }
 
 /// The record form of an error of the drawing pass.

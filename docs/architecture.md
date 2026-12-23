@@ -2047,7 +2047,8 @@ A round runs eight passes in a fixed order:
    compared with the previous one; a round in which only presentation state
    changed skips this pass.
 5. Layout: only dirty subtrees are laid out again.
-6. Drawing: display lists are built for the update regions.
+6. Drawing: the display list of each surface that may have changed is built
+   whole and compared with the one before, which gives its update region.
 7. Accessibility: the tree updates of each surface are produced.
 8. Presentation: if there are update regions, the frame is rasterized and
    presented.
