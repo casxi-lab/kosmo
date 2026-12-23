@@ -83,6 +83,13 @@ pub enum ShellDialogStep {
     Dismissed,
 }
 
+/// Why the deadline of a key's round is never the time of that round. It is
+/// when a control puts the key off, and no control of the overlays does; the
+/// caret's timer is due half a second after the round that sets it. With such
+/// a control, `dispatch_key` has to run the next round at once, since no later
+/// event tells the shell that a key waits.
+const KEY_WAITS: &str = "a control of an overlay put a key off, and nothing runs the next round";
+
 /// Server-side `ShellSurfaceRole::Overlay` backing one shell menu, command
 /// palette, or system dialog.
 pub(crate) struct OverlaySurface {
@@ -1333,6 +1340,7 @@ impl ActiveShellDialog {
             &self.app,
             LayoutInput::new(renderer.fonts_mut(), 0, tokens).surface(self.surface_id, dlg_px),
         );
+        debug_assert_ne!(out.next_deadline, Some(event.time), "{KEY_WAITS}");
         self.overlay.keep_frame(self.surface_id, out.frames);
         self.last_layout_overflow = self
             .runtime
@@ -1877,6 +1885,7 @@ impl ActiveShellPalette {
             &self.app,
             LayoutInput::new(renderer.fonts_mut(), 0, tokens).surface(self.surface_id, px),
         );
+        debug_assert_ne!(out.next_deadline, Some(event.time), "{KEY_WAITS}");
         self.overlay.keep_frame(self.surface_id, out.frames);
         self.last_layout_overflow = self
             .runtime
