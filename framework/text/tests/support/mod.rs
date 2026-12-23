@@ -7,7 +7,7 @@
 pub mod golden;
 
 use kosmo_render::{Color, DisplayList, FontId, ListBuilder};
-use kosmo_text::{FontSet, MONO, Paragraph, SANS, TextStyle};
+use kosmo_text::{FontGlyph, FontSet, MONO, Paragraph, SANS, TextStyle};
 use kosmo_types::{Fx, Point};
 
 /// The result of a helper; the error says what went wrong.
@@ -170,6 +170,32 @@ const fn broken(name: &'static str, text: &'static str, font: FontId, width: Opt
         font,
         width,
     }
+}
+
+/// The 40 characters of formulas whose glyphs the tests draw: digits,
+/// operators and delimiters, the first ten letters in math italic, and
+/// signs of operators, relations, the root and the ellipsis.
+pub const MATH_CHARACTERS: &str = "0123456789+=<>(){|,.\
+    \u{1d44e}\u{1d44f}\u{1d450}\u{1d451}\u{1d452}\u{1d453}\u{1d454}\u{210e}\u{1d456}\u{1d457}\
+    \u{2212}\u{d7}\u{22c5}\u{b1}\u{2248}\u{2260}\u{2264}\u{2265}\u{221a}\u{22ef}";
+
+/// The glyphs of [`MATH_CHARACTERS`].
+pub fn math_glyphs(set: &mut FontSet) -> Vec<FontGlyph> {
+    let math = set.math();
+    MATH_CHARACTERS.chars().map(|c| math.glyph(c, 0)).collect()
+}
+
+/// The 30 sizes of formulas: the ten sizes of the body text over all text
+/// sizes and scales, each with those of its scripts, 72% and 58% of it but
+/// at least 8 pixels.
+pub fn math_sizes() -> Vec<Fx> {
+    [12, 15, 16, 18, 20, 24, 30, 32, 36, 48]
+        .into_iter()
+        .flat_map(|pixels| {
+            let script = |percent: i32| ((2 * percent * pixels * 64 + 100) / 200).max(512);
+            [pixels * 64, script(72), script(58)].map(Fx::from_units)
+        })
+        .collect()
 }
 
 /// `pixels` whole pixels as an [`Fx`].

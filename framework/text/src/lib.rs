@@ -43,8 +43,8 @@
 //! ```
 //!
 //! [`SANS_BYTES`], [`MONO_BYTES`] and [`MATH_BYTES`] hold the bytes of the
-//! three files, embedded when the crate is compiled, for programs and test drivers
-//! outside this workspace that build the resource table of a backend.
+//! three files, embedded when the crate is compiled, for programs and test
+//! drivers outside this workspace that build the resource table of a backend.
 //!
 //! [`FontSet::layout`] lays out a paragraph with parley, in the
 //! [`TextStyle`] of an interface font at a size in 1/64 pixel: shaped by
@@ -108,6 +108,12 @@
 //! assert!(target.bytes().chunks(4).any(|pixel| pixel == [0, 0, 0, 255]));
 //! ```
 //!
+//! [`FontSet::math`] gives the [`MathFont`] of the set for formulas, which
+//! are not laid out as paragraphs: the glyph of a character with the
+//! fallback to Fira Sans, and the constants, the italic corrections, the
+//! variants for greater heights and the other values of the `MATH` table
+//! that typesetting uses, all read when the font set is built.
+//!
 //! The crate also exposes replaceable text seams: [`TextBuffer`] (with default
 //! [`StringBuffer`]), [`GraphemeSegmenter`] (with default
 //! [`IcuGraphemeSegmenter`] backed by `icu_segmenter` compiled UAX 29 data),
@@ -134,6 +140,7 @@ extern crate alloc;
 mod cache;
 mod fonts;
 mod layout;
+mod math;
 mod seams;
 
 pub use cache::{GlyphCache, GlyphError, MAX_GLYPH_BYTES, MAX_GLYPH_ENTRIES, Prepared};
@@ -142,6 +149,7 @@ pub use fonts::{
     SANS_BYTES, SANS_FILE,
 };
 pub use layout::{Line, MAX_SIZE, MAX_WIDTH, MIN_SIZE, Paragraph, TextError, TextStyle};
+pub use math::{Corner, FontGlyph, GlyphPart, GlyphVariant, MathConstants, MathFont};
 pub use seams::{
     GraphemeSegmenter, IcuGraphemeSegmenter, StringBuffer, TextBuffer, TextBufferError, TextShaper,
 };

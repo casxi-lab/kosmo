@@ -1,16 +1,23 @@
-//! The same text gives the same glyphs and lines: laid out twice by one
-//! font set, by two font sets and in two processes. The hash containers
-//! inside parley and its dependencies take seeds that change from process
-//! to process, so the second process is a run of this test binary of its
-//! own, which writes what it laid out to its standard output.
+//! The same text gives the same glyphs and lines, and the glyphs of
+//! formulas the same masks: laid out twice by one font set, by two font
+//! sets and in two processes. The hash containers inside parley and its
+//! dependencies take seeds that change from process to process, so the
+//! second process is a run of this test binary of its own, which writes
+//! what it laid out to its standard output.
 
 pub mod support;
 
 use std::fmt::Write;
 use std::process::Command;
 
-use kosmo_text::FontSet;
-use support::{BREAKS, Checked, STRINGS, failed, font_set, lay_out, runs};
+use kosmo_render::{
+    Command as Drawing, Glyph, GlyphCoverage, GlyphKey, ListBuilder, Step, VelloRasterizer,
+};
+use kosmo_text::{FontSet, MATH};
+use kosmo_types::Point;
+use support::{
+    BLACK, BREAKS, Checked, STRINGS, failed, font_set, lay_out, math_glyphs, math_sizes, runs,
+};
 
 /// The line that starts what [`this_process_writes_its_layout`] writes.
 const BEGIN: &str = "--- the layout of this process ---\n";
@@ -18,9 +25,51 @@ const BEGIN: &str = "--- the layout of this process ---\n";
 /// The line that ends it.
 const END: &str = "--- end of the layout ---\n";
 
+/// The masks of the glyphs of formulas at each of their sizes, as `set`
+/// fills them, as text: for each mask its place, its sides and its bytes.
+fn masks(set: &mut FontSet) -> Checked<String> {
+    let glyphs = math_glyphs(set);
+    let mut builder = ListBuilder::new();
+    for size in math_sizes() {
+        let placed = glyphs.iter().map(|glyph| Glyph {
+            id: glyph.id,
+            origin: Point::default(),
+        });
+        let run = Drawing::Glyphs {
+            font: MATH,
+            size,
+            color: BLACK,
+            glyphs: placed.collect(),
+        };
+        builder.push(run).map_err(failed)?;
+    }
+    let list = builder.finish().map_err(failed)?;
+    set.prepare(&list, &mut VelloRasterizer::new())
+        .map_err(failed)?;
+    let mut text = String::new();
+    for size in math_sizes() {
+        for glyph in &glyphs {
+            let key = GlyphKey {
+                font: MATH,
+                size,
+                glyph: glyph.id,
+                step: Step::Whole,
+            };
+            let mask = set.glyphs().coverage(key).ok_or("no mask")?;
+            let place = (mask.left(), mask.top(), mask.width(), mask.height());
+            write!(text, "{} {} {place:?} ", glyph.id.get(), size.units()).map_err(failed)?;
+            for value in mask.coverage() {
+                write!(text, "{value:02x}").map_err(failed)?;
+            }
+            text.push('\n');
+        }
+    }
+    Ok(text)
+}
+
 /// The runs of every string and the lines of every case of line breaking,
 /// laid out by `set`, as text: the display lists of the runs, and for each
-/// line its bytes, its baseline and its glyphs.
+/// line its bytes, its baseline and its glyphs; then the [`masks`].
 fn layout(set: &mut FontSet) -> Checked<String> {
     let mut text = String::new();
     for shaped in &STRINGS {
@@ -59,7 +108,11 @@ fn layout(set: &mut FontSet) -> Checked<String> {
             text.push('\n');
         }
     }
-    Ok(text)
+    let masks = masks(set)?;
+    if masks.lines().count() != 40 * 30 {
+        return Err("not 40 glyphs at 30 sizes".into());
+    }
+    Ok(text + &masks)
 }
 
 #[test]

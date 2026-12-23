@@ -1,4 +1,4 @@
-//! The bundled fonts cover the interface strings: each character of every
+//! The interface fonts cover the interface strings: each character of every
 //! string of `tests/data/interface-strings.txt` is in the character map of
 //! the font of its group, as skrifa reads it from the file of the asset
 //! directory. The comments at the start of the file describe its format.
@@ -54,7 +54,7 @@ impl fmt::Display for Missing {
 }
 
 /// The file of the asset manifest named `file` and its bytes, for the two
-/// bundled fonts.
+/// interface fonts.
 fn font(file: &str) -> Option<(&'static str, &'static [u8])> {
     [(SANS_FILE, SANS_BYTES), (MONO_FILE, MONO_BYTES)]
         .into_iter()

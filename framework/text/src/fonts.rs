@@ -12,6 +12,7 @@ use skrifa::raw::TableProvider;
 use skrifa::{FontRef, MetadataProvider};
 
 use crate::cache::{GlyphCache, GlyphError, MAX_GLYPH_BYTES, MAX_GLYPH_ENTRIES, Prepared};
+use crate::math::MathData;
 
 /// Fira Sans, the proportional interface font.
 pub const SANS: FontId = FontId::new(0);
@@ -72,6 +73,10 @@ pub enum FontSetError {
     /// are not registered as one font by fontique, which skips a font without
     /// a `name` table.
     UnsupportedOutlines(FontId),
+    /// The font cannot be the math font: it has no `MATH` table, one that
+    /// is not of version 1.0, has an offset out of the table or a list that
+    /// ends before its count, or no `sxHeight` in its `OS/2` table.
+    NoMathTable(FontId),
     /// Two of the fonts belong to the same family.
     SameFamily,
 }
@@ -82,6 +87,11 @@ impl fmt::Display for FontSetError {
             FontSetError::UnsupportedOutlines(font) => write!(
                 f,
                 "the bytes of font {} are not one font with TrueType or CFF outlines",
+                font.get()
+            ),
+            FontSetError::NoMathTable(font) => write!(
+                f,
+                "font {} has no MATH table that can be read or no x-height",
                 font.get()
             ),
             FontSetError::SameFamily => f.write_str("two fonts belong to the same family"),
@@ -98,7 +108,8 @@ impl core::error::Error for FontSetError {}
 ///
 /// The set holds a copy of the bytes and reads no files. Its collection of
 /// fonts has system fonts off, no generic families and no fallback, so text
-/// that it lays out uses only the two interface fonts. [`FontSet::layout`]
+/// that it lays out uses only the two interface fonts. [`FontSet::math`]
+/// gives the glyphs of formulas, with their fallback, [`FontSet::layout`]
 /// lays a paragraph out, [`FontSet::prepare`] fills the coverage masks that a
 /// display list needs, and [`FontSet::glyphs`] hands them to the rasterizer.
 pub struct FontSet {
@@ -107,6 +118,7 @@ pub struct FontSet {
     /// The family names of [`SANS`] and [`MONO`], in this order.
     pub(crate) names: [String; 2],
     pub(crate) glyphs: GlyphCache,
+    pub(crate) math_data: MathData,
     /// The families of [`SANS`], [`MONO`] and [`MATH`], in this order.
     families: [FamilyId; 3],
 }
@@ -122,7 +134,7 @@ impl FontSet {
 
     /// The font set of the three fonts `fonts`, registered in this order,
     /// which changes nothing of the set.
-    fn registered(fonts: [(FontId, &[u8]); 3]) -> Result<FontSet, FontSetError> {
+    pub(crate) fn registered(fonts: [(FontId, &[u8]); 3]) -> Result<FontSet, FontSetError> {
         let mut collection = Collection::new(CollectionOptions {
             shared: false,
             system_fonts: false,
@@ -139,6 +151,11 @@ impl FontSet {
         if sans.family == mono.family || math.family == sans.family || math.family == mono.family {
             return Err(FontSetError::SameFamily);
         }
+        let math_data = FontRef::new(math.bytes.data())
+            .ok()
+            .zip(FontRef::new(sans.bytes.data()).ok())
+            .and_then(|(math, sans)| MathData::read(&math, &sans))
+            .ok_or(FontSetError::NoMathTable(MATH))?;
         Ok(FontSet {
             context: FontContext {
                 collection,
@@ -151,6 +168,7 @@ impl FontSet {
                 MAX_GLYPH_ENTRIES,
                 MAX_GLYPH_BYTES,
             ),
+            math_data,
             families,
         })
     }
