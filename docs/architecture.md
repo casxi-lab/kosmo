@@ -3876,14 +3876,12 @@ only from calls, and a client always learns them synchronously.
    reserved bits and scalar values are checked (`OutOfRange`). Decoding an
    accepted frame and encoding it again therefore gives the same bytes, and
    encoding a message and decoding it gives the same values.
-5. **A private copy, no allocation.** The transport copies a frame, at most
-   `MAX_FRAME` bytes on `Session` v1 (`MAX_FRAME_V2 = 8_192` bytes on `Session`
-   v2+), into private memory before the decoder reads it. Decoding
-   never allocates on the heap: a segment decodes into a view that borrows the
-   copy, a byte slice, a `&str` once checked or a read-only view of checked
-   elements, or is held inline up to its bound. The definition, not the frame,
-   gives the number of segments, so the work is proportional to the frame's
-   length.
+5. **A private copy, no allocation.** The transport copies a frame into
+   private memory before the decoder reads it. Decoding never allocates on the
+   heap: a segment decodes into a view that borrows the copy, a byte slice, a
+   `&str` once checked or a read-only view of checked elements, or is held
+   inline up to its bound. The definition, not the frame, gives the number of
+   segments, so the work is proportional to the frame's length.
 6. **Capabilities outside frames.** Memory objects never enter frames; the
    transport attaches them to calls.
 7. **Constants.** `kosmo-proto` has `MAX_FRAME = 512`, `MAX_DAMAGE = 16`,
@@ -3987,21 +3985,23 @@ higher than `Welcome` lists, because the server checks it.
    frames. Ordinary events (`Enter`, `Leave`, `Key`, `Configure`, `Ping`) are
    put only while fewer than `C_E` are queued; events that must arrive
    (`Released`, `Overflow`, `Violation`, plus `Session.Lost` and
-   `Clipboard.SnapshotData` on `Session` v2+) may use all `C_E + R`. Baseline
-   `R` is `B_max + 2` (`B_max` is the session's quota of buffers, each with at
-   most one untaken `Released`, and 2 counts one `Overflow` and one
-   `Violation`), extended for `Session` v2 (`Session.Lost`,
-   `Clipboard.SnapshotData`). On privileged shell sessions, the 9
-   shell-extension events use a separate bounded 64-entry reserved
-   shell-extension queue (`MAX_RESERVED_SHELL_EVENTS = 64`), isolated from
-   ordinary `C_E = 64` overflow: when all 64 slots are full, newly arriving
-   non-`Configure` notifications are dropped directly while an incoming
-   `ShellSurface.Configure` evicts the oldest non-`Configure` entry (or is
-   dropped if all 64 slots hold `Configure`), recording overflow until
-   `ShellManager` rebinds. This needs the server to see the event queue's read
-   position,
-   and a request that the client sends after taking an event must show that
-   taking when the server reads the request.
+   `Clipboard.SnapshotData` on `Session` v2+) may use all `C_E + R`. `R` is
+   `B_max + 2` in every session (`B_max` is the session's quota of buffers,
+   each with at most one untaken `Released`, and 2 counts one `Overflow` and
+   one `Violation`): neither the two events of `Session` v2 nor those of the
+   shell extension add a slot. The host transport and the in-process channel
+   hold 98 frames in every session, as for the default quota of 32 buffers. A
+   frame that finds the queue full stays in the server's own memory until the
+   server puts it again or drops it. On privileged shell sessions, the 9
+   shell-extension events go through the same queue, isolated from ordinary
+   `C_E = 64` overflow, and the server keeps at most 64 of them that wait for
+   a free slot (`MAX_RESERVED_SHELL_EVENTS = 64`): when it holds 64, newly
+   arriving non-`Configure` notifications are dropped directly while an
+   incoming `ShellSurface.Configure` evicts the oldest non-`Configure` entry
+   (or is dropped if all 64 entries hold `Configure`), recording overflow
+   until `ShellManager` rebinds. This needs the server to see the event
+   queue's read position, and a request that the client sends after taking an
+   event must show that taking when the server reads the request.
 7. **Full request queue.** The request queue holds `C_R` frames. When it is
    full, the client's put returns `QueueFull` and sends nothing; the session
    stays, and the client tries again later. The framework's `Presenter` may then
@@ -4015,11 +4015,10 @@ higher than `Welcome` lists, because the server checks it.
 10. **Fairness.** How many request frames of a session the server processes in a
     round, and the rotation between sessions, belong to the [execution
     model](#execution-model); processing never blocks across sessions.
-11. **Constants.** `C_E` and `C_R` are 64 frames in the first release, each
-    frame at most `MAX_FRAME` bytes on `Session` v1 (`MAX_FRAME_V2 = 8_192`
-    bytes on `Session` v2+). The in-process channel, the [host
-    transport](#host-transport) and krepi's endpoints and shared queues follow
-    the same rules.
+11. **Constants.** `C_E` and `C_R` are 64 frames in the first release. A
+    transport takes a frame of at most `MAX_FRAME_V2 = 8_192` bytes in every
+    session. The in-process channel, the [host transport](#host-transport) and
+    krepi's endpoints and shared queues follow the same rules.
 
 When an ordinary event finds no ordinary slot:
 
@@ -4046,7 +4045,7 @@ closes a session, so a client that stops reading for a while keeps its session;
 disconnecting a client that stops reading is left to a later release. Release
 0.2 explicitly retains this overflow rule unchanged (dropping ordinary events
 when `C_E = 64` is full, writing a single `Keyboard.Overflow` into the reserved
-part `R` (baseline `B_max + 2`), keeping the session alive, adding zero new wire error
+part `R` (`B_max + 2`), keeping the session alive, adding zero new wire error
 codes and making zero protocol changes), alongside per-client bounded queues
 and round-robin server scheduling (`REQ_PER_ROUND = 8`) in the execution loop.
 
@@ -4076,18 +4075,18 @@ session gets.
    and queued requests the same way, so a placement request that may be refused
    is a call. A request that would break the core's placement constraints gets
    `PermissionDenied`, and the session stays.
-6. **Its events.** They go through the shell session's own event queue; in 0.2
-   the 9 shell-extension events use the separate bounded 64-entry reserved
-   shell-extension queue (`MAX_RESERVED_SHELL_EVENTS = 64`, isolated from
-   ordinary `C_E = 64` overflow as [transport rules](#transport-rules)
-   describe). `kosmo-client` sorts the events of
-   a session by the interface of the object in the frame header: those of core
-   interfaces go to the [display server backend](#display-server-backend), which
-   returns them from the platform interface's `wait`; those of extension
-   interfaces go to a receiver that the shell registers when it sets up the
-   session, never through the platform interface. The transport does not tell
-   them apart. The receiver's interface, and how the shell takes the extension's
-   events in the same round, are defined with the shell.
+6. **Its events.** They go through the shell session's own event queue and add
+   no slots to it; the server keeps at most 64 of them that wait for a free
+   slot (`MAX_RESERVED_SHELL_EVENTS = 64`), isolated from ordinary `C_E = 64`
+   overflow, as the [transport rules](#transport-rules) describe.
+   `kosmo-client` sorts the events of a session by the interface of the object
+   in the frame header: those of core interfaces go to the
+   [display server backend](#display-server-backend), which returns them from
+   the platform interface's `wait`; those of extension interfaces go to a
+   receiver that the shell registers when it sets up the session, never through
+   the platform interface. The transport does not tell them apart. The
+   receiver's interface, and how the shell takes the extension's events in the
+   same round, are defined with the shell.
 7. **Its crates.** Its wire definition, with interface numbers, message types
    and codec, is a module of `kosmo-proto`, under the same provisional mark and
    fuzz tests as the core. Its role checks and dispatch are in `kosmo-server`,
@@ -5055,14 +5054,15 @@ carries.
    tested against stand-ins, and a real client and a real server connect only
    through the [host transport](#host-transport), in two processes.
 2. **Frames and capabilities.** Both ends carry byte frames without decoding
-   them. A transport keeps message boundaries: one message is one frame, whose
-   length bound is a constructor argument (`MAX_FRAME = 512` for `Session` v1,
-   raised to `MAX_FRAME_V2 = 8_192` for `Session` v2+); a
-   received frame is copied into the caller's private buffer before it is handed
-   over. Memory objects never enter frames; they are attached to calls, as the
-   associated type `Memory` of both ends. The signatures thus do not depend on
-   the types of `kosmo-proto`, and changes of the protocol's object model do not
-   change the port.
+   them. A transport keeps message boundaries: one message is one frame of at
+   most `MAX_FRAME_V2 = 8_192` bytes. This bound is a constant, the same for
+   every session, since a transport is not told the version of the session; the
+   decoder applies the bound of that version, which is `MAX_FRAME = 512` bytes
+   on `Session` v1. A received frame is copied into the caller's private buffer
+   before it is handed over. Memory objects never enter frames; they are
+   attached to calls, as the associated type `Memory` of both ends. The
+   signatures thus do not depend on the types of `kosmo-proto`, and changes of
+   the protocol's object model do not change the port.
 3. **Client end.** A value is the connection of one session; connecting is
    construction, not a method of the trait. Release 0.2 keeps
    `ClientTransport` and its 6 methods unchanged (alongside `DisplayDevice`,
@@ -5108,9 +5108,10 @@ carries.
    request queue before a call can be taken when the server takes that call.
    When the client takes an event and then sends a request or a call,
    `events_taken` has counted that event when the server reads it. Each session
-   has one reply slot, `C_R` request slots and `C_E + R` event slots, with
-   capacities given as constructor arguments. The in-process implementations,
-   the host transport and a later transport on krepi all guarantee the same.
+   has one reply slot, `C_R` request slots and `C_E + R` event slots, whose
+   numbers the in-process implementations take as constructor arguments and the
+   host transport has as constants. The in-process implementations, the host
+   transport and a later transport on krepi all guarantee the same.
 6. **In-process implementations.** The client end's is in `kosmo-client`:
    deterministic, with injectable time and in safe Rust only. Its peer is a
    stand-in that the test gives; `call` gets its reply on the same thread
@@ -5619,7 +5620,7 @@ is how the host carries it out.
 | Item | Linux | macOS |
 | --- | --- | --- |
 | Connection | `AF_UNIX`, `SOCK_STREAM` | The same; `SOCK_SEQPACKET` is not available |
-| Frame boundaries | Each transport message is a header of fixed size, with kind, length and counts, followed by one protocol frame; messages are split by length, at most `MAX_FRAME` on `Session` v1 (`MAX_FRAME_V2 = 8_192` on `Session` v2+) | The same |
+| Frame boundaries | Each transport message is a header of fixed size, with kind, length and counts, followed by one protocol frame; messages are split by length, at most `MAX_FRAME_V2 = 8_192` bytes, whatever the version of the session | The same |
 | Creating a memory object, `create_memory(len)` | `memfd_create` with `MFD_CLOEXEC` and `MFD_ALLOW_SEALING`, `ftruncate(len)`, then the seals `F_SEAL_SHRINK`, `F_SEAL_GROW` and `F_SEAL_SEAL` | `shm_open` with `O_CREAT`, `O_EXCL` and `O_RDWR`, mode `0600`, under a short unique name that `shm_unlink` removes at once, then `ftruncate(len)` once |
 | Writing pixels, `memory_mut` | `mmap` once with `PROT_READ`, `PROT_WRITE` and `MAP_SHARED` | The same |
 | Passing it with `CreateBuffer` | The descriptor travels as `SCM_RIGHTS` with that call's message, exactly one per call | The same |

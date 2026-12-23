@@ -7,6 +7,9 @@
 //! headings. External targets (`://`, `mailto:`, `tel:`) and links inside
 //! code are not checked.
 
+#[cfg(test)]
+mod counts;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 

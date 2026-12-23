@@ -60,10 +60,12 @@ order and stops at the first one that fails:
    build each package that `FEATURE_PASSES` lists once more with its
    features on: `kosmo-server` with `test-capture`, and
    `kosmo-backend-headless` and `kosmo-backend-display` with `test-hooks`.
-   The workspace's command builds them without those features (so ordinary
-   and release builds of `kosmo-server` compile zero capture roles or
-   entrypoints, and `#![cfg(feature = ...)]` tests compile empty), and this
-   pass builds and runs those tests without call probes (linting all targets in
+   The workspace's command builds `kosmo-server` without its feature (so
+   ordinary and release builds of it compile zero capture roles or
+   entrypoints, and its `#![cfg(feature = "test-capture")]` tests compile
+   empty), but both backends with theirs, which the dev-dependencies of
+   `kosmo-sdk` turn on in the whole workspace. This pass builds each package
+   by itself and runs those tests without call probes (linting all targets in
    `clippy`, while narrowing the `test` step targets listed in
    `FEATURE_TEST_TARGETS` so `kosmo-server` under `test-capture` runs its
    capture-harness and golden tests without the library unit tests (none is
@@ -666,10 +668,10 @@ the two bundled fonts, and the layout tree and the drawing of a scene that
 uses every design token, which a round lays out and draws on a surface of
 240 by 160 pixels and vello_cpu draws from the coverage masks of the glyph
 cache over the background colour of the tokens. Those of `kosmo-controls`
-hold the layout tree, named `layout-<kind>`, and the drawing, named
-`<kind>`, of a scene of each of its controls, `<kind>` being the control's
-kind, which a round lays out and draws in the same way on a surface of 120
-by 80 pixels, or of 100 by 50 for the scroll view. Those of
+hold the layout tree, named `layout-<scene>`, and the drawing, named
+`<scene>`, of each of its scenes, which a round lays out and draws in the
+same way on a surface of the size that [the page on
+controls](docs/features/framework/controls.md#goldens) lists. Those of
 `kosmo-math-controls` hold the drawings, named `formula-<case>`, of scenes
 of the formula editing control over a line with each kind of hole or with
 the cursor between two items, which a round lays out and draws in the same
@@ -985,7 +987,7 @@ An allowlist has one `[[package]]` table for each package, for example:
 ```toml
 [[package]]
 name = "serde"
-version = "1.0.229"
+version = "1.0.230"
 source = "crates.io"
 license = "MIT OR Apache-2.0"
 build-script = true

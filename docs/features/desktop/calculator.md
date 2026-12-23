@@ -134,14 +134,16 @@ integration tests in `desktop/calc/tests/`:
 The features `call-probes` and `test-hooks`, off by default, turn on the
 call probes and test hooks of the framework through the facade, which
 re-exports the test support `kosmo-testkit` with its script runner and
-query only with `call-probes`. Without the two features those integration
-test files compile empty, and
+query only with `call-probes`. Without the two features the integration
+test files that need them compile empty, and
 `cargo test --locked --manifest-path desktop/Cargo.toml -p kosmo-calc` runs
-only the unit tests and examples. The second runs the tests of the program
-`kosmo`, including `tests/calculator.rs` for `kosmo calc` and
-`tests/display_disconnect.rs` for clean exit on server termination and
-unreachable sockets. `cargo xtask check` runs all of them: the tests of
-`desktop/` without features, and then its probe pass,
+only the unit tests, the examples and the three files that need neither,
+`focus_nav.rs`, `palette.rs` and `reconnect_kill.rs`. The second command of
+the two above runs the tests of the program `kosmo`, including
+`tests/calculator.rs` for `kosmo calc` and `tests/display_disconnect.rs` for
+clean exit on server termination and unreachable sockets.
+`cargo xtask check` runs all of them: the tests of `desktop/` without
+features, and then its probe pass,
 
 ```sh
 cargo test --locked --workspace --features kosmo-calc/call-probes,kosmo-calc/test-hooks,kosmo-shell/call-probes,kosmo/call-probes,kosmo/test-hooks --manifest-path desktop/Cargo.toml

@@ -22,12 +22,14 @@ pub const WORKSPACES: [&str; 4] = ["xtask", "display", "framework", "desktop"];
 /// the features separated by commas: `kosmo-server` with its test-only
 /// `test-capture` harness and the headless and display server backends with
 /// their `test-hooks`, which only tests turn on. The workspace's command
-/// builds each package without them, which compiles release/ordinary paths
-/// without test-only hooks or capture entrypoints and compiles
-/// `#![cfg(feature = ...)]` tests empty; each pass, run after the workspace
-/// commands, builds the package with its features (`clippy --all-targets`)
-/// and runs the feature-targeted test suite (narrowed via
-/// [`FEATURE_TEST_TARGETS`] where configured), without call probes.
+/// builds `kosmo-server` without its feature, which compiles its ordinary
+/// paths without capture entrypoints and its
+/// `#![cfg(feature = "test-capture")]` tests empty, but both backends with
+/// theirs, which the dev-dependencies of `kosmo-sdk` turn on; each pass, run
+/// after the workspace commands, builds the package by itself with its
+/// features (`clippy --all-targets`) and runs the feature-targeted test
+/// suite (narrowed via [`FEATURE_TEST_TARGETS`] where configured), without
+/// call probes.
 pub const FEATURE_PASSES: [(&str, &str, &str); 3] = [
     ("display", "kosmo-server", "test-capture"),
     ("framework", "kosmo-backend-headless", "test-hooks"),
