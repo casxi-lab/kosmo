@@ -859,17 +859,18 @@ fn a_curve_that_leaves_the_box_of_its_points_is_redrawn_whole() -> Checked {
     Ok(())
 }
 
-/// A rasterizer may round a translucent edge differently under a clip that
-/// covers the canvas than without one, so the two are a change.
+/// The rasterizer rounds a translucent color differently in the last rows of
+/// tiles under a clip that covers the canvas than without a clip, so the two
+/// are a change.
 #[test]
 fn a_clip_that_covers_the_canvas_is_a_change() -> Checked {
     let mut canvas = Canvas::new()?;
     let at = |x, y| Point::new(scenes::fx(x, 21), scenes::fx(y, 43));
     let mut path = Path::new(at(100, 8));
     path.cubic_to(at(190, 2), at(150, 60), at(240, 30))
-        .line_to(at(120, 40))
+        .line_to(at(120, 60))
         .close();
-    let color = TRANSLUCENT[3];
+    let color = TRANSLUCENT[0];
     let path = Command::FillPath { path, color };
     let clip = Command::PushClip {
         rect: scenes::rect(0, 0, WIDTH, HEIGHT),
@@ -879,6 +880,7 @@ fn a_clip_that_covers_the_canvas_is_a_change() -> Checked {
         grounded(std::slice::from_ref(&path))?,
         grounded(&[clip, path, Command::PopClip])?,
     );
+    assert_ne!(canvas.whole(&open)?, canvas.whole(&clipped)?);
     for (old, new) in [(&open, &clipped), (&clipped, &open)] {
         let region = canvas.region(old, new);
         assert!(!region.is_empty());
@@ -886,5 +888,102 @@ fn a_clip_that_covers_the_canvas_is_a_change() -> Checked {
         let redrawn = canvas.over(&before, new, &region)?;
         assert_eq!(Canvas::difference(&redrawn, &whole), None);
     }
+    Ok(())
+}
+
+/// A clip inside an equal one leaves the same rectangle, so the two lists
+/// are no change, and the edges inside a pixel must not count twice.
+#[test]
+fn a_clip_inside_an_equal_clip_is_no_change() -> Checked {
+    let mut canvas = Canvas::new()?;
+    let at = |x, y| Point::new(scenes::fx(x, 32), scenes::fx(y, 32));
+    let size = Size::new(scenes::fx(60, 0), scenes::fx(30, 0)).ok_or_else(|| failed("a size"))?;
+    let clip = Command::PushClip {
+        rect: Rect::new(at(10, 6), size),
+        offset: Point::default(),
+    };
+    let mut path = Path::new(at(4, 2));
+    path.cubic_to(at(40, 2), at(30, 40), at(90, 30))
+        .line_to(at(4, 45))
+        .close();
+    let drawn = [
+        Command::FillPath {
+            path,
+            color: TRANSLUCENT[0],
+        },
+        Command::FillRect {
+            rect: scenes::rect(0, 20, WIDTH, 10),
+            color: TRANSLUCENT[1],
+        },
+    ];
+    let within = |depth| {
+        let mut commands = vec![clip.clone(); depth];
+        commands.extend(drawn.iter().cloned());
+        commands.extend(vec![Command::PopClip; depth]);
+        grounded(&commands)
+    };
+    let (once, twice) = (within(1)?, within(2)?);
+    assert!(canvas.region(&once, &twice).is_empty());
+    let frame = canvas.whole(&once)?;
+    assert_eq!(Canvas::difference(&canvas.whole(&twice)?, &frame), None);
+    // The left edge of the clip covers half of the pixels of column 10, in
+    // the row of the path alone and in the row of both.
+    for y in [15, 25] {
+        let pixel = |x: usize| {
+            let start = (y * WIDTH as usize + x) * 4;
+            &frame[start..start + 4]
+        };
+        assert_ne!(pixel(10), pixel(9), "row {y}");
+        assert_ne!(pixel(10), pixel(12), "row {y}");
+    }
+    Ok(())
+}
+
+/// Scratch: which point-symmetric curves are drawn at all.
+#[test]
+fn scratch_curves_that_vanish() -> Checked {
+    let mut canvas = Canvas::new()?;
+    let ground = canvas.whole(&grounded(&[])?)?;
+    // Width, first control distance and height, in 1/64 pixel.
+    let mut lost = 0;
+    let mut report = |canvas: &mut Canvas, name: &str, points: [(i32, i32); 4]| -> Checked<bool> {
+        let at = |(x, y): (i32, i32)| Point::new(Fx::from_units(x), Fx::from_units(y));
+        let mut path = Path::new(at(points[0]));
+        path.cubic_to(at(points[1]), at(points[2]), at(points[3]))
+            .line_to(at((points[0].0, points[3].1)))
+            .close();
+        let color = OPAQUE[1];
+        let frame = canvas.whole(&grounded(&[Command::FillPath { path, color }])?)?;
+        let drawn = frame != ground;
+        println!("{name}: {points:?} drawn: {drawn}");
+        Ok(drawn)
+    };
+    let px = |x: i32, y: i32| (x * 64, y * 64);
+    for (name, points) in [
+        ("the example", [px(0, 0), px(8, 0), px(8, 145), px(16, 145)]),
+        (
+            "one pixel lower",
+            [px(0, 0), px(8, 0), px(8, 146), px(16, 146)],
+        ),
+        (
+            "one unit lower",
+            [
+                px(0, 0),
+                px(8, 0),
+                (8 * 64, 145 * 64 + 1),
+                (16 * 64, 145 * 64 + 1),
+            ],
+        ),
+        ("0.75, 3", [(0, 0), (48, 0), (16, 192), (64, 192)]),
+        ("twice", [(0, 0), (96, 0), (32, 384), (128, 384)]),
+        ("4 times", [(0, 0), (192, 0), (64, 768), (256, 768)]),
+        ("8 times", [(0, 0), (384, 0), (128, 1536), (512, 1536)]),
+        ("16 times", [(0, 0), (768, 0), (256, 3072), (1024, 3072)]),
+    ] {
+        if !report(&mut canvas, name, points)? {
+            lost += 1;
+        }
+    }
+    println!("lost {lost}");
     Ok(())
 }
