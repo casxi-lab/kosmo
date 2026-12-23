@@ -218,9 +218,10 @@ HID usages 7:28 and 7:29, Enter and Escape on a PC keyboard, and `Ctrl+D`,
 - An edit goes to the Scratchpad's `*_at(..., time)` method with the round's
   injected clock reading (`Out::time()`), and an edit that the line rejects
   changes nothing. Consecutive mergeable edits merge within 500 ms; losing
-  window focus (`FocusOut`) or moving the cursor closes the active undo group.
-  Inserting, deleting, undoing and redoing each increase the source version of
-  the line by 1 whenever content changes; moving the cursor does not.
+  window focus (`FocusOut`) or moving the cursor closes the active undo group,
+  but the key of a [disabled command](#disabled-commands) does not. Inserting,
+  deleting, undoing and redoing each increase the source version of the line by
+  1 whenever content changes; moving the cursor does not.
 - Execute prepares the line with the operation, the default limits of
   kalyx 0.1.0 and no time limit, and submits it through the calculator's
   execution port, `Jobs`, which submits, cancels and polls jobs on the job
@@ -726,12 +727,12 @@ subprocess startup and shutdown timeouts.
     `framework/ui/tests/key_map.rs`,
     `desktop/kosmo/tests/clipboard_vm.rs`, and
     `desktop/kosmo/tests/clipboard_call_relations.rs`.
-23. In six states of the line and its jobs, a command runs by its key, from
-    the menus and from the command palette exactly when they show it enabled,
-    and a running job disables none; each reason of a disabled command shows
-    in both lists, where choosing the command is refused; and in the
-    pseudo-locale every name of a command, title of a menu and reason comes
-    from the message catalog. Tests: `tests/palette.rs`:
+23. In seven states of the line and its jobs, a command runs by its key, from
+    the context menu and from the command palette exactly when they show it
+    enabled, and a running job disables none and changes no list; each reason
+    of a disabled command shows in both lists, where choosing the command is
+    refused; and in the pseudo-locale every name of a command, title of a menu
+    and reason comes from the message catalog. Tests: `tests/palette.rs`:
     `a_command_runs_by_key_and_from_each_list_exactly_when_the_lists_show_it_enabled`,
     `a_disabled_command_says_why_in_both_lists_and_does_nothing_there_or_by_key`,
     `every_name_title_and_reason_comes_from_the_message_catalog`;
@@ -745,6 +746,7 @@ subprocess startup and shutdown timeouts.
     `run::tests::a_selected_row_is_whole_in_the_popup_at_each_font_tier_and_in_both_languages`,
     `run::tests::a_text_that_wraps_above_the_selection_scrolls_the_list_once_more_and_only_then`,
     `run::tests::a_list_shows_its_selection_when_the_font_tier_changes_while_it_is_open`,
+    `run::tests::a_row_higher_than_the_popup_shows_its_beginning`,
     `run::tests::the_menu_popup_is_as_high_as_its_rows_with_their_reasons`,
     `app::tests::the_menu_scrolls_by_the_rows_and_the_reasons_down_to_the_selected_row`,
     `app::tests::the_palette_scrolls_by_the_options_and_the_reasons_down_to_the_selected_option`.

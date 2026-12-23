@@ -2516,6 +2516,23 @@ mod tests {
     }
 
     #[test]
+    fn a_row_higher_than_the_popup_shows_its_beginning() {
+        // At the largest tier a row with a reason is 76 pixels high, and more
+        // where the reason wraps, as that of the third row does in German. On a
+        // new calculator the first five rows have one.
+        let size = Some((320, 70));
+        let mut opened = Opened::new(List::Menu, FontTier::Double, Locale::De, size);
+        for index in 0..5 {
+            assert_eq!(opened.selected(), Some(index));
+            let (top, bottom) = opened.edges(None).expect("the row");
+            assert_eq!(top, 0, "row {index}");
+            assert!(bottom > 70 * 64, "row {index} ends at {bottom}");
+            opened.press(0x51, NamedKey::DOWN, 1);
+            opened.settle();
+        }
+    }
+
+    #[test]
     fn a_list_shows_its_selection_when_the_font_tier_changes_while_it_is_open() {
         // At the standard tier each text takes one line, so the estimate holds;
         // at the largest one a text above the selection wraps.

@@ -295,10 +295,11 @@ server's `Layer::Trusted` strip) and gated on `ShellManager` v2 (returning
 - **Disabled commands and the selected row:** a row of a shell menu or of the
   shell palette shows [the reason of a disabled
   command](../framework/controls.md#menus-submenus-and-modal-dialogs) when its
-  `CommandState` has one; the shell's own commands have none. The whole selected
-  row stays in view. A menu scrolls by its layout. The palette scrolls by an
+  `CommandState` has one; the shell's own commands have none. A selected row is
+  scrolled whole into view: in a menu by its layout, and in the palette by an
   estimate of one line for each text and, when the layout then cuts the option
-  off, by the layout, once for each change of the selection or the query.
+  off, by the layout. A palette that the user scrolls with `PageUp` or
+  `PageDown` stays there until the selection or the query changes.
   Tests: `overlay::tests` in
   [`desktop/shell/src/overlay.rs`](../../../desktop/shell/src/overlay.rs).
 

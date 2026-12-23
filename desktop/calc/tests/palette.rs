@@ -347,6 +347,8 @@ enum Case {
     Result,
     /// The job of `1` runs, and `+2` was typed after it was submitted.
     Running,
+    /// The same, and `+2` was undone.
+    RunningUndone,
 }
 
 /// A calculator in the state `case`, with a clipboard that holds text. Its
@@ -372,7 +374,7 @@ fn calculator_in(case: Case, id: CommandId) -> (Calc, Jobs<ControllableBackend>,
             type_text(&mut calc, &mut rt, "1+2");
             run(&mut calc, &mut rt, UNDO);
         }
-        Case::Result | Case::Running => {
+        Case::Result | Case::Running | Case::RunningUndone => {
             type_text(&mut calc, &mut rt, "1");
             let effects = run(&mut calc, &mut rt, EVALUATE_SELECTION);
             let mut input = Input::new(MonoTime::from_nanos(20));
@@ -381,8 +383,11 @@ fn calculator_in(case: Case, id: CommandId) -> (Calc, Jobs<ControllableBackend>,
                 assert_eq!(jobs.take_reports(&mut input.reports), 0);
             }
             rt.round(&mut calc, input).finish(&calc);
-            if matches!(case, Case::Running) {
+            if matches!(case, Case::Running | Case::RunningUndone) {
                 type_text(&mut calc, &mut rt, "+2");
+            }
+            if matches!(case, Case::RunningUndone) {
+                run(&mut calc, &mut rt, UNDO);
             }
         }
     }
@@ -410,11 +415,50 @@ fn run(
         .expect("a command of the calculator")
 }
 
-/// Whether anything comes of the command `id`: an effect, a change of what the
-/// calculator shows, or a request to its driver.
-fn takes(calc: &mut Calc, rt: &mut Runtime<Calc>, id: CommandId) -> bool {
+/// Presses the key of the command `id` on a host. A command without one is
+/// given to the calculator as [`run`] does.
+fn press(
+    calc: &mut Calc,
+    rt: &mut Runtime<Calc>,
+    id: CommandId,
+) -> Vec<Effect<Jobs<ControllableBackend>>> {
+    let ctrl = |usage, c| (usage, KeyMeaning::Char(c), ModSet::from_bits(0x01));
+    let (usage, meaning, mods) = match id {
+        EVALUATE_SELECTION => (0x28, KeyMeaning::Named(NamedKey::EXECUTE), ModSet::EMPTY),
+        CANCEL_JOB => (0x29, KeyMeaning::Named(NamedKey::CANCEL), ModSet::EMPTY),
+        UNDO => ctrl(0x1d, 'z'),
+        REDO => ctrl(0x1c, 'y'),
+        COPY => ctrl(0x06, 'c'),
+        CUT => ctrl(0x1b, 'x'),
+        PASTE => ctrl(0x19, 'v'),
+        OPEN_CONTEXT_MENU => ctrl(0x10, 'm'),
+        SWITCH_OPERATION => ctrl(0x07, 'd'),
+        CLEAR_LINE | OP_EVAL | OP_DIFF => return run(calc, rt, id),
+        other => panic!("no key is known for {other}"),
+    };
+    let mut input = Input::new(MonoTime::from_nanos(30));
+    input.events.push(key_ev(usage, meaning, mods, 30));
+    let mut round = rt.round(calc, input);
+    let effects = round.take_effects();
+    let handled = format!(" handled {id} by app");
+    let output = round.finish(calc);
+    let lines = output.record.lines();
+    assert!(
+        lines.iter().any(|line| line.ends_with(&handled)),
+        "the key of {id}: {lines:?}"
+    );
+    effects
+}
+
+/// Whether anything comes of `give`, which gives the calculator a command: an
+/// effect, a change of what the calculator shows, or a request to its driver.
+fn takes(
+    calc: &mut Calc,
+    rt: &mut Runtime<Calc>,
+    give: impl FnOnce(&mut Calc, &mut Runtime<Calc>) -> Vec<Effect<Jobs<ControllableBackend>>>,
+) -> bool {
     let before = calc.record();
-    let effects = run(calc, rt, id);
+    let effects = give(calc, rt);
     let opens = calc.take_menu_open_request() || calc.take_dialog_open_request();
     let writes = calc.take_clipboard_write_request().is_some();
     let reads = calc
@@ -461,20 +505,17 @@ fn select(calc: &mut Calc, rt: &mut Runtime<Calc>, list: List, id: CommandId) ->
 
 #[test]
 fn a_disabled_command_says_why_in_both_lists_and_does_nothing_there_or_by_key() {
-    let ctrl = ModSet::from_bits(0x01);
-    let named = |usage, key| Some((usage, KeyMeaning::Named(key), ModSet::EMPTY));
-    let enter = named(0x28, NamedKey::EXECUTE);
-    let esc = named(0x29, NamedKey::CANCEL);
-    let ctrl_z = Some((0x1d, KeyMeaning::Char('z'), ctrl));
-    let ctrl_y = Some((0x1c, KeyMeaning::Char('y'), ctrl));
     let incomplete = "The line is incomplete or invalid";
-    for (case, id, reason, key) in [
-        (Case::Fresh, EVALUATE_SELECTION, "The line is empty", enter),
-        (Case::Incomplete, EVALUATE_SELECTION, incomplete, enter),
-        (Case::Fresh, CANCEL_JOB, "No calculation is running", esc),
-        (Case::Fresh, UNDO, "Nothing to undo", ctrl_z),
-        (Case::Complete, REDO, "Nothing to redo", ctrl_y),
-        (Case::Fresh, CLEAR_LINE, "The line is empty", None),
+    for (case, id, reason) in [
+        (Case::Fresh, EVALUATE_SELECTION, "The line is empty"),
+        (Case::Incomplete, EVALUATE_SELECTION, incomplete),
+        (Case::Fresh, CANCEL_JOB, "No calculation is running"),
+        (Case::Fresh, UNDO, "Nothing to undo"),
+        (Case::Fresh, REDO, "Nothing to redo"),
+        (Case::Complete, REDO, "Nothing to redo"),
+        (Case::Running, REDO, "Nothing to redo"),
+        (Case::RunningUndone, UNDO, "Nothing to undo"),
+        (Case::Fresh, CLEAR_LINE, "The line is empty"),
     ] {
         for list in [List::Menu, List::Palette] {
             let (mut calc, _jobs, mut rt) = calculator_in(case, id);
@@ -489,7 +530,8 @@ fn a_disabled_command_says_why_in_both_lists_and_does_nothing_there_or_by_key() 
             assert_eq!(selected.reason.as_deref(), Some(reason), "{list:?}: {id}");
 
             // Choosing it is refused, and the list stays open.
-            assert!(!takes(&mut calc, &mut rt, MENU_ACTIVATE), "{list:?}: {id}");
+            let chosen = takes(&mut calc, &mut rt, |calc, rt| run(calc, rt, MENU_ACTIVATE));
+            assert!(!chosen, "{list:?}: {id}");
             let refused = match list {
                 List::Menu => (calc.last_menu_error(), calc.active_menu().is_some()),
                 List::Palette => (calc.last_palette_error(), calc.active_palette().is_some()),
@@ -498,27 +540,8 @@ fn a_disabled_command_says_why_in_both_lists_and_does_nothing_there_or_by_key() 
         }
 
         let (mut calc, _jobs, mut rt) = calculator_in(case, id);
-        let Some((usage, meaning, mods)) = key else {
-            assert!(!takes(&mut calc, &mut rt, id), "{id}");
-            continue;
-        };
-        let before = calc.record();
-        let mut input = Input::new(MonoTime::from_nanos(30));
-        input.events.push(key_ev(usage, meaning, mods, 30));
-        let mut round = rt.round(&mut calc, input);
-        assert!(round.take_effects().is_empty(), "{id}");
-        let output = round.finish(&calc);
-        let handled = format!(" handled {id} by app");
-        assert!(
-            output
-                .record
-                .lines()
-                .iter()
-                .any(|line| line.ends_with(&handled)),
-            "the key of {id}: {:?}",
-            output.record
-        );
-        assert_eq!(calc.record(), before, "{id}");
+        let taken = takes(&mut calc, &mut rt, |calc, rt| press(calc, rt, id));
+        assert!(!taken, "{case:?}: {id}");
     }
 }
 
@@ -540,7 +563,7 @@ fn a_command_runs_by_key_and_from_each_list_exactly_when_the_lists_show_it_enabl
     ];
     // What a calculator can do in every state.
     let always = [PASTE, OPEN_CONTEXT_MENU, SWITCH_OPERATION, OP_EVAL, OP_DIFF];
-    let cases: [(Case, &[CommandId]); 6] = [
+    let cases: [(Case, &[CommandId]); 7] = [
         (Case::Fresh, &[]),
         (
             Case::Complete,
@@ -557,9 +580,13 @@ fn a_command_runs_by_key_and_from_each_list_exactly_when_the_lists_show_it_enabl
             Case::Running,
             &[EVALUATE_SELECTION, CANCEL_JOB, UNDO, COPY, CUT, CLEAR_LINE],
         ),
+        (
+            Case::RunningUndone,
+            &[EVALUATE_SELECTION, CANCEL_JOB, REDO, COPY, CUT, CLEAR_LINE],
+        ),
     ];
     for (case, more) in cases {
-        let running = matches!(case, Case::Running);
+        let running = matches!(case, Case::Running | Case::RunningUndone);
         for id in COMMANDS {
             let enabled = more.contains(&id) || always.contains(&id);
             let (mut calc, _jobs, mut rt) = calculator_in(case, id);
@@ -593,16 +620,28 @@ fn a_command_runs_by_key_and_from_each_list_exactly_when_the_lists_show_it_enabl
             }
 
             // The command does something exactly when they show it enabled.
-            assert_eq!(takes(&mut calc, &mut rt, id), enabled, "{case:?}: {id}");
+            let taken = takes(&mut calc, &mut rt, |calc, rt| press(calc, rt, id));
+            assert_eq!(taken, enabled, "{case:?}: {id}");
             for list in [List::Menu, List::Palette] {
                 let (mut calc, _jobs, mut rt) = calculator_in(case, id);
                 let listed = select(&mut calc, &mut rt, list, id);
-                if matches!(list, List::Palette) {
-                    let absent = matches!(id, COPY | CUT | PASTE | OPEN_CONTEXT_MENU);
-                    assert_eq!(listed, !absent, "{id}");
-                }
+                // Both list the same commands in every state. The menu has the
+                // operations in its submenu.
+                let absent = match list {
+                    List::Menu => matches!(
+                        id,
+                        COPY | CUT
+                            | PASTE
+                            | OPEN_CONTEXT_MENU
+                            | SWITCH_OPERATION
+                            | OP_EVAL
+                            | OP_DIFF
+                    ),
+                    List::Palette => matches!(id, COPY | CUT | PASTE | OPEN_CONTEXT_MENU),
+                };
+                assert_eq!(listed, !absent, "{case:?}: {id} in {list:?}");
                 if listed {
-                    let taken = takes(&mut calc, &mut rt, MENU_ACTIVATE);
+                    let taken = takes(&mut calc, &mut rt, |calc, rt| run(calc, rt, MENU_ACTIVATE));
                     assert_eq!(taken, enabled, "{case:?}: {id} in {list:?}");
                 }
             }
@@ -648,7 +687,8 @@ fn every_name_title_and_reason_comes_from_the_message_catalog() {
             ] {
                 add_menu(&mut texts, &menu);
             }
-            if let Some(entry) = calc.scratchpad().latest() {
+            if matches!(case, Case::Result | Case::Running) {
+                let entry = calc.scratchpad().latest().unwrap();
                 add_menu(&mut texts, &calc.history_entry_menu_model(entry, profile));
             }
             let palette = calc.palette_model(profile);

@@ -1328,11 +1328,10 @@ impl<B: JobBackend> Calculator<B> {
     /// Completes a clipboard write after `ClipboardPort::set_clipboard` returns.
     ///
     /// For `Cut` (`cut_on_success == true`), deletes the source range as a
-    /// single atomic undoable edit ONLY when `result` is `Ok(())`, no job is
-    /// running, and `guard` still matches the source buffer/selection captured
-    /// when `Cut` was queued. Any error or mismatch records `last_copy_error`
-    /// and leaves source text intact. Returns `true` when the calculator model
-    /// was mutated.
+    /// single atomic undoable edit ONLY when `result` is `Ok(())` and `guard`
+    /// still matches the source buffer/selection captured when `Cut` was
+    /// queued. Any error or mismatch records `last_copy_error` and leaves source
+    /// text intact. Returns `true` when the calculator model was mutated.
     pub fn commit_clipboard_write(
         &mut self,
         target: ClipboardTarget,
