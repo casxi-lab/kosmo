@@ -1174,6 +1174,7 @@ fn server_frames_after_the_last_tick(stride: u32) -> (u64, u64) {
         if vblank == 1 {
             // The discards came before the tick, which is skipped.
             assert_eq!(after.ticks_drawn, 0);
+            assert_eq!(shell.frame_clock().throttle_stride(surface), stride);
         }
         if after.ticks_drawn > before.ticks_drawn {
             last_drawn = vblank;

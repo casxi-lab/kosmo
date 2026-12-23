@@ -975,3 +975,55 @@ fn menu_closes_on_focus_gen_change_and_rejects_stale_execution() {
     );
     verify_fixture("menu-closes-on-focus-gen-change", &run1);
 }
+
+/// A move of the focus between the buttons of the shell's dialog shows on
+/// the output: one press changes the picture, and the next, which goes back
+/// to the first button, brings the first picture back.
+#[test]
+fn shell_dialog_shows_a_moved_focus() {
+    let trusted_bar_h = 24_u32;
+    let srv = Arc::new(Mutex::new(ServerProcess::spawn_v2_with_trusted_bar(
+        480,
+        200,
+        1,
+        trusted_bar_h,
+        0,
+    )));
+    let shell_path = srv.lock().unwrap().shell_path.clone();
+    let mut shell = connect_shell_at(&srv, &shell_path, trusted_bar_h);
+    sync_shell_and_commit(&srv, &mut shell);
+    shell
+        .open_system_dialog(
+            "About Kosmo",
+            "System status and active session",
+            (60, 0),
+            (360, 140),
+            None,
+        )
+        .expect("open shell dialog");
+    drive_quiescent(&srv, Some(&mut shell), &mut [], 0);
+
+    let screen = || srv.lock().unwrap().read_back(0, 0).unwrap().sha256;
+    let press = |shell: &mut ShellClient<HostClientTransport>, time| {
+        let step = shell
+            .dispatch_dialog_key(parse_dialog_key("ctrl+]", time))
+            .expect("move the focus");
+        drive_quiescent(&srv, Some(shell), &mut [], 0);
+        step
+    };
+    let opened = screen();
+    assert_eq!(
+        press(&mut shell, 1_000_000),
+        ShellDialogStep::Active { focused_button: 1 }
+    );
+    assert_ne!(screen(), opened);
+    assert_eq!(
+        press(&mut shell, 2_000_000),
+        ShellDialogStep::Active { focused_button: 0 }
+    );
+    assert_eq!(screen(), opened);
+
+    shell.close_system_dialog();
+    drop(shell);
+    assert!(srv.lock().unwrap().stop().success());
+}

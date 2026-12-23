@@ -1287,9 +1287,11 @@ fn a_push_while_the_buffer_is_presented_is_made_and_a_failed_one_keeps_the_frame
     assert_eq!(update.tree, None);
     assert_eq!(presentations(&log), Vec::<String>::new());
     assert!(is_first_tile(&shell.surfaces[&SURFACE].pending.unwrap()));
+    // Forgotten, so that only the next round can bring it back.
+    shell.surfaces.get_mut(&SURFACE).unwrap().pending = None;
     fake.updates.clear();
     // Still not released: the platform refuses the next update, and the
-    // frame joins the pending region before the error returns.
+    // frame becomes the pending region before the error returns.
     fake.refuse_updates = true;
     fake.batches.push_back(vec![key(NamedKey::LEFT)]);
     assert_eq!(
@@ -2188,8 +2190,8 @@ fn run_rebuilds_main_surface_on_surface_lost_and_redraws_whole_frame() {
         .expect("old lost surface destroyed");
     let p2 = calls
         .iter()
-        .position(|c| c.starts_with("present 2 "))
-        .expect("rebuilt surface 2 presented");
+        .position(|c| c == "present 2 0,0 64x8")
+        .expect("rebuilt surface 2 presented whole");
     let d2 = calls
         .iter()
         .position(|c| c == "destroy_surface 2")
