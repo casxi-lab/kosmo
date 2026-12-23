@@ -25,3 +25,7 @@ display/surface/tests/vectors/*.tsv -text -merge
 display/clipboard/tests/vectors/*.tsv -text -merge
 display/indicator/tests/vectors/*.tsv -text -merge
 display/capture/tests/vectors/*.tsv -text -merge
+# The corpora of outputs of earlier kalyx versions are compared with the
+# SHA-256 that their test states, so they are never converted or merged as
+# text, while their differences stay readable line by line.
+framework/math-kalyx/tests/data/replay-*.tsv -text -merge

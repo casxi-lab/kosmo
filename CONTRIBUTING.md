@@ -1310,7 +1310,10 @@ kosmo to another kalyx version also replaces the copy of kalyx's answer
 vectors that
 [`framework/math-kalyx/tests/data/README.md`](framework/math-kalyx/tests/data/README.md)
 describes; no step of the check compares the copy byte for byte with the
-package.
+package. Before it changes the version, it freezes what the old version makes
+of the inputs that no earlier corpus holds, and afterwards it lists every
+output that changed, as the same page describes: the test `replay` of
+`kosmo-math-kalyx` fails for a change that is not listed.
 
 The layout step checks how the manifests declare dependencies, and the deps
 step checks what Cargo resolves from them: the sources, the exact requirements,
