@@ -7,10 +7,18 @@ license.workspace = true
 rust-version.workspace = true
 publish = false
 
+[features]
+# The call probes of the conversion of a line, of the mapping of an error's
+# span, of the read-back of a value, of the reading of an output line and of
+# the runner, for tests of call relations. Off by default; only the command
+# line turns it on, as `--features kosmo-math-kalyx/call-probes`.
+call-probes = ["dep:kosmo-testkit"]
+
 [dependencies]
 kalyx.workspace = true
 kosmo-jobs.workspace = true
 kosmo-math-model.workspace = true
+kosmo-testkit = { workspace = true, optional = true }
 
 [lints]
 workspace = true

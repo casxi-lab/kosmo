@@ -43,7 +43,13 @@ const ERROR_FIELDS: usize = 11;
 ///   not lie in the linear text of `snapshot`.
 ///
 /// It never panics.
+///
+/// With the feature `call-probes`, which only the command line turns on,
+/// each call records the call probe `kosmo-math-kalyx::read_output_line` of
+/// `kosmo-testkit`; without it no probe code is compiled.
 pub fn read_output_line(line: &[u8], versions: Versions, snapshot: &Snapshot) -> DisplayItem {
+    #[cfg(feature = "call-probes")]
+    kosmo_testkit::probe!("kosmo-math-kalyx::read_output_line");
     let content = content_of(line, versions, snapshot).unwrap_or_else(Content::Unreadable);
     DisplayItem { versions, content }
 }

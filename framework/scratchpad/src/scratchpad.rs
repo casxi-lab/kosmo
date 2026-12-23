@@ -112,7 +112,13 @@ impl Scratchpad {
     /// Restoring a different line content increases the source version by
     /// exactly 1 and leaves the submitted history unchanged. When the undo
     /// stack is empty, returns `Ok(UndoOutcome::Empty)` and changes nothing.
+    ///
+    /// With the feature `call-probes`, which only the command line turns on,
+    /// each call records the call probe `kosmo-scratchpad::undo` of
+    /// `kosmo-testkit`; without it no probe code is compiled.
     pub fn undo(&mut self) -> Result<UndoOutcome, Rejected> {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-scratchpad::undo");
         let line = &mut self.line;
         self.undo.undo(|state| line.restore(state).map(|_| ()))
     }
@@ -122,17 +128,32 @@ impl Scratchpad {
     /// Restoring a different line content increases the source version by
     /// exactly 1 and leaves the submitted history unchanged. When the redo
     /// stack is empty, returns `Ok(UndoOutcome::Empty)` and changes nothing.
+    ///
+    /// With the feature `call-probes`, which only the command line turns on,
+    /// each call records the call probe `kosmo-scratchpad::redo` of
+    /// `kosmo-testkit`; without it no probe code is compiled.
     pub fn redo(&mut self) -> Result<UndoOutcome, Rejected> {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-scratchpad::redo");
         let line = &mut self.line;
         self.undo.redo(|state| line.restore(state).map(|_| ()))
     }
 
+    /// Applies `edit` to the line and records an undo step at `time` when it
+    /// changed the content. Every editing operation of the Scratchpad goes
+    /// through here.
+    ///
+    /// With the feature `call-probes`, which only the command line turns on,
+    /// each call records the call probe `kosmo-scratchpad::edit` of
+    /// `kosmo-testkit`; without it no probe code is compiled.
     fn record_edit<E>(
         &mut self,
         kind: EditKind,
         time: MonoTime,
         edit: impl FnOnce(&mut EditBuffer) -> Result<(), E>,
     ) -> Result<(), E> {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-scratchpad::edit");
         let before = self.line.state();
         let before_version = self.line.version();
         let had_selection = self.line.selection().is_some();
@@ -328,6 +349,10 @@ impl Scratchpad {
 
     /// Inserts a copy of a history entry's input or result fragment and
     /// records an atomic local undo step at `time`.
+    ///
+    /// With the feature `call-probes`, which only the command line turns on,
+    /// each call records the call probe `kosmo-scratchpad::reuse` of
+    /// `kosmo-testkit`; without it no probe code is compiled.
     pub fn reuse_at(
         &mut self,
         id: JobId,
@@ -335,6 +360,8 @@ impl Scratchpad {
         items: Range<usize>,
         time: MonoTime,
     ) -> Result<(), NotReused> {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-scratchpad::reuse");
         let entry = find(&self.history, id).ok_or(NotReused::NotInHistory(id))?;
         let read;
         let snapshot = match part {
@@ -372,6 +399,10 @@ impl Scratchpad {
     /// variable longer than [`MAX_VARIABLE_BYTES`] gives
     /// [`NotPrepared::VariableTooLong`], so that every entry of the history
     /// stays bounded.
+    ///
+    /// With the feature `call-probes`, which only the command line turns on,
+    /// each call records the call probe `kosmo-scratchpad::prepare` of
+    /// `kosmo-testkit`; without it no probe code is compiled.
     pub fn prepare(
         &self,
         session: SessionId,
@@ -380,6 +411,8 @@ impl Scratchpad {
         limits: Limits,
         time_limit: Option<u64>,
     ) -> Result<(Submission, Pending), NotPrepared> {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-scratchpad::prepare");
         let input = self.line.snapshot();
         let text = convert(&input).map_err(NotPrepared::NotConverted)?;
         if variable.len() > MAX_VARIABLE_BYTES {
@@ -423,11 +456,17 @@ impl Scratchpad {
     /// did accept that job, and unless it is the job of an entry already, the
     /// caller cancels it or takes its terminal state without delivering it
     /// here.
+    ///
+    /// With the feature `call-probes`, which only the command line turns on,
+    /// each call records the call probe `kosmo-scratchpad::accept` of
+    /// `kosmo-testkit`; without it no probe code is compiled.
     pub fn accept(
         &mut self,
         pending: Pending,
         answer: Result<JobId, kosmo_jobs::Rejected>,
     ) -> Result<JobId, NotAccepted> {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-scratchpad::accept");
         let id = answer.map_err(NotAccepted::Refused)?;
         if let Some(latest) = self.latest
             && id <= latest
@@ -460,7 +499,13 @@ impl Scratchpad {
     ///
     /// The Scratchpad keeps no current result: whoever shows one writes the
     /// result of a current delivery into its result slot.
+    ///
+    /// With the feature `call-probes`, which only the command line turns on,
+    /// each call records the call probe `kosmo-scratchpad::deliver` of
+    /// `kosmo-testkit`; without it no probe code is compiled.
     pub fn deliver(&mut self, terminal: &Terminal) -> Delivery {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-scratchpad::deliver");
         let id = terminal.id();
         let judgement = judge(
             terminal.versions(),

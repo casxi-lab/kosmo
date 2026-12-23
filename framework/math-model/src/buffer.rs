@@ -116,7 +116,13 @@ impl EditBuffer {
     }
 
     /// Whether the line is complete, incomplete with its holes, or invalid.
+    ///
+    /// With the feature `call-probes`, which only the command line turns on,
+    /// each call records the call probe `kosmo-math-model::completeness` of
+    /// `kosmo-testkit`; without it no probe code is compiled.
     pub fn completeness(&self) -> Completeness {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-math-model::completeness");
         self.analysis_of(self.items()).completeness
     }
 
@@ -150,7 +156,13 @@ impl EditBuffer {
     /// the items match the current items, only the cursor and selection are
     /// restored, the source version stays as it is and `Ok(false)` is
     /// returned.
+    ///
+    /// With the feature `call-probes`, which only the command line turns on,
+    /// each call records the call probe `kosmo-math-model::restore` of
+    /// `kosmo-testkit`; without it no probe code is compiled.
     pub fn restore(&mut self, state: &EditState) -> Result<bool, Rejected> {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-math-model::restore");
         if state.items.len() > MAX_ITEMS {
             return Err(Rejected::TooManyItems);
         }
@@ -179,7 +191,13 @@ impl EditBuffer {
 
     /// Inserts a character at the cursor, replacing the selection if there is
     /// one, and puts the cursor after it.
+    ///
+    /// With the feature `call-probes`, which only the command line turns on,
+    /// each call records the call probe `kosmo-math-model::edit` of
+    /// `kosmo-testkit`; without it no probe code is compiled.
     pub fn insert_char(&mut self, c: char) -> Result<(), Rejected> {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-math-model::edit");
         if !in_character_set(c) {
             return Err(Rejected::Character(c));
         }
@@ -190,7 +208,13 @@ impl EditBuffer {
     /// and puts the cursor after it. The text is inserted whole or not at
     /// all: text longer than `MAX_INSERT_BYTES` bytes or with a character
     /// outside the character set is rejected.
+    ///
+    /// With the feature `call-probes`, which only the command line turns on,
+    /// each call records the call probe `kosmo-math-model::edit` of
+    /// `kosmo-testkit`; without it no probe code is compiled.
     pub fn insert_text(&mut self, text: &str) -> Result<(), Rejected> {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-math-model::edit");
         if text.len() > MAX_INSERT_BYTES {
             return Err(Rejected::InsertTooLong);
         }
@@ -218,11 +242,17 @@ impl EditBuffer {
     /// [`line`](Snapshot::line) or the range of an error about it: only a
     /// range outside the snapshot is detected, as
     /// [`Rejected::NotInSnapshot`].
+    ///
+    /// With the feature `call-probes`, which only the command line turns on,
+    /// each call records the call probe `kosmo-math-model::edit` of
+    /// `kosmo-testkit`; without it no probe code is compiled.
     pub fn insert_fragment(
         &mut self,
         snapshot: &Snapshot,
         fragment: Fragment,
     ) -> Result<(), Rejected> {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-math-model::edit");
         let source = snapshot.items_of(fragment).ok_or(Rejected::NotInSnapshot)?;
         // Every character of the character set is one byte.
         if source.len() > MAX_INSERT_BYTES {
@@ -239,7 +269,13 @@ impl EditBuffer {
 
     /// Deletes the selection, or else the item before the cursor. At the
     /// start of the line without a selection it changes nothing.
+    ///
+    /// With the feature `call-probes`, which only the command line turns on,
+    /// each call records the call probe `kosmo-math-model::edit` of
+    /// `kosmo-testkit`; without it no probe code is compiled.
     pub fn delete_backward(&mut self) -> Result<(), Rejected> {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-math-model::edit");
         if self.anchor.is_some() || self.cursor == 0 {
             let (items, at) = self.without_selection();
             return self.commit(items, at);
@@ -254,7 +290,13 @@ impl EditBuffer {
 
     /// Deletes the selection, or else the item after the cursor. At the end
     /// of the line without a selection it changes nothing.
+    ///
+    /// With the feature `call-probes`, which only the command line turns on,
+    /// each call records the call probe `kosmo-math-model::edit` of
+    /// `kosmo-testkit`; without it no probe code is compiled.
     pub fn delete_forward(&mut self) -> Result<(), Rejected> {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-math-model::edit");
         if self.anchor.is_some() {
             let (items, at) = self.without_selection();
             return self.commit(items, at);
@@ -328,7 +370,13 @@ impl EditBuffer {
 
     /// Empties the line and puts the cursor at its start. The root keeps its
     /// identity. An empty line stays as it is.
+    ///
+    /// With the feature `call-probes`, which only the command line turns on,
+    /// each call records the call probe `kosmo-math-model::edit` of
+    /// `kosmo-testkit`; without it no probe code is compiled.
     pub fn clear(&mut self) -> Result<(), Rejected> {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-math-model::edit");
         self.commit(Vec::new(), 0)
     }
 
@@ -491,7 +539,13 @@ impl Snapshot {
     }
 
     /// Whether the line is complete, incomplete with its holes, or invalid.
+    ///
+    /// With the feature `call-probes`, which only the command line turns on,
+    /// each call records the call probe `kosmo-math-model::completeness` of
+    /// `kosmo-testkit`; without it no probe code is compiled.
     pub fn completeness(&self) -> Completeness {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-math-model::completeness");
         parse::analyse(self.root(), self.items()).completeness
     }
 

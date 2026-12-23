@@ -2,7 +2,8 @@
 //! on the one-line calculator over `DisplayBackend<HostClientTransport>` against
 //! the step-mode `kosmo-server-headless` binary built with call probes reaches
 //! all 12 display-stack entries (10 server-side, 2 client-side) as well as the
-//! 7 framework rendering, text, and UI entries exercised by the calculator.
+//! framework entries that the calculator exercises, and no other entry with a
+//! probe in the client process.
 //!
 //! Because probe records are process-wide on both the client and server sides,
 //! this test owns its test binary: it is the only test in this file.
@@ -85,11 +86,27 @@ const ALL_DISPLAY_ENTRIES: [&str; 12] = [
     "kosmo-surface::step",
 ];
 
-/// The 8 framework call probes exercised by the calculator over the display
+/// The framework call probes exercised by the calculator over the display
 /// server, in lexicographical order.
-const CLIENT_FRAMEWORK_ENTRIES: [&str; 8] = [
+const CLIENT_FRAMEWORK_ENTRIES: [&str; 24] = [
+    "kosmo-jobs::open_session",
+    "kosmo-jobs::poll",
+    "kosmo-jobs::submit",
+    "kosmo-jobs::take",
+    "kosmo-math-controls::formula",
+    "kosmo-math-controls::result_view",
+    "kosmo-math-kalyx::convert",
+    "kosmo-math-kalyx::read_output_line",
+    "kosmo-math-model::completeness",
+    "kosmo-math-model::edit",
+    "kosmo-math-model::judge",
+    "kosmo-math-model::render",
     "kosmo-render::finish",
     "kosmo-render::render",
+    "kosmo-scratchpad::accept",
+    "kosmo-scratchpad::deliver",
+    "kosmo-scratchpad::edit",
+    "kosmo-scratchpad::prepare",
     "kosmo-text::prepare",
     "kosmo-ui::deliver",
     "kosmo-ui::finish_with",
@@ -98,13 +115,29 @@ const CLIENT_FRAMEWORK_ENTRIES: [&str; 8] = [
     "kosmo-ui::run_round",
 ];
 
-/// All 10 client-side call probes (2 display-stack + 8 framework), in
-/// lexicographical order.
-const ALL_CLIENT_ENTRIES: [&str; 10] = [
+/// All client-side call probes, those of the display stack and of the
+/// framework, in lexicographical order.
+const ALL_CLIENT_ENTRIES: [&str; 26] = [
     "kosmo-backend-display::present",
     "kosmo-client::call",
+    "kosmo-jobs::open_session",
+    "kosmo-jobs::poll",
+    "kosmo-jobs::submit",
+    "kosmo-jobs::take",
+    "kosmo-math-controls::formula",
+    "kosmo-math-controls::result_view",
+    "kosmo-math-kalyx::convert",
+    "kosmo-math-kalyx::read_output_line",
+    "kosmo-math-model::completeness",
+    "kosmo-math-model::edit",
+    "kosmo-math-model::judge",
+    "kosmo-math-model::render",
     "kosmo-render::finish",
     "kosmo-render::render",
+    "kosmo-scratchpad::accept",
+    "kosmo-scratchpad::deliver",
+    "kosmo-scratchpad::edit",
+    "kosmo-scratchpad::prepare",
     "kosmo-text::prepare",
     "kosmo-ui::deliver",
     "kosmo-ui::finish_with",
@@ -675,7 +708,7 @@ fn a_calculation_over_the_display_server_reaches_all_twelve_display_probes() {
     assert_eq!(server_probes, SERVER_DISPLAY_ENTRIES);
     assert!(srv.lock().unwrap().stop().success());
 
-    // 4. Verify the 9 client probes (2 display + 7 framework) and all 12
+    // 4. Verify the client probes (display stack and framework) and all 12
     //    display-stack probes combined.
     assert_eq!(probes::check(&CLIENT_DISPLAY_ENTRIES), Ok(()));
     assert_eq!(probes::check(&CLIENT_FRAMEWORK_ENTRIES), Ok(()));

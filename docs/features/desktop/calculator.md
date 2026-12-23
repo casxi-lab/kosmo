@@ -104,9 +104,9 @@ integration tests in `desktop/calc/tests/`:
   cleanup on client disconnect;
 - cross-process display-stack call-relation tests
   (`display_call_relations.rs`), verifying all 12 display-stack call probes
-  (10 on the server, 2 on the client) together with the 8 framework probes
-  (including `kosmo-ui::grid` and `kosmo-ui::focus_check`) exercised by the
-  calculator;
+  (10 on the server, 2 on the client) together with the framework probes
+  exercised by the calculator, those of the job layer, the formula crates and
+  the Scratchpad among them;
 - cross-process interactive menu, submenu, and modal dialog VM and call-relation
   tests in `desktop/kosmo/tests/` (`menus_dialogs_vm.rs` and
   `menus_dialogs_call_relations.rs`), exercising context menus (`Popup`),
@@ -526,10 +526,12 @@ subprocess startup and shutdown timeouts.
    `after_a_cancelled_job_each_control_is_found_by_its_role_and_name`,
    `after_a_late_result_each_control_is_found_by_its_role_and_name`.
 10. A run of `tests/scripts/calls.script`, which differentiates `x^2`, and a
-    query of the tree that it leaves reach the ten public entries of the
-    framework that have call probes (including `kosmo-ui::grid` and
-    `kosmo-ui::focus_check`), and no other. Test: `tests/call_relations.rs`:
-    `a_calculation_and_a_query_reach_the_nine_entries_with_probes`.
+    query of the tree that it leaves reach the public entries of the
+    framework with call probes that the test lists, from the edits of the
+    line through its conversion, its job and the delivery of the result to
+    the drawing of both math controls, and no other entry with a probe.
+    Test: `tests/call_relations.rs`:
+    `a_calculation_and_a_query_reach_exactly_the_listed_entries_with_probes`.
 11. `kosmo-calc` depends on the framework only through `kosmo-sdk`, and its
     source, that of a core library, names no standard stream, argument,
     exit code, clock, thread or file of the host: the layout and deps steps
@@ -563,9 +565,9 @@ subprocess startup and shutdown timeouts.
 14. Replaying `tests/scripts/calls.script` over `DisplayBackend` and the
     probed `kosmo-server-headless` binary reaches all 12 display-stack call
     probes (10 server-side queried through `CMD_GET_PROBES = 7` and 2
-    client-side) together with the 8 framework probes (including
-    `kosmo-ui::grid` and `kosmo-ui::focus_check`) exercised by the calculator.
-    Test: `tests/display_call_relations.rs`:
+    client-side) together with the framework probes that the test lists, and
+    no other probe in the client process. Test:
+    `tests/display_call_relations.rs`:
     `a_calculation_over_the_display_server_reaches_all_twelve_display_probes`.
 15. `Ctrl+Z`, `Ctrl+Y`, `Ctrl+Shift+Z`, and `FocusOut` drive time-grouped
     local undo/redo on the calculator's input line using the round's injected
@@ -587,18 +589,18 @@ subprocess startup and shutdown timeouts.
     `undo_script_end_to_end_over_headless_server_is_deterministic`,
     `undo_isolation_script_over_headless_server_is_deterministic`.
 16. Running `tests/scripts/undo.script` on the headless backend and querying
-    the resulting accessibility tree reaches all twelve public framework
-    entries with call probes, including `kosmo-ui::grid`, `kosmo-ui::focus_check`,
-    `kosmo-ui::undo` and `kosmo-ui::redo`, and no other; ordinary builds
-    without `call-probes` compile zero probe code. Test:
-    `tests/undo_call_relations.rs`:
-    `typing_undo_redo_and_submitting_reach_all_eleven_framework_probes`.
+    the resulting accessibility tree reaches the public framework entries
+    with call probes that the test lists, among them the undo and redo of
+    `kosmo-scratchpad` and `kosmo-ui` and `kosmo-math-model::restore`, and no
+    other; ordinary builds without `call-probes` compile zero probe code.
+    Test: `tests/undo_call_relations.rs`:
+    `typing_undo_redo_and_submitting_reach_exactly_the_listed_framework_probes`.
 17. Running `tests/scripts/calls.script` on the headless backend lays out the
     calculator's history `Grid` inside its `Flex`-bounded `ScrollView`,
     exposes `Role::ScrollView` (`HISTORY_SCROLL_NAME`) -> `Role::Grid`
     (`HISTORY_NAME`) -> `Role::ListItem` in the accessibility tree, and
-    reaches all ten framework call probes including `kosmo-ui::grid` and
-    `kosmo-ui::focus_check`. Test: `tests/grid_call_relations.rs`:
+    reaches the framework call probes that the test lists, `kosmo-ui::grid`
+    among them, and no other. Test: `tests/grid_call_relations.rs`:
     `calculator_history_grid_reaches_grid_probe_and_exposes_scrollable_grid`.
 18. Submitting a running job through `CalcProgressAnimation`,
     `step_animated_round`, and `run_animated` (wired into `kosmo calc` and
@@ -608,8 +610,10 @@ subprocess startup and shutdown timeouts.
     `PROGRESS_NAME`), advances its phase deterministically on virtual-clock
     frame hints, removes the indicator and returns `FrameClock` to zero-frame
     idle immediately on job completion or cancellation, and reaches the
-    framework frame-scheduling call probes (`kosmo-ui::frame_clock` and
-    `kosmo-ui::request_frame`). Tests: `tests/frame_clock_call_relations.rs`:
+    framework call probes that the test lists, those of frame scheduling
+    (`kosmo-ui::frame_clock` and `kosmo-ui::request_frame`) and
+    `kosmo-jobs::cancel` among them, and no other. Tests:
+    `tests/frame_clock_call_relations.rs`:
     `calculator_running_job_drives_progress_indicator_via_frame_clock_and_returns_idle`;
     in `desktop/kosmo`, `calculator::tests::calculator_display_entrypoint_drives_progress_indicator_and_returns_idle`.
 19. On `PlatformEvent::SurfaceLost`, `kosmo-ui::run`, `kosmo_calc::run_animated`,

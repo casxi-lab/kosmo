@@ -40,7 +40,13 @@ impl<B: JobBackend> JobLayer<B> {
 
     /// Opens a session for a submitter, or refuses when every session
     /// identity has been used.
+    ///
+    /// With the feature `call-probes`, which only the command line turns on,
+    /// each call records the call probe `kosmo-jobs::open_session` of
+    /// `kosmo-testkit`; without it no probe code is compiled.
     pub fn open_session(&mut self) -> Result<SessionId, Rejected> {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-jobs::open_session");
         self.machine.open_session()
     }
 
@@ -51,7 +57,13 @@ impl<B: JobBackend> JobLayer<B> {
     /// are live it refuses with [`Rejected::Full`] and the number of live
     /// jobs, and after the last job identity with [`Rejected::Exhausted`]; a
     /// refusal changes nothing and reads no clock.
+    ///
+    /// With the feature `call-probes`, which only the command line turns on,
+    /// each call records the call probe `kosmo-jobs::submit` of
+    /// `kosmo-testkit`; without it no probe code is compiled.
     pub fn submit(&mut self, submission: Submission) -> Result<JobId, Rejected> {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-jobs::submit");
         self.machine.admits()?;
         let deadline = submission
             .time_limit()
@@ -66,7 +78,13 @@ impl<B: JobBackend> JobLayer<B> {
     /// to `cancel_requested` and ends `cancelled` once its backend reports
     /// its end. An accepted cancellation also sets the job's cancellation in
     /// the backend.
+    ///
+    /// With the feature `call-probes`, which only the command line turns on,
+    /// each call records the call probe `kosmo-jobs::cancel` of
+    /// `kosmo-testkit`; without it no probe code is compiled.
     pub fn cancel(&mut self, id: JobId) -> CancelAnswer {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-jobs::cancel");
         let (answer, commands) = self.machine.cancel(id);
         self.execute(commands);
         answer
@@ -74,7 +92,13 @@ impl<B: JobBackend> JobLayer<B> {
 
     /// Cancels every job of `session` that has not reached its terminal
     /// state, as [`SessionCancel::cancel_session`] describes.
+    ///
+    /// With the feature `call-probes`, which only the command line turns on,
+    /// each call records the call probe `kosmo-jobs::cancel_session` of
+    /// `kosmo-testkit`; without it no probe code is compiled.
     pub fn cancel_session(&mut self, session: SessionId) -> CancelCount {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-jobs::cancel_session");
         let (count, commands) = self.machine.cancel_session(session);
         self.execute(commands);
         count
@@ -83,7 +107,13 @@ impl<B: JobBackend> JobLayer<B> {
     /// Applies every report that has arrived, without waiting, and returns
     /// the jobs whose terminal states wait to be taken, in order of
     /// identity.
+    ///
+    /// With the feature `call-probes`, which only the command line turns on,
+    /// each call records the call probe `kosmo-jobs::poll` of
+    /// `kosmo-testkit`; without it no probe code is compiled.
     pub fn poll(&mut self) -> Vec<JobId> {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-jobs::poll");
         while let Some(report) = self.backend.try_report() {
             self.machine.report(report);
         }
@@ -92,14 +122,26 @@ impl<B: JobBackend> JobLayer<B> {
 
     /// Takes the terminal state of job `id`: `None` unless the job has
     /// reached it and it has not been taken.
+    ///
+    /// With the feature `call-probes`, which only the command line turns on,
+    /// each call records the call probe `kosmo-jobs::take` of
+    /// `kosmo-testkit`; without it no probe code is compiled.
     pub fn take(&mut self, id: JobId) -> Option<Terminal> {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-jobs::take");
         self.machine.take(id)
     }
 
     /// Waits until job `id` reaches its terminal state, applying reports as
     /// they arrive, and takes it. `None` when the job is not live, its
     /// state was taken already, or the backend has no report to come.
+    ///
+    /// With the feature `call-probes`, which only the command line turns on,
+    /// each call records the call probe `kosmo-jobs::wait` of
+    /// `kosmo-testkit`; without it no probe code is compiled.
     pub fn wait(&mut self, id: JobId) -> Option<Terminal> {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-jobs::wait");
         loop {
             match self.machine.state(id) {
                 None => return None,
@@ -116,7 +158,13 @@ impl<B: JobBackend> JobLayer<B> {
     /// reports, so that every job is terminal. Terminal states can still be
     /// taken afterwards. A job submitted afterwards is handed to the
     /// stopped backend, which in the host stub ends it `failed`.
+    ///
+    /// With the feature `call-probes`, which only the command line turns on,
+    /// each call records the call probe `kosmo-jobs::shutdown` of
+    /// `kosmo-testkit`; without it no probe code is compiled.
     pub fn shutdown(&mut self) {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-jobs::shutdown");
         if self.shut_down {
             return;
         }

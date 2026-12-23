@@ -100,6 +100,8 @@ impl KalyxRunner {
 
 impl JobRunner<JobFlag> for KalyxRunner {
     fn run(&mut self, item: WorkItem, token: JobFlag) -> RunReport {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-math-kalyx::run");
         let job = item.request();
         let limits = kalyx_limits(job.limits());
         let mut reports = Vec::new();

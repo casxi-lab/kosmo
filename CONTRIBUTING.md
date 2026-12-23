@@ -76,7 +76,9 @@ order and stops at the first one that fails:
    `kosmo-testkit/call-probes`, `kosmo-render/call-probes`,
    `kosmo-text/call-probes`, `kosmo-client/call-probes`,
    `kosmo-ui/call-probes`, `kosmo-controls/call-probes`,
-   `kosmo-backend-headless/test-hooks`,
+   `kosmo-math-model/call-probes`, `kosmo-math-kalyx/call-probes`,
+   `kosmo-math-controls/call-probes`, `kosmo-scratchpad/call-probes`,
+   `kosmo-jobs/call-probes`, `kosmo-backend-headless/test-hooks`,
    `kosmo-backend-headless/call-probes`,
    `kosmo-backend-display/call-probes`, and `kosmo-sdk/call-probes`; and
    `desktop` with `kosmo-calc/call-probes`, `kosmo-calc/test-hooks`,
@@ -1525,12 +1527,14 @@ build turns them on. kosmo uses no coverage tools, neither
 - The feature: in `framework/`, a crate with probes has the feature
   `call-probes`, off by default, which turns on an optional dependency on
   `kosmo-testkit` and nothing else, as `call-probes = ["dep:kosmo-testkit"]`
-  does in `kosmo-render`, `kosmo-text`, `kosmo-client`, and `kosmo-ui`. Two
-  turn on the `call-probes` of another crate as well, because a test checks
-  entries of both: the one of `kosmo-controls` those of `kosmo-ui`, for the
-  blinking caret in `tests/text_input.rs`, and the one of
-  `kosmo-backend-display` those of `kosmo-client`, for a clipboard transfer
-  in `tests/d3_headless_server.rs`. Only the command line turns it on, as
+  does in `kosmo-render`, `kosmo-text`, `kosmo-client`, `kosmo-ui`,
+  `kosmo-math-model`, `kosmo-math-kalyx`, `kosmo-math-controls`,
+  `kosmo-scratchpad`, and `kosmo-jobs`. Two turn on the `call-probes` of
+  another crate as well, because a test checks entries of both: the one of
+  `kosmo-controls` those of `kosmo-ui`, for the blinking caret in
+  `tests/text_input.rs`, and the one of `kosmo-backend-display` those of
+  `kosmo-client`, for a clipboard transfer in `tests/d3_headless_server.rs`.
+  Only the command line turns it on, as
   `--features kosmo-ui/call-probes`: no dependency declaration of any
   manifest turns on the `call-probes` of a crate, dev-dependencies
   included, because Cargo's resolver also merges the features of
@@ -1597,9 +1601,10 @@ build turns them on. kosmo uses no coverage tools, neither
   - in `framework/`, a crate of layer F0 other than `kosmo-testkit`
     depends on `kosmo-testkit` through an optional dependency in its own
     layer, which its `same-layer` in `layout.toml` lists, as
-    `kosmo-render`, `kosmo-text`, and `kosmo-client` do, and a crate of
-    layers F1 to F3 through an optional dependency on layer F0, as
-    `kosmo-ui` and `kosmo-backend-display` do;
+    `kosmo-render`, `kosmo-text`, `kosmo-client`, `kosmo-math-model`, and
+    `kosmo-jobs` do, and a crate of layers F1 to F3 through an optional
+    dependency on layer F0, as `kosmo-ui`, `kosmo-backend-display`,
+    `kosmo-math-kalyx`, `kosmo-math-controls`, and `kosmo-scratchpad` do;
   - `kosmo-platform` and the facade `kosmo-sdk` have no probes:
     `kosmo-testkit` depends on `kosmo-platform`, so a dependency the other
     way would close a cycle, and the facade only re-exports;
@@ -1623,7 +1628,7 @@ build turns them on. kosmo uses no coverage tools, neither
 
   The directions of the layout step reject a dependency of a pure-core
   crate on `kosmo-testkit` and of `display/` on `framework/`. So far the
-  65 probes are these, each named after its crate and entry:
+  92 probes are these, each named after its crate and entry:
 
   | Probe | Entry |
   | --- | --- |
@@ -1652,6 +1657,33 @@ build turns them on. kosmo uses no coverage tools, neither
   | `kosmo-controls::dialog` | `<Dialog as Control>::draw`, painting an application or system modal dialog |
   | `kosmo-controls::text_input` | `<TextInput as Control>::draw`, painting a token-driven single-line text input with selection and caret |
   | `kosmo-controls::command_palette` | `<CommandPalette as Control>::draw`, painting a modal command palette container |
+  | `kosmo-math-model::edit` | `EditBuffer::{insert_char, insert_text, insert_fragment, delete_backward, delete_forward, clear}`, editing the content of a line |
+  | `kosmo-math-model::restore` | `EditBuffer::restore`, restoring a line's content, cursor and selection for undo and redo |
+  | `kosmo-math-model::completeness` | `EditBuffer::completeness` and `Snapshot::completeness`, parsing a line to find its holes or its invalid part |
+  | `kosmo-math-model::judge` | `version::judge`, judging a result against the versions and the latest submission of its region |
+  | `kosmo-math-model::render` | `DisplayItem::render_within` (also via `DisplayItem::render`), rendering a display item as one line of text |
+  | `kosmo-math-kalyx::convert` | `convert`, converting a complete line into linear text for kalyx |
+  | `kosmo-math-kalyx::map_span` | `map_span`, mapping the span of a kalyx error back into the line |
+  | `kosmo-math-kalyx::read_back` | `read_back`, reading the display text of a value back into a line |
+  | `kosmo-math-kalyx::read_output_line` | `read_output_line`, reading an output line of kalyx into a display item |
+  | `kosmo-math-kalyx::run` | `<KalyxRunner as JobRunner>::run`, running the requests of a job with kalyx on the worker thread of the host stub |
+  | `kosmo-math-controls::formula` | `<Formula as Control>::draw`, painting the one-line formula editing control |
+  | `kosmo-math-controls::result_view` | `<ResultView as Control>::draw`, painting the result view |
+  | `kosmo-scratchpad::edit` | the editing operations of `Scratchpad`: `insert_char`, `insert_text`, `delete_backward`, `delete_forward` and `clear`, their `_at` forms and `insert_fragment_at` (via internal `record_edit`, which `reuse_at` reaches too), editing the current line with local undo |
+  | `kosmo-scratchpad::undo` | `Scratchpad::undo`, undoing the latest local edit of the current line |
+  | `kosmo-scratchpad::redo` | `Scratchpad::redo`, redoing the latest undone edit of the current line |
+  | `kosmo-scratchpad::reuse` | `Scratchpad::reuse_at` (also via `Scratchpad::reuse`), copying the input or the result of a history entry into the current line |
+  | `kosmo-scratchpad::prepare` | `Scratchpad::prepare`, the first step of a submission, which converts the current line into a job |
+  | `kosmo-scratchpad::accept` | `Scratchpad::accept`, the second step of a submission, which takes the job layer's answer |
+  | `kosmo-scratchpad::deliver` | `Scratchpad::deliver`, the delivery of a job's terminal state into its history entry |
+  | `kosmo-jobs::open_session` | `JobLayer::open_session`, opening a session for a submitter |
+  | `kosmo-jobs::submit` | `JobLayer::submit`, submitting a job and handing it to the backend |
+  | `kosmo-jobs::cancel` | `JobLayer::cancel`, cancelling one job |
+  | `kosmo-jobs::cancel_session` | `JobLayer::cancel_session` (also via `SessionCancel::cancel_session`), cancelling every unfinished job of a session |
+  | `kosmo-jobs::poll` | `JobLayer::poll`, applying the reports that have arrived without waiting |
+  | `kosmo-jobs::take` | `JobLayer::take`, taking the terminal state of a job |
+  | `kosmo-jobs::wait` | `JobLayer::wait`, waiting for the terminal state of a job and taking it |
+  | `kosmo-jobs::shutdown` | `JobLayer::shutdown` (also when a `JobLayer` is dropped), cancelling the unfinished jobs and stopping the backend |
   | `kosmo-render::finish` | `ListBuilder::finish`, which ends a display list |
   | `kosmo-render::render` | `Rasterizer::render` of `VelloRasterizer`, which rasterizes a display list |
   | `kosmo-text::prepare` | `FontSet::prepare`, which fills the glyph cache for a display list |
@@ -1724,8 +1756,10 @@ build turns them on. kosmo uses no coverage tools, neither
   `kosmo-compositor`, `kosmo-server`, `kosmo-server-headless`, and the
   crates that depend on them, in `framework/` `kosmo-testkit`,
   `kosmo-render`, `kosmo-text`, `kosmo-client`, `kosmo-ui`,
-  `kosmo-controls`, `kosmo-backend-display`, and the crates that depend on
-  them, and in `desktop/` these framework crates together with both backends with their
+  `kosmo-controls`, `kosmo-math-model`, `kosmo-math-kalyx`,
+  `kosmo-math-controls`, `kosmo-scratchpad`, `kosmo-jobs`,
+  `kosmo-backend-display`, and the crates that depend on them, and in
+  `desktop/` these framework crates together with both backends with their
   test hooks, the facade, `kosmo-shell`, `kosmo-calc`, and `kosmo` — and
   runs the tests again that it covers, so its time adds to the check;
   the receipt records it as `<workspace>_call-probes_ms` in both steps.

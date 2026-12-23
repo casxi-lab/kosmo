@@ -1,8 +1,9 @@
 //! Call relations for local undo and redo through the calculator: running
 //! `tests/scripts/undo.script` on the headless backend and querying the
-//! accessibility tree that it leaves reaches all twelve public framework entries
-//! with call probes, including `kosmo-ui::grid`, `kosmo-ui::undo` and
-//! `kosmo-ui::redo`, and no other entry with a probe.
+//! accessibility tree that it leaves reaches the public framework entries with
+//! call probes that `ENTRIES` lists, among them the undo and redo of
+//! `kosmo-scratchpad` and `kosmo-ui` and `kosmo-math-model::restore`, and no
+//! other entry with a probe.
 //!
 //! Because probe records are process-wide, this test owns its test binary:
 //! it is the only test in this file.
@@ -28,11 +29,30 @@ use support::{CalcDriver, MAIN, backend, reporting};
 /// (5 character inserts, 2 undos, 2 redos).
 const SUM_LINE: &str = "value\t9\t0\t0\t6";
 
-/// The twelve public framework entries that typing, undoing, redoing,
+/// The public framework entries that typing, undoing, redoing,
 /// submitting and querying reach, in lexicographical order.
-const ENTRIES: [&str; 12] = [
+const ENTRIES: [&str; 31] = [
+    "kosmo-jobs::open_session",
+    "kosmo-jobs::poll",
+    "kosmo-jobs::submit",
+    "kosmo-jobs::take",
+    "kosmo-math-controls::formula",
+    "kosmo-math-controls::result_view",
+    "kosmo-math-kalyx::convert",
+    "kosmo-math-kalyx::read_output_line",
+    "kosmo-math-model::completeness",
+    "kosmo-math-model::edit",
+    "kosmo-math-model::judge",
+    "kosmo-math-model::render",
+    "kosmo-math-model::restore",
     "kosmo-render::finish",
     "kosmo-render::render",
+    "kosmo-scratchpad::accept",
+    "kosmo-scratchpad::deliver",
+    "kosmo-scratchpad::edit",
+    "kosmo-scratchpad::prepare",
+    "kosmo-scratchpad::redo",
+    "kosmo-scratchpad::undo",
     "kosmo-testkit::find",
     "kosmo-testkit::run",
     "kosmo-text::prepare",
@@ -55,7 +75,7 @@ const FINAL_VIEW: [&str; 5] = [
 ];
 
 #[test]
-fn typing_undo_redo_and_submitting_reach_all_eleven_framework_probes() {
+fn typing_undo_redo_and_submitting_reach_exactly_the_listed_framework_probes() {
     let before = probes::check(&ENTRIES).unwrap_err();
     assert_eq!(before.entries, ENTRIES);
 
