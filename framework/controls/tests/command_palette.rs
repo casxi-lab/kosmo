@@ -24,7 +24,7 @@ use kosmo_platform::{
     PlatformEvent, PresentationOutcome, Presenter, ResourceId, ResourceProvider, SurfaceId,
     SurfacePort, SurfaceRequest, WaitEnd,
 };
-use kosmo_text::{MONO_FILE, SANS_FILE};
+use kosmo_text::{MATH_FILE, MONO_FILE, SANS_FILE};
 use kosmo_types::{
     BufferDesc, DamageRect, Epoch, FocusGen, HidUsage, KeyAction, KeyEvent, KeyMeaning, ModSet,
     MonoTime, NamedKey, PixelFormat,
@@ -39,7 +39,7 @@ use kosmo_ui::{
 };
 
 use support::{
-    MONO_BYTES, NoJobs, Ran, SANS_BYTES, SURFACE, Scene, command_palette_scene,
+    MATH_BYTES, MONO_BYTES, NoJobs, Ran, SANS_BYTES, SURFACE, Scene, command_palette_scene,
     command_palette_scene_matches, font_set, lay_out_and_draw, scene,
 };
 
@@ -617,6 +617,7 @@ fn command_palette_focused_query_input_blinks_on_focus_in_and_stops_on_focus_out
             let resources = BTreeMap::from([
                 (ResourceId::new(SANS_FILE), SANS_BYTES.to_vec()),
                 (ResourceId::new(MONO_FILE), MONO_BYTES.to_vec()),
+                (ResourceId::new(MATH_FILE), MATH_BYTES.to_vec()),
             ]);
             Self {
                 clock: MonoTime::ZERO,

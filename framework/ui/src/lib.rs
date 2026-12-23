@@ -117,7 +117,7 @@
 //! ```
 //!
 //! The [`Shell`] drives rounds through the platform interface of
-//! `kosmo-platform`. Before its first round it fetches the two fonts of
+//! `kosmo-platform`. Before its first round it fetches the three fonts of
 //! `kosmo-text` through `ResourceProvider` and builds its font set from
 //! them. [`Shell::run_round`], the single-round entry, waits once for
 //! platform events, reads the clock, takes job reports, runs both steps

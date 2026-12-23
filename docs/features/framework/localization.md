@@ -106,7 +106,7 @@ states](runtime.md#menus-and-command-states) describes:
 `qps-ploc`:
 
 - ASCII letters are mapped to accented Latin-1 Supplement characters
-  (`U+00C0..=U+00FF`) covered by both bundled fonts (Fira Sans and Fira Mono),
+  (`U+00C0..=U+00FF`) covered by both interface fonts (Fira Sans and Fira Mono),
   producing zero missing glyphs (`.notdef`).
 - Visible text is padded with Latin-1 characters so every formatted message
   expands by at least 35%, then wrapped in `[...]` boundary brackets to expose

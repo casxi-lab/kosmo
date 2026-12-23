@@ -1,7 +1,7 @@
 //! The scenes of the integration tests: an application whose controls are
 //! the twelve basic controls of the crate, to which every entry is delegated,
 //! a scene of each control, one round that lays a scene out and draws it
-//! with the table of design tokens and the font set of the two bundled
+//! with the table of design tokens and the font set of the bundled
 //! fonts, and the drawing of its frame by vello_cpu. The module `golden`
 //! holds the goldens of the scenes.
 //!
@@ -72,9 +72,13 @@ pub const SANS_BYTES: &[u8] =
 pub const MONO_BYTES: &[u8] =
     include_bytes!("../../../text/assets/fonts/firamono/FiraMono-Regular.ttf");
 
-/// A font set of the two bundled fonts.
+/// The bytes of Fira Math from the asset directory of `kosmo-text`.
+pub const MATH_BYTES: &[u8] =
+    include_bytes!("../../../text/assets/fonts/firamath/FiraMath-Regular.otf");
+
+/// A font set of the bundled fonts.
 pub fn font_set() -> Checked<FontSet> {
-    FontSet::new(SANS_BYTES, MONO_BYTES).map_err(failed)
+    FontSet::new(SANS_BYTES, MONO_BYTES, MATH_BYTES).map_err(failed)
 }
 
 /// The width of the surface of a scene, in pixels.

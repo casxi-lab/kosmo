@@ -13,7 +13,7 @@ use kosmo_sdk::kosmo_platform::{
     PixelSize, Platform, PlatformCaps, PlatformError, ResourceId, SurfaceId, SurfaceRequest,
     SurfaceRole, WaitEnd,
 };
-use kosmo_sdk::kosmo_text::{MONO_BYTES, MONO_FILE, SANS_BYTES, SANS_FILE};
+use kosmo_sdk::kosmo_text::{MATH_BYTES, MATH_FILE, MONO_BYTES, MONO_FILE, SANS_BYTES, SANS_FILE};
 use kosmo_sdk::kosmo_types::{DamageRect, Fx, MonoTime, PixelFormat};
 use kosmo_sdk::kosmo_ui::{
     AnimationId, AnimationSpec, Appearance, ExitReason, ExitStatus, FocusManager, FocusNode,
@@ -60,13 +60,14 @@ pub const SURFACE_FORMAT: PixelFormat = PixelFormat::Xrgb8888;
 /// script runner of `kosmo-testkit` runs for one line of a script.
 pub const MAX_ROUNDS: usize = 65_536;
 
-/// The resources of a backend for the calculator: the bytes of the two
+/// The resources of a backend for the calculator: the bytes of the three
 /// fonts of `kosmo-text`, which its constants embed, named by their files
 /// in its asset manifest, as the shell fetches them before its first round.
 pub fn resources() -> BTreeMap<ResourceId, Vec<u8>> {
     BTreeMap::from([
         (ResourceId::new(SANS_FILE), SANS_BYTES.to_vec()),
         (ResourceId::new(MONO_FILE), MONO_BYTES.to_vec()),
+        (ResourceId::new(MATH_FILE), MATH_BYTES.to_vec()),
     ])
 }
 

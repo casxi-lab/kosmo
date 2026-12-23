@@ -1,6 +1,6 @@
 //! The layout cases of the layout tree goldens: a control of each kind of
 //! layout node, an application whose view is a case's tree, and its layout
-//! through the font set of the two bundled fonts.
+//! through the font set of the bundled fonts.
 //!
 //! The cases themselves are those of the unit tests of the layout, in
 //! `src/layout/tests/cases.rs`, which this module includes, so the goldens
@@ -35,9 +35,13 @@ pub const SANS_BYTES: &[u8] =
 pub const MONO_BYTES: &[u8] =
     include_bytes!("../../../text/assets/fonts/firamono/FiraMono-Regular.ttf");
 
-/// A font set of the two bundled fonts.
+/// The bytes of Fira Math from the asset directory of `kosmo-text`.
+pub const MATH_BYTES: &[u8] =
+    include_bytes!("../../../text/assets/fonts/firamath/FiraMath-Regular.otf");
+
+/// A font set of the bundled fonts.
 pub fn font_set() -> Checked<FontSet> {
-    FontSet::new(SANS_BYTES, MONO_BYTES).map_err(failed)
+    FontSet::new(SANS_BYTES, MONO_BYTES, MATH_BYTES).map_err(failed)
 }
 
 /// A control of the cases: a node of each kind. A scroll container asks

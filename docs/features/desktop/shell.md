@@ -41,7 +41,7 @@ rendering, text, and controls pipeline:
   completely isolated from `ClientEvent` and `kosmo-backend-display`.
 - Status-bar frames are laid out and rasterized on the CPU by
   [`ShellRenderer`](../../../desktop/shell/src/view.rs) through `kosmo-ui`,
-  `kosmo-controls` (`Stack`, `Label`), `kosmo-text` (the two bundled fonts),
+  `kosmo-controls` (`Stack`, `Label`), `kosmo-text` (the bundled fonts),
   and `kosmo-render` (`VelloRasterizer`), then committed into a two-buffer
   `Rgba8Premul` pool managed against `Buffer.Released` (with retired buffers
   destroyed safely after release on resize).

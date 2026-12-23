@@ -140,7 +140,7 @@
 //!
 //! Rounds lay these controls out and draw them like any other: a test
 //! lays a scene out and draws it with the table of design tokens `TOKENS`
-//! and the font set of the two bundled fonts through
+//! and the font set of the bundled fonts through
 //! `Round::finish_with`, and the crate's goldens hold the layout tree and
 //! the drawing of a scene of each control.
 

@@ -19,7 +19,7 @@ use kosmo_platform::{
     Stamp, SurfaceId, SurfacePort, SurfaceRequest, SurfaceRole, WaitEnd,
 };
 use kosmo_testkit::query::{QueryError, find};
-use kosmo_text::{MONO_FILE, SANS_FILE};
+use kosmo_text::{MATH_FILE, MONO_FILE, SANS_FILE};
 use kosmo_types::{
     FocusGen, HidUsage, KeyAction, KeyEvent, KeyMeaning, ModSet, MonoTime, NamedKey, PixelFormat,
     Point,
@@ -29,12 +29,14 @@ use kosmo_ui::{
     JobPort, Key, Kind, Message, Node, Out, RoundEnd, Shell, Text, View, WidgetId,
 };
 
-/// The two fonts as resources, named by their files in the asset manifest
+/// The three fonts as resources, named by their files in the asset manifest
 /// of `kosmo-text`, and their bytes from its asset directory.
 const SANS_RESOURCE: ResourceId = ResourceId::new(SANS_FILE);
 const MONO_RESOURCE: ResourceId = ResourceId::new(MONO_FILE);
+const MATH_RESOURCE: ResourceId = ResourceId::new(MATH_FILE);
 const SANS_BYTES: &[u8] = include_bytes!("../../text/assets/fonts/firasans/FiraSans-Regular.ttf");
 const MONO_BYTES: &[u8] = include_bytes!("../../text/assets/fonts/firamono/FiraMono-Regular.ttf");
+const MATH_BYTES: &[u8] = include_bytes!("../../text/assets/fonts/firamath/FiraMath-Regular.otf");
 
 /// The width and height of the main surface in pixels.
 const WIDTH: u32 = 100;
@@ -207,7 +209,7 @@ fn calculator(items: [&'static str; 2]) -> Shell<Calculator> {
     Shell::new(app, NoJobs)
 }
 
-/// A headless backend with the two fonts as resources and its main
+/// A headless backend with the three fonts as resources and its main
 /// surface of 100 × 60 pixels, for which it queues `Configure` and
 /// `FocusIn`.
 #[allow(clippy::unwrap_used, reason = "a fixed size that is valid")]
@@ -217,6 +219,7 @@ fn backend() -> (HeadlessBackend, SurfaceId) {
     let fonts = BTreeMap::from([
         (SANS_RESOURCE, SANS_BYTES.to_vec()),
         (MONO_RESOURCE, MONO_BYTES.to_vec()),
+        (MATH_RESOURCE, MATH_BYTES.to_vec()),
     ]);
     let mut backend = HeadlessBackend::new(caps, fonts);
     let request = SurfaceRequest {

@@ -18,7 +18,7 @@ use kosmo_platform::{
     EventSource, PixelBufferMut, PixelSize, Platform, PlatformCaps, PlatformError, PlatformEvent,
     Presenter, ResourceId, ResourceProvider, SurfacePort, SurfaceRequest, WaitEnd,
 };
-use kosmo_text::{MONO_BYTES, MONO_FILE, SANS_BYTES, SANS_FILE};
+use kosmo_text::{MATH_BYTES, MATH_FILE, MONO_BYTES, MONO_FILE, SANS_BYTES, SANS_FILE};
 use kosmo_types::{
     BufferDesc, DamageRect, Epoch, FocusGen, Fx, MonoTime, PixelFormat, Point, Rect, Size,
 };
@@ -569,6 +569,7 @@ impl ResourceProvider for MiniPlatform {
         match id.name() {
             SANS_FILE => Ok(SANS_BYTES),
             MONO_FILE => Ok(MONO_BYTES),
+            MATH_FILE => Ok(MATH_BYTES),
             _ => Err(PlatformError::NotFound),
         }
     }

@@ -4,7 +4,7 @@ use kosmo_sdk::kosmo_jobs::{
 };
 use kosmo_sdk::kosmo_platform::PixelSize;
 use kosmo_sdk::kosmo_render::{MAX_COMMANDS, MAX_ITEMS};
-use kosmo_sdk::kosmo_text::{FontSet, MONO_BYTES, SANS_BYTES};
+use kosmo_sdk::kosmo_text::{FontSet, MATH_BYTES, MONO_BYTES, SANS_BYTES};
 use kosmo_sdk::kosmo_types::{
     Epoch, FocusGen, HidUsage, KeyAction, KeyEvent, KeyMeaning, MAX_BUFFER_BYTES, MAX_BUFFER_SIDE,
     ModSet, MonoTime, NamedKey,
@@ -301,7 +301,7 @@ fn the_largest_frame_fits_one_display_list() {
     assert_eq!(record.len(), 4 + MAX_SHOWN_ENTRIES);
     assert!(record[2].len() > 14_000, "{}", record[2].len());
 
-    let mut fonts = FontSet::new(SANS_BYTES, MONO_BYTES).unwrap();
+    let mut fonts = FontSet::new(SANS_BYTES, MONO_BYTES, MATH_BYTES).unwrap();
     // The widest buffer, of four bytes per pixel, as high as the buffer
     // limits allow: 8,192 by 2,048.
     let height = MAX_BUFFER_BYTES / 4 / MAX_BUFFER_SIDE;
@@ -592,7 +592,7 @@ fn palette_query_ctrl_z_and_down_navigation_preserve_calculator_scratchpad() {
     let undo_len_before = app.scratchpad().undo_len();
 
     // Attach palette on its own surface, rebuild its surface view, and focus it.
-    let mut fonts = FontSet::new(SANS_BYTES, MONO_BYTES).expect("bundled fonts");
+    let mut fonts = FontSet::new(SANS_BYTES, MONO_BYTES, MATH_BYTES).expect("bundled fonts");
     let main_px = PixelSize::new(480, 200).unwrap();
     let pal_px = PixelSize::new(360, 160).unwrap();
     let gen1 = EffectiveGen::from_stamp(main_stamp, Default::default());
