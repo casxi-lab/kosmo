@@ -686,10 +686,12 @@ way on a surface of 160 by 24 pixels, and the drawings, named
 current error and a stale value, on a surface of 440 by 24 pixels. Those of
 `kosmo-compositor` hold the pixel goldens of eight software compositing scenes,
 named `compose-<case>`, and five scan-out format conversions, named
-`format-<format>` and `convert-<case>`, on a surface of 64 by 48 pixels. Those
-of `kosmo-server` hold six `320x96` `Rgba8Premul` trusted-presentation and
-test-capture pixel goldens (`tp-*`). A layout
-tree is UTF-8 text as `LayoutTree::text` writes it: the line
+`format-<format>` and `convert-<case>`, on a surface of 64 by 48 pixels, and of
+eight outputs, named `output-matrix-<size>-<rotation>-<scale>`, each drawn at
+the logical size of its name, rotated and scaled. Those of `kosmo-server` hold
+nine `320x96` `Rgba8Premul` pixel goldens: six of the trusted presentation and
+of test captures (`tp-*`) and three of translucent popups, dialogs and overlays
+(`server-alpha-*`). A layout tree is UTF-8 text as `LayoutTree::text` writes it: the line
 `layout-tree 1`, the format and its version, and then one line for each box
 in preorder, with its index, its parent's index, the kind and key of its
 control, the smallest and largest size of its constraint, its position, its
