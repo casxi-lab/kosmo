@@ -1,5 +1,6 @@
 //! Text of kosmo's framework: the fonts that kosmo bundles, the shaping and
-//! line breaking of paragraphs, and the glyph cache.
+//! line breaking of paragraphs, the glyphs of formulas with the values of the
+//! math font, and the glyph cache.
 //!
 //! The crate holds the fonts in its asset directory `assets/fonts/`, each in
 //! a directory of its own with its original license file:

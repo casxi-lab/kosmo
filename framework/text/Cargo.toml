@@ -1,6 +1,6 @@
 [package]
 name = "kosmo-text"
-description = "Text: the bundled fonts with their asset manifest, the font set, shaping and line breaking with parley, and the glyph cache"
+description = "Text: the bundled fonts with their asset manifest, the font set, shaping and line breaking with parley, the glyphs and values of the math font, and the glyph cache"
 version.workspace = true
 edition.workspace = true
 # The fonts in `assets/fonts/` keep their own license, so the crate is not
