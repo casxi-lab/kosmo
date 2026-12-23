@@ -8,14 +8,20 @@
 //! the asset directory. The check reads only tracked files and adds every
 //! problem it finds to those of the goldens step:
 //!
-//! - the manifest lists exactly the fonts of [`Assets::fonts`], each once,
-//!   sorted, with digests of 64 lowercase hexadecimal digits, the license
-//!   [`LICENSE`], a license file named [`LICENSE_FILE`] in the directory of
-//!   the font and a source, an upstream commit, a version and a role;
+//! - the manifest lists each font once, sorted, with digests of 64 lowercase
+//!   hexadecimal digits, the license [`LICENSE`], a license file named
+//!   [`LICENSE_FILE`] in the directory of the font and a source of each of
+//!   the two files, an upstream commit, a version and a role;
 //! - the asset directory holds, besides the manifest, exactly the files that
 //!   the manifest lists, as regular files, each with the SHA-256 digest that
 //!   the manifest lists for it and each font with its size;
+//! - each license file is the text of the license after a copyright notice
+//!   that reserves the font names that the manifest lists, or none;
 //! - no tracked font lies outside the asset directory.
+//!
+//! Which fonts kosmo bundles is written in the manifest alone, and nothing
+//! in this check counts or names them. Another font is a design change: a
+//! test of this module keeps the manifest as it is, and review guards both.
 
 #[cfg(test)]
 mod tests;
@@ -35,20 +41,11 @@ use crate::repo::{self, Entry, Tree};
 pub struct Assets {
     /// The asset directory.
     pub dir: &'static str,
-    /// The fonts that the manifest lists, by path in the asset directory,
-    /// sorted: exactly these.
-    pub fonts: &'static [&'static str],
 }
 
-/// The font assets of `kosmo-text`: Fira Mono and Fira Sans. kosmo bundles
-/// exactly these two fonts; another font, a CJK font among them, is a design
-/// change, which changes this list.
+/// The font assets of `kosmo-text`.
 pub const FONTS: Assets = Assets {
     dir: "framework/text/assets/fonts",
-    fonts: &[
-        "firamono/FiraMono-Regular.ttf",
-        "firasans/FiraSans-Regular.ttf",
-    ],
 };
 
 /// The file name of the manifest in the asset directory.
@@ -60,11 +57,18 @@ pub const LICENSE: &str = "OFL-1.1";
 /// The file name of the original license file of every bundled font.
 pub const LICENSE_FILE: &str = "OFL.txt";
 
+/// The title of the license in its original text. The copyright notice of
+/// the font is what comes before this line.
+const LICENSE_TITLE: &str = "SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007";
+
+/// The words, in lowercase, with which a copyright notice reserves font
+/// names under the license: "with Reserved Font Name" and the names.
+const RESERVED: &str = "reserved font name";
+
 /// The asset manifest.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Manifest {
-    #[serde(default)]
     font: Vec<Spanned<Font>>,
 }
 
@@ -93,6 +97,12 @@ struct Font {
     license_file: String,
     /// The SHA-256 digest of the license file.
     license_sha256: String,
+    /// Where the license file was taken from: the repository, the commit and
+    /// the path.
+    license_source: String,
+    /// The font names that the copyright notice of the license file
+    /// reserves, none when it reserves none.
+    reserved_names: Vec<String>,
 }
 
 /// A file that the manifest lists: the line of its font, its digest and,
@@ -163,10 +173,52 @@ fn read(tree: &Tree, path: &str, problems: &mut Problems) -> Option<Vec<(usize, 
     }
 }
 
+/// What is wrong with the reserved names of `font` for the bytes `license`
+/// of its license file: the notice before the text of the license reserves a
+/// name and the manifest lists none, the manifest lists a name that the
+/// notice does not reserve, or the file is not the text of the license.
+fn reserved_names_problem(font: &Font, license: &[u8]) -> Option<String> {
+    let (file, license_file) = (&font.file, &font.license_file);
+    let text = String::from_utf8_lossy(license);
+    let Some(end) = text.lines().position(|line| line.trim() == LICENSE_TITLE) else {
+        return Some(format!(
+            "the license file `{license_file}` of `{file}` has no line `{LICENSE_TITLE}`, as the original text of {LICENSE} has"
+        ));
+    };
+    // A notice may break its lines anywhere, so they are joined.
+    let words: Vec<&str> = text
+        .lines()
+        .take(end)
+        .flat_map(str::split_whitespace)
+        .collect();
+    let notice = words.join(" ");
+    // ASCII letters keep their length in lowercase, so the place is the same.
+    let Some(at) = notice.to_ascii_lowercase().find(RESERVED) else {
+        return font.reserved_names.first().map(|name| {
+            format!(
+                "the manifest lists the reserved name `{name}` for `{file}`, but the copyright notice of `{license_file}` reserves none"
+            )
+        });
+    };
+    if font.reserved_names.is_empty() {
+        return Some(format!(
+            "the copyright notice of `{license_file}` reserves a font name, but the manifest lists none for `{file}`"
+        ));
+    }
+    let names = &notice[at + RESERVED.len()..];
+    font.reserved_names
+        .iter()
+        .find(|name| name.trim().is_empty() || !names.contains(name.as_str()))
+        .map(|name| {
+            format!(
+                "the manifest lists the reserved name `{name}` for `{file}`, which the copyright notice of `{license_file}` does not reserve"
+            )
+        })
+}
+
 /// Checks the font `font` on `line` of the manifest at `path` and adds its
 /// files to `listed`.
 fn check_font(
-    assets: &Assets,
     path: &str,
     (line, font): &(usize, Font),
     listed: &mut BTreeMap<String, Listed>,
@@ -177,13 +229,6 @@ fn check_font(
         let message = format!("`{file}` is not a path relative to the asset directory");
         problems.add(path, line, message);
         return;
-    }
-    if !assets.fonts.contains(&file) {
-        let fonts = assets.fonts.join(", ");
-        let message = format!(
-            "`{file}` is not one of the fonts that kosmo bundles, {fonts}; another font is a design change"
-        );
-        problems.add(path, line, message);
     }
     for (field, digest) in [
         ("sha256", &font.sha256),
@@ -224,6 +269,7 @@ fn check_font(
         ("upstream", &font.upstream),
         ("version", &font.version),
         ("role", &font.role),
+        ("license-source", &font.license_source),
     ];
     for (field, value) in fields {
         if value.trim().is_empty() {
@@ -277,13 +323,7 @@ pub fn check(tree: &Tree, assets: &Assets, problems: &mut Problems) -> usize {
             problems.add(&manifest, line, message);
         }
         last = Some(file);
-        check_font(assets, &manifest, font, &mut listed, problems);
-    }
-    for font in assets.fonts {
-        if !fonts.iter().any(|(_, listed)| listed.file == *font) {
-            let message = format!("does not list `{font}`; the manifest lists every bundled font");
-            problems.add(&manifest, 0, message);
-        }
+        check_font(&manifest, font, &mut listed, problems);
     }
     for (path, entry) in tree.entries() {
         let Some(file) = path
@@ -323,6 +363,15 @@ pub fn check(tree: &Tree, assets: &Assets, problems: &mut Problems) -> usize {
         if tree.entry(&format!("{dir}/{file}")).is_none() {
             let message = format!("`{file}` has no file");
             problems.add(&manifest, expected.line, message);
+        }
+    }
+    for (line, font) in &fonts {
+        // A license file that is missing or changed is reported above.
+        if let Some(Entry::File(bytes)) = tree.entry(&format!("{dir}/{}", font.license_file))
+            && golden::digest(bytes) == font.license_sha256
+            && let Some(message) = reserved_names_problem(font, bytes)
+        {
+            problems.add(&manifest, *line, message);
         }
     }
     fonts.len()
