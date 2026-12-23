@@ -274,8 +274,9 @@ tests of crates outside `framework/`, which reach the framework only through
 the facade, and [call probes](../../../CONTRIBUTING.md#call-probes) states
 the rules that keep them out of ordinary builds. The package `kosmo` has
 features of the same two names for its own tests, which turn on those of the
-facade; they are off by default too, so an ordinary build of the program has
-neither call probes nor test hooks.
+facade and of `kosmo-calc`, and `call-probes` also that of `kosmo-shell`; they
+are off by default too, so an ordinary build of the program has neither call
+probes nor test hooks.
 
 Because the facade re-exports these crates, the packages that they bring
 in are packages of `desktop/` too: kalyx and the packages that kalyx
@@ -432,10 +433,10 @@ that always reads 0, so no test sleeps or reads the wall clock.
 8. Results and errors are written as the display model renders them, with
    their source and settings versions and the place of an error, and a job
    whose deadline passed before its request ran writes `DeadlineExceeded`
-   on the whole line; any other job without an output line, which only
-   another backend gives, writes an internal error with its versions and
-   the reason; a job without a terminal state writes an internal error
-   without versions, and the same in the history. Tests: `tests/terminal.rs`:
+   on the whole line; any other job without an output line writes an
+   internal error with its versions and the reason; a job without a
+   terminal state writes an internal error without versions, and the same
+   in the history. Tests: `tests/terminal.rs`:
    `an_error_with_a_span_is_written_with_its_items`,
    `a_job_past_its_deadline_writes_deadline_exceeded`,
    `jobs_that_end_without_a_line_write_an_internal_error_with_their_versions`,
