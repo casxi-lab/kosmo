@@ -15,8 +15,6 @@ jobs:
       fail-fast: false
       matrix:
         code: [before, after]
-    env:
-      CARGO_NET_OFFLINE: "true"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -29,6 +27,11 @@ jobs:
         run: |
           git restore --source=6787b879a6e2fc45e1adae1dac0e52bf9d442dc2 -- framework desktop display
           git restore --source=HEAD -- framework/sdk/tests/frame_clock_dual_backend.rs desktop/calc/tests/reconnect_kill.rs
+      - name: Fetch the packages
+        run: |
+          for workspace in display framework desktop; do
+            cargo fetch --locked --manifest-path $workspace/Cargo.toml
+          done
       - name: Skipped ticks
         if: always()
         run: cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-sdk --test frame_clock_dual_backend skipped_ticks -- --nocapture
