@@ -660,8 +660,10 @@ it find what no path in the source names: the names of the standard prelude, as
 `Mutex::lock` returns; and methods that only `std` gives to a type of `core`,
 as `f64::floor`. It takes every feature as off, a default feature too, and does
 not see a dependency's own use of `std`. It does not find a marked module that
-code reaches through a macro. A field or a variant that a condition leaves out
-takes those after it with it, up to the next `>`, when a `<` in its value is a
+code reaches through a macro, or through an item of its own crate that stands
+under the condition of the marked modules, as a function or a re-export in a
+module for the host. A field or a variant that a condition leaves out takes
+those after it with it, up to the next `>`, when a `<` in its value is a
 comparison or a shift. Review covers these. The other way round, the step
 reports a name that an import under the condition of the marked modules brings
 in wherever code outside the condition uses it, also when another import brings
