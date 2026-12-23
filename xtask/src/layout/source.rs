@@ -559,12 +559,15 @@ pub enum CfgFeatureExpr {
     All(Vec<CfgFeatureExpr>),
     Any(Vec<CfgFeatureExpr>),
     Not(Box<CfgFeatureExpr>),
+    /// The predicate `test`, which holds in builds of unit tests.
+    Test,
     NonFeature,
 }
 
 impl CfgFeatureExpr {
-    fn from_meta(meta: &syn::Meta) -> Result<Self, syn::Error> {
+    pub(super) fn from_meta(meta: &syn::Meta) -> Result<Self, syn::Error> {
         match meta {
+            syn::Meta::Path(path) if path.is_ident("test") => Ok(Self::Test),
             syn::Meta::NameValue(nv) if nv.path.is_ident("feature") => {
                 if let syn::Expr::Lit(syn::ExprLit {
                     lit: syn::Lit::Str(s),
@@ -611,7 +614,7 @@ impl CfgFeatureExpr {
             Self::Feature(_) => true,
             Self::All(items) | Self::Any(items) => items.iter().any(Self::mentions_feature),
             Self::Not(inner) => inner.mentions_feature(),
-            Self::NonFeature => false,
+            Self::Test | Self::NonFeature => false,
         }
     }
 
@@ -624,7 +627,7 @@ impl CfgFeatureExpr {
                 .iter()
                 .any(|item| item.mentions_positive_feature(negated)),
             Self::Not(inner) => inner.mentions_positive_feature(!negated),
-            Self::NonFeature => false,
+            Self::Test | Self::NonFeature => false,
         }
     }
 
@@ -632,18 +635,26 @@ impl CfgFeatureExpr {
     /// predicates treated as [`Tri::Unknown`] and exactly `enabled` features
     /// active.
     pub fn eval_tri(&self, enabled: &BTreeSet<&str>) -> Tri {
-        match self {
-            Self::Feature(name) => {
-                if enabled.contains(name.as_str()) {
-                    Tri::True
-                } else {
-                    Tri::False
-                }
+        let feature = |name: &str| {
+            if enabled.contains(name) {
+                Tri::True
+            } else {
+                Tri::False
             }
+        };
+        self.eval_with(&feature, Tri::Unknown)
+    }
+
+    /// Evaluates the expression in Kleene 3-valued logic with the outcome of
+    /// `feature` for each feature, `test` for the predicate `test`, and
+    /// [`Tri::Unknown`] for every other predicate.
+    pub(super) fn eval_with(&self, feature: &dyn Fn(&str) -> Tri, test: Tri) -> Tri {
+        match self {
+            Self::Feature(name) => feature(name),
             Self::All(items) => {
                 let mut acc = Tri::True;
                 for item in items {
-                    match item.eval_tri(enabled) {
+                    match item.eval_with(feature, test) {
                         Tri::False => return Tri::False,
                         Tri::Unknown => acc = Tri::Unknown,
                         Tri::True => {}
@@ -654,7 +665,7 @@ impl CfgFeatureExpr {
             Self::Any(items) => {
                 let mut acc = Tri::False;
                 for item in items {
-                    match item.eval_tri(enabled) {
+                    match item.eval_with(feature, test) {
                         Tri::True => return Tri::True,
                         Tri::Unknown => acc = Tri::Unknown,
                         Tri::False => {}
@@ -662,11 +673,12 @@ impl CfgFeatureExpr {
                 }
                 acc
             }
-            Self::Not(inner) => match inner.eval_tri(enabled) {
+            Self::Not(inner) => match inner.eval_with(feature, test) {
                 Tri::True => Tri::False,
                 Tri::False => Tri::True,
                 Tri::Unknown => Tri::Unknown,
             },
+            Self::Test => test,
             Self::NonFeature => Tri::Unknown,
         }
     }
@@ -706,7 +718,7 @@ impl CfgFeatureExpr {
                 }
             }
             Self::Not(inner) => inner.collect_features(out),
-            Self::NonFeature => {}
+            Self::Test | Self::NonFeature => {}
         }
     }
 }

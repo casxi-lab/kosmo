@@ -322,7 +322,7 @@ fn check_doc_tests(path: &str, stream: TokenStream, problems: &mut Problems) {
 
 /// The Rust code blocks of the doc comments in `stream`, at any depth, as
 /// their lines with the line of each in the file.
-fn doc_blocks(stream: TokenStream, found: &mut Vec<Lines>) {
+pub(super) fn doc_blocks(stream: TokenStream, found: &mut Vec<Lines>) {
     let trees: Vec<TokenTree> = stream.into_iter().collect();
     // The lines of the doc attributes of one run of attributes, which
     // rustdoc reads as one document.

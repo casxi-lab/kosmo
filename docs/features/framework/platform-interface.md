@@ -933,7 +933,8 @@ ones. It
 compiles empty without the features `test-hooks` and `call-probes` of the
 headless backend, whose `call-probes` turns on those of `kosmo-testkit` and
 `kosmo-ui` for its tests, and `cargo xtask check` runs it in its probe
-pass, which runs every test of `framework/` with every probe on. Item 7 of
+pass, which runs the tests of `framework/` that depend on call probes with
+every probe on. Item 7 of
 the runner's tests above lists it, and the tests of the record are in the
 module `probes::tests` of `framework/testkit`: `a_recorded_entry_passes`
 and `a_missing_entry_is_listed`.
@@ -977,8 +978,9 @@ and `a_missing_entry_is_listed`.
   cover them. A test of call relations checks that its entries were
   reached, not how often or in which order, and the record holds the calls
   of its whole test binary.
-- The probe passes run every test of `framework/` and of `desktop/` once
-  more, with the probes compiled in, so their time adds to the check.
+- The probe passes run the tests of `framework/` that depend on call probes
+  and every test of `desktop/` once more, with the probes compiled in, so
+  their time adds to the check.
 
 ## Running the tests
 
@@ -989,7 +991,7 @@ root, offline, with `CARGO_NET_OFFLINE=true` after its fetch step:
 ```sh
 cargo test --workspace --locked --manifest-path framework/Cargo.toml
 cargo test --locked --package kosmo-backend-headless --features test-hooks --manifest-path framework/Cargo.toml
-cargo test --locked --workspace --features kosmo-testkit/call-probes,kosmo-render/call-probes,kosmo-text/call-probes,kosmo-ui/call-probes,kosmo-backend-headless/test-hooks,kosmo-backend-headless/call-probes,kosmo-sdk/call-probes --manifest-path framework/Cargo.toml
+cargo test --locked --workspace --features kosmo-testkit/call-probes,kosmo-render/call-probes,kosmo-text/call-probes,kosmo-client/call-probes,kosmo-ui/call-probes,kosmo-controls/call-probes,kosmo-backend-headless/test-hooks,kosmo-backend-headless/call-probes,kosmo-backend-display/call-probes,kosmo-sdk/call-probes --manifest-path framework/Cargo.toml --test call_relations --test command_palette --test d3_headless_server --test frame_clock --test palette_model --test runner --test text_input
 ```
 
 The first runs the tests of every crate of `framework/` without features
@@ -1002,8 +1004,9 @@ runs, without call probes, the suite in `tests/conformance.rs`, the runner's
 tests in `tests/runner.rs`, `tests/frozen.rs` and `tests/scripts_extended.rs`,
 and the tests of `tests/hooks.rs`, `tests/shell.rs`, `tests/accessibility.rs`,
 `tests/clipboard.rs` and `tests/headless.rs`. The
-third, the probe pass, runs every test of `framework/` once more with every
-call probe on, the test of call
+third, the probe pass, runs the tests of `framework/` that depend on call
+probes, as `PROBE_TEST_TARGETS` in `xtask/src/check.rs` lists them, once more
+with every call probe on, the test of call
 relations in `tests/call_relations.rs` among them. The `clippy` step lints
 the same three builds with `--all-targets`, and `framework/` once more
 without `kosmo-testkit` and without test targets, as ordinary builds

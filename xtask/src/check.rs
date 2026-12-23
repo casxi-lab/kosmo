@@ -87,6 +87,8 @@ pub const PROBE_PASSES: [(&str, &str); 3] = [
 /// the feature `call-probes`. The workspace's own command has already run
 /// every other test without probes, and `clippy` still compiles them all
 /// with probes. A workspace that is not listed runs all its tests again.
+/// The layout step checks that no test that depends on the feature is
+/// missing here and that every test listed here depends on it.
 pub const PROBE_TEST_TARGETS: [(&str, &[&str]); 2] = [
     (
         "display",

@@ -454,7 +454,8 @@ fn the_valid_layout_with_only_the_desktop_passes() {
 #[test]
 fn this_repository_passes() {
     let tree = Tree::load(&repo::root()).expect("the repository is a Git working copy");
-    assert_eq!(check(&tree, &check::WORKSPACES), Vec::<String>::new());
+    let report = inspect(&tree, &check::WORKSPACES, &check::PROBE_TEST_TARGETS);
+    assert_eq!(report.problems, Vec::<String>::new());
 }
 
 /// The valid layout with the crate `name` of `display/` added, in the
@@ -2974,6 +2975,8 @@ fn a_deterministic_crate_has_the_roots_of_its_targets_in_its_rust_files() {
         &[
             message("tests/lowered.in").as_str(),
             message("../lowered.rs").as_str(),
+            not_its_file("framework/render", "tests/lowered.in").as_str(),
+            not_its_file("framework/render", "../lowered.rs").as_str(),
         ],
     );
 }
@@ -5348,6 +5351,348 @@ fn feature_gated_integration_tests_must_be_covered_by_check_passes() {
     assert_eq!(
         found[3],
         "framework/x/tests/uncovered_single.rs:3: #![cfg(...)] gates this integration test on features (test-hooks) that neither check::FEATURE_PASSES nor check::PROBE_PASSES turns on for kosmo-x in framework"
+    );
+}
+
+// The tests of the narrowed probe passes.
+
+/// The problems of the layout of [`with_probes`] after `change`, when the
+/// probe pass of `framework/` runs only the integration tests `listed`.
+fn narrowed_with(listed: &[&str], change: impl FnOnce(&mut Files)) -> Vec<String> {
+    let mut files = valid();
+    with_probes(&mut files);
+    change(&mut files);
+    inspect(&tree(&files), &ALL, &[("framework", listed)]).problems
+}
+
+/// Adds the file `path` with `text`.
+fn add(files: &mut Files, path: &str, text: &str) {
+    files.insert(path.to_string(), text.to_string());
+}
+
+/// The problem of test code under `src/` that names the feature, at `at`.
+fn in_test_code(at: &str) -> String {
+    format!(
+        "{at}: test code under src/ depends on call-probes; the probe pass of framework runs only the integration tests that check::PROBE_TEST_TARGETS lists"
+    )
+}
+
+/// The problem of a `cfg` at `at` that leaves tests out.
+fn leaves_out(at: &str) -> String {
+    format!(
+        "{at}: leaves tests out of builds without call-probes; the probe pass of framework runs only the integration tests that check::PROBE_TEST_TARGETS lists"
+    )
+}
+
+/// A test under a `cfg` with the feature, on line 3.
+const PROBED_TEST: &str =
+    "#[test]\nfn t() {\n    #[cfg(feature = \"call-probes\")]\n    assert!(true);\n}\n";
+
+#[test]
+fn the_listed_tests_that_depend_on_call_probes_pass() {
+    let found = narrowed_with(&["steps", "whole", "without"], |files| {
+        add(files, "framework/x/tests/steps.rs", PROBED_TEST);
+        add(
+            files,
+            "framework/backend-headless/tests/whole/main.rs",
+            "#![cfg(all(feature = \"test-hooks\", feature = \"call-probes\"))]\n#[test]\nfn t() {}\n",
+        );
+        add(
+            files,
+            "framework/x/tests/without.rs",
+            "#[test]\nfn t() {\n    assert!(!cfg!(not(feature = r\"call-probes\")));\n}\n",
+        );
+        // Neither comments nor other strings and features name the feature.
+        add(
+            files,
+            "framework/x/tests/other.rs",
+            "//! #[cfg(feature = \"call-probes\")]\n// feature = \"call-probes\"\n#[test]\nfn t() {\n    let _ = (\"call-probes\", \"feature = \\\"call-probes\\\"\");\n    #[cfg(not(feature = \"call-probes-2\"))]\n    assert!(true);\n}\n",
+        );
+        // A workspace that is not listed runs all its tests with probes.
+        add(files, "desktop/calc/tests/steps.rs", PROBED_TEST);
+    });
+    assert_eq!(found, Vec::<String>::new());
+}
+
+#[test]
+fn call_probes_outside_test_code_pass() {
+    let found = narrowed_with(&[], |files| {
+        append(
+            files,
+            "framework/x/src/lib.rs",
+            "/// ```\n/// assert!(true);\n/// ```\npub fn entry() {\n    #[cfg(feature = \"call-probes\")]\n    record();\n    #[cfg(not(feature = \"call-probes\"))]\n    let _ = 0;\n}\n#[cfg(feature = \"call-probes\")]\nfn record() {}\n#[cfg(any(test, feature = \"call-probes\"))]\npub mod probes;\n#[cfg(not(feature = \"call-probes\"))]\nmod ordinary {\n    #[test]\n    fn t() {}\n}\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {}\n}\n",
+        );
+        add(
+            files,
+            "framework/x/src/probes.rs",
+            "//! The feature `call-probes`:\n//!\n//! ```toml\n//! feature = \"call-probes\"\n//! ```\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {}\n}\n",
+        );
+    });
+    assert_eq!(found, Vec::<String>::new());
+}
+
+#[test]
+fn an_integration_test_that_depends_on_call_probes_must_be_listed() {
+    let found = narrowed_with(&["listed"], |files| {
+        for test in ["listed.rs", "missing.rs", "nested/main.rs"] {
+            add(files, &format!("framework/x/tests/{test}"), PROBED_TEST);
+        }
+    });
+    let message = |at: &str, test: &str| {
+        format!(
+            "framework/x/tests/{at}: the integration test {test} depends on call-probes, but check::PROBE_TEST_TARGETS does not list it for framework, so no step runs it with probes"
+        )
+    };
+    assert_eq!(
+        found,
+        [
+            message("missing.rs:3", "missing"),
+            message("nested/main.rs:3", "nested"),
+        ]
+    );
+}
+
+#[test]
+fn a_listed_test_exists_and_depends_on_call_probes() {
+    let found = narrowed_with(&["absent", "ordinary", "steps"], |files| {
+        add(files, "framework/x/tests/steps.rs", PROBED_TEST);
+        add(
+            files,
+            "framework/x/tests/ordinary.rs",
+            "// feature = \"call-probes\"\n#[test]\nfn t() {}\n",
+        );
+        // Neither a file of another workspace nor one outside `tests/`
+        // stands for a listed test.
+        add(files, "desktop/calc/tests/absent.rs", PROBED_TEST);
+        add(
+            files,
+            "framework/x/benches/absent.rs",
+            "#[cfg(feature = \"call-probes\")]\nfn b() {}\n",
+        );
+    });
+    let message = |test: &str| {
+        format!(
+            "xtask/src/check.rs: PROBE_TEST_TARGETS lists {test} for framework, where no integration test of that name depends on call-probes"
+        )
+    };
+    assert_eq!(found, [message("absent"), message("ordinary")]);
+}
+
+#[test]
+fn only_workspaces_with_a_probe_pass_list_tests_for_it() {
+    let found = inspect(&tree(&valid()), &ALL, &[("xtask", &["steps"])]).problems;
+    assert_eq!(
+        found,
+        [
+            "xtask/src/check.rs: PROBE_TEST_TARGETS lists tests for xtask, for which PROBE_PASSES has no pass"
+        ]
+    );
+}
+
+#[test]
+fn a_file_that_integration_tests_share_does_not_depend_on_call_probes() {
+    let found = narrowed_with(&["steps"], |files| {
+        add(
+            files,
+            "framework/x/tests/steps.rs",
+            &format!("mod support;\n{PROBED_TEST}"),
+        );
+        add(
+            files,
+            "framework/x/tests/support/mod.rs",
+            "pub fn on() -> bool {\n    cfg!(feature = \"call-probes\")\n}\n",
+        );
+    });
+    assert_eq!(
+        found,
+        [
+            "framework/x/tests/support/mod.rs:2: depends on call-probes in a file that integration tests share; only the file of a test may, so that check::PROBE_TEST_TARGETS can list the test"
+        ]
+    );
+}
+
+#[test]
+fn test_code_under_src_does_not_depend_on_call_probes() {
+    let found = narrowed_with(&[], |files| {
+        append(
+            files,
+            "framework/x/src/lib.rs",
+            "#[cfg(test)]\nmod tests {\n    mod more;\n    #[test]\n    fn t() {\n        #[cfg(feature = \"call-probes\")]\n        assert!(true);\n    }\n}\n#[cfg(all(test, feature = \"call-probes\"))]\nmod probed {}\n#[cfg_attr(not(feature = \"call-probes\"), ignore)]\n#[test]\nfn ignored() {}\n#[cfg_attr(feature = \"call-probes\", test)]\nfn sometimes() {}\n/// ```\n/// let _ = 0;\n/// assert!(cfg!(feature = \"call-probes\"));\n/// ```\npub fn documented() {}\npub mod shared;\n",
+        );
+        add(
+            files,
+            "framework/x/src/tests/more.rs",
+            "fn helper() -> bool {\n    cfg!(feature = \"call-probes\")\n}\n",
+        );
+        // An integration test brings this file in.
+        add(
+            files,
+            "framework/x/src/shared.rs",
+            "pub fn on() -> bool {\n    cfg!(feature = \"call-probes\")\n}\n",
+        );
+        add(
+            files,
+            "framework/x/tests/ordinary.rs",
+            "#[path = \"../src/shared.rs\"]\nmod shared;\n#[test]\nfn t() {}\n",
+        );
+    });
+    let lines = [7, 11, 13, 16, 19];
+    let mut expected: Vec<String> = lines
+        .iter()
+        .map(|line| in_test_code(&format!("framework/x/src/lib.rs:{line}")))
+        .collect();
+    expected.push(in_test_code("framework/x/src/shared.rs:2"));
+    expected.push(in_test_code("framework/x/src/tests/more.rs:2"));
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn no_cfg_with_call_probes_leaves_tests_out() {
+    let found = narrowed_with(&[], |files| {
+        append(
+            files,
+            "framework/x/src/lib.rs",
+            "#[cfg(feature = \"call-probes\")]\nmod inline {\n    #[test]\n    fn t() {}\n}\n#[cfg(feature = \"call-probes\")]\nmod filed;\n#[cfg_attr(unix, cfg(feature = \"call-probes\"))]\nmod added {\n    #[cfg(test)]\n    mod tests {}\n}\n#[cfg(any(windows, feature = \"call-probes\"))]\nmod sometimes {\n    #[test]\n    fn t() {}\n}\n/// ```\n/// assert!(true);\n/// ```\n#[cfg(any(test, feature = \"call-probes\"))]\npub fn documented() {}\nmod inner;\n",
+        );
+        add(files, "framework/x/src/filed.rs", "mod deeper;\n");
+        add(
+            files,
+            "framework/x/src/filed/deeper.rs",
+            "#[cfg(test)]\nmod tests {}\n",
+        );
+        add(
+            files,
+            "framework/x/src/inner.rs",
+            "#![cfg(feature = \"call-probes\")]\n#[test]\nfn t() {}\n",
+        );
+    });
+    let mut expected = vec![leaves_out("framework/x/src/inner.rs:1")];
+    for line in [2, 7, 9, 14, 22] {
+        expected.push(leaves_out(&format!("framework/x/src/lib.rs:{line}")));
+    }
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn a_narrowed_probe_pass_covers_no_test_without_call_probes() {
+    let gated = |feature: &str| format!("#![cfg({feature})]\n#[test]\nfn t() {{}}\n");
+    let mut files = valid();
+    add(
+        &mut files,
+        "desktop/calc/tests/hooks.rs",
+        &gated("feature = \"test-hooks\""),
+    );
+    add(
+        &mut files,
+        "desktop/calc/tests/both.rs",
+        &gated("all(feature = \"test-hooks\", feature = \"call-probes\")"),
+    );
+    let tree = tree(&files);
+    assert_eq!(check(&tree, &ALL), Vec::<String>::new());
+    assert_eq!(
+        inspect(&tree, &ALL, &[("desktop", &["both"])]).problems,
+        [
+            "desktop/calc/tests/hooks.rs:1: #![cfg(...)] gates this integration test on features (test-hooks) that only the probe pass of desktop turns on, which runs only tests that depend on call-probes; check::FEATURE_PASSES must turn them on for kosmo-calc"
+        ]
+    );
+}
+
+// The number of integration tests.
+
+/// The problem of the `[[test]]` with `path` of the crate in `dir`.
+fn not_its_file(dir: &str, path: &str) -> String {
+    format!(
+        "{dir}/Cargo.toml: [[test]] {path}: an integration test is the file tests/<name>.rs or tests/<name>/main.rs of its name"
+    )
+}
+
+/// The valid layout with `tests` integration tests in `workspace`, spread
+/// over two of its crates in both forms, and files that are none.
+fn with_integration_tests(workspace: &str, crates: [&str; 2], tests: usize) -> Files {
+    let mut files = valid();
+    for test in 0..tests {
+        let krate = crates[test % 2];
+        let file = match test % 3 {
+            0 => format!("t{test}/main.rs"),
+            _ => format!("t{test}.rs"),
+        };
+        let path = format!("{workspace}/{krate}/tests/{file}");
+        add(&mut files, &path, "#[test]\nfn t() {}\n");
+    }
+    let krate = crates[0];
+    for other in [
+        "tests/support/mod.rs",
+        "tests/t0/more.rs",
+        "tests/t0/more/main.rs",
+        "tests/data.txt",
+        "src/tests/more.rs",
+    ] {
+        add(&mut files, &format!("{workspace}/{krate}/{other}"), "");
+    }
+    files
+}
+
+#[test]
+fn each_workspace_has_at_most_its_integration_tests() {
+    for (workspace, crates, most) in [
+        ("framework", ["ui", "sdk"], 147),
+        ("desktop", ["shell", "calc"], 49),
+    ] {
+        let files = with_integration_tests(workspace, crates, most);
+        assert_eq!(check(&tree(&files), &ALL), Vec::<String>::new());
+        let files = with_integration_tests(workspace, crates, most + 1);
+        assert_eq!(
+            check(&tree(&files), &ALL),
+            [format!(
+                "{workspace}: has {} integration tests, each a test binary of its own; the time budget of the check allows {most}",
+                most + 1
+            )]
+        );
+    }
+    // The tests of `display/` are only counted.
+    let files = with_integration_tests("display", ["server", "scene"], 200);
+    assert_eq!(check(&tree(&files), &ALL), Vec::<String>::new());
+}
+
+#[test]
+fn the_step_records_the_integration_tests_of_each_workspace() {
+    let mut files = with_integration_tests("desktop", ["shell", "calc"], 3);
+    add(
+        &mut files,
+        "framework/ui/tests/draw.rs",
+        "#[test]\nfn t() {}\n",
+    );
+    let summary = inspect(&tree(&files), &ALL, &[]).summary;
+    assert_eq!(
+        summary.map(|summary| summary.integration_tests).as_deref(),
+        Some("display 0, framework 1, desktop 3")
+    );
+}
+
+#[test]
+fn an_integration_test_of_a_manifest_is_the_file_of_its_name() {
+    let target =
+        |name: &str, path: &str| format!("\n[[test]]\nname = \"{name}\"\npath = \"{path}\"\n");
+    let found = problems_with(|files| {
+        let targets = [
+            target("draw", "tests/draw.rs"),
+            target("layout", "tests/layout/main.rs"),
+            "\n[[test]]\nname = \"implied\"\n".to_string(),
+            target("renamed", "tests/other.rs"),
+            target("deep", "tests/deep/deep.rs"),
+            target("hidden", "src/hidden.rs"),
+            "\n[[test]]\npath = \"src/nameless.rs\"\n".to_string(),
+        ];
+        append(files, "framework/sdk/Cargo.toml", &targets.concat());
+    });
+    assert_problems(
+        &found,
+        &[
+            not_its_file("framework/sdk", "tests/other.rs").as_str(),
+            not_its_file("framework/sdk", "tests/deep/deep.rs").as_str(),
+            not_its_file("framework/sdk", "src/hidden.rs").as_str(),
+            not_its_file("framework/sdk", "src/nameless.rs").as_str(),
+        ],
     );
 }
 
