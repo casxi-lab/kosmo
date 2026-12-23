@@ -2369,4 +2369,146 @@ mod tests {
             crate::ShellPaletteStep::Rejected(MenuExecError::NotExecutable)
         );
     }
+
+    /// A picture of the palette that no commit could show is kept: while the
+    /// server holds both buffers, and when the queue of requests is full. The
+    /// focus that comes then changes nothing in the picture, and its round
+    /// commits the kept one, once.
+    #[test]
+    fn a_picture_that_no_commit_showed_is_committed_with_the_next_focus() {
+        use std::sync::{Arc, Mutex};
+
+        use kosmo_client::TransportError;
+        use kosmo_client::channel::DEFAULT_SERVER_EVENT_CAPACITY;
+        use kosmo_sdk::kosmo_types::{HidUsage, KeyAction, KeyEvent, KeyMeaning, ModSet};
+        use kosmo_sdk::kosmo_ui::KeyMapProfile;
+
+        /// The object, the sequence number and the buffer of each commit in
+        /// the queue, which the server takes.
+        fn commits(server: &mut ChannelServerEnd) -> Vec<(u32, u64, u32)> {
+            let mut buf = [0_u8; 512];
+            let mut taken = Vec::new();
+            while server.take_queued(&mut buf).is_some() {
+                // Surface.Commit: header(8) + seq(8) + buffer(4) + damage.
+                assert_eq!(buf[4..6], 0_u16.to_le_bytes());
+                taken.push((
+                    u32::from_le_bytes(buf[0..4].try_into().unwrap()),
+                    u64::from_le_bytes(buf[8..16].try_into().unwrap()),
+                    u32::from_le_bytes(buf[16..20].try_into().unwrap()),
+                ));
+            }
+            taken
+        }
+
+        fn release(server: &mut ChannelServerEnd, (_, seq, buffer): (u32, u64, u32)) {
+            let mut f = [0_u8; 16];
+            f[0..4].copy_from_slice(&buffer.to_le_bytes());
+            f[6..8].copy_from_slice(&16_u16.to_le_bytes());
+            f[8..16].copy_from_slice(&seq.to_le_bytes());
+            server.post(&f).expect("post Buffer.Released");
+        }
+
+        let ids = Arc::new(Mutex::new((0_u32, 0_u32)));
+        let ids_hook = Arc::clone(&ids);
+        // One queued request that the server has not taken fills the queue.
+        let (mut transport, mut server) =
+            ChannelTransport::with_capacities(1, DEFAULT_SERVER_EVENT_CAPACITY, || {
+                MonoTime::from_nanos(0)
+            });
+        transport.set_step_hook(move |srv| {
+            let mut buf = [0_u8; 512];
+            while srv.take_queued(&mut buf).is_some() {}
+            while let Some((_, mem)) = srv.take_call(&mut buf) {
+                if let Some(m) = mem {
+                    srv.drop_memory(m);
+                }
+                let word = |at: usize| u32::from_le_bytes(buf[at..at + 4].try_into().unwrap());
+                let (object, opcode) = (word(0), u16::from_le_bytes([buf[4], buf[5]]));
+                let mut ids = ids_hook.lock().unwrap();
+                if object == 1 && opcode == 0 {
+                    // The offer of the shell manager and one of a seat.
+                    let mut frame = welcome_frame_v2(320, 200, 2);
+                    frame[6..8].copy_from_slice(&52_u16.to_le_bytes());
+                    frame[32..36].copy_from_slice(&2_u32.to_le_bytes());
+                    frame.extend_from_slice(&5_u32.to_le_bytes());
+                    frame.extend_from_slice(&2_u32.to_le_bytes());
+                    let _ = srv.reply(&frame);
+                    continue;
+                }
+                if object == 1 && opcode == 1 && u16::from_le_bytes([buf[16], buf[17]]) == 5 {
+                    ids.0 = word(24);
+                } else if object == ids.0 && opcode == 0 {
+                    ids.1 = word(16);
+                }
+                let _ = srv.reply(&reply_ok_frame());
+            }
+        });
+        let mut shell =
+            ShellClient::connect_with_top_offset(transport, 24, None).expect("connect shell");
+        let (_, keyboard) = *ids.lock().unwrap();
+        assert_ne!(keyboard, 0);
+        shell
+            .open_command_palette(KeyMapProfile::Host, (8, 24), (300, 160), None)
+            .expect("open palette");
+        let opened = commits(&mut server);
+        assert_eq!(opened.len(), 1);
+        let palette = opened[0].0;
+
+        let mut time = 0;
+        let mut press = |shell: &mut ShellClient<ChannelTransport>, ch| {
+            time += 1;
+            shell.step_command_palette_key(
+                KeyEvent {
+                    usage: HidUsage::new(0x07, 0x04),
+                    meaning: KeyMeaning::Char(ch),
+                    mods: ModSet::EMPTY,
+                    action: KeyAction::Press,
+                    time: MonoTime::from_nanos(time),
+                    synthetic: false,
+                },
+                None,
+            )
+        };
+        // The commits of the round that the focus starts.
+        let focus = |shell: &mut ShellClient<ChannelTransport>, server: &mut ChannelServerEnd| {
+            let mut f = [0_u8; 28];
+            f[0..4].copy_from_slice(&keyboard.to_le_bytes());
+            f[6..8].copy_from_slice(&28_u16.to_le_bytes());
+            f[8..12].copy_from_slice(&palette.to_le_bytes());
+            f[12..20].copy_from_slice(&1_u64.to_le_bytes()); // epoch
+            f[20..28].copy_from_slice(&1_u64.to_le_bytes()); // focus_gen
+            server.post(&f).expect("post Keyboard.Enter");
+            shell.poll_events().expect("poll the focus");
+            commits(server)
+        };
+
+        // The server holds both buffers when the second character comes.
+        press(&mut shell, 'a').expect("type a");
+        let typed = commits(&mut server);
+        assert_eq!(typed.len(), 1);
+        press(&mut shell, 'd').expect("type d");
+        assert!(commits(&mut server).is_empty());
+        release(&mut server, opened[0]);
+        release(&mut server, typed[0]);
+        let kept = focus(&mut shell, &mut server);
+        assert_eq!(kept.len(), 1);
+        release(&mut server, kept[0]);
+        assert!(focus(&mut shell, &mut server).is_empty());
+
+        // The queue is full when the second character comes.
+        press(&mut shell, 'x').expect("type x");
+        assert!(matches!(
+            press(&mut shell, 'y'),
+            Err(ShellError::Client(ClientError::Transport(
+                TransportError::QueueFull
+            )))
+        ));
+        let typed = commits(&mut server);
+        assert_eq!(typed.len(), 1);
+        release(&mut server, typed[0]);
+        let kept = focus(&mut shell, &mut server);
+        assert_eq!(kept.len(), 1);
+        release(&mut server, kept[0]);
+        assert!(focus(&mut shell, &mut server).is_empty());
+    }
 }

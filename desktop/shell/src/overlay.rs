@@ -246,14 +246,15 @@ impl OverlaySurface {
         }
     }
 
-    /// Draws and commits the kept display list, if there is one, and keeps
-    /// it for the next call while every buffer of the overlay is busy.
+    /// Draws and commits the kept display list, if there is one. The list
+    /// stays kept for the next call until a commit takes it: while every
+    /// buffer of the overlay is busy, and after an error.
     fn commit_kept<T: ClientTransport>(
         &mut self,
         session: &mut ClientSession<T>,
         renderer: &mut ShellRenderer,
     ) -> Result<(), ShellError> {
-        let Some(list) = self.unpresented.take() else {
+        let Some(list) = &self.unpresented else {
             return Ok(());
         };
         let (width, height) = self.size;
@@ -264,10 +265,10 @@ impl OverlaySurface {
             usize::try_from(desc.byte_len()).map_err(|_| ShellError::InvalidDimensions)?;
         let mut pixels = vec![0_u8; byte_len];
         renderer
-            .rasterize_list(width, height, &list, &mut pixels)
+            .rasterize_list(width, height, list, &mut pixels)
             .map_err(ShellError::Render)?;
-        if !self.commit_pixels(session, &pixels)? {
-            self.unpresented = Some(list);
+        if self.commit_pixels(session, &pixels)? {
+            self.unpresented = None;
         }
         Ok(())
     }
