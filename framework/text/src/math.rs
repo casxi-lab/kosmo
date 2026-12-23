@@ -95,22 +95,27 @@ pub(crate) struct MathData {
 }
 
 impl MathData {
-    /// The data of the math font `math` with the fallback to `sans`, or
-    /// `None` when the math font has no `MATH` table that can be read, as
-    /// [`MathTable::read`] states, or no `sxHeight` in its `OS/2` table.
-    pub(crate) fn read(math: &FontRef<'_>, sans: &FontRef<'_>) -> Option<MathData> {
+    /// The data of the math font `font`, whose glyphs are `math`, with the
+    /// fallback to the glyphs `sans`, or `None` when the font has no `MATH`
+    /// table that can be read, as [`MathTable::read`] states, or no
+    /// `sxHeight` above 0 in its `OS/2` table. A feature `ssty` that cannot
+    /// be read counts as none.
+    pub(crate) fn read(font: &FontRef<'_>, math: Face, sans: Face) -> Option<MathData> {
+        let glyphs = font.maxp().ok()?.num_glyphs();
+        let table = font.table_data(Tag::new(b"MATH"))?;
+        let x_height = font.os2().ok()?.sx_height()?;
         Some(MathData {
-            table: MathTable::read(math.table_data(Tag::new(b"MATH"))?).ok()?,
-            x_height: math.os2().ok()?.sx_height()?.into(),
-            scripts: scripts::read(math).unwrap_or_default(),
-            math: Face::read(math),
-            sans: Face::read(sans),
+            table: MathTable::read(table, glyphs).ok()?,
+            x_height: (x_height > 0).then_some(x_height.into())?,
+            scripts: scripts::read(font, glyphs).unwrap_or_default(),
+            math,
+            sans,
         })
     }
 }
 
 /// The glyphs of a font and their advance widths.
-struct Face {
+pub(crate) struct Face {
     units_per_em: u16,
     /// The glyph of each character that the font has, by its code point.
     glyphs: BTreeMap<u32, u16>,
@@ -119,23 +124,28 @@ struct Face {
 }
 
 impl Face {
-    fn read(font: &FontRef<'_>) -> Face {
-        let glyphs = font.maxp().map_or(0, |maxp| maxp.num_glyphs());
-        let advances = font.hmtx().ok().map(|hmtx| {
-            (0..glyphs)
-                .map(|glyph| hmtx.advance(glyph.into()).unwrap_or(0))
-                .collect()
-        });
-        Face {
-            units_per_em: font.head().map_or(0, |head| head.units_per_em()),
-            // A character that the font maps to its glyph 0 is not among them.
-            glyphs: font
-                .charmap()
-                .mappings()
-                .filter_map(|(c, glyph)| Some((c, u16::try_from(glyph.to_u32()).ok()?)))
-                .collect(),
-            advances: advances.unwrap_or_default(),
-        }
+    /// The glyphs of `font`, or `None` when it has a glyph without an advance
+    /// width or no glyph for any character. A character that it maps to its
+    /// glyph 0, or to a glyph that it does not have, is not among them. The
+    /// library that reads the widths finds none in a table that ends before
+    /// their count.
+    pub(crate) fn read(font: &FontRef<'_>) -> Option<Face> {
+        let count = font.maxp().ok()?.num_glyphs();
+        let hmtx = font.hmtx().ok()?;
+        // The mappings leave out the characters of glyph 0.
+        let glyphs: BTreeMap<u32, u16> = font
+            .charmap()
+            .mappings()
+            .filter_map(|(c, glyph)| Some((c, u16::try_from(glyph.to_u32()).ok()?)))
+            .filter(|(_, glyph)| *glyph < count)
+            .collect();
+        Some(Face {
+            units_per_em: font.head().ok()?.units_per_em(),
+            glyphs: (!glyphs.is_empty()).then_some(glyphs)?,
+            advances: (0..count)
+                .map(|glyph| hmtx.advance(glyph.into()))
+                .collect::<Option<Vec<u16>>>()?,
+        })
     }
 }
 
@@ -144,10 +154,11 @@ impl Face {
 /// `MATH` table by which they are placed and stretched.
 ///
 /// Every value is in design units, of which [`MathFont::units_per_em`] make
-/// the size of the font. The font set reads all of them once when it is
-/// built, so nothing here fails and nothing depends on what was asked
-/// before. Constants, italic corrections, kerns, variants and parts come from
-/// the math font alone: a glyph of the fallback has none.
+/// the size of the font, except the three constants that are percentages.
+/// The font set reads all of them once when it is built, so nothing here
+/// fails and nothing depends on what was asked before. Constants, italic
+/// corrections, kerns, variants and parts come from the math font alone: a
+/// glyph of the fallback has none.
 ///
 /// ```
 /// use kosmo_text::{FontSet, MATH, MATH_BYTES, MONO_BYTES, SANS, SANS_BYTES};
@@ -195,9 +206,10 @@ impl MathFont<'_> {
     /// missing. No other font is asked, neither [`MONO`](crate::MONO) nor
     /// one of the system. For the levels 1 and 2 the math font may have
     /// another glyph, in its feature `ssty`; where it has one for level 1
-    /// alone, level 2 has it too, and where it has none, every level has the
-    /// glyph of level 0. A character that stretches is asked for at level 0,
-    /// as [`MathFont::variants`] knows only that glyph.
+    /// alone, level 2 has it too, and where it has none, or the feature
+    /// cannot be read, every level has the glyph of level 0. A character that
+    /// stretches is asked for at level 0, as [`MathFont::variants`] knows only
+    /// that glyph.
     pub fn glyph(&self, c: char, level: u8) -> FontGlyph {
         let find = |face: &Face| face.glyphs.get(&c.into()).copied();
         if let Some(id) = find(&self.data.math) {
@@ -227,8 +239,8 @@ impl MathFont<'_> {
         self.face(font).units_per_em
     }
 
-    /// The advance width of `glyph`, 0 for a glyph that its font does not
-    /// have.
+    /// The advance width of `glyph`, 0 for one that its font does not have,
+    /// which [`MathFont::glyph`] never gives.
     pub fn advance(&self, glyph: FontGlyph) -> i32 {
         let advances = &self.face(glyph.font).advances;
         let advance = advances.get(glyph.id.get() as usize);

@@ -121,9 +121,9 @@ take their glyphs from [the math font](#the-math-font). `SANS`, `MONO` and
 
 | Error | When |
 | --- | --- |
-| `UnsupportedOutlines(font)` | The bytes of `font` are not one font with TrueType or CFF outlines: not a font file, a collection of fonts, outlines that skrifa takes from another table than `glyf` or `CFF `, such as `CFF2`, no outlines, as in a font with bitmaps only, 0 units per em, or not registered as one font by fontique, which skips a font without a `name` table |
+| `UnsupportedOutlines(font)` | The bytes of `font` are not one font with TrueType or CFF outlines: not a font file, a collection of fonts, outlines that skrifa takes from another table than `glyf` or `CFF `, such as `CFF2`, no outlines, as in a font with bitmaps only, 0 units per em, a glyph without an advance width, as when the `hmtx` table is cut, no glyph for any character, or not registered as one font by fontique, which skips a font without a `name` table |
 | `SameFamily` | Two of the fonts belong to the same family |
-| `NoMathTable(font)` | The font given as the math font has no `MATH` table that can be read whole, as [the math font](#the-math-font) describes, or no `sxHeight` in its `OS/2` table |
+| `NoMathTable(font)` | The font given as the math font has no `MATH` table that can be read whole, as [the math font](#the-math-font) describes, or no `sxHeight` above 0 in its `OS/2` table |
 
 The font set does not check which fonts the bytes are, nor does it take
 digests: the asset manifest and the tests of whoever builds a font set keep
@@ -159,25 +159,41 @@ assert_eq!(math.assembly(parenthesis).len(), 3);
   can contain,
   [`framework/text/tests/data/math-characters.tsv`](../../../framework/text/tests/data/math-characters.tsv),
   are all in Fira Math.
-- `advance` is the width of a glyph, and `units_per_em` the design units that
-  make the size of its font, 1,000 for both fonts. `constants` has the 56
-  constants of the `MATH` table, by the names of the OpenType specification,
-  `x_height` the height of the letter x and `min_connector_overlap` the least
-  overlap of two parts. Every value is in design units, except the three
-  constants that are percentages.
+- `advance` is the advance width of a glyph, and `units_per_em` the design
+  units that make the size of its font, 1,000 for both fonts. `constants` has
+  the 56 constants of the `MATH` table, by the names of the OpenType
+  specification, `x_height` the height of the letter x and
+  `min_connector_overlap` the least overlap of two parts. Every value is in
+  design units, except the three constants that are percentages.
 - `italics_correction` and `kern` are 0 for a glyph without one. Fira Math has
   244 italic corrections and no kerns.
 - `variants` has the glyphs of a character that stretches upwards, from the
   lowest, each with its height, and `assembly` the parts that make it as high
   as is wanted, from the bottom.
 
-`FontSet::new` reads all of this once, so nothing that a `MathFont` gives can
-fail later. It refuses a `MATH` table whose version is not 1.0, that has an
-offset out of the table, or that has a list with fewer entries than its count
-says, which the library that reads fonts, read-fonts, takes for an empty list.
-It does not read the places of accents, the extended shapes, the
-constructions to a width and the corrections for certain sizes, which nothing
-uses, and does not notice errors in them.
+`FontSet::new` reads all of this once, so a `MathFont` never fails. A
+character that a font maps to its glyph 0, or to a glyph that it does not
+have, is not in that font. `FontSet::new` refuses a `MATH` table:
+
+- whose version is not 1.0;
+- with an offset out of the table;
+- with a list that is not what the table states: of fewer entries than its
+  count, which read-fonts, the library that reads the fonts, takes for an
+  empty list, or whose coverage does not have one glyph for each entry, in
+  order;
+- with heights of a kern that do not ascend;
+- with a variant or a part that is no glyph of the font;
+- whose lists have more than 262,144 entries, where a list that glyphs share
+  counts for each of them. Fira Math has about 1,000. Without this limit, a
+  table of a few hundred kilobytes could state more than fits in the memory.
+
+The feature `ssty` is read by the same rules, with a limit of its own, but a
+feature that breaks one is not refused: every level then has the glyph of
+level 0. What nothing uses is not read, and errors in it are not noticed: the
+places of accents (`MathTopAccentAttachment`), the extended shapes
+(`ExtendedShapeCoverage`), the constructions to a width
+(`HorizGlyphConstruction`), the italic correction of an assembly and the
+corrections for certain sizes (the `Device` tables).
 
 The outlines of Fira Math are CFF outlines. Unhinted, their points are
 multiples of 1/64 pixel at every size, as those of TrueType outlines are, so
@@ -187,9 +203,9 @@ A test compares these values with
 [`framework/text/tests/data/fira-math.tsv`](../../../framework/text/tests/data/fira-math.tsv),
 418 rows that another program, fontTools 4.55.0, read from the same file: the
 56 constants, the least overlap, the 244 italic corrections, and the 96
-variants and 21 parts of the six characters that stretch, `(`, `)`, `{`, `|`,
-`}` and `√`. This program, given the path of the font, writes the file to its
-standard output:
+variants and 21 parts of `(`, `)`, `{`, `|`, `}` and `√`, six of the 40 glyphs
+of the font that stretch upwards. This program, given the path of the font,
+writes the file to its standard output:
 
 ```python
 import sys
@@ -477,15 +493,17 @@ runtime](runtime.md#requirements) lists them.
 
 1. The font set has only the three bundled families, whatever the order in
    which they are registered, takes fonts with TrueType and with CFF
-   outlines, refuses bytes that are not one such font, a font without a
-   `name` table and the same family twice, its file names are those of the
-   asset manifest, and the bytes that the crate embeds are the three fonts.
+   outlines, refuses bytes that are not one such font, a font without
+   advance widths, without characters or without a `name` table and the
+   same family twice, its file names are those of the asset manifest, and
+   the bytes that the crate embeds are the three fonts.
    Tests:
    `fonts::tests::`
    `the_font_set_has_only_the_three_bundled_families`,
    `fonts_with_true_type_and_with_cff_outlines_are_taken`,
    `bytes_that_are_not_one_font_with_outlines_name_their_font`,
    `cff2_outlines_bitmaps_alone_and_collections_are_refused_by_font`,
+   `a_font_without_advance_widths_or_without_characters_is_refused`,
    `a_font_without_a_name_table_is_not_registered`,
    `the_same_family_twice_is_rejected`,
    `the_order_of_registration_changes_nothing`,
@@ -565,6 +583,7 @@ runtime](runtime.md#requirements) lists them.
    `a_frame_beyond_the_capacity_is_refused_before_filling`,
    `a_frame_beyond_the_capacity_is_refused_before_its_masks_are_allocated`,
    `masks_are_measured_from_the_bounds_of_their_points`,
+   `a_cubic_curve_is_drawn_and_measured_by_all_its_points`,
    `a_drawing_rebuilt_after_evictions_has_the_same_pixels`,
    `clearing_keeps_the_number_of_the_frame`.
 8. Keys take the steps of origins with the offsets of their groups; masks
@@ -626,11 +645,13 @@ runtime](runtime.md#requirements) lists them.
     `framework/ui/tests/text_model.rs`.
 13. The constants, the least overlap, the italic corrections, the variants
     and the parts of the math font are those that another program exported,
-    in the same order; a table that is cut, has an offset out of it or is of
-    another version, and a font without the table or without the height of
-    the letter x, are refused as the math font; a table cut at any length is
-    refused or gives the values of the whole table; and the kerns, which the
-    bundled font does not have, are those of the corner and the height.
+    in the same order; a table that is cut, has an offset out of it, a list
+    that is not what it states, a glyph that the font does not have or too
+    many entries, or is of another version, and a font without the table or
+    without the height of the letter x, are refused as the math font; a table
+    cut at any length is refused or gives the values of the whole table; and
+    the kerns, which the bundled font does not have, are those of the corner
+    and the height.
     Tests: `tests/math_font.rs`:
     `the_values_of_the_math_table_are_those_that_another_program_exports`;
     `math::tests::`
@@ -638,18 +659,27 @@ runtime](runtime.md#requirements) lists them.
     `a_font_without_a_math_table_or_an_x_height_is_refused`,
     `a_table_cut_at_any_length_is_refused_or_read_whole`,
     `a_list_that_is_not_what_its_table_states_is_an_error`,
+    `a_list_that_glyphs_share_counts_for_each_of_them`,
+    `every_constant_is_read_from_its_place`,
     `kerns_are_those_of_the_corner_and_the_height`.
 14. Every one of the 162 characters of formulas is in the math font; a
     character comes from it, then from Fira Sans, and is otherwise marked as
-    missing, for each order in which the fonts are registered; the glyphs of
-    the script levels are those of the feature `ssty`. Tests:
+    missing, for each order in which the fonts are registered and in another
+    process; a character mapped to glyph 0 or to a glyph that the font does
+    not have is not in it; the glyphs of the script levels are those of the
+    feature `ssty`, read whole or not at all; and a glyph has the values of
+    its own font. Tests:
     `tests/math_font.rs`:
     `every_character_of_formulas_is_in_the_math_font`,
     `a_character_is_taken_from_the_math_font_then_from_the_sans_font`;
+    `tests/determinism.rs`: `another_process_lays_the_same_text_out_alike`;
     `math::tests::`
     `the_order_of_registration_changes_no_glyph`,
     `the_glyphs_and_their_advances_are_those_of_the_character_maps`,
+    `a_character_mapped_to_glyph_0_or_beyond_the_glyphs_is_not_in_the_font`,
+    `the_values_of_a_glyph_are_those_of_its_font`,
     `script_glyphs_are_those_of_the_feature_by_the_kind_of_its_lookups`,
+    `script_glyphs_are_glyphs_of_the_font_within_the_limit`,
     `a_script_level_gives_the_glyph_of_the_feature`.
 15. Every coordinate of the outlines of 40 glyphs of formulas at 30 sizes is
     a multiple of 1/64 pixel and enters the fixed point unchanged, and the

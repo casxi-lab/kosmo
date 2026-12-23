@@ -3,52 +3,63 @@
 use alloc::collections::{BTreeMap, BTreeSet};
 
 use skrifa::raw::tables::gsub::{
-    AlternateSubst, AlternateSubstFormat1, SingleSubst, SubstitutionSubtables,
+    AlternateSubst, AlternateSubstFormat1, SingleSubst, SubstitutionLookup, SubstitutionSubtables,
 };
+use skrifa::raw::types::GlyphId16;
 use skrifa::raw::{ReadError, TableProvider};
 use skrifa::{FontRef, Tag};
 
-use super::table::covered;
+use super::table::Limits;
 
-/// The glyphs of `font` at the script levels 1 and 2 by the glyph at level
-/// 0, for the glyphs that the feature `ssty` replaces.
+/// The glyphs of `font`, which has `glyphs` glyphs, at the script levels 1
+/// and 2 by the glyph at level 0, for those that the feature `ssty` replaces.
 ///
 /// The value of the feature is the level: an alternate substitution gives
 /// its first glyph for level 1 and its second one, or the first when it has
 /// no more, for level 2, and a single substitution gives its glyph for both.
 /// The lookups are those of every script and language that lists the
 /// feature, and the first one that covers a glyph replaces it. The formats
-/// for fonts of more than 65,536 glyphs are left out. A glyph without another
-/// one is no fault of a font, so a list that ends before its count only gives
-/// fewer glyphs.
-pub(super) fn read(font: &FontRef<'_>) -> Result<BTreeMap<u16, [u16; 2]>, ReadError> {
+/// for fonts of more than 65,536 glyphs are left out.
+///
+/// The feature is read whole or not at all: it is an error when an offset
+/// leads out of the table, when a list is not what the table states or the
+/// lists have too many entries, as [`Limits`] describes, or when a glyph
+/// that replaces another one is not in the font.
+pub(super) fn read(font: &FontRef<'_>, glyphs: u16) -> Result<BTreeMap<u16, [u16; 2]>, ReadError> {
+    let mut limits = Limits::new(glyphs);
     let gsub = font.gsub()?;
     let features = gsub.feature_list()?;
     let mut lookups = BTreeSet::new();
-    for record in features.feature_records() {
+    for record in limits.list(features.feature_records(), features.feature_count())? {
         if record.feature_tag() == Tag::new(b"ssty") {
             let feature = record.feature(features.offset_data())?;
-            lookups.extend(
-                feature
-                    .lookup_list_indices()
-                    .iter()
-                    .map(|index| index.get()),
-            );
+            let count = feature.lookup_index_count();
+            let indices = limits.list(feature.lookup_list_indices(), count)?;
+            lookups.extend(indices.iter().map(|index| index.get()));
         }
     }
     let list = gsub.lookup_list()?;
     let mut scripts = BTreeMap::new();
     for index in lookups {
-        match list.lookups().get(index.into())?.subtables()? {
+        let lookup = list.lookups().get(index.into())?;
+        let count = match &lookup {
+            SubstitutionLookup::Single(lookup) => lookup.sub_table_count(),
+            SubstitutionLookup::Alternate(lookup) => lookup.sub_table_count(),
+            SubstitutionLookup::Extension(lookup) => lookup.sub_table_count(),
+            _ => continue,
+        };
+        match lookup.subtables()? {
             SubstitutionSubtables::Single(tables) => {
+                limits.count(tables.len(), count.into())?;
                 for table in tables.iter() {
-                    single(&table?, &mut scripts)?;
+                    single(&table?, &mut limits, &mut scripts)?;
                 }
             }
             SubstitutionSubtables::Alternate(tables) => {
+                limits.count(tables.len(), count.into())?;
                 for table in tables.iter() {
                     if let AlternateSubst::Format1(table) = table? {
-                        alternate(&table, &mut scripts)?;
+                        alternate(&table, &mut limits, &mut scripts)?;
                     }
                 }
             }
@@ -59,20 +70,30 @@ pub(super) fn read(font: &FontRef<'_>) -> Result<BTreeMap<u16, [u16; 2]>, ReadEr
 }
 
 /// Adds the glyphs of a single substitution to `scripts`.
-fn single(table: &SingleSubst<'_>, scripts: &mut BTreeMap<u16, [u16; 2]>) -> Result<(), ReadError> {
+fn single(
+    table: &SingleSubst<'_>,
+    limits: &mut Limits,
+    scripts: &mut BTreeMap<u16, [u16; 2]>,
+) -> Result<(), ReadError> {
     match table {
         SingleSubst::Format1(table) => {
             let coverage = table.coverage()?;
             let count = u16::try_from(coverage.population()).unwrap_or(u16::MAX);
-            for glyph in covered(&coverage, count)? {
+            for glyph in limits.covered(&coverage, count)? {
                 let to = glyph.wrapping_add_signed(table.delta_glyph_id());
+                let to = limits.glyph(GlyphId16::new(to))?;
                 scripts.entry(glyph).or_insert([to, to]);
             }
         }
         SingleSubst::Format2(table) => {
-            let glyphs = covered(&table.coverage()?, table.glyph_count())?;
-            for (glyph, to) in glyphs.into_iter().zip(table.substitute_glyph_ids()) {
-                let to = to.get().to_u16();
+            let count = table.glyph_count();
+            let by = limits.list(table.substitute_glyph_ids(), count)?;
+            for (glyph, to) in limits
+                .covered(&table.coverage()?, count)?
+                .into_iter()
+                .zip(by)
+            {
+                let to = limits.glyph(to.get())?;
                 scripts.entry(glyph).or_insert([to, to]);
             }
         }
@@ -84,15 +105,19 @@ fn single(table: &SingleSubst<'_>, scripts: &mut BTreeMap<u16, [u16; 2]>) -> Res
 /// Adds the glyphs of an alternate substitution to `scripts`.
 fn alternate(
     table: &AlternateSubstFormat1<'_>,
+    limits: &mut Limits,
     scripts: &mut BTreeMap<u16, [u16; 2]>,
 ) -> Result<(), ReadError> {
-    let glyphs = covered(&table.coverage()?, table.alternate_set_count())?;
-    for (glyph, set) in glyphs.into_iter().zip(table.alternate_sets().iter()) {
+    let (sets, count) = (table.alternate_sets(), table.alternate_set_count());
+    limits.count(sets.len(), count.into())?;
+    let glyphs = limits.covered(&table.coverage()?, count)?;
+    for (glyph, set) in glyphs.into_iter().zip(sets.iter()) {
         let set = set?;
-        let mut alternates = set.alternate_glyph_ids().iter().map(|id| id.get().to_u16());
-        if let Some(first) = alternates.next() {
-            let second = alternates.next().unwrap_or(first);
-            scripts.entry(glyph).or_insert([first, second]);
+        let by = limits.list(set.alternate_glyph_ids(), set.glyph_count())?;
+        if let Some(first) = by.first() {
+            let second = by.get(1).unwrap_or(first);
+            let levels = [limits.glyph(first.get())?, limits.glyph(second.get())?];
+            scripts.entry(glyph).or_insert(levels);
         }
     }
     Ok(())

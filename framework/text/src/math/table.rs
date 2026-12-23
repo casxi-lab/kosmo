@@ -8,7 +8,7 @@ use skrifa::raw::tables::math::{
     self, MathConstant, MathGlyphConstruction, MathGlyphInfo, MathKern, MathValueRecord,
     MathVariants, PartFlags,
 };
-use skrifa::raw::types::MajorMinor;
+use skrifa::raw::types::{GlyphId16, MajorMinor};
 use skrifa::raw::{FontData, FontRead, ReadError};
 
 use super::{FontGlyph, GlyphPart, GlyphVariant};
@@ -49,10 +49,9 @@ math_constants! {
     /// The height of the axis on which fraction bars, operators and
     /// delimiters are centred.
     axis_height = AxisHeight;
-    /// The greatest height of a glyph above which an accent is not raised.
+    /// The greatest height of a letter whose accent is not raised.
     accent_base_height = AccentBaseHeight;
-    /// The greatest height of a capital above which an accent is not
-    /// flattened.
+    /// The greatest height of a letter whose accent is not flattened.
     flattened_accent_base_height = FlattenedAccentBaseHeight;
     /// The shift down of a subscript.
     subscript_shift_down = SubscriptShiftDown;
@@ -205,15 +204,18 @@ pub(super) struct Construction {
 }
 
 impl MathTable {
-    /// Reads the table `data`, whose version is 1.0.
+    /// Reads the table `data` of a font with `glyphs` glyphs.
     ///
-    /// The table is refused when an offset leads out of it or a list ends
-    /// before its count. The library that reads it takes such a list for an
-    /// empty one, so every count is compared here. The tables of a glyph
-    /// that a font may leave out are empty without them. Accents, extended
-    /// shapes, constructions to a width and the corrections for certain
-    /// sizes are not read.
-    pub(super) fn read(data: FontData<'_>) -> Result<MathTable, ReadError> {
+    /// The table is refused when its version is not 1.0, when an offset
+    /// leads out of it, when a list is not what the table states or the lists
+    /// have too many entries, as [`Limits`] describes, when the heights of a
+    /// kern do not ascend, and when a variant or a part is no glyph of the
+    /// font. The tables of a glyph that a font may leave out are empty
+    /// without them. The places of accents, the extended shapes, the
+    /// constructions to a width, the italic correction of an assembly and
+    /// the corrections for certain sizes are not read.
+    pub(super) fn read(data: FontData<'_>, glyphs: u16) -> Result<MathTable, ReadError> {
+        let mut limits = Limits::new(glyphs);
         let table = math::Math::read(data)?;
         if table.version() != MajorMinor::VERSION_1_0 {
             return Err(ReadError::MalformedData("the version is not 1.0"));
@@ -222,40 +224,92 @@ impl MathTable {
         Ok(MathTable {
             constants: MathConstants::read(&table.math_constants()?),
             min_connector_overlap: variants.min_connector_overlap().to_u16().into(),
-            italics: italics(&info)?,
-            kerns: kerns(&info)?,
-            constructions: constructions(&variants)?,
+            italics: italics(&info, &mut limits)?,
+            kerns: kerns(&info, &mut limits)?,
+            constructions: constructions(&variants, &mut limits)?,
         })
     }
 }
 
-/// A list that does not have as many entries as its table counts, or whose
-/// glyphs are not in the places that their coverage gives them.
+/// A list that is not what its table states.
 pub(super) const LIST: ReadError = ReadError::MalformedData("a list is not what its table states");
 
-/// `list`, when it has `count` entries.
-fn counted<T>(list: &[T], count: u16) -> Result<&[T], ReadError> {
-    if list.len() == usize::from(count) {
-        Ok(list)
-    } else {
-        Err(LIST)
-    }
+/// More entries than [`MAX_ENTRIES`].
+pub(super) const ENTRIES: ReadError = ReadError::MalformedData("the lists have too many entries");
+
+/// How many entries the lists of a table may have, each list counted again
+/// for every glyph that has it.
+///
+/// Glyphs may share a list, so a table of a few hundred kilobytes can state
+/// more entries than fit in the memory. Fira Math has about 1,000.
+pub(super) const MAX_ENTRIES: usize = 1 << 18;
+
+/// What the lists of a table are checked against while it is read.
+///
+/// The library that reads the tables takes a list that ends before its count
+/// for an empty one, so every list is compared with its count here.
+pub(super) struct Limits {
+    /// How many more entries there may be.
+    entries: usize,
+    /// The number of glyphs of the font.
+    glyphs: u16,
 }
 
-/// The glyphs of `coverage` in the order of their indices, when it covers
-/// `count` glyphs and gives each the index of its place.
-pub(super) fn covered(coverage: &CoverageTable<'_>, count: u16) -> Result<Vec<u16>, ReadError> {
-    let glyphs = coverage
-        .iter()
-        .zip(0..)
-        .take(usize::from(count) + 1)
-        .map(|(glyph, index)| match u16::try_from(glyph.to_u32()) {
-            Ok(id) if coverage.get(glyph) == Some(index) => Ok(id),
-            _ => Err(LIST),
-        })
-        .collect::<Result<Vec<u16>, ReadError>>()?;
-    counted(&glyphs, count)?;
-    Ok(glyphs)
+impl Limits {
+    pub(super) fn new(glyphs: u16) -> Limits {
+        Limits {
+            entries: MAX_ENTRIES,
+            glyphs,
+        }
+    }
+
+    /// Takes a list of `found` entries, for which its table states `count`.
+    pub(super) fn count(&mut self, found: usize, count: usize) -> Result<(), ReadError> {
+        self.entries = self.entries.checked_sub(found).ok_or(ENTRIES)?;
+        if found == count { Ok(()) } else { Err(LIST) }
+    }
+
+    /// `list`, for which its table states `count` entries.
+    pub(super) fn list<'a, T>(&mut self, list: &'a [T], count: u16) -> Result<&'a [T], ReadError> {
+        self.count(list.len(), count.into())?;
+        Ok(list)
+    }
+
+    /// The glyphs of `coverage` in the order of their indices, when it covers
+    /// `count` glyphs and gives each the index of its place. The formats for
+    /// fonts of more than 65,536 glyphs are refused.
+    pub(super) fn covered(
+        &mut self,
+        coverage: &CoverageTable<'_>,
+        count: u16,
+    ) -> Result<Vec<u16>, ReadError> {
+        match coverage {
+            CoverageTable::Format1(table) => {
+                self.list(table.glyph_array(), table.glyph_count())?;
+            }
+            CoverageTable::Format2(table) => {
+                self.list(table.range_records(), table.range_count())?;
+            }
+            _ => return Err(LIST),
+        }
+        let glyphs = coverage
+            .iter()
+            .zip(0..)
+            .take(usize::from(count) + 1)
+            .map(|(glyph, index)| match u16::try_from(glyph.to_u32()) {
+                Ok(id) if coverage.get(glyph) == Some(index) => Ok(id),
+                _ => Err(LIST),
+            })
+            .collect::<Result<Vec<u16>, ReadError>>()?;
+        self.list(&glyphs, count)?;
+        Ok(glyphs)
+    }
+
+    /// The number of `glyph`, when the font has it.
+    pub(super) fn glyph(&self, glyph: GlyphId16) -> Result<u16, ReadError> {
+        let id = glyph.to_u16();
+        if id < self.glyphs { Ok(id) } else { Err(LIST) }
+    }
 }
 
 /// The values of `records` in design units.
@@ -264,91 +318,110 @@ fn values(records: &[MathValueRecord]) -> Vec<i32> {
     records.iter().map(value).collect()
 }
 
-fn italics(info: &MathGlyphInfo<'_>) -> Result<BTreeMap<u16, i32>, ReadError> {
+fn italics(info: &MathGlyphInfo<'_>, limits: &mut Limits) -> Result<BTreeMap<u16, i32>, ReadError> {
     let Some(table) = info.math_italics_correction_info().transpose()? else {
         return Ok(BTreeMap::new());
     };
     let count = table.italics_correction_count();
-    let corrections = values(counted(table.italics_correction(), count)?);
-    let glyphs = covered(&table.coverage()?, count)?;
+    let corrections = values(limits.list(table.italics_correction(), count)?);
+    let glyphs = limits.covered(&table.coverage()?, count)?;
     Ok(glyphs.into_iter().zip(corrections).collect())
 }
 
-fn kerns(info: &MathGlyphInfo<'_>) -> Result<BTreeMap<u16, [Option<Kern>; 4]>, ReadError> {
+fn kerns(
+    info: &MathGlyphInfo<'_>,
+    limits: &mut Limits,
+) -> Result<BTreeMap<u16, [Option<Kern>; 4]>, ReadError> {
     let Some(table) = info.math_kern_info().transpose()? else {
         return Ok(BTreeMap::new());
     };
     let count = table.math_kern_count();
-    let records = counted(table.math_kern_info_records(), count)?;
+    let records = limits.list(table.math_kern_info_records(), count)?;
     let data = table.offset_data();
-    covered(&table.math_kern_coverage()?, count)?
+    limits
+        .covered(&table.math_kern_coverage()?, count)?
         .into_iter()
         .zip(records)
         .map(|(glyph, record)| {
             let corners = [
-                kern(record.top_right_math_kern(data))?,
-                kern(record.top_left_math_kern(data))?,
-                kern(record.bottom_right_math_kern(data))?,
-                kern(record.bottom_left_math_kern(data))?,
+                kern(record.top_right_math_kern(data), limits)?,
+                kern(record.top_left_math_kern(data), limits)?,
+                kern(record.bottom_right_math_kern(data), limits)?,
+                kern(record.bottom_left_math_kern(data), limits)?,
             ];
             Ok((glyph, corners))
         })
         .collect()
 }
 
-fn kern(table: Option<Result<MathKern<'_>, ReadError>>) -> Result<Option<Kern>, ReadError> {
+fn kern(
+    table: Option<Result<MathKern<'_>, ReadError>>,
+    limits: &mut Limits,
+) -> Result<Option<Kern>, ReadError> {
     let Some(table) = table.transpose()? else {
         return Ok(None);
     };
     // The values follow the heights, so with all of them the heights are
     // there too.
     let kerns = table.kern_values();
-    if kerns.len() != usize::from(table.height_count()) + 1 {
+    limits.count(kerns.len(), usize::from(table.height_count()) + 1)?;
+    let heights = values(table.correction_height());
+    if !heights.is_sorted() {
         return Err(LIST);
     }
     Ok(Some(Kern {
-        heights: values(table.correction_height()),
+        heights,
         values: values(kerns),
     }))
 }
 
-fn constructions(variants: &MathVariants<'_>) -> Result<BTreeMap<u16, Construction>, ReadError> {
+fn constructions(
+    variants: &MathVariants<'_>,
+    limits: &mut Limits,
+) -> Result<BTreeMap<u16, Construction>, ReadError> {
     let count = variants.vert_glyph_count();
     let offsets = variants.vert_glyph_constructions();
-    if offsets.len() != usize::from(count) {
-        return Err(LIST);
-    }
+    limits.count(offsets.len(), count.into())?;
     let glyphs = match variants.vert_glyph_coverage().transpose()? {
-        Some(coverage) => covered(&coverage, count)?,
+        Some(coverage) => limits.covered(&coverage, count)?,
         None if count == 0 => Vec::new(),
         None => return Err(LIST),
     };
     glyphs
         .into_iter()
         .zip(offsets.iter())
-        .map(|(glyph, table)| Ok((glyph, construction(&table?)?)))
+        .map(|(glyph, table)| Ok((glyph, construction(&table?, limits)?)))
         .collect()
 }
 
-fn construction(table: &MathGlyphConstruction<'_>) -> Result<Construction, ReadError> {
-    let variants = counted(table.math_glyph_variant_records(), table.variant_count())?
+fn construction(
+    table: &MathGlyphConstruction<'_>,
+    limits: &mut Limits,
+) -> Result<Construction, ReadError> {
+    let variants = limits
+        .list(table.math_glyph_variant_records(), table.variant_count())?
         .iter()
-        .map(|record| GlyphVariant {
-            glyph: FontGlyph::math(record.variant_glyph().to_u16()),
-            advance: record.advance_measurement().to_u16().into(),
-        })
-        .collect();
-    let parts = match table.glyph_assembly().transpose()? {
-        Some(assembly) => counted(assembly.part_records(), assembly.part_count())?
-            .iter()
-            .map(|record| GlyphPart {
-                glyph: FontGlyph::math(record.glyph_id().to_u16()),
-                start: record.start_connector_length().to_u16().into(),
-                end: record.end_connector_length().to_u16().into(),
-                advance: record.full_advance().to_u16().into(),
-                extender: record.part_flags().contains(PartFlags::EXTENDER_FLAG),
+        .map(|record| {
+            Ok(GlyphVariant {
+                glyph: FontGlyph::math(limits.glyph(record.variant_glyph())?),
+                advance: record.advance_measurement().to_u16().into(),
             })
-            .collect(),
+        })
+        .collect::<Result<Vec<_>, ReadError>>()?;
+    let parts = match table.glyph_assembly().transpose()? {
+        Some(assembly) => limits
+            .list(assembly.part_records(), assembly.part_count())?
+            .iter()
+            .map(|record| {
+                Ok(GlyphPart {
+                    glyph: FontGlyph::math(limits.glyph(record.glyph_id())?),
+                    start: record.start_connector_length().to_u16().into(),
+                    end: record.end_connector_length().to_u16().into(),
+                    advance: record.full_advance().to_u16().into(),
+                    extender: record.part_flags().contains(PartFlags::EXTENDER_FLAG),
+                })
+            })
+            .collect::<Result<Vec<_>, ReadError>>()?,
         None => Vec::new(),
     };
     Ok(Construction { variants, parts })

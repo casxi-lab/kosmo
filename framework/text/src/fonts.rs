@@ -12,7 +12,7 @@ use skrifa::raw::TableProvider;
 use skrifa::{FontRef, MetadataProvider};
 
 use crate::cache::{GlyphCache, GlyphError, MAX_GLYPH_BYTES, MAX_GLYPH_ENTRIES, Prepared};
-use crate::math::MathData;
+use crate::math::{Face, MathData};
 
 /// Fira Sans, the proportional interface font.
 pub const SANS: FontId = FontId::new(0);
@@ -69,13 +69,19 @@ pub const MATH_BYTES: &[u8] = include_bytes!("../assets/fonts/firamath/FiraMath-
 pub enum FontSetError {
     /// The bytes given for the font are not one font with TrueType or CFF
     /// outlines: they are not a font file, hold a collection of fonts, have
-    /// other outlines, such as those of a `CFF2` table, or bitmaps only, or
-    /// are not registered as one font by fontique, which skips a font without
-    /// a `name` table.
+    /// other outlines, such as those of a `CFF2` table, or bitmaps only,
+    /// state 0 units per em, have a glyph without an advance width, as when
+    /// the `hmtx` table is cut, or no glyph for any character, or are not
+    /// registered as one font by fontique, which skips a font without a
+    /// `name` table.
     UnsupportedOutlines(FontId),
-    /// The font cannot be the math font: it has no `MATH` table, one that
-    /// is not of version 1.0, has an offset out of the table or a list that
-    /// ends before its count, or no `sxHeight` in its `OS/2` table.
+    /// The font cannot be the math font: it has no `MATH` table that can be
+    /// read whole, or no `sxHeight` above 0 in its `OS/2` table. A `MATH`
+    /// table is refused when it is not of version 1.0, has an offset out of
+    /// the table, a list that is not what its count and its coverage state,
+    /// heights of a kern that do not ascend, or a variant or a part that is
+    /// no glyph of the font, and when its lists have more than 262,144
+    /// entries, a list that glyphs share counted for each of them.
     NoMathTable(FontId),
     /// Two of the fonts belong to the same family.
     SameFamily,
@@ -153,8 +159,7 @@ impl FontSet {
         }
         let math_data = FontRef::new(math.bytes.data())
             .ok()
-            .zip(FontRef::new(sans.bytes.data()).ok())
-            .and_then(|(math, sans)| MathData::read(&math, &sans))
+            .and_then(|font| MathData::read(&font, math.face, sans.face))
             .ok_or(FontSetError::NoMathTable(MATH))?;
         Ok(FontSet {
             context: FontContext {
@@ -219,11 +224,12 @@ struct Registered {
     name: String,
     /// The bytes, shared with the collection.
     bytes: Blob<u8>,
+    face: Face,
 }
 
 /// Registers the bytes `bytes` of `font` in `collection`, once skrifa takes
-/// its outlines from a `glyf` or a `CFF ` table and its units per em are not
-/// 0.
+/// its outlines from a `glyf` or a `CFF ` table, its units per em are not 0
+/// and its glyphs can be read.
 fn register(
     collection: &mut Collection,
     (font, bytes): (FontId, &[u8]),
@@ -238,6 +244,7 @@ fn register(
     {
         return Err(unsupported);
     }
+    let face = Face::read(&parsed).ok_or(unsupported)?;
     let bytes = Blob::from(bytes.to_vec());
     let family = match collection.register_fonts(bytes.clone(), None).as_slice() {
         [(family, fonts)] if fonts.len() == 1 => *family,
@@ -252,6 +259,7 @@ fn register(
         family,
         name,
         bytes,
+        face,
     })
 }
 
@@ -410,6 +418,32 @@ pub(crate) mod tests {
         assert_eq!(first, Some(OutlineGlyphFormat::Cff));
         for bytes in [&cff2, &both, &bitmaps, &collection] {
             refused_by_font(bytes);
+        }
+    }
+
+    #[test]
+    fn a_font_without_advance_widths_or_without_characters_is_refused() {
+        // Each `cmap` table is cut after the head of the map that skrifa
+        // reads, of format 4 in Fira Sans and of format 12 in the others.
+        for (font, bytes, map) in [
+            (SANS, SANS_BYTES, 28 + 14),
+            (MONO, MONO_BYTES, 3358 + 16),
+            (MATH, MATH_BYTES, 1204 + 16),
+        ] {
+            let parsed = FontRef::new(bytes).unwrap();
+            let table = |tag| parsed.table_data(Tag::new(tag)).unwrap().as_bytes();
+            let widths = 4 * usize::from(parsed.hhea().unwrap().number_of_h_metrics());
+            for (tag, length) in [(b"hmtx", widths - 1), (b"cmap", map + 20)] {
+                let cut = with_table(bytes, tag, Some(&table(tag)[..length]));
+                assert!(outlines(&cut).is_some());
+                let mut fonts = [(SANS, SANS_BYTES), (MONO, MONO_BYTES), (MATH, MATH_BYTES)];
+                fonts[font.get() as usize].1 = &cut;
+                assert_eq!(
+                    FontSet::registered(fonts).err(),
+                    Some(FontSetError::UnsupportedOutlines(font)),
+                    "{tag:?}"
+                );
+            }
         }
     }
 
