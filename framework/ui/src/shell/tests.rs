@@ -14,8 +14,9 @@ use kosmo_types::{DamageRect, Fx, KeyAction, KeyMeaning, NamedKey, Point, Rect, 
 
 use super::*;
 use crate::app::{Context, Control, DrawContext, Handling, Message, Out, Phase};
-use crate::command::{EVALUATE_SELECTION, MOVE_LEFT};
+use crate::command::{EVALUATE_SELECTION, INSERT_TEXT, MOVE_LEFT};
 use crate::layout::{self, Column, Constraint, Font, Row, Text};
+use crate::measure::{Leaf, Measure, MeasureContext, Measured};
 use crate::testing::{SURFACE, TestApp, TestPort, Widget, key_event, node, stamp};
 use crate::tokens::{ColorToken, FontSize, TOKENS};
 use crate::tree::{Key, View};
@@ -363,6 +364,126 @@ fn while_jobs_run_the_next_wait_has_the_polling_deadline() {
     let polling = MonoTime::from_nanos(7 + crate::JOB_POLL_INTERVAL);
     assert_eq!(end.output.next_deadline, Some(polling));
     assert_eq!(shell.next_deadline(), Some(polling));
+}
+
+/// A tally of the characters typed: a square as many pixels wide, whose
+/// width the layout keeps.
+#[derive(Debug, PartialEq, Eq)]
+struct Tally(i32);
+
+impl Measure for Tally {
+    type Boxes = Fx;
+
+    fn measure(&self, _: FontSize, _: &mut MeasureContext<'_>) -> Measured<Fx> {
+        let width = Fx::from_pixels(self.0).unwrap();
+        Measured {
+            size: Size::new(width, width).unwrap(),
+            baseline: width,
+            boxes: width,
+        }
+    }
+}
+
+/// A control that holds a tally. It counts a character; for `MoveLeft` it
+/// outputs the width of the tally, or puts the key off without it.
+#[derive(Clone)]
+struct Strip(Leaf);
+
+impl Control<Counter> for Strip {
+    type State = ();
+
+    fn kind(&self) -> crate::tree::Kind {
+        crate::tree::Kind::new("strip")
+    }
+
+    fn handle(
+        &self,
+        _: Phase,
+        command: &crate::command::Command,
+        cx: &mut Context<'_, Counter, ()>,
+    ) -> Handling {
+        match command.id {
+            INSERT_TEXT => cx.message(None),
+            MOVE_LEFT => match cx.measured::<Tally>().map(|(_, width)| *width) {
+                Some(width) => cx.message(Some(width)),
+                None => cx.defer(),
+            },
+            _ => return Handling::Unhandled,
+        }
+        Handling::Handled
+    }
+
+    fn layout(&self, _: &()) -> layout::Node<'_> {
+        layout::Node::Measured {
+            leaf: &self.0,
+            size: FontSize::Body,
+        }
+    }
+
+    fn draw(&self, _: &mut DrawContext<'_, ()>) {}
+}
+
+/// An application of one strip. Its message is a character to count, as
+/// `None`, or a width that the strip saw.
+#[derive(Default)]
+struct Counter {
+    typed: i32,
+    seen: Vec<Fx>,
+}
+
+impl App for Counter {
+    type Message = Option<Fx>;
+    type Control = Strip;
+    type Port = TestPort;
+
+    fn update(&mut self, message: Message<Self>, _: &mut Out<Self>) {
+        match message {
+            Message::Own(None) => self.typed += 1,
+            Message::Own(Some(width)) => self.seen.push(width),
+            _ => {}
+        }
+    }
+
+    fn view(&self) -> View<Strip> {
+        View::new(Key::new(0), Strip(Leaf::new(Tally(self.typed)))).focused()
+    }
+}
+
+/// The wait after a round in which a key waits has the time of that round
+/// as its deadline, so it returns at once without an event; the round then
+/// handles the key with the new layout, and the next wait has the ordinary
+/// deadline again.
+#[test]
+fn a_key_that_waits_for_the_next_round_does_not_block_its_wait() {
+    let log = Log::default();
+    let mut fake = Fake::new(&log, 4, 2, PixelFormat::Rgba8Premul);
+    let mut shell = Shell::new(Counter::default(), TestPort::default());
+    fake.batches.push_back(vec![configure(4, 2), focus_in()]);
+    shell.run_round(&mut fake, shell.next_deadline()).unwrap();
+    assert_eq!(shell.next_deadline(), None);
+    let typed = PlatformEvent::Key {
+        surface: SURFACE,
+        stamp: stamp(1, 1),
+        event: key_event(KeyMeaning::Char('x'), KeyAction::Press),
+    };
+    fake.batches.push_back(vec![typed, key(NamedKey::LEFT)]);
+    let end = shell.run_round(&mut fake, shell.next_deadline()).unwrap();
+    assert_eq!(end.wait, WaitEnd::Events);
+    assert_eq!(
+        end.output.record.lines()[2],
+        "deferred key surface 1 epoch 1 generation 1 named 1 press mods 0x0000 time 0"
+    );
+    assert_eq!(shell.next_deadline(), Some(MonoTime::from_nanos(7)));
+    assert!(shell.app().seen.is_empty());
+    let end = shell.run_round(&mut fake, shell.next_deadline()).unwrap();
+    assert_eq!(end.wait, WaitEnd::Deadline);
+    assert_eq!(shell.app().seen, [Fx::from_pixels(1).unwrap()]);
+    assert_eq!(shell.next_deadline(), None);
+    let end = shell.run_round(&mut fake, shell.next_deadline()).unwrap();
+    assert_eq!(end.wait, WaitEnd::Idle);
+    let mut calls = taken(&log);
+    calls.retain(|call| call.starts_with("wait "));
+    assert_eq!(calls, ["wait 0", "wait none", "wait 7", "wait none"]);
 }
 
 #[test]
