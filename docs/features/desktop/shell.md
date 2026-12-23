@@ -299,7 +299,8 @@ server's `Layer::Trusted` strip) and gated on `ShellManager` v2 (returning
   scrolled whole into view: in a menu by its layout, and in the palette by an
   estimate of one line for each text and, when the layout then cuts the option
   off, by the layout. A palette that the user scrolls with `PageUp` or
-  `PageDown` stays there until the selection or the query changes.
+  `PageDown` stays there until the selection, the query, the contrast or the
+  font size changes.
   Tests: `overlay::tests` in
   [`desktop/shell/src/overlay.rs`](../../../desktop/shell/src/overlay.rs).
 
