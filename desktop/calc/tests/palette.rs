@@ -433,8 +433,11 @@ fn press(
         PASTE => ctrl(0x19, 'v'),
         OPEN_CONTEXT_MENU => ctrl(0x10, 'm'),
         SWITCH_OPERATION => ctrl(0x07, 'd'),
-        CLEAR_LINE | OP_EVAL | OP_DIFF => return run(calc, rt, id),
-        other => panic!("no key is known for {other}"),
+        _ => {
+            let without = [CLEAR_LINE, OP_EVAL, OP_DIFF];
+            assert!(without.contains(&id), "no key is known for {id}");
+            return run(calc, rt, id);
+        }
     };
     let mut input = Input::new(MonoTime::from_nanos(30));
     input.events.push(key_ev(usage, meaning, mods, 30));
