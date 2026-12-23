@@ -442,12 +442,17 @@ memory.
     is agreed once, when the session is set up, and until then the bound of
     version 1 applies. The bound is never negotiated for a single call, it grows
     only with a new version of the session, and a session of version 1 needs no
-    more than 512 bytes. Where the frames lie, for example in slots of memory
-    that the session shares, is krepi's decision. kosmo needs only that a frame
-    can be read in full on receipt; it does not rely on the kernel copying the
-    frame. In version 1 the longest message is 292 bytes long. From version 2 on,
-    only messages of the clipboard are longer than 512 bytes, and the longest of
-    them is 4,676 bytes long. The [wire
+    more than 512 bytes. The transport does not decode frames and is not told the
+    version, so it may also give every session room for frames of 8,192 bytes.
+    Where the frames lie, for example in slots of memory that the session shares,
+    is krepi's decision. kosmo needs a frame only to be readable in full on
+    receipt and does not rely on the kernel copying it. The transport copies each
+    frame, those of the two queues included, into memory of the receiver before
+    the frame is checked and decoded, as the [transport
+    rules](../architecture.md#transport-rules) state, so a frame may change once
+    it has been copied. In version 1 the longest message is 292 bytes long. In
+    version 2 only three messages, all of the clipboard, can be longer than 512
+    bytes, and the longest is at most 4,676 bytes long. The [wire
     format](../architecture.md#wire-format) states the bounds.
 57. **The request queue.** Each session's request queue lies in memory that the
     client and the server share, and the server can read its write position. The
@@ -466,27 +471,29 @@ memory.
     `C_E + R` frames, where `R` is the part kept for events that must arrive,
     with a capacity that the server gives when the session is set up. krepi
     never drops or overwrites a frame that has been put and not yet taken, and
-    putting a frame never blocks the server. The server itself counts the slots
-    that ordinary events and events that must arrive use, and which kind of
-    queue carries them is krepi's decision. In the first release `C_E` is 64 and
-    `R` is `B_max + 2`, where `B_max` is the session's quota of buffers: one slot
-    for the `Released` of each buffer, one for an `Overflow` and one for a
-    `Violation`, as the [transport rules](../architecture.md#transport-rules)
-    state. The server keeps in its own memory the frames for which the queue has
-    no free slot, and krepi provides no slots for them. `R` is therefore the same
-    in both kinds of session, and what differs is how many events of the shell
-    extension the server itself keeps:
+    putting a frame never blocks the server: when the queue is full, it fails at
+    once and leaves the queue as it was. The server itself counts the slots that
+    ordinary events and events that must arrive use, and which kind of queue
+    carries them is krepi's decision. So far `C_E` is 64 and `R` is `B_max + 2`,
+    where `B_max` is the session's quota of buffers: one slot for the `Released`
+    of each buffer, one for an `Overflow` and one for a `Violation`, as the
+    [transport rules](../architecture.md#transport-rules) state. krepi provides
+    no slots beyond these. A frame that finds the queue full stays in the
+    server's own memory, and the server puts it again later or drops it. Events
+    of the shell extension go through the same event queue and add no slots, so
+    `R` is the same in both kinds of session. What differs is how many of these
+    events the server itself keeps while they wait for a free slot, as the [shell
+    extension](../architecture.md#shell-extension) section states:
 
     | Session | `R` in the queue | Shell extension events that the server keeps | With a quota of 32 buffers |
     | --- | --- | --- | --- |
     | Without the shell role | `B_max + 2` | None | `R` is 32 + 2 = 34, and the queue holds 64 + 34 = 98 frames |
-    | With the shell role | `B_max + 2` | At most 64 | `R` is 32 + 2 = 34, and the queue holds 64 + 34 = 98 frames; the server keeps up to 64 more |
+    | With the shell role | `B_max + 2` | At most 64 | `R` is 32 + 2 = 34, and the queue holds 64 + 34 = 98 frames |
 
-    The two events that must arrive and that version 2 of the session adds,
-    `Session.Lost` and `Clipboard.SnapshotData`, add no slots either. `R` counts
-    frames, not bytes: each frame is at most as long as requirement 56 allows in
-    the version of the session, 512 bytes in version 1 and 8,192 bytes from
-    version 2 on.
+    Version 2 of the session adds two events that may use the reserved part,
+    `Session.Lost` and `Clipboard.SnapshotData`, and they add no slots either.
+    `R` counts frames, not bytes: each frame is at most as long as requirement 56
+    allows in the version of the session.
 60. **One memory object with a call.** krepi's IPC carries at most one
     capability with a call, and the message and the capability become visible to
     the receiver together, as its [capability
