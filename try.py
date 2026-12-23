@@ -5,7 +5,7 @@ from pathlib import Path
 
 UI = "-p kosmo-ui --lib a_push_while_the_buffer_is_presented".split()
 LOST = "-p kosmo-ui --lib run_rebuilds_main_surface_on_surface_lost".split()
-SDK = "-p kosmo-sdk --test frame_clock_dual_backend server_frames_after".split()
+SDK = "-p kosmo-sdk --test frame_clock_dual_backend an_animation_throttled_to_every_4th_or_8th_tick_does_not_stop".split()
 SHELL = "-p kosmo-shell --lib a_picture_that_no_commit_showed".split()
 DIALOG = ("-p kosmo --features kosmo/call-probes,kosmo/test-hooks "
           "--test menus_dialogs_vm shell_dialog_shows_a_moved_focus").split()
@@ -61,13 +61,13 @@ def run(manifest, args):
 
 
 bad = []
-for manifest, args in [(F, UI), (F, LOST), (F, SDK), (D, SHELL), (D, DIALOG)]:
+for manifest, args in [(F, SDK)]:
     code, out = run(manifest, args)
     ok = code == 0 and "1 passed" in out
     print(f"RESULT as it is, {args[-1]}: {'passes' if ok else 'FAILS'}", flush=True)
     if not ok:
         bad.append(args[-1])
-for name, manifest, args, file, changes in MUTANTS:
+for name, manifest, args, file, changes in MUTANTS[2:3]:
     path = Path(file)
     before = path.read_text()
     text = before
