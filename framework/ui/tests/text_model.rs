@@ -1450,6 +1450,8 @@ mod a11y_text_run {
         include_bytes!("../../text/assets/fonts/firasans/FiraSans-Regular.ttf");
     const MONO_BYTES: &[u8] =
         include_bytes!("../../text/assets/fonts/firamono/FiraMono-Regular.ttf");
+    const MATH_BYTES: &[u8] =
+        include_bytes!("../../text/assets/fonts/firamath/FiraMath-Regular.otf");
 
     const SURFACE: SurfaceId = SurfaceId::new(1);
 
@@ -1558,7 +1560,7 @@ mod a11y_text_run {
     }
 
     fn fonts() -> FontSet {
-        FontSet::new(SANS_BYTES, MONO_BYTES).unwrap()
+        FontSet::new(SANS_BYTES, MONO_BYTES, MATH_BYTES).unwrap()
     }
 
     fn run_a11y_round(

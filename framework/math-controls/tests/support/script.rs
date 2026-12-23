@@ -16,11 +16,11 @@ use kosmo_math_model::EditBuffer;
 use kosmo_platform::{PixelSize, PlatformCaps, ResourceId, Stamp, SurfaceId, WaitEnd};
 use kosmo_render::DisplayList;
 use kosmo_testkit::script::{Driver, Record, Script};
-use kosmo_text::{MONO_FILE, SANS_FILE};
+use kosmo_text::{MATH_FILE, MONO_FILE, SANS_FILE};
 use kosmo_types::{MonoTime, PixelFormat};
 use kosmo_ui::Shell;
 
-use super::{Calc, Checked, MONO_BYTES, NoJobs, SANS_BYTES, text_of};
+use super::{Calc, Checked, MATH_BYTES, MONO_BYTES, NoJobs, SANS_BYTES, text_of};
 
 /// The main surface of a script on a new headless backend, which numbers
 /// its surfaces from 1.
@@ -108,7 +108,7 @@ impl Driver<HeadlessBackend> for LineDriver {
     }
 }
 
-/// A headless backend for a 160 by 24 output in `Xrgb8888`, with the two
+/// A headless backend for a 160 by 24 output in `Xrgb8888`, with the three
 /// fonts of `kosmo-text` from its asset directory as resources, which the
 /// shell fetches before its first round.
 pub fn backend() -> Checked<HeadlessBackend> {
@@ -117,6 +117,7 @@ pub fn backend() -> Checked<HeadlessBackend> {
     let fonts = BTreeMap::from([
         (ResourceId::new(SANS_FILE), SANS_BYTES.to_vec()),
         (ResourceId::new(MONO_FILE), MONO_BYTES.to_vec()),
+        (ResourceId::new(MATH_FILE), MATH_BYTES.to_vec()),
     ]);
     Ok(HeadlessBackend::new(caps, fonts))
 }

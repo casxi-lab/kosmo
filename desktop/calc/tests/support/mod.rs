@@ -2,7 +2,7 @@
 //!
 //! The driver runs the calculator of `kosmo-calc` in the shell of the
 //! framework on the headless backend that `kosmo_calc::headless_backend`
-//! builds, with the two fonts of `kosmo-text` as its resources. Its
+//! builds, with the three fonts of `kosmo-text` as its resources. Its
 //! execution port is the job layer with the controllable backend of
 //! `kosmo-jobs`: the test gives each job, by its submission order, a plan
 //! with the report of its request and the gates at which it waits, and a
@@ -63,7 +63,7 @@ pub const NEW_LINE: &str = "value\t5\t0\t0\t3*x^2";
 pub type Calc = Calculator<ControllableBackend>;
 
 /// A headless backend for the calculator, with the output size and the
-/// pixel format of its main surface and the two fonts as its resources.
+/// pixel format of its main surface and the three fonts as its resources.
 pub fn backend() -> Result<HeadlessBackend, String> {
     headless_backend().ok_or_else(|| "the headless backend was not built".to_string())
 }

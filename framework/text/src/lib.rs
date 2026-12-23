@@ -1,5 +1,6 @@
 //! Text of kosmo's framework: the fonts that kosmo bundles, the shaping and
-//! line breaking of paragraphs, and the glyph cache.
+//! line breaking of paragraphs, the glyphs of formulas with the values of the
+//! math font, and the glyph cache.
 //!
 //! The crate holds the fonts in its asset directory `assets/fonts/`, each in
 //! a directory of its own with its original license file:
@@ -9,8 +10,7 @@
 //! - `firamono/FiraMono-Regular.ttf`, Fira Mono 3.206, the monospaced font
 //!   for the optional style of the one-line input and for aligned columns of
 //!   numbers;
-//! - `firamath/FiraMath-Regular.otf`, Fira Math 0.3.4, the math font, which
-//!   the font set does not take yet.
+//! - `firamath/FiraMath-Regular.otf`, Fira Math 0.3.4, the math font.
 //!
 //! All are unmodified OFL-1.1 files, without subsetting, and keep their own
 //! license. The asset manifest `assets/fonts/MANIFEST.toml` records the
@@ -21,30 +21,34 @@
 //!
 //! The crate takes the fonts only as bytes, which the framework obtains
 //! through the platform interface, and reads no files. [`FontSet::new`]
-//! takes the bytes of the two interface fonts and registers only them with
-//! parley's font collection, fontique, with system fonts off; it checks with
-//! skrifa that each is one TrueType font. [`SANS`] and [`MONO`] are the fonts
-//! of the set, and [`SANS_FILE`] and [`MONO_FILE`] their files in the asset
-//! manifest, which name them as resources of the platform interface:
+//! takes the bytes of the three fonts and registers only them with parley's
+//! font collection, fontique, with system fonts off; it checks with skrifa
+//! that each is one font with TrueType or CFF outlines. [`SANS`], [`MONO`]
+//! and [`MATH`] are the fonts of the set, and [`SANS_FILE`], [`MONO_FILE`]
+//! and [`MATH_FILE`] their files in the asset manifest, which name them as
+//! resources of the platform interface:
 //!
 //! ```
-//! use kosmo_text::{FontSet, MONO, MONO_FILE, SANS, SANS_FILE};
+//! use kosmo_text::{FontSet, MATH, MATH_FILE, MONO, MONO_FILE, SANS, SANS_FILE};
 //!
 //! assert_eq!(SANS_FILE, "firasans/FiraSans-Regular.ttf");
 //! assert_eq!(MONO_FILE, "firamono/FiraMono-Regular.ttf");
+//! assert_eq!(MATH_FILE, "firamath/FiraMath-Regular.otf");
 //! let sans = include_bytes!("../assets/fonts/firasans/FiraSans-Regular.ttf");
 //! let mono = include_bytes!("../assets/fonts/firamono/FiraMono-Regular.ttf");
-//! let mut set = FontSet::new(sans, mono).unwrap();
+//! let math = include_bytes!("../assets/fonts/firamath/FiraMath-Regular.otf");
+//! let mut set = FontSet::new(sans, mono, math).unwrap();
 //! assert_eq!(set.family_name(SANS), Some("Fira Sans"));
 //! assert_eq!(set.family_name(MONO), Some("Fira Mono"));
+//! assert_eq!(set.family_name(MATH), Some("Fira Math"));
 //! ```
 //!
-//! [`SANS_BYTES`] and [`MONO_BYTES`] hold the bytes of the two files,
-//! embedded when the crate is compiled, for programs and test drivers
-//! outside this workspace that build the resource table of a backend.
+//! [`SANS_BYTES`], [`MONO_BYTES`] and [`MATH_BYTES`] hold the bytes of the
+//! three files, embedded when the crate is compiled, for programs and test
+//! drivers outside this workspace that build the resource table of a backend.
 //!
 //! [`FontSet::layout`] lays out a paragraph with parley, in the
-//! [`TextStyle`] of one of the two fonts at a size in 1/64 pixel: shaped by
+//! [`TextStyle`] of an interface font at a size in 1/64 pixel: shaped by
 //! harfrust and broken into lines by the Unicode line breaking algorithm,
 //! with the data of icu_segmenter compiled in, from left to right, without
 //! fallback and without bidirectional text. The [`Paragraph`] holds each
@@ -59,7 +63,8 @@
 //!
 //! let sans = include_bytes!("../assets/fonts/firasans/FiraSans-Regular.ttf");
 //! let mono = include_bytes!("../assets/fonts/firamono/FiraMono-Regular.ttf");
-//! let mut set = FontSet::new(sans, mono).unwrap();
+//! let math = include_bytes!("../assets/fonts/firamath/FiraMath-Regular.otf");
+//! let mut set = FontSet::new(sans, mono, math).unwrap();
 //! let style = TextStyle::new(SANS, Fx::from_units(16 * 64)).unwrap();
 //! let text = "The result is 1/3 and the error is 0";
 //! let paragraph = set.layout(text, style, Some(Fx::from_units(160 * 64))).unwrap();
@@ -83,7 +88,8 @@
 //!
 //! let sans = include_bytes!("../assets/fonts/firasans/FiraSans-Regular.ttf");
 //! let mono = include_bytes!("../assets/fonts/firamono/FiraMono-Regular.ttf");
-//! let mut set = FontSet::new(sans, mono).unwrap();
+//! let math = include_bytes!("../assets/fonts/firamath/FiraMath-Regular.otf");
+//! let mut set = FontSet::new(sans, mono, math).unwrap();
 //! let style = TextStyle::new(SANS, Fx::from_units(16 * 64)).unwrap();
 //! let paragraph = set.layout("1 + 2 = 3", style, None).unwrap();
 //! assert_eq!(paragraph.lines().len(), 1);
@@ -102,6 +108,12 @@
 //!     .unwrap();
 //! assert!(target.bytes().chunks(4).any(|pixel| pixel == [0, 0, 0, 255]));
 //! ```
+//!
+//! [`FontSet::math`] gives the [`MathFont`] of the set for formulas, which
+//! are not laid out as paragraphs: the glyph of a character with the
+//! fallback to Fira Sans, and the constants, the italic corrections, the
+//! variants for greater heights and the other values of the `MATH` table
+//! that typesetting uses, all read when the font set is built.
 //!
 //! The crate also exposes replaceable text seams: [`TextBuffer`] (with default
 //! [`StringBuffer`]), [`GraphemeSegmenter`] (with default
@@ -129,11 +141,16 @@ extern crate alloc;
 mod cache;
 mod fonts;
 mod layout;
+mod math;
 mod seams;
 
 pub use cache::{GlyphCache, GlyphError, MAX_GLYPH_BYTES, MAX_GLYPH_ENTRIES, Prepared};
-pub use fonts::{FontSet, FontSetError, MONO, MONO_BYTES, MONO_FILE, SANS, SANS_BYTES, SANS_FILE};
+pub use fonts::{
+    FontSet, FontSetError, MATH, MATH_BYTES, MATH_FILE, MONO, MONO_BYTES, MONO_FILE, SANS,
+    SANS_BYTES, SANS_FILE,
+};
 pub use layout::{Line, MAX_SIZE, MAX_WIDTH, MIN_SIZE, Paragraph, TextError, TextStyle};
+pub use math::{Corner, FontGlyph, GlyphPart, GlyphVariant, MathConstants, MathFont};
 pub use seams::{
     GraphemeSegmenter, IcuGraphemeSegmenter, StringBuffer, TextBuffer, TextBufferError, TextShaper,
 };

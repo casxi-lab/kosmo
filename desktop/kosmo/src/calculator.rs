@@ -41,7 +41,7 @@ type CalcShell = Shell<Calculator<HostStub<KalyxPreparer>>>;
 ///
 /// The calculator runs in the shell of the framework on the headless
 /// backend, which the crate `kosmo-calc` builds with its main surface and
-/// the two fonts of `kosmo-text`, through the single-round entry until it
+/// the three fonts of `kosmo-text`, through the single-round entry until it
 /// is idle; its jobs run on the job layer of the terminal, the host stub
 /// with the kalyx runner, on the monotonic clock of the host. It takes no
 /// input, so it submits no job, and the backend's virtual clock stays at

@@ -1,4 +1,4 @@
-//! Shaping and line breaking: a paragraph of one of the two fonts, laid out
+//! Shaping and line breaking: a paragraph of an interface font, laid out
 //! by parley and rounded once into the 26.6 fixed point of `kosmo-types`.
 
 use alloc::vec::Vec;
@@ -24,8 +24,8 @@ pub const MAX_SIZE: Fx = Fx::from_units(16_384);
 /// a width converts to `f32` exactly.
 pub const MAX_WIDTH: Fx = Fx::from_units(1 << 24);
 
-/// The style of a paragraph: one of the two fonts, [`SANS`] or [`MONO`], at
-/// a size from [`MIN_SIZE`] to [`MAX_SIZE`].
+/// The style of a paragraph: an interface font, [`SANS`] or [`MONO`], at a
+/// size from [`MIN_SIZE`] to [`MAX_SIZE`].
 ///
 /// ```
 /// use kosmo_text::{MAX_SIZE, SANS, TextError, TextStyle};
@@ -85,7 +85,9 @@ pub enum TextError {
 impl fmt::Display for TextError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            TextError::UnknownFont(font) => write!(f, "font {} is not in the font set", font.get()),
+            TextError::UnknownFont(font) => {
+                write!(f, "font {} is not an interface font", font.get())
+            }
             TextError::SizeOutOfRange(size) => write!(
                 f,
                 "size {} is outside {} to {} units",
@@ -248,11 +250,11 @@ impl FontSet {
     /// the program. The font is the style's font alone: there is no fallback,
     /// so a character that it lacks becomes its glyph `.notdef`. The base
     /// direction of the paragraph is left to right whatever its first
-    /// character. Neither font has right-to-left letters, which become
-    /// `.notdef`; Fira Sans maps only the right-to-left mark U+200F, which
-    /// shaping draws as a glyph without advance. parley still orders a run of
-    /// right-to-left characters by the Unicode bidirectional algorithm. The
-    /// size and the width reach parley as exact `f32` values, its alignment
+    /// character. Neither interface font has right-to-left letters, which
+    /// become `.notdef`; Fira Sans maps only the right-to-left mark U+200F,
+    /// which shaping draws as a glyph without advance. parley still orders a
+    /// run of right-to-left characters by the Unicode bidirectional algorithm.
+    /// The size and the width reach parley as exact `f32` values, its alignment
     /// to pixels is off, and each position it gives is rounded once into an
     /// [`Fx`]. The width is between 0 and [`MAX_WIDTH`]; a word longer than
     /// it stays on a line of its own.

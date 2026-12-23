@@ -750,7 +750,7 @@ fn substitute_placeholders(
 }
 
 /// Deterministic pseudo-localization (`qps-ploc`): accents ASCII letters using
-/// Latin-1 Supplement characters (`U+00C0..=U+00FF`) covered by both bundled
+/// Latin-1 Supplement characters (`U+00C0..=U+00FF`) covered by both interface
 /// fonts, pads visible text by at least 35%, wraps in `[...]`, and preserves
 /// `{placeholder}` and `{var|one:...|other:...}` syntax intact.
 pub fn pseudo_localize(template: &str) -> String {
@@ -848,6 +848,8 @@ mod tests {
         include_bytes!("../../text/assets/fonts/firasans/FiraSans-Regular.ttf");
     const MONO_BYTES: &[u8] =
         include_bytes!("../../text/assets/fonts/firamono/FiraMono-Regular.ttf");
+    const MATH_BYTES: &[u8] =
+        include_bytes!("../../text/assets/fonts/firamath/FiraMath-Regular.otf");
 
     #[test]
     fn builtin_catalogs_validate_and_format_all_messages() {
@@ -1156,7 +1158,7 @@ mod tests {
     fn pseudo_localization_covers_all_messages_with_expansion_and_zero_missing_glyphs() {
         let en = Catalog::builtin(Locale::En).unwrap();
         let qps = Catalog::builtin(Locale::QpsPloc).unwrap();
-        let mut fonts = FontSet::new(SANS_BYTES, MONO_BYTES).unwrap();
+        let mut fonts = FontSet::new(SANS_BYTES, MONO_BYTES, MATH_BYTES).unwrap();
         let body = TOKENS.font_size(FontSize::Body);
 
         let mut pairs: Vec<(&'static str, String, String)> = Vec::new();
