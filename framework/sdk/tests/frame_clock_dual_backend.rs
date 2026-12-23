@@ -29,8 +29,8 @@ use kosmo_sdk::kosmo_text::{MONO_BYTES, MONO_FILE, SANS_BYTES, SANS_FILE};
 use kosmo_sdk::kosmo_types::{DamageRect, Epoch, Fx, MonoTime, PixelFormat, Point, Rect, Size};
 use kosmo_sdk::kosmo_ui::{
     AnimationId, AnimationSpec, App, ColorToken, Command, Control, DEFAULT_FRAME_INTERVAL_NS,
-    DrawContext, FrameMetrics, FrameTick, JobPort, Key, Kind, Message, Node, Out,
-    PROGRESS_COMPLETE_PPM, Shell, View,
+    DrawContext, FrameClock, FrameClockConfig, FrameMetrics, FrameTick, JobPort, Key, Kind,
+    Message, Node, Out, PROGRESS_COMPLETE_PPM, Shell, View,
 };
 
 const WIDTH: u32 = 64;
@@ -1099,6 +1099,66 @@ fn delayed_credit_suppresses_stale_deadline_and_bounds_rounds() {
     assert!(shell.frame_clock().is_idle());
     assert_eq!(shell.next_deadline(), None);
     harness.backend.shutdown().unwrap();
+}
+
+/// Runs a repeating animation that starts after `discards` discarded frames
+/// with ticks skipped up to every `stride`th, and returns the number of
+/// server frames, out of 64, after the last one with a tick.
+fn frames_after_the_last_tick(discards: u64, stride: u32) -> u64 {
+    let mut harness = DisplayHarness::new(2, BTreeSet::new(), BTreeMap::new());
+    let surface = harness.surface;
+    let mut shell = Shell::new(AnimatedApp::default(), NoopPort);
+    *shell.frame_clock_mut() = FrameClock::new(FrameClockConfig {
+        max_throttle_stride: stride,
+        ..FrameClockConfig::default()
+    });
+    harness.run_until_quiet(&mut shell);
+
+    // It never completes, so no last frame starts it again.
+    let spec = AnimationSpec::repeating(MonoTime::ZERO, 1_000 * FRAME_INTERVAL_NS);
+    let id = shell.frame_clock_mut().start(surface, spec).unwrap();
+    shell.app_mut().slots.push(id);
+    assert_eq!(
+        shell.schedule_frame_requests(&mut harness.backend).unwrap(),
+        1
+    );
+    for commit_seq in 900..900 + discards {
+        let feedback = PlatformEvent::PresentationFeedback {
+            surface,
+            commit_seq,
+            outcome: PresentationOutcome::Discarded,
+        };
+        harness.backend.inject(feedback).unwrap();
+    }
+
+    let mut last = 0;
+    for vblank in 1..=64 {
+        let now = MonoTime::from_nanos(vblank * FRAME_INTERVAL_NS);
+        harness.backend.advance_to(now).unwrap();
+        harness.emit_vblank();
+        let ticks = |shell: &Shell<AnimatedApp>| {
+            let metrics = shell.frame_clock().metrics();
+            metrics.ticks_drawn + metrics.ticks_skipped
+        };
+        let before = ticks(&shell);
+        harness.run_until_quiet(&mut shell);
+        if ticks(&shell) > before {
+            last = vblank;
+        }
+    }
+    harness.backend.shutdown().unwrap();
+    64 - last
+}
+
+/// A skipped tick makes no commit, so it leaves the credit of its server
+/// frame unused, and the server keeps at most two.
+#[test]
+fn skipped_ticks_do_not_stop_an_animation() {
+    let stopped: Vec<(u32, u64)> = [(1, 2), (2, 4), (3, 8)]
+        .into_iter()
+        .map(|(discards, stride)| (stride, frames_after_the_last_tick(discards, stride)))
+        .collect();
+    assert_eq!(stopped, [(2, 0), (4, 0), (8, 0)]);
 }
 
 #[test]
