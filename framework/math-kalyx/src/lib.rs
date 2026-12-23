@@ -1,12 +1,13 @@
 //! Formula conversion between kosmo's editing structure of formulas and
-//! kalyx 0.1.0, the computer algebra library, and the reading of kalyx's
+//! kalyx 0.2.0, the computer algebra library, and the reading of kalyx's
 //! output lines into the display model of results. This is the only crate
 //! of kosmo that depends on kalyx directly.
 //!
-//! - [`convert`] writes a complete line as the linear text that the grammar
-//!   of kalyx 0.1.0 reads. For an incomplete or invalid line it writes no
-//!   text and gives the holes or the invalid part instead, so nothing is
-//!   computed from it.
+//! - [`convert`] writes a complete line as linear text in the grammar of
+//!   kalyx 0.2.0. A call is written as typed, also one outside that grammar,
+//!   such as the call of a name that kalyx does not know. For an incomplete
+//!   or invalid line it writes no text and gives the holes or the invalid
+//!   part instead, so nothing is computed from it.
 //! - [`map_span`] maps the span of a kalyx error, a range of bytes of that
 //!   text, back to the items of the line, to a position between them or to
 //!   the whole line.
@@ -29,7 +30,7 @@
 //! let snapshot = line.snapshot();
 //! assert_eq!(convert(&snapshot)?, "0.5+1/0");
 //!
-//! // kalyx 0.1.0 reports the division by zero at the bytes 4..7 of the
+//! // kalyx 0.2.0 reports the division by zero at the bytes 4..7 of the
 //! // text, `1/0`, which come from the items 3..7 of the line, `1./0`.
 //! let division = Fragment::new(snapshot.root(), 3..7).ok_or("a forward range")?;
 //! assert_eq!(map_span(&snapshot, Some(4..7))?, Place::Fragment(division));

@@ -52,7 +52,7 @@ fn the_second_request_runs_under_the_limits_of_the_job() -> Checked {
     let mut jobs = KalyxJobs::new()?;
     let session = jobs.layer.open_session()?;
     let line = typed("12345")?;
-    // Under kalyx's default limits the second request would write a value
+    // Under kosmo's default limits the second request would write a value
     // line; under the job's limits it fails as the first does.
     let mut limits = Limits::new();
     limits.max_input_bytes = 4;

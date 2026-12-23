@@ -30,7 +30,7 @@ rust-version = "1.99"
 [workspace.dependencies]
 accesskit = { version = "=0.25.2", default-features = false }
 icu_segmenter = { version = "=2.3.0", default-features = false, features = ["compiled_data"] }
-kalyx = "=0.1.0"
+kalyx = "=0.2.0"
 kosmo-backend-display = { path = "backend-display", version = "=0.3.0-dev.1" }
 kosmo-backend-headless = { path = "backend-headless", version = "=0.3.0-dev.1" }
 kosmo-client = { path = "client", version = "=0.3.0-dev.1" }

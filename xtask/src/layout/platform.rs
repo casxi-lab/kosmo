@@ -156,7 +156,7 @@ const STREAMS_OR_SOCKETS: &[Category] = &[Category::StandardStreams, Category::L
 /// starts with decides, so `std::env::args` is allowed by `arguments` while
 /// the rest of `std::env` is allowed by no category. The items are listed
 /// under each path that the standard library of the pinned toolchain and
-/// kalyx 0.1.0 make public, and kalyx's `MonotonicClock` also under the
+/// kalyx 0.2.0 make public, and kalyx's `MonotonicClock` also under the
 /// crate root, as the platform boundary names it; the macros' paths
 /// through `std::prelude` are read as their paths from the crate root.
 const ITEMS: [Item; 49] = [

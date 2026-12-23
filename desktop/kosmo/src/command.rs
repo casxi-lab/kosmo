@@ -29,8 +29,8 @@ pub(crate) enum Command<'a> {
 /// The command of `line`, a line without its line end.
 ///
 /// A line that starts with `:` is a command, and any other line, an empty
-/// one included, is an expression: `:` is outside the character set and the
-/// grammar of kalyx, so the two never mix. The command word runs to the
+/// one included, is an expression: `:` is outside the character set and in
+/// no expression of kalyx, so the two never mix. The command word runs to the
 /// first space or the end of the line. `:expand` and `:diff` take a
 /// variable and an expression, each after exactly one space: the variable is
 /// a run of bytes from 0x21 to 0x7E, passed on as it is for kalyx to judge,

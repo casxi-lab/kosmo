@@ -1,9 +1,10 @@
 //! Random lines from a fixed seed. Random complete lines are judged
 //! complete, convert to the text that the generator expects, and kalyx
-//! 0.1.0 reads that text without a syntax error under its default limits;
-//! the span of any error it reports maps back into the line. Random
-//! incomplete lines convert to no text, only to their holes. Nothing
-//! panics.
+//! 0.2.0 reads that text under its default limits. It gives a syntax error
+//! for the lines with a call, whose names it does not know, with the span of
+//! the first of these names, and for no other line. The span of any error
+//! it reports maps back into the line. Random incomplete lines convert to no
+//! text, only to their holes. Nothing panics.
 //!
 //! The generator reports its seed and how many values it had drawn when a
 //! check fails, which identifies the failing line.
@@ -11,6 +12,7 @@
 mod support;
 
 use std::collections::BTreeMap;
+use std::ops::Range;
 
 use kalyx::{ErrorKind, FaultKind, Limits, parse};
 use kosmo_math_kalyx::{NotConverted, Place, convert, map_span};
@@ -33,7 +35,7 @@ const MAX_OPERANDS: usize = 24;
 /// generator writes, well within the parse depth limit of the line.
 const MAX_NESTING: usize = 8;
 
-/// The reserved names of kalyx 0.1.0.
+/// The reserved names of kalyx 0.2.0.
 const RESERVED: [&str; 3] = ["pi", "i", "undefined"];
 
 /// The SplitMix64 generator. When a test panics while a generator is alive,
@@ -105,8 +107,12 @@ const NAME_REST: &str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_01
 struct Written {
     line: String,
     text: String,
-    /// Whether it holds a call or a reserved name.
-    unsupported: bool,
+    /// The bytes of the text that hold the name of its first call, if it
+    /// has one. No call in the lines of the first test has the name of a
+    /// function of kalyx 0.2.0.
+    call: Option<Range<usize>>,
+    /// Whether it holds the reserved name `undefined`.
+    undefined: bool,
     /// Whether a number of it starts or ends with a point.
     normalized: bool,
 }
@@ -119,8 +125,9 @@ impl Written {
     }
 }
 
-/// Writes random complete lines from the grammar of kalyx 0.1.0 as kosmo
-/// reads it: calls are operands, and numbers may start or end with a point.
+/// Writes random complete lines from the grammar of kalyx 0.2.0 as kosmo
+/// reads it: a call of any name with one argument is an operand, and numbers
+/// may start or end with a point.
 struct Generator<'r> {
     rng: &'r mut SplitMix64,
     written: Written,
@@ -212,12 +219,15 @@ impl Generator<'_> {
             self.space();
             self.written.both(")");
         } else if nested && self.rng.one_in(20) {
+            let start = self.written.text.len();
             self.name();
+            if self.written.call.is_none() {
+                self.written.call = Some(start..self.written.text.len());
+            }
             self.space();
             self.written.both("(");
             self.expression(nesting - 1);
             self.written.both(")");
-            self.written.unsupported = true;
         } else if self.rng.one_in(2) {
             self.number();
         } else {
@@ -270,14 +280,14 @@ impl Generator<'_> {
             }
             name
         };
-        if RESERVED.contains(&name.as_str()) {
-            self.written.unsupported = true;
+        if name == "undefined" {
+            self.written.undefined = true;
         }
         self.written.both(&name);
     }
 }
 
-/// What kalyx 0.1.0 made of a complete line, for the counts of outcomes.
+/// What kalyx 0.2.0 made of a complete line, for the counts of outcomes.
 fn outcome_name(kind: Option<ErrorKind>) -> String {
     match kind {
         None => "term".to_string(),
@@ -286,7 +296,7 @@ fn outcome_name(kind: Option<ErrorKind>) -> String {
 }
 
 #[test]
-fn random_complete_lines_convert_to_text_that_kalyx_reads() -> Checked {
+fn random_complete_lines_convert_to_text_that_kalyx_reads_except_unknown_calls() -> Checked {
     let mut outcomes: BTreeMap<String, u64> = BTreeMap::new();
     let mut normalized = 0;
     for n in 0..LINES {
@@ -301,13 +311,24 @@ fn random_complete_lines_convert_to_text_that_kalyx_reads() -> Checked {
         let mut context = context(Limits::new());
         let error = parse(&text, &mut context).err();
         let kind = error.as_ref().map(kalyx::Error::kind);
-        assert_ne!(kind, Some(ErrorKind::Fault(FaultKind::Syntax)), "{text:?}");
-        if !written.unsupported {
-            assert_ne!(
-                kind,
-                Some(ErrorKind::Fault(FaultKind::Unsupported)),
-                "{text:?}"
-            );
+        let fault = |kind| Some(ErrorKind::Fault(kind));
+        assert_ne!(kind, fault(FaultKind::Unsupported), "{text:?}");
+        if written.call.is_some() {
+            // kalyx reads the whole text before it evaluates any of it, and
+            // stops at the first name that it does not know.
+            assert_eq!(kind, fault(FaultKind::Syntax), "{text:?}");
+            let span = error.as_ref().and_then(kalyx::Error::span);
+            let named = span.map(|span| span.start()..span.end());
+            assert_eq!(named, written.call, "{text:?}");
+        } else {
+            assert_ne!(kind, fault(FaultKind::Syntax), "{text:?}");
+            // `undefined` has no value wherever it stands, and no other
+            // operand of these lines is outside a domain.
+            if written.undefined {
+                assert!(kind.is_some(), "{text:?}");
+            } else {
+                assert_ne!(kind, fault(FaultKind::OutsideDomain), "{text:?}");
+            }
         }
         if let Some(span) = error.as_ref().and_then(kalyx::Error::span) {
             let place = map_span(&snapshot, Some(span.start()..span.end()))?;
@@ -334,7 +355,8 @@ fn random_complete_lines_convert_to_text_that_kalyx_reads() -> Checked {
     // reaching one fails.
     for name in [
         "term",
-        "Fault(Unsupported)",
+        "Fault(Syntax)",
+        "Fault(OutsideDomain)",
         "Fault(DivisionByZero)",
         "Fault(NonIntegerExponent)",
     ] {

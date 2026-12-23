@@ -2,7 +2,7 @@
 //! terminal uses it: it prepares a submission, the terminal submits it,
 //! hands the answer to the Scratchpad, waits for the job and delivers its
 //! terminal state. The output lines that the other tests give the
-//! controllable backend are those that kalyx 0.1.0 writes here, and a value
+//! controllable backend are those that kalyx 0.2.0 writes here, and a value
 //! longer than one insertion is not reused.
 //!
 //! Each test shuts its job layer down and checks that the host stub's

@@ -74,10 +74,10 @@ fn line(ran: &Ran) -> String {
 }
 
 #[test]
-fn the_default_limits_of_a_job_are_those_of_kalyx_field_by_field() {
+fn the_default_limits_of_a_job_are_those_of_kalyx_except_max_work() {
     let ours = Limits::new();
     let theirs = kalyx::Limits::new();
-    assert_eq!(ours.max_work, theirs.max_work);
+    assert_eq!(ours.max_work, 1_000_000);
     assert_eq!(ours.max_input_bytes, theirs.max_input_bytes);
     assert_eq!(ours.max_output_bytes, theirs.max_output_bytes);
     assert_eq!(ours.max_depth, theirs.max_depth);
@@ -86,7 +86,7 @@ fn the_default_limits_of_a_job_are_those_of_kalyx_field_by_field() {
     assert_eq!(ours.max_integer_bits, theirs.max_integer_bits);
     assert_eq!(ours.max_exponent, theirs.max_exponent);
     assert_eq!(ours.max_frames, theirs.max_frames);
-    assert_eq!(kalyx_limits(ours), theirs);
+    assert_eq!(kalyx_limits(ours), theirs.with_max_work(1_000_000));
 }
 
 #[test]

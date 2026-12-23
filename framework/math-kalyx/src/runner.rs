@@ -1,5 +1,5 @@
 //! The kalyx runner: the runner of the job layer's host stub that executes
-//! the requests of a job with kalyx 0.1.0.
+//! the requests of a job with kalyx 0.2.0.
 
 use kalyx::command::{Settings, serialize};
 use kalyx::context::{CancelFlag, Clock};
@@ -67,9 +67,9 @@ impl CancelTarget for FlagTarget {
 /// job's deadline when it has one. After the request the runner writes the
 /// outcome's line with `serialize` under the same context. When that fails
 /// for an error outcome, it writes the line again, the fallback line, under
-/// `Context::with_observers(Limits::new(), clock, flag)` with a fork of its
-/// clock, a new flag and no deadline; a value or a state is not written
-/// again. No context of the runner reads a real clock.
+/// `Context::with_observers(kalyx::Limits::new(), clock, flag)` with a fork
+/// of its clock, a new flag and no deadline; a value or a state is not
+/// written again. No context of the runner reads a real clock.
 ///
 /// The report of a request holds the kind of its outcome, the class of the
 /// error of writing its line, its line and the three version numbers that
@@ -233,7 +233,7 @@ fn report(outcome: &Outcome, context: &mut Context, clock: &ClockFork) -> Ran {
     }
 }
 
-/// The fallback line of an error outcome: its line under the default
+/// The fallback line of an error outcome: its line under kalyx's default
 /// limits, a fork of `clock`, a new flag and no deadline, or `None` when
 /// even that fails.
 fn fallback_line(outcome: &Outcome, clock: &ClockFork) -> Option<Vec<u8>> {
@@ -249,7 +249,7 @@ fn fallback_line(outcome: &Outcome, clock: &ClockFork) -> Option<Vec<u8>> {
 fn outcome_kind(outcome: &Outcome) -> OutcomeKind {
     match outcome.result() {
         Ok(Settled::Value(_)) => OutcomeKind::Value,
-        // A state; kalyx 0.1.0 settles in nothing else.
+        // A state; kalyx 0.2.0 settles in nothing else.
         Ok(_) => OutcomeKind::State,
         Err(error) => match error.kind() {
             kalyx::ErrorKind::ResourceLimit => OutcomeKind::ResourceLimit,

@@ -6,8 +6,9 @@ selection and the source version. It keeps incomplete input such as `1/□`.
 Holes are derived from the line, never stored, and the result of a
 computation never changes the line you are editing.
 
-The library does not depend on kalyx. It reads a line with the grammar of
-kalyx 0.1.0 to find its holes and to tell whether it is complete. The kalyx
+The library does not depend on kalyx. It reads a line with the part of the
+grammar of kalyx 0.2.0 that has no commas, without looking up the names of
+functions, to find its holes and to tell whether it is complete. The kalyx
 adapter crate `kosmo-math-kalyx` turns a line into the text that kalyx reads,
 as [formula conversion](formula-conversion.md) describes; the display model
 of exact results is in this library, and that crate fills it from kalyx's
@@ -145,15 +146,19 @@ when no token follows:
 | `Incomplete` | Something is missing and no part is invalid | `1/`, `2x`, `(1+2`, `+1`, `1++2`, `f()` |
 | `Invalid` | A run of digits and points that forms no number, or a right bracket without a left one before it | `1.2.3`, `.`, `1)`, `)(` |
 
-- `.5` and `1.` are complete. kalyx 0.1.0 does not read them, so
+- `.5` and `1.` are complete. kalyx 0.2.0 does not read them, so
   [formula conversion](formula-conversion.md) writes them as `0.5` and `1`.
 - A call, a name followed by a bracketed expression with spaces allowed
   before the bracket, is an operand, and so are the reserved names `pi`, `i`
-  and `undefined`. They are complete here; kalyx 0.1.0 reports them as
-  unsupported. The brackets of a call hold an expression like any other, so
-  `f()` misses an operand and `f(` a right bracket.
-- kalyx 0.1.0 has no juxtaposition, no unary plus and no commas: `2x` and
-  `+1` miss something, and `,` cannot be typed.
+  and `undefined`. They are complete here, whatever the name. kalyx 0.2.0
+  reads only some of them and reports the others as errors, as [linear
+  text](formula-conversion.md#linear-text) describes: `sin(x)` is a call of
+  its function, and `f(x)` is a syntax error. The brackets of a call hold an
+  expression like any other, so `f()` misses an operand and `f(` a right
+  bracket.
+- kalyx 0.2.0 has no juxtaposition and no unary plus: `2x` and `+1` miss
+  something. It has commas, between the arguments of a call, but the
+  character set of a line has none, so `,` cannot be typed.
 - Filling each hole with what it misses, an operand, an operator or a right
   bracket, gives a complete line.
 

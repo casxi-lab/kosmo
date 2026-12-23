@@ -435,7 +435,7 @@ impl ActiveDialog {
 /// - Undo and Redo step the Scratchpad's local undo/redo stack for the
 ///   input line, leaving submitted history entries untouched; losing focus
 ///   closes the active undo grouping window;
-/// - Execute prepares the line with the operation, the default limits and
+/// - Execute prepares the line with the operation, kosmo's default limits and
 ///   no time limit, and submits it; a line that is empty, incomplete or
 ///   invalid is not submitted, and the formula editing control shows its
 ///   holes;

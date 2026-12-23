@@ -10,7 +10,8 @@
 //! operations insert and delete characters, move the cursor, select and copy
 //! fragments; each checks its limits first and changes nothing when it is
 //! rejected. Holes are not stored: [`EditBuffer::completeness`] derives them
-//! by parsing the line with the grammar of kalyx 0.1.0, so incomplete input
+//! by parsing the line with the part of the grammar of kalyx 0.2.0 that has
+//! no commas, without looking up the names of functions, so incomplete input
 //! such as `1/□` stays representable. A computation receives a
 //! [`Snapshot`], never the buffer, so its result cannot change what is being
 //! edited; [`Snapshot::tokens`] gives the tokens that the parser reads,

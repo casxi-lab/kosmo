@@ -1,10 +1,11 @@
 //! Complete inputs: each line is built through editing operations, must be
 //! complete, converts to the expected text byte for byte, and that text
-//! reads in kalyx 0.1.0 as the same term as a fully bracketed writing of
+//! reads in kalyx 0.2.0 as the same term as a fully bracketed writing of
 //! the intended reading. Where a misreading is listed, its term differs.
-//! Calls and reserved names give no term: kalyx reports them as
-//! unsupported, with the span of the call's name and left bracket or of
-//! the reserved name.
+//! Calls and reserved names are converted as typed, whatever kalyx makes of
+//! them: `pi`, `i` and the calls of its functions of one argument give terms,
+//! a call of a name that it does not know is a syntax error with the span of
+//! the name alone, and evaluating `undefined` is an error outside the domain.
 
 mod support;
 
@@ -39,7 +40,7 @@ const fn input(
 }
 
 /// Checks that `buffer` holds the complete line of `input`, that it
-/// converts to the text of `input`, and that kalyx 0.1.0 reads the text as
+/// converts to the text of `input`, and that kalyx 0.2.0 reads the text as
 /// the term of the expected reading, and the misreading as another term.
 fn check(buffer: &EditBuffer, input: &Input) -> Checked {
     let line = input.line;
@@ -101,34 +102,54 @@ fn names_are_split_as_text() -> Checked {
     ])
 }
 
+/// What kalyx makes of a text with a call or a reserved name.
+enum Made {
+    /// The term that it reads from this other text.
+    Term(&'static str),
+    /// An error of this kind, with this span in the text.
+    Error(FaultKind, Range<usize>),
+}
+
 #[test]
 fn reserved_names_and_calls_are_passed_on_unchanged() -> Checked {
-    // The line, and the span of the unsupported writing in its text.
-    let cases: [(&str, Range<usize>); 4] = [
-        // A reserved name followed by a bracket is reported as the name.
-        ("pi(x)", 0..2),
-        ("2*i", 2..3),
-        ("-undefined", 1..10),
-        // A call is reported from its name to its left bracket.
-        ("f(x)", 0..2),
+    let cases = [
+        // `i` is the imaginary unit, and `sqrt` and `sin` are functions of
+        // kalyx, with a space before the bracket too.
+        ("2*i", Made::Term("sqrt(-4)")),
+        ("sqrt(4)", Made::Term("2")),
+        ("sin (pi)", Made::Term("0")),
+        // kalyx knows no function of these names, and a reserved name
+        // before a bracket is no function either. The span is that of the
+        // name, without the bracket.
+        ("f(x)", Made::Error(FaultKind::Syntax, 0..1)),
+        ("pi(x)", Made::Error(FaultKind::Syntax, 0..2)),
+        // `undefined` is read, and is an error when it is evaluated.
+        ("-undefined", Made::Error(FaultKind::OutsideDomain, 1..10)),
     ];
-    for (typed, span) in cases {
+    for (typed, made) in cases {
         let buffer = line(typed)?;
         let snapshot = buffer.snapshot();
         assert_eq!(snapshot.completeness(), Completeness::Complete, "{typed}");
         let converted = convert(&snapshot)?;
         assert_eq!(converted, typed);
-        let mut context = context(Limits::new());
-        let error = parse(&converted, &mut context)
-            .err()
-            .ok_or(format!("{typed} has a term"))?;
-        assert_eq!(
-            error.kind(),
-            ErrorKind::Fault(FaultKind::Unsupported),
-            "{typed}"
-        );
-        let found = error.span().map(|span| span.start()..span.end());
-        assert_eq!(found, Some(span), "{typed}");
+        match made {
+            Made::Term(other) => assert!(
+                equal_terms(&converted, other, Limits::new())?,
+                "{typed} and {other} differ"
+            ),
+            Made::Error(kind, span) => {
+                // `parse` reads the text and then builds its term, which
+                // evaluates `undefined`, so it gives each of these errors,
+                // as `eval` does.
+                let mut context = context(Limits::new());
+                let error = parse(&converted, &mut context)
+                    .err()
+                    .ok_or(format!("{typed} has a term"))?;
+                assert_eq!(error.kind(), ErrorKind::Fault(kind), "{typed}");
+                let found = error.span().map(|span| span.start()..span.end());
+                assert_eq!(found, Some(span), "{typed}");
+            }
+        }
     }
     Ok(())
 }
