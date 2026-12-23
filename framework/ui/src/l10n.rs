@@ -89,10 +89,40 @@ pub enum MessageId {
     CmdToggleHighContrast,
     /// Cycle font-size scaling tier command label (`cmd.cycle_font_tier`).
     CmdCycleFontTier,
+    /// Open context menu command label (`cmd.context_menu`).
+    CmdContextMenu,
+    /// Switch calculator operation command label (`cmd.switch_operation`).
+    CmdSwitchOperation,
+    /// Clear input line command label (`cmd.clear_line`).
+    CmdClearLine,
+    /// Differentiate with respect to `x` command label (`cmd.differentiate_x`).
+    CmdDifferentiateX,
+    /// Scroll up command label (`cmd.scroll_up`).
+    CmdScrollUp,
+    /// Scroll down command label (`cmd.scroll_down`).
+    CmdScrollDown,
+    /// Scroll one page up command label (`cmd.page_up`).
+    CmdPageUp,
+    /// Scroll one page down command label (`cmd.page_down`).
+    CmdPageDown,
+    /// Reuse history entry input command label (`cmd.reuse_input`).
+    CmdReuseInput,
+    /// Reuse history entry result command label (`cmd.reuse_result`).
+    CmdReuseResult,
     /// Modal dialog default OK button label (`dialog.ok`).
     DialogOk,
     /// Modal dialog close button label (`dialog.close`).
     DialogClose,
+    /// Calculator context menu accessible name (`menu.calculator`).
+    MenuCalculator,
+    /// Clipboard menu title (`menu.clipboard`).
+    MenuClipboard,
+    /// History entry context menu title (`menu.history_entry`).
+    MenuHistoryEntry,
+    /// Operation submenu label (`menu.operation`).
+    MenuOperation,
+    /// Scroll submenu label (`menu.scroll`).
+    MenuScroll,
     /// Command palette title and accessible heading (`palette.title`).
     PaletteTitle,
     /// Command palette query input placeholder (`palette.query_placeholder`).
@@ -103,6 +133,16 @@ pub enum MessageId {
     ProgressPercent,
     /// Determinate step progress format (`progress.step`).
     ProgressStep,
+    /// Disabled reason: the input line is empty (`reason.line_empty`).
+    ReasonLineEmpty,
+    /// Disabled reason: the input line is incomplete or invalid (`reason.line_incomplete`).
+    ReasonLineIncomplete,
+    /// Disabled reason: no calculation job is running (`reason.no_job`).
+    ReasonNoJob,
+    /// Disabled reason: there is no edit to undo (`reason.nothing_to_undo`).
+    ReasonNothingToUndo,
+    /// Disabled reason: there is no undone edit to redo (`reason.nothing_to_redo`).
+    ReasonNothingToRedo,
     /// Shell stop action label (`shell.stop`).
     ShellStop,
     /// Shell switch action label (`shell.switch`).
@@ -111,7 +151,7 @@ pub enum MessageId {
 
 impl MessageId {
     /// Every externalized message identifier in canonical key order.
-    pub const ALL: [MessageId; 26] = [
+    pub const ALL: [MessageId; 46] = [
         MessageId::CalcWindowTitle,
         MessageId::CalcHistoryTitle,
         MessageId::CalcInputLabel,
@@ -129,13 +169,33 @@ impl MessageId {
         MessageId::CmdRedo,
         MessageId::CmdToggleHighContrast,
         MessageId::CmdCycleFontTier,
+        MessageId::CmdContextMenu,
+        MessageId::CmdSwitchOperation,
+        MessageId::CmdClearLine,
+        MessageId::CmdDifferentiateX,
+        MessageId::CmdScrollUp,
+        MessageId::CmdScrollDown,
+        MessageId::CmdPageUp,
+        MessageId::CmdPageDown,
+        MessageId::CmdReuseInput,
+        MessageId::CmdReuseResult,
         MessageId::DialogOk,
         MessageId::DialogClose,
+        MessageId::MenuCalculator,
+        MessageId::MenuClipboard,
+        MessageId::MenuHistoryEntry,
+        MessageId::MenuOperation,
+        MessageId::MenuScroll,
         MessageId::PaletteTitle,
         MessageId::PaletteQueryPlaceholder,
         MessageId::PaletteNoMatches,
         MessageId::ProgressPercent,
         MessageId::ProgressStep,
+        MessageId::ReasonLineEmpty,
+        MessageId::ReasonLineIncomplete,
+        MessageId::ReasonNoJob,
+        MessageId::ReasonNothingToUndo,
+        MessageId::ReasonNothingToRedo,
         MessageId::ShellStop,
         MessageId::ShellSwitch,
     ];
@@ -160,13 +220,33 @@ impl MessageId {
             MessageId::CmdRedo => "cmd.redo",
             MessageId::CmdToggleHighContrast => "cmd.toggle_high_contrast",
             MessageId::CmdCycleFontTier => "cmd.cycle_font_tier",
+            MessageId::CmdContextMenu => "cmd.context_menu",
+            MessageId::CmdSwitchOperation => "cmd.switch_operation",
+            MessageId::CmdClearLine => "cmd.clear_line",
+            MessageId::CmdDifferentiateX => "cmd.differentiate_x",
+            MessageId::CmdScrollUp => "cmd.scroll_up",
+            MessageId::CmdScrollDown => "cmd.scroll_down",
+            MessageId::CmdPageUp => "cmd.page_up",
+            MessageId::CmdPageDown => "cmd.page_down",
+            MessageId::CmdReuseInput => "cmd.reuse_input",
+            MessageId::CmdReuseResult => "cmd.reuse_result",
             MessageId::DialogOk => "dialog.ok",
             MessageId::DialogClose => "dialog.close",
+            MessageId::MenuCalculator => "menu.calculator",
+            MessageId::MenuClipboard => "menu.clipboard",
+            MessageId::MenuHistoryEntry => "menu.history_entry",
+            MessageId::MenuOperation => "menu.operation",
+            MessageId::MenuScroll => "menu.scroll",
             MessageId::PaletteTitle => "palette.title",
             MessageId::PaletteQueryPlaceholder => "palette.query_placeholder",
             MessageId::PaletteNoMatches => "palette.no_matches",
             MessageId::ProgressPercent => "progress.percent",
             MessageId::ProgressStep => "progress.step",
+            MessageId::ReasonLineEmpty => "reason.line_empty",
+            MessageId::ReasonLineIncomplete => "reason.line_incomplete",
+            MessageId::ReasonNoJob => "reason.no_job",
+            MessageId::ReasonNothingToUndo => "reason.nothing_to_undo",
+            MessageId::ReasonNothingToRedo => "reason.nothing_to_redo",
             MessageId::ShellStop => "shell.stop",
             MessageId::ShellSwitch => "shell.switch",
         }
@@ -864,7 +944,7 @@ mod tests {
         assert_eq!(en.locale(), Locale::En);
         assert_eq!(en.raw(MessageId::DialogOk), Some("OK"));
 
-        let simple_expected: [(MessageId, &str, &str); 23] = [
+        let simple_expected: [(MessageId, &str, &str); 43] = [
             (MessageId::CalcWindowTitle, "Calculator", "Rechner"),
             (MessageId::CalcHistoryTitle, "History", "Verlauf"),
             (MessageId::CalcInputLabel, "Input", "Eingabe"),
@@ -889,8 +969,47 @@ mod tests {
                 "Next Font Size",
                 "Nächste Schriftgröße",
             ),
+            (MessageId::CmdContextMenu, "Context Menu", "Kontextmenü"),
+            (
+                MessageId::CmdSwitchOperation,
+                "Switch Operation",
+                "Operation wechseln",
+            ),
+            (MessageId::CmdClearLine, "Clear Line", "Zeile leeren"),
+            (
+                MessageId::CmdDifferentiateX,
+                "Differentiate x",
+                "Nach x ableiten",
+            ),
+            (MessageId::CmdScrollUp, "Scroll Up", "Nach oben scrollen"),
+            (
+                MessageId::CmdScrollDown,
+                "Scroll Down",
+                "Nach unten scrollen",
+            ),
+            (MessageId::CmdPageUp, "Page Up", "Seite nach oben"),
+            (MessageId::CmdPageDown, "Page Down", "Seite nach unten"),
+            (
+                MessageId::CmdReuseInput,
+                "Reuse Input",
+                "Eingabe übernehmen",
+            ),
+            (
+                MessageId::CmdReuseResult,
+                "Reuse Result",
+                "Ergebnis übernehmen",
+            ),
             (MessageId::DialogOk, "OK", "OK"),
             (MessageId::DialogClose, "Close", "Schließen"),
+            (MessageId::MenuCalculator, "Calculator menu", "Rechnermenü"),
+            (MessageId::MenuClipboard, "Clipboard", "Zwischenablage"),
+            (
+                MessageId::MenuHistoryEntry,
+                "History Entry",
+                "Verlaufseintrag",
+            ),
+            (MessageId::MenuOperation, "Operation", "Operation"),
+            (MessageId::MenuScroll, "Scroll", "Scrollen"),
             (MessageId::PaletteTitle, "Command Palette", "Befehlspalette"),
             (
                 MessageId::PaletteQueryPlaceholder,
@@ -901,6 +1020,31 @@ mod tests {
                 MessageId::PaletteNoMatches,
                 "No matching commands",
                 "Keine passenden Befehle",
+            ),
+            (
+                MessageId::ReasonLineEmpty,
+                "The line is empty",
+                "Die Zeile ist leer",
+            ),
+            (
+                MessageId::ReasonLineIncomplete,
+                "The line is incomplete or invalid",
+                "Die Zeile ist unvollständig oder ungültig",
+            ),
+            (
+                MessageId::ReasonNoJob,
+                "No calculation is running",
+                "Es läuft keine Berechnung",
+            ),
+            (
+                MessageId::ReasonNothingToUndo,
+                "Nothing to undo",
+                "Nichts rückgängig zu machen",
+            ),
+            (
+                MessageId::ReasonNothingToRedo,
+                "Nothing to redo",
+                "Nichts zu wiederholen",
             ),
             (MessageId::ShellStop, "Stop", "Stopp"),
             (MessageId::ShellSwitch, "Switch", "Wechseln"),
