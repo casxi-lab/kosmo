@@ -303,8 +303,8 @@ event scripts, their expected records and the queries of its accessibility
 tree, which need the call probes and test hooks that its two features turn on,
 of the editing structure, of the job layer, of rendering, with its pixel
 goldens and the wrapper of transcendental functions, of the text crate, with
-its font set, shaping, line breaking, grapheme segmentation, glyph cache,
-pixel goldens and the coverage of the interface strings, of the platform
+its font set, shaping, line breaking, grapheme segmentation, math font, glyph
+cache, pixel goldens and the coverage of the interface strings, of the platform
 interface with its test hooks, of the display client library, with its channel
 and host transport conformance suite, reconnect loop and cross-process
 step-mode tests, of formula conversion with the kalyx runner, of the

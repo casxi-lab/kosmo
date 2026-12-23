@@ -182,7 +182,7 @@ pub(super) struct MathTable {
 /// The kerns at a corner of a glyph.
 #[derive(Debug, PartialEq)]
 pub(super) struct Kern {
-    /// The heights at which the kern changes, ascending.
+    /// The heights at which the kern changes, none below the one before.
     heights: Vec<i32>,
     /// The kern below each height, and above the last one.
     values: Vec<i32>,
@@ -209,7 +209,7 @@ impl MathTable {
     /// The table is refused when its version is not 1.0, when an offset
     /// leads out of it, when a list is not what the table states or the lists
     /// have too many entries, as [`Limits`] describes, when the heights of a
-    /// kern do not ascend, and when a variant or a part is no glyph of the
+    /// kern descend, and when a variant or a part is no glyph of the
     /// font. The tables of a glyph that a font may leave out are empty
     /// without them. The places of accents, the extended shapes, the
     /// constructions to a width, the italic correction of an assembly and

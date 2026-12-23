@@ -1,9 +1,10 @@
-//! The same text gives the same glyphs and lines, and the characters of
-//! formulas the same glyphs of the same fonts and the same masks: laid out
-//! twice by one font set, by two font sets and in two processes. The hash
-//! containers inside parley and its dependencies take seeds that change from
-//! process to process, so the second process is a run of this test binary of
-//! its own, which writes what it laid out to its standard output.
+//! The same text gives the same glyphs and lines, the characters of formulas
+//! the same glyphs of the same fonts, and 40 of these glyphs the same masks
+//! at 30 sizes: laid out twice by one font set, by two font sets and in two
+//! processes. The hash containers inside parley and its dependencies take
+//! seeds that change from process to process, so the second process is a run
+//! of this test binary of its own, which writes what it laid out to its
+//! standard output.
 
 pub mod support;
 

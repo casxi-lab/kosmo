@@ -182,7 +182,7 @@ have, is not in that font. `FontSet::new` refuses a `MATH` table:
   count, which read-fonts, the library that reads the fonts, takes for an
   empty list, or whose coverage does not have one glyph for each entry, in
   order;
-- with heights of a kern that do not ascend;
+- with heights of a kern that descend;
 - with a variant or a part that is no glyph of the font;
 - whose lists have more than 262,144 entries, where a list that glyphs share
   counts for each of them. Fira Math has about 1,000. Without this limit, a
@@ -564,8 +564,8 @@ runtime](runtime.md#requirements) lists them.
    `a_drawing_of_another_canvas_or_length_fails_with_both`,
    `the_helper_of_the_comparisons_fails_without_a_string`.
 6. One font set lays the same text out alike twice, chooses the same glyphs
-   for the characters of formulas and fills the same masks of them, and so
-   does another process. Tests:
+   for the characters of formulas and fills the same masks of 40 of them at
+   30 sizes, and so does another process. Tests:
    `tests/determinism.rs`:
    `one_font_set_lays_the_same_text_out_alike_twice`,
    `this_process_writes_its_layout`,

@@ -79,7 +79,7 @@ pub enum FontSetError {
     /// read whole, or no `sxHeight` above 0 in its `OS/2` table. A `MATH`
     /// table is refused when it is not of version 1.0, has an offset out of
     /// the table, a list that is not what its count and its coverage state,
-    /// heights of a kern that do not ascend, or a variant or a part that is
+    /// heights of a kern that descend, or a variant or a part that is
     /// no glyph of the font, and when its lists have more than 262,144
     /// entries, a list that glyphs share counted for each of them.
     NoMathTable(FontId),

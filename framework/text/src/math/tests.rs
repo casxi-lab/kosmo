@@ -314,6 +314,8 @@ fn a_list_that_is_not_what_its_table_states_is_an_error() {
     assert_eq!(read_info(&[60_000, 0, 0, 0]).err(), out);
     let parts = [20, 12, 0, 1, 0, 18, 1, 1, 5, 60_000, 1, 5, 900];
     assert_eq!(read_variants(&parts).err(), out);
+    let construction = [20, 12, 0, 1, 0, 60_000, 1, 1, 5];
+    assert_eq!(read_variants(&construction).err(), out);
 
     // Variants and parts are glyphs of the font: here the greatest variant
     // is glyph 5 and the greatest part glyph 7.
