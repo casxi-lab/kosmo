@@ -32,7 +32,7 @@ use kosmo_math_model::version::Versions;
 use kosmo_platform::{PixelSize, PlatformCaps, ResourceId, Stamp, SurfaceId, WaitEnd};
 use kosmo_render::{Command, DisplayList};
 use kosmo_testkit::script::Driver;
-use kosmo_text::{MONO_FILE, SANS_FILE};
+use kosmo_text::{MATH_FILE, MONO_FILE, SANS_FILE};
 use kosmo_types::{Fx, MonoTime, PixelFormat, Point, Rect, Size};
 use kosmo_ui::{
     App, CANCEL_JOB, ColorToken, Control, DELETE_BACKWARD, DrawContext, EVALUATE_SELECTION,
@@ -469,7 +469,7 @@ impl Driver<HeadlessBackend> for EditorDriver {
 }
 
 /// A headless backend for a 64 by 8 output in `Xrgb8888` or
-/// `Rgba8Premul`, with the two fonts of `kosmo-text` from its asset
+/// `Rgba8Premul`, with the three fonts of `kosmo-text` from its asset
 /// directory as resources, which the shell fetches before its first round.
 #[allow(clippy::unwrap_used, reason = "a fixed size that is valid")]
 pub fn backend() -> HeadlessBackend {
@@ -480,9 +480,11 @@ pub fn backend() -> HeadlessBackend {
     );
     let sans = include_bytes!("../../../text/assets/fonts/firasans/FiraSans-Regular.ttf");
     let mono = include_bytes!("../../../text/assets/fonts/firamono/FiraMono-Regular.ttf");
+    let math = include_bytes!("../../../text/assets/fonts/firamath/FiraMath-Regular.otf");
     let fonts = BTreeMap::from([
         (ResourceId::new(SANS_FILE), sans.to_vec()),
         (ResourceId::new(MONO_FILE), mono.to_vec()),
+        (ResourceId::new(MATH_FILE), math.to_vec()),
     ]);
     HeadlessBackend::new(caps, fonts)
 }

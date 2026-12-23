@@ -6,8 +6,8 @@ use std::ops::Range;
 
 use kosmo_render::{Glyph, GlyphId};
 use kosmo_text::{
-    FontSet, GraphemeSegmenter, IcuGraphemeSegmenter, Line, MONO_BYTES, Paragraph, SANS,
-    SANS_BYTES, StringBuffer, TextBuffer, TextBufferError, TextError, TextShaper, TextStyle,
+    FontSet, GraphemeSegmenter, IcuGraphemeSegmenter, Line, MATH_BYTES, MONO_BYTES, Paragraph,
+    SANS, SANS_BYTES, StringBuffer, TextBuffer, TextBufferError, TextError, TextShaper, TextStyle,
 };
 use kosmo_types::{Fx, Point};
 
@@ -361,7 +361,7 @@ fn injected_fixed_advance_and_line_breaking_shaper_vs_default_font_set() {
     let style = TextStyle::new(SANS, Fx::from_units(16 * 64)).unwrap();
     let sample = "abcdefghij";
 
-    let mut default_shaper = FontSet::new(SANS_BYTES, MONO_BYTES).unwrap();
+    let mut default_shaper = FontSet::new(SANS_BYTES, MONO_BYTES, MATH_BYTES).unwrap();
     let default_para = default_shaper.shape_paragraph(sample, style, None).unwrap();
     assert_eq!(default_para.lines().len(), 1);
     assert_eq!(default_para.lines()[0].text(), 0..sample.len());
@@ -423,7 +423,7 @@ fn injected_fixed_advance_and_line_breaking_shaper_vs_default_font_set() {
     );
 
     // Fresh FontSet restores default parley shaping with no global state.
-    let mut restored = FontSet::new(SANS_BYTES, MONO_BYTES).unwrap();
+    let mut restored = FontSet::new(SANS_BYTES, MONO_BYTES, MATH_BYTES).unwrap();
     let restored_para = restored.shape_paragraph(sample, style, None).unwrap();
     assert_eq!(restored_para, default_para);
 

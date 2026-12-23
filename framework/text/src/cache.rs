@@ -1,4 +1,4 @@
-//! The glyph cache: the coverage masks of the glyphs of the two fonts,
+//! The glyph cache: the coverage masks of the glyphs of the three fonts,
 //! filled by the rasterizer from outlines that skrifa reads, bounded in
 //! entries and bytes and prepared once for each frame.
 
@@ -28,7 +28,7 @@ pub const MAX_GLYPH_ENTRIES: usize = 4_096;
 pub const MAX_GLYPH_BYTES: usize = 4 * 1024 * 1024;
 
 /// The coverage masks of glyphs, which a [`FontSet`](crate::FontSet) keeps
-/// for its two fonts and drops with them.
+/// for its three fonts and drops with them.
 ///
 /// [`FontSet::prepare`](crate::FontSet::prepare) fills the masks that a
 /// display list needs before it is drawn, and the cache is then handed to
@@ -58,7 +58,7 @@ pub const MAX_GLYPH_BYTES: usize = 4 * 1024 * 1024;
 /// again gives the same bytes, so what is drawn does not depend on what the
 /// cache held before.
 pub struct GlyphCache {
-    fonts: [Blob<u8>; 2],
+    fonts: [Blob<u8>; 3],
     max_entries: usize,
     max_bytes: usize,
     entries: BTreeMap<GlyphKey, Entry>,
@@ -99,8 +99,8 @@ pub enum GlyphError {
         /// refused before any outline is read.
         bytes: usize,
     },
-    /// The font is neither [`SANS`](crate::SANS) nor
-    /// [`MONO`](crate::MONO).
+    /// The font is none of [`SANS`](crate::SANS), [`MONO`](crate::MONO) and
+    /// [`MATH`](crate::MATH).
     UnknownFont(FontId),
     /// The size lies outside [`MIN_SIZE`](crate::MIN_SIZE) to
     /// [`MAX_SIZE`](crate::MAX_SIZE).
@@ -151,10 +151,10 @@ impl fmt::Display for GlyphError {
 impl core::error::Error for GlyphError {}
 
 impl GlyphCache {
-    /// An empty cache for the fonts `fonts`, [`SANS`](crate::SANS) and
-    /// [`MONO`](crate::MONO), that holds at most `max_entries` entries and
-    /// `max_bytes` bytes.
-    pub(crate) fn new(fonts: [Blob<u8>; 2], max_entries: usize, max_bytes: usize) -> GlyphCache {
+    /// An empty cache for the fonts `fonts`, [`SANS`](crate::SANS),
+    /// [`MONO`](crate::MONO) and [`MATH`](crate::MATH), that holds at most
+    /// `max_entries` entries and `max_bytes` bytes.
+    pub(crate) fn new(fonts: [Blob<u8>; 3], max_entries: usize, max_bytes: usize) -> GlyphCache {
         GlyphCache {
             fonts,
             max_entries,
@@ -164,6 +164,12 @@ impl GlyphCache {
             bytes: 0,
             frame: 0,
         }
+    }
+
+    /// The bytes of the fonts of the cache, by their [`FontId`].
+    #[cfg(test)]
+    pub(crate) fn fonts(&self) -> &[Blob<u8>; 3] {
+        &self.fonts
     }
 
     /// The entries.
@@ -282,22 +288,22 @@ impl GlyphCache {
     }
 }
 
-/// The two fonts of a cache, each read by skrifa when a key first needs
+/// The three fonts of a cache, each read by skrifa when a key first needs
 /// it.
 struct Fonts<'a> {
-    data: &'a [Blob<u8>; 2],
-    fonts: [Option<FontRef<'a>>; 2],
+    data: &'a [Blob<u8>; 3],
+    fonts: [Option<FontRef<'a>>; 3],
 }
 
 impl<'a> Fonts<'a> {
-    fn new(data: &'a [Blob<u8>; 2]) -> Fonts<'a> {
+    fn new(data: &'a [Blob<u8>; 3]) -> Fonts<'a> {
         Fonts {
             data,
-            fonts: [None, None],
+            fonts: [None, None, None],
         }
     }
 
-    /// The font of `key`, when it is one of the two and the size of `key`
+    /// The font of `key`, when it is one of the three and the size of `key`
     /// lies within [`MIN_SIZE`] to [`MAX_SIZE`].
     fn get(&mut self, key: GlyphKey) -> Result<&FontRef<'a>, GlyphError> {
         let index = key.font.get() as usize;
@@ -453,9 +459,9 @@ impl Bounds {
         }
     }
 
-    /// The point of skrifa's (`x`, `y`): TrueType outlines are scaled in
-    /// units of 1/64 pixel, so the products are whole numbers and the
-    /// rounding changes nothing.
+    /// The point of skrifa's (`x`, `y`): TrueType and CFF outlines are
+    /// scaled in units of 1/64 pixel, so the products are whole numbers and
+    /// the rounding changes nothing.
     fn point(&mut self, x: f32, y: f32) -> Point {
         let moved = round(x * 64.0)
             .and_then(|x| x.checked_add(self.step))

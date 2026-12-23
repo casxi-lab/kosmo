@@ -30,7 +30,7 @@
 //! reads no clock of the host; the only time it reads is the platform's.
 //! It uses no standard stream, argument or exit code.
 //! [`headless_backend`], [`main_surface`] and [`run_to_idle`] assemble and
-//! run it on the headless backend, with the two fonts of `kosmo-text` as
+//! run it on the headless backend, with the three fonts of `kosmo-text` as
 //! the backend's resources:
 //!
 //! ```

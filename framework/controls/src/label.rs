@@ -4,7 +4,7 @@ use kosmo_ui::{App, ColorToken, Control, DrawContext, Font, FontSize, Kind, Node
 
 use crate::{State, draw_text};
 
-/// A label: text in one of the two bundled fonts at a font size token,
+/// A label: text in one of the two interface fonts at a font size token,
 /// drawn in a colour token.
 ///
 /// Its layout node is a text leaf, broken into lines at the largest width

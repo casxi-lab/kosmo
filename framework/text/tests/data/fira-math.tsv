@@ -1,0 +1,419 @@
+kind	of	index	glyph	name	start	end	extender	value
+constant	ScriptPercentScaleDown	0						72
+constant	ScriptScriptPercentScaleDown	1						58
+constant	DelimitedSubFormulaMinHeight	2						1500
+constant	DisplayOperatorMinHeight	3						1500
+constant	MathLeading	4						150
+constant	AxisHeight	5						280
+constant	AccentBaseHeight	6						527
+constant	FlattenedAccentBaseHeight	7						689
+constant	SubscriptShiftDown	8						350
+constant	SubscriptTopMax	9						527
+constant	SubscriptBaselineDropMin	10						250
+constant	SuperscriptShiftUp	11						400
+constant	SuperscriptShiftUpCramped	12						270
+constant	SuperscriptBottomMin	13						130
+constant	SuperscriptBaselineDropMax	14						360
+constant	SubSuperscriptGapMin	15						200
+constant	SuperscriptBottomMaxWithSubscript	16						527
+constant	SpaceAfterScript	17						41
+constant	UpperLimitGapMin	18						150
+constant	UpperLimitBaselineRiseMin	19						150
+constant	LowerLimitGapMin	20						150
+constant	LowerLimitBaselineDropMin	21						600
+constant	StackTopShiftUp	22						450
+constant	StackTopDisplayStyleShiftUp	23						580
+constant	StackBottomShiftDown	24						480
+constant	StackBottomDisplayStyleShiftDown	25						700
+constant	StackGapMin	26						200
+constant	StackDisplayStyleGapMin	27						500
+constant	StretchStackTopShiftUp	28						300
+constant	StretchStackBottomShiftDown	29						600
+constant	StretchStackGapAboveMin	30						150
+constant	StretchStackGapBelowMin	31						150
+constant	FractionNumeratorShiftUp	32						450
+constant	FractionNumeratorDisplayStyleShiftUp	33						580
+constant	FractionDenominatorShiftDown	34						480
+constant	FractionDenominatorDisplayStyleShiftDown	35						700
+constant	FractionNumeratorGapMin	36						80
+constant	FractionNumDisplayStyleGapMin	37						200
+constant	FractionRuleThickness	38						76
+constant	FractionDenominatorGapMin	39						80
+constant	FractionDenomDisplayStyleGapMin	40						200
+constant	SkewedFractionHorizontalGap	41						0
+constant	SkewedFractionVerticalGap	42						0
+constant	OverbarVerticalGap	43						150
+constant	OverbarRuleThickness	44						66
+constant	OverbarExtraAscender	45						50
+constant	UnderbarVerticalGap	46						150
+constant	UnderbarRuleThickness	47						66
+constant	UnderbarExtraDescender	48						50
+constant	RadicalVerticalGap	49						96
+constant	RadicalDisplayStyleVerticalGap	50						142
+constant	RadicalRuleThickness	51						76
+constant	RadicalExtraAscender	52						76
+constant	RadicalKernBeforeDegree	53						276
+constant	RadicalKernAfterDegree	54						-400
+constant	RadicalDegreeBottomRaisePercent	55						64
+overlap								20
+italics			71	uni0066				80
+italics			83	uni0072				20
+italics			85	uni0074				20
+italics			87	uni0076				30
+italics			88	uni0077				20
+italics			90	uni0079				20
+italics			591	uni210E				20
+italics			592	uni210F				20
+italics			778	uni222B				240
+italics			779	uni222C				240
+italics			780	uni222D				240
+italics			781	uni222E				240
+italics			782	uni222F				240
+italics			783	uni2230				240
+italics			1102	uni2A0C				240
+italics			1157	u1D41F				100
+italics			1158	u1D420				15
+italics			1169	u1D42B				30
+italics			1171	u1D42D				30
+italics			1173	u1D42F				30
+italics			1174	u1D430				30
+italics			1175	u1D431				20
+italics			1176	u1D432				30
+italics			1179	u1D435				30
+italics			1180	u1D436				60
+italics			1181	u1D437				15
+italics			1182	u1D438				60
+italics			1183	u1D439				80
+italics			1184	u1D43A				20
+italics			1185	u1D43B				20
+italics			1186	u1D43C				20
+italics			1187	u1D43D				20
+italics			1188	u1D43E				80
+italics			1190	u1D440				20
+italics			1191	u1D441				20
+italics			1192	u1D442				15
+italics			1193	u1D443				40
+italics			1194	u1D444				20
+italics			1195	u1D445				20
+italics			1196	u1D446				30
+italics			1197	u1D447				90
+italics			1198	u1D448				30
+italics			1199	u1D449				100
+italics			1200	u1D44A				80
+italics			1201	u1D44B				70
+italics			1202	u1D44C				90
+italics			1203	u1D44D				50
+italics			1206	u1D450				30
+italics			1207	u1D451				50
+italics			1209	u1D453				80
+italics			1210	u1D454				20
+italics			1211	u1D456				15
+italics			1212	u1D457				15
+italics			1213	u1D458				15
+italics			1214	u1D459				20
+italics			1215	u1D45A				20
+italics			1216	u1D45B				20
+italics			1219	u1D45E				20
+italics			1220	u1D45F				40
+italics			1221	u1D460				25
+italics			1222	u1D461				15
+italics			1223	u1D462				20
+italics			1224	u1D463				50
+italics			1225	u1D464				40
+italics			1226	u1D465				40
+italics			1227	u1D466				40
+italics			1228	u1D467				20
+italics			1230	u1D469				30
+italics			1231	u1D46A				70
+italics			1232	u1D46B				25
+italics			1233	u1D46C				50
+italics			1234	u1D46D				80
+italics			1235	u1D46E				30
+italics			1236	u1D46F				30
+italics			1237	u1D470				30
+italics			1238	u1D471				30
+italics			1239	u1D472				90
+italics			1241	u1D474				40
+italics			1242	u1D475				30
+italics			1243	u1D476				30
+italics			1244	u1D477				45
+italics			1245	u1D478				30
+italics			1246	u1D479				30
+italics			1247	u1D47A				40
+italics			1248	u1D47B				95
+italics			1249	u1D47C				40
+italics			1250	u1D47D				110
+italics			1251	u1D47E				90
+italics			1252	u1D47F				90
+italics			1253	u1D480				110
+italics			1254	u1D481				60
+italics			1255	u1D482				10
+italics			1257	u1D484				40
+italics			1258	u1D485				60
+italics			1259	u1D486				20
+italics			1260	u1D487				100
+italics			1261	u1D488				30
+italics			1262	u1D489				10
+italics			1263	u1D48A				30
+italics			1264	u1D48B				30
+italics			1265	u1D48C				30
+italics			1266	u1D48D				25
+italics			1267	u1D48E				20
+italics			1268	u1D48F				20
+italics			1271	u1D492				30
+italics			1272	u1D493				60
+italics			1273	u1D494				30
+italics			1274	u1D495				25
+italics			1275	u1D496				30
+italics			1276	u1D497				70
+italics			1277	u1D498				60
+italics			1278	u1D499				50
+italics			1279	u1D49A				70
+italics			1280	u1D49B				30
+italics			1378	u1D6A4				15
+italics			1379	u1D6A5				15
+italics			1439	u1D6E3				30
+italics			1440	u1D6E4				90
+italics			1442	u1D6E6				60
+italics			1443	u1D6E7				50
+italics			1444	u1D6E8				20
+italics			1445	u1D6E9				15
+italics			1446	u1D6EA				20
+italics			1447	u1D6EB				80
+italics			1449	u1D6ED				20
+italics			1450	u1D6EE				20
+italics			1451	u1D6EF				20
+italics			1452	u1D6F0				15
+italics			1453	u1D6F1				20
+italics			1454	u1D6F2				40
+italics			1455	u1D6F3				15
+italics			1456	u1D6F4				40
+italics			1457	u1D6F5				90
+italics			1458	u1D6F6				90
+italics			1459	u1D6F7				20
+italics			1460	u1D6F8				70
+italics			1461	u1D6F9				50
+italics			1462	u1D6FA				20
+italics			1463	u1D6FB				20
+italics			1464	u1D6FC				15
+italics			1465	u1D6FD				20
+italics			1466	u1D6FE				50
+italics			1467	u1D6FF				15
+italics			1468	u1D700				15
+italics			1469	u1D701				110
+italics			1470	u1D702				20
+italics			1471	u1D703				20
+italics			1473	u1D705				20
+italics			1475	u1D707				15
+italics			1476	u1D708				50
+italics			1477	u1D709				90
+italics			1478	u1D70A				10
+italics			1479	u1D70B				40
+italics			1480	u1D70C				15
+italics			1481	u1D70D				50
+italics			1482	u1D70E				40
+italics			1483	u1D70F				60
+italics			1484	u1D710				15
+italics			1485	u1D711				15
+italics			1486	u1D712				40
+italics			1487	u1D713				15
+italics			1488	u1D714				15
+italics			1489	u1D715				10
+italics			1490	u1D716				15
+italics			1491	u1D717				25
+italics			1492	u1D718				15
+italics			1493	u1D719				20
+italics			1494	u1D71A				15
+italics			1495	u1D71B				30
+italics			1497	u1D71D				30
+italics			1498	u1D71E				100
+italics			1500	u1D720				50
+italics			1501	u1D721				60
+italics			1502	u1D722				30
+italics			1503	u1D723				30
+italics			1504	u1D724				30
+italics			1505	u1D725				90
+italics			1507	u1D727				40
+italics			1508	u1D728				30
+italics			1509	u1D729				50
+italics			1510	u1D72A				20
+italics			1511	u1D72B				30
+italics			1512	u1D72C				45
+italics			1513	u1D72D				30
+italics			1514	u1D72E				60
+italics			1515	u1D72F				95
+italics			1516	u1D730				110
+italics			1517	u1D731				30
+italics			1518	u1D732				90
+italics			1519	u1D733				60
+italics			1520	u1D734				30
+italics			1521	u1D735				25
+italics			1522	u1D736				20
+italics			1523	u1D737				30
+italics			1524	u1D738				60
+italics			1525	u1D739				25
+italics			1526	u1D73A				20
+italics			1527	u1D73B				110
+italics			1528	u1D73C				20
+italics			1529	u1D73D				30
+italics			1530	u1D73E				10
+italics			1531	u1D73F				30
+italics			1533	u1D741				20
+italics			1534	u1D742				60
+italics			1535	u1D743				100
+italics			1536	u1D744				15
+italics			1537	u1D745				45
+italics			1538	u1D746				20
+italics			1539	u1D747				55
+italics			1540	u1D748				50
+italics			1541	u1D749				70
+italics			1542	u1D74A				15
+italics			1543	u1D74B				20
+italics			1544	u1D74C				50
+italics			1545	u1D74D				20
+italics			1546	u1D74E				15
+italics			1547	u1D74F				15
+italics			1548	u1D750				30
+italics			1549	u1D751				35
+italics			1550	u1D752				20
+italics			1551	u1D753				20
+italics			1552	u1D754				15
+italics			1553	u1D755				40
+italics			1585	uni222B.display				580
+italics			1586	uni222C.display				580
+italics			1587	uni222D.display				580
+italics			1588	uni2A0C.display				580
+italics			1589	uni222E.display				580
+italics			1590	uni222F.display				580
+italics			1591	uni2230.display				580
+italics			2078	uni222B.up				180
+italics			2079	uni222C.up				180
+italics			2080	uni222D.up				180
+italics			2081	uni2A0C.up				180
+italics			2082	uni222E.up				180
+italics			2083	uni222F.up				180
+italics			2084	uni2230.up				180
+italics			2085	uni222B.display.up				280
+italics			2086	uni222C.display.up				280
+italics			2087	uni222D.display.up				280
+italics			2088	uni2A0C.display.up				280
+italics			2089	uni222E.display.up				280
+italics			2090	uni222F.display.up				280
+italics			2091	uni2230.display.up				280
+variant	U+0028	0	9	uni0028				991
+variant	U+0028	1	1637	uni0028.size1				1320
+variant	U+0028	2	1638	uni0028.size2				1648
+variant	U+0028	3	1639	uni0028.size3				1976
+variant	U+0028	4	1640	uni0028.size4				2304
+variant	U+0028	5	1641	uni0028.size5				2632
+variant	U+0028	6	1642	uni0028.size6				2960
+variant	U+0028	7	1643	uni0028.size7				3288
+variant	U+0028	8	1644	uni0028.size8				3616
+variant	U+0028	9	1645	uni0028.size9				3944
+variant	U+0028	10	1646	uni0028.size10				4272
+variant	U+0028	11	1647	uni0028.size11				4600
+variant	U+0028	12	1648	uni0028.size12				4928
+variant	U+0028	13	1649	uni0028.size13				5256
+variant	U+0028	14	1650	uni0028.size14				5584
+variant	U+0028	15	1651	uni0028.size15				5913
+part	U+0028	0	902	uni239D	0	150	0	2956
+part	U+0028	1	901	uni239C	150	150	1	600
+part	U+0028	2	900	uni239B	150	0	0	2956
+variant	U+0029	0	10	uni0029				991
+variant	U+0029	1	1652	uni0029.size1				1320
+variant	U+0029	2	1653	uni0029.size2				1648
+variant	U+0029	3	1654	uni0029.size3				1976
+variant	U+0029	4	1655	uni0029.size4				2304
+variant	U+0029	5	1656	uni0029.size5				2632
+variant	U+0029	6	1657	uni0029.size6				2960
+variant	U+0029	7	1658	uni0029.size7				3288
+variant	U+0029	8	1659	uni0029.size8				3616
+variant	U+0029	9	1660	uni0029.size9				3944
+variant	U+0029	10	1661	uni0029.size10				4272
+variant	U+0029	11	1662	uni0029.size11				4600
+variant	U+0029	12	1663	uni0029.size12				4928
+variant	U+0029	13	1664	uni0029.size13				5256
+variant	U+0029	14	1665	uni0029.size14				5584
+variant	U+0029	15	1666	uni0029.size15				5913
+part	U+0029	0	905	uni23A0	0	150	0	2956
+part	U+0029	1	904	uni239F	150	150	1	600
+part	U+0029	2	903	uni239E	150	0	0	2956
+variant	U+007B	0	92	uni007B				973
+variant	U+007B	1	1697	uni007B.size1				1319
+variant	U+007B	2	1698	uni007B.size2				1647
+variant	U+007B	3	1699	uni007B.size3				1976
+variant	U+007B	4	1700	uni007B.size4				2304
+variant	U+007B	5	1701	uni007B.size5				2631
+variant	U+007B	6	1702	uni007B.size6				2960
+variant	U+007B	7	1703	uni007B.size7				3288
+variant	U+007B	8	1704	uni007B.size8				3616
+variant	U+007B	9	1705	uni007B.size9				3945
+variant	U+007B	10	1706	uni007B.size10				4272
+variant	U+007B	11	1707	uni007B.size11				4600
+variant	U+007B	12	1708	uni007B.size12				4929
+variant	U+007B	13	1709	uni007B.size13				5257
+variant	U+007B	14	1710	uni007B.size14				5585
+variant	U+007B	15	1711	uni007B.size15				5913
+part	U+007B	0	914	uni23A9	0	150	0	1400
+part	U+007B	1	915	uni23AA	150	150	1	600
+part	U+007B	2	913	uni23A8	150	150	0	2000
+part	U+007B	3	915	uni23AA	150	150	1	600
+part	U+007B	4	912	uni23A7	150	0	0	1400
+variant	U+007C	0	93	uni007C				933
+variant	U+007C	1	1712	uni007C.size1				1320
+variant	U+007C	2	1713	uni007C.size2				1648
+variant	U+007C	3	1714	uni007C.size3				1976
+variant	U+007C	4	1715	uni007C.size4				2304
+variant	U+007C	5	1716	uni007C.size5				2632
+variant	U+007C	6	1717	uni007C.size6				2960
+variant	U+007C	7	1718	uni007C.size7				3288
+variant	U+007C	8	1719	uni007C.size8				3616
+variant	U+007C	9	1720	uni007C.size9				3944
+variant	U+007C	10	1721	uni007C.size10				4272
+variant	U+007C	11	1722	uni007C.size11				4600
+variant	U+007C	12	1723	uni007C.size12				4928
+variant	U+007C	13	1724	uni007C.size13				5256
+variant	U+007C	14	1725	uni007C.size14				5584
+variant	U+007C	15	1726	uni007C.size15				5913
+part	U+007C	0	1931	uni007C.ext	0	150	0	600
+part	U+007C	1	1931	uni007C.ext	150	150	1	600
+variant	U+007D	0	94	uni007D				973
+variant	U+007D	1	1727	uni007D.size1				1319
+variant	U+007D	2	1728	uni007D.size2				1647
+variant	U+007D	3	1729	uni007D.size3				1976
+variant	U+007D	4	1730	uni007D.size4				2304
+variant	U+007D	5	1731	uni007D.size5				2631
+variant	U+007D	6	1732	uni007D.size6				2960
+variant	U+007D	7	1733	uni007D.size7				3288
+variant	U+007D	8	1734	uni007D.size8				3616
+variant	U+007D	9	1735	uni007D.size9				3945
+variant	U+007D	10	1736	uni007D.size10				4272
+variant	U+007D	11	1737	uni007D.size11				4600
+variant	U+007D	12	1738	uni007D.size12				4929
+variant	U+007D	13	1739	uni007D.size13				5257
+variant	U+007D	14	1740	uni007D.size14				5585
+variant	U+007D	15	1741	uni007D.size15				5913
+part	U+007D	0	918	uni23AD	0	150	0	1400
+part	U+007D	1	915	uni23AA	150	150	1	600
+part	U+007D	2	917	uni23AC	150	150	0	2000
+part	U+007D	3	915	uni23AA	150	150	1	600
+part	U+007D	4	916	uni23AB	150	0	0	1400
+variant	U+221A	0	761	uni221A				1153
+variant	U+221A	1	1592	uni221A.size1				1471
+variant	U+221A	2	1593	uni221A.size2				1788
+variant	U+221A	3	1594	uni221A.size3				2105
+variant	U+221A	4	1595	uni221A.size4				2423
+variant	U+221A	5	1596	uni221A.size5				2740
+variant	U+221A	6	1597	uni221A.size6				3057
+variant	U+221A	7	1598	uni221A.size7				3375
+variant	U+221A	8	1599	uni221A.size8				3692
+variant	U+221A	9	1600	uni221A.size9				4009
+variant	U+221A	10	1601	uni221A.size10				4327
+variant	U+221A	11	1602	uni221A.size11				4644
+variant	U+221A	12	1603	uni221A.size12				4961
+variant	U+221A	13	1604	uni221A.size13				5279
+variant	U+221A	14	1605	uni221A.size14				5596
+variant	U+221A	15	1606	uni221A.size15				5913
+part	U+221A	0	1924	uni221A.bot	0	150	0	3800
+part	U+221A	1	1923	uni221A.ext	150	150	1	600
+part	U+221A	2	1922	uni221A.top	150	0	0	1600
