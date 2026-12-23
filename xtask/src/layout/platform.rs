@@ -211,8 +211,8 @@ const ITEMS: [Item; 49] = [
     called(&["std", "thread_local"], THREADS),
 ];
 
-/// The crates whose paths the scan follows when a path starts with their
-/// name.
+/// The crates whose paths the scan for forbidden items follows when a path
+/// starts with their name.
 const CRATES: [&str; 4] = ["std", "kalyx", "winit", "softbuffer"];
 
 /// The first segments of paths to items of the crate itself.
@@ -252,9 +252,7 @@ pub fn scan(stream: TokenStream, allowed: &[Category]) -> BTreeSet<Hit> {
         items: &ITEMS,
         allowed,
     };
-    let mut hits = BTreeSet::new();
-    level(stream, &Scope::default(), false, &rules, &mut hits);
-    hits
+    rules.find(stream)
 }
 
 /// The functions through which a test would take time from the host
@@ -272,17 +270,112 @@ pub fn clock_reads(stream: TokenStream) -> BTreeSet<Hit> {
         items: &CLOCK_READS,
         allowed: &[],
     };
-    let mut hits = BTreeSet::new();
-    level(stream, &Scope::default(), false, &rules, &mut hits);
-    hits
+    rules.find(stream)
 }
 
-/// What a scan looks for: its items, and the categories whose items it
-/// lets pass.
+/// Whether `path`, from a crate root, is a forbidden item or inside one,
+/// as a macro called by its name when `called` holds.
+pub(super) fn is_forbidden(path: &[String], called: bool) -> bool {
+    let item = if called {
+        item_of_macro(&ITEMS, path)
+    } else {
+        item_of_path(&ITEMS, path)
+    };
+    item.is_some()
+}
+
+/// How a file uses a path that a scan finds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Use {
+    /// In code, as a module, type, function or constant.
+    Path,
+    /// As a macro, called through the path or a name that an import brings
+    /// in.
+    Macro,
+    /// As a macro called by a name that nothing in the file brings in,
+    /// which the prelude of the standard library may define.
+    PreludeMacro,
+    /// In an import other than a glob import.
+    Import,
+    /// In a glob import of its items.
+    Glob,
+}
+
+/// What a scan looks for: it gets every path that the scan resolves.
+pub(super) trait Finder {
+    /// Whether a glob import of `module` is a use of it that brings in no
+    /// names, so that the scan does not follow it.
+    fn takes_glob(&self, module: &[String]) -> bool;
+
+    /// `path`, from a crate root, is used at `line`.
+    fn found(&mut self, path: &[String], how: Use, line: usize);
+}
+
+/// Shows `finder` every path in `stream`, the tokens of a file, that
+/// starts with one of `crates` once the names of the file are followed.
+/// `own` is the crate of the file: its `crate` and `super` then stand for
+/// that crate's root. `names` stand for paths from a crate root in the
+/// whole file unless an item or an import hides them.
+pub(super) fn visit(
+    stream: TokenStream,
+    crates: &[&str],
+    own: Option<&str>,
+    names: &[(String, Vec<String>)],
+    finder: &mut dyn Finder,
+) {
+    let scope = Scope {
+        crates,
+        own,
+        names: names
+            .iter()
+            .map(|(name, path)| (name.clone(), (0, BTreeSet::from([path.clone()]))))
+            .collect(),
+        ..Scope::default()
+    };
+    level(stream, &scope, false, finder);
+}
+
+/// The forbidden items that a scan reports: its items, and the categories
+/// whose items it lets pass.
 #[derive(Debug)]
 struct Rules<'a> {
     items: &'a [Item],
     allowed: &'a [Category],
+}
+
+impl Rules<'_> {
+    fn find(&self, stream: TokenStream) -> BTreeSet<Hit> {
+        let mut finder = Hits {
+            rules: self,
+            hits: BTreeSet::new(),
+        };
+        visit(stream, &CRATES, None, &[], &mut finder);
+        finder.hits
+    }
+}
+
+/// The forbidden items that a scan with `rules` has found.
+struct Hits<'a> {
+    rules: &'a Rules<'a>,
+    hits: BTreeSet<Hit>,
+}
+
+impl Finder for Hits<'_> {
+    fn takes_glob(&self, module: &[String]) -> bool {
+        item_of_path(self.rules.items, module).is_some()
+    }
+
+    fn found(&mut self, path: &[String], how: Use, line: usize) {
+        let items = self.rules.items;
+        let item = match how {
+            Use::Path | Use::Glob => item_of_path(items, path),
+            Use::Macro | Use::PreludeMacro => item_of_macro(items, path),
+            Use::Import => item_of_macro(items, path).or_else(|| item_of_path(items, path)),
+        };
+        if let Some(item) = item {
+            record(item, line, self.rules, &mut self.hits);
+        }
+    }
 }
 
 /// The longest path item of `items` that `path`, from a crate root,
@@ -315,7 +408,13 @@ fn item_of_macro<'a>(items: &'a [Item], path: &[String]) -> Option<&'a Item> {
 /// What the names of a module or block stand for. Depths count the modules
 /// and blocks around a name, from 1 for a file.
 #[derive(Debug, Clone, Default)]
-struct Scope {
+struct Scope<'a> {
+    /// The crates whose paths the scan follows when a path starts with
+    /// their name.
+    crates: &'a [&'a str],
+    /// The crate of the file, for which `crate` and `super` stand; without
+    /// it, paths that start with them stand for nothing.
+    own: Option<&'a str>,
     /// The depth of this module or block.
     depth: usize,
     /// The paths from a crate root that each imported name may stand for,
@@ -359,11 +458,12 @@ enum Site {
     Glob,
 }
 
-impl Scope {
+impl Scope<'_> {
     /// The paths from a crate root that `segments`, read at `site`, may
-    /// stand for. A path that starts with `crate`, `super` or `Self`
-    /// outside an `impl` stands for none; `self::rest` stands for what
-    /// `rest` does here. An import or an item that defines the first
+    /// stand for. A path that starts with `crate` or `super` stands for the
+    /// rest from the root of the crate of the file, if the scan knows it,
+    /// and otherwise for none, as one that starts with `Self` outside an
+    /// `impl`; `self::rest` stands for what `rest` does here. An import or an item that defines the first
     /// segment hides the glob imports of its own module or block and of
     /// those around it; a first segment that nothing hides goes through
     /// the glob imports that `site` reads, and also stands for itself when
@@ -389,7 +489,13 @@ impl Scope {
         let first = &segments[0];
         let imported = self.names.get(first);
         if imported.is_none() && LOCAL.contains(&first.as_str()) {
-            return BTreeSet::new();
+            let Some(own) = self.own.filter(|_| first == "crate" || first == "super") else {
+                return BTreeSet::new();
+            };
+            let rest = segments
+                .iter()
+                .skip_while(|segment| *segment == "crate" || *segment == "super");
+            return BTreeSet::from([[own.to_string()].iter().chain(rest).cloned().collect()]);
         }
         let mut defined = self.items.get(first).copied();
         if site == Site::Code && segments.len() == 1 {
@@ -413,7 +519,7 @@ impl Scope {
             Some((depth, paths)) if Some(*depth) >= defined => {
                 targets.extend(paths.iter().map(|target| joined(target, &segments[1..])));
             }
-            None if defined.is_none() && CRATES.contains(&first.as_str()) => {
+            None if defined.is_none() && self.crates.contains(&first.as_str()) => {
                 targets.insert(segments.to_vec());
             }
             _ => {}
@@ -425,12 +531,12 @@ impl Scope {
 /// An import of a `use` declaration, an `extern crate` item or a type
 /// alias.
 #[derive(Debug)]
-struct Import {
-    segments: Vec<String>,
+pub(super) struct Import {
+    pub(super) segments: Vec<String>,
     /// Written from the crate root, with a leading `::` or as a crate.
     rooted: bool,
     /// The name it brings in; `None` for `_` and for a glob import.
-    name: Option<String>,
+    pub(super) name: Option<String>,
     glob: bool,
     line: usize,
 }
@@ -721,6 +827,11 @@ fn use_tree(trees: &[TokenTree], prefix: &[String], rooted: bool, found: &mut Ve
     }
 }
 
+/// The imports of the items `trees` of one module or block.
+pub(super) fn imports(trees: &[TokenTree]) -> Vec<Import> {
+    declarations(trees, false).imports
+}
+
 /// The path at `at` when nothing but a `;` follows it, as in a type alias
 /// `type Name = path;`: its segments, whether it starts with `::`, its
 /// line and the index of the `;`.
@@ -840,9 +951,8 @@ fn declarations(trees: &[TokenTree], associated: bool) -> Declarations {
 
 /// The scope of a module or block inside `outer` with the declarations
 /// `found`, whose imports resolve through one another and through `outer`.
-/// A glob import of an item of `items` is a use of the item, so it brings
-/// in no names.
-fn enter(outer: &Scope, found: &Declarations, items: &[Item]) -> Scope {
+/// A glob import that `finder` takes as a use brings in no names.
+fn enter<'a>(outer: &Scope<'a>, found: &Declarations, finder: &dyn Finder) -> Scope<'a> {
     let depth = outer.depth + 1;
     let mut base = outer.clone();
     base.depth = depth;
@@ -880,7 +990,7 @@ fn enter(outer: &Scope, found: &Declarations, items: &[Item]) -> Scope {
                 let targets = import_targets(&scope, outer, &found.imports, import, outside);
                 if import.glob {
                     for target in targets {
-                        if item_of_path(items, &target).is_none() {
+                        if !finder.takes_glob(&target) {
                             next.globs.insert(target, depth);
                         }
                     }
@@ -1059,28 +1169,17 @@ fn starts_path(trees: &[TokenTree], at: usize) -> bool {
         && !is_punct(before, '$')
 }
 
-/// Scans the tokens of one module or block, or of the associated items of
-/// an `impl` or a trait, and the groups inside it, in the scope `outer`.
-fn level(
-    stream: TokenStream,
-    outer: &Scope,
-    associated: bool,
-    rules: &Rules,
-    hits: &mut BTreeSet<Hit>,
-) {
+/// Shows `finder` the paths in the tokens of one module or block, or of the
+/// associated items of an `impl` or a trait, and in the groups inside it, in
+/// the scope `outer`.
+fn level(stream: TokenStream, outer: &Scope, associated: bool, finder: &mut dyn Finder) {
     let trees: Vec<TokenTree> = stream.into_iter().collect();
     let found = declarations(&trees, associated);
-    let scope = enter(outer, &found, rules.items);
+    let scope = enter(outer, &found, finder);
     for import in &found.imports {
+        let how = if import.glob { Use::Glob } else { Use::Import };
         for target in import_targets(&scope, outer, &found.imports, import, false) {
-            let item = if import.glob {
-                item_of_path(rules.items, &target)
-            } else {
-                item_of_macro(rules.items, &target).or_else(|| item_of_path(rules.items, &target))
-            };
-            if let Some(item) = item {
-                record(item, import.line, rules, hits);
-            }
+            finder.found(&target, how, import.line);
         }
     }
     // A `macro_rules!` macro is defined for the tokens after it.
@@ -1106,8 +1205,8 @@ fn level(
             Body::Block
         };
         match body {
-            Body::Block => level(group.stream(), &inner, false, rules, hits),
-            Body::Trait => level(group.stream(), &inner, true, rules, hits),
+            Body::Block => level(group.stream(), &inner, false, finder),
+            Body::Trait => level(group.stream(), &inner, true, finder),
             Body::Impl(keyword) => {
                 // Inside the `impl`, `Self` stands for the type it implements.
                 let targets = self_type(&trees, keyword, at)
@@ -1116,7 +1215,7 @@ fn level(
                 let mut own = Scope::clone(&inner);
                 own.names
                     .insert("Self".to_string(), (inner.depth + 1, targets));
-                level(group.stream(), &own, true, rules, hits);
+                level(group.stream(), &own, true, finder);
             }
         }
     }
@@ -1159,7 +1258,10 @@ fn level(
         }
         let called = is_punct(trees.get(end), '!')
             && matches!(trees.get(end + 1), Some(TokenTree::Group(_)));
-        let mut targets = scope.resolve(&segments, rooted, Site::Code);
+        let how = if called { Use::Macro } else { Use::Path };
+        for target in scope.resolve(&segments, rooted, Site::Code) {
+            finder.found(&target, how, line);
+        }
         if called
             && !rooted
             && segments.len() == 1
@@ -1167,17 +1269,8 @@ fn level(
             && !defined_before(at, &segments[0])
         {
             // The macros of the standard library's prelude.
-            targets.insert(vec!["std".to_string(), segments[0].clone()]);
-        }
-        for target in targets {
-            let item = if called {
-                item_of_macro(rules.items, &target)
-            } else {
-                item_of_path(rules.items, &target)
-            };
-            if let Some(item) = item {
-                record(item, line, rules, hits);
-            }
+            let target = ["std".to_string(), segments[0].clone()];
+            finder.found(&target, Use::PreludeMacro, line);
         }
         at = end;
     }

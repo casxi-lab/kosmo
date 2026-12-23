@@ -427,6 +427,30 @@ attribute of a library root, do not. It checks:
   of a forbidden item, a path that names one or an item inside one, and a
   call of a forbidden macro. Compile-time `env!`, comments, doc comments and string
   literals are not uses;
+- the [standard library on the
+  device](docs/architecture.md#standard-library-on-the-device): the `host-only`
+  and `host-only-modules` marks are those that `HOST_ONLY` in
+  `xtask/src/layout/std_paths.rs` fixes, and each marked module is declared in
+  the library root directly under
+  `#[cfg(any(target_os = "linux", target_os = "macos"))]`. All other code
+  under `src/` is code on the device, except items whose `cfg` condition fails
+  when `test` and every feature are off, such as `#[cfg(test)]` and
+  `#[cfg(feature = "call-probes")]`, and files that only such items or marked
+  modules bring in; an item under a condition on the target counts. In this
+  code every path of `std` is listed for the crate in `xtask/std-paths.toml`,
+  read as the platform boundary check reads paths, up to the first part that
+  starts with an upper-case letter, so `Ordering::Relaxed` counts as
+  `std::sync::atomic::Ordering`; a macro counts with its `!`, and the import
+  of a module only when the crate writes no longer path through it. A glob
+  import of a module of `std` fails, as does every use of an item that the
+  platform boundary forbids, even one that a category of the crate allows.
+  No crate on the device has a normal or build dependency on a host-only
+  crate, `kosmo-testkit` behind `call-probes` excepted, and no code on the
+  device names a marked module, or an item that a library root re-exports from
+  one, outside an item directly under the same `cfg`. In the table every row
+  has a path, crates, a purpose and what carries it on the device; the paths,
+  and the crates of a row, are in ascending order; and each crate of a row
+  writes the path;
 - the deterministic path: the crates that the architecture names on the
   path, `kosmo-types`, `kosmo-ui`, `kosmo-render`, `kosmo-text`,
   `kosmo-controls`, `kosmo-math-controls` and `kosmo-compositor`, are marked
@@ -624,6 +648,24 @@ reads nested brackets with one level of recursion for each level of
 nesting, so a file whose brackets nest some thousands of levels deep stops
 the check with a stack overflow, which fails the check rather than passing
 it.
+
+The check of `std` on the device reads the `src/` of a crate without a library
+target too, and has the other limits of the platform boundary check. Nor does
+it find what no path in the source names: the names of the standard prelude, as
+`Vec` and `format!`; types that the compiler infers, as the guard that
+`Mutex::lock` returns; and methods that only `std` gives to a type of `core`,
+as `f64::floor`. It takes every feature as off, a default feature too, and does
+not see a dependency's own use of `std`. It does not find a marked module that
+code reaches through a macro. Review covers these.
+
+To use a path of `std` in code on the device, first write the path of the same
+name in `core` or `alloc` if there is one; `alloc` needs `extern crate alloc;`
+in the library root. Otherwise add a row to `xtask/std-paths.toml`, or add the
+crate to the row of the path, and say in `device` what carries the item on a
+device, such as the heap or a lock: each row is something that kosmo asks of
+the standard library of the device. Remove a row, or a crate from a row, with
+its last use. Code that only tests use belongs under `#[cfg(test)]` or in
+`tests/`. Marking a crate or module host-only changes `HOST_ONLY` as well.
 
 The source layout gives the export crates of `display/` no external
 dependency at all, not even through other crates, and the layout step checks
