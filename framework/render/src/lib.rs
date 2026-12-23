@@ -15,6 +15,9 @@
 //!   [`GlyphCoverage`], and fills outlines into [`CoverageMask`]s.
 //!   [`RenderTarget::convert_into`] converts the damage into the buffer to
 //!   be presented.
+//! - The update region: [`update_region`] compares the display lists of two
+//!   frames and gives the damage region in which the second one has to be
+//!   drawn over the first.
 //! - [`VelloRasterizer`], the rasterizer on vello_cpu 0.4.0. No type of
 //!   vello_cpu appears in the interface of this crate.
 //! - [`det_math`], the wrapper through which code that writes layout,
@@ -75,11 +78,13 @@
 extern crate alloc;
 
 pub mod det_math;
+mod diff;
 mod list;
 mod raster;
 mod text;
 mod vello;
 
+pub use diff::update_region;
 pub use list::{
     Cap, Color, Command, DisplayList, FontId, Glyph, GlyphId, Join, ListBuilder, ListError,
     MAX_COMMANDS, MAX_ITEMS, Path, PathElement,

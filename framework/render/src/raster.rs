@@ -65,10 +65,13 @@ use crate::list::{DisplayList, FontId, GlyphId, Path};
 ///   the coordinates outside the group: it is moved by the offsets of the
 ///   enclosing groups and not by the group's own `offset`. The commands
 ///   inside the group are moved by its `offset` and the offsets of the
-///   enclosing groups, added together, and their coverage is multiplied by
-///   the coverage of its `rect` and of the clips of the enclosing groups,
-///   so nested clips intersect. A clip with whole-pixel edges has coverage
-///   255 inside and 0 outside.
+///   enclosing groups, added together, and are clipped to one rectangle,
+///   its `rect` cut with the clips of the enclosing groups. A filled
+///   rectangle is cut with that rectangle before its coverage is computed,
+///   and the coverage of every other command is multiplied by the coverage
+///   of that rectangle. So nested clips with the same edge inside a pixel
+///   count that edge once. A clip with whole-pixel edges has coverage 255
+///   inside and 0 outside.
 ///
 /// # Rendering
 ///
