@@ -341,18 +341,19 @@ conformance, subset degraded-mode, handover, determinism, slow-reader
 isolation, flood fairness, frame scheduling and window policy stand-in
 replacement tests, of the nested host display backend, with its stand-in port
 conformance, dynamic multi-window outputs, scaling, keycode and CLI tests, and
-of the shared types, and the last runs the repository checks. `v0.1.0-dev.1`
-and `v0.1.0` were released at tagged commits; `main` now carries version
-`0.2.0` (`kosmo --version` prints `kosmo 0.2.0`). Releases remain tagged
-commits only, so `main` is not itself a release until it is tagged.
+of the shared types, and the last runs the repository checks. `v0.1.0-dev.1`,
+`v0.1.0` and `v0.2.0` were released at tagged commits; `main` now carries
+version `0.3.0-dev.1` (`kosmo --version` prints `kosmo 0.3.0-dev.1`), the
+version under development. Releases remain tagged commits only, so `main` is
+not itself a release until it is tagged.
 
 What kosmo on a host cannot do yet: there is no two-dimensional formula
 editing, no approximate result display, and no running on the target device.
 
 kosmo is written in Rust: its programs use the standard library, and its
-pure-core crates use only `core` and `alloc`. Its first releases will run
-only on a host computer: in a terminal in line mode, headless, or in a host
-window through the nested display server. Later, kosmo will run on krepi,
+pure-core crates use only `core` and `alloc`. So far, kosmo runs only on a
+host computer: in a terminal in line mode, headless, or in a host window
+through the nested display server. Later, kosmo will run on krepi,
 where its display server will hold krepi's display and input device services
 and its applications will use krepi's document and job services. The code
 above the framework's platform interface and the display server's device

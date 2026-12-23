@@ -482,21 +482,21 @@ dependencies = [
 
 [[package]]
 name = "kosmo-capture"
-version = "0.2.0"
+version = "0.3.0-dev.1"
 dependencies = [
  "kosmo-types",
 ]
 
 [[package]]
 name = "kosmo-clipboard"
-version = "0.2.0"
+version = "0.3.0-dev.1"
 dependencies = [
  "kosmo-types",
 ]
 
 [[package]]
 name = "kosmo-compositor"
-version = "0.2.0"
+version = "0.3.0-dev.1"
 dependencies = [
  "kosmo-focus",
  "kosmo-scene",
@@ -506,28 +506,28 @@ dependencies = [
 
 [[package]]
 name = "kosmo-focus"
-version = "0.2.0"
+version = "0.3.0-dev.1"
 dependencies = [
  "kosmo-types",
 ]
 
 [[package]]
 name = "kosmo-indicator"
-version = "0.2.0"
+version = "0.3.0-dev.1"
 dependencies = [
  "kosmo-types",
 ]
 
 [[package]]
 name = "kosmo-proto"
-version = "0.2.0"
+version = "0.3.0-dev.1"
 dependencies = [
  "kosmo-types",
 ]
 
 [[package]]
 name = "kosmo-proto-conformance"
-version = "0.2.0"
+version = "0.3.0-dev.1"
 dependencies = [
  "kosmo-proto",
  "kosmo-server",
@@ -536,11 +536,11 @@ dependencies = [
 
 [[package]]
 name = "kosmo-scene"
-version = "0.2.0"
+version = "0.3.0-dev.1"
 
 [[package]]
 name = "kosmo-server"
-version = "0.2.0"
+version = "0.3.0-dev.1"
 dependencies = [
  "kosmo-capture",
  "kosmo-clipboard",
@@ -556,7 +556,7 @@ dependencies = [
 
 [[package]]
 name = "kosmo-server-headless"
-version = "0.2.0"
+version = "0.3.0-dev.1"
 dependencies = [
  "kosmo-compositor",
  "kosmo-focus",
@@ -572,7 +572,7 @@ dependencies = [
 
 [[package]]
 name = "kosmo-server-host"
-version = "0.2.0"
+version = "0.3.0-dev.1"
 dependencies = [
  "kosmo-proto",
  "kosmo-server",
@@ -584,18 +584,18 @@ dependencies = [
 
 [[package]]
 name = "kosmo-surface"
-version = "0.2.0"
+version = "0.3.0-dev.1"
 dependencies = [
  "kosmo-types",
 ]
 
 [[package]]
 name = "kosmo-types"
-version = "0.2.0"
+version = "0.3.0-dev.1"
 
 [[package]]
 name = "kosmo-wm"
-version = "0.2.0"
+version = "0.3.0-dev.1"
 dependencies = [
  "kosmo-types",
 ]
