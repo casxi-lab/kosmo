@@ -8,8 +8,9 @@ rust-version.workspace = true
 publish = false
 
 [features]
-# Call probe for host transport calls, for tests of call relations.
-# Off by default; only the command line turns it on, as
+# The call probes of the calls of the host transport, of reconnection and of
+# the logical outputs and the clipboard of a session, for tests of call
+# relations. Off by default; only the command line turns it on, as
 # `--features kosmo-client/call-probes`.
 call-probes = ["dep:kosmo-testkit"]
 

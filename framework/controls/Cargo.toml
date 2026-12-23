@@ -8,9 +8,11 @@ rust-version.workspace = true
 publish = false
 
 [features]
-# Call probes for basic interactive controls (`Button`, `Separator`,
-# `GroupBox`, `Menu`, `Submenu`, `Dialog`, `TextInput`, `CommandPalette`).
-# Off by default; only the command line turns it on, as
+# The call probes of the drawing of basic controls (`Button`, `Separator`,
+# `GroupBox`, `Menu`, `Submenu`, `Dialog`, `TextInput`, `CommandPalette`),
+# for tests of call relations, and the call probes of `kosmo-ui`, some of
+# which `tests/text_input.rs` checks together with that of `TextInput`. Off
+# by default; only the command line turns it on, as
 # `--features kosmo-controls/call-probes`.
 call-probes = ["dep:kosmo-testkit", "kosmo-ui/call-probes"]
 

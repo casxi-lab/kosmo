@@ -167,12 +167,13 @@ own constraint.
   (filtering `U+000A`–`U+000D`, `U+0085`, `U+2028`, `U+2029` while preserving
   `U+0009` and committing `Cut` deletions atomically only after `set_clipboard`
   returns `Ok(())`).
-- **Call probes:** `kosmo-controls` exposes a default-off
-  `call-probes = ["dep:kosmo-testkit"]` feature (forwarded by
-  `kosmo-sdk/call-probes`, zero external dependencies) recording eight probes
-  when drawing interactive controls: `kosmo-controls::button`, `separator`,
-  `group_box`, `menu`, `submenu`, `dialog`, `text_input`, and `command_palette`
-  (see [call probes](../../../CONTRIBUTING.md#call-probes)).
+- **Call probes:** `kosmo-controls` exposes a default-off feature
+  `call-probes` (forwarded by `kosmo-sdk/call-probes`, zero external
+  dependencies), which turns on the probes of `kosmo-ui` as well, recording
+  eight probes when drawing interactive controls: `kosmo-controls::button`,
+  `separator`, `group_box`, `menu`, `submenu`, `dialog`, `text_input`, and
+  `command_palette` (see
+  [call probes](../../../CONTRIBUTING.md#call-probes)).
 
 ## The formula editing control
 

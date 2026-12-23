@@ -56,8 +56,8 @@
 //! turns on, directly or through the feature of the same name of a crate
 //! that depends on the facade:
 //!
-//! - `call-probes` turns on the call probes of `kosmo-testkit`,
-//!   `kosmo-ui`, `kosmo-render` and `kosmo-text` and the optional
+//! - `call-probes` turns on the call probes of the framework crates that
+//!   have them, those of `kosmo-testkit` among them, and the optional
 //!   dependency on `kosmo-testkit`, which the facade then re-exports, for
 //!   tests that run event scripts, query accessibility trees or check call
 //!   relations;

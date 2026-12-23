@@ -34,10 +34,10 @@
 //! and test steps of the check cover the `framework/` workspace once more
 //! with the call probes of every crate that has them and the test hooks of
 //! `kosmo-backend-headless`, and the `desktop/` workspace once more with
-//! the features `call-probes` and `test-hooks` of `kosmo-calc`, as
-//! `PROBE_PASSES` in `xtask/src/check.rs` lists, and so lint the probe
-//! code and run the tests of call relations. In `framework/` the test step
-//! then runs only the integration tests that depend on `call-probes`, which
+//! the call probes and test hooks that its tests need, as `PROBE_PASSES` in
+//! `xtask/src/check.rs` lists, and so lint the probe code and run the tests
+//! of call relations. In `framework/` the test step then runs only the
+//! integration tests that depend on `call-probes`, which
 //! `PROBE_TEST_TARGETS` there lists.
 //!
 //! This crate's own probes, at the entry of the script runner and of the

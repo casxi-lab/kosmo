@@ -1525,11 +1525,12 @@ build turns them on. kosmo uses no coverage tools, neither
 - The feature: in `framework/`, a crate with probes has the feature
   `call-probes`, off by default, which turns on an optional dependency on
   `kosmo-testkit` and nothing else, as `call-probes = ["dep:kosmo-testkit"]`
-  does in `kosmo-render`, `kosmo-text`, `kosmo-client`, and `kosmo-ui`. The
-  one of `kosmo-backend-display` turns on the `call-probes` of
-  `kosmo-client` as well, because its test
-  `tests/d3_headless_server.rs` checks the entries of both crates that a
-  clipboard transfer reaches. Only the command line turns it on, as
+  does in `kosmo-render`, `kosmo-text`, `kosmo-client`, and `kosmo-ui`. Two
+  turn on the `call-probes` of another crate as well, because a test checks
+  entries of both: the one of `kosmo-controls` those of `kosmo-ui`, for the
+  blinking caret in `tests/text_input.rs`, and the one of
+  `kosmo-backend-display` those of `kosmo-client`, for a clipboard transfer
+  in `tests/d3_headless_server.rs`. Only the command line turns it on, as
   `--features kosmo-ui/call-probes`: no dependency declaration of any
   manifest turns on the `call-probes` of a crate, dev-dependencies
   included, because Cargo's resolver also merges the features of
