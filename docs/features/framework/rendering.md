@@ -4,7 +4,8 @@ The library `kosmo-render` in the `framework/` workspace holds display lists
 with their text form, the renderer interface `Rasterizer`, the rasterizer
 `VelloRasterizer`, which draws display lists on the CPU with vello_cpu 0.4.0
 on one thread, the kept previous frame `RenderTarget` with its conversion
-into the buffer to be presented, and `det_math`, the wrapper through which
+into the buffer to be presented, `update_region`, which compares two display
+lists, and `det_math`, the wrapper through which
 deterministic code calls transcendental functions. The pixel formats, buffer
 descriptions, the conversion of pixels between them and damage regions are in
 `kosmo-types` in the `display/` workspace, which the framework's rendering and
@@ -151,7 +152,8 @@ coverage as the share of a pixel's area inside a shape; compositing with
 source over on premultiplied 8-bit values; the edges of rectangles, rounded
 corners, the nonzero rule, the joins and caps of strokes, the placement of
 glyphs and their masks; and the order of clipping and moving in groups,
-whose clips intersect.
+whose clips are cut with each other to one rectangle before its coverage
+counts.
 
 For each rectangle of the damage region, in order, the pixels inside it start
 as transparent black, the commands are drawn in order, and the rectangle is
@@ -217,6 +219,54 @@ buffer's bytes are not as many as its description says, or a rectangle lies
 outside either buffer, it writes nothing and returns the `ConvertError`.
 Repainting by buffer age for double buffering is done on the presenting
 side, which converts any rectangle again.
+
+## The update region of two display lists
+
+`update_region(old, new, pending, buffer)` gives the damage region in which
+the display list `new` has to be drawn over the frame of `old`: drawing only
+that region gives the bytes of a whole redraw. `pending` is the region that
+earlier frames left undrawn, which the result holds too, and `buffer`
+describes the buffer of the surface. Both lists must be for a surface of that
+size and be drawn with the same glyph masks, since neither shows in a list;
+after a new size, or with another set of fonts, the caller draws the whole
+surface. No frame uses the function yet: the drawing pass still draws a
+surface whole or not at all, as the
+[limits of the runtime](runtime.md#limits) state.
+
+The function writes each list as the commands that draw, each with the offsets
+of its groups added together and with its effective clip, the clips of its
+groups cut with each other and with the surface. It matches equal commands of
+the two lists in order: the common start, the common end, and between them the
+nearest equal command among the next 64. Matched commands draw the same in the
+same order, and outside its box a command that is left over changes nothing,
+so the region is made of the boxes of the commands left over in either list. A
+match that is missed only makes the region larger.
+
+| Command | Box, before it is cut with the effective clip |
+| --- | --- |
+| `FillRect` | The rectangle |
+| `FillRoundedRect`, `FillPath` | The rectangle, or the box of all points of the path with its control points, and 1 pixel around it, because the rasterizer flattens curves within a tolerance |
+| `StrokePath` | The box of all points, and twice the width of the stroke and 1 pixel around it: a miter join reaches at most 4 half widths |
+| `Glyphs` | The effective clip; a list does not hold the size of a glyph |
+
+Outside every group the surface takes the place of the clip. The effective
+clip also replaces the box of a rounded rectangle, a path or a stroke that,
+with the pixels added around it, is longer than 8,192 pixels or reaches
+farther than 16,384 pixels from the origin, where the 1 pixel is not certain.
+Offsets of nested groups that do not fit in an `Fx`, which `render` refuses,
+give the whole surface.
+
+A command is compared as it is written. One with other coordinates in a group
+of another offset counts as changed even when both come to the same place, and
+so does one that gets a clip which covers the whole surface, because the
+rasterizer may round a translucent edge differently in the two cases. A
+changed clip changes every command inside it, and a scrolled group gives its
+old and its new boxes.
+
+The rectangles of the region are whole pixels and share none, so no pixel is
+drawn twice. Boxes that overlap are replaced by the box around them until none
+do; boxes that only touch stay apart. More than 16 give the one box around all
+of them. They are ordered by their top and then by their left edge.
 
 ## Pixel formats, buffers and damage regions
 
@@ -332,6 +382,10 @@ that turns on `std` or `multithreading` fails until those entries record it.
   context until the next call.
 - Every call of `render` records the whole display list, whatever the size of
   the damage region; the time of a frame has not been measured.
+- `update_region` compares at most about 2 million commands and 8 million path
+  elements and glyphs for two lists of the largest size. While it builds the
+  region it holds at most 64 rectangles; one more replaces them by the box
+  around them, so the region can then depend on the order of the commands.
 - Display lists have no image commands, gradients or blend modes other than
   source over, and the image store holds no images.
 - Glyph coverage comes from the caller: in the shell it is the glyph cache of
@@ -509,6 +563,45 @@ in `display/types`, and those of the checks in `xtask`.
     `golden::tests::a_golden_that_no_test_references_is_reported`,
     `golden::tests::a_file_that_the_manifest_lacks_is_reported`,
     `golden::tests::a_golden_without_a_file_is_reported`.
+19. The update region of two display lists holds the boxes of the commands
+    that changed, or their clips for glyphs and for outlines that are too
+    large, and is empty when the lists are equal or every change is clipped
+    away. Its rectangles share no pixel and are at most 16, with a pending
+    region and without one. Tests:
+    `diff::tests::` `equal_lists_give_no_region`,
+    `a_new_caret_gives_its_rectangle`,
+    `a_caret_that_is_gone_gives_its_rectangle`,
+    `another_color_gives_the_rectangle`,
+    `a_changed_run_of_glyphs_gives_its_clip`,
+    `a_move_gives_the_old_and_the_new_place`,
+    `two_commands_that_change_their_order_give_the_box_of_one`,
+    `another_clip_gives_the_boxes_under_both_clips`,
+    `a_change_that_is_clipped_away_gives_no_region`,
+    `two_distant_changes_give_two_rectangles`,
+    `sixteen_rectangles_stay_and_seventeen_give_the_one_around_them`,
+    `offsets_that_do_not_fit_give_the_whole_surface`,
+    `a_pending_region_is_joined_with_the_changes_that_it_overlaps`,
+    `a_change_inside_a_whole_pending_region_adds_no_rectangle`,
+    `rectangles_that_only_touch_stay_apart`,
+    `a_box_that_grows_joins_the_boxes_it_then_overlaps`,
+    `an_outline_gets_a_pixel_around_it_and_a_stroke_twice_its_width_more`,
+    `an_outline_that_is_too_large_gives_its_clip`,
+    `groups_that_come_to_the_same_offset_and_clip_are_equal`,
+    `a_match_beyond_the_look_ahead_is_missed_and_its_box_is_drawn_again`.
+20. Drawing a display list only inside the update region, over the frame of
+    the list before it, gives the bytes of a whole redraw, for 1,000 groups
+    of 1 to 3 random changes (adding, removing, recoloring, moving and
+    swapping commands, and changing clips, offsets and glyphs) from fixed
+    seeds, in scenes of translucent shapes, strokes, paths and nested groups
+    over opaque grounds on a canvas of 390 by 50 pixels. The number of groups
+    whose region is smaller than the canvas is fixed too, and a region that
+    leaves out an old box fails the comparison. Tests:
+    `tests/partial_redraw.rs`:
+    `drawing_only_the_update_region_of_random_changes_equals_a_whole_redraw`,
+    `a_region_without_the_old_box_leaves_the_old_drawing_behind`,
+    `a_curve_that_leaves_the_box_of_its_points_is_redrawn_whole`,
+    `a_clip_that_covers_the_canvas_is_a_change`,
+    `a_clip_inside_an_equal_clip_is_no_change`.
 
 These commands, from the repository root, run the tests of rendering and of
 the shared types, and the repository checks:
