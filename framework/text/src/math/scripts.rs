@@ -3,13 +3,15 @@
 use alloc::collections::{BTreeMap, BTreeSet};
 
 use skrifa::raw::tables::gsub::{
-    AlternateSubst, AlternateSubstFormat1, SingleSubst, SubstitutionLookup, SubstitutionSubtables,
+    AlternateSubst, AlternateSubstFormat1, ExtensionSubstFormat1, ExtensionSubtable, SingleSubst,
+    SubstitutionLookup, SubstitutionSubtables,
 };
+use skrifa::raw::tables::layout::Lookup;
 use skrifa::raw::types::GlyphId16;
-use skrifa::raw::{ReadError, TableProvider};
+use skrifa::raw::{ReadError, ResolveOffset, TableProvider};
 use skrifa::{FontRef, Tag};
 
-use super::table::Limits;
+use super::table::{LIST, Limits};
 
 /// The glyphs of `font`, which has `glyphs` glyphs, at the script levels 1
 /// and 2 by the glyph at level 0, for those that the feature `ssty` replaces.
@@ -23,13 +25,17 @@ use super::table::Limits;
 /// the feature of Fira Math has one lookup. So are the formats for fonts of
 /// more than 65,536 glyphs.
 ///
-/// The feature is read whole or not at all: it is an error when an offset
-/// leads out of the table, when a list is not what the table states or the
-/// lists have too many entries, as [`Limits`] describes, or when a glyph
-/// that replaces another one is not in the font.
+/// The feature is read whole or not at all: it is an error when the major
+/// version of the table is not 1, when an offset leads out of the table, when
+/// a list is not what the table states or the lists have too many entries, as
+/// [`Limits`] describes, when the subtables of an extension differ in their
+/// type, or when a glyph that replaces another one is not in the font.
 pub(super) fn read(font: &FontRef<'_>, glyphs: u16) -> Result<BTreeMap<u16, [u16; 2]>, ReadError> {
     let mut limits = Limits::new(glyphs);
     let gsub = font.gsub()?;
+    if gsub.version().major != 1 {
+        return Err(ReadError::MalformedData("the major version is not 1"));
+    }
     let features = gsub.feature_list()?;
     let mut lookups = BTreeSet::new();
     for record in limits.list(features.feature_records(), features.feature_count())? {
@@ -47,7 +53,10 @@ pub(super) fn read(font: &FontRef<'_>, glyphs: u16) -> Result<BTreeMap<u16, [u16
         let count = match &lookup {
             SubstitutionLookup::Single(lookup) => lookup.sub_table_count(),
             SubstitutionLookup::Alternate(lookup) => lookup.sub_table_count(),
-            SubstitutionLookup::Extension(lookup) => lookup.sub_table_count(),
+            SubstitutionLookup::Extension(lookup) => {
+                extension(lookup, &mut limits)?;
+                lookup.sub_table_count()
+            }
             _ => continue,
         };
         match lookup.subtables()? {
@@ -65,12 +74,28 @@ pub(super) fn read(font: &FontRef<'_>, glyphs: u16) -> Result<BTreeMap<u16, [u16
                     }
                 }
             }
-            // Without a subtable, or with none whose head can be read.
-            SubstitutionSubtables::EmptyExtension => limits.count(0, count.into())?,
             _ => {}
         }
     }
     Ok(scripts)
+}
+
+/// Checks the heads of the subtables of an extension: that each can be read,
+/// is of format 1 and names the same type of lookup as the first one. The
+/// library reads all of them as the type that the first readable head names.
+fn extension(
+    lookup: &Lookup<'_, ExtensionSubtable<'_>>,
+    limits: &mut Limits,
+) -> Result<(), ReadError> {
+    let mut first = None;
+    for offset in limits.list(lookup.subtable_offsets(), lookup.sub_table_count())? {
+        let head: ExtensionSubstFormat1<'_> = offset.get().resolve(lookup.offset_data())?;
+        let kind = head.extension_lookup_type();
+        if head.subst_format() != 1 || *first.get_or_insert(kind) != kind {
+            return Err(LIST);
+        }
+    }
+    Ok(())
 }
 
 /// Adds the glyphs of a single substitution to `scripts`.

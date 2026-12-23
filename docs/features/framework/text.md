@@ -188,13 +188,13 @@ have, is not in that font. `FontSet::new` refuses a `MATH` table:
   counts for each of them. Fira Math has about 1,000. Without this limit, a
   table of a few hundred kilobytes could state more than fits in the memory.
 
-The feature `ssty` is read by the same rules, with a limit of its own, but a
-feature that breaks one is not refused: every level then has the glyph of
-level 0. What nothing uses is not read, and errors in it are not noticed: the
-places of accents (`MathTopAccentAttachment`), the extended shapes
-(`ExtendedShapeCoverage`), the constructions to a width
-(`HorizGlyphConstruction`), the italic correction of an assembly and the
-corrections for certain sizes (the `Device` tables).
+The feature `ssty` is read by the same rules, with a limit of its own and from
+a `GSUB` table of the major version 1, but a feature that breaks one is not
+refused: every level then has the glyph of level 0. What nothing uses is not
+read, and errors in it are not noticed: the places of accents
+(`MathTopAccentAttachment`), the extended shapes (`ExtendedShapeCoverage`), the
+constructions to a width (`HorizGlyphConstruction`), the italic correction of
+an assembly and the corrections for certain sizes (the `Device` tables).
 
 The outlines of Fira Math are CFF outlines. Unhinted, their points are
 multiples of 1/64 pixel at every size, as those of TrueType outlines are, so

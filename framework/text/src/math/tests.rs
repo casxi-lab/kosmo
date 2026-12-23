@@ -674,7 +674,22 @@ fn a_list_of_the_feature_with_fewer_entries_than_its_count_is_an_error() {
     assert_eq!(scripts_of(&table).unwrap().len(), 1);
     let list = [list_of(&[1, 0], &kept().1), words(&[7, 0, 1, 0xffff])];
     let table = gsub_of(&[(b"ssty", &[0, 1])], &list_of(&[], &list));
-    assert_eq!(scripts_of(&table), Err(LIST));
+    let out = Err(ReadError::OutOfBounds);
+    assert_eq!(scripts_of(&table), out);
+    // Subtables of an extension of two types, and one of another format.
+    let mixed = |other: Vec<u8>| {
+        let tables = [extended(1, shifted(&[20], 100)), other].to_vec();
+        scripts_of(&gsub(&[(b"ssty", &[0])], &[(7, tables)]))
+    };
+    let same = extended(1, shifted(&[50], 1));
+    assert_eq!(mixed(same.clone()).unwrap().len(), 2);
+    let alternate = extended(3, alternates(&[50], &[&[250, 350]]));
+    assert_eq!(mixed(alternate), Err(LIST));
+    assert_eq!(mixed([&words(&[2]), &same[2..]].concat()), Err(LIST));
+    // The offset of a set of alternates.
+    let sets = words(&[1, 10, 2, 18, 60_000, 1, 2, 5, 6, 1, 15]);
+    let table = gsub(&[(b"ssty", &[0])], &[(3, [sets].to_vec())]);
+    assert_eq!(scripts_of(&table), out);
     // The numbers of features and of the lookups of the first one.
     let table = gsub(&[(b"ssty", &[0])], &[(1, [shifted(&[5], 1)].to_vec())]);
     assert_eq!(scripts_of(&table).unwrap().len(), 1);
@@ -684,6 +699,14 @@ fn a_list_of_the_feature_with_fewer_entries_than_its_count_is_an_error() {
         more[at..at + 2].fill(0xff);
         assert_eq!(scripts_of(&more), Err(LIST), "{at}");
     }
+    // The offset of the feature, after its tag, and the version 2.0.
+    assert_eq!(table[14..18], *b"ssty");
+    let mut other = table.clone();
+    other[18..20].fill(0xff);
+    assert_eq!(scripts_of(&other), out);
+    let mut other = table;
+    other[1] = 2;
+    assert!(scripts_of(&other).is_err());
 }
 
 #[test]
