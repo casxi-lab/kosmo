@@ -3641,6 +3641,13 @@ fn use_trees_renames_and_paths_from_the_root_are_expanded() {
         "pub fn f() -> bool {\n    ::std::path::Path::new(\"x\").is_absolute()\n}\n",
         &[(3, "std::path", Some("files"))],
     );
+    assert_render_uses(
+        "pub fn f(a: &[u8]) {\n    for _ in 0..std::env::args().count() {}\n    let _ = &a[..std::fs::read(\"x\").map_or(0, |b| b.len())];\n    let _ = a.std::<u8>();\n}\n",
+        &[
+            (3, "std::env::args", Some("arguments")),
+            (4, "std::fs", Some("files")),
+        ],
+    );
     assert_render_uses("use std::net::*;\n", &[(2, "std::net", None)]);
     assert_render_uses(
         "use std as s;\npub fn f() {\n    s::thread::spawn(|| {});\n}\n",
@@ -4632,6 +4639,9 @@ fn an_item_ends_with_its_last_token() {
         "if a >> { b } == c { d } next;",
         "if a::<u8>() > { b } { c } next;",
         "if a as s<u8, u8> == b { c } next;",
+        "if <T<u8, u8> as S>::A { b } next;",
+        "if MAX < a && b > { c } { d } next;",
+        "if a == None::<fn() -> u8> { b } next;",
         "S { a } if a < b => { c } next => {}",
         "S { a } if a < b => c, next => {}",
         "S { a } if a <= b => if c { d } else { e } next => {}",
@@ -4639,7 +4649,13 @@ fn an_item_ends_with_its_last_token() {
         "S { a } => { b }.c(), next => if d { e }",
         "S { a } => { b }?, next => {}",
         "S { a } => { b }.c() < d, next => if e { f }",
+        "S { a } => { b }.c() == 0 && MAX < d, next => if e { f }",
+        "S { a } => { b }.c() as u8 <= d, next => if e { f }",
+        "S { a } => { b }.c() as a::s<u8, u8>, next => if e { f }",
+        "S { a } => { b }.c::<fn() -> u8, u8>(), next => if e { f }",
         "S { a } => match b { _ => c }.d::<u8, u8>(), next => if e { f }",
+        "S { a } => b < c, next => {}",
+        "S { a } => |b: S<u8, u8>| b, next => {}",
         "S { a } => T { a }, next => {}",
         "a: b > { c }, next: d",
         "#[allow(x)] #[allow(y)] { a } next;",
@@ -6888,6 +6904,23 @@ fn unlisted(at: &str, path: &str, name: &str) -> String {
     )
 }
 
+/// The problem of the item `item` of the platform boundary at `at`.
+fn boundary(at: &str, item: &str) -> String {
+    format!(
+        "{at}: {item} in code that runs on the device; only what the layout table marks host-only may use the platform boundary"
+    )
+}
+
+/// The problem of `used`, which runs only on the host, at `at`.
+fn on_the_host(at: &str, used: &str) -> String {
+    format!(
+        "{at}: {used} runs only on the host; code that runs on the device names it only under #[cfg(any(target_os = \"linux\", target_os = \"macos\"))]"
+    )
+}
+
+/// The condition of the host-only modules.
+const HOST: &str = "#[cfg(any(target_os = \"linux\", target_os = \"macos\"))]\n";
+
 /// A row of the table for `path` and `crates`.
 fn row(path: &str, crates: &str) -> String {
     format!(
@@ -6916,6 +6949,21 @@ fn rejects_a_path_of_std_that_the_table_does_not_list() {
             "kosmo-ui"
         )]
     );
+    let found = device_with(|files| {
+        append(
+            files,
+            UI_LIB,
+            "pub fn f(a: &[u8]) -> &[u8] {\n    &a[..std::cmp::min(1, a.len())]\n}\n",
+        );
+    });
+    assert_eq!(
+        found,
+        [unlisted(
+            "framework/ui/src/lib.rs:4",
+            "std::cmp::min",
+            "kosmo-ui"
+        )]
+    );
     // The table lists the path only for kosmo-ui.
     let found = device_with(|files| {
         append(
@@ -6936,11 +6984,6 @@ fn rejects_a_path_of_std_that_the_table_does_not_list() {
 
 #[test]
 fn rejects_threads_and_files_on_the_device_even_in_the_table() {
-    let boundary = |at: &str, item: &str| {
-        format!(
-            "{at}: {item} in code that runs on the device; only what the layout table marks host-only may use the platform boundary"
-        )
-    };
     // The categories of kosmo-jobs stand for its module `stub` only.
     let found = device_with(|files| {
         edit(
@@ -7006,13 +7049,14 @@ fn rejects_a_device_crate_that_depends_on_a_host_only_crate() {
             );
         })
     };
-    let kind = "target.'cfg(unix)'.dependencies";
-    assert_eq!(
-        depends(kind),
-        [format!(
-            "display/server/Cargo.toml: [{kind}] kosmo-server-headless: is host-only; a crate that runs on the device depends on it only for its tests"
-        )]
-    );
+    for kind in ["target.'cfg(unix)'.dependencies", "build-dependencies"] {
+        assert_eq!(
+            depends(kind),
+            [format!(
+                "display/server/Cargo.toml: [{kind}] kosmo-server-headless: is host-only; a crate that runs on the device depends on it only for its tests"
+            )]
+        );
+    }
     assert_eq!(depends("dev-dependencies"), Vec::<String>::new());
 }
 
@@ -7088,6 +7132,40 @@ fn rejects_paths_of_std_in_macro_calls() {
 }
 
 #[test]
+fn a_macro_of_std_counts_once_and_one_of_the_boundary_never() {
+    let found = device_with(|files| {
+        append(
+            files,
+            UI_LIB,
+            "use std::format as text;\nuse std::println;\npub fn f() {\n    let _ = text!(\"x\");\n}\n",
+        );
+        append(
+            files,
+            std_paths::TABLE,
+            &row("std::println", "\"kosmo-ui\""),
+        );
+    });
+    assert_eq!(
+        found,
+        [
+            boundary("framework/ui/src/lib.rs:4", "println!"),
+            unlisted("framework/ui/src/lib.rs:6", "std::format!", "kosmo-ui"),
+            "xtask/std-paths.toml:8: std::println: belongs to the platform boundary, which code that runs on the device never uses".to_string(),
+            "xtask/std-paths.toml:8: std::println: no crate of the row writes it in code that runs on the device; remove the row".to_string(),
+        ]
+    );
+    // What only tests define hides nothing on the device.
+    let found = device_with(|files| {
+        append(
+            files,
+            UI_LIB,
+            "#[cfg(test)]\nmacro_rules! println {\n    ($($any:tt)*) => {};\n}\npub fn f() {\n    println!(\"x\");\n}\n",
+        );
+    });
+    assert_eq!(found, [boundary("framework/ui/src/lib.rs:8", "println!")]);
+}
+
+#[test]
 fn code_that_never_compiles_without_tests_and_features_is_not_device_code() {
     let found = device_with(|files| {
         append(
@@ -7134,18 +7212,32 @@ fn code_that_never_compiles_without_tests_and_features_is_not_device_code() {
 #[test]
 fn a_crate_without_a_library_runs_on_the_device_too() {
     let found = device_with(|files| {
+        files.remove("desktop/calc/src/lib.rs");
+        files.insert(
+            "desktop/calc/src/main.rs".to_string(),
+            "#![forbid(unsafe_code)]\nuse std::rc::Rc;\nfn main() {\n    let _: Option<Rc<u8>> = None;\n    let _ = std::fs::read(\"x\");\n}\n".to_string(),
+        );
+    });
+    assert_eq!(
+        found,
+        [
+            unlisted("desktop/calc/src/main.rs:2", "std::rc::Rc", "kosmo-calc"),
+            boundary("desktop/calc/src/main.rs:5", "std::fs"),
+        ]
+    );
+    // Nor do marks without a library root pass.
+    let found = device_with(|files| {
         let root = files.remove(JOBS_LIB).unwrap_or_default();
         files.insert(
             "framework/jobs/src/main.rs".to_string(),
-            format!("{root}fn main() {{\n    let _ = std::fs::read(\"x\");\n}}\n"),
+            format!("{root}fn main() {{}}\n"),
         );
     });
-    for wanted in [
-        "framework/jobs/src/main.rs:5: std::fs in code that runs on the device; only what the layout table marks host-only may use the platform boundary",
-        "layout.toml: crates.kosmo-jobs: host-only-modules lists stub, which framework/jobs/src/lib.rs does not declare",
-    ] {
-        assert!(found.iter().any(|problem| problem == wanted), "{found:#?}");
-    }
+    let undeclared = "layout.toml: crates.kosmo-jobs: host-only-modules lists stub, which framework/jobs/src/lib.rs does not declare";
+    assert!(
+        found.iter().any(|problem| problem == undeclared),
+        "{found:#?}"
+    );
 }
 
 #[test]
@@ -7240,27 +7332,103 @@ fn a_host_only_module_stands_under_the_condition_of_the_host() {
             )]
         );
     }
-    for declaration in ["mod stub;", "pub(crate) mod stub;"] {
+    for declaration in [
+        "mod stub;",
+        "pub(crate) mod stub;",
+        "pub(in crate) mod stub;",
+        "pub mod r#stub;",
+    ] {
         let found = device_with(|files| edit(files, JOBS_LIB, "pub mod stub;", declaration));
         assert_eq!(found, Vec::<String>::new());
     }
+    let inline = device_with(|files| {
+        files.remove("framework/jobs/src/stub.rs");
+        edit(
+            files,
+            JOBS_LIB,
+            "pub mod stub;",
+            "pub mod stub {\n    pub fn f() {\n        std::thread::yield_now();\n    }\n}",
+        );
+    });
+    assert_eq!(inline, Vec::<String>::new());
+    let ungated = |line: usize| {
+        format!(
+            "framework/jobs/src/lib.rs:{line}: the host-only module stub is not under #[cfg(any(target_os = \"linux\", target_os = \"macos\"))]"
+        )
+    };
+    let twice = device_with(|files| {
+        append(
+            files,
+            JOBS_LIB,
+            "#[cfg(not(any(target_os = \"linux\", target_os = \"macos\")))]\npub mod stub;\n",
+        );
+    });
+    assert_eq!(twice, [ungated(5)]);
+    // The condition of the whole file is not that of the module.
+    let whole = device_with(|files| {
+        let root = files.remove(JOBS_LIB).unwrap_or_default();
+        let inner = HOST.replace("#[", "#![");
+        files.insert(
+            JOBS_LIB.to_string(),
+            format!("{inner}{}", root.replace(HOST, "")),
+        );
+    });
+    assert_eq!(whole, [ungated(3)]);
 }
 
 #[test]
-fn device_code_names_no_host_only_module() {
-    let host = "#[cfg(any(target_os = \"linux\", target_os = \"macos\"))]\n";
+fn a_name_that_a_gated_import_brings_in_counts_outside_the_gate() {
     let found = device_with(|files| {
         append(
             files,
             JOBS_LIB,
             &format!(
-                "{host}pub use stub::{{f as run, g}};\nmod layer;\npub use stub::f;\nfn a(stub: u8) -> u8 {{ stub }}\n"
+                "{HOST}pub use stub::f as run;\npub fn a() {{\n    run()\n}}\n{HOST}pub fn b() {{\n    run()\n}}\n"
+            ),
+        );
+        append(
+            files,
+            "framework/math-kalyx/src/lib.rs",
+            &format!(
+                "{HOST}use kosmo_jobs::{{stub, run as go}};\npub fn a() {{\n    go();\n    stub::f()\n}}\n{HOST}impl S {{\n    pub fn b() {{\n        go()\n    }}\n}}\n"
+            ),
+        );
+    });
+    assert_eq!(
+        found,
+        [
+            on_the_host("framework/jobs/src/lib.rs:7", "kosmo_jobs::stub"),
+            on_the_host("framework/math-kalyx/src/lib.rs:5", "kosmo_jobs::run"),
+            on_the_host("framework/math-kalyx/src/lib.rs:6", "kosmo_jobs::stub"),
+        ]
+    );
+}
+
+#[test]
+fn a_library_root_takes_the_items_of_a_host_only_module_by_name() {
+    let found = device_with(|files| append(files, JOBS_LIB, &format!("{HOST}pub use stub::*;\n")));
+    assert_eq!(
+        found,
+        [
+            "framework/jobs/src/lib.rs:5: a glob import of the host-only module stub in the library root; name the items, which code that runs on the device may not use"
+        ]
+    );
+}
+
+#[test]
+fn device_code_names_no_host_only_module() {
+    let found = device_with(|files| {
+        append(
+            files,
+            JOBS_LIB,
+            &format!(
+                "{HOST}pub use stub::{{f as run, g}};\nmod layer;\npub use stub::f;\nfn a(stub: u8) -> u8 {{ stub }}\n"
             ),
         );
         files.insert(
             "framework/jobs/src/layer.rs".to_string(),
             format!(
-                "use crate::stub::f;\nuse super::stub;\n{host}use crate::stub::g;\nfn a() {{ crate::run() }}\nfn b() {{ self::stub::g() }}\nfn c(stub: u8) -> u8 {{ stub }}\n"
+                "use crate::stub::f;\nuse super::stub;\n{HOST}use crate::stub::g;\nfn a() {{ crate::run() }}\nfn b() {{ self::stub::g() }}\nfn c(stub: u8) -> u8 {{ stub }}\n"
             ),
         );
         append(
@@ -7274,23 +7442,18 @@ fn device_code_names_no_host_only_module() {
             "use kosmo_sdk::kosmo_jobs::{self, stub::f};\nfn a() { kosmo_jobs::stub::g() }\n",
         );
     });
-    let at = |at: &str, used: &str| {
-        format!(
-            "{at}: {used} runs only on the host; code that runs on the device names it only under #[cfg(any(target_os = \"linux\", target_os = \"macos\"))]"
-        )
-    };
     assert_eq!(
         found,
         [
-            at("desktop/shell/src/lib.rs:2", "kosmo_jobs::stub"),
-            at("desktop/shell/src/lib.rs:3", "kosmo_jobs::stub"),
-            at("framework/jobs/src/layer.rs:1", "kosmo_jobs::stub"),
-            at("framework/jobs/src/layer.rs:2", "kosmo_jobs::stub"),
-            at("framework/jobs/src/layer.rs:5", "kosmo_jobs::run"),
-            at("framework/jobs/src/layer.rs:6", "kosmo_jobs::stub"),
-            at("framework/jobs/src/lib.rs:7", "kosmo_jobs::stub"),
-            at("framework/math-kalyx/src/lib.rs:3", "kosmo_jobs::stub"),
-            at("framework/math-kalyx/src/lib.rs:4", "kosmo_jobs::g"),
+            on_the_host("desktop/shell/src/lib.rs:2", "kosmo_jobs::stub"),
+            on_the_host("desktop/shell/src/lib.rs:3", "kosmo_jobs::stub"),
+            on_the_host("framework/jobs/src/layer.rs:1", "kosmo_jobs::stub"),
+            on_the_host("framework/jobs/src/layer.rs:2", "kosmo_jobs::stub"),
+            on_the_host("framework/jobs/src/layer.rs:5", "kosmo_jobs::run"),
+            on_the_host("framework/jobs/src/layer.rs:6", "kosmo_jobs::stub"),
+            on_the_host("framework/jobs/src/lib.rs:7", "kosmo_jobs::stub"),
+            on_the_host("framework/math-kalyx/src/lib.rs:3", "kosmo_jobs::stub"),
+            on_the_host("framework/math-kalyx/src/lib.rs:4", "kosmo_jobs::g"),
         ]
     );
 }

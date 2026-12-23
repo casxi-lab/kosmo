@@ -273,15 +273,10 @@ pub fn clock_reads(stream: TokenStream) -> BTreeSet<Hit> {
     rules.find(stream)
 }
 
-/// Whether `path`, from a crate root, is a forbidden item or inside one,
-/// as a macro called by its name when `called` holds.
-pub(super) fn is_forbidden(path: &[String], called: bool) -> bool {
-    let item = if called {
-        item_of_macro(&ITEMS, path)
-    } else {
-        item_of_path(&ITEMS, path)
-    };
-    item.is_some()
+/// Whether the use `how` of `path`, from a crate root, uses a forbidden
+/// item.
+pub(super) fn is_forbidden(path: &[String], how: Use) -> bool {
+    item_used(&ITEMS, path, how).is_some()
 }
 
 /// How a file uses a path that a scan finds.
@@ -366,15 +361,19 @@ impl Finder for Hits<'_> {
     }
 
     fn found(&mut self, path: &[String], how: Use, line: usize) {
-        let items = self.rules.items;
-        let item = match how {
-            Use::Path | Use::Glob => item_of_path(items, path),
-            Use::Macro | Use::PreludeMacro => item_of_macro(items, path),
-            Use::Import => item_of_macro(items, path).or_else(|| item_of_path(items, path)),
-        };
-        if let Some(item) = item {
+        if let Some(item) = item_used(self.rules.items, path, how) {
             record(item, line, self.rules, &mut self.hits);
         }
+    }
+}
+
+/// The item of `items` that the use `how` of `path`, from a crate root,
+/// uses. An import may bring in a macro or what a path names.
+fn item_used<'a>(items: &'a [Item], path: &[String], how: Use) -> Option<&'a Item> {
+    match how {
+        Use::Path | Use::Glob => item_of_path(items, path),
+        Use::Macro | Use::PreludeMacro => item_of_macro(items, path),
+        Use::Import => item_of_macro(items, path).or_else(|| item_of_path(items, path)),
     }
 }
 
@@ -537,8 +536,8 @@ pub(super) struct Import {
     rooted: bool,
     /// The name it brings in; `None` for `_` and for a glob import.
     pub(super) name: Option<String>,
-    glob: bool,
-    line: usize,
+    pub(super) glob: bool,
+    pub(super) line: usize,
 }
 
 /// What the items of one module or block declare.
@@ -1158,13 +1157,14 @@ fn roots_after_angle(trees: &[TokenTree], close: usize) -> bool {
 
 /// Whether the identifier at `at` starts a path: it is not one of the
 /// keywords after which `::` starts a path from a crate root, and it does
-/// not follow `::`, a `.` of a field or method, the `'` of a lifetime or
-/// label, or the `$` of a macro variable.
+/// not follow `::`, a `.` of a field or method, which the end of a `..` is
+/// not, the `'` of a lifetime or label, or the `$` of a macro variable.
 fn starts_path(trees: &[TokenTree], at: usize) -> bool {
-    let before = at.checked_sub(1).and_then(|before| trees.get(before));
+    let token = |back: usize| at.checked_sub(back).and_then(|before| trees.get(before));
+    let before = token(1);
     !is_keyword(trees, at, &BEFORE_ROOTED)
         && !after_separator(trees, at)
-        && !is_punct(before, '.')
+        && (!is_punct(before, '.') || is_punct(token(2), '.'))
         && !is_punct(before, '\'')
         && !is_punct(before, '$')
 }

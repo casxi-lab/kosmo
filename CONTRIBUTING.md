@@ -167,9 +167,11 @@ its status, duration and the values it observed (for the `fmt`, `clippy` and
 commands of the `deps` step, the duration of each command as
 `<workspace>_<target>_ms`; for the `deps` step also the observations that its
 section lists; for the `layout` step, the number of integration tests of each
-product workspace, as `integration_tests`; for the `goldens` step, the number
-of goldens that the manifests list, as `goldens`, the bytes of their files, all
-together as `golden_bytes` and the largest as `largest_golden_bytes`, and the
+product workspace, as `integration_tests`, and the number of paths of `std`
+that the crates on the device use, as `std_paths`; for the `goldens` step, the
+number of goldens that the manifests list, as `goldens`, the bytes of their
+files, all together as `golden_bytes` and the largest as
+`largest_golden_bytes`, and the
 number of fonts that the asset manifest lists, as `fonts`), the first line of `rustc --version`, the runner
 image (`ImageOS`, `ImageVersion`) and the GitHub Actions run (`GITHUB_RUN_ID`,
 `GITHUB_RUN_ATTEMPT`, `GITHUB_EVENT_NAME`, `GITHUB_REF`, `GITHUB_SHA`); a
@@ -252,9 +254,10 @@ crate that exists with its directory, layer, marks and allow entries. Its
 comments describe each field. The `layout` step reads it and the tracked files,
 without running Cargo, and reports every problem it finds, one per line as
 `<path>[:<line>]: <message>`, sorted by path and then by line number. Problems
-at a place in a Rust file and in a table that does not parse carry a line
-number; problems in manifests and problems of a whole file, such as a missing
-attribute of a library root, do not. It checks:
+at a place in a Rust file, in a table that does not parse and in a row of
+`xtask/std-paths.toml` carry a line number; problems in manifests and problems
+of a whole file, such as a missing attribute of a library root, do not. It
+checks:
 
 - the table: it parses, without unknown keys; layer identifiers are unique
   across workspaces; each crate's layer exists, its directory lies inside the
@@ -656,16 +659,25 @@ it find what no path in the source names: the names of the standard prelude, as
 `Mutex::lock` returns; and methods that only `std` gives to a type of `core`,
 as `f64::floor`. It takes every feature as off, a default feature too, and does
 not see a dependency's own use of `std`. It does not find a marked module that
-code reaches through a macro. Review covers these.
+code reaches through a macro. A field that a condition leaves out takes the
+next field with it when a `<` in its value is a comparison or a shift. Review
+covers these. The other way round, the step reports a name that an import under
+the condition of the marked modules brings in wherever code outside the
+condition uses it, also when another import brings it in on other targets, and
+it takes `super::host` in any file of a crate for the marked module `host` of
+that crate. Another name resolves both.
 
 To use a path of `std` in code on the device, first write the path of the same
 name in `core` or `alloc` if there is one; `alloc` needs `extern crate alloc;`
-in the library root. Otherwise add a row to `xtask/std-paths.toml`, or add the
-crate to the row of the path, and say in `device` what carries the item on a
-device, such as the heap or a lock: each row is something that kosmo asks of
-the standard library of the device. Remove a row, or a crate from a row, with
-its last use. Code that only tests use belongs under `#[cfg(test)]` or in
-`tests/`. Marking a crate or module host-only changes `HOST_ONLY` as well.
+in the library root. No row allows an item of the platform boundary, such as a
+thread, a file or the host clock: code on the device gets those through a port,
+and code for the host belongs in a host-only crate or module. For any other
+path add a row to `xtask/std-paths.toml`, or add the crate to the row of the
+path, and say in `device` what carries the item on a device, such as the heap
+or a lock: each row is something that kosmo asks of the standard library of the
+device. Remove a row, or a crate from a row, with its last use. Code that only
+tests use belongs under `#[cfg(test)]` or in `tests/`. Marking a crate or
+module host-only changes `HOST_ONLY` as well.
 
 The source layout gives the export crates of `display/` no external
 dependency at all, not even through other crates, and the layout step checks

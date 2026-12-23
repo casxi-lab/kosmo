@@ -44,7 +44,7 @@ freeze.
 - `ClientTransport`, `WaitEnd`, and `TransportError` in
   [`transport.rs`](../../../framework/client/src/transport.rs);
 - `ChannelTransport`, `ChannelMemory`, `ChannelServerEnd`, and
-  `ChannelServerMemory` in
+  `ChannelServerMemory` (on Linux and macOS, for tests) in
   [`channel.rs`](../../../framework/client/src/channel.rs);
 - `HostClientTransport` and `HostClientMemory` (on Linux and macOS) in
   [`host.rs`](../../../framework/client/src/host.rs);
@@ -57,7 +57,7 @@ freeze.
 - `ReconnectPolicy`, `ReconnectLoop`, `ReconnectOutcome`, and `ReconnectError`
   in [`reconnect.rs`](../../../framework/client/src/reconnect.rs);
 - The shared conformance harness (`ConformanceRig`, `ChannelRig`,
-  `HostPipeRig`, and checks `1..=10`) in
+  `HostPipeRig`, and checks `1..=10`; on Linux and macOS) in
   [`conformance.rs`](../../../framework/client/src/conformance.rs).
 
 `kosmo-sdk` also re-exports `kosmo_client` for crates in `desktop/`.

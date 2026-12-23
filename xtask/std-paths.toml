@@ -67,7 +67,7 @@ crates = [
     "kosmo-shell",
     "kosmo-ui",
 ]
-purpose = "queues of events, messages and reports in order of arrival"
+purpose = "queues in order of arrival: events, messages, reports, edits to undo and drawn frames"
 device = "`alloc`: the heap of the program"
 
 [[paths]]
@@ -94,7 +94,7 @@ crates = [
     "kosmo-platform",
     "kosmo-ui",
 ]
-purpose = "bounds and hand-written debug output of public types"
+purpose = "bounds and hand-written debug output"
 device = "`core`: nothing beyond the language"
 
 [[paths]]
@@ -177,7 +177,7 @@ device = "`core`: nothing beyond the language"
 [[paths]]
 path = "std::mem::take"
 crates = ["kosmo-calc", "kosmo-jobs", "kosmo-server", "kosmo-shell", "kosmo-ui"]
-purpose = "moving a queue or a buffer out of a field"
+purpose = "taking a queue, a buffer or a flag out of a field and leaving it empty"
 device = "`core`: nothing beyond the language"
 
 [[paths]]

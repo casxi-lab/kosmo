@@ -1198,7 +1198,7 @@ fn check_crates(
     decoding::check(tree, index, problems);
     if let Some(host_only) = host_only {
         let edges = &dependencies.edges;
-        std_paths::check(tree, index, &manifests, edges, host_only, problems);
+        std_paths::check(tree, index, edges, host_only, problems);
     }
     check_coverage(index, covered, problems);
     check_feature_gated_tests(
@@ -2484,45 +2484,54 @@ fn check_platform(
         }
         return;
     }
-    let registered = krate.platform.as_deref().unwrap_or_default();
-    let categories: Vec<platform::Category> = registered
+    let categories: Vec<platform::Category> = krate
+        .platform
         .iter()
+        .flatten()
         .filter_map(|category| platform::Category::named(category))
         .collect();
-    let who = if registered.is_empty() {
-        format!("the core library {name}")
-    } else {
-        format!(
-            "the crate {name}, registered for {},",
-            registered.join(", ")
-        )
-    };
     let src = format!("{}/src", krate.path);
     for (path, text) in tree.texts().filter(|(path, _)| is_rust_under(path, &src)) {
         let Ok(stream) = source::tokens(text) else {
             continue;
         };
         for hit in platform::scan(stream, &categories) {
-            let allowed_by = match hit.categories {
-                [] => "no platform category allows it".to_string(),
-                [category] => format!(
-                    "only a crate registered for the platform category {} may",
-                    category.name()
-                ),
-                categories => {
-                    let names: Vec<&str> = categories.iter().map(|c| c.name()).collect();
-                    format!(
-                        "only a crate registered for one of the platform categories {} may",
-                        names.join(", ")
-                    )
-                }
-            };
-            problems.insert(format!(
-                "{path}:{}: {who} may not use {}; {allowed_by}",
-                hit.line, hit.item
-            ));
+            problems.insert(platform_problem(place, path, &hit));
         }
     }
+}
+
+/// The problem of the forbidden item `hit` in the file `path` of the library
+/// crate `place`.
+fn platform_problem(place: Place, path: &str, hit: &platform::Hit) -> String {
+    let registered = place.krate.platform.as_deref().unwrap_or_default();
+    let who = if registered.is_empty() {
+        format!("the core library {}", place.name)
+    } else {
+        format!(
+            "the crate {}, registered for {},",
+            place.name,
+            registered.join(", ")
+        )
+    };
+    let allowed_by = match hit.categories {
+        [] => "no platform category allows it".to_string(),
+        [category] => format!(
+            "only a crate registered for the platform category {} may",
+            category.name()
+        ),
+        categories => {
+            let names: Vec<&str> = categories.iter().map(|c| c.name()).collect();
+            format!(
+                "only a crate registered for one of the platform categories {} may",
+                names.join(", ")
+            )
+        }
+    };
+    format!(
+        "{path}:{}: {who} may not use {}; {allowed_by}",
+        hit.line, hit.item
+    )
 }
 
 /// The lint attributes of a crate on the deterministic path: no Rust file
