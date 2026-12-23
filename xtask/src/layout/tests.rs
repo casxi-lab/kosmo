@@ -5370,14 +5370,22 @@ fn add(files: &mut Files, path: &str, text: &str) {
     files.insert(path.to_string(), text.to_string());
 }
 
-/// The problem of test code under `src/` that names the feature, at `at`.
-fn in_test_code(at: &str) -> String {
+/// The problem of a file at `at` that names the feature and that integration
+/// tests share.
+fn in_shared_file(at: &str) -> String {
     format!(
-        "{at}: test code under src/ depends on call-probes; the probe pass of framework runs only the integration tests that check::PROBE_TEST_TARGETS lists"
+        "{at}: depends on call-probes in a file that integration tests share; only the file of a test may, so that check::PROBE_TEST_TARGETS can list the test"
     )
 }
 
-/// The problem of a `cfg` at `at` that leaves tests out.
+/// The problem of a unit test or a doc test that names the feature, at `at`.
+fn in_test_code(at: &str) -> String {
+    format!(
+        "{at}: a unit test or a doc test depends on call-probes; the probe pass of framework runs only the integration tests that check::PROBE_TEST_TARGETS lists"
+    )
+}
+
+/// The problem of a condition at `at` that leaves tests out.
 fn leaves_out(at: &str) -> String {
     format!(
         "{at}: leaves tests out of builds without call-probes; the probe pass of framework runs only the integration tests that check::PROBE_TEST_TARGETS lists"
@@ -5387,6 +5395,9 @@ fn leaves_out(at: &str) -> String {
 /// A test under a `cfg` with the feature, on line 3.
 const PROBED_TEST: &str =
     "#[test]\nfn t() {\n    #[cfg(feature = \"call-probes\")]\n    assert!(true);\n}\n";
+
+/// A function whose value the feature changes, on line 2.
+const PROBED_HELPER: &str = "pub fn on() -> bool {\n    cfg!(feature = \"call-probes\")\n}\n";
 
 #[test]
 fn the_listed_tests_that_depend_on_call_probes_pass() {
@@ -5406,7 +5417,7 @@ fn the_listed_tests_that_depend_on_call_probes_pass() {
         add(
             files,
             "framework/x/tests/other.rs",
-            "//! #[cfg(feature = \"call-probes\")]\n// feature = \"call-probes\"\n#[test]\nfn t() {\n    let _ = (\"call-probes\", \"feature = \\\"call-probes\\\"\");\n    #[cfg(not(feature = \"call-probes-2\"))]\n    assert!(true);\n}\n",
+            "//! #[cfg(feature = \"call-probes\")]\n// feature = \"call-probes\"\n#[doc(alias = \"call-probes\")]\nconst NAME: &str = \"call-probes\";\n#[test]\nfn t() {\n    let feature = \"call-probes\";\n    let _ = (feature, \"feature = \\\"call-probes\\\"\");\n    #[cfg(not(feature = \"call-probes-2\"))]\n    assert!(true);\n}\n",
         );
         // A workspace that is not listed runs all its tests with probes.
         add(files, "desktop/calc/tests/steps.rs", PROBED_TEST);
@@ -5491,58 +5502,104 @@ fn only_workspaces_with_a_probe_pass_list_tests_for_it() {
 
 #[test]
 fn a_file_that_integration_tests_share_does_not_depend_on_call_probes() {
-    let found = narrowed_with(&["steps"], |files| {
+    let found = narrowed_with(&["steps", "layout", "borrowed"], |files| {
         add(
             files,
             "framework/x/tests/steps.rs",
             &format!("mod support;\n{PROBED_TEST}"),
         );
+        add(files, "framework/x/tests/support/mod.rs", PROBED_HELPER);
+        add(files, "framework/x/tests/support/spare.rs", PROBED_HELPER);
+        // A test that is listed, or that a problem would ask to list, does
+        // not stand for the tests that bring its file in.
+        add(files, "framework/x/tests/layout.rs", PROBED_TEST);
+        add(files, "framework/x/tests/common.rs", PROBED_HELPER);
         add(
             files,
-            "framework/x/tests/support/mod.rs",
-            "pub fn on() -> bool {\n    cfg!(feature = \"call-probes\")\n}\n",
+            "framework/x/tests/other.rs",
+            "mod common;\nmod layout;\n#[test]\nfn t() {}\n",
+        );
+        add(files, "framework/x/tests/other/layout.rs", "");
+        add(
+            files,
+            "framework/x/tests/another.rs",
+            "mod other;\n#[test]\nfn t() {}\n",
+        );
+        // A test may bring in any file of the workspace.
+        add(files, "framework/x/shared/on.rs", PROBED_HELPER);
+        add(
+            files,
+            "framework/backend-headless/tests/far.rs",
+            "#[path = \"../../x/shared/on.rs\"]\nmod on;\n#[test]\nfn t() {}\n",
+        );
+        // Nor does it stand for the unit tests that do.
+        add(files, "framework/x/tests/borrowed.rs", PROBED_TEST);
+        add(
+            files,
+            "framework/x/src/borrows.rs",
+            "#[cfg(test)]\n#[path = \"../tests/borrowed.rs\"]\nmod borrowed;\n",
         );
     });
     assert_eq!(
         found,
         [
-            "framework/x/tests/support/mod.rs:2: depends on call-probes in a file that integration tests share; only the file of a test may, so that check::PROBE_TEST_TARGETS can list the test"
+            in_shared_file("framework/x/shared/on.rs:2"),
+            in_test_code("framework/x/tests/borrowed.rs:3"),
+            in_shared_file("framework/x/tests/common.rs:2"),
+            in_shared_file("framework/x/tests/layout.rs:3"),
+            in_shared_file("framework/x/tests/support/mod.rs:2"),
+            in_shared_file("framework/x/tests/support/spare.rs:2"),
         ]
     );
 }
 
 #[test]
-fn test_code_under_src_does_not_depend_on_call_probes() {
+fn unit_tests_and_doc_tests_do_not_depend_on_call_probes() {
     let found = narrowed_with(&[], |files| {
         append(
             files,
             "framework/x/src/lib.rs",
             "#[cfg(test)]\nmod tests {\n    mod more;\n    #[test]\n    fn t() {\n        #[cfg(feature = \"call-probes\")]\n        assert!(true);\n    }\n}\n#[cfg(all(test, feature = \"call-probes\"))]\nmod probed {}\n#[cfg_attr(not(feature = \"call-probes\"), ignore)]\n#[test]\nfn ignored() {}\n#[cfg_attr(feature = \"call-probes\", test)]\nfn sometimes() {}\n/// ```\n/// let _ = 0;\n/// assert!(cfg!(feature = \"call-probes\"));\n/// ```\npub fn documented() {}\npub mod shared;\n",
         );
-        add(
-            files,
-            "framework/x/src/tests/more.rs",
-            "fn helper() -> bool {\n    cfg!(feature = \"call-probes\")\n}\n",
-        );
+        add(files, "framework/x/src/tests/more.rs", PROBED_HELPER);
         // An integration test brings this file in.
-        add(
-            files,
-            "framework/x/src/shared.rs",
-            "pub fn on() -> bool {\n    cfg!(feature = \"call-probes\")\n}\n",
-        );
+        add(files, "framework/x/src/shared.rs", PROBED_HELPER);
         add(
             files,
             "framework/x/tests/ordinary.rs",
             "#[path = \"../src/shared.rs\"]\nmod shared;\n#[test]\nfn t() {}\n",
         );
+        add(
+            files,
+            "framework/x/src/added.rs",
+            "#[cfg_attr(unix, cfg_attr(feature = \"call-probes\", test))]\nfn t() {}\n#[cfg_attr(all(), cfg(test))]\nmod helpers {\n    const ON: bool = cfg!(feature = \"call-probes\");\n}\n",
+        );
+        add(
+            files,
+            "framework/x/src/selected.rs",
+            "cfg_select! {\n    windows => {}\n    test => {\n        const ON: bool = cfg!(feature = \"call-probes\");\n    }\n    _ => {\n        pub const ON: bool = cfg!(feature = \"call-probes\");\n    }\n}\n",
+        );
+        // Unit tests may lie outside `src/`.
+        add(
+            files,
+            "framework/x/src/outside.rs",
+            "#[cfg(test)]\n#[path = \"../unit/helper.rs\"]\nmod helper;\n",
+        );
+        add(files, "framework/x/unit/helper.rs", PROBED_HELPER);
+        add(files, "framework/x/examples/demo.rs", PROBED_TEST);
     });
-    let lines = [7, 11, 13, 16, 19];
-    let mut expected: Vec<String> = lines
-        .iter()
-        .map(|line| in_test_code(&format!("framework/x/src/lib.rs:{line}")))
-        .collect();
-    expected.push(in_test_code("framework/x/src/shared.rs:2"));
+    let mut expected = vec![
+        in_test_code("framework/x/examples/demo.rs:3"),
+        in_test_code("framework/x/src/added.rs:1"),
+        in_test_code("framework/x/src/added.rs:5"),
+    ];
+    for line in [7, 11, 13, 16, 19] {
+        expected.push(in_test_code(&format!("framework/x/src/lib.rs:{line}")));
+    }
+    expected.push(in_test_code("framework/x/src/selected.rs:4"));
+    expected.push(in_shared_file("framework/x/src/shared.rs:2"));
     expected.push(in_test_code("framework/x/src/tests/more.rs:2"));
+    expected.push(in_test_code("framework/x/unit/helper.rs:2"));
     assert_eq!(found, expected);
 }
 
@@ -5573,6 +5630,188 @@ fn no_cfg_with_call_probes_leaves_tests_out() {
     assert_eq!(found, expected);
 }
 
+/// The problems of a file `src/case.rs` with `text`, next to a file
+/// `src/tested.rs` with a unit test and a file `src/documented.rs` with a
+/// doc test.
+fn narrowed_case(text: &str) -> Vec<String> {
+    narrowed_with(&[], |files| {
+        add(files, "framework/x/src/case.rs", text);
+        add(files, "framework/x/src/tested.rs", "#[test]\nfn t() {}\n");
+        add(
+            files,
+            "framework/x/src/documented.rs",
+            "/// ```\n/// assert!(true);\n/// ```\npub fn documented() {}\n",
+        );
+    })
+}
+
+#[test]
+fn no_other_condition_with_call_probes_leaves_tests_out() {
+    let module = "mod m {\n    #[test]\n    fn t() {}\n}\n";
+    let documented = "/// assert!(true);\n/// ```\npub fn documented() {}\n";
+    for (line, text) in [
+        // Conditions that `syn` does not read as they are, or not at all.
+        (
+            1,
+            format!("#[cfg(any(false, feature = \"call-probes\"))]\n{module}"),
+        ),
+        (
+            1,
+            format!("#[cfg(not(all(true, not(feature = \"call-probes\"))))]\n{module}"),
+        ),
+        (1, format!("#[r#cfg(feature = \"call-probes\")]\n{module}")),
+        (
+            1,
+            format!("#[cfg(any(feature = \"call-probes\", 3))]\n{module}"),
+        ),
+        (
+            1,
+            format!("#[cfg(all(unix, any(windows, feature = \"call-probes\")))]\n{module}"),
+        ),
+        // A `cfg` that a `cfg_attr` adds.
+        (
+            1,
+            format!("#[cfg_attr(not(feature = \"call-probes\"), cfg(windows))]\n{module}"),
+        ),
+        (
+            1,
+            format!(
+                "#[cfg_attr(unix, cfg(any(test, feature = \"call-probes\")))]\n/// ```\n{documented}"
+            ),
+        ),
+        // Another file for a module.
+        (
+            1,
+            "#[cfg_attr(feature = \"call-probes\", path = \"tested.rs\")]\nmod state;\n".to_string(),
+        ),
+        (
+            1,
+            "#[cfg_attr(feature = \"call-probes\", path = \"documented.rs\")]\nmod state;\n".to_string(),
+        ),
+        (
+            1,
+            "#[cfg_attr(not(feature = \"call-probes\"), path = \"other.rs\")]\nmod tested;\n".to_string(),
+        ),
+        // Docs that hold a doc test, or that make one of others.
+        (
+            3,
+            "#[cfg_attr(\n    feature = \"call-probes\",\n    doc = \"```rust\\nassert!(true);\\n```\"\n)]\npub fn documented() {}\n".to_string(),
+        ),
+        (
+            2,
+            format!("#[cfg_attr(feature = \"call-probes\", doc = \"```\")]\n{documented}"),
+        ),
+        (
+            3,
+            format!(
+                "#[cfg_attr(not(feature = \"call-probes\"), doc = \"```text\")]\n#[cfg_attr(feature = \"call-probes\", doc = \"```\")]\n{documented}"
+            ),
+        ),
+        (
+            1,
+            "#[cfg_attr(any(windows, feature = \"call-probes\"), doc = \"```\\nassert!(true);\\n```\")]\npub fn documented() {}\n".to_string(),
+        ),
+        (
+            1,
+            "#[cfg_attr(all(windows, feature = \"call-probes\"), doc = \"```\\nassert!(true);\\n```\")]\npub fn documented() {}\n".to_string(),
+        ),
+        // The arms of `cfg_select!`, the later ones where no earlier one
+        // holds.
+        (
+            2,
+            format!("cfg_select! {{\nfeature = \"call-probes\" => {{\n{module}}}\n_ => {{}}\n}}\n"),
+        ),
+        (
+            3,
+            format!("cfg_select! {{\nnot(feature = \"call-probes\") => {{}}\n_ => {{\n{module}}}\n}}\n"),
+        ),
+        (
+            3,
+            format!("cfg_select! {{\nwindows => one(1, 2),\nfeature = \"call-probes\" => {{\n{module}}}\n_ => two(),\n}}\n"),
+        ),
+        (
+            2,
+            format!("cfg_select! {{\nany(feature = \"call-probes\", 3) => {{\n{module}}}\n_ => {{}}\n}}\n"),
+        ),
+    ] {
+        assert_eq!(
+            narrowed_case(&text),
+            [leaves_out(&format!("framework/x/src/case.rs:{line}"))],
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn conditions_with_call_probes_that_leave_no_tests_out_pass() {
+    let module = "mod m {\n    #[test]\n    fn t() {}\n}\n";
+    let probed = "#[cfg(feature = \"call-probes\")]\nfn record() {}\n";
+    for text in [
+        // Other conditions, in a file that names the feature.
+        format!("#[cfg(unix)]\n{module}{probed}"),
+        format!("#[cfg(feature = \"test-hooks\")]\n{module}{probed}"),
+        format!("#[cfg(any(unix, 3))]\n{module}{probed}"),
+        format!("#[cfg_attr(unix, path = \"tested.rs\")]\nmod state;\n{probed}"),
+        format!(
+            "#[cfg_attr(unix, doc = \"```\\nassert!(true);\\n```\")]\npub fn documented() {{}}\n{probed}"
+        ),
+        format!("#[cfg(any(true, feature = \"call-probes\"))]\n{module}"),
+        format!("#[cfg(all(unix, not(feature = \"call-probes\")))]\n{module}"),
+        format!("#[cfg(all(unix, any(test, feature = \"call-probes\")))]\n{module}"),
+        format!("#[cfg_attr(any(), cfg(feature = \"call-probes\"))]\n{module}"),
+        format!("#[cfg_attr(any(), cfg_attr(unix, cfg(feature = \"call-probes\")))]\n{module}"),
+        "#[cfg_attr(feature = \"call-probes\", path = \"case/other.rs\")]\nmod state;\n".to_string(),
+        // Docs that only a build with the feature has, but no doc test, and
+        // a doc test that only a build without it has.
+        "/// ```\n/// assert!(true);\n/// ```\n#[cfg_attr(feature = \"call-probes\", doc = \"It records its calls.\")]\npub fn documented() {}\n".to_string(),
+        "#[cfg_attr(\n    not(feature = \"call-probes\"),\n    doc = \"```rust\\nassert!(true);\\n```\"\n)]\npub fn documented() {}\n".to_string(),
+        "#[cfg_attr(all(unix, any(windows, not(feature = \"call-probes\"))), doc = \"```\\nassert!(true);\\n```\")]\npub fn documented() {}\n".to_string(),
+        format!("cfg_select! {{\nfeature = \"call-probes\" => {{\nfn record() {{}}\n}}\nany(windows, not(feature = \"call-probes\")) => {{\n{module}}}\n_ => {{}}\n}}\n"),
+        format!("cfg_select! {{\nwindows => {{}}\nfeature = \"call-probes\" => {{}}\n_ => {{\n{module}}}\n}}\n"),
+    ] {
+        assert_eq!(narrowed_case(&text), Vec::<String>::new(), "{text}");
+    }
+}
+
+#[test]
+fn a_module_of_the_same_name_is_not_test_code() {
+    let found = narrowed_with(&[], |files| {
+        add(
+            files,
+            "framework/x/src/round.rs",
+            "mod layout;\n#[cfg(test)]\nmod tests;\n",
+        );
+        add(files, "framework/x/src/round/layout.rs", PROBED_HELPER);
+        add(files, "framework/x/src/round/tests.rs", "mod layout;\n");
+        add(files, "framework/x/src/round/tests/layout.rs", PROBED_TEST);
+        // The modules of a file that a `#[path]` names lie next to it.
+        add(
+            files,
+            "framework/x/src/named.rs",
+            "#[cfg(test)]\n#[path = \"named/cases.rs\"]\nmod tests;\nmod cases;\n",
+        );
+        add(files, "framework/x/src/named/cases.rs", "mod layout;\n");
+        add(files, "framework/x/src/named/cases/layout.rs", "");
+        add(files, "framework/x/src/named/layout.rs", PROBED_HELPER);
+        // So do those of a crate root.
+        append(
+            files,
+            "framework/x/src/lib.rs",
+            "#[cfg(test)]\nmod checks;\n",
+        );
+        add(files, "framework/x/src/checks.rs", PROBED_HELPER);
+        add(files, "framework/x/src/lib/checks.rs", "");
+    });
+    assert_eq!(
+        found,
+        [
+            in_test_code("framework/x/src/checks.rs:2"),
+            in_test_code("framework/x/src/named/layout.rs:2"),
+            in_test_code("framework/x/src/round/tests/layout.rs:3"),
+        ]
+    );
+}
+
 #[test]
 fn a_narrowed_probe_pass_covers_no_test_without_call_probes() {
     let gated = |feature: &str| format!("#![cfg({feature})]\n#[test]\nfn t() {{}}\n");
@@ -5587,12 +5826,27 @@ fn a_narrowed_probe_pass_covers_no_test_without_call_probes() {
         "desktop/calc/tests/both.rs",
         &gated("all(feature = \"test-hooks\", feature = \"call-probes\")"),
     );
+    // The pass runs a listed test whatever its gate names.
+    add(
+        &mut files,
+        "desktop/calc/tests/inside.rs",
+        &format!("#![cfg(feature = \"test-hooks\")]\n{PROBED_TEST}"),
+    );
+    // One that depends on call probes and is not listed is reported once.
+    add(
+        &mut files,
+        "desktop/calc/tests/missing.rs",
+        &gated("all(feature = \"test-hooks\", feature = \"call-probes\")"),
+    );
     let tree = tree(&files);
     assert_eq!(check(&tree, &ALL), Vec::<String>::new());
+    let other = inspect(&tree, &ALL, &[("framework", &[])]).problems;
+    assert_eq!(other, Vec::<String>::new());
     assert_eq!(
-        inspect(&tree, &ALL, &[("desktop", &["both"])]).problems,
+        inspect(&tree, &ALL, &[("desktop", &["both", "inside"])]).problems,
         [
-            "desktop/calc/tests/hooks.rs:1: #![cfg(...)] gates this integration test on features (test-hooks) that only the probe pass of desktop turns on, which runs only tests that depend on call-probes; check::FEATURE_PASSES must turn them on for kosmo-calc"
+            "desktop/calc/tests/hooks.rs:1: #![cfg(...)] gates this integration test on features (test-hooks) that only the probe pass of desktop turns on, which runs only tests that depend on call-probes; check::FEATURE_PASSES must turn them on for kosmo-calc",
+            "desktop/calc/tests/missing.rs:1: the integration test missing depends on call-probes, but check::PROBE_TEST_TARGETS does not list it for desktop, so no step runs it with probes",
         ]
     );
 }

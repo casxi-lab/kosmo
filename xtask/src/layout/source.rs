@@ -10,7 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::str::FromStr;
 
-use proc_macro2::{Delimiter, Group, Literal, TokenStream, TokenTree};
+use proc_macro2::{Delimiter, Group, Ident, Literal, TokenStream, TokenTree};
 use syn::punctuated::Punctuated;
 
 /// Macros whose first argument is a path to a file.
@@ -383,6 +383,32 @@ pub(super) fn unraw(ident: &proc_macro2::Ident) -> String {
     }
 }
 
+/// `stream` as [`syn::Meta`] reads it: a raw identifier without its `r#`,
+/// and the conditions `true` and `false`, which are no paths, as `all()` and
+/// `any()`, which mean the same.
+pub(super) fn plain(stream: TokenStream) -> TokenStream {
+    let mut trees: Vec<TokenTree> = Vec::new();
+    for tree in stream {
+        match tree {
+            TokenTree::Ident(ident) if ident == "true" || ident == "false" => {
+                let name = if ident == "true" { "all" } else { "any" };
+                trees.push(Ident::new(name, ident.span()).into());
+                trees.push(Group::new(Delimiter::Parenthesis, TokenStream::new()).into());
+            }
+            TokenTree::Ident(ident) => {
+                trees.push(Ident::new(&unraw(&ident), ident.span()).into());
+            }
+            TokenTree::Group(group) => {
+                let mut inner = Group::new(group.delimiter(), plain(group.stream()));
+                inner.set_span(group.span());
+                trees.push(inner.into());
+            }
+            tree => trees.push(tree),
+        }
+    }
+    trees.into_iter().collect()
+}
+
 /// The names of [`INTERIOR_MUTABILITY`] that `stream` uses, by line, in the
 /// order they first appear on the line. A raw identifier counts without its
 /// `r#`.
@@ -565,6 +591,11 @@ pub enum CfgFeatureExpr {
 }
 
 impl CfgFeatureExpr {
+    /// The condition `stream`, as written in a `cfg`.
+    pub(super) fn read(stream: TokenStream) -> Result<Self, syn::Error> {
+        Self::from_meta(&syn::parse2(plain(stream))?)
+    }
+
     pub(super) fn from_meta(meta: &syn::Meta) -> Result<Self, syn::Error> {
         match meta {
             syn::Meta::Path(path) if path.is_ident("test") => Ok(Self::Test),

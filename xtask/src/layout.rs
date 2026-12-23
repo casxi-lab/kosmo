@@ -3048,8 +3048,9 @@ fn check_integration_tests(tests: &[(&str, usize)], problems: &mut Problems) {
 /// must be covered by a pass in `check::FEATURE_PASSES` (and listed in
 /// `check::FEATURE_TEST_TARGETS` when that pass narrows its test targets) or
 /// by `check::PROBE_PASSES`. The probe pass of a workspace that `probe_targets`
-/// lists runs only tests that name `call-probes`, which [`probe_tests::check`]
-/// keeps listed, so it covers no other test.
+/// lists runs only the tests listed there, so it covers no other test;
+/// [`probe_tests::check`] reports one that depends on `call-probes` and is not
+/// listed.
 fn check_feature_gated_tests(
     tree: &Tree,
     index: &Index,
@@ -3134,12 +3135,13 @@ fn check_feature_gated_tests(
                 expr.collect_features(&mut names);
             }
             let listed: Vec<&str> = names.iter().map(String::as_str).collect();
-            let narrowed = probe_targets
-                .iter()
-                .any(|(workspace, _)| *workspace == workspace_dir);
+            let left_out = probe_targets.iter().any(|(workspace, tests)| {
+                *workspace == workspace_dir
+                    && !target_name.is_some_and(|name| tests.contains(&name))
+            });
             if !covered_by_feature_pass
                 && covered_by_probe_pass
-                && narrowed
+                && left_out
                 && !names.contains(probe_tests::FEATURE)
             {
                 let first_line = gates.first().map_or(1, |(line, _)| *line);
