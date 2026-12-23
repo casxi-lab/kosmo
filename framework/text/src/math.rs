@@ -10,7 +10,7 @@ use parley::fontique::Blob;
 use skrifa::instance::{LocationRef, Size};
 use skrifa::outline::{DrawSettings, OutlineGlyphCollection};
 use skrifa::raw::tables::cmap::Cmap;
-use skrifa::raw::{FontRead, TableProvider};
+use skrifa::raw::{FontRead, Offset, TableProvider};
 use skrifa::{FontRef, MetadataProvider, Tag};
 
 use crate::fonts::{FontSet, MATH, SANS};
@@ -172,23 +172,25 @@ impl Face {
     }
 }
 
-/// `None` when a character map of `font` is longer, by the length that it
-/// states, than what its table has of it. The maps are in the `cmap` table
-/// and in the `DMAP` table, which few fonts have and which comes first. The
-/// library that reads them leaves out the characters of the part that is cut,
-/// or takes another map, without an error.
+/// `None` when a character map of `font` is not whole: when it is longer, by
+/// the length that it states, than what its table has of it, when its offset
+/// is 0 or leads out of the table, or when the table reaches out of the file.
+/// The maps are in the `cmap` table and in the `DMAP` table, which few fonts
+/// have and which comes first. The library that reads them leaves out the
+/// characters of the part that is cut, or takes another map, without an error.
 fn whole_maps(font: &FontRef<'_>) -> Option<()> {
-    for tag in [b"cmap", b"DMAP"] {
-        let Some(data) = font.table_data(Tag::new(tag)) else {
+    let tables = font.table_directory().table_records();
+    for tag in [b"cmap", b"DMAP"].map(Tag::new) {
+        if !tables.iter().any(|table| table.tag() == tag) {
             continue;
-        };
+        }
+        let data = font.table_data(tag)?;
         let maps = Cmap::read(data).ok()?;
         if maps.encoding_records().len() != usize::from(maps.num_tables()) {
             return None;
         }
         for record in maps.encoding_records() {
-            let offset = usize::try_from(record.subtable_offset().to_u32()).ok()?;
-            let map = data.split_off(offset)?;
+            let map = data.split_off(record.subtable_offset().non_null()?)?;
             // The length has 16 bits up to format 7, and 32 bits after a word
             // that is reserved or, from format 14, without one.
             let length = match map.read_at::<u16>(0).ok()? {

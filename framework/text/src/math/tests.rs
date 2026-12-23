@@ -856,11 +856,14 @@ fn a_character_map_that_is_cut_is_refused() {
             }
         }
 
-        // The offset of the last map, which the records of a table name.
-        let mut table = cmap.to_vec();
+        // The offset of the last map, which the records of a table name, out
+        // of the table and 0, which is none.
         let record = 4 + 8 * (word(cmap, 2) - 1);
-        table[record + 6..record + 8].fill(0xff);
-        assert_eq!(characters(&table), None);
+        for byte in [0xff, 0] {
+            let mut table = cmap.to_vec();
+            table[record + 6..record + 8].fill(byte);
+            assert_eq!(characters(&table), None);
+        }
     }
 
     // A `DMAP` table of format 12 with one character.
@@ -875,6 +878,13 @@ fn a_character_map_that_is_cut_is_refused() {
     for length in 0..map.len() {
         assert_eq!(set(&map[..length]).err(), refused, "{length} bytes");
     }
+    // The whole table in a file that ends one byte before its end.
+    let mut font = with_table(MATH_BYTES, b"DMAP", Some(&map));
+    let start = (font.len() - map.len() + 1) as u32;
+    let mut records = font[12..].chunks_mut(16);
+    let record = records.find(|record| record[..4] == *b"DMAP").unwrap();
+    record[8..12].copy_from_slice(&start.to_be_bytes());
+    assert_eq!(set_of(&font).err(), refused);
 }
 
 #[test]
