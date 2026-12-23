@@ -268,14 +268,15 @@ fn a_list_that_is_not_what_its_table_states_is_an_error() {
 
     // A count without a coverage, and variants and parts that are cut.
     assert_eq!(read_variants(&[0, 0, 0, 1, 0, 12, 0, 0]).err(), Some(LIST));
+    // Every length has a value beyond 15 bits, as none has a sign.
     let variants = [
-        20, 12, 0, 1, 0, 18, // one construction, at 18
+        40_020, 12, 0, 1, 0, 18, // one construction, at 18
         1, 1, 5, // the coverage, at 12
-        8, 1, 5, 900, // a variant and the parts, 8 bytes on
-        0, 0, 2, 6, 0, 150, 700, 0, 7, 150, 0, 600, 3,
+        8, 1, 5, 40_900, // a variant and the parts, 8 bytes on
+        0, 0, 2, 6, 0, 40_150, 40_700, 0, 7, 40_250, 0, 600, 3,
     ];
     let found = read_variants(&variants).unwrap();
-    assert_eq!(found.min_connector_overlap, 20);
+    assert_eq!(found.min_connector_overlap, 40_020);
     let part = |id, start, end, advance, extender| GlyphPart {
         glyph: FontGlyph::math(id),
         start,
@@ -290,10 +291,14 @@ fn a_list_that_is_not_what_its_table_states_is_an_error() {
             Construction {
                 variants: [GlyphVariant {
                     glyph: FontGlyph::math(5),
-                    advance: 900
+                    advance: 40_900
                 }]
                 .to_vec(),
-                parts: [part(6, 0, 150, 700, false), part(7, 150, 0, 600, true)].to_vec(),
+                parts: [
+                    part(6, 0, 40_150, 40_700, false),
+                    part(7, 40_250, 0, 600, true)
+                ]
+                .to_vec(),
             }
         )])
     );
@@ -682,6 +687,25 @@ fn a_list_of_the_feature_with_fewer_entries_than_its_count_is_an_error() {
 }
 
 #[test]
+fn the_tables_of_a_font_set_name_glyphs_of_their_font() {
+    let a = set_of(MATH_BYTES).unwrap().math().glyph('a', 0);
+    // The font has the glyphs 0 to 2,093.
+    for (glyph, has) in [(2093, true), (2094, false)] {
+        let variant = [20, 12, 0, 1, 0, 18, 1, 1, 5, 0, 1, glyph, 900];
+        let table = math(&words(&NO_INFO), &words(&variant));
+        let set = set_of(&with_table(MATH_BYTES, b"MATH", Some(&table)));
+        let refused = (!has).then_some(FontSetError::NoMathTable(MATH));
+        assert_eq!(set.err(), refused, "{glyph}");
+
+        let by = [replaced(&[a.id.get() as i32], &[glyph])].to_vec();
+        let table = gsub(&[(b"ssty", &[0])], &[(1, by)]);
+        let mut set = set_of(&with_table(MATH_BYTES, b"GSUB", Some(&table))).unwrap();
+        let script = if has { FontGlyph::math(2093) } else { a };
+        assert_eq!(set.math().glyph('a', 1), script, "{glyph}");
+    }
+}
+
+#[test]
 fn a_script_level_gives_the_glyph_of_the_feature() {
     let glyphs: Vec<i32> = FontRef::new(MATH_BYTES)
         .map(|font| {
@@ -874,14 +898,18 @@ fn the_order_of_registration_changes_no_glyph() {
         .skip(1)
         .map(|line| u32::from_str_radix(&line[2..line.find('\t').unwrap()], 16).unwrap())
         .map(|code| char::from_u32(code).unwrap())
-        .chain(['\u{1d465}', '\u{108}', '\u{4e2d}'])
+        .chain(['\u{1d465}', '\u{108}', '\u{4e2d}', '\u{2032}'])
         .collect();
-    assert_eq!(characters.len(), 165);
-    let glyphs = |set: &mut FontSet| -> Vec<FontGlyph> {
+    assert_eq!(characters.len(), 166);
+    let glyphs = |set: &mut FontSet| -> Vec<[FontGlyph; 3]> {
         let math = set.math();
-        characters.iter().map(|c| math.glyph(*c, 0)).collect()
+        let levels = |c: &char| [0, 1, 2].map(|level| math.glyph(*c, level));
+        characters.iter().map(levels).collect()
     };
     let expected = glyphs(&mut set_of(MATH_BYTES).unwrap());
+    // The prime, at the end, has a glyph of its own at each level.
+    let [line, script, second] = expected[165];
+    assert!(line != script && script != second);
     let fonts = [(SANS, SANS_BYTES), (MONO, MONO_BYTES), (MATH, MATH_BYTES)];
     let mut orders = BTreeSet::new();
     for first in 0..3 {

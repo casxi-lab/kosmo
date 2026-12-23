@@ -661,6 +661,7 @@ runtime](runtime.md#requirements) lists them.
     `a_cut_table_a_wrong_offset_and_another_version_are_refused`,
     `a_font_without_a_math_table_or_an_x_height_is_refused`,
     `a_table_cut_at_any_length_is_refused_or_read_whole`,
+    `the_tables_of_a_font_set_name_glyphs_of_their_font`,
     `a_list_that_is_not_what_its_table_states_is_an_error`,
     `a_list_that_glyphs_share_counts_for_each_of_them`,
     `every_constant_is_read_from_its_place`,

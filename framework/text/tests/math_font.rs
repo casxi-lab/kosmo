@@ -20,8 +20,8 @@ use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::raw::TableProvider;
 use skrifa::{FontRef, MetadataProvider};
 use support::{
-    BLACK, Checked, MATH_BYTES, SANS_BYTES, character, failed, font_set, math_characters,
-    math_glyphs, math_sizes,
+    BLACK, Checked, MATH_BYTES, MONO_BYTES, SANS_BYTES, character, failed, font_set,
+    math_characters, math_glyphs, math_sizes,
 };
 
 /// The exported table.
@@ -316,13 +316,15 @@ fn a_character_is_taken_from_the_math_font_then_from_the_sans_font() -> Checked 
         let charmap = FontRef::new(bytes).map_err(failed)?.charmap();
         Ok(charmap.map(c).map(|id| id.to_u32()))
     };
-    // Only the math font has the first character, only the sans font the
-    // second one, and neither the third one, which system fonts have.
-    let (x, c, middle) = ('\u{1d465}', '\u{108}', '\u{4e2d}');
-    let in_math = [x, c, middle].map(|c| map(MATH_BYTES, c));
-    let in_sans = [x, c, middle].map(|c| map(SANS_BYTES, c));
-    assert_eq!(in_math, [Ok(Some(1226)), Ok(None), Ok(None)]);
-    assert_eq!(in_sans, [Ok(None), Ok(Some(50)), Ok(None)]);
+    // Of the two fonts, only the math font has the first character and only
+    // the sans font the second one. Neither has the other two, of which
+    // system fonts have the first one and Fira Mono the second one.
+    let (x, c, middle, line) = ('\u{1d465}', '\u{108}', '\u{4e2d}', '\u{2502}');
+    let in_math = [x, c, middle, line].map(|c| map(MATH_BYTES, c));
+    let in_sans = [x, c, middle, line].map(|c| map(SANS_BYTES, c));
+    assert_eq!(in_math, [Ok(Some(1226)), Ok(None), Ok(None), Ok(None)]);
+    assert_eq!(in_sans, [Ok(None), Ok(Some(50)), Ok(None), Ok(None)]);
+    assert!(map(MONO_BYTES, line)?.is_some());
     for level in 0..=2 {
         assert_eq!(math.glyph(x, level), math_glyph(1226));
         let fallback = FontGlyph {
@@ -335,6 +337,7 @@ fn a_character_is_taken_from_the_math_font_then_from_the_sans_font() -> Checked 
             ..math_glyph(0)
         };
         assert_eq!(math.glyph(middle, level), missing);
+        assert_eq!(math.glyph(line, level), missing);
     }
     // A character that both have is that of the math font.
     assert!(map(SANS_BYTES, 'x')?.is_some());

@@ -45,7 +45,8 @@ fn choices(set: &mut FontSet) -> Checked<String> {
 }
 
 /// The masks of the glyphs of formulas at each of their sizes, as `set`
-/// fills them, as text: for each mask its place, its sides and its bytes.
+/// fills them, as text: for each mask its place, its sides and its bytes. It
+/// is an error when nothing is drawn for one of them.
 fn masks(set: &mut FontSet) -> Checked<String> {
     let glyphs = math_glyphs(set);
     let mut builder = ListBuilder::new();
@@ -75,6 +76,9 @@ fn masks(set: &mut FontSet) -> Checked<String> {
                 step: Step::Whole,
             };
             let mask = set.glyphs().coverage(key).ok_or("no mask")?;
+            if mask.coverage().iter().all(|value| *value == 0) {
+                return Err("an empty mask".into());
+            }
             let place = (mask.left(), mask.top(), mask.width(), mask.height());
             write!(text, "{} {} {place:?} ", glyph.id.get(), size.units()).map_err(failed)?;
             for value in mask.coverage() {
