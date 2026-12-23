@@ -83,7 +83,7 @@ are:
 | `Node::Scroll(Scroll)` | The control's first child, its content, moved by the scroll offset along one axis |
 | `Node::Frame(Frame)` | A padded painted container with an optional laid-out title header above vertically stacked children |
 | `Node::Band(Band)` | A painted 1D band along `Axis::X` or `Axis::Y` with cross-axis thickness from a `SizeToken` |
-| `Node::Text(Text)` | A paragraph in one of the two fonts at a font size token, drawn in a colour token |
+| `Node::Text(Text)` | A paragraph in one of the two interface fonts at a font size token, drawn in a colour token |
 | `Node::Measured { leaf, size }` | A leaf whose content measures itself at a font size token, as [measured leaves](#measured-leaves) describes |
 | `Node::Fixed(Size)` | A leaf of this size |
 | `Node::Empty` | A leaf of size zero, the node of a control that gives none |
@@ -457,7 +457,7 @@ The goldens of `kosmo-ui` are in `framework/ui/tests/golden/`, listed in
 
 The first 21 are layout trees of the layout cases, each a control tree laid
 out by `layout` under the constraint of its root with `TOKENS` and the font
-set of the two bundled fonts; the cases are in
+set of the three bundled fonts; the cases are in
 `framework/ui/src/layout/tests/cases.rs`, which the unit tests share. The
 scene of the design tokens uses twelve of the tokens: a column with the padding
 `Space::L` and the spacing `Space::M` of the title "Result" at
@@ -582,7 +582,7 @@ errors.
   [limits of the runtime](runtime.md#limits) state.
 - The layout pass takes the layout node of every control in every round to
   find the dirty ones; only the laying out is limited to dirty subtrees.
-- Text is laid out from left to right in the two bundled fonts, without
+- Text is laid out from left to right in the two interface fonts, without
   fallback, as [text](text.md) states.
 - Hit testing has no caller outside tests: there are no pointer events.
 

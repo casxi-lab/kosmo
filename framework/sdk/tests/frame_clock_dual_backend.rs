@@ -25,7 +25,7 @@ use kosmo_sdk::kosmo_platform::{
     PixelSize, Platform, PlatformCaps, PlatformEvent, PlatformTestHooks, PresentationOutcome,
     ResourceId, SurfaceId, SurfacePort, SurfaceRequest, SurfaceRole, WaitEnd,
 };
-use kosmo_sdk::kosmo_text::{MONO_BYTES, MONO_FILE, SANS_BYTES, SANS_FILE};
+use kosmo_sdk::kosmo_text::{MATH_BYTES, MATH_FILE, MONO_BYTES, MONO_FILE, SANS_BYTES, SANS_FILE};
 use kosmo_sdk::kosmo_types::{
     Damage, DamageRect, Epoch, Fx, MonoTime, PixelFormat, Point, Rect, Size,
 };
@@ -44,6 +44,7 @@ fn font_resources() -> BTreeMap<ResourceId, Vec<u8>> {
     BTreeMap::from([
         (ResourceId::new(SANS_FILE), SANS_BYTES.to_vec()),
         (ResourceId::new(MONO_FILE), MONO_BYTES.to_vec()),
+        (ResourceId::new(MATH_FILE), MATH_BYTES.to_vec()),
     ])
 }
 

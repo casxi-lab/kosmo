@@ -65,7 +65,7 @@ use kosmo_sdk::kosmo_render::{
 };
 use kosmo_sdk::kosmo_testkit::query::find;
 use kosmo_sdk::kosmo_testkit::script::{Line, Script};
-use kosmo_sdk::kosmo_text::{FontSet, MONO_BYTES, SANS_BYTES};
+use kosmo_sdk::kosmo_text::{FontSet, MATH_BYTES, MONO_BYTES, SANS_BYTES};
 use kosmo_sdk::kosmo_types::{
     BufferDesc, DamageRect, FocusGen, HidUsage, KeyAction, KeyEvent, KeyMeaning, ModSet, MonoTime,
     PixelFormat,
@@ -501,7 +501,7 @@ struct WholeRedraw {
 impl WholeRedraw {
     fn new() -> Self {
         Self {
-            fonts: FontSet::new(SANS_BYTES, MONO_BYTES).expect("font set"),
+            fonts: FontSet::new(SANS_BYTES, MONO_BYTES, MATH_BYTES).expect("font set"),
             rasterizer: VelloRasterizer::new(),
         }
     }

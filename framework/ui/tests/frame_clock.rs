@@ -347,7 +347,7 @@ mod frame_request_blink {
         PlatformEvent, PresentationOutcome, Presenter, ResourceId, ResourceProvider, SurfaceId,
         SurfacePort, SurfaceRequest, WaitEnd,
     };
-    use kosmo_text::{MONO_FILE, SANS_FILE};
+    use kosmo_text::{MATH_FILE, MONO_FILE, SANS_FILE};
     use kosmo_types::{
         BufferDesc, DamageRect, Epoch, FocusGen, Fx, MonoTime, PixelFormat, Point, Rect, Size,
     };
@@ -360,6 +360,8 @@ mod frame_request_blink {
         include_bytes!("../../text/assets/fonts/firasans/FiraSans-Regular.ttf");
     const MONO_BYTES: &[u8] =
         include_bytes!("../../text/assets/fonts/firamono/FiraMono-Regular.ttf");
+    const MATH_BYTES: &[u8] =
+        include_bytes!("../../text/assets/fonts/firamath/FiraMath-Regular.otf");
 
     const SURFACE: SurfaceId = SurfaceId::new(1);
     const BLINK_PERIOD_NS: u64 = 500_000_000;
@@ -483,6 +485,7 @@ mod frame_request_blink {
             let resources = BTreeMap::from([
                 (ResourceId::new(SANS_FILE), SANS_BYTES.to_vec()),
                 (ResourceId::new(MONO_FILE), MONO_BYTES.to_vec()),
+                (ResourceId::new(MATH_FILE), MATH_BYTES.to_vec()),
             ]);
             Self {
                 clock: MonoTime::ZERO,

@@ -21,7 +21,7 @@ use kosmo_platform::{
     PlatformEvent, PresentationOutcome, Presenter, ResourceId, ResourceProvider, SurfaceId,
     SurfacePort, SurfaceRequest, WaitEnd,
 };
-use kosmo_text::{MONO_FILE, SANS_FILE};
+use kosmo_text::{MATH_FILE, MONO_FILE, SANS_FILE};
 use kosmo_types::{
     BufferDesc, DamageRect, Epoch, FocusGen, Fx, HidUsage, KeyAction, KeyEvent, KeyMeaning, ModSet,
     MonoTime, PixelFormat,
@@ -33,7 +33,7 @@ use kosmo_ui::{
 };
 
 use support::{
-    MONO_BYTES, Piece, Ran, SANS_BYTES, SURFACE, font_set, text_input_caret_scene,
+    MATH_BYTES, MONO_BYTES, Piece, Ran, SANS_BYTES, SURFACE, font_set, text_input_caret_scene,
     text_input_selection_scene,
 };
 
@@ -192,6 +192,7 @@ impl FakePlatform {
         let resources = BTreeMap::from([
             (ResourceId::new(SANS_FILE), SANS_BYTES.to_vec()),
             (ResourceId::new(MONO_FILE), MONO_BYTES.to_vec()),
+            (ResourceId::new(MATH_FILE), MATH_BYTES.to_vec()),
         ]);
         Self {
             clock: MonoTime::ZERO,

@@ -339,7 +339,7 @@ hole or with the cursor between two items, `formula-<case>`, on a surface
 of 160 × 24 pixels, and of the result view over a current value, a current
 error and a stale value, `result-<case>`, on a surface of 440 × 24 pixels.
 A round lays each scene out and draws it with the table of design tokens
-and the two bundled fonts, and vello_cpu draws the frame over the
+and the bundled fonts, and vello_cpu draws the frame over the
 background colour. [The goldens step](../../../CONTRIBUTING.md#the-goldens-step-and-cargo-xtask-golden)
 describes the files and the commands that write and verify them.
 

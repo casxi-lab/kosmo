@@ -9,7 +9,7 @@ use kosmo_platform::{
     SurfaceRequest, SurfaceRole,
 };
 use kosmo_render::{Color, Command, FontId, Glyph, GlyphId, ListBuilder, RenderError};
-use kosmo_text::{GlyphError, MONO, SANS};
+use kosmo_text::{GlyphError, MATH, MONO, SANS};
 use kosmo_types::{DamageRect, Fx, KeyAction, KeyMeaning, NamedKey, Point, Rect, Size, convert};
 
 use super::*;
@@ -49,7 +49,7 @@ struct Fake {
 
 impl Fake {
     /// A platform with a `width` by `height` buffer of `format` whose bytes
-    /// are all `0x11`, the two fonts as resources and its clock at 7.
+    /// are all `0x11`, the three fonts as resources and its clock at 7.
     fn new(log: &Log, width: u32, height: u32, format: PixelFormat) -> Fake {
         let stride = width * format.bytes_per_pixel();
         let desc = BufferDesc::new(width, height, stride, format).unwrap();
@@ -61,6 +61,7 @@ impl Fake {
             resources: BTreeMap::from([
                 (SANS_RESOURCE, SANS_BYTES.to_vec()),
                 (MONO_RESOURCE, MONO_BYTES.to_vec()),
+                (MATH_RESOURCE, MATH_BYTES.to_vec()),
             ]),
             desc,
             bytes: vec![0x11; desc.byte_len() as usize],
@@ -211,16 +212,19 @@ impl Platform for Fake {
     }
 }
 
-/// The bytes of the two fonts, from the asset directory of `kosmo-text`.
+/// The bytes of the three fonts, from the asset directory of `kosmo-text`.
 const SANS_BYTES: &[u8] =
     include_bytes!("../../../text/assets/fonts/firasans/FiraSans-Regular.ttf");
 const MONO_BYTES: &[u8] =
     include_bytes!("../../../text/assets/fonts/firamono/FiraMono-Regular.ttf");
+const MATH_BYTES: &[u8] =
+    include_bytes!("../../../text/assets/fonts/firamath/FiraMath-Regular.otf");
 
 /// The calls of the shell that fetch the fonts, as the platform logs them.
-const FETCHES: [&str; 2] = [
+const FETCHES: [&str; 3] = [
     "resource firasans/FiraSans-Regular.ttf",
     "resource firamono/FiraMono-Regular.ttf",
+    "resource firamath/FiraMath-Regular.otf",
 ];
 
 /// An application whose root submits a job on `Execute` and whose focused
@@ -326,6 +330,7 @@ fn a_round_waits_reads_the_clock_takes_reports_and_runs_both_steps_in_order() {
         [
             FETCHES[0],
             FETCHES[1],
+            FETCHES[2],
             "wait 0",
             "now",
             "take_reports",
@@ -538,17 +543,25 @@ fn platform_events_become_round_events_and_the_shell_handles_the_others() {
 fn a_missing_resource_stops_the_first_round_before_its_wait() {
     let log = Log::default();
     let mut fake = Fake::new(&log, 4, 2, PixelFormat::Rgba8Premul);
-    let mono = fake.resources.remove(&MONO_RESOURCE).unwrap();
     let mut shell = Shell::new(TestApp::default(), TestPort::default());
-    assert_eq!(
-        shell.run_round(&mut fake, None),
-        Err(ShellError::MissingResource(MONO_RESOURCE))
-    );
-    assert_eq!(taken(&log), FETCHES);
+    for (index, font) in [SANS_RESOURCE, MONO_RESOURCE, MATH_RESOURCE]
+        .into_iter()
+        .enumerate()
+    {
+        let bytes = fake.resources.remove(&font).unwrap();
+        assert_eq!(
+            shell.run_round(&mut fake, None),
+            Err(ShellError::MissingResource(font))
+        );
+        assert_eq!(taken(&log), FETCHES[..=index]);
+        fake.resources.insert(font, bytes);
+    }
     // Nothing ran, so the next round fetches them again.
-    fake.resources.insert(MONO_RESOURCE, mono);
     shell.run_round(&mut fake, None).unwrap();
-    assert_eq!(taken(&log), [FETCHES[0], FETCHES[1], "wait none", "now"]);
+    assert_eq!(
+        taken(&log),
+        [FETCHES[0], FETCHES[1], FETCHES[2], "wait none", "now"]
+    );
 }
 
 #[test]
@@ -566,9 +579,15 @@ fn bytes_that_are_not_the_fonts_stop_the_first_round_before_its_wait() {
     fake.resources.insert(SANS_RESOURCE, vec![1, 2, 3]);
     assert_eq!(
         shell.run_round(&mut fake, None),
-        Err(ShellError::Fonts(FontSetError::NotTrueType(SANS)))
+        Err(ShellError::Fonts(FontSetError::UnsupportedOutlines(SANS)))
     );
-    assert_eq!(taken(&log), [FETCHES, FETCHES].concat());
+    fake.resources.insert(SANS_RESOURCE, SANS_BYTES.to_vec());
+    fake.resources.insert(MATH_RESOURCE, vec![1, 2, 3]);
+    assert_eq!(
+        shell.run_round(&mut fake, None),
+        Err(ShellError::Fonts(FontSetError::UnsupportedOutlines(MATH)))
+    );
+    assert_eq!(taken(&log), [FETCHES, FETCHES, FETCHES].concat());
     assert!(shell.fonts.is_none());
 }
 
@@ -1483,8 +1502,8 @@ fn glyph_runs_are_drawn_from_the_glyph_cache_of_the_fetched_fonts() {
     // A font outside the font set: the glyph cache refuses the frame
     // before the shell asks for the buffer.
     assert_eq!(
-        shell.present(&mut fake, SURFACE, &glyph_run(FontId::new(2)), &whole),
-        Err(ShellError::Glyphs(GlyphError::UnknownFont(FontId::new(2))))
+        shell.present(&mut fake, SURFACE, &glyph_run(FontId::new(3)), &whole),
+        Err(ShellError::Glyphs(GlyphError::UnknownFont(FontId::new(3))))
     );
     assert!(taken(&log).is_empty());
     assert!(fake.bytes.iter().all(|&byte| byte == 0x11));
@@ -1495,7 +1514,7 @@ fn glyph_runs_are_drawn_from_the_glyph_cache_of_the_fetched_fonts() {
     assert_eq!(taken(&log), ["buffer 1", "present 1 0,0 4x2"]);
     let fonts = shell.fonts.as_ref().unwrap();
     assert_eq!(fonts.glyphs().entries(), 1);
-    let mut set = FontSet::new(SANS_BYTES, MONO_BYTES).unwrap();
+    let mut set = FontSet::new(SANS_BYTES, MONO_BYTES, MATH_BYTES).unwrap();
     let mut rasterizer = VelloRasterizer::new();
     set.prepare(&list, &mut rasterizer).unwrap();
     let mut expected = new_frame(fake.desc).unwrap();
@@ -1727,6 +1746,7 @@ fn run_waits_with_the_deadline_that_each_round_leaves_and_shuts_down() {
             "create_surface".to_string(),
             FETCHES[0].to_string(),
             FETCHES[1].to_string(),
+            FETCHES[2].to_string(),
             "wait 0".to_string(),
             "now".to_string(),
             "take_reports".to_string(),
@@ -1772,7 +1792,7 @@ fn run_shuts_down_and_reports_a_missing_resource_before_any_wait() {
         TestPort::default(),
         main_request(),
     );
-    let fonts = ShellError::Fonts(FontSetError::NotTrueType(MONO));
+    let fonts = ShellError::Fonts(FontSetError::UnsupportedOutlines(MONO));
     assert_eq!(status.reason, ExitReason::Failed(fonts));
     assert_eq!(
         taken(&log),
@@ -1780,6 +1800,7 @@ fn run_shuts_down_and_reports_a_missing_resource_before_any_wait() {
             "create_surface",
             FETCHES[0],
             FETCHES[1],
+            FETCHES[2],
             "destroy_surface 1",
             "shutdown",
         ]
@@ -1838,7 +1859,7 @@ fn glyph_runs_are_drawn_from_the_glyph_cache_into_a_kept_frame() {
     release(&mut shell, &mut fake);
     let list = glyph_run(SANS);
     shell.present(&mut fake, SURFACE, &list, &whole).unwrap();
-    let mut set = FontSet::new(SANS_BYTES, MONO_BYTES).unwrap();
+    let mut set = FontSet::new(SANS_BYTES, MONO_BYTES, MATH_BYTES).unwrap();
     let mut rasterizer = VelloRasterizer::new();
     set.prepare(&list, &mut rasterizer).unwrap();
     let mut expected = new_frame(fake.desc).unwrap();
@@ -1945,7 +1966,7 @@ fn each_round_lays_out_the_configured_surfaces_with_the_shells_font_set() {
 
 #[test]
 fn rounds_lay_text_out_with_the_font_set_that_the_shell_fetched() {
-    // A resource table with the two fonts swapped: the shell builds its
+    // A resource table with the interface fonts swapped: the shell builds its
     // font set from them, with Fira Mono in the place of Fira Sans, and the
     // round lays the text out with that font set, not with one of its own.
     let log = Log::default();
@@ -1961,7 +1982,7 @@ fn rounds_lay_text_out_with_the_font_set_that_the_shell_fetched() {
     let laid = shell.runtime().layout(SURFACE).unwrap();
     let width = laid.boxes()[1].text.as_ref().unwrap().paragraph.width();
     let width_in = |sans: &[u8], mono: &[u8]| {
-        let mut fonts = FontSet::new(sans, mono).unwrap();
+        let mut fonts = FontSet::new(sans, mono, MATH_BYTES).unwrap();
         let style = kosmo_text::TextStyle::new(SANS, Fx::from_pixels(16).unwrap()).unwrap();
         let limit = Some(Fx::from_pixels(64).unwrap());
         fonts.layout("Ag", style, limit).unwrap().width()

@@ -33,7 +33,7 @@ use kosmo_platform::{
 };
 use kosmo_render::Command;
 use kosmo_testkit::script::{Driver, Record, Script};
-use kosmo_text::{MONO_FILE, SANS_FILE};
+use kosmo_text::{MATH_FILE, MONO_FILE, SANS_FILE};
 use kosmo_types::{DamageRect, Fx, MonoTime, PixelFormat, Point, Rect, Size};
 use kosmo_ui::{
     App, Binding, CANCEL_JOB, ColorToken, Column, Context, Control, DISMISS_OVERLAY, DrawContext,
@@ -317,9 +317,11 @@ fn make_headless(width: u32, height: u32) -> HeadlessBackend {
     );
     let sans = include_bytes!("../../text/assets/fonts/firasans/FiraSans-Regular.ttf");
     let mono = include_bytes!("../../text/assets/fonts/firamono/FiraMono-Regular.ttf");
+    let math = include_bytes!("../../text/assets/fonts/firamath/FiraMath-Regular.otf");
     let resources = BTreeMap::from([
         (ResourceId::new(SANS_FILE), sans.to_vec()),
         (ResourceId::new(MONO_FILE), mono.to_vec()),
+        (ResourceId::new(MATH_FILE), math.to_vec()),
     ]);
     HeadlessBackend::new(caps, resources)
 }

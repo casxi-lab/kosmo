@@ -951,10 +951,11 @@ wait to be drawn again. It holds no platform:
 `Shell::run_round(platform, deadline)`, the single-round entry, borrows one
 for each round, so a driver keeps its backend between rounds.
 `Shell::new(app, port)` builds it. Before its first round the shell fetches
-the two fonts through `ResourceProvider`, Fira Sans and then Fira Mono, as
-the resources named by their files `SANS_FILE` and `MONO_FILE` in the asset
-manifest of `kosmo-text`, and builds its font set from their bytes with
-`FontSet::new`. When a font does not exist, `run_round` returns
+the three fonts through `ResourceProvider`, Fira Sans, Fira Mono and then
+Fira Math, as the resources named by their files `SANS_FILE`, `MONO_FILE` and
+`MATH_FILE` in the asset manifest of `kosmo-text`, and builds its font set
+from their bytes with `FontSet::new`. When a font does not exist,
+`run_round` returns
 `ShellError::MissingResource`, and when `FontSet::new` refuses the bytes,
 `ShellError::Fonts`; it then runs no round, and the next call fetches the
 fonts again. Then each round:
@@ -1055,7 +1056,7 @@ as its read-back. The frames of rounds take their glyph runs from the
 shell's font set. A driver may also present frames of its own, for
 example a display list that `paint` built from a layout result: a glyph
 run of such a frame matches the glyph cache only when its text was laid
-out with the shell's font set, or with one that holds the same two fonts
+out with the shell's font set, or with one that holds the same three fonts
 in the same places.
 
 A round does not know what a driver presented through `Shell::present`. So
@@ -1257,7 +1258,7 @@ time; review checks these, as the
   glyph runs of their frames come from the font set whose glyph cache
   presents them. A frame that a driver hands straight to `Shell::present`
   matches that cache only when its text was laid out with the same font
-  set, or with one that holds the same two fonts in the same places, which
+  set, or with one that holds the same three fonts in the same places, which
   nothing checks, and a frame with glyph runs presented before the first
   round fails with a missing glyph.
 - The layout pass takes the layout node of every control in every round to
@@ -1497,7 +1498,7 @@ wall clock.
     `paint::tests::a_box_of_a_control_that_does_not_exist_is_refused`,
     `paint::tests::a_control_ends_only_the_groups_it_starts`,
     `paint::tests::the_groups_count_toward_the_limit_of_the_list`.
-17. A round of the shell fetches the two fonts before its first wait
+17. A round of the shell fetches the three fonts before its first wait
     and never again, waits with its deadline, reads the clock, takes the
     job reports and hands the effects to the execution port, in this order;
     the wait after a round with receipts has the round's time as its

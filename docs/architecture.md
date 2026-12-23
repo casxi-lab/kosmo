@@ -3084,10 +3084,10 @@ pub trait Rasterizer {
   lacks becomes the font's `.notdef` glyph. The characters of formulas are not
   laid out as paragraphs and have a fallback of their own, in a [fixed
   order](#math-font).
-- The tests of `kosmo-text` pin the glyphs of strings of both fonts, with
-  mathematical symbols, combining characters, the four steps and three
-  sizes, as the text of their display lists, and the lines of cases of line
-  breaking as text. Each string also has a pixel golden, drawn through the
+- The tests of `kosmo-text` pin the glyphs of strings of both interface
+  fonts, with mathematical symbols, combining characters, the four steps and
+  three sizes, as the text of their display lists, and the lines of cases of
+  line breaking as text. Each string also has a pixel golden, drawn through the
   glyph cache. Every run of the tests compares its drawings with the
   goldens, and one test lays the strings out again in a process of its own,
   so separate processes are compared, which covers the hash containers
@@ -3123,25 +3123,25 @@ pub trait Rasterizer {
   in Fira Mono and where it sets a formula in the math font. Fira Mono has no
   `∆` (U+2206) and no `⋅` (U+22C5), and monospaced interface strings do not use
   them. The math font covers alone the 162 characters that formulas can
-  contain, a fixed list that a test of `kosmo-text` will check against it.
+  contain, a fixed list that a test of `kosmo-text` checks against it.
 
 Fonts are loaded through the platform interface:
 
 - `ResourceProvider::resource` returns the bytes of a resource. `ResourceId` is
   a kosmo value type that names a font by its file name in the asset manifest,
-  which `kosmo-text` exports for every font that the font set takes, such as
-  `SANS_FILE` and `MONO_FILE`.
+  which `kosmo-text` exports for every font, such as `SANS_FILE` and
+  `MATH_FILE`.
 - Before the first round, `run` and the single-round entry obtain the fonts of
-  the manifest in a fixed order, Fira Sans, Fira Mono and, once the font set
-  takes it, Fira Math, and hand them to the font set constructor of `kosmo-text`,
+  the manifest in a fixed order, Fira Sans, Fira Mono and Fira Math, and hand
+  them to the font set constructor of `kosmo-text`,
   `FontSet::new`, which registers only them with fontique, with system fonts
   off. `kosmo-text` accepts only bytes, does not depend on `kosmo-platform`
   other than indirectly (with the feature `call-probes` only, through
   `kosmo-testkit`), holds no platform handle and stays a core library. Bytes
-  that `FontSet::new` refuses, those that are not one font with the outlines
-  that it takes, two fonts of one family, or a math font without the [tables
-  that typesetting reads](#math-font), stop the shell with a distinct error
-  before the first round; the shell does not check which fonts they are.
+  that `FontSet::new` refuses, those that are not one whole font with the
+  outlines that it takes, two fonts of one family, or a math font without the
+  [tables that typesetting reads](#math-font), stop the shell with a distinct
+  error before the first round; the shell does not check which fonts they are.
 - The shell keeps the font set. Before it rasterizes a frame, it prepares the
   coverage masks of the frame's glyph runs in the glyph cache of the set and
   hands the cache to the rasterizer as the frame's glyph coverage.
@@ -3150,9 +3150,9 @@ Fonts are loaded through the platform interface:
   assembly, takes the bytes from the asset directory, with `include_bytes!`
   inside its workspace or by reading the files in a boundary crate; the expected
   digests are those of the asset manifest. The tests that run the shell on the
-  headless backend embed the two files with `include_bytes!`, and a builder
+  headless backend embed the three files with `include_bytes!`, and a builder
   outside `framework/` takes the bytes that `kosmo-text` embeds and exports as
-  `SANS_BYTES` and `MONO_BYTES`.
+  `SANS_BYTES`, `MONO_BYTES` and `MATH_BYTES`.
 - A resource missing from the table, or injected as missing through
   `inject_fault`, gives `NotFound` and changes nothing. If `run` meets one at
   start-up, it calls `shutdown` and returns a distinct exit status. The
@@ -3200,8 +3200,10 @@ impl MathFont<'_> {
   CFF outlines (`CFF `). CFF2, fonts with bitmaps only and font collections are
   refused with `UnsupportedOutlines`, "the bytes of font {} are not one font
   with TrueType or CFF outlines", and so are bytes that are not exactly one
-  font. A math font without a readable MATH table or without `sxHeight` is
-  refused with `NoMathTable`.
+  font and a font without advance widths or whole character maps. A math font
+  without a readable MATH table or without `sxHeight` is refused with
+  `NoMathTable`, and so is one whose table states more entries than the limit
+  that [text](features/framework/text.md#the-math-font) gives.
 - Without hinting, the locked font library gives the points of both kinds of
   outline as multiples of $1/64$ pixel at every size, so they enter `Fx`
   unchanged. For CFF it scales to 26.6 integers first and widens them to 16.16

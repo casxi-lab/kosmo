@@ -8,7 +8,7 @@ use kosmo_sdk::kosmo_platform::{
     Clock, PixelSize, PlatformCaps, PlatformTestHooks, ResourceId, SurfaceId, SurfacePort,
     SurfaceRequest, SurfaceRole,
 };
-use kosmo_sdk::kosmo_text::{MONO_BYTES, MONO_FILE, SANS_BYTES, SANS_FILE};
+use kosmo_sdk::kosmo_text::{MATH_BYTES, MATH_FILE, MONO_BYTES, MONO_FILE, SANS_BYTES, SANS_FILE};
 use kosmo_sdk::kosmo_types::{
     BufferDesc, Damage, DamageRect, Fx, MonoTime, PixelFormat, Point, Rect, Size,
 };
@@ -125,6 +125,7 @@ fn resources() -> BTreeMap<ResourceId, Vec<u8>> {
     BTreeMap::from([
         (ResourceId::new(SANS_FILE), SANS_BYTES.to_vec()),
         (ResourceId::new(MONO_FILE), MONO_BYTES.to_vec()),
+        (ResourceId::new(MATH_FILE), MATH_BYTES.to_vec()),
     ])
 }
 
