@@ -1,9 +1,10 @@
 # Text
 
-The library `kosmo-text` in the `framework/` workspace holds the two fonts
-that kosmo bundles, Fira Sans and Fira Mono, with their license files and
-their asset manifest; the font set `FontSet`, which registers the bytes of
-both fonts for the text stack parley, without system fonts; the layout of
+The library `kosmo-text` in the `framework/` workspace holds the fonts that
+kosmo bundles, the interface fonts Fira Sans and Fira Mono and the math font
+Fira Math, with their license files and their asset manifest; the font set
+`FontSet`, which registers the bytes of the two interface fonts for the text
+stack parley, without system fonts; the layout of
 paragraphs into lines and glyph runs of display lists; and the glyph cache
 `GlyphCache`, which holds the coverage masks that the rasterizer of
 `kosmo-render` draws glyphs from. The same text in the same style gives the
@@ -72,30 +73,33 @@ directory; a backend gets them from whoever builds it, as the
 ## The fonts and the asset manifest
 
 The asset directory `framework/text/assets/fonts/` holds each font in a
-directory of its own, as the google/fonts repository does, beside its
-original license file:
+directory of its own beside its original license file:
 
 | File | Font | Role |
 | --- | --- | --- |
 | `firasans/FiraSans-Regular.ttf` | Fira Sans 4.203 | The proportional interface font, for labels, results and the status area |
 | `firamono/FiraMono-Regular.ttf` | Fira Mono 3.206 | The monospaced font, for the optional style of the one-line input and for aligned columns of numbers |
+| `firamath/FiraMath-Regular.otf` | Fira Math 0.3.4 | The math font, for formulas; nothing draws with it yet |
 
-Both are the static Regular styles from google/fonts at commit `29b4ec6`,
-copied byte for byte, without subsetting, and distributed under the SIL Open
-Font License 1.1 with their license files `OFL.txt`; the crate's license is
-`MIT AND OFL-1.1`. The asset manifest `MANIFEST.toml` records for each font
-its file, its size, its SHA-256 digest, its source and upstream commit, its
-version, its role, its license and the path and digest of its license file.
-The goldens step of `cargo xtask check` compares the directory with the
-manifest and rejects a changed file, a file that the manifest does not list,
-a third font and a font file outside the directory, as [the font
-assets](../../../CONTRIBUTING.md#the-font-assets) describes. There is no
-CJK font and no math font; adding, removing or replacing a font is a design
-change.
+The interface fonts are the static Regular styles from google/fonts at commit
+`29b4ec6`, and the math font is the file of the release `v0.3.4` of
+firamath/firamath. All are copied byte for byte, without subsetting, and
+distributed under the SIL Open Font License 1.1 with their license files,
+each stored as `OFL.txt`; the crate's license is `MIT AND OFL-1.1`. No
+license file reserves a font name. The asset manifest `MANIFEST.toml` records
+for each font its file, its size, its SHA-256 digest, its source and upstream
+commit, its version, its role, its license, the path, digest and source of
+its license file and the font names that this file reserves. The goldens step
+of `cargo xtask check` compares the directory with the manifest and rejects a
+changed or missing file, a file that the manifest does not list and a font
+file outside the directory, as [the font
+assets](../../../CONTRIBUTING.md#the-font-assets) describes. There is no CJK
+font; adding, removing or replacing a font is a design change.
 
-`SANS_FILE` and `MONO_FILE` are the files of the two fonts in the manifest,
-`"firasans/FiraSans-Regular.ttf"` and `"firamono/FiraMono-Regular.ttf"`,
-which name them as resources of the platform interface. `SANS_BYTES` and
+`SANS_FILE` and `MONO_FILE` are the files of the interface fonts in the
+manifest, `"firasans/FiraSans-Regular.ttf"` and
+`"firamono/FiraMono-Regular.ttf"`, which name them as resources of the
+platform interface. `SANS_BYTES` and
 `MONO_BYTES` are the bytes of the two files, which the crate embeds with
 `include_bytes!` when it is compiled, for a program or test driver outside
 `framework/` that builds the resource table of a backend: such a crate
@@ -342,8 +346,9 @@ which covers the hash containers inside the text stack.
 - parley's feature `complex-scripts`, which adds dictionary-based line
   breaking for scripts written without spaces between words, such as Thai
   or Chinese, is off; neither font has those scripts.
-- The fonts are the two bundled ones only, at sizes from 1 to 256 pixels
-  per em; there is no math font and no OpenType MATH layout.
+- Text is set in the two bundled interface fonts only, at sizes from 1 to
+  256 pixels per em. The math font is bundled but not yet registered, and
+  there is no OpenType MATH layout.
 - Glyphs are not hinted; vertically a glyph has one position, and
   horizontally four steps.
 - parley's hit testing and caret geometry are not offered yet; they come
@@ -477,16 +482,20 @@ runtime](runtime.md#requirements) lists them.
    `the_format_groups_strings_by_font_and_reads_escapes`,
    `the_format_rejects_what_it_does_not_define`.
 10. The goldens step passes the fonts of this repository, which are those
-    of google/fonts, and reports a font or a license file changed by one
-    byte, a file that the manifest does not list, a third font and a font
+    of their upstream sources, takes the fonts and their number from the
+    manifest alone, and reports a font changed by one byte, a changed or
+    missing license file, a font that the manifest does not list, a reserved
+    name that only one of the manifest and the license file has and a font
     outside the asset directory, among other problems. Tests in `xtask`:
     `assets::tests::`
     `the_font_assets_of_this_repository_pass`,
-    `the_manifest_of_this_repository_lists_the_unmodified_fonts_of_google_fonts`,
-    `the_bundled_fira_sans_changed_by_one_byte_is_reported_with_both_digests`,
+    `the_manifest_of_this_repository_lists_the_unmodified_fonts_of_their_sources`,
+    `a_third_font_that_the_manifest_lists_passes`,
+    `each_bundled_font_changed_by_one_byte_is_reported_with_both_digests`,
     `a_changed_license_file_is_reported`,
+    `a_listed_file_that_is_missing_is_reported`,
     `a_file_that_the_manifest_does_not_list_is_reported`,
-    `a_third_font_is_reported_even_when_the_manifest_lists_it`,
+    `reserved_names_are_those_of_the_copyright_notice`,
     `a_font_outside_the_asset_directory_is_reported`, and the other tests
     of `xtask/src/assets/tests.rs`.
 11. The deps step reports parley's default features, which turn on its
