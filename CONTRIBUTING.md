@@ -81,8 +81,12 @@ order and stops at the first one that fails:
    `kosmo-backend-display/call-probes`, and `kosmo-sdk/call-probes`; and
    `desktop` with `kosmo-calc/call-probes`, `kosmo-calc/test-hooks`,
    `kosmo-shell/call-probes`, `kosmo/call-probes`, and `kosmo/test-hooks`.
-   This probe pass lints the probe code and runs every test of each
-   workspace with the probes compiled in, among them the tests of call
+   This probe pass lints the probe code of every target. In `display` and
+   `framework` it runs only the integration tests that `PROBE_TEST_TARGETS`
+   lists, those that depend on the feature `call-probes`, since the
+   workspace's command has run all the others; the `layout` step checks that
+   the list leaves out no test that depends on the feature. In `desktop` it
+   runs every test of the workspace again. Among them are the tests of call
    relations of the headless backend (`tests/call_relations.rs`), of the
    calculator (`tests/call_relations.rs`, `tests/display_call_relations.rs`,
    and `tests/reconnect_call_relations.rs`), and of the desktop shell and
@@ -131,7 +135,8 @@ boundary crates (`kosmo-client` and `kosmo-server-headless`), which set
 of stalling CI, and the `layout` step verifies that every tracked integration
 test under `tests/**/*.rs` gated by an inner `#![cfg(feature = ...)]` attribute
 is covered by `FEATURE_PASSES` (and listed in `FEATURE_TEST_TARGETS` when that
-pass narrows its test targets) or by `PROBE_PASSES`, and rejects any `[[test]]`
+pass narrows its test targets) or by `PROBE_PASSES` (and listed in
+`PROBE_TEST_TARGETS` when that pass narrows its tests), and rejects any `[[test]]`
 `required-features` outside the layout allowlist (currently permitting only
 `kosmo-text/trusted_assets` with `required-features = ["trusted-asset-gen"]`).
 The root
@@ -156,9 +161,11 @@ its status, duration and the values it observed (for the `fmt`, `clippy` and
 `<workspace>_call-probes_ms`; for the `fetch` step and the `cargo metadata`
 commands of the `deps` step, the duration of each command as
 `<workspace>_<target>_ms`; for the `deps` step also the observations that its
-section lists; for the `goldens` step, the number of goldens that the
-manifests list, as `goldens`, and the number of fonts that the asset manifest
-lists, as `fonts`), the first line of `rustc --version`, the runner
+section lists; for the `layout` step, the number of integration tests of each
+product workspace, as `integration_tests`; for the `goldens` step, the number
+of goldens that the manifests list, as `goldens`, the bytes of their files, all
+together as `golden_bytes` and the largest as `largest_golden_bytes`, and the
+number of fonts that the asset manifest lists, as `fonts`), the first line of `rustc --version`, the runner
 image (`ImageOS`, `ImageVersion`) and the GitHub Actions run (`GITHUB_RUN_ID`,
 `GITHUB_RUN_ATTEMPT`, `GITHUB_EVENT_NAME`, `GITHUB_REF`, `GITHUB_SHA`); a
 value the environment does not provide is `null`.
@@ -171,53 +178,65 @@ commit before the push, installs the toolchain of `rust-toolchain.toml` with
 rustup, and uploads the receipt as the artifact
 `check-receipt-<commit>-<attempt>`.
 
-`cargo xtask check` has a time budget in CI: its target is 10 minutes and its
-upper limit is 20 minutes. The budget is distinct from the workflow and command
-timeouts: `.github/workflows/check.yml` sets a 45-minute job timeout, and
-`xtask` enforces a 300-second per-command timeout (`COMMAND_TIMEOUT` in
-`xtask/src/check.rs`). A run in which the check takes longer than 16 minutes,
-80% of the upper limit, is reported to the maintainers; the receipt shows
-which step and workspace took the time.
+#### The time budget
 
-The current hosted baseline on `ubuntu-24.04-arm` is run `48237418966` at
-commit `0849fab9`: 596 s for the full job (about 551 s across the check steps,
-including 453.5 s in `test`, plus about 45 s of runner setup). Planned time
-shares for the next development cycle allow the total job to grow above the
-10-minute target to about 882 s (14.7 min), keeping roughly 78 s of margin
-below the 16-minute reporting threshold, with no single external command
-planned above 200 s (leaving at least 100 s below the 300 s command timeout):
+`cargo xtask check` has a time budget in CI, which only this section states. It
+is read from the receipts of hosted runs, and when the check is split into
+parallel jobs, the job that takes longest counts:
 
-| Workspace / pass | Baseline (s) | Planned share (s) | Delta (s) |
-| --- | ---: | ---: | ---: |
-| `display/` tests | 40.1 | 95 | +55 |
-| `display/` call-probes pass | 21.6 | 60 | +38 |
-| `framework/` tests | 129.7 | 190 | +60 |
-| `framework/` call-probes pass | 87.8 | 130 | +42 |
-| `desktop/` tests | 32.7 | 60 | +27 |
-| `desktop/` call-probes pass | 42.2 | 70 | +28 |
-| `xtask/` tests | 86.7 | 92 | +5 |
-| `test-hooks` passes | 12.9 | 20 | +7 |
-| `clippy` (all passes) | 67.2 | 85 | +18 |
-| `layout` | 22.8 | 28 | +5 |
-| Full job (incl. other steps and setup) | 596 | ~882 (14.7 min) | ~+286 |
+| Line | Meaning |
+| --- | --- |
+| 900 s | A run on `main` above it is reported to the maintainers, and the remedies below are applied in their order until the check is below it again |
+| 1,200 s | The hard limit: no version is released while the check takes longer |
+| 240 s for one command | A command above it is reported and narrowed or split |
 
-New frozen exhaustive vector files stay at most 2 MB each. Existing fuzz test
-case counts (10,000 and 1,000) and bounded-exhaustive depth (`STEPS = 6`)
-remain unchanged. When the check approaches the 16-minute reporting threshold
-or the 20-minute upper limit, reductions are applied in this order:
+The budget is distinct from the timeouts, which stop a run that hangs:
+`.github/workflows/check.yml` sets a 45-minute job timeout, and `xtask` enforces
+a 300-second timeout for each command (`COMMAND_TIMEOUT` in
+`xtask/src/check.rs`).
 
-1. Lower fuzz test case counts for new work whose test scope has not yet been
-   frozen.
-2. Lower random-sequence and property-test case counts for new work whose test
-   scope has not yet been frozen.
-3. Add CI build caching under the project's caching rules.
-4. Split jobs or commands only with the maintainers' approval, updating the
-   branch rules of `main` in the same pull request.
+The remedies, in order:
 
-Already-frozen test ranges change only through an explicit scope change, and
-pure-core bounded-exhaustive verification ranges are excluded from trimming so
-time-budget adjustments never relax verification coverage. Steps are added to
-the check without renaming the job or changing the branch rules of `main`.
+1. Remove repeated work: loading the whole repository again, running tests in a
+   probe pass that do not depend on probes, and separate test binaries that can
+   be one.
+2. Split the check into parallel jobs. A job that needs all of them and always
+   runs keeps the name `cargo xtask check` and fails unless every one of them
+   succeeded, so the branch rules of `main` stay as they are.
+3. Cache external dependencies, and nothing else, with a time limit on
+   restoring the cache.
+4. Lower the case counts of fuzz, random-sequence and property tests whose
+   scope is not frozen yet.
+
+Frozen test ranges change only through an explicit scope change, and the bounded
+exhaustive tests of pure cores are never reduced, so that the budget does not
+relax what they cover.
+
+Hosted runners differ in speed, so seconds are only recorded. New work states
+its share of the budget before it starts, in what can be counted:
+
+- Integration tests: each file `tests/<name>.rs` or `tests/<name>/main.rs` of a
+  crate, since Cargo builds and links a test binary for each. The `layout` step
+  prints their number for each product workspace and fails above 147 in
+  `framework` and above 49 in `desktop` (`MOST_INTEGRATION_TESTS` in
+  `xtask/src/layout.rs`); those of `display` are only counted.
+- Goldens: the bytes of their files. The `goldens` step fails when one has more
+  than 1,000,000 bytes or all of them together more than 8,590,271
+  (`MOST_BYTES_OF_ONE` and `MOST_BYTES_OF_ALL` in `xtask/src/golden.rs`).
+- Feature combinations: the entries of `ORDINARY_PASSES`, `FEATURE_PASSES` and
+  `PROBE_PASSES`. New work adds none; a crate with new probes or counters joins
+  the probe pass of its workspace through its feature `call-probes`.
+- Fuzz, random-sequence, property and bounded exhaustive tests: their number of
+  cases, or the enumeration that gives it with an upper bound. A new frozen file
+  of exhaustive vectors has at most 2 MB. The existing case counts (10,000 and
+  1,000) and the bounded exhaustive depth (`STEPS = 6`) stay as they are.
+
+Only runs on runners of the same speed are compared. One commit took 549.7 s on
+a fast runner and 794.4 s and 825.1 s on slow ones (run `51292271501`); a run
+whose `display_ms` in the `test` step is at least 60 s counts as slow. On slow
+runners the check took 904.8 s and 932.8 s (runs `51098497943` and
+`51102504480`) before its last reduction, which removed repeated work, and
+551.6 s and 596.4 s after it (both attempts of run `51292424405`).
 
 ### The layout step
 
@@ -466,6 +485,23 @@ attribute of a library root, do not. It checks:
   once more without `kosmo-testkit` and without test targets, as step 4 of the
   check describes, so that the platform interface, the backends and the
   framework core build there without the hooks, as ordinary builds do;
+- the tests that need call probes, in the workspaces for which
+  `PROBE_TEST_TARGETS` in `xtask/src/check.rs` lists the only tests that the
+  probe pass runs: every integration test whose file names the feature, as
+  `feature = "call-probes"` in an attribute or in `cfg!`, also under
+  `not(...)`, is listed, and every listed name has such a file; no other file
+  under `tests/` names it; no unit test or doc test under `src/` names it,
+  nor does a file that test code brings in; and no `cfg` attribute under
+  `src/` that names it leaves out unit tests or doc tests when the feature
+  is off. So the module that holds the probes of `kosmo-compositor`, with
+  its unit tests, is under `any(test, feature = "call-probes")`. Comments
+  and other strings do not match. Review covers a test that depends on the
+  feature through a macro or an item outside test code, which the step does
+  not follow;
+- the integration tests: a `[[test]]` of a manifest is the file
+  `tests/<name>.rs` or `tests/<name>/main.rs` of its name, and `framework/`
+  and `desktop/` have at most the number of them that [the time
+  budget](#the-time-budget) allows;
 - the shape of the workspace roots: a product workspace root sets
   `resolver = "3"`, sets the six Clippy lints above and `disallowed_methods`
   and `disallowed_types` to `deny` or `forbid` in `[workspace.lints.clippy]`
@@ -678,7 +714,9 @@ by line number:
   or module, since the tests of the goldens run on every target and only
   its top-level tests compare goldens;
 - a directory `tests/golden` of a crate that `cargo xtask golden` does not
-  write.
+  write;
+- a golden, or all goldens together, with more bytes than [the time
+  budget](#the-time-budget) allows.
 
 It finds the calls of `matches_golden` in the tokens of the crate's Rust
 files, so calls in comments and string literals do not count, nor do calls
@@ -1372,8 +1410,8 @@ fuzz tests in `display/proto/tests/fuzz_zero_alloc.rs`, the protocol
 conformance suite in `kosmo-proto-conformance`, and the server inbound fuzz
 constants `FUZZ_INBOUND_RANDOM` and `FUZZ_INBOUND_MUTATED` in
 `display/server/tests/d3_inbound_fuzz.rs`) take their number of cases
-from named constants, so that a count can be lowered in one place when the
-check comes close to its time budget.
+from named constants, so that a count can be read and changed in one place;
+[the time budget](#the-time-budget) states when one may be lowered.
 
 A host run does not replace tests on the device: system-call isolation,
 device drivers, memory limits and power loss are tested on krepi. Integration
@@ -1661,8 +1699,10 @@ build turns them on. kosmo uses no coverage tools, neither
 - The probe pass: `cargo xtask check` covers each workspace with crates
   with probes or with tests of call relations once more with every probe
   on — `display/`, `framework/`, and `desktop/` — as step 4 of [building
-  and checking](#building-and-checking) describes. `clippy` lints and `test`
-  runs the whole workspace with `--features` naming the `call-probes` of
+  and checking](#building-and-checking) describes. `clippy` lints the whole
+  workspace, and `test` runs the tests that `PROBE_TEST_TARGETS` lists for
+  `display/` and `framework/` and every test of `desktop/`, with
+  `--features` naming the `call-probes` of
   every member that has the feature and the `test-hooks` that its tests of
   call relations need, those of `kosmo-backend-headless` in `framework/`
   and those of `kosmo-calc` and `kosmo` in `desktop/`, as `PROBE_PASSES` in
@@ -1677,8 +1717,11 @@ build turns them on. kosmo uses no coverage tools, neither
   `kosmo-controls`, `kosmo-backend-display`, and the crates that depend on
   them, and in `desktop/` these framework crates together with both backends with their
   test hooks, the facade, `kosmo-shell`, `kosmo-calc`, and `kosmo` — and
-  runs every test of the workspace again, so its time adds to the check;
+  runs the tests again that it covers, so its time adds to the check;
   the receipt records it as `<workspace>_call-probes_ms` in both steps.
+- A new test that depends on call probes in `display/` or `framework/` is an
+  integration test that names the feature in its own file, and its name is
+  added to `PROBE_TEST_TARGETS`; the `layout` step fails until it is.
 
 When call probes were first introduced on `framework/`, the hosted check took
 these times, in milliseconds, as the receipts of those early runs recorded
@@ -1692,11 +1735,10 @@ of the `test` step) and the passes with call probes.
 | `d3d2daf`, in the pull request that adds the probe pass over `framework/` | 45943120576 | 119,459 | 36,884 | `framework/` with every probe on: 25,897 in `test` and 858 in `clippy` |
 
 At `d3d2daf`, the probe pass over `framework/` added 26,755 ms across the ten
-steps (compared with 5,235 ms for the single-crate pass at `7b7e11e`). Since
-then, the display stack, desktop shell and call-probe passes over `display/`
-and `desktop/` have grown the hosted check to 596 s at `0849fab9` (run
-`48237418966`); see [Building and checking](#building-and-checking) for the
-current per-workspace and per-pass baseline, planned shares and trim order.
+steps (compared with 5,235 ms for the single-crate pass at `7b7e11e`). The
+passes over `display/` and `framework/` have since been narrowed to the tests
+that depend on call probes; [the time budget](#the-time-budget) states what the
+check may take now.
 
 ## License
 
