@@ -1,6 +1,7 @@
-//! States: a state line shows the name of its state. No operation of kalyx
-//! 0.1.0 ends in a state, so the line is the one that kalyx 0.1.0's own
-//! tests assert for `IterationLimit` under the versions 1, 2 and 3.
+//! States: a state line shows the name of its state. No operation that kosmo
+//! submits ends in a state in kalyx 0.2.0, so the line is the one that
+//! kalyx 0.2.0's own tests assert for `IterationLimit` under the versions 1,
+//! 2 and 3.
 
 mod support;
 

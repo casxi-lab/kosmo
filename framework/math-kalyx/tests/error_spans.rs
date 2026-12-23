@@ -1,5 +1,5 @@
 //! Error spans map back to the line. Each line is built through editing
-//! operations and converted; kalyx 0.1.0 evaluates the text as
+//! operations and converted; kalyx 0.2.0 evaluates the text as
 //! `kalyx eval TEXT` does, its error line is the one listed, and the span
 //! of that line maps to the listed items, position or whole line. Lines
 //! that are not complete are never converted: for the syntax errors, the
@@ -22,7 +22,7 @@ enum Expected {
 }
 
 /// An error case: the line, the text that conversion writes, or `None` for
-/// a line that is not complete, the error line of kalyx 0.1.0 and where
+/// a line that is not complete, the error line of kalyx 0.2.0 and where
 /// the error lies.
 struct Case<'a> {
     line: &'a str,
@@ -122,17 +122,26 @@ fn an_exponent_that_is_not_an_integer_maps_to_the_exponent() -> Checked {
 fn reserved_names_and_calls_map_to_their_writing() -> Checked {
     check_typed(&[
         Case {
-            line: "1+pi",
-            text: Some("1+pi"),
-            error_line: "error\t0\t0\t0\tUnsupported\t2..4\t-\t-\t-\t-\tthe name is reserved for a constant of a later release",
-            expected: Expected::Items(2..4),
+            line: "1+undefined",
+            text: Some("1+undefined"),
+            error_line: "error\t0\t0\t0\tOutsideDomain\t2..11\t-\t-\t-\t-\t`undefined` has no value",
+            expected: Expected::Items(2..11),
         },
-        // The name, the space and the left bracket.
+        // A call that has no value: the name, the space, the brackets and
+        // the argument between them.
+        Case {
+            line: "2*log (0)+1",
+            text: Some("2*log (0)+1"),
+            error_line: "error\t0\t0\t0\tOutsideDomain\t2..9\t-\t-\t-\t-\tthe argument is outside the domain of the function",
+            expected: Expected::Items(2..9),
+        },
+        // A call of a name that kalyx does not know: the name, without the
+        // space and the bracket.
         Case {
             line: "f (x)",
             text: Some("f (x)"),
-            error_line: "error\t0\t0\t0\tUnsupported\t0..3\t-\t-\t-\t-\tfunction calls are not supported in this release",
-            expected: Expected::Items(0..3),
+            error_line: "error\t0\t0\t0\tSyntax\t0..1\t-\t-\t-\t-\tunknown function",
+            expected: Expected::Items(0..1),
         },
     ])
 }
@@ -199,7 +208,7 @@ fn an_error_without_a_span_maps_to_the_whole_line() -> Checked {
     check_typed(&[Case {
         line: "x",
         text: Some("x"),
-        error_line: "error\t0\t0\t0\tUnknownSymbol\t-\t-\t-\t-\t-\teval needs a number, and the input holds a symbol, which has no value",
+        error_line: "error\t0\t0\t0\tUnknownSymbol\t-\t-\t-\t-\t-\teval requires a closed term, and the input holds a free symbol, which has no value",
         expected: Expected::Line,
     }])
 }

@@ -1,4 +1,4 @@
-//! Reading the output lines of kalyx 0.1.0 into the display model.
+//! Reading the output lines of kalyx 0.2.0 into the display model.
 
 use std::ops::Range;
 
@@ -15,32 +15,35 @@ const VALUE_FIELDS: usize = 5;
 const STATE_FIELDS: usize = 5;
 const ERROR_FIELDS: usize = 11;
 
-/// Reads an output line of kalyx 0.1.0 into the display item of a result.
+/// Reads an output line of kalyx 0.2.0 into the display item of a result.
 ///
 /// `line` holds the bytes that `kalyx::command::serialize` wrote for a
 /// request, its final line feed included. `versions` are the versions of
 /// that request, and `snapshot` is the snapshot whose linear text it
 /// carried. The item always carries `versions`, whatever the line holds.
 ///
-/// The line is read as the output lines of kalyx 0.1.0 are written: UTF-8,
+/// The line is read as the output lines of kalyx 0.2.0 are written: UTF-8,
 /// fields separated by tabs and one final line feed, with no other ASCII
 /// control character; decimal numbers without a sign or leading zeros; and
-/// the versions of the request echoed in the second to fourth fields.
+/// the versions of the request echoed in the second to fourth fields. Three
+/// of its five kinds of lines are read. The operations that kosmo submits,
+/// `eval`, `expand` and `diff`, write no line of the other two, `answer` and
+/// `error-at`.
 ///
 /// - A value line gives its display text, which is printable ASCII, and a
 ///   state line the name of its state, which may be a state that kalyx
-///   0.1.0 does not have.
+///   0.2.0 does not have.
 /// - An error line gives its kind. A `ResourceLimit` also gives its limit,
-///   scope, allowed value and amount; the other kinds of kalyx 0.1.0 write
-///   `-` in these fields. A kind that kalyx 0.1.0 does not have, as a later
-///   version writes its new kinds, is kept by its name, and these fields
-///   are not read. The span is mapped into `snapshot` by [`map_span`], so
-///   the error lies on the items of the line that kalyx read, never on a
-///   later state of the line being edited. The message is not read: its
-///   wording is not part of kalyx's interface.
+///   scope, allowed value and amount; the other kinds that [`ErrorKind`]
+///   names have `-` in these fields. A kind that it does not name, such as
+///   `OutsideDomain` or a new kind of a later version, is kept by its name,
+///   and these fields are not read. The span is mapped into `snapshot` by
+///   [`map_span`], so the error lies on the items of the line that kalyx
+///   read, never on a later state of the line being edited. The message is
+///   not read: its wording is not part of kalyx's interface.
 /// - Any other line gives [`Content::Unreadable`] with the reason, among
-///   them a line that echoes other versions and an error whose span does
-///   not lie in the linear text of `snapshot`.
+///   them a line of another kind, a line that echoes other versions and an
+///   error whose span does not lie in the linear text of `snapshot`.
 ///
 /// It never panics.
 ///

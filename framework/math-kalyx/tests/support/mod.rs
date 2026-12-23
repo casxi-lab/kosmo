@@ -1,6 +1,6 @@
 //! Helpers shared by the integration tests: building lines, reading text
-//! with kalyx 0.1.0 as its command-line program does, the answer vectors
-//! of kalyx 0.1.0, and in [`jobs`] running jobs with the kalyx runner.
+//! with kalyx 0.2.0 as its command-line program does, the answer vectors
+//! of kalyx 0.2.0, and in [`jobs`] running jobs with the kalyx runner.
 
 #![allow(dead_code, reason = "each test file uses some of the helpers")]
 
@@ -56,7 +56,7 @@ pub fn text(items: &[Item]) -> String {
         .collect()
 }
 
-/// Whether kalyx 0.1.0 reads `one` and `other` under `limits` as terms that
+/// Whether kalyx 0.2.0 reads `one` and `other` under `limits` as terms that
 /// are equal by structure.
 pub fn equal_terms(one: &str, other: &str, limits: Limits) -> Checked<bool> {
     let mut context = context(limits);
@@ -65,8 +65,8 @@ pub fn equal_terms(one: &str, other: &str, limits: Limits) -> Checked<bool> {
     Ok(one.equals(&other, &mut context)?)
 }
 
-/// The output line of `eval` of `input` under the default limits, without
-/// its line feed: the line that `kalyx eval INPUT` writes.
+/// The output line of `eval` of `input` under kalyx's default limits,
+/// without its line feed: the line that `kalyx eval INPUT` writes.
 pub fn eval_line(input: &str) -> Checked<String> {
     let request = Request::new("eval", "", input);
     let mut context = context(Limits::new());
@@ -95,7 +95,7 @@ pub fn span_field(line: &str) -> Checked<Option<Range<usize>>> {
     }
 }
 
-/// The answer vectors of kalyx 0.1.0; `data/README.md` gives their source.
+/// The answer vectors of kalyx 0.2.0; `data/README.md` gives their source.
 const VECTORS: &str = include_str!("../data/r02.tsv");
 
 /// The answers that are longer than one insertion may be.
@@ -127,7 +127,7 @@ pub fn answers() -> Checked<Vec<Answer<'static>>> {
             return Err(format!("not seven columns: {line:?}").into());
         };
         if result == "ok" {
-            // Every `ok` case uses the default limits.
+            // Every `ok` case uses kalyx's default limits.
             assert_eq!(limits, "-", "{id}");
             answers.push(Answer {
                 id,

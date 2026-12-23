@@ -1408,7 +1408,7 @@ In a product workspace, each is declared once in the
 `workspace = true`; the tool workspace `xtask` declares them in its own
 manifest. Git dependencies, other registries, `path` dependencies outside the
 repository, `[patch]` and `[replace]` sections and krepi's crates are never
-used. kalyx 0.1.0 comes from crates.io too, and only the kalyx adapter crate
+used. kalyx 0.2.0 comes from crates.io too, and only the kalyx adapter crate
 `kosmo-math-kalyx` declares it, as the layout step checks. A change that moves
 kosmo to another kalyx version also replaces the copy of kalyx's answer
 vectors that

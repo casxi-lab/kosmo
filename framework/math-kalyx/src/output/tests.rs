@@ -106,8 +106,8 @@ fn an_error_line_gives_its_kind_and_place() {
     );
 }
 
-/// The kinds of kalyx 0.1.0 other than `ResourceLimit`, which have no
-/// limit, by their names.
+/// The kinds that [`ErrorKind`] names other than `ResourceLimit`, which have
+/// no limit, by their names.
 fn kinds_without_a_limit() -> [(&'static str, ErrorKind); 9] {
     [
         ("Cancelled", ErrorKind::Cancelled),
@@ -219,11 +219,11 @@ fn a_later_kind_is_kept_by_name_without_reading_its_limit_fields() {
         "Field(max_x)\tValue\t1\tUsed(2)",
         "?\t?\t?\t?",
     ] {
-        let line = format!("error\t1\t2\t3\tOutsideDomain\t-\t{fields}\tfault\n");
+        let line = format!("error\t1\t2\t3\tLater\t-\t{fields}\tfault\n");
         assert_eq!(
             read(&line),
             Content::Error {
-                kind: ErrorKind::Other("OutsideDomain".to_string()),
+                kind: ErrorKind::Other("Later".to_string()),
                 place: Place::Line,
             }
         );

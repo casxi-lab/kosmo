@@ -1,5 +1,5 @@
 //! Helpers shared by the integration tests: a job layer on the controllable
-//! backend, the output lines of kalyx 0.1.0 that its jobs answer with, the
+//! backend, the output lines of kalyx 0.2.0 that its jobs answer with, the
 //! cases of history and reuse that several test files run, and in [`gates`]
 //! a job layer on the host stub with test gates around it.
 
@@ -24,7 +24,7 @@ use kosmo_scratchpad::{Entry, Outcome, Scratchpad};
 /// The result of a helper or a test.
 pub type Checked<T = ()> = Result<T, Box<dyn Error>>;
 
-/// The output line, without its final line feed, that kalyx 0.1.0 writes
+/// The output line, without its final line feed, that kalyx 0.2.0 writes
 /// for `eval` of `1/3+1/6` at the versions 1, 0 and 0.
 pub const SUM: &str = "value\t1\t0\t0\t1/2";
 

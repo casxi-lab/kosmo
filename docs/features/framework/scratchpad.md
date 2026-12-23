@@ -27,7 +27,7 @@ A `Scratchpad` holds the current line. You edit it through the Scratchpad,
 prepare a submission from it, submit that on your job layer, hand the
 answer back, and deliver the job's terminal state when you take it. This is
 the example of the crate documentation, which `cargo test` runs: one job on
-the controllable backend, which answers with the line that kalyx 0.1.0
+the controllable backend, which answers with the line that kalyx 0.2.0
 writes for differentiating `x^2` with respect to `x`, and the result reused
 in the hole of `1/`.
 
@@ -105,7 +105,7 @@ cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-scratchpad
   on content-changing `undo()` and `redo()`.
 - `versions()` gives the region's current versions: the source version of
   the line, and the context and settings versions. Both are 0 for
-  `Scratchpad::new()`, and no operation changes them; kalyx 0.1.0 has no
+  `Scratchpad::new()`, and no operation changes them; kalyx 0.2.0 has no
   settings. `Scratchpad::with_versions` builds a Scratchpad with other
   context and settings versions, for tests.
 
@@ -291,10 +291,11 @@ history and of reuse, and finds them unchanged.
   two-dimensional editing.
 - The variable of a submission holds at most 4,096 bytes.
 - Only a value can be reused as a result, and only when its display text
-  fits one insertion of 4,096 bytes. A value of kalyx 0.1.0 reads back as
-  the same term; a later kalyx version is checked again when kosmo moves to
-  it, as [formula conversion](../math/formula-conversion.md#limits)
-  describes.
+  fits one insertion of 4,096 bytes and its brackets and unary minus signs
+  nest at most 64 deep. Such a value of kalyx 0.2.0 reads back as the same
+  term: its text holds a comma, which a line cannot hold, only when the input
+  held one. A later kalyx version is checked again when kosmo moves to it, as
+  [formula conversion](../math/formula-conversion.md#limits) describes.
 - The history keeps the last 32 submissions and evicts older ones without
   asking. It is lost when the Scratchpad is dropped.
 
@@ -304,7 +305,7 @@ The tests are in `framework/scratchpad`: the unit tests in the `tests`
 modules under `src/` (named here with their module, such as
 `scratchpad::tests::…`) and the integration tests in `tests/` (named with
 their file). The integration tests run jobs on the controllable backend of
-the job layer, which answers with the output lines that kalyx 0.1.0 writes
+the job layer, which answers with the output lines that kalyx 0.2.0 writes
 for the same requests; `tests/with_kalyx.rs` runs those requests through the
 Scratchpad on the host stub with the kalyx runner and compares the lines,
 and `tests/resubmitted_input.rs` runs the example of a
@@ -388,7 +389,7 @@ runner and test gates around them. No test sleeps or reads the wall clock.
     the working directory are the same before and after. Test:
     `tests/memory_only.rs`: `the_scratchpad_writes_no_file`.
 11. The output lines that the tests give the controllable backend are those
-    that kalyx 0.1.0 writes for the same requests through the Scratchpad on
+    that kalyx 0.2.0 writes for the same requests through the Scratchpad on
     the host stub, where the terminal's way of submitting, answering,
     waiting and delivering works. Test: `tests/with_kalyx.rs`:
     `the_output_lines_of_the_tests_are_those_of_kalyx`.

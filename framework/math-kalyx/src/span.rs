@@ -33,7 +33,7 @@ impl std::error::Error for SpanOutside {}
 /// Maps the span of a kalyx error back into the line of `snapshot`.
 ///
 /// The span is the half-open range of byte offsets that an error line of
-/// kalyx 0.1.0 gives, into the linear text of the line: the text that
+/// kalyx 0.2.0 gives, into the linear text of the line: the text that
 /// [`convert`](crate::convert) writes for it. A line that is not complete
 /// is never converted; its span is taken over the line written by the same
 /// rules, which for a line without numbers that start or end with a point
@@ -45,7 +45,7 @@ impl std::error::Error for SpanOutside {}
 /// piece that holds its last byte. So a span over a number covers all its
 /// items, the point that conversion left out or wrote a `0` before
 /// included, and a non-empty span that starts or ends inside a piece grows
-/// to the edges of that piece. kalyx 0.1.0 reports spans that start and
+/// to the edges of that piece. kalyx 0.2.0 reports spans that start and
 /// end at the edges of tokens.
 ///
 /// `None`, an error without a span, maps to the whole line, and a

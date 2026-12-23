@@ -24,8 +24,9 @@ greek = ΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡΣΤΥΦΧΨΩαβγδεζηθικλμ
 operators-and-arrows = −∕√∞∑∫∂∆≈≠≤≥⋅←↑→↓
 
 # Strings that the interface shows: the kinds of errors that kalyx
-# reports, and the annotation of a stale result.
-error-kinds = Syntax UnknownSymbol DivisionByZero NonIntegerExponent NotPolynomial Unsupported Internal ResourceLimit Cancelled DeadlineExceeded
+# reports for the operations that kosmo submits, and the annotation of a
+# stale result.
+error-kinds = Syntax UnknownSymbol DivisionByZero NonIntegerExponent NotPolynomial Unsupported Internal OutsideDomain ResourceLimit Cancelled DeadlineExceeded
 stale-result = value (source 0, settings 0, stale): 1/2
 
 # The lifecycle states of an application and the stop and switch

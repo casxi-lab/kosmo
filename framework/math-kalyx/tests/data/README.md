@@ -1,11 +1,11 @@
 # Test data
 
-`r02.tsv` is a byte-for-byte copy of the answer vectors of kalyx 0.1.0, the
+`r02.tsv` is a byte-for-byte copy of the answer vectors of kalyx 0.2.0, the
 version of kalyx that this crate depends on:
 
 | | |
 | --- | --- |
-| Source | the package `kalyx` 0.1.0 on crates.io, the file `vectors/r02.tsv` in it |
+| Source | the package `kalyx` 0.2.0 on crates.io, the file `vectors/r02.tsv` in it |
 | SHA-256 | `102053fe9f632f8da7f20d9fa1467a425d011e96a8a11de572737b8cd6fb8102` |
 | License | MIT, Copyright (c) 2026 The casξ Authors, the same as kosmo's |
 
@@ -13,7 +13,7 @@ kalyx's `vectors/README.md` describes the format: seven tab-separated
 columns, `id`, `operation`, `variable`, `input`, `result`, `answer` and
 `limits`, with a header row. The read-back tests in `tests/read_back.rs` take
 the answers of the cases whose result is `ok`, read them back into lines,
-convert those lines and compare the terms that kalyx 0.1.0 reads from both
+convert those lines and compare the terms that kalyx 0.2.0 reads from both
 texts. The display tests in `tests/displayed_values.rs` compute the value
 lines of the same cases and compare the terms of their display texts with
 the answers. Both read the file through `tests/support/mod.rs` with
@@ -28,12 +28,12 @@ here.
 
 `long-value.txt` is the expected rendering of the long value in
 `tests/bounded_display.rs`, followed by a line feed. Under the raised limits
-of that test, kalyx 0.1.0 computes `expand x (x+1)^600` and writes a value
+of that test, kalyx 0.2.0 computes `expand x (x+1)^600` and writes a value
 line of 82,971 bytes. Its display text of 82,958 bytes is longer than the
 bound, so the rendering as the current result keeps the first 65,536 bytes
 and ends in ` ... (82958 bytes)`, 65,584 bytes in all. The file is written
 from the line that kalyx's own program writes, not by kosmo's code. Where
-`kalyx` is the program that `cargo install --locked kalyx@0.1.0` installs,
+`kalyx` is the program that `cargo install --locked kalyx@0.2.0` installs,
 these commands, run in this directory, write it under the limits of the
 test:
 
@@ -71,10 +71,10 @@ row and these tab-separated columns:
 | Rows | Inputs |
 | --- | --- |
 | `r02/`, 58 | The answer vectors, by their `id`, with their operation, variable and limits |
-| `complete/`, 69 | The lines, readings and misreadings of `tests/complete_inputs.rs`, each once, in order, except that `pi(x)`, `2*i`, `-undefined` and `f(x)` come last |
-| `span/`, 14 | The lines of `tests/error_spans.rs`, evaluated as that test does, in order |
+| `complete/`, 69 | The lines, readings and misreadings that `tests/complete_inputs.rs` had when the corpus was frozen, each once, in order, except that `pi(x)`, `2*i`, `-undefined` and `f(x)` come last |
+| `span/`, 14 | The lines that `tests/error_spans.rs` had when the corpus was frozen, evaluated as that test does, in order |
 | `random/`, 300 | The first lines of the generator of complete lines in `tests/random_lines.rs`, from its first seed |
-| `limits/`, 13 | Nine values within the default limits, most of them near one by the count of kalyx 0.1.0 or of 0.2.0, which charges some of the same work differently, and four inputs above the default `max_integer_bits` |
+| `limits/`, 13 | Nine values within kalyx's default limits, most of them near one by the count of kalyx 0.1.0 or of 0.2.0, which charges some of the same work differently, and four inputs above the default `max_integer_bits` |
 | `names/`, 20 | Calls of functions and uses of constants that kalyx 0.1.0 rejects and a later version may know, a reserved name as the variable, and names such as `sin` and `true` as ordinary symbols |
 | `signs/`, 5 | Comparison signs and a comma, which kosmo does not type and kalyx 0.1.0 does not read |
 
@@ -105,7 +105,13 @@ kalyx writes no line. The test fails for a change that is not listed and for
 a row that lists none. It accepts no row for a text that reads as another
 term or as none, for an old value that no longer reads back as itself, or for
 a value that became another value or an error other than a resource limit.
-While kosmo locks kalyx 0.1.0 the table has no rows.
+With kalyx 0.2.0 the table has 109 rows: 103 inputs that kalyx 0.1.0 answered
+with an error, and 6 values that no longer fit the limits of their requests.
+
+The requests of a corpus keep the default limits of its kalyx version, so that
+both versions answer the same request. kosmo's own default limits allow more
+work. Another test runs, under those limits, the inputs that had a value: all
+give the old value again except `limits/07`, whose integers are too long.
 
 A change that moves kosmo to another kalyx version is made in two steps.
 First, with the old version still locked, it freezes a corpus of the inputs

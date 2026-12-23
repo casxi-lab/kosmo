@@ -221,14 +221,15 @@ HID usages 7:28 and 7:29, Enter and Escape on a PC keyboard, and `Ctrl+D`,
   window focus (`FocusOut`) or moving the cursor closes the active undo group.
   Inserting, deleting, undoing and redoing each increase the source version of
   the line by 1 whenever content changes; moving the cursor does not.
-- Execute prepares the line with the operation, the default limits of
-  kalyx 0.1.0 and no time limit, and submits it through the calculator's
-  execution port, `Jobs`, which submits, cancels and polls jobs on the job
-  layer and never waits for one. A line that is empty, incomplete or
-  invalid is not submitted; the input line shows its holes. Each accepted
-  submission adds an entry to the history and commits (clears) the input
-  line's local undo/redo stack while leaving history entries immutable;
-  Execute does not wait for a running job, so several jobs can run at once.
+- Execute prepares the line with the operation, kosmo's [default
+  limits](../framework/job-layer.md#jobs-and-bounds) and no time limit, and
+  submits it through the calculator's execution port, `Jobs`, which submits,
+  cancels and polls jobs on the job layer and never waits for one. A line that
+  is empty, incomplete or invalid is not submitted; the input line shows its
+  holes. Each accepted submission adds an entry to the history and commits
+  (clears) the input line's local undo/redo stack while leaving history
+  entries immutable; Execute does not wait for a running job, so several jobs
+  can run at once.
 - Cancel cancels the latest accepted submission while its job has not
   ended, and does nothing otherwise. The job ends cancelled and shows no
   result.
@@ -362,7 +363,7 @@ target](../../scope.md#first-integration-target) describes. Both switch to
 differentiating with `Ctrl+D`, type `x^2` and submit it as job 1, then
 delete the `2`, type `3` and submit `x^3` as job 2. Their jobs run on the
 controllable backend of the job layer, whose plan reports, for each job by
-its submission order, the output line of kalyx 0.1.0 that the tests of the
+its submission order, the output line of kalyx 0.2.0 that the tests of the
 [resubmitted input](../framework/resubmitted-input.md) record: `2*x` at
 source version 3 for job 1 and `3*x^2` at source version 5 for job 2. The
 test's release plan opens the gate of job 1 once a number of key events has

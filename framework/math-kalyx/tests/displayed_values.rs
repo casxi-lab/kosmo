@@ -1,5 +1,5 @@
-//! Values: the answers of kalyx 0.1.0's answer vectors that fit one
-//! insertion, computed by kalyx 0.1.0 under its default limits and the
+//! Values: the answers of kalyx 0.2.0's answer vectors that fit one
+//! insertion, computed by kalyx 0.2.0 under its default limits and the
 //! versions 0. Each request gives the expected value line, whose display
 //! text is the answer by its terms, and the display item read from it
 //! renders as expected. For a fixed set of seeds, building the items in a
