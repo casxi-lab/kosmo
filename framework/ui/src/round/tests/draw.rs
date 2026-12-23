@@ -44,8 +44,8 @@ fn px(pixels: i32) -> Fx {
 /// text that the layout laid out; a fixed-size leaf that fills its box
 /// with a colour given as a value; a fixed-size leaf of 1 by 1 pixel that
 /// fills its box a number of times; a leaf that measures a [`Small`] and
-/// draws its text; or a fixed-size leaf of 4 by 4 pixels that draws a glyph
-/// run at a size given as a value.
+/// draws its text; or a fixed-size leaf of 4 by 4 pixels or a text leaf that
+/// draws a glyph run at a size given as a value.
 #[derive(Clone, Debug, PartialEq)]
 enum Part {
     Row,
@@ -56,6 +56,7 @@ enum Part {
     Many(usize),
     Measured(Leaf),
     Glyphs(Fx),
+    TextGlyphs(Fx),
 }
 
 /// The content of a measured leaf: "Ag" in one line at the font size of the
@@ -92,6 +93,7 @@ impl Control<Scene> for Part {
             Part::Label(_) => "label",
             Part::Measured(_) => "measured",
             Part::Glyphs(_) => "glyphs",
+            Part::TextGlyphs(_) => "text-glyphs",
         })
     }
 
@@ -140,6 +142,7 @@ impl Control<Scene> for Part {
                 Node::Fixed(Size::new(px(4), px(4)).unwrap())
             }
             Part::Label(text) => Node::Text(Text::new(text, Font::Sans, FontSize::Body)),
+            Part::TextGlyphs(_) => Node::Text(Text::new("Ag", Font::Sans, FontSize::Body)),
             Part::Many(_) => Node::Fixed(Size::new(px(1), px(1)).unwrap()),
             Part::Measured(leaf) => Node::Measured {
                 leaf,
@@ -178,7 +181,7 @@ impl Control<Scene> for Part {
                     cx.draw(text.run(Point::default(), color).unwrap());
                 }
             }
-            Part::Glyphs(size) => {
+            Part::Glyphs(size) | Part::TextGlyphs(size) => {
                 let color = cx.color(ColorToken::Text);
                 cx.draw(Command::Glyphs {
                     font: SANS,
@@ -699,16 +702,16 @@ fn a_measured_leaf_that_draws_glyphs_at_its_reduced_sizes_gives_a_frame() {
 }
 
 /// Beside a measured leaf that draws glyphs of 737 units, a fixed-size leaf
-/// draws glyphs at the font size of body text, and is refused at 737 units:
-/// what a control can draw comes from its own box.
+/// and a text leaf draw glyphs at the font size of body text, and each is
+/// refused at 737 units: what a control can draw comes from its own box.
 #[test]
 fn a_control_that_is_no_measured_leaf_is_refused_at_a_reduced_size() {
     let mut fonts = font_set();
-    let mut frame = |glyphs: Fx| {
+    let mut frame = |part: Part| {
         let mut app = Scene {
             view: View::new(Key::new(0), Part::Row)
                 .child(View::new(Key::new(1), small(Reduction::First, 0)))
-                .child(View::new(Key::new(2), Part::Glyphs(glyphs))),
+                .child(View::new(Key::new(2), part)),
         };
         let mut runtime = Runtime::new();
         let input = LayoutInput::new(&mut fonts, 0, TOKENS).surface(SURFACE, size(120, 40));
@@ -716,16 +719,18 @@ fn a_control_that_is_no_measured_leaf_is_refused_at_a_reduced_size() {
         let control = runtime.tree().children(runtime.tree().root().unwrap())[1];
         (output, control)
     };
-    let (output, _) = frame(TOKENS.font_body);
-    assert!(output.paint_errors.is_empty());
-    assert_eq!(glyph_sizes(&output), [737, 1_024]);
+    for part in [Part::Glyphs as fn(Fx) -> Part, Part::TextGlyphs] {
+        let (output, _) = frame(part(TOKENS.font_body));
+        assert!(output.paint_errors.is_empty());
+        assert_eq!(glyph_sizes(&output), [737, 1_024]);
 
-    let (output, control) = frame(Fx::from_units(737));
-    assert!(output.frames.is_empty());
-    assert_eq!(
-        output.paint_errors,
-        [(SURFACE, PaintError::Untokened(control))]
-    );
+        let (output, control) = frame(part(Fx::from_units(737)));
+        assert!(output.frames.is_empty());
+        assert_eq!(
+            output.paint_errors,
+            [(SURFACE, PaintError::Untokened(control))]
+        );
+    }
 }
 
 /// One unit less and one unit more than a reduced size are sizes of no

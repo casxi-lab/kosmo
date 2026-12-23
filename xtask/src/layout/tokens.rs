@@ -17,8 +17,11 @@
 //!   they are no size, each for one use.
 //!
 //! The rule for literals looks only at the direct argument of the two
-//! functions. A pixel count that reaches them through a constant, a local
-//! function or another type is not found.
+//! functions. It does not find a number of pixels that reaches them through
+//! a variable, a constant, a function, a method, a cast or another type, nor
+//! one of the two functions that is passed as a value. Neither rule finds a
+//! `Default::default()` that the compiler infers to be a colour, or an alias
+//! that another file defines.
 //!
 //! Comments, doc-comments (tokenized as `#[doc = "..."]` string literals)
 //! and test-only items (`#[test]`, `#[cfg(test)]`, `#[cfg(all(test, ...))]`,
@@ -820,6 +823,8 @@ fn write(x: i32) {
     let _ = <Fx>::from_units(64);
     let _ = Px::from_pixels(8);
     let _ = Fx::from_units(x + Fx::from_pixels(3).units());
+    let _ = Fx::from_pixels(-12);
+    let _ = Fx::from_units(64_i32);
 }
 "#;
         assert_eq!(
@@ -835,6 +840,8 @@ fn write(x: i32) {
                 (13, "Fx::from_units(64)".to_string()),
                 (14, "Fx::from_pixels(8)".to_string()),
                 (15, "Fx::from_pixels(3)".to_string()),
+                (16, "Fx::from_pixels(- 12)".to_string()),
+                (17, "Fx::from_units(64_i32)".to_string()),
             ]
         );
     }
@@ -850,6 +857,27 @@ fn write(x: i32) {
                 "app/src/lib.rs:3: forbidden `Fx::from_units(32)`; colours and sizes come from design tokens, and CONVERSIONS in xtask/src/layout/tokens.rs lists each literal that only converts between pixels and units, for one use"
             ]
         );
+    }
+
+    #[test]
+    fn an_exception_permits_no_use_in_another_file() {
+        let tree = Tree::from_files(&[
+            ("app/src/lib.rs", "fn f() { let _ = Fx::from_units(32); }\n"),
+            (
+                "app/src/view.rs",
+                "fn g() { let _ = Fx::from_units(32); }\n",
+            ),
+        ]);
+        let mut problems = Problems::new();
+        check_literals(
+            &tree,
+            &["app/src".to_string()],
+            &[("app/src/view.rs", "Fx::from_units(32)")],
+            &mut problems,
+        );
+        let found: Vec<String> = problems.into_iter().collect();
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].starts_with("app/src/lib.rs:1: forbidden `Fx::from_units(32)`; "));
     }
 
     #[test]

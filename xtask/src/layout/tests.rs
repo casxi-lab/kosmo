@@ -980,6 +980,24 @@ fn writes_a_literal(place: &str, form: &str) -> String {
 }
 
 #[test]
+fn rejects_a_literal_colour_in_the_basic_controls() {
+    let path = "framework/controls/src/lib.rs";
+    let found = controls_with(|files| {
+        append(
+            files,
+            path,
+            "fn f() { let _ = kosmo_render::Color::opaque(1, 2, 3); }\n",
+        );
+    });
+    assert_eq!(
+        found,
+        [format!(
+            "{path}:2: forbidden `Color::opaque` in control source; basic controls must read colours and sizes from design tokens"
+        )]
+    );
+}
+
+#[test]
 fn rejects_a_literal_colour_in_the_math_controls() {
     let path = "framework/math-controls/src/lib.rs";
     let found = controls_with(|files| {
