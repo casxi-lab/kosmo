@@ -114,7 +114,7 @@ fn check_crate(tree: &Tree, dir: &str, all: bool, problems: &mut Problems) {
         };
         let brings_in = source::code_files(stream.clone(), super::stem(path));
         let mut tests = Vec::new();
-        test_lines(stream.clone(), &mut tests);
+        item_lines(stream.clone(), &is_test_attribute, &mut tests);
         let under_tests = TEST_DIRS
             .iter()
             .any(|tests| repo::is_within(path, &format!("{dir}/{tests}")));
@@ -223,10 +223,14 @@ fn end_line(tree: &TokenTree) -> usize {
     tree.span().end().line
 }
 
-/// The lines of the test items in `stream`, at any depth, from the first
-/// attribute of each to its end. An inner test attribute, as
-/// `#![cfg(test)]`, makes all of `stream` test code.
-fn test_lines(stream: TokenStream, found: &mut Vec<(usize, usize)>) {
+/// The lines of the items in `stream`, at any depth, that have an attribute
+/// for which `wanted` holds, from the first attribute of each to its end. An
+/// inner attribute, as `#![cfg(test)]`, stands on all of `stream`.
+pub(super) fn item_lines(
+    stream: TokenStream,
+    wanted: &dyn Fn(&Group) -> bool,
+    found: &mut Vec<(usize, usize)>,
+) {
     let trees: Vec<TokenTree> = stream.into_iter().collect();
     let mut at = 0;
     // The line of the first of the attributes right before `at`.
@@ -235,7 +239,7 @@ fn test_lines(stream: TokenStream, found: &mut Vec<(usize, usize)>) {
         if let Some((attribute, after)) = attribute_at(&trees, at) {
             let line = trees[at].span().start().line;
             let first = attributes.take().unwrap_or(line);
-            if !is_test_attribute(attribute) {
+            if !wanted(attribute) {
                 attributes = Some(first);
                 at = after;
                 continue;
@@ -252,7 +256,7 @@ fn test_lines(stream: TokenStream, found: &mut Vec<(usize, usize)>) {
         }
         attributes = None;
         if let TokenTree::Group(group) = &trees[at] {
-            test_lines(group.stream(), found);
+            item_lines(group.stream(), wanted, found);
         }
         at += 1;
     }
@@ -278,6 +282,8 @@ pub(super) fn item_end(trees: &[TokenTree], mut at: usize) -> usize {
     // After a `:`, as in the type of a field, a keyword starts no item.
     let mut typed = false;
     let mut angles = 0_usize;
+    // In the value of an arm a `<` may be a comparison.
+    let mut arm = false;
     let follows = |index: usize, wanted: char| {
         is_punct(index.checked_sub(1).and_then(|i| trees.get(i)), wanted)
     };
@@ -286,12 +292,16 @@ pub(super) fn item_end(trees: &[TokenTree], mut at: usize) -> usize {
             TokenTree::Punct(punct) => match punct.as_char() {
                 ';' => return index,
                 ',' if angles == 0 && !braced && !statement => return index,
-                '<' => angles += 1,
+                '<' if !arm || angles > 0 || opens_arguments(trees, index) => angles += 1,
                 // The arrow of a function type closes no angle bracket.
                 '>' if follows(index, '-') => {}
                 '>' if follows(index, '=') => {
-                    // An arm: a `<` in its guard opened no angle bracket.
+                    // An arm: a `<` in its guard opened no angle bracket,
+                    // and a keyword in its guard or value, as in a cast to
+                    // a function pointer, starts no item.
                     angles = 0;
+                    braced = false;
+                    arm = true;
                     if let Some(end) = block_end(trees, index + 1) {
                         return end;
                     }
@@ -300,7 +310,7 @@ pub(super) fn item_end(trees: &[TokenTree], mut at: usize) -> usize {
                 ':' => typed = true,
                 _ => {}
             },
-            TokenTree::Ident(ident) if angles == 0 && !typed => {
+            TokenTree::Ident(ident) if angles == 0 && !typed && !arm => {
                 braced |= BRACED.contains(&ident.to_string().as_str());
             }
             TokenTree::Group(group)
@@ -319,8 +329,9 @@ pub(super) fn item_end(trees: &[TokenTree], mut at: usize) -> usize {
 
 /// The index of the last token of the expression at `at` that ends with a
 /// `{ ... }` as a statement: one of [`BLOCKS`], an `if` with every `else`,
-/// or a block, also with a label or after `unsafe` or `const`; a `;` if a
-/// method call or a `?` follows it.
+/// or a block, also with a label or after `unsafe` or `const`; if a method
+/// call or a `?` follows it, the `;`, or the `,` of an arm or a list, that
+/// ends the whole expression.
 fn block_end(trees: &[TokenTree], mut at: usize) -> Option<usize> {
     let is_block = |at: usize| {
         matches!(trees.get(at), Some(TokenTree::Group(group))
@@ -341,17 +352,18 @@ fn block_end(trees: &[TokenTree], mut at: usize) -> Option<usize> {
     if !starts {
         return None;
     }
-    // A block in the condition of an `if` or a `while` or in the value of a
-    // `match` does not end it: one right after the keyword, after a later
-    // `unsafe` or `const`, or after an operator.
-    let in_head = |index: usize| {
+    // A block in the condition of an `if` or a `while`, in the value of a
+    // `match` or in the iterator of a `for` does not end it: one right after
+    // the keyword or the `in`, after a later `unsafe` or `const`, or after an
+    // operator, which the `>` that closes generic arguments is not.
+    let in_head = |index: usize, closed: bool| {
         index > at
             && match &trees[index - 1] {
                 TokenTree::Ident(word) => {
-                    ["if", "while", "match"].contains(&word.to_string().as_str())
+                    ["if", "while", "match", "in"].contains(&word.to_string().as_str())
                         || index - 1 > at && (word == "unsafe" || word == "const")
                 }
-                TokenTree::Punct(punct) => !['.', '?'].contains(&punct.as_char()),
+                TokenTree::Punct(punct) => !['.', '?'].contains(&punct.as_char()) && !closed,
                 _ => false,
             }
     };
@@ -361,10 +373,95 @@ fn block_end(trees: &[TokenTree], mut at: usize) -> Option<usize> {
         Some(TokenTree::Punct(punct)) => ['=', '|', '.', '?'].contains(&punct.as_char()),
         _ => false,
     };
-    (at..trees.len()).find(|index| {
-        is_punct(trees.get(*index), ';')
-            || is_block(*index) && !in_head(*index) && !goes_on(trees.get(index + 1))
-    })
+    // Whether a block has come that does not end the expression.
+    let mut goes = false;
+    // The generic arguments that are open, and whether the token before
+    // closed some.
+    let mut open = 0_usize;
+    let mut closed = false;
+    for index in at..trees.len() {
+        if is_block(index) && !in_head(index, closed) {
+            if !goes_on(trees.get(index + 1)) {
+                return Some(index);
+            }
+            goes = true;
+        }
+        closed = false;
+        if let TokenTree::Punct(punct) = &trees[index] {
+            match punct.as_char() {
+                ';' => return Some(index),
+                ',' if goes && open == 0 => return Some(index),
+                '<' if open > 0 || opens_arguments(trees, index) => open += 1,
+                // The arrow of a function type closes no angle bracket.
+                '>' if open > 0 && !is_punct(trees.get(index - 1), '-') => {
+                    open -= 1;
+                    closed = true;
+                }
+                _ => {}
+            }
+        }
+    }
+    None
+}
+
+/// The words that come before the path of a type behind a pointer.
+const BEFORE_TYPE: [&str; 3] = ["mut", "const", "dyn"];
+
+/// Whether the `<` at `at` in an expression opens generic arguments: after
+/// `::`; after a mark that ends no value, as in `=> <T as A>::B`, but not
+/// after a keyword; and after the path of a type, which follows `as`, `:` or
+/// `->`, behind pointers too. Rust reads no `<` after the type of a cast as a
+/// comparison.
+fn opens_arguments(trees: &[TokenTree], at: usize) -> bool {
+    let mark = |at: Option<usize>| match at.and_then(|at| trees.get(at)) {
+        Some(TokenTree::Punct(punct)) => Some(punct.as_char()),
+        _ => None,
+    };
+    let word = |at: Option<usize>| match at.and_then(|at| trees.get(at)) {
+        Some(TokenTree::Ident(word)) => Some(word.to_string()),
+        _ => None,
+    };
+    let before_type =
+        |at: Option<usize>| word(at).is_some_and(|word| BEFORE_TYPE.contains(&word.as_str()));
+    let arrow = |at: Option<usize>, stem: char| {
+        mark(at) == Some('>') && mark(at.and_then(|at| at.checked_sub(1))) == Some(stem)
+    };
+    if mark(Some(at + 1)) == Some('=') {
+        return false;
+    }
+    let before = at.checked_sub(1);
+    match mark(before) {
+        // The second `<` of a shift, and what follows a value.
+        Some('<' | '?') => return false,
+        Some('>') => return arrow(before, '=') || arrow(before, '-'),
+        Some(_) => return true,
+        None => {}
+    }
+    // The first token of the path, and then of the pointers before it.
+    let mut first = before;
+    loop {
+        if word(first).is_none() {
+            return false;
+        }
+        let back = |by: usize| first.and_then(|at| at.checked_sub(by));
+        if mark(back(1)) != Some(':') || mark(back(2)) != Some(':') {
+            break;
+        }
+        let segment = back(3);
+        if word(segment).is_none_or(|word| word == "as") {
+            first = back(2);
+            break;
+        }
+        first = segment;
+    }
+    let mut before = first.and_then(|at| at.checked_sub(1));
+    while matches!(mark(before), Some('&' | '*' | '\''))
+        || before_type(before)
+        || word(before).is_some() && mark(before.and_then(|at| at.checked_sub(1))) == Some('\'')
+    {
+        before = before.and_then(|at| at.checked_sub(1));
+    }
+    mark(before) == Some(':') || word(before).is_some_and(|word| word == "as") || arrow(before, '-')
 }
 
 /// The doc tests of the file `path` with the tokens `stream`: the uses in

@@ -993,12 +993,23 @@ pub(crate) struct Kept {
     constraint: Constraint,
     tokens: Tokens,
     fonts: u64,
+    /// How many controls the layout visited, as [`Pass`] counts them. It
+    /// tells how the layout was made and not what it is, so neither the
+    /// tree nor its text holds it.
+    #[cfg(feature = "call-probes")]
+    visits: u64,
 }
 
 impl Kept {
     /// The layout tree.
     pub(crate) fn tree(&self) -> &LayoutTree {
         &self.tree
+    }
+
+    /// How many controls the layout visited.
+    #[cfg(feature = "call-probes")]
+    pub(crate) fn visits(&self) -> u64 {
+        self.visits
     }
 
     /// The box of the control `id`, if the layout has one.
@@ -1142,10 +1153,14 @@ pub(crate) fn relayout<A: App>(
         last,
         boxes: Vec::with_capacity(tree.len()),
         work: Work::default(),
+        #[cfg(feature = "call-probes")]
+        visits: 0,
     };
     if let Some(root) = tree.root() {
         pass.lay(root, None, constraint)?;
     }
+    #[cfg(feature = "call-probes")]
+    let visits = pass.visits;
     let (boxes, work) = (pass.boxes, pass.work);
     let mut ends: Vec<usize> = (1..=boxes.len()).collect();
     for (index, laid) in boxes.iter().enumerate().rev() {
@@ -1169,6 +1184,8 @@ pub(crate) fn relayout<A: App>(
         constraint,
         tokens: *tokens,
         fonts: fonts_id,
+        #[cfg(feature = "call-probes")]
+        visits,
     };
     Ok((kept, work))
 }
@@ -1229,6 +1246,12 @@ struct Pass<'t, 'f, A: App> {
     last: Option<&'t Kept>,
     boxes: Vec<TreeBox>,
     work: Work,
+    /// How many controls the layout visited so far. A visit is one entry
+    /// of [`Pass::lay`], so a subtree that is taken whole from the layout
+    /// before counts once, for its root. [`marks`] looks at every control
+    /// in every layout, so it does not count.
+    #[cfg(feature = "call-probes")]
+    visits: u64,
 }
 
 /// What a node gives its box once its children are placed.
@@ -1302,6 +1325,10 @@ impl<A: App> Pass<'_, '_, A> {
         parent: Option<usize>,
         constraint: Constraint,
     ) -> Result<usize, LayoutError> {
+        #[cfg(feature = "call-probes")]
+        {
+            self.visits += 1;
+        }
         let (tree, marks) = (self.tree, self.marks);
         let node = tree.node(id).ok_or(LayoutError::Order)?;
         let mark = marks.get(&id).ok_or(LayoutError::Order)?;
@@ -2307,6 +2334,12 @@ fn offset(axis: Axis, request: Fx, content: Size, viewport: Size) -> Point {
 
 /// Checks that each spacing and size token of `tokens` is from zero to
 /// [`MAX_LAYOUT_INPUT`] and each font size one that `kosmo-text` lays out.
+///
+/// The reduced sizes need no check. A reduced size is at least 8 pixels and
+/// otherwise at most 72% of its font size, and a font size that passes is
+/// at most 256 pixels, so its reduced sizes lie between 8 and 185 pixels,
+/// which `kosmo-text` lays out. The colours are not checked, since no
+/// layout reads their values.
 fn check_tokens(tokens: &Tokens) -> Result<(), LayoutError> {
     let spaces = [Space::Xs, Space::S, Space::M, Space::L];
     let font_sizes = [FontSize::Small, FontSize::Body, FontSize::Large];

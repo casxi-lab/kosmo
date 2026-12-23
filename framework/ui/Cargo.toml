@@ -10,7 +10,8 @@ publish = false
 [features]
 # The call probes of the entries of the framework core, from a round to undo
 # and redo, which the section on call probes of CONTRIBUTING.md lists, for
-# tests of call relations. Off by default; only the command line turns it on,
+# tests of call relations, and the count of layout visits,
+# `Runtime::layout_visits`. Off by default; only the command line turns it on,
 # as `--features kosmo-ui/call-probes`.
 call-probes = ["dep:kosmo-testkit"]
 

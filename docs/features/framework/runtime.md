@@ -334,6 +334,9 @@ next layout pass lays out only dirty subtrees against it:
 - another size of the surface, another table of tokens or another
   `fonts_id` lays the surface out whole.
 
+How many controls the layout passes come to can be
+[counted in tests](#the-count-of-layout-visits).
+
 The result is that of the pure function `layout` byte for byte. After the
 pass, each scroll container learns its offset through `Control::scrolled`:
 the request of its node brought into the range of its content, along its
@@ -874,7 +877,9 @@ The commands are relative to the control's box, whose top-left corner is
 with `PushClip` and ends no other; a command that the display list refuses,
 a group left open, or a command whose colour or glyph size is not the value
 of a token makes the drawing pass return an error, and the control's later
-commands are dropped. Through its parameters the drawing entry reaches
+commands are dropped. In a round, the control of a measured leaf can also draw
+glyph runs at the [reduced sizes](layout.md#design-tokens) of the font size
+tokens. Through its parameters the drawing entry reaches
 neither a mutable model, nor the execution port, nor a port of the platform
 interface. Three examples of the documentation of `Control` check this: each
 tries one of the three in the drawing entry and fails to compile, and the
@@ -906,7 +911,11 @@ list, and a frame beyond them makes the pass return `PaintError::List`.
 Each command that a control draws is checked against `tokens`: every
 colour must be the value of a colour token, and the size of a glyph run
 the value of a font size token; any other value makes the pass return
-`PaintError::Untokened` with the control. The pass reads only its input.
+`PaintError::Untokened` with the control. A layout result does not tell which
+boxes are measured leaves, so `paint` refuses the [reduced
+sizes](layout.md#design-tokens) too; the drawing pass of a round, which draws
+from the layout tree, accepts them from the controls of measured leaves and
+from no others. The pass reads only its input.
 It returns a `PaintError` and no list when a visible box is out of
 preorder, when a position does not fit the numeric representation, when a
 box names a control that the tree does not hold, when a control draws a
@@ -1031,9 +1040,10 @@ records its probes through `kosmo-testkit` (`run_round`, `deliver`,
 `focus_check`, `focus_nav`, `menu_execute`, `palette_execute`, `l10n_format`
 and `clipboard_negotiate`), which tests of call relations check (see [call
 probes](../../../CONTRIBUTING.md#call-probes)).
-The feature turns on an optional dependency on `kosmo-testkit` and nothing
-else, so ordinary builds and tests of `kosmo-ui` compile no probe code and do
-not depend on `kosmo-testkit`.
+The feature turns on an optional dependency on `kosmo-testkit` and compiles
+one count, that of [layout visits](#the-count-of-layout-visits), which is no
+probe. Ordinary builds and tests of `kosmo-ui` compile neither the probes nor
+the count and do not depend on `kosmo-testkit`.
 
 `run(platform, app, port, main)` creates the main surface from `main`
 through `SurfacePort::create_surface`, runs a shell until it stops,
@@ -1047,6 +1057,32 @@ exist before the first round; and `ExitReason::Failed` with the
 `ShellError` of any other error. Exit codes exist only at the entry of a
 program, which maps the status to one. `run` runs on the calling thread and
 creates no threads.
+
+## The count of layout visits
+
+With the feature `call-probes`, `Runtime::layout_visits` returns how many
+controls the layout passes of the runtime have visited so far, over all its
+surfaces. Without the feature the method does not exist and nothing is
+counted. The difference over a round tells how far the round's layout pass
+went:
+
+- A visit is one control that a layout comes to, to lay it out again or to take
+  its box from the layout before. A subtree that is taken whole counts once,
+  for its root.
+- So the first layout of a surface visits each of its controls once, a round in
+  which nothing changed visits only the root, and a round in which one leaf
+  changed its size visits the controls on the path to it and the roots of the
+  subtrees beside that path, as long as these get the constraints of the round
+  before.
+- The comparison of all layout nodes with those of the round before, with which
+  each layout starts to find the dirty controls, is no visit.
+- Only layouts that were completed count. A layout that fails adds nothing, and
+  neither does a call of the function `layout`, which belongs to no runtime.
+
+The count is a number of the runtime and no name in the record of call probes,
+and it is not in the [event handling record](#the-event-handling-record). The
+`laid` and `texts` of that record count something else, the controls and texts
+that were laid out again.
 
 ## The event handling record
 
@@ -1250,7 +1286,9 @@ time; review checks these, as the
 - The drawing pass checks the values of colours and glyph sizes, not where
   they come from: a literal equal to the value of a token passes, as one
   taken with `DrawContext::color` does, and only a value outside the table
-  is refused.
+  is refused. Of the values that are computed from the table, the [reduced
+  sizes](layout.md#design-tokens) pass in a measured leaf of a round and
+  nowhere else.
 
 ## Requirements
 
@@ -1505,7 +1543,11 @@ wall clock.
     requests as the round leaves them, also in nested containers and where
     a control does not write its offset back; a failed layout is recorded
     and leaves the surface without a layout. The shell hands its own font
-    set to the round. Tests:
+    set to the round. With `call-probes`, the count of layout visits grows by
+    12 for the first layout of a tree of 12 controls and by 1 in a round in
+    which nothing changed; when a leaf three levels below the root changes
+    its size, it grows by the 4 controls of the path to it and the 3 roots of
+    the subtrees beside it. Tests:
     `round::tests::layout::`
     `each_surface_with_a_size_is_laid_out_under_it_in_the_order_of_the_surfaces`,
     `changing_one_text_leaf_lays_out_only_it_and_its_ancestors_up_to_the_boundary`,
@@ -1522,7 +1564,15 @@ wall clock.
     `layout::tests::another_constraint_table_of_tokens_or_font_set_lays_out_the_whole_tree`,
     `layout::tests::random::layouts_against_the_layout_before_equal_whole_layouts_after_random_changes`;
     `shell::tests::each_round_lays_out_the_configured_surfaces_with_the_shells_font_set`,
-    `shell::tests::rounds_lay_text_out_with_the_font_set_that_the_shell_fetched`.
+    `shell::tests::rounds_lay_text_out_with_the_font_set_that_the_shell_fetched`;
+    `tests/layout_visits.rs`, with `call-probes`:
+    `count::a_first_layout_visits_every_box_once`,
+    `count::a_round_in_which_nothing_changed_visits_only_the_root`,
+    `count::a_changed_leaf_visits_the_path_to_it_and_the_roots_of_the_subtrees_beside_it`,
+    `count::a_surface_of_another_width_visits_every_box_again`,
+    `count::the_count_adds_up_the_surfaces_of_a_round`,
+    `count::a_layout_that_fails_adds_nothing_to_the_count`,
+    `count::a_second_runtime_starts_at_zero`.
 21. Controls take their colours only from the design tokens: a control
     that fills a rectangle with `Color::opaque(1, 2, 3)`, a colour of no
     token, makes the drawing pass return `PaintError::Untokened` with the
@@ -1531,11 +1581,17 @@ wall clock.
     colour of every kind of command that has one, a glyph run's among
     them, is checked; the check compares values, so a literal equal to a
     token's colour passes and is refused by a table in which that token
-    has another value. Tests: `paint::tests::`
+    has another value. In a round, the control of a measured leaf also draws
+    glyph runs at the reduced sizes of the font size tokens, which are
+    refused from any other control. Tests: `paint::tests::`
     `a_colour_outside_the_table_of_tokens_is_refused`,
     `a_glyph_run_at_a_size_outside_the_font_size_tokens_is_refused`,
     `every_kind_of_command_with_a_colour_is_checked`,
-    `the_check_compares_values_not_where_they_come_from`.
+    `the_check_compares_values_not_where_they_come_from`;
+    `round::tests::draw::`
+    `a_measured_leaf_that_draws_glyphs_at_its_reduced_sizes_gives_a_frame`,
+    `a_control_that_is_no_measured_leaf_is_refused_at_a_reduced_size`,
+    `a_measured_leaf_is_refused_at_a_size_of_no_token`.
 22. The drawing pass of a round draws each surface with a layout, in the
     order of the surfaces: the first frame of each surface is whole, and
     its controls draw from the layout of their surface, the text leaf with

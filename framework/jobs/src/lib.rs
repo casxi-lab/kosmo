@@ -75,6 +75,7 @@ pub mod machine;
 mod port;
 mod report;
 mod request;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod stub;
 
 pub use layer::JobLayer;

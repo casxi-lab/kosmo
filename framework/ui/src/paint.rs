@@ -23,8 +23,9 @@ pub enum PaintError {
     /// A box names a control that the tree does not hold.
     MissingControl(WidgetId),
     /// This control drew a command with a colour that is not the value of
-    /// a colour token, or a glyph run at a size that is not the value of a
-    /// font size token.
+    /// a colour token, or a glyph run at a size that is neither the value of
+    /// a font size token nor, in a measured leaf that a round draws, a
+    /// reduced size of one.
     Untokened(WidgetId),
     /// A capability-gated control (such as a system modal dialog) was mounted
     /// onto a surface other than the overlay surface authorized by its
@@ -79,6 +80,9 @@ struct Open {
 /// glyph run at a size that is not the value of a font size token, makes
 /// the pass return [`PaintError::Untokened`]. The check compares values,
 /// not where they come from, so a literal equal to a token's value passes.
+/// A layout result does not tell which boxes are measured leaves, so the
+/// [reduced sizes](crate::Reduction) of the font size tokens are refused
+/// too, which the drawing pass of a round accepts from measured leaves.
 ///
 /// The pass reads only its input. It returns an error, and no list, when a
 /// visible box is out of preorder, when a position does not fit, when a box
@@ -97,7 +101,8 @@ pub fn paint<A: App>(
 /// The drawing pass of a round: [`paint`] over the layout result of
 /// `laid`, in which the control of each text leaf gets the text that the
 /// layout laid out through [`DrawContext::text`], and that of each measured
-/// leaf the boxes that it keeps through [`DrawContext::measured`].
+/// leaf the boxes that it keeps through [`DrawContext::measured`]. Glyph
+/// runs of measured leaves can also have the reduced sizes of `tokens`.
 pub(crate) fn paint_tree<A: App>(
     tree: &Tree<A>,
     laid: &LayoutTree,
@@ -108,7 +113,9 @@ pub(crate) fn paint_tree<A: App>(
 }
 
 /// [`paint`], with the boxes of `laid`, when there is one, for the text and
-/// the measured leaf of each box of `layout` at the same index.
+/// the measured leaf of each box of `layout` at the same index. Whether a
+/// control can draw at reduced sizes comes from its box there and not from
+/// the control.
 fn draw<A: App>(
     tree: &Tree<A>,
     layout: &LayoutResult,
@@ -181,8 +188,10 @@ fn draw<A: App>(
             let (Some(control), Some(state)) = (tree.control(id), tree.state(id)) else {
                 return Err(PaintError::MissingControl(id));
             };
-            let canvas = Canvas::new(&mut list, tokens, id, layout_box.rect);
             let laid = laid.and_then(|laid| laid.boxes().get(index));
+            let measured = laid.is_some_and(|laid| laid.measured.is_some());
+            let canvas =
+                Canvas::new(&mut list, tokens, id, layout_box.rect).with_reduced_sizes(measured);
             let mut cx = DrawContext::new(id, state, layout_box.rect.size(), laid, canvas);
             control.draw(&mut cx);
             cx.into_canvas().finish()?;
