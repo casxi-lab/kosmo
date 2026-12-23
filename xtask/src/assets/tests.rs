@@ -593,6 +593,8 @@ fn reserved_names_are_those_of_the_copyright_notice() {
     // Two holders, the first without a full stop.
     let holders = "Copyright (c) 2012, A, with Reserved Font Name 'Fira'\n\
                    Copyright (c) 2014, B, with Reserved Font Name 'Fira Mono'.";
+    let same = "Copyright (c) 2012, A, with Reserved Font Name 'Fira'.\n\
+                Copyright (c) 2014, B, with Reserved Font Name 'Fira'.";
     let sentence =
         "Copyright (c) 2012, A, with Reserved Font Name Fira, and B, with Reserved Font Name Mono.";
     let no = "Copyright (c) 2012, A\n\nLicensed under the license below (with no Reserved Font Name)\n\
@@ -616,6 +618,7 @@ fn reserved_names_are_those_of_the_copyright_notice() {
         (curly, "[\"Fira\", \"Mono\"]"),
         (colon, "[\"Fira\", \"Mono\"]"),
         (holders, "[\"Fira\", \"Fira Mono\"]"),
+        (same, "[\"Fira\"]"),
     ] {
         assert_eq!(reserved(notice, names), Vec::<String>::new(), "{notice}");
     }
@@ -658,6 +661,7 @@ fn reserved_names_are_those_of_the_copyright_notice() {
             "This Font Software",
         ),
         (holders, "[\"Fira\", \"Fira Mono\", \"B\"]", "B"),
+        (same, "[\"Fira\", \"Fira\"]", "Fira"),
         (one, "[\"\"]", ""),
     ] {
         assert_eq!(
@@ -679,6 +683,27 @@ fn reserved_names_are_those_of_the_copyright_notice() {
             )]
         );
     }
+}
+
+#[test]
+fn the_reserved_names_of_every_font_are_read_whatever_ends_a_line() {
+    // The license file of the second font, with a name that holds "and".
+    let notice = "Copyright (c) 2012, A, with\nReserved Font Name \"Fira Hand\".";
+    let text = String::from_utf8(license_text(notice)).unwrap();
+    let license = text.replace('\n', "\r\n").into_bytes();
+    let found = |names: &str| {
+        let manifest = manifest().replacen(&digest(&bytes_of(SANS_LICENSE)), &digest(&license), 1);
+        let (before, after) = manifest.rsplit_once("reserved-names = []").unwrap();
+        let manifest = format!("{before}reserved-names = {names}{after}");
+        let mut tree = tree_of(&manifest, &FILES);
+        tree.insert(&at(SANS_LICENSE), Entry::File(license.clone()));
+        problems(&tree)
+    };
+    assert_eq!(found("[\"Fira Hand\"]"), (Vec::new(), 2));
+    let message = format!(
+        "{MANIFEST_PATH}:17: the copyright notice of `{SANS_LICENSE}` reserves `Fira Hand`, which the manifest does not list for `{SANS}`"
+    );
+    assert_eq!(found("[]"), (vec![message], 2));
 }
 
 #[test]
