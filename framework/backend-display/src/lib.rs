@@ -4985,7 +4985,7 @@ mod tests {
     }
 
     #[test]
-    fn clipboard_focus_serial_offer_sync_permission_mapping_and_probes() {
+    fn clipboard_focus_serial_offer_sync_and_permission_mapping() {
         use std::sync::Mutex;
 
         use kosmo_proto::{ClipboardPayload, ClipboardTypeList, InterfaceOffer, MAX_FRAME_V2};
