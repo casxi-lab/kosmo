@@ -660,7 +660,12 @@ fn the_goldens_step_reports_the_problems_of_the_font_assets() {
         error.starts_with(&format!("{}: SHA-256 ", at(SANS))),
         "{error}"
     );
-    let counts = [("goldens", "0"), ("fonts", "2")];
+    let counts = [
+        ("goldens", "0"),
+        ("golden_bytes", "0"),
+        ("largest_golden_bytes", "0"),
+        ("fonts", "2"),
+    ];
     assert_eq!(
         facts,
         counts.map(|(key, value)| (key.to_string(), value.to_string()))

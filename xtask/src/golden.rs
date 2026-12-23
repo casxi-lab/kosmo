@@ -19,6 +19,10 @@
 //! compares goldens only inside its top-level tests, whose attributes the
 //! goldens step reads.
 //!
+//! The files of goldens have at most [`MOST_BYTES_OF_ONE`] bytes each and
+//! [`MOST_BYTES_OF_ALL`] together, the share of the time budget of the check
+//! that goldens may take.
+//!
 //! The goldens step reads only tracked files and does not run Cargo. It
 //! reports every problem it finds, one per line as `<path>[:<line>]:
 //! <message>`, sorted by path and then by line number.
@@ -106,6 +110,17 @@ const REFERENCE: &str = "matches_golden";
 /// The extensions of the files of goldens: `.px` for a pixel golden and
 /// `.tree` for a layout tree golden.
 const EXTENSIONS: [&str; 2] = [".px", ".tree"];
+
+/// The most bytes that the file of one golden may have.
+const MOST_BYTES_OF_ONE: usize = 1_000_000;
+
+/// The most bytes that the files of all goldens together may have:
+/// 3,000,000 more than when the time budget of the check was last set.
+const MOST_BYTES_OF_ALL: usize = 5_590_271 + 3_000_000;
+
+/// The file that a problem of all goldens together names: this one, which
+/// holds the limit.
+const SOURCE: &str = "xtask/src/golden.rs";
 
 /// What a file that is not a golden is told, in a golden directory.
 const NOT_A_GOLDEN: &str = "is not a golden: a golden directory holds MANIFEST and a regular file `<name>.px` or `<name>.tree` for each golden";
@@ -340,9 +355,21 @@ fn in_golden_dir(path: &str) -> bool {
     path.starts_with("tests/golden/") || path.contains("/tests/golden/")
 }
 
-/// Checks the goldens of `sets` in `tree`, and that no golden directory
-/// lies elsewhere. Returns how many goldens the manifests list.
-pub fn check(tree: &Tree, sets: &[Goldens], problems: &mut Problems) -> usize {
+/// The goldens that the step counts.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Counted {
+    /// How many goldens the manifests list.
+    pub listed: usize,
+    /// The bytes of all files of goldens together.
+    pub bytes: usize,
+    /// The bytes of the largest file of a golden.
+    pub largest: usize,
+}
+
+/// Checks the goldens of `sets` in `tree`, that no golden directory lies
+/// elsewhere, and that the goldens are not larger than the time budget of
+/// the check allows, each and together. Returns what it counted.
+pub fn check(tree: &Tree, sets: &[Goldens], problems: &mut Problems) -> Counted {
     let dirs: Vec<String> = sets.iter().map(Goldens::golden_dir).collect();
     for (path, _) in tree.entries() {
         if in_golden_dir(path) && !dirs.iter().any(|dir| repo::is_within(path, dir)) {
@@ -350,10 +377,22 @@ pub fn check(tree: &Tree, sets: &[Goldens], problems: &mut Problems) -> usize {
             problems.add(path, 0, message.to_string());
         }
     }
-    sets.iter().map(|set| check_set(tree, set, problems)).sum()
+    let mut counted = Counted::default();
+    for set in sets {
+        check_set(tree, set, &mut counted, problems);
+    }
+    if counted.bytes > MOST_BYTES_OF_ALL {
+        let message = format!(
+            "the goldens have {} bytes together; the time budget of the check allows {MOST_BYTES_OF_ALL}",
+            counted.bytes
+        );
+        problems.add(SOURCE, 0, message);
+    }
+    counted
 }
 
-fn check_set(tree: &Tree, set: &Goldens, problems: &mut Problems) -> usize {
+/// Checks the goldens of `set` and adds them to `counted`.
+fn check_set(tree: &Tree, set: &Goldens, counted: &mut Counted, problems: &mut Problems) {
     let dir = set.golden_dir();
     let manifest = format!("{dir}/MANIFEST");
     let mut files: BTreeMap<&str, (&str, &[u8])> = BTreeMap::new();
@@ -374,6 +413,17 @@ fn check_set(tree: &Tree, set: &Goldens, problems: &mut Problems) -> usize {
                 files.insert(name, (path, bytes.as_slice()));
             }
             _ => problems.add(path, 0, NOT_A_GOLDEN.to_string()),
+        }
+    }
+    for (path, bytes) in files.values() {
+        counted.bytes += bytes.len();
+        counted.largest = counted.largest.max(bytes.len());
+        if bytes.len() > MOST_BYTES_OF_ONE {
+            let message = format!(
+                "has {} bytes; the time budget of the check allows {MOST_BYTES_OF_ONE} for one golden",
+                bytes.len()
+            );
+            problems.add(path, 0, message);
         }
     }
     let listed = match tree.entry(&manifest) {
@@ -456,7 +506,7 @@ fn check_set(tree: &Tree, set: &Goldens, problems: &mut Problems) -> usize {
             format!("ignores the test `{name}`; only the writers of the goldens are ignored");
         problems.add(&tests, 0, message);
     }
-    listed.len()
+    counted.listed += listed.len();
 }
 
 /// The goldens step on the tracked files: the goldens, the font assets of
@@ -467,7 +517,8 @@ pub fn run(root: &Path, facts: &mut Facts) -> Result<(), String> {
 }
 
 /// The goldens step on `tree`: prints and records how many goldens the
-/// manifests of `sets` list, how many fonts the asset manifest of `fonts`
+/// manifests of `sets` list and how many bytes their files have, all
+/// together and the largest, how many fonts the asset manifest of `fonts`
 /// lists (none without `fonts`), and, when `check_trusted` is `true`, how many
 /// trusted-presentation assets `display/server/assets/trusted/MANIFEST.toml`
 /// lists, and fails with every problem of all checked sets.
@@ -479,10 +530,19 @@ pub fn report(
     facts: &mut Facts,
 ) -> Result<(), String> {
     let mut problems = Problems::default();
-    let count = check(tree, sets, &mut problems);
+    let Counted {
+        listed,
+        bytes,
+        largest,
+    } = check(tree, sets, &mut problems);
     let dirs: Vec<String> = sets.iter().map(Goldens::golden_dir).collect();
-    println!("goldens: {count} in {}", dirs.join(", "));
-    facts.push(("goldens".to_string(), count.to_string()));
+    println!(
+        "goldens: {listed} in {}; {bytes} bytes, the largest {largest}",
+        dirs.join(", ")
+    );
+    facts.push(("goldens".to_string(), listed.to_string()));
+    facts.push(("golden_bytes".to_string(), bytes.to_string()));
+    facts.push(("largest_golden_bytes".to_string(), largest.to_string()));
     let count = fonts.map_or(0, |assets| assets::check(tree, assets, &mut problems));
     let dir = fonts.map_or("", |assets| assets.dir);
     println!("font assets: {count} fonts in {dir}");
