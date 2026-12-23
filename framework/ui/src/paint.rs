@@ -96,7 +96,8 @@ pub fn paint<A: App>(
 
 /// The drawing pass of a round: [`paint`] over the layout result of
 /// `laid`, in which the control of each text leaf gets the text that the
-/// layout laid out through [`DrawContext::text`].
+/// layout laid out through [`DrawContext::text`], and that of each measured
+/// leaf the boxes that it keeps through [`DrawContext::measured`].
 pub(crate) fn paint_tree<A: App>(
     tree: &Tree<A>,
     laid: &LayoutTree,
@@ -106,8 +107,8 @@ pub(crate) fn paint_tree<A: App>(
     draw(tree, &laid.result()?, Some(laid), damage, tokens)
 }
 
-/// [`paint`], with the boxes of `laid`, when there is one, for the text of
-/// each box of `layout` at the same index.
+/// [`paint`], with the boxes of `laid`, when there is one, for the text and
+/// the measured leaf of each box of `layout` at the same index.
 fn draw<A: App>(
     tree: &Tree<A>,
     layout: &LayoutResult,
@@ -181,10 +182,8 @@ fn draw<A: App>(
                 return Err(PaintError::MissingControl(id));
             };
             let canvas = Canvas::new(&mut list, tokens, id, layout_box.rect);
-            let text = laid
-                .and_then(|laid| laid.boxes().get(index))
-                .and_then(|laid| laid.text.as_ref());
-            let mut cx = DrawContext::new(id, state, layout_box.rect.size(), text, canvas);
+            let laid = laid.and_then(|laid| laid.boxes().get(index));
+            let mut cx = DrawContext::new(id, state, layout_box.rect.size(), laid, canvas);
             control.draw(&mut cx);
             cx.into_canvas().finish()?;
         }

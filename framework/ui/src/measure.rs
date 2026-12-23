@@ -1,0 +1,275 @@
+//! Measured leaves: layout leaves whose content measures itself, with the
+//! boxes that the layout keeps of them for drawing and for keys.
+
+use std::any::{Any, TypeId};
+use std::fmt::{self, Debug};
+use std::hash::{Hash, Hasher};
+use std::sync::Arc;
+
+use kosmo_text::FontSet;
+use kosmo_types::{Fx, Size};
+
+use crate::layout::MAX_LAYOUT_INPUT;
+use crate::tokens::{FontSize, Tokens};
+
+/// The content of a measured leaf together with the way it is measured.
+///
+/// A control whose layout node is [`Node::Measured`](crate::Node::Measured)
+/// gives the layout pass a [`Leaf`] of such a value; the pass measures it
+/// and keeps the result, and the control draws from it through
+/// [`DrawContext::measured`](crate::DrawContext::measured) without computing
+/// it again.
+///
+/// The value of the content is its identity: a layout compares it with the
+/// content of the layout before and measures again only when they differ, so
+/// `Eq` has to see everything of the content that `measure` reads.
+pub trait Measure: Debug + Eq + Send + Sync + 'static {
+    /// What the layout keeps of the measured content, for drawing and for
+    /// the keys of the next round. It is compared by value, as layouts are.
+    type Boxes: Debug + Eq + Send + Sync + 'static;
+
+    /// Measures the content at the font size token `size`.
+    ///
+    /// The result depends only on the content, on `size` and on what `cx`
+    /// gives: a measure reads no clock, no state of a control and no
+    /// application data, so the same input gives the same boxes. It can be
+    /// called with any width from zero to [`MAX_LAYOUT_INPUT`].
+    fn measure(&self, size: FontSize, cx: &mut MeasureContext<'_>) -> Measured<Self::Boxes>;
+}
+
+/// What measuring the content of a leaf gives.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Measured<B> {
+    /// The natural size of the content. A side beyond [`MAX_LAYOUT_INPUT`]
+    /// is cut to it. What the control draws outside its box is clipped, so
+    /// the size includes everything that has to be seen.
+    pub size: Size,
+    /// The baseline, from the top of the box, by which a row aligns the
+    /// leaf. It is cut to [`MAX_LAYOUT_INPUT`] above and below the top.
+    pub baseline: Fx,
+    /// What the layout keeps for drawing and for keys.
+    pub boxes: B,
+}
+
+/// A shared [`Measure`] value whose type is erased, which a control holds in
+/// its value and gives in [`Node::Measured`](crate::Node::Measured).
+///
+/// Two leaves are equal when they are the same allocation, or when their
+/// contents have the same type and value; the hash covers only the type.
+/// Cloning a leaf shares its content.
+#[derive(Clone)]
+pub struct Leaf(Arc<dyn Content>);
+
+impl Leaf {
+    /// The leaf of `content`.
+    pub fn new<T: Measure>(content: T) -> Leaf {
+        Leaf(Arc::new(content))
+    }
+
+    /// The content, if it is a `T`.
+    fn content<T: Measure>(&self) -> Option<&T> {
+        self.any().downcast_ref()
+    }
+
+    fn any(&self) -> &dyn Any {
+        &*self.0
+    }
+
+    /// Measures the content at `size` with what `cx` gives.
+    pub(crate) fn measure(&self, size: FontSize, cx: &mut MeasureContext<'_>) -> Outcome {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-ui::measured_leaf");
+        let (size, baseline, boxes) = self.0.measure_erased(size, cx);
+        let lowest = Fx::from_units(-MAX_LAYOUT_INPUT.units());
+        Outcome {
+            size,
+            baseline: baseline.max(lowest).min(MAX_LAYOUT_INPUT),
+            laid: LaidLeaf {
+                leaf: self.clone(),
+                boxes,
+            },
+        }
+    }
+}
+
+impl PartialEq for Leaf {
+    fn eq(&self, other: &Leaf) -> bool {
+        Arc::ptr_eq(&self.0, &other.0) || self.0.same(other.any())
+    }
+}
+
+impl Eq for Leaf {}
+
+impl Hash for Leaf {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        type_of(self.any()).hash(state);
+    }
+}
+
+impl Debug for Leaf {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Leaf").field(&self.0).finish()
+    }
+}
+
+/// The type of the value behind `value`.
+fn type_of(value: &dyn Any) -> TypeId {
+    value.type_id()
+}
+
+/// A [`Measure`] value without its type.
+trait Content: Any + Debug + Send + Sync {
+    /// Whether `other` has the type and the value of this content.
+    fn same(&self, other: &dyn Any) -> bool;
+
+    fn measure_erased(
+        &self,
+        size: FontSize,
+        cx: &mut MeasureContext<'_>,
+    ) -> (Size, Fx, Arc<dyn AnyBoxes>);
+}
+
+impl<T: Measure> Content for T {
+    fn same(&self, other: &dyn Any) -> bool {
+        other.downcast_ref::<T>() == Some(self)
+    }
+
+    fn measure_erased(
+        &self,
+        size: FontSize,
+        cx: &mut MeasureContext<'_>,
+    ) -> (Size, Fx, Arc<dyn AnyBoxes>) {
+        let measured = self.measure(size, cx);
+        let boxes = BoxesOf::<T>(measured.boxes);
+        (measured.size, measured.baseline, Arc::new(boxes))
+    }
+}
+
+/// The boxes of content of type `T`. Their type names `T`, so the boxes
+/// of one content type are never taken for those of another that keeps the
+/// same type of boxes.
+#[derive(Debug)]
+struct BoxesOf<T: Measure>(T::Boxes);
+
+/// The boxes of content without its type.
+trait AnyBoxes: Any + Debug + Send + Sync {
+    /// Whether `other` has the type and the value of these boxes.
+    fn same(&self, other: &dyn Any) -> bool;
+}
+
+impl<T: Measure> AnyBoxes for BoxesOf<T> {
+    fn same(&self, other: &dyn Any) -> bool {
+        other
+            .downcast_ref::<BoxesOf<T>>()
+            .is_some_and(|other| other.0 == self.0)
+    }
+}
+
+/// The result of [`Leaf::measure`]. The constraint of the leaf cuts the
+/// size; the baseline is already within its bound.
+pub(crate) struct Outcome {
+    pub(crate) size: Size,
+    pub(crate) baseline: Fx,
+    pub(crate) laid: LaidLeaf,
+}
+
+/// A measured leaf as a layout tree keeps it: the leaf and its boxes, both
+/// shared. It is compared by value and hashed by type, as a [`Leaf`] is.
+#[derive(Clone)]
+pub(crate) struct LaidLeaf {
+    leaf: Leaf,
+    boxes: Arc<dyn AnyBoxes>,
+}
+
+impl LaidLeaf {
+    /// The content and its boxes, if the content is a `T`.
+    pub(crate) fn get<T: Measure>(&self) -> Option<(&T, &T::Boxes)> {
+        let boxes: &BoxesOf<T> = self.any_boxes().downcast_ref()?;
+        Some((self.leaf.content()?, &boxes.0))
+    }
+
+    fn any_boxes(&self) -> &dyn Any {
+        &*self.boxes
+    }
+}
+
+impl PartialEq for LaidLeaf {
+    fn eq(&self, other: &LaidLeaf) -> bool {
+        self.leaf == other.leaf
+            && (Arc::ptr_eq(&self.boxes, &other.boxes) || self.boxes.same(other.any_boxes()))
+    }
+}
+
+impl Eq for LaidLeaf {}
+
+impl Hash for LaidLeaf {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.leaf.hash(state);
+    }
+}
+
+impl Debug for LaidLeaf {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LaidLeaf")
+            .field("leaf", &self.leaf)
+            .field("boxes", &self.boxes)
+            .finish()
+    }
+}
+
+/// Everything that [`Measure::measure`] reads besides the content and its
+/// font size token: the width there is, the table of design tokens, the
+/// font set and the leaf of the layout before.
+pub struct MeasureContext<'a> {
+    max_width: Fx,
+    tokens: &'a Tokens,
+    fonts: &'a mut FontSet,
+    previous: Option<&'a LaidLeaf>,
+}
+
+impl<'a> MeasureContext<'a> {
+    pub(crate) fn new(
+        max_width: Fx,
+        tokens: &'a Tokens,
+        fonts: &'a mut FontSet,
+        previous: Option<&'a LaidLeaf>,
+    ) -> MeasureContext<'a> {
+        MeasureContext {
+            max_width,
+            tokens,
+            fonts,
+            previous,
+        }
+    }
+
+    /// The largest width that the leaf's box can take. It is
+    /// [`MAX_LAYOUT_INPUT`] where the parent sets no limit, as a row does,
+    /// and can be zero. Wider content overflows its box.
+    pub fn max_width(&self) -> Fx {
+        self.max_width
+    }
+
+    /// The font set of the round, to lay text out with.
+    pub fn fonts(&mut self) -> &mut FontSet {
+        self.fonts
+    }
+
+    /// The value of the font size token `size`.
+    pub fn font_size(&self, size: FontSize) -> Fx {
+        self.tokens.font_size(size)
+    }
+
+    /// The leaf that was at this place in the last layout, with its boxes,
+    /// if it is of the same type and was measured with the same font set.
+    ///
+    /// It only saves work: the boxes are the same with it and without it.
+    /// The layout before may have had other content, another font size, width
+    /// or table of tokens, so content that takes parts of the old boxes over
+    /// keeps in its boxes what they were measured from, and compares.
+    pub fn previous<T: Measure>(&self) -> Option<(&'a T, &'a T::Boxes)> {
+        self.previous.and_then(LaidLeaf::get)
+    }
+}
+
+#[cfg(test)]
+mod tests;
