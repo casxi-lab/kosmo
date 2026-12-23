@@ -12,7 +12,8 @@
 //! configuration, pure-core crates, build scripts and procedural macros,
 //! versions and publishing, provisional and export crates, the platform
 //! boundary of library crates, the paths of `std` that the crates on the
-//! device use, the lint attributes of deterministic crates,
+//! device use, the lint attributes of deterministic crates, the literal
+//! colours and sizes in the control crates and the calculator,
 //! the test clock of test code, the decoding of the display protocol, which
 //! does not allocate, the features that turn on call probes and test hooks,
 //! the tests that need them and the passes that run these tests, the number

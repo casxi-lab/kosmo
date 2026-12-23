@@ -127,7 +127,9 @@ longer than the 4,096 bytes of one insertion. Nothing is inserted anywhere.
 
 - The rules hold for kalyx 0.1.0. When kosmo moves to a later kalyx version,
   the writing of numbers, calls and reserved names and the meaning of spans
-  are checked again against that version's grammar and output lines.
+  are checked again against that version's grammar and output lines, and the
+  outputs of a frozen corpus of old inputs are compared with those of the new
+  version.
 - Reading back is bounded by the limits of the editing structure: one
   insertion holds at most 4,096 bytes and a line at most 4,096 items. Of the
   49 answers of kalyx 0.1.0's answer vectors that are values, two, of 4,749
@@ -251,6 +253,16 @@ are in `xtask/src/layout/tests.rs`.
     `an_inherited_kalyx_that_no_root_declares_is_still_kalyx`,
     `the_kalyx_adapter_may_declare_kalyx_in_any_table`,
     `crates_may_reach_kalyx_through_the_adapter`.
+12. An old input keeps its result on the locked kalyx: of the 479 inputs of
+    the corpus frozen with kalyx 0.1.0, each that read as a term reads as the
+    same term, each old value reads back as before, and each output line is
+    the frozen one, byte for byte, or is listed with the new line and the
+    place in kalyx's contract that states the change. Each typed line still
+    converts to the text that kalyx read. The corpus is the frozen file, by
+    its SHA-256. Tests: `tests/replay.rs`: `the_corpus_is_the_frozen_file`,
+    `each_typed_line_converts_to_the_text_of_its_row`,
+    `each_input_gives_the_frozen_output_or_a_listed_difference`,
+    `the_comparison_finds_each_kind_of_problem`.
 
 The random lines start from a fixed seed: 1,000 complete lines written from
 the grammar, with numbers that start or end with a point, spaces, calls and

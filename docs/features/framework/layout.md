@@ -230,6 +230,10 @@ content, the token `size` and its `MeasureContext`:
   of the leaf's constraint. It is `MAX_LAYOUT_INPUT` where the parent sets no
   limit, as a row does, and can be zero.
 - `font_size(size)` is the value of a font size token in the round's table.
+- `reduced_size(size, step)` is that value reduced by a step, for text that is
+  smaller than the text around it: 72% of it for `Reduction::First` and 58%
+  for `Reduction::Second`, rounded to the nearest 1/64 pixel, ties up, and at
+  least 8 pixels.
 - `fonts()` is the font set of the round, to lay text out with.
 - `previous::<T>()` is the content and the boxes that the control had in the
   last layout, when they are of the same type and were measured with the same
@@ -377,7 +381,7 @@ describes the function.
 
 ## Design tokens
 
-`Tokens` is a 22-token table built for any in-application `Appearance`
+`Tokens` is a 23-token table built for any in-application `Appearance`
 (`ContrastMode::{Standard, HighContrast}` × `FontTier::{Standard, Large,
 ExtraLarge, Double}`) via `Tokens::for_appearance(appearance)`. `TOKENS` is
 the standard 100% default (`Appearance::new(ContrastMode::Standard,
@@ -393,17 +397,34 @@ FontTier::Standard)`):
 | `ColorToken::Text` / `TextSecondary` / `TextDisabled` | `#1A1A1A` / `#595959` / `#737373` | `#FFFFFF` / `#E0E0E0` / `#A6A6A6` |
 | `ColorToken::Border` / `FocusRing` | `#595959` / `#1F5FBF` | `#FFFFFF` / `#FFE600` |
 | `ColorToken::Accent` / `AccentText` / `Error` | `#1F5FBF` / `#FFFFFF` / `#B3261E` | `#66D9FF` / `#000000` / `#FF8080` |
+| `ColorToken::Selection` | `#CCE0FF` | `#003A8C` |
 
 Spacings, sizes and font sizes are `Fx` values, and colours opaque 8-bit sRGB
-constants. All 14 foreground/background and non-text colour pairs are checked
+constants. All 16 foreground/background and non-text colour pairs are checked
 against WCAG 2.2 relative luminance ratios using a `const fn` 256-entry
 linearization table: in `Standard` mode body text is `>= 4.5:1` and non-text
 / disabled graphics are `>= 3.0:1`; in `HighContrast` mode text and non-text
-graphics are `>= 7.0:1` and disabled text is `>= 4.5:1`. Controls draw through
-`DrawContext` token helpers (`color`, `space`, `size_token`, `font_size`,
-`scale_ratio`, `inset_rect`, `fill_rect`, `fill_rounded_rect`, `stroke_rect`,
-`stroke_rounded_rect`), and the drawing pass refuses any colour or glyph size
-outside the round's token table with `PaintError::Untokened`.
+graphics are `>= 7.0:1` and disabled text is `>= 4.5:1`.
+
+`Selection` is the background of selected content. The checked pairs have only
+`Text` and `TextSecondary` on it, both as text, so characters over it use only
+these two colours. `Error` on it would have 4.36:1 in `HighContrast` mode, so
+an error inside a selection keeps its underline and not its colour.
+
+Controls draw through `DrawContext` token helpers (`color`, `space`,
+`size_token`, `font_size`, `scale_ratio`, `inset_rect`, `fill_rect`,
+`fill_rounded_rect`, `stroke_rect`, `stroke_rounded_rect`), and the drawing
+pass refuses any colour or glyph size outside the round's token table with
+`PaintError::Untokened`.
+
+The [reduced
+sizes](../../architecture.md#reduced-sizes-selection-and-disabled-commands)
+that `MeasureContext::reduced_size` gives are computed from the font sizes and
+are no tokens of their own. In a round, the control of a measured leaf can draw
+glyph runs at the reduced sizes of all three font sizes of the round's table,
+besides the font sizes themselves; from any other control they are refused with
+`PaintError::Untokened`. The drawing pass reads from the layout tree whether a
+box holds a measured leaf, so a control cannot ask for the exception.
 
 A round takes its token table from `LayoutInput`, so switching `Appearance`
 in-application lays every surface out whole with the new table without adding
@@ -438,7 +459,7 @@ The first 21 are layout trees of the layout cases, each a control tree laid
 out by `layout` under the constraint of its root with `TOKENS` and the font
 set of the two bundled fonts; the cases are in
 `framework/ui/src/layout/tests/cases.rs`, which the unit tests share. The
-scene of the design tokens uses all twelve: a column with the padding
+scene of the design tokens uses twelve of the tokens: a column with the padding
 `Space::L` and the spacing `Space::M` of the title "Result" at
 `FontSize::Large`; a row aligned by baseline with the spacing `Space::Xs`
 of "x = 1/3" in Fira Mono at `FontSize::Body` and "stale" at
@@ -521,9 +542,13 @@ errors.
 - `paint` draws from a `LayoutResult`, which holds no boxes of leaves, so
   `DrawContext::measured` returns `None` there. The drawing pass of a round
   reads the layout tree and gives them.
-- The drawing pass takes glyphs of a measured leaf only at the sizes of the
-  font size tokens, as for every control. Reduced sizes are
-  [planned](../../architecture.md#reduced-sizes-selection-and-disabled-commands).
+  Nor does the result tell which boxes are measured leaves, so `paint` refuses
+  glyph runs at reduced sizes from every control.
+- The drawing pass does not compare the size of a glyph run with the font size
+  token of its measured leaf: a leaf at `Body` can also draw at the reduced
+  sizes of `Small` and `Large`.
+- No control draws `ColorToken::Selection` yet. `TextInput` marks its selection
+  with `Accent` and draws the text in it in `AccentText`.
 - A leaf's children, and the children of a scroll or fixed-height container
   after its first, are laid out under the tight constraint of size zero and
   placed at the origin of their parent: they take no room, and the layout
@@ -536,7 +561,8 @@ errors.
 - `Appearance` (`ContrastMode` × `FontTier`) switching is in-application only;
   platform or protocol system-theme channels remain planned.
 - The drawing pass checks the values of colours and glyph sizes, not where
-  they come from; static source-level enforcement for `kosmo-controls` lives in
+  they come from; static source-level enforcement for the basic controls, and a
+  narrower one for the math controls and the calculator, live in
   `xtask/src/layout/tokens.rs` ([controls](controls.md)).
 - The groups of the drawing pass count toward the limit of the display list,
   `MAX_COMMANDS` of `kosmo-render`, 16,384 commands. In a layout tree only
@@ -662,6 +688,8 @@ is tested in `xtask/`. No test sleeps or reads the wall clock.
    `a_golden_file_that_differs_only_in_its_line_ends_fails`,
    `a_pixel_golden_file_one_byte_off_its_drawing_fails`,
    `the_helper_of_the_comparisons_fails_without_a_case`;
+   `tests/layout_visits.rs`, with the feature `call-probes` and without it:
+   `the_layouts_and_the_pixels_are_the_goldens_with_the_count_and_without_it`;
    `xtask/src/golden/tests.rs`:
    `layout_tree_goldens_with_their_files_lines_and_tests_pass`,
    `a_hand_edited_layout_tree_golden_is_reported`,
@@ -680,23 +708,39 @@ is tested in `xtask/`. No test sleeps or reads the wall clock.
    runtime](runtime.md#requirements) names.
 10. The table of design tokens holds the values of the table above, its
     font sizes are sizes that `kosmo-text` lays out, and a length in pixels
-    does not compile as a spacing. Tests:
+    does not compile as a spacing. The reduced sizes of each font tier are
+    those of the [table of reduced
+    sizes](../../architecture.md#reduced-sizes-selection-and-disabled-commands)
+    in both contrast modes, are rounded to the nearest 1/64 pixel, are at
+    least 8 pixels, are sizes that `kosmo-text` lays out, and are what a
+    measure reads from its context. Tests:
     `tokens::tests::the_table_holds_the_values_of_the_tokens`,
-    `tokens::tests::the_font_sizes_are_sizes_that_kosmo_text_lays_out`; the
-    examples of `Tokens` and `Row`, which `cargo test` runs.
+    `tokens::tests::the_font_sizes_are_sizes_that_kosmo_text_lays_out`,
+    `tokens::tests::the_reduced_sizes_have_the_same_values_in_both_themes`,
+    `tokens::tests::a_reduced_size_is_rounded_to_the_nearest_unit_and_not_below_the_smallest_one`,
+    `measure::tests::content_reads_the_reduced_sizes_of_the_table_of_the_layout`;
+    the examples of `Tokens` and `Row`, which `cargo test` runs.
 11. Controls take their colours only from the design tokens: a control
     that draws a colour of no token, or a glyph run at a size of no font
     size token, makes the drawing pass return `PaintError::Untokened` and
-    no display list. Tests: `paint::tests::`
+    no display list. In a round, a measured leaf also draws glyph runs at the
+    reduced sizes of the round's font tier, but not at a size 1/64 pixel
+    beside one; a control that is no measured leaf is refused at a reduced
+    size, and so is every control in `paint`. Tests: `paint::tests::`
     `a_colour_outside_the_table_of_tokens_is_refused`,
     `a_glyph_run_at_a_size_outside_the_font_size_tokens_is_refused`,
     `the_check_compares_values_not_where_they_come_from`,
-    `every_kind_of_command_with_a_colour_is_checked`.
-12. The scene of the design tokens uses every token: its layout tree and
-    its pixels, laid out and drawn by a round through the drawing pass
-    with the check of the tokens, vello_cpu and the glyph cache, match
-    their goldens byte for byte, and a change of any one of the twelve
-    tokens changes its layout tree or its pixels. Tests: `tests/golden.rs`:
+    `every_kind_of_command_with_a_colour_is_checked`; `round::tests::draw::`
+    `a_measured_leaf_that_draws_glyphs_at_its_reduced_sizes_gives_a_frame`,
+    `a_control_that_is_no_measured_leaf_is_refused_at_a_reduced_size`,
+    `a_measured_leaf_is_refused_at_a_size_of_no_token`.
+12. The scene of the design tokens uses the four spacings, the three font
+    sizes and five of the colours, `Background`, `Text`, `TextSecondary`,
+    `Accent` and `Error`: its layout tree and its pixels, laid out and drawn
+    by a round through the drawing pass with the check of the tokens,
+    vello_cpu and the glyph cache, match their goldens byte for byte, and a
+    change of any one of these twelve tokens changes its layout tree or its
+    pixels. Tests: `tests/golden.rs`:
     `the_layout_tree_of_the_scene_of_the_design_tokens_matches_its_golden`,
     `the_scene_of_the_design_tokens_matches_its_pixel_golden`,
     `each_token_of_the_table_changes_the_scene_of_the_design_tokens`.
@@ -740,14 +784,17 @@ is tested in `xtask/`. No test sleeps or reads the wall clock.
     `tests/golden.rs`: `a_weighted_grid_matches_its_golden`,
     `a_vertical_flex_with_scroll_matches_its_golden`,
     `a_fixed_height_container_with_scroll_matches_its_golden`.
-17. `Tokens::for_appearance` produces all 22 tokens across `ContrastMode` and
-    `FontTier`, passes all 14 WCAG 2.2 contrast pair thresholds, validates
-    colour and glyph-size admission across every font tier, and matches its
-    high-contrast and 200% pixel and layout goldens. Tests:
+17. `Tokens::for_appearance` produces all 23 tokens across `ContrastMode` and
+    `FontTier`, passes all 16 WCAG 2.2 contrast pair thresholds, validates
+    colour and glyph-size admission across every font tier, that of the
+    reduced sizes for a measured leaf only, and matches its high-contrast and
+    200% pixel and layout goldens. Tests:
     `tokens::tests::high_contrast_and_font_tiers_produce_expected_tokens`,
     `tokens::tests::line_heights_round_deterministically_across_font_tiers`,
-    `tokens::tests::all_fourteen_color_pairs_meet_wcag_contrast_thresholds`,
-    `tokens::tests::admits_accepts_all_ten_color_tokens_and_rejects_untokened_values`;
+    `tokens::tests::the_color_pairs_meet_wcag_contrast_thresholds`,
+    `tokens::tests::admits_accepts_the_values_of_the_tokens_and_rejects_untokened_values`,
+    `tokens::tests::a_reduced_size_is_admitted_only_when_reduced_sizes_are_allowed`,
+    `tokens::tests::a_size_beside_a_reduced_size_is_refused_when_reduced_sizes_are_allowed`;
     `tests/golden.rs`: `the_high_contrast_layout_tree_matches_its_golden`,
     `the_high_contrast_scene_matches_its_pixel_golden`,
     `the_double_font_tier_layout_tree_matches_its_golden`,

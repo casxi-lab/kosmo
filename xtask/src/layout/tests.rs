@@ -976,6 +976,67 @@ fn reports_the_whole_shortest_path_from_each_entry_of_the_math_controls() {
     );
 }
 
+/// The problem of `form`, a colour or a length written as a literal at
+/// `place` in the math controls or the calculator.
+fn writes_a_literal(place: &str, form: &str) -> String {
+    format!(
+        "{place}: forbidden `{form}`; colours and sizes come from design tokens, and CONVERSIONS in xtask/src/layout/tokens.rs lists each literal that only converts between pixels and units, for one use"
+    )
+}
+
+#[test]
+fn rejects_a_literal_colour_in_the_basic_controls() {
+    let path = "framework/controls/src/lib.rs";
+    let found = controls_with(|files| {
+        append(
+            files,
+            path,
+            "fn f() { let _ = kosmo_render::Color::opaque(1, 2, 3); }\n",
+        );
+    });
+    assert_eq!(
+        found,
+        [format!(
+            "{path}:2: forbidden `Color::opaque` in control source; basic controls must read colours and sizes from design tokens"
+        )]
+    );
+}
+
+#[test]
+fn rejects_a_literal_colour_in_the_math_controls() {
+    let path = "framework/math-controls/src/lib.rs";
+    let found = controls_with(|files| {
+        append(
+            files,
+            path,
+            "fn f() { let _ = kosmo_render::Color::opaque(1, 2, 3); }\n",
+        );
+    });
+    assert_eq!(
+        found,
+        [writes_a_literal(&format!("{path}:2"), "Color::opaque")]
+    );
+}
+
+#[test]
+fn rejects_a_literal_length_in_the_calculator() {
+    let path = "desktop/calc/src/lib.rs";
+    let found = problems_with(|files| {
+        append(
+            files,
+            path,
+            "fn f() { let _ = kosmo_types::Fx::from_pixels(12); }\n",
+        );
+    });
+    assert_eq!(
+        found,
+        [writes_a_literal(
+            &format!("{path}:2"),
+            "Fx::from_pixels(12)"
+        )]
+    );
+}
+
 #[test]
 fn a_core_library_may_not_use_standard_io() {
     let found = problems_with(|files| append(files, RENDER_LIB, "use std::io::stdin;\n"));
