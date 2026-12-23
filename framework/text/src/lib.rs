@@ -132,8 +132,9 @@
 //! `call-probes`, off by default and turned on only from the command line,
 //! adds a dependency that uses `std`, the test support `kosmo-testkit`: with
 //! it, [`FontSet::prepare`] records the call probe `kosmo-text::prepare` for
-//! tests of call relations. Ordinary builds and tests compile no probe code
-//! and do not depend on `kosmo-testkit`.
+//! tests of call relations, and `FontSet::layout_counts` gives how often the
+//! font set shaped text and broke it into lines. Ordinary builds and tests
+//! compile no probe code and do not depend on `kosmo-testkit`.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -151,6 +152,8 @@ pub use fonts::{
     FontSet, FontSetError, MATH, MATH_BYTES, MATH_FILE, MONO, MONO_BYTES, MONO_FILE, SANS,
     SANS_BYTES, SANS_FILE,
 };
+#[cfg(feature = "call-probes")]
+pub use layout::LayoutCounts;
 pub use layout::{Line, MAX_SIZE, MAX_WIDTH, MIN_SIZE, Paragraph, TextError, TextStyle};
 pub use math::{Corner, FontGlyph, GlyphPart, GlyphPiece, GlyphVariant, MathConstants, MathFont};
 pub use seams::{

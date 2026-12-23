@@ -127,6 +127,8 @@ pub struct FontSet {
     pub(crate) math_data: MathData,
     /// The families of [`SANS`], [`MONO`] and [`MATH`], in this order.
     families: [FamilyId; 3],
+    #[cfg(feature = "call-probes")]
+    pub(crate) layout_counts: crate::layout::LayoutCounts,
 }
 
 impl FontSet {
@@ -175,6 +177,8 @@ impl FontSet {
             ),
             math_data,
             families,
+            #[cfg(feature = "call-probes")]
+            layout_counts: Default::default(),
         })
     }
 

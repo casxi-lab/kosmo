@@ -304,6 +304,16 @@ impl<A: App> Shell<A> {
         }
     }
 
+    /// How often the font set of the shell shaped text and broke it into
+    /// lines since the first round, none before it. It exists only with the
+    /// feature `call-probes`, which only the command line turns on.
+    #[cfg(feature = "call-probes")]
+    pub fn layout_counts(&self) -> kosmo_text::LayoutCounts {
+        self.fonts
+            .as_ref()
+            .map_or_else(Default::default, FontSet::layout_counts)
+    }
+
     /// The size of the surface's latest `Configure`, or `None` before one.
     pub fn size(&self, surface: SurfaceId) -> Option<PixelSize> {
         self.surfaces.get(&surface).and_then(|known| known.size)

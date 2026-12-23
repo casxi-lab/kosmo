@@ -141,8 +141,10 @@
 //! `kosmo-ui::disabled_because`, `kosmo-ui::menu_execute`,
 //! `kosmo-ui::palette_execute`, `kosmo-ui::l10n_format` and
 //! `kosmo-ui::clipboard_negotiate`. With it, `Runtime::layout_visits` also
-//! counts the controls that the layout passes of a runtime visit. Ordinary
-//! builds and tests compile neither the probes nor the count.
+//! counts the controls that the layout passes of a runtime visit, and
+//! `Shell::layout_counts` gives how often the font set of the shell shaped
+//! text and broke it into lines. Ordinary builds and tests compile neither the
+//! probes nor the counts.
 //!
 //! The control tree holds at most [`MAX_WIDGETS`] controls and is at most
 //! [`MAX_DEPTH`] deep; a view beyond either leaves the tree as it was and

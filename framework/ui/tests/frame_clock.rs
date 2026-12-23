@@ -886,4 +886,67 @@ mod frame_request_blink {
         assert_eq!(platform.present_count() - baseline_presents, 3);
         assert_eq!(shell.frame_clock().metrics().ticks_drawn, 3);
     }
+
+    /// A control that shows two lines of text.
+    #[cfg(feature = "call-probes")]
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    struct Words;
+
+    #[cfg(feature = "call-probes")]
+    impl Control<WordsApp> for Words {
+        type State = ();
+
+        fn kind(&self) -> Kind {
+            Kind::new("words")
+        }
+
+        fn layout(&self, (): &()) -> Node<'_> {
+            let (font, size) = (kosmo_ui::Font::Sans, kosmo_ui::FontSize::Body);
+            Node::Text(kosmo_ui::Text::new("1/3\n+ 1", font, size))
+        }
+
+        fn draw(&self, _: &mut DrawContext<'_, ()>) {}
+    }
+
+    #[cfg(feature = "call-probes")]
+    struct WordsApp;
+
+    #[cfg(feature = "call-probes")]
+    impl App for WordsApp {
+        type Message = ();
+        type Control = Words;
+        type Port = NoopPort;
+
+        fn update(&mut self, _: Message<Self>, _: &mut Out<Self>) {}
+
+        fn view(&self) -> View<Words> {
+            View::new(Key::new(1), Words)
+        }
+    }
+
+    #[cfg(feature = "call-probes")]
+    #[test]
+    fn the_shell_gives_the_layout_counts_of_its_font_set() {
+        let mut shell = Shell::new(WordsApp, NoopPort);
+        let mut platform = FakePlatform::new(64, 48);
+        let none = kosmo_text::LayoutCounts::default();
+        assert_eq!(shell.layout_counts(), none);
+        // No surface has a size yet, so nothing is laid out.
+        shell.run_round(&mut platform, None).unwrap();
+        assert_eq!(shell.layout_counts(), none);
+        platform.push(PlatformEvent::Configure {
+            surface: SURFACE,
+            size: PixelSize::new(64, 48).unwrap(),
+        });
+        let first = shell.run_round(&mut platform, None).unwrap();
+        assert_eq!(first.output.frames.len(), 1);
+        let laid_out = shell.layout_counts();
+        assert!(laid_out.shaped > 0);
+        assert_eq!(laid_out.shaped, laid_out.broken);
+        // The rounds after it keep the paragraph.
+        for _ in 0..3 {
+            shell.run_round(&mut platform, None).unwrap();
+        }
+        assert_eq!(shell.layout_counts(), laid_out);
+    }
 }
