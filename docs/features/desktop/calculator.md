@@ -315,14 +315,16 @@ and `run_to_idle` with a caller-owned `CalcAuxSurfaces` and main surface ID)
 handles opening and closing `Popup` and modal `Dialog` surfaces, structured
 `RoundEnd::closed_surfaces` (`SurfaceClosed`) and `SurfaceLost` recovery,
 `sync_focus` freshness invalidation, and modal focus tree
-attachment/synchronization. Popup sizing defaults to `preferred_popup_size`
-(`320×184` on the standalone `480×200` calculator output, scaling automatically
-to `shell.size(main_surface)` when trusted or shell bars reserve vertical space,
-so `Evaluate` through `Clear Line` fit unclipped and the side-by-side
-`Operation` submenu renders cleanly), and `build_menu_view` wraps the root
-`Menu` in a vertical `ScrollView` whose offset tracks the highlighted item so
-lower rows (`Operation`, `Scroll Up`, `Scroll Down`) scroll cleanly into view
-on compact outputs. Opening a context menu binds a `MenuTarget` to
+attachment/synchronization. Popup sizing defaults to `preferred_popup_size`,
+which adds up the rows of the menu at the active font tier, with one more line
+for each [reason](#disabled-commands), and stays 16 pixels lower than
+`shell.size(main_surface)`: `320×184` on the standalone `480×200` calculator
+output, and less when trusted or shell bars reserve vertical space. At the
+standard font tier `Evaluate` through `Clear Line` fit in `320×184` when none
+of them shows a reason, and the `Operation` submenu fits beside the menu.
+`build_menu_view` wraps the root `Menu` in a vertical `ScrollView` that follows
+[the selected row](#the-selected-row), so the rows below scroll into view on
+compact outputs. Opening a context menu binds a `MenuTarget` to
 the live `EffectiveGen`, renders a `Menu` (and optional depth-1 `Submenu`) onto
 a `Popup` auxiliary surface via `App::surface_view`, keeps disabled entries
 visible and non-executable, and closes without executing if the server
@@ -334,6 +336,49 @@ confirmation or cancellation. The line-mode terminal frontend
 `line_to_key_events` / `enter_with_keymap` using the same
 `KeyMeaning -> CommandId` keymap resolution while preserving its zero-termios
 line-mode contract.
+
+### Disabled commands
+
+The menus, the command palette and the key of a command take one answer to
+whether it can run now. So a command that a menu or the palette shows disabled
+does nothing by its key either, and a command chosen in a menu or the palette
+that was opened before the calculator changed is asked about again. In these
+cases a disabled command says why, on [a second line of its
+row](../framework/controls.md#menus-submenus-and-modal-dialogs):
+
+| Command | When it cannot run | Reason in English |
+| --- | --- | --- |
+| `Evaluate` | The line is empty | `The line is empty` |
+| `Evaluate` | The line has a hole or is not an expression | `The line is incomplete or invalid` |
+| `Cancel` | No job runs | `No calculation is running` |
+| `Undo` | There is no local edit to undo | `Nothing to undo` |
+| `Redo` | There is no undone edit to redo | `Nothing to redo` |
+| `Clear Line` | The line is empty | `The line is empty` |
+
+- Any other disabled command, such as `Cut`, `Paste`, `Reuse Input` or
+  `Reuse Result`, shows no reason.
+- `Evaluate` stays enabled while a job runs, since several jobs can run at
+  once, as Execute does.
+- The names of the commands, the titles of the menus and the reasons come from
+  the [message catalog](../framework/localization.md) in the locale that
+  `Calculator::set_locale` sets, English by default; `kosmo calc` has no option
+  for it. The `Clear Input` dialog and the accessible names of the window's
+  controls and of the palette's query, list and scroll view are in English in
+  every locale.
+
+### The selected row
+
+The popups of the context menu and of the command palette scroll so that the
+whole selected row is in view, its reason included; a row higher than the popup
+shows its beginning.
+
+- The view is built before the layout, so its offset is an estimate from the
+  active font tier with one line for each text. After the round,
+  `step_aux_surfaces` compares the selected row with the layout and corrects
+  the offset if a text that wraps made the estimate fall short.
+- It compares once for each selection, so a list that the user scrolls with
+  `PageUp` or `PageDown` stays there until the selection, the query, the open
+  submenu, the appearance or the height of the popup changes.
 
 ## The view model record
 
@@ -679,3 +724,25 @@ subprocess startup and shutdown timeouts.
     `framework/ui/tests/key_map.rs`,
     `desktop/kosmo/tests/clipboard_vm.rs`, and
     `desktop/kosmo/tests/clipboard_call_relations.rs`.
+23. In six states of the line and its jobs, a command runs by its key, from
+    the menus and from the command palette exactly when they show it enabled,
+    `Evaluate` also while a job runs; each reason of a disabled command shows
+    in both lists, where choosing the command is refused; and in the
+    pseudo-locale every name of a command, title of a menu and reason comes
+    from the message catalog. Tests: `tests/palette.rs`:
+    `a_command_runs_by_key_and_from_each_list_exactly_when_the_lists_show_it_enabled`,
+    `a_disabled_command_says_why_in_both_lists_and_does_nothing_there_or_by_key`,
+    `every_name_title_and_reason_comes_from_the_message_catalog`;
+    `app::tests::undo_from_a_palette_that_opened_before_a_job_started_does_nothing_while_it_runs`.
+24. The first, the sixth and the last entry of the context menu and of the
+    command palette are whole in view when they are selected, each with its
+    reason, at every font tier, in English and in German; a text that wraps
+    above the selection makes the driver correct the offset once, and not after
+    the user scrolls; and the height of the menu's popup counts its reasons.
+    Tests:
+    `run::tests::a_selected_row_is_whole_in_the_popup_at_each_font_tier_and_in_both_languages`,
+    `run::tests::a_text_that_wraps_above_the_selection_scrolls_the_list_once_more_and_only_then`,
+    `run::tests::a_list_shows_its_selection_when_the_font_tier_changes_while_it_is_open`,
+    `run::tests::the_menu_popup_is_as_high_as_its_rows_with_their_reasons`,
+    `app::tests::the_menu_scrolls_by_the_rows_and_the_reasons_down_to_the_selected_row`,
+    `app::tests::the_palette_scrolls_by_the_options_and_the_reasons_down_to_the_selected_option`.

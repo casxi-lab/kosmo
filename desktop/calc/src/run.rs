@@ -14,14 +14,14 @@ use kosmo_sdk::kosmo_platform::{
     SurfaceRole, WaitEnd,
 };
 use kosmo_sdk::kosmo_text::{MONO_BYTES, MONO_FILE, SANS_BYTES, SANS_FILE};
-use kosmo_sdk::kosmo_types::{DamageRect, MonoTime, PixelFormat};
+use kosmo_sdk::kosmo_types::{DamageRect, Fx, MonoTime, PixelFormat};
 use kosmo_sdk::kosmo_ui::{
     AnimationId, AnimationSpec, Appearance, ExitReason, ExitStatus, FocusManager, FocusNode,
-    FocusTree, FontTier, Key, MenuItem, MenuModel, MenuTarget, PageId, RegionId, RoundEnd, ScopeId,
-    Shell, ShellError, SurfaceManager, WidgetId,
+    FocusTree, FontTier, Key, LayoutTree, MenuItem, MenuModel, MenuTarget, PageId, RegionId,
+    RoundEnd, ScopeId, Shell, ShellError, SurfaceManager, WidgetId,
 };
 
-use crate::app::{Calculator, ClipboardTarget};
+use crate::app::{Calculator, ClipboardTarget, MenuHeights};
 use crate::part::Part;
 use crate::port::Jobs;
 
@@ -116,7 +116,8 @@ impl Error for NotIdle {}
 /// Default logical dimensions `(width, height)` in pixels for the calculator's
 /// context menu popup surface on the standalone 480×200 calculator output (wide
 /// enough for the side-by-side `Operation` submenu and tall enough to sit below
-/// the 16 px anchor while showing `Evaluate` through `Clear Line` unclipped).
+/// the 16 px anchor while showing `Evaluate` through `Clear Line` unclipped when
+/// none of them says why it is disabled).
 pub const DEFAULT_POPUP_SIZE: (u32, u32) = (320, 184);
 
 /// Default logical dimensions `(width, height)` in pixels for the calculator's
@@ -149,11 +150,16 @@ pub fn preferred_palette_size(appearance: Appearance, bounds: PixelSize) -> (u32
 }
 
 /// Computes the preferred logical `(width, height)` for a calculator context
-/// menu `model` bounded cleanly to the parent surface (or output) `bounds`,
-/// reserving 16 px for the popup anchor so the server never clamps the popup
-/// smaller than its allocated buffer while allowing larger surfaces to show
-/// the full menu without scrolling.
-pub fn preferred_popup_size(model: &MenuModel, bounds: PixelSize) -> (u32, u32) {
+/// menu `model`, with the second line of each disabled entry that says why,
+/// at the font tier of `appearance`. It is bounded cleanly to the parent
+/// surface (or output) `bounds`, reserving 16 px for the popup anchor so the
+/// server never clamps the popup smaller than its allocated buffer while
+/// allowing larger surfaces to show the full menu without scrolling.
+pub fn preferred_popup_size(
+    model: &MenuModel,
+    appearance: Appearance,
+    bounds: PixelSize,
+) -> (u32, u32) {
     let has_submenu = model
         .items()
         .iter()
@@ -163,12 +169,13 @@ pub fn preferred_popup_size(model: &MenuModel, bounds: PixelSize) -> (u32, u32) 
     } else {
         240
     };
-    let mut desired_h: u32 = 26;
+    let heights = MenuHeights::new(appearance);
+    let mut desired_h = heights
+        .header
+        .saturating_add(heights.footer)
+        .saturating_add(1);
     for item in model.items() {
-        desired_h = desired_h.saturating_add(match item {
-            MenuItem::Separator => 4,
-            MenuItem::Action(_) | MenuItem::Submenu { .. } => 30,
-        });
+        desired_h = desired_h.saturating_add(heights.item(item));
     }
     let max_h = bounds
         .height()
@@ -311,7 +318,9 @@ impl CalcAuxSurfaces {
 /// - main-surface `EffectiveGen` freshness checks via [`Calculator::sync_focus`];
 /// - opening and destroying context menu `Popup` surfaces (`OPEN_CONTEXT_MENU`);
 /// - opening, modal focus-tree attaching, button focus-ring syncing, and
-///   destroying modal `"Clear Input"` `Dialog` surfaces (`CLEAR_LINE`).
+///   destroying modal `"Clear Input"` `Dialog` surfaces (`CLEAR_LINE`);
+/// - scrolling an open menu or palette, once for each selection, when the
+///   layout does not show the whole selected row.
 ///
 /// Returns `true` when any auxiliary surface state changed and another round
 /// should be driven to render or settle it.
@@ -574,9 +583,9 @@ pub fn step_aux_surfaces<B: JobBackend, P: Platform + ClipboardOfferSource>(
         let parent_bounds = shell
             .size(main_surface)
             .unwrap_or_else(|| platform.caps().output());
-        let (pw, ph) = aux
-            .popup_size_override
-            .unwrap_or_else(|| preferred_popup_size(&model, parent_bounds));
+        let (pw, ph) = aux.popup_size_override.unwrap_or_else(|| {
+            preferred_popup_size(&model, shell.app().appearance(), parent_bounds)
+        });
         if let (Some(anchor), Some(popup_px)) =
             (DamageRect::new(8, 8, 80, 8), PixelSize::new(pw, ph))
             && let Ok(popup_id) = aux.surface_manager.open_popup(
@@ -791,7 +800,73 @@ pub fn step_aux_surfaces<B: JobBackend, P: Platform + ClipboardOfferSource>(
         }
     }
 
+    // 8. Compare the selected row of an open menu or palette with the layout.
+    //    After a change above, the layout is older than the view that comes
+    //    next, so the comparison waits for the round that shows it.
+    if !progress
+        && let Some(popup_id) = aux.popup_surface
+        && let Some(row) = shell.app().menu_row_to_compare()
+        && let Some(layout) = shell.runtime().layout(popup_id)
+        && let Some(at) = row_box(layout, "menu", row)
+    {
+        let offset = offset_showing(layout, at);
+        if shell.app_mut().menu_row_compared(offset) {
+            shell.runtime_mut().mark_view_dirty();
+            progress = true;
+        }
+    }
+    if !progress
+        && let Some(palette_id) = aux.palette_surface
+        && let Some(row) = shell.app().palette_row_to_compare()
+        && let Some(layout) = shell.runtime().layout(palette_id)
+        && let Some(at) = row_box(layout, "palette-list", row)
+    {
+        let offset = offset_showing(layout, at);
+        if shell.app_mut().palette_row_compared(offset) {
+            shell.runtime_mut().mark_view_dirty();
+            progress = true;
+        }
+    }
+
     progress
+}
+
+/// The index of the box of child `nth` of the first control of the kind
+/// `list`.
+fn row_box(layout: &LayoutTree, list: &str, nth: usize) -> Option<usize> {
+    let boxes = layout.boxes();
+    let list = boxes.iter().position(|b| b.kind.name() == list)?;
+    boxes
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| b.parent == Some(list))
+        .nth(nth)
+        .map(|(at, _)| at)
+}
+
+/// The offset at which the scroll view above the box `at` shows the whole box,
+/// or the upper edge of a box that is higher than the view. `None` when it does
+/// so already.
+fn offset_showing(layout: &LayoutTree, at: usize) -> Option<Fx> {
+    let boxes = layout.boxes();
+    let row = boxes.get(at)?;
+    let mut top = row.position.y.units();
+    let mut parent = boxes.get(row.parent?)?;
+    while parent.kind.name() != "scroll" {
+        top = top.saturating_add(parent.position.y.units());
+        parent = boxes.get(parent.parent?)?;
+    }
+    let bottom = top.saturating_add(row.size.height().units());
+    let shown_top = parent.scroll.y.units();
+    let view = parent.size.height().units();
+    let offset = if top >= shown_top && bottom <= shown_top.saturating_add(view) {
+        shown_top
+    } else if top < shown_top {
+        top
+    } else {
+        bottom.saturating_sub(view).min(top)
+    };
+    (offset != shown_top).then(|| Fx::from_units(offset))
 }
 
 /// Runs rounds of `shell` on `platform` through the single-round entry,
@@ -1082,6 +1157,7 @@ mod tests {
         BufferDesc, DamageRect, Epoch, FocusGen, HidUsage, KeyAction, KeyEvent, KeyMeaning, ModSet,
         MonoTime, NamedKey,
     };
+    use kosmo_sdk::kosmo_ui::{CommandState, ContrastMode, Locale, UNDO};
 
     use super::*;
 
@@ -2183,5 +2259,312 @@ mod tests {
                 sz.height()
             );
         }
+    }
+
+    /// The two lists of commands, each in its popup.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum List {
+        Menu,
+        Palette,
+    }
+
+    /// A new calculator with one of its lists open and focused.
+    struct Opened {
+        shell: Shell<Calculator<ControllableBackend>>,
+        platform: AuxTestPlatform,
+        aux: CalcAuxSurfaces,
+        main: SurfaceId,
+        list: List,
+        popup: SurfaceId,
+    }
+
+    impl Opened {
+        /// Opens `list` in a popup of its own size, or of `size`.
+        fn new(list: List, tier: FontTier, locale: Locale, size: Option<(u32, u32)>) -> Opened {
+            let layer = JobLayer::new(ControllableBackend::new(), Box::new(StillClock));
+            let jobs = Jobs::new(layer).expect("open job session");
+            let mut app = Calculator::new(jobs.session());
+            app.set_locale(locale);
+            app.set_appearance(Appearance::new(ContrastMode::Standard, tier));
+            let mut shell = Shell::new(app, jobs);
+            let mut platform = AuxTestPlatform::new();
+            let main = platform
+                .create_surface(main_surface().expect("main surface"))
+                .expect("create main");
+            let mut aux = CalcAuxSurfaces::new(platform.caps().output());
+            if let Some((width, height)) = size {
+                aux.set_popup_size(width, height);
+                aux.set_palette_size(width, height);
+            }
+            let stamp = Stamp::new(Epoch::new(1), FocusGen::new(1));
+            platform.push(PlatformEvent::FocusIn {
+                surface: main,
+                stamp,
+            });
+            let (usage, letter) = match list {
+                List::Menu => (0x10, 'm'),
+                List::Palette => (0x13, 'p'),
+            };
+            platform.push_key(
+                main,
+                stamp,
+                usage,
+                KeyMeaning::Char(letter),
+                ModSet::from_bits(0x01),
+            );
+            run_to_idle(&mut shell, &mut platform, main, &mut aux).expect("open the popup");
+            let popup = match list {
+                List::Menu => aux.popup_surface(),
+                List::Palette => aux.palette_surface(),
+            }
+            .expect("popup");
+            platform.push(PlatformEvent::FocusIn {
+                surface: popup,
+                stamp: Stamp::new(Epoch::new(1), FocusGen::new(2)),
+            });
+            let mut opened = Opened {
+                shell,
+                platform,
+                aux,
+                main,
+                list,
+                popup,
+            };
+            opened.settle();
+            opened
+        }
+
+        /// Queues `times` presses of `key`, which one round takes together.
+        fn press(&mut self, usage: u16, key: NamedKey, times: usize) {
+            for _ in 0..times {
+                self.platform.push_key(
+                    self.popup,
+                    Stamp::new(Epoch::new(1), FocusGen::new(2)),
+                    usage,
+                    KeyMeaning::Named(key),
+                    ModSet::EMPTY,
+                );
+            }
+        }
+
+        fn settle(&mut self) {
+            run_to_idle(
+                &mut self.shell,
+                &mut self.platform,
+                self.main,
+                &mut self.aux,
+            )
+            .expect("idle");
+        }
+
+        /// Runs one round and the step of the driver after it.
+        fn round(&mut self) {
+            let deadline = self.shell.next_deadline();
+            let end = self
+                .shell
+                .run_round(&mut self.platform, deadline)
+                .expect("a round");
+            let _ = step_aux_surfaces(
+                &mut self.aux,
+                &mut self.shell,
+                &mut self.platform,
+                self.main,
+                &end,
+            );
+        }
+
+        /// The index of the selected entry among those of the list.
+        fn selected(&self) -> Option<usize> {
+            let app = self.shell.app();
+            match self.list {
+                List::Menu => app.active_menu()?.open().selected_root(),
+                List::Palette => app.active_palette()?.open().selected_index(),
+            }
+        }
+
+        /// The scroll view at the root of the popup: its name and its offset in
+        /// 1/64 pixels.
+        fn scroll(&self) -> (&str, i32) {
+            let tree = self.shell.runtime().surface_tree(self.popup).expect("tree");
+            let layout = self.shell.runtime().layout(self.popup).expect("layout");
+            let Some(Part::MenuScroll(view)) = tree.root().and_then(|root| tree.control(root))
+            else {
+                panic!("the root of the popup is no scroll view");
+            };
+            (view.name(), layout.boxes()[0].scroll.y.units())
+        }
+
+        /// The upper and lower edges in the popup, in 1/64 pixels, of the row of
+        /// the selected entry, or of the label `text` in it.
+        fn edges(&self, text: Option<&str>) -> Option<(i32, i32)> {
+            let tree = self.shell.runtime().surface_tree(self.popup)?;
+            let panel = *tree.children(tree.root()?).first()?;
+            let list = match self.list {
+                List::Menu => panel,
+                List::Palette => *tree.children(panel).get(1)?,
+            };
+            let mut found = *tree.children(list).get(self.selected()?)?;
+            if let Some(text) = text {
+                let mut open = vec![found];
+                found = loop {
+                    let widget = open.pop()?;
+                    if matches!(tree.control(widget), Some(Part::Label(l)) if l.text() == text) {
+                        break widget;
+                    }
+                    open.extend(tree.children(widget).iter().copied());
+                };
+            }
+            let boxes = self.shell.runtime().layout(self.popup)?.boxes();
+            let mut at = boxes.iter().position(|b| b.widget == found)?;
+            let height = boxes[at].size.height().units();
+            let mut top = boxes[at].position.y.units();
+            while let Some(parent) = boxes[at].parent {
+                top += boxes[parent].position.y.units() - boxes[parent].scroll.y.units();
+                at = parent;
+            }
+            Some((top, top + height))
+        }
+
+        /// Whether these edges are both in the popup.
+        fn shows(&self, (top, bottom): (i32, i32)) -> bool {
+            let size = self.shell.size(self.popup).expect("configured popup size");
+            top >= 0 && bottom <= size.height() as i32 * 64
+        }
+    }
+
+    #[test]
+    fn a_selected_row_is_whole_in_the_popup_at_each_font_tier_and_in_both_languages() {
+        // The first, the sixth and the last entry that can be selected: how many
+        // steps down from the one before, its index, and why it is disabled.
+        let empty = Some(("The line is empty", "Die Zeile ist leer"));
+        let no_undo = Some(("Nothing to undo", "Nichts rückgängig zu machen"));
+        for (list, rows) in [
+            (List::Menu, [(0, 0, empty), (5, 6, None), (2, 9, None)]),
+            (
+                List::Palette,
+                [(0, 0, empty), (5, 5, None), (4, 9, no_undo)],
+            ),
+        ] {
+            for tier in FontTier::ALL {
+                for locale in [Locale::En, Locale::De] {
+                    let mut opened = Opened::new(list, tier, locale, None);
+                    let case = format!("{list:?} {tier:?} {locale:?}");
+                    let german = locale == Locale::De;
+                    if list == List::Menu {
+                        let name = if german {
+                            "Rechnermenü"
+                        } else {
+                            "Calculator menu"
+                        };
+                        assert_eq!(opened.scroll().0, name);
+                    }
+                    for (steps, index, reason) in rows {
+                        opened.press(0x51, NamedKey::DOWN, steps);
+                        opened.settle();
+                        assert_eq!(opened.selected(), Some(index), "{case}");
+                        let row = opened.edges(None).expect("the row");
+                        assert!(opened.shows(row), "{case}: row {index} at {row:?}");
+                        if let Some((en, de)) = reason {
+                            let text = if german { de } else { en };
+                            let line = opened.edges(Some(text)).expect(text);
+                            assert!(opened.shows(line), "{case}: {text} at {line:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_text_that_wraps_above_the_selection_scrolls_the_list_once_more_and_only_then() {
+        // At the largest tier the German reason of Undo takes two lines in the
+        // menu, and so does the name of Switch Operation in a palette that is as
+        // narrow. The estimate counts one line for each.
+        for list in [List::Menu, List::Palette] {
+            let mut opened = Opened::new(list, FontTier::Double, Locale::De, Some((320, 184)));
+            opened.press(0x51, NamedKey::DOWN, 5);
+            let mut seen: Vec<(i32, bool)> = Vec::new();
+            for _ in 0..6 {
+                opened.round();
+                let row = opened.edges(None).expect("the row");
+                let now = (opened.scroll().1, opened.shows(row));
+                if seen.last() != Some(&now) {
+                    seen.push(now);
+                }
+            }
+            let [(estimate, false), (corrected, true)] = seen[..] else {
+                panic!("{list:?}: {seen:?}");
+            };
+            assert!(estimate < corrected, "{list:?}: {seen:?}");
+
+            // The driver leaves the list where the user scrolls it to, also when
+            // the view is built again.
+            opened.press(0x4b, NamedKey::PAGE_UP, 1);
+            opened.settle();
+            opened.shell.runtime_mut().mark_view_dirty();
+            opened.settle();
+            assert_eq!(opened.scroll().1, (corrected - 184 * 64).max(0), "{list:?}");
+            let row = opened.edges(None).expect("the row");
+            assert!(!opened.shows(row), "{list:?}");
+
+            // The next selection is shown whole again.
+            opened.press(0x51, NamedKey::DOWN, 1);
+            opened.settle();
+            let row = opened.edges(None).expect("the row");
+            assert!(opened.shows(row), "{list:?}: {row:?}");
+        }
+    }
+
+    #[test]
+    fn a_list_shows_its_selection_when_the_font_tier_changes_while_it_is_open() {
+        // At the standard tier each text takes one line, so the estimate holds;
+        // at the largest one a text above the selection wraps.
+        for list in [List::Menu, List::Palette] {
+            let size = Some((320, 184));
+            let mut opened = Opened::new(list, FontTier::Standard, Locale::De, size);
+            opened.press(0x51, NamedKey::DOWN, 5);
+            opened.settle();
+            let row = opened.edges(None).expect("the row");
+            assert!(opened.shows(row), "{list:?}: {row:?}");
+
+            let largest = Appearance::new(ContrastMode::Standard, FontTier::Double);
+            opened.shell.app_mut().set_appearance(largest);
+            opened.shell.runtime_mut().mark_view_dirty();
+            opened.settle();
+            let changed = opened.edges(None).expect("the row");
+            assert!(changed.1 - changed.0 > row.1 - row.0, "{list:?}");
+            assert!(opened.shows(changed), "{list:?}: {changed:?}");
+        }
+    }
+
+    #[test]
+    fn the_menu_popup_is_as_high_as_its_rows_with_their_reasons() {
+        let bounds = PixelSize::new(1_024, 768).expect("valid size");
+        let size = |reasons: usize, tier: FontTier| {
+            let command = |nth: usize| {
+                let state = CommandState::new(UNDO, "Undo");
+                if nth < reasons {
+                    MenuItem::action(state.disabled_because("Nothing to undo"))
+                } else {
+                    MenuItem::action(state)
+                }
+            };
+            let mut items: Vec<MenuItem> = (0..7).map(command).collect();
+            items.extend([
+                MenuItem::Separator,
+                MenuItem::submenu("Operation", true, Vec::new()),
+                MenuItem::Separator,
+            ]);
+            let model = MenuModel::new("Calculator", items).expect("one level of submenus");
+            let appearance = Appearance::new(ContrastMode::Standard, tier);
+            preferred_popup_size(&model, appearance, bounds)
+        };
+        // 26 pixels around the rows, 30 for each of the eight, 4 for each of the
+        // two separators, and 15 for each reason.
+        assert_eq!(size(0, FontTier::Standard), (320, 274));
+        assert_eq!(size(4, FontTier::Standard), (320, 334));
+        // At twice the font size these are 40, 49, 4 and 29.
+        assert_eq!(size(0, FontTier::Double), (320, 440));
+        assert_eq!(size(4, FontTier::Double), (320, 556));
     }
 }

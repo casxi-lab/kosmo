@@ -686,3 +686,127 @@ fn palette_query_ctrl_z_and_down_navigation_preserve_calculator_scratchpad() {
     assert_eq!(app.record()[1], "input 1+2 cursor 3");
     assert_eq!(app.scratchpad().undo_len(), undo_len_before);
 }
+
+/// A context menu of the calculator's shape: five commands, of which the first
+/// `reasons` say why they are disabled, a submenu between separators, and two
+/// commands.
+fn menu_of(reasons: usize) -> MenuModel {
+    let command = |nth: usize| {
+        let state = CommandState::new(UNDO, "Undo");
+        if nth < reasons {
+            MenuItem::action(state.disabled_because("Nothing to undo"))
+        } else {
+            MenuItem::action(state)
+        }
+    };
+    let mut items: Vec<MenuItem> = (0..5).map(command).collect();
+    items.extend([
+        MenuItem::Separator,
+        MenuItem::submenu("Operation", true, Vec::new()),
+        MenuItem::Separator,
+        command(5),
+        command(6),
+    ]);
+    MenuModel::new("Calculator", items).unwrap()
+}
+
+/// At the standard font tier 21 pixels are above the first row and 4 below the
+/// last, a row and the gap after it take 30, a separator 4, and a reason 15.
+#[test]
+fn the_menu_scrolls_by_the_rows_and_the_reasons_down_to_the_selected_row() {
+    for (reasons, offsets) in [
+        (0, [(0, 0), (3, 0), (4, 0), (6, 25), (8, 59), (9, 89)]),
+        (5, [(0, 0), (3, 21), (4, 66), (6, 100), (8, 134), (9, 164)]),
+    ] {
+        let model = menu_of(reasons);
+        for (row, px) in offsets {
+            assert_eq!(
+                menu_scroll_offset(&model, Some(row), Appearance::STANDARD, 184),
+                Fx::from_units(px * 64),
+                "row {row} with {reasons} reasons"
+            );
+        }
+    }
+    // An enabled command that still carries a reason does not show it.
+    let enabled = CommandState::new(UNDO, "Undo")
+        .disabled_because("Nothing to undo")
+        .enabled(true);
+    let model = MenuModel::new("Calculator", vec![MenuItem::action(enabled); 6]).unwrap();
+    assert_eq!(
+        menu_scroll_offset(&model, Some(5), Appearance::STANDARD, 184),
+        Fx::from_units(21 * 64)
+    );
+}
+
+/// At the standard font tier 51 pixels are above the first option and 4 below
+/// the last, an option and the gap after it take 26, and a reason 15. On a new
+/// calculator the options 0, 4, 6, 7 and 9 have a reason.
+#[test]
+fn the_palette_scrolls_by_the_options_and_the_reasons_down_to_the_selected_option() {
+    let (app, _jobs) = calculator();
+    let stamp = Stamp::new(Epoch::new(1), FocusGen::new(1));
+    let target = MenuTarget::new(
+        SurfaceId::new(1),
+        None,
+        EffectiveGen::from_stamp(stamp, Default::default()),
+    );
+    let with_reasons = app.palette_commands(KeyMapProfile::Host);
+    let without = with_reasons
+        .iter()
+        .map(|state| state.clone().enabled(true))
+        .collect();
+    for (commands, offsets) in [
+        (without, [(0, 0), (3, 0), (4, 1), (5, 27), (9, 131)]),
+        (with_reasons, [(0, 0), (3, 0), (4, 31), (5, 57), (9, 206)]),
+    ] {
+        let model = CommandPaletteModel::new("Command Palette", commands);
+        for (option, px) in offsets {
+            let mut open = OpenPalette::open(model.clone(), target);
+            for _ in 0..option {
+                open.handle_nav(MENU_NEXT);
+            }
+            assert_eq!(open.selected_index(), Some(option));
+            assert_eq!(
+                palette_scroll_offset(&open, Appearance::STANDARD, 184),
+                Fx::from_units(px * 64),
+                "option {option}"
+            );
+        }
+    }
+}
+
+/// The entries of an open list are those of the moment when it opened, so a
+/// command that they show enabled can be blocked when the user chooses it.
+#[test]
+fn undo_from_a_palette_that_opened_before_a_job_started_does_nothing_while_it_runs() {
+    let (mut app, mut jobs) = calculator();
+    app.pad.insert_text("1").unwrap();
+    let stamp = Stamp::new(Epoch::new(1), FocusGen::new(1));
+    app.attach_command_palette(
+        SurfaceId::new(2),
+        MenuTarget::new(
+            SurfaceId::new(1),
+            None,
+            EffectiveGen::from_stamp(stamp, Default::default()),
+        ),
+        KeyMapProfile::Host,
+    );
+    app.active_palette.as_mut().unwrap().open.set_query("undo");
+    submit(&mut app, &mut jobs, "1", value("1"), Some(Gate::Between(0)));
+    app.pad.insert_text("+2").unwrap();
+    assert!(app.scratchpad().can_undo());
+
+    let mut runtime = Runtime::new();
+    let mut run = |app: &mut Calc, id: CommandId| {
+        let command = Command { id, text: None };
+        runtime.dispatch_command(app, &command, MonoTime::ZERO)
+    };
+    assert!(run(&mut app, MENU_ACTIVATE).is_some());
+    assert_eq!(app.last_palette_command(), Some(UNDO));
+    assert_eq!(app.record()[1], "input 1+2 cursor 3");
+
+    jobs.layer_mut().controllable().release(0, Gate::Between(0));
+    deliver(&mut app, &mut jobs);
+    assert!(run(&mut app, UNDO).is_some());
+    assert_eq!(app.record()[1], "input 1 cursor 1");
+}

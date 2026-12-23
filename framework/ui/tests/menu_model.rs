@@ -1,6 +1,6 @@
-//! Command-state menu snapshots, disabled-item visibility and non-execution,
-//! target/effective-generation invalidation, modal focus traps, and
-//! capability-gated system-dialog authorization tests.
+//! Command-state menu snapshots, disabled-item visibility, reasons and
+//! non-execution, target/effective-generation invalidation, modal focus traps,
+//! and capability-gated system-dialog authorization tests.
 
 #![allow(
     clippy::expect_used,
@@ -63,6 +63,14 @@ fn act(
     )
 }
 
+fn blocked(id: CommandId, label: &str, reason: &str, prof: KeyMapProfile) -> MenuItem {
+    MenuItem::action(
+        CommandState::new(id, label)
+            .disabled_because(reason)
+            .with_profile_shortcut(prof, CALC_EXTRA),
+    )
+}
+
 fn plain(id: CommandId, label: &str, enabled: bool) -> MenuItem {
     MenuItem::action(CommandState::new(id, label).enabled(enabled))
 }
@@ -76,9 +84,9 @@ fn calc_idle_menu(p: KeyMapProfile) -> MenuModel {
         "Calculator",
         vec![
             act(EVALUATE_SELECTION, "Evaluate", true, p, CALC_EXTRA),
-            act(CANCEL_JOB, "Cancel", false, p, CALC_EXTRA),
+            blocked(CANCEL_JOB, "Cancel", "No calculation is running", p),
             act(UNDO, "Undo", true, p, CALC_EXTRA),
-            act(REDO, "Redo", false, p, CALC_EXTRA),
+            blocked(REDO, "Redo", "Nothing to redo", p),
             act(OPEN_CONTEXT_MENU, "Context Menu", true, p, CALC_EXTRA),
             MenuItem::Separator,
             MenuItem::submenu(
@@ -101,7 +109,7 @@ fn calc_running_menu(p: KeyMapProfile) -> MenuModel {
     MenuModel::new(
         "Calculator",
         vec![
-            act(EVALUATE_SELECTION, "Evaluate", false, p, CALC_EXTRA),
+            act(EVALUATE_SELECTION, "Evaluate", true, p, CALC_EXTRA),
             act(CANCEL_JOB, "Cancel", true, p, CALC_EXTRA),
             act(UNDO, "Undo", false, p, CALC_EXTRA),
             act(REDO, "Redo", false, p, CALC_EXTRA),
@@ -124,11 +132,11 @@ fn calc_empty_undo_redo_menu(p: KeyMapProfile) -> MenuModel {
     MenuModel::new(
         "Calculator",
         vec![
-            act(EVALUATE_SELECTION, "Evaluate", false, p, CALC_EXTRA),
-            act(CANCEL_JOB, "Cancel", false, p, CALC_EXTRA),
+            blocked(EVALUATE_SELECTION, "Evaluate", "The line is empty", p),
+            blocked(CANCEL_JOB, "Cancel", "No calculation is running", p),
             act(UNDO, "Undo", true, p, CALC_EXTRA),
             act(REDO, "Redo", true, p, CALC_EXTRA),
-            plain(CALC_CLEAR_LINE, "Clear Line", false),
+            blocked(CALC_CLEAR_LINE, "Clear Line", "The line is empty", p),
         ],
     )
     .expect("valid menu")
@@ -363,6 +371,71 @@ fn disabled_command_remains_visible_and_refuses_execution() {
         assert_eq!(dispatched, [(UNDO, captured_target)]);
         assert!(open.is_closed());
     }
+}
+
+#[test]
+fn disabled_because_disables_and_keeps_the_reason_apart_from_the_label() {
+    let fresh = CommandState::new(UNDO, "Undo");
+    assert!(fresh.enabled);
+    assert_eq!(fresh.reason, None);
+
+    let blocked = fresh.disabled_because("Nothing to undo");
+    assert!(!blocked.enabled);
+    assert_eq!(blocked.reason.as_deref(), Some("Nothing to undo"));
+    assert_eq!(blocked.label, "Undo");
+}
+
+#[test]
+fn menu_snapshot_ends_a_line_with_the_reason_only_while_the_entry_is_disabled() {
+    let undo = || {
+        CommandState::new(UNDO, "Undo")
+            .checked(false)
+            .shortcut(Some("Ctrl+Z".to_string()))
+    };
+    let blocked = || undo().disabled_because("Nothing to undo");
+    let model = MenuModel::new(
+        "Edit",
+        vec![
+            MenuItem::action(undo().enabled(false)),
+            MenuItem::action(blocked()),
+            MenuItem::action(blocked().enabled(true)),
+            MenuItem::submenu("More", true, vec![MenuItem::action(blocked())]),
+        ],
+    )
+    .expect("valid menu");
+    assert_eq!(
+        model.snapshot_text(KeyMapProfile::Host),
+        r#"menu "Edit" profile=Host
+  action kosmo.Undo "Undo" enabled=false checked=false shortcut=Ctrl+Z
+  action kosmo.Undo "Undo" enabled=false checked=false shortcut=Ctrl+Z reason="Nothing to undo"
+  action kosmo.Undo "Undo" enabled=true checked=false shortcut=Ctrl+Z
+  submenu "More" enabled=true
+    action kosmo.Undo "Undo" enabled=false checked=false shortcut=Ctrl+Z reason="Nothing to undo"
+"#
+    );
+}
+
+#[test]
+fn menu_entry_with_a_reason_refuses_execution_until_it_is_enabled_again() {
+    let surface = SurfaceId::new(1);
+    let eff_gen = EffectiveGen::new(Epoch::new(1), FocusGen::new(2), RegionGen::new(3));
+    let target = MenuTarget::new(surface, None, eff_gen);
+    let state = CommandState::new(UNDO, "Undo").disabled_because("Nothing to undo");
+    let open_with = |state: CommandState| {
+        let model = MenuModel::new("Edit", vec![MenuItem::action(state)]).expect("valid menu");
+        OpenMenu::open(model, target)
+    };
+
+    let mut open = open_with(state.clone());
+    let refusal = open.execute_selected(surface, eff_gen).unwrap_err();
+    assert_eq!(refusal, MenuExecError::Disabled(UNDO));
+    assert_eq!(refusal.to_string(), "disabled:kosmo.Undo");
+    assert!(!open.is_closed());
+    assert_eq!(open.selected_state(), Some(&state));
+
+    let mut open = open_with(state.enabled(true));
+    assert_eq!(open.execute_selected(surface, eff_gen), Ok((UNDO, target)));
+    assert!(open.is_closed());
 }
 
 #[test]

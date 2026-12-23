@@ -290,8 +290,17 @@ server's `Layer::Trusted` strip) and gated on `ShellManager` v2 (returning
   [`desktop/kosmo/tests/menus_dialogs_call_relations.rs`](../../../desktop/kosmo/tests/menus_dialogs_call_relations.rs)
   verify Calculator and Shell context menus, 1-level submenus, modal dialogs,
   `bar_y` clamping, focus-generation menu closing, `Role::AlertDialog`,
-  unobstructed `Layer::Trusted` strips, and all 10 new framework/controls
-  probes alongside all 10 `kosmo-shell::*` probes.
+  unobstructed `Layer::Trusted` strips, and 12 framework/controls probes
+  alongside all 10 `kosmo-shell::*` probes.
+- **Disabled commands and the selected row:** a row of a shell menu or of the
+  shell palette shows [the reason of a disabled
+  command](../framework/controls.md#menus-submenus-and-modal-dialogs) when its
+  `CommandState` has one; the shell's own commands have none. The whole selected
+  row stays in view. A menu scrolls by its layout. The palette scrolls by an
+  estimate of one line for each text and, when the layout then cuts the option
+  off, by the layout, once for each change of the selection or the query.
+  Tests: `overlay::tests` in
+  [`desktop/shell/src/overlay.rs`](../../../desktop/shell/src/overlay.rs).
 
 - **Logical output management via Shell Command Palette:** `ShellClient`
   automatically binds `InterfaceId::Output` v1 on v2 connect and reconnect,
