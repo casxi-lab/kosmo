@@ -518,7 +518,7 @@ fn jobs_that_end_without_a_line_write_an_internal_error_with_their_versions() {
 /// What the terminal writes, with the characters of `charset`, for a line
 /// whose value of the kind `function-value` has the text `text`, whatever kalyx
 /// would compute.
-fn written_for(text: &str, charset: Charset) -> String {
+fn written_for(text: &str, charset: Charset) -> Checked<String> {
     let mut backend = ControllableBackend::new();
     let line = format!("answer\t1\t0\t0\tfunction-value\t{text}\t-\t-\n");
     let report = RequestReport::new(
@@ -529,7 +529,7 @@ fn written_for(text: &str, charset: Charset) -> String {
     );
     backend.plan(0, Plan::new().request(report));
     let mut layer = JobLayer::new(backend, Box::new(Still));
-    let session = layer.open_session().unwrap();
+    let session = layer.open_session()?;
     let mut pad = Scratchpad::new();
     let mut output = Vec::new();
     let ended = run(
@@ -542,7 +542,7 @@ fn written_for(text: &str, charset: Charset) -> String {
         charset,
     );
     assert_eq!(ended, Ended::Done);
-    String::from_utf8(output).unwrap()
+    Ok(String::from_utf8(output)?)
 }
 
 #[test]
@@ -556,11 +556,11 @@ fn a_formula_with_more_than_one_row_stands_above_its_line() {
         ("sin(x) + root(-2 + x, 0)", "", ""),
     ] {
         assert_eq!(
-            written_for(text, Charset::Ascii),
+            written_for(text, Charset::Ascii).unwrap(),
             format!("{ascii}{}", line(text))
         );
         assert_eq!(
-            written_for(text, Charset::Unicode),
+            written_for(text, Charset::Unicode).unwrap(),
             format!("{unicode}{}", line(text))
         );
     }
@@ -590,7 +590,7 @@ fn a_formula_of_forty_rows_is_drawn_and_a_taller_one_is_not() {
     for (rows, is_drawn) in [(39, true), (40, true), (41, false)] {
         // Each exponent is one row higher and one column further.
         let text = vec!["a"; rows].join("^");
-        let written = written_for(&text, Charset::Ascii);
+        let written = written_for(&text, Charset::Ascii).unwrap();
         let lines: Vec<&str> = written.lines().collect();
         let (last, grid) = lines.split_last().unwrap();
         assert_eq!(
@@ -610,7 +610,7 @@ fn a_formula_with_many_levels_is_drawn_while_it_fits() {
     // 77 levels in 39 rows and 77 columns: a minus sign beside each exponent
     // makes a level of its own.
     let text = "a".to_string() + &"^-a".repeat(38);
-    let written = written_for(&text, Charset::Ascii);
+    let written = written_for(&text, Charset::Ascii).unwrap();
     let lines: Vec<&str> = written.lines().collect();
     assert_eq!(lines.len(), 39 + 1);
     assert_eq!(lines[0], " ".repeat(75) + "-a");
