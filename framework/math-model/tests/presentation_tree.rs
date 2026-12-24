@@ -724,10 +724,10 @@ impl Shown {
 fn meaning(tree: &OperationTree, node: OpId) -> String {
     let head = match tree.kind(node) {
         OpKind::Group => return meaning(tree, tree.children(node)[0]),
-        OpKind::Name => return tree.name(node).unwrap().to_owned(),
+        OpKind::Name => return tree.name(node).unwrap_or("?").to_owned(),
         // The only number in these formulas.
         OpKind::Number => return "2".to_owned(),
-        OpKind::Call => tree.name(node).unwrap(),
+        OpKind::Call => tree.name(node).unwrap_or("?"),
         OpKind::Negate => "neg",
         OpKind::Binary(BinaryOp::Add) => "+",
         OpKind::Binary(BinaryOp::Subtract) => "-",
