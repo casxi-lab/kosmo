@@ -6,12 +6,9 @@
 //! other, because the operation tree of a long sum is as deep as the sum is
 //! long.
 
-use alloc::sync::Arc;
 use core::ops::Range;
 
-use super::{
-    Identifier, MAX_NODES, Node, NodeKind, Operator, Parts, PresentationTree, Symbol, Table,
-};
+use super::{Identifier, MAX_NODES, Node, NodeKind, Operator, PresentationTree, Symbol, Table};
 use crate::{
     BinaryOp, Brackets, Completeness, Fragment, Item, Items, OpId, OpKind, OperationTree, Origin,
     RelationOp, Start, parse,
@@ -53,30 +50,41 @@ impl PresentationTree {
     /// # Ok::<(), kosmo_math_model::Rejected>(())
     /// ```
     pub fn of_line(items: &Items<'_>, start: Start) -> PresentationTree {
-        let tree = parse(items, start);
-        let formula = matches!(tree.completeness(), Completeness::Complete)
-            .then(|| Transform::new(items, &tree).formula())
-            .flatten();
-        match formula {
-            Some(root) => PresentationTree::new(root),
-            None => PresentationTree::of_text(items),
-        }
+        read(items, start, false)
+    }
+
+    /// The condition of a result, as [`PresentationTree::of_line`] reads it
+    /// from [`Start::Condition`], but for an outermost `and`: the conditions
+    /// that it joins are a [`NodeKind::ConditionList`], which has the origin
+    /// of the call.
+    pub(super) fn of_condition(items: &Items<'_>) -> PresentationTree {
+        read(items, Start::Condition, true)
     }
 
     /// The characters of `items` as one [`NodeKind::Text`], without a look
     /// at what they mean.
     pub fn of_text(items: &Items<'_>) -> PresentationTree {
         let all = 0..items.items.len();
-        let kind = NodeKind::Text(characters(items, all.clone()));
         let origin = Origin::Fragment(Fragment::between(items.block, all.start, all.end));
-        // A node without children is never too deep.
-        PresentationTree::new(Node(Arc::new(Parts {
-            kind,
-            origin,
-            count: 1,
-            levels: 1,
-        })))
+        PresentationTree::new(Node::text(characters(items, all), origin))
     }
+}
+
+/// The tree of a line. With `listed`, the conditions that an outermost `and`
+/// joins stand one below the other.
+fn read(items: &Items<'_>, start: Start, listed: bool) -> PresentationTree {
+    let tree = parse(items, start);
+    let mut formula = None;
+    if matches!(tree.completeness(), Completeness::Complete) {
+        let transform = Transform {
+            items,
+            tree: &tree,
+            listed,
+            nodes: 0,
+        };
+        formula = transform.formula();
+    }
+    formula.map_or_else(|| PresentationTree::of_text(items), PresentationTree::new)
 }
 
 /// The characters of the items in `range`.
@@ -152,6 +160,8 @@ struct Drawn {
 struct Transform<'a> {
     items: &'a Items<'a>,
     tree: &'a OperationTree,
+    /// Whether an `and` that is the whole line is a list of conditions.
+    listed: bool,
     /// The nodes that were made, all of which are in the tree in the end.
     nodes: usize,
 }
@@ -166,14 +176,6 @@ enum Step {
 
 /// The functions give `None` when the line cannot be drawn as a formula.
 impl<'a> Transform<'a> {
-    const fn new(items: &'a Items<'a>, tree: &'a OperationTree) -> Transform<'a> {
-        Transform {
-            items,
-            tree,
-            nodes: 0,
-        }
-    }
-
     /// The whole line.
     fn formula(mut self) -> Option<Node> {
         let mut drawn: Vec<Drawn> = Vec::new();
@@ -243,6 +245,13 @@ impl<'a> Transform<'a> {
             OpKind::Call => {
                 let name = self.tree.name(operation)?;
                 match shape_of(name, operands.len()) {
+                    Some(Shape::Connective(Symbol::And))
+                        if self.listed && operation == self.tree.root() =>
+                    {
+                        let conditions = operands.into_iter().map(|one| self.one_node(one));
+                        let conditions = conditions.collect::<Option<_>>()?;
+                        self.single(NodeKind::ConditionList(conditions), origin)
+                    }
                     Some(shape) => self.shaped(operation, shape, operands),
                     None => self.call(operation, operands),
                 }

@@ -14,7 +14,9 @@
 //!
 //! The origins of one tree are about one source: an editing structure, or
 //! the display text of one result. A block identity says nothing across two
-//! sources, so the value of a result and its condition are two trees.
+//! sources, so the value of a result and its condition are two trees, each
+//! with the [`DisplayBlock`] that it is about: see
+//! [`DisplayItem::parts`](crate::display::DisplayItem::parts).
 //!
 //! # Rows and the places in a block
 //!
@@ -98,12 +100,16 @@ use core::{fmt, mem};
 use crate::display::MAX_DISPLAY_BYTES;
 use crate::{HoleKind, Origin};
 
+mod block;
 mod from_tree;
 mod invisible;
 mod linear;
+mod result;
 mod symbol;
 
+pub use block::{DisplayBlock, DisplayBlockError};
 pub use invisible::{is_invisible, visible_form};
+pub use result::{ResultPart, ResultRole};
 pub use symbol::{Form, Identifier, Notation, Operator, Symbol};
 
 /// The most levels of nodes that a tree has, its leaves included.
@@ -229,6 +235,17 @@ impl Node {
             count,
             levels: levels + 1,
         })))
+    }
+
+    /// The [`NodeKind::Text`] of `text`, which has no children and so is never
+    /// too deep.
+    fn text(text: String, origin: Origin) -> Node {
+        Node(Arc::new(Parts {
+            kind: NodeKind::Text(text),
+            origin,
+            count: 1,
+            levels: 1,
+        }))
     }
 
     /// What the node is, with its children.
