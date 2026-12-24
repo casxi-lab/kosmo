@@ -58,14 +58,14 @@ impl Engine<'_> {
     /// that the font gives it and is not drawn.
     pub(crate) fn token(&mut self, index: usize, text: &str) -> Result<Shape, TooLarge> {
         let (size, level) = (self.size(index), self.cells[index].style.level);
-        let from = self.lefts.len();
+        let from = self.lists.lefts.len();
         let mut shape = Shape {
             blank: text.is_empty(),
             ..Shape::default()
         };
         for c in text.chars() {
-            let glyph = self.metrics.glyph(c, level);
-            self.lefts.push(shape.width);
+            let glyph = self.glyph(c, level);
+            self.lists.lefts.push(shape.width);
             if c != ' ' {
                 let left = shape.width;
                 self.draw(Drawn::Glyph {
@@ -90,7 +90,7 @@ impl Engine<'_> {
             let italic = self.metrics.italics_correction(glyph).into();
             shape.italic = fx(italic, size, self.units(glyph.font));
         }
-        shape.lefts = (from, self.lefts.len());
+        shape.lefts = (from, self.lists.lefts.len());
         Ok(shape)
     }
 }

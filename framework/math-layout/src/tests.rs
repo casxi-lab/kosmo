@@ -125,7 +125,7 @@ fn lay_out(
     sizes: MathSizes,
     metrics: &mut dyn MathMetrics,
 ) -> Result<MathBoxes, TooLarge> {
-    layout(&PresentationTree::new(root), sizes, metrics)
+    layout(&PresentationTree::new(root), sizes, metrics, None)
 }
 
 /// Where a node is, as the text of the boxes has it, but with its baseline

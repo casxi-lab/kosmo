@@ -946,9 +946,10 @@ and computes in 26.6 fixed point. It does not know fonts, and `kosmo-text` does
 not know formulas; `kosmo-math-controls` connects the two.
 
 The engine sets every kind of node; a kind that is added later is drawn as a
-line of its linear text until the engine sets it. Planned are the reuse of an
-earlier result and the metrics of the bundled math font. The [layout
-interface](#layout-interface) below shows the whole.
+line of its linear text until the engine sets it. Planned are the metrics of the
+bundled math font. The [layout interface](#layout-interface) below shows the
+whole, and [typesetting formulas](features/math/typesetting.md) says how to use
+it.
 
 ### Presentation tree
 
@@ -1439,8 +1440,9 @@ pub trait MathMetrics {
   Drawing has no access to the font set, so the paths are made while measuring
   and kept with `MathBoxes` as the boxes of the leaf.
 - `MathBoxes` keeps the tree and the sizes it was made from, which tell the
-  unchanged parts. Among results laid out with the same metrics, whichever is
-  given as `previous`, or none, the result is the same byte for byte.
+  [unchanged parts](#laying-out-again). Among results laid out with the same
+  metrics, whichever is given as `previous`, or none, the result is the same
+  byte for byte.
 - The ink bounds of a glyph are the smallest box around all control points of
   its outline at that size, without hinting. The points are multiples of $1/64$
   pixel ([glyphs](#glyphs)), so the bounds need no floating point and are equal
@@ -1529,6 +1531,41 @@ way up or down lead to the position in the condition.
 - **`origin_at`** answers the innermost node at the point, and of two that lie
   over each other, as an exponent with a negative kern does over its base, the
   one that is drawn later. On a part without a source it is the node around it.
+
+### Laying out again
+
+After a change most of a formula is as it was. `layout` compares the new tree
+with the one of `previous` and computes no shape a second time that it finds
+there. This follows from the rules above: the shape of a node, which is its
+width and its ink, where its parts are in it and what they draw, depends on the
+node, on the nodes below it, on its style and on the sizes. Two kinds of nodes
+in a row depend also on what is beside them: a sign that grows, and a row or an
+error mark that gives way to its nodes, since these can begin or end with a
+node that is not drawn, such as a typed space.
+
+- Two nodes are the same when they are of the same kind and content, in the same
+  style, and have the same nodes below them. Origins are not compared, but the
+  result has those of the new tree.
+- The comparison starts at the two roots. Of two nodes that are alike but for
+  what is below them, the slots are compared one with the other. In a row these
+  are the nodes that stand in it, so rows and error marks that give way to their
+  nodes do not count. When both rows have as many, each is compared with the one
+  in its place, and otherwise from both ends as far as they are the same.
+- A row in a slot is compared by its nodes also with a single node that stood in
+  the slot, and an error mark around a slot by what it is around. So the first
+  sign after a large fraction, or an error in it, does not cost the fraction.
+- The two kinds that depend on what is beside them belong to their row, and so
+  do the lines of the marks. They get their shape anew when anything in the row
+  is new.
+- With other sizes nothing is the same. The font is not part of the boxes, so
+  after a change of the font the caller gives no earlier result.
+
+After a change of one leaf this computes the leaf, the nodes around it and, in
+the rows around it, the signs that grow and the rows and marks that give way.
+The count of `MathBoxes::work` of the nodes that were laid out leaves out these
+signs, rows and marks, since they come with their row. The comparison looks at
+each node of the new tree once, and up to three times where the number of nodes
+in a row has changed.
 
 ## Completion and cancellation
 
@@ -6292,7 +6329,7 @@ A component is a unit with its own role, contract and level.
 | Presentation tree (node kinds, origins, linear text, the trees of lines of text and of results, the character grid) | `kosmo-math-model` | Presentation | A1 | [Presentation tree](features/math/presentation-tree.md) and its [rules](#presentation-tree), those of the [character grid](#character-grid) among them; tests in `framework/math-model/src/presentation/`, `framework/math-model/tests/presentation_tree.rs` and `framework/math-model/tests/character_grids.rs`, with bounded exhaustive enumerations of small formulas, whose linear text reads back, whose origins cover the line and whose grids all differ; for the values that kalyx computes, with their conditions and assumptions, `framework/math-kalyx/tests/presented_results.rs` |
 | Formula conversion (linear text, range mapping, read-back) | `kosmo-math-kalyx` | Cross-project format | A1 | [Formula conversion](features/math/formula-conversion.md); tests in `framework/math-kalyx/src/` and `framework/math-kalyx/tests/` |
 | Job layer and protocol stub (kalyx and controllable backends) | `kosmo-jobs`, `kosmo-math-kalyx` | Cross-project protocol core | A1 | [Job layer](features/framework/job-layer.md); tests in `framework/jobs/src/`, `framework/jobs/tests/`, `framework/math-kalyx/src/runner/` and `framework/math-kalyx/tests/` |
-| Math typesetting (presentation tree layout, stretched glyphs, layout queries) | `kosmo-math-layout` | Presentation | A0 | `planned` |
+| Math typesetting (presentation tree layout, stretched glyphs, layout queries) | `kosmo-math-layout` | Presentation | A0 | [Typesetting formulas](features/math/typesetting.md); tests in `framework/math-layout/src/tests/` and `framework/math-layout/tests/`, with goldens of 48 formulas and bounded exhaustive enumerations of small formulas for the queries and for laying out again; the metrics of the bundled font `planned` |
 | Scratchpad | `kosmo-scratchpad` | Composition | A0 | [Scratchpad](features/framework/scratchpad.md); tests in `framework/scratchpad/src/` and `framework/scratchpad/tests/` |
 | SDK facade (re-exports only, with the features `call-probes` and `test-hooks` for tests) | `kosmo-sdk` | Facade | A0 | [The SDK facade](features/desktop/line-mode-terminal.md#the-sdk-facade); the example of the crate documentation in `framework/sdk/src/lib.rs`, the layout and deps steps of `cargo xtask check`, the probe pass of the framework, which builds it with its call probes, and the probe pass of `desktop/`, whose tests of the calculator, its test of call relations among them, use both features, and review for holding only re-exports |
 | Shared types (geometry and the 26.6 fixed-point type, logical time, focus generation and epoch, event records, pixel formats, buffer descriptions and their conversion, damage regions) | `kosmo-types` | Shared types | A0 | [Rendering](features/framework/rendering.md#pixel-formats-buffers-and-damage-regions) for pixel formats, buffer descriptions, conversion and damage regions, and [Framework runtime](features/framework/runtime.md) for the other types; tests in `display/types/src/` and `display/types/tests/` |
