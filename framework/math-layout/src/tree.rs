@@ -73,11 +73,12 @@ pub fn layout(
     engine.measure()?;
     let Engine {
         cells,
+        lefts,
         parts,
         pieces,
         ..
     } = engine;
-    Ok(MathBoxes::placed(cells, &parts, &pieces, sizes))
+    Ok(MathBoxes::placed(cells, lefts, &parts, &pieces, sizes))
 }
 
 /// A node in its place in the list.
@@ -125,6 +126,8 @@ pub(crate) struct Shape {
     pub(crate) name: bool,
     /// What it draws itself, from and to a place in the list of parts.
     pub(crate) parts: (usize, usize),
+    /// Where its characters start, from and to a place in the list of these.
+    pub(crate) lefts: (usize, usize),
 }
 
 /// How far ink reaches above the baseline, with both heights measured
@@ -410,6 +413,8 @@ pub(crate) struct Engine<'a> {
     pub(crate) metrics: &'a mut dyn MathMetrics,
     sizes: MathSizes,
     pub(crate) cells: Vec<Cell>,
+    /// Where the characters of each token start, from its left end.
+    pub(crate) lefts: Vec<i32>,
     parts: Vec<Drawn>,
     pub(crate) pieces: Vec<PlacedPiece>,
     glyphs: usize,
@@ -425,6 +430,7 @@ impl<'a> Engine<'a> {
             metrics,
             sizes,
             cells,
+            lefts: Vec::new(),
             parts: Vec::new(),
             pieces: Vec::new(),
             glyphs: 0,
