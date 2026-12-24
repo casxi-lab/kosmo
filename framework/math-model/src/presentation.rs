@@ -101,6 +101,7 @@ use crate::display::MAX_DISPLAY_BYTES;
 use crate::{HoleKind, Origin};
 
 mod block;
+mod cells;
 mod from_tree;
 mod invisible;
 mod linear;
@@ -108,6 +109,7 @@ mod result;
 mod symbol;
 
 pub use block::{DisplayBlock, DisplayBlockError};
+pub use cells::{CharacterGrid, Charset};
 pub use invisible::{is_invisible, visible_form};
 pub use result::{ResultPart, ResultRole};
 pub use symbol::{Form, Identifier, Notation, Operator, Symbol};
