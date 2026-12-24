@@ -1,5 +1,6 @@
 use super::*;
-use crate::Completeness;
+use crate::test_notation;
+use crate::{Completeness, Position};
 
 fn items(text: &str) -> Vec<Item> {
     text.chars().map(Item::Char).collect()
@@ -10,22 +11,25 @@ fn chars(text: &str) -> Vec<char> {
 }
 
 fn read(text: &str, start: Start) -> OperationTree {
-    let items = items(text);
-    let block = NodeId::ROOT;
-    parse(
-        &Items {
-            block,
-            items: &items,
-        },
-        start,
-    )
+    parse(&Items::of_characters(NodeId::ROOT, &items(text)), start)
 }
 
 fn kinds(text: &str) -> Vec<Kind> {
-    tokens(&chars(text))
+    tokens(&items(text), &chars(text))
         .iter()
         .map(|token| token.kind)
         .collect()
+}
+
+/// Whether the characters of `text` need brackets where a value is missing.
+fn groups(text: &str) -> bool {
+    needs_grouping(&Items::of_characters(NodeId::ROOT, &items(text)))
+}
+
+/// Whether a value is missing at `index` of the characters of `text`.
+fn needs(text: &str, index: usize) -> bool {
+    let block = NodeId::ROOT;
+    read(text, Start::Input).needs_operand_at(Position { block, index })
 }
 
 fn completeness(text: &str) -> Completeness {
@@ -96,7 +100,7 @@ fn a_number_has_at_most_one_point_and_a_digit() {
 
 #[test]
 fn spaces_only_separate_tokens() {
-    let spaced = tokens(&chars(" 1 +  x "));
+    let spaced = tokens(&items(" 1 +  x "), &chars(" 1 +  x "));
     let ranges: Vec<_> = spaced.iter().map(|token| token.start..token.end).collect();
     assert_eq!(ranges, [1..2, 3..4, 6..7]);
     assert_eq!(kinds("1 2"), [NUMBER, NUMBER]);
@@ -244,22 +248,18 @@ fn single_operands_need_no_brackets() {
     for single in [
         "x", "12", "1.2.3", "(x+1)", "f(x)", "f()", "f (x+1)", " x ", "((x))", "", "  ",
     ] {
-        assert!(!needs_grouping(NodeId::ROOT, &items(single)), "{single:?}");
+        assert!(!groups(single), "{single:?}");
     }
     for compound in [
         "x+1", "-x", "x^2", "(1)+(2)", "((x)", ")", "+", "f x", "2x", "f(x)(y)", "(x)y", "f)",
         "-(x)", "x-(1)", "2(x)",
     ] {
-        assert!(
-            needs_grouping(NodeId::ROOT, &items(compound)),
-            "{compound:?}"
-        );
+        assert!(groups(compound), "{compound:?}");
     }
 }
 
 #[test]
 fn an_operand_is_needed_between_the_tokens_around_a_missing_one() {
-    let needs = |text: &str, index| read(text, Start::Input).needs_operand_at(index);
     assert!(needs("2*", 2));
     assert!(!needs("2*", 1));
     assert!(needs("2* ", 2) && needs("2* ", 3));
@@ -575,26 +575,67 @@ fn single_operands_may_hold_arguments_and_conditions() {
         "(x > 0)",
         "(1 ! 2)",
     ] {
-        assert!(!needs_grouping(NodeId::ROOT, &items(single)), "{single:?}");
+        assert!(!groups(single), "{single:?}");
     }
     for compound in ["f(x, y)+1", "x!", "rootn(8, 3", "!"] {
-        assert!(
-            needs_grouping(NodeId::ROOT, &items(compound)),
-            "{compound:?}"
-        );
+        assert!(groups(compound), "{compound:?}");
     }
     // No brackets hold these.
     for more in ["1, 2", "x > 0", "x+1 == 0", "x = 2", "f(x), y"] {
-        assert!(!needs_grouping(NodeId::ROOT, &items(more)), "{more:?}");
+        assert!(!groups(more), "{more:?}");
     }
 }
 
 #[test]
 fn a_whole_condition_or_binding_needs_no_brackets() {
-    let needs = |text: &str, index| read(text, Start::Input).needs_operand_at(index);
     assert!(needs("rootn(8, )", 9));
     assert!(needs("piecewise(x > , 1, 2)", 14));
     assert!(!needs("piecewise(, 1, 2)", 10));
     assert!(!needs("substitute(x, )", 14));
     assert!(needs("substitute(x, y = )", 18));
+}
+
+#[test]
+fn a_template_is_a_token_and_one_operand() {
+    let formula = test_notation::read("2x[3]+{1|2}");
+    let kinds: Vec<TokenKind> = tokens_of(NodeId::ROOT, formula.items().items())
+        .iter()
+        .map(|token| token.kind)
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            TokenKind::Number,
+            TokenKind::Name,
+            TokenKind::Template,
+            TokenKind::Operator,
+            TokenKind::Template
+        ]
+    );
+    for (formula, grouped) in [
+        ("{1|2}", false),
+        (" {1|} ", false),
+        ("x[2]", false),
+        ("x[2][3]", false),
+        ("-x[2]", true),
+        ("2{1|2}", true),
+        ("{1|2}+1", true),
+        ("{1|2})", true),
+    ] {
+        let formula = test_notation::read(formula);
+        assert_eq!(needs_grouping(&formula.items()), grouped);
+    }
+}
+
+#[test]
+fn a_value_is_needed_in_a_slot_only_beside_something_else() {
+    let formula = test_notation::read("{|2*}");
+    let tree = parse(&formula.items(), Start::Input);
+    let at = |block, index| {
+        let block = NodeId::new(block);
+        tree.needs_operand_at(Position { block, index })
+    };
+    assert!(!at(2, 0));
+    assert!(at(3, 2) && !at(3, 1));
+    assert!(!at(0, 0) && !at(0, 1));
 }

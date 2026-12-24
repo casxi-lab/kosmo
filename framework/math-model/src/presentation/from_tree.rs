@@ -71,7 +71,7 @@ impl PresentationTree {
     /// The characters of `items` as one [`NodeKind::Text`], without a look
     /// at what they mean.
     pub(crate) fn of_text(items: &Items<'_>) -> PresentationTree {
-        let kind = NodeKind::Text(characters(items, 0..items.items.len()));
+        let kind = NodeKind::Text(characters(items, 0..items.items().len()));
         // A node without children is never too deep.
         PresentationTree::new(Node(Arc::new(Parts {
             kind,
@@ -84,12 +84,12 @@ impl PresentationTree {
 
 /// All of `items`, which the root of their tree shows.
 fn line_of(items: &Items<'_>) -> Origin {
-    Origin::Fragment(Fragment::between(items.block, 0, items.items.len()))
+    Origin::Fragment(Fragment::between(items.block(), 0, items.items().len()))
 }
 
 /// The characters of the items in `range`.
 fn characters(items: &Items<'_>, range: Range<usize>) -> String {
-    let items = items.items.get(range).unwrap_or_default();
+    let items = items.items().get(range).unwrap_or_default();
     let character = |item: &Item| match *item {
         Item::Char(c) => c,
         Item::Template(..) => char::REPLACEMENT_CHARACTER,
