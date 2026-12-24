@@ -3,11 +3,12 @@
 //! lines with the versions they were computed from.
 //!
 //! A submitter opens a session and submits [`Submission`]s: 1 to
-//! [`MAX_REQUESTS_PER_JOB`] requests of an operation on linear text, the
-//! three [`Versions`](kosmo_math_model::version::Versions) of the content
-//! they were converted from, the limits of each request and an optional
-//! time limit. The job layer accepts at most [`MAX_LIVE_JOBS`] live jobs,
-//! hands each accepted job to its backend as a [`JobRequest`], and turns
+//! [`MAX_REQUESTS_PER_JOB`] requests of an operation on linear text, with
+//! further operands where the operation takes them, the three
+//! [`Versions`](kosmo_math_model::version::Versions) of the content they
+//! were converted from, the limits of each request and an optional time
+//! limit. The job layer accepts at most [`MAX_LIVE_JOBS`] live jobs, hands
+//! each accepted job to its backend as a [`JobRequest`], and turns
 //! the backend's reports into exactly one terminal state per job, which the
 //! submitter takes once. Whether a result is current is then judged with
 //! [`judge`](kosmo_math_model::version::judge) against the versions and
@@ -90,7 +91,9 @@ pub use report::{
     EchoedVersions, ErrorClass, Finished, OutcomeKind, Report, RequestReport, SerializeFailure,
     StopReason,
 };
-pub use request::{JobId, JobRequest, Limits, Operation, Rejected, Request, SessionId, Submission};
+pub use request::{
+    JobId, JobRequest, Limits, Operand, Operation, Rejected, Request, SessionId, Submission,
+};
 
 /// The most live jobs of one job layer: queued, running, in
 /// `cancel_requested`, terminal but not taken, or not yet finished by the

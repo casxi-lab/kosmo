@@ -7,10 +7,16 @@
 //!   kalyx 0.2.0. A call is written as typed, also one outside that grammar,
 //!   such as the call of a name that kalyx does not know. For an incomplete
 //!   or invalid line it writes no text and gives the holes or the invalid
-//!   part instead, so nothing is computed from it.
+//!   part instead, so nothing is computed from it. [`convert_from`] does the
+//!   same for a line that is read from another start symbol, such as a
+//!   condition or a binding.
 //! - [`map_span`] maps the span of a kalyx error, a range of bytes of that
 //!   text, back to the items of the line, to a position between them or to
 //!   the whole line.
+//! - [`RequestLines`] holds the lines of a request that has operands beside
+//!   its input, such as the bindings of a substitution: it converts each of
+//!   them into the request, reads the output line of that request and maps an
+//!   error in any of them back to its line.
 //! - [`read_back`] reads the display text of a kalyx value back into a
 //!   separate line, from which a copy can be inserted into the line being
 //!   edited, or says why the value cannot be reused.
@@ -113,12 +119,14 @@
 mod conversion;
 mod output;
 mod read_back;
+mod request_lines;
 mod runner;
 mod span;
 
-pub use conversion::{NotConverted, convert};
+pub use conversion::{NotConverted, convert, convert_from};
 pub use kosmo_math_model::Place;
 pub use output::read_output_line;
 pub use read_back::{NotReusable, read_back};
+pub use request_lines::{LineNotConverted, OperandRole, OutsideRequest, RequestLines};
 pub use runner::{JobFlag, KalyxPreparer, KalyxRunner};
 pub use span::{SpanOutside, map_span};

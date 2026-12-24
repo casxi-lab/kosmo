@@ -2,15 +2,19 @@
 //! host stub: each operation writes the line of its result. Several requests of
 //! a job run in order, each with its own copy of
 //! the job's limits; a fault does not stop the job, and a deadline seen
-//! between two requests keeps the line of the request that ran.
+//! between two requests keeps the line of the request that ran. A request
+//! with operands gives kalyx all of them, and their texts count together
+//! against the limit of its input.
 
 mod support;
 
 use kosmo_jobs::{
     ErrorClass, Limits, Operation, OutcomeKind, Request, StopReason, Submission, TerminalState,
 };
-use support::Checked;
+use kosmo_math_kalyx::{OperandRole, RequestLines};
+use kosmo_math_model::MAX_ITEMS;
 use support::jobs::{KalyxJobs, typed};
+use support::{Checked, line};
 
 /// The value line of `1/3+1/6` at the versions 1, 0 and 0: 16 bytes.
 const VALUE: &[u8] = b"value\t1\t0\t0\t1/2\n";
@@ -212,5 +216,144 @@ fn a_deadline_seen_between_two_requests_delivers_the_line_of_the_first() -> Chec
     assert_eq!(report.kind(), OutcomeKind::ResourceLimit);
     assert_eq!(report.error(), ErrorClass::Outcome);
     assert_eq!(jobs.clock.worker_readings(), 3);
+    Ok(())
+}
+
+/// The lines of a request on `input` with the operands `operands`.
+fn lines(input: &str, operands: &[(OperandRole, &str)]) -> Checked<RequestLines> {
+    let mut lines = RequestLines::new(line(input)?.snapshot());
+    for &(role, operand) in operands {
+        lines = lines.with_operand(role, line(operand)?.snapshot());
+    }
+    Ok(lines)
+}
+
+#[test]
+fn an_operation_computes_with_its_operands() -> Checked {
+    use OperandRole::{Binding, Point};
+    let mut jobs = KalyxJobs::new()?;
+    let mut value = |operation, variable, input, operands: &[_]| -> Checked<String> {
+        let lines = lines(input, operands)?;
+        jobs.line_of(lines.request(operation, variable)?, lines.input())
+    };
+    assert_eq!(
+        value(Operation::Simplify, "", "x/x", &[])?,
+        "value\t1\t0\t0\tx*x^(-1)"
+    );
+    // The bindings take effect at once, so `y` in the value of `x` stays.
+    assert_eq!(
+        value(
+            Operation::Subs,
+            "",
+            "x^2 + y*z",
+            &[
+                (Binding, "x = y + 1."),
+                (Binding, "y = x"),
+                (Binding, "z=2")
+            ],
+        )?,
+        "value\t1\t0\t0\t2*x + (1 + y)^2"
+    );
+    assert_eq!(
+        value(Operation::At, "t", "1/t", &[(Point, "1/2 + 1/3")])?,
+        "value\t1\t0\t0\t6/5"
+    );
+    Ok(())
+}
+
+#[test]
+fn kalyx_reports_operands_that_do_not_fit_the_operation() -> Checked {
+    use OperandRole::{Binding, Point};
+    let mut jobs = KalyxJobs::new()?;
+    let mut line = |operation, operands: &[_]| -> Checked<String> {
+        let lines = lines("2", operands)?;
+        jobs.line_of(lines.request(operation, "x")?, lines.input())
+    };
+    // An operand of a role that the operation does not read, and a second one
+    // of a role that it reads once, are reported at the operand.
+    let bound = line(Operation::Eval, &[(Binding, "x = 1")])?;
+    assert!(bound.starts_with("error-at\t1\t0\t0\tUnsupported\t-\t"));
+    assert!(bound.ends_with("\t1"), "{bound}");
+    let bound = line(Operation::At, &[(Point, "1"), (Binding, "x = 1")])?;
+    assert!(bound.starts_with("error-at\t1\t0\t0\tUnsupported\t-\t"));
+    assert!(bound.ends_with("\t2"), "{bound}");
+    let twice = line(Operation::At, &[(Point, "1"), (Point, "2")])?;
+    assert!(twice.starts_with("error-at\t1\t0\t0\tSyntax\t-\t"));
+    assert!(twice.ends_with("\t2"), "{twice}");
+    // One that is missing is reported at none.
+    for operation in [Operation::At, Operation::Subs] {
+        let missing = line(operation, &[])?;
+        assert!(missing.starts_with("error\t1\t0\t0\tSyntax\t-\t"));
+        assert!(missing.contains("missing operand"), "{missing}");
+    }
+    Ok(())
+}
+
+#[test]
+fn an_operation_reads_its_variable_where_kalyx_does() -> Checked {
+    use OperandRole::{Binding, Point};
+    let mut jobs = KalyxJobs::new()?;
+    let cases: [(Operation, &[(OperandRole, &str)]); 9] = [
+        (Operation::Eval, &[]),
+        (Operation::Expand, &[]),
+        (Operation::Diff, &[]),
+        (Operation::Simplify, &[]),
+        (Operation::Subs, &[(Binding, "x = 1")]),
+        (Operation::At, &[(Point, "1")]),
+        (Operation::Roots, &[]),
+        (Operation::Factor, &[]),
+        (Operation::Fexpr, &[]),
+    ];
+    for (operation, operands) in cases {
+        // No variable has this name, so whoever reads it reports it.
+        let lines = lines("2", operands)?;
+        let line = jobs.line_of(lines.request(operation, "!")?, lines.input())?;
+        let start = match operation {
+            _ if operation.reads_variable() => "error\t1\t0\t0\tSyntax\t-\t",
+            Operation::Fexpr => "answer\t1\t0\t0\tfunction-value\t2\t",
+            _ => "value\t1\t0\t0\t2",
+        };
+        assert!(line.starts_with(start), "{operation:?}: {line}");
+    }
+    Ok(())
+}
+
+#[test]
+fn the_texts_of_a_request_have_the_limit_of_its_input_together() -> Checked {
+    // Sixteen full lines: the input and one binding for each of 15 names.
+    let full = |text: &str| format!("{text:<MAX_ITEMS$}");
+    let request = |first: &str| -> Checked<Request> {
+        let mut bindings = vec![full(first)];
+        // `i` is a constant, which no binding takes.
+        let names = ('b'..='p').filter(|&name| name != 'i');
+        bindings.extend(names.map(|name| full(&format!("{name} = 1"))));
+        assert_eq!(bindings.len(), 15);
+        let operands: Vec<_> = bindings
+            .iter()
+            .map(|text| (OperandRole::Binding, text.as_str()))
+            .collect();
+        Ok(lines(&full("a+b"), &operands)?.request(Operation::Subs, "")?)
+    };
+    let bytes = |request: &Request| {
+        let operands = request
+            .operands()
+            .iter()
+            .map(|operand| operand.text().len());
+        request.input().len() + operands.sum::<usize>()
+    };
+    let mut jobs = KalyxJobs::new()?;
+    let input = line("1")?.snapshot();
+
+    let at_the_limit = request("a = 1")?;
+    assert_eq!(bytes(&at_the_limit), 65_536);
+    assert_eq!(jobs.line_of(at_the_limit, &input)?, "value\t1\t0\t0\t2");
+    // The line is as long, and its text has a `0` more.
+    let over_the_limit = request("a = .5")?;
+    assert_eq!(bytes(&over_the_limit), 65_537);
+    assert_eq!(
+        jobs.line_of(over_the_limit, &input)?,
+        "error\t1\t0\t0\tResourceLimit\t-\tField(max_input_bytes)\t-\t65536\tRequired(65537)\t\
+         resource limit exceeded: max_input_bytes"
+    );
     Ok(())
 }

@@ -536,6 +536,36 @@ fn an_error_in_an_operand_ends_with_its_location() {
 }
 
 #[test]
+fn an_error_in_the_line_of_an_operand_names_the_operand() {
+    let shown = |frames: Vec<Frame>, place| {
+        item(Content::ErrorAt {
+            kind: ErrorKind::DivisionByZero,
+            location: Location { operand: 2, frames },
+            place: TextPlace::OperandLine(place),
+        })
+        .render(Freshness::Current)
+    };
+    assert_eq!(
+        shown(Vec::new(), items(5..8)),
+        "error (source 1, settings 3): DivisionByZero at items 5..8 of operand 2"
+    );
+    assert_eq!(
+        shown(Vec::new(), Place::Line),
+        "error (source 1, settings 3): DivisionByZero on the whole line of operand 2"
+    );
+    // Inside another calculation the location says which one.
+    let frame = Frame {
+        name: "ineq".to_string(),
+        operand: 0,
+    };
+    assert_eq!(
+        shown(vec![frame], items(5..8)),
+        "error (source 1, settings 3): DivisionByZero at items 5..8 of operand 2 \
+         (location 2>ineq#0)"
+    );
+}
+
+#[test]
 fn a_copy_of_a_value_takes_its_condition_along_and_an_input_does_not() {
     let content = |item: DisplayItem| item.content;
     let whole = content(answer("log(x)", Some("x != 0"), Some("x: real")));

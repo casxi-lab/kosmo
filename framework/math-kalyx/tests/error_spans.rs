@@ -3,14 +3,20 @@
 //! `kalyx eval TEXT` does, its error line is the one listed, and the span
 //! of that line maps to the listed items, position or whole line. Lines
 //! that are not complete are never converted: for the syntax errors, the
-//! line itself is given to kalyx and its span is mapped the same way.
+//! line itself is given to kalyx and its span is mapped the same way. The
+//! error line of a request with operands says in which of its texts the
+//! error lies, and the span maps back into the line of that text.
 
 mod support;
 
 use std::ops::Range;
 
-use kosmo_math_kalyx::{NotConverted, Place, convert, map_span};
+use kosmo_jobs::{Operand, Operation, Request};
+use kosmo_math_kalyx::{NotConverted, OperandRole, Place, RequestLines, convert, map_span};
+use kosmo_math_model::display::{Content, TextPlace};
+use kosmo_math_model::version::Versions;
 use kosmo_math_model::{Completeness, EditBuffer, Fragment, HoleKind, InvalidKind, Position};
+use support::jobs::KalyxJobs;
 use support::{Checked, eval_line, line, span_field, text};
 
 /// Where an error is expected to lie in the root block.
@@ -327,5 +333,155 @@ fn syntax_errors_of_the_line_itself_map_back_to_the_line() -> Checked {
         }
         other => panic!("{other:?}"),
     }
+    Ok(())
+}
+
+/// The kind, the operand and the span that `line` gives. An `error-at` line
+/// has the operand in a twelfth field, and the span of an `error` line is one
+/// of the input.
+fn located(line: &str) -> Checked<(String, usize, Option<Range<usize>>)> {
+    let (line, operand) = match line.strip_prefix("error-at") {
+        Some(rest) => {
+            let (rest, operand) = rest.rsplit_once('\t').ok_or("no operand")?;
+            (format!("error{rest}"), operand.parse()?)
+        }
+        None => (line.to_string(), 0),
+    };
+    let kind = line.split('\t').nth(4).ok_or("no kind")?.to_string();
+    let span = span_field(&line)?;
+    Ok((kind, operand, span))
+}
+
+/// The place `place` in the line of operand `operand`, as the item of a
+/// result has it.
+fn in_operand(operand: usize, place: Place) -> TextPlace {
+    match operand {
+        0 => TextPlace::Input(place),
+        _ => TextPlace::OperandLine(place),
+    }
+}
+
+/// The kind of the error in `line`, an output line without its line feed, and
+/// its place in the lines `lines` of the request, as they read it.
+fn read(lines: &RequestLines, line: &str) -> Checked<(String, TextPlace)> {
+    let versions = Versions {
+        source: lines.input().version(),
+        ..Versions::default()
+    };
+    let item = lines.read_output_line(format!("{line}\n").as_bytes(), versions);
+    match item.content {
+        Content::Error { kind, place } => Ok((kind.name().to_string(), TextPlace::Input(place))),
+        Content::ErrorAt { kind, place, .. } => Ok((kind.name().to_string(), place)),
+        other => Err(format!("{line}: {other:?}").into()),
+    }
+}
+
+#[test]
+fn an_error_in_any_line_of_a_request_maps_back_into_that_line() -> Checked {
+    let mut jobs = KalyxJobs::new()?;
+    // The bindings are complete, or the lines are given to kalyx as typed.
+    let cases = [
+        // In the input and in the first operand, after a number that
+        // conversion lengthens.
+        (
+            [".5+x/0", "x = 1", "y = 2"],
+            true,
+            ("DivisionByZero", 0, 4..7),
+            Expected::Items(3..6),
+        ),
+        (
+            ["x+y", "x = .5/0", "y = 2"],
+            true,
+            ("DivisionByZero", 1, 4..9),
+            Expected::Items(4..8),
+        ),
+        // In the second operand: a name that the first one binds already.
+        (
+            ["x+y", "x = .5", "  x = 2"],
+            true,
+            ("InvalidBinding", 2, 2..3),
+            Expected::Items(2..3),
+        ),
+        // Before the spaces after a missing operand, and at the end of a line.
+        (
+            ["x+y", "x = 1+  ", "y = 2"],
+            false,
+            ("Syntax", 1, 6..6),
+            Expected::At(6),
+        ),
+        (
+            ["x+y", "x = 1", "y ="],
+            false,
+            ("InvalidBinding", 2, 3..3),
+            Expected::At(3),
+        ),
+    ];
+    for (typed, complete, (kind, operand, span), expected) in cases {
+        let [input, first, second] = typed;
+        let lines = RequestLines::new(line(input)?.snapshot())
+            .with_operand(OperandRole::Binding, line(first)?.snapshot())
+            .with_operand(OperandRole::Binding, line(second)?.snapshot());
+        let request = match lines.request(Operation::Subs, "") {
+            Ok(request) => {
+                assert!(complete, "{typed:?}");
+                request
+            }
+            Err(held_back) => {
+                assert!(!complete, "{typed:?}: {held_back}");
+                assert_eq!(held_back.operand, operand);
+                Request::new(Operation::Subs, "", input)
+                    .with_operand(Operand::new("binding", first))
+                    .with_operand(Operand::new("binding", second))
+            }
+        };
+        let output = jobs.line_of(request, lines.input())?;
+        let error = located(&output)?;
+        assert_eq!(error, (kind.to_string(), operand, Some(span.clone())));
+        let block = lines.line(operand).ok_or("no such operand")?.root();
+        let expected = match expected {
+            Expected::Line => Place::Line,
+            Expected::Items(items) => {
+                Place::Fragment(Fragment::new(block, items).ok_or("a forward range")?)
+            }
+            Expected::At(index) => Place::Position(Position { block, index }),
+        };
+        assert_eq!(lines.map_span(operand, Some(span))?, expected, "{typed:?}");
+        let expected = (kind.to_string(), in_operand(operand, expected));
+        assert_eq!(read(&lines, &output)?, expected, "{typed:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_reserved_name_is_not_bound_by_an_operand() -> Checked {
+    let mut jobs = KalyxJobs::new()?;
+    for name in ["pi", "i", "undefined"] {
+        let binding = line(&format!(" {name} = 3"))?.snapshot();
+        let items = 1..1 + name.len();
+        let fragment = Fragment::new(binding.root(), items.clone()).ok_or("a forward range")?;
+        let lines =
+            RequestLines::new(line("x+1")?.snapshot()).with_operand(OperandRole::Binding, binding);
+        let request = lines.request(Operation::Subs, "")?;
+        let output = jobs.line_of(request, lines.input())?;
+        let kind = "InvalidBinding".to_string();
+        assert_eq!(located(&output)?, (kind.clone(), 1, Some(items)));
+        let place = TextPlace::OperandLine(Place::Fragment(fragment));
+        assert_eq!(read(&lines, &output)?, (kind, place));
+    }
+    Ok(())
+}
+
+#[test]
+fn an_error_about_a_whole_operand_maps_to_its_line() -> Checked {
+    let mut jobs = KalyxJobs::new()?;
+    let lines = RequestLines::new(line("x^2")?.snapshot())
+        .with_operand(OperandRole::Point, line("y")?.snapshot());
+    let request = lines.request(Operation::At, "x")?;
+    let output = jobs.line_of(request, lines.input())?;
+    let kind = "UnknownSymbol".to_string();
+    assert_eq!(located(&output)?, (kind.clone(), 1, None));
+    assert_eq!(lines.map_span(1, None)?, Place::Line);
+    let place = TextPlace::OperandLine(Place::Line);
+    assert_eq!(read(&lines, &output)?, (kind, place));
     Ok(())
 }

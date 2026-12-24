@@ -6,8 +6,8 @@ use kalyx::context::CancelFlag;
 use kalyx::{ErrorKind, FaultKind};
 use kosmo_jobs::controllable::ControllableBackend;
 use kosmo_jobs::{
-    EchoedVersions, ErrorClass, JobClock, JobLayer, JobPreparer, Limits, Operation, OutcomeKind,
-    Request, SerializeFailure, Submission,
+    EchoedVersions, ErrorClass, JobClock, JobLayer, JobPreparer, Limits, Operand, Operation,
+    OutcomeKind, Request, SerializeFailure, Submission,
 };
 use kosmo_math_model::EditBuffer;
 use kosmo_math_model::version::{ContextVersion, SettingsVersion, Versions};
@@ -132,6 +132,9 @@ fn a_kalyx_request_carries_the_operation_text_and_versions_of_the_job() {
         (Operation::Eval, "eval"),
         (Operation::Expand, "expand"),
         (Operation::Diff, "diff"),
+        (Operation::Simplify, "simplify"),
+        (Operation::Subs, "subs"),
+        (Operation::At, "at"),
         (Operation::Roots, "roots"),
         (Operation::Factor, "factor"),
         (Operation::Fexpr, "fexpr"),
@@ -151,7 +154,19 @@ fn a_kalyx_request_carries_the_operation_text_and_versions_of_the_job() {
             (2, 3, 4)
         );
         assert_eq!(request.settings, Settings::new());
+        assert!(request.operands.is_empty());
     }
+}
+
+#[test]
+fn a_kalyx_request_has_the_operands_of_the_job_in_their_order() {
+    let request = Request::new(Operation::Subs, "", "x+y")
+        .with_operand(Operand::new("binding", "y = 2"))
+        .with_operand(Operand::new("binding", " x = y"));
+    let expected = kalyx::Request::new("subs", "", "x+y")
+        .with_operand("binding", "y = 2")
+        .with_operand("binding", " x = y");
+    assert_eq!(kalyx_request(&request, Versions::default()), expected);
 }
 
 #[test]

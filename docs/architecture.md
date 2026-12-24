@@ -871,7 +871,8 @@ conversion](features/math/formula-conversion.md) describes how
     `OutsideDomain` when it is evaluated;
   - the other is a reserved name in the place of a variable, as in
     `derivative(x, pi, 1)` or `substitute(x, i = 1)`: it is a name like any
-    other for kosmo, and kalyx reports it as `Unsupported`.
+    other for kosmo, and kalyx reports it as `Unsupported`, or as
+    `InvalidBinding` when an operand binds it.
 - **The grammar only grows.** Text that kalyx 0.2.0 accepts reads the same in
   every later kalyx version. Writings that it rejects, such as calls of names
   that it does not know, may later get a value or a different error, so they
@@ -1519,12 +1520,13 @@ job at a time in the order it receives them.
 - A request, provisionally `JobRequest`, is `#[non_exhaustive]` and built with
   a constructor. It holds the job identity, the session, the
   [operation](features/framework/job-layer.md#protocol-stub-fields) (an
-  `#[non_exhaustive]` enum), its variable if it reads one, the linear text, the
-  ordered [operands](#requests-groups-and-sessions) of the later operations,
-  `Versions { source, context, settings }` from `kosmo-math-model`, nine-field
-  limits, and the job deadline. The limits default to kosmo's own: `max_work`
-  1,000,000, and the other eight as in kalyx 0.2.0's `Limits::new()`. The
-  cancel flag is not in it; the work item carries the handle.
+  `#[non_exhaustive]` enum), the variable, which some operations read, the
+  linear text, the ordered [operands](#requests-groups-and-sessions) of the
+  operations that take some, `Versions { source, context, settings }` from
+  `kosmo-math-model`, nine-field limits, and the job deadline. The limits
+  default to kosmo's own: `max_work` 1,000,000, and the other eight as in kalyx
+  0.2.0's `Limits::new()`. The cancel flag is not in it; the work item carries
+  the handle.
 - Reports are `Started(id)` and `Finished(id, request reports, stop)`. The stop
   is the one the backend saw: a cancellation or a passed deadline between
   requests, a forced stop or an exhausted CPU budget within a request, which
@@ -1547,7 +1549,8 @@ job at a time in the order it receives them.
 | kalyx `Request` field | Filled from |
 | --- | --- |
 | `operation` | The operation by kalyx's name, such as `eval` or `roots`: one of those that the job layer names, to which later operations are added; no other name can be submitted. `restore` is carried out by the runner and never becomes a kalyx request |
-| `variable` | `variable`, unchanged; kalyx judges it. An operation that takes operands takes them instead, in the order of the request |
+| `variable` | `variable`, unchanged; kalyx judges it if the operation reads it |
+| `operands` | The operands, unchanged and in the order of the request; empty for an operation on the input alone |
 | `input` | The linear text, unchanged; mapping ranges back, those of operands included, stays with the submitter |
 | `input_version` | `versions.source`, unchanged, checked against the echo |
 | `context_version` | `versions.context`, which the runner translates into the version of the kalyx session and checks against the echo; 0 without a session |
@@ -1571,7 +1574,7 @@ impl Operand {
 }
 impl Request {
     pub fn with_operand(self, operand: Operand) -> Request;
-    pub fn operands(&self) -> &[Operand];                            // empty for the first three operations
+    pub fn operands(&self) -> &[Operand];                            // empty for an operation on the input alone
     pub fn restore(steps: Vec<Request>) -> Request;                  // the operation `Restore`
     pub fn steps(&self) -> &[Request];                               // empty for every other operation
 }
