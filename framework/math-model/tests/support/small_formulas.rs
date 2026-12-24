@@ -15,7 +15,8 @@ enum Binding {
     Leaf,
 }
 
-/// The text of a formula, with brackets only where the grammar needs them.
+/// The characters or the keys of a formula, with brackets only where the
+/// grammar needs them.
 #[derive(Clone, Debug)]
 struct Formula {
     text: String,
@@ -54,10 +55,37 @@ impl Formula {
             binding,
         }
     }
+
+    /// As [`joined`](Formula::joined), but typed in two dimensions: a fraction
+    /// takes in the brackets of its numerator, no slot needs any, and a
+    /// template is a single operand.
+    fn typed(&self, sign: char, other: &Formula) -> Formula {
+        let text = match sign {
+            '/' => format!("({})/{}>", self.text, other.text),
+            '^' => format!("{}^{}>", self.within(Binding::Leaf), other.text),
+            _ => return self.joined(sign, other),
+        };
+        Formula {
+            text,
+            binding: Binding::Leaf,
+        }
+    }
 }
 
-/// The texts of the formulas.
+/// The texts of the formulas, in which each division and each power is
+/// written as characters.
 pub fn small_formulas() -> Vec<String> {
+    every_formula(Formula::joined)
+}
+
+/// The keys that type the formulas in two dimensions, with `>` for the right
+/// arrow key: each division becomes a fraction and each power a superscript,
+/// and other brackets stand only where they are needed beside these.
+pub fn keys_of_small_formulas() -> Vec<String> {
+    every_formula(Formula::typed)
+}
+
+fn every_formula(join: fn(&Formula, char, &Formula) -> Formula) -> Vec<String> {
     let leaves = ["x", "2"].map(|leaf| Formula {
         text: leaf.to_string(),
         binding: Binding::Leaf,
@@ -68,7 +96,7 @@ pub fn small_formulas() -> Vec<String> {
         deeper.extend(formulas.iter().map(Formula::negated));
         for sign in ['+', '-', '*', '/', '^'] {
             for left in &formulas {
-                deeper.extend(formulas.iter().map(|right| left.joined(sign, right)));
+                deeper.extend(formulas.iter().map(|right| join(left, sign, right)));
             }
         }
         formulas = deeper;
