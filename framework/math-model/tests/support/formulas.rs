@@ -11,8 +11,15 @@ pub enum Binds {
     One,
 }
 
-/// A line of text with what it means: `(+ x 2)` for `x+2`, where 2 stands for
-/// the number of the formulas.
+/// The most levels of the formulas that are gone through one by one.
+pub const LEVELS: usize = 3;
+
+/// How many there are with at most [`LEVELS`] levels: 2 leaves, 24 operands of
+/// a minus sign, and 24 times 24 pairs for each of the 5 operations.
+pub const FORMULAS: usize = 2_906;
+
+/// A line of text with what it means: `(+ x 2)` for `x+1`, since 2 stands for
+/// every number.
 pub struct Typed {
     pub line: String,
     pub means: String,
