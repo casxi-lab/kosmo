@@ -139,11 +139,10 @@ impl core::error::Error for NotAsked {}
 /// of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Cause {
-    /// The user cancelled it: the column counts as tried in vain.
-    User,
-    /// A new submission was accepted, a display mode was left, or the user
-    /// asked for another number of digits.
-    Dropped,
+    /// The user cancelled it, a new submission was accepted, a display mode
+    /// was left, or the user asked for another number of digits: the entry
+    /// says that it was cancelled.
+    Stopped,
     /// Its entry left the history, which is no word about the
     /// approximation: the entry keeps no trace of it.
     Gone,
@@ -291,7 +290,7 @@ impl Back {
             asked: Some(self.asked),
         });
         if self.runs_for(group, column) {
-            self.cancel(Cause::Dropped);
+            self.cancel(Cause::Stopped);
         }
     }
 
@@ -347,7 +346,7 @@ impl Back {
     }
 
     /// Asks to cancel the running one and gives what it is for, unless none
-    /// runs or its cancellation was asked for already.
+    /// runs or its cancellation was asked for already, whose cause then stays.
     pub(crate) fn cancel(&mut self, cause: Cause) -> Option<Wanted> {
         let running = self.running.as_mut()?;
         if running.cancelling.asked() {

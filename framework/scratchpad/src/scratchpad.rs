@@ -769,7 +769,7 @@ impl Scratchpad {
     /// Cancels the back-computation that runs and empties the queue, as
     /// leaving a display mode does. An accepted submission does so too.
     pub fn drop_back_computations(&mut self) {
-        self.back.cancel(Cause::Dropped);
+        self.back.cancel(Cause::Stopped);
         self.back.empty();
     }
 
@@ -819,9 +819,10 @@ impl Scratchpad {
     /// One that was refused because the job layer was full goes back to its
     /// place in the queue, as if it had never left it, and the queue waits for
     /// the next terminal state. When none is to come, because no group has a
-    /// job that has not ended, the queue is emptied. One whose cancellation
-    /// was asked for in the meantime is not queued again. A refused one
-    /// comes back as [`NotAccepted::Refused`].
+    /// job that has not ended, the queue is emptied, and so it is when the job
+    /// layer has no identities left. One whose cancellation was asked for in
+    /// the meantime is not queued again. A refused one comes back as
+    /// [`NotAccepted::Refused`].
     ///
     /// # Errors
     ///
@@ -846,7 +847,7 @@ impl Scratchpad {
                     match running.cancel {
                         None => self.back.put_back(running.wanted),
                         Some(Cause::Gone) => {}
-                        Some(Cause::User | Cause::Dropped) => {
+                        Some(Cause::Stopped) => {
                             let Wanted { group, column, .. } = running.wanted;
                             if let Some(entry) = find_mut(&mut self.history, group) {
                                 entry.note_no_value(column, NoValue::Cancelled);
@@ -920,14 +921,9 @@ impl Scratchpad {
     pub fn cancel(&mut self) -> Option<CancelTarget> {
         let target = self.cancel_target()?;
         match target {
-            CancelTarget::Group(id) => {
-                self.open.cancel(id);
-                if let Some(entry) = find_mut(&mut self.history, id) {
-                    entry.cancelled();
-                }
-            }
+            CancelTarget::Group(id) => self.open.cancel(id),
             CancelTarget::BackComputations => {
-                if let Some(wanted) = self.back.cancel(Cause::User)
+                if let Some(wanted) = self.back.cancel(Cause::Stopped)
                     && let Some(entry) = find_mut(&mut self.history, wanted.group)
                 {
                     entry.note_in_vain(wanted.column);
