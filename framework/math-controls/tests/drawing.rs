@@ -76,9 +76,19 @@ fn every_character_of_the_character_set_is_one_glyph() -> Checked {
     let text = runs(&commands, ColorToken::Text);
     assert_eq!(text.len(), 1);
     assert_eq!(text[0].len(), 77);
-    assert!(runs(&commands, ColorToken::TextSecondary).is_empty());
-    // An invalid line shows no hole: only the cursor at its end.
-    assert_eq!(shapes(&commands), [("fill", Some(ColorToken::Accent))]);
+    // The line is invalid and shows its holes too, before the cursor at its
+    // end.
+    let shapes = shapes(&commands);
+    let Some(((_, cursor), holes)) = shapes.split_last() else {
+        return Err("no cursor".to_string());
+    };
+    assert_eq!(*cursor, Some(ColorToken::Accent));
+    assert!(!holes.is_empty());
+    assert!(
+        holes
+            .iter()
+            .all(|(_, color)| *color == Some(ColorToken::TextSecondary))
+    );
     Ok(())
 }
 

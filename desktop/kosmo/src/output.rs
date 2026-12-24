@@ -7,7 +7,9 @@ use kosmo_sdk::kosmo_jobs::{JobId, Operation, StopReason, TerminalState};
 use kosmo_sdk::kosmo_math_kalyx::NotConverted;
 use kosmo_sdk::kosmo_math_model::display::{Content, DisplayItem, ErrorKind, Freshness};
 use kosmo_sdk::kosmo_math_model::version::Versions;
-use kosmo_sdk::kosmo_math_model::{HoleKind, InvalidKind, Item, Place, Snapshot};
+use kosmo_sdk::kosmo_math_model::{
+    HoleKind, InvalidKind, Place, Snapshot, Start, Writing, linear_text,
+};
 use kosmo_sdk::kosmo_scratchpad::{Entry, NotPrepared};
 
 use crate::enter::NotEntered;
@@ -196,15 +198,10 @@ fn typed(entry: &Entry) -> String {
     typed
 }
 
-/// The characters of a line.
+/// The characters of a line, with its templates as the characters that they
+/// stand for.
 fn characters(line: &Snapshot) -> String {
-    line.items()
-        .iter()
-        .map(|item| match item {
-            Item::Char(c) => *c,
-            _ => char::REPLACEMENT_CHARACTER,
-        })
-        .collect()
+    linear_text(&line.content(), Start::Input, Writing::Copied).into_text()
 }
 
 #[cfg(test)]
@@ -269,6 +266,12 @@ mod tests {
                 .iter()
                 .all(|&byte| (0x20..=0x7E).contains(&byte) || byte == b'\n')
         );
+    }
+
+    #[test]
+    fn a_line_with_templates_is_written_as_characters() {
+        let line = Snapshot::read_templates("2*((x+1)/3)^2", Start::Input);
+        assert_eq!(characters(&line.unwrap().unwrap()), "2*((x+1)/3)^2");
     }
 
     #[test]

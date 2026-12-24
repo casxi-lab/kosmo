@@ -1,9 +1,11 @@
-//! Helpers shared by the integration tests, and in [`reference`] a second
-//! reader of lines.
+//! Helpers shared by the integration tests, in [`formulas`] every small formula
+//! as a line, and in [`reference`] a second reader of lines.
 
 #![allow(dead_code, reason = "each test file uses some of the helpers")]
 
+pub mod formulas;
 pub mod reference;
+pub mod small_formulas;
 
 use kosmo_math_model::{Completeness, EditBuffer, HoleKind, Item, Rejected};
 
@@ -14,14 +16,17 @@ pub fn line(text: &str) -> Result<EditBuffer, Rejected> {
     Ok(buffer)
 }
 
-/// The characters of `items`. No template can exist yet; one would show as
-/// U+FFFD, which no line can hold.
+/// The characters of `items`, none of which is a template.
+#[allow(
+    clippy::panic,
+    reason = "a template where a test expects a character fails the test"
+)]
 pub fn text(items: &[Item]) -> String {
     items
         .iter()
         .map(|item| match item {
             Item::Char(c) => *c,
-            _ => '\u{fffd}',
+            other => panic!("{other:?} is no character"),
         })
         .collect()
 }

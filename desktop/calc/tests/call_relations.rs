@@ -32,7 +32,7 @@ use support::{CalcDriver, MAIN, OLD_LINE, backend, reporting};
 /// submission, polling and taking of the job; in `kosmo-math-controls` the
 /// drawing of both controls; in `kosmo-math-kalyx` the conversion of the
 /// line and the reading of the output line; in `kosmo-math-model` the edits
-/// of the line, its completeness, the judgement of the result and its
+/// of the line, its linear text, the judgement of the result and its
 /// rendering; in `kosmo-render` the end of a display list and the
 /// rasterizer; in `kosmo-scratchpad` the edits and the preparation,
 /// acceptance and delivery of the submission; in `kosmo-testkit` the query
@@ -53,9 +53,9 @@ const ENTRIES: [&str; 26] = [
     "kosmo-math-controls::result_view",
     "kosmo-math-kalyx::convert",
     "kosmo-math-kalyx::read_output_line",
-    "kosmo-math-model::completeness",
     "kosmo-math-model::edit",
     "kosmo-math-model::judge",
+    "kosmo-math-model::linear_text",
     "kosmo-math-model::render",
     "kosmo-render::finish",
     "kosmo-render::render",

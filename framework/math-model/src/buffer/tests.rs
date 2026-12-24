@@ -1,4 +1,5 @@
 use super::*;
+use crate::TemplateKind;
 
 fn line(text: &str) -> EditBuffer {
     let mut buffer = EditBuffer::new();
@@ -10,7 +11,10 @@ fn text(buffer: &EditBuffer) -> String {
     buffer
         .items()
         .iter()
-        .map(crate::structure::character)
+        .map(|item| match *item {
+            Item::Char(c) => c,
+            Item::Template(..) => panic!("{item:?} is no character"),
+        })
         .collect()
 }
 
@@ -86,10 +90,8 @@ fn a_fragment_of_the_byte_limit_is_accepted() {
 fn a_fragment_longer_than_the_byte_limit_is_rejected() {
     // A snapshot never holds more than the item limit, so this one is built
     // directly.
-    let mut structure = Structure::new();
-    structure.set_root_items(vec![Item::Char('1'); MAX_INSERT_BYTES + 1]);
     let snapshot = Snapshot {
-        structure,
+        content: Content::of_root(vec![Item::Char('1'); MAX_INSERT_BYTES + 1]),
         version: SourceVersion::default(),
     };
     assert_rejected(&EditBuffer::new(), Rejected::InsertTooLong, |b| {
@@ -306,11 +308,138 @@ fn edit_state_new_and_restore_enforce_limits_and_invariants() {
 
     // Even if an internal state had clamped cursor/anchor, restore preserves invariants.
     let raw = EditState {
-        items: ok_items,
+        content: Content::of_root(ok_items),
         cursor: 99,
         anchor: Some(2),
     };
     assert_eq!(buffer.restore(&raw), Ok(true));
     assert_eq!(buffer.cursor().index, 2);
     assert_eq!(buffer.selection(), None);
+}
+
+/// The line that `text` is with its divisions and powers as templates.
+fn templates(text: &str) -> Snapshot {
+    Snapshot::read_templates(text, Start::Input)
+        .unwrap()
+        .unwrap()
+}
+
+#[test]
+fn a_fragment_with_templates_is_copied_with_new_identities() {
+    let source = templates("1/x^2");
+    let mut buffer = line("2*");
+    buffer.insert_fragment(&source, source.line()).unwrap();
+    // The first copy is one operand and takes the identities 1 to 5.
+    assert_eq!(buffer.items().len(), 3);
+    assert_eq!(buffer.structure.next_identity(), 6);
+    assert_eq!((buffer.version().get(), buffer.cursor().index), (2, 3));
+    buffer.insert_fragment(&source, source.line()).unwrap();
+    let kind = TemplateKind::Fraction;
+    let copies = [1, 6].map(|id| Item::Template(NodeId::new(id), kind));
+    assert_eq!(buffer.items()[2..], copies);
+    assert_eq!(buffer.structure.next_identity(), 11);
+    // Two templates, their slots and the two characters before them.
+    assert_eq!(buffer.structure.content().count(), 12);
+
+    // More than one operand is put in brackets where a value is missing.
+    let sum = templates("1/2+x");
+    let mut buffer = line("2*");
+    buffer.insert_fragment(&sum, sum.line()).unwrap();
+    assert_eq!(buffer.items().len(), 7);
+    assert_eq!(buffer.items()[2], Item::Char('('));
+    // A part of a slot is copied like any other.
+    let [Item::Template(fraction, _), ..] = *source.items() else {
+        panic!("the line starts with a fraction");
+    };
+    let below = source.content().slots(fraction).nth(1).unwrap();
+    let whole = Fragment::new(below.block(), 0..2).unwrap();
+    let mut buffer = line("");
+    buffer.insert_fragment(&source, whole).unwrap();
+    assert_eq!(buffer.items().len(), 2);
+    assert_eq!(buffer.items()[0], Item::Char('x'));
+}
+
+#[test]
+fn deleting_and_restoring_a_template_keeps_its_identities() {
+    let source = templates("1/x^2");
+    let mut buffer = line("");
+    buffer.insert_fragment(&source, source.line()).unwrap();
+    let before = buffer.state();
+    buffer.delete_backward().unwrap();
+    assert!(buffer.items().is_empty());
+    assert_eq!(buffer.structure.content().count(), 0);
+    buffer.insert_fragment(&source, source.line()).unwrap();
+    assert_eq!(buffer.structure.next_identity(), 11);
+    assert_eq!(buffer.restore(&before), Ok(true));
+    assert_eq!(buffer.state(), before);
+    assert_eq!(
+        buffer.items(),
+        [Item::Template(NodeId::new(1), TemplateKind::Fraction)]
+    );
+    assert_eq!(buffer.structure.next_identity(), 11);
+    assert_eq!(buffer.version().get(), 4);
+}
+
+#[test]
+fn the_items_of_every_slot_count_toward_the_limit() {
+    // One fraction with a denominator of `MAX_ITEMS - 4` items: with its own
+    // item and the numerator, two items are left.
+    let long = "1".repeat(MAX_ITEMS - 4);
+    let source = templates(&format!("1/{long}"));
+    let mut buffer = line("");
+    buffer.insert_fragment(&source, source.line()).unwrap();
+    buffer.insert_text("+x").unwrap();
+    assert_eq!(buffer.structure.content().count(), MAX_ITEMS);
+    assert_rejected(&buffer, Rejected::TooManyItems, |b| b.insert_char('1'));
+    assert_rejected(&buffer, Rejected::TooManyItems, |b| {
+        b.insert_fragment(&source, source.line())
+    });
+}
+
+#[test]
+fn slots_nest_up_to_the_depth_limit() {
+    let nested = |depth: usize| {
+        let inside = "1/(".repeat(depth - 1);
+        Snapshot::read_templates(
+            &format!("{inside}1/2{}", ")".repeat(depth - 1)),
+            Start::Input,
+        )
+    };
+    let deepest = nested(MAX_PARSE_DEPTH).unwrap().unwrap();
+    assert_eq!(nested(MAX_PARSE_DEPTH + 1), Err(Rejected::TooDeep));
+    let mut buffer = line("");
+    buffer.insert_fragment(&deepest, deepest.line()).unwrap();
+    let mut buffer = line("-");
+    assert_rejected(&buffer, Rejected::TooDeep, |b| {
+        b.insert_fragment(&deepest, deepest.line())
+    });
+    buffer.clear().unwrap();
+    buffer.insert_fragment(&deepest, deepest.line()).unwrap();
+    buffer.move_to_start();
+    assert_rejected(&buffer, Rejected::TooDeep, |b| b.insert_char('('));
+    assert_eq!(
+        Rejected::TooDeep.to_string(),
+        "templates, brackets and unary minus signs nest at most 64 deep"
+    );
+}
+
+#[test]
+fn a_state_with_a_template_comes_only_from_a_buffer() {
+    let fraction = Item::Template(NodeId::new(1), TemplateKind::Fraction);
+    assert_eq!(EditState::new(vec![fraction], 0, None), None);
+}
+
+#[test]
+fn text_that_is_not_complete_is_not_read_into_templates() {
+    let read = |text| Snapshot::read_templates(text, Start::Input);
+    for text in ["", "1/", "2x", "1)", "x > 0"] {
+        assert_eq!(read(text), Ok(None), "{text}");
+    }
+    assert_eq!(read("1/;"), Err(Rejected::Character(';')));
+    let long = "1".repeat(MAX_INSERT_BYTES + 1);
+    assert_eq!(read(&long), Err(Rejected::InsertTooLong));
+    assert!(matches!(
+        Snapshot::read_templates("x/2 > 0", Start::Condition),
+        Ok(Some(_))
+    ));
 }
