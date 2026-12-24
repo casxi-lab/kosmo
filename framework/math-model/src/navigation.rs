@@ -52,6 +52,30 @@ impl Content {
         }
     }
 
+    /// Every position in reading order.
+    pub(crate) fn positions(&self) -> Vec<Position> {
+        let mut positions = Vec::new();
+        let mut left = vec![start(NodeId::ROOT)];
+        while let Some(at) = left.pop() {
+            positions.push(at);
+            let Some(item) = self.block(at.block).and_then(|items| items.get(at.index)) else {
+                continue;
+            };
+            left.push(Position {
+                index: at.index + 1,
+                ..at
+            });
+            if let Item::Template(template, kind) = *item {
+                // The slot that is read first is taken first, so it is put on
+                // the stack last.
+                let slots = self.slots(template);
+                let order = kind.reading_order().iter().rev();
+                left.extend(order.filter_map(|&slot| slots.get(slot).copied().map(start)));
+            }
+        }
+        positions
+    }
+
     /// The position after the last item of `block`.
     pub(crate) fn end(&self, block: NodeId) -> Position {
         Position {

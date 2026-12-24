@@ -144,6 +144,15 @@ fn the_arrow_keys_of_the_table() {
         ("right", 5, EditBuffer::move_right),
         ("home", 1, EditBuffer::move_to_start),
         ("end", 1, EditBuffer::move_to_end),
+        ("select all", 1, EditBuffer::select_all),
+        ("extend left", 8, EditBuffer::extend_left),
+        ("extend right", 12, EditBuffer::extend_right),
+        ("next hole", 4, |line| {
+            line.move_to_next_hole();
+        }),
+        ("previous hole", 4, |line| {
+            line.move_to_previous_hole();
+        }),
     ] {
         check_rows(key, count, |line, _| {
             go(line);
