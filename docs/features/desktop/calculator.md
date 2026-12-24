@@ -433,7 +433,9 @@ row](../framework/controls.md#menus-submenus-and-modal-dialogs):
   a pair of jobs needs two, so with one place left it is disabled for the same
   reason. The reasons of an empty and of an incomplete line come first.
 - Right after a submission there is nothing to undo or to redo, since a
-  submission clears that history.
+  submission commits the edits of the line, and the calculator has no command
+  that deletes an entry. The Scratchpad would [undo a deletion
+  next](../framework/scratchpad.md#one-undo-for-the-line-and-the-history).
 - The names of the commands, the titles of the menus and the reasons come from
   the [message catalog](../framework/localization.md) in the locale that
   `Calculator::set_locale` sets, English by default; `kosmo calc` has no option
@@ -570,10 +572,10 @@ records do not depend on the host that runs the check.
   ([scrollable history grid](#scrollable-history-grid)), supporting both
   programmatic offsets and interactive keyboard scrolling (`Up`, `Down`,
   `PageUp`, `PageDown`).
-- There is no recall of earlier lines, no reuse of an entry's input or
-  result in the line and no history-level or document-level undo (local
-  one-line input undo works), although the Scratchpad can reuse entries;
-  the history is in memory only and is lost when the calculator ends.
+- There is no recall of earlier lines, no reuse of an entry's input or result in
+  the line, no command that deletes an entry and no document-level undo,
+  although the Scratchpad can reuse and delete entries and undo a deletion; the
+  history is in memory only and is lost when the calculator ends.
 - The result does not scroll. What is taller than the window is cut off at its
   bottom edge: a value of several hundred characters at the standard font
   size, and a shorter one at the largest, can leave no room for its condition
