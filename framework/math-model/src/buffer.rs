@@ -626,10 +626,13 @@ impl EditState {
         64 + 16 * self.content.count() + 64 * self.content.count_templates()
     }
 
-    /// Whether the edit from this state to `after` did no more than type or
-    /// delete characters where the cursor stood: nothing was selected, no
-    /// template came or went, and the cursor stayed in its block. Only such an
-    /// edit may become one undo step with those beside it.
+    /// Whether nothing was selected in this state, no template came or went up
+    /// to `after`, and the cursor stayed in its block.
+    ///
+    /// Of the edits that type or delete one character, those for which this
+    /// holds did no more than that, and only they may become one undo step with
+    /// those beside them. Inserting a text and clearing the line are steps of
+    /// their own, although this can hold for them too.
     pub fn only_types_to(&self, after: &EditState) -> bool {
         self.anchor.is_none()
             && self.cursor.block == after.cursor.block

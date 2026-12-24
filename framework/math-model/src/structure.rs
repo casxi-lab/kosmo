@@ -503,13 +503,15 @@ mod tests {
     #[test]
     fn pruning_removes_what_the_root_does_not_hold() {
         let mut structure = nested();
+        // Empty slots go too, although they hold no item.
+        structure.add_template(TemplateKind::Fraction);
         structure.set_block(NodeId::ROOT, vec![Item::Char('7')]);
         structure.prune();
         assert_eq!(
             *structure.content(),
             Content::of_root(vec![Item::Char('7')])
         );
-        assert_eq!(structure.next_identity(), 6);
+        assert_eq!(structure.next_identity(), 9);
     }
 
     #[test]

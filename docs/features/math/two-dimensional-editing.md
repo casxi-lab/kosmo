@@ -181,10 +181,10 @@ after an undo.
   key it came from. So is one that replaces a selection, and undoing it brings
   the selection back.
 - Characters typed in a slot within 500 milliseconds of each other are one step,
-  as in the line, and so are characters deleted there. `EditState::only_types_to`
-  tells such an edit from the others: nothing was selected, the templates are
-  the same, and the cursor stays in its block. A `)` that leaves its slot is a
-  step of its own.
+  as in the line, and so are characters deleted there. Of the edits by one
+  character, `EditState::only_types_to` tells these from the others: nothing was
+  selected, the templates are the same, and the cursor stays in its block. A `)`
+  that leaves its slot is a step of its own.
 - Moving the cursor ends the step, also when `delete_backward` or
   `delete_forward` moves it into a template.
 - `EditState::bytes` counts 64 bytes for a state, 16 for each item in any block
@@ -388,12 +388,16 @@ formula at each place, which its
 15. Extending a selection, selecting the line and going from hole to hole do
     what the 29 rows of the table for them say, and none of them changes the
     formula or its version. Inserted into an empty line, each selection that
-    comes of these rows is what was selected. Tests:
+    comes of these rows is what was selected, and so is each selection that one
+    step to the left or to the right makes from a position of the 2,906 formulas.
+    Tests:
     `buffer::templates::tests::the_arrow_keys_of_the_table`,
     `buffer::templates::tests::a_selection_of_the_table_can_be_copied_alone`,
     `buffer::templates::tests::extending_a_selection_keeps_superscripts_with_their_bases`,
     `buffer::templates::tests::the_next_and_the_previous_hole_are_the_nearest_ones`,
-    `buffer::templates::tests::the_first_hole_is_that_of_the_start_symbol`.
+    `buffer::templates::tests::the_first_hole_is_that_of_the_start_symbol`;
+    `tests/templates.rs`:
+    `a_selection_from_every_position_of_a_small_formula_can_be_copied_alone`.
 16. An edit that adds a template, takes one apart, leaves a slot or replaces a
     selection is an undo step of its own, and only characters beside each other
     in one block share a step. A state counts its items and templates. Tests:
@@ -411,7 +415,10 @@ formula at each place, which its
     `every_edit_at_every_position_of_a_small_formula_is_undone`,
     `undo_brings_identities_back_and_new_ones_are_never_used_twice`.
 18. In 10,000 random sequences of 40 edits, moves, undos and redos from a fixed
-    seed, every block and template that the line holds can be reached from its
+    seed, every item and template that the line holds can be reached from its
     root, the cursor and the selection stand in it, it stays within its limits,
-    and its version only increases. Test: `framework/ui/tests/template_undo.rs`:
+    and its version only increases. The slots of a template that goes away go
+    with it, also when they are empty. Tests:
+    `structure::tests::pruning_removes_what_the_root_does_not_hold`;
+    `framework/ui/tests/template_undo.rs`:
     `random_edits_leave_no_dangling_identity_and_a_valid_cursor`.

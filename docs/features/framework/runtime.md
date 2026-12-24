@@ -1751,9 +1751,8 @@ wall clock.
     and on `commit()`, keeps exact depth up to `DEFAULT_UNDO_DEPTH` (100) and
     evicts the oldest entry on the 101st group, keeps states of exactly its byte
     limit together and evicts the oldest entry for one byte more, leaves stacks
-    unchanged on
-    failed apply or rejected/no-op edits, and exposes the round's injected
-    clock via `Out::time()` and `Context::time()`. In 1,000 fixed-seed
+    unchanged on failed apply or rejected/no-op edits, and exposes the round's
+    injected clock via `Out::time()` and `Context::time()`. In 1,000 fixed-seed
     (`0x6b6f_736d_6f02_0001`) random edit sequences of up to 64 steps checked
     against an independent grouping oracle, undoing `n` groups and redoing
     `n` groups restores exact items, root, cursor and selection at every step,

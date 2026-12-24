@@ -199,6 +199,18 @@ fn taking_a_template_apart_is_a_step_of_its_own() -> Checked {
 }
 
 #[test]
+fn an_edit_that_changes_nothing_does_not_end_the_undo_group() -> Checked {
+    let mut pad = Scratchpad::new();
+    pad.insert_char_at('1', MonoTime::ZERO)?;
+    // There is nothing behind the cursor to delete.
+    pad.delete_forward_at(MonoTime::ZERO)?;
+    assert!(pad.is_undo_group_open());
+    pad.insert_char_at('2', MonoTime::ZERO)?;
+    assert_eq!(pad.undo_len(), 1);
+    Ok(())
+}
+
+#[test]
 fn a_full_line_keeps_the_steps_that_the_byte_limit_leaves() -> Checked {
     let mut pad = Scratchpad::new();
     let half = "1".repeat(MAX_ITEMS / 2);
@@ -215,7 +227,7 @@ fn a_full_line_keeps_the_steps_that_the_byte_limit_leaves() -> Checked {
     }
     assert_eq!(pad.undo_len(), DEFAULT_UNDO_BYTES / (2 * state));
     assert_eq!(pad.undo_len(), 31);
-    assert_eq!(pad.undo_bytes(), 31 * 2 * state);
+    assert_eq!(pad.undo.bytes(), 31 * 2 * state);
     // A limit of the number of steps keeps that of the bytes beside it.
     let mut pad = Scratchpad::new().with_undo_capacity(50).ok_or("no limit")?;
     pad.insert_text(&half)?;

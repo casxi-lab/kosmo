@@ -102,8 +102,8 @@ cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-scratchpad
   that only moves the cursor into a template.
 - `undo()` and `redo()` step the local undo stack and return
   `Result<UndoOutcome, Rejected>` (`Applied` or `Empty`). `with_undo_capacity`,
-  `can_undo`, `can_redo`, `undo_len`, `redo_len`, `undo_capacity`,
-  `undo_bytes` and `is_undo_group_open` inspect and configure the stack.
+  `can_undo`, `can_redo`, `undo_len`, `redo_len`, `undo_capacity` and
+  `is_undo_group_open` inspect and configure the stack.
 - The Scratchpad never hands out the buffer to be changed or replaced, so
   the source version of the line starts at 0 and only increases — including
   on content-changing `undo()` and `redo()`.
@@ -284,7 +284,7 @@ input line:
 - The stack keeps at most 100 steps, or the capacity that you set, and at most
   4 MiB of states, whichever comes first. `EditState::bytes` says what a state
   counts: 64 bytes, 16 for each item and 64 more for each template. A step
-  counts the states before and after it. A full line of 4,096 characters so
+  counts the states before and after it. So a full line of 4,096 characters
   keeps its last 31 steps.
 - An accepted `accept()` commits and clears both the undo and redo queues of
   the current line while leaving submitted history entries immutable. Rejected
@@ -449,7 +449,9 @@ runner and test gates around them. No test sleeps or reads the wall clock.
     `scratchpad::tests::going_to_the_first_hole_ends_the_undo_group_only_when_the_cursor_moves`.
 13. Taking a template apart is an undo step of its own among the deletions
     around it, and a Backspace that only moves into a template ends the step
-    before it. A full line keeps the 31 steps that fit in 4 MiB, also with
-    another limit of the number of steps. Tests:
+    before it; an edit that changes nothing does not. A full line keeps the 31
+    steps that fit in 4 MiB, also with another limit of the number of steps.
+    Tests:
     `scratchpad::tests::taking_a_template_apart_is_a_step_of_its_own`,
+    `scratchpad::tests::an_edit_that_changes_nothing_does_not_end_the_undo_group`,
     `scratchpad::tests::a_full_line_keeps_the_steps_that_the_byte_limit_leaves`.

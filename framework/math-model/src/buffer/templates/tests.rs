@@ -192,6 +192,7 @@ fn extending_a_selection_keeps_superscripts_with_their_bases() {
         ("@(x+1)[2]#", EditBuffer::extend_right, "(x+1)[2]@"),
         // Each superscript has its own base.
         ("x[2]@+y[2]#", EditBuffer::extend_left, "@x[2]+y[2]#"),
+        ("x[2]+y[3]@", EditBuffer::extend_left, "x[2]+@y[3]#"),
         // One beside the selection or in another block has no say.
         ("12@[3]", EditBuffer::extend_left, "1@2#[3]"),
         (
@@ -522,4 +523,7 @@ fn an_edit_that_only_types_stays_in_its_block_and_keeps_the_templates() {
         let only = before.only_types_to(&line.state());
         assert_eq!(only, only_types, "{formula}: {key}");
     }
+    // A template beside the cursor is enough, also in the same block.
+    let state = |formula| buffer(formula).state();
+    assert!(!state("1@").only_types_to(&state("1{2|3}@")));
 }

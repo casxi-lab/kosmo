@@ -27,7 +27,7 @@ const CHANGED: usize = 589_124;
 const KEPT: usize = 273_736;
 const REJECTED: usize = 0;
 
-/// How many tests run beside each other.
+/// How many threads share the work of a test.
 const WORKERS: usize = 4;
 
 /// A formula as the keys that type it, with `>` for the right arrow key, and
@@ -409,7 +409,8 @@ fn check_line(line: &EditBuffer) {
             }
         }
     }
-    // The state counts what its tables hold, so they hold nothing else.
+    // The state counts all that its tables hold, so they hold no other item and
+    // no other template.
     let state = line.state();
     assert_eq!(state.bytes(), 64 + 16 * items + 64 * templates);
     let cursor = line.cursor();

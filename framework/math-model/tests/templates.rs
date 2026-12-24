@@ -7,8 +7,8 @@ mod support;
 use std::collections::BTreeSet;
 
 use kosmo_math_model::{
-    Completeness, EditBuffer, Item, Items, OperationTree, Position, Snapshot, Start, TemplateKind,
-    Writing, linear_text, parse,
+    Completeness, EditBuffer, Item, Items, OperationTree, Position, Rejected, Snapshot, Start,
+    TemplateKind, Writing, linear_text, parse,
 };
 use support::formulas::{FORMULAS, LEVELS, keys_of_formulas, typed_formulas};
 use support::line;
@@ -66,19 +66,24 @@ fn shape(formula: &Items<'_>) -> String {
     items.collect()
 }
 
+/// A line in which `keys` were typed, with `>` for the right arrow key.
+fn typed(keys: &str) -> Result<EditBuffer, Rejected> {
+    let mut line = EditBuffer::new();
+    for key in keys.chars() {
+        match key {
+            '>' => line.move_right(),
+            key => line.type_char(key)?,
+        }
+    }
+    Ok(line)
+}
+
 #[test]
 fn the_arrow_keys_pass_every_position_of_every_small_formula() {
     let mut passed = 0;
     let mut formulas = BTreeSet::new();
-    for typed in keys_of_formulas(LEVELS) {
-        let keys = typed.line;
-        let mut line = EditBuffer::new();
-        for key in keys.chars() {
-            match key {
-                '>' => line.move_right(),
-                key => line.type_char(key).unwrap(),
-            }
-        }
+    for keys in keys_of_formulas(LEVELS).into_iter().map(|typed| typed.line) {
+        let mut line = typed(&keys).unwrap();
         formulas.insert(shape(&line.snapshot().content()));
         let end = line.cursor();
         line.move_to_start();
@@ -102,6 +107,39 @@ fn the_arrow_keys_pass_every_position_of_every_small_formula() {
         passed += positions.len();
     }
     assert_eq!((formulas.len(), passed), (FORMULAS, POSITIONS));
+}
+
+#[test]
+fn a_selection_from_every_position_of_a_small_formula_can_be_copied_alone() {
+    let mut copied = 0;
+    for keys in keys_of_formulas(LEVELS).into_iter().map(|typed| typed.line) {
+        let mut line = typed(&keys).unwrap();
+        let end = line.cursor();
+        line.move_to_start();
+        loop {
+            for extend in [EditBuffer::extend_left, EditBuffer::extend_right] {
+                let mut line = line.clone();
+                extend(&mut line);
+                // There is nothing to the left of the start and to the right of
+                // the end.
+                let Some(selection) = line.selection() else {
+                    continue;
+                };
+                let (snapshot, selected) = (line.snapshot(), selection.fragment());
+                let mut alone = EditBuffer::new();
+                alone.insert_fragment(&snapshot, selected).unwrap();
+                let selected = snapshot.content_of(selected).unwrap();
+                let alone = shape(&alone.snapshot().content());
+                assert_eq!(alone, shape(&selected), "{keys}: {selection:?}");
+                copied += 1;
+            }
+            if line.cursor() == end {
+                break;
+            }
+            line.move_right();
+        }
+    }
+    assert_eq!(copied, 2 * (POSITIONS - FORMULAS));
 }
 
 #[test]

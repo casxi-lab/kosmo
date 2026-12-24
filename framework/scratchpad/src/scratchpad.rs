@@ -115,13 +115,6 @@ impl Scratchpad {
         self.undo.capacity()
     }
 
-    /// The bytes that the states on the local undo and redo stacks count
-    /// together, as [`EditState::bytes`] counts one; the oldest steps go when
-    /// they would be more than [`DEFAULT_UNDO_BYTES`].
-    pub fn undo_bytes(&self) -> usize {
-        self.undo.bytes()
-    }
-
     /// Whether the active undo group is currently open for time-window merging.
     pub const fn is_undo_group_open(&self) -> bool {
         self.undo.is_group_open()
