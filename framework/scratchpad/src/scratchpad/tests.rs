@@ -6,7 +6,7 @@ use kosmo_math_kalyx::NotConverted;
 use kosmo_math_model::display::{Content, ErrorKind};
 use kosmo_math_model::version::{ContextVersion, Judgement, SettingsVersion};
 use kosmo_math_model::{
-    Completeness, EditBuffer, Fragment, HoleKind, InvalidKind, Place, Rejected,
+    Completeness, EditBuffer, Fragment, HoleKind, InvalidKind, MAX_ITEMS, Place, Rejected,
 };
 
 use super::*;
@@ -155,6 +155,78 @@ fn going_to_the_first_hole_ends_the_undo_group_only_when_the_cursor_moves() -> C
     assert!(!pad.move_to_first_hole());
     assert!(pad.is_undo_group_open());
     assert_eq!(pad.line().cursor().index, 1);
+    Ok(())
+}
+
+#[test]
+fn taking_a_template_apart_is_a_step_of_its_own() -> Checked {
+    let fraction = Snapshot::read_templates("1/23", Start::Input)?.ok_or("no formula")?;
+    let mut pad = Scratchpad::new();
+    pad.insert_fragment_at(&fraction, fraction.line(), MonoTime::ZERO)?;
+    pad.insert_char_at('x', MonoTime::ZERO)?;
+    // Every edit follows within the window of a group. The number of steps
+    // after each of them, and whether the content changed:
+    let mut states = vec![pad.line().state()];
+    for (steps, changes) in [
+        // `x` goes.
+        (3, true),
+        // The cursor goes into the denominator, which ends the group.
+        (3, false),
+        // `3` and `2` go in one step.
+        (4, true),
+        (4, true),
+        // The fraction goes, and then `1`, each in a step of its own.
+        (5, true),
+        (6, true),
+    ] {
+        let version = pad.versions().source;
+        pad.delete_backward_at(MonoTime::ZERO)?;
+        assert_eq!(pad.undo_len(), steps);
+        assert_eq!(pad.versions().source != version, changes);
+        states.push(pad.line().state());
+    }
+    assert!(pad.line().items().is_empty());
+    // Undo stops where each of the steps began.
+    for index in [5, 4, 2, 0] {
+        assert_eq!(pad.undo()?, UndoOutcome::Applied);
+        assert_eq!(pad.line().state(), states[index]);
+    }
+    for index in [1, 4, 5, 6] {
+        assert_eq!(pad.redo()?, UndoOutcome::Applied);
+        assert_eq!(pad.line().state(), states[index]);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_full_line_keeps_the_steps_that_the_byte_limit_leaves() -> Checked {
+    let mut pad = Scratchpad::new();
+    let half = "1".repeat(MAX_ITEMS / 2);
+    pad.insert_text(&half)?;
+    pad.insert_text(&half)?;
+    assert_eq!(pad.line().items().len(), MAX_ITEMS);
+    // A state of the full line counts 64 bytes and 16 for each of its items.
+    let state = 64 + 16 * MAX_ITEMS;
+    assert_eq!(pad.line().state().bytes(), state);
+    for turn in 0..40 {
+        // Replaces the last character.
+        pad.extend_left();
+        pad.insert_char(if turn % 2 == 0 { '2' } else { '3' })?;
+    }
+    assert_eq!(pad.undo_len(), DEFAULT_UNDO_BYTES / (2 * state));
+    assert_eq!(pad.undo_len(), 31);
+    assert_eq!(pad.undo_bytes(), 31 * 2 * state);
+    // A limit of the number of steps keeps that of the bytes beside it.
+    let mut pad = Scratchpad::new().with_undo_capacity(50).ok_or("no limit")?;
+    pad.insert_text(&half)?;
+    pad.insert_text(&half)?;
+    for _ in 0..40 {
+        pad.extend_left();
+        pad.insert_char('2')?;
+        pad.extend_left();
+        pad.insert_char('3')?;
+    }
+    assert_eq!((pad.undo_capacity(), pad.undo_len()), (50, 31));
     Ok(())
 }
 

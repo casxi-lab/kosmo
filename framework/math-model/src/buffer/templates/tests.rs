@@ -389,3 +389,45 @@ fn the_cursor_passes_every_position_once() {
     }
     assert_eq!(read, 233 + 4);
 }
+
+#[test]
+fn a_state_counts_its_items_and_its_templates() {
+    for (formula, bytes) in [
+        ("", 64),
+        ("1+2@", 64 + 3 * 16),
+        // The fraction, the superscript, `1`, `x` and `2`.
+        ("{1|x[2]}", 64 + 5 * 16 + 2 * 64),
+        ("deep(64)", 64 + 64 * 16 + 64 * 64),
+    ] {
+        assert_eq!(buffer(formula).state().bytes(), bytes, "{formula}");
+    }
+}
+
+#[test]
+fn an_edit_that_only_types_stays_in_its_block_and_keeps_the_templates() {
+    let backspace = '<';
+    for (formula, key, only_types) in [
+        ("1@", '2', true),
+        ("{1|@}", '2', true),
+        ("{1|23@}", backspace, true),
+        // Without a bracket that it closes, `)` stays in the slot.
+        ("{1|2@}", ')', true),
+        ("({1|2@}", ')', false),
+        ("1@", '/', false),
+        ("x@", '^', false),
+        ("{1|@2}", backspace, false),
+        ("{1|2}@", backspace, false),
+        ("1+#2@", '3', false),
+        ("{1|#2@}", backspace, false),
+    ] {
+        let mut line = buffer(formula);
+        let before = line.state();
+        if key == backspace {
+            line.delete_backward().unwrap();
+        } else {
+            line.type_char(key).unwrap();
+        }
+        let only = before.only_types_to(&line.state());
+        assert_eq!(only, only_types, "{formula}: {key}");
+    }
+}

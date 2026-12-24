@@ -216,6 +216,17 @@ impl Content {
         self.blocks.values().map(Vec::len).sum()
     }
 
+    /// The number of templates in all blocks.
+    pub(crate) fn count_templates(&self) -> usize {
+        self.templates.len()
+    }
+
+    /// Whether the two formulas have the same templates, with the same
+    /// identities.
+    pub(crate) fn has_the_templates_of(&self, other: &Content) -> bool {
+        self.templates == other.templates
+    }
+
     /// The items of every block.
     pub(crate) fn all_items(&self) -> impl Iterator<Item = &Item> {
         self.blocks.values().flatten()

@@ -8,7 +8,7 @@ use kosmo_math_kalyx::{LineNotConverted, OperandRole, RequestLines};
 use kosmo_math_model::version::{ContextVersion, SettingsVersion, Versions, judge};
 use kosmo_math_model::{EditBuffer, EditState, Fragment, Rejected, Snapshot, Start};
 use kosmo_types::MonoTime;
-use kosmo_ui::{EditKind, UndoOutcome, UndoStack};
+use kosmo_ui::{DEFAULT_UNDO_BYTES, EditKind, UndoOutcome, UndoStack};
 
 use crate::history::{Delivery, Destination, Entry, NotAccepted, NotPrepared, Pending};
 use crate::reuse::{NotReused, Part, read_result};
@@ -29,7 +29,7 @@ use crate::{MAX_HISTORY_ENTRIES, MAX_VARIABLE_BYTES};
 /// count up within one job layer, so the entries of one Scratchpad belong to
 /// the jobs of one job layer; a frontend that builds a new job layer builds
 /// a new Scratchpad with it.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Scratchpad {
     line: EditBuffer,
     undo: UndoStack<EditState>,
@@ -38,6 +38,25 @@ pub struct Scratchpad {
     latest: Option<JobId>,
     history: Vec<Entry>,
     discarded: u64,
+}
+
+impl Default for Scratchpad {
+    fn default() -> Scratchpad {
+        Scratchpad {
+            line: EditBuffer::default(),
+            undo: with_byte_limit(UndoStack::new()),
+            context: ContextVersion::default(),
+            settings: SettingsVersion::default(),
+            latest: None,
+            history: Vec::new(),
+            discarded: 0,
+        }
+    }
+}
+
+/// `stack` with the byte limit of the undo history of a line.
+fn with_byte_limit(stack: UndoStack<EditState>) -> UndoStack<EditState> {
+    stack.with_byte_limit(DEFAULT_UNDO_BYTES, EditState::bytes)
 }
 
 impl Scratchpad {
@@ -59,9 +78,9 @@ impl Scratchpad {
     }
 
     /// Sets the maximum depth of the local undo stack, returning `None`
-    /// when `capacity == 0`.
+    /// when `capacity == 0`. The limit of its bytes stays.
     pub fn with_undo_capacity(mut self, capacity: usize) -> Option<Scratchpad> {
-        self.undo = UndoStack::with_capacity(capacity)?;
+        self.undo = with_byte_limit(UndoStack::with_capacity(capacity)?);
         Some(self)
     }
 
@@ -94,6 +113,13 @@ impl Scratchpad {
     /// The maximum depth of the local undo stack.
     pub const fn undo_capacity(&self) -> usize {
         self.undo.capacity()
+    }
+
+    /// The bytes that the states on the local undo and redo stacks count
+    /// together, as [`EditState::bytes`] counts one; the oldest steps go when
+    /// they would be more than [`DEFAULT_UNDO_BYTES`].
+    pub fn undo_bytes(&self) -> usize {
+        self.undo.bytes()
     }
 
     /// Whether the active undo group is currently open for time-window merging.
@@ -140,8 +166,9 @@ impl Scratchpad {
     }
 
     /// Applies `edit` to the line and records an undo step at `time` when it
-    /// changed the content. Every editing operation of the Scratchpad goes
-    /// through here.
+    /// changed the content. An edit that does more than type or delete
+    /// characters where the cursor stood is a step of its own, whatever its
+    /// `kind`. Every editing operation of the Scratchpad goes through here.
     ///
     /// With the feature `call-probes`, which only the command line turns on,
     /// each call records the call probe `kosmo-scratchpad::edit` of
@@ -156,15 +183,19 @@ impl Scratchpad {
         kosmo_testkit::probe!("kosmo-scratchpad::edit");
         let before = self.line.state();
         let before_version = self.line.version();
-        let had_selection = self.line.selection().is_some();
         edit(&mut self.line)?;
+        let after = self.line.state();
         if self.line.version() != before_version {
-            let effective = if had_selection {
-                EditKind::Atomic
-            } else {
+            let effective = if before.only_types_to(&after) {
                 kind
+            } else {
+                EditKind::Atomic
             };
-            self.undo.record(before, self.line.state(), effective, time);
+            self.undo.record(before, after, effective, time);
+        } else if after != before {
+            // Backspace behind a template and Delete before one only move the
+            // cursor into it.
+            self.undo.close_group();
         }
         Ok(())
     }
