@@ -404,7 +404,8 @@ fn half() -> Result<MathView, TooDeep> {
   glyphs and elements of paths. The bounds leave room for the rest of a window,
   whose display list is refused as a whole when it is too long. In the line,
   control characters and characters that cannot be seen are written as their
-  code points.
+  code points, and it is cut after 4,096 characters, far beyond the right edge
+  of the widest surface.
 - What is wider or higher than the box is cut off: the control breaks no
   formula into lines and does not scroll.
 - The control keeps nothing in its presentation state and handles no command.
