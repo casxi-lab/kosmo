@@ -496,8 +496,11 @@ fn the_rule_of_a_root_meets_its_hook() -> Checked {
         let middle = (left + right).div_euclid(128);
         for y in top.div_euclid(64)..beyond(bottom) {
             let expected = canvas.ink(middle, y)?;
+            // The hook ends a quarter of a pixel behind the left end of the
+            // rule, so a gap would be in this column or the next one. To the
+            // left there is the slope of the hook alone.
             let join = left.div_euclid(64);
-            for x in join - 1..=join + 2 {
+            for x in [join, join + 1] {
                 let found = canvas.ink(x, y)?;
                 if found.saturating_add(most) < expected {
                     lacking.push(format!(
