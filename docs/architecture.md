@@ -242,12 +242,14 @@ stored in the order of the arguments; the cursor visits them in reading order.
   exponent.
 - The template-kind enum is `#[non_exhaustive]`, and so is each variant with
   fields.
-- Until the first template is implemented the enum is empty. Other crates
-  cannot write an empty match on an external `#[non_exhaustive]` empty enum, so
-  conversion and the controls have a fallback arm, unreachable until then:
-  conversion writes an item without a character as U+FFFD, which kalyx rejects,
-  and the formula editing control draws it as a hole and writes U+FFFD for it
-  in the value of its accessibility node.
+- The enum has the kinds that are implemented: the fraction and the
+  superscript so far. Each kind has one row in a table of `kosmo-math-model`
+  with its slots, its key, its reading order, its linear form and what taking
+  it apart gives back, and the code reads everything that depends on the kind
+  from there. Conversion, the controls and the copies need no case for a kind:
+  one function writes the [linear
+  text](features/math/two-dimensional-editing.md#linear-text) of a formula for
+  all of them.
 - Brackets in the linear text are written in two cases only, judged from the
   innermost template outwards, once the slots have become characters:
   1. The written content of a slot is not a single operand as
@@ -290,12 +292,14 @@ impl OperationTree {
     pub fn name(&self, node: OpId) -> Option<&str>;                  // of a `Name`, a `Call` and a `Binding`
     pub fn children(&self, node: OpId) -> &[OpId];                   // in the order of the arguments
     pub fn origin(&self, node: OpId) -> Origin;
+    pub fn range(&self, node: OpId) -> Option<Fragment>;             // its items in its block, a superscript with its base
     pub fn sign(&self, node: OpId) -> Option<Fragment>;              // `+`, `<=`, `=`: the items of the sign of an operation
     pub fn brackets(&self, node: OpId) -> Option<Brackets>;          // of a `Group` and a `Call`; the right one can be missing
     pub fn commas(&self, node: OpId) -> &[Fragment];                 // of a `Call`
     pub fn unread(&self) -> &[OpId];                                 // the `Invalid` leaves that stand outside the tree
     pub fn holes(&self) -> &[Hole];                                  // in reading order, also when the tree is invalid
     pub fn completeness(&self) -> Completeness;                      // of the whole tree, slots included
+    pub fn same_operations(&self, other: &OperationTree) -> bool;    // without places and brackets
 }
 #[non_exhaustive]
 pub enum OpKind {

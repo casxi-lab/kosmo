@@ -60,7 +60,7 @@ fn a_part_for_each_line_in_their_order() {
         for (part, line) in parts.iter().zip(&lines) {
             assert!(line.ends_with(&format!("): {}", part.block().text())));
             assert_eq!(shown(part, part.tree().root()), part.block().text());
-            assert_eq!(part.block().items().block, NodeId::new(0));
+            assert_eq!(part.block().items().block(), NodeId::new(0));
             assert_eq!(part.cut_from(), None);
         }
         parts.iter().map(ResultPart::role).collect()

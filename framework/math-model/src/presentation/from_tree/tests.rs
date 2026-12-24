@@ -1,6 +1,7 @@
 use super::*;
 use crate::NodeId;
 use crate::presentation::MAX_LEVELS;
+use crate::test_notation;
 
 /// The block of the lines here.
 const BLOCK: NodeId = NodeId::new(3);
@@ -8,10 +9,7 @@ const BLOCK: NodeId = NodeId::new(3);
 /// What `make` makes of `text`, which may be longer than a line of input.
 fn from_text(text: &str, make: impl Fn(&Items<'_>) -> PresentationTree) -> PresentationTree {
     let items: Vec<Item> = text.chars().map(Item::Char).collect();
-    make(&Items {
-        block: BLOCK,
-        items: &items,
-    })
+    make(&Items::of_characters(BLOCK, &items))
 }
 
 fn read(text: &str, start: Start) -> PresentationTree {
@@ -372,6 +370,15 @@ fn a_line_that_is_not_complete_is_one_text() {
     is_text("and(x, y)", Start::Input);
     is_text("x", Start::Condition);
     is_text("x\u{202e}é", Start::Input);
+}
+
+#[test]
+fn a_line_with_a_template_is_one_text() {
+    // The line is complete: x/2 as a fraction that is a template.
+    let line = test_notation::read("1+{x|2}");
+    let tree = PresentationTree::of_line(&line.items(), Start::Input);
+    let text = NodeKind::Text("1+\u{fffd}".to_owned());
+    assert_eq!(tree.root().kind(), &text);
 }
 
 #[test]

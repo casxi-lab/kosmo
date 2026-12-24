@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 
 use kosmo_sdk::kosmo_jobs::{JobId, StopReason, TerminalState};
 use kosmo_sdk::kosmo_math_model::display::{Content, DisplayItem, ErrorKind, Freshness};
-use kosmo_sdk::kosmo_math_model::{Item, Place};
+use kosmo_sdk::kosmo_math_model::{Place, Start, Writing, linear_text};
 use kosmo_sdk::kosmo_scratchpad::Entry;
 
 /// The most entries that the history list shows: the newest of the
@@ -47,22 +47,19 @@ pub(crate) fn shown_entries(history: &[Entry]) -> Vec<(JobId, String)> {
 /// condition and the assumptions of its result, cut to
 /// [`MAX_ENTRY_BYTES`] together, each escaped and separated by line feeds.
 fn text(entry: &Entry) -> String {
-    let input: String = entry
-        .input()
-        .items()
-        .iter()
-        .map(|item| match item {
-            Item::Char(c) => *c,
-            _ => char::REPLACEMENT_CHARACTER,
-        })
-        .collect();
+    let input = linear_text(&entry.input().content(), Start::Input, Writing::Shown);
     let operation = entry.operation();
     let operation = if operation.reads_variable() {
         format!("{} {}", operation.name(), entry.variable())
     } else {
         operation.name().to_string()
     };
-    let first = format!("{}: {operation} {input} => {}", entry.id(), outcome(entry));
+    let first = format!(
+        "{}: {operation} {} => {}",
+        entry.id(),
+        input.text(),
+        outcome(entry)
+    );
     let details = shown_item(entry).map_or_else(Vec::new, |item| {
         item.details_within(Freshness::Current, MAX_ENTRY_BYTES / 2)
     });
