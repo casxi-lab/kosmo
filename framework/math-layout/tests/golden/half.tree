@@ -1,0 +1,9 @@
+math-boxes 1
+size 819 2496 baseline 1472
+0 parent - kind Row origin items 0 0 1 level 0 display at 0 1472 width 819 ink 1421 768
+1 parent 0 kind Fraction origin template 1 level 0 display at 0 1472 width 819 ink 1421 768
+2 parent 1 kind Number origin items 2 0 1 level 0 compact at 123 768 width 573 ink 717 0
+3 parent 1 kind Number origin items 3 0 1 level 0 compact cramped at 123 2240 width 573 ink 717 0
+rule at 123 1190 size 573 52 text
+glyph 0:51 size 1024 at 123 768 text
+glyph 0:52 size 1024 at 123 2240 text

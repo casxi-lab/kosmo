@@ -61,7 +61,8 @@
   the window policy module `kosmo-wm`, the display server assembly
   `kosmo-server`, its headless backend `kosmo-server-headless` and its nested
   host backend `kosmo-server-host`; `framework/` holds the libraries
-  `kosmo-math-model`, `kosmo-jobs`, `kosmo-render`, `kosmo-platform`,
+  `kosmo-math-model`, `kosmo-math-layout`, `kosmo-jobs`, `kosmo-render`,
+  `kosmo-platform`,
   `kosmo-testkit`, `kosmo-text`, the exported client library `kosmo-client`,
   `kosmo-math-kalyx`, `kosmo-ui`, `kosmo-backend-headless`,
   `kosmo-backend-display`, `kosmo-controls`, `kosmo-math-controls` and

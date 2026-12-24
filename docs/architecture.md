@@ -20,24 +20,24 @@ mediation), `kosmo-indicator` (trusted indicator) and `kosmo-capture`
 `kosmo-compositor`, the window policy module `kosmo-wm`, the display server
 assembly `kosmo-server`, its headless backend `kosmo-server-headless` and its
 nested host window backend `kosmo-server-host`; `framework/` holds the one-line
-editing structure, versions and exact-display model `kosmo-math-model`, the
-versioned job layer `kosmo-jobs`, formula conversion and the kalyx runner
-`kosmo-math-kalyx`, the Scratchpad `kosmo-scratchpad`, display lists,
-rasterization and deterministic math wrappers `kosmo-render`, bundled fonts and
-text shaping `kosmo-text`, the platform interface `kosmo-platform`, the
-exported display client library `kosmo-client`, the framework core `kosmo-ui`
-(control tree, event loop rounds, layout, design tokens, accessibility tree and
-shell), the headless backend `kosmo-backend-headless`, the display server
-backend `kosmo-backend-display`, the basic controls `kosmo-controls`, the math
-controls `kosmo-math-controls`, the test support `kosmo-testkit` and the SDK
-facade `kosmo-sdk`; and `desktop/` holds the graphical shell `kosmo-shell`, the
-one-line calculator `kosmo-calc` and the `kosmo` program with its line-mode
-terminal. [Components](#components) shows the verification level of every
-delivered component, and everything else described here is planned.
-Crate names (`kosmo-jobs`, `kosmo-math-model` and the others) and the names of
-types, traits and constants (`NodeId`, `JobRunner`, `MAX_LIVE_JOBS` and the
-others) are provisional. Changing a rule is a design change, not an
-implementation choice.
+editing structure, versions and exact-display model `kosmo-math-model`, math
+typesetting `kosmo-math-layout`, the versioned job layer `kosmo-jobs`, formula
+conversion and the kalyx runner `kosmo-math-kalyx`, the Scratchpad
+`kosmo-scratchpad`, display lists, rasterization and deterministic math
+wrappers `kosmo-render`, bundled fonts and text shaping `kosmo-text`, the
+platform interface `kosmo-platform`, the exported display client library
+`kosmo-client`, the framework core `kosmo-ui` (control tree, event loop rounds,
+layout, design tokens, accessibility tree and shell), the headless backend
+`kosmo-backend-headless`, the display server backend `kosmo-backend-display`,
+the basic controls `kosmo-controls`, the math controls `kosmo-math-controls`,
+the test support `kosmo-testkit` and the SDK facade `kosmo-sdk`; and `desktop/`
+holds the graphical shell `kosmo-shell`, the one-line calculator `kosmo-calc`
+and the `kosmo` program with its line-mode terminal. [Components](#components)
+shows the verification level of every delivered component, and everything else
+described here is planned. Crate names (`kosmo-jobs`, `kosmo-math-model` and
+the others) and the names of types, traits and constants (`NodeId`,
+`JobRunner`, `MAX_LIVE_JOBS` and the others) are provisional. Changing a rule
+is a design change, not an implementation choice.
 
 kalyx here means kalyx 0.2.0 from crates.io, the version that kosmo locks.
 Function calls with a value and operands are part of it. Approximations,
@@ -917,11 +917,17 @@ conversion](features/math/formula-conversion.md) describes how
 ## Math typesetting
 
 kosmo sets formulas with its own engine, `kosmo-math-layout`
-(`framework/math-layout`, planned), in layer F0. It depends on
+(`framework/math-layout`), in layer F0. It depends on
 `kosmo-math-model`, its only dependency within the layer, and on the basic
 crates of the framework, has no external dependency, is marked `deterministic`,
 and computes in 26.6 fixed point. It does not know fonts, and `kosmo-text` does
 not know formulas; `kosmo-math-controls` connects the two.
+
+So far the engine sets the tokens, `Row`, `Fraction`, the three scripts and
+`Hole`, and draws every other node as a line of its linear text. Planned are
+stretched brackets, roots, tables, the questions about cursor positions, the
+reuse of an earlier result, and the metrics of the bundled math font. The
+[layout interface](#layout-interface) below shows the whole.
 
 ### Presentation tree
 
@@ -1025,10 +1031,10 @@ units, the size $s$ in $1/64$ pixel and $u$ units per em:
 
 It is computed in `i64` with `div_euclid`; ties go towards positive infinity,
 as in the [numeric representation](#numeric-representation). So fx(530, 1024,
-1000) is 543, fx(1, 500, 1000) is 1 and fx(−1, 500, 1000) is 0. A result that
-does not fit `Fx` is `None`; with $d$ in the range of `i16` and a size of at
-most 256 pixels nothing overflows. A length written as a fraction of an em uses
-the same formula with the denominator as $u$.
+1000) is 543, fx(1, 500, 1000) is 1 and fx(−1, 500, 1000) is 0. A result beyond
+the largest layout coordinate, $2^{18}$ pixels, is cut to it. Sizes are cut
+too, so nothing overflows. A length written as a fraction of an em uses the
+same formula with the denominator as $u$.
 
 - Several design-unit lengths at one size are added first and converted once. A
   sum with half the rule thickness doubles both sides of the division, so
@@ -1036,11 +1042,16 @@ the same formula with the denominator as $u$.
 - Conversion happens with y upwards; the sign changes once, at the end.
 - The rasterizer places glyph baselines on whole pixels and rectangles
   anywhere. Therefore the baseline shifts of numerators, denominators,
-  superscripts, degrees and radical signs are rounded up to whole pixels, the
-  centering shifts of delimiters and tables to the nearest pixel, and the
-  origin of a formula to a whole pixel before drawing.
+  superscripts, subscripts, degrees and radical signs are rounded up to whole
+  pixels, the centering shifts of delimiters and tables to the nearest pixel,
+  and the baseline of a formula to a whole pixel when it is drawn. `MathBoxes`
+  does not round this baseline, so a formula is drawn up to half a pixel above
+  or below the place that its size and baseline give.
 - Sums of boxes saturate at the largest layout coordinate, $2^{18}$ pixels, and
   never panic; a larger box is cut to it.
+- Each line of a formula has room for one em of its size, three quarters of it
+  above its baseline, so that a cursor of that height is inside the formula.
+  This makes the size of the formula larger and moves nothing in it.
 
 ### Rules
 
@@ -1053,8 +1064,8 @@ rule in each; the tests are named after them.
 | `minus_form` | The tree says whether an operator is prefix, infix or postfix; the engine never infers it from the position |
 | `script_operator_spacing` | At script level 1 and above, the spaces of every drawn operator are 0 |
 | `row_edge_spacing` | The left space of the first item of a row and the right space of its last are 0, and so are the spaces next to the inside of a delimiter |
-| `math_style` | Three properties: display or compact, cramped or not, and the script level, at most 2. A formula starts in display style, not cramped, at level 0; brackets and absolute values keep the style around them. A numerator is compact and, if its fraction is, one level deeper; a denominator is also cramped. A superscript is compact and one level deeper; its base keeps the style. A radicand is cramped; a degree is compact, cramped and two levels deeper. The cells of a table are compact. Sizes come from the root size $s_0$ and are not multiplied step by step: level 1 is max(fx(`scriptPercentScaleDown`, $s_0$, 100), 512) and level 2 max(fx(`scriptScriptPercentScaleDown`, $s_0$, 100), 512), where 512 is 8 pixels |
-| `superscript_shift` | The largest of `superscriptShiftUp` (cramped: `superscriptShiftUpCramped`), `superscriptBottomMin` plus the ink descent of the exponent and, only for a base that is a box, its ink ascent less `superscriptBaselineDropMax`; the constants are converted at the size of the base, and the result is rounded up to a whole pixel. A base is a box when it ends in a fraction, a root, a table, something with a superscript, or a delimiter drawn with a variant or an assembly |
+| `math_style` | Three properties: display or compact, cramped or not, and the script level, at most 2. A formula starts in display style, not cramped, at level 0; brackets and absolute values keep the style around them. A numerator is compact and, if its fraction is, one level deeper; a denominator is also cramped. A superscript is compact and one level deeper, and a subscript is also cramped; their base keeps the style. A radicand is cramped; a degree is compact, cramped and two levels deeper. The cells of a table are compact. Sizes come from the root size $s_0$ and are not multiplied step by step: level 1 is max(fx(`scriptPercentScaleDown`, $s_0$, 100), 512) and level 2 max(fx(`scriptScriptPercentScaleDown`, $s_0$, 100), 512), where 512 is 8 pixels |
+| `superscript_shift` | The largest of `superscriptShiftUp` (cramped: `superscriptShiftUpCramped`), `superscriptBottomMin` plus the ink descent of the exponent and, only for a base that is a box, its ink ascent less `superscriptBaselineDropMax`; the constants are converted at the size of the base, and the result is rounded up to a whole pixel. A base is a box when it ends in a fraction, a root, a table, something with a superscript or a subscript, or a delimiter drawn with a variant or an assembly |
 | `script_horizontal_fit` | The exponent stands at the width of the base plus the italic correction of its last glyph plus the kern. The kern is the smaller of two sums, as stated [below](#scripts-delimiters-and-roots). The width ends with the italic correction of the last item of the exponent and `spaceAfterScript` |
 | `delimiter_size` | Delimiters reach around the axis as far as their content, with the tolerance of TeX, and are chosen in the order of MathML Core, as stated [below](#scripts-delimiters-and-roots) |
 | `large_operator_axis` | Large operators are centered on the axis in both styles; no large operator is drawn yet |
@@ -1065,9 +1076,13 @@ rule in each; the tests are named after them.
 | `line_breaking` | A long formula breaks only in its outermost row, before an infix relation, plus, minus or multiplication sign, which starts the next line without left space, indented by 1 em; each line takes the last break that fits. Nothing breaks inside fractions, roots, brackets, absolute values, tables and superscripts |
 
 An italic correction counts once. Inside a row every item but the last is
-followed by its own; the last one only reports it. A superscript, a fraction, a
-root, a cell and the whole formula add the correction of their last item to
-their width.
+followed by its own; the last one only reports it. A superscript, a subscript,
+a fraction, a root, a cell and the whole formula add the correction of their
+last item to their width, unless it is negative.
+
+An item that is not drawn, such as typed spaces, stands in the middle of the
+gap between its neighbours, rounded down, or at the end of the row that it is
+beside.
 
 **Fractions.** With the axis height $a$ and the rule thickness $t$, the
 numerator moves up by the larger of `ShiftUp` and $a + t/2$ plus `GapMin` plus
@@ -1075,7 +1090,13 @@ its ink descent, and the denominator down by the larger of `ShiftDown` and
 $t/2$ plus `GapMin` plus its ink ascent less $a$. Display style takes the four
 `DisplayStyle` constants. The rule runs from $a - t/2$ to $a + t/2$, as wide as
 the wider of the two, with fx(3, $s$, 25), or 0.12 em, on each side; both parts
-are centered.
+are centered, rounded down.
+
+**Holes.** An empty line and a missing operand, relation or argument are a
+frame on the baseline, half an em wide and 9/16 em high, with 1/18 em on each
+side. A missing operator is a bar of the same height and as thick as
+`fractionRuleThickness`, with 1/9 em on each side, and a missing right bracket
+is the bracket itself; both are drawn in the ink `Secondary`.
 
 **Piecewise tables.** The left column holds the values and the right one the
 conditions, both flush left; the last condition reads `otherwise`. The columns
@@ -1095,9 +1116,24 @@ units.
 the bottom of the exponent's ink and one at the height of the top of the base's
 ink. Each adds the top right kern of the last glyph of the base at that height
 and the bottom left kern of the first glyph of the exponent at that height less
-the shift. Each side looks the height up in its own design units and is
+the shift, all measured after the shift is rounded. Each side looks the height
+up in its own design units, rounded to the nearest one with ties up, and is
 converted at its own size; a side that is not a glyph, or whose glyph has no
 kerns, counts 0.
+
+**Subscripts.** A subscript moves down by the largest of `subscriptShiftDown`,
+its ink ascent less `subscriptTopMax` and, only for a base that is a box, the
+ink descent of the base plus `subscriptBaselineDropMin`. Where the base has a
+superscript too, the ink of the two is at least `subSuperscriptGapMin` apart:
+first the superscript moves up, until the bottom of its ink is
+`superscriptBottomMaxWithSubscript` high, and then the subscript moves down by
+what is still missing. Each shift is rounded up to a whole pixel after that. A
+subscript stands at the width of the base, without the italic correction of its
+last glyph, plus a kern. This is again the smaller of two sums, of the bottom
+right kern of the base and the top left kern of the subscript, one at the
+height of the top of the subscript's ink and one at the height of the bottom of
+the base's ink. A base with scripts is as wide as the farthest right end of the
+base and of each script, and `spaceAfterScript` once.
 
 **Delimiters.** The height that a pair of delimiters asks for is
 
@@ -1207,7 +1243,7 @@ is an ordinary item without space.
 | `)` and the right bar | Postfix, stretchy | 0, 0 |
 | ⋯ | Ordinary | 0, 0 |
 | Function application (U+2061), not drawn | Infix | 0, 0 |
-| Invisible times (U+2062), not drawn | Infix | 0, 0; beside an upright name of two or more letters 3 in all, also in scripts |
+| Invisible times (U+2062), not drawn | Infix | 0, 0; beside an upright name of two or more letters 3 in all, also in scripts and when the name has a script |
 
 ### Layout interface
 
@@ -1233,6 +1269,7 @@ impl MathBoxes {
     pub fn origin_at(&self, point: Point) -> Option<Origin>;
     pub fn draws(&self) -> &[MathDraw];                              // what to draw, in order
     pub fn missing_glyphs(&self) -> usize;                           // the glyphs drawn as `.notdef`
+    pub fn text(&self) -> String;                                    // all of the above as text, for goldens
 }
 #[non_exhaustive]
 pub enum MathDraw {
@@ -1287,10 +1324,15 @@ pub trait MathMetrics {
   or selects an entry; it never brings an old line back into the input.
   Pointing at a formula comes later. The accessibility hook is the AccessKit
   tree that [accessibility](#accessibility) describes.
-- `layout` answers `TooLarge` for a tree with more nodes than a limit that is
-  fixed when the engine is implemented. Such a tree, and one deeper than 64,
-  which a result of kalyx may be, is drawn as one line of the linear text, cut
-  at the width.
+- `layout` answers `TooLarge` for a tree with more than 8,192 nodes, for one
+  that needs more than 65,536 glyphs, and for one that is deeper than 64, as a
+  result of kalyx may be. In the depth of a node, each fraction and each script
+  around it counts one, but a script does not count for its base, and so does
+  each prefix − or ¬ whose operand it belongs to. The operand ends where the
+  editing structure ends it, at the next sign between two operands but a typed
+  `^`, and at a missing operator; a pair of brackets is one operand with all
+  that is in it. Such a tree is drawn as one line of the linear text, cut at
+  the width.
 
 ## Completion and cancellation
 
@@ -1947,12 +1989,12 @@ only in these directions:
   module of `kosmo-math-model` through `kosmo-ui`, which depends on it, is
   allowed. `kosmo-ui` uses only that version module of it, and a [measured
   leaf](#measured-leaves) names no mathematical type; review checks both. The
-  math controls `kosmo-math-controls` depend on neither `kosmo-jobs`, nor
-  `kosmo-math-kalyx`, nor kalyx, directly or through other crates: none of them
-  is a dependency of theirs of any kind, nor a normal or build dependency,
-  optional ones included, of a crate that they reach in this way. The
-  dev-dependencies of their dependencies do not count, since Cargo does not
-  build them.
+  math controls `kosmo-math-controls` and the layout engine `kosmo-math-layout`
+  depend on neither `kosmo-jobs`, nor `kosmo-math-kalyx`, nor kalyx, directly
+  or through other crates: none of them is a dependency of theirs of any kind,
+  nor a normal or build dependency, optional ones included, of a crate that
+  they reach in this way. The dev-dependencies of their dependencies do not
+  count, since Cargo does not build them.
 
 The layout table, `layout.toml`, states these rules for each workspace: its
 layers, the workspaces it uses, and its target platforms, for which
@@ -1985,8 +2027,9 @@ cores `kosmo-scene`, `kosmo-focus`, `kosmo-surface`, `kosmo-clipboard`,
 assembly `kosmo-server`, its headless
 backend and step-mode binary `kosmo-server-headless`, and its nested host
 window backend and binary `kosmo-server-host`; `framework/`, with the
-libraries `kosmo-math-model`, `kosmo-jobs`, `kosmo-render`, `kosmo-platform`,
-`kosmo-testkit`, `kosmo-text`, the exported client library `kosmo-client`,
+libraries `kosmo-math-model`, `kosmo-math-layout`, `kosmo-jobs`,
+`kosmo-render`, `kosmo-platform`, `kosmo-testkit`, `kosmo-text`, the exported
+client library `kosmo-client`,
 `kosmo-math-kalyx`, `kosmo-ui`, `kosmo-backend-headless`,
 `kosmo-backend-display`, `kosmo-controls`, `kosmo-math-controls`, which holds
 the formula editing control and the result view, `kosmo-scratchpad` and the
@@ -2044,8 +2087,9 @@ steps](../CONTRIBUTING.md#the-fetch-and-deps-steps) and their limits.
   `kosmo-types`, `kosmo-proto`, `kosmo-proto-conformance`, `kosmo-scene`,
   `kosmo-focus`, `kosmo-surface`, `kosmo-clipboard`, `kosmo-indicator`,
   `kosmo-capture`, `kosmo-compositor`, `kosmo-wm`,
-  `kosmo-server`, `kosmo-math-model`, `kosmo-math-kalyx`, `kosmo-render`,
-  `kosmo-text`, `kosmo-platform`, `kosmo-backend-headless`,
+  `kosmo-server`, `kosmo-math-model`, `kosmo-math-layout`,
+  `kosmo-math-kalyx`, `kosmo-render`, `kosmo-text`, `kosmo-platform`,
+  `kosmo-backend-headless`,
   `kosmo-backend-display`, `kosmo-controls`, `kosmo-math-controls`,
   `kosmo-scratchpad`, `kosmo-sdk`, `kosmo-ui`, `kosmo-shell` and `kosmo-calc`
   are core libraries. Other
@@ -3398,8 +3442,9 @@ and `kosmo-compositor` private copies and framebuffers, while keeping
   trees, display lists, glyph positions, coverage or pixels. In the first
   release it is every target (`src/`, tests and examples) of `kosmo-types`,
   `kosmo-ui`, `kosmo-render`, `kosmo-text`, `kosmo-controls` and
-  `kosmo-math-controls`; a later crate is judged by the same definition, and
-  the layout table marks each crate of the path `deterministic`. In
+  `kosmo-math-controls`; a later crate, such as `kosmo-math-layout`, is judged
+  by the same definition, and the layout table marks each crate of the path
+  `deterministic`. In
   `display/`, `kosmo-compositor` and later server modules that write pixels
   belong to it. `display/` needs no transcendental functions in the first
   release; if it needs them later, their source is a design change.
