@@ -211,6 +211,16 @@ fn a_row_in_a_row_changes_nothing_but_has_a_box() {
     assert_eq!(of(4), (1614, 2266, [720, 0]));
     assert_eq!(of(5), (1614, 540, [720, 0]));
     assert_eq!([6, 7, 8].map(|index| of(index).0), [1614, 2462, 3340]);
+    // Its place does not depend on what the row around it stands in: the
+    // numerator starts at 1614 + 120.
+    let product = row(vec![name("b"), infix(Symbol::Times), name("c")]);
+    let sum = row(vec![name("a"), infix(Symbol::Plus), product]);
+    let line = vec![name("x"), infix(Symbol::Plus), fraction(sum, number("2"))];
+    let boxes = set(row(line));
+    let x = |index| place(&boxes, index).x;
+    assert_eq!([4, 5, 6, 7].map(x), [1734, 1734, 2526, 3348]);
+    assert_eq!([8, 9, 10].map(x), [3348, 4085, 4532]);
+    assert_eq!(place(&boxes, 7).width, 1724);
 }
 
 #[test]

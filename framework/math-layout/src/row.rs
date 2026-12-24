@@ -152,16 +152,24 @@ impl Engine<'_> {
         shape
     }
 
-    /// Gives the loose rows below the row `index` their shapes, from their
-    /// first node to their last, and measures the places of their nodes from
-    /// them instead of from the row `index`.
+    /// Gives the loose rows whose nodes stand in the row `index` their shapes,
+    /// from their first node to their last, and measures the places of their
+    /// nodes from them instead of from the row `index`.
     fn fold_loose(&mut self, index: usize) {
         let end = self.cells[index].end;
-        // From the end, so the nodes of a loose row come before it.
-        for loose in (index + 1..end).rev() {
-            if !self.cells[loose].loose {
-                continue;
+        // Those below another node than a loose row stand in a row there.
+        let mut rows = Vec::new();
+        let mut next = index + 1;
+        while next < end {
+            if self.cells[next].loose {
+                rows.push(next);
+                next += 1;
+            } else {
+                next = self.cells[next].end;
             }
+        }
+        // From the end, so the nodes of a loose row come before it.
+        for loose in rows.into_iter().rev() {
             let (from, to) = (loose + 1, self.cells[loose].end);
             let left = self.cells[from].left;
             let mut shape = Shape::default();
