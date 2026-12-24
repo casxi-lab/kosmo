@@ -4,7 +4,7 @@ use core::fmt;
 
 use kosmo_jobs::{JobId, TerminalState};
 use kosmo_math_kalyx::{NotReusable, read_back};
-use kosmo_math_model::display::Content;
+use kosmo_math_model::display::{Content, ValueKind};
 use kosmo_math_model::{Rejected, Snapshot};
 
 use crate::history::Entry;
@@ -16,7 +16,8 @@ pub enum Part {
     /// The submitted line, the entry's input snapshot.
     Input,
     /// The display text of the entry's value, read back into a line of its
-    /// own.
+    /// own. A condition or assumptions of the value do not come along: they
+    /// are no part of the text.
     Result,
 }
 
@@ -40,6 +41,10 @@ pub enum NotReused {
     /// The result's output line could not be read, or holds a kind of
     /// content that this version cannot reuse.
     Unreadable,
+    /// The value is of a kind whose display text does not go into a line,
+    /// such as the roots of a polynomial. The kind decides, also when the
+    /// text happens to be an expression.
+    NotInput(ValueKind),
     /// The display text of the value does not read back into a complete
     /// line, for example because it is longer than one insertion may be.
     NotReadBack(NotReusable),
@@ -58,6 +63,9 @@ impl fmt::Display for NotReused {
             NotReused::Error => f.write_str("the result is an error, not a value"),
             NotReused::State => f.write_str("the result is a state, not a value"),
             NotReused::Unreadable => f.write_str("the output line of the result is unreadable"),
+            NotReused::NotInput(kind) => {
+                write!(f, "a value of the kind {} is not an input", kind.name())
+            }
             NotReused::NotReadBack(reason) => write!(f, "{reason}"),
             NotReused::Rejected(rejected) => write!(f, "the line rejected the copy: {rejected}"),
         }
@@ -75,9 +83,12 @@ pub(crate) fn read_result(entry: &Entry) -> Result<Snapshot, NotReused> {
 fn value(entry: &Entry) -> Result<&str, NotReused> {
     let outcome = entry.outcome().ok_or(NotReused::NoResultYet)?;
     let item = outcome.item().ok_or(NotReused::NoLine(outcome.state()))?;
+    if let Some(text) = item.content.input_text() {
+        return Ok(text);
+    }
     match &item.content {
-        Content::Value(text) => Ok(text),
-        Content::Error { .. } => Err(NotReused::Error),
+        Content::Answer(answer) => Err(NotReused::NotInput(answer.kind)),
+        Content::Error { .. } | Content::ErrorAt { .. } => Err(NotReused::Error),
         Content::State(_) => Err(NotReused::State),
         Content::Unreadable(_) => Err(NotReused::Unreadable),
         // A kind of content that a later version of the display model adds.

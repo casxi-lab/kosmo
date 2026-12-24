@@ -5,12 +5,12 @@ kosmo bundles, the interface fonts Fira Sans and Fira Mono and the math font
 Fira Math, with their license files and their asset manifest; the font set
 `FontSet`, which registers their bytes for the text stack parley, without
 system fonts; the layout of paragraphs into lines and glyph runs of display
-lists; the glyphs of formulas with their fallback and the values of the math
-font's `MATH` table; and the glyph cache `GlyphCache`, which holds the
-coverage masks that the rasterizer of `kosmo-render` draws glyphs from. The
-same text in the same style gives the same glyphs, the same lines and the
-same pixels on every run and every host, and the tests pin them as text and
-as pixel goldens.
+lists; the glyphs of formulas with their fallback, the values of the math
+font's `MATH` table and the paths of stretched characters; and the glyph
+cache `GlyphCache`, which holds the coverage masks that the rasterizer of
+`kosmo-render` draws glyphs from. The same text in the same style gives the
+same glyphs, the same lines and the same pixels on every run and every host,
+and the tests pin them as text and as pixel goldens.
 
 The shell of `kosmo-ui` fetches the three fonts through the platform interface
 before its first round, builds its font set from their bytes, and prepares
@@ -121,7 +121,7 @@ take their glyphs from [the math font](#the-math-font). `SANS`, `MONO` and
 
 | Error | When |
 | --- | --- |
-| `UnsupportedOutlines(font)` | The bytes of `font` are not one font with TrueType or CFF outlines: not a font file, a collection of fonts, outlines that skrifa takes from another table than `glyf` or `CFF `, such as `CFF2`, no outlines, as in a font with bitmaps only, 0 units per em, a glyph without an advance width, as when the `hmtx` table is cut, a character map longer than what its table, `cmap` or `DMAP`, has of it, no glyph for any character, or not registered as one font by fontique, which skips a font without a `name` table |
+| `UnsupportedOutlines(font)` | The bytes of `font` are not one font with TrueType or CFF outlines: not a font file, a collection of fonts, outlines that skrifa takes from another table than `glyf` or `CFF `, such as `CFF2`, no outlines, as in a font with bitmaps only, 0 units per em, a glyph without an advance width, as when the `hmtx` table is cut, a character map that its table, `cmap` or `DMAP`, or the file does not hold whole, no glyph for any character, or not registered as one font by fontique, which skips a font without a `name` table |
 | `SameFamily` | Two of the fonts belong to the same family |
 | `NoMathTable(font)` | The font given as the math font has no `MATH` table that can be read whole, as [the math font](#the-math-font) describes, or no `sxHeight` above 0 in its `OS/2` table |
 
@@ -170,8 +170,22 @@ assert_eq!(math.assembly(parenthesis).len(), 3);
 - `variants` has the glyphs of a character that stretches upwards, from the
   lowest, each with its height, and `assembly` the parts that make it as high
   as is wanted, from the bottom.
+- `ink(glyph, size)` is the smallest rectangle around the control points of a
+  glyph's outline at a size, an `Fx`, with the origin of the glyph at (0, 0)
+  and `y` growing down. It is empty for a glyph that draws nothing.
+- `assembly_path(pieces, size)` is the path of a stretched character, to be
+  filled once with `Command::FillPath`. A `GlyphPiece` is a part in its place:
+  the glyph, its origin, and the two heights between which it is drawn. Each
+  outline is cut at both and closed there by straight edges, with integers
+  alone. The parts of an assembly overlap; two pieces that share a height
+  within their overlap meet there without a gap, and nothing is covered
+  twice, whereas parts drawn one over the other would be darker at the edges
+  of their overlap. Whoever sets the formula chooses the parts, their places
+  and the heights.
 
-`FontSet::new` reads all of this once, so a `MathFont` never fails.
+`FontSet::new` reads the values once, and the outlines are read when `ink` or
+`assembly_path` needs them. A glyph whose outline cannot be read counts there
+as one that draws nothing, so a `MathFont` never fails.
 
 A character that a font maps to its glyph 0, or to a glyph that it does not
 have, is not in that font. `FontSet::new` refuses a `MATH` table:
@@ -290,6 +304,16 @@ than the two interface fonts (`UnknownFont`), a size or a width out of range
 (`SizeOutOfRange`, `WidthOutOfRange`) and a position, or an origin moved by
 `run`, that does not fit in an `Fx` (`OutOfRange`).
 
+With the feature `call-probes`, which only the command line turns on,
+`FontSet::layout_counts` gives how often the font set shaped text and how
+often it broke a paragraph into lines, as `LayoutCounts`, so that a test can
+see what a frame lays out again. Each call of `layout`, and of `caret_x` for
+the place of a caret, counts one of each, whether the text was laid out
+before or not; a call that is refused before it shapes counts none, and
+neither do the glyphs of the math font, which are not shaped.
+`Shell::layout_counts` of `kosmo-ui` gives the counts of the shell's font
+set, as [the shell](runtime.md#the-shell) describes.
+
 ## The glyph cache
 
 Each font set holds a `GlyphCache` for its three fonts, built with the set and
@@ -304,6 +328,37 @@ glyph an entry of its own, and at most `MAX_GLYPH_BYTES`, 4 MiB (4,194,304
 bytes), of coverage values, one byte for each pixel of a mask, the widths
 times the heights of its masks added together. It counts its entries and
 bytes itself, without the statistics of the global allocator.
+
+A test measures what formulas take of it. The 24 formulas of
+[`framework/text/tests/data/formulas.tsv`](../../../framework/text/tests/data/formulas.tsv),
+inputs and results of a calculator, stand for a screen of its history. At a
+size of the body text they use that size and the sizes of the two script
+levels, 72% and 58% of it but at least 8 pixels per em. Nothing sets formulas
+yet, so the test puts the glyphs of each formula one after the other from the
+left by their advance widths. Rules and characters made of parts are paths,
+which take nothing of the cache:
+
+| Body text in pixels per em | Entries | Bytes |
+| --- | --- | --- |
+| 12 | 103 | 5,077 |
+| 15 | 103 | 7,360 |
+| 16 | 100 | 8,181 |
+| 18 | 100 | 9,717 |
+| 20 | 102 | 12,311 |
+| 24 | 101 | 16,951 |
+| 30 | 102 | 25,998 |
+| 32 | 101 | 29,166 |
+| 36 | 101 | 37,016 |
+| 48 | 103 | 63,599 |
+| All ten in one cache | 1,016 | 215,376 |
+
+Both sums are less than half of their limit, so going through all the sizes
+of the text and scales of the interface evicts nothing, with as much room
+again for the interface text. If a sum came to exceed half of its limit, the
+limit would become the least power of two that is at least twice the sum.
+Glyphs in other places take other quarter-pixel steps: with all four steps of
+every glyph, the most that these formulas can take, there would be 2,320
+entries of 546,511 bytes, which the cache holds as well.
 
 `FontSet::prepare(list, rasterizer)` prepares the masks of every glyph run of
 a display list, with the offsets of the groups that the run lies in, as the
@@ -382,10 +437,11 @@ is a design change.
 
 ## Pixel goldens
 
-The 13 pixel goldens of `kosmo-text` are in `framework/text/tests/golden/`,
-one for each string whose glyphs `tests/shaping.rs` pins:
+The 14 pixel goldens of `kosmo-text` are in `framework/text/tests/golden/`,
+one for each string whose glyphs `tests/shaping.rs` pins and one for the
+characters of formulas:
 
-| Golden | Text |
+| Golden | Content |
 | --- | --- |
 | `text-ascii` | ASCII letters and punctuation |
 | `text-digits` | Digits and ASCII operators |
@@ -400,6 +456,7 @@ one for each string whose glyphs `tests/shaping.rs` pins:
 | `mono-combining` | Combining marks in Fira Mono |
 | `text-steps` | `Aa1` at each of the four steps |
 | `text-sizes` | `Aa1` at 12, 24 and 32 pixels per em |
+| `math-characters` | The 162 characters of formulas in Fira Math, and below them `(`, `)`, `{`, `}`, `\|` and `√` stretched to about 100 pixels |
 
 Each string is laid out at 16 pixels per em unless the table says
 otherwise, without a width, prepared through `FontSet::prepare` and drawn by
@@ -407,7 +464,10 @@ otherwise, without a width, prepared through `FontSet::prepare` and drawn by
 a tightly packed `Rgba8Premul` canvas of its layout box rounded outwards to
 whole pixels with a margin of 2 pixels on each side; `text-steps` and
 `text-sizes` stack one paragraph for each step or size from the top. The
-files are encoded as those of [rendering](rendering.md#pixel-goldens) are
+characters of formulas are drawn in the same way at 16 pixels per em, in the
+order of `math-characters.tsv`, 18 in each line of a grid of cells of 20
+pixels, and each stretched character is filled as one path. The files are
+encoded as those of [rendering](rendering.md#pixel-goldens) are
 and listed in `MANIFEST`, and a test compares each drawing with its file
 byte for byte, without tolerance. The glyphs of the strings are pinned as
 the text form of their display lists, and the 9 cases of line breaking of
@@ -471,8 +531,9 @@ text stack.
   formulas; nothing sets formulas with them yet.
 - Glyphs are not hinted; vertically a glyph has one position, and
   horizontally four steps.
-- parley's hit testing and caret geometry are not offered yet; they come
-  with the controls that use them.
+- parley's hit testing is not offered yet, and of its caret geometry only
+  the horizontal place of a caret in a single line, `caret_x`; the rest comes
+  with the controls that use it.
 - Rounds lay text out and draw it with the shell's font set. A frame that
   a driver hands straight to the shell's presentation, with text laid out
   by a font set of its own, matches the shell's glyph cache only when that
@@ -496,10 +557,10 @@ runtime](runtime.md#requirements) lists them.
 1. The font set has only the three bundled families, whatever the order in
    which they are registered, takes fonts with TrueType and with CFF
    outlines, refuses bytes that are not one such font, a font without
-   advance widths, without characters or without a `name` table, one whose
-   character maps are cut anywhere and the same family twice, its file names
-   are those of the asset manifest, and the bytes that the crate embeds are
-   the three fonts.
+   advance widths, without characters or without a `name` table, one with a
+   character map that the file does not hold whole and the same family twice,
+   its file names are those of the asset manifest, and the bytes that the
+   crate embeds are the three fonts.
    Tests:
    `fonts::tests::`
    `the_font_set_has_only_the_three_bundled_families`,
@@ -553,11 +614,15 @@ runtime](runtime.md#requirements) lists them.
    `a_word_longer_than_the_width_overflows_it`,
    `lines_lie_one_line_height_apart`,
    `widths_outside_0_to_the_largest_are_refused`.
-5. Each of the 13 strings matches its pixel golden byte for byte, on a
-   canvas of its layout box with a margin that holds every glyph, and a
-   drawing one byte off or of another canvas fails. Tests: `tests/golden.rs`:
-   the 13 tests `ascii_letters_and_punctuation_match_their_golden` to
+5. Each of the 13 strings, on a canvas of its layout box, and the characters
+   of formulas with the stretched ones, on a canvas of a box of 360 by 290
+   pixels, match their pixel golden byte for byte. A margin of 2 pixels around
+   the box holds every glyph, so the canvas of the formulas is 364 by 294
+   pixels, and a drawing one byte off or of another canvas fails. Tests:
+   `tests/golden.rs`: the 13 tests
+   `ascii_letters_and_punctuation_match_their_golden` to
    `three_sizes_match_their_golden`,
+   `the_characters_of_formulas_match_their_golden`,
    `each_golden_is_its_layout_box_rounded_outwards_with_a_margin`,
    `the_margin_holds_every_glyph_of_each_golden`,
    `a_golden_file_one_byte_off_its_drawing_fails`,
@@ -575,7 +640,11 @@ runtime](runtime.md#requirements) lists them.
    then by key, for entries and for bytes; a frame at the capacity evicts
    nothing, and one beyond it is refused before its masks are allocated or
    filled; a drawing rebuilt after evictions and after clearing has the
-   same pixels. Tests: `cache::tests::`
+   same pixels. The formulas of a screen take less than half of it at all
+   ten sizes of the body text together. Tests: `tests/math_cache.rs`:
+   `the_formulas_of_a_screen_at_every_size_take_less_than_half_of_the_cache`,
+   `a_frame_of_all_entries_is_drawn_and_one_glyph_more_is_refused`;
+   `cache::tests::`
    `the_capacity_is_4096_entries_and_4_mib`,
    `a_new_key_evicts_the_one_key_that_the_frame_does_not_use`,
    `entries_are_evicted_by_the_frame_that_last_used_them_and_then_by_key`,
@@ -694,13 +763,48 @@ runtime](runtime.md#requirements) lists them.
     Tests: `tests/math_font.rs`:
     `every_coordinate_of_an_outline_is_a_whole_number_of_units`,
     `the_glyphs_are_set_and_drawn_at_every_size`.
+16. The ink of a glyph is the box of the control points of its outline, and
+    empty for a glyph without one and at a size that the font set does not
+    draw. An outline is cut at a height with integers alone, a curve where it
+    crosses the height, and what only touches the height from the other side
+    is left out, a part of a contour or all of it. The pieces of a stretched
+    bar have the pixels of one rectangle, those of the six stretched
+    characters meet without a seam, and a piece without an outline, or with
+    one that cannot be read to its end, adds nothing. Tests: `tests/math_font.rs`:
+    `the_ink_of_a_glyph_is_the_box_of_its_points`,
+    `a_bar_of_several_pieces_has_the_pixels_of_one_rectangle`,
+    `the_pieces_of_a_stretched_character_meet_without_a_seam`,
+    `a_piece_without_an_outline_adds_nothing`;
+    `math::tests::a_glyph_whose_outline_breaks_off_draws_nothing`;
+    `math::outline::tests::`
+    `a_triangle_is_cut_by_a_straight_edge`,
+    `the_ends_of_a_tall_edge_lie_at_the_height`,
+    `a_segment_that_ends_at_the_height_leaves_no_empty_part`,
+    `a_curve_that_crosses_the_height_twice_is_cut_in_three`,
+    `a_cubic_curve_is_cut_at_its_parameter`,
+    `a_polynomial_changes_its_sign_where_bisection_finds_it`,
+    `a_contour_with_nothing_on_the_side_is_dropped`,
+    `bounds_and_moves_are_those_of_the_points`,
+    `a_glyph_cut_at_a_pixel_edge_has_the_pixels_of_the_whole_glyph`.
+17. With the feature `call-probes`, a font set counts one shaping and one
+    line breaking for each call of `layout` and of `caret_x`, and none for a
+    call that is refused first, for the glyphs of formulas or for drawing;
+    the shell gives the counts of its font set. Tests:
+    `tests/layout_counts.rs`:
+    `a_paragraph_is_shaped_and_broken_once_for_each_call`,
+    `a_caret_is_shaped_and_broken_once_for_each_call`,
+    `an_early_error_and_the_glyphs_of_formulas_count_nothing`;
+    `the_shell_gives_the_layout_counts_of_its_font_set` in
+    `framework/ui/tests/frame_clock.rs`.
 
 These commands, from the repository root, run the tests of the text crate,
-draw its goldens again and compare their digests, and run the repository
-checks:
+those of its counts among them, draw its goldens again and compare their
+digests, and run the repository checks:
 
 ```sh
 cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-text
+cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-text \
+    --features kosmo-text/call-probes --test layout_counts
 cargo xtask golden --verify
 cargo xtask check
 ```

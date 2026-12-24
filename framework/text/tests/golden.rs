@@ -1,6 +1,7 @@
 //! Each pinned string, laid out by the font set and drawn by vello_cpu from
 //! the coverage masks of its glyph cache, matches its pixel golden byte for
-//! byte, without tolerance. The ignored tests write the goldens;
+//! byte, without tolerance, and so do the characters of formulas in a grid
+//! with the stretched ones below it. The ignored tests write the goldens;
 //! `cargo xtask golden` runs them.
 
 pub mod support;
@@ -77,6 +78,11 @@ fn three_sizes_match_their_golden() -> Checked {
 }
 
 #[test]
+fn the_characters_of_formulas_match_their_golden() -> Checked {
+    matches_golden("math-characters")
+}
+
+#[test]
 #[ignore = "writes the goldens; cargo xtask golden runs it and then writes MANIFEST"]
 fn write_goldens() -> Checked {
     golden::write(golden::GOLDENS)
@@ -88,8 +94,8 @@ fn redraw_goldens() -> Checked {
     golden::write(golden::REDRAWN)
 }
 
-/// The canvas of each golden, its width and height in pixels: the layout
-/// box rounded outwards with a margin of 2 pixels on each side.
+/// The canvas of the golden of each string, its width and height in pixels:
+/// the layout box rounded outwards with a margin of 2 pixels on each side.
 const CANVASES: [(&str, u32, u32); 13] = [
     ("text-ascii", 331, 24),
     ("text-digits", 219, 24),
@@ -106,13 +112,17 @@ const CANVASES: [(&str, u32, u32); 13] = [
     ("text-sizes", 52, 86),
 ];
 
+/// The canvas of the golden of the characters of formulas: 9 lines of 18
+/// cells of 20 by 20 pixels and 110 pixels for the stretched ones, with the
+/// same margin.
+const MATH_CANVAS: (&str, u32, u32) = (golden::MATH_GOLDEN, 364, 294);
+
 #[test]
 fn each_golden_is_its_layout_box_rounded_outwards_with_a_margin() -> Checked {
     let names: Vec<&str> = STRINGS.iter().map(|shaped| shaped.name).collect();
     let pinned: Vec<&str> = CANVASES.iter().map(|&(name, _, _)| name).collect();
     assert_eq!(names, pinned);
-    let mut set = font_set()?;
-    for (shaped, (name, width, height)) in STRINGS.iter().zip(CANVASES) {
+    for (name, width, height) in CANVASES.into_iter().chain([MATH_CANVAS]) {
         let path = format!("{}/{name}.px", golden::GOLDENS);
         let bytes = fs::read(&path).map_err(|error| format!("{path}: {error}"))?;
         // A tightly packed `Rgba8Premul` buffer, format code 1.
@@ -127,6 +137,9 @@ fn each_golden_is_its_layout_box_rounded_outwards_with_a_margin() -> Checked {
                 .any(|pixel| pixel == [0, 0, 0, 255]),
             "{name} has no opaque black pixel"
         );
+    }
+    let mut set = font_set()?;
+    for (shaped, (name, width, height)) in STRINGS.iter().zip(CANVASES) {
         // One paragraph: its width and height rounded up to whole pixels,
         // and 2 pixels on each side.
         if let ([size], [0]) = (shaped.sizes, shaped.offsets) {
@@ -144,15 +157,14 @@ fn each_golden_is_its_layout_box_rounded_outwards_with_a_margin() -> Checked {
 
 #[test]
 fn the_margin_holds_every_glyph_of_each_golden() -> Checked {
-    // Drawn with a margin 2 pixels wider, a string has no ink outside the
+    // Drawn with a margin 2 pixels wider, a golden has no ink outside the
     // canvas of its golden and the pixels of the golden inside it, so the
     // golden cuts no glyph off. The division slash at the end of
     // `text-math-symbols` reaches the last column of its golden.
     let mut set = font_set()?;
     let mut rasterizer = VelloRasterizer::new();
-    for shaped in &STRINGS {
-        let name = shaped.name;
-        let wide = golden::draw(&mut set, &mut rasterizer, shaped, golden::MARGIN + 2)?;
+    for name in golden::names() {
+        let wide = golden::draw(&mut set, &mut rasterizer, name, golden::MARGIN + 2)?;
         let path = format!("{}/{name}.px", golden::GOLDENS);
         let narrow = fs::read(&path).map_err(|error| format!("{path}: {error}"))?;
         let [width, height, ..] = golden::description(&narrow).ok_or("no description")?;

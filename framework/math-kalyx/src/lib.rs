@@ -17,9 +17,10 @@
 //! - [`read_back`] reads the display text of a kalyx value back into a
 //!   separate line, from which a copy can be inserted into the line being
 //!   edited, or says why the value cannot be reused.
-//! - [`read_output_line`] reads an output line of kalyx into the display
-//!   item of a result, with the versions of its request and its error
-//!   placed in the submitted snapshot.
+//! - [`read_output_line`] reads an output line of kalyx, a value with its
+//!   condition, a state or an error, into the display item of a result, with
+//!   the versions of its request and its error placed in the submitted
+//!   snapshot.
 //! - [`KalyxPreparer`] and [`KalyxRunner`] are the two halves of the kalyx
 //!   runner, which the host stub of the job layer `kosmo-jobs` uses to
 //!   execute the requests of each job with kalyx.

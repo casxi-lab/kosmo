@@ -1,21 +1,24 @@
 //! The result view in a round: the text that it shows of each kind of
-//! result and its colour token, the bound of a long result, the escape of
-//! control characters, an empty slot, a stale error beside the formula
-//! editing control, and its accessibility node, named by the name that the
-//! view gives it.
+//! result and its colour token, a condition and assumptions on lines of
+//! their own, the explanation of an error in both languages, the bound of a
+//! long result, the escape of control characters, an empty slot, a stale
+//! error beside the formula editing control, and its accessibility node,
+//! named by the name that the view gives it.
 
 mod support;
 
-use kosmo_math_controls::{MAX_VIEW_BYTES, ResultView};
-use kosmo_math_model::display::{Content, DisplayItem, Unreadable};
+use std::path::Path;
+
+use kosmo_math_controls::{MAX_VIEW_BYTES, ResultView, explanation_of};
+use kosmo_math_model::display::{Content, DisplayItem, ErrorKind, Unreadable};
 use kosmo_math_model::version::Versions;
 use kosmo_platform::accesskit::{NodeId, Role};
 use kosmo_render::Command;
 use kosmo_text::FontSet;
-use kosmo_ui::{ColorToken, Output, Shown, TOKENS};
+use kosmo_ui::{Catalog, ColorToken, Locale, Output, Shown, TOKENS};
 use support::results::{
-    after_one_insertion, control_characters, division_by_zero, iteration_limit, long_value,
-    long_value_shown, one_half,
+    after_one_insertion, conditioned, control_characters, division_by_zero, error, iteration_limit,
+    long_value, long_value_shown, one_half,
 };
 use support::{Calc, Checked, Names, Ran, Shows, font_set, typed};
 
@@ -134,7 +137,7 @@ fn each_result_shows_its_rendering_in_the_colour_token_of_its_kind() -> Checked 
                 content: Content::Unreadable(Unreadable::UnknownKind),
             },
             Versions::default(),
-            "internal error (source 0, settings 0): the output line is not a value, state or error line",
+            "internal error (source 0, settings 0): the output line is of an unknown kind",
             ColorToken::Error,
         ),
         (
@@ -156,6 +159,120 @@ fn each_result_shows_its_rendering_in_the_colour_token_of_its_kind() -> Checked 
         let glyphs = text.chars().count();
         assert_eq!(runs(commands(&output)?), [(Some(token), glyphs)], "{text}");
     }
+    Ok(())
+}
+
+#[test]
+fn a_condition_and_assumptions_are_shown_below_the_value() -> Checked {
+    let expected = "function-value (source 0, settings 0): log(x)\n\
+                    condition (source 0, settings 0): x != 0\n\
+                    assumptions (source 0, settings 0): x: real";
+    let mut fonts = font_set()?;
+    let (ran, output) = first(
+        conditioned(),
+        Versions::default(),
+        Shows::Result,
+        &mut fonts,
+    )?;
+    // One glyph for each character of the three lines.
+    let glyphs = expected.lines().map(str::len).sum();
+    assert_eq!(runs(commands(&output)?), [(Some(ColorToken::Text), glyphs)]);
+    // The accessibility node reads the same lines.
+    assert_eq!(
+        node(&ran, &output)?,
+        (
+            Role::Status,
+            Some("Result".to_string()),
+            Some(expected.to_string())
+        )
+    );
+    let item = conditioned();
+    let stale = ResultView::new("Result", Shown::Stale(&item));
+    let shown = stale.text().ok_or("nothing shown")?;
+    assert!(shown.lines().all(|line| line.contains(", stale): ")));
+    assert_eq!(stale.color(), Some(ColorToken::TextSecondary));
+    Ok(())
+}
+
+/// The kinds of errors that have an explanation.
+const EXPLAINED: [ErrorKind; 5] = [
+    ErrorKind::OutsideDomain,
+    ErrorKind::VariableMismatch,
+    ErrorKind::InvalidInterval,
+    ErrorKind::ContradictoryAssumptions,
+    ErrorKind::InvalidBinding,
+];
+
+/// The explanation of `kind` in the language `locale`.
+fn explanation(kind: &ErrorKind, locale: Locale) -> Checked<String> {
+    let id = explanation_of(kind).ok_or_else(|| format!("{} has none", kind.name()))?;
+    let catalog = Catalog::builtin(locale).map_err(support::failed)?;
+    catalog.format(id, &[]).map_err(support::failed)
+}
+
+#[test]
+fn each_error_with_an_explanation_shows_it_in_both_languages() -> Checked {
+    let mut texts = Vec::new();
+    for kind in EXPLAINED {
+        for locale in [Locale::En, Locale::De] {
+            let catalog = Catalog::builtin(locale).map_err(support::failed)?;
+            let item = error(kind.clone());
+            let view = ResultView::new("Result", Shown::Current(&item))
+                .explained(|id| catalog.format(id, &[]).unwrap_or_default());
+            let explanation = explanation(&kind, locale)?;
+            assert_eq!(
+                view.text(),
+                Some(
+                    format!(
+                        "error (source 0, settings 0): {} on the whole line\n{explanation}",
+                        kind.name()
+                    )
+                    .as_str()
+                )
+            );
+            assert_eq!(view.color(), Some(ColorToken::Error));
+            texts.push(explanation);
+        }
+    }
+    texts.sort();
+    texts.dedup();
+    assert_eq!(texts.len(), 10);
+
+    // No other result has one.
+    for item in [
+        division_by_zero()?,
+        one_half()?,
+        conditioned(),
+        error(ErrorKind::Other("Later".to_string())),
+    ] {
+        let view = ResultView::new("Result", Shown::Current(&item));
+        assert_eq!(view.clone().explained(|_| "?".to_string()), view);
+    }
+    Ok(())
+}
+
+#[test]
+fn the_table_of_explained_errors_is_that_of_the_catalogs() -> Checked {
+    let page = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../docs/features/math/formula-conversion.md"),
+    )
+    .map_err(support::failed)?;
+    let (_, rows) = page
+        .split_once("| Kind | English | German | Checked by |\n| --- | --- | --- | --- |\n")
+        .ok_or("no table of explained errors")?;
+    let rows: Vec<&str> = rows.lines().take_while(|row| !row.is_empty()).collect();
+    let mut expected = Vec::new();
+    for kind in EXPLAINED {
+        expected.push(format!(
+            "| `{}` | {} | {} | `result_view.rs`: \
+             `each_error_with_an_explanation_shows_it_in_both_languages` |",
+            kind.name(),
+            explanation(&kind, Locale::En)?,
+            explanation(&kind, Locale::De)?
+        ));
+    }
+    assert_eq!(rows, expected);
     Ok(())
 }
 

@@ -247,10 +247,28 @@ shows, so a result that arrives after the line has changed since its
 submission, or after a later submission, goes only into its own entry. A
 job without a result, such as a cancelled one, goes only into its entry.
 Neither a result nor its delivery changes the line, its cursor or its
-versions. The result view shows a result as the display model renders it,
+versions. The result view shows a result as the display model writes it,
 with its source and settings versions, and marks the result that it shows
 `, stale` once the line or the settings change after it, as [the result
 view](../framework/controls.md#the-result-view) describes.
+
+A value that holds only under a condition shows it on a line of its own, as
+[what a result shows](../math/formula-conversion.md#what-a-result-shows)
+describes, and so does the history. Below an error of a kind with an
+explanation, the result view explains it in the language of the interface.
+
+A copy of the result, or of the entry of the history that has the focus,
+takes the value with its condition:
+
+- The copied text is the display text of the value. When the value has a
+  condition or assumptions, the lines `condition: ...` and `assumptions: ...`
+  follow it.
+- A value without either whose kind [can be read
+  back](../math/formula-conversion.md#reading-back) is offered as mathematics
+  and as plain text, and any other copy as plain text only, so a condition is
+  never lost in a formula line.
+- An entry without a value gives its input, and so does one whose
+  value is an expression too long to be read back.
 
 ## The history list
 
@@ -264,8 +282,9 @@ job <n>: <operation> <input> => <outcome>
 
 with `<operation>` `eval` or `diff x`, `<input>` the submitted line and
 `<outcome>` written as the history of the line-mode terminal writes it, for
-the entry's own versions: the rendering of its result, such as
-`value (source 3, settings 0): 2*x`; for a job that ended without one,
+the entry's own versions: the first line of its result, such as
+`value (source 3, settings 0): 2*x`, with the lines of a condition and of
+assumptions below it; for a job that ended without one,
 `internal error (source S, settings T): ` and the reason, such as
 `the job was cancelled`; or `pending` while its job runs. An entry never
 shows `, stale`: its result belongs to its own submission.
@@ -275,7 +294,10 @@ escapes its result:
 
 - A text longer than `MAX_ENTRY_BYTES`, 896 bytes, keeps its longest
   beginning that ends on a UTF-8 character boundary within 896 bytes,
-  followed by ` ... (L bytes)` with its length `L`.
+  followed by ` ... (L bytes)` with its length `L`. The condition and the
+  assumptions together take at most half of the bytes, cut in the same way,
+  and the first line takes the rest, so a long value never pushes its
+  condition out of the entry.
 - Then every character outside 0x20 to 0x7E is written as `\u{h}`, its code
   point in lowercase hexadecimal digits, so a name with a control character
   or a character that changes the direction of text never reaches the list
@@ -392,11 +414,11 @@ from its own state alone, without the platform, the backend or a time:
 - `operation eval` or `operation diff x`, what Execute submits;
 - `input <value> cursor <index>`: the value of the input line, with `□`,
   U+25A1, for each hole, and the index of the cursor;
-- `result -` for an empty result view, or `result <text>` with the text
-  that it shows;
+- `result -` for an empty result view, or `result <text>` for each line of
+  the text that it shows;
 - `history <count>` with the number of entries that the list shows, and
   then for each of them, newest first, `entry <k> <text>` with its place in
-  the list, from 1, and its text.
+  the list, from 1, for each line of its text.
 
 No line holds a line feed, a tab or another control character. The record
 is the `view` part of the records that the [script
@@ -492,7 +514,7 @@ records do not depend on the host that runs the check.
   model record of an empty line; interactive input runs through a display
   server (`--display <path>`) or in script-driven tests.
 - It has two operations, evaluating the line and differentiating it with
-  respect to `x`, and shows results only as one line of linear text.
+  respect to `x`, and shows results only as linear text.
 - The history grid sits inside a flex-bounded vertical scroll viewport
   ([scrollable history grid](#scrollable-history-grid)), supporting both
   programmatic offsets and interactive keyboard scrolling (`Up`, `Down`,
@@ -556,10 +578,16 @@ subprocess startup and shutdown timeouts.
    `a_job_cancelled_at_its_gate_ends_cancelled_and_never_shows_a_result`,
    `a_late_result_goes_only_to_its_entry_and_no_result_changes_the_line`.
 7. The history list shows the newest eight entries, newest first; a job
-   that ended without a result reads as in the terminal; and the text of an
+   that ended without a result reads as in the terminal, one whose value does
+   not fit its limits included; a condition and assumptions are shown in the
+   result and in the history, however long the value is; and the text of an
    entry is cut on a character boundary and escaped. Tests:
    `app::tests::the_list_shows_the_newest_entries_newest_first`,
    `app::tests::jobs_that_end_without_a_result_read_as_in_the_terminal`,
+   `app::tests::a_value_that_does_not_fit_the_limits_reads_as_in_the_terminal`,
+   `app::tests::a_condition_and_assumptions_are_shown_in_the_result_and_the_history`,
+   `app::tests::a_long_condition_is_cut_in_each_entry_and_never_left_out`,
+   `app::tests::an_error_is_explained_below_the_result_in_the_language_of_the_interface`,
    `entry::tests::a_long_text_keeps_its_beginning_on_a_character_boundary`,
    `entry::tests::characters_outside_printable_ascii_are_escaped`.
 8. The frame of the largest model, eight entries and the result at their
@@ -716,7 +744,8 @@ subprocess startup and shutdown timeouts.
     or pre-existing menu snapshots; `Cut` validates `<= 4_096` B and deletes
     source text atomically only after `set_clipboard` returns `Ok(())`;
     unknown media types fall back deterministically to `text/plain` while
-    invalid math fails cleanly with `PasteError::ReadBackFailed`; two
+    invalid math fails cleanly with `PasteError::ReadBackFailed`;
+    a copy of a value takes its condition along, as plain text only; two
     independent calculators copy an exact result from one process into the
     second calculator's `Formula` line and `CommandPalette` `TextInput` while
     preserving immutable source snapshots and clearing across server restart;

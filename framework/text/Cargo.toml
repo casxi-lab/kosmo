@@ -11,7 +11,8 @@ publish = false
 
 [features]
 # The call probe of the preparation of glyph masks, for tests of call
-# relations. Off by default; only the command line turns it on, as
+# relations, and the counts of shaping and line breaking of a font set. Off
+# by default; only the command line turns it on, as
 # `--features kosmo-text/call-probes`.
 call-probes = ["dep:kosmo-testkit"]
 # Offline generator for pre-generated trusted-presentation static UI label

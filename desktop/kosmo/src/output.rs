@@ -118,20 +118,21 @@ pub(crate) fn undelivered(id: JobId) -> String {
     format!("internal error: the job layer gave no terminal state for {id}")
 }
 
-/// The line for the outcome of `entry`, shown with `freshness`.
+/// The lines for the outcome of `entry`, shown with `freshness`.
 ///
-/// A job with an output line writes the rendering of its display item. A
-/// job whose deadline passed before its request ran has no line and writes
+/// A job with an output line writes the lines of its display item: one, and
+/// one more each for a condition and for assumptions of its value. A job
+/// whose deadline passed before its request ran has no line and writes
 /// the error `DeadlineExceeded` on the whole line. Any other job without a
 /// line writes an internal error with its versions and the reason, and a
 /// job without a terminal state the line of [`undelivered`].
-pub(crate) fn outcome(entry: &Entry, freshness: Freshness) -> String {
+pub(crate) fn outcome(entry: &Entry, freshness: Freshness) -> Vec<String> {
     let versions = entry.versions();
     let Some(outcome) = entry.outcome() else {
-        return undelivered(entry.id());
+        return vec![undelivered(entry.id())];
     };
     if let Some(item) = outcome.item() {
-        return item.render(freshness);
+        return item.lines(freshness);
     }
     if outcome.stop() == Some(StopReason::Deadline) {
         let item = DisplayItem {
@@ -141,7 +142,7 @@ pub(crate) fn outcome(entry: &Entry, freshness: Freshness) -> String {
                 place: Place::Line,
             },
         };
-        return item.render(freshness);
+        return item.lines(freshness);
     }
     let reason = if outcome.internal_error() {
         "the job failed with an internal error"
@@ -153,7 +154,7 @@ pub(crate) fn outcome(entry: &Entry, freshness: Freshness) -> String {
             _ => "the job ended without a result",
         }
     };
-    internal(versions, reason)
+    vec![internal(versions, reason)]
 }
 
 fn internal(versions: Versions, reason: &str) -> String {
@@ -164,15 +165,16 @@ fn internal(versions: Versions, reason: &str) -> String {
     )
 }
 
-/// The line for `entry` in the history: its job, the line as it was typed
-/// and its outcome, which is current for its own versions.
-pub(crate) fn history_entry(entry: &Entry) -> String {
-    format!(
-        "{}: {} => {}",
-        entry.id(),
-        typed(entry),
-        outcome(entry, Freshness::Current)
-    )
+/// The lines for `entry` in the history, each after its job: the line as it
+/// was typed with its outcome, which is current for its own versions, and
+/// the other lines of the outcome.
+pub(crate) fn history_entry(entry: &Entry) -> Vec<String> {
+    let id = entry.id();
+    let mut before = format!("{} => ", typed(entry));
+    outcome(entry, Freshness::Current)
+        .iter()
+        .map(|line| format!("{id}: {}{line}", std::mem::take(&mut before)))
+        .collect()
 }
 
 /// The line as it was typed: the expression alone for an evaluation, and

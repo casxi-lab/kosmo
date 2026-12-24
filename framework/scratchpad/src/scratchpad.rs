@@ -334,8 +334,9 @@ impl Scratchpad {
     /// The range is a half-open range of items of the entry's input, for
     /// [`Part::Input`], or of its value read back into a line of its own,
     /// for [`Part::Result`]; any range of either line can be reused, not
-    /// only one that forms an operand. Only a value can be reused as a
-    /// result: its display text is read back when it is reused. A copy that
+    /// only one that forms an operand. Only a value of a kind that an input
+    /// line holds can be reused as a result, without its condition: its
+    /// display text is read back when it is reused. A copy that
     /// changes the line increases its source version by exactly 1, and the
     /// entry stays as it was. An empty range changes nothing when nothing
     /// is selected; with a selection it deletes the selection, as any

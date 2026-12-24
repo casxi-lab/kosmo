@@ -100,8 +100,9 @@ order and stops at the first one that fails:
    `tests/logical_outputs_call_relations.rs`, and
    `tests/clipboard_call_relations.rs` of `kosmo`, alongside VM suites
    including `tests/clipboard_vm.rs`), as
-   [call probes](#call-probes) describes, and those of the count of layout
-   visits (`tests/layout_visits.rs` of `kosmo-ui`);
+   [call probes](#call-probes) describes, and those of the counts of layout
+   visits (`tests/layout_visits.rs` of `kosmo-ui`) and of shaping and line
+   breaking (`tests/layout_counts.rs` of `kosmo-text`);
 5. `docs`: relative links and anchors in the Markdown files;
 6. `commits`: the header of every commit message in `<base>..HEAD` keeps to
    the rules of the commit message hook. The base is the commit that the
@@ -755,7 +756,9 @@ scene of each kind of command. Those of `kosmo-text` hold the strings whose
 glyphs its tests pin, each laid out by the font set and drawn by vello_cpu
 from the coverage masks of the glyph cache, in opaque black on transparent
 black, on a canvas of its layout box rounded outwards to whole pixels with
-a margin of 2 pixels on each side; its line breaks are pinned as text in
+a margin of 2 pixels on each side, and the characters of formulas, drawn in
+the same way in a grid with stretched characters below it; the line breaks
+of `kosmo-text` are pinned as text in
 its tests and have no goldens. Those of `kosmo-ui` hold the layout trees
 of its layout cases, each a control tree of rows, columns, scroll
 containers, text leaves and fixed-size leaves laid out under the
@@ -1659,10 +1662,13 @@ build turns them on. kosmo uses no coverage tools, neither
 - The feature: in `framework/`, a crate with probes has the feature
   `call-probes`, off by default, which turns on an optional dependency on
   `kosmo-testkit` and nothing else, as `call-probes = ["dep:kosmo-testkit"]`
-  does in `kosmo-render`, `kosmo-text`, `kosmo-client`, `kosmo-ui`,
-  `kosmo-math-model`, `kosmo-math-kalyx`, `kosmo-math-controls`,
-  `kosmo-scratchpad`, and `kosmo-jobs`. Two turn on the `call-probes` of
-  another crate as well, because a test checks entries of both: the one of
+  does in `kosmo-render`, `kosmo-text`, `kosmo-client`, `kosmo-math-model`,
+  `kosmo-math-kalyx`, `kosmo-math-controls`, `kosmo-scratchpad`, and
+  `kosmo-jobs`. In `kosmo-text` it also compiles the counts of shaping and
+  line breaking of a font set, `FontSet::layout_counts`, which are numbers of
+  one font set and no probes. Three turn on the `call-probes` of another
+  crate as well: the one of `kosmo-ui` that of `kosmo-text`, whose counts the
+  shell gives, and, because a test checks entries of both, the one of
   `kosmo-controls` those of `kosmo-ui`, for the blinking caret in
   `tests/text_input.rs`, and the one of `kosmo-backend-display` those of
   `kosmo-client`, for a clipboard transfer in `tests/d3_headless_server.rs`.
@@ -1728,8 +1734,8 @@ build turns them on. kosmo uses no coverage tools, neither
   and `tests/clipboard_call_relations.rs` of `kosmo` do with
   `#![cfg(all(feature = "test-hooks", feature = "call-probes"))]`; review
   checks this, the check does not.
-- The count of layout visits: the feature of `kosmo-ui` also compiles one
-  count, `Runtime::layout_visits`, of the controls that the [layout
+- The count of layout visits: the feature of `kosmo-ui` also compiles the
+  count `Runtime::layout_visits` of the controls that the [layout
   passes](docs/features/framework/runtime.md#the-count-of-layout-visits) of a
   runtime visit. It is a number of that runtime and no name in the record of
   the process, so it is not in the table of probes below, and its tests in

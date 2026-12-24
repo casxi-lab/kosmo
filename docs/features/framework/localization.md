@@ -24,11 +24,13 @@ through `Locale::tag` and `Locale::from_tag`:
 | `Locale::QpsPloc` | `qps-ploc` | Deterministically derived from `Locale::En` via `pseudo_localize` |
 
 Catalog files use a deterministic line-oriented `key = value` format (ignoring
-blank lines and `#` comments) stored in a `BTreeMap<String, String>`. All 46
+blank lines and `#` comments) stored in a `BTreeMap<String, String>`. All 51
 externalized shell UI messages are enumerated by `MessageId::ALL`. The messages
 `cmd.*` name commands, `menu.*` name menus, and `reason.*` say why a command is
 disabled, as [menus and command
-states](runtime.md#menus-and-command-states) describes:
+states](runtime.md#menus-and-command-states) describes. The messages `error.*`
+explain an error under its result, as [what a result
+shows](../math/formula-conversion.md#what-a-result-shows) describes:
 
 | `MessageId` | Key | Placeholders | English (`en`) | German (`de`) |
 | --- | --- | --- | --- | --- |
@@ -61,6 +63,11 @@ states](runtime.md#menus-and-command-states) describes:
 | `CmdReuseResult` | `cmd.reuse_result` | — | `Reuse Result` | `Ergebnis übernehmen` |
 | `DialogOk` | `dialog.ok` | — | `OK` | `OK` |
 | `DialogClose` | `dialog.close` | — | `Close` | `Schließen` |
+| `ErrorOutsideDomain` | `error.outside_domain` | — | `A function or the operation is not defined for this input` | `Eine Funktion oder die Operation ist für diese Eingabe nicht definiert` |
+| `ErrorVariableMismatch` | `error.variable_mismatch` | — | `The operands do not belong together, such as elements of two fields` | `Die Operanden passen nicht zusammen, etwa Elemente zweier Körper` |
+| `ErrorInvalidInterval` | `error.invalid_interval` | — | `The ends of an interval are in the wrong order, or a width is not positive` | `Die Enden eines Intervalls sind vertauscht, oder eine Breite ist nicht positiv` |
+| `ErrorContradictoryAssumptions` | `error.contradictory_assumptions` | — | `The assumptions contradict each other` | `Die Annahmen widersprechen einander` |
+| `ErrorInvalidBinding` | `error.invalid_binding` | — | `A name is given a value twice, or cannot be given one` | `Ein Name erhält zweimal einen Wert oder kann keinen erhalten` |
 | `MenuCalculator` | `menu.calculator` | — | `Calculator menu` | `Rechnermenü` |
 | `MenuClipboard` | `menu.clipboard` | — | `Clipboard` | `Zwischenablage` |
 | `MenuHistoryEntry` | `menu.history_entry` | — | `History Entry` | `Verlaufseintrag` |
@@ -116,7 +123,7 @@ states](runtime.md#menus-and-command-states) describes:
   `Catalog::validate(&en, &qps)` passes and every branch expands independently.
 
 The integration test suite in `framework/controls/tests/matrix.rs` renders all
-46 pseudo-localized messages inside a `640 × 360` viewport across all four font
+51 pseudo-localized messages inside a `640 × 360` viewport across all four font
 tiers (`100%`, `125%`, `150%`, `200%`) and both contrast modes (`Standard`,
 `HighContrast`), asserting zero paint errors, zero root overflow, and zero
 horizontal overflow on every control.
@@ -150,12 +157,12 @@ Runtime loading of external locale files is disallowed:
 
 | Component | Exact size |
 | --- | --- |
-| `framework/ui/assets/l10n/en.msg` | `1,447` bytes |
-| `framework/ui/assets/l10n/de.msg` | `1,621` bytes |
+| `framework/ui/assets/l10n/en.msg` | `1,872` bytes |
+| `framework/ui/assets/l10n/de.msg` | `2,068` bytes |
 | `LocaleData` static string slices (3 locales × 5 bytes) | `15` bytes |
-| Architecture-independent raw asset + string payload | `3,083` bytes |
+| Architecture-independent raw asset + string payload | `3,955` bytes |
 | `LocaleData` static tables on 64-bit (`3 × 64` B structs + `15` B strings) | `207` bytes |
-| Total compiled-in static size on 64-bit (`compiled_l10n_size().total_bytes`) | `3,275` bytes |
+| Total compiled-in static size on 64-bit (`compiled_l10n_size().total_bytes`) | `4,147` bytes |
 
 ## Requirements
 
@@ -163,7 +170,7 @@ The unit tests live in `framework/ui/src/l10n.rs` and the responsive
 pseudo-localization layout test lives in `framework/controls/tests/matrix.rs`:
 
 1. Built-in `en`, `de`, and `qps-ploc` catalogs parse, validate against each
-   other, and format all 46 messages (including cardinal plural counts `0`,
+   other, and format all 51 messages (including cardinal plural counts `0`,
    `1`, and `5` and multi-placeholder messages). Test:
    `l10n::tests::builtin_catalogs_validate_and_format_all_messages`.
 2. Missing keys, extra keys, and mismatched placeholder sets fail
@@ -177,9 +184,9 @@ pseudo-localization layout test lives in `framework/controls/tests/matrix.rs`:
    missing format arguments are rejected deterministically. Tests:
    `l10n::tests::negative_malformed_braces_syntax_and_duplicate_keys_fail_parsing`,
    `l10n::tests::negative_plural_and_schema_validation_and_missing_arguments`.
-4. Pseudo-localization covers all 46 messages (both `one` and `other` plural
+4. Pseudo-localization covers all 51 messages (both `one` and `other` plural
    branches) with `[...]` framing, at least 35% character expansion, and zero
-   `.notdef` glyphs in Fira Sans and Fira Mono, and lays out all 46 strings in
+   `.notdef` glyphs in Fira Sans and Fira Mono, and lays out all 51 strings in
    a `640 × 360` viewport across all four font tiers and both contrast modes
    with zero horizontal overflow. Tests:
    `l10n::tests::pseudo_localization_covers_all_messages_with_expansion_and_zero_missing_glyphs`;

@@ -7,7 +7,7 @@
 //! each case gives.
 
 use kosmo_math_model::display::{
-    Content, DisplayItem, ErrorKind, LimitAmount, LimitExceeded, LimitId,
+    Answer, Content, DisplayItem, ErrorKind, LimitAmount, LimitExceeded, LimitId, ValueKind,
 };
 use kosmo_math_model::version::{ContextVersion, SettingsVersion, Versions};
 use kosmo_math_model::{EditBuffer, Fragment, Place};
@@ -48,6 +48,31 @@ pub fn division_by_zero() -> Checked<DisplayItem> {
             place: Place::Fragment(fragment),
         },
     })
+}
+
+/// The value `log(x)` of `fexpr log(x)` under the condition `x != 0`, and
+/// computed under the assumption `x: real`: the versions (0, 0, 0).
+pub fn conditioned() -> DisplayItem {
+    DisplayItem {
+        versions: Versions::default(),
+        content: Content::Answer(Answer {
+            kind: ValueKind::FunctionValue,
+            text: "log(x)".to_string(),
+            condition: Some("x != 0".to_string()),
+            assumptions: Some("x: real".to_string()),
+        }),
+    }
+}
+
+/// An error of the kind `kind` about the whole line: the versions (0, 0, 0).
+pub fn error(kind: ErrorKind) -> DisplayItem {
+    DisplayItem {
+        versions: Versions::default(),
+        content: Content::Error {
+            kind,
+            place: Place::Line,
+        },
+    }
 }
 
 /// The state `IterationLimit`, from the state line
