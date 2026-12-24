@@ -6,18 +6,18 @@ selection and the source version. It keeps incomplete input such as `1/□`.
 Holes are derived from the line, never stored, and the result of a
 computation never changes the line you are editing.
 
-The library does not depend on kalyx. It reads a line with the grammar of
-kalyx 0.2.0 into an operation tree, which says which operation works on which
+The library does not depend on kalyx. It reads a line with the grammar of kalyx
+0.2.0 into an operation tree, which says which operation works on which
 operands, what is missing and what cannot be read. This is the only parser of
-formulas in kosmo. The kalyx adapter crate `kosmo-math-kalyx` turns a line into the text that kalyx reads,
-as [formula conversion](formula-conversion.md) describes; the display model
-of exact results is in this library, and that crate fills it from kalyx's
-output lines. The math controls crate `kosmo-math-controls` shows the line
-in its formula editing control and the results in its result view, as
-[controls](../framework/controls.md) describes, and two-dimensional
-templates such as fractions are planned for this library. The design rules
-that it follows are in the
-[editing structure](../../architecture.md#editing-structure) and
+formulas in kosmo. The kalyx adapter crate `kosmo-math-kalyx` turns a line into
+the text that kalyx reads, as [formula conversion](formula-conversion.md)
+describes; the display model of exact results is in this library, and that
+crate fills it from kalyx's output lines. The math controls crate
+`kosmo-math-controls` shows the line in its formula editing control and the
+results in its result view, as [controls](../framework/controls.md) describes,
+and two-dimensional templates such as fractions are planned for this library.
+The design rules that it follows are in the [editing
+structure](../../architecture.md#editing-structure) and
 [versions](../../architecture.md#versions) sections of the architecture.
 
 ## Using it
@@ -102,16 +102,25 @@ anything. A rejected edit returns the reason and changes nothing: not the
 items, the cursor, the selection or the source version.
 
 `insert_fragment` puts the copy in brackets when the fragment is not a single
-operand (a number, a name, a call or a bracketed expression) and an operand is
+operand (a number, a name, a call or a bracketed expression) and a value is
 missing where it goes, so that the copy stays one operand: the line `x+1`
 inserted after `2*` gives `2*(x+1)`, and before `*2` gives `(x+1)*2`. A copy
-that goes where no operand is missing, and a fragment without a token, are
-inserted as they are. So is a fragment with a comparison, an equals sign or a
-comma outside its brackets, such as `x > 0` or `x, y`: brackets hold one value,
-so they would only make it wrong. A fragment whose brackets do not pair is put in brackets
-too, but the added brackets can then pair with brackets of the copy or of the
-line, so the copy need not stay one operand: `(1` inserted after `2*` gives
-the incomplete `2*((1)`, and `x)*2` inserted after `(3-` gives `(3-(x)*2)`,
+that goes where no value is missing, and a fragment without a token, are
+inserted as they are. That a whole line, condition, binding or name is missing
+does not count: `x+1` inserted as the first argument of `piecewise(, 1, 2)`
+gives `piecewise(x+1, 1, 2)`, where a comparison can follow it.
+
+A fragment with a comparison, an equals sign or a comma outside its brackets,
+such as `x > 0` or `x, y`, is inserted as it is everywhere: brackets hold one
+value, so they would only make it wrong. The operators beside it then bind as
+if it had been typed there: `x+1 > 0` inserted after the `*` of
+`piecewise(2*, 1, 2)` gives `piecewise(2*x+1 > 0, 1, 2)`, whose condition is
+$2x + 1 > 0$.
+
+A fragment whose brackets do not pair is put in brackets too, but the added
+brackets can then pair with brackets of the copy or of the line, so the copy
+need not stay one operand: `(1` inserted after `2*` gives the incomplete
+`2*((1)`, and `x)*2` inserted after `(3-` gives `(3-(x)*2)`,
 which is complete and means $3 - 2x$, while typing the same characters gives
 `(3-x)*2`, which means $(3 - x) \cdot 2$. The fragment must come from the
 snapshot it is used with, such as its `line()` or the range of an error about
@@ -269,8 +278,10 @@ this table fit the same token, the row that stands first counts.
 
 ## The operation tree
 
-An `OperationTree` has a node for each operation, each operand and each part
-that is missing. `root()` is the node of the whole line; `kind(node)` says what
+An `OperationTree` has a node for each operation and each operand, and for each
+operand, argument, operator and comparison that is missing. A missing right
+bracket has none: the `brackets(node)` of its left one then have no right one.
+`root()` is the node of the whole line; `kind(node)` says what
 a node is, `children(node)` gives its operands in the order of the arguments,
 and `name(node)` the name of a name, a call or a binding. `origin(node)` gives
 its items, and `sign(node)`, `brackets(node)` and `commas(node)` those of its
@@ -301,7 +312,8 @@ parts. `holes()` and `completeness()` are the ones above.
   around it is read on: an unreadable character is passed over, a surplus right
   bracket only ends the operand before it, and the content before and after a
   comma outside a call or a misplaced equals sign are the two children of a
-  `Missing` node.
+  `Missing` node. In a binding that is the content after its equals sign, so
+  `x = 1, 2` is a binding of `x` whose value misses something.
 - The parser does not recurse. The tree of a line can be as deep as the line is
   long, for example that of a long sum, so a walk over it must not recurse
   either.
@@ -510,7 +522,7 @@ file).
    complete line. Tests: `tests/bounded_lines.rs` and
    `tests/operation_trees.rs`, both `filling_every_hole_completes_the_line`.
 10. A fragment is inserted in brackets exactly when it is not a single
-    operand, an operand is missing where it goes, and it has no comparison,
+    operand, a value is missing where it goes, and it has no comparison,
     equals sign or comma outside its own brackets. Tests:
     `tests/operations.rs`: `insert_fragment_brackets_a_sum_after_times`,
     `insert_fragment_at_line_start_brackets_a_sum`,
@@ -580,9 +592,9 @@ file).
     symbol: the nodes, their children in the order of the arguments, and their
     items, of which each other than a space belongs to exactly one part. Tests:
     `tests/operation_trees.rs`: `every_line_of_the_table_reads_as_it_says`
-    (134 lines written by hand, with a complete one for each function,
-    constant, comparison and start symbol, which
-    `the_table_covers_the_grammar` checks),
+    (138 lines written by hand, with a complete one for each function,
+    constant, comparison and start symbol and one that is not complete for
+    each start symbol, which `the_table_covers_the_grammar` checks),
     `every_item_belongs_to_one_part_of_the_tree` (those lines and 137,561
     sequences of up to four parts);
     `tree::tests::a_call_has_its_name_and_the_range_of_each_argument`,
@@ -599,6 +611,7 @@ The random sequences start from a fixed seed: 1,000 sequences of up to 64
 operations drawn from all the operations above, with random characters,
 texts, fragments and snapshots, including characters outside the set and
 inputs that reach every limit. The constants `SEQUENCES`, `MAX_STEPS` in
-`tests/random_sequences.rs` and `MAX_LENGTH` in `tests/bounded_lines.rs` set
-the number of cases. When a check fails, the test reports the seed of the
+`tests/random_sequences.rs`, `MAX_LENGTH` and `MAX_PARTS` in
+`tests/bounded_lines.rs` and `MAX_PARTS` in `tests/operation_trees.rs` set the
+number of cases. When a check fails, the test reports the seed of the
 sequence and how many random values it had drawn.

@@ -64,9 +64,11 @@ numbers of the forms `1` and `1.5`: a number that starts with a point gets a
   below says what kalyx reads and what kosmo judges itself before it submits
   a line.
 - A complete line holds no juxtaposition such as `2x`, no unary plus and only
-  ASCII characters, so apart from the calls of names that kalyx does not know
-  its text uses only the grammar of kalyx 0.2.0, and kalyx reads it with the
-  precedence and associativity that the editing structure reads: `1+2*3` is
+  ASCII characters. So its text uses only the grammar of kalyx 0.2.0, apart
+  from a call of a name that kalyx does not know and a reserved name in the
+  place of a variable, as in `derivative(x, pi, 1)`, which kalyx reports as
+  unsupported. kalyx reads the text with the precedence and associativity that
+  the editing structure reads: `1+2*3` is
   7, `2^3^2` is 512, `-2^2` is $-4$, `2^-1^2` is $1/2$ and `-2^2 + 2^3^2` is
   508.
 
@@ -75,7 +77,7 @@ numbers of the forms `1` and `1.5`: a number that starts with a point gets a
 | Subject | Rule | Tests |
 | --- | --- | --- |
 | Applicable version | kalyx 0.2.0, the version that `framework/Cargo.lock` locks. A later version is checked against every row of this table, and its functions against the heads that kosmo knows | `tests/replay.rs`: `each_input_gives_the_frozen_output_or_a_listed_difference`; `tests/typed_lines.rs`: `the_heads_were_checked_against_the_locked_kalyx` |
-| Calls and reserved names | A line can hold every function and operator of an expression: `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `exp`, `log`, `sqrt`, `abs`, `rootn`, `root`, `croot`, `piecewise`, `derivative` and `substitute`, and in a condition also `not`, `and`, `or`, `defined` and the nine predicates such as `is_real`, with the arguments that [one-line editing](one-line-editing.md#what-can-stand-where) lists. kosmo finds a wrong number of arguments, a condition in the place of a value and a variable that is no bare name itself, and does not submit such a line. It does not know the names of all functions: a call of any other name, a reserved name included, is submitted, and kalyx reports it as a syntax error with the range of the name alone. `pi` and `i` are constants. `undefined` has no value: evaluating it is an error outside the domain, with the range of the name | `tests/typed_lines.rs`: `no_submitted_line_is_a_syntax_error`, `a_call_of_an_unknown_name_is_a_syntax_error_at_the_name`, `a_line_that_is_held_back_is_a_syntax_error`, `an_invalid_part_is_where_kalyx_reports_the_error`; `tests/complete_inputs.rs`: `reserved_names_and_calls_are_passed_on_unchanged` |
+| Calls and reserved names | A line can hold every function and operator of an expression: `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `exp`, `log`, `sqrt`, `abs`, `rootn`, `root`, `croot`, `piecewise`, `derivative` and `substitute`, and in a condition also `not`, `and`, `or`, `defined` and the nine predicates such as `is_real`, with the arguments that [one-line editing](one-line-editing.md#what-can-stand-where) lists. kosmo itself finds a wrong number of arguments, a condition in the place of a value and a variable that is no bare name, and does not submit such a line. It does not know the names of all functions: a call of any other name, a reserved name included, is submitted, and kalyx reports it as a syntax error with the range of the name alone. `pi` and `i` are constants. `undefined` has no value: evaluating it is an error outside the domain, with the range of the name | `tests/typed_lines.rs`: `no_submitted_line_is_a_syntax_error`, `each_head_takes_the_arguments_that_kalyx_takes`, `a_head_stands_only_where_kalyx_takes_it`, `a_call_of_an_unknown_name_is_a_syntax_error_at_the_name`, `a_line_that_is_held_back_is_a_syntax_error`, `an_invalid_part_is_where_kalyx_reports_the_error`; `tests/complete_inputs.rs`: `reserved_names_and_calls_are_passed_on_unchanged` |
 | Generated writing | The characters as typed, spaces included, with `0` before a number that starts with a point and without the point that ends a number. Nothing else is added, left out or put in another order | `conversion::tests::numbers_with_a_point_at_either_end_are_normalized`, `conversion::tests::everything_but_numbers_is_written_as_typed` |
 
 kalyx reads more than an expression in some places: an operation can take a
@@ -321,13 +323,16 @@ are in `xtask/src/layout/tests.rs`.
 13. No line that kosmo submits is a syntax error for kalyx 0.2.0, except for a
     call of a name that kosmo does not know, whose range is that of the first
     such name; and every line that kosmo holds back is a syntax error for
-    kalyx, apart from a number such as `.5`, which kosmo reads, and a reserved
-    name in the place of a variable, which kalyx reports first and as
-    unsupported. The same holds for a
+    kalyx, apart from one with a reserved name in the place of a variable,
+    which kalyx reports first and as unsupported. The same holds for a
     condition and a binding that are read from their start symbols. Where a
-    line is invalid, kalyx reports the error at the invalid part, except for a
-    surplus argument, for which it gives the range of the whole call. Tests:
-    `tests/typed_lines.rs`: `no_submitted_line_is_a_syntax_error`,
+    line is invalid, nothing is missing before the invalid part and no unknown
+    name is called there, kalyx reports the error at that part, with two
+    exceptions: for a surplus argument it gives the range of the whole call,
+    and in a run that forms no number the first character that does not fit.
+    Tests: `tests/typed_lines.rs`: `no_submitted_line_is_a_syntax_error`,
+    `each_head_takes_the_arguments_that_kalyx_takes`,
+    `a_head_stands_only_where_kalyx_takes_it`,
     `conditions_and_bindings_are_no_syntax_errors_from_their_start_symbols`,
     `a_call_of_an_unknown_name_is_a_syntax_error_at_the_name`,
     `a_line_that_is_held_back_is_a_syntax_error`,

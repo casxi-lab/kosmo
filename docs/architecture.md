@@ -81,14 +81,14 @@ contains no kalyx type.
   [one parser](#one-parser), written to the grammar of the locked kalyx
   version. It gives an operation tree, which everything that needs the
   structure of a formula reads.
-- When an inserted fragment is not a single operand and the insertion point
-  needs one, it gets visible brackets: `x+1` inserted into `2*□` gives
+- When an inserted fragment is not a single operand and a value is missing
+  where it goes, it gets visible brackets: `x+1` inserted into `2*□` gives
   `2*(x+1)`. A fragment that no brackets can hold, one with a comparison, an
-  `=` or a comma outside its own brackets, is inserted as it is. A slot groups its content, so a fragment that becomes the whole
-  content of a slot needs none; [taking a template
-  apart](#taking-a-template-apart) says when brackets take the place of that
-  grouping. A temporary right bracket shown by an interactive frontend is
-  presentation only.
+  `=` or a comma outside its own brackets, is inserted as it is. A slot groups
+  its content, so a fragment that becomes the whole content of a slot needs
+  none; [taking a template apart](#taking-a-template-apart) says when brackets
+  take the place of that grouping. A temporary right bracket shown by an
+  interactive frontend is presentation only.
 
 ### Node identity
 
@@ -168,10 +168,10 @@ contains no kalyx type.
   identity.
 - Holes are ordered in reading order; matrix cells row by row.
 - Every state is exactly one of complete, incomplete and invalid:
-  - input is incomplete when something can be added that completes it, and
-    invalid when nothing can. Juxtaposition and unclosed brackets are
-    incomplete, and so are a call that lacks arguments, as `rootn(8)`, and a
-    value where a condition is read, since a comparison can follow it;
+  - input is incomplete when filling its holes can complete it, and invalid
+    when no filling can. Juxtaposition and unclosed brackets are incomplete,
+    and so are a call that lacks arguments, as `rootn(8)`, and a value where a
+    condition is read, since a comparison can follow it;
   - `.5` and `1.` are complete; conversion normalizes them to `0.5` and `1`;
   - writings that cannot form a number (`1.2.3`, a lone `.`), surplus right
     brackets, surplus arguments, a condition where a value is read, commas and
@@ -181,8 +181,9 @@ contains no kalyx type.
     condition;
   - a call (a name directly followed by `(`, whitespace allowed between) and
     reserved names are operands. kosmo knows the heads of the grammar with
-    their arguments. A call of any other name is complete, whatever its
-    arguments: whether that name is that of a function is for kalyx to judge.
+    their arguments. A call of any other name is complete with one complete
+    value or more: whether that name is that of a function is for kalyx to
+    judge.
     kalyx reads `pi`, `i` and the calls of its functions. It reports a call of
     a name that it does not know, a reserved name included, as `Syntax`, and
     `undefined`, when it is evaluated, as `OutsideDomain`, both with the range
@@ -318,11 +319,13 @@ pub enum Origin { Template(NodeId), Fragment(Fragment), Frame }      // `Frame`:
 - Each slot and each argument has its own start symbol. The condition slot of a
   piecewise template, the first argument of `piecewise` and the arguments of
   the three connectives are read from `Start::Condition`, the arguments of
-  `substitute` from the second on from `Start::Binding`, and everything else
-  from `Start::Input`, so a condition in the place of a value is an error
-  there. An operand with the role `binding` is read from `Start::Binding` as a
-  whole. The start symbols of an assignment and of a function definition typed
-  in a page are added with them.
+  `substitute` from the second on from `Start::Binding`, and every value from
+  `Start::Input`, so a condition in the place of a value is an error there.
+  The second argument of `derivative` can only be a bare name, and the
+  arguments of a set, a field and a field element are read as the forms of
+  their own that the grammar of kalyx gives them. An operand with the role
+  `binding` is read from `Start::Binding` as a whole. The start symbols of an
+  assignment and of a function definition typed in a page are added with them.
 - Seven kinds of result can be read. `term`, `function-value`, `real-algebraic`
   and `complex-algebraic` are read from `Start::Input`, so they can also be put
   back into a line; `real-set`, `number-field` and `field-element` are read
@@ -852,7 +855,7 @@ conversion](features/math/formula-conversion.md) describes how
   position that makes the structure invalid instead, as
   [holes and completeness](#holes-and-completeness) defines them.
 - **Only the locked grammar.** Conversion writes only forms that kalyx 0.2.0's
-  grammar accepts, with one exception that the last item names; a call that
+  grammar accepts, with two exceptions that the last items name; a call that
   lacks arguments or has too many, and a condition in the place of a value, are
   not complete and are not converted:
   - no juxtaposition, and no digit directly followed by a name: kosmo treats
@@ -860,12 +863,15 @@ conversion](features/math/formula-conversion.md) describes how
     never as a product;
   - no unary plus and no character outside ASCII;
   - `.5` and `1.` are written as `0.5` and `1`;
-  - the exception is a call of a name that kalyx does not know, a reserved
+  - the one exception is a call of a name that kalyx does not know, a reserved
     name included: conversion passes it on unchanged, and kalyx reports it as
     `Syntax` with the range of the name. The calls of its functions, with the
     arguments that they take, and the reserved names are in the grammar:
     `pi` and `i` are constants, and `undefined` gives the error
-    `OutsideDomain` when it is evaluated.
+    `OutsideDomain` when it is evaluated;
+  - the other is a reserved name in the place of a variable, as in
+    `derivative(x, pi, 1)` or `substitute(x, i = 1)`: it is a name like any
+    other for kosmo, and kalyx reports it as `Unsupported`.
 - **The grammar only grows.** Text that kalyx 0.2.0 accepts reads the same in
   every later kalyx version. Writings that it rejects, such as calls of names
   that it does not know, may later get a value or a different error, so they
