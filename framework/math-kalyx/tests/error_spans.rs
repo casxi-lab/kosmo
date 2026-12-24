@@ -335,8 +335,8 @@ fn syntax_errors_of_the_line_itself_map_back_to_the_line() -> Checked {
 }
 
 /// The kind, the operand and the span that `line` gives. An `error-at` line
-/// has the operand in a twelfth field, and an `error` line is about the
-/// input.
+/// has the operand in a twelfth field, and the span of an `error` line is one
+/// of the input.
 fn located(line: &str) -> Checked<(String, usize, Option<Range<usize>>)> {
     let (line, operand) = match line.strip_prefix("error-at") {
         Some(rest) => {
@@ -419,6 +419,23 @@ fn an_error_in_any_line_of_a_request_maps_back_into_that_line() -> Checked {
             Expected::At(index) => Place::Position(Position { block, index }),
         };
         assert_eq!(lines.map_span(operand, Some(span))?, expected, "{typed:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_reserved_name_is_not_bound_by_an_operand() -> Checked {
+    let mut jobs = KalyxJobs::new()?;
+    for name in ["pi", "i", "undefined"] {
+        let binding = line(&format!(" {name} = 3"))?.snapshot();
+        let items = 1..1 + name.len();
+        let fragment = Fragment::new(binding.root(), items.clone()).ok_or("a forward range")?;
+        let lines =
+            RequestLines::new(line("x+1")?.snapshot()).with_operand(OperandRole::Binding, binding);
+        let request = lines.request(Operation::Subs, "")?;
+        let error = located(&jobs.line_of(request, lines.input())?)?;
+        assert_eq!(error, ("InvalidBinding".to_string(), 1, Some(items)));
+        assert_eq!(lines.map_span(1, error.2)?, Place::Fragment(fragment));
     }
     Ok(())
 }

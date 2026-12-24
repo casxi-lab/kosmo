@@ -223,8 +223,8 @@ separate field.
 | --- | --- | --- | --- | --- |
 | A value | `value` | `completed` | `cancelled`, no line | No |
 | A state | `state` | `completed` | `cancelled`, no line | No |
-| A fault | `error` or fallback | `failed` | `cancelled`, no line | No |
-| A limit of the request | `error` or fallback | `failed` | `cancelled`, no line | No |
+| A fault | `error`, `error-at` for one in an operand, or fallback | `failed` | `cancelled`, no line | No |
+| A limit of the request | `error`, `error-at` for one in an operand, or fallback | `failed` | `cancelled`, no line | No |
 | `Cancelled` | None | Cannot occur: the flag is set only after acceptance | `cancelled` | Yes |
 | `DeadlineExceeded` | Fallback `error` | `resource_exhausted` | `cancelled`, no line | Yes |
 | Its line fails | Fallback for an error, none for a value or state | As the error of the line: a cancellation cannot occur, a passed deadline gives `resource_exhausted`, anything else fails the request and the job goes on | `cancelled`, no line | As its error |

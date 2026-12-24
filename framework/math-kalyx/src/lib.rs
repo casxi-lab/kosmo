@@ -7,7 +7,9 @@
 //!   kalyx 0.2.0. A call is written as typed, also one outside that grammar,
 //!   such as the call of a name that kalyx does not know. For an incomplete
 //!   or invalid line it writes no text and gives the holes or the invalid
-//!   part instead, so nothing is computed from it.
+//!   part instead, so nothing is computed from it. [`convert_from`] does the
+//!   same for a line that is read from another start symbol, such as a
+//!   condition or a binding.
 //! - [`map_span`] maps the span of a kalyx error, a range of bytes of that
 //!   text, back to the items of the line, to a position between them or to
 //!   the whole line.
