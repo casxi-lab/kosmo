@@ -629,6 +629,7 @@ fn a_terminal_state_without_an_entry_counts_toward_the_discard_count() -> Checke
 
     let delivery = pad.deliver(&jobs.wait(stranger)?);
     assert_eq!(delivery.destination, Destination::Discarded);
+    assert_eq!(delivery.entry, None);
     assert_eq!(delivery.judgement, Judgement::Superseded);
     assert_eq!(pad.discarded(), 1);
     assert_eq!(pad.history(), before.history());
@@ -757,7 +758,7 @@ fn reasons_name_what_was_not_accepted() -> Checked {
             latest: second
         }
         .to_string(),
-        "job 1 does not come after the latest accepted submission, job 2"
+        "job 1 is not a new submission; the latest accepted one is job 2"
     );
     Ok(())
 }

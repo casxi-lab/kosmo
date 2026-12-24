@@ -377,9 +377,9 @@ fn a_late_result_goes_only_to_its_entry_and_no_result_changes_the_line() {
         // rounds that delivered a result as before it: first that of
         // job 2, then that of job 1.
         let deliveries = driver.deliveries();
-        let delivered: Vec<&[JobId]> = deliveries
+        let delivered: Vec<Vec<JobId>> = deliveries
             .iter()
-            .map(|delivery| delivery.jobs.as_slice())
+            .map(|delivery| delivery.entries.iter().map(|entry| entry.first()).collect())
             .collect();
         assert_eq!(delivered, [[two], [one]]);
         for delivery in deliveries {
