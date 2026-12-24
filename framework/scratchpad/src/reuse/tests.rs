@@ -98,7 +98,20 @@ fn the_kind_of_a_value_decides_whether_it_is_reused() -> Checked {
         ]
     );
 
-    // The text of such a value need not read as a complete line.
+    // An algebraic number is written as a call of two arguments.
+    for (kind, text) in [
+        ("real-algebraic", "root(-2 + x^2, 1)"),
+        ("complex-algebraic", "croot(3 - 2*x + x^2, 1)"),
+    ] {
+        let (mut root, id) = delivered(&mut jobs, "1", |versions| {
+            answer(versions, &format!("{kind}\t{text}\t-\t-"))
+        })?;
+        root.clear()?;
+        root.reuse(id, Part::Result, 0..text.len())?;
+        assert_eq!(convert(&root.line().snapshot())?, text);
+    }
+
+    // The kind alone is not enough: the text must read as a complete line.
     let (mut open, id) = delivered(&mut jobs, "1", |versions| {
         answer(versions, "real-algebraic\troot(-2 + x^2)\t-\t-")
     })?;
@@ -106,13 +119,6 @@ fn the_kind_of_a_value_decides_whether_it_is_reused() -> Checked {
         refused(&mut open, id, Part::Result, 0..1)?,
         NotReused::NotReadBack(NotReusable::NotComplete(_))
     ));
-    // That of a root has both its arguments.
-    let (mut root, id) = delivered(&mut jobs, "1", |versions| {
-        answer(versions, "real-algebraic\troot(-2 + x^2, 1)\t-\t-")
-    })?;
-    root.clear()?;
-    root.reuse(id, Part::Result, 0..17)?;
-    assert_eq!(convert(&root.line().snapshot())?, "root(-2 + x^2, 1)");
 
     // An error inside the request is an error too.
     let (mut inside, id) = delivered(&mut jobs, "1", |versions| {

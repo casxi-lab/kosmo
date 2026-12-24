@@ -561,9 +561,9 @@ The random lines of `tests/random_lines.rs` start from a fixed seed: 1,000
 complete lines written from the grammar, with numbers that start or end with a
 point, spaces, calls and reserved names, and 1,000 incomplete lines made from
 such lines by deleting, inserting or cutting off characters. The constant
-`LINES` there sets the number of cases. The lines of `tests/typed_lines.rs`
-have every function, operator, comparison and binding too: 10,000 lines that
-are submitted, and 9,000 with one or two characters changed, of which those
-with a number that starts or ends with a point are left out: kosmo reads such a
-number and kalyx does not. When a check fails, the test reports the seed of the
-line and how many random values it had drawn.
+`LINES` in that file sets the number of cases. The lines of
+`tests/typed_lines.rs` have every function, operator, comparison and binding
+too: 10,000 lines that are submitted, and 9,000 with one or two characters
+changed, of which those with a number that starts or ends with a point are left
+out: kosmo reads such a number and kalyx does not. When a check fails, the test
+reports the seed of the line and how many random values it had drawn.
