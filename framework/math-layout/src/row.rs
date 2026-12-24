@@ -35,10 +35,6 @@ impl Sides {
     }
 
     fn of_sign(sign: &Operator) -> Sides {
-        let bracket = matches!(
-            sign.symbol(),
-            Symbol::LeftBracket | Symbol::RightBracket | Symbol::LeftBrace | Symbol::Bar
-        );
         let (left, right) = match (sign.form(), sign.symbol()) {
             (
                 Form::Infix,
@@ -62,8 +58,17 @@ impl Sides {
         Sides {
             left,
             right,
-            opens: bracket && sign.form() == Form::Prefix,
-            closes: bracket && sign.form() == Form::Postfix,
+            opens: matches!(
+                (sign.form(), sign.symbol()),
+                (
+                    Form::Prefix,
+                    Symbol::LeftBracket | Symbol::LeftBrace | Symbol::Bar
+                )
+            ),
+            closes: matches!(
+                (sign.form(), sign.symbol()),
+                (Form::Postfix, Symbol::RightBracket | Symbol::Bar)
+            ),
         }
     }
 }
@@ -99,7 +104,8 @@ impl Engine<'_> {
             if own.blank {
                 times |= matches!(
                     kind,
-                    NodeKind::Operator(sign) if sign.symbol() == Symbol::InvisibleTimes
+                    NodeKind::Operator(sign)
+                        if (sign.form(), sign.symbol()) == (Form::Infix, Symbol::InvisibleTimes)
                 );
                 blanks.push(item);
                 continue;
@@ -153,8 +159,8 @@ impl Engine<'_> {
     }
 
     /// Gives the loose rows whose nodes stand in the row `index` their shapes,
-    /// from their first node to their last, and measures the places of their
-    /// nodes from them instead of from the row `index`.
+    /// around the boxes of their nodes, and measures the places of these from
+    /// them instead of from the row `index`.
     fn fold_loose(&mut self, index: usize) {
         let end = self.cells[index].end;
         // Those below another node than a loose row stand in a row there.
@@ -171,15 +177,22 @@ impl Engine<'_> {
         // From the end, so the nodes of a loose row come before it.
         for loose in rows.into_iter().rev() {
             let (from, to) = (loose + 1, self.cells[loose].end);
-            let left = self.cells[from].left;
+            // The first node is the leftmost, unless one leans back over it.
+            let (mut left, mut right) = (self.cells[from].left, 0);
             let mut shape = Shape::default();
             let mut child = from;
             while child < to {
-                let cell = &mut self.cells[child];
-                shape.width = shape.width.max(cell.left + cell.shape.width - left);
+                let cell = &self.cells[child];
+                left = left.min(cell.left);
+                right = right.max(cell.left + cell.shape.width);
                 shape.reach = Reach::joined(shape.reach, cell.shape.reach);
-                cell.left -= left;
                 child = cell.end;
+            }
+            shape.width = bound(right - left);
+            child = from;
+            while child < to {
+                self.cells[child].left -= left;
+                child = self.cells[child].end;
             }
             self.cells[loose].shape = shape;
             self.place(loose, left, 0);

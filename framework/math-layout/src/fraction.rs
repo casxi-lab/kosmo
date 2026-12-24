@@ -28,7 +28,7 @@ impl Engine<'_> {
         };
         let value = |constant| i64::from(self.metrics.constant(constant));
         let axis = value(MathConstant::AxisHeight);
-        let thickness = value(MathConstant::FractionRuleThickness);
+        let thickness = value(MathConstant::FractionRuleThickness).max(0);
         // Sums with half the thickness, in halves of a design unit.
         let halves = 2 * self.units(0);
         let above = fx(2 * axis + thickness + 2 * value(gap_above), size, halves);
@@ -45,8 +45,7 @@ impl Engine<'_> {
 
         // The line is as wide as the wider part, with 0.12 em on each side.
         let side = fx(3, size, 25);
-        let over_width = bound(over.width + over.italic).max(0);
-        let under_width = bound(under.width + under.italic).max(0);
+        let (over_width, under_width) = (over.leaning_width(), under.leaning_width());
         let width = over_width.max(under_width);
         self.place(numerator, bound(side + (width - over_width) / 2), up);
         self.place(denominator, bound(side + (width - under_width) / 2), -down);
@@ -54,7 +53,7 @@ impl Engine<'_> {
             left: side,
             top,
             width,
-            height: bound(top - bottom).max(0),
+            height: bound(top - bottom),
         }))?;
         let parts = Reach::joined(
             over.reach.map(|reach| reach.raised(up)),

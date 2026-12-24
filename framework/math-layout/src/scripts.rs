@@ -37,10 +37,10 @@ impl Engine<'_> {
             // The superscript makes room first, but only up to a height.
             let highest = self.constant(MathConstant::SuperscriptBottomMaxWithSubscript, size);
             let raised = missing.min((highest - bottom).max(0));
-            up = bound(up + raised);
-            down = bound(down + missing - raised);
+            up += raised;
+            down += missing - raised;
         }
-        let (up, down) = (pixels_up(up), pixels_up(down));
+        let [up, down] = [up, down].map(|shift| pixels_up(bound(shift)));
 
         let mut shape = Shape {
             width: base.width,
@@ -72,7 +72,7 @@ impl Engine<'_> {
             self.attach(&mut shape, below, left, -down);
         }
         let space = self.constant(MathConstant::SpaceAfterScript, size);
-        shape.width = bound(shape.width + space).max(0);
+        shape.width = bound(shape.width + space.max(0));
         shape
     }
 
@@ -131,7 +131,7 @@ impl Engine<'_> {
     fn attach(&mut self, shape: &mut Shape, index: usize, left: i32, rise: i32) {
         self.place(index, left, rise);
         let script = self.cells[index].shape;
-        let right = bound(left + script.width + script.italic);
+        let right = bound(left + script.leaning_width());
         shape.width = shape.width.max(right);
         let reach = script.reach.map(|reach| reach.raised(rise));
         shape.reach = Reach::joined(shape.reach, reach);

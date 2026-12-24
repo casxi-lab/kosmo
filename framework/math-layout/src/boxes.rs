@@ -140,9 +140,9 @@ impl MathBoxes {
                 });
             }
         }
-        let width = boxes.first().map_or(0, |root| {
-            bound(root.cell.shape.width + root.cell.shape.italic)
-        });
+        let width = boxes
+            .first()
+            .map_or(0, |root| root.cell.shape.leaning_width());
         MathBoxes {
             size: size_of(width, bound(baseline + below)),
             baseline: Fx::from_units(baseline),
@@ -160,7 +160,8 @@ impl MathBoxes {
     }
 
     /// How far the baseline of the formula is below its top. It is not
-    /// rounded: whoever draws the formula puts its baseline on a whole pixel.
+    /// rounded: whoever draws the formula puts its baseline on a whole pixel,
+    /// up to half a pixel above or below where the box of the formula has it.
     pub fn baseline(&self) -> Fx {
         self.baseline
     }
@@ -187,7 +188,8 @@ impl MathBoxes {
     /// baseline. An origin is `-`, `template 7` or `items 0 2 5`, a block
     /// and a range. The last lines are what is drawn: a glyph by its font
     /// and its number, with an `!` when it stands for a missing one, a rule
-    /// and the frame of a hole by their corner and size.
+    /// and the frame of a hole by their corner and size. A glyph and a rule
+    /// end with the word for their color, `text` or `secondary`.
     pub fn text(&self) -> String {
         let mut text = String::from("math-boxes 1\n");
         // Writing to a string does not fail.

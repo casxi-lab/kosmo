@@ -7,6 +7,7 @@
 
 use core::fmt;
 
+use kosmo_math_model::HoleKind;
 use kosmo_math_model::presentation::{Form, Node, NodeKind, PresentationTree, Symbol};
 use kosmo_types::Fx;
 
@@ -56,7 +57,8 @@ impl core::error::Error for TooLarge {}
 /// glyphs or deeper than [`MAX_DEPTH`] is not laid out. In the depth of a
 /// node, each fraction, superscript and subscript around it counts one, but
 /// a script does not count for its base, and so does each prefix sign − or ¬
-/// whose operand it belongs to.
+/// whose operand it belongs to. The operand ends where the editing structure
+/// ends it, so what that structure may nest is not too deep here.
 pub fn layout(
     tree: &PresentationTree,
     sizes: MathSizes,
@@ -125,6 +127,14 @@ pub(crate) struct Shape {
 pub(crate) struct Reach {
     pub(crate) top: i32,
     pub(crate) bottom: i32,
+}
+
+impl Shape {
+    /// The width with the lean of the last glyph, in which the node ends for
+    /// what is not in a row with it. A glyph that leans back takes nothing.
+    pub(crate) fn leaning_width(&self) -> i32 {
+        bound(self.width + self.italic.max(0))
+    }
 }
 
 impl Reach {
@@ -245,6 +255,15 @@ pub(crate) fn item_from(cells: &[Cell], from: usize, end: usize) -> Option<usize
 
 /// Fails when a node is deeper than [`MAX_DEPTH`].
 fn check_depth(cells: &[Cell]) -> Result<(), TooLarge> {
+    // A pair of brackets or bars and what is in it are one operand: a sign in
+    // it ends no operand outside. Any other row in a row gives way to its
+    // nodes.
+    let encloses = |index: usize| match cells[index + 1].node.kind() {
+        NodeKind::Operator(sign) => sign.is_stretchy(),
+        _ => false,
+    };
+    let gives_way = |index: usize| cells[index].loose && !encloses(index);
+    let operand_from = |from: usize, end: usize| (from..end).find(|index| !gives_way(*index));
     let mut depths = vec![0_usize; cells.len()];
     for (index, cell) in cells.iter().enumerate() {
         let depth = depths[index];
@@ -262,26 +281,28 @@ fn check_depth(cells: &[Cell]) -> Result<(), TooLarge> {
             }
             continue;
         }
-        if cell.loose {
+        if gives_way(index) {
             continue;
         }
         // The signs whose operand comes next. It ends at a sign between two
-        // operands, but a function and its brackets are one operand.
+        // operands and where one is missing, but a function and its brackets
+        // are one operand, and so are a base and its exponent.
         let mut signs = 0;
-        let mut next = item_from(cells, index + 1, cell.end);
+        let mut next = operand_from(index + 1, cell.end);
         while let Some(item) = next {
             let (before, after) = match cells[item].node.kind() {
                 NodeKind::Operator(sign) => match (sign.form(), sign.symbol()) {
                     (Form::Prefix, Symbol::Minus | Symbol::Not) => (signs, signs + 1),
-                    (Form::Infix, Symbol::Application) => (signs, signs),
+                    (Form::Infix, Symbol::Application | Symbol::Caret) => (signs, signs),
                     (Form::Infix, _) => (0, 0),
                     _ => (signs, signs),
                 },
+                NodeKind::Hole(HoleKind::MissingOperator) => (0, 0),
                 _ => (signs, signs),
             };
             depths[item] = depth + before;
             signs = after;
-            next = item_from(cells, cells[item].end, cell.end);
+            next = operand_from(cells[item].end, cell.end);
         }
     }
     Ok(())

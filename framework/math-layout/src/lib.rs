@@ -35,6 +35,8 @@
 //!         match constant {
 //!             MathConstant::ScriptPercentScaleDown => 70,
 //!             MathConstant::ScriptScriptPercentScaleDown => 50,
+//!             // To be short. A real font names every constant, so that a
+//!             // new one does not get a value by accident.
 //!             _ => 100,
 //!         }
 //!     }

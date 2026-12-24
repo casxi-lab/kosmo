@@ -5,7 +5,7 @@ use kosmo_math_model::HoleKind;
 use kosmo_types::{Point, Rect, Size};
 
 use super::*;
-use crate::{Ink, MathGlyph};
+use crate::{Ink, MathConstant, MathGlyph};
 
 fn half() -> Node {
     fraction(number("1"), number("2"))
@@ -183,6 +183,12 @@ fn a_multiplication_sign_that_is_not_drawn_parts_only_longer_names() {
         name("ln"),
     ]);
     assert_eq!(lefts(&set(line)), [0, 560, 1130, 1650]);
+    // Only a sign between two factors parts them.
+    for operator in [Operator::prefix, Operator::postfix] {
+        let times = sign(operator(Symbol::InvisibleTimes));
+        let line = row(vec![number("2"), times, name("ln")]);
+        assert_eq!(lefts(&set(line)), [0, 560, 1080]);
+    }
 }
 
 #[test]
@@ -241,7 +247,7 @@ fn a_frame_a_bar_and_a_bracket_mark_what_is_missing() {
         assert_eq!(place(&boxes, 0).width, 611);
         assert_eq!(place(&boxes, 0).ink, [563, 0]);
     }
-    // The bar is as thick as a fraction line, with 1/9 em on each side.
+    // The bar has the thickness of a fraction line, and 1/9 em on each side.
     let line = row(vec![
         number("2"),
         hole(HoleKind::MissingOperator),
@@ -287,9 +293,34 @@ fn a_fraction_centers_its_parts_over_a_line_around_the_axis() {
     // baseline to that of its denominator, so 405 + 384 = 789.
     let boxes = set(fraction(half(), half()));
     assert_eq!(place(&boxes, 1).rise, 832);
-    // The numerator below: 320 up and 497 high, 945 high in all, and
+    // The numerator below: 448 up and 497 high, 945 high in all, and
     // 945 - 85 = 860.
     assert_eq!(place(&boxes, 4).rise, -896);
+}
+
+#[test]
+fn the_lengths_of_a_shift_are_added_before_they_are_converted() {
+    // The denominator is 989 high at the size 1088, and 140 + 25 - 250 = -85
+    // units are -92: 897 is above 14 pixels. By themselves -225 and 140 are
+    // -245 and 152, which leaves 896. At the size 512 it is 620 high, and -85
+    // units are -44: 576 is 9 pixels, while -115 and 72 would leave 577.
+    let rise = |size: i32| {
+        let mut font = Font::default();
+        let sizes = MathSizes::scaled(Fx::from_units(size), &font);
+        let root = fraction(number("1"), half());
+        place(&lay_out(root, sizes, &mut font).unwrap(), 2).rise
+    };
+    assert_eq!([1088, 512].map(rise), [-960, -576]);
+}
+
+#[test]
+fn a_fraction_line_is_not_thinner_than_nothing() {
+    let mut font = Font {
+        changed: Some((MathConstant::FractionRuleThickness, -100)),
+    };
+    let boxes = set_in(fraction(text(" "), text(" ")), &mut font);
+    assert_eq!(rules_of(&boxes), [[120, 250, 0, 0]]);
+    assert_eq!(place(&boxes, 0).ink, [250, -250]);
 }
 
 #[test]
@@ -318,6 +349,10 @@ fn a_subscript_stands_below_and_makes_room_for_a_superscript() {
     // its top, and 4 at the baseline of the f, 274 units above its own.
     let boxes = set(indexed(name("f"), name("a")));
     assert_eq!(place(&boxes, 2).x, 540 - 70 + 4);
+    // A base that reaches 210 below the baseline is met there as well: -30
+    // and 4 are more than the -70 and 18 at the top of the a.
+    let boxes = set(indexed(row(vec![name("y"), name("f")]), name("a")));
+    assert_eq!(place(&boxes, 4).x, 1110 - 70 + 18);
 
     // With both, 190 are asked for between 360 and 497 - 157 = 340.
     let boxes = set(both(name("x"), number("1"), number("2")));
@@ -361,4 +396,24 @@ fn a_node_that_is_not_set_yet_is_drawn_as_its_line_of_text() {
     assert_eq!(glyph_ids(&boxes)[2..], glyph_ids(&line));
     // It has one box, and the nodes below it have none.
     assert_eq!(boxes.text().lines().count(), 2 + 4 + 11);
+}
+
+#[test]
+fn the_text_of_the_boxes_has_every_detail_of_what_is_drawn() {
+    // A glyph of the fallback, one that no font has, and a mark.
+    let bracket = hole(HoleKind::MissingRightBracket);
+    let boxes = set(row(vec![text("é 1?"), bracket]));
+    assert_eq!(
+        boxes.text(),
+        "math-boxes 1
+size 2150 1000 baseline 750
+0 parent - kind Row origin - level 0 display at 0 750 width 2150 ink 750 150
+1 parent 0 kind Text origin - level 0 display at 0 750 width 1810 ink 750 0
+2 parent 0 kind Hole origin - level 0 display at 1810 750 width 340 ink 750 150
+glyph 1:7 size 1000 at 0 750 text
+glyph 0:51 size 1000 at 750 750 text
+glyph 0:0! size 1000 at 1310 750 text
+glyph 0:24 size 1000 at 1810 750 secondary
+"
+    );
 }

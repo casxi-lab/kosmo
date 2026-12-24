@@ -1,5 +1,6 @@
 //! The limits on a tree, and lengths that are cut.
 
+use kosmo_math_model::HoleKind;
 use kosmo_types::{Point, Rect, Size};
 
 use super::*;
@@ -49,13 +50,15 @@ fn nested(levels: usize, inner: Node, wrap: fn(Node) -> Node) -> Node {
 #[test]
 fn a_formula_nests_at_most_64_deep() {
     let one = || number("1");
-    let wraps: [fn(Node) -> Node; 6] = [
+    let wraps: [fn(Node) -> Node; 7] = [
         |node| fraction(node, number("1")),
         |node| fraction(number("1"), node),
         |node| power(number("1"), node),
         |node| indexed(number("1"), node),
         |node| both(number("1"), node, number("1")),
         |node| both(number("1"), number("1"), node),
+        // The nodes of a row are as deep as the row.
+        |node| fraction(row(vec![number("1"), node]), number("1")),
     ];
     assert_eq!(MAX_DEPTH, 64);
     for wrap in wraps {
@@ -111,6 +114,58 @@ fn a_prefix_sign_is_a_level_for_its_operand() {
     assert_eq!(refusal(with(signs(64), next)), None);
     let bracket = || sign(Operator::prefix(Symbol::LeftBracket));
     assert_eq!(refusal(with(vec![bracket(); 65], vec![half()])), None);
+    let open = vec![bracket(), half()];
+    assert_eq!(refusal(with(signs(64), open)), Some(TooLarge::Depth));
+}
+
+#[test]
+fn the_operand_of_a_prefix_sign_ends_where_the_model_ends_it() {
+    let minus = || sign(Operator::prefix(Symbol::Minus));
+    let half = || fraction(number("1"), number("2"));
+    let after = |signs: usize, more: Vec<Node>| {
+        let mut nodes = vec![minus(); signs];
+        nodes.extend(more);
+        refusal(row(nodes))
+    };
+    // A missing operator ends it, like one that is there.
+    let missing = node(NodeKind::Hole(HoleKind::MissingOperator));
+    let factors = vec![number("1"), missing, half()];
+    assert_eq!(after(64, factors), None);
+    // A missing operand is one all the same.
+    let empty = || vec![node(NodeKind::Hole(HoleKind::MissingOperand))];
+    assert_eq!(after(64, empty()), None);
+    assert_eq!(after(65, empty()), Some(TooLarge::Depth));
+    // An exponent that is drawn as it is typed belongs to it.
+    let power = || vec![number("2"), infix(Symbol::Caret), half()];
+    assert_eq!(after(63, power()), None);
+    assert_eq!(after(64, power()), Some(TooLarge::Depth));
+    let tower = |count: usize| {
+        let mut nodes = vec![minus(), number("2")];
+        for _ in 1..count {
+            nodes.extend([infix(Symbol::Caret), minus(), number("2")]);
+        }
+        refusal(row(nodes))
+    };
+    assert_eq!([tower(64), tower(65)], [None, Some(TooLarge::Depth)]);
+    // A pair of brackets with all that is in it is one operand, and a sign
+    // between two operands in it ends none outside.
+    let pair = |nodes: Vec<Node>| {
+        let mut inside = vec![sign(Operator::opening(Symbol::LeftBracket))];
+        inside.extend(nodes);
+        inside.push(sign(Operator::closing(Symbol::RightBracket)));
+        row(inside)
+    };
+    let sum = || pair(vec![number("1"), infix(Symbol::Plus), half()]);
+    assert_eq!(after(63, vec![sum()]), None);
+    assert_eq!(after(64, vec![sum()]), Some(TooLarge::Depth));
+    // The next one ends the operand that the brackets are.
+    let two = vec![sum(), infix(Symbol::Plus), half()];
+    assert_eq!(after(63, two), None);
+    let next = vec![pair(vec![number("1")]), infix(Symbol::Plus), half()];
+    assert_eq!(after(64, next), None);
+    // Without brackets a row in a row changes nothing.
+    let flat = row(vec![number("1"), infix(Symbol::Plus), half()]);
+    assert_eq!(after(64, vec![flat]), None);
 }
 
 #[test]
@@ -174,18 +229,20 @@ impl MathMetrics for Extreme {
 fn every_coordinate_is_cut_to_the_largest() {
     let most = 1 << 24;
     let formula = || {
-        let sum = row(vec![name("a"), infix(Symbol::Plus), text("a b")]);
-        let missing = node(NodeKind::Hole(kosmo_math_model::HoleKind::MissingOperator));
+        let inner = row(vec![name("a"), infix(Symbol::Plus)]);
+        let sum = row(vec![inner, text("a b")]);
+        let missing = node(NodeKind::Hole(HoleKind::MissingOperator));
         let quotient = fraction(sum, fraction(number("12"), missing));
         both(power(quotient, name("ab")), name("a"), name("b"))
     };
-    for length in [i32::MIN, -1, 0, 1, 1 << 20, i32::MAX] {
+    let lengths = [i32::MIN, -1, 0, 1, 1 << 20, i32::MAX];
+    for (length, advance) in lengths
+        .into_iter()
+        .flat_map(|length| [(length, length), (length, 1)])
+    {
         for size in [Fx::MIN, Fx::ZERO, Fx::from_units(1024), Fx::MAX] {
             let sizes = MathSizes::new([size; 3]);
-            let mut font = Extreme {
-                length,
-                advance: length,
-            };
+            let mut font = Extreme { length, advance };
             let boxes = lay_out(formula(), sizes, &mut font).unwrap();
             let text = boxes.text();
             for word in text.split_whitespace() {
@@ -195,17 +252,38 @@ fn every_coordinate_is_cut_to_the_largest() {
                 assert!((-most..=most).contains(&number), "{length} {size:?} {text}");
             }
             // Nothing starts to the left of the formula or ends before it
-            // starts.
+            // starts, and the formula holds the box of every node.
+            let whole = i64::from(boxes.size().width().units());
             for index in 0..formula().count() {
                 let Place { x, width, .. } = place(&boxes, index);
                 assert!(x >= 0 && width >= 0, "{length} {size:?} {text}");
+                let end = i64::from(x + width).min(most);
+                assert!(end <= whole, "{length} {size:?} {text}");
             }
         }
     }
     // The sizes are cut as well.
     let sizes = MathSizes::new([Fx::MIN, Fx::ZERO, Fx::MAX]);
-    let units = [0, 1, 2].map(|level| sizes.at(level).units());
-    assert_eq!(units, [1, 1, 1 << 24]);
+    let units = |sizes: MathSizes| [0, 1, 2].map(|level| sizes.at(level).units());
+    assert_eq!(units(sizes), [1, 1, 1 << 24]);
+    // So are the scripts, 70 and 55 percent of the size after the cut.
+    let sizes = MathSizes::scaled(Fx::MAX, &Font::default());
+    assert_eq!(units(sizes), [1 << 24, 11_744_051, 9_227_469]);
+}
+
+#[test]
+fn the_ink_of_a_script_is_where_the_script_is_drawn() {
+    // The ink of both digits is 2^18 pixels below their baselines, and the
+    // superscript is moved up as far as anything is.
+    let most = 1 << 24;
+    let mut font = Extreme {
+        length: i32::MAX,
+        advance: 1,
+    };
+    let sizes = MathSizes::new([Fx::from_units(1024); 3]);
+    let boxes = lay_out(power(number("1"), number("2")), sizes, &mut font).unwrap();
+    assert_eq!(place(&boxes, 0).ink, [0, most]);
+    assert_eq!(place(&boxes, 2).ink, [-most, most]);
 }
 
 #[test]
@@ -220,6 +298,21 @@ fn a_row_holds_an_item_that_ends_after_the_last_one() {
     let boxes = lay_out(line, sizes, &mut font).unwrap();
     assert_eq!([1, 3].map(|index| place(&boxes, index).x), [0, 0]);
     assert_eq!(place(&boxes, 0).width, 1280);
+    // The formula is no narrower than the row, though its last glyph leans
+    // back.
+    assert_eq!(boxes.size().width(), Fx::from_units(1280));
+
+    // The last one starts before the first one of its own row, which holds
+    // both. A fraction does not lean, and it is as wide as its parts and 8 on
+    // each side.
+    let line = row(vec![text("ab"), infix(Symbol::Application), name("c")]);
+    let half = fraction(number("1"), number("2"));
+    let boxes = lay_out(row(vec![half, line]), sizes, &mut font).unwrap();
+    let across = [1, 4, 5, 7].map(|index| {
+        let Place { x, width, .. } = place(&boxes, index);
+        (x, width)
+    });
+    assert_eq!(across, [(0, 656), (0, 1936), (656, 1280), (0, 640)]);
 }
 
 #[test]

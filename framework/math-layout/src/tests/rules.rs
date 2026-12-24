@@ -1,5 +1,5 @@
 //! The rules of the table in `docs/architecture.md`, each tested by the
-//! function with its name, as `tests/rules.rs` checks.
+//! function with its name, as `tests/golden.rs` checks.
 
 use kosmo_math_model::HoleKind;
 use kosmo_types::Rect;
@@ -117,6 +117,25 @@ fn row_edge_spacing() {
     let minus = sign(Operator::prefix(Symbol::Minus));
     let boxes = set(row(vec![minus, infix(Symbol::Plus)]));
     assert_eq!(lefts(&boxes), [0, 600 + 222]);
+    // Bars are brackets, and a brace is a left one: `|= x =|` and `{=`.
+    let boxes = set(row(vec![
+        sign(Operator::prefix(Symbol::Bar)),
+        infix(Symbol::Equal),
+        name("x"),
+        infix(Symbol::Equal),
+        sign(Operator::postfix(Symbol::Bar)),
+    ]));
+    assert_eq!(lefts(&boxes), [0, 200, 1078, 1926, 2526]);
+    let brace = sign(Operator::prefix(Symbol::LeftBrace));
+    let boxes = set(row(vec![brace, infix(Symbol::Equal)]));
+    assert_eq!(lefts(&boxes), [0, 340]);
+    // A right bracket opens nothing, and a left one closes nothing.
+    let right = sign(Operator::prefix(Symbol::RightBracket));
+    let boxes = set(row(vec![right, infix(Symbol::Equal)]));
+    assert_eq!(lefts(&boxes), [0, 340 + 278]);
+    let left = sign(Operator::postfix(Symbol::LeftBracket));
+    let boxes = set(row(vec![infix(Symbol::Equal), left]));
+    assert_eq!(lefts(&boxes), [0, 600 + 278]);
     // A right bracket that is missing counts as one.
     let missing = node(NodeKind::Hole(HoleKind::MissingRightBracket));
     let boxes = set(row(vec![name("x"), infix(Symbol::Equal), missing]));
@@ -220,6 +239,14 @@ fn superscript_shift() {
     let raised = power(power(name("x"), number("2")), number("3"));
     assert_eq!(rise(raised, 4), 704);
     assert_eq!(rise(power(name("b"), number("2")), 2), 384);
+    // So is something with a subscript alone, for either script: 720 - 230 =
+    // 490 is above 384 here,
+    let below = |base| indexed(base, number("1"));
+    assert_eq!(rise(power(below(name("b")), number("2")), 4), 512);
+    // the top of the fraction counts again,
+    assert_eq!(rise(power(below(half()), number("2")), 6), 1216);
+    // and the first subscript is 192 below the baseline: 192 + 160 = 352.
+    assert_eq!(rise(indexed(below(name("x")), number("2")), 4), -384);
 }
 
 #[test]
@@ -259,6 +286,22 @@ fn script_horizontal_fit() {
     assert_eq!(left(power(half(), name("a")), 4), 800 + 7);
     // nor one as the exponent, whose bottom is 448 - 320 = 128 high.
     assert_eq!(left(power(name("f"), half()), 2), 570 - 80);
+    // Something with a script has none on its right side.
+    let raised = power(name("f"), number("2"));
+    assert_eq!(left(power(raised, name("a")), 4), 1041 + 7);
+    // The heights are measured after the shift is rounded to a whole pixel:
+    // the bottom of the slash is 384 - 70 = 314 high and not 290.
+    let slash = power(name("f"), infix(Symbol::Slash));
+    assert_eq!(left(slash, 2), 570 + 20);
+    // A height becomes the nearest whole design unit. The 2 is 320 above the
+    // baseline: 299.6 units at the size 1068, and 299.3 at 1069.
+    let left_at = |size: i32| {
+        let mut font = Font::default();
+        let sizes = MathSizes::scaled(Fx::from_units(size), &font);
+        let root = fraction(number("1"), power(name("f"), number("2")));
+        place(&lay_out(root, sizes, &mut font).unwrap(), 4).x
+    };
+    assert_eq!([1068, 1069].map(left_at), [758, 651]);
 }
 
 #[test]
