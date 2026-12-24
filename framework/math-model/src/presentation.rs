@@ -14,7 +14,9 @@
 //!
 //! The origins of one tree are about one source: an editing structure, or
 //! the display text of one result. A block identity says nothing across two
-//! sources, so the value of a result and its condition are two trees.
+//! sources, so the value of a result and its condition are two trees, each
+//! with the [`DisplayBlock`] that it is about: see
+//! [`DisplayItem::parts`](crate::display::DisplayItem::parts).
 //!
 //! # Rows and the places in a block
 //!
@@ -37,15 +39,18 @@
 //!   drawn and take no width, and the spacing goes by what stands before and
 //!   after them.
 //!
-//! A tree made from a line of text shows less than the line has. These need no
-//! node: spaces, the `/` of a fraction, the brackets that a fraction or a
-//! superscript makes needless, the name, the brackets and the commas of a call
-//! that is drawn as a shape, the name and the brackets of `and` and `or`, and
-//! the brackets of `not`. Such a character belongs to the innermost node whose
-//! origin holds it. Needless brackets leave the row that they were around, also
-//! when it holds a single node: the numerator of `(x)/2` is a row of the items
-//! 0 to 3 with the name `x`, the item 1, in it.
-//! [`PresentationTree::of_line`] makes these trees.
+//! A tree made from a line of text or from the text of a result shows less than
+//! the text has. These need no node: spaces, the `/` of a fraction, the
+//! brackets that a fraction or a superscript makes needless, the name, the
+//! brackets and the commas of a call that is drawn as a shape, the name and the
+//! brackets of `and` and `or`, the brackets of `not`, and what stands between
+//! two conditions or assumptions of a [`NodeKind::ConditionList`]. Such a
+//! character belongs to the innermost node whose origin holds it. Needless
+//! brackets leave the row that they were around, also when it holds a single
+//! node: the numerator of `(x)/2` is a row of the items 0 to 3 with the name
+//! `x`, the item 1, in it.
+//! [`PresentationTree::of_line`] makes these trees, and
+//! [`DisplayItem::parts`](crate::display::DisplayItem::parts) those of results.
 //!
 //! # One node for each origin
 //!
@@ -101,12 +106,16 @@ use core::{fmt, mem};
 use crate::display::MAX_DISPLAY_BYTES;
 use crate::{HoleKind, Origin};
 
+mod block;
 mod from_tree;
 mod invisible;
 mod linear;
+mod result;
 mod symbol;
 
+pub use block::{DisplayBlock, DisplayBlockError};
 pub use invisible::{is_invisible, visible_form};
+pub use result::{ResultPart, ResultRole};
 pub use symbol::{Form, Identifier, Notation, Operator, Symbol};
 
 /// The most levels of nodes that a tree has, its leaves included.
@@ -232,6 +241,17 @@ impl Node {
             count,
             levels: levels + 1,
         })))
+    }
+
+    /// The [`NodeKind::Text`] of `text`, which has no children and so is never
+    /// too deep.
+    fn text(text: String, origin: Origin) -> Node {
+        Node(Arc::new(Parts {
+            kind: NodeKind::Text(text),
+            origin,
+            count: 1,
+            levels: 1,
+        }))
     }
 
     /// What the node is, with its children.
