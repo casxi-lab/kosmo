@@ -4,14 +4,21 @@
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
-use kosmo_render::{FontId, GlyphId};
+use kosmo_render::{FontId, GlyphId, Path};
+use kosmo_types::{Fx, Point, Rect};
+use parley::fontique::Blob;
+use skrifa::instance::{LocationRef, Size};
+use skrifa::outline::{DrawSettings, OutlineGlyphCollection};
 use skrifa::raw::tables::cmap::Cmap;
-use skrifa::raw::{FontRead, TableProvider};
+use skrifa::raw::{FontRead, Offset, TableProvider};
 use skrifa::{FontRef, MetadataProvider, Tag};
 
 use crate::fonts::{FontSet, MATH, SANS};
+use crate::layout::{MAX_SIZE, MIN_SIZE};
+use outline::{Outline, Side};
 use table::{Construction, MathTable};
 
+mod outline;
 mod scripts;
 mod table;
 #[cfg(test)]
@@ -83,6 +90,20 @@ pub struct GlyphPart {
     pub extender: bool,
 }
 
+/// A part of a stretched character in its place, cut at two heights. Its
+/// coordinates are those of the drawing, in which `y` grows down.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct GlyphPiece {
+    /// The glyph.
+    pub glyph: FontGlyph,
+    /// The origin of the glyph, on its baseline.
+    pub origin: Point,
+    /// The height above which nothing of the glyph is kept.
+    pub top: Fx,
+    /// The height below which nothing of it is kept.
+    pub bottom: Fx,
+}
+
 /// What the font set reads of the math font and of the font of its fallback
 /// when it is built.
 pub(crate) struct MathData {
@@ -126,10 +147,10 @@ pub(crate) struct Face {
 
 impl Face {
     /// The glyphs of `font`, or `None` when it has a glyph without an advance
-    /// width, a character map that is cut or no glyph for any character. A
-    /// character that it maps to its glyph 0, or to a glyph that it does not
-    /// have, is not among them. The library that reads the widths finds none
-    /// in a table that ends before their count.
+    /// width, a character map that the file does not hold whole or no glyph
+    /// for any character. A character that it maps to its glyph 0, or to a
+    /// glyph that it does not have, is not among them. The library that reads
+    /// the widths finds none in a table that ends before their count.
     pub(crate) fn read(font: &FontRef<'_>) -> Option<Face> {
         whole_maps(font)?;
         let count = font.maxp().ok()?.num_glyphs();
@@ -151,23 +172,25 @@ impl Face {
     }
 }
 
-/// `None` when a character map of `font` is longer, by the length that it
-/// states, than what its table has of it. The maps are in the `cmap` table
-/// and in the `DMAP` table, which few fonts have and which comes first. The
-/// library that reads them leaves out the characters of the part that is cut,
-/// or takes another map, without an error.
+/// `None` when a character map of `font` is not whole: when it is longer, by
+/// the length that it states, than what its table has of it, when its offset
+/// is 0 or leads out of the table, or when the table reaches out of the file.
+/// The maps are in the `cmap` table and in the `DMAP` table, which few fonts
+/// have and which comes first. The library that reads them leaves out the
+/// characters of the part that is cut, or takes another map, without an error.
 fn whole_maps(font: &FontRef<'_>) -> Option<()> {
-    for tag in [b"cmap", b"DMAP"] {
-        let Some(data) = font.table_data(Tag::new(tag)) else {
+    let tables = font.table_directory().table_records();
+    for tag in [b"cmap", b"DMAP"].map(Tag::new) {
+        if !tables.iter().any(|table| table.tag() == tag) {
             continue;
-        };
+        }
+        let data = font.table_data(tag)?;
         let maps = Cmap::read(data).ok()?;
         if maps.encoding_records().len() != usize::from(maps.num_tables()) {
             return None;
         }
         for record in maps.encoding_records() {
-            let offset = usize::try_from(record.subtable_offset().to_u32()).ok()?;
-            let map = data.split_off(offset)?;
+            let map = data.split_off(record.subtable_offset().non_null()?)?;
             // The length has 16 bits up to format 7, and 32 bits after a word
             // that is reserved or, from format 14, without one.
             let length = match map.read_at::<u16>(0).ok()? {
@@ -186,9 +209,11 @@ fn whole_maps(font: &FontRef<'_>) -> Option<()> {
 /// `MATH` table by which they are placed and stretched.
 ///
 /// Every value is in design units, of which [`MathFont::units_per_em`] make
-/// the size of the font, except the three constants that are percentages.
-/// The font set reads all of them once when it is built, so nothing here
-/// fails and nothing depends on what was asked before. Constants, italic
+/// the size of the font, except the three constants that are percentages and
+/// where it is an [`Fx`]. The font set reads the values once when it is
+/// built, and the outlines when they are asked for; a glyph whose outline
+/// cannot be read counts as one that draws nothing. So nothing here fails,
+/// and nothing depends on what was asked before. Constants, italic
 /// corrections, kerns, variants and parts come from the math font alone: a
 /// glyph of the fallback has none.
 ///
@@ -208,6 +233,10 @@ fn whole_maps(font: &FontRef<'_>) -> Option<()> {
 /// ```
 pub struct MathFont<'a> {
     data: &'a MathData,
+    /// The bytes of the fonts of the set, by their [`FontId`].
+    fonts: &'a [Blob<u8>; 3],
+    /// The outlines of each of them, read when a glyph first needs them.
+    outlines: [Option<OutlineGlyphCollection<'a>>; 3],
 }
 
 impl FontSet {
@@ -215,6 +244,8 @@ impl FontSet {
     pub fn math(&mut self) -> MathFont<'_> {
         MathFont {
             data: &self.math_data,
+            fonts: self.glyphs.fonts(),
+            outlines: [const { None }; 3],
         }
     }
 }
@@ -318,6 +349,72 @@ impl MathFont<'_> {
     /// The least length by which two parts of an assembly overlap.
     pub fn min_connector_overlap(&self) -> i32 {
         self.data.table.min_connector_overlap
+    }
+
+    /// The smallest rectangle around all control points of the outline of
+    /// `glyph` at the size `size`, unhinted, with the origin of the glyph at
+    /// (0, 0) and `y` growing down.
+    ///
+    /// The points are multiples of 1/64 pixel, so the rectangle is exact. It
+    /// is empty at the origin for a glyph that draws nothing, such as a space
+    /// or one whose outline cannot be read, and for a size that the font set
+    /// does not draw, one outside [`MIN_SIZE`](crate::MIN_SIZE) to
+    /// [`MAX_SIZE`](crate::MAX_SIZE).
+    pub fn ink(&mut self, glyph: FontGlyph, size: Fx) -> Rect {
+        self.outline(glyph, size).bounds()
+    }
+
+    /// The pieces of a stretched character at the size `size` as one path,
+    /// to be filled once.
+    ///
+    /// Each piece is the part of the unhinted outline of its glyph between
+    /// its two heights, where straight edges close it. Two pieces that share
+    /// a height within their overlap meet there without a seam, and nothing
+    /// is covered twice. A glyph without an outline at this size, as for
+    /// [`MathFont::ink`], adds nothing, and a path without a piece is empty
+    /// at (0, 0). A coordinate beyond the range of [`Fx`] becomes the nearest
+    /// end of that range.
+    pub fn assembly_path(&mut self, pieces: &[GlyphPiece], size: Fx) -> Path {
+        let mut path = None;
+        for piece in pieces {
+            let mut outline = self.outline(piece.glyph, size);
+            outline.translate(piece.origin);
+            outline.keep(Side::Below, piece.top);
+            outline.keep(Side::Above, piece.bottom);
+            outline.add_to(&mut path);
+        }
+        path.unwrap_or_else(|| Path::new(Point::default()))
+    }
+
+    /// The outline of `glyph` at the size `size`, without a contour when it
+    /// has none.
+    fn outline(&mut self, glyph: FontGlyph, size: Fx) -> Outline {
+        self.drawn(glyph, size).unwrap_or_default()
+    }
+
+    fn drawn(&mut self, glyph: FontGlyph, size: Fx) -> Option<Outline> {
+        if size < MIN_SIZE || size > MAX_SIZE {
+            return None;
+        }
+        let font = if glyph.font == SANS { SANS } else { MATH };
+        let index = font.get() as usize;
+        let glyphs = match &mut self.outlines[index] {
+            Some(glyphs) => glyphs,
+            slot => slot.insert(
+                FontRef::new(self.fonts[index].data())
+                    .ok()?
+                    .outline_glyphs(),
+            ),
+        };
+        // The size is within 2^14 units, so it converts exactly.
+        let ppem = Size::new(size.units() as f32 / 64.0);
+        let settings = DrawSettings::unhinted(ppem, LocationRef::default());
+        let mut outline = Outline::default();
+        glyphs
+            .get(glyph.id.get().into())?
+            .draw(settings, &mut outline)
+            .ok()?;
+        Some(outline)
     }
 
     fn construction(&self, glyph: FontGlyph) -> Option<&Construction> {

@@ -339,11 +339,12 @@ fn a_list_that_glyphs_share_counts_for_each_of_them() {
         variants.extend([2, 1, 0, glyphs - 1, 0]);
         variants.extend([0, count]);
         variants.extend(core::iter::repeat_n([7, 900], count).flatten());
-        let variants: Vec<i32> = variants.into_iter().map(|word| word as i32).collect();
-        read_variants(&variants)
+        let variants = variants.into_iter().map(|word| word as i32);
+        variants.collect::<Vec<i32>>()
     };
     assert_eq!(1387 + 1 + 1387 + 1387 * 187, MAX_ENTRIES);
-    let table = constructions(1387, 187).unwrap();
+    let most = constructions(1387, 187);
+    let table = read_variants(&most).unwrap();
     assert_eq!(table.constructions.len(), 1387);
     assert!(
         table
@@ -351,7 +352,16 @@ fn a_list_that_glyphs_share_counts_for_each_of_them() {
             .values()
             .all(|c| c.variants.len() == 187)
     );
-    assert_eq!(constructions(1387, 188).err(), Some(ENTRIES));
+    let more = constructions(1387, 188);
+    assert_eq!(read_variants(&more).err(), Some(ENTRIES));
+    // The lists of a table count together: here an italic correction or the
+    // kerns of two glyphs more.
+    let italics = words(&[8, 0, 0, 0, 8, 1, 10, 0, 1, 1, 5]);
+    let kerns = [words(&[0, 0, 0, 8]), kerns(5)].concat();
+    for info in [italics, kerns] {
+        assert!(read(&math(&info, &words(&NO_VARIANTS))).is_ok());
+        assert_eq!(read(&math(&info, &words(&most))).err(), Some(ENTRIES));
+    }
 
     // A kern with 100 heights, which the four corners of 1,000 glyphs share.
     let (coverage, shared) = (4 + 8 * 1000, 14 + 8 * 1000);
@@ -701,14 +711,16 @@ fn a_list_of_the_feature_with_fewer_entries_than_its_count_is_an_error() {
         more[at..at + 2].fill(0xff);
         assert_eq!(scripts_of(&more), Err(LIST), "{at}");
     }
-    // The offset of the feature, after its tag, and the version 2.0.
+    // The offset of the feature, after its tag, and the versions 0.0 and 2.0.
     assert_eq!(table[14..18], *b"ssty");
     let mut other = table.clone();
     other[18..20].fill(0xff);
     assert_eq!(scripts_of(&other), out);
-    let mut other = table;
-    other[1] = 2;
-    assert!(scripts_of(&other).is_err());
+    for major in [0, 2] {
+        let mut other = table.clone();
+        other[1] = major;
+        assert!(scripts_of(&other).is_err(), "{major}");
+    }
 }
 
 #[test]
@@ -856,11 +868,14 @@ fn a_character_map_that_is_cut_is_refused() {
             }
         }
 
-        // The offset of the last map, which the records of a table name.
-        let mut table = cmap.to_vec();
+        // The offset of the last map, which the records of a table name, out
+        // of the table and 0, which is none.
         let record = 4 + 8 * (word(cmap, 2) - 1);
-        table[record + 6..record + 8].fill(0xff);
-        assert_eq!(characters(&table), None);
+        for byte in [0xff, 0] {
+            let mut table = cmap.to_vec();
+            table[record + 6..record + 8].fill(byte);
+            assert_eq!(characters(&table), None);
+        }
     }
 
     // A `DMAP` table of format 12 with one character.
@@ -875,6 +890,13 @@ fn a_character_map_that_is_cut_is_refused() {
     for length in 0..map.len() {
         assert_eq!(set(&map[..length]).err(), refused, "{length} bytes");
     }
+    // The whole table in a file that ends one byte before its end.
+    let mut font = with_table(MATH_BYTES, b"DMAP", Some(&map));
+    let start = (font.len() - map.len() + 1) as u32;
+    let mut records = font[12..].chunks_mut(16);
+    let record = records.find(|record| record[..4] == *b"DMAP").unwrap();
+    record[8..12].copy_from_slice(&start.to_be_bytes());
+    assert_eq!(set_of(&font).err(), refused);
 }
 
 #[test]
@@ -938,6 +960,35 @@ fn the_values_of_a_glyph_are_those_of_its_font() {
         ..x
     };
     assert_eq!(values(beyond), (0, 0));
+}
+
+#[test]
+fn a_glyph_whose_outline_breaks_off_draws_nothing() {
+    // The outline of the left parenthesis ends with the operators of a curve
+    // and of the end. In place of the curve, a call of a subroutine that the
+    // font does not have breaks it off after a curve and a line.
+    let mut cff = table_of_the_font(b"CFF ");
+    let end = 32_910 + 51;
+    assert_eq!(cff[end - 2..end], [8, 14]);
+    cff[end - 2] = 29;
+    let mut whole = set_of(MATH_BYTES).unwrap();
+    let mut broken = set_of(&with_table(MATH_BYTES, b"CFF ", Some(&cff))).unwrap();
+    let size = Fx::from_units(1024);
+    let drawn = |set: &mut FontSet, c| {
+        let mut math = set.math();
+        let glyph = math.glyph(c, 0);
+        let piece = GlyphPiece {
+            glyph,
+            origin: Point::default(),
+            bottom: Fx::from_units(i32::MAX),
+            top: Fx::from_units(i32::MIN),
+        };
+        (math.ink(glyph, size), math.assembly_path(&[piece], size))
+    };
+    assert_eq!(drawn(&mut whole, ')'), drawn(&mut broken, ')'));
+    let nothing = (Rect::default(), Path::new(Point::default()));
+    assert_ne!(drawn(&mut whole, '('), nothing);
+    assert_eq!(drawn(&mut broken, '('), nothing);
 }
 
 #[test]
