@@ -4,7 +4,7 @@ use kosmo_math_model::HoleKind;
 
 use crate::metrics::MathConstant;
 use crate::sizes::fx;
-use crate::tree::{Area, Engine, Part, Reach, Shape, TooLarge};
+use crate::tree::{Area, Drawn, Engine, Reach, Shape, TooLarge};
 
 impl Engine<'_> {
     /// A hole of the kind `kind`: a frame for an operand and whatever else
@@ -24,7 +24,7 @@ impl Engine<'_> {
                 let units = self.units(0);
                 let thickness = self.metrics.constant(MathConstant::FractionRuleThickness);
                 let thickness = i64::from(thickness.max(0));
-                self.draw(Part::Rule(Area {
+                self.draw(Drawn::Rule(Area {
                     left: fx(2, size, 18),
                     top: height,
                     width: fx(thickness, size, units),
@@ -40,7 +40,7 @@ impl Engine<'_> {
             _ => {
                 // Half an em and 1/18 em on each side, converted together.
                 let (width, side) = (fx(11, size, 18), fx(1, size, 18));
-                self.draw(Part::Hole(Area {
+                self.draw(Drawn::Hole(Area {
                     left: side,
                     top: height,
                     width: width - 2 * side,

@@ -2,7 +2,7 @@
 
 use crate::metrics::MathConstant;
 use crate::sizes::{bound, fx, pixels_up};
-use crate::tree::{Area, Engine, Part, Reach, Shape, TooLarge};
+use crate::tree::{Area, Drawn, Engine, Reach, Shape, TooLarge};
 
 impl Engine<'_> {
     /// The fraction `index`: the numerator above the line and the
@@ -49,7 +49,7 @@ impl Engine<'_> {
         let width = over_width.max(under_width);
         self.place(numerator, bound(side + (width - over_width) / 2), up);
         self.place(denominator, bound(side + (width - under_width) / 2), -down);
-        self.draw(Part::Rule(Area {
+        self.draw(Drawn::Rule(Area {
             left: side,
             top,
             width,

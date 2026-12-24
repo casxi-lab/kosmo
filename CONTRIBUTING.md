@@ -795,7 +795,7 @@ the line `math-boxes 1`, the format and its version, the size and the baseline
 of the formula, one line for each node in reading order, with its index, its
 parent's index, its kind, its origin, its script level and style, its position,
 its width and the reach of its ink, and then one line for each thing that is
-drawn, every length in 1/64 pixel.
+drawn and for each part of an assembled sign, every length in 1/64 pixel.
 Names are lowercase letters, digits and `-`, and one name has one file. A
 test refers to a golden by calling `matches_golden` with the name as a
 string literal; the call draws the golden's scene and encodes it in
