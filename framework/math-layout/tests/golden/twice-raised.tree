@@ -1,0 +1,10 @@
+math-boxes 1
+size 1416 1382 baseline 1126
+0 parent - kind Superscript origin items 0 0 7 level 0 display at 0 1126 width 1416 ink 1109 0
+1 parent 0 kind Identifier origin items 0 0 1 level 0 display at 0 1126 width 553 ink 512 0
+2 parent 0 kind Superscript origin items 0 2 7 level 1 compact at 584 742 width 786 ink 725 0
+3 parent 2 kind Number origin items 0 3 4 level 1 compact at 584 742 width 416 ink 509 0
+4 parent 2 kind Number origin items 0 5 6 level 2 compact at 1000 422 width 338 ink 405 0
+glyph 0:223 size 1024 at 0 1126 text
+glyph 0:1052 size 717 at 584 742 text
+glyph 0:2052 size 563 at 1000 422 text

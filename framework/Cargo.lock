@@ -457,6 +457,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "kosmo-math-layout"
+version = "0.3.0-dev.1"
+dependencies = [
+ "kosmo-math-model",
+ "kosmo-types",
+]
+
+[[package]]
 name = "kosmo-math-model"
 version = "0.3.0-dev.1"
 dependencies = [
