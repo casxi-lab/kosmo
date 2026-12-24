@@ -485,6 +485,7 @@ not pass through an editing buffer and cannot be edited.
 // kosmo-math-model
 impl DisplayBlock {
     pub fn new(text: &str) -> Result<DisplayBlock, DisplayBlockError>;
+    pub fn text(&self) -> &str;
     pub fn items(&self) -> Items<'_>;                                // read by the same parser
     pub fn text_of(&self, fragment: Fragment) -> Option<&str>;
 }
@@ -505,7 +506,7 @@ pub const MAX_DISPLAY_BYTES: usize = 65_536;
 - A text of 65,536 bytes is accepted and one of 65,537 is refused; the caller
   cuts it first and states its length, as before.
 - The seven kinds of value that [the parser](#one-parser) reads are parsed from
-  this block and drawn in two dimensions; every other result is one text node.
+  this block and drawn in two dimensions; every other value is one text node.
 
 | Input | Expected |
 | --- | --- |
@@ -1032,6 +1033,10 @@ written, so that what the screen shows can be typed.
   comparison, an `and` or an `or`: `and(or(a == 0, b == 0), c == 0)` is drawn
   as $(a = 0 \lor b = 0) \land c = 0$. The row has the call as its origin, each
   ∧ and ∨ the comma in its place, and ¬ the name `not`.
+- The conditions that the outermost `and` of a result's condition joins stand
+  one below the other instead, without ∧, as [display block of a
+  result](#display-block-of-a-result) says. The commas between them have no
+  node.
 - Which functions exist comes from the function catalog that kosmo keeps for
   the locked kalyx version; a function without a row above is drawn by its
   name.

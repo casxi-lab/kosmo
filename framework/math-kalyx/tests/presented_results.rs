@@ -1,8 +1,8 @@
 //! Results in two dimensions: the value that kalyx 0.2.0 computes for a
 //! request, with its condition and its assumptions, becomes blocks of
 //! characters and trees. Values of every kind are computed: seven kinds have a
-//! structure, and the other 16 are one text. Every node says which characters
-//! of the output line it shows.
+//! structure, and the other 16 are one text. Every number, name and text that
+//! is taken from the output line says where it stands there.
 
 mod support;
 

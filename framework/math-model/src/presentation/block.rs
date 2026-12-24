@@ -6,13 +6,14 @@ use crate::display::MAX_DISPLAY_BYTES;
 use crate::{Fragment, Item, Items, NodeId};
 
 /// The display text of a result as a block of characters that cannot be
-/// edited. The same [`parse`](crate::parse) reads it as reads a line of
-/// input, and the same origins name its parts: the block, whose identity is 0
-/// in every result, and a range of items.
+/// edited. It is read by the same [`parse`](crate::parse) as a line of input.
+/// An origin in it is the block, whose identity is 0 in every result, and a
+/// range of items.
 ///
-/// Each character is one item. A block takes every character but the control
-/// characters, those of the category `Cc`, also one that no line of input can
-/// hold and one that [cannot be seen](super::is_invisible).
+/// Each character is one item. A block holds any character except the control
+/// characters, those of the category `Cc`. That includes characters that no
+/// line of input can hold and characters that [cannot be
+/// seen](super::is_invisible).
 ///
 /// ```
 /// use kosmo_math_model::presentation::{DisplayBlock, NodeKind, PresentationTree};

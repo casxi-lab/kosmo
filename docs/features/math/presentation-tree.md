@@ -36,7 +36,8 @@ assumptions.
 - A value, its condition and its assumptions have at most 65,536 bytes
   together, as in the [lines of a
   result](formula-conversion.md#what-a-result-shows). What is cut is one text.
-- Trees are not made from templates, since the editing structure has none yet.
+- Trees are not made from [templates](two-dimensional-editing.md) yet. A line
+  that has some is one text, with U+FFFD for each of them.
 - No program draws these trees yet.
 
 ## Requirements
@@ -54,8 +55,8 @@ with kalyx 0.2.0.
    `the_deepest_formula_of_an_editing_structure_is_a_tree`,
    `the_deepest_tree_needs_little_stack`.
 2. The same line gives the same tree. The origins of the nodes lie inside that
-   of the node around them, one after the other, and no two nodes have the
-   same. The root shows the whole line, and every character belongs to a node.
+   of the node around them and do not overlap, and no two nodes have the same.
+   The root shows the whole line, and every character belongs to a node.
    Tests: `tests/presentation_tree.rs`:
    `every_formula_of_three_levels_is_written_back_from_its_origins`,
    `calls_and_conditions_are_written_back_from_their_origins`;
@@ -68,15 +69,18 @@ with kalyx 0.2.0.
    `a_root_with_a_degree_is_drawn_for_rootn_only`,
    `bars_are_drawn_for_abs_only`, `a_table_is_drawn_for_piecewise_only`.
 4. A tree changes signs, drops brackets and adds brackets only where the table
-   of rewritings says so. Tests in `from_tree::tests`:
+   of rewritings says so. The list of conditions of a result (10) is the only
+   other change. Tests in `from_tree::tests`:
    `signs_and_constants_change_their_characters_and_nothing_else`,
    `a_fraction_and_a_superscript_drop_one_pair_of_brackets`,
    `a_piecewise_base_gets_brackets_that_have_its_origin`,
    `connectives_stand_between_their_operands`,
    `the_terms_of_a_sum_and_the_factors_of_a_product_stand_in_one_row`.
-5. A line that is not complete from its start symbol, and one whose tree would
-   be too large or too deep, is one text of all its characters. Tests in
-   `from_tree::tests`: `a_line_that_is_not_complete_is_one_text`,
+5. A line that is not complete from its start symbol, one that has a template,
+   and one whose tree would be too large or too deep are one text each, of all
+   characters of the line. Tests in `from_tree::tests`:
+   `a_line_that_is_not_complete_is_one_text`,
+   `a_line_with_a_template_is_one_text`,
    `every_start_symbol_has_its_formulas`,
    `a_tree_has_at_most_as_many_nodes_as_a_display_text_has_bytes`,
    `a_formula_nests_as_deep_as_a_tree_may`.
@@ -102,7 +106,8 @@ with kalyx 0.2.0.
    `a_control_character_in_any_part_is_an_error`.
 9. A value of one of the seven kinds that are read back has a structure, and a
    value of the other 16 kinds is one text. Every number, name and text of a
-   tree is what the block has at its origin. Tests:
+   tree is what the block has at its origin, but for the word `otherwise` of a
+   piecewise value, which is not in the block. Tests:
    `tests/presented_results.rs`:
    `seven_kinds_have_a_structure_and_the_other_sixteen_are_a_text`,
    `a_value_is_drawn_as_it_is_written`, `a_set_is_read_as_a_set`,
