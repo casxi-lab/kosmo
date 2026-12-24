@@ -1,16 +1,63 @@
 //! The operation tree of a formula: which operation works on which operands,
 //! and which items each of them covers.
 
-use crate::structure::{Fragment, Item, NodeId, Position, TemplateKind};
+use crate::structure::{Content, Fragment, Item, NodeId, Position};
+use crate::template::TemplateKind;
 use crate::{Completeness, Hole, HoleKind, Invalid, InvalidKind};
 
-/// The items of one block, as [`parse`](crate::parse) reads them. A snapshot
-/// gives those of its line with
-/// [`Snapshot::content`](crate::Snapshot::content).
+/// The items of one block with the slots of the templates in them, as
+/// [`parse`](crate::parse) reads them. A snapshot gives those of its line
+/// with [`Snapshot::content`](crate::Snapshot::content).
 #[derive(Clone, Copy, Debug)]
 pub struct Items<'a> {
-    pub(crate) block: NodeId,
-    pub(crate) items: &'a [Item],
+    block: NodeId,
+    items: &'a [Item],
+    /// The formula that holds the slots; none when the items are characters.
+    content: Option<&'a Content>,
+}
+
+impl<'a> Items<'a> {
+    /// Items of `block` that hold no template.
+    pub(crate) const fn of_characters(block: NodeId, items: &'a [Item]) -> Items<'a> {
+        Items {
+            block,
+            items,
+            content: None,
+        }
+    }
+
+    /// Items of `block`, whose templates have their slots in `content`.
+    pub(crate) const fn of(content: &'a Content, block: NodeId, items: &'a [Item]) -> Items<'a> {
+        Items {
+            block,
+            items,
+            content: Some(content),
+        }
+    }
+
+    /// The block.
+    pub const fn block(&self) -> NodeId {
+        self.block
+    }
+
+    /// The items themselves.
+    pub const fn items(&self) -> &'a [Item] {
+        self.items
+    }
+
+    /// The items of each slot of `template`, in the order of the arguments;
+    /// none when the formula does not have the template.
+    pub fn slots(&self, template: NodeId) -> impl Iterator<Item = Items<'a>> + use<'a> {
+        let content = self.content;
+        let slots = content.map_or(&[][..], |content| content.slots(template));
+        slots.iter().map(move |&block| Items {
+            block,
+            items: content
+                .and_then(|content| content.block(block))
+                .unwrap_or_default(),
+            content,
+        })
+    }
 }
 
 /// The start symbol: what a block is read as. The same line can be complete
@@ -38,7 +85,7 @@ pub enum Start {
 /// A node of an operation tree. It belongs to the tree that gave it: another
 /// tree answers for it with what it says about a missing operand, or about a
 /// node of its own.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct OpId(usize);
 
 /// What a node of an operation tree is.
@@ -63,7 +110,9 @@ pub enum OpKind {
     Binding,
     /// A pair of brackets and what they hold.
     Group,
-    /// A two-dimensional template, with a child for each slot.
+    /// A two-dimensional template. Its children are what its slots hold, in
+    /// the order of the arguments; the base of a superscript, which is no
+    /// slot, comes before them.
     Template(TemplateKind),
     /// Something that the line misses: an operand when it has no child, and
     /// what stands between its two children when it has two.
@@ -129,8 +178,12 @@ pub struct Brackets {
 /// What a new node is made of.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Parts<'a> {
-    /// The characters of its name and the index of the first.
+    /// The characters of its name or number and the index of the first.
     pub(crate) name: Option<(&'a [char], usize)>,
+    /// The template that it is.
+    pub(crate) template: Option<NodeId>,
+    /// Whether it is a template with which a condition starts.
+    pub(crate) starts_condition: bool,
     pub(crate) sign: Option<Fragment>,
     pub(crate) brackets: Option<Brackets>,
     pub(crate) commas: &'a [Fragment],
@@ -141,7 +194,12 @@ pub(crate) struct Parts<'a> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Node {
     kind: OpKind,
-    origin: Fragment,
+    /// The items that it covers in its block.
+    range: Fragment,
+    template: Option<NodeId>,
+    starts_condition: bool,
+    /// The characters of a name, also that of a call or a binding, or of a
+    /// number.
     name: Option<(usize, usize)>,
     children: (usize, usize),
     commas: (usize, usize),
@@ -149,13 +207,33 @@ struct Node {
     brackets: Option<Brackets>,
 }
 
-/// The operation tree of one block, from [`parse`](crate::parse).
+/// What the parser found in one block, with the templates in it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Reading {
+    pub(crate) root: OpId,
+    unread: Vec<OpId>,
+    holes: Vec<Hole>,
+    /// The invalid part that comes first, with the index of its item, or of
+    /// the template that it is in, in the block.
+    invalid: Option<(usize, Invalid)>,
+    /// The deepest nesting of brackets, unary minus signs and slots.
+    depth: usize,
+    /// Whether a comparison, an equals sign or a comma stands outside the
+    /// brackets of the block.
+    beyond_a_value: bool,
+}
+
+/// The operation tree of one block with the templates in it, from
+/// [`parse`](crate::parse).
 ///
 /// Every line has a tree, an unfinished or a wrong one too. The range of a
 /// node runs from the first of its parts to the last, which are its name,
 /// sign, brackets, commas and children; the children are in the order of the
 /// arguments, and their ranges neither overlap nor leave that of their
-/// parent. A missing operand covers no item and stands at its hole, and a
+/// parent. A template is one item of its block, and what its slots hold has
+/// ranges in the blocks of the slots; the range of a superscript starts with
+/// that of its base. A missing operand covers no item and stands at its hole,
+/// at the end of the block when the block is an empty slot, and a
 /// bracket that is not closed ends with the last part inside it. A run of
 /// digits and points that forms no number is an [`OpKind::Invalid`] leaf in
 /// the place of the operand. Any other character that cannot be read is an
@@ -167,23 +245,19 @@ struct Node {
 /// can be as deep as the line is long, so a walk over it must not recurse.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OperationTree {
+    /// The block that is being read, and in the end the outermost one.
     block: NodeId,
-    root: OpId,
+    /// What is found in that block.
+    reading: Reading,
     nodes: Vec<Node>,
     links: Vec<OpId>,
     commas: Vec<Fragment>,
+    /// The characters of the names and the numbers.
     names: String,
-    unread: Vec<OpId>,
-    holes: Vec<Hole>,
-    invalid: Option<Invalid>,
-    /// The deepest nesting of brackets and unary minus signs.
-    depth: usize,
     /// For each missing operand that is a value, the items between the token
-    /// before it, or the start of the block, and its hole.
-    gaps: Vec<(usize, usize)>,
-    /// Whether a comparison, an equals sign or a comma stands outside the
-    /// brackets of the block.
-    beyond_a_value: bool,
+    /// before it, or the start of the block, and its hole. An empty slot has
+    /// none: it groups what is put in.
+    gaps: Vec<Fragment>,
 }
 
 impl OperationTree {
@@ -191,23 +265,18 @@ impl OperationTree {
     pub(crate) fn new(block: NodeId) -> OperationTree {
         OperationTree {
             block,
-            root: OpId(0),
+            reading: Reading::default(),
             nodes: Vec::new(),
             links: Vec::new(),
             commas: Vec::new(),
             names: String::new(),
-            unread: Vec::new(),
-            holes: Vec::new(),
-            invalid: None,
-            depth: 0,
             gaps: Vec::new(),
-            beyond_a_value: false,
         }
     }
 
     /// The node of the whole block.
     pub fn root(&self) -> OpId {
-        self.root
+        self.reading.root
     }
 
     /// What `node` is.
@@ -218,8 +287,10 @@ impl OperationTree {
     /// The name of a [`OpKind::Name`], a [`OpKind::Call`] or a
     /// [`OpKind::Binding`]. The range of these nodes starts with their name.
     pub fn name(&self, node: OpId) -> Option<&str> {
-        let (start, end) = self.node(node)?.name?;
-        self.names.get(start..end)
+        match self.kind(node) {
+            OpKind::Name | OpKind::Call | OpKind::Binding => self.text(node),
+            _ => None,
+        }
     }
 
     /// The children of `node`, in the order of the arguments.
@@ -229,14 +300,27 @@ impl OperationTree {
             .unwrap_or_default()
     }
 
-    /// Where `node` comes from.
+    /// Where `node` comes from: a template, or the items that it covers.
     pub fn origin(&self, node: OpId) -> Origin {
-        self.node(node)
-            .map_or(Origin::Frame, |node| Origin::Fragment(node.origin))
+        match self.node(node) {
+            Some(Node {
+                template: Some(template),
+                ..
+            }) => Origin::Template(*template),
+            Some(node) => Origin::Fragment(node.range),
+            None => Origin::Frame,
+        }
+    }
+
+    /// The items that `node` covers in its block. Those of a superscript are
+    /// its base and the template itself.
+    pub fn range(&self, node: OpId) -> Option<Fragment> {
+        Some(self.node(node)?.range)
     }
 
     /// The sign of a unary minus, a binary operation, a comparison or a
-    /// binding. A binding without `=` has none.
+    /// binding, or the item of a template in its block. A binding without `=`
+    /// has none.
     pub fn sign(&self, node: OpId) -> Option<Fragment> {
         self.node(node)?.sign
     }
@@ -257,66 +341,175 @@ impl OperationTree {
     /// in reading order: each is an [`OpKind::Invalid`] leaf outside the
     /// tree.
     pub fn unread(&self) -> &[OpId] {
-        &self.unread
+        &self.reading.unread
     }
 
     /// The holes in reading order, those of an invalid block too.
     pub fn holes(&self) -> &[Hole] {
-        &self.holes
+        &self.reading.holes
     }
 
     /// Whether the block is complete, incomplete with its holes, or invalid.
     pub fn completeness(&self) -> Completeness {
-        match self.invalid {
-            Some(invalid) => Completeness::Invalid(invalid),
-            None if self.holes.is_empty() => Completeness::Complete,
-            None => Completeness::Incomplete(self.holes.clone()),
+        match self.reading.invalid {
+            Some((_, invalid)) => Completeness::Invalid(invalid),
+            None if self.holes().is_empty() => Completeness::Complete,
+            None => Completeness::Incomplete(self.holes().to_vec()),
         }
     }
 
-    /// The parse depth: the deepest nesting of brackets and unary minus
-    /// signs, where each bracket pair and each unary minus adds a level for
-    /// what it encloses.
-    pub(crate) const fn depth(&self) -> usize {
-        self.depth
+    /// Whether this tree and `other` have the same operations on the same
+    /// operands. Where they stand and brackets are not compared; a fraction
+    /// counts as a division, a superscript as a power, an empty slot as a
+    /// missing operand, and a number as what conversion writes for it, so
+    /// that `.5` is `0.5`.
+    pub fn same_operations(&self, other: &OperationTree) -> bool {
+        let mut pairs = vec![(self.root(), other.root())];
+        while let Some((one, two)) = pairs.pop() {
+            let (one, two) = (self.in_brackets(one), other.in_brackets(two));
+            let (children, others) = (self.children(one), other.children(two));
+            if self.operation(one) != other.operation(two)
+                || children.len() != others.len()
+                || !self.written(one).eq(other.written(two))
+            {
+                return false;
+            }
+            pairs.extend(children.iter().copied().zip(others.iter().copied()));
+        }
+        self.unread().len() == other.unread().len()
     }
 
-    /// Whether a value is missing at `index`: the place lies between the
-    /// tokens around a missing operand.
-    pub(crate) fn needs_operand_at(&self, index: usize) -> bool {
+    /// What `node` holds when it is a pair of brackets, through all of them,
+    /// or else `node` itself.
+    fn in_brackets(&self, mut node: OpId) -> OpId {
+        while self.kind(node) == OpKind::Group
+            && let Some(&inside) = self.children(node).first()
+        {
+            node = inside;
+        }
+        node
+    }
+
+    /// The kind of `node`, that of its operation for a template.
+    fn operation(&self, node: OpId) -> OpKind {
+        match self.kind(node) {
+            OpKind::Template(kind) => OpKind::Binary(kind.operation()),
+            kind => kind,
+        }
+    }
+
+    /// The name or the number of `node` as conversion writes it.
+    fn written(&self, node: OpId) -> impl Iterator<Item = char> {
+        let text = self.text(node).unwrap_or_default();
+        let number = self.kind(node) == OpKind::Number;
+        let missing = (number && text.starts_with('.')).then_some('0');
+        let text = if number {
+            text.strip_suffix('.').unwrap_or(text)
+        } else {
+            text
+        };
+        missing.into_iter().chain(text.chars())
+    }
+
+    /// The parse depth: the deepest nesting of slots, brackets and unary
+    /// minus signs, where each slot, each bracket pair and each unary minus
+    /// adds a level for what it encloses.
+    pub(crate) const fn depth(&self) -> usize {
+        self.reading.depth
+    }
+
+    /// Whether a value is missing at `at`: the place lies between the tokens
+    /// around a missing operand, in a slot that has something else in it too.
+    pub(crate) fn needs_operand_at(&self, at: Position) -> bool {
         self.gaps
             .iter()
-            .any(|&(from, to)| from <= index && index <= to)
+            .any(|gap| gap.block() == at.block && gap.start() <= at.index && at.index <= gap.end())
     }
 
-    /// Whether the block is one operand: a number, a name, or a call or a
-    /// bracketed expression whose bracket is closed, and nothing beside it.
-    pub(crate) fn is_single_operand(&self) -> bool {
-        let Some(root) = self.node(self.root) else {
-            return false;
-        };
-        let single = match root.kind {
+    /// Whether `node` is one operand: a number, a name, or a call or a
+    /// bracketed expression whose bracket is closed.
+    fn is_primary(&self, node: OpId) -> bool {
+        match self.kind(node) {
             OpKind::Number | OpKind::Name | OpKind::Invalid => true,
-            OpKind::Call | OpKind::Group => root
-                .brackets
+            OpKind::Call | OpKind::Group => self
+                .brackets(node)
                 .is_some_and(|brackets| brackets.right.is_some()),
             _ => false,
+        }
+    }
+
+    /// Whether nothing stands beside `node` in its block, neither a character
+    /// that cannot be read nor the bracket that a left one misses.
+    fn stands_alone(&self, node: OpId) -> bool {
+        let Some(node) = self.node(node) else {
+            return false;
         };
-        single
+        let open = self.holes().iter().any(|hole| {
+            hole.kind == HoleKind::MissingRightBracket && hole.position.block == node.range.block()
+        });
+        !open
             && self
-                .unread
+                .unread()
                 .iter()
                 .filter_map(|&leaf| self.node(leaf))
+                .filter(|leaf| leaf.range.block() == node.range.block())
                 .all(|leaf| {
-                    root.origin.start() <= leaf.origin.start()
-                        && leaf.origin.end() <= root.origin.end()
+                    node.range.start() <= leaf.range.start() && leaf.range.end() <= node.range.end()
                 })
+    }
+
+    /// How tightly the characters stand together that `node`, which is all
+    /// that a slot holds, becomes once the templates in it are characters too.
+    pub(crate) fn tightness(&self, node: OpId) -> Tightness {
+        let operation = self.operation(node);
+        if !self.stands_alone(node) {
+            Tightness::Loose
+        } else if operation == OpKind::Binary(BinaryOp::Power) {
+            Tightness::Raised
+        } else if self.is_primary(node) {
+            Tightness::Single
+        } else if operation == OpKind::Missing && self.children(node).is_empty() {
+            Tightness::Empty
+        } else {
+            Tightness::Loose
+        }
+    }
+
+    /// Every node, a child before its parent.
+    pub(crate) fn nodes(&self) -> impl Iterator<Item = OpId> + use<> {
+        (0..self.nodes.len()).map(OpId)
+    }
+
+    /// The template that `node` is.
+    pub(crate) fn template(&self, node: OpId) -> Option<NodeId> {
+        self.node(node)?.template
+    }
+
+    /// Whether `node` is a template with which a condition starts: its first
+    /// characters are the first token of the condition.
+    pub(crate) fn starts_condition(&self, node: OpId) -> bool {
+        self.node(node).is_some_and(|node| node.starts_condition)
+    }
+
+    /// The characters of the name or the number of `node`.
+    fn text(&self, node: OpId) -> Option<&str> {
+        let (start, end) = self.node(node)?.name?;
+        self.names.get(start..end)
+    }
+
+    /// Whether the block is one operand: a number, a name, a template with
+    /// its base, or a call or a bracketed expression whose bracket is closed,
+    /// and nothing beside it.
+    pub(crate) fn is_single_operand(&self) -> bool {
+        let root = self.root();
+        let template = matches!(self.kind(root), OpKind::Template(_));
+        (template || self.is_primary(root)) && self.stands_alone(root)
     }
 
     /// Whether a comparison, an equals sign or a comma stands outside the
     /// brackets of the block, so that the block is more than a value.
     pub(crate) const fn is_beyond_a_value(&self) -> bool {
-        self.beyond_a_value
+        self.reading.beyond_a_value
     }
 
     fn node(&self, node: OpId) -> Option<&Node> {
@@ -324,8 +517,43 @@ impl OperationTree {
     }
 }
 
+/// How tightly the characters stand together that a slot becomes in linear
+/// text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Tightness {
+    /// There are none.
+    Empty,
+    /// They are a number, a name, a call or a pair of brackets.
+    Single,
+    /// They are such an operand with an exponent.
+    Raised,
+    /// They are more than one operand, or their brackets do not pair.
+    Loose,
+}
+
 /// What the parser adds to a tree.
 impl OperationTree {
+    /// Goes on with another block: what is noted from now on is about it.
+    pub(crate) fn start_block(&mut self, block: NodeId) {
+        self.block = block;
+    }
+
+    /// Ends the block that is being read and gives what was found in it.
+    pub(crate) fn take_reading(&mut self) -> Reading {
+        core::mem::take(&mut self.reading)
+    }
+
+    /// Adds what was found in a slot of the template at `index`, inside
+    /// `depth` brackets and unary minus signs of this block.
+    pub(crate) fn add_slot(&mut self, slot: &Reading, index: usize, depth: usize) {
+        self.reading.holes.extend_from_slice(&slot.holes);
+        self.reading.unread.extend_from_slice(&slot.unread);
+        if let Some((_, invalid)) = slot.invalid {
+            self.keep_first(index, invalid);
+        }
+        self.add_depth(depth + 1 + slot.depth);
+    }
+
     /// The items between two places of the block.
     pub(crate) fn part(&self, start: usize, end: usize) -> Fragment {
         Fragment::between(self.block, start, end)
@@ -333,22 +561,23 @@ impl OperationTree {
 
     /// Adds a node without parts over the items between two places.
     pub(crate) fn leaf(&mut self, kind: OpKind, start: usize, end: usize) -> OpId {
-        let origin = self.part(start, end);
-        self.add(kind, origin, Parts::default())
+        let range = self.part(start, end);
+        self.add(kind, range, Parts::default())
     }
 
-    /// Adds the leaf of a name that `text` spells from `start` on.
-    pub(crate) fn name_leaf(&mut self, text: &[char], start: usize) -> OpId {
-        let origin = self.part(start, start + text.len());
+    /// Adds the leaf of a name or a number that `text` spells from `start` on.
+    pub(crate) fn spelled_leaf(&mut self, kind: OpKind, text: &[char], start: usize) -> OpId {
+        let range = self.part(start, start + text.len());
         let parts = Parts {
             name: Some((text, start)),
             ..Parts::default()
         };
-        self.add(OpKind::Name, origin, parts)
+        self.add(kind, range, parts)
     }
 
     /// Adds a node made of `parts`, at least one of which is there. Its range
-    /// runs from the first of them to the last.
+    /// runs from the first of them to the last; what a slot holds stands in a
+    /// block of its own and does not count.
     pub(crate) fn node_of(&mut self, kind: OpKind, parts: Parts<'_>) -> OpId {
         let (mut start, mut end) = (usize::MAX, 0);
         let mut widen = |part: Fragment| {
@@ -368,12 +597,13 @@ impl OperationTree {
             .children
             .iter()
             .filter_map(|&child| self.node(child))
-            .for_each(|child| widen(child.origin));
-        let origin = self.part(start.min(end), end);
-        self.add(kind, origin, parts)
+            .filter(|child| child.range.block() == self.block)
+            .for_each(|child| widen(child.range));
+        let range = self.part(start.min(end), end);
+        self.add(kind, range, parts)
     }
 
-    fn add(&mut self, kind: OpKind, origin: Fragment, parts: Parts<'_>) -> OpId {
+    fn add(&mut self, kind: OpKind, range: Fragment, parts: Parts<'_>) -> OpId {
         let name = parts.name.map(|(text, _)| {
             let from = self.names.len();
             self.names.extend(text);
@@ -385,7 +615,9 @@ impl OperationTree {
         self.commas.extend_from_slice(parts.commas);
         self.nodes.push(Node {
             kind,
-            origin,
+            range,
+            template: parts.template,
+            starts_condition: parts.starts_condition,
             name,
             children: (first_child, self.links.len()),
             commas: (first_comma, self.commas.len()),
@@ -398,12 +630,12 @@ impl OperationTree {
     /// Adds a character that stands in no operand's place.
     pub(crate) fn add_unread(&mut self, start: usize, end: usize) {
         let leaf = self.leaf(OpKind::Invalid, start, end);
-        self.unread.push(leaf);
+        self.reading.unread.push(leaf);
     }
 
     /// Notes a hole at `index`.
     pub(crate) fn add_hole(&mut self, kind: HoleKind, index: usize) {
-        self.holes.push(Hole {
+        self.reading.holes.push(Hole {
             kind,
             position: Position {
                 block: self.block,
@@ -414,36 +646,37 @@ impl OperationTree {
 
     /// Notes that a value is missing between two places.
     pub(crate) fn add_gap(&mut self, from: usize, to: usize) {
-        self.gaps.push((from, to));
+        self.gaps.push(self.part(from, to));
     }
 
     /// Notes an invalid part; the one that starts first is kept.
     pub(crate) fn add_invalid(&mut self, kind: InvalidKind, start: usize, end: usize) {
-        let first = self
-            .invalid
-            .is_none_or(|invalid| start < invalid.fragment.start());
-        if first {
-            self.invalid = Some(Invalid {
-                kind,
-                fragment: self.part(start, end),
-            });
+        let fragment = self.part(start, end);
+        self.keep_first(start, Invalid { kind, fragment });
+    }
+
+    /// Keeps `invalid`, which is or lies in the item at `index`, when it comes
+    /// before the one that is known.
+    fn keep_first(&mut self, index: usize, invalid: Invalid) {
+        if self.reading.invalid.is_none_or(|(first, _)| index < first) {
+            self.reading.invalid = Some((index, invalid));
         }
     }
 
-    /// Notes that brackets and unary minus signs nest `depth` deep.
+    /// Notes that slots, brackets and unary minus signs nest `depth` deep.
     pub(crate) fn add_depth(&mut self, depth: usize) {
-        self.depth = self.depth.max(depth);
+        self.reading.depth = self.reading.depth.max(depth);
     }
 
     /// Notes that a comparison, an equals sign or a comma stands outside the
     /// brackets of the block.
     pub(crate) const fn set_beyond_a_value(&mut self) {
-        self.beyond_a_value = true;
+        self.reading.beyond_a_value = true;
     }
 
     /// Makes `root` the node of the whole block.
     pub(crate) fn set_root(&mut self, root: OpId) {
-        self.root = root;
+        self.reading.root = root;
     }
 }
 

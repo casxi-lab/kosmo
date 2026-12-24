@@ -4,9 +4,7 @@
 use std::fmt;
 use std::ops::Range;
 
-use kosmo_math_model::{Fragment, Place, Position, Snapshot};
-
-use crate::conversion::{Linear, Piece};
+use kosmo_math_model::{Place, Snapshot, Start, Writing, linear_text};
 
 /// A span that does not lie in the linear text of the line: it runs
 /// backwards or ends past the end of the text.
@@ -39,20 +37,22 @@ impl std::error::Error for SpanOutside {}
 /// rules, which for a line without numbers that start or end with a point
 /// is the line itself.
 ///
-/// The text is made of pieces, one for each token and each space of the
-/// line. A non-empty span maps by pieces: its start goes to the first item
-/// of the piece that holds its first byte, and its end to the end of the
-/// piece that holds its last byte. So a span over a number covers all its
-/// items, the point that conversion left out or wrote a `0` before
-/// included, and a non-empty span that starts or ends inside a piece grows
-/// to the edges of that piece. kalyx 0.2.0 reports spans that start and
-/// end at the edges of tokens.
+/// The text is made of parts, one for each token and each space of the
+/// line, and for each sign and bracket that a template is written with. A
+/// non-empty span maps by parts: its start goes to the first item of the part
+/// that holds its first byte, and its end to the end of the part that holds
+/// its last byte. So a span over a number covers all its items, the point
+/// that conversion left out or wrote a `0` before included, and a non-empty
+/// span that starts or ends inside a part grows to the edges of that part.
+/// kalyx 0.2.0 reports spans that start and end at the edges of tokens. A
+/// span inside a slot gives items of the slot, and one that reaches over the
+/// edge of a slot whole templates.
 ///
 /// `None`, an error without a span, maps to the whole line, and a
 /// non-empty span to the fragment of the items it covers. An empty span
 /// always maps to a position: the position before the first item of the
-/// piece that holds the byte at its offset, which is the position between
-/// two pieces when the span lies between them, or the end of the line at
+/// part that holds the byte at its offset, which is the position between
+/// two parts when the span lies between them, or the end of the line at
 /// the end of the text.
 ///
 /// With the feature `call-probes`, which only the command line turns on,
@@ -64,41 +64,11 @@ pub fn map_span(snapshot: &Snapshot, span: Option<Range<usize>>) -> Result<Place
     let Some(span) = span else {
         return Ok(Place::Line);
     };
-    let linear = Linear::of(snapshot);
-    let len = linear.text.len();
-    if span.start > span.end || span.end > len {
-        return Err(SpanOutside { span, len });
-    }
-    let start = item_from(&linear.pieces, span.start, snapshot.items().len());
-    let end = item_to(&linear.pieces, span.end);
-    let block = snapshot.root();
-    Ok(match Fragment::new(block, start..end) {
-        // A non-empty span covers at least the piece of its first byte.
-        Some(fragment) if !span.is_empty() => Place::Fragment(fragment),
-        _ => Place::Position(Position {
-            block,
-            index: start,
-        }),
+    let text = linear_text(&snapshot.content(), Start::Input, Writing::Converted);
+    text.place(&span).ok_or_else(|| SpanOutside {
+        len: text.text().len(),
+        span,
     })
-}
-
-/// The item at which a span starting at byte `start` starts: the first
-/// item of the piece that holds the byte, or `items` at the end of the
-/// text.
-fn item_from(pieces: &[Piece], start: usize, items: usize) -> usize {
-    pieces
-        .iter()
-        .find(|piece| piece.bytes.contains(&start))
-        .map_or(items, |piece| piece.items.start)
-}
-
-/// The item at which a span ending at byte `end` ends: the end of the piece
-/// that holds the byte before it, or 0 at the start of the text.
-fn item_to(pieces: &[Piece], end: usize) -> usize {
-    pieces
-        .iter()
-        .find(|piece| piece.bytes.start < end && end <= piece.bytes.end)
-        .map_or(0, |piece| piece.items.end)
 }
 
 #[cfg(test)]

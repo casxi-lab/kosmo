@@ -13,15 +13,24 @@
 //! term      = unary , { ( "*" | "/" ) , unary } ;
 //! unary     = "-" , unary | power ;
 //! power     = primary , [ "^" , unary ] ;
-//! primary   = number | name | call | "(" , value , ")" ;
+//! primary   = number | name | call | "(" , value , ")" | fraction
+//!           | [ primary ] , superscript ;
 //! condition = value , comparison , value | "true" | "false" | call ;
 //! binding   = name , "=" , value ;
 //! ```
 //!
 //! Where a value, a condition, a binding or a bare name stands follows from
-//! the start symbol and, inside a call, from the table.
+//! the start symbol and, inside a call, from the table. A two-dimensional
+//! template is one token of its block, and each of its slots is read from the
+//! start symbol that the table of templates gives. A superscript binds
+//! tightest: its base is the operand directly before it, so `2^x` followed by
+//! a superscript is 2 to the power of that power of `x`.
 //!
-//! The parser is a single pass over the tokens with three stacks, of the
+//! The blocks are read one after another, those of slots before the block
+//! around them, which then finds their nodes, holes and first invalid part
+//! ready where the template stands.
+//!
+//! Each block is a single pass over its tokens with three stacks, of the
 //! operands read, of the signs that wait for their right operand, and of the
 //! open brackets, so it does not recurse. It alternates between expecting an
 //! operand and expecting an operator. Where the expected token is missing it
@@ -31,9 +40,12 @@
 
 mod heads;
 
-use crate::structure::{Item, NodeId, character};
+use alloc::collections::BTreeMap;
+
+use crate::structure::{Item, NodeId};
+use crate::template::TemplateKind;
 use crate::tree::{
-    BinaryOp, Brackets, Items, OpId, OpKind, OperationTree, Parts, RelationOp, Start,
+    BinaryOp, Brackets, Items, OpId, OpKind, OperationTree, Parts, Reading, RelationOp, Start,
 };
 use crate::{Fragment, HoleKind, InvalidKind, TokenKind};
 use heads::{Head, Place, UNKNOWN, head};
@@ -56,6 +68,7 @@ enum Kind {
     Comma,
     Open,
     Close,
+    Template(NodeId, TemplateKind),
     /// Any other character except a space.
     Unreadable,
 }
@@ -76,15 +89,23 @@ const fn is_name_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_'
 }
 
-/// The tokens of a block. Spaces only separate tokens. A number ends at the
-/// first character that is neither a digit nor a point, so `2x` is a number
-/// followed by a name.
-fn tokens(chars: &[char]) -> Vec<Token> {
+/// The tokens of a block, whose characters are `chars`. Spaces only separate
+/// tokens. A number ends at the first character that is neither a digit nor a
+/// point, so `2x` is a number followed by a name.
+fn tokens(items: &[Item], chars: &[char]) -> Vec<Token> {
     let mut tokens = Vec::new();
     let mut index = 0;
-    while let Some(&c) = chars.get(index) {
+    while let (Some(item), Some(&c)) = (items.get(index), chars.get(index)) {
         let start = index;
         index += 1;
+        if let Item::Template(template, kind) = *item {
+            tokens.push(Token {
+                kind: Kind::Template(template, kind),
+                start,
+                end: index,
+            });
+            continue;
+        }
         let equals = chars.get(index) == Some(&'=');
         // A comparison of two characters takes the `=` after it.
         let mut relation = |with, without| {
@@ -133,13 +154,23 @@ fn tokens(chars: &[char]) -> Vec<Token> {
     tokens
 }
 
+/// What [`characters`] has in the place of a template: a character that is
+/// part of no number and no name, and that no block holds.
+const TEMPLATE: char = '\0';
+
 fn characters(items: &[Item]) -> Vec<char> {
-    items.iter().map(character).collect()
+    items
+        .iter()
+        .map(|item| match *item {
+            Item::Char(c) => c,
+            Item::Template(..) => TEMPLATE,
+        })
+        .collect()
 }
 
 /// The tokens of the items of `block`, as the public type gives them.
 pub(crate) fn tokens_of(block: NodeId, items: &[Item]) -> Vec<crate::Token> {
-    tokens(&characters(items))
+    tokens(items, &characters(items))
         .iter()
         .map(|token| crate::Token {
             kind: match token.kind {
@@ -151,6 +182,7 @@ pub(crate) fn tokens_of(block: NodeId, items: &[Item]) -> Vec<crate::Token> {
                 Kind::Comma => TokenKind::Comma,
                 Kind::Open => TokenKind::LeftBracket,
                 Kind::Close => TokenKind::RightBracket,
+                Kind::Template(..) => TokenKind::Template,
                 Kind::Unreadable => TokenKind::Unreadable,
             },
             fragment: Fragment::between(block, token.start, token.end),
@@ -159,20 +191,26 @@ pub(crate) fn tokens_of(block: NodeId, items: &[Item]) -> Vec<crate::Token> {
 }
 
 /// Whether inserted items need brackets to stay one operand: they hold a
-/// token and are not a single operand, that is, a number, a name, a call or
-/// a bracketed expression. Brackets hold a value, so they do not help items
-/// that no value has, such as the comparison `x > 0` or the arguments
-/// `x, y`.
-pub(crate) fn needs_grouping(block: NodeId, items: &[Item]) -> bool {
-    if items.iter().all(|item| character(item) == ' ') {
+/// token and are not a single operand, that is, a number, a name, a call, a
+/// template or a bracketed expression. Brackets hold a value, so they do not
+/// help items that no value has, such as the comparison `x > 0` or the
+/// arguments `x, y`.
+pub(crate) fn needs_grouping(items: &Items<'_>) -> bool {
+    if is_blank(items.items()) {
         return false;
     }
-    let tree = parse(&Items { block, items }, Start::Input);
+    let tree = parse(items, Start::Input);
     !tree.is_single_operand() && !tree.is_beyond_a_value()
 }
 
-/// Reads the items of a block from a start symbol. Every block has a tree,
-/// which says what is missing and what cannot be read.
+/// Whether `items` hold no token, only spaces or nothing.
+pub(crate) fn is_blank(items: &[Item]) -> bool {
+    items.iter().all(|&item| item == Item::Char(' '))
+}
+
+/// Reads the items of a block, with the slots of the templates in it, from a
+/// start symbol. Every block has a tree, which says what is missing and what
+/// cannot be read.
 ///
 /// ```
 /// use kosmo_math_model::{BinaryOp, EditBuffer, OpKind, Start, parse};
@@ -188,17 +226,38 @@ pub(crate) fn needs_grouping(block: NodeId, items: &[Item]) -> bool {
 /// # Ok::<(), kosmo_math_model::Rejected>(())
 /// ```
 pub fn parse(items: &Items<'_>, start: Start) -> OperationTree {
-    let chars = characters(items.items);
-    let tokens = tokens(&chars);
-    let place = match start {
-        Start::Input => Place::Value,
-        Start::Condition => Place::Condition,
-        Start::Binding => Place::Binding,
-        Start::RealSet => Place::Set,
-        Start::NumberField => Place::Field,
-        Start::FieldElement => Place::Element,
-    };
-    Parser::new(items.block, &chars, place).run(&tokens)
+    // A block stands before those of the slots in it.
+    let mut blocks = vec![(*items, start)];
+    let mut read = 0;
+    while let Some(&(block, _)) = blocks.get(read) {
+        read += 1;
+        for item in block.items() {
+            if let Item::Template(template, kind) = *item {
+                blocks.extend(block.slots(template).zip(kind.slots().iter().copied()));
+            }
+        }
+    }
+    let mut tree = OperationTree::new(items.block());
+    let mut readings = BTreeMap::new();
+    for (index, (block, start)) in blocks.iter().enumerate().rev() {
+        let place = match start {
+            Start::Input => Place::Value,
+            Start::Condition => Place::Condition,
+            Start::Binding => Place::Binding,
+            Start::RealSet => Place::Set,
+            Start::NumberField => Place::Field,
+            Start::FieldElement => Place::Element,
+        };
+        let chars = characters(block.items());
+        tree.start_block(block.block());
+        let mut parser = Parser::new(tree, block, &chars, place, &readings);
+        parser.slot = index > 0;
+        tree = parser.run(&tokens(block.items(), &chars));
+        if index > 0 {
+            readings.insert(block.block(), tree.take_reading());
+        }
+    }
+    tree
 }
 
 /// A sign that waits for its right operand.
@@ -300,7 +359,12 @@ struct Frame {
 }
 
 struct Parser<'a> {
+    items: &'a Items<'a>,
     chars: &'a [char],
+    /// Whether the block is a slot.
+    slot: bool,
+    /// What was found in the slots of the block.
+    slots: &'a BTreeMap<NodeId, Reading>,
     tree: OperationTree,
     operands: Vec<OpId>,
     signs: Vec<Sign>,
@@ -318,10 +382,19 @@ struct Parser<'a> {
 }
 
 impl<'a> Parser<'a> {
-    fn new(block: NodeId, chars: &'a [char], place: Place) -> Parser<'a> {
+    fn new(
+        tree: OperationTree,
+        items: &'a Items<'a>,
+        chars: &'a [char],
+        place: Place,
+        slots: &'a BTreeMap<NodeId, Reading>,
+    ) -> Parser<'a> {
         Parser {
+            items,
             chars,
-            tree: OperationTree::new(block),
+            slot: false,
+            slots,
+            tree,
             operands: Vec::new(),
             signs: Vec::new(),
             frame: Frame {
@@ -362,6 +435,7 @@ impl<'a> Parser<'a> {
                 (Kind::Comma, _) => self.comma(token),
                 (Kind::Open, _) => self.group(token),
                 (Kind::Close, _) => self.close(token),
+                (Kind::Template(template, kind), _) => self.template(token, template, kind),
                 (Kind::Unreadable, _) => {
                     self.invalid(InvalidKind::UnreadableCharacter, token);
                     self.tree.add_unread(token.start, token.end);
@@ -373,7 +447,14 @@ impl<'a> Parser<'a> {
         }
         let end = self.chars.len();
         if tokens.is_empty() {
-            self.tree.add_hole(HoleKind::EmptyLine, end);
+            self.tree.add_hole(
+                if self.slot {
+                    HoleKind::MissingOperand
+                } else {
+                    HoleKind::EmptyLine
+                },
+                end,
+            );
             self.miss(end);
         } else {
             while !self.outer.is_empty() {
@@ -399,8 +480,47 @@ impl<'a> Parser<'a> {
         } else {
             OpKind::Invalid
         };
-        let leaf = self.tree.leaf(kind, token.start, token.end);
+        let leaf = self.tree.spelled_leaf(kind, self.text(token), token.start);
         self.push(leaf);
+    }
+
+    /// A template: one operand, or, when it has a base, what turns the operand
+    /// before it into another.
+    fn template(&mut self, token: Token, template: NodeId, kind: TemplateKind) {
+        self.admit(token, Role::Operand);
+        let starts_condition =
+            self.read_as() == Place::Condition && self.frame.held == Held::Nothing;
+        let mut children = Vec::with_capacity(kind.slots().len() + 1);
+        if kind.has_base() {
+            self.operand_before(token);
+            children.extend(self.operands.pop());
+        } else {
+            self.join(token);
+        }
+        self.hold();
+        let readings = self.slots;
+        let slots: Vec<Option<&Reading>> = self
+            .items
+            .slots(template)
+            .map(|slot| readings.get(&slot.block()))
+            .collect();
+        for &slot in kind.reading_order() {
+            if let Some(&Some(slot)) = slots.get(slot) {
+                self.tree.add_slot(slot, token.start, self.depth);
+            }
+        }
+        children.extend(slots.into_iter().flatten().map(|slot| slot.root));
+        let node = self.tree.node_of(
+            OpKind::Template(kind),
+            Parts {
+                template: Some(template),
+                starts_condition,
+                sign: Some(self.tree.part(token.start, token.end)),
+                children: &children,
+                ..Parts::default()
+            },
+        );
+        self.push(node);
     }
 
     /// A name that is not the head of a call.
@@ -418,7 +538,9 @@ impl<'a> Parser<'a> {
             Held::Nothing => self.frame.held = Held::Name(token),
             _ => self.hold(),
         }
-        let leaf = self.tree.name_leaf(self.text(token), token.start);
+        let leaf = self
+            .tree
+            .spelled_leaf(OpKind::Name, self.text(token), token.start);
         self.push(leaf);
     }
 
@@ -588,13 +710,13 @@ impl<'a> Parser<'a> {
             kind,
             Parts {
                 name: name.map(|name| (self.text(name), name.start)),
-                sign: None,
                 brackets: Some(Brackets {
                     left: self.tree.part(left.start, left.end),
                     right: right.map(|right| self.tree.part(right.start, right.end)),
                 }),
                 commas: &frame.commas,
                 children: &children,
+                ..Parts::default()
             },
         );
         self.push(node);
@@ -778,9 +900,8 @@ impl<'a> Parser<'a> {
             Parts {
                 name: name.map(|name| (self.text(name), name.start)),
                 sign,
-                brackets: None,
-                commas: &[],
                 children: &children,
+                ..Parts::default()
             },
         );
         self.push(node);

@@ -1,4 +1,4 @@
-use kosmo_math_model::EditBuffer;
+use kosmo_math_model::{EditBuffer, Fragment, Position};
 
 use super::*;
 
@@ -50,7 +50,7 @@ fn a_span_over_a_normalized_number_covers_all_its_items() {
 }
 
 #[test]
-fn a_span_that_starts_or_ends_inside_a_piece_grows_to_its_edges() {
+fn a_span_that_starts_or_ends_inside_a_part_grows_to_its_edges() {
     // `0.5+12` comes from `.5+12`.
     let line = snapshot(".5+12");
     assert_eq!(map_span(&line, Some(1..2)), Ok(items(&line, 0..2)));
@@ -61,12 +61,12 @@ fn a_span_that_starts_or_ends_inside_a_piece_grows_to_its_edges() {
 }
 
 #[test]
-fn an_empty_span_marks_the_position_between_pieces() {
+fn an_empty_span_marks_the_position_between_parts() {
     let line = snapshot("1+");
     assert_eq!(map_span(&line, Some(2..2)), Ok(at(&line, 2)));
     assert_eq!(map_span(&line, Some(0..0)), Ok(at(&line, 0)));
     assert_eq!(map_span(&line, Some(1..1)), Ok(at(&line, 1)));
-    // Between the pieces of `.5` and `+`, which are written `0.5+`.
+    // Between the parts of `.5` and `+`, which are written `0.5+`.
     let line = snapshot(".5+");
     assert_eq!(map_span(&line, Some(3..3)), Ok(at(&line, 2)));
     assert_eq!(map_span(&line, Some(4..4)), Ok(at(&line, 3)));
@@ -77,7 +77,7 @@ fn an_empty_span_marks_the_position_between_pieces() {
 }
 
 #[test]
-fn an_empty_span_inside_a_piece_marks_the_position_before_it() {
+fn an_empty_span_inside_a_part_marks_the_position_before_it() {
     let line = snapshot("abc+d");
     assert_eq!(map_span(&line, Some(1..1)), Ok(at(&line, 0)));
     assert_eq!(map_span(&line, Some(2..2)), Ok(at(&line, 0)));
@@ -89,7 +89,7 @@ fn an_empty_span_inside_a_piece_marks_the_position_before_it() {
 }
 
 #[test]
-fn spaces_are_pieces_of_their_own() {
+fn spaces_are_parts_of_their_own() {
     let line = snapshot("f (x)");
     assert_eq!(map_span(&line, Some(0..3)), Ok(items(&line, 0..3)));
     assert_eq!(map_span(&line, Some(1..2)), Ok(items(&line, 1..2)));

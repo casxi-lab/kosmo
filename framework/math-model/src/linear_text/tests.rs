@@ -1,0 +1,313 @@
+use std::collections::BTreeSet;
+
+use super::*;
+use crate::Completeness;
+use crate::test_notation::read;
+
+/// The table of the cases of two-dimensional editing.
+const TABLE: &str = include_str!("../../tests/data/template-cases.tsv");
+
+const WRITINGS: [Writing; 3] = [Writing::Shown, Writing::Copied, Writing::Converted];
+
+/// The rows of the table whose action is `action` or starts with it and a
+/// space: the case, what stands before, the rest of the action, what comes of
+/// it and the outcome.
+fn rows(action: &str) -> Vec<[&'static str; 5]> {
+    let rows = TABLE.lines().skip(1).map(|row| {
+        let cells: Vec<&str> = row.split('\t').collect();
+        <[&str; 5]>::try_from(cells).unwrap()
+    });
+    rows.filter_map(|[case, before, done, after, outcome]| {
+        let rest = done.strip_prefix(action)?;
+        (rest.is_empty() || rest.starts_with(' ')).then(|| {
+            let rest = rest.strip_prefix(' ').unwrap_or(rest);
+            [case, before, rest, after, outcome]
+        })
+    })
+    .collect()
+}
+
+fn characters(text: &str) -> Vec<Item> {
+    text.chars().map(Item::Char).collect()
+}
+
+/// Checks that `text` reads as the operations of `items`, and in the same
+/// state.
+fn assert_reads_back(items: &Items<'_>, text: &str) {
+    let back = characters(text);
+    let back = parse(&Items::of_characters(NodeId::ROOT, &back), Start::Input);
+    let tree = parse(items, Start::Input);
+    assert!(tree.same_operations(&back), "{text}: {tree:?} {back:?}");
+    let state = |tree: &crate::OperationTree| core::mem::discriminant(&tree.completeness());
+    assert_eq!(state(&tree), state(&back), "{text}");
+}
+
+#[test]
+fn the_shown_texts_of_the_table() {
+    let rows = rows("display");
+    assert_eq!(rows.len(), 11);
+    for [case, before, _, after, _] in rows {
+        let formula = read(before);
+        let text = linear_text(&formula.items(), Start::Input, Writing::Shown);
+        assert_eq!(text.text(), after, "{case}: {before}");
+    }
+}
+
+#[test]
+fn the_converted_texts_of_the_table_read_back() {
+    let rows = rows("convert");
+    assert_eq!(rows.len(), 27);
+    for [case, before, _, after, outcome] in rows {
+        let formula = read(before);
+        let complete = parse(&formula.items(), Start::Input).completeness();
+        assert_eq!(
+            complete == Completeness::Complete,
+            outcome == "text",
+            "{case}: {before}"
+        );
+        if outcome == "text" {
+            let text = linear_text(&formula.items(), Start::Input, Writing::Converted);
+            assert_eq!(text.text(), after, "{case}: {before}");
+            assert_reads_back(&formula.items(), after);
+        }
+    }
+}
+
+#[test]
+fn a_text_is_read_into_templates_as_the_table_says() {
+    let mut read_rows = 0;
+    for [case, before, text, after, _] in rows("read") {
+        if before != "@" {
+            continue;
+        }
+        read_rows += 1;
+        let line = with_templates(&characters(text), Start::Input);
+        if after == format!("{text}@") {
+            assert_eq!(line, None, "{case}: {text}");
+        } else {
+            let line = line.unwrap();
+            assert_eq!(line, read(after).structure, "{case}: {text}");
+        }
+    }
+    assert_eq!(read_rows, 9);
+}
+
+#[test]
+fn a_template_gets_brackets_where_its_neighbours_would_run_into_it() {
+    for (formula, text) in [
+        ("{1|2}3", "(1/2)3"),
+        ("{1|2}x", "1/2x"),
+        ("{1|x}2", "(1/x)2"),
+        ("{1|x}(2)", "(1/x)(2)"),
+        ("{1|x} (2)", "(1/x) (2)"),
+        ("{1|f(x)}(2)", "1/f(x)(2)"),
+        ("{1|2}{3|4}", "1/2(3/4)"),
+        ("{1|x}{3|4}", "(1/x)(3/4)"),
+        ("{1|}3", "(1/)3"),
+        ("{1|}-3", "(1/)-3"),
+        ("x[2]3", "(x^2)3"),
+        ("x[2](3)", "x^2(3)"),
+        ("x[y](3)", "(x^y)(3)"),
+        ("x[2]x[3]", "x^2x^3"),
+        ("{1|{2|3}[x]}", "1/(2/3)^x"),
+        ("-{1|2}[2]", "-(1/2)^2"),
+        ("{-1|2}", "(-1)/2"),
+        ("{2x|y}", "(2x)/y"),
+        ("{1|2}+{3|4}", "1/2+3/4"),
+        ("{ 1 |2}", " 1 /2"),
+        ("sin({1|2})", "sin(1/2)"),
+        (
+            "piecewise({true|2}*3 == x, 1, 2)",
+            "piecewise((true/2)*3 == x, 1, 2)",
+        ),
+        (
+            "piecewise({true(x)|2} == x, 1, 2)",
+            "piecewise(true(x)/2 == x, 1, 2)",
+        ),
+        (
+            "piecewise(x == {true|2}, 1, 2)",
+            "piecewise(x == true/2, 1, 2)",
+        ),
+        (
+            "{piecewise({false|2} > 0, 1, 2)|x}",
+            "piecewise((false/2) > 0, 1, 2)/x",
+        ),
+    ] {
+        let formula = read(formula);
+        let written = linear_text(&formula.items(), Start::Input, Writing::Copied);
+        assert_eq!(written.text(), text);
+        assert_reads_back(&formula.items(), text);
+    }
+}
+
+#[test]
+fn a_slot_whose_brackets_do_not_pair_gets_no_brackets_around_its_template() {
+    for (formula, text) in [
+        ("{(1|2}[x]", "((1)/2^x"),
+        ("2{1|(2}3", "21/((2)3"),
+        ("-{{1|2)}|3}", "-(1/(2)))/3"),
+        ("x[(2]3", "x^((2)3"),
+    ] {
+        let formula = read(formula);
+        let written = linear_text(&formula.items(), Start::Input, Writing::Copied);
+        assert_eq!(written.text(), text);
+    }
+}
+
+#[test]
+fn a_line_of_characters_is_its_own_text() {
+    for line in [
+        "",
+        "   ",
+        "  x_1 +  y2 ",
+        "1.2.3)",
+        "piecewise(x>=.5, 1.,!= = )",
+        "(true)/2 ; ((1",
+    ] {
+        let items = characters(line);
+        let items = Items::of_characters(NodeId::ROOT, &items);
+        let text = linear_text(&items, Start::Input, Writing::Copied);
+        assert_eq!(text.into_text(), line);
+    }
+    let items = characters(" .5 +f(1.)*..5");
+    let items = Items::of_characters(NodeId::ROOT, &items);
+    let text = linear_text(&items, Start::Input, Writing::Converted);
+    assert_eq!(text.text(), " 0.5 +f(1)*0..5");
+}
+
+/// Formulas in every state.
+const FORMULAS: [&str; 15] = [
+    "",
+    "  ",
+    " .5 +f(1.)",
+    "piecewise(x>=.5, 1.,!= = )",
+    "{1|2}",
+    "2{1|3}",
+    "{ | }",
+    "x[2][{a+b|}]",
+    "[2]",
+    "{(1|2}*3",
+    "{2)|3}+1)",
+    "{1|{2|{3|x[4]}}}",
+    "piecewise({true|2} == x, 1, 2)",
+    "(x+1)[{-1|2}](3)",
+    "{.5|1.}2",
+];
+
+#[test]
+fn the_parts_cover_the_text_and_every_item_once() {
+    for formula in FORMULAS {
+        let read = read(formula);
+        for writing in WRITINGS {
+            let text = linear_text(&read.items(), Start::Input, writing);
+            let mut end = 0;
+            let mut items = BTreeSet::new();
+            for part in text.parts() {
+                assert_eq!(part.bytes.start, end, "{formula}: {part:?}");
+                assert!(part.bytes.end > end, "{formula}: {part:?}");
+                end = part.bytes.end;
+                match part.kind {
+                    PartKind::Token(_) | PartKind::Space | PartKind::Sign => {
+                        for index in part.items.range() {
+                            let new = items.insert((part.items.block(), index));
+                            assert!(new, "{formula}: {part:?}");
+                        }
+                    }
+                    PartKind::Hole(_) => assert!(part.items.is_empty()),
+                    PartKind::Bracket => {}
+                }
+            }
+            assert_eq!(end, text.text().len(), "{formula}");
+            let count = read.structure.content().count();
+            assert_eq!(items.len(), count, "{formula}");
+        }
+    }
+}
+
+#[test]
+fn every_position_has_its_place_in_the_text() {
+    for (formula, shown) in [
+        ("@1+{2|3}", "@1+2/3"),
+        ("1+@{2|3}", "1+@2/3"),
+        ("1+{@2|3}", "1+@2/3"),
+        ("1+{2@|3}", "1+2@/3"),
+        ("1+{2|@3}", "1+2/@3"),
+        ("1+{2|3@}", "1+2/3@"),
+        ("1+{2|3}@", "1+2/3@"),
+        ("2@{1|3}", "2@□(1/3)"),
+        ("2{@1|3}", "2□(@1/3)"),
+        ("2{1|3@}", "2□(1/3@)"),
+        ("2{1|3}@", "2□(1/3)@"),
+        ("{@1+x|3}", "(@1+x)/3"),
+        ("{1+x@|3}", "(1+x@)/3"),
+        ("{@|}", "@□/□"),
+        ("{|@}", "□/@□"),
+        ("12@3", "12@3"),
+        ("x@[2]", "x@^2"),
+        ("x[@2]", "x^@2"),
+        ("x[@]", "x^@□"),
+        ("@[2]", "@□^2"),
+        ("@{1|2}[x]", "@(1/2)^x"),
+        ("{1|2}@[x]", "(1/2)@^x"),
+        ("@x[2]3", "@(x^2)□3"),
+        ("x[2]@3", "(x^2)@□3"),
+    ] {
+        let read = read(formula);
+        let text = linear_text(&read.items(), Start::Input, Writing::Shown);
+        let at = text.offset(read.cursor.unwrap()).unwrap();
+        let mut marked = text.into_text();
+        marked.insert(at, '@');
+        assert_eq!(marked, shown, "{formula}");
+    }
+    let empty = linear_text(&read("").items(), Start::Input, Writing::Copied);
+    let nowhere = Position {
+        block: NodeId::new(7),
+        index: 0,
+    };
+    assert_eq!(empty.offset(nowhere), None);
+}
+
+#[test]
+fn bytes_of_the_text_stand_for_items_of_the_innermost_block_around_them() {
+    // The blocks take their numbers in reading order, the root 0, and a
+    // template one before its slots.
+    let fragment = |block, items: Range<usize>| {
+        Some(Place::Fragment(
+            Fragment::new(NodeId::new(block), items).unwrap(),
+        ))
+    };
+    let position = |block, index| {
+        Some(Place::Position(Position {
+            block: NodeId::new(block),
+            index,
+        }))
+    };
+    for (formula, text, bytes, place) in [
+        ("1+{23|x}", "1+23/x", 2..4, fragment(2, 0..2)),
+        ("1+{23|x}", "1+23/x", 3..4, fragment(2, 0..2)),
+        ("1+{23|x}", "1+23/x", 5..6, fragment(3, 0..1)),
+        ("1+{23|x}", "1+23/x", 4..5, fragment(0, 2..3)),
+        ("1+{23|x}", "1+23/x", 2..6, fragment(0, 2..3)),
+        ("1+{23|x}", "1+23/x", 0..4, fragment(0, 0..3)),
+        ("1+{23|x}", "1+23/x", 6..6, position(0, 3)),
+        ("1+{23|x}", "1+23/x", 2..2, position(2, 0)),
+        ("2*{1|3}", "2*(1/3)", 2..7, fragment(0, 2..3)),
+        ("2*{1|3}", "2*(1/3)", 3..4, fragment(2, 0..1)),
+        ("{1+x|3}", "(1+x)/3", 0..5, fragment(2, 0..3)),
+        ("{1+x|3}", "(1+x)/3", 0..7, fragment(0, 0..1)),
+        ("x[ab]", "x^ab", 2..4, fragment(2, 0..2)),
+        ("x[ab]", "x^ab", 0..4, fragment(0, 0..2)),
+        ("{1|{2|3}}", "1/(2/3)", 3..6, fragment(3, 0..1)),
+        ("{1|{2|3}}", "1/(2/3)", 0..4, fragment(0, 0..1)),
+        ("{1|2}[x]", "(1/2)^x", 0..5, fragment(0, 0..1)),
+    ] {
+        let read = read(formula);
+        let written = linear_text(&read.items(), Start::Input, Writing::Copied);
+        assert_eq!(written.text(), text);
+        assert_eq!(written.place(&bytes), place, "{formula}: {bytes:?}");
+    }
+    let written = linear_text(&read("1+x").items(), Start::Input, Writing::Copied);
+    let (start, end) = (2, 1);
+    assert_eq!(written.place(&(start..end)), None);
+    assert_eq!(written.place(&(1..4)), None);
+}
