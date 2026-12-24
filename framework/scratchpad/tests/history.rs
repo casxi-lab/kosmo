@@ -17,7 +17,8 @@ use kosmo_scratchpad::{
 };
 use kosmo_ui::{ResultSlot, Shown};
 use support::{
-    Checked, Columns, DIVISION_BY_ZERO, Jobs, SUM, answer, cases, columns, numbers, ones, show,
+    Checked, Columns, DIVISION_BY_ZERO, Jobs, SUM, answer, cases, columns, fill, listed, numbers,
+    ones, show,
 };
 
 #[test]
@@ -384,27 +385,6 @@ fn the_second_job_of_a_pair_is_not_the_next_submission() -> Checked {
         assert_eq!(pair.pad, before);
     }
     Ok(())
-}
-
-/// Submits the line `1`, twice as long each time, `count` times, and delivers
-/// the results.
-fn fill(jobs: &mut Jobs, pad: &mut Scratchpad, count: usize) -> Checked<Vec<GroupId>> {
-    let mut ids = Vec::new();
-    for _ in 0..count {
-        pad.insert_char('1')?;
-        let versions = pad.versions();
-        let ones = "1".repeat(pad.line().items().len());
-        let line = format!("value\t{}\t0\t0\t{ones}", versions.source.get());
-        let id = jobs.submit(pad, Operation::Eval, "", answer(&line, versions))?;
-        assert_eq!(pad.deliver(&jobs.take(id)?).destination, Destination::Entry);
-        ids.push(id);
-    }
-    Ok(ids)
-}
-
-/// The groups of the entries of the history, oldest first.
-fn listed(pad: &Scratchpad) -> Vec<GroupId> {
-    pad.history().iter().map(Entry::id).collect()
 }
 
 #[test]
