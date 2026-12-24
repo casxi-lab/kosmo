@@ -75,6 +75,12 @@ fn a_grid_of_exactly_the_size_is_drawn_and_a_larger_one_is_not() {
     assert_eq!(draw(table, 14, 3), Some((14, 3)));
     assert_eq!(draw(table, 13, 3), None);
     assert_eq!(draw(table, 14, 2), None);
+    let conditions = |rows| {
+        let list = node(NodeKind::ConditionList(["x", "y", "z"].map(name).to_vec()));
+        CharacterGrid::draw(&PresentationTree::new(list), Charset::Ascii, 1, rows)
+    };
+    assert_eq!(conditions(3).map(|grid| grid.rows().len()), Some(3));
+    assert_eq!(conditions(2), None);
     // A sum of 2,000 terms.
     assert_eq!(draw(&vec!["1"; 2_000].join("+"), 80, 40), None);
 }
@@ -373,6 +379,47 @@ fn what_follows_a_marked_piecewise_value_or_one_in_a_subscript_is_parted_too() {
         followed(node(NodeKind::Subscript { base, subscript })),
         ["y         x", " { a  b    ", " {         ", " { c  d    "]
     );
+    // In the last column of a table without a brace, in any of its rows, and
+    // in a list of conditions.
+    let table = |last: [Node; 2]| {
+        let [first, second] = last;
+        let cells = vec![name("p"), first, name("q"), second];
+        node(NodeKind::Table(Table::new(2, cells).unwrap()))
+    };
+    assert_eq!(
+        followed(table([piecewise(), name("r")])),
+        [
+            "   { a  b    ",
+            "p  {         ",
+            "   { c  d    ",
+            "            x",
+            "q  r         "
+        ]
+    );
+    assert_eq!(
+        followed(table([name("r"), piecewise()])),
+        [
+            "p  r         ",
+            "            x",
+            "   { a  b    ",
+            "q  {         ",
+            "   { c  d    "
+        ]
+    );
+    assert_eq!(
+        followed(table([name("r"), name("s")])),
+        ["p  r ", "    x", "q  s "]
+    );
+    assert_eq!(
+        followed(node(NodeKind::ConditionList(vec![piecewise(), name("r")]))),
+        [
+            "{ a  b    ",
+            "{        x",
+            "{ c  d    ",
+            "          ",
+            "r         "
+        ]
+    );
 }
 
 #[test]
@@ -420,6 +467,32 @@ fn a_fraction_keeps_its_line_beside_other_parts() {
     ] {
         assert_eq!(grid(row(nodes)).0, ["   x ", "- ---", "   y "]);
     }
+    let marked = |part| node(NodeKind::ErrorMark(part));
+    assert_eq!(
+        grid(row(vec![minus(), marked(half())])).0,
+        ["   x ", "- ---", "   y ", "  ^^^"]
+    );
+    assert_eq!(
+        grid(row(vec![
+            row(vec![marked(minus())]),
+            row(vec![text(" "), half()])
+        ]))
+        .0,
+        ["   x ", "- ---", "^  y "]
+    );
+    let power = |base| {
+        let exponent = name("n");
+        node(NodeKind::Superscript { base, exponent })
+    };
+    assert_eq!(
+        grid(row(vec![minus(), power(half())])).0,
+        ["     n", "   x  ", "- --- ", "   y  "]
+    );
+    // Only a line that starts the part does so.
+    assert_eq!(
+        grid(row(vec![minus(), row(vec![name("z"), half()])])).0,
+        ["   x ", "-z---", "   y "]
+    );
     assert_eq!(one_row(row(vec![minus(), minus(), name("x")])), "--x");
     // The mark is as long as the marked part, whose baseline it keeps.
     let marked = |part| grid(node(NodeKind::ErrorMark(part)));

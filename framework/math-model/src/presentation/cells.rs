@@ -95,10 +95,9 @@ impl Strokes {
             rows: (0..=last).map(|row| vec![stroke(row)]).collect(),
             width: 1,
             baseline: above,
-            before: false,
             // Only a table stands after a brace.
             after: self.alone == '{',
-            is_open: false,
+            ..Drawn::nothing()
         }
     }
 }
@@ -197,6 +196,11 @@ struct Drawn {
     /// Whether a piecewise value reaches its right side, where no bracket
     /// closes it.
     is_open: bool,
+    /// Whether the line of a fraction starts its baseline.
+    starts_with_line: bool,
+    /// Whether a minus sign ends it, which would look like a part of a line
+    /// that follows.
+    ends_with_minus: bool,
 }
 
 impl Drawn {
@@ -209,6 +213,8 @@ impl Drawn {
             before: false,
             after: false,
             is_open: false,
+            starts_with_line: false,
+            ends_with_minus: false,
         }
     }
 
@@ -264,6 +270,9 @@ impl Pen {
         while let Some(step) = steps.pop() {
             match step {
                 Step::Enter(node) => {
+                    if fewest_rows(node) > self.rows {
+                        return None;
+                    }
                     steps.push(Step::Leave(node));
                     let first = steps.len();
                     if matches!(node.kind(), NodeKind::Row(_)) {
@@ -390,6 +399,7 @@ impl Pen {
         // A word is parted from what it denies, and ¬ is not.
         let is_word = symbol == Symbol::Not && self.charset == Charset::Ascii;
         sign.after = operator.is_spaced() || is_word;
+        sign.ends_with_minus = symbol == Symbol::Minus;
         Some(sign)
     }
 
@@ -406,7 +416,8 @@ impl Pen {
         let above = parts.iter().map(|part| part.baseline).max().unwrap_or(0);
         let below = parts.iter().map(Drawn::below).max().unwrap_or(0);
         let mut placed: Vec<Placed> = Vec::new();
-        let (mut left, mut before, mut after, mut is_open) = (0, false, false, false);
+        let (mut left, mut after, mut is_open, mut ends_with_minus) = (0, false, false, false);
+        let (mut before, mut starts_with_line) = (false, false);
         let mut previous = None;
         for (node, part) in nodes.iter().zip(parts) {
             let strokes = self.strokes_of(node);
@@ -415,16 +426,15 @@ impl Pen {
                 continue;
             }
             if placed.is_empty() {
-                before = part.before;
+                (before, starts_with_line) = (part.before, part.starts_with_line);
             } else if is_open && !is_closing(node) {
                 left += PIECEWISE_GAP;
-            } else if after || part.before || previous.is_some_and(|sign| run_together(sign, node))
-            {
+            } else if after || part.before || (ends_with_minus && part.starts_with_line) {
                 left += 1;
             }
             let is_table = matches!(node.kind(), NodeKind::Table(_));
             is_open = part.is_open || (is_table && previous.is_some_and(is_brace));
-            after = part.after;
+            (after, ends_with_minus) = (part.after, part.ends_with_minus);
             previous = Some(node);
             let width = part.width;
             placed.push((left, above - part.baseline, part));
@@ -435,6 +445,7 @@ impl Pen {
         }
         let mut row = self.place(left, above + 1 + below, above, placed)?;
         (row.before, row.after, row.is_open) = (before, after, is_open);
+        (row.starts_with_line, row.ends_with_minus) = (starts_with_line, ends_with_minus);
         Some(row)
     }
 
@@ -461,7 +472,7 @@ impl Pen {
             (centered(&under), baseline + 1, under),
         ];
         let mut fraction = self.place(width, height, baseline, parts)?;
-        fraction.is_open = is_open;
+        (fraction.is_open, fraction.starts_with_line) = (is_open, true);
         Some(fraction)
     }
 
@@ -475,13 +486,14 @@ impl Pen {
         let height = under + subscript.height();
         let baseline = top + base.baseline;
         let is_open = base.is_open || exponent.is_open || subscript.is_open;
+        let starts_with_line = base.starts_with_line;
         let parts = vec![
             (left, 0, exponent),
             (0, top, base),
             (left, under, subscript),
         ];
         let mut scripts = self.place(width, height, baseline, parts)?;
-        scripts.is_open = is_open;
+        (scripts.is_open, scripts.starts_with_line) = (is_open, starts_with_line);
         Some(scripts)
     }
 
@@ -536,7 +548,7 @@ impl Pen {
     /// `cells` in rows of `columns` with `blank` rows between two of them, each
     /// cell at the left of its column and on the baseline of its row, and the
     /// top and the baseline of each row. The baseline of the whole is that of
-    /// the first row.
+    /// the first row, and it is open when the last cell of any row is.
     fn stack(
         &self,
         cells: Vec<Drawn>,
@@ -544,6 +556,8 @@ impl Pen {
         blank: usize,
     ) -> Option<(Drawn, Vec<(usize, usize)>)> {
         let gaps = COLUMN_GAP * (columns - 1);
+        let is_last_open = |row: &[Drawn]| row.last().is_some_and(|cell| cell.is_open);
+        let is_open = cells.chunks(columns).any(is_last_open);
         let mut widths = vec![0; columns];
         for row in cells.chunks(columns) {
             for (k, (width, cell)) in widths.iter_mut().zip(row).enumerate() {
@@ -574,18 +588,22 @@ impl Pen {
         // A list can be empty, and a table never is.
         let first = rows.first().map_or(0, |&(_, baseline)| baseline);
         let width = widths.iter().sum::<usize>() + gaps;
-        Some((self.place(width, height, first, placed)?, rows))
+        let mut stack = self.place(width, height, first, placed)?;
+        stack.is_open = is_open;
+        Some((stack, rows))
     }
 
     /// The marked part above a row of `^` as long as it is.
     fn marked(&self, part: Drawn) -> Option<Drawn> {
         let (width, height, baseline) = (part.width, part.height(), part.baseline);
         let (before, after, is_open) = (part.before, part.after, part.is_open);
+        let (starts_with_line, ends_with_minus) = (part.starts_with_line, part.ends_with_minus);
         let mark = Drawn::line(vec!['^'; width]);
         let height_with_mark = height + mark.height();
         let parts = vec![(0, 0, part), (0, height, mark)];
         let mut drawn = self.place(width, height_with_mark, baseline, parts)?;
         (drawn.before, drawn.after, drawn.is_open) = (before, after, is_open);
+        (drawn.starts_with_line, drawn.ends_with_minus) = (starts_with_line, ends_with_minus);
         Some(drawn)
     }
 
@@ -612,10 +630,19 @@ impl Pen {
             rows,
             width,
             baseline,
-            before: false,
-            after: false,
-            is_open: false,
+            ..Drawn::nothing()
         })
+    }
+}
+
+/// How many rows `node` takes at least, as far as its kind tells it: one for
+/// each condition of a list, and one for each row of a table and for each blank
+/// row between them.
+fn fewest_rows(node: &Node) -> usize {
+    match node.kind() {
+        NodeKind::ConditionList(conditions) => conditions.len(),
+        NodeKind::Table(table) => 2 * table.rows() - 1,
+        _ => 0,
     }
 }
 
@@ -627,21 +654,6 @@ fn is_closing(node: &Node) -> bool {
 /// Whether `node` is the brace before the table of a piecewise value.
 fn is_brace(node: &Node) -> bool {
     matches!(node.kind(), NodeKind::Operator(sign) if sign.is_stretchy() && sign.symbol() == Symbol::LeftBrace)
-}
-
-/// Whether `node` is a minus sign that would look like a part of the line of
-/// the fraction that `next` starts with.
-fn run_together(node: &Node, mut next: &Node) -> bool {
-    if !matches!(node.kind(), NodeKind::Operator(sign) if sign.symbol() == Symbol::Minus) {
-        return false;
-    }
-    while let NodeKind::Row(nodes) = next.kind() {
-        let Some(first) = nodes.first() else {
-            return false;
-        };
-        next = first;
-    }
-    matches!(next.kind(), NodeKind::Fraction { .. })
 }
 
 /// The children, when there are `N` of them.
