@@ -395,7 +395,7 @@ describes the files and the commands that write and verify them.
 - The formula editing control handles only the four commands of its keys:
   there is no key to move to the start or the end of the line, to select
   or to delete forwards, the selection of a line is not drawn and the
-  cursor does not blink. An invalid line has no holes to draw.
+  cursor does not blink.
 - The control always lays its line out in Fira Mono, whose cells have one
   advance, and draws a missing operand, argument, comparison or operator and
   the empty line as shapes and a missing right bracket as a grey `)`, never the

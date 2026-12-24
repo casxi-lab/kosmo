@@ -22,8 +22,9 @@ is `?`. After the tree, `?from..to` gives each character that stays outside it.
 `template-cases.tsv` holds what each operation makes of a formula with
 [templates](../../../../docs/features/math/two-dimensional-editing.md) at each
 place, written by hand before the code. The unit tests in `src/linear_text/`
-read the rows with the actions `display`, `convert` and `read`. The other rows
-are for operations that are planned. Its columns:
+read the rows with the actions `display` and `convert`, and those with the action
+`read` that start from an empty line. The other rows are for operations that are
+planned. Its columns:
 
 | Column | Content |
 | --- | --- |

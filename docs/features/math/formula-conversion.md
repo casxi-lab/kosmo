@@ -25,8 +25,8 @@ the architecture.
 The library has five functions for formula conversion. `convert` takes a
 snapshot of a line and gives its linear text, or the reason why there is none.
 `convert_from` does the same for a line that is read from another start symbol,
-such as a condition or a binding. `map_span` takes the same snapshot and the
-span of a kalyx error and gives the place in the line that the error is about.
+such as a condition or a binding. `map_span` takes the snapshot of `convert` and
+the span of a kalyx error and gives the place in the line that the error is about.
 `read_back` takes the display text of a value and gives a snapshot of a
 separate line, or the reason why the value cannot be reused, and
 `read_back_as` does so for a value of any kind, from the start symbol of that
@@ -90,7 +90,7 @@ editing](two-dimensional-editing.md#linear-text) states the rules.
 | Operand table and start symbols | A request has its input and an ordered table of operands, each with the name of its role. `subs` has one or more with the role `binding`, one for each name; `at` has one with the role `point`; the other operations that kosmo submits have none. For `fexpr` kalyx also takes assumptions with the role `scope`, which kosmo does not submit. The input and a `point` are read from `Start::Input`, a `binding` such as `x = 2` from `Start::Binding`. kalyx takes the bindings of a `subs` at once, so `x = y` and `y = x` exchange the two names, and it reports as an invalid binding, at the name, a name that an earlier one binds already and the names `pi`, `i` and `undefined` | `tests/job_requests.rs`: `an_operation_computes_with_its_operands`; `request_lines::tests::each_line_is_converted_from_the_start_symbol_of_its_role`; `tests/error_spans.rs`: `an_error_in_any_line_of_a_request_maps_back_into_that_line`, `a_reserved_name_is_not_bound_by_an_operand` |
 | Base of positions | An error names an operand, 0 for the input and $k$ for the $k$-th entry of the table, and a half-open range of bytes of the text of that operand, counted from 0, or no range. It maps back into the line of that operand by the rules of [error ranges](#error-ranges). An error line that names no operand has its range in the text of the input; without a range the error can also be about the request as a whole: an operand that is missing, the variable, or the bytes of all texts together | `tests/error_spans.rs`: `an_error_in_any_line_of_a_request_maps_back_into_that_line`, `an_error_about_a_whole_operand_maps_to_its_line` |
 | Limits | The texts of the input and of all operands together have at most 65,536 bytes under the default limits; the names of the roles, the operation and the variable do not count. One byte more is a resource limit without a range, or, when the request has no operands, with the range of the whole input. kalyx checks this, not kosmo | `tests/job_requests.rs`: `the_texts_of_a_request_have_the_limit_of_its_input_together` |
-| Generated writing | The characters as typed, spaces included, with `0` before a number that starts with a point and without the point that ends a number. Nothing else is added, left out or put in another order | `conversion::tests::numbers_with_a_point_at_either_end_are_normalized`, `conversion::tests::everything_but_numbers_is_written_as_typed` |
+| Generated writing | The characters as typed, spaces included, with `0` before a number that starts with a point and without the point that ends a number. In a line of characters nothing else is added, left out or put in another order; a [template](two-dimensional-editing.md#linear-text) adds its sign and the brackets that it needs | `conversion::tests::numbers_with_a_point_at_either_end_are_normalized`, `conversion::tests::everything_but_numbers_is_written_as_typed` |
 | Reading back by kind of value | The text of a value is read back from the start symbol of its kind: `term`, `function-value`, `real-algebraic` and `complex-algebraic` from `Start::Input`, so that a copy can go into a line, and `real-set`, `number-field` and `field-element` from the start symbol of the same name. The other 16 kinds are not read back, also when their text happens to be an expression. The condition and the assumptions of a value are not part of its text | `tests/read_back.rs`: `a_value_is_read_back_from_the_start_symbol_of_its_kind`, `a_value_of_the_other_kinds_is_not_read_back_whatever_its_text_is`; `read_back::tests::the_text_of_a_value_is_read_from_the_start_symbol_of_its_kind_only` |
 | Linear targets of templates | Each of the six [two-dimensional templates](../../architecture.md#two-dimensional-templates) has one writing, with its parts in the order of the arguments: `(numerator)/(denominator)`, `(base)^(exponent)`, `sqrt(radicand)`, `rootn(radicand, degree)`, `abs(content)` and `piecewise(condition, value, otherwise)`. The brackets of the first two are written only where they are needed, and the whole template gets brackets where the text would otherwise read differently, as in `2*(1/3)`. `x^(1/2)` is not turned into a root. A derivative has no template and is typed as `derivative(u, x, 1)`, which kalyx keeps as it is; `:diff` computes one | For fractions and superscripts `conversion::tests::templates_are_written_with_brackets_where_they_need_them` and requirements 6 and 9 of [two-dimensional editing](two-dimensional-editing.md#requirements); the other four come with their templates |
 | Static tables of functions and operations | kalyx has no list of its functions and operations that a program can ask for, so the catalog of kosmo is a table for the locked version. An entry too many or too few fails a test, and every new version is checked against it | Come with the catalog of functions |
@@ -117,8 +117,8 @@ back to the line:
 - When the two parts lie in different slots, the span maps to the items of the
   innermost block around both, in which a template is one item.
 - An empty span always maps to a position between two items: at the edge of
-  a part, the position there, and inside a part, the position before the
-  part. `-` maps to the whole line. A span that runs backwards or past the
+  a part, the position there or the nearest one before it, and inside a part,
+  the position before the part. `-` maps to the whole line. A span that runs backwards or past the
   end of the text is rejected.
 
 In this table, the items are a half-open range of the line, like the span:
@@ -439,7 +439,7 @@ are in `xtask/src/layout/tests.rs`.
    `span::tests::spaces_are_parts_of_their_own`; in `kosmo-math-model`,
    `linear_text::tests::the_parts_cover_the_text_and_every_item_once`.
 7. An error without a span maps to the whole line, an empty span always to
-   a position, also inside a piece, and a span outside the text is rejected.
+   a position, also inside a part, and a span outside the text is rejected.
    Tests: `tests/error_spans.rs`:
    `an_error_without_a_span_maps_to_the_whole_line`;
    `span::tests::an_error_without_a_span_is_about_the_whole_line`,

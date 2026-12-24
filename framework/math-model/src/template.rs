@@ -26,7 +26,7 @@ struct Row {
     slots: &'static [Start],
     /// The slots in the order in which the cursor visits them.
     reading_order: &'static [usize],
-    key: char,
+    key: Option<char>,
     /// For each slot, whether its content goes back to the block around the
     /// template when it is the only one with content.
     gives_back: &'static [bool],
@@ -47,7 +47,7 @@ pub(crate) enum LinearForm {
 const FRACTION: Row = Row {
     slots: &[Start::Input, Start::Input],
     reading_order: &[0, 1],
-    key: '/',
+    key: Some('/'),
     gives_back: &[true, true],
     writing: LinearForm::Between('/'),
     operation: BinaryOp::Divide,
@@ -56,16 +56,33 @@ const FRACTION: Row = Row {
 const SUPERSCRIPT: Row = Row {
     slots: &[Start::Input],
     reading_order: &[0],
-    key: '^',
+    key: Some('^'),
     gives_back: &[false],
     writing: LinearForm::AfterBase('^'),
     operation: BinaryOp::Power,
 };
 
-impl TemplateKind {
-    /// Every kind.
-    pub const ALL: [TemplateKind; 2] = [TemplateKind::Fraction, TemplateKind::Superscript];
+/// Writes [`TemplateKind::ALL`]. The `match` has no wildcard, so a kind that
+/// the list lacks does not compile.
+macro_rules! list_the_kinds {
+    ($($kind:ident,)*) => {
+        impl TemplateKind {
+            /// Every kind.
+            pub const ALL: &'static [TemplateKind] = &[$(TemplateKind::$kind),*];
+        }
 
+        const _: fn(TemplateKind) = |kind| match kind {
+            $(TemplateKind::$kind)|* => {}
+        };
+    };
+}
+
+list_the_kinds! {
+    Fraction,
+    Superscript,
+}
+
+impl TemplateKind {
     const fn row(self) -> &'static Row {
         match self {
             TemplateKind::Fraction => &FRACTION,
@@ -86,8 +103,8 @@ impl TemplateKind {
     }
 
     /// The character whose key inserts the template when a formula is edited
-    /// in two dimensions.
-    pub const fn key(self) -> char {
+    /// in two dimensions, or `None` when no single key does.
+    pub const fn key(self) -> Option<char> {
         self.row().key
     }
 

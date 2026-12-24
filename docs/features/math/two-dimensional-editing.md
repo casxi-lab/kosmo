@@ -74,7 +74,8 @@ tree](one-line-editing.md#the-operation-tree) for all of it.
 `OperationTree::same_operations` compares two trees. It does not compare places
 and brackets. A fraction counts as a division, a superscript as a power, an
 empty slot as a missing operand, and a number as what conversion writes for it,
-so `.5` is `0.5`.
+so `.5` is `0.5`. Two trees with the same operations can differ in their
+completeness, which has to be compared on its own.
 
 ## Linear text
 
@@ -86,7 +87,7 @@ they put a bracket. `Writing` names what the text is for:
 | Writing | Holes | Numbers |
 | --- | --- | --- |
 | `Shown`, on the screen and for screen readers | `□` for each | As typed |
-| `Copied`, on the clipboard | Nothing | As typed |
+| `Copied`, on the clipboard and in the terminal's history | Nothing | As typed |
 | `Converted`, for kalyx | Nothing; only a complete formula is converted | `.5` as `0.5` and `1.` as `1` |
 
 Every state has a text for the screen and the clipboard, an unfinished and an
@@ -99,10 +100,10 @@ innermost template outwards:
 1. Around the content of a slot, when its characters are not a single operand,
    or when it is an exponent that has an exponent itself.
 2. Around a whole template with its base, when it would read differently beside
-   what stands around it: as the base of a power, as the right operand of `*` or
-   `/`, under a minus sign, beside characters that would join its first or last
-   ones, and at the start of a condition when its first token would be the word
-   `true` or `false`.
+   what stands around it: as the base of a power, as the right operand of `*`,
+   `/` or `^`, under a minus sign, beside characters that would join its first or
+   last ones, and at the start of a condition when it would start with the word
+   `true` or `false`, or with a call that is a condition.
 
 | Formula | Text |
 | --- | --- |
@@ -118,16 +119,25 @@ innermost template outwards:
 
 Read from the same start symbol, the text of a complete formula has the
 operations of the formula. Of a line without a template it is the line itself,
-apart from holes and numbers. When the brackets in a slot do not pair, no text
-reads back as the formula; its template then gets brackets in the first place
-only.
+apart from holes and numbers. Three kinds of formulas that are not complete have
+no text that reads back as they are:
+
+- When the brackets in a slot do not pair, its template gets brackets in the
+  first place only.
+- A name directly before a template in brackets reads as a call: `x` and a
+  fraction beside it are written `x(2/3)`. The architecture explains why this
+  [exception](../../architecture.md#taking-a-template-apart) stays.
+- A condition such as $(\mathrm{true}^2)^3 = x$ is invalid, because `true` is the
+  whole condition. In the brackets that the text needs, `true` is an ordinary
+  name, and `(true^2)^3 == x` is complete.
 
 A `LinearText` also says where everything stands. `parts` gives its parts, which
 cover the text without gaps: tokens, spaces, holes, the signs of templates and
 added brackets, each with the items that it stands for. `offset` gives the byte
 of a position of any block, for the cursor. `place` leads back from bytes to
 items: when they lie in different blocks, to the items of the innermost block
-around both, with whole templates.
+around both, with whole templates. An empty range leads to the position at its
+byte.
 
 ## Reading a line into templates
 
@@ -163,9 +173,8 @@ tests in the `tests` modules under `src/`, named here with their module, and the
 integration tests in `tests/`. Many of them read
 `tests/data/template-cases.tsv`, a table of what each operation makes of a
 formula at each place, which its
-[README](../../../framework/math-model/tests/data/README.md) describes. Its rows
-for typing, deleting, moving and selecting are for operations that are planned,
-and no test reads them yet.
+[README](../../../framework/math-model/tests/data/README.md) describes. No test
+reads its rows for operations that are planned.
 
 1. Each kind has one row with its slots, their reading order, its key, its
    operation and what goes back, and the columns agree. Tests:
@@ -203,16 +212,20 @@ and no test reads them yet.
    `linear_text::tests::the_converted_texts_of_the_table_read_back`,
    `linear_text::tests::a_template_gets_brackets_where_its_neighbours_would_run_into_it`,
    `linear_text::tests::a_slot_whose_brackets_do_not_pair_gets_no_brackets_around_its_template`,
+   `linear_text::tests::a_name_before_brackets_and_a_word_in_them_read_differently`,
+   `linear_text::tests::holes_and_brackets_stand_where_what_they_are_about_is_written`,
    `linear_text::tests::a_line_of_characters_is_its_own_text`;
    `tests/templates.rs`: `a_part_of_a_formula_is_written_alone`.
 7. The parts of a linear text cover it and every item once, each position has its
    place, and bytes lead back to items. Tests:
    `linear_text::tests::the_parts_cover_the_text_and_every_item_once`,
    `linear_text::tests::every_position_has_its_place_in_the_text`,
-   `linear_text::tests::bytes_of_the_text_stand_for_items_of_the_innermost_block_around_them`.
+   `linear_text::tests::bytes_of_the_text_stand_for_items_of_the_innermost_block_around_them`,
+   `linear_text::tests::an_empty_range_stands_for_the_position_at_its_byte`.
 8. A complete text is read into templates with the same operations, and a text
    that is not complete is not. Tests:
    `linear_text::tests::a_text_is_read_into_templates_as_the_table_says`,
+   `linear_text::tests::the_brackets_and_the_spaces_around_a_slot_are_dropped`,
    `buffer::tests::text_that_is_not_complete_is_not_read_into_templates`.
 9. Requirements 6 and 8 hold for every formula of a bounded size: the 2,906
    formulas of `x`, `2`, a minus sign and the five operations that nest up to

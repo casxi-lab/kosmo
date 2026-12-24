@@ -1,5 +1,5 @@
 //! The linear text of a formula: the templates written as characters, with
-//! brackets only where the grammar needs them.
+//! the brackets that this needs.
 //!
 //! There is one writer for all uses, so what is shown, what is copied and what
 //! kalyx reads differ only in the holes and in the digits of numbers that
@@ -12,13 +12,21 @@
 //!   or are an exponent with an exponent of their own;
 //! - around a whole template, the base of a superscript included, when it
 //!   would read differently beside what stands around it: as the base of a
-//!   power, as the right operand of `*` or `/`, under a unary minus, next to
-//!   something that its first or last characters would join, or at the start of
-//!   a condition when its first characters are the word `true` or `false`,
-//!   which would be the whole condition.
+//!   power, as the right operand of `*`, `/` or `^`, under a unary minus, next
+//!   to something that its first or last characters would join, or at the start
+//!   of a condition when its first characters are the word `true` or `false`
+//!   or a call that is a condition, which would be the whole condition.
 //!
-//! When the brackets of a slot do not pair, no text reads back as the formula,
-//! and its template gets brackets in the first place only.
+//! Three formulas have no text that reads back as they are. None of them is
+//! complete:
+//!
+//! - one with a slot whose brackets do not pair, whose template gets brackets
+//!   in the first place only;
+//! - one with a name directly before a template that is written in brackets:
+//!   the two read as a call;
+//! - a condition that starts with `true`, `false` or a call that is a
+//!   condition, with a superscript on it, when the two are written in
+//!   brackets: they are the whole condition only outside of brackets.
 
 mod brackets;
 mod read;
@@ -44,7 +52,8 @@ pub enum Writing {
     /// For the screen and for screen readers: `□` for each hole, those of an
     /// invalid formula too.
     Shown,
-    /// For the clipboard: nothing for a hole.
+    /// For the clipboard and for text that is not shown as a formula:
+    /// nothing for a hole.
     Copied,
     /// For kalyx: nothing for a hole, and a number that starts with a point
     /// gets a `0` before it, and one that ends with a point loses it, so `.5`
@@ -86,8 +95,10 @@ pub struct TextPart {
 pub struct LinearText {
     text: String,
     parts: Vec<TextPart>,
-    /// For each block, the byte at which each of its positions stands.
-    places: BTreeMap<NodeId, Vec<usize>>,
+    /// Each position with the byte at which it stands, in the order of the
+    /// text. Where several stand at one byte, those of what ends there come
+    /// first and those of what starts there last, the innermost at the end.
+    places: Vec<(Position, usize)>,
     /// For each slot, the block and the item of its template.
     around: BTreeMap<NodeId, Position>,
     line: Fragment,
@@ -113,10 +124,8 @@ impl LinearText {
     /// it and before the brackets that open there. `None` when the formula
     /// does not have the position.
     pub fn offset(&self, position: Position) -> Option<usize> {
-        self.places
-            .get(&position.block)?
-            .get(position.index)
-            .copied()
+        let place = self.places.iter().find(|(place, _)| *place == position);
+        place.map(|&(_, byte)| byte)
     }
 
     /// The part of the formula that `bytes` of the text stand for, or `None`
@@ -126,8 +135,13 @@ impl LinearText {
     /// first of them to the part with the last, so a range that starts or ends
     /// inside a part grows to its edge. When the two parts lie in different
     /// blocks, the items are those of the innermost block around both, with
-    /// whole templates. An empty range stands for the position before the part
-    /// at its place, or for the end of the line.
+    /// whole templates.
+    ///
+    /// An empty range stands for the position at its byte. When several stand
+    /// there, it is the one directly before what is written next: in `1+2/3`
+    /// the start of the numerator at byte 2 and the end of the line at the
+    /// end. Inside a part it is the position before the part, and after a hole
+    /// the one before the hole.
     pub fn place(&self, bytes: &Range<usize>) -> Option<Place> {
         if bytes.start > bytes.end || bytes.end > self.text.len() {
             return None;
@@ -136,13 +150,12 @@ impl LinearText {
             .parts
             .iter()
             .find(|part| part.bytes.contains(&bytes.start));
-        let position = |block, index| Some(Place::Position(Position { block, index }));
-        let Some(first) = first else {
-            return position(self.line.block(), self.line.end());
-        };
         if bytes.is_empty() {
-            return position(first.items.block(), first.items.start());
+            let byte = first.map_or(bytes.start, |part| part.bytes.start);
+            let place = self.places.iter().rfind(|&&(_, at)| at <= byte);
+            return place.map(|&(position, _)| Place::Position(position));
         }
+        let first = first?;
         let last = self
             .parts
             .iter()
@@ -209,7 +222,7 @@ pub fn linear_text(items: &Items<'_>, start: Start, writing: Writing) -> LinearT
         written: LinearText {
             text: String::with_capacity(items.items().len()),
             parts: Vec::new(),
-            places: BTreeMap::new(),
+            places: Vec::new(),
             around: BTreeMap::new(),
             line: Fragment::between(items.block(), 0, items.items().len()),
         },
@@ -348,14 +361,10 @@ impl Writer {
         steps
     }
 
-    /// Notes that `position` stands at the end of what is written. The
-    /// positions of a block come in order.
+    /// Notes that `position` stands at the end of what is written.
     fn place(&mut self, position: Position) {
-        self.written
-            .places
-            .entry(position.block)
-            .or_default()
-            .push(self.written.text.len());
+        let byte = self.written.text.len();
+        self.written.places.push((position, byte));
     }
 
     fn token(&mut self, kind: TokenKind, items: Fragment, chars: &[char]) {

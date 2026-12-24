@@ -103,7 +103,8 @@ impl Plan {
                 continue;
             };
             let kind = TemplateKind::ALL
-                .into_iter()
+                .iter()
+                .copied()
                 .find(|kind| kind.operation() == op);
             if let Some(kind) = kind {
                 plan.add(tree, node, kind);

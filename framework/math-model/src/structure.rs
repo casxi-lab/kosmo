@@ -356,6 +356,7 @@ impl Structure {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_notation;
 
     #[test]
     fn the_root_takes_the_first_identity() {
@@ -462,6 +463,13 @@ mod tests {
             let exponent = content.slots(NodeId(power))[0];
             assert_eq!(content.block(exponent), Some(&[Item::Char('2')][..]));
         }
+        // With templates in both slots, those of the numerator come first, as
+        // in the notation of the tests.
+        let source = test_notation::read("{x[2]|y[3]}").structure;
+        let mut structure = Structure::new();
+        let copy = structure.copy(source.content(), source.content().root_items());
+        structure.set_block(NodeId::ROOT, copy);
+        assert_eq!(structure, source);
     }
 
     #[test]

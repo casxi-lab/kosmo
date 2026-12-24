@@ -397,7 +397,7 @@ The tests are in `framework/math-model`: the unit tests in the
 `parse::tests::…`) and the integration tests in `tests/` (named with their
 file).
 
-1. A line holds only characters of the character set; any other character is
+1. The characters of a line are all in the character set; any other character is
    rejected, alone or in a text. Tests:
    `buffer::tests::the_character_set_has_77_characters`;
    `tests/limits.rs`: `a_semicolon_is_rejected`; `tests/operations.rs`:

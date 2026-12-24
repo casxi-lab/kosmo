@@ -1,6 +1,9 @@
 //! The operation tree of a formula: which operation works on which operands,
 //! and which items each of them covers.
 
+use alloc::collections::BTreeMap;
+use core::ops::Range;
+
 use crate::structure::{Content, Fragment, Item, NodeId, Position};
 use crate::template::TemplateKind;
 use crate::{Completeness, Hole, HoleKind, Invalid, InvalidKind};
@@ -363,6 +366,9 @@ impl OperationTree {
     /// counts as a division, a superscript as a power, an empty slot as a
     /// missing operand, and a number as what conversion writes for it, so
     /// that `.5` is `0.5`.
+    ///
+    /// Trees with the same operations can differ in their completeness, which
+    /// is not compared: `(x` misses a bracket and `x` nothing.
     pub fn same_operations(&self, other: &OperationTree) -> bool {
         let mut pairs = vec![(self.root(), other.root())];
         while let Some((one, two)) = pairs.pop() {
@@ -438,31 +444,44 @@ impl OperationTree {
         }
     }
 
+    /// What stands outside the operations of each block.
+    pub(crate) fn strays(&self) -> Strays {
+        let mut strays = BTreeMap::new();
+        for leaf in self.unread().iter().filter_map(|&leaf| self.node(leaf)) {
+            let place = leaf.range;
+            let stray = strays.entry(place.block()).or_insert(place.range());
+            stray.start = stray.start.min(place.start());
+            stray.end = stray.end.max(place.end());
+        }
+        for hole in self.holes() {
+            if hole.kind == HoleKind::MissingRightBracket {
+                // No operation reaches over the end of its block.
+                strays.insert(hole.position.block, 0..usize::MAX);
+            }
+        }
+        Strays(strays)
+    }
+
     /// Whether nothing stands beside `node` in its block, neither a character
-    /// that cannot be read nor the bracket that a left one misses.
-    fn stands_alone(&self, node: OpId) -> bool {
+    /// that cannot be read nor the bracket that a left one misses. A character
+    /// at the very end of `node` stands beside it: only the hole of a missing
+    /// operand comes after it.
+    fn stands_alone(&self, node: OpId, strays: &Strays) -> bool {
         let Some(node) = self.node(node) else {
             return false;
         };
-        let open = self.holes().iter().any(|hole| {
-            hole.kind == HoleKind::MissingRightBracket && hole.position.block == node.range.block()
-        });
-        !open
-            && self
-                .unread()
-                .iter()
-                .filter_map(|&leaf| self.node(leaf))
-                .filter(|leaf| leaf.range.block() == node.range.block())
-                .all(|leaf| {
-                    node.range.start() <= leaf.range.start() && leaf.range.end() <= node.range.end()
-                })
+        strays
+            .0
+            .get(&node.range.block())
+            .is_none_or(|stray| node.range.start() <= stray.start && stray.end < node.range.end())
     }
 
     /// How tightly the characters stand together that `node`, which is all
     /// that a slot holds, becomes once the templates in it are characters too.
-    pub(crate) fn tightness(&self, node: OpId) -> Tightness {
+    /// `strays` are those of the tree.
+    pub(crate) fn tightness(&self, node: OpId, strays: &Strays) -> Tightness {
         let operation = self.operation(node);
-        if !self.stands_alone(node) {
+        if !self.stands_alone(node, strays) {
             Tightness::Loose
         } else if operation == OpKind::Binary(BinaryOp::Power) {
             Tightness::Raised
@@ -503,7 +522,7 @@ impl OperationTree {
     pub(crate) fn is_single_operand(&self) -> bool {
         let root = self.root();
         let template = matches!(self.kind(root), OpKind::Template(_));
-        (template || self.is_primary(root)) && self.stands_alone(root)
+        (template || self.is_primary(root)) && self.stands_alone(root, &self.strays())
     }
 
     /// Whether a comparison, an equals sign or a comma stands outside the
@@ -516,6 +535,11 @@ impl OperationTree {
         self.nodes.get(node.0)
     }
 }
+
+/// For each block that has any, from where to where the parts stand that no
+/// operation holds: characters that cannot be read, or a bracket that is not
+/// closed, which concerns the whole block.
+pub(crate) struct Strays(BTreeMap<NodeId, Range<usize>>);
 
 /// How tightly the characters stand together that a slot becomes in linear
 /// text.

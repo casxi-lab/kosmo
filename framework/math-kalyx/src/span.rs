@@ -32,7 +32,9 @@ impl std::error::Error for SpanOutside {}
 ///
 /// The span is the half-open range of byte offsets that an error line of
 /// kalyx 0.2.0 gives, into the linear text of the line: the text that
-/// [`convert`](crate::convert) writes for it. A line that is not complete
+/// [`convert`](crate::convert) writes for it. The text that
+/// [`convert_from`](crate::convert_from) writes for a condition can have a pair
+/// of brackets more, so its spans do not belong here. A line that is not complete
 /// is never converted; its span is taken over the line written by the same
 /// rules, which for a line without numbers that start or end with a point
 /// is the line itself.
@@ -50,10 +52,8 @@ impl std::error::Error for SpanOutside {}
 ///
 /// `None`, an error without a span, maps to the whole line, and a
 /// non-empty span to the fragment of the items it covers. An empty span
-/// always maps to a position: the position before the first item of the
-/// part that holds the byte at its offset, which is the position between
-/// two parts when the span lies between them, or the end of the line at
-/// the end of the text.
+/// always maps to a position: at the edge of a part the position there, or
+/// the nearest one before it, and inside a part the position before the part.
 ///
 /// With the feature `call-probes`, which only the command line turns on,
 /// each call records the call probe `kosmo-math-kalyx::map_span` of

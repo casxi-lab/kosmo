@@ -116,6 +116,23 @@ fn a_template_gets_brackets_where_its_neighbours_would_run_into_it() {
         ("{1|2}+{3|4}", "1/2+3/4"),
         ("{ 1 |2}", " 1 /2"),
         ("sin({1|2})", "sin(1/2)"),
+        ("2^{1|2}", "2^(1/2)"),
+        ("{1|x[2]}3", "(1/x^2)3"),
+        ("{1|2}.5", "(1/2).5"),
+        ("{1|}(2)", "(1/)(2)"),
+        // A space keeps numbers and names apart, but no call.
+        ("{1|2 }3", "1/2 3"),
+        ("x[2 ]3", "x^2 3"),
+        ("{1|x }2", "1/x 2"),
+        ("{1|x }(2)", "(1/x )(2)"),
+        // A comma and an equals sign keep operands apart.
+        ("x = {1|2}", "x = 1/2"),
+        ("1,!{1|2}", "1,!1/2"),
+        // A lone `!` is passed over, but it joins an equals sign.
+        ("x[]!1", "(x^)!1"),
+        ("{1|}!3", "(1/)!3"),
+        ("{1|x^!}=2", "1/(x^!)=2"),
+        ("{1|x}!(2)", "1/x!(2)"),
         (
             "piecewise({true|2}*3 == x, 1, 2)",
             "piecewise((true/2)*3 == x, 1, 2)",
@@ -131,6 +148,22 @@ fn a_template_gets_brackets_where_its_neighbours_would_run_into_it() {
         (
             "{piecewise({false|2} > 0, 1, 2)|x}",
             "piecewise((false/2) > 0, 1, 2)/x",
+        ),
+        (
+            "piecewise({true+1|2} == x, 1, 2)",
+            "piecewise((true+1)/2 == x, 1, 2)",
+        ),
+        (
+            "piecewise({true[2][3]|4} == x, 1, 2)",
+            "piecewise((true^2)^3/4 == x, 1, 2)",
+        ),
+        (
+            "piecewise({not(x>0)|2}, 1, 2)",
+            "piecewise((not(x>0)/2), 1, 2)",
+        ),
+        (
+            "piecewise({f(x)|2} == 1, 1, 2)",
+            "piecewise(f(x)/2 == 1, 1, 2)",
         ),
     ] {
         let formula = read(formula);
@@ -151,6 +184,62 @@ fn a_slot_whose_brackets_do_not_pair_gets_no_brackets_around_its_template() {
         let formula = read(formula);
         let written = linear_text(&formula.items(), Start::Input, Writing::Copied);
         assert_eq!(written.text(), text);
+    }
+}
+
+#[test]
+fn a_name_before_brackets_and_a_word_in_them_read_differently() {
+    let written = |formula, start| {
+        let formula = read(formula);
+        linear_text(&formula.items(), start, Writing::Copied).into_text()
+    };
+    // A product without its sign becomes a call, and an invalid condition a
+    // complete one.
+    assert_eq!(written("x{2|3}", Start::Input), "x(2/3)");
+    assert_eq!(
+        written("true[2][3] == x", Start::Condition),
+        "(true^2)^3 == x"
+    );
+    assert_eq!(written("true[2] == x", Start::Condition), "true^2 == x");
+}
+
+#[test]
+fn holes_and_brackets_stand_where_what_they_are_about_is_written() {
+    for (formula, shown) in [
+        // The missing base of a superscript stands in the brackets.
+        ("[2][3]", "(□^2)^3"),
+        // The bracket of the slot closes after the hole of a missing one.
+        ("{x^(2|3}", "(x^(2□)/3"),
+    ] {
+        let formula = read(formula);
+        let written = linear_text(&formula.items(), Start::Input, Writing::Shown);
+        assert_eq!(written.text(), shown);
+    }
+    // Brackets that open at one place come with the outermost first.
+    let formula = read("x[2][3][4]");
+    let written = linear_text(&formula.items(), Start::Input, Writing::Copied);
+    assert_eq!(written.text(), "((x^2)^3)^4");
+    let ends: Vec<usize> = written
+        .parts()
+        .iter()
+        .filter(|part| part.kind == PartKind::Bracket)
+        .map(|part| part.items.end())
+        .collect();
+    assert_eq!(ends, [3, 2, 2, 3]);
+}
+
+#[test]
+fn the_brackets_and_the_spaces_around_a_slot_are_dropped() {
+    for (text, formula) in [
+        ("1 / 2", "{1|2}"),
+        ("(x+1) / (2)", "{x+1|2}"),
+        ("( 1 )/2", "{ 1 |2}"),
+        ("x ^ 2", "x[2]"),
+        ("(x) ^ (2) + 1", "(x)[2] + 1"),
+        ("1 / 2 / 3", "{{1|2}|3}"),
+    ] {
+        let line = with_templates(&characters(text), Start::Input);
+        assert_eq!(line, Some(read(formula).structure), "{text}");
     }
 }
 
@@ -291,6 +380,14 @@ fn bytes_of_the_text_stand_for_items_of_the_innermost_block_around_them() {
         ("1+{23|x}", "1+23/x", 0..4, fragment(0, 0..3)),
         ("1+{23|x}", "1+23/x", 6..6, position(0, 3)),
         ("1+{23|x}", "1+23/x", 2..2, position(2, 0)),
+        ("1+{23|x}", "1+23/x", 3..3, position(2, 0)),
+        ("1+{23|x}", "1+23/x", 4..4, position(2, 2)),
+        ("2*{1|3}", "2*(1/3)", 2..2, position(0, 2)),
+        ("2*{1|3}", "2*(1/3)", 3..3, position(2, 0)),
+        ("2*{1|3}", "2*(1/3)", 4..4, position(2, 1)),
+        ("2*{1|3}", "2*(1/3)", 6..6, position(3, 1)),
+        ("{1+x|3}", "(1+x)/3", 0..0, position(0, 0)),
+        ("{1+x|3}", "(1+x)/3", 4..4, position(2, 3)),
         ("2*{1|3}", "2*(1/3)", 2..7, fragment(0, 2..3)),
         ("2*{1|3}", "2*(1/3)", 3..4, fragment(2, 0..1)),
         ("{1+x|3}", "(1+x)/3", 0..5, fragment(2, 0..3)),
@@ -310,4 +407,27 @@ fn bytes_of_the_text_stand_for_items_of_the_innermost_block_around_them() {
     let (start, end) = (2, 1);
     assert_eq!(written.place(&(start..end)), None);
     assert_eq!(written.place(&(1..4)), None);
+}
+
+#[test]
+fn an_empty_range_stands_for_the_position_at_its_byte() {
+    for formula in FORMULAS {
+        let read = read(formula);
+        for writing in WRITINGS {
+            let text = linear_text(&read.items(), Start::Input, writing);
+            let edges = text.parts().iter().map(|part| part.bytes.start);
+            for byte in edges.chain([text.text().len()]) {
+                let Some(Place::Position(position)) = text.place(&(byte..byte)) else {
+                    panic!("{formula}: no position at {byte}");
+                };
+                let at = text.offset(position).unwrap();
+                if text.places.iter().any(|&(_, place)| place == byte) {
+                    assert_eq!(at, byte, "{formula}: {position:?}");
+                } else {
+                    // Behind a hole or a bracket.
+                    assert!(at < byte, "{formula}: {position:?}");
+                }
+            }
+        }
+    }
 }

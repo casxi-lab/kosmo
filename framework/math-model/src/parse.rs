@@ -89,6 +89,16 @@ const fn is_name_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_'
 }
 
+/// Whether the name with which a condition starts is the whole condition, on
+/// its own or, for a `call`, with its brackets.
+pub(crate) fn is_whole_condition(name: &[char], call: bool) -> bool {
+    if call {
+        head(Place::Condition, name).is_some()
+    } else {
+        matches!(name, ['t', 'r', 'u', 'e'] | ['f', 'a', 'l', 's', 'e'])
+    }
+}
+
 /// The tokens of a block, whose characters are `chars`. Spaces only separate
 /// tokens. A number ends at the first character that is neither a digit nor a
 /// point, so `2x` is a number followed by a name.
@@ -527,12 +537,9 @@ impl<'a> Parser<'a> {
     fn name(&mut self, token: Token) {
         self.admit(token, Role::Name);
         self.join(token);
-        let truth = matches!(
-            self.text(token),
-            ['t', 'r', 'u', 'e'] | ['f', 'a', 'l', 's', 'e']
-        );
+        let whole = is_whole_condition(self.text(token), false);
         match self.frame.held {
-            Held::Nothing if self.frame.place == Place::Condition && truth => {
+            Held::Nothing if self.frame.place == Place::Condition && whole => {
                 self.frame.held = Held::Whole;
             }
             Held::Nothing => self.frame.held = Held::Name(token),

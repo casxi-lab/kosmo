@@ -101,6 +101,5 @@ fn templates_are_written_with_brackets_where_they_need_them() {
             .unwrap();
         let converted = convert(&line).unwrap();
         assert_eq!(converted, text);
-        assert!(!converted.contains('\u{fffd}'));
     }
 }

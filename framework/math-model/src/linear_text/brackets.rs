@@ -4,9 +4,9 @@
 use alloc::collections::{BTreeMap, BTreeSet};
 
 use crate::TokenKind;
-use crate::parse::tokens_of;
+use crate::parse::{is_whole_condition, tokens_of};
 use crate::structure::{Fragment, Item, NodeId};
-use crate::tree::{BinaryOp, Items, OpId, OpKind, OperationTree, Tightness};
+use crate::tree::{BinaryOp, Items, OpId, OpKind, OperationTree, Strays, Tightness};
 
 /// The slots and the templates that are written in brackets.
 pub(super) struct Bracketed {
@@ -20,11 +20,14 @@ pub(super) struct Bracketed {
 /// What the linear text of a template ends with, as far as it can run into
 /// what follows.
 enum End {
-    /// A right bracket, which nothing runs into.
+    /// A right bracket, or a number with a space after it, which nothing runs
+    /// into.
     Closed,
     /// A place where an operand is missing, which takes the next one.
     Open,
-    Name,
+    /// A name, `spaced` when a space comes after it.
+    Name { spaced: bool },
+    /// The last digit or point of a number.
     Number,
 }
 
@@ -37,13 +40,14 @@ impl Bracketed {
             templates: BTreeMap::new(),
             starts: BTreeMap::new(),
         };
+        let strays = tree.strays();
         // A node comes after its children, so what stands inside a template
         // is judged before the template.
         for node in tree.nodes() {
             for (index, &child) in tree.children(node).iter().enumerate() {
                 bracketed.judge_operand(&blocks, tree, node, index, child);
             }
-            bracketed.judge_slots(&blocks, tree, node);
+            bracketed.judge_slots(&blocks, tree, &strays, node);
         }
         for node in tree.nodes() {
             bracketed.judge_start(&blocks, tree, node);
@@ -112,7 +116,13 @@ impl Bracketed {
     }
 
     /// Judges the slots of `node`, if it is a template.
-    fn judge_slots(&mut self, blocks: &Blocks<'_>, tree: &OperationTree, node: OpId) {
+    fn judge_slots(
+        &mut self,
+        blocks: &Blocks<'_>,
+        tree: &OperationTree,
+        strays: &Strays,
+        node: OpId,
+    ) {
         let (OpKind::Template(kind), Some(template)) = (tree.kind(node), tree.template(node))
         else {
             return;
@@ -122,7 +132,7 @@ impl Bracketed {
             .iter()
             .skip(usize::from(kind.has_base()));
         for (&content, slot) in contents.zip(blocks.slots(template)) {
-            let loose = match tree.tightness(content) {
+            let loose = match tree.tightness(content, strays) {
                 Tightness::Empty | Tightness::Single => false,
                 // An exponent in an exponent is easy to misread.
                 Tightness::Raised => kind.has_base(),
@@ -135,8 +145,8 @@ impl Bracketed {
     }
 
     /// Judges `node`, if it is a template with which a condition starts: were
-    /// its first characters the word `true` or `false`, that word would be the
-    /// whole condition.
+    /// its first characters the word `true` or `false`, or a call that is a
+    /// condition, they would be the whole condition.
     fn judge_start(&mut self, blocks: &Blocks<'_>, tree: &OperationTree, node: OpId) {
         let (OpKind::Template(kind), Some(template), Some(whole)) =
             (tree.kind(node), tree.template(node), tree.range(node))
@@ -153,16 +163,29 @@ impl Bracketed {
             return;
         }
         let tokens = tokens_of(slot.block(), slot.items());
-        let truth = tokens.first().is_some_and(|first| {
-            let word = slot.items().get(first.fragment.range()).unwrap_or_default();
-            ["true", "false"]
-                .iter()
-                .any(|truth| truth.chars().map(Item::Char).eq(word.iter().copied()))
+        let Some(first) = tokens.first() else {
+            return;
+        };
+        let in_brackets = slot.items().iter().any(|item| match *item {
+            Item::Template(inner, _) => self
+                .template(inner)
+                .is_some_and(|whole| whole.start() == first.fragment.start()),
+            Item::Char(_) => false,
         });
+        let word: Vec<char> = slot
+            .items()
+            .get(first.fragment.range())
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|item| match *item {
+                Item::Char(c) => Some(c),
+                Item::Template(..) => None,
+            })
+            .collect();
         let call = tokens
             .get(1)
             .is_some_and(|next| next.kind == TokenKind::LeftBracket);
-        if truth && !call {
+        if !in_brackets && is_whole_condition(&word, call) {
             self.templates.insert(template, whole);
         }
     }
@@ -179,21 +202,20 @@ impl Bracketed {
             Some(&Item::Char(c)) => Some(c),
             _ => None,
         };
-        // Spaces do not keep an operand from a missing one, nor a bracket
-        // from the name of a call.
-        let after = rest.iter().find(|&&item| item != Item::Char(' '));
-        let bracket = match after {
-            Some(&Item::Char(c)) => c == '(',
-            // It follows an operand, so it is in brackets.
-            Some(&Item::Template(_, kind)) => !kind.has_base(),
-            None => false,
-        };
         match end {
             End::Closed => false,
             End::Number => next.is_some_and(|c| c.is_ascii_digit() || c == '.'),
-            End::Name => bracket || next.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_'),
+            // Spaces do not keep a bracket from the name of a call.
+            End::Name { spaced } => {
+                let after = rest.iter().find(|&&item| item != Item::Char(' '));
+                starts_with_bracket(after)
+                    || !spaced && next.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+            }
+            // Neither spaces nor characters that cannot be read keep an
+            // operand from a missing one.
             End::Open => {
-                bracket
+                let after = first_readable(rest);
+                starts_with_bracket(after)
                     || matches!(after, Some(&Item::Char(c)) if c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
             }
         }
@@ -201,6 +223,7 @@ impl Bracketed {
 
     /// What the linear text of `template` ends with: its last slot.
     fn end(&self, blocks: &Blocks<'_>, mut template: NodeId) -> End {
+        let mut spaced = false;
         loop {
             let Some(slot) = blocks.slots(template).last() else {
                 return End::Closed;
@@ -212,8 +235,10 @@ impl Bracketed {
             let Some(last) = tokens.last() else {
                 return End::Open;
             };
+            spaced |= slot.items().last() == Some(&Item::Char(' '));
             match last.kind {
-                TokenKind::Name => return End::Name,
+                TokenKind::Name => return End::Name { spaced },
+                TokenKind::Number if spaced => return End::Closed,
                 TokenKind::Number => return End::Number,
                 TokenKind::Operator => return End::Open,
                 TokenKind::Template => {}
@@ -291,16 +316,42 @@ impl<'a> Blocks<'a> {
             .flatten()
     }
 
-    /// Whether the token before `whole` is a comma or an equals sign.
+    /// Whether the token before `whole` is a comma or an equals sign, apart
+    /// from characters that cannot be read.
     fn follows_a_separator(&self, whole: Fragment) -> bool {
         let before = self
             .items(whole.block())
             .get(..whole.start())
             .unwrap_or_default();
         matches!(
-            before.iter().rfind(|&&item| item != Item::Char(' ')),
+            before
+                .iter()
+                .rfind(|item| !matches!(item, Item::Char(' ' | '!'))),
             Some(Item::Char(',' | '='))
         )
+    }
+}
+
+/// The first of `items` that is neither a space nor a character that cannot
+/// be read: a `!`, unless the equals sign after it makes it a comparison.
+fn first_readable(mut items: &[Item]) -> Option<&Item> {
+    loop {
+        items = match items {
+            [Item::Char(' '), rest @ ..] => rest,
+            [Item::Char('!'), rest @ ..] if rest.first() != Some(&Item::Char('=')) => rest,
+            _ => return items.first(),
+        };
+    }
+}
+
+/// Whether the characters of `item`, which comes after an operand, start with
+/// a left bracket.
+const fn starts_with_bracket(item: Option<&Item>) -> bool {
+    match item {
+        Some(&Item::Char(c)) => c == '(',
+        // It follows an operand, so it is in brackets.
+        Some(&Item::Template(_, kind)) => !kind.has_base(),
+        None => false,
     }
 }
 
