@@ -233,6 +233,10 @@ mod tests {
         let after = GroupRequest::from(exact).submit(&mut jobs.layer)?;
         let numbers: Vec<_> = submitted.jobs.iter().map(|job| job.get()).collect();
         assert_eq!(numbers, [1, 2]);
+        // The backend gets them in this order too.
+        let handed = |order| Some(jobs.layer.backend().request(order)?.requests().to_vec());
+        assert_eq!(handed(0), Some(vec![eval("approximate 2/3")]));
+        assert_eq!(handed(1), Some(vec![eval("2/3")]));
 
         let pair = Members { id, pair: true };
         let one = Members { id, pair: false };
