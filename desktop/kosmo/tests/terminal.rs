@@ -519,8 +519,16 @@ fn jobs_that_end_without_a_line_write_an_internal_error_with_their_versions() {
 /// whose value of the kind `function-value` has the text `text`, whatever kalyx
 /// would compute.
 fn written_for(text: &str, charset: Charset) -> Checked<String> {
+    written_for_answer([text, "-", "-"], b"1\n", charset)
+}
+
+/// What the terminal writes, with the characters of `charset`, for `input`,
+/// whose first line is one character long, when its value of the kind
+/// `function-value` has the text, the condition and the assumptions of `answer`,
+/// whatever kalyx would compute.
+fn written_for_answer(answer: [&str; 3], mut input: &[u8], charset: Charset) -> Checked<String> {
     let mut backend = ControllableBackend::new();
-    let line = format!("answer\t1\t0\t0\tfunction-value\t{text}\t-\t-\n");
+    let line = format!("answer\t1\t0\t0\tfunction-value\t{}\n", answer.join("\t"));
     let report = RequestReport::new(
         OutcomeKind::Value,
         ErrorClass::NoError,
@@ -533,7 +541,7 @@ fn written_for(text: &str, charset: Charset) -> Checked<String> {
     let mut pad = Scratchpad::new();
     let mut output = Vec::new();
     let ended = run(
-        &mut &b"1\n"[..],
+        &mut input,
         &mut output,
         &mut pad,
         &mut layer,
@@ -562,6 +570,38 @@ fn a_formula_with_more_than_one_row_stands_above_its_line() {
         assert_eq!(
             written_for(text, Charset::Unicode).unwrap(),
             format!("{unicode}{}", line(text))
+        );
+    }
+}
+
+#[test]
+fn a_value_its_condition_and_its_assumptions_stand_each_above_its_own_line() {
+    let answer = ["x/2", "and(1 + x^2 != 0, y != 0)", "x: real, y: positive"];
+    let lines = [
+        "function-value (source 1, settings 0): x/2",
+        "condition (source 1, settings 0): and(1 + x^2 != 0, y != 0)",
+        "assumptions (source 1, settings 0): x: real, y: positive",
+    ];
+    // Two conditions of which one has two rows have an empty row between them.
+    for (charset, value, condition) in [
+        (
+            Charset::Ascii,
+            " x\n---\n 2\n",
+            "     2\n1 + x  != 0\n\ny != 0\n",
+        ),
+        (
+            Charset::Unicode,
+            " x\n───\n 2\n",
+            "     2\n1 + x  ≠ 0\n\ny ≠ 0\n",
+        ),
+    ] {
+        assert_eq!(
+            written_for_answer(answer, b"1\n:history\n", charset).unwrap(),
+            format!(
+                "{value}{}\n{condition}{}\nx: real\ny: positive\n{}\n\
+                 job 1: 1 => {}\njob 1: {}\njob 1: {}\n",
+                lines[0], lines[1], lines[2], lines[0], lines[1], lines[2]
+            )
         );
     }
 }

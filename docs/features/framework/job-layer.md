@@ -32,9 +32,10 @@ the operands beside it, the three versions that the text was converted from,
 one set of limits, of which each request gets its own copy, and an optional
 time limit in nanoseconds. An operand is a role, by kalyx's name of it, and a
 linear text: a substitution has one with the role `binding` for each name that
-it replaces, and the value at a point one with the role `point`. `submit`
-accepts the job and returns its identity, or refuses it. `poll` applies the
-reports that have arrived and returns the jobs whose terminal states wait to be
+it replaces, the value at a point one with the role `point`, a question one with
+the role `property`, and roots in small intervals one with the role `width`.
+`submit` accepts the job and returns its identity, or refuses it. `poll` applies
+the reports that have arrived and returns the jobs whose terminal states wait to be
 taken; `take` takes one, and `wait` waits for one job and takes its terminal
 state. `cancel` and `cancel_session` answer at once whether they were accepted.
 `shutdown`, which dropping the job layer also does, cancels every job that has

@@ -158,6 +158,21 @@ fn an_error_in_an_operand_is_placed_in_its_line() -> Checked {
 }
 
 #[test]
+fn an_inequality_says_whether_its_solutions_are_all() -> Checked {
+    let (output, _) = run_on(b":ineq x 1/x > 0\n:ineq x sin(x) > 0\n:ineq x true\n")?;
+    assert_eq!(
+        output,
+        "relation (source 7, settings 0): completeness=complete; solutions=Ioi(0); \
+         domain=union(Iio(0), Ioi(0))\n\
+         relation (source 18, settings 0): completeness=unsolved; solutions=union(); \
+         domain=reals(); residual=sin(x) > 0\n\
+         relation (source 23, settings 0): completeness=complete; solutions=reals(); \
+         domain=reals()\n"
+    );
+    Ok(())
+}
+
+#[test]
 fn at_takes_a_quotient_of_polynomials_and_a_rational_number() -> Checked {
     let (output, _) = run_on(
         b":at x sin(x); 1\n:at x x^2; sqrt(2)\n:subs sin(x); x = y\n:subs x+1; x = sqrt(2)\n\

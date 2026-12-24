@@ -100,8 +100,8 @@ inside an expression, words such as `diff` and `roots` are ordinary names.
 | `:subs <expression>; <name> = <value>` | Replaces the name in the expression by the value. More bindings follow, each after its own `;`; all take effect at once | The result, or an input error |
 | `:at <variable> <expression>; <value>` | Gives the value of the expression, a quotient of polynomials, where the variable has that value, a rational number | The result, or an input error |
 | `:ask <expression>; <property>` | Asks whether the expression has the property: `complex`, `real`, `integer`, `positive`, `negative`, `nonnegative`, `nonpositive`, `zero` or `nonzero` | `true`, `false` or `unknown` with its evidence, or an input error |
-| `:refine <variable> <expression>; <width>` | Finds the real roots of that polynomial, each in an interval no wider than the width, a rational number greater than 0 | The result, or an input error |
-| `:ineq <variable> <condition>` | Solves the condition, such as `x^2 > 2`, for the variable | The set of its solutions, or an input error |
+| `:refine <variable> <expression>; <width>` | Finds the real roots of the expression, a polynomial in the variable, with their multiplicities. A root that is not rational is given by an interval no wider than the width, a rational number greater than 0 | The result, or an input error |
+| `:ineq <variable> <condition>` | Solves the condition, such as `x^2 > 2`, for the variable | The solutions that it finds and [whether they are all](#answers-to-ask-refine-and-ineq), or an input error |
 | `:history` | Lists the history, oldest first | The lines of each entry, and nothing when the history is empty |
 | `:quit` | Ends the terminal | Nothing |
 
@@ -135,9 +135,12 @@ inside an expression, words such as `diff` and `roots` are ordinary names.
   be computed, as in `1/2^10`. One that is not greater than 0 gives the error
   `InvalidInterval`, which kalyx places on the whole expression and not on the
   width.
-- `:ineq` is the only command that reads a condition: a comparison, or several
-  joined with `and`, `or` and `not`. A comparison elsewhere is an input error,
-  and so is a `:ineq` without one.
+- `:ineq` is the only command that reads a condition: a comparison, several
+  joined with `and`, `or` and `not`, or [another
+  condition](../math/one-line-editing.md#what-can-stand-where), such as
+  `defined(1/x)`. A value such as `x^2` is an input error there. In the other
+  commands a comparison by itself is one; a condition stands there only inside a
+  call that takes it, such as `piecewise`.
 - `:history` and `:quit` take nothing after them, not even a space.
 - A command word that is not in the table writes
   `input error: UnknownCommand`, and a command whose fields do not fit it,
@@ -148,6 +151,45 @@ inside an expression, words such as `diff` and `roots` are ordinary names.
   line or submits anything, and the terminal reads the next line.
 - The syntax is the terminal's own for now, and it can change: it has no
   aliases, no `:eval` and no comment lines.
+
+## Answers to `:ask`, `:refine` and `:ineq`
+
+`:ask exp(i); nonzero`, `:refine x x^2-2; 1/4` and
+`:ineq x (x-1)*(x-2) > 0`, each as the first line, write
+
+```text
+query (source 6, settings 0): true; evidence: proved
+roots (source 5, settings 0): root(-2 + x^2, (-3/2, -5/4)); multiplicity: 1; root(-2 + x^2, (5/4, 3/2)); multiplicity: 1
+relation (source 15, settings 0): completeness=complete; solutions=union(Iio(1), Ioi(2)); domain=reals()
+```
+
+The answer to `:ineq` has up to four parts:
+
+- `completeness` says whether `solutions` holds all solutions. It is `complete`
+  when it does. With `partial` and `unsolved` the solutions are only those that
+  kalyx has proved, and there can be more.
+- `solutions` is a set of real numbers: `Iio(1)` is the numbers below 1 and
+  `Ioi(2)` those above 2, `Iic` and `Ici` are the same with the end itself, and
+  `Ioo`, `Ico`, `Ioc` and `Icc` have two ends, of which `c` marks one that
+  belongs to the interval and `o` one that does not. `union` joins them,
+  `reals()` is all real numbers and `union()` the empty set.
+- `domain` is the numbers for which both sides of the comparisons have a value:
+  for `1/x > 0` all but 0, `union(Iio(0), Ioi(0))`. A part of the condition that
+  is not solved takes nothing away from it, even when it has no value for some
+  of them.
+- `residual`, when the answer is not complete, is the condition that is left to
+  solve.
+
+kalyx solves comparisons of quotients of polynomials in the variable with
+rational coefficients, and `and`, `or` and `not` of them. Of `sin(x) > 0` it
+proves nothing:
+
+```text
+relation (source 10, settings 0): completeness=unsolved; solutions=union(); domain=reals(); residual=sin(x) > 0
+```
+
+The empty set stands here for no solution found, not for no solution: only with
+`completeness=complete` does `solutions=union()` say that there is none.
 
 ## Lines and the current line
 
@@ -527,7 +569,8 @@ that always reads 0, so no test sleeps or reads the wall clock.
    `quit_ends_the_terminal_without_reading_further`;
    `tests/typed_functions.rs`:
    `an_entry_keeps_the_lines_of_its_operands`,
-   `at_takes_a_quotient_of_polynomials_and_a_rational_number`;
+   `at_takes_a_quotient_of_polynomials_and_a_rational_number`,
+   `an_inequality_says_whether_its_solutions_are_all`;
    `command::tests::each_form_of_the_syntax_gives_its_command`,
    `command::tests::operands_come_after_semicolons_with_their_spaces`,
    `command::tests::every_line_without_a_colon_first_is_an_expression`,
@@ -616,6 +659,7 @@ that always reads 0, so no test sleeps or reads the wall clock.
     at most 80 columns and 40 rows, has it above its line, which is the same as
     without it, and the history has the lines alone. Tests: `tests/terminal.rs`:
     `a_formula_with_more_than_one_row_stands_above_its_line`,
+    `a_value_its_condition_and_its_assumptions_stand_each_above_its_own_line`,
     `a_formula_of_eighty_columns_is_drawn_and_a_wider_one_is_not`,
     `a_formula_of_forty_rows_is_drawn_and_a_taller_one_is_not`,
     `a_formula_with_many_levels_is_drawn_while_it_fits`,
