@@ -8,7 +8,8 @@ use crate::{JobBackend, JobClock, JobId, Rejected, SessionCancel, SessionId, Sub
 /// one thread that holds it, the job-layer thread.
 ///
 /// [`submit`](JobLayer::submit) accepts a job and hands it to the backend
-/// at once, or refuses it. [`cancel`](JobLayer::cancel) and
+/// at once, or refuses it, and [`submit_group`](JobLayer::submit_group) does
+/// so for several jobs together. [`cancel`](JobLayer::cancel) and
 /// [`cancel_session`](JobLayer::cancel_session) answer at once whether
 /// they were accepted; terminal states come later. Reports reach the core
 /// only when the job-layer thread calls [`poll`](JobLayer::poll) or
@@ -64,11 +65,45 @@ impl<B: JobBackend> JobLayer<B> {
     pub fn submit(&mut self, submission: Submission) -> Result<JobId, Rejected> {
         #[cfg(feature = "call-probes")]
         kosmo_testkit::probe!("kosmo-jobs::submit");
-        self.machine.admits()?;
-        let deadline = submission
-            .time_limit()
-            .map(|limit| self.clock.now().saturating_add(limit));
-        let (accepted, commands) = self.machine.submit(submission, deadline);
+        let ids = self.accept_group(vec![submission])?;
+        ids.first().copied().ok_or(Rejected::Exhausted)
+    }
+
+    /// Submits a group of jobs: accepts every submission, with consecutive
+    /// identities in the given order, or none.
+    ///
+    /// The free places and the identities left are counted before any job is
+    /// created. A group that does not fit is refused with
+    /// [`Rejected::Full`] and the number of live jobs, or with
+    /// [`Rejected::Exhausted`]; a refusal uses no identity, reads no clock
+    /// and changes no job. On acceptance the job layer reads its clock once
+    /// for the whole group if any submission has a time limit, so equal time
+    /// limits give equal deadlines, and hands the jobs to the backend in
+    /// their order. A group of one job behaves as
+    /// [`submit`](JobLayer::submit), and an empty group gives an empty list.
+    ///
+    /// With the feature `call-probes`, which only the command line turns on,
+    /// each call records the call probe `kosmo-jobs::submit_group` of
+    /// `kosmo-testkit`; without it no probe code is compiled.
+    pub fn submit_group(&mut self, group: Vec<Submission>) -> Result<Vec<JobId>, Rejected> {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-jobs::submit_group");
+        self.accept_group(group)
+    }
+
+    /// Accepts the whole of `group` or nothing, and hands its jobs over.
+    fn accept_group(&mut self, group: Vec<Submission>) -> Result<Vec<JobId>, Rejected> {
+        self.machine.admits(group.len())?;
+        let timed = group.iter().any(|job| job.time_limit().is_some());
+        let now = if timed { self.clock.now() } else { 0 };
+        let group = group
+            .into_iter()
+            .map(|job| {
+                let deadline = job.time_limit().map(|limit| now.saturating_add(limit));
+                (job, deadline)
+            })
+            .collect();
+        let (accepted, commands) = self.machine.submit_group(group);
         self.execute(commands);
         accepted
     }

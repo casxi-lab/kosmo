@@ -1,6 +1,6 @@
 //! The host stub with a test runner: shutdown, a runner that panics,
-//! dropping the job layer, a full dispatch channel, the cancellations that
-//! the stub sets, and a worker that panics before or while the job layer
+//! dropping the job layer, a full dispatch channel, also one filled by
+//! groups, the cancellations that the stub sets, and a worker that panics before or while the job layer
 //! shuts down. The runner tells the test when a job entered it and waits
 //! there for the test, and tells it too when a job ended without entering,
 //! so each test waits only for that handshake, for terminal states and for
@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use kosmo_jobs::stub::{HostStub, WORKER_NAME};
 use kosmo_jobs::{
     CancelAnswer, CancelHandle, CancelTarget, JobBackend, JobId, JobLayer, JobPreparer, JobRequest,
-    JobRunner, JobState, MAX_LIVE_JOBS, Operation, Report, Request, RunReport, SessionId,
+    JobRunner, JobState, MAX_LIVE_JOBS, Operation, Rejected, Report, Request, RunReport, SessionId,
     StopReason, Submission, TerminalState, WorkItem,
 };
 use kosmo_math_model::version::Versions;
@@ -449,6 +449,65 @@ fn a_full_stub_refuses_nothing_blocks_nothing_and_finishes_each_job_once() -> Ch
     );
     assert!(layer.poll().is_empty());
     layer.backend().assert_finished_once(&[late]);
+    Ok(())
+}
+
+#[test]
+fn groups_never_find_the_dispatch_channel_full() -> Checked {
+    let (mut layer, probe) = recorded()?;
+    let tagged = versions(1, 0, 0)?;
+    let session = layer.open_session()?;
+    let pair = || vec![eval(session, tagged, "1"), eval(session, tagged, "2")];
+
+    // The first job is held in the runner; three pairs and one more job
+    // wait in the dispatch channel, so eight jobs are live.
+    let held = layer.submit(eval(session, tagged, "hold"))?;
+    assert!(layer.poll().is_empty());
+    assert_eq!(probe.entered.recv()?, (held, true));
+    let mut ids = vec![held];
+    for _ in 0..3 {
+        ids.extend(layer.submit_group(pair())?);
+    }
+    ids.push(layer.submit(eval(session, tagged, "3"))?);
+    assert_eq!(layer.live_jobs(), MAX_LIVE_JOBS);
+
+    // A pair that is cancelled and taken is still in the channel. It keeps
+    // its two places, so no group comes to a channel without room.
+    for id in &ids[1..3] {
+        assert_eq!(layer.cancel(*id), CancelAnswer::Cancelled);
+        let terminal = layer.take(*id).ok_or("no terminal state")?;
+        assert_eq!(terminal.record().state(), TerminalState::Cancelled);
+    }
+    assert_eq!(
+        layer.submit_group(pair()),
+        Err(Rejected::Full {
+            live: MAX_LIVE_JOBS
+        })
+    );
+
+    // Released, the worker finishes every job once, each with its value.
+    probe.gate.send(())?;
+    for id in [held].iter().chain(&ids[3..]) {
+        let terminal = layer.wait(*id).ok_or("no terminal state")?;
+        assert_eq!(terminal.record().state(), TerminalState::Completed);
+    }
+    assert_eq!(layer.live_jobs(), 0);
+    for _ in 0..2 {
+        ids.extend(layer.submit_group(pair())?);
+    }
+    for id in &ids[MAX_LIVE_JOBS..] {
+        let terminal = layer.wait(*id).ok_or("no terminal state")?;
+        assert_eq!(terminal.record().state(), TerminalState::Completed);
+    }
+    let backend = layer.backend();
+    backend.assert_finished_once(&ids);
+    assert!(
+        !backend
+            .stops()
+            .contains(&Some(StopReason::BackendInternalError)),
+        "{:?}",
+        backend.stops()
+    );
     Ok(())
 }
 

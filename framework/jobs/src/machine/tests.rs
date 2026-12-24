@@ -492,7 +492,7 @@ fn identities_never_wrap() {
     core.next_job = Some(u64::MAX);
     core.next_session = Some(u64::MAX);
     assert_eq!(accept(&mut core, session).get(), u64::MAX);
-    assert_eq!(core.admits(), Err(Rejected::Exhausted));
+    assert_eq!(core.admits(1), Err(Rejected::Exhausted));
     assert_eq!(
         core.submit(submission(session), None).0,
         Err(Rejected::Exhausted)
@@ -500,6 +500,85 @@ fn identities_never_wrap() {
     assert_eq!(core.open_session().map(SessionId::get), Ok(u64::MAX));
     assert_eq!(core.open_session(), Err(Rejected::Exhausted));
     assert_eq!(core.live(), 1);
+}
+
+/// A group of `jobs` submissions, the last with the deadline 9.
+fn group(session: SessionId, jobs: usize) -> Vec<(Submission, Option<u64>)> {
+    (1..=jobs)
+        .map(|n| (submission(session), (n == jobs).then_some(9)))
+        .collect()
+}
+
+#[test]
+fn a_group_is_accepted_whole_with_consecutive_identities_in_its_order() {
+    let mut core = Machine::new();
+    let session = core.open_session().unwrap();
+    accept(&mut core, session);
+    let (accepted, commands) = core.submit_group(group(session, 2));
+    let ids = accepted.unwrap();
+    assert_eq!(ids, [JobId::new(2), JobId::new(3)]);
+    let handed: Vec<_> = commands
+        .iter()
+        .map(|command| match command {
+            Command::Hand(request) => (request.id(), request.deadline()),
+            other => panic!("unexpected command {other:?}"),
+        })
+        .collect();
+    assert_eq!(handed, [(ids[0], None), (ids[1], Some(9))]);
+    assert_eq!(core.state(ids[0]), Some(JobState::Queued));
+    assert_eq!(core.state(ids[1]), Some(JobState::Queued));
+    assert_eq!(accept(&mut core, session).get(), 4);
+}
+
+#[test]
+fn a_group_that_does_not_fit_is_refused_whole() {
+    let mut core = Machine::new();
+    let session = core.open_session().unwrap();
+    for _ in 1..MAX_LIVE_JOBS {
+        accept(&mut core, session);
+    }
+    // One place is free: a pair is refused, and nothing of the core changes.
+    let before = core.clone();
+    let (refused, commands) = core.submit_group(group(session, 2));
+    assert_eq!(refused, Err(Rejected::Full { live: 7 }));
+    assert!(commands.is_empty());
+    assert_eq!(core, before);
+    // An empty group takes no place, and more than the bound never fits.
+    assert_eq!(core.submit_group(Vec::new()), (Ok(vec![]), vec![]));
+    assert_eq!(core, before);
+    let mut empty = Machine::new();
+    let session = empty.open_session().unwrap();
+    assert_eq!(
+        empty.submit_group(group(session, MAX_LIVE_JOBS + 1)).0,
+        Err(Rejected::Full { live: 0 })
+    );
+    let all = empty.submit_group(group(session, MAX_LIVE_JOBS)).0;
+    assert_eq!(all.map(|ids| ids.len()), Ok(MAX_LIVE_JOBS));
+}
+
+#[test]
+fn a_group_counts_the_identities_left_after_the_places() {
+    let mut core = Machine::new();
+    let session = core.open_session().unwrap();
+    core.next_job = Some(u64::MAX);
+    let before = core.clone();
+    let (refused, commands) = core.submit_group(group(session, 2));
+    assert_eq!((refused, commands), (Err(Rejected::Exhausted), vec![]));
+    assert_eq!(core, before);
+    // The last two identities make a pair; then only an empty group fits.
+    core.next_job = Some(u64::MAX - 1);
+    let ids = core.submit_group(group(session, 2)).0.unwrap();
+    assert_eq!(ids, [JobId::new(u64::MAX - 1), JobId::new(u64::MAX)]);
+    assert_eq!(core.admits(1), Err(Rejected::Exhausted));
+    assert_eq!(core.admits(0), Ok(()));
+    // With too few places and too few identities, the places are named.
+    let mut core = Machine::new();
+    let session = core.open_session().unwrap();
+    for _ in 1..MAX_LIVE_JOBS {
+        accept(&mut core, session);
+    }
+    core.next_job = Some(u64::MAX);
+    assert_eq!(core.admits(2), Err(Rejected::Full { live: 7 }));
 }
 
 #[test]
@@ -633,4 +712,10 @@ fn the_step_function_gives_the_same_answers_as_the_methods() {
         panic!("not taken");
     };
     assert_eq!(taken.record().state(), TerminalState::Cancelled);
+    let pair = core.step(Input::SubmitGroup(group(session, 2)));
+    assert_eq!(
+        pair.answer,
+        Answer::GroupSubmitted(Ok(vec![JobId::new(2), JobId::new(3)]))
+    );
+    assert_eq!(pair.commands.len(), 2);
 }

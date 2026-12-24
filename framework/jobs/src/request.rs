@@ -300,6 +300,15 @@ impl Limits {
         max_frames: 32,
     };
 
+    /// The limits of a job that approximates: `max_work` is 10,000,000, and
+    /// the other eight are those of [`Limits::DEFAULT`]. The first
+    /// approximation of an expression and every later one run with the same
+    /// limits; a job that reached them is not tried again with more.
+    pub const APPROXIMATE: Limits = Limits {
+        max_work: 10_000_000,
+        ..Limits::DEFAULT
+    };
+
     /// The default limits, [`Limits::DEFAULT`].
     pub const fn new() -> Limits {
         Limits::DEFAULT
