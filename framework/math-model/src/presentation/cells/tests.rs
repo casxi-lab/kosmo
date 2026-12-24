@@ -68,9 +68,9 @@ fn a_grid_of_exactly_the_size_is_drawn_and_a_larger_one_is_not() {
     assert_eq!(draw("x^2", 1, 2), None);
     assert_eq!(draw("x^2", 2, 1), None);
     let table = "piecewise(x > 0, x, 1)";
-    assert_eq!(draw(table, 14, 2), Some((14, 2)));
-    assert_eq!(draw(table, 13, 2), None);
-    assert_eq!(draw(table, 14, 1), None);
+    assert_eq!(draw(table, 14, 3), Some((14, 3)));
+    assert_eq!(draw(table, 13, 3), None);
+    assert_eq!(draw(table, 14, 2), None);
     // A sum of 2,000 terms.
     assert_eq!(draw(&vec!["1"; 2_000].join("+"), 80, 40), None);
 }
@@ -186,15 +186,65 @@ fn a_bracket_is_as_tall_as_what_it_encloses() {
     // A bracket without a partner, as while a line is typed, does not grow.
     let alone = sign(Operator::prefix(Symbol::LeftBracket));
     assert_eq!(grid(row(vec![alone, power(1)])).0, ["  n", "(x "]);
-    // The middle of a brace is the upper one of two rows.
-    let brace = |rows: usize| {
+    // The point of a brace is at the baseline.
+    let brace = |(above, below)| {
         let strokes = Charset::Unicode.strokes(Symbol::LeftBrace).unwrap();
-        String::from_iter(strokes.drawn(0, rows - 1).rows.concat())
+        String::from_iter(strokes.drawn(above, below).rows.concat())
     };
     assert_eq!(
-        [1, 2, 3, 4, 5].map(brace),
-        ["{", "⎧⎩", "⎧⎨⎩", "⎧⎨⎪⎩", "⎧⎪⎨⎪⎩"]
+        [(0, 0), (0, 1), (1, 1), (1, 2), (3, 1)].map(brace),
+        ["{", "⎧⎩", "⎧⎨⎩", "⎧⎨⎪⎩", "⎧⎪⎪⎨⎩"]
     );
+}
+
+#[test]
+fn what_follows_a_piecewise_value_stands_beside_no_condition() {
+    let rows = |line: &str| {
+        let grid = CharacterGrid::draw(&read(line), Charset::Ascii, 80, 40).unwrap();
+        let rows = grid.rows().iter().map(|row| row.trim_end());
+        rows.collect::<Vec<_>>().join("\n")
+    };
+    assert_eq!(
+        rows("piecewise(x > 100000, 1, 2) + 1"),
+        "{ 1  x > 100000\n\
+         {                + 1\n\
+         { 2  otherwise"
+    );
+    assert_eq!(
+        rows("2*piecewise(z > 0, x, y)*x"),
+        "  { x  z > 0\n\
+         2*{              *x\n\
+         \x20 { y  otherwise"
+    );
+    assert_eq!(
+        rows("(piecewise(x > 0, 1, 2) - y)/2"),
+        " { 1  x > 0\n \
+          {              - y\n \
+          { 2  otherwise\n\
+          --------------------\n         2"
+    );
+    // The inner table stands in the last value, beside the word `otherwise`.
+    assert_eq!(
+        rows("piecewise(x > 0, 1, piecewise(y > 0, 2, 3)) + z"),
+        "{ 1                 x > 0\n\
+         {                              + z\n\
+         { { 2  y > 0\n\
+         { {                 otherwise\n\
+         { { 3  otherwise"
+    );
+
+    // However tall the values and the conditions are, nothing but the brace
+    // stands in the row of the baseline.
+    let shapes = ["x", "1/x", "x^2", "sqrt(x)", "2^(1/x)", "(x^2)/y"];
+    for value in shapes {
+        for other in shapes {
+            for condition in shapes {
+                let line = format!("piecewise({condition} > 0, {value}, {other})");
+                let grid = CharacterGrid::draw(&read(&line), Charset::Ascii, 80, 40).unwrap();
+                assert_eq!(grid.rows()[grid.baseline()].trim_end(), "{", "{line}");
+            }
+        }
+    }
 }
 
 #[test]
