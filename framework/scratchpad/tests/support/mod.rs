@@ -1,7 +1,8 @@
 //! Helpers shared by the integration tests: a job layer on the controllable
-//! backend, a copy of one for the enumerations, the output lines of kalyx 0.2.0 that its jobs answer with, the
-//! cases of history and reuse that several test files run, and in [`gates`]
-//! a job layer on the host stub with test gates around it.
+//! backend, a copy of one for the enumerations, the output lines of kalyx 0.2.0
+//! that its jobs answer with, the cases of history and reuse that several test
+//! files run, and in [`gates`] a job layer on the host stub with test gates
+//! around it.
 
 #![allow(dead_code, reason = "each test file uses some of the helpers")]
 

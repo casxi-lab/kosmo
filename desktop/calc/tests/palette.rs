@@ -771,7 +771,14 @@ fn every_name_title_and_reason_comes_from_the_message_catalog() {
 
     // The pseudo-locale puts each text of the catalog in brackets, so a text
     // without them is written in the source.
-    for case in [Case::Fresh, Case::Incomplete, Case::Result, Case::Running] {
+    for case in [
+        Case::Fresh,
+        Case::Incomplete,
+        Case::Result,
+        Case::Running,
+        Case::Cancelling,
+        Case::Full,
+    ] {
         let (mut calc, _jobs, _rt) = calculator_in(case, OP_DIFF);
         calc.set_locale(Locale::QpsPloc);
         for profile in [KeyMapProfile::Host, KeyMapProfile::Device] {
