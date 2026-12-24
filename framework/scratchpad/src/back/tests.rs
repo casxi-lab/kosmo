@@ -876,6 +876,7 @@ fn nothing_is_asked_for_before_the_first_result_has_ended() -> Checked {
     };
     refused(&mut bench, pair, NotAsked::FirstNotEnded);
     assert!(!bench.pad.want(pair, Approximate, 30));
+    assert!(!bench.pad.want(pair, Polar, 30));
     // Also while its cancellation is on the way.
     bench.pad.cancel();
     refused(&mut bench, pair, NotAsked::FirstNotEnded);
@@ -886,6 +887,8 @@ fn nothing_is_asked_for_before_the_first_result_has_ended() -> Checked {
     // A group without an approximate job waits for its exact result.
     let exact = bench.running()?;
     refused(&mut bench, exact, NotAsked::FirstNotEnded);
+    assert!(!bench.pad.want(exact, Approximate, 30));
+    assert!(!bench.pad.want(exact, Polar, 30));
     bench.end(exact)?;
     bench.pad.ask(exact, Approximate, 30)?;
     let never = GroupId::new(bench.running()?.first());
@@ -905,10 +908,118 @@ fn leaving_a_display_mode_is_no_attempt() -> Checked {
     assert!(!bench.pad.want(id, Approximate, 6), "it runs already");
     bench.pad.drop_back_computations();
     assert_eq!(bench.cancels(), [back]);
-    // Coming back before the job has ended queues it again already.
+    bench.end(back)?;
+    assert_eq!(reason(&bench, id)?, NoValue::Cancelled);
+    // Coming back queues it again.
+    assert!(bench.pad.want(id, Approximate, 6));
+    let back = bench.start((id, Approximate, 6))?;
+
+    // So it does before the job has ended.
+    bench.pad.drop_back_computations();
+    assert_eq!(bench.cancels(), [back]);
     assert!(bench.pad.want(id, Approximate, 6));
     bench.end(back)?;
+    let back = bench.start((id, Approximate, 6))?;
+
+    // A new submission is no attempt either.
+    let latest = bench.running()?;
+    assert_eq!(bench.cancels(), [back]);
+    bench.end(back)?;
+    bench.end(latest)?;
+    assert!(bench.pad.want(id, Approximate, 6));
     bench.start((id, Approximate, 6))?;
+    Ok(())
+}
+
+#[test]
+fn one_that_ended_before_its_cancellation_was_tried() -> Checked {
+    let mut bench = Bench::new()?;
+    let mut tried = |cancel: fn(&mut Scratchpad, GroupId)| -> Checked {
+        let [id] = bench.entries()?;
+        assert!(bench.pad.want(id, Approximate, 6));
+        let handed = bench.hand_with(|versions, _| limited(versions))?;
+        let (_, back) = handed.ok_or("nothing to submit")?;
+        // It has reached its limit in the job layer already.
+        bench.finish(back)?;
+        cancel(&mut bench.pad, id);
+        assert_eq!(bench.cancels(), [back]);
+        bench.deliver(back)?;
+        bench.pad.undo()?;
+        assert!(matches!(reason(&bench, id)?, NoValue::Error(_)));
+        assert!(!bench.pad.want(id, Approximate, 6));
+        assert_eq!(bench.hand()?, None);
+        Ok(())
+    };
+    tried(|pad, _| pad.drop_back_computations())?;
+    // Also when its entry was deleted and came back.
+    tried(|pad, id| assert!(pad.delete_entry(id)))?;
+    Ok(())
+}
+
+#[test]
+fn the_end_of_a_back_computation_is_told_from_that_of_a_submission() -> Checked {
+    let mut bench = Bench::new()?;
+    let id = bench.running()?;
+    // What a display mode does when something has ended.
+    let judge = |bench: &mut Bench, delivery: Delivery| {
+        let own = delivery.entry.filter(|_| delivery.back.is_none());
+        own.is_some_and(|id| bench.pad.want(id, Approximate, 6))
+    };
+    let delivery = bench.ended(id)?;
+    assert_eq!(delivery.back, None);
+    assert!(judge(&mut bench, delivery));
+    let back = bench.start((id, Approximate, 6))?;
+
+    // An accepted submission cancels it, and its end does not bring it back.
+    let latest = bench.running()?;
+    assert_eq!(bench.cancels(), [back]);
+    let delivery = bench.ended(back)?;
+    assert_eq!(
+        (delivery.entry, delivery.back),
+        (Some(id), Some(Approximate))
+    );
+    assert!(!judge(&mut bench, delivery));
+    assert_eq!(bench.hand()?, None);
+
+    // The new entry is judged when its own job ends.
+    let delivery = bench.ended(latest)?;
+    assert!(judge(&mut bench, delivery));
+    let back = bench.start((latest, Approximate, 6))?;
+    bench.end(back)?;
+
+    // The delivery names the column.
+    bench.pad.ask(id, Polar, 6)?;
+    let (_, back) = bench.hand()?.ok_or("nothing to submit")?;
+    let delivery = bench.ended(back)?;
+    assert_eq!((delivery.entry, delivery.back), (Some(id), Some(Polar)));
+    Ok(())
+}
+
+#[test]
+fn what_leaves_the_queue_takes_an_earlier_reason_along() -> Checked {
+    let mut bench = Bench::new()?;
+    let [id, other] = bench.entries()?;
+    bench.pad.ask(id, Approximate, 12)?;
+    let handed = bench.hand_with(|versions, _| limited(versions))?;
+    let (_, back) = handed.ok_or("nothing to submit")?;
+    bench.end(back)?;
+    assert!(matches!(reason(&bench, id)?, NoValue::Error(_)));
+
+    bench.pad.ask(other, Approximate, 12)?;
+    let back = bench.start((other, Approximate, 12))?;
+    bench.pad.ask(id, Approximate, 30)?;
+    assert_eq!(bench.state(id), Some(BackState::Queued { digits: 30 }));
+    bench.pad.drop_back_computations();
+    assert_eq!(bench.state(id), None);
+    assert!(!bench.pad.want(id, Approximate, 6), "it was tried in vain");
+    assert_eq!(bench.cancels(), [back]);
+    bench.end(back)?;
+
+    // The same for one that is queued automatically.
+    assert_eq!(reason(&bench, other)?, NoValue::Cancelled);
+    assert!(bench.pad.want(other, Approximate, 6));
+    bench.pad.drop_back_computations();
+    assert_eq!(bench.state(other), None);
     Ok(())
 }
 
@@ -1199,7 +1310,9 @@ fn a_cancellation_waits_for_the_answer_of_the_job_layer() -> Checked {
     assert_eq!(reason(&bench, id)?, NoValue::Cancelled);
     assert_eq!(bench.hand()?, None);
 
-    // A refused one is not queued again when its cancellation was asked for.
+    // A refused one is not queued again when its cancellation was asked for,
+    // and says so.
+    let id = bench.six_digits()?;
     bench.running()?;
     bench.pad.ask(id, Approximate, 30)?;
     bench.next(|versions, _| value(versions, "0"))?;
@@ -1208,6 +1321,30 @@ fn a_cancellation_waits_for_the_answer_of_the_job_layer() -> Checked {
     assert_eq!(bench.pad.accept_back(refused), Err(full(8)));
     assert_eq!(reason(&bench, id)?, NoValue::Cancelled);
     assert!(bench.cancels().is_empty());
+    assert_eq!(bench.hand()?, None);
+    Ok(())
+}
+
+#[test]
+fn a_refused_one_whose_entry_has_gone_holds_nobody_up() -> Checked {
+    let mut bench = Bench::new()?;
+    let [older, newer] = bench.entries()?;
+    bench.running()?;
+    for id in [older, newer] {
+        assert!(bench.pad.want(id, Approximate, 6));
+    }
+    let handed = bench.next(|versions, _| value(versions, "0"))?;
+    assert_eq!(handed.map(|(asked, _)| asked.0), Some(newer));
+    // Its entry leaves the history before the job layer answers.
+    assert!(bench.pad.delete_entry(newer));
+    let refused = Err(Rejected::Full { live: 8 });
+    assert_eq!(bench.pad.accept_back(refused), Err(full(8)));
+    assert_eq!(bench.state(newer), None);
+    // The next terminal state lets the other one go.
+    assert_eq!(bench.hand()?, None);
+    let latest = bench.pad.latest().ok_or("no submission")?;
+    bench.end(latest)?;
+    bench.start((older, Approximate, 6))?;
     Ok(())
 }
 

@@ -44,6 +44,10 @@ use crate::{
 /// Maximum queued relative scroll steps forwarded to the history [`ScrollView`].
 const MAX_PENDING_SCROLL_STEPS: usize = 32;
 
+/// The number of jobs of every submission, for all of which there has to be a
+/// place: the exact job alone, because kalyx 0.2.0 has no approximation.
+const JOBS: usize = 1;
+
 /// What Execute submits the line for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Operation {
@@ -153,7 +157,8 @@ pub enum Action {
     SwitchOperation,
     /// Execute: submit the line with the operation.
     Execute,
-    /// Cancel: cancel the latest submission while its job runs.
+    /// Cancel: cancel the latest submission while its job runs, or else the
+    /// newest of the older ones that still run.
     Cancel,
     /// Undo: revert the most recent local edit group on the input line.
     Undo,
@@ -1610,7 +1615,9 @@ impl<B: JobBackend> Calculator<B> {
             EVALUATE_SELECTION if convert(&line.snapshot()).is_err() => {
                 Some(Blocked::LineIncomplete)
             }
-            EVALUATE_SELECTION if !self.pad.has_room(1, self.unanswered()) => Some(Blocked::NoRoom),
+            EVALUATE_SELECTION if !self.pad.has_room(JOBS, self.unanswered()) => {
+                Some(Blocked::NoRoom)
+            }
             CANCEL_JOB if self.pad.is_cancelling() => Some(Blocked::Cancelling),
             CANCEL_JOB if self.pad.cancel_target().is_none() => Some(Blocked::NoJob),
             UNDO if !self.pad.can_undo() => Some(Blocked::NothingToUndo),
@@ -1971,8 +1978,9 @@ impl<B: JobBackend> Calculator<B> {
     fn receipt(&mut self, answer: Result<GroupId, kosmo_sdk::kosmo_jobs::Rejected>) {
         if let Some(pending) = self.pending.pop_front() {
             // A refused submission changes nothing. An accepted one that
-            // does not come after the latest has no entry, and its terminal
-            // state counts toward the discard count.
+            // does not come after the last accepted job, of a submission or of
+            // a back-computation, has no entry, and its terminal state counts
+            // toward the discard count.
             let _ = self.pad.accept(pending, answer);
         }
         if self

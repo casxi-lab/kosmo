@@ -42,6 +42,14 @@
 //! entries, and [`Scratchpad::undo`] brings them back once the line has no edit
 //! left to undo.
 //!
+//! An entry can be approximated later too, by a back-computation:
+//! [`Scratchpad::ask`] and [`Scratchpad::want`] queue one, and
+//! [`Scratchpad::next_back_computation`] gives the job to submit, whose answer
+//! goes to [`Scratchpad::accept_back`]. [`Scratchpad::cancel_target`] says what
+//! a cancellation by the user acts on, [`Scratchpad::cancel`] asks for it and
+//! [`Scratchpad::take_cancels`] gives what is to be cancelled in the job
+//! layer. [`Scratchpad::has_room`] says whether another job has a place there.
+//!
 //! The example runs one job on the controllable backend of the job layer,
 //! which answers with the line that kalyx 0.2.0 writes for differentiating
 //! `x^2` with respect to `x`, and reuses the result in the hole of `1/`:

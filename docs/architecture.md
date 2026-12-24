@@ -2856,7 +2856,8 @@ Timers:
 - A job cancelled while queued ends `cancelled` as soon as the job layer
   accepts the cancellation, or with its report if it [changes the
   context](#encodings-and-committed-changes-in-reports), and it is counted
-  until its terminal state is taken.
+  until no further report about it is to come. For the calculator, that is when
+  the backend is done with the job and its place is free.
 - The headless backend's wait returns according to the virtual clock, and the
   order in which jobs complete comes from the release plan of a [script
   test](#headless-backend-and-scripts).
