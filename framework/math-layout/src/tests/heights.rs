@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::sizes::fx;
-use crate::stretch::{Tall, stack};
+use crate::stretch::{MAX_PARTS, Tall, stack};
 use crate::tree::{Engine, Reach};
 use crate::{MathGlyph, Part};
 
@@ -162,7 +162,17 @@ fn part(start: i32, end: i32, advance: i32, extender: bool) -> Part {
 /// The extenders used of each kind, the heights at which the first five parts
 /// stand, the height of all and whether they are short.
 fn stacked(parts: &[Part], least: i64, target: i64) -> (usize, Vec<i64>, i64, bool) {
-    let stack = stack(parts, least, target).unwrap();
+    stacked_of(MAX_PARTS, parts, least, target)
+}
+
+/// The same when a sign may have `limit` parts.
+fn stacked_of(
+    limit: usize,
+    parts: &[Part],
+    least: i64,
+    target: i64,
+) -> (usize, Vec<i64>, i64, bool) {
+    let stack = stack(parts, least, target, limit).unwrap();
     let extenders = parts.iter().filter(|part| part.extender).count();
     let others = parts.len() - extenders;
     let bottoms = stack.pieces.iter().map(|piece| piece.bottom);
@@ -174,8 +184,7 @@ fn stacked(parts: &[Part], least: i64, target: i64) -> (usize, Vec<i64>, i64, bo
     )
 }
 
-/// The rows of the table in `docs/architecture.md`, but for the one with
-/// fewer parts than a sign may have here.
+/// The rows of the table in `docs/architecture.md`.
 #[test]
 fn parts_are_stacked_as_the_page_says() {
     let ends = [
@@ -189,8 +198,13 @@ fn parts_are_stacked_as_the_page_says() {
     assert_eq!(stacked(&ends, 20, 0), (0, vec![0, 300], 700, false));
     // Without extenders they are at most 780 high, at the least overlap.
     assert_eq!(stacked(&ends, 20, 780), (0, vec![0, 380], 780, false));
-    // With 1022 extenders: 1060 and 1021 times 280.
+    // With at most 8 parts there are 6 extenders: 1060 and 5 times 280. With
+    // the 1022 that a sign may have here it is 1021 times 280.
     let heights = vec![0, 380, 660, 940, 1220];
+    assert_eq!(
+        stacked_of(8, &ends, 20, 1_000_000),
+        (6, heights.clone(), 2460, true)
+    );
     assert_eq!(
         stacked(&ends, 20, 1_000_000),
         (1022, heights, 286_940, true)
@@ -240,21 +254,30 @@ fn two_parts_overlap_by_the_shorter_connector_and_no_more_than_either() {
 fn parts_that_do_not_grow_are_not_stacked() {
     let end = part(0, 100, 400, false);
     let extender = part(100, 100, 300, true);
-    assert_eq!(stack(&[], 20, 500), None);
-    assert_eq!(stack(&[end, end], 20, 500), None);
-    assert_eq!(stack(&[part(0, 0, 0, false), extender], 20, 500), None);
-    assert_eq!(stack(&[end, part(0, 0, -1, true)], 20, 500), None);
+    assert_eq!(stack(&[], 20, 500, MAX_PARTS), None);
+    assert_eq!(stack(&[end, end], 20, 500, MAX_PARTS), None);
+    assert_eq!(
+        stack(&[part(0, 0, 0, false), extender], 20, 500, MAX_PARTS),
+        None
+    );
+    assert_eq!(
+        stack(&[end, part(0, 0, -1, true)], 20, 500, MAX_PARTS),
+        None
+    );
     // An extender that overlaps itself wholly adds nothing.
-    assert_eq!(stack(&[part(300, 300, 300, true)], 300, 500), None);
+    assert_eq!(
+        stack(&[part(300, 300, 300, true)], 300, 500, MAX_PARTS),
+        None
+    );
     // So many other parts leave no room for an extender.
     let mut many = vec![end; 1023];
     many.push(extender);
-    assert!(stack(&many, 20, 1 << 24).is_some());
+    assert!(stack(&many, 20, 1 << 24, MAX_PARTS).is_some());
     many.push(end);
-    assert_eq!(stack(&many, 20, 1 << 24), None);
+    assert_eq!(stack(&many, 20, 1 << 24, MAX_PARTS), None);
     // Their number and that of the extenders is bounded together.
     let two = [extender, end, extender];
-    let stack = stack(&two, 20, 1 << 24).unwrap();
+    let stack = stack(&two, 20, 1 << 24, MAX_PARTS).unwrap();
     assert_eq!((stack.pieces.len(), stack.short), (1023, true));
 }
 
@@ -275,6 +298,9 @@ fn a_sign_without_parts_takes_its_largest_glyph() {
         }
         fn constant(&self, constant: crate::MathConstant) -> i32 {
             self.font.constant(constant)
+        }
+        fn x_height(&self) -> i32 {
+            self.font.x_height()
         }
         fn glyph(&self, c: char, level: u8) -> MathGlyph {
             self.font.glyph(c, level)
@@ -347,6 +373,56 @@ fn a_sign_without_parts_takes_its_largest_glyph() {
         matches!(tall, Tall::Glyph { taller: true, .. })
     };
     assert_eq!([900, 901, 902].map(taller), [false, false, true]);
+}
+
+#[test]
+fn a_sign_as_high_as_it_must_be_but_for_the_rounding_is_too_low() {
+    // At the size 333 the bracket is 300 high, and 901 units are 300.033.
+    let sizes = MathSizes::new([Fx::from_units(333); 3]);
+    let is_own = |need: i64| {
+        let mut font = Font::default();
+        let tall = Engine::new(&mut font, sizes, Vec::new()).tall('(', 333, need);
+        matches!(tall, Tall::Glyph { taller: false, .. })
+    };
+    assert_eq!([900, 901].map(is_own), [true, false]);
+}
+
+#[test]
+fn the_last_part_ends_where_its_own_ink_does() {
+    // At the size 1001 the last part stands at 1501.5 and is 800.8 high, and
+    // the whole is 2302.3 high: all three are rounded.
+    let mut font = Font::default();
+    let sizes = MathSizes::new([Fx::from_units(1001); 3]);
+    let mut engine = Engine::new(&mut font, sizes, Vec::new());
+    let tall = engine.tall('(', 1001, 2300);
+    assert!(engine.draw_tall(&tall, 1001, 0, 0).is_ok());
+    let last = engine.pieces.last().unwrap();
+    assert_eq!((last.top, tall.reach().top), (1502 + 801, 2302));
+}
+
+#[test]
+fn a_sign_of_another_font_has_the_units_of_that_font() {
+    // The left bracket is of a font with 2048 units. For the x it is the lower
+    // one of its taller glyphs, 380 units wide, and leans by 512.
+    let set = |root: Node| {
+        let mut font = Font {
+            foreign: true,
+            ..Font::default()
+        };
+        set_in(root, &mut font)
+    };
+    let boxes = set(brackets(vec![name("x")]));
+    assert_eq!(place(&boxes, 1).width, 186);
+    assert_eq!(place(&boxes, 2).x, 186 + 250);
+    // Its parts are 440 units wide, and those of the right one 440 of 1000.
+    let boxes = set(brackets(vec![fraction(number("1"), name("x"))]));
+    assert_eq!(assemblies(&boxes).len(), 2);
+    assert_eq!(place(&boxes, 1).width, 215);
+    assert_eq!(place(&boxes, 2).x, 215);
+    assert_eq!(place(&boxes, 5).width, 440);
+    // At the start of an exponent its kern counts: -90 of 2048 at the size 700.
+    let boxes = set(power(name("x"), brackets(vec![name("x")])));
+    assert_eq!(place(&boxes, 2).x, 570 - 31);
 }
 
 #[test]

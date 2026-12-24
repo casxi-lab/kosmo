@@ -1,0 +1,51 @@
+math-boxes 1
+size 8098 3418 baseline 1882
+0 parent - kind Row origin items 0 0 26 level 0 display at 0 1882 width 8098 ink 1853 1280
+1 parent 0 kind Operator origin - level 0 display at 0 1882 width 492 ink 1672 1216
+2 parent 0 kind Table origin - level 0 display at 663 1882 width 7435 ink 1853 1280
+3 parent 2 kind Fraction origin items 0 14 23 level 0 compact at 663 986 width 1623 ink 957 896
+4 parent 3 kind Number origin items 0 14 15 level 1 compact at 1266 538 width 416 ink 509 0
+5 parent 3 kind Row origin items 0 16 23 level 1 compact cramped at 786 1562 width 1377 ink 725 320
+6 parent 5 kind Number origin items 0 17 18 level 1 compact cramped at 786 1562 width 416 ink 509 0
+7 parent 5 kind Operator origin items 0 18 19 level 1 compact cramped at 1202 1562 width 445 ink 366 0
+8 parent 5 kind Fraction origin items 0 19 22 level 1 compact cramped at 1647 1562 width 516 ink 725 320
+9 parent 8 kind Number origin items 0 19 20 level 2 compact cramped at 1736 1242 width 338 ink 405 0
+10 parent 8 kind Identifier origin items 0 21 22 level 2 compact cramped at 1733 1882 width 327 ink 293 0
+11 parent 2 kind Row origin items 0 10 13 level 0 compact at 3310 986 width 2339 ink 717 0
+12 parent 11 kind Identifier origin items 0 10 11 level 0 compact at 3310 986 width 553 ink 512 0
+13 parent 11 kind Operator origin items 0 11 12 level 0 compact at 4178 986 width 614 ink 492 -20
+14 parent 11 kind Number origin items 0 12 13 level 0 compact at 5076 986 width 573 ink 717 0
+15 parent 2 kind Number origin items 0 24 25 level 0 compact at 663 3162 width 573 ink 717 0
+16 parent 2 kind Text origin - level 0 compact at 3310 3162 width 4788 ink 737 0
+assembly size 1024 text
+piece 0:322 at 0 3098 from 2611 to 3098
+piece 0:323 at 0 2635 from 2455 to 2611
+piece 0:323 at 0 2480 from 2299 to 2455
+piece 0:323 at 0 2324 from 2144 to 2299
+piece 0:323 at 0 2168 from 1988 to 2144
+piece 0:324 at 0 2064 from 1320 to 1988
+piece 0:325 at 0 1345 from 1165 to 1320
+piece 0:325 at 0 1189 from 1009 to 1165
+piece 0:325 at 0 1034 from 853 to 1009
+piece 0:325 at 0 878 from 698 to 853
+piece 0:326 at 0 671 from 210 to 698
+rule at 786 704 size 1377 52 text
+glyph 0:1051 size 717 at 1266 538 text
+glyph 0:1051 size 717 at 786 1562 text
+glyph 0:1004 size 717 at 1202 1562 text
+rule at 1733 1365 size 344 36 text
+glyph 0:2051 size 563 at 1736 1242 text
+glyph 0:2223 size 563 at 1733 1882 text
+glyph 0:223 size 1024 at 3310 986 text
+glyph 0:16 size 1024 at 4178 986 text
+glyph 0:50 size 1024 at 5076 986 text
+glyph 0:50 size 1024 at 663 3162 text
+glyph 0:114 size 1024 at 3310 3162 text
+glyph 0:119 size 1024 at 3842 3162 text
+glyph 0:107 size 1024 at 4374 3162 text
+glyph 0:104 size 1024 at 4906 3162 text
+glyph 0:117 size 1024 at 5438 3162 text
+glyph 0:122 size 1024 at 5970 3162 text
+glyph 0:108 size 1024 at 6502 3162 text
+glyph 0:118 size 1024 at 7034 3162 text
+glyph 0:104 size 1024 at 7566 3162 text

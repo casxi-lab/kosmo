@@ -8,9 +8,10 @@ mod heights;
 mod limits;
 mod rules;
 mod sums;
+mod tables;
 
 use kosmo_math_model::Origin;
-use kosmo_math_model::presentation::{Node, NodeKind, Operator, PresentationTree, Symbol};
+use kosmo_math_model::presentation::{Node, NodeKind, Operator, PresentationTree, Symbol, Table};
 use kosmo_types::Fx;
 
 use crate::{MathBoxes, MathDraw, MathMetrics, MathSizes, TooLarge, layout};
@@ -89,6 +90,22 @@ fn both(base: Node, subscript: Node, exponent: Node) -> Node {
         subscript,
         exponent,
     })
+}
+
+/// The table with `columns` columns and the cells `cells`, row by row.
+fn table(columns: usize, cells: Vec<Node>) -> Node {
+    node(NodeKind::Table(Table::new(columns, cells).unwrap()))
+}
+
+/// The piecewise value whose table has the cells `cells`: a value and its
+/// condition in each row.
+fn cases(cells: Vec<Node>) -> Node {
+    let brace = sign(Operator::opening(Symbol::LeftBrace));
+    row(vec![brace, table(2, cells)])
+}
+
+fn mark(marked: Node) -> Node {
+    node(NodeKind::ErrorMark(marked))
 }
 
 /// The boxes of `root` at the size 1000 with its scripts at the percentages

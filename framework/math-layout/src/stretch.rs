@@ -8,7 +8,7 @@ use crate::sizes::{bound, fx, half_in_pixels};
 use crate::tree::{Drawn, Edge, Engine, Reach, Shape, TooLarge};
 
 /// The most parts of one sign.
-const MAX_PARTS: usize = 1024;
+pub(crate) const MAX_PARTS: usize = 1024;
 
 /// What a sign is drawn with, and the reach of its ink above and below its
 /// own baseline.
@@ -60,15 +60,16 @@ fn connector(lower: &Part, upper: &Part) -> i64 {
 
 /// Stacks `parts` to the height `target`: with as few extenders as reach it
 /// at the overlap `least`, and then with the largest overlap that still does.
-/// The extenders are all repeated as often as each other. `None` when the
-/// parts have no extender, or do not grow with one more of each.
-pub(crate) fn stack(parts: &[Part], least: i64, target: i64) -> Option<Stack> {
+/// The extenders are all repeated as often as each other, and there are at most
+/// `limit` parts in all. `None` when the parts have no extender, or do not grow
+/// with one more of each.
+pub(crate) fn stack(parts: &[Part], least: i64, target: i64, limit: usize) -> Option<Stack> {
     if parts.iter().any(|part| part.advance <= 0) {
         return None;
     }
     let extenders = parts.iter().filter(|part| part.extender).count();
     let others = parts.len() - extenders;
-    let most = MAX_PARTS.checked_sub(others)?.checked_div(extenders)?;
+    let most = limit.checked_sub(others)?.checked_div(extenders)?;
     let growth: i64 = parts
         .iter()
         .filter(|part| part.extender)
@@ -188,7 +189,8 @@ impl Engine<'_> {
         let largest = variants.last().copied();
         let mut parts = Vec::new();
         self.metrics.assembly(own, &mut parts);
-        let stack = stack(&parts, self.metrics.min_connector_overlap().into(), need);
+        let least = self.metrics.min_connector_overlap().into();
+        let stack = stack(&parts, least, need, MAX_PARTS);
         // Parts that do not reach the height must at least be higher than the
         // largest glyph.
         let stack = stack.filter(|stack| {
