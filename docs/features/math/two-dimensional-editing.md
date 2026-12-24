@@ -182,11 +182,13 @@ innermost template outwards:
 
 Read from the same start symbol, the text of a complete formula has the
 operations of the formula. Of a line without a template it is the line itself,
-apart from holes and numbers. Three kinds of formulas that are not complete have
-no text that reads back as they are:
+apart from holes and numbers. Some formulas that are not complete have no text
+that reads back as they are, among them:
 
-- When the brackets in a slot do not pair, its template gets brackets in the
-  first place only.
+- Brackets that do not pair. A template with such a slot gets brackets in the
+  first place only, and in the line itself a surplus bracket can pair with an
+  added one: `x)` with the superscript 2 and `^3` after it is written
+  `(x)^2)^3`.
 - A name directly before a template in brackets reads as a call: `x` and a
   fraction beside it are written `x(2/3)`. The architecture explains why this
   [exception](../../architecture.md#taking-a-template-apart) stays.
