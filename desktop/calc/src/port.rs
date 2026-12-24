@@ -357,6 +357,9 @@ mod tests {
         assert_eq!(jobs.take_reports(&mut reports), 4);
         assert_eq!(jobs.unfinished(), 3);
         assert_eq!(reports[0], JobReport::Unreported(1));
+        // The number is reported when it changes, and not each time.
+        assert_eq!(jobs.take_reports(&mut reports), 4);
+        assert_eq!(reports.len(), 2);
         assert_eq!(jobs.cancel(&first), CancelAnswer::AlreadyRequested);
         let controllable = jobs.layer_mut().controllable();
         controllable.release(0, Gate::Between(0));
