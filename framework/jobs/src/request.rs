@@ -83,7 +83,8 @@ pub enum Operation {
     /// the role `property`.
     Ask,
     /// Finds the real roots of the text as a polynomial in the variable, each
-    /// in an interval no wider than its one operand, with the role `width`.
+    /// exactly or in an interval no wider than its one operand, with the role
+    /// `width`.
     Refine,
     /// Solves the text, a condition such as `x^2 > 2`, for the variable.
     Ineq,

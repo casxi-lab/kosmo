@@ -100,7 +100,7 @@ inside an expression, words such as `diff` and `roots` are ordinary names.
 | `:subs <expression>; <name> = <value>` | Replaces the name in the expression by the value. More bindings follow, each after its own `;`; all take effect at once | The result, or an input error |
 | `:at <variable> <expression>; <value>` | Gives the value of the expression, a quotient of polynomials, where the variable has that value, a rational number | The result, or an input error |
 | `:ask <expression>; <property>` | Asks whether the expression has the property: `complex`, `real`, `integer`, `positive`, `negative`, `nonnegative`, `nonpositive`, `zero` or `nonzero` | `true`, `false` or `unknown` with its evidence, or an input error |
-| `:refine <variable> <expression>; <width>` | Finds the real roots of the expression, a polynomial in the variable, with their multiplicities. A root that is not rational is given by an interval no wider than the width, a rational number greater than 0 | The result, or an input error |
+| `:refine <variable> <expression>; <width>` | Finds the real roots of the expression, a polynomial in the variable, with their multiplicities. A root that kalyx does not find exactly is given by [an interval](#answers-to-ask-refine-and-ineq) no wider than the width, a rational number greater than 0 | The result, or an input error |
 | `:ineq <variable> <condition>` | Solves the condition, such as `x^2 > 2`, for the variable | The solutions that it finds and [whether they are all](#answers-to-ask-refine-and-ineq), or an input error |
 | `:history` | Lists the history, oldest first | The lines of each entry, and nothing when the history is empty |
 | `:quit` | Ends the terminal | Nothing |
@@ -116,7 +116,9 @@ inside an expression, words such as `diff` and `roots` are ordinary names.
   terminal passes to kalyx as it is, and kalyx judges it: `:diff 2 x^2`
   gives the error `Syntax` and `:expand pi x` the error `Unsupported`, both
   on the whole line, because the variable is not part of the expression. The
-  expression is the rest of the line, spaces included, and may be empty.
+  expression, for `:ineq` the condition, is the rest of the line, spaces
+  included, and may be empty. In a command with operands it ends before the first
+  `;`.
 - `:subs` takes one operand or more after the expression, and `:at`, `:ask` and
   `:refine` exactly one. An operand is all the bytes between its `;` and the
   next one or the end of the line, spaces included. `;` is outside the character
@@ -163,6 +165,16 @@ roots (source 5, settings 0): root(-2 + x^2, (-3/2, -5/4)); multiplicity: 1; roo
 relation (source 15, settings 0): completeness=complete; solutions=union(Iio(1), Ioi(2)); domain=reals()
 ```
 
+The answer to `:ask` is `true` when kalyx has proved the property, with the
+evidence `proved`, and `false` when it has refuted it, with the evidence
+`refuted`. `unknown` with the evidence `unknown` says that kalyx could not decide
+the question, not that the expression lacks the property.
+
+In the answer to `:refine`, `root(p, (a, b))` is the only root of the polynomial
+`p` between `a` and `b`, here `-sqrt(2)` and `sqrt(2)`. A root that kalyx finds
+exactly is written as a number. Not every rational root is one of these:
+`:refine x 9*x^2-9*x+2; 1/4` gives its roots, 1/3 and 2/3, by intervals.
+
 The answer to `:ineq` has up to four parts:
 
 - `completeness` says whether `solutions` holds all solutions. It is `complete`
@@ -177,8 +189,10 @@ The answer to `:ineq` has up to four parts:
   for `1/x > 0` all but 0, `union(Iio(0), Ioi(0))`. A part of the condition that
   is not solved takes nothing away from it, even when it has no value for some
   of them.
-- `residual`, when the answer is not complete, is the condition that is left to
-  solve.
+- `residual`, when the answer is not complete, is the part of the condition that
+  is not solved. The answer does not repeat the rest of the condition, which still
+  counts: of `and(x > 0, sin(x) > 0)` the residual is `sin(x) > 0`, and only the
+  positive numbers among its solutions solve the whole condition.
 
 kalyx solves comparisons of quotients of polynomials in the variable with
 rational coefficients, and `and`, `or` and `not` of them. Of `sin(x) > 0` it
@@ -570,6 +584,8 @@ that always reads 0, so no test sleeps or reads the wall clock.
    `tests/typed_functions.rs`:
    `an_entry_keeps_the_lines_of_its_operands`,
    `at_takes_a_quotient_of_polynomials_and_a_rational_number`,
+   `a_question_is_answered_with_its_evidence`,
+   `a_rational_root_can_be_given_by_an_interval_too`,
    `an_inequality_says_whether_its_solutions_are_all`;
    `command::tests::each_form_of_the_syntax_gives_its_command`,
    `command::tests::operands_come_after_semicolons_with_their_spaces`,
@@ -635,9 +651,11 @@ that always reads 0, so no test sleeps or reads the wall clock.
    `a_job_past_its_deadline_writes_deadline_exceeded`,
    `jobs_that_end_without_a_line_write_an_internal_error_with_their_versions`,
    `a_job_without_a_terminal_state_writes_the_same_internal_error_in_the_history`.
-9. Every line is written with each character outside 0x20 to 0x7E escaped,
-   the name of a parameter with control characters included, and the
-   rendering itself is unchanged. Tests:
+9. Every line but the rows of a formula is written with each character outside
+   0x20 to 0x7E escaped, the name of a parameter with control characters
+   included, and the rendering itself is unchanged. The rows of a formula hold
+   only the characters of [their character
+   set](../../architecture.md#character-grid). Tests:
    `output::tests::printable_ascii_is_written_as_it_is`,
    `output::tests::every_other_character_is_escaped`,
    `output::tests::a_parameter_name_with_control_characters_is_written_escaped`.

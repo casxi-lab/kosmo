@@ -158,8 +158,34 @@ fn an_error_in_an_operand_is_placed_in_its_line() -> Checked {
 }
 
 #[test]
+fn a_question_is_answered_with_its_evidence() -> Checked {
+    let (output, _) = run_on(b":ask 2; positive\n:ask -2; positive\n:ask x; positive\n")?;
+    assert_eq!(
+        output,
+        "query (source 1, settings 0): true; evidence: proved\n\
+         query (source 4, settings 0): false; evidence: refuted\n\
+         query (source 6, settings 0): unknown; evidence: unknown\n"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_rational_root_can_be_given_by_an_interval_too() -> Checked {
+    let (output, _) = run_on(b":refine x 9*x^2-9*x+2; 1/4\n:refine x 6*x^2-5*x+1; 1/4\n")?;
+    assert_eq!(
+        output,
+        "roots (source 11, settings 0): root(2/9 - x + x^2, (1/4, 3/8)); multiplicity: 1; \
+         root(2/9 - x + x^2, (5/8, 3/4)); multiplicity: 1\n\
+         roots (source 23, settings 0): 1/3; multiplicity: 1; 1/2; multiplicity: 1\n"
+    );
+    Ok(())
+}
+
+#[test]
 fn an_inequality_says_whether_its_solutions_are_all() -> Checked {
-    let (output, _) = run_on(b":ineq x 1/x > 0\n:ineq x sin(x) > 0\n:ineq x true\n")?;
+    let (output, _) = run_on(
+        b":ineq x 1/x > 0\n:ineq x sin(x) > 0\n:ineq x true\n:ineq x and(x > 0, sin(x) > 0)\n",
+    )?;
     assert_eq!(
         output,
         "relation (source 7, settings 0): completeness=complete; solutions=Ioi(0); \
@@ -167,7 +193,9 @@ fn an_inequality_says_whether_its_solutions_are_all() -> Checked {
          relation (source 18, settings 0): completeness=unsolved; solutions=union(); \
          domain=reals(); residual=sin(x) > 0\n\
          relation (source 23, settings 0): completeness=complete; solutions=reals(); \
-         domain=reals()\n"
+         domain=reals()\n\
+         relation (source 46, settings 0): completeness=partial; solutions=union(); \
+         domain=reals(); residual=sin(x) > 0\n"
     );
     Ok(())
 }
