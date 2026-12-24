@@ -792,10 +792,11 @@ runner and test gates around them. No test sleeps or reads the wall clock.
     terminal state, or the queue is emptied when none is to come or no identity
     is left. A queue that was emptied is not held. An unanswered submission
     holds the queue. A cancellation or a further request that comes before the
-    answer of the job layer takes effect with the answer, and one whose entry has
-    gone by then is not queued again. Tests:
+    answer of the job layer takes effect with the answer, and one that was
+    replaced or whose entry has gone by then is not queued again. Tests:
     `back::tests::a_full_job_layer_holds_the_queue_until_the_next_terminal_state`,
     `back::tests::a_refused_one_goes_back_to_its_place_in_the_queue`,
+    `back::tests::a_replaced_one_that_the_job_layer_refuses_is_not_queued_again`,
     `back::tests::a_full_job_layer_without_a_job_to_end_empties_the_queue`,
     `back::tests::a_job_layer_without_identities_empties_the_queue`,
     `back::tests::an_emptied_queue_is_not_held`,

@@ -1167,6 +1167,7 @@ fn one_that_is_wanted_again_before_it_ends_says_nothing() -> Checked {
     bench.pad.drop_back_computations();
     assert_eq!(bench.cancels(), [back]);
     assert!(bench.pad.want(id, Approximate, 6));
+    assert!(bench.cancels().is_empty(), "it is cancelled already");
     bench.end(back)?;
     bench.pad.drop_back_computations();
     assert_eq!(bench.state(id), None);
@@ -1240,6 +1241,24 @@ fn a_replaced_one_that_the_job_layer_refuses_says_nothing() -> Checked {
     assert_eq!(bench.state(id), Some(BackState::Queued { digits: 30 }));
     bench.pad.drop_back_computations();
     assert_eq!(bench.state(id), None);
+    Ok(())
+}
+
+#[test]
+fn a_replaced_one_that_the_job_layer_refuses_is_not_queued_again() -> Checked {
+    let mut bench = Bench::new()?;
+    let [id] = bench.entries()?;
+    let submission = bench.running()?;
+    bench.pad.ask(id, Approximate, 30)?;
+    bench.next(|versions, _| value(versions, "0"))?;
+    bench.pad.ask(id, Approximate, 12)?;
+    let refused = Err(Rejected::Full { live: 8 });
+    assert_eq!(bench.pad.accept_back(refused), Err(full(8)));
+    bench.end(submission)?;
+    let back = bench.start((id, Approximate, 12))?;
+    bench.end(back)?;
+    assert_eq!(bench.approximation(id), Some(digits_of(12)));
+    assert_eq!(bench.hand()?, None);
     Ok(())
 }
 
