@@ -110,7 +110,7 @@ impl Finder<'_> {
 
         let is_hole = matches!(kind, NodeKind::Hole(_));
         let is_token = self.boxes[index].cell.end == index + 1;
-        let entered = holder(self.boxes, index).filter(|_| !is_script(kind));
+        let entered = holder(self.boxes, index);
         let covers = match origin {
             Origin::Fragment(items) => items.len(),
             Origin::Template(_) => 1,
@@ -125,6 +125,7 @@ impl Finder<'_> {
             around.hole.get_or_insert(index);
         } else if stop.line == line {
             around.after.get_or_insert(index);
+            // Of several nodes the innermost, which is the base of a script.
             stop.beside[1] = entered;
         }
         if is_token && covers > 1 {

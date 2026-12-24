@@ -861,13 +861,16 @@ fn up_and_down_leave_a_slot_to_the_next_line_around_it() {
     assert_eq!(moves(&table, (3, 0)), [None, Some((4, 1))]);
     assert_eq!(moves(&table, (4, 1)), [Some((2, 1)), None]);
     // Of several rows the closest one is next. A table is entered from its own
-    // sides and not from before the x that it follows.
+    // sides and not from before the x that it follows or after the other one.
     let cells = [2, 3, 4].map(|block| one(items(block, 0..1)));
     let column = Table::new(1, cells.to_vec()).unwrap();
     let column = made(NodeKind::Table(column), template(1));
-    let nodes = vec![x(items(0, 0..1)), column];
-    let table = set(&shown(NodeKind::Row(nodes), 0..2), Font::default());
-    assert_eq!(moves(&table, (0, 0)), [None; 2]);
+    let nodes = vec![x(items(0, 0..1)), column, x(items(0, 2..3))];
+    let table = set(&shown(NodeKind::Row(nodes), 0..3), Font::default());
+    assert_eq!(
+        [0, 3].map(|index| moves(&table, (0, index))),
+        [[None; 2]; 2]
+    );
     assert_eq!(moves(&table, (0, 1)), [Some((2, 0)), Some((3, 0))]);
     assert_eq!(moves(&table, (4, 0)), [Some((3, 0)), None]);
     assert_eq!(moves(&table, (3, 0)), [Some((2, 0)), Some((4, 0))]);
