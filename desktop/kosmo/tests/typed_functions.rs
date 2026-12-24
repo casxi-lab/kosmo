@@ -10,6 +10,7 @@ use std::process::{Command, Output, Stdio};
 use kosmo::{Ended, job_layer, run};
 use kosmo_sdk::kosmo_jobs::JobClock;
 use kosmo_sdk::kosmo_math_kalyx::OperandRole;
+use kosmo_sdk::kosmo_math_model::presentation::Charset;
 use kosmo_sdk::kosmo_scratchpad::Scratchpad;
 
 type Checked<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -42,7 +43,16 @@ fn run_on(input: &[u8]) -> Checked<(String, Scratchpad)> {
     let mut pad = Scratchpad::new();
     let mut output = Vec::new();
     let mut input = input;
-    let ended = run(&mut input, &mut output, &mut pad, &mut layer, session, None);
+    let charset = Charset::Ascii;
+    let ended = run(
+        &mut input,
+        &mut output,
+        &mut pad,
+        &mut layer,
+        session,
+        None,
+        charset,
+    );
     assert_eq!(ended, Ended::Done);
     Ok((String::from_utf8(output)?, pad))
 }
@@ -108,6 +118,16 @@ fn an_operand_that_is_not_complete_is_named_and_nothing_is_submitted() -> Checke
             "OutsideCharacterSet at position 2 of operand 2",
         ),
         (":at x x^2", "MalformedCommand"),
+        // Only `:ineq` takes a condition, and it takes nothing else.
+        (":ineq x x^2", "MissingRelation at position 3"),
+        (":ineq x x > 0; 1", "OutsideCharacterSet at position 5"),
+        (":refine x x > 0; 1", "MisplacedCondition at items 2..3"),
+        (":ask x; ", "EmptyLine at position 1 of operand 1"),
+        (":ask x; 2x", "MissingOperator at position 2 of operand 1"),
+        (
+            ":refine x x; x > 1",
+            "MisplacedCondition at items 3..4 of operand 1",
+        ),
     ] {
         let (output, pad) = run_on(typed.as_bytes())?;
         assert_eq!(output, format!("input error: {written}\n"), "{typed}");
@@ -120,14 +140,19 @@ fn an_operand_that_is_not_complete_is_named_and_nothing_is_submitted() -> Checke
 #[test]
 fn an_error_in_an_operand_is_placed_in_its_line() -> Checked {
     let (output, _) = run_on(
-        b":subs x+y; x = 1; y = .5/0\n:subs x+y; x = 1; x = 2\n:subs x/0; x = 1\n:at x 1/x; 1/0\n",
+        b":subs x+y; x = 1; y = .5/0\n:subs x+y; x = 1; x = 2\n:subs x/0; x = 1\n:at x 1/x; 1/0\n\
+          :ask x; big\n:refine x x^2-2; 1/0\n:refine x x^2-2; 0\n:ineq x 1/0 > x\n",
     )?;
     assert_eq!(
         output,
         "error (source 3, settings 0): DivisionByZero at items 5..9 of operand 2\n\
          error (source 7, settings 0): InvalidBinding at items 1..2 of operand 2\n\
          error (source 11, settings 0): DivisionByZero at items 0..3\n\
-         error (source 15, settings 0): DivisionByZero at items 1..4 of operand 1\n"
+         error (source 15, settings 0): DivisionByZero at items 1..4 of operand 1\n\
+         error (source 17, settings 0): Syntax at items 1..4 of operand 1\n\
+         error (source 23, settings 0): DivisionByZero at items 1..4 of operand 1\n\
+         error (source 29, settings 0): InvalidInterval on the whole line\n\
+         error (source 37, settings 0): DivisionByZero at items 0..3\n"
     );
     Ok(())
 }
@@ -143,11 +168,36 @@ fn at_takes_a_quotient_of_polynomials_and_a_rational_number() -> Checked {
         "error (source 6, settings 0): NotPolynomial on the whole line\n\
          error (source 10, settings 0): NotPolynomial on the whole line of operand 1\n\
          value (source 17, settings 0): sin(y)\n\
-         value (source 21, settings 0): 1 + sqrt(2)\n\
+         \x20     _\n1 + \\/2\nvalue (source 21, settings 0): 1 + sqrt(2)\n\
          error (source 25, settings 0): UnknownSymbol on the whole line\n\
          error (source 29, settings 0): UnknownSymbol on the whole line of operand 1\n\
          value (source 39, settings 0): 6\n"
     );
+    Ok(())
+}
+
+/// The line with a value of the kind `kind` in `output`, after its beginning.
+fn text_of<'a>(output: &'a str, kind: &str) -> Checked<&'a str> {
+    let line = output.lines().find(|line| line.starts_with(kind));
+    let (_, text) = line
+        .and_then(|line| line.split_once("): "))
+        .ok_or_else(|| format!("no {kind} in {output:?}"))?;
+    Ok(text)
+}
+
+#[test]
+fn a_value_that_is_typed_again_is_written_in_the_same_way() -> Checked {
+    for (kind, command, typed) in [
+        ("value (", ":simplify", "x^2/3 - sqrt(y)*2"),
+        ("function-value (", ":fexpr", "log(x)/x^2 + tan(y)"),
+    ] {
+        let (first, _) = run_on(format!("{command} {typed}\n").as_bytes())?;
+        let text = text_of(&first, kind)?;
+        // The formula stands above the line that can be typed again.
+        assert!(first.lines().count() > 2, "{first}");
+        let (again, _) = run_on(format!("{command} {text}\n").as_bytes())?;
+        assert_eq!(text_of(&again, kind)?, text);
+    }
     Ok(())
 }
 

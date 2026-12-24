@@ -11,7 +11,8 @@ pub(crate) enum Command<'a> {
     /// Submit `expression` with `operation`, `variable` and `operands`: a
     /// line that does not start with `:` is an expression to evaluate, and a
     /// command word names any other operation. The variable is empty for an
-    /// operation that reads none, and only `:subs` and `:at` have operands.
+    /// operation that reads none, and only `:subs`, `:at`, `:ask` and
+    /// `:refine` have operands.
     Submit {
         /// The operation of the request.
         operation: Operation,
@@ -56,6 +57,9 @@ impl Fields {
                 (Operation::Subs, Some(bindings))
             }
             b"at" => (Operation::At, Some((OperandRole::Point, 1..=1))),
+            b"ask" => (Operation::Ask, Some((OperandRole::Property, 1..=1))),
+            b"refine" => (Operation::Refine, Some((OperandRole::Width, 1..=1))),
+            b"ineq" => (Operation::Ineq, None),
             _ => return None,
         };
         Some(Fields {
@@ -99,16 +103,16 @@ impl Fields {
 /// one included, is an expression: `:` is outside the character set and in
 /// no expression of kalyx, so the two never mix. The command word runs to the
 /// first space or the end of the line. `:expand`, `:diff`, `:roots`,
-/// `:factor` and `:at` take a variable and an expression, each after exactly
-/// one space, and `:simplify`, `:fexpr` and `:subs` an expression after
-/// exactly one space. The variable is a run of bytes from 0x21 to 0x7E,
-/// passed on as it is for kalyx to judge, and the expression is all the bytes
-/// after it, spaces included.
+/// `:factor`, `:at`, `:refine` and `:ineq` take a variable and an expression,
+/// each after exactly one space, and `:simplify`, `:fexpr`, `:subs` and `:ask`
+/// an expression after exactly one space. The variable is a run of bytes from
+/// 0x21 to 0x7E, passed on as it is for kalyx to judge, and the expression is
+/// all the bytes after it, spaces included. That of `:ineq` is a condition.
 ///
-/// After the expression, `:subs` takes one binding or more and `:at` one
-/// value, each after a `;`, which is outside the character set too. An
-/// operand is all the bytes up to the next `;` or the end of the line,
-/// spaces included. In every other line a `;` is a character of the
+/// After the expression, `:subs` takes one binding or more, `:at` one value,
+/// `:ask` the name of one property and `:refine` one width, each after a `;`,
+/// which is outside the character set too. An operand is all the bytes up to
+/// the next `;` or the end of the line, spaces included. In every other line a `;` is a character of the
 /// expression, which the current line rejects. `:history` and `:quit` take
 /// nothing, not even a space.
 pub(crate) fn parse(line: &[u8]) -> Command<'_> {
@@ -198,6 +202,10 @@ mod tests {
             parse(b":simplify x/x"),
             submit(Operation::Simplify, "", b"x/x")
         );
+        assert_eq!(
+            parse(b":ineq x (x-1)*(x-2) > 0"),
+            submit(Operation::Ineq, "x", b"(x-1)*(x-2) > 0")
+        );
         assert_eq!(parse(b":history"), Command::History);
         assert_eq!(parse(b":quit"), Command::Quit);
     }
@@ -232,7 +240,7 @@ mod tests {
 
     #[test]
     fn operands_come_after_semicolons_with_their_spaces() {
-        use OperandRole::{Binding, Point};
+        use OperandRole::{Binding, Point, Property, Width};
         assert_eq!(
             parse(b":subs x + y; x = 2;y=3 "),
             with_operands(
@@ -246,6 +254,14 @@ mod tests {
             parse(b":at t 1/t; 1/2"),
             with_operands(Operation::At, "t", b"1/t", &[(Point, b" 1/2")])
         );
+        assert_eq!(
+            parse(b":ask x^2 + 1; positive"),
+            with_operands(Operation::Ask, "", b"x^2 + 1", &[(Property, b" positive")])
+        );
+        assert_eq!(
+            parse(b":refine x x^2-2;1/100"),
+            with_operands(Operation::Refine, "x", b"x^2-2", &[(Width, b"1/100")])
+        );
         // An empty operand is one that misses its content.
         assert_eq!(
             parse(b":at t ;"),
@@ -257,6 +273,10 @@ mod tests {
         assert_eq!(
             parse(b":diff x x; 2"),
             submit(Operation::Diff, "x", b"x; 2")
+        );
+        assert_eq!(
+            parse(b":ineq x x > 0; 2"),
+            submit(Operation::Ineq, "x", b"x > 0; 2")
         );
         assert_eq!(
             parse(b":simplify x;"),
@@ -304,6 +324,14 @@ mod tests {
             b":at x x^2",
             b":at x; 2",
             b":at x x^2; 1; 2",
+            b":ask",
+            b":ask x",
+            b":ask x; real; positive",
+            b":refine x^2-2; 1",
+            b":refine x x^2-2",
+            b":refine x x^2-2; 1; 2",
+            b":ineq x>0",
+            b":ineq x",
         ] {
             assert_eq!(parse(line), Command::Malformed, "{line:?}");
         }

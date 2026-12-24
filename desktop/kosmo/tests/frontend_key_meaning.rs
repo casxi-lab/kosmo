@@ -27,6 +27,7 @@ use kosmo_sdk::kosmo_controls::{Dialog, DialogKind};
 use kosmo_sdk::kosmo_jobs::controllable::ControllableBackend;
 use kosmo_sdk::kosmo_jobs::{JobClock, JobLayer};
 use kosmo_sdk::kosmo_math_kalyx::read_back;
+use kosmo_sdk::kosmo_math_model::presentation::Charset;
 use kosmo_sdk::kosmo_platform::{
     PixelSize, Platform, PlatformError, PlatformEvent, Stamp, SurfacePort, SurfaceRequest,
     SurfaceRole, WaitEnd,
@@ -129,7 +130,8 @@ fn terminal_headless_and_display_frontends_agree_on_key_meaning_and_result() {
             &mut pad,
             &mut term_layer,
             term_session,
-            None
+            None,
+            Charset::Ascii,
         ),
         Ended::Done
     );
@@ -667,6 +669,7 @@ fn terminal_run_rejects_extra_trailing_cr_like_v01() {
         &mut layer,
         session,
         None,
+        Charset::Ascii,
     );
     assert_eq!(ended, Ended::Done);
     assert_eq!(
@@ -710,6 +713,7 @@ fn line_mode_terminal_takes_no_palette_action_on_ctrl_p() {
         &mut layer,
         session,
         None,
+        Charset::Ascii,
     );
     assert_eq!(ended, Ended::Done);
     assert_eq!(

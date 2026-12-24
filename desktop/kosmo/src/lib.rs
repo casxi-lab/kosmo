@@ -3,7 +3,9 @@
 //! Without arguments, `kosmo` is the line-mode terminal: it reads whole
 //! lines from standard input, computes each one through the Scratchpad and
 //! the job layer of the framework, and writes what it gives to standard
-//! output. `kosmo --version` prints the program name and version. `kosmo
+//! output, a fraction or a power in two dimensions above its line. `kosmo
+//! --unicode` does the same with the signs of mathematical notation in place of
+//! ASCII. `kosmo --version` prints the program name and version. `kosmo
 //! calc` runs the one-line calculator `kosmo-calc` on the headless backend
 //! of the framework until it is idle and writes its view model record to
 //! standard output. `kosmo calc --display <path>` connects `kosmo-calc` to
@@ -28,6 +30,7 @@
 //! ```
 //! use kosmo::{Ended, job_layer, run};
 //! use kosmo_sdk::kosmo_jobs::JobClock;
+//! use kosmo_sdk::kosmo_math_model::presentation::Charset;
 //! use kosmo_sdk::kosmo_scratchpad::Scratchpad;
 //!
 //! struct Still;
@@ -40,13 +43,18 @@
 //! let session = layer.open_session()?;
 //! let mut pad = Scratchpad::new();
 //! let mut output = Vec::new();
-//! let input = b":diff x x^2\n:history\n";
-//! let ended = run(&mut &input[..], &mut output, &mut pad, &mut layer, session, None);
+//! let input = b":diff x x^3\n:history\n";
+//! let charset = Charset::Ascii;
+//! let ended = run(&mut &input[..], &mut output, &mut pad, &mut layer, session, None, charset);
 //! assert_eq!(ended, Ended::Done);
 //! assert_eq!(
-//!     output,
-//!     b"value (source 3, settings 0): 2*x\n\
-//!       job 1: :diff x x^2 => value (source 3, settings 0): 2*x\n"
+//!     String::from_utf8(output)?.lines().collect::<Vec<_>>(),
+//!     [
+//!         "   2",
+//!         "3*x",
+//!         "value (source 3, settings 0): 3*x^2",
+//!         "job 1: :diff x x^3 => value (source 3, settings 0): 3*x^2",
+//!     ]
 //! );
 //! assert_eq!(pad.history().len(), 1);
 //! assert_eq!(layer.backend().live_threads(), 0);
@@ -66,6 +74,7 @@ mod terminal;
 use std::ffi::OsString;
 use std::io::{BufRead, Write};
 
+use kosmo_sdk::kosmo_math_model::presentation::Charset;
 use kosmo_sdk::kosmo_scratchpad::Scratchpad;
 
 pub use enter::{NotEntered, enter, enter_with_keymap, line_to_key_events};
@@ -74,13 +83,14 @@ pub use terminal::{Ended, Layer, job_layer, run};
 
 /// The usage that the program writes to standard error for arguments that
 /// it does not take.
-pub const USAGE: &str = "Usage: kosmo [--version | calc [--display <path>]]";
+pub const USAGE: &str = "Usage: kosmo [--unicode | --version | calc [--display <path>]]";
 
 /// What the program does for its arguments.
 #[derive(Debug, PartialEq, Eq)]
 enum Reply {
-    /// Run the line-mode terminal.
-    Terminal,
+    /// Run the line-mode terminal, whose formulas are drawn with these
+    /// characters.
+    Terminal(Charset),
     /// Print the program name and version.
     Version,
     /// Run the one-line calculator on the headless backend and print its view
@@ -97,7 +107,8 @@ enum Reply {
 /// gets the usage.
 fn reply(args: &[OsString]) -> Reply {
     match args {
-        [] => Reply::Terminal,
+        [] => Reply::Terminal(Charset::Ascii),
+        [only] if *only == "--unicode" => Reply::Terminal(Charset::Unicode),
         [only] if *only == "--version" => Reply::Version,
         [only] if *only == "calc" => Reply::Calculator,
         [cmd, flag, path] if *cmd == "calc" && *flag == "--display" => match path.to_str() {
@@ -115,7 +126,9 @@ fn reply(args: &[OsString]) -> Reply {
 /// monotonic clock of the host and no time limit, so each job is bounded
 /// only by kosmo's default limits. The exit code is then 0 when
 /// the input ended or `:quit` was read and 1 when reading or writing
-/// failed. With the single argument `--version` it writes the program name
+/// failed. The single argument `--unicode` changes only the characters that
+/// formulas are drawn with; the environment is not read. With the single
+/// argument `--version` it writes the program name
 /// and version to `output`, with the exit code 0, or 1 when that fails.
 /// With the single argument `calc` it runs the one-line calculator
 /// `kosmo-calc` on the headless backend until it is idle and writes its view
@@ -136,7 +149,7 @@ pub fn program(
     errors: &mut dyn Write,
 ) -> u8 {
     match reply(args) {
-        Reply::Terminal => terminal(input, output, errors),
+        Reply::Terminal(charset) => terminal(input, output, errors, charset),
         Reply::Calculator => calculator::calculator(output, errors),
         Reply::CalculatorDisplay(path) => calculator::calculator_display(&path, errors),
         Reply::Version => {
@@ -158,7 +171,12 @@ pub fn program(
 }
 
 /// Starts the terminal with the host's clock and runs it.
-fn terminal(input: &mut dyn BufRead, output: &mut dyn Write, errors: &mut dyn Write) -> u8 {
+fn terminal(
+    input: &mut dyn BufRead,
+    output: &mut dyn Write,
+    errors: &mut dyn Write,
+    charset: Charset,
+) -> u8 {
     let mut layer = match job_layer(Box::new(clock::HostClock::new())) {
         Ok(layer) => layer,
         Err(reason) => {
@@ -175,7 +193,8 @@ fn terminal(input: &mut dyn BufRead, output: &mut dyn Write, errors: &mut dyn Wr
         }
     };
     let mut pad = Scratchpad::new();
-    run(input, output, &mut pad, &mut layer, session, None).exit_code()
+    let ended = run(input, output, &mut pad, &mut layer, session, None, charset);
+    ended.exit_code()
 }
 
 #[cfg(test)]
@@ -188,7 +207,11 @@ mod tests {
 
     #[test]
     fn no_arguments_run_the_terminal_and_only_the_single_version_flag_prints_the_version() {
-        assert_eq!(reply(&args(&[])), Reply::Terminal);
+        assert_eq!(reply(&args(&[])), Reply::Terminal(Charset::Ascii));
+        assert_eq!(
+            reply(&args(&["--unicode"])),
+            Reply::Terminal(Charset::Unicode)
+        );
         assert_eq!(reply(&args(&["--version"])), Reply::Version);
         assert_eq!(reply(&args(&["calc"])), Reply::Calculator);
         assert_eq!(
@@ -203,6 +226,7 @@ mod tests {
         );
         assert_eq!(reply(&args(&["calc", "x"])), Reply::Usage);
         assert_eq!(reply(&args(&["--version", "--version"])), Reply::Usage);
+        assert_eq!(reply(&args(&["--unicode", "calc"])), Reply::Usage);
         assert_eq!(reply(&args(&["-V"])), Reply::Usage);
         assert_eq!(reply(&args(&[""])), Reply::Usage);
     }
@@ -229,7 +253,7 @@ mod tests {
         assert!(output.is_empty());
         assert_eq!(
             errors,
-            b"Usage: kosmo [--version | calc [--display <path>]]\n"
+            b"Usage: kosmo [--unicode | --version | calc [--display <path>]]\n"
         );
     }
 
@@ -238,7 +262,7 @@ mod tests {
         let (mut output, mut errors) = (Vec::new(), Vec::new());
         let code = program(&[], &mut &b"1/3+1/6\n"[..], &mut output, &mut errors);
         assert_eq!(code, 0);
-        assert_eq!(output, b"value (source 7, settings 0): 1/2\n");
+        assert_eq!(output, b" 1\n---\n 2\nvalue (source 7, settings 0): 1/2\n");
         assert!(errors.is_empty());
     }
 }

@@ -1,7 +1,8 @@
 //! The terminal loop on the host stub with the kalyx runner: each line of
 //! the syntax, lines that are entered, incomplete, invalid, outside the
-//! character set or too long, results and errors with their versions, and
-//! how the terminal ends. The clock always reads 0, so no test sleeps or
+//! character set or too long, results and errors with their versions,
+//! formulas in two dimensions up to the largest one that is drawn, and how the
+//! terminal ends. The clock always reads 0, so no test sleeps or
 //! reads the wall clock.
 
 use std::io::{self, Write};
@@ -13,6 +14,7 @@ use kosmo_sdk::kosmo_jobs::{
     SerializeFailure, StopReason, TerminalState,
 };
 use kosmo_sdk::kosmo_math_kalyx::convert;
+use kosmo_sdk::kosmo_math_model::presentation::Charset;
 use kosmo_sdk::kosmo_math_model::{Completeness, EditBuffer, Item, Position};
 use kosmo_sdk::kosmo_scratchpad::{Entry, Scratchpad};
 
@@ -48,6 +50,9 @@ impl Ran {
     }
 }
 
+/// What the terminal writes for `1/3+1/6` as the first line.
+const HALF: &str = " 1\n---\n 2\nvalue (source 7, settings 0): 1/2\n";
+
 /// Runs the terminal on `input` with `time_limit` for every submission,
 /// writing to `output`.
 fn run_into(input: &[u8], output: &mut dyn Write, time_limit: Option<u64>) -> Checked<Ran> {
@@ -62,6 +67,7 @@ fn run_into(input: &[u8], output: &mut dyn Write, time_limit: Option<u64>) -> Ch
         &mut layer,
         session,
         time_limit,
+        Charset::Ascii,
     );
     Ok(Ran {
         output: Vec::new(),
@@ -112,7 +118,7 @@ fn assert_entry(entry: &Entry, operation: Operation, variable: &str, expression:
 fn the_terminal_ends_at_the_end_of_input_with_its_worker_thread_ended() {
     // The last line has no line feed, and is computed all the same.
     let ran = run_on(b"1/3+1/6").unwrap();
-    assert_eq!(ran.output(), "value (source 7, settings 0): 1/2\n");
+    assert_eq!(ran.output(), HALF);
     assert_done(&ran);
     assert_eq!(ran.pad.history().len(), 1);
 }
@@ -120,7 +126,7 @@ fn the_terminal_ends_at_the_end_of_input_with_its_worker_thread_ended() {
 #[test]
 fn an_expression_line_is_submitted_as_eval() {
     let ran = run_on(b"1/3+1/6\n").unwrap();
-    assert_eq!(ran.output(), "value (source 7, settings 0): 1/2\n");
+    assert_eq!(ran.output(), HALF);
     assert_done(&ran);
     let [entry] = ran.pad.history() else {
         panic!("not one entry: {:?}", ran.pad.history());
@@ -133,7 +139,7 @@ fn expand_submits_its_expression_in_its_variable() {
     let ran = run_on(b":expand x (x+1)^2\n").unwrap();
     assert_eq!(
         ran.output(),
-        "value (source 7, settings 0): 1 + 2*x + x^2\n"
+        "           2\n1 + 2*x + x\nvalue (source 7, settings 0): 1 + 2*x + x^2\n"
     );
     assert_done(&ran);
     let [entry] = ran.pad.history() else {
@@ -146,7 +152,10 @@ fn expand_submits_its_expression_in_its_variable() {
 #[test]
 fn diff_differentiates_in_the_variable_it_names() {
     let ran = run_on(b":diff y 2*y^3\n").unwrap();
-    assert_eq!(ran.output(), "value (source 5, settings 0): 6*y^2\n");
+    assert_eq!(
+        ran.output(),
+        "   2\n6*y\nvalue (source 5, settings 0): 6*y^2\n"
+    );
     assert_done(&ran);
     let [entry] = ran.pad.history() else {
         panic!("not one entry: {:?}", ran.pad.history());
@@ -189,12 +198,13 @@ fn roots_factor_and_fexpr_submit_their_expressions() {
 #[test]
 fn history_lists_each_entry_with_its_line_and_result() {
     let ran = run_on(b"1/3+1/6\n:diff x x^2\n:history\n").unwrap();
+    // The history has a line for each entry, without the formulas.
     assert_eq!(
         ran.output(),
-        "value (source 7, settings 0): 1/2\n\
-         value (source 11, settings 0): 2*x\n\
-         job 1: 1/3+1/6 => value (source 7, settings 0): 1/2\n\
-         job 2: :diff x x^2 => value (source 11, settings 0): 2*x\n"
+        HALF.to_string()
+            + "value (source 11, settings 0): 2*x\n\
+               job 1: 1/3+1/6 => value (source 7, settings 0): 1/2\n\
+               job 2: :diff x x^2 => value (source 11, settings 0): 2*x\n"
     );
     assert_done(&ran);
     assert_eq!(ran.pad.history().len(), 2);
@@ -225,10 +235,7 @@ fn an_unknown_command_is_written_as_an_error_and_not_submitted() {
     let ran = run_on(b":dif x x^2\n1/3+1/6\n").unwrap();
     // The second line starts from source version 0: the first one entered
     // nothing into the line.
-    assert_eq!(
-        ran.output(),
-        "input error: UnknownCommand\nvalue (source 7, settings 0): 1/2\n"
-    );
+    assert_eq!(ran.output(), format!("input error: UnknownCommand\n{HALF}"));
     assert_done(&ran);
     assert_eq!(ran.pad.history().len(), 1);
 }
@@ -409,10 +416,7 @@ fn nesting_deeper_than_the_limit_is_an_error() {
 fn an_over_long_line_is_an_error_and_the_next_line_runs() {
     let input = format!("{}\n1/3+1/6\n", "1".repeat(MAX_LINE_BYTES + 1));
     let ran = run_on(input.as_bytes()).unwrap();
-    assert_eq!(
-        ran.output(),
-        "input error: LineTooLong\nvalue (source 7, settings 0): 1/2\n"
-    );
+    assert_eq!(ran.output(), format!("input error: LineTooLong\n{HALF}"));
     assert_done(&ran);
     assert_eq!(ran.pad.history().len(), 1);
 }
@@ -433,7 +437,7 @@ fn a_line_of_exactly_the_limit_is_submitted() {
 #[test]
 fn one_carriage_return_before_the_line_feed_is_dropped() {
     let ran = run_on(b"1/3+1/6\r\n").unwrap();
-    assert_eq!(ran.output(), "value (source 7, settings 0): 1/2\n");
+    assert_eq!(ran.output(), HALF);
     assert_done(&ran);
 }
 
@@ -497,6 +501,7 @@ fn jobs_that_end_without_a_line_write_an_internal_error_with_their_versions() {
         &mut layer,
         session,
         None,
+        Charset::Ascii,
     );
     assert_eq!(ended, Ended::Done);
     assert_eq!(
@@ -508,6 +513,109 @@ fn jobs_that_end_without_a_line_write_an_internal_error_with_their_versions() {
     );
     assert!(layer.backend().is_shut_down());
     assert_eq!(pad.history().len(), 4);
+}
+
+/// What the terminal writes, with the characters of `charset`, for a line
+/// whose value of the kind `function-value` has the text `text`, whatever kalyx
+/// would compute.
+fn written_for(text: &str, charset: Charset) -> String {
+    let mut backend = ControllableBackend::new();
+    let line = format!("answer\t1\t0\t0\tfunction-value\t{text}\t-\t-\n");
+    let report = RequestReport::new(
+        OutcomeKind::Value,
+        ErrorClass::NoError,
+        Some(line.into_bytes()),
+        EchoedVersions::new(1, 0, 0),
+    );
+    backend.plan(0, Plan::new().request(report));
+    let mut layer = JobLayer::new(backend, Box::new(Still));
+    let session = layer.open_session().unwrap();
+    let mut pad = Scratchpad::new();
+    let mut output = Vec::new();
+    let ended = run(
+        &mut &b"1\n"[..],
+        &mut output,
+        &mut pad,
+        &mut layer,
+        session,
+        None,
+        charset,
+    );
+    assert_eq!(ended, Ended::Done);
+    String::from_utf8(output).unwrap()
+}
+
+#[test]
+fn a_formula_with_more_than_one_row_stands_above_its_line() {
+    let line = |text: &str| format!("function-value (source 1, settings 0): {text}\n");
+    for (text, ascii, unicode) in [
+        ("x*y/2", " x*y\n-----\n  2\n", " x⋅y\n─────\n  2\n"),
+        ("abs(x^2)", "| 2|\n|x |\n", "| 2|\n|x |\n"),
+        // One row is what the line says already.
+        ("abs(x) - pi*y", "", ""),
+        ("sin(x) + root(-2 + x, 0)", "", ""),
+    ] {
+        assert_eq!(
+            written_for(text, Charset::Ascii),
+            format!("{ascii}{}", line(text))
+        );
+        assert_eq!(
+            written_for(text, Charset::Unicode),
+            format!("{unicode}{}", line(text))
+        );
+    }
+}
+
+#[test]
+fn a_formula_of_eighty_columns_is_drawn_and_a_wider_one_is_not() {
+    for (columns, is_drawn) in [(79, true), (80, true), (81, false)] {
+        // The exponent stands in the last column.
+        let name = "a".repeat(columns - 1);
+        let ran = run_on(format!(":simplify {name}^2\n").as_bytes()).unwrap();
+        let grid = format!("{}2\n{name}\n", " ".repeat(columns - 1));
+        let line = format!("value (source {}, settings 0): {name}^2\n", columns + 1);
+        let expected = if is_drawn { grid + &line } else { line };
+        assert_eq!(ran.output(), expected, "{columns}");
+        // One row of the same width is written once.
+        let ran = run_on(format!(":simplify {name}a\n").as_bytes()).unwrap();
+        assert_eq!(
+            ran.output(),
+            format!("value (source {columns}, settings 0): {name}a\n")
+        );
+    }
+}
+
+#[test]
+fn a_formula_of_forty_rows_is_drawn_and_a_taller_one_is_not() {
+    for (rows, is_drawn) in [(39, true), (40, true), (41, false)] {
+        // Each exponent is one row higher and one column further.
+        let text = vec!["a"; rows].join("^");
+        let written = written_for(&text, Charset::Ascii);
+        let lines: Vec<&str> = written.lines().collect();
+        let (last, grid) = lines.split_last().unwrap();
+        assert_eq!(
+            *last,
+            format!("function-value (source 1, settings 0): {text}")
+        );
+        let expected: Vec<String> = (0..rows)
+            .rev()
+            .map(|column| " ".repeat(column) + "a")
+            .collect();
+        assert_eq!(grid, if is_drawn { expected } else { Vec::new() });
+    }
+}
+
+#[test]
+fn a_formula_with_many_levels_is_drawn_while_it_fits() {
+    // 77 levels in 39 rows and 77 columns: a minus sign beside each exponent
+    // makes a level of its own.
+    let text = "a".to_string() + &"^-a".repeat(38);
+    let written = written_for(&text, Charset::Ascii);
+    let lines: Vec<&str> = written.lines().collect();
+    assert_eq!(lines.len(), 39 + 1);
+    assert_eq!(lines[0], " ".repeat(75) + "-a");
+    assert_eq!(lines[37..39], [" -a", "a"]);
+    assert!(lines[39].ends_with(&text));
 }
 
 #[test]
@@ -543,6 +651,7 @@ fn a_condition_and_assumptions_are_written_on_lines_of_their_own() {
         &mut layer,
         session,
         None,
+        Charset::Ascii,
     );
     assert_eq!(ended, Ended::Done);
     assert_eq!(
@@ -577,6 +686,7 @@ fn a_job_without_a_terminal_state_writes_the_same_internal_error_in_the_history(
         &mut layer,
         session,
         None,
+        Charset::Ascii,
     );
     assert_eq!(ended, Ended::Done);
     assert_eq!(
@@ -632,7 +742,7 @@ fn a_failed_flush_stops_the_terminal_with_exit_code_one() {
     assert_eq!(ran.ended, Ended::Failed);
     assert_eq!(ran.live_threads, 0);
     // The line was written, but the terminal read no line after it.
-    assert_eq!(output.0, b"value (source 7, settings 0): 1/2\n");
+    assert_eq!(output.0, HALF.as_bytes());
     assert_eq!(ran.unread, b"2\n");
     assert_eq!(ran.pad.history().len(), 1);
 }
@@ -661,8 +771,17 @@ fn a_failed_read_stops_the_terminal_with_exit_code_one() {
         first: Some(b"1/3+1/6\n"),
     });
     let mut output = Vec::new();
-    let ended = run(&mut input, &mut output, &mut pad, &mut layer, session, None);
+    let charset = Charset::Ascii;
+    let ended = run(
+        &mut input,
+        &mut output,
+        &mut pad,
+        &mut layer,
+        session,
+        None,
+        charset,
+    );
     assert_eq!(ended, Ended::Failed);
-    assert_eq!(output, b"value (source 7, settings 0): 1/2\n");
+    assert_eq!(output, HALF.as_bytes());
     assert_eq!(layer.backend().live_threads(), 0);
 }
