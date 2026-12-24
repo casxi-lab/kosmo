@@ -7,7 +7,8 @@ use kosmo_types::{Fx, Rect};
 /// the font, except where they are an [`Fx`].
 ///
 /// The engine takes every value as it is given and puts nothing in the
-/// place of one that a font lacks. A glyph without an italic correction or
+/// place of one that a font lacks, but a negative thickness of a line or
+/// space after a script counts as 0. A glyph without an italic correction or
 /// without kerns has 0 for them. The answers for one glyph stay the same.
 pub trait MathMetrics {
     /// The design units of the font `font` that make its size. The

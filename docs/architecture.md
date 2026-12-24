@@ -1067,7 +1067,8 @@ rule in each; the tests are named after them.
 An italic correction counts once. Inside a row every item but the last is
 followed by its own; the last one only reports it. A superscript, a subscript,
 a fraction, a root, a cell and the whole formula add the correction of their
-last item to their width, unless it is negative.
+last item to their width, unless it is negative. A negative rule thickness or
+`spaceAfterScript` counts as 0 too.
 
 An item that is not drawn, such as typed spaces, stands in the middle of the
 gap between its neighbours, rounded down, or at the end of the row that it is
@@ -1320,9 +1321,11 @@ pub trait MathMetrics {
   does each pair of brackets or bars around it, but for presentation brackets,
   and each prefix − or ¬ whose operand it belongs to. The operand ends where
   the editing structure ends it, at the next sign between two operands but a
-  typed `^`, and at a missing operator; a pair of brackets is one operand with
-  all that is in it. The parts of an assembled sign are glyphs too. Such a tree
-  is drawn as one line of the linear text, cut at the width.
+  typed `^`, and at a missing operator. A pair of brackets is one operand with
+  all that is in it, and so is a function with its brackets; a left bracket
+  without a partner holds nothing together. The parts of an assembled sign are
+  glyphs too. Such a tree is drawn as one line of the linear text, cut at the
+  width.
 
 ## Completion and cancellation
 
