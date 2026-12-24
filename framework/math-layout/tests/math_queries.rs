@@ -913,6 +913,24 @@ fn up_and_down_go_to_the_closest_position_and_of_two_to_the_left_one() {
     // A position that is not there leads nowhere.
     let nowhere = at(NodeId::new(3), 9);
     assert_eq!(boxes.vertical(nowhere, Fx::ZERO, true), None);
+    // The left one is not the first here. In a line of text the space between
+    // a root and a comma has no node, so the cursor before the comma is to the
+    // left of the one after the root, which is apart from the radicand.
+    let below = vec![
+        shown(NodeKind::SquareRoot(one(items(0, 4..5))), 2..6),
+        shown(NodeKind::Operator(Operator::infix(Symbol::Comma)), 7..8),
+        x(items(0, 8..9)),
+    ];
+    let quotient = NodeKind::Fraction {
+        numerator: one(items(0, 0..1)),
+        denominator: shown(NodeKind::Row(below), 2..9),
+    };
+    let boxes = set(&shown(quotient, 0..9), Font::default());
+    let places = lefts(&boxes, 0, 8);
+    assert_eq!(places[4..8], [620, 1180, 1236, 1180].map(Some));
+    let down = |x: i32| boxes.vertical(at(NodeId::new(0), 0), Fx::from_units(x), false);
+    assert_eq!(down(1208), Some(at(NodeId::new(0), 7)));
+    assert_eq!(down(1209), Some(at(NodeId::new(0), 6)));
 }
 
 #[test]

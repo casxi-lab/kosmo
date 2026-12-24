@@ -583,16 +583,17 @@ impl MathBoxes {
 
     /// The position closest to `x` on the lines that are the least far, as
     /// `far` tells of a line, and how far from `x` it is. Of two that are as
-    /// close it is the first, which is the left one.
+    /// close it is the left one, which is not always the first: after a root
+    /// the cursor can be to the right of the next one.
     fn nearest(&self, x: i64, far: impl Fn(usize) -> Option<i32>) -> Option<(u64, Position)> {
         let found = self.stops.iter().filter_map(|stop| {
             let far = far(stop.line)?;
             let (at, own) = self.closest(stop, x);
-            Some(((far, x.abs_diff(own.into())), at))
+            Some(((far, x.abs_diff(own.into()), own), at))
         });
         found
             .min_by_key(|(key, _)| *key)
-            .map(|((_, away), at)| (away, at))
+            .map(|((_, away, _), at)| (away, at))
     }
 
     /// Whether `own` is a base with scripts that are a template, which covers
