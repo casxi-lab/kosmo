@@ -50,7 +50,10 @@ describes, and neither gives any text, so nothing is computed from them.
 The linear text of a complete line is its characters as you typed them,
 spaces included, with two changes to numbers, because kalyx 0.2.0 reads only
 numbers of the forms `1` and `1.5`: a number that starts with a point gets a
-`0` before it, and a number that ends with a point loses the point.
+`0` before it, and a number that ends with a point loses the point. A fraction
+is written with `/` and a superscript with `^`, with brackets where the text
+would otherwise read differently: [two-dimensional
+editing](two-dimensional-editing.md#linear-text) states the rules.
 
 | Line | Text |
 | --- | --- |
@@ -89,7 +92,7 @@ numbers of the forms `1` and `1.5`: a number that starts with a point gets a
 | Limits | The texts of the input and of all operands together have at most 65,536 bytes under the default limits; the names of the roles, the operation and the variable do not count. One byte more is a resource limit without a range, or, when the request has no operands, with the range of the whole input. kalyx checks this, not kosmo | `tests/job_requests.rs`: `the_texts_of_a_request_have_the_limit_of_its_input_together` |
 | Generated writing | The characters as typed, spaces included, with `0` before a number that starts with a point and without the point that ends a number. Nothing else is added, left out or put in another order | `conversion::tests::numbers_with_a_point_at_either_end_are_normalized`, `conversion::tests::everything_but_numbers_is_written_as_typed` |
 | Reading back by kind of value | The text of a value is read back from the start symbol of its kind: `term`, `function-value`, `real-algebraic` and `complex-algebraic` from `Start::Input`, so that a copy can go into a line, and `real-set`, `number-field` and `field-element` from the start symbol of the same name. The other 16 kinds are not read back, also when their text happens to be an expression. The condition and the assumptions of a value are not part of its text | `tests/read_back.rs`: `a_value_is_read_back_from_the_start_symbol_of_its_kind`, `a_value_of_the_other_kinds_is_not_read_back_whatever_its_text_is`; `read_back::tests::the_text_of_a_value_is_read_from_the_start_symbol_of_its_kind_only` |
-| Linear targets of templates | Each of the six [two-dimensional templates](../../architecture.md#two-dimensional-templates) has one writing, with its parts in the order of the arguments: `(numerator)/(denominator)`, `(base)^(exponent)`, `sqrt(radicand)`, `rootn(radicand, degree)`, `abs(content)` and `piecewise(condition, value, otherwise)`. The brackets of the first two are written only where they are needed, and the whole template gets brackets where the text would otherwise read differently, as in `2*(1/3)`. `x^(1/2)` is not turned into a root. A derivative has no template and is typed as `derivative(u, x, 1)`, which kalyx keeps as it is; `:diff` computes one | Come with the templates, first with fractions and superscripts and then with the other four |
+| Linear targets of templates | Each of the six [two-dimensional templates](../../architecture.md#two-dimensional-templates) has one writing, with its parts in the order of the arguments: `(numerator)/(denominator)`, `(base)^(exponent)`, `sqrt(radicand)`, `rootn(radicand, degree)`, `abs(content)` and `piecewise(condition, value, otherwise)`. The brackets of the first two are written only where they are needed, and the whole template gets brackets where the text would otherwise read differently, as in `2*(1/3)`. `x^(1/2)` is not turned into a root. A derivative has no template and is typed as `derivative(u, x, 1)`, which kalyx keeps as it is; `:diff` computes one | For fractions and superscripts `conversion::tests::templates_are_written_with_brackets_where_they_need_them` and requirements 6 and 9 of [two-dimensional editing](two-dimensional-editing.md#requirements); the other four come with their templates |
 | Static tables of functions and operations | kalyx has no list of its functions and operations that a program can ask for, so the catalog of kosmo is a table for the locked version. An entry too many or too few fails a test, and every new version is checked against it | Come with the catalog of functions |
 
 kalyx reads more than an expression in some places: an operation can take a
@@ -103,16 +106,19 @@ of bytes of the text, `start..end`, which may be empty, or `-` for an error
 that has no range, such as an unknown symbol in an evaluation. The span maps
 back to the line:
 
-- The text is made of pieces, one for each token and each space of the line.
-  A non-empty span maps to the items from the first item of the piece that
-  holds its first byte to the end of the piece that holds its last byte. A
+- The text is made of parts, one for each token and each space of the line, and
+  one for the sign and each added bracket of a template.
+  A non-empty span maps to the items from the first item of the part that
+  holds its first byte to the end of the part that holds its last byte. A
   span over a number therefore covers all of the number's items, the point
   that conversion left out or wrote a `0` before included. kalyx 0.2.0
   reports spans that start and end at the edges of tokens; only a non-empty
-  span that starts or ends inside a piece grows to the edges of that piece.
+  span that starts or ends inside a part grows to the edges of that part.
+- When the two parts lie in different slots, the span maps to the items of the
+  innermost block around both, in which a template is one item.
 - An empty span always maps to a position between two items: at the edge of
-  a piece, the position there, and inside a piece, the position before the
-  piece. `-` maps to the whole line. A span that runs backwards or past the
+  a part, the position there, and inside a part, the position before the
+  part. `-` maps to the whole line. A span that runs backwards or past the
   end of the text is rejected.
 
 In this table, the items are a half-open range of the line, like the span:
@@ -332,17 +338,17 @@ minus signs nest more than 64 deep. Nothing is inserted anywhere.
   writes `1/pi` as `pi^(-1)` and `sin(1)-exp(1)` as `-exp(1) + sin(1)`, so
   the value of a deeply nested line can be nested too deep to be reused.
 - Conversion adds one byte for each number that starts with a point, so the
-  text of a full line of 4,096 items has at most 5,461 bytes, far within
-  kalyx's default limit of 65,536 input bytes. The operands of a request count
-  towards the same limit, so twelve lines always fit. kalyx counts exponents and
+  text of a full line of 4,096 characters has at most 5,461 bytes, far within
+  kalyx's default limit of 65,536 input bytes. A template is one item and gives
+  at most seven bytes, its sign and three pairs of brackets, so no line has more
+  than 28,672. The operands of a request count towards the same limit, so twelve
+  lines of characters always fit. kalyx counts exponents and
   operator chains in its depth limit, which the editing structure does not,
   so a complete line such as `2` followed by 128 times `^2` is reported by
   kalyx as a resource limit, at the `^` that opens the level past the limit.
 - kalyx reads display text under the limits of each request like any other
   input, so the text of a value near those limits reads back as a line but is
   read by kalyx only under larger limits.
-- One-line input holds only characters. Two-dimensional templates are
-  converted when two-dimensional editing adds them.
 - The tests read a copy of kalyx 0.2.0's answer vectors in
   `framework/math-kalyx/tests/data/`, whose README states its source and
   checksum. They check, by term, that each `ok` answer of the copy that fits
@@ -393,7 +399,9 @@ are in `xtask/src/layout/tests.rs`.
    Tests: `tests/complete_inputs.rs`:
    `numbers_are_written_as_kalyx_reads_them`;
    `conversion::tests::numbers_with_a_point_at_either_end_are_normalized`,
-   `conversion::tests::everything_but_numbers_is_written_as_typed`.
+   `conversion::tests::everything_but_numbers_is_written_as_typed`. A fraction
+   and a superscript are written with the brackets that they need. Test:
+   `conversion::tests::templates_are_written_with_brackets_where_they_need_them`.
 3. kalyx 0.2.0 reads the text of a complete line as the reading of the
    editing structure: names split as text, the precedence and associativity
    of each operator, and the brackets that fragment insertion adds. Tests:
@@ -416,7 +424,7 @@ are in `xtask/src/layout/tests.rs`.
    with `undefined` has no term, and no line without it gives an error
    outside the domain. Test: `tests/random_lines.rs`:
    `random_complete_lines_convert_to_text_that_kalyx_reads_except_unknown_calls`.
-6. The span of an error maps back by pieces, so a span over a number covers
+6. The span of an error maps back by parts, so a span over a number covers
    all its items; on a line written as typed it covers the same items as its
    bytes. Tests: `tests/error_spans.rs`:
    `a_division_by_zero_maps_to_the_chain_up_to_the_divisor`,
@@ -425,19 +433,18 @@ are in `xtask/src/layout/tests.rs`.
    `a_tower_past_the_depth_limit_maps_to_the_operator_that_opens_the_level`;
    `tests/random_lines.rs`:
    `random_complete_lines_convert_to_text_that_kalyx_reads_except_unknown_calls`;
-   `conversion::tests::each_token_and_each_space_is_one_piece`,
-   `conversion::tests::the_pieces_cover_every_item_and_byte_in_order`,
    `span::tests::a_span_of_a_line_written_as_typed_covers_the_same_items`,
    `span::tests::a_span_over_a_normalized_number_covers_all_its_items`,
-   `span::tests::a_span_that_starts_or_ends_inside_a_piece_grows_to_its_edges`,
-   `span::tests::spaces_are_pieces_of_their_own`.
+   `span::tests::a_span_that_starts_or_ends_inside_a_part_grows_to_its_edges`,
+   `span::tests::spaces_are_parts_of_their_own`; in `kosmo-math-model`,
+   `linear_text::tests::the_parts_cover_the_text_and_every_item_once`.
 7. An error without a span maps to the whole line, an empty span always to
    a position, also inside a piece, and a span outside the text is rejected.
    Tests: `tests/error_spans.rs`:
    `an_error_without_a_span_maps_to_the_whole_line`;
    `span::tests::an_error_without_a_span_is_about_the_whole_line`,
-   `span::tests::an_empty_span_marks_the_position_between_pieces`,
-   `span::tests::an_empty_span_inside_a_piece_marks_the_position_before_it`,
+   `span::tests::an_empty_span_marks_the_position_between_parts`,
+   `span::tests::an_empty_span_inside_a_part_marks_the_position_before_it`,
    `span::tests::a_span_outside_the_text_is_rejected`.
 8. For three lines that are not complete and have no number that starts or
    ends with a point, the syntax error of the line given to kalyx as it is

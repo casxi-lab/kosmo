@@ -14,9 +14,10 @@ the text that kalyx reads, as [formula conversion](formula-conversion.md)
 describes; the display model of exact results is in this library, and that
 crate fills it from kalyx's output lines. The math controls crate
 `kosmo-math-controls` shows the line in its formula editing control and the
-results in its result view, as [controls](../framework/controls.md) describes,
-and two-dimensional templates such as fractions are planned for this library.
-The design rules that it follows are in the [editing
+results in its result view, as [controls](../framework/controls.md) describes.
+A line can also hold fractions and superscripts, and [two-dimensional
+editing](two-dimensional-editing.md) describes what they add to this page.
+The design rules that the library follows are in the [editing
 structure](../../architecture.md#editing-structure) and
 [versions](../../architecture.md#versions) sections of the architecture.
 
@@ -65,9 +66,9 @@ cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-math-model
 ## The line
 
 - A line is the root block of the editing structure, a sequence of items.
-  One-line input has only characters; `Item` and `TemplateKind` are
-  `#[non_exhaustive]`, and `TemplateKind` has no variant yet, so no template
-  can be built.
+  What you type gives only characters. The other items are
+  [templates](two-dimensional-editing.md#the-templates), and both `Item` and
+  `TemplateKind` are `#[non_exhaustive]`.
 - The character set has 77 characters: the digits, the ASCII letters, `_`,
   `.`, `,`, `+`, `-`, `*`, `/`, `^`, `=`, `<`, `>`, `!`, `(`, `)` and the
   space. Every character is one item and one byte. Spaces are kept as typed
@@ -301,6 +302,7 @@ a name, a call or a binding. `origin(node)` gives its items, and `sign(node)`,
 | `Relation` | The left and the right side | `x > 0`; `1 < x < 2` is a comparison with a comparison on its left |
 | `Binding` | The value; the name is that of the node, and there is none when it is missing | `x = 2` |
 | `Group` | What the brackets hold | `(x+1)` |
+| `Template` | What its slots hold, a superscript after its base | [Reading a formula](two-dimensional-editing.md#reading-a-formula) |
 | `Missing` | None for an operand or an argument; two when what stands between them is missing | the operand after `1/`; `2x` |
 | `Invalid` | None | `1.2.3` |
 
@@ -345,10 +347,10 @@ same items, identities and versions.
 
 ## Undo state and restoration
 
-`EditState` captures the editable state of one line — its items, cursor index
+`EditState` captures the editable state of one line — its content, cursor index
 and optional selection anchor — without the source version or the structure's
-identity counter. `EditState::new` checks that the cursor and anchor lie within
-the items and that the anchor differs from the cursor.
+identity counter. `EditState::new` takes characters and checks that the cursor
+and anchor lie within them and that the anchor differs from the cursor.
 
 `EditBuffer::state()` snapshots the current `EditState`, and
 `EditBuffer::restore(&state)` restores a saved state atomically:
@@ -356,8 +358,8 @@ the items and that the anchor differs from the cursor.
 - It validates `MAX_ITEMS`, the character set, `MAX_PARSE_DEPTH` and
   `SourceVersion::next()` before mutating anything; a rejected restore returns
   its `Rejected` reason and leaves the buffer unchanged.
-- When `state.items()` differs from the buffer's items, `SourceVersion` increases
-  by exactly 1 and the method returns `Ok(true)`; restoring identical items
+- When the content of the state differs from the buffer's, `SourceVersion` increases
+  by exactly 1 and the method returns `Ok(true)`; restoring the same content
   updates only cursor and selection and keeps the source version unchanged
   (`Ok(false)`).
 - `NodeId::ROOT` and the structure's monotonic identity counter are never reset
@@ -379,8 +381,9 @@ Local undo/redo grouping and stack management live in `kosmo_ui::UndoStack`, as
   so `((1))` and `--1` have the depth 2. Exponents and chains of binary
   operators add none. A deletion can deepen a line: deleting the `1` of
   `1-` followed by 64 minus signs would make a chain of 65 unary minus signs.
-- In one-line input blocks do not nest, so the block nesting depth is always
-  1; its limit comes with two-dimensional templates.
+- The items in the slots of templates count too, and each slot adds a level, as
+  the [limits of two-dimensional
+  editing](two-dimensional-editing.md#limits) state.
 - A line within these limits is within kalyx's default limits on input bytes
   and syntax nodes. kalyx also counts exponents and operator chains in its
   depth, so a tall tower of exponents, or brackets nested deeply inside sums

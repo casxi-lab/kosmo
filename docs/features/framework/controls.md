@@ -220,7 +220,7 @@ an explanation.
 
 | Control | Tokens | Role | Name | Linear text |
 | --- | --- | --- | --- | --- |
-| [`Formula`](#the-formula-editing-control) | `Xs`, read from `TOKENS`, for the width of the cursor; `Body`; `Text`, `TextSecondary`, `Accent` | `Role::TextInput` | The name given to `Formula::new` | The characters of the line, with `□` (U+25A1) for each hole and U+FFFD for an item without a character |
+| [`Formula`](#the-formula-editing-control) | `Xs`, read from `TOKENS`, for the width of the cursor; `Body`; `Text`, `TextSecondary`, `Accent` | `Role::TextInput` | The name given to `Formula::new` | The [linear text](../math/two-dimensional-editing.md#linear-text) of the line, with `□` (U+25A1) for each hole |
 | [`ResultView`](#the-result-view) | `Body`; `Text`, `TextSecondary`, `Error` | `Role::Status` | The name given to `ResultView::new` | The text that the view shows, such as `value (source 1, settings 0): 1/2`; none for an empty slot |
 
 ## The formula editing control
@@ -254,8 +254,10 @@ edit names, and the next view builds the control over the edited line.
   command, and that round draws no frame.
 
 The control lays its line out as one text leaf in Fira Mono at
-`FontSize::Body`, in which every character has the same advance. The text
-has one cell for each item, one for each hole, in front of the item before
+`FontSize::Body`, in which every character has the same advance. The text is
+the [linear text](../math/two-dimensional-editing.md#linear-text) of the line,
+in which a fraction or a superscript is written as characters. It has one cell
+for each character, one for each hole, in front of the item before
 which the hole lies, and one for the end of the line; each cell is one
 character of Fira Mono and one glyph, and the control draws at the origins
 of the glyphs that the layout pass gives:
@@ -267,7 +269,6 @@ of the glyphs that the layout pass gives:
 | A missing operator | A vertical line one pixel wide at the centre of the cell, as high as that rectangle, in `ColorToken::TextSecondary` |
 | A missing right bracket | The glyph of `)` in `ColorToken::TextSecondary` |
 | The end of the line | Nothing |
-| An item without a character | As a missing operand |
 
 - The cell of a hole or of the end of the line holds a placeholder
   character, U+25A1 or the `)` of a missing right bracket, for its place
@@ -278,13 +279,13 @@ of the glyphs that the layout pass gives:
   `Space::Xs` and as high as the line, centred on the left edge of the
   first cell at its place, so in front of the holes there, and kept inside
   the control's box at its left. It does not blink.
-- Items without a character are templates, which the first release
-  cannot build: the control draws such an item as a missing operand.
+- An invalid line shows its holes like an incomplete one: `1)+` has a box after
+  its plus sign.
 - The control's accessibility node is a `Role::TextInput` named by its
-  name, whose value is the text of the line with U+25A1 (`□`) for each
-  hole, the missing operator and the missing right bracket included, and
-  U+FFFD for an item without a character. So `(` has the value `(□□`,
-  although the control draws a grey `)` for its missing right bracket.
+  name, whose value is the linear text of the line with U+25A1 (`□`) for each
+  hole, the missing operator and the missing right bracket included. So `(`
+  has the value `(□□`, although the control draws a grey `)` for its missing
+  right bracket.
 
 ## The result view
 
