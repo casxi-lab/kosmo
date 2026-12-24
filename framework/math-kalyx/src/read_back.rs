@@ -68,10 +68,12 @@ pub fn read_back(display_text: &str) -> Result<Snapshot, NotReusable> {
 /// [`NotReusable::Kind`], also when the text happens to be an expression, as
 /// that of a factorization is: the line would no longer say what it is.
 ///
-/// The snapshot is complete from the start symbol of the kind. A set, a
-/// number field and an element of one are therefore no line of input, and
+/// The snapshot is complete from the start symbol of the kind, and
 /// [`convert_from`](crate::convert_from) with the same start symbol gives
-/// the display text again.
+/// the display text again. A set, a number field and an element of one stand
+/// only in the operands of an operation: [`ValueKind::is_input`] says whether
+/// a value can go into a line of input, not whether its text is a complete
+/// line.
 ///
 /// ```
 /// use kosmo_math_kalyx::{NotReusable, convert_from, read_back_as};

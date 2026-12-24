@@ -270,10 +270,10 @@ takes the kind and the text; `read_back` takes the text of an expression.
 The kind decides, not the text. A copy of a value can be inserted into the line
 you are editing when its kind is read from `input`: `term`, `function-value`,
 `real-algebraic` and `complex-algebraic`. A set, a number field and an element
-of one are read back too, but they are no line of input. A factorization is
-never read back although its text could be read as an expression. Only the text
-of the value is read back: a condition or an assumption of the value does not
-come along.
+of one are read back too, but they stand only in the operands of an operation,
+never in its input. A factorization is never read back although its text could
+be read as an expression. Only the text of the value is read back: a condition
+or an assumption of the value does not come along.
 
 A value whose text the editing structure rejects, or whose line is not
 complete, cannot be reused, and the reason says why: for example a text

@@ -423,9 +423,10 @@ fn a_value_is_read_back_from_the_start_symbol_of_its_kind() -> Checked {
         };
         let snapshot = read_back_as(kind, &text).map_err(|reason| format!("{text}: {reason}"))?;
         assert_eq!(convert_from(&snapshot, start)?, text);
-        // Only an expression is a line of input.
-        assert_eq!(convert(&snapshot).is_ok(), kind.is_input(), "{text}");
-        assert_eq!(read_back(&text).is_ok(), kind.is_input(), "{text}");
+        // An expression is read back without its kind too.
+        if kind.is_input() {
+            assert_eq!(read_back(&text).as_ref(), Ok(&snapshot), "{text}");
+        }
         read += 1;
     }
     assert_eq!(read, 14);
